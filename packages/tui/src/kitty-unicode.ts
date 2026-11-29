@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -134,11 +135,11 @@ export function persistKittyImageCache(
 		.then(async () => {
 			const cols = Math.max(1, Math.min(KITTY_PLACEHOLDER_LIMIT, Math.trunc(columns) || 1));
 			const height = Math.max(1, Math.min(KITTY_PLACEHOLDER_LIMIT, Math.trunc(rows) || 1));
-			const grid = `${directory}\0${cols}x${height}`;
-			if (cachedKittyGrids.get(imageId) === grid) return;
-
 			const png = Buffer.from(base64Png, "base64");
 			if (!png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return;
+			const digest = createHash("sha256").update(png).digest("base64url");
+			const key = `${directory}\0${cols}x${height}\0${digest}`;
+			if (cachedKittyGrids.get(imageId) === key) return;
 
 			// PocketMux's .kimg file: PMKI, uint16BE columns, uint16BE rows, then the raw PNG.
 			const header = Buffer.alloc(8);
@@ -154,7 +155,7 @@ export function persistKittyImageCache(
 				await unlink(temp).catch(() => {});
 				return;
 			}
-			cachedKittyGrids.set(imageId, grid);
+			cachedKittyGrids.set(imageId, key);
 
 			const now = Date.now();
 			if (++writesSinceKittyCachePrune >= KITTY_CACHE_WRITES_PER_PRUNE || now >= nextKittyCachePrune) {

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import {
 	AltScreenSearchComponent,
 	AltScreenSearchIndex,
@@ -217,18 +218,12 @@ interface TmuxClientTracking {
 
 async function listTmuxClients(): Promise<string> {
 	const pane = process.env.TMUX_PANE;
-	const args = [
-		"list-clients",
-		...(pane ? ["-t", pane] : []),
-		"-F",
-		"#{client_name}\t#{client_created}\t#{client_termtype}",
-	];
-	return new Promise((resolve, reject) => {
-		execFile("tmux", args, { timeout: 250, encoding: "utf8" }, (err, stdout) => {
-			if (err) reject(err);
-			else resolve(stdout);
-		});
-	});
+	const { stdout } = await promisify(execFile)(
+		"tmux",
+		["list-clients", ...(pane ? ["-t", pane] : []), "-F", "#{client_name}\t#{client_created}\t#{client_termtype}"],
+		{ timeout: 250, encoding: "utf8" },
+	);
+	return stdout;
 }
 
 export interface TuiAltScreenOptions {

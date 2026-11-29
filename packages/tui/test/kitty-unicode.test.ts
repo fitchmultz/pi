@@ -6,6 +6,8 @@ import { describe, it, type TestContext } from "node:test";
 import { KITTY_PLACEHOLDER_LIMIT, persistKittyImageCache } from "../src/kitty-unicode.ts";
 
 const base64Png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+const alternateBase64Png =
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 async function cacheHome(t: TestContext): Promise<string> {
 	const home = await mkdtemp(join(tmpdir(), "pi-kitty-cache-"));
@@ -42,6 +44,12 @@ describe("Kitty placeholder disk cache", () => {
 		const mtime = (await stat(path)).mtimeMs;
 		await persistKittyImageCache(42, image);
 		assert.equal((await stat(path)).mtimeMs, mtime);
+
+		await persistKittyImageCache(42, { ...image, base64Png: alternateBase64Png });
+		const replaced = await readFile(path);
+		assert.equal(replaced.readUInt16BE(4), 7);
+		assert.equal(replaced.readUInt16BE(6), 12);
+		assert.deepStrictEqual(replaced.subarray(8), Buffer.from(alternateBase64Png, "base64"));
 
 		await Promise.all([
 			persistKittyImageCache(42, { ...image, columns: 4 }),
