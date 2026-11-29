@@ -1,15 +1,21 @@
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { TerminalColorMode } from "./colors.ts";
 import { parseExifOrientation, parseWebpExifOrientation } from "./exif-orientation.ts";
+import { deleteKittyUnicodeImage, encodeKittyChunks } from "./kitty-unicode.ts";
 import { visibleWidth } from "./utils.ts";
 
 export type ImageProtocol = "kitty" | "iterm2" | "sixel" | null;
 
 export interface TerminalCapabilities {
 	images: ImageProtocol;
+	/** Kitty images occupy ordinary Unicode cells rather than cursor-anchored placements. */
+	kittyPlaceholders?: boolean;
+	tmuxPassthrough?: boolean;
+	/** tmux forwards uploads even when the pane is hidden. */
+	tmuxPassthroughAll?: boolean;
 	trueColor: boolean;
 	hyperlinks: boolean;
 }
@@ -58,6 +64,8 @@ export type SixelImageEncoder = (request: SixelEncodeRequest) => string | null;
 export interface TmuxCapabilities {
 	hyperlinks: boolean;
 	sixel: boolean;
+	passthrough?: boolean;
+	passthroughAll?: boolean;
 	cellDimensions?: CellDimensions;
 }
 
@@ -88,19 +96,27 @@ export function setSixelEncoder(encoder: SixelImageEncoder | undefined): void {
 
 /**
  * Queries the attached tmux client in a single call for OSC 8 hyperlink forwarding,
- * native Sixel image support, and current cell pixel dimensions.
+ * image passthrough, native Sixel support, and current cell pixel dimensions.
  */
 function probeTmuxCapabilities(): TmuxCapabilities {
 	try {
-		const output = execSync(
-			"tmux display-message -p '#{sixel_support}\t#{client_termfeatures}\t#{window_cell_width}x#{window_cell_height}'",
+		// Without -t, tmux may report the selected pane's option while Pi runs in a different pane.
+		const target = process.env.TMUX_PANE ? ["-t", process.env.TMUX_PANE] : [];
+		const output = execFileSync(
+			"tmux",
+			[
+				"display-message",
+				"-p",
+				...target,
+				"#{sixel_support}\t#{client_termfeatures}\t#{window_cell_width}x#{window_cell_height}\t#{allow-passthrough}",
+			],
 			{
 				encoding: "utf8",
 				timeout: 250,
 				stdio: ["ignore", "pipe", "ignore"],
 			},
 		).trimEnd();
-		const [sixelSupportRaw = "", termfeaturesRaw = "", cellSizeRaw = ""] = output.split("\t");
+		const [sixelSupportRaw = "", termfeaturesRaw = "", cellSizeRaw = "", passthrough = ""] = output.split("\t");
 		const features = termfeaturesRaw.split(",").map((feature) => feature.trim());
 		const hyperlinks = features.includes("hyperlinks");
 		const sixel = sixelSupportRaw.trim() !== "0" && features.includes("sixel");
@@ -108,7 +124,13 @@ function probeTmuxCapabilities(): TmuxCapabilities {
 		const widthPx = cellMatch ? Number.parseInt(cellMatch[1]!, 10) : 0;
 		const heightPx = cellMatch ? Number.parseInt(cellMatch[2]!, 10) : 0;
 		const dims = widthPx > 0 && heightPx > 0 ? { widthPx, heightPx } : undefined;
-		return { hyperlinks, sixel, ...(dims ? { cellDimensions: dims } : {}) };
+		return {
+			hyperlinks,
+			sixel,
+			passthrough: ["on", "all", "1"].includes(passthrough.trim()),
+			passthroughAll: passthrough.trim() === "all",
+			...(dims ? { cellDimensions: dims } : {}),
+		};
 	} catch {
 		return { hyperlinks: false, sixel: false };
 	}
@@ -121,7 +143,58 @@ function normalizeTmuxCapabilities(result: boolean | TmuxCapabilities): TmuxCapa
 	return result;
 }
 
-function detectCapabilitiesFromEnvironment(tmuxProbe: TmuxCapabilityProbe): TerminalCapabilities {
+function isKittyOrGhostty(termProgram: string, term: string): boolean {
+	return !!(
+		process.env.KITTY_WINDOW_ID ||
+		termProgram === "kitty" ||
+		process.env.GHOSTTY_RESOURCES_DIR ||
+		termProgram === "ghostty" ||
+		term.includes("ghostty")
+	);
+}
+
+function iTermVersion(): string | undefined {
+	// tmux sets TERM_PROGRAM_VERSION to its own version. iTerm2's LC_* variables survive tmux and SSH.
+	return (
+		process.env.LC_TERMINAL_VERSION ||
+		(process.env.TERM_PROGRAM?.toLowerCase() !== "tmux" ? process.env.TERM_PROGRAM_VERSION : undefined)
+	);
+}
+
+function iTermVersionAtLeast(
+	minMajor: number,
+	minMinor: number,
+	minPatch: number,
+	fallbackWhenUnknown: boolean,
+): boolean {
+	const version = iTermVersion();
+	if (!version) return fallbackWhenUnknown;
+	const [major, minor, patch = 0] = version.split(".").map((part) => Number.parseInt(part, 10));
+	if (Number.isNaN(major) || Number.isNaN(minor) || Number.isNaN(patch)) return fallbackWhenUnknown;
+	return major > minMajor || (major === minMajor && (minor > minMinor || (minor === minMinor && patch >= minPatch)));
+}
+
+export function iTermSupportsKitty(): boolean {
+	// iTerm2 introduced direct Kitty graphics in 3.5.6.
+	return iTermVersionAtLeast(3, 5, 6, true);
+}
+
+function iTermSupportsKittyPlaceholders(): boolean {
+	// iTerm2 3.5.6-3.6.6 mis-parsed virtual placeholder image IDs; require 3.6.7+ and a known version.
+	return iTermVersionAtLeast(3, 6, 7, false);
+}
+
+function tmuxOuterSupportsPlaceholders(termProgram: string, term: string): boolean {
+	if (isKittyOrGhostty(termProgram, term)) return true;
+	const iTerm = process.env.ITERM_SESSION_ID || process.env.LC_TERMINAL?.toLowerCase() === "iterm2";
+	return (Boolean(iTerm) || termProgram === "iterm.app") && iTermSupportsKittyPlaceholders();
+}
+
+function detectCapabilitiesFromEnvironment(
+	tmuxProbe: TmuxCapabilityProbe,
+	images: ImageProtocol | undefined,
+	hyperlinks: boolean | undefined,
+): TerminalCapabilities {
 	const termProgram = process.env.TERM_PROGRAM?.toLowerCase() || "";
 	const terminalEmulator = process.env.TERMINAL_EMULATOR?.toLowerCase() || "";
 	const term = process.env.TERM?.toLowerCase() || "";
@@ -131,12 +204,20 @@ function detectCapabilitiesFromEnvironment(tmuxProbe: TmuxCapabilityProbe): Term
 
 	// Query tmux for hyperlink forwarding, native Sixel graphics, and cell pixel size.
 	if (process.env.TMUX || term.startsWith("tmux")) {
-		const tmux = normalizeTmuxCapabilities(tmuxProbe());
+		const placeholderClient =
+			(images === undefined || images === "kitty") && tmuxOuterSupportsPlaceholders(termProgram, term);
+		const tmux =
+			hyperlinks !== undefined && images !== undefined && !placeholderClient
+				? { hyperlinks, sixel: images === "sixel" }
+				: normalizeTmuxCapabilities(tmuxProbe());
 		if (tmux.cellDimensions) {
 			setCellDimensions(tmux.cellDimensions);
 		}
+		const kitty = placeholderClient && tmux.passthrough;
 		return {
-			images: tmux.sixel ? "sixel" : null,
+			images: kitty ? "kitty" : tmux.sixel ? "sixel" : null,
+			...(kitty ? { kittyPlaceholders: true, tmuxPassthrough: true } : {}),
+			...(kitty && tmux.passthroughAll ? { tmuxPassthroughAll: true } : {}),
 			trueColor: hasTrueColorHint,
 			hyperlinks: tmux.hyperlinks,
 		};
@@ -164,11 +245,7 @@ function detectCapabilitiesFromEnvironment(tmuxProbe: TmuxCapabilityProbe): Term
 		return { images: "kitty", trueColor: true, hyperlinks: true };
 	}
 
-	if (process.env.KITTY_WINDOW_ID || termProgram === "kitty") {
-		return { images: "kitty", trueColor: true, hyperlinks: true };
-	}
-
-	if (termProgram === "ghostty" || term.includes("ghostty") || process.env.GHOSTTY_RESOURCES_DIR) {
+	if (isKittyOrGhostty(termProgram, term)) {
 		return { images: "kitty", trueColor: true, hyperlinks: true };
 	}
 
@@ -181,7 +258,11 @@ function detectCapabilitiesFromEnvironment(tmuxProbe: TmuxCapabilityProbe): Term
 		return { images: "kitty", trueColor: true, hyperlinks: true };
 	}
 
-	if (process.env.ITERM_SESSION_ID || termProgram === "iterm.app") {
+	if (
+		process.env.ITERM_SESSION_ID ||
+		termProgram === "iterm.app" ||
+		process.env.LC_TERMINAL?.toLowerCase() === "iterm2"
+	) {
 		return { images: "iterm2", trueColor: true, hyperlinks: true };
 	}
 
@@ -231,41 +312,36 @@ function parseBooleanCapabilityOverride(value: string | undefined): boolean | un
 	return value === "1" ? true : value === "0" ? false : undefined;
 }
 
-export function detectCapabilities(tmuxProbe: TmuxCapabilityProbe = probeTmuxCapabilities): TerminalCapabilities {
-	const hyperlinks = parseBooleanCapabilityOverride(process.env.PI_HYPERLINKS);
+function detectWithOverrides(
+	tmuxProbe: TmuxCapabilityProbe,
+	overrides: Partial<TerminalCapabilities>,
+): TerminalCapabilities {
+	const hyperlinks = overrides.hyperlinks ?? parseBooleanCapabilityOverride(process.env.PI_HYPERLINKS);
 	const imageProtocol = process.env.PI_IMAGE_PROTOCOL?.toLowerCase();
-	const images =
+	const envImages =
 		imageProtocol === "kitty" || imageProtocol === "iterm2" || imageProtocol === "sixel"
 			? imageProtocol
 			: imageProtocol === "none" || imageProtocol === "0"
 				? null
 				: undefined;
-	const skipTmuxProbe = hyperlinks !== undefined && images !== undefined;
-	const detected = detectCapabilitiesFromEnvironment(
-		skipTmuxProbe ? () => ({ hyperlinks, sixel: images === "sixel" }) : tmuxProbe,
-	);
-	const trueColor = parseBooleanCapabilityOverride(process.env.PI_TRUE_COLOR);
+	const images = overrides.images === undefined ? envImages : overrides.images;
+	const detected = detectCapabilitiesFromEnvironment(tmuxProbe, images, hyperlinks);
+	const trueColor = overrides.trueColor ?? parseBooleanCapabilityOverride(process.env.PI_TRUE_COLOR);
 	return {
 		...detected,
+		...overrides,
 		...(images !== undefined ? { images } : {}),
 		...(trueColor !== undefined ? { trueColor } : {}),
 		...(hyperlinks !== undefined ? { hyperlinks } : {}),
 	};
 }
 
+export function detectCapabilities(tmuxProbe: TmuxCapabilityProbe = probeTmuxCapabilities): TerminalCapabilities {
+	return detectWithOverrides(tmuxProbe, {});
+}
+
 export function getCapabilities(): TerminalCapabilities {
-	if (!cachedCapabilities) {
-		const hyperlinks = capabilityOverrides.hyperlinks;
-		const images = capabilityOverrides.images;
-		const probe =
-			hyperlinks !== undefined && images !== undefined
-				? () => ({ hyperlinks, sixel: images === "sixel" })
-				: undefined;
-		cachedCapabilities = {
-			...detectCapabilities(probe),
-			...capabilityOverrides,
-		};
-	}
+	cachedCapabilities ??= detectWithOverrides(probeTmuxCapabilities, capabilityOverrides);
 	return cachedCapabilities;
 }
 
@@ -281,6 +357,9 @@ export function resetCapabilitiesCache(): void {
 export function setCapabilityOverrides(overrides: Partial<TerminalCapabilities>): void {
 	if (
 		capabilityOverrides.images === overrides.images &&
+		capabilityOverrides.kittyPlaceholders === overrides.kittyPlaceholders &&
+		capabilityOverrides.tmuxPassthrough === overrides.tmuxPassthrough &&
+		capabilityOverrides.tmuxPassthroughAll === overrides.tmuxPassthroughAll &&
 		capabilityOverrides.trueColor === overrides.trueColor &&
 		capabilityOverrides.hyperlinks === overrides.hyperlinks
 	) {
@@ -453,8 +532,6 @@ export function encodeKitty(
 		moveCursor?: boolean;
 	} = {},
 ): string {
-	const CHUNK_SIZE = 4096;
-
 	const params: string[] = ["a=T", "f=100", "q=2"];
 
 	if (options.moveCursor === false) params.push("C=1");
@@ -462,31 +539,7 @@ export function encodeKitty(
 	if (options.rows) params.push(`r=${options.rows}`);
 	if (options.imageId) params.push(`i=${options.imageId}`);
 
-	if (base64Data.length <= CHUNK_SIZE) {
-		return `\x1b_G${params.join(",")};${base64Data}\x1b\\`;
-	}
-
-	const chunks: string[] = [];
-	let offset = 0;
-	let isFirst = true;
-
-	while (offset < base64Data.length) {
-		const chunk = base64Data.slice(offset, offset + CHUNK_SIZE);
-		const isLast = offset + CHUNK_SIZE >= base64Data.length;
-
-		if (isFirst) {
-			chunks.push(`\x1b_G${params.join(",")},m=1;${chunk}\x1b\\`);
-			isFirst = false;
-		} else if (isLast) {
-			chunks.push(`\x1b_Gm=0;${chunk}\x1b\\`);
-		} else {
-			chunks.push(`\x1b_Gm=1;${chunk}\x1b\\`);
-		}
-
-		offset += CHUNK_SIZE;
-	}
-
-	return chunks.join("");
+	return encodeKittyChunks(base64Data, params.join(","), false);
 }
 
 /**
@@ -494,7 +547,7 @@ export function encodeKitty(
  * Uses uppercase 'I' to also free the image data.
  */
 export function deleteKittyImage(imageId: number): string {
-	return `\x1b_Ga=d,d=I,i=${imageId},q=2\x1b\\`;
+	return deleteKittyUnicodeImage(imageId, false);
 }
 
 /**

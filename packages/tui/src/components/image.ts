@@ -1,5 +1,12 @@
 import {
+	encodeKittyUnicodeUpload,
+	KITTY_PLACEHOLDER_LIMIT,
+	registerKittyUnicodeImage,
+	renderKittyUnicodePlaceholderLines,
+} from "../kitty-unicode.ts";
+import {
 	allocateImageId,
+	calculateImageCellSize,
 	getCapabilities,
 	getCellDimensions,
 	getImageDimensions,
@@ -135,8 +142,29 @@ export class Image implements Component {
 		let lines: string[];
 
 		if (caps.images && data) {
-			if (caps.images === "kitty" && this.imageId === undefined) {
-				this.imageId = allocateImageId();
+			if (caps.images === "kitty") {
+				this.imageId ??= allocateImageId();
+				if (caps.kittyPlaceholders) {
+					const { columns, rows } = calculateImageCellSize(
+						dimensions,
+						Math.min(maxWidth, KITTY_PLACEHOLDER_LIMIT),
+						Math.min(maxHeight, KITTY_PLACEHOLDER_LIMIT),
+						cellDimensions,
+						true,
+					);
+					const passthrough = caps.tmuxPassthrough ?? false;
+					const imageId = this.imageId;
+					registerKittyUnicodeImage(
+						this,
+						imageId,
+						() => encodeKittyUnicodeUpload(data, imageId, columns, rows, passthrough),
+						dimensions.widthPx * dimensions.heightPx * 4,
+						passthrough,
+					);
+					this.cachedWidth = width;
+					this.cachedLines = renderKittyUnicodePlaceholderLines(this.imageId, columns, rows);
+					return this.cachedLines;
+				}
 			}
 			const result = renderImage(data, dimensions, {
 				maxWidthCells: maxWidth,

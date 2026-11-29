@@ -1,7 +1,14 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { deleteKittyImage, getImagePlacementRows, isImageLine, isSixelImageLine } from "./terminal-image.ts";
+import { type CachedKittyImage, prepareKittyUnicodeUploads } from "./kitty-unicode.ts";
+import {
+	deleteKittyImage,
+	getCapabilities,
+	getImagePlacementRows,
+	isImageLine,
+	isSixelImageLine,
+} from "./terminal-image.ts";
 import { type TUI, TuiBase, type TuiStopOptions } from "./tui.ts";
 import { visibleWidth } from "./utils.ts";
 
@@ -128,6 +135,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	readonly mode = "regular" as const;
 	private previousLines: string[] = [];
 	private previousKittyImageIds = new Set<number>();
+	private readonly uploadedKittyUnicodeImages = new Map<number, CachedKittyImage>();
 	private previousWidth = 0;
 	private previousHeight = 0;
 	private cursorRow = 0;
@@ -169,6 +177,8 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	}
 
 	protected override beforeTerminalStop(options: TuiStopOptions): void {
+		// The main screen's scrollback still references these uploads after Pi exits.
+		this.uploadedKittyUnicodeImages.clear();
 		if (options.preserveScreen || this.previousLines.length === 0) return;
 		this.terminal.write(" ");
 		const targetRow = this.previousLines.length;
@@ -178,6 +188,26 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		this.terminal.write("\r\n");
 		// The cursor has left the frame the render state describes, so the first frame after start() redraws the screen.
 		this.resetRenderState();
+	}
+
+	private clearKittyUnicodeImages(): string {
+		let deletions = "";
+		for (const image of this.uploadedKittyUnicodeImages.values()) deletions += image.deletion;
+		this.uploadedKittyUnicodeImages.clear();
+		return deletions;
+	}
+
+	private updateKittyUnicodeImages(lines: string[]): string {
+		if (!getCapabilities().kittyPlaceholders && this.uploadedKittyUnicodeImages.size === 0) return "";
+		const visible = new Set<number>();
+		let commands = prepareKittyUnicodeUploads(lines, this.uploadedKittyUnicodeImages, visible);
+		for (const [id, image] of this.uploadedKittyUnicodeImages) {
+			if (!visible.has(id)) {
+				commands += image.deletion;
+				this.uploadedKittyUnicodeImages.delete(id);
+			}
+		}
+		return commands;
 	}
 
 	private collectKittyImageIds(lines: string[]): Set<number> {
@@ -292,8 +322,10 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			output.append("\x1b[?2026h"); // Begin synchronized output
 			if (clear) {
 				output.append(this.deleteKittyImages(this.previousKittyImageIds));
+				output.append(this.clearKittyUnicodeImages());
 				output.append("\x1b[2J\x1b[H\x1b[3J"); // Clear screen, home, then clear scrollback
 			}
+			output.append(this.updateKittyUnicodeImages(newLines));
 			for (let i = 0; i < newLines.length; i++) {
 				if (i > 0) output.append("\r\n");
 				const line = newLines[i];
@@ -419,6 +451,9 @@ export class TuiMainScreen extends TuiBase implements TUI {
 
 		// No changes - but still need to update hardware cursor position if it moved
 		if (firstChanged === -1) {
+			// Replacing the PNG for an existing ID need not change any of its text cells.
+			const commands = this.updateKittyUnicodeImages(newLines);
+			if (commands) this.terminal.write(commands);
 			this.positionHardwareCursor(cursorPos, newLines.length);
 			this.previousViewportTop = prevViewportTop;
 			this.previousHeight = height;
@@ -461,6 +496,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 				if (moveBack > 0) {
 					output.append(`\x1b[${moveBack}A`);
 				}
+				output.append(this.updateKittyUnicodeImages(newLines));
 				output.append("\x1b[?2026l");
 				output.flush();
 				this.cursorRow = targetRow;
@@ -488,6 +524,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		const output = new BoundedTerminalWriter((data) => this.terminal.write(data));
 		output.append("\x1b[?2026h"); // Begin synchronized output
 		output.append(this.deleteChangedKittyImages(firstChanged, lastChanged));
+		output.append(this.updateKittyUnicodeImages(newLines));
 		const prevViewportBottom = prevViewportTop + height - 1;
 		const moveTargetRow = appendStart ? firstChanged - 1 : firstChanged;
 		if (moveTargetRow > prevViewportBottom) {

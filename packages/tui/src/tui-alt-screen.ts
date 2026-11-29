@@ -8,6 +8,7 @@ import { AltScreenFlashContainer } from "./components/alt-screen-flash.ts";
 import { ScrollView } from "./components/scroll-view.ts";
 import { getKeybindings } from "./keybindings.ts";
 import { isKeyRelease } from "./keys.ts";
+import { type CachedKittyImage, prepareKittyUnicodeUploads } from "./kitty-unicode.ts";
 import {
 	getLayoutBoxesAt,
 	getScrollbarGeometry,
@@ -30,6 +31,7 @@ import {
 	getSixelImageMetadata,
 	type ImageProtocol,
 	isImageLine,
+	iTermSupportsKitty,
 	setCapabilities,
 	type TerminalCapabilities,
 } from "./terminal-image.ts";
@@ -87,12 +89,6 @@ const COPY_ERROR_FLASH_DURATION_MS = 5000;
 // https://github.com/gnachman/iTerm2/blob/7f4ff739721f95d0b93003d8701c4523a7edf261/sources/Settings/iTermPreferences.m#L743
 const TERMINAL_WORD_SELECTION_JOINERS = new Set(["/", "-", "+", "\\", "~", "_", "."]);
 const wordSegmenter = getWordSegmenter();
-
-interface CachedKittyImage {
-	transmissionGeneration: number;
-	transmissionBytes: number;
-	estimatedDecodedBytes: number;
-}
 
 interface SelectionPoint {
 	row: number;
@@ -283,6 +279,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private readonly flashes: AltScreenFlashContainer;
 	private altScreenActive = false;
 	private imageProtocol: ImageProtocol = null;
+	private kittyPlaceholders = false;
+	private terminalFocused = false;
+	private visiblePaneUploadRetries?: Set<number>;
 	private savedCapabilities?: TerminalCapabilities;
 	private readonly uploadedKittyImages = new Map<number, CachedKittyImage>();
 	private selectionAnchor?: SelectionPoint;
@@ -412,13 +411,18 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.altScreenActive = true;
 		const capabilities = getCapabilities();
 		this.imageProtocol = capabilities.images;
+		this.kittyPlaceholders = this.imageProtocol === "kitty" && capabilities.kittyPlaceholders === true;
+		this.terminalFocused = false;
+		this.visiblePaneUploadRetries =
+			this.kittyPlaceholders && capabilities.tmuxPassthrough && !capabilities.tmuxPassthroughAll
+				? new Set()
+				: undefined;
 		this.uploadedKittyImages.clear();
-		if (capabilities.images === "iterm2") {
-			// OSC 1337 iTerm2 placements cannot be cropped on scroll in alternate screen;
-			// iTerm2 natively supports Sixel, which crops cleanly per 6px band.
+		if (capabilities.images === "iterm2" && !process.env.TMUX && !process.env.TERM?.startsWith("tmux")) {
+			// OSC 1337 placements cannot be cropped. Prefer native Kitty graphics when available.
 			this.savedCapabilities = capabilities;
-			setCapabilities({ ...capabilities, images: "sixel" });
-			this.imageProtocol = "sixel";
+			this.imageProtocol = iTermSupportsKitty() ? "kitty" : "sixel";
+			setCapabilities({ ...capabilities, images: this.imageProtocol });
 			this.invalidate();
 		}
 		this.lastDocument = [];
@@ -438,9 +442,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			term.startsWith("screen")
 				? ENABLE_BUTTON_MOTION_MOUSE
 				: ENABLE_ALL_MOTION_MOUSE;
-		this.terminal.write(
-			`${ENTER_ALT_SCREEN}${DISABLE_AUTOWRAP}${this.mouseEnabled ? mouseSequence : ""}\x1b[2J\x1b[H\x1b[?25l`,
-		);
+		const inputModes = this.mouseEnabled ? mouseSequence : this.visiblePaneUploadRetries ? "\x1b[?1004h" : "";
+		this.terminal.write(`${ENTER_ALT_SCREEN}${DISABLE_AUTOWRAP}${inputModes}\x1b[2J\x1b[H\x1b[?25l`);
 	}
 
 	protected override beforeTerminalStop(_options: TuiStopOptions): void {
@@ -450,7 +453,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.flashes.dispose();
 		if (!this.altScreenActive) return;
 		this.terminal.write(
-			`${BEGIN_SYNCHRONIZED_OUTPUT}${this.deleteKittyImages()}${this.mouseEnabled ? DISABLE_MOUSE : ""}${ENABLE_AUTOWRAP}${END_SYNCHRONIZED_OUTPUT}`,
+			`${BEGIN_SYNCHRONIZED_OUTPUT}${this.deleteKittyImages()}${this.disableInputModes()}${ENABLE_AUTOWRAP}${END_SYNCHRONIZED_OUTPUT}`,
 		);
 		this.uploadedKittyImages.clear();
 	}
@@ -458,6 +461,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	protected override afterTerminalStop(options: TuiStopOptions): void {
 		if (!this.altScreenActive) return;
 		this.altScreenActive = false;
+		if (this.savedCapabilities && this.imageProtocol === "kitty") {
+			// The transcript is on the main screen, where iTerm2 inline images follow scrollback.
+			setCapabilities(this.savedCapabilities);
+			this.invalidate();
+		}
 		if (options.preserveScreen) {
 			this.terminal.write(`${BEGIN_SYNCHRONIZED_OUTPUT}${EXIT_ALT_SCREEN}\x1b[?25h${END_SYNCHRONIZED_OUTPUT}`);
 		} else {
@@ -470,6 +478,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				(line) => (isImageLine(line) || visibleWidth(line) <= width ? line : sliceByColumn(line, 0, width, true)),
 			);
 			let buffer = `${BEGIN_SYNCHRONIZED_OUTPUT}${EXIT_ALT_SCREEN}${DISABLE_AUTOWRAP}`;
+			if (this.kittyPlaceholders) buffer += prepareKittyUnicodeUploads(this.lastDocument, new Map(), new Set());
 			const maxSpan = Math.max(1, this.terminal.rows);
 			for (let row = 0; row < this.lastDocument.length; row++) {
 				if (row > 0) buffer += "\r\n";
@@ -515,7 +524,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	protected override getExitRestorePrefix(): string {
 		const prefix = super.getExitRestorePrefix();
 		if (!this.altScreenActive) return prefix;
-		return `${END_SYNCHRONIZED_OUTPUT}${this.mouseEnabled ? DISABLE_MOUSE : ""}${ENABLE_AUTOWRAP}${prefix}`;
+		return `${END_SYNCHRONIZED_OUTPUT}${this.disableInputModes()}${ENABLE_AUTOWRAP}${prefix}`;
+	}
+
+	private disableInputModes(): string {
+		return this.mouseEnabled ? DISABLE_MOUSE : this.visiblePaneUploadRetries ? "\x1b[?1004l" : "";
 	}
 
 	protected override getExitRestoreSuffix(): string {
@@ -524,29 +537,40 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private deleteKittyImages(): string {
+		if (this.kittyPlaceholders) {
+			let deletions = "";
+			for (const image of this.uploadedKittyImages.values()) deletions += image.deletion;
+			return deletions;
+		}
 		return this.imageProtocol === "kitty" ? deleteAllKittyImages() : "";
 	}
 
-	private prepareKittyScreen(screen: string[]): { lines: string[]; evictedImageDeletion: string } {
+	private prepareKittyScreen(screen: string[]): { lines: string[]; commands: string } {
 		const visibleImageIds = new Set<number>();
-		const lines = screen.map((line) => {
-			const placement = getKittyImagePlacement(line);
-			if (!placement) return line;
-			visibleImageIds.add(placement.imageId);
+		let commands = this.kittyPlaceholders
+			? prepareKittyUnicodeUploads(screen, this.uploadedKittyImages, visibleImageIds, this.visiblePaneUploadRetries)
+			: "";
+		const lines = this.kittyPlaceholders
+			? screen
+			: screen.map((line) => {
+					const placement = getKittyImagePlacement(line);
+					if (!placement) return line;
+					visibleImageIds.add(placement.imageId);
 
-			const cachedImage = this.uploadedKittyImages.get(placement.imageId);
-			const nextCachedImage = {
-				transmissionGeneration: placement.transmissionGeneration,
-				transmissionBytes: placement.transmissionBytes,
-				estimatedDecodedBytes: placement.estimatedDecodedBytes,
-			};
-			if (cachedImage) this.uploadedKittyImages.delete(placement.imageId);
-			this.uploadedKittyImages.set(placement.imageId, nextCachedImage);
+					const cachedImage = this.uploadedKittyImages.get(placement.imageId);
+					const nextCachedImage = {
+						transmissionGeneration: placement.transmissionGeneration,
+						transmissionBytes: placement.transmissionBytes,
+						estimatedDecodedBytes: placement.estimatedDecodedBytes,
+						deletion: deleteKittyImage(placement.imageId),
+					};
+					if (cachedImage) this.uploadedKittyImages.delete(placement.imageId);
+					this.uploadedKittyImages.set(placement.imageId, nextCachedImage);
 
-			return cachedImage?.transmissionGeneration === placement.transmissionGeneration
-				? placement.replacementLine
-				: line;
-		});
+					return cachedImage?.transmissionGeneration === placement.transmissionGeneration
+						? placement.replacementLine
+						: line;
+				});
 
 		let cachedOffscreenImageCount = 0;
 		let cachedOffscreenTransmissionBytes = 0;
@@ -558,7 +582,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			cachedOffscreenDecodedBytes += cachedImage.estimatedDecodedBytes;
 		}
 
-		let evictedImageDeletion = "";
 		for (const [imageId, cachedImage] of this.uploadedKittyImages) {
 			if (
 				cachedOffscreenImageCount <= MAX_CACHED_OFFSCREEN_KITTY_IMAGES &&
@@ -568,16 +591,20 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				break;
 			}
 			if (visibleImageIds.has(imageId)) continue;
-			evictedImageDeletion += deleteKittyImage(imageId);
+			commands += cachedImage.deletion;
 			this.uploadedKittyImages.delete(imageId);
+			this.visiblePaneUploadRetries?.delete(imageId);
 			cachedOffscreenImageCount -= 1;
 			cachedOffscreenTransmissionBytes -= cachedImage.transmissionBytes;
 			cachedOffscreenDecodedBytes -= cachedImage.estimatedDecodedBytes;
 		}
-		return { lines, evictedImageDeletion };
+		return { lines, commands };
 	}
 
 	protected override resetRenderState(): void {
+		// After a tmux reattach the new outer terminal may not have the old uploads.
+		if (this.kittyPlaceholders) this.uploadedKittyImages.clear();
+		this.visiblePaneUploadRetries?.clear();
 		this.previousScreen = [];
 		this.selectionScreen = [];
 		this.previousScreenWidth = 0;
@@ -827,6 +854,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private handleViewportInput(data: string): { consume?: boolean } | undefined {
 		if (data === FOCUS_OUT) {
+			this.terminalFocused = false;
 			// Losing focus cancels the active gesture. A selection still being dragged is dropped, repainting only
 			// if it was visible; a completed selection stays.
 			if (this.gesture.kind === "selection") {
@@ -843,6 +871,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			return { consume: true };
 		}
 		if (data === FOCUS_IN) {
+			if (!this.terminalFocused && this.visiblePaneUploadRetries && this.uploadedKittyImages.size) {
+				// tmux does not acknowledge which writes reached the visible pane. Retry each image when next visible.
+				for (const id of this.uploadedKittyImages.keys()) this.visiblePaneUploadRetries.add(id);
+				this.requestViewRender();
+			}
+			this.terminalFocused = true;
 			return { consume: true };
 		}
 
@@ -1892,25 +1926,25 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const redrawImages = fullRedraw || imagesNeedRedraw;
 		const hadUploadedKittyImages = this.uploadedKittyImages.size > 0;
 		const preparedKittyScreen =
-			redrawImages && this.imageProtocol === "kitty"
+			(redrawImages || this.kittyPlaceholders) && this.imageProtocol === "kitty"
 				? this.prepareKittyScreen(screen)
-				: { lines: screen, evictedImageDeletion: "" };
+				: { lines: screen, commands: "" };
 
 		let buffer = BEGIN_SYNCHRONIZED_OUTPUT;
 		if (fullRedraw) {
 			this.fullRedrawCount += 1;
-			if (this.imageProtocol === "kitty" && hadUploadedKittyImages) {
+			if (this.imageProtocol === "kitty" && hadUploadedKittyImages && !this.kittyPlaceholders) {
 				// Kitty frees image data without placements on ED 2, which would break placement-only reuse.
 				// Every row is cleared with EL 2 below, so keep the uploads and skip the screen clear.
 				buffer += deleteAllKittyPlacements();
-			} else {
+			} else if (!this.kittyPlaceholders) {
 				buffer += `${this.deleteKittyImages()}\x1b[2J`;
 			}
 		} else if (imagesNeedRedraw) {
 			if (this.imageProtocol === "iterm2" || this.imageProtocol === "sixel") buffer += "\x1b[2J";
 			else if (this.imageProtocol === "kitty") buffer += deleteAllKittyPlacements();
 		}
-		buffer += preparedKittyScreen.evictedImageDeletion;
+		buffer += preparedKittyScreen.commands;
 
 		// Sixel and some Kitty terminals store images in the cells they cover (tmux, iTerm2, WezTerm, Orca),
 		// so clearing or writing a covered row erases that part of the image. Draw placements after every clear
