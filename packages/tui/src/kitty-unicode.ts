@@ -61,7 +61,8 @@ export function deleteKittyUnicodeImage(imageId: number, tmuxPassthrough: boolea
 
 export function renderKittyUnicodePlaceholderLines(imageId: number, columns: number, rows: number): string[] {
 	const color = `\x1b[38;2;${(imageId >>> 16) & 255};${(imageId >>> 8) & 255};${imageId & 255}m`;
-	const highByte = imageId > 0xffffff ? DIACRITICS[imageId >>> 24] : "";
+	// Always include the third (MSB) diacritic: iTerm2 3.6.7-3.7.2 treats an omitted high byte as -1.
+	const highByte = DIACRITICS[(imageId >>> 24) & 0xff];
 	return Array.from({ length: Math.min(rows, KITTY_PLACEHOLDER_LIMIT) }, (_, row) => {
 		let line = color;
 		for (let col = 0; col < Math.min(columns, KITTY_PLACEHOLDER_LIMIT); col++) {

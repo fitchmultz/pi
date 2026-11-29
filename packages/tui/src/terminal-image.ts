@@ -161,18 +161,33 @@ function iTermVersion(): string | undefined {
 	);
 }
 
-export function iTermSupportsKitty(): boolean {
+function iTermVersionAtLeast(
+	minMajor: number,
+	minMinor: number,
+	minPatch: number,
+	fallbackWhenUnknown: boolean,
+): boolean {
 	const version = iTermVersion();
-	if (!version) return true;
-	const [major, minor, patch] = version.split(".").map((part) => Number.parseInt(part, 10));
-	// iTerm2 introduced Kitty graphics, including Unicode placeholders, in 3.5.6.
-	return major > 3 || (major === 3 && (minor > 5 || (minor === 5 && patch >= 6)));
+	if (!version) return fallbackWhenUnknown;
+	const [major, minor, patch = 0] = version.split(".").map((part) => Number.parseInt(part, 10));
+	if (Number.isNaN(major) || Number.isNaN(minor) || Number.isNaN(patch)) return fallbackWhenUnknown;
+	return major > minMajor || (major === minMajor && (minor > minMinor || (minor === minMinor && patch >= minPatch)));
+}
+
+export function iTermSupportsKitty(): boolean {
+	// iTerm2 introduced direct Kitty graphics in 3.5.6.
+	return iTermVersionAtLeast(3, 5, 6, true);
+}
+
+function iTermSupportsKittyPlaceholders(): boolean {
+	// iTerm2 3.5.6-3.6.6 mis-parsed virtual placeholder image IDs; require 3.6.7+ and a known version.
+	return iTermVersionAtLeast(3, 6, 7, false);
 }
 
 function tmuxOuterSupportsPlaceholders(termProgram: string, term: string): boolean {
 	if (isKittyOrGhostty(termProgram, term)) return true;
 	const iTerm = process.env.ITERM_SESSION_ID || process.env.LC_TERMINAL?.toLowerCase() === "iterm2";
-	return (Boolean(iTerm) || (termProgram === "iterm.app" && iTermVersion() !== undefined)) && iTermSupportsKitty();
+	return (Boolean(iTerm) || termProgram === "iterm.app") && iTermSupportsKittyPlaceholders();
 }
 
 function detectCapabilitiesFromEnvironment(

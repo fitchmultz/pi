@@ -351,9 +351,14 @@ describe("detectCapabilities", () => {
 			{ GHOSTTY_RESOURCES_DIR: "/ghostty" },
 			{ TERM_PROGRAM: "ghostty" },
 			{ TMUX: "socket", TERM: "xterm-ghostty" },
-			{ TERM_PROGRAM: "iterm.app", TERM_PROGRAM_VERSION: "3.5.6" },
+			{ TERM_PROGRAM: "iterm.app", TERM_PROGRAM_VERSION: "3.6.7" },
 			{ LC_TERMINAL: "iTerm2", LC_TERMINAL_VERSION: "3.10.0" },
-			{ ITERM_SESSION_ID: "session", TERM_PROGRAM: "tmux", TERM_PROGRAM_VERSION: "3.4" },
+			{
+				ITERM_SESSION_ID: "session",
+				LC_TERMINAL_VERSION: "3.6.7",
+				TERM_PROGRAM: "tmux",
+				TERM_PROGRAM_VERSION: "3.4",
+			},
 		] satisfies Record<string, string>[]) {
 			const caps = detect(env);
 			assert.deepStrictEqual(caps, {
@@ -368,6 +373,12 @@ describe("detectCapabilities", () => {
 		}
 		assert.equal(detect({ TERM_PROGRAM: "foot" }).images, "sixel");
 		assert.equal(detect({ LC_TERMINAL: "iTerm2", LC_TERMINAL_VERSION: "3.5.5" }).images, "sixel");
+		assert.equal(detect({ LC_TERMINAL: "iTerm2", LC_TERMINAL_VERSION: "3.6.6" }).images, "sixel");
+		assert.equal(detect({ TERM_PROGRAM: "iterm.app", TERM_PROGRAM_VERSION: "3.5.6" }).images, "sixel");
+		assert.equal(
+			detect({ ITERM_SESSION_ID: "session", TERM_PROGRAM: "tmux", TERM_PROGRAM_VERSION: "3.4" }).images,
+			"sixel",
+		);
 		for (const protocol of ["kitty", "iterm2", "sixel", "none", "0"]) {
 			const caps = detect({ KITTY_WINDOW_ID: "1", PI_IMAGE_PROTOCOL: protocol, PI_HYPERLINKS: "1" });
 			assert.equal(caps.images, protocol === "none" || protocol === "0" ? null : protocol);
@@ -646,7 +657,7 @@ describe("Kitty image cursor movement", () => {
 	it("keeps image coordinates in each sliced cell, including the high byte of a 32-bit ID", () => {
 		const cell = "\u{10eeee}";
 		for (const [id, high] of [
-			[0x123456, ""],
+			[0x123456, "\u0305"],
 			[0x02123456, "\u030e"],
 		] as const) {
 			const rows = renderKittyUnicodePlaceholderLines(id, 3, 2);

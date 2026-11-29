@@ -693,7 +693,7 @@ Supported formats: PNG, JPEG, GIF, WebP. Dimensions are parsed from the image he
 
 In fullscreen mode, iTerm2 3.5.6 and newer use Kitty graphics so images can be cropped while scrolling. Older iTerm2 versions use Sixel if an encoder is registered, or a text fallback otherwise. Main-screen mode uses iTerm2 inline images.
 
-Inside tmux on Kitty, Ghostty, or iTerm2 3.5.6 and newer, use `set -g allow-passthrough all` in `tmux.conf` to display images as Kitty Unicode placeholders, including images that arrive in a background window. With `on`, tmux forwards uploads only while the pane is visible. Fullscreen Pi retries uploads when the pane regains focus if tmux sends focus events (`set -g focus-events on`). The cells scroll with the text, and an overlay can cover part of an image without hiding the rest. When passthrough is unavailable, tmux clients with Sixel support continue to use Sixel.
+Inside tmux on Kitty, Ghostty, or iTerm2 3.6.7 and newer, use `set -g allow-passthrough all` in `tmux.conf` to display images as Kitty Unicode placeholders, including images that arrive in a background window. With `on`, tmux forwards uploads only while the pane is visible. Fullscreen Pi retries uploads when the pane regains focus if tmux sends focus events (`set -g focus-events on`). The cells scroll with the text, and an overlay can cover part of an image without hiding the rest. When passthrough is unavailable, tmux clients with Sixel support continue to use Sixel.
 
 ## Autocomplete
 
