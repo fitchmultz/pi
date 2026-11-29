@@ -1,5 +1,3 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import {
 	AltScreenSearchComponent,
 	AltScreenSearchIndex,
@@ -88,7 +86,7 @@ const ALT_WHEEL_SCROLL_MULTIPLIER = 5;
 const MAX_CACHED_OFFSCREEN_KITTY_IMAGES = 16;
 const MAX_CACHED_OFFSCREEN_KITTY_TRANSMISSION_BYTES = 32 * 1024 * 1024;
 const MAX_CACHED_OFFSCREEN_KITTY_DECODED_BYTES = 64 * 1024 * 1024;
-const execFileAsync = promisify(execFile);
+const TMUX_CLIENT_POLL_INTERVAL_MS = 2000;
 const DOUBLE_CLICK_INTERVAL_MS = 500;
 const COPY_ERROR_FLASH_DURATION_MS = 5000;
 // Regular mode delegates double-click selection to the terminal emulator. Fullscreen owns mouse selection,
@@ -212,16 +210,26 @@ interface SearchHighlightRange {
 interface TmuxClientTracking {
 	knownTmuxClients?: Set<string>;
 	pending?: Promise<void>;
+	inFlight?: boolean;
+	timer?: ReturnType<typeof setInterval>;
 }
 
 async function listTmuxClients(): Promise<string> {
+	// Load lazily so tests with partial node:child_process mocks that never exercise tmux keep working.
+	const { execFile } = await import("node:child_process");
 	const pane = process.env.TMUX_PANE;
-	const { stdout } = await execFileAsync(
-		"tmux",
-		["list-clients", ...(pane ? ["-t", pane] : []), "-F", "#{client_name}\t#{client_created}\t#{client_termtype}"],
-		{ timeout: 250 },
-	);
-	return stdout;
+	const args = [
+		"list-clients",
+		...(pane ? ["-t", pane] : []),
+		"-F",
+		"#{client_name}\t#{client_created}\t#{client_termtype}",
+	];
+	return new Promise((resolve, reject) => {
+		execFile("tmux", args, { timeout: 250, encoding: "utf8" }, (err, stdout) => {
+			if (err) reject(err);
+			else resolve(stdout);
+		});
+	});
 }
 
 export interface TuiAltScreenOptions {
@@ -490,6 +498,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	protected override beforeTerminalStop(_options: TuiStopOptions): void {
+		this.stopTmuxClientPoll();
 		this.tmuxClientTracking = undefined;
 		clearTimeout(this.sixelScrollTimer);
 		this.sixelScrollTimer = undefined;
@@ -578,32 +587,63 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private refreshTmuxClients(tracking: TmuxClientTracking): void {
+		tracking.inFlight = true;
 		// A focus event can arrive before the startup query returns. Compare snapshots in order.
-		tracking.pending = (tracking.pending ?? Promise.resolve()).then(async () => {
-			if (this.tmuxClientTracking !== tracking) return;
-			let output: string;
-			try {
-				output = await this.listTmuxClients();
-			} catch {
+		const next = (tracking.pending ?? Promise.resolve())
+			.then(async () => {
+				if (this.tmuxClientTracking !== tracking) return;
+				let output: string;
+				try {
+					output = await this.listTmuxClients();
+				} catch {
+					return;
+				}
+				if (this.tmuxClientTracking !== tracking) return;
+
+				const clients = new Set<string>();
+				for (const line of output.split("\n")) {
+					const [name, created, termtype = ""] = line.split("\t");
+					// PocketMux fills missing images from the binary cache.
+					if (name && created && !/^(?:xterm\.js|pocketmux)/i.test(termtype)) clients.add(`${name}\t${created}`);
+				}
+				const known = tracking.knownTmuxClients;
+				tracking.knownTmuxClients = clients;
+				if (!known) return;
+				for (const client of clients) {
+					if (known.has(client)) continue;
+					this.retryVisiblePaneUploads();
+					break;
+				}
+			})
+			.finally(() => {
+				if (tracking.pending === next) tracking.inFlight = false;
+			});
+		tracking.pending = next;
+	}
+
+	private syncTmuxClientPoll(): void {
+		const tracking = this.tmuxClientTracking;
+		if (!tracking || this.uploadedKittyImages.size === 0) {
+			this.stopTmuxClientPoll();
+			return;
+		}
+		if (tracking.timer) return;
+		// tmux suppresses focus-in when another client already holds pane focus; poll lightly while images exist.
+		tracking.timer = setInterval(() => {
+			if (this.tmuxClientTracking !== tracking) {
+				this.stopTmuxClientPoll();
 				return;
 			}
-			if (this.tmuxClientTracking !== tracking) return;
+			if (!tracking.inFlight) this.refreshTmuxClients(tracking);
+		}, TMUX_CLIENT_POLL_INTERVAL_MS);
+		tracking.timer.unref();
+	}
 
-			const clients = new Set<string>();
-			for (const line of output.split("\n")) {
-				const [name, created, termtype = ""] = line.split("\t");
-				// PocketMux fills missing images from the binary cache.
-				if (name && created && !/^(?:xterm\.js|pocketmux)/i.test(termtype)) clients.add(`${name}\t${created}`);
-			}
-			const known = tracking.knownTmuxClients;
-			tracking.knownTmuxClients = clients;
-			if (!known) return;
-			for (const client of clients) {
-				if (known.has(client)) continue;
-				this.retryVisiblePaneUploads();
-				break;
-			}
-		});
+	private stopTmuxClientPoll(): void {
+		const tracking = this.tmuxClientTracking;
+		if (!tracking?.timer) return;
+		clearInterval(tracking.timer);
+		tracking.timer = undefined;
 	}
 
 	private retryVisiblePaneUploads(): void {
@@ -680,6 +720,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			cachedOffscreenTransmissionBytes -= cachedImage.transmissionBytes;
 			cachedOffscreenDecodedBytes -= cachedImage.estimatedDecodedBytes;
 		}
+		this.syncTmuxClientPoll();
 		return { lines, commands };
 	}
 
@@ -687,6 +728,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		// After a tmux reattach the new outer terminal may not have the old uploads.
 		if (this.kittyPlaceholders) this.uploadedKittyImages.clear();
 		this.visiblePaneUploadRetries?.clear();
+		this.syncTmuxClientPoll();
 		this.previousScreen = [];
 		this.selectionScreen = [];
 		this.previousScreenWidth = 0;

@@ -1684,6 +1684,71 @@ describe("TuiAltScreen", () => {
 		assert.ok(terminal.writesFrom().includes("\x1b[?1004l"));
 	});
 
+	it("polls for newly attached native clients while pane focus never leaves under allow-passthrough all", async (t) => {
+		setCapabilities({
+			images: "kitty",
+			kittyPlaceholders: true,
+			tmuxPassthrough: true,
+			tmuxPassthroughAll: true,
+			trueColor: true,
+			hyperlinks: true,
+		});
+		t.after(resetCapabilitiesCache);
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		const pocketmuxClient = "/dev/ttys002\t100\txterm.js(6.0.0)";
+		const nativeClient = "/dev/ttys009\t200\tiTerm2 3.7.9";
+		let clients = pocketmuxClient;
+		let queries = 0;
+		const terminal = new RecordingTerminal(20, 3);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			listTmuxClients: async () => {
+				queries++;
+				return clients;
+			},
+		});
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.equal(queries, 1, "seed known clients on start");
+			// No images yet -> timer should not poll.
+			t.mock.timers.tick(6000);
+			await Promise.resolve();
+			assert.equal(queries, 1, "does not poll when no Kitty images are uploaded");
+
+			// Pane becomes focused via PocketMux and renders an image.
+			terminal.sendInput("\x1b[I");
+			tui.addChild(
+				new Image("AAAA", "image/png", { fallbackColor: String }, { imageId: 92 }, { widthPx: 9, heightPx: 18 }),
+			);
+			tui.requestRender();
+			await terminal.waitForRender();
+			assert.ok(terminal.writesFrom().includes("i=92;AAAA"));
+
+			// A native iTerm2 client attaches while PocketMux still keeps the pane focused (no FOCUS_OUT/FOCUS_IN).
+			clients = `${pocketmuxClient}\n${nativeClient}`;
+			const from = terminal.events.length;
+			t.mock.timers.tick(2000);
+			await terminal.waitForRender();
+			assert.equal(terminal.writesFrom(from).split("i=92;AAAA").length - 1, 1);
+
+			// Subsequent ticks with the same clients do not re-upload.
+			const stableFrom = terminal.events.length;
+			const stableQueries = queries;
+			t.mock.timers.tick(2000);
+			await Promise.resolve();
+			await Promise.resolve();
+			assert.equal(queries, stableQueries + 1);
+			assert.equal(terminal.writesFrom(stableFrom).includes("i=92;AAAA"), false);
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+		const queriesAfterStop = queries;
+		t.mock.timers.tick(6000);
+		await Promise.resolve();
+		assert.equal(queries, queriesAfterStop, "stops polling after stop()");
+	});
+
 	it("evicts offscreen placeholder images through tmux and uploads them again on reentry", async (t) => {
 		setCapabilities({
 			images: "kitty",

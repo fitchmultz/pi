@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added private asynchronous `.kimg` (`PMKI`) caching of Kitty Unicode placeholder PNGs and virtual grid dimensions under `$XDG_CACHE_HOME/pi/kitty-images/` (bounded to 24 hours, 128 files, and 128 MiB) for late-attaching clients such as PocketMux, plus PocketMux Kitty placeholder detection (`POCKETMUX=1` / `TERM_PROGRAM=PocketMux`).
 - Added asynchronous Kitty PNG and Sixel encoder hooks. `Image` reserves its display height while a shared encoding job runs and reuses completed results across renders.
 - Added `stripSelectionMetadata()` for components that render a `Text` or `Markdown` inside a fullscreen frame without retaining the instance. It preserves terminal styling.
 - Added Kitty Unicode placeholder images in tmux on Kitty, Ghostty, and iTerm2 3.6.7+ when `allow-passthrough` is enabled. Use `all` to forward uploads from background windows. Direct iTerm2 3.5.6+ now uses native Kitty graphics in fullscreen mode.
@@ -11,6 +12,7 @@
 
 ### Changed
 
+- Fullscreen Kitty placeholder upload retries under tmux `allow-passthrough all` now track attached native tmux clients via `tmux list-clients` (on focus-in and a 2-second poll while placeholder images exist) and retry only when a new native client attaches, avoiding duplicate uploads on Cmd+Tab or web client switches.
 - Automatically open slash-command argument completions when accepting a slash command name via Tab or click, or when typing a space in slash-command context, if the command provides `getArgumentCompletions()`.
 - Added scroll-up and scroll-to-start hydration hooks on `ScrollView` and `TuiAltScreen` (`prependScrollViewContent`, `onHydrateOlderContent`, `onEnsureFullContent`), preserving scroll anchoring, text-selection row indices, prompt navigation, and search across lazily prepended scrollback chunks.
 - Decode only header prefixes when reading PNG, GIF, WebP, and common JPEG dimensions, and bound the shared Kitty `pngCache` to 16M characters in addition to its 32-entry limit so multi-megabyte screenshots do not allocate full temporary buffers on dimension checks or stay pinned globally.
