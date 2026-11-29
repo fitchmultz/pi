@@ -84,6 +84,8 @@ export { type FuzzyMatch, fuzzyFilter, fuzzyMatch } from "./fuzzy.ts";
 export {
 	type AsyncImageTranscoder,
 	type AsyncSixelImageEncoder,
+	hasImageTranscoder,
+	hasSixelEncoder,
 	onAsyncImageReady,
 	setAsyncImageTranscoder,
 	setAsyncSixelEncoder,

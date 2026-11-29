@@ -1,4 +1,10 @@
-import { getCapabilities, setAsyncImageTranscoder, setAsyncSixelEncoder } from "@earendil-works/pi-tui";
+import {
+	getCapabilities,
+	hasImageTranscoder,
+	hasSixelEncoder,
+	setAsyncImageTranscoder,
+	setAsyncSixelEncoder,
+} from "@earendil-works/pi-tui";
 import { convertImageBytesToPngInWorker, encodeDisplayImageInWorker } from "./image-resize.ts";
 
 export { loadPngTranscoder, loadSixelEncoder } from "./display-image-codecs.ts";
@@ -32,20 +38,15 @@ export async function convertToPng(
 	};
 }
 
-let pngRegistered = false;
-let sixelRegistered = false;
-
 /** Register lazy worker-backed codecs without loading Photon or Sixel on the render thread. */
 export function ensureImageEncoders(onRegistered: () => void, mimeType?: string): void {
 	const protocol = getCapabilities().images;
-	if (protocol === "sixel" && !sixelRegistered) {
+	if (protocol === "sixel" && !hasSixelEncoder()) {
 		setAsyncSixelEncoder((request) => encodeDisplayImageInWorker({ op: "encode-sixel", ...request }));
-		sixelRegistered = true;
-	} else if (protocol === "kitty" && mimeType !== "image/png" && !pngRegistered) {
+	} else if (protocol === "kitty" && mimeType !== "image/png" && !hasImageTranscoder()) {
 		setAsyncImageTranscoder((base64Data, type) =>
 			encodeDisplayImageInWorker({ op: "convert-png", base64Data, mimeType: type }),
 		);
-		pngRegistered = true;
 	} else {
 		return;
 	}

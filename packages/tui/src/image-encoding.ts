@@ -102,3 +102,11 @@ export function setAsyncSixelEncoder(encoder: AsyncSixelImageEncoder | undefined
 	sixelEncoding.async = encoder;
 	sixelEncoding.reset();
 }
+
+export function hasImageTranscoder(): boolean {
+	return Boolean(pngEncoding.sync || pngEncoding.async);
+}
+
+export function hasSixelEncoder(): boolean {
+	return Boolean(sixelEncoding.sync || sixelEncoding.async);
+}
