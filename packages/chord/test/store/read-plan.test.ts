@@ -642,13 +642,16 @@ describe("a plan's statement texts (hot-path review)", () => {
 		};
 		const measureCpuUs = ({ plan, last }: ReturnType<typeof setup>): number => {
 			const started = process.cpuUsage();
-			for (let call = 0; call < 20_000; call++) plan.probe({ limit: 1 }, last, [1, 1, 1]);
+			for (let call = 0; call < 100_000; call++) plan.probe({ limit: 1 }, last, [1, 1, 1]);
 			const used = process.cpuUsage(started);
 			return used.user + used.system;
 		};
 		expect(triples).toHaveLength(4_960);
 		const fewPlan = setup(triples.slice(0, 4));
 		const manyPlan = setup(triples);
+		// Warm up V8 ICs and keep each sample well above Linux getrusage's 4 ms tick granularity.
+		measureCpuUs(fewPlan);
+		measureCpuUs(manyPlan);
 		// Interleave rounds and measure process CPU time so OS preemption from parallel vitest workers cannot skew the ratio.
 		let few = Number.POSITIVE_INFINITY;
 		let many = Number.POSITIVE_INFINITY;
