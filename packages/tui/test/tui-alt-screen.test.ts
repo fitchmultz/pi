@@ -1700,6 +1700,105 @@ describe("TuiAltScreen", () => {
 		assert.ok(!terminal.writesFrom(from).includes("a=d"), "scrollback images must survive main-screen exit");
 	});
 
+	for (const protocol of ["kitty", "sixel"] as const) {
+		it(`preserves ${protocol} pixels when only side text changes and repaints intersecting cells`, (t) => {
+			setCapabilities({ images: protocol, trueColor: true, hyperlinks: false });
+			t.after(resetCapabilitiesCache);
+			const terminal = new RecordingTerminal(20, 4);
+			const tui = new TuiAltScreen(terminal, false, undefined, { sixelScrollSettleMs: 0 });
+			const anchor =
+				protocol === "kitty"
+					? encodeKitty("AAAA", { columns: 2, rows: 2, imageId: 1244, moveCursor: false })
+					: '\x1bP0;1q"1;1;18;36#0~~~\x1b\\';
+			let covered = "    │";
+			tui.setLayoutRoot({ render: () => [` ${anchor}`, covered, "", ""], invalidate() {} });
+			tui.start();
+			t.after(() => tui.stop({ preserveScreen: true }));
+			tui.renderNow();
+			let from = terminal.events.length;
+			covered = "    ┃";
+			tui.renderNow();
+			const side = terminal.writesFrom(from);
+			assert.ok(side.includes("┃"));
+			assert.ok(!side.includes("\x1b_G") && !side.includes("\x1bP"));
+			assert.ok(!side.includes("\x1b[2K"), "whole-line erase would destroy the pixels");
+			from = terminal.events.length;
+			covered = " x  ┃";
+			tui.renderNow();
+			const overlap = terminal.writesFrom(from);
+			assert.ok(overlap.includes(protocol === "kitty" ? "\x1b_G" : "\x1bP"));
+			assert.ok(!overlap.includes("\x1b[2J"));
+		});
+	}
+
+	it("repaints Sixel when the pixels change at the same anchor and size", (t) => {
+		setCapabilities({ images: "sixel", trueColor: true, hyperlinks: false });
+		t.after(resetCapabilitiesCache);
+		const terminal = new RecordingTerminal(20, 3);
+		const tui = new TuiAltScreen(terminal);
+		let pixels = "AAA";
+		tui.setLayoutRoot({ render: () => [`\x1bP0;1q"1;1;18;36#0${pixels}\x1b\\`, "", ""], invalidate() {} });
+		tui.start();
+		t.after(() => tui.stop({ preserveScreen: true }));
+		tui.renderNow();
+		const from = terminal.events.length;
+		pixels = "BBB";
+		tui.renderNow();
+		const writes = terminal.writesFrom(from);
+		assert.ok(writes.includes("#0BBB\x1b\\"));
+		assert.ok(!writes.includes("\x1b[2J"));
+	});
+
+	it("deletes Kitty placements without ED 2 when an inline iTerm2 row changes on a Kitty screen", (t) => {
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false });
+		t.after(resetCapabilitiesCache);
+		const terminal = new RecordingTerminal(20, 4);
+		const tui = new TuiAltScreen(terminal);
+		const kitty = encodeKitty("AAAA", { columns: 2, rows: 1, imageId: 1245, moveCursor: false });
+		let inlineRow = "\x1b]1337;File=inline=1:AAAA\x07";
+		tui.setLayoutRoot({ render: () => [kitty, inlineRow, "", ""], invalidate() {} });
+		tui.start();
+		t.after(() => tui.stop({ preserveScreen: true }));
+		tui.renderNow();
+		const from = terminal.events.length;
+		inlineRow = "cleared";
+		tui.renderNow();
+		const writes = terminal.writesFrom(from);
+		assert.ok(writes.includes("\x1b_Ga=d,d=a,q=2\x1b\\"), "must clear Kitty placements");
+		assert.ok(!writes.includes("\x1b[2J"), "ED 2 would free uploaded Kitty image data");
+	});
+
+	it("suppresses Sixel while scrolling, then paints the settled viewport once", async (t) => {
+		setCapabilities({ images: "sixel", trueColor: true, hyperlinks: false });
+		t.after(resetCapabilitiesCache);
+		const terminal = new RecordingTerminal(20, 3);
+		const tui = new TuiAltScreen(terminal, false, undefined, { sixelScrollSettleMs: 100 });
+		const anchor = '\x1bP0;1q"1;1;18;18#0~~~\x1b\\';
+		tui.addChild({ render: () => ["before", anchor, "gap", anchor, "tail", "end"], invalidate() {} });
+		tui.start();
+		t.after(() => tui.stop({ preserveScreen: true }));
+		tui.renderNow();
+		assert.ok(terminal.writesFrom().includes(anchor));
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		let from = terminal.events.length;
+		tui.scrollToTop();
+		tui.renderNow();
+		assert.ok(terminal.writesFrom(from).includes("[Image]"));
+		t.mock.timers.tick(60);
+		tui.scrollBy(1);
+		tui.renderNow();
+		t.mock.timers.tick(99);
+		assert.ok(!terminal.writesFrom(from).includes("\x1bP"));
+		from = terminal.events.length;
+		t.mock.timers.tick(1);
+		await new Promise<void>((resolve) => process.nextTick(resolve));
+		t.mock.timers.tick(16);
+		assert.equal(terminal.writesFrom(from).split(anchor).length - 1, 2, "one placement per visible image");
+		from = terminal.events.length;
+		tui.renderNow();
+		assert.ok(!terminal.writesFrom(from).includes("\x1bP"));
+	});
+
 	it("redraws Kitty images after writes to covered rows", async () => {
 		// Regression test for #10319: in WezTerm, a scrollbar update below an unchanged image anchor erased its cells.
 		let tui: TuiAltScreen | undefined;

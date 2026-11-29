@@ -50,6 +50,7 @@
 
 ### Changed
 
+- Interactive Kitty PNG conversion and Sixel encoding share a background worker across concurrent requests and terminate it once the burst drains to release Photon's WASM memory.
 - The fork installer (`scripts/install-fork.mjs`) now caches rebuilt Termux TypeScript compiler binaries under `<cache-dir>/termux-compiler/<key>/tsc` (default `~/.cache/pi-fork/termux-compiler/<key>/tsc`), keyed by the pinned source commit, Go version, target OS/CPU, and build steps. Subsequent Termux updates copy and version-check the cached binary instead of downloading and recompiling TypeScript from source, and older cached compiler entries are cleaned up after each rebuild. See [Install the fork](docs/termux.md#install-the-fork).
 - `pi list` now reports installed git and npm package directories on disk that are not referenced in settings, `pi update --extensions` and `pi update --all` end with a one-line pointer to `pi list` when unlisted package directories exist (without auto-deleting them), and `pi remove <source>` now succeeds cleanly when removing an unlisted package directory instead of deleting it and exiting non-zero with `No matching package found`. See [Pi Packages](docs/packages.md#install-and-manage-packages).
 - Spawned CLI workers now inherit Node's V8 compile cache via `NODE_COMPILE_CACHE` (unless already configured or disabled with `NODE_DISABLE_COMPILE_CACHE`), and the bundled `dist/bundle/cli-worker.js` enables compile caching before loading `dist/bundle/cli-runtime.js`.

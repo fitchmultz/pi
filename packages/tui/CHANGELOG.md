@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added asynchronous Kitty PNG and Sixel encoder hooks. `Image` reserves its display height while a shared encoding job runs and reuses completed results across renders.
 - Added `stripSelectionMetadata()` for components that render a `Text` or `Markdown` inside a fullscreen frame without retaining the instance. It preserves terminal styling.
 - Added Kitty Unicode placeholder images in tmux on Kitty, Ghostty, and iTerm2 3.6.7+ when `allow-passthrough` is enabled. Use `all` to forward uploads from background windows. Direct iTerm2 3.5.6+ now uses native Kitty graphics in fullscreen mode.
 - Added OSC 8 `file://` links for absolute and `~/` paths in Markdown text and inline code, plus OSC 8 links for URLs in inline code, so wrapped paths stay clickable
@@ -19,6 +20,7 @@
 
 ### Fixed
 
+- Fullscreen scrolling defers Sixel output until scrolling stops. Updating text outside a Kitty or Sixel image no longer clears and redraws its pixels.
 - Fixed fullscreen source-aware Markdown selection falling back to raw terminal cells when a `Markdown` `transform` (such as display-only styling, icons, or status pills) modifies the rendered text.
 - Fixed `Text` and `Markdown` returning private selection annotations from `render()` to callers outside a fullscreen frame, such as tests, HTML export and `TuiMainScreen`. They now add annotations only while `TuiAltScreen` renders a frame, so other callers get plain lines without calling `stripSelectionMetadata()`.
 - Fixed inline math stripping dollar signs, braces and shell operators from quoted shell arguments.

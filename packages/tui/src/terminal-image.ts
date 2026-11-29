@@ -2,8 +2,11 @@ import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
+import { LRUCache } from "lru-cache";
+import semver from "semver";
 import type { TerminalColorMode } from "./colors.ts";
 import { parseExifOrientation, parseWebpExifOrientation } from "./exif-orientation.ts";
+import { MAX_ENCODED_IMAGE_ENTRIES, sixelEncoding } from "./image-encoding.ts";
 import { deleteKittyUnicodeImage, encodeKittyChunks } from "./kitty-unicode.ts";
 import { visibleWidth } from "./utils.ts";
 
@@ -73,7 +76,6 @@ export type TmuxCapabilityProbe = () => boolean | TmuxCapabilities;
 
 let cachedCapabilities: TerminalCapabilities | null = null;
 let capabilityOverrides: Partial<TerminalCapabilities> = {};
-let sixelEncoder: SixelImageEncoder | undefined;
 
 // Default cell dimensions - updated by TUI when terminal responds to query
 let cellDimensions: CellDimensions = { widthPx: 9, heightPx: 18 };
@@ -91,7 +93,8 @@ export function setCellDimensions(dims: CellDimensions): void {
  * Without one, Sixel-capable terminals render text fallbacks.
  */
 export function setSixelEncoder(encoder: SixelImageEncoder | undefined): void {
-	sixelEncoder = encoder;
+	sixelEncoding.sync = encoder;
+	sixelEncoding.reset();
 }
 
 /**
@@ -161,27 +164,20 @@ function iTermVersion(): string | undefined {
 	);
 }
 
-function iTermVersionAtLeast(
-	minMajor: number,
-	minMinor: number,
-	minPatch: number,
-	fallbackWhenUnknown: boolean,
-): boolean {
+function iTermVersionAtLeast(minVersion: string, fallbackWhenUnknown: boolean): boolean {
 	const version = iTermVersion();
-	if (!version) return fallbackWhenUnknown;
-	const [major, minor, patch = 0] = version.split(".").map((part) => Number.parseInt(part, 10));
-	if (Number.isNaN(major) || Number.isNaN(minor) || Number.isNaN(patch)) return fallbackWhenUnknown;
-	return major > minMajor || (major === minMajor && (minor > minMinor || (minor === minMinor && patch >= minPatch)));
+	const parsed = version ? semver.coerce(version) : null;
+	return parsed ? semver.gte(parsed, minVersion) : fallbackWhenUnknown;
 }
 
 export function iTermSupportsKitty(): boolean {
 	// iTerm2 introduced direct Kitty graphics in 3.5.6.
-	return iTermVersionAtLeast(3, 5, 6, true);
+	return iTermVersionAtLeast("3.5.6", true);
 }
 
 function iTermSupportsKittyPlaceholders(): boolean {
 	// iTerm2 3.5.6-3.6.6 mis-parsed virtual placeholder image IDs; require 3.6.7+ and a known version.
-	return iTermVersionAtLeast(3, 6, 7, false);
+	return iTermVersionAtLeast("3.6.7", false);
 }
 
 function tmuxOuterSupportsPlaceholders(termProgram: string, term: string): boolean {
@@ -492,6 +488,17 @@ export function getImageLineExtent(line: string): ImageLineExtent | undefined {
 	};
 }
 
+/** Return the complete top-anchored image command, including all chunks of a Kitty upload. */
+export function getCellImageSequence(line: string): string | undefined {
+	const start = line.indexOf(KITTY_PREFIX);
+	if (start !== -1) {
+		const end = line.indexOf("\x1b\\", line.lastIndexOf(KITTY_PREFIX));
+		return end === -1 ? undefined : line.slice(start, end + 2);
+	}
+	const span = findSixelSequence(line);
+	return span && line.slice(span.start, span.end);
+}
+
 /** Remove Kitty, iTerm2, and Sixel image sequences, including iTerm2's cursor-up prefix, keeping the text. */
 export function stripImageSequences(line: string): string {
 	let stripped = line.replace(/\x1b_G[^\x1b]*\x1b\\/g, "").replace(/(?:\x1b\[\d+A)?\x1b\]1337;File=[^\x07]*\x07/g, "");
@@ -608,8 +615,9 @@ export interface SixelImageMetadata extends ImageCellSize {
 }
 
 interface ParsedSixelBands {
+	measured?: ImageDimensions;
 	prefix: string;
-	rasterPrefix: string;
+	rasterPrefix?: string;
 	paletteHeader: string;
 	bands: string[];
 	bandStartColors: Array<number | undefined>;
@@ -676,8 +684,9 @@ function ensureSixelRasterAttributes(sequence: string, widthPx: number, heightPx
 }
 
 function measureSixelBandDimensions(sequence: string): { widthPx: number; heightPx: number } | undefined {
-	const parsed = parseSixelBands(sequence, 1);
+	const parsed = parseSixelBands(sequence);
 	if (!parsed || parsed.bands.length === 0) return undefined;
+	if (parsed.measured) return parsed.measured;
 	let maxCols = 0;
 	for (const band of parsed.bands) {
 		for (const pass of band.split("$")) {
@@ -718,7 +727,8 @@ function measureSixelBandDimensions(sequence: string): { widthPx: number; height
 			if (cols > maxCols) maxCols = cols;
 		}
 	}
-	return { widthPx: Math.max(1, maxCols), heightPx: parsed.bands.length * 6 };
+	parsed.measured = { widthPx: Math.max(1, maxCols), heightPx: parsed.bands.length * 6 };
+	return parsed.measured;
 }
 
 export function getSixelImageMetadata(line: string): SixelImageMetadata | undefined {
@@ -738,13 +748,18 @@ export function getSixelImageMetadata(line: string): SixelImageMetadata | undefi
 	};
 }
 
-function parseSixelBands(sequence: string, fallbackWidthPx: number): ParsedSixelBands | undefined {
+// One parsed-band slot per cached encoded Sixel image.
+const sixelBandsCache = new LRUCache<string, ParsedSixelBands>({ max: MAX_ENCODED_IMAGE_ENTRIES });
+
+function parseSixelBands(sequence: string): ParsedSixelBands | undefined {
+	const cached = sixelBandsCache.get(sequence);
+	if (cached) return cached;
 	const span = findSixelSequence(sequence);
 	if (!span) return undefined;
 	const prefix = sequence.slice(span.start, span.bodyStart);
 	const body = sequence.slice(span.bodyStart, span.bodyEnd);
 	let offset = 0;
-	let rasterPrefix = `"1;1;${fallbackWidthPx};`;
+	let rasterPrefix: string | undefined;
 	const rasterMatch = /^"(\d+);(\d+);(\d+);(\d+)/.exec(body);
 	if (rasterMatch) {
 		rasterPrefix = `"${rasterMatch[1]};${rasterMatch[2]};${rasterMatch[3]};`;
@@ -772,7 +787,9 @@ function parseSixelBands(sequence: string, fallbackWidthPx: number): ParsedSixel
 			match = colorSelector.exec(bands[i]!);
 		}
 	}
-	return { prefix, rasterPrefix, paletteHeader, bands, bandStartColors };
+	const parsed = { prefix, rasterPrefix, paletteHeader, bands, bandStartColors };
+	sixelBandsCache.set(sequence, parsed);
+	return parsed;
 }
 
 /** Crop a Sixel image line vertically by slicing its 6-pixel bands in O(bands) time. */
@@ -783,7 +800,7 @@ export function cropSixelImageLine(line: string, hiddenRows: number, visibleRows
 	const croppedRows = Math.min(visibleRows, metadata.rows - hiddenRows);
 	if (hiddenRows === 0 && croppedRows === metadata.rows) return line;
 	const sequence = line.slice(span.start, span.end);
-	const parsed = parseSixelBands(sequence, metadata.widthPx);
+	const parsed = parseSixelBands(sequence);
 	if (!parsed || parsed.bands.length === 0) return line;
 
 	const totalBands = parsed.bands.length;
@@ -796,7 +813,7 @@ export function cropSixelImageLine(line: string, hiddenRows: number, visibleRows
 	const firstBand = parsed.bands[startBand] ?? "";
 	const inheritedColor = startBand > 0 ? parsed.bandStartColors[startBand] : undefined;
 	const colorPrefix = inheritedColor !== undefined && !firstBand.startsWith("#") ? `#${inheritedColor}` : "";
-	const croppedSequence = `${parsed.prefix}${parsed.rasterPrefix}${croppedHeightPx}${parsed.paletteHeader}${colorPrefix}${parsed.bands.slice(startBand, endBand).join("-")}\x1b\\`;
+	const croppedSequence = `${parsed.prefix}${parsed.rasterPrefix ?? `"1;1;${metadata.widthPx};`}${croppedHeightPx}${parsed.paletteHeader}${colorPrefix}${parsed.bands.slice(startBand, endBand).join("-")}\x1b\\`;
 	return `${line.slice(0, span.start)}${croppedSequence}${line.slice(span.end)}`;
 }
 
@@ -1224,28 +1241,38 @@ export function renderImage(
 		return { sequence, columns: size.columns, rows: size.rows };
 	}
 
-	if (caps.images === "sixel") {
-		if (!sixelEncoder) return null;
-		const boxWidthPx = size.columns * cellDims.widthPx;
-		const boxHeightPx = size.rows * cellDims.heightPx;
-		const srcW = Math.max(1, imageDimensions.widthPx);
-		const srcH = Math.max(1, imageDimensions.heightPx);
-		const scale = Math.min(boxWidthPx / srcW, boxHeightPx / srcH);
-		const targetWidthPx = Math.max(1, Math.min(boxWidthPx, Math.round(srcW * scale)));
-		const targetHeightPx = Math.max(1, Math.min(boxHeightPx, Math.round(srcH * scale)));
-		const rawSequence = sixelEncoder({
-			base64Data,
-			mimeType: options.mimeType ?? "image/png",
-			widthPx: targetWidthPx,
-			heightPx: targetHeightPx,
-		});
-		if (!rawSequence) return null;
-		const sequence = ensureSixelRasterAttributes(rawSequence, targetWidthPx, targetHeightPx);
-		maxSixelImageRows = Math.max(maxSixelImageRows, size.rows);
-		return { sequence, columns: size.columns, rows: size.rows };
+	if (caps.images === "sixel" && sixelEncoding.sync) {
+		return renderSixelImage(base64Data, options.mimeType ?? "image/png", imageDimensions, size, sixelEncoding.sync);
 	}
 
 	return null;
+}
+
+export function renderSixelImage(
+	base64Data: string,
+	mimeType: string,
+	imageDimensions: ImageDimensions,
+	size: ImageCellSize,
+	encoder: SixelImageEncoder,
+): { sequence: string; columns: number; rows: number } | null {
+	const cellDims = getCellDimensions();
+	const boxWidthPx = size.columns * cellDims.widthPx;
+	const boxHeightPx = size.rows * cellDims.heightPx;
+	const srcW = Math.max(1, imageDimensions.widthPx);
+	const srcH = Math.max(1, imageDimensions.heightPx);
+	const scale = Math.min(boxWidthPx / srcW, boxHeightPx / srcH);
+	const targetWidthPx = Math.max(1, Math.min(boxWidthPx, Math.round(srcW * scale)));
+	const targetHeightPx = Math.max(1, Math.min(boxHeightPx, Math.round(srcH * scale)));
+	const rawSequence = encoder({
+		base64Data,
+		mimeType,
+		widthPx: targetWidthPx,
+		heightPx: targetHeightPx,
+	});
+	if (!rawSequence) return null;
+	const sequence = ensureSixelRasterAttributes(rawSequence, targetWidthPx, targetHeightPx);
+	maxSixelImageRows = Math.max(maxSixelImageRows, size.rows);
+	return { sequence, columns: size.columns, rows: size.rows };
 }
 
 /** Longest URL that {@link hyperlink} wraps in an OSC 8 sequence. Real links are far shorter. */

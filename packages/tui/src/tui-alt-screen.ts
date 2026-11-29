@@ -26,13 +26,17 @@ import {
 	deleteAllKittyPlacements,
 	deleteKittyImage,
 	getCapabilities,
-	getImagePlacementRows,
+	getCellImageSequence,
+	getImageLineExtent,
 	getKittyImagePlacement,
 	getSixelImageMetadata,
+	type ImageLineExtent,
 	type ImageProtocol,
 	isImageLine,
+	isSixelImageLine,
 	iTermSupportsKitty,
 	setCapabilities,
+	stripImageSequences,
 	type TerminalCapabilities,
 } from "./terminal-image.ts";
 import {
@@ -208,6 +212,8 @@ export interface TuiAltScreenOptions {
 	 * spins on terminals that send one event per notch. Alt+wheel moves five times as far.
 	 */
 	wheelScrollLines?: WheelScrollLines;
+	/** Wait this long after scrolling before painting Sixel pixels (default: 100 ms; 0 paints immediately). */
+	sixelScrollSettleMs?: number;
 	/** Capture mouse events for viewport scrolling and application-owned text selection. */
 	mouse?: boolean;
 	/** Style a non-current transcript search match. */
@@ -263,6 +269,17 @@ function terminalPastesOnRightClick(): boolean {
 	return termProgram !== undefined && RIGHT_CLICK_PASTING_TERMINALS.has(termProgram);
 }
 
+// Missing text cells and explicit unstyled spaces have the same screen contents.
+function imageCellSlice(line: string, start: number, columns: number): string {
+	const text = line.replace(/\x1b\[0m\x1b\]8;;\x07$/, "");
+	return sliceByColumn(text + " ".repeat(start + columns), start, columns, true);
+}
+
+function paintColumns(line: string, row: number, start: number, end: number): string {
+	const slice = sliceByColumn(isImageLine(line) ? stripImageSequences(line) : line, start, end - start, true);
+	return `\x1b[${row + 1};${start + 1}H${slice}\x1b[0m\x1b]8;;\x07${" ".repeat(Math.max(0, end - start - visibleWidth(slice)))}`;
+}
+
 /** Alternate-screen TUI with a scrollable, application-owned viewport. */
 export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	readonly mode = "fullscreen" as const;
@@ -279,6 +296,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private readonly flashes: AltScreenFlashContainer;
 	private altScreenActive = false;
 	private imageProtocol: ImageProtocol = null;
+	private readonly sixelScrollSettleMs: number;
+	private sixelScrollTimer?: NodeJS.Timeout;
 	private kittyPlaceholders = false;
 	private terminalFocused = false;
 	private visiblePaneUploadRetries?: Set<number>;
@@ -327,6 +346,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		};
 		this.implicitScrollView = new ScrollView(this.implicitDocument, { follow: "end", primary: true });
 		this.flashes = new AltScreenFlashContainer(() => this.requestRender());
+		// 100 ms matches Nielsen's perceptual immediacy threshold and outlasts typical 16–67 ms scroll bursts.
+		this.sixelScrollSettleMs = options.sixelScrollSettleMs ?? 100;
 		this.wheelScroll = new WheelScrollAccelerator(options.wheelScrollLines ?? 1);
 		this.mouseEnabled = options.mouse ?? true;
 		this.searchMatchStyle = options.searchMatchStyle ?? ((text) => `\x1b[4m${text}\x1b[24m`);
@@ -447,6 +468,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	protected override beforeTerminalStop(_options: TuiStopOptions): void {
+		clearTimeout(this.sixelScrollTimer);
+		this.sixelScrollTimer = undefined;
 		this.closeSearch();
 		this.endGesture();
 		this.stopScrollbarHover();
@@ -656,19 +679,37 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		});
 	}
 
+	private deferSixelWhileScrolling(): void {
+		if (this.imageProtocol !== "sixel" || this.sixelScrollSettleMs <= 0) return;
+		if (this.sixelScrollTimer) {
+			this.sixelScrollTimer.refresh();
+			return;
+		}
+		this.sixelScrollTimer = setTimeout(() => {
+			this.sixelScrollTimer = undefined;
+			this.requestViewRender();
+		}, this.sixelScrollSettleMs).unref();
+	}
+
 	scrollBy(lines: number): void {
-		this.getPrimaryScrollView().scrollBy(lines);
+		if (this.getPrimaryScrollView().scrollBy(lines) !== lines) this.deferSixelWhileScrolling();
 		this.requestViewRender();
 	}
 
 	scrollToTop(): void {
 		this.onEnsureFullContent?.();
-		this.getPrimaryScrollView().scrollToStart();
+		const view = this.getPrimaryScrollView();
+		const before = view.scrollTop;
+		view.scrollToStart();
+		if (view.scrollTop !== before) this.deferSixelWhileScrolling();
 		this.requestViewRender();
 	}
 
 	scrollToBottom(): void {
-		this.getPrimaryScrollView().scrollToEnd();
+		const view = this.getPrimaryScrollView();
+		const before = view.scrollTop;
+		view.scrollToEnd();
+		if (view.scrollTop !== before) this.deferSixelWhileScrolling();
 		this.requestViewRender();
 	}
 
@@ -682,6 +723,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		while (true) {
 			for (let row = searchFrom; row >= 0 && row < lines.length; row += direction) {
 				if (!OSC133_PROMPT_START.test(lines[row] ?? "")) continue;
+				if (row !== scrollView.scrollTop) this.deferSixelWhileScrolling();
 				scrollView.scrollTo(row);
 				this.requestViewRender();
 				return;
@@ -1208,7 +1250,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			}
 		}
 		const primary = this.getPrimaryScrollView();
-		if (remaining !== 0 && !contained && !seen.has(primary)) primary.scrollBy(remaining);
+		if (remaining !== 0 && !contained && !seen.has(primary)) remaining = primary.scrollBy(remaining);
+		if (remaining !== delta) this.deferSixelWhileScrolling();
 		this.updateScrollbarHover(event.x, event.y);
 		// Scrolling moves the viewport only. Reusing the previous component output keeps a wheel
 		// frame O(viewport); re-rendering a long transcript on every wheel event saturated a core.
@@ -1296,6 +1339,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (scrollTop === 0 && scrollView === this.getPrimaryScrollView()) {
 			this.onEnsureFullContent?.();
 		}
+		if (scrollView.scrollTop !== scrollTop) this.deferSixelWhileScrolling();
 		scrollView.scrollTo(scrollTop);
 	}
 
@@ -1504,6 +1548,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			this.stopSelectionAutoScroll(gesture);
 			return;
 		}
+		this.deferSixelWhileScrolling();
 		const point = this.getScrollSelectionPoint(scrollView, autoScroll.pointer.x, autoScroll.pointer.y);
 		if (point) this.updateSelectionFocus(gesture, point);
 		// Selection is painted onto the screen after layout, so it needs no new component output.
@@ -1896,6 +1941,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (screen.length > height) screen = screen.slice(screen.length - height);
 		screen = this.applySelection(screen, nextLayout);
 		screen = this.compositeFlashes(screen, width, height);
+		if (this.sixelScrollTimer) {
+			screen = screen.map((line) => (isSixelImageLine(line) ? stripImageSequences(line) || "[Image]" : line));
+		}
 
 		const cursorPos = this.extractCursorPosition(screen, height);
 		this.selectionScreen = [...screen];
@@ -1907,22 +1955,52 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const fullRedraw =
 			this.previousScreen.length === 0 || this.previousScreenWidth !== width || this.previousScreenHeight !== height;
 		const changedRows = screen.map((line, row) => line !== this.previousScreen[row]);
-		const imageAnchorsNeedRedraw = screen.some(
-			(line, row) => changedRows[row] && (isImageLine(line) || isImageLine(this.previousScreen[row] ?? "")),
+		const protectedRows = new Map<number, ImageLineExtent[]>();
+		// Components can emit iTerm2 inline commands even when the active encoder is Sixel.
+		// Inline placements need ED 2 when removed; Sixel pixels only need their rows cleared.
+		const inlineImagesChanged = screen.some(
+			(line, row) =>
+				changedRows[row] &&
+				(line.includes("\x1b]1337;File=") || this.previousScreen[row]?.includes("\x1b]1337;File=")),
 		);
-		const imageCellsNeedRedraw =
-			!imageAnchorsNeedRedraw &&
-			(this.imageProtocol === "kitty" || this.imageProtocol === "sixel") &&
-			changedRows.some(Boolean) &&
-			screen.some((line, row) => {
-				const placementRows = getImagePlacementRows(line);
-				if (placementRows === undefined) return false;
-				for (let coveredRow = row; coveredRow < row + placementRows; coveredRow++) {
-					if (changedRows[coveredRow]) return true;
+		let imagesNeedRedraw = inlineImagesChanged;
+		if (!fullRedraw && changedRows.some(Boolean)) {
+			const cellImages = this.imageProtocol === "sixel" || this.imageProtocol === "kitty";
+			for (let row = 0; row < screen.length && !imagesNeedRedraw; row++) {
+				const line = screen[row]!;
+				const previous = this.previousScreen[row] ?? "";
+				const extent = cellImages ? getImageLineExtent(line) : undefined;
+				if (changedRows[row] && (isImageLine(line) || isImageLine(previous))) {
+					const previousExtent = getImageLineExtent(previous);
+					if (
+						!extent ||
+						!previousExtent ||
+						extent.startCol !== previousExtent.startCol ||
+						extent.endCol !== previousExtent.endCol ||
+						extent.lastRow !== previousExtent.lastRow ||
+						getCellImageSequence(line) !== getCellImageSequence(previous)
+					) {
+						imagesNeedRedraw = true;
+						break;
+					}
 				}
-				return false;
-			});
-		const imagesNeedRedraw = imageAnchorsNeedRedraw || imageCellsNeedRedraw;
+				if (!extent) continue;
+				const columns = Math.min(width, extent.endCol) - extent.startCol;
+				for (let y = row; y <= row + extent.lastRow && y < height; y++) {
+					if (!changedRows[y]) continue;
+					if (
+						imageCellSlice(screen[y]!, extent.startCol, columns) !==
+						imageCellSlice(this.previousScreen[y] ?? "", extent.startCol, columns)
+					) {
+						imagesNeedRedraw = true;
+						break;
+					}
+					const spans = protectedRows.get(y);
+					if (spans) spans.push(extent);
+					else protectedRows.set(y, [extent]);
+				}
+			}
+		}
 		const redrawImages = fullRedraw || imagesNeedRedraw;
 		const hadUploadedKittyImages = this.uploadedKittyImages.size > 0;
 		const preparedKittyScreen =
@@ -1941,8 +2019,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				buffer += `${this.deleteKittyImages()}\x1b[2J`;
 			}
 		} else if (imagesNeedRedraw) {
-			if (this.imageProtocol === "iterm2" || this.imageProtocol === "sixel") buffer += "\x1b[2J";
-			else if (this.imageProtocol === "kitty") buffer += deleteAllKittyPlacements();
+			// Never emit ED 2 on Kitty screens: Kitty frees uploaded image data on ED 2, breaking placement-only reuse.
+			if (this.imageProtocol === "iterm2" || (inlineImagesChanged && this.imageProtocol !== "kitty")) {
+				buffer += "\x1b[2J";
+			} else if (this.imageProtocol === "kitty") {
+				buffer += deleteAllKittyPlacements();
+			}
 		}
 		buffer += preparedKittyScreen.commands;
 
@@ -1970,7 +2052,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		} else {
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
-				buffer += `\x1b[${row + 1};1H\x1b[2K${preparedKittyScreen.lines[row] ?? ""}`;
+				const line = preparedKittyScreen.lines[row] ?? "";
+				const spans = !redrawImages && protectedRows.get(row);
+				if (!spans) {
+					buffer += `\x1b[${row + 1};1H\x1b[2K${line}`;
+					continue;
+				}
+				// EL 2 would erase the unchanged pixels. Repaint only the gaps outside their placements.
+				let column = 0;
+				for (const span of spans.sort((a, b) => a.startCol - b.startCol)) {
+					if (column < span.startCol) buffer += paintColumns(line, row, column, span.startCol);
+					column = Math.max(column, span.endCol);
+				}
+				if (column < width) buffer += paintColumns(line, row, column, width);
 			}
 		}
 

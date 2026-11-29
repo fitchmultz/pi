@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { Image, setImageTranscoder } from "../src/components/image.ts";
+import { onAsyncImageReady, setAsyncImageTranscoder, setAsyncSixelEncoder } from "../src/image-encoding.ts";
 import {
 	type CachedKittyImage,
 	deleteKittyUnicodeImage,
@@ -1174,6 +1175,116 @@ describe("Image transcoding", () => {
 
 		render(key0, "image/jpeg"); // Evicted by byte budget, so transcoded again.
 		assert.strictEqual(transcodeCount, 5);
+	});
+});
+
+describe("asynchronous Image rendering", () => {
+	afterEach(() => {
+		setAsyncImageTranscoder(undefined);
+		setAsyncSixelEncoder(undefined);
+		setImageTranscoder(undefined);
+		setSixelEncoder(undefined);
+		resetCapabilitiesCache();
+	});
+
+	for (const protocol of ["kitty", "sixel"] as const) {
+		it(`reserves rows, shares pending ${protocol} jobs, and reuses results after invalidation`, async (t) => {
+			setCapabilities({ images: protocol, trueColor: true, hyperlinks: false });
+			const job = Promise.withResolvers<string | null>();
+			let calls = 0;
+			const encode = () => {
+				calls++;
+				return job.promise;
+			};
+			const unexpected = () => assert.fail("async encoder takes precedence");
+			setImageTranscoder(unexpected);
+			setSixelEncoder(unexpected);
+			setAsyncImageTranscoder(encode);
+			setAsyncSixelEncoder(encode);
+			const ready = Promise.withResolvers<void>();
+			t.after(onAsyncImageReady(ready.resolve));
+			const make = () =>
+				new Image(
+					"AAAA",
+					"image/jpeg",
+					{ fallbackColor: String },
+					{ maxWidthCells: 4 },
+					{ widthPx: 36, heightPx: 54 },
+				);
+			const first = make(),
+				second = make();
+			const placeholder = first.render(30);
+			assert.ok(placeholder.length > 1);
+			assert.match(placeholder[0]!, /^\[Image:/);
+			assert.ok(placeholder.slice(1).every((line) => line === ""));
+			assert.deepStrictEqual(second.render(30), placeholder);
+			await Promise.resolve();
+			assert.equal(calls, 1);
+			job.resolve(protocol === "kitty" ? "UE5H" : "\x1bP0;1q#0~~~\x1b\\");
+			await ready.promise;
+			for (const image of [first, second, make()]) {
+				assert.equal(image.render(30).length, placeholder.length);
+				assert.ok(isImageLine(image.render(30)[0]!));
+				image.invalidate();
+				assert.ok(isImageLine(image.render(30)[0]!));
+			}
+			assert.equal(calls, 1);
+		});
+	}
+
+	it("collapses a failed Sixel reservation to a single fallback line", async (t) => {
+		setCapabilities({ images: "sixel", trueColor: true, hyperlinks: false });
+		const completed = Promise.withResolvers<void>();
+		t.after(onAsyncImageReady(completed.resolve));
+		let calls = 0;
+		setAsyncSixelEncoder(async () => {
+			calls++;
+			return null;
+		});
+		const image = new Image("bad", "image/png", { fallbackColor: String }, {}, { widthPx: 40, heightPx: 54 });
+		assert.ok(image.render(30).length > 1);
+		await completed.promise;
+		image.invalidate();
+		assert.equal(image.render(30).length, 1);
+		assert.match(image.render(30)[0]!, /^\[Image:/);
+		assert.equal(calls, 1);
+	});
+
+	it("ignores replaced jobs and remembers even an oversized failed conversion on its component", async (t) => {
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false });
+		const oldJob = Promise.withResolvers<string | null>();
+		setAsyncImageTranscoder(() => oldJob.promise);
+		const image = new Image(
+			"A".repeat(16 * 1024 * 1024 + 1),
+			"image/jpeg",
+			{ fallbackColor: String },
+			{},
+			{ widthPx: 10, heightPx: 10 },
+		);
+		image.render(30);
+		await Promise.resolve();
+		let calls = 0,
+			notifications = 0;
+		const completed = Promise.withResolvers<void>();
+		t.after(
+			onAsyncImageReady(() => {
+				notifications++;
+				completed.resolve();
+			}),
+		);
+		setAsyncImageTranscoder(async () => {
+			calls++;
+			return null;
+		});
+		image.render(30);
+		await completed.promise;
+		oldJob.resolve("stale");
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		image.invalidate();
+		assert.match(image.render(30)[0]!, /^\[Image:/);
+		await Promise.resolve();
+		assert.equal(calls, 1);
+		assert.equal(notifications, 1);
 	});
 });
 

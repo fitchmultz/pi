@@ -1,0 +1,113 @@
+// Shared encoder results outlive component invalidation; LRUCache#fetch coalesces identical in-flight jobs.
+import { LRUCache } from "lru-cache";
+import type { SixelEncodeRequest } from "./terminal-image.ts";
+
+export type ImageTranscoder = (base64Data: string, mimeType: string) => string | null;
+export type AsyncImageTranscoder = (base64Data: string, mimeType: string) => Promise<string | null>;
+export type AsyncSixelImageEncoder = (request: SixelEncodeRequest) => Promise<string | null>;
+
+type Result = string | null;
+interface EncodedResult {
+	value: Result;
+}
+type Waiter = (key: string, value: Result) => void;
+const listeners = new Set<() => void>();
+
+// Inherited from packages/tui's original transcoded PNG cache (components/image.ts).
+export const MAX_ENCODED_IMAGE_ENTRIES = 32;
+const MAX_ENCODED_IMAGE_CHARS = 16 * 1024 * 1024;
+
+/** Subscribe to completed image jobs, after the waiting components have invalidated their lines. */
+export function onAsyncImageReady(listener: () => void): () => void {
+	listeners.add(listener);
+	return () => listeners.delete(listener);
+}
+
+class ImageEncoding<Args extends unknown[]> {
+	private readonly cache: LRUCache<string, EncodedResult, { args: Args }>;
+	generation = 0;
+	sync?: (...args: Args) => Result;
+	async?: (...args: Args) => Promise<Result>;
+
+	constructor(maxChars: number) {
+		this.cache = new LRUCache<string, EncodedResult, { args: Args }>({
+			max: MAX_ENCODED_IMAGE_ENTRIES,
+			maxSize: maxChars,
+			sizeCalculation: (entry, key) => Math.max(1, key.length + (entry.value?.length ?? 0)),
+			fetchMethod: async (_key, _staleValue, { context }) => {
+				if (!this.async) return { value: null };
+				try {
+					return { value: await this.async(...context.args) };
+				} catch {
+					return { value: null };
+				}
+			},
+		});
+	}
+
+	reset(): void {
+		this.generation++;
+		this.cache.clear();
+	}
+
+	encode(key: string, waiter: Waiter, ...args: Args): Result | undefined {
+		const cached = this.cache.get(key);
+		if (cached !== undefined) return cached.value;
+		if (!this.async) {
+			if (!this.sync) return null;
+			const value = this.sync(...args);
+			this.cache.set(key, { value });
+			return value;
+		}
+		const generation = this.generation;
+		const status: LRUCache.Status<string, EncodedResult, { args: Args }> = {};
+		const promise = this.cache.fetch(key, { context: { args }, status });
+		void promise.then(
+			(entry) => {
+				if (this.generation !== generation) return;
+				waiter(key, entry?.value ?? null);
+			},
+			() => undefined,
+		);
+		if (status.fetch !== "inflight") {
+			void promise.then(
+				() => {
+					if (this.generation !== generation) return;
+					// Notify after every coalesced waiter attached to this fetch has invalidated its lines.
+					queueMicrotask(() => {
+						if (this.generation !== generation) return;
+						for (const listener of listeners) listener();
+					});
+				},
+				() => undefined,
+			);
+		}
+		return undefined;
+	}
+}
+
+export const pngEncoding = new ImageEncoding<Parameters<ImageTranscoder>>(MAX_ENCODED_IMAGE_CHARS);
+export const sixelEncoding = new ImageEncoding<[SixelEncodeRequest]>(MAX_ENCODED_IMAGE_CHARS);
+
+export function setImageTranscoder(transcoder: ImageTranscoder | undefined): void {
+	pngEncoding.sync = transcoder;
+	pngEncoding.reset();
+}
+
+export function setAsyncImageTranscoder(transcoder: AsyncImageTranscoder | undefined): void {
+	pngEncoding.async = transcoder;
+	pngEncoding.reset();
+}
+
+export function setAsyncSixelEncoder(encoder: AsyncSixelImageEncoder | undefined): void {
+	sixelEncoding.async = encoder;
+	sixelEncoding.reset();
+}
+
+export function hasImageTranscoder(): boolean {
+	return Boolean(pngEncoding.sync || pngEncoding.async);
+}
+
+export function hasSixelEncoder(): boolean {
+	return Boolean(sixelEncoding.sync || sixelEncoding.async);
+}

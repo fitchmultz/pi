@@ -1,4 +1,5 @@
 import { Worker } from "node:worker_threads";
+import { type DisplayImageRequest, encodeDisplayImage } from "./display-image-codecs.ts";
 import {
 	convertImageBytesToPngInProcess,
 	IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE,
@@ -26,9 +27,11 @@ function isTypedWorkerResponse<TResult>(value: unknown, expectedType: string): v
 	return value !== null && typeof value === "object" && "type" in value && value.type === expectedType;
 }
 
-function createResizeWorker(workerSpecifier: string | URL): Worker {
-	return new Worker(workerSpecifier);
-}
+// Bun binaries embed the source path; Node runs the sibling source or compiled file.
+const imageWorkerEntries: (string | URL)[] = [
+	...(process.versions.bun ? ["./src/utils/image-resize-worker.ts"] : []),
+	new URL(import.meta.url.endsWith(".ts") ? "./image-resize-worker.ts" : "./image-resize-worker.js", import.meta.url),
+];
 
 async function runImageWorker<TResult>(
 	workerSpecifier: string | URL,
@@ -36,7 +39,7 @@ async function runImageWorker<TResult>(
 	payload: Record<string, unknown>,
 	responseType: string,
 ): Promise<TResult> {
-	const worker = createResizeWorker(workerSpecifier);
+	const worker = new Worker(workerSpecifier);
 	try {
 		const inputBytesForWorker = toTransferableBytes(inputBytes);
 		return await new Promise<TResult>((resolve, reject) => {
@@ -86,26 +89,14 @@ async function runPhotonTaskWithFallback<TResult>(
 	responseType: string,
 	fallback: () => Promise<TResult>,
 ): Promise<TResult> {
-	const isTypeScriptRuntime = import.meta.url.endsWith(".ts");
-	const workerUrl = new URL(
-		isTypeScriptRuntime ? "./image-resize-worker.ts" : "./image-resize-worker.js",
-		import.meta.url,
-	);
-
-	// Bun compiled executables resolve worker entrypoints by string path, not via
-	// new URL(..., import.meta.url). Try the string path first under Bun so the
-	// release binary uses the embedded worker instead of falling back in-process.
-	if (typeof process.versions.bun === "string") {
+	for (const entry of imageWorkerEntries) {
 		try {
-			return await runImageWorker<TResult>("./src/utils/image-resize-worker.ts", inputBytes, payload, responseType);
-		} catch {}
+			return await runImageWorker<TResult>(entry, inputBytes, payload, responseType);
+		} catch {
+			// Try the next entry point before falling back in-process.
+		}
 	}
-
-	try {
-		return await runImageWorker<TResult>(workerUrl, inputBytes, payload, responseType);
-	} catch {
-		return fallback();
-	}
+	return fallback();
 }
 
 /**
@@ -139,6 +130,72 @@ export async function convertImageBytesToPngInWorker(inputBytes: Uint8Array): Pr
 		IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE,
 		() => convertImageBytesToPngInProcess(inputBytes),
 	);
+}
+
+interface DisplayJob {
+	resolve: (value: string | null) => void;
+	reject: (error: Error) => void;
+}
+
+class DisplayWorker {
+	private readonly worker: Worker;
+	private readonly jobs = new Map<number, DisplayJob>();
+	private nextId = 0;
+
+	constructor(entry: string | URL) {
+		this.worker = new Worker(entry, { workerData: "display-images" });
+		this.worker.on("message", (message: { type?: string; id: number; result: string | null }) => {
+			if (message.type !== "display-image-result") return;
+			const job = this.jobs.get(message.id);
+			if (!job) return;
+			this.jobs.delete(message.id);
+			job.resolve(message.result);
+			if (this.jobs.size === 0) {
+				// Release Photon's WASM linear memory once the concurrent burst drains, awaiting termination
+				// before a future spawn so overlapping shutdowns cannot hit Node 24 macOS abort (#10695).
+				if (displayWorker === this) displayWorker = undefined;
+				displayWorkerClosing = this.worker.terminate().then(
+					() => undefined,
+					() => undefined,
+				);
+			}
+		});
+		this.worker.once("error", (error) => this.disconnected(error));
+		this.worker.once("exit", (code) => this.disconnected(new Error(`Image display worker exited with code ${code}`)));
+	}
+
+	encode(request: DisplayImageRequest): Promise<string | null> {
+		const id = ++this.nextId;
+		return new Promise((resolve, reject) => {
+			this.jobs.set(id, { resolve, reject });
+			this.worker.postMessage({ id, request });
+		});
+	}
+
+	private disconnected(error: Error): void {
+		if (displayWorker === this) displayWorker = undefined;
+		for (const job of this.jobs.values()) job.reject(error);
+		this.jobs.clear();
+	}
+}
+
+let displayWorker: DisplayWorker | undefined;
+let displayWorkerClosing: Promise<void> = Promise.resolve();
+
+/** Share one worker across concurrent image requests and release its WASM heap once the burst drains. */
+export async function encodeDisplayImageInWorker(request: DisplayImageRequest): Promise<string | null> {
+	for (const entry of imageWorkerEntries) {
+		try {
+			if (!displayWorker) {
+				await displayWorkerClosing;
+				displayWorker ??= new DisplayWorker(entry);
+			}
+			return await displayWorker.encode(request);
+		} catch {
+			// The entry may be missing from a compiled executable.
+		}
+	}
+	return encodeDisplayImage(request);
 }
 
 /**
