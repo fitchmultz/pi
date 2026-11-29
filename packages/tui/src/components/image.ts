@@ -1,3 +1,4 @@
+import { pngEncoding, sixelEncoding } from "../image-encoding.ts";
 import {
 	encodeKittyUnicodeUpload,
 	KITTY_PLACEHOLDER_LIMIT,
@@ -14,61 +15,12 @@ import {
 	type ImageDimensions,
 	imageFallback,
 	renderImage,
+	renderSixelImage,
 } from "../terminal-image.ts";
 import type { Component } from "../tui.ts";
 import { truncateToWidth } from "../utils.ts";
 
-/**
- * Converts base64 image data to base64 PNG data, or returns null if it cannot.
- * Called synchronously during rendering.
- */
-export type ImageTranscoder = (base64Data: string, mimeType: string) => string | null;
-
-let imageTranscoder: ImageTranscoder | undefined;
-// Backstop for callers that recreate Image instances. Keyed by source data, least recently used first.
-const MAX_PNG_CACHE_ENTRIES = 32;
-const MAX_PNG_CACHE_CHARS = 16 * 1024 * 1024;
-const pngCache = new Map<string, string | null>();
-let pngCacheChars = 0;
-
-function pngCacheEntryChars(source: string, png: string | null): number {
-	return source.length + (png?.length ?? 0);
-}
-
-/**
- * Register the converter used for non-PNG images on Kitty-protocol terminals, which only accept PNG.
- * Without one, such images render as text fallbacks.
- */
-export function setImageTranscoder(transcoder: ImageTranscoder | undefined): void {
-	imageTranscoder = transcoder;
-	pngCache.clear();
-	pngCacheChars = 0;
-}
-
-function toPng(base64Data: string, mimeType: string): string | null {
-	if (!imageTranscoder) return null;
-	if (pngCache.has(base64Data)) {
-		const cached = pngCache.get(base64Data) ?? null;
-		pngCache.delete(base64Data);
-		pngCache.set(base64Data, cached);
-		return cached;
-	}
-	const png = imageTranscoder(base64Data, mimeType);
-	const entryChars = pngCacheEntryChars(base64Data, png);
-	if (entryChars > MAX_PNG_CACHE_CHARS) {
-		return png;
-	}
-	pngCache.set(base64Data, png);
-	pngCacheChars += entryChars;
-	while (pngCache.size > MAX_PNG_CACHE_ENTRIES || pngCacheChars > MAX_PNG_CACHE_CHARS) {
-		const oldest = pngCache.entries().next();
-		if (oldest.done) break;
-		const [oldestKey, oldestPng] = oldest.value;
-		pngCache.delete(oldestKey);
-		pngCacheChars -= pngCacheEntryChars(oldestKey, oldestPng);
-	}
-	return png;
-}
+export { type ImageTranscoder, setImageTranscoder } from "../image-encoding.ts";
 
 export interface ImageTheme {
 	fallbackColor: (str: string) => string;
@@ -89,8 +41,12 @@ export class Image implements Component {
 	private theme: ImageTheme;
 	private options: ImageOptions;
 	private imageId?: number;
-	/** Converted PNG data for Kitty. Failures are not stored so a later transcoder can retry. */
-	private pngData?: string;
+	private encodingGeneration?: number;
+	private encoded?: { key: string; value: string | null };
+	private readonly imageReady = (key: string, value: string | null): void => {
+		this.encoded = { key, value };
+		this.invalidate();
+	};
 
 	private cachedLines?: string[];
 	private cachedWidth?: number;
@@ -121,6 +77,13 @@ export class Image implements Component {
 	}
 
 	render(width: number): readonly string[] {
+		const caps = getCapabilities();
+		const generation = caps.images === "sixel" ? sixelEncoding.generation : pngEncoding.generation;
+		if (this.encodingGeneration !== generation) {
+			this.encodingGeneration = generation;
+			this.encoded = undefined;
+			this.invalidate();
+		}
 		if (this.cachedLines && this.cachedWidth === width) {
 			return this.cachedLines;
 		}
@@ -130,14 +93,45 @@ export class Image implements Component {
 		const defaultMaxHeight = Math.max(1, Math.ceil((maxWidth * cellDimensions.widthPx) / cellDimensions.heightPx));
 		const maxHeight = this.options.maxHeightCells ?? defaultMaxHeight;
 
-		const caps = getCapabilities();
 		let data: string | null = this.base64Data;
 		let dimensions = this.dimensions;
 		if (caps.images === "kitty" && this.mimeType !== "image/png") {
-			this.pngData ??= toPng(this.base64Data, this.mimeType) ?? undefined;
-			data = this.pngData ?? null;
-			// Conversion may apply EXIF rotation, so prefer the PNG's own dimensions.
+			const key = this.base64Data;
+			const png =
+				this.encoded?.key === key
+					? this.encoded.value
+					: pngEncoding.encode(key, this.imageReady, key, this.mimeType);
+			if (png === undefined) {
+				const limit = caps.kittyPlaceholders ? KITTY_PLACEHOLDER_LIMIT : Infinity;
+				const size = calculateImageCellSize(
+					dimensions,
+					Math.min(maxWidth, limit),
+					Math.min(maxHeight, limit),
+					cellDimensions,
+					true,
+				);
+				return this.placeholder(width, size.rows);
+			}
+			this.encoded = { key, value: png };
+			data = png;
+			// The transcoder may have applied EXIF rotation.
 			if (data) dimensions = getPngDimensions(data) ?? dimensions;
+		}
+		if (caps.images === "sixel") {
+			const size = calculateImageCellSize(dimensions, maxWidth, maxHeight, cellDimensions, true);
+			let pending = false;
+			const result = renderSixelImage(this.base64Data, this.mimeType, dimensions, size, (request) => {
+				const key = `${request.base64Data}\0${request.widthPx}x${request.heightPx}`;
+				if (this.encoded?.key === key) return this.encoded.value;
+				const value = sixelEncoding.encode(key, this.imageReady, request);
+				if (value === undefined) pending = true;
+				else this.encoded = { key, value };
+				return value ?? null;
+			});
+			if (!result) return this.placeholder(width, pending ? size.rows : 1);
+			this.cachedWidth = width;
+			this.cachedLines = [result.sequence, ...Array<string>(size.rows - 1).fill("")];
+			return this.cachedLines;
 		}
 		let lines: string[];
 
@@ -180,8 +174,8 @@ export class Image implements Component {
 					this.imageId = result.imageId;
 				}
 
-				if (caps.images === "kitty" || caps.images === "sixel") {
-					// Kitty (C=1) and Sixel are top-anchored: emit sequence on the first row
+				if (caps.images === "kitty") {
+					// Kitty (C=1) is top-anchored: emit the sequence on the first row
 					// followed by empty reservation rows so cropping and layout share one model.
 					lines = [result.sequence];
 
@@ -215,5 +209,15 @@ export class Image implements Component {
 		this.cachedWidth = width;
 
 		return lines;
+	}
+
+	private placeholder(width: number, rows: number): readonly string[] {
+		const fallback = imageFallback(this.mimeType, this.dimensions, this.options.filename);
+		this.cachedWidth = width;
+		this.cachedLines = [
+			truncateToWidth(this.theme.fallbackColor(fallback), width),
+			...Array<string>(rows - 1).fill(""),
+		];
+		return this.cachedLines;
 	}
 }

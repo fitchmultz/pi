@@ -1,4 +1,5 @@
-import { parentPort } from "node:worker_threads";
+import { parentPort, workerData } from "node:worker_threads";
+import { type DisplayImageRequest, encodeDisplayImage } from "./display-image-codecs.ts";
 import {
 	type ConvertPngWorkerResponse,
 	convertImageBytesToPngInProcess,
@@ -36,33 +37,42 @@ if (!port) {
 	throw new Error("image resize worker requires parentPort");
 }
 
-port.once("message", (message: unknown) => {
-	void (async () => {
-		const isConvertPng =
-			message !== null && typeof message === "object" && (message as Record<string, unknown>).op === "convert-png";
-		try {
-			if (!isImageWorkerRequest(message)) {
-				throw new Error("Invalid image resize worker request");
-			}
-			if (message.op === "convert-png") {
-				const result = await convertImageBytesToPngInProcess(message.inputBytes);
-				const response: ConvertPngWorkerResponse = { type: IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE, result };
-				if (result && result.byteOffset === 0 && result.byteLength === result.buffer.byteLength) {
-					port.postMessage(response, [result.buffer]);
-				} else {
-					port.postMessage(response);
+if (workerData === "display-images") {
+	port.on("message", async ({ id, request }: { id: number; request: DisplayImageRequest }) => {
+		const result = await encodeDisplayImage(request);
+		port.postMessage({ type: "display-image-result", id, result });
+	});
+} else {
+	port.once("message", (message: unknown) => {
+		void (async () => {
+			const isConvertPng =
+				message !== null &&
+				typeof message === "object" &&
+				(message as Record<string, unknown>).op === "convert-png";
+			try {
+				if (!isImageWorkerRequest(message)) {
+					throw new Error("Invalid image resize worker request");
 				}
-				return;
+				if (message.op === "convert-png") {
+					const result = await convertImageBytesToPngInProcess(message.inputBytes);
+					const response: ConvertPngWorkerResponse = { type: IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE, result };
+					if (result && result.byteOffset === 0 && result.byteLength === result.buffer.byteLength) {
+						port.postMessage(response, [result.buffer]);
+					} else {
+						port.postMessage(response);
+					}
+					return;
+				}
+				const result = await resizeImageInProcess(message.inputBytes, message.mimeType, message.options);
+				const response: ResizeImageWorkerResponse = { type: IMAGE_RESIZE_WORKER_RESPONSE_TYPE, result };
+				port.postMessage(response);
+			} catch (error) {
+				const errorMessage = error instanceof Error ? error.message : String(error);
+				const response: ResizeImageWorkerResponse | ConvertPngWorkerResponse = isConvertPng
+					? { type: IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE, error: errorMessage }
+					: { type: IMAGE_RESIZE_WORKER_RESPONSE_TYPE, error: errorMessage };
+				port.postMessage(response);
 			}
-			const result = await resizeImageInProcess(message.inputBytes, message.mimeType, message.options);
-			const response: ResizeImageWorkerResponse = { type: IMAGE_RESIZE_WORKER_RESPONSE_TYPE, result };
-			port.postMessage(response);
-		} catch (error) {
-			const errorMessage = error instanceof Error ? error.message : String(error);
-			const response: ResizeImageWorkerResponse | ConvertPngWorkerResponse = isConvertPng
-				? { type: IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE, error: errorMessage }
-				: { type: IMAGE_RESIZE_WORKER_RESPONSE_TYPE, error: errorMessage };
-			port.postMessage(response);
-		}
-	})();
-});
+		})();
+	});
+}

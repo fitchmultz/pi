@@ -129,8 +129,8 @@ describe("overlays over terminal images", () => {
 			terminal.writes = "";
 			tui.showOverlay(staticComponent(["SIDE", "SIDE", "SIDE", "SIDE"]), { row: 1, col: 10, width: 8 });
 			await terminal.waitForRender();
-			assert.ok(terminal.writes.includes(`\x1b_Ga=p,q=2`), "the image is placed again after the redraw");
-			assert.ok(terminal.writes.includes(`i=${imageId}`));
+			assert.ok(!terminal.writes.includes("\x1b_G"), "the sidebar does not touch the image placement");
+			assert.ok(!terminal.writes.includes("\x1b[3;1H\x1b[2K"), "the sidebar must not erase covered cells");
 			assert.strictEqual(terminal.getViewport()[2]?.slice(10).trimEnd(), "SIDE");
 		} finally {
 			tui.stop();
@@ -264,7 +264,8 @@ describe("overlays over terminal images", () => {
 			terminal.writes = "";
 			const overlay = tui.showOverlay(panel, { row: 2, col: 1, width: 8 });
 			await terminal.waitForRender();
-			assert.ok(terminal.writes.includes("\x1b[2J"), "stale Sixel cells are cleared");
+			for (const row of [2, 3, 4]) assert.ok(terminal.writes.includes(`\x1b[${row};1H\x1b[2K`));
+			assert.ok(!terminal.writes.includes("\x1b[2J"), "row erases suffice to clear stale Sixel pixels");
 			assert.ok(!terminal.writes.includes("\x1bP0;1q"), "the covered Sixel image is hidden");
 			assert.strictEqual(terminal.getViewport()[2]?.trimEnd(), " PANEL");
 

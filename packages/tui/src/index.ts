@@ -81,6 +81,13 @@ export type { EditorComponent } from "./editor-component.ts";
 export { getExifOrientation } from "./exif-orientation.ts";
 // Fuzzy matching
 export { type FuzzyMatch, fuzzyFilter, fuzzyMatch } from "./fuzzy.ts";
+export {
+	type AsyncImageTranscoder,
+	type AsyncSixelImageEncoder,
+	onAsyncImageReady,
+	setAsyncImageTranscoder,
+	setAsyncSixelEncoder,
+} from "./image-encoding.ts";
 // Keybindings
 export {
 	getKeybindings,

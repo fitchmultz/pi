@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
 import {
 	getSixelImageMetadata,
 	Image,
@@ -14,14 +15,14 @@ import {
 	setSixelEncoder,
 } from "@earendil-works/pi-tui";
 import { build as esbuild } from "esbuild";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	convertImageBytesToPng,
 	convertToPng,
 	loadPngTranscoder,
 	loadSixelEncoder,
 } from "../src/utils/image-convert.ts";
-import { formatDimensionNote, resizeImage } from "../src/utils/image-resize.ts";
+import { encodeDisplayImageInWorker, formatDimensionNote, resizeImage } from "../src/utils/image-resize.ts";
 import { resizeImageInProcess } from "../src/utils/image-resize-core.ts";
 import { loadPhoton } from "../src/utils/photon.ts";
 
@@ -139,6 +140,38 @@ describe("convertToPng", () => {
 	});
 });
 
+it("multiplexes display encodes on one worker, handles corrupt input, and retires the idle worker", async () => {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	const posts = vi.spyOn(Worker.prototype, "postMessage");
+	const terminate = vi.spyOn(Worker.prototype, "terminate");
+	try {
+		const source = { base64Data: jpegWithXmpBeforeOrientation(), mimeType: "image/jpeg" };
+		const [png, sixel, invalid] = await Promise.all([
+			encodeDisplayImageInWorker({ op: "convert-png", ...source }),
+			encodeDisplayImageInWorker({ op: "encode-sixel", ...source, widthPx: 12, heightPx: 24 }),
+			encodeDisplayImageInWorker({ op: "convert-png", ...source, base64Data: "bad" }),
+		]);
+		const bytes = Buffer.from(png!, "base64");
+		expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([1, 2]);
+		expect(sixel).toMatch(/^\x1bP[0-9;]*q"1;1;12;24/);
+		expect(invalid).toBeNull();
+		expect(posts.mock.calls).toHaveLength(3);
+		expect(new Set(posts.mock.contexts).size).toBe(1);
+		vi.advanceTimersByTime(29_999);
+		expect(terminate).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		expect(terminate.mock.contexts).toEqual([posts.mock.contexts[0]]);
+		await terminate.mock.results[0]!.value;
+		expect(await encodeDisplayImageInWorker({ op: "convert-png", ...source })).toBe(png);
+		expect(posts.mock.contexts.at(-1)).not.toBe(posts.mock.contexts[0]);
+		vi.advanceTimersByTime(30_000);
+		await terminate.mock.results.at(-1)!.value;
+	} finally {
+		vi.restoreAllMocks();
+		vi.useRealTimers();
+	}
+});
+
 // Issue #10292: pi-tui uses this transcoder to show non-PNG images on Kitty-protocol terminals.
 it("loadPngTranscoder converts synchronously to oriented PNG data", async () => {
 	const transcoder = (await loadPngTranscoder())!;
@@ -219,12 +252,12 @@ it("loadSixelEncoder converts synchronously to an oriented Sixel DCS sequence", 
 	expect(transparentSixel).not.toContain("!4?!4N");
 });
 
-it("loadSixelEncoder works in a fresh process when bundled with splitting into strict ESM by esbuild", async () => {
+it("encodes Sixel in-process when a split strict ESM bundle has no worker entry point", async () => {
 	const repoRoot = join(import.meta.dirname, "../../..");
 	const cacheRoot = join(repoRoot, "node_modules/.cache");
 	mkdirSync(cacheRoot, { recursive: true });
 	const outDir = mkdtempSync(join(cacheRoot, "pi-sixel-bundle-"));
-	const entryOutfile = join(outDir, "image-convert.mjs");
+	const entryOutfile = join(outDir, "image-resize.mjs");
 	try {
 		await esbuild({
 			absWorkingDir: repoRoot,
@@ -233,7 +266,7 @@ it("loadSixelEncoder works in a fresh process when bundled with splitting into s
 			},
 			bundle: true,
 			chunkNames: "chunks/[name]-[hash]",
-			entryPoints: [join(import.meta.dirname, "../src/utils/image-convert.ts")],
+			entryPoints: [join(import.meta.dirname, "../src/utils/image-resize.ts")],
 			external: ["@silvia-odwyer/photon-node"],
 			format: "esm",
 			minifySyntax: true,
@@ -246,9 +279,7 @@ it("loadSixelEncoder works in a fresh process when bundled with splitting into s
 		});
 		const script = [
 			`const mod = await import(${JSON.stringify(pathToFileURL(entryOutfile).href)});`,
-			"const encoder = await mod.loadSixelEncoder();",
-			'if (!encoder) throw new Error("loadSixelEncoder returned undefined");',
-			`const sixel = encoder({ base64Data: ${JSON.stringify(TINY_PNG)}, mimeType: "image/png", widthPx: 8, heightPx: 8 });`,
+			`const sixel = await mod.encodeDisplayImageInWorker({ op: "encode-sixel", base64Data: ${JSON.stringify(TINY_PNG)}, mimeType: "image/png", widthPx: 8, heightPx: 8 });`,
 			'if (!sixel) throw new Error("encoder returned null");',
 			"process.stdout.write(sixel);",
 		].join("\n");

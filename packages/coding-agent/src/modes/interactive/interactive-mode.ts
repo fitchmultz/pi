@@ -42,6 +42,7 @@ import {
 	hyperlink,
 	Markdown,
 	matchesKey,
+	onAsyncImageReady,
 	Spacer,
 	setCapabilityOverrides,
 	setKeybindings,
@@ -1230,6 +1231,8 @@ export class InteractiveMode {
 			this.mainScreenRenderState = previousUi.captureRenderState();
 		}
 
+		this.unsubscribeImageReady?.();
+		this.unsubscribeImageReady = undefined;
 		previousUi.stop({ preserveScreen: true });
 		previousUi.setFocus(null);
 		previousUi.clear();
@@ -2468,8 +2471,11 @@ export class InteractiveMode {
 		this.transcriptScrollView?.setScrollbar(this.settingsManager.getFullscreenScrollbar());
 	}
 
+	private unsubscribeImageReady?: () => void;
+
 	/** Lets extension and UI images use the protocol's image encoder; tool results also register lazily. */
 	private ensureImageEncoders(): void {
+		this.unsubscribeImageReady ??= onAsyncImageReady(() => this.ui.requestRender());
 		ensureImageEncoders(() => {
 			this.ui.invalidate();
 			this.ui.requestRender();
@@ -8181,6 +8187,8 @@ export class InteractiveMode {
 	}
 
 	stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): void {
+		this.unsubscribeImageReady?.();
+		this.unsubscribeImageReady = undefined;
 		this.disposeActiveSelector();
 		if (this.settingsManager.getShowTerminalProgress()) {
 			this.ui.terminal.setProgress(false);
