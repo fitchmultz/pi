@@ -683,7 +683,7 @@ describe("Kitty image cursor movement", () => {
 		const clipped = renderKittyUnicodePlaceholderLines(42, 300, 300);
 		assert.equal(clipped.length, 297);
 		assert.equal(visibleWidth(clipped[296]), 297);
-		assert.ok(clipped[296].endsWith(`${cell}\u{1d244}\u{1d244}\x1b[39m`));
+		assert.ok(clipped[296].endsWith(`${cell}\u{1d244}\u{1d244}\u0305\x1b[39m`));
 	});
 
 	it("can upload an older, still-mounted Image after rendering 257 images", (t) => {
