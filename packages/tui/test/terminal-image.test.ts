@@ -68,6 +68,7 @@ const ENV_KEYS = [
 	"COLORTERM",
 	"TMUX",
 	"TMUX_PANE",
+	"POCKETMUX",
 	"KITTY_WINDOW_ID",
 	"GHOSTTY_RESOURCES_DIR",
 	"WEZTERM_PANE",
@@ -352,6 +353,8 @@ describe("detectCapabilities", () => {
 			{ GHOSTTY_RESOURCES_DIR: "/ghostty" },
 			{ TERM_PROGRAM: "ghostty" },
 			{ TMUX: "socket", TERM: "xterm-ghostty" },
+			{ POCKETMUX: "1" },
+			{ TERM_PROGRAM: "PocketMux" },
 			{ TERM_PROGRAM: "iterm.app", TERM_PROGRAM_VERSION: "3.6.7" },
 			{ LC_TERMINAL: "iTerm2", LC_TERMINAL_VERSION: "3.10.0" },
 			{

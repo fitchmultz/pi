@@ -1579,47 +1579,110 @@ describe("TuiAltScreen", () => {
 		assert.ok(exit.indexOf(upload) < exit.indexOf(cell));
 	});
 
-	for (const passthroughAll of [false, true]) {
-		it(`retries hidden placeholder uploads only for visible-pane passthrough (all=${passthroughAll})`, async (t) => {
-			setCapabilities({
-				images: "kitty",
-				kittyPlaceholders: true,
-				tmuxPassthrough: true,
-				tmuxPassthroughAll: passthroughAll,
-				trueColor: true,
-				hyperlinks: true,
-			});
-			t.after(resetCapabilitiesCache);
-			const terminal = new RecordingTerminal(20, 3);
-			const tui = new TuiAltScreen(terminal, undefined, undefined, { mouse: false });
-			tui.start();
-			try {
-				await terminal.waitForRender();
-				terminal.sendInput("\x1b[O");
-				tui.addChild(
-					new Image(
-						"AAAA",
-						"image/png",
-						{ fallbackColor: String },
-						{ imageId: 91, maxWidthCells: 1 },
-						{ widthPx: 9, heightPx: 18 },
-					),
-				);
-				tui.requestRender();
-				await terminal.waitForRender();
-				assert.ok(terminal.writesFrom().includes("i=91;AAAA"));
+	it("retries hidden placeholder uploads on focus with visible-pane passthrough", async (t) => {
+		setCapabilities({
+			images: "kitty",
+			kittyPlaceholders: true,
+			tmuxPassthrough: true,
+			trueColor: true,
+			hyperlinks: true,
+		});
+		t.after(resetCapabilitiesCache);
+		const terminal = new RecordingTerminal(20, 3);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, { mouse: false });
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			terminal.sendInput("\x1b[O");
+			tui.addChild(
+				new Image(
+					"AAAA",
+					"image/png",
+					{ fallbackColor: String },
+					{ imageId: 91, maxWidthCells: 1 },
+					{ widthPx: 9, heightPx: 18 },
+				),
+			);
+			tui.requestRender();
+			await terminal.waitForRender();
+			assert.ok(terminal.writesFrom().includes("i=91;AAAA"));
+			const from = terminal.events.length;
+			terminal.sendInput("\x1b[I");
+			await terminal.waitForRender();
+			const focused = terminal.writesFrom(from);
+			assert.ok(focused.includes("i=91;AAAA"));
+			assert.ok(!focused.includes("\x1b[2J"));
+			assert.ok(terminal.writesFrom().includes("\x1b[?1004h"));
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+	});
+
+	it("retries placeholder uploads only for newly attached native clients with tmux passthrough all", async (t) => {
+		setCapabilities({
+			images: "kitty",
+			kittyPlaceholders: true,
+			tmuxPassthrough: true,
+			tmuxPassthroughAll: true,
+			trueColor: true,
+			hyperlinks: true,
+		});
+		t.after(resetCapabilitiesCache);
+		const originalClient = "/dev/ttys001\t100\tiTerm2 3.7.9";
+		const reattachedClient = "/dev/ttys001\t200\tiTerm2 3.7.9";
+		const webClients = "/dev/ttys002\t201\txterm.js(6.0.0)\n/dev/ttys003\t202\tPocketMux";
+		let clients: string | undefined = webClients;
+		let queries = 0;
+		const terminal = new RecordingTerminal(20, 3);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			listTmuxClients: async () => {
+				queries++;
+				if (clients === undefined) throw new Error("tmux list-clients timed out");
+				return clients;
+			},
+		});
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.equal(queries, 1, "seed known clients on start");
+			assert.ok(terminal.writesFrom().includes("\x1b[?1004h"));
+
+			clients = originalClient;
+			terminal.sendInput("\x1b[I");
+			await terminal.waitForRender();
+			assert.equal(queries, 2, "track attaches before displaying the first image");
+			tui.addChild(
+				new Image("AAAA", "image/png", { fallbackColor: String }, { imageId: 91 }, { widthPx: 9, heightPx: 18 }),
+			);
+			tui.requestRender();
+			await terminal.waitForRender();
+			assert.ok(terminal.writesFrom().includes("i=91;AAAA"));
+			for (const { snapshot, uploads, reason } of [
+				{ snapshot: originalClient, uploads: 0, reason: "Cmd+Tab in the original client" },
+				{ snapshot: reattachedClient, uploads: 1, reason: "same tty, new iTerm2 client" },
+				{ snapshot: `${reattachedClient}\n${webClients}`, uploads: 0, reason: "PocketMux clients attach" },
+				{ snapshot: undefined, uploads: 0, reason: "tmux query fails" },
+				{ snapshot: reattachedClient, uploads: 0, reason: "same native client after the failed query" },
+				{ snapshot: webClients, uploads: 0, reason: "native client detaches" },
+				{ snapshot: reattachedClient, uploads: 1, reason: "native client is new to this session again" },
+			]) {
+				clients = snapshot;
 				const from = terminal.events.length;
+				const previousQueries = queries;
+				terminal.sendInput("\x1b[O");
 				terminal.sendInput("\x1b[I");
 				await terminal.waitForRender();
+				assert.equal(queries, previousQueries + 1, reason);
 				const focused = terminal.writesFrom(from);
-				assert.equal(focused.includes("i=91;AAAA"), !passthroughAll);
-				assert.ok(!focused.includes("\x1b[2J"));
-				if (!passthroughAll) assert.ok(terminal.writesFrom().includes("\x1b[?1004h"));
-			} finally {
-				tui.stop({ preserveScreen: true });
+				assert.equal(focused.split("i=91;AAAA").length - 1, uploads, reason);
+				assert.ok(!focused.includes("\x1b[2J"), reason);
 			}
-		});
-	}
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+		assert.ok(terminal.writesFrom().includes("\x1b[?1004l"));
+	});
 
 	it("evicts offscreen placeholder images through tmux and uploads them again on reentry", async (t) => {
 		setCapabilities({

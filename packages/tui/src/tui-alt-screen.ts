@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import {
 	AltScreenSearchComponent,
 	AltScreenSearchIndex,
@@ -86,6 +88,7 @@ const ALT_WHEEL_SCROLL_MULTIPLIER = 5;
 const MAX_CACHED_OFFSCREEN_KITTY_IMAGES = 16;
 const MAX_CACHED_OFFSCREEN_KITTY_TRANSMISSION_BYTES = 32 * 1024 * 1024;
 const MAX_CACHED_OFFSCREEN_KITTY_DECODED_BYTES = 64 * 1024 * 1024;
+const execFileAsync = promisify(execFile);
 const DOUBLE_CLICK_INTERVAL_MS = 500;
 const COPY_ERROR_FLASH_DURATION_MS = 5000;
 // Regular mode delegates double-click selection to the terminal emulator. Fullscreen owns mouse selection,
@@ -206,6 +209,21 @@ interface SearchHighlightRange {
 	current: boolean;
 }
 
+interface TmuxClientTracking {
+	knownTmuxClients?: Set<string>;
+	pending?: Promise<void>;
+}
+
+async function listTmuxClients(): Promise<string> {
+	const pane = process.env.TMUX_PANE;
+	const { stdout } = await execFileAsync(
+		"tmux",
+		["list-clients", ...(pane ? ["-t", pane] : []), "-F", "#{client_name}\t#{client_created}\t#{client_termtype}"],
+		{ timeout: 250 },
+	);
+	return stdout;
+}
+
 export interface TuiAltScreenOptions {
 	/**
 	 * Logical lines moved for each mouse-wheel event (default: 1). `"auto"` accelerates fast wheel
@@ -216,6 +234,8 @@ export interface TuiAltScreenOptions {
 	sixelScrollSettleMs?: number;
 	/** Capture mouse events for viewport scrolling and application-owned text selection. */
 	mouse?: boolean;
+	/** Read `tmux list-clients` output for the pane's session. */
+	listTmuxClients?: () => Promise<string>;
 	/** Style a non-current transcript search match. */
 	searchMatchStyle?: (text: string) => string;
 	/** Style the current transcript search match. */
@@ -301,6 +321,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private kittyPlaceholders = false;
 	private terminalFocused = false;
 	private visiblePaneUploadRetries?: Set<number>;
+	private readonly listTmuxClients: () => Promise<string>;
+	private tmuxClientTracking?: TmuxClientTracking;
 	private savedCapabilities?: TerminalCapabilities;
 	private readonly uploadedKittyImages = new Map<number, CachedKittyImage>();
 	private selectionAnchor?: SelectionPoint;
@@ -350,6 +372,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.sixelScrollSettleMs = options.sixelScrollSettleMs ?? 100;
 		this.wheelScroll = new WheelScrollAccelerator(options.wheelScrollLines ?? 1);
 		this.mouseEnabled = options.mouse ?? true;
+		this.listTmuxClients = options.listTmuxClients ?? listTmuxClients;
 		this.searchMatchStyle = options.searchMatchStyle ?? ((text) => `\x1b[4m${text}\x1b[24m`);
 		this.searchCurrentMatchStyle = options.searchCurrentMatchStyle ?? ((text) => `\x1b[1;7m${text}\x1b[22;27m`);
 		this.searchNavigationButtonStyle = options.searchNavigationButtonStyle ?? ((text) => text);
@@ -434,10 +457,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.imageProtocol = capabilities.images;
 		this.kittyPlaceholders = this.imageProtocol === "kitty" && capabilities.kittyPlaceholders === true;
 		this.terminalFocused = false;
-		this.visiblePaneUploadRetries =
-			this.kittyPlaceholders && capabilities.tmuxPassthrough && !capabilities.tmuxPassthroughAll
-				? new Set()
-				: undefined;
+		this.visiblePaneUploadRetries = this.kittyPlaceholders && capabilities.tmuxPassthrough ? new Set() : undefined;
+		this.tmuxClientTracking = this.visiblePaneUploadRetries && capabilities.tmuxPassthroughAll ? {} : undefined;
+		if (this.tmuxClientTracking) this.refreshTmuxClients(this.tmuxClientTracking);
 		this.uploadedKittyImages.clear();
 		if (capabilities.images === "iterm2" && !process.env.TMUX && !process.env.TERM?.startsWith("tmux")) {
 			// OSC 1337 placements cannot be cropped. Prefer native Kitty graphics when available.
@@ -468,6 +490,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	protected override beforeTerminalStop(_options: TuiStopOptions): void {
+		this.tmuxClientTracking = undefined;
 		clearTimeout(this.sixelScrollTimer);
 		this.sixelScrollTimer = undefined;
 		this.closeSearch();
@@ -552,6 +575,42 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private disableInputModes(): string {
 		return this.mouseEnabled ? DISABLE_MOUSE : this.visiblePaneUploadRetries ? "\x1b[?1004l" : "";
+	}
+
+	private refreshTmuxClients(tracking: TmuxClientTracking): void {
+		// A focus event can arrive before the startup query returns. Compare snapshots in order.
+		tracking.pending = (tracking.pending ?? Promise.resolve()).then(async () => {
+			if (this.tmuxClientTracking !== tracking) return;
+			let output: string;
+			try {
+				output = await this.listTmuxClients();
+			} catch {
+				return;
+			}
+			if (this.tmuxClientTracking !== tracking) return;
+
+			const clients = new Set<string>();
+			for (const line of output.split("\n")) {
+				const [name, created, termtype = ""] = line.split("\t");
+				// PocketMux fills missing images from the binary cache.
+				if (name && created && !/^(?:xterm\.js|pocketmux)/i.test(termtype)) clients.add(`${name}\t${created}`);
+			}
+			const known = tracking.knownTmuxClients;
+			tracking.knownTmuxClients = clients;
+			if (!known) return;
+			for (const client of clients) {
+				if (known.has(client)) continue;
+				this.retryVisiblePaneUploads();
+				break;
+			}
+		});
+	}
+
+	private retryVisiblePaneUploads(): void {
+		const retries = this.visiblePaneUploadRetries;
+		if (!retries || !this.uploadedKittyImages.size) return;
+		for (const id of this.uploadedKittyImages.keys()) retries.add(id);
+		this.requestViewRender();
 	}
 
 	protected override getExitRestoreSuffix(): string {
@@ -913,10 +972,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			return { consume: true };
 		}
 		if (data === FOCUS_IN) {
-			if (!this.terminalFocused && this.visiblePaneUploadRetries && this.uploadedKittyImages.size) {
-				// tmux does not acknowledge which writes reached the visible pane. Retry each image when next visible.
-				for (const id of this.uploadedKittyImages.keys()) this.visiblePaneUploadRetries.add(id);
-				this.requestViewRender();
+			if (!this.terminalFocused) {
+				if (this.tmuxClientTracking) this.refreshTmuxClients(this.tmuxClientTracking);
+				// Visible-pane passthrough does not acknowledge which writes reached the outer terminal.
+				else this.retryVisiblePaneUploads();
 			}
 			this.terminalFocused = true;
 			return { consume: true };
