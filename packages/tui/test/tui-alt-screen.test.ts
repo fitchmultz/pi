@@ -1695,6 +1695,8 @@ describe("TuiAltScreen", () => {
 		});
 		t.after(resetCapabilitiesCache);
 		t.mock.timers.enable({ apis: ["setInterval"] });
+		const setIntervalSpy = t.mock.method(globalThis, "setInterval");
+		const clearIntervalSpy = t.mock.method(globalThis, "clearInterval");
 		const pocketmuxClient = "/dev/ttys002\t100\txterm.js(6.0.0)";
 		const nativeClient = "/dev/ttys009\t200\tiTerm2 3.7.9";
 		let clients = pocketmuxClient;
@@ -1715,6 +1717,7 @@ describe("TuiAltScreen", () => {
 			t.mock.timers.tick(6000);
 			await Promise.resolve();
 			assert.equal(queries, 1, "does not poll when no Kitty images are uploaded");
+			assert.equal(setIntervalSpy.mock.callCount(), 0, "does not create poll timer without images");
 
 			// Pane becomes focused via PocketMux and renders an image.
 			terminal.sendInput("\x1b[I");
@@ -1724,6 +1727,9 @@ describe("TuiAltScreen", () => {
 			tui.requestRender();
 			await terminal.waitForRender();
 			assert.ok(terminal.writesFrom().includes("i=92;AAAA"));
+			assert.equal(setIntervalSpy.mock.callCount(), 1, "creates one poll timer once an image is uploaded");
+			const pollTimer = setIntervalSpy.mock.calls[0]?.result;
+			assert.ok(pollTimer, "captured poll timer handle");
 
 			// A native iTerm2 client attaches while PocketMux still keeps the pane focused (no FOCUS_OUT/FOCUS_IN).
 			clients = `${pocketmuxClient}\n${nativeClient}`;
@@ -1743,6 +1749,11 @@ describe("TuiAltScreen", () => {
 		} finally {
 			tui.stop({ preserveScreen: true });
 		}
+		const pollTimer = setIntervalSpy.mock.calls[0]?.result;
+		assert.ok(
+			clearIntervalSpy.mock.calls.some((call) => call.arguments[0] === pollTimer),
+			"clears the active poll timer on stop()",
+		);
 		const queriesAfterStop = queries;
 		t.mock.timers.tick(6000);
 		await Promise.resolve();

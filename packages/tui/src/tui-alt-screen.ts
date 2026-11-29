@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import {
 	AltScreenSearchComponent,
 	AltScreenSearchIndex,
@@ -215,8 +216,6 @@ interface TmuxClientTracking {
 }
 
 async function listTmuxClients(): Promise<string> {
-	// Load lazily so tests with partial node:child_process mocks that never exercise tmux keep working.
-	const { execFile } = await import("node:child_process");
 	const pane = process.env.TMUX_PANE;
 	const args = [
 		"list-clients",
@@ -629,14 +628,16 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		if (tracking.timer) return;
 		// tmux suppresses focus-in when another client already holds pane focus; poll lightly while images exist.
-		tracking.timer = setInterval(() => {
+		const timer = setInterval(() => {
 			if (this.tmuxClientTracking !== tracking) {
-				this.stopTmuxClientPoll();
+				clearInterval(timer);
+				if (tracking.timer === timer) tracking.timer = undefined;
 				return;
 			}
 			if (!tracking.inFlight) this.refreshTmuxClients(tracking);
 		}, TMUX_CLIENT_POLL_INTERVAL_MS);
-		tracking.timer.unref();
+		tracking.timer = timer;
+		timer.unref();
 	}
 
 	private stopTmuxClientPoll(): void {
