@@ -108,6 +108,12 @@ export {
 	parseKey,
 	setKittyProtocolActive,
 } from "./keys.ts";
+// Kitty Unicode placeholders
+export {
+	deleteKittyUnicodeImage,
+	encodeKittyUnicodeUpload,
+	renderKittyUnicodePlaceholderLines,
+} from "./kitty-unicode.ts";
 // LaTeX rendering
 export { type RenderLatexOptions, renderLatex } from "./latex.ts";
 // Native platform integration

@@ -3,10 +3,19 @@
  */
 
 import assert from "node:assert";
+import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { Image, setImageTranscoder } from "../src/components/image.ts";
+import {
+	deleteKittyUnicodeImage,
+	encodeKittyUnicodeUpload,
+	prepareKittyUnicodeUploads,
+	registerKittyUnicodeImage,
+	renderKittyUnicodePlaceholderLines,
+} from "../src/kitty-unicode.ts";
 import {
 	allocateImageId,
 	cropKittyImageLine,
@@ -47,10 +56,14 @@ import { sliceByColumn, stripTerminalSequences, visibleWidth } from "../src/util
 const ENV_KEYS = [
 	"TERM",
 	"TERM_PROGRAM",
+	"TERM_PROGRAM_VERSION",
+	"LC_TERMINAL",
+	"LC_TERMINAL_VERSION",
 	"ORCA_IMAGE_PROTOCOL",
 	"TERMINAL_EMULATOR",
 	"COLORTERM",
 	"TMUX",
+	"TMUX_PANE",
 	"KITTY_WINDOW_ID",
 	"GHOSTTY_RESOURCES_DIR",
 	"WEZTERM_PANE",
@@ -295,6 +308,67 @@ describe("detectCapabilities", () => {
 		assert.strictEqual(probed, false);
 		assert.strictEqual(caps.hyperlinks, true);
 		assert.strictEqual(caps.images, "kitty");
+	});
+
+	it("reads off, on, and all from the pane's actual tmux passthrough option", (t) => {
+		const version = spawnSync("tmux", ["-V"], { encoding: "utf8" }).stdout?.match(/tmux (\d+)\.(\d+)/);
+		if (!version || Number(version[1]) < 3 || (Number(version[1]) === 3 && Number(version[2]) < 4)) {
+			t.skip("tmux 3.4+ required for allow-passthrough=all");
+			return;
+		}
+		const server = ["-L", `pi-tui-${randomUUID()}`, "-f", "/dev/null"];
+		const socket = execFileSync("tmux", [...server, "new-session", "-d", "-P", "-F", "#{socket_path},#{pid},0"], {
+			encoding: "utf8",
+		}).trim();
+		try {
+			// Change focus to another pane. The probe must still query Pi's own pane.
+			execFileSync("tmux", [...server, "split-window", "-t", "%0"]);
+			withEnv({ TMUX: socket, TMUX_PANE: "%0", KITTY_WINDOW_ID: "1" }, () => {
+				for (const value of ["on", "all", "off"]) {
+					execFileSync("tmux", [...server, "set-option", "-p", "-t", "%0", "allow-passthrough", value]);
+					const caps = detectCapabilities();
+					assert.equal(caps.images, value === "off" ? null : "kitty");
+					assert.equal(caps.tmuxPassthrough, value === "off" ? undefined : true);
+				}
+			});
+		} finally {
+			execFileSync("tmux", [...server, "kill-server"]);
+		}
+	});
+
+	it("selects Kitty placeholders only when tmux passes graphics through to a capable client", () => {
+		const detect = (env: Record<string, string | undefined>, passthrough = true, sixel = true) =>
+			withEnv({ TERM: "tmux-256color", ...env }, () =>
+				detectCapabilities(() => ({ hyperlinks: true, sixel, passthrough })),
+			);
+		for (const env of [
+			{ KITTY_WINDOW_ID: "42" },
+			{ TERM_PROGRAM: "kitty" },
+			{ GHOSTTY_RESOURCES_DIR: "/ghostty" },
+			{ TERM_PROGRAM: "ghostty" },
+			{ TMUX: "socket", TERM: "xterm-ghostty" },
+			{ TERM_PROGRAM: "iterm.app", TERM_PROGRAM_VERSION: "3.5.6" },
+			{ LC_TERMINAL: "iTerm2", LC_TERMINAL_VERSION: "3.10.0" },
+			{ ITERM_SESSION_ID: "session", TERM_PROGRAM: "tmux", TERM_PROGRAM_VERSION: "3.4" },
+		] satisfies Record<string, string>[]) {
+			const caps = detect(env);
+			assert.deepStrictEqual(caps, {
+				images: "kitty",
+				kittyPlaceholders: true,
+				tmuxPassthrough: true,
+				hyperlinks: true,
+				trueColor: false,
+			});
+			assert.equal(detect(env, false).images, "sixel");
+			assert.equal(detect(env, false, false).images, null);
+		}
+		assert.equal(detect({ TERM_PROGRAM: "foot" }).images, "sixel");
+		assert.equal(detect({ LC_TERMINAL: "iTerm2", LC_TERMINAL_VERSION: "3.5.5" }).images, "sixel");
+		for (const protocol of ["kitty", "iterm2", "sixel", "none", "0"]) {
+			const caps = detect({ KITTY_WINDOW_ID: "1", PI_IMAGE_PROTOCOL: protocol, PI_HYPERLINKS: "1" });
+			assert.equal(caps.images, protocol === "none" || protocol === "0" ? null : protocol);
+			assert.equal(caps.kittyPlaceholders, protocol === "kitty" ? true : undefined);
+		}
 	});
 
 	it("enables hyperlinks under tmux when the client forwards them", () => {
@@ -543,6 +617,84 @@ describe("Kitty image cursor movement", () => {
 	it("reads explicit placement rows without registered metadata", () => {
 		const sequence = encodeKitty("AAAA", { columns: 2, rows: 3, moveCursor: false });
 		assert.strictEqual(getKittyImagePlacementRows(sequence), 3);
+	});
+
+	it("wraps each Kitty Unicode upload chunk and deletion in a separate tmux passthrough", () => {
+		const first = "A".repeat(4096);
+		const second = "B".repeat(4096);
+		assert.equal(
+			encodeKittyUnicodeUpload(`${first + second}CCCC`, 42, 7, 2, true),
+			"\x1bPtmux;\x1b\x1b_Ga=T,U=1,f=100,q=2,c=7,r=2,i=42,m=1;" +
+				first +
+				"\x1b\x1b\\\x1b\\" +
+				"\x1bPtmux;\x1b\x1b_Gm=1;" +
+				second +
+				"\x1b\x1b\\\x1b\\" +
+				"\x1bPtmux;\x1b\x1b_Gm=0;CCCC\x1b\x1b\\\x1b\\",
+		);
+		assert.equal(
+			encodeKittyUnicodeUpload("AAAA", 42, 3, 2, false),
+			"\x1b_Ga=T,U=1,f=100,q=2,c=3,r=2,i=42;AAAA\x1b\\",
+		);
+		assert.equal(deleteKittyUnicodeImage(42, true), "\x1bPtmux;\x1b\x1b_Ga=d,d=I,i=42,q=2\x1b\x1b\\\x1b\\");
+	});
+
+	it("keeps image coordinates in each sliced cell, including the high byte of a 32-bit ID", () => {
+		const cell = "\u{10eeee}";
+		for (const [id, high] of [
+			[0x123456, ""],
+			[0x02123456, "\u030e"],
+		] as const) {
+			const rows = renderKittyUnicodePlaceholderLines(id, 3, 2);
+			assert.equal(
+				rows[1],
+				"\x1b[38;2;18;52;86m" +
+					cell +
+					"\u030d\u0305" +
+					high +
+					cell +
+					"\u030d\u030d" +
+					high +
+					cell +
+					"\u030d\u030e" +
+					high +
+					"\x1b[39m",
+			);
+			assert.equal(visibleWidth(rows[1]), 3);
+			assert.ok(!isImageLine(rows[1]));
+			const overlay = compositeTuiLine(rows[1], "X", 1, 1, 3);
+			assert.equal(stripTerminalSequences(overlay), `${cell}\u030d\u0305${high}X${cell}\u030d\u030e${high}`);
+		}
+		const clipped = renderKittyUnicodePlaceholderLines(42, 300, 300);
+		assert.equal(clipped.length, 297);
+		assert.equal(visibleWidth(clipped[296]), 297);
+		assert.ok(clipped[296].endsWith(`${cell}\u{1d244}\u{1d244}\x1b[39m`));
+	});
+
+	it("evicts least recently used placeholder uploads by count and payload length", () => {
+		const uploadLength = (id: number) =>
+			prepareKittyUnicodeUploads(renderKittyUnicodePlaceholderLines(id, 1, 1), new Map(), new Set()).length;
+		for (let id = 1; id <= 256; id++) registerKittyUnicodeImage(id, "A", 4, false);
+		assert.equal(uploadLength(1), 1);
+		registerKittyUnicodeImage(257, "B", 4, false);
+		assert.equal(uploadLength(2), 0);
+		assert.equal(uploadLength(1), 1);
+
+		const half = "A".repeat(32 * 1024 * 1024);
+		registerKittyUnicodeImage(258, half, 4, false);
+		registerKittyUnicodeImage(258, half, 4, false);
+		registerKittyUnicodeImage(259, half, 4, false);
+		assert.equal(uploadLength(258), half.length, "replacements count only once");
+		assert.equal(uploadLength(259), half.length);
+		registerKittyUnicodeImage(260, "C", 4, false);
+		assert.equal(uploadLength(258), 0);
+		assert.equal(uploadLength(259), half.length);
+
+		const oversized = `${half}${half}A`;
+		registerKittyUnicodeImage(261, oversized, 4, false);
+		assert.equal(uploadLength(259), 0);
+		assert.equal(uploadLength(261), oversized.length, "the newest image remains available for its first upload");
+		registerKittyUnicodeImage(261, "D", 4, false);
 	});
 
 	it("suppresses Kitty replies for delete commands", () => {

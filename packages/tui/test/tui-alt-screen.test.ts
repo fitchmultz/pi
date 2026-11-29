@@ -1,5 +1,5 @@
 import assert from "node:assert";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import {
 	AltScreenSearchComponent,
 	AltScreenSearchIndex,
@@ -36,6 +36,18 @@ import { VirtualTerminal } from "./virtual-terminal.ts";
 
 const OSC133_ZONE_START = "\x1b]133;A\x07";
 
+function directITerm(t: TestContext, version?: string): void {
+	const original = process.env;
+	process.env = { ...original, TERM_PROGRAM: "iTerm.app", TERM: "xterm-256color" };
+	delete process.env.TMUX;
+	delete process.env.LC_TERMINAL_VERSION;
+	if (version === undefined) delete process.env.TERM_PROGRAM_VERSION;
+	else process.env.TERM_PROGRAM_VERSION = version;
+	t.after(() => {
+		process.env = original;
+	});
+}
+
 class InputOverlay {
 	focused = false;
 	inputs: string[] = [];
@@ -62,6 +74,14 @@ class RecordingTerminal extends VirtualTerminal {
 	override write(data: string): void {
 		this.events.push({ type: "write", data });
 		super.write(data);
+	}
+
+	writesFrom(event = 0): string {
+		return this.events
+			.slice(event)
+			.filter((item) => item.type === "write")
+			.map((item) => item.data)
+			.join("");
 	}
 
 	override stop(): void {
@@ -1147,37 +1167,43 @@ describe("TuiAltScreen", () => {
 		tui.stop();
 	});
 
-	it("does not emit Kitty graphics commands or OSC 133 zones in iTerm2", async () => {
-		setCapabilities({ images: "iterm2", trueColor: true, hyperlinks: true });
-		try {
-			const terminal = new RecordingTerminal(20, 3);
-			const tui = new TuiAltScreen(terminal);
-			tui.addChild({
-				render: () => ["\x1b]133;B\x07\x1b]133;C\x07\x1b]133;A\x07content"],
-				invalidate: () => {},
-			});
-			tui.addChild(
-				new Image(
-					"AAAA",
-					"image/png",
-					{ fallbackColor: (value) => value },
-					{ filename: "example.png" },
-					{ widthPx: 10, heightPx: 10 },
-				),
-			);
-			tui.start();
-			await terminal.waitForRender();
-			tui.stop();
-			assert.ok(terminal.events.every((event) => event.type !== "write" || !event.data.includes("\x1b_G")));
-			assert.ok(terminal.events.every((event) => event.type !== "write" || !event.data.includes("\x1b]133;")));
-			assert.ok(terminal.events.every((event) => event.type !== "write" || !event.data.includes("\x1b]1337;File=")));
-			assert.ok(terminal.events.some((event) => event.type === "write" && event.data.includes("[Image:")));
-		} finally {
-			resetCapabilitiesCache();
-		}
-	});
+	for (const version of ["3.5.6", undefined]) {
+		it(`uses native Kitty in fullscreen iTerm2 (version ${version ?? "unspecified"}) and restores inline images on exit`, async (t) => {
+			directITerm(t, version);
+			setCapabilities({ images: "iterm2", trueColor: true, hyperlinks: true });
+			try {
+				const terminal = new RecordingTerminal(20, 3);
+				const tui = new TuiAltScreen(terminal);
+				tui.addChild({
+					render: () => ["\x1b]133;B\x07\x1b]133;C\x07\x1b]133;A\x07content"],
+					invalidate: () => {},
+				});
+				tui.addChild(
+					new Image(
+						"AAAA",
+						"image/png",
+						{ fallbackColor: (value) => value },
+						{ filename: "example.png" },
+						{ widthPx: 10, heightPx: 10 },
+					),
+				);
+				tui.start();
+				await terminal.waitForRender();
+				assert.equal(getCapabilities().images, "kitty");
+				assert.ok(terminal.writesFrom().includes("\x1b_Ga=T,"));
+				assert.ok(!terminal.writesFrom().includes("\x1b]1337;File="));
+				tui.stop();
+				assert.equal(getCapabilities().images, "iterm2");
+				assert.ok(terminal.events.every((event) => event.type !== "write" || !event.data.includes("\x1b]133;")));
+				assert.ok(terminal.writesFrom().includes("\x1b]1337;File="));
+			} finally {
+				resetCapabilitiesCache();
+			}
+		});
+	}
 
-	it("clears stale iTerm2 image placements when they leave the viewport", async () => {
+	it("clears stale iTerm2 image placements when they leave the viewport", async (t) => {
+		directITerm(t, "3.4.0");
 		setCapabilities({ images: "iterm2", trueColor: true, hyperlinks: true });
 		try {
 			const terminal = new RecordingTerminal(20, 3);
@@ -1227,7 +1253,8 @@ describe("TuiAltScreen", () => {
 		tui.stop();
 	});
 
-	it("uses Sixel in alt-screen for iTerm2 terminals when an encoder is registered and restores iTerm2 on stop", async () => {
+	it("uses Sixel in fullscreen iTerm2 before 3.5.6 and restores iTerm2 on stop", async (t) => {
+		directITerm(t, "3.5.5");
 		setCapabilities({ images: "iterm2", trueColor: true, hyperlinks: true });
 		setCellDimensions({ widthPx: 10, heightPx: 18 });
 		setSixelEncoder(({ widthPx, heightPx }) => `\x1bP0;1q"1;1;${widthPx};${heightPx}#0;2;0;100;0#0~~~\x1b\\`);
@@ -1487,6 +1514,148 @@ describe("TuiAltScreen", () => {
 		);
 
 		tui.stop();
+	});
+
+	it("uploads tmux placeholders from a clipped first frame and scrolls them as ordinary rows", async (t) => {
+		setCapabilities({
+			images: "kitty",
+			kittyPlaceholders: true,
+			tmuxPassthrough: true,
+			trueColor: true,
+			hyperlinks: true,
+		});
+		t.after(resetCapabilitiesCache);
+		const terminal = new RecordingTerminal(30, 11);
+		const tui = new TuiAltScreen(terminal);
+		const image = new Image(
+			"AAAA",
+			"image/png",
+			{ fallbackColor: String },
+			{ imageId: 0x02123456, maxWidthCells: 4, maxHeightCells: 16 },
+			{ widthPx: 36, heightPx: 288 },
+		);
+		tui.addChild(image);
+		tui.start();
+		await terminal.waitForRender();
+		assert.equal(tui.viewportTop, 5);
+		const first = terminal.writesFrom();
+		const upload = "\x1bPtmux;\x1b\x1b_Ga=T,U=1";
+		const cell = "\u{10eeee}";
+		assert.equal(first.split(upload).length - 1, 1);
+		assert.ok(first.indexOf(upload) < first.indexOf(cell));
+		assert.ok(first.includes(`${cell}\u033d\u0305\u030e`), "row 5, col 0, high byte 2");
+		assert.ok(!first.includes(`${cell}\u0305\u0305\u030e`));
+
+		let from = terminal.events.length;
+		tui.scrollBy(-1);
+		await terminal.waitForRender();
+		const scroll = terminal.writesFrom(from);
+		assert.ok(scroll.includes(`${cell}\u0312\u0305\u030e`));
+		assert.ok(!scroll.includes("\x1b_G") && !scroll.includes("\x1b[2J"));
+
+		from = terminal.events.length;
+		tui.requestRender(true);
+		await terminal.waitForRender();
+		const redraw = terminal.writesFrom(from);
+		assert.equal(redraw.split(upload).length - 1, 1);
+		assert.ok(redraw.indexOf(upload) < redraw.indexOf(cell));
+
+		from = terminal.events.length;
+		const overlay = tui.showOverlay(new Text("X", 0, 0), { width: 1, row: 1, col: 1 });
+		await terminal.waitForRender();
+		const diff = terminal.writesFrom(from);
+		assert.ok(diff.includes("X"));
+		assert.equal(diff.split("\x1b[2K").length - 1, 1);
+		assert.ok(diff.includes(`${cell}\u033d\u0305\u030e`) && diff.includes(`${cell}\u033d\u030e\u030e`));
+		assert.ok(!diff.includes("\x1b_G") && !diff.includes("\x1b[2J"));
+		overlay.hide();
+		from = terminal.events.length;
+		tui.stop();
+		const exit = terminal.writesFrom(from);
+		const deletion = "\x1bPtmux;\x1b\x1b_Ga=d,d=I,i=34747478,q=2\x1b\x1b\\\x1b\\";
+		assert.ok(exit.includes(deletion));
+		assert.ok(exit.indexOf(deletion) < exit.indexOf("\x1b[?1049l"));
+		assert.ok(exit.indexOf("\x1b[?1049l") < exit.indexOf(upload));
+		assert.ok(exit.indexOf(upload) < exit.indexOf(cell));
+	});
+
+	it("evicts offscreen placeholder images through tmux and uploads them again on reentry", async (t) => {
+		setCapabilities({
+			images: "kitty",
+			kittyPlaceholders: true,
+			tmuxPassthrough: true,
+			trueColor: true,
+			hyperlinks: true,
+		});
+		t.after(resetCapabilitiesCache);
+		const terminal = new RecordingTerminal(20, 1);
+		const tui = new TuiAltScreen(terminal);
+		const images = Array.from(
+			{ length: 18 },
+			(_, i) =>
+				new Image(
+					"AAAA",
+					"image/png",
+					{ fallbackColor: String },
+					{ imageId: 500 + i, maxWidthCells: 1, maxHeightCells: 1 },
+					{ widthPx: 9, heightPx: 18 },
+				),
+		);
+		tui.setLayoutRoot(
+			new ScrollView(
+				{ render: (width) => images.flatMap((im) => im.render(width)), invalidate() {} },
+				{ primary: true },
+			),
+		);
+		tui.start();
+		await terminal.waitForRender();
+		for (let i = 1; i < images.length; i++) {
+			tui.scrollBy(1);
+			await terminal.waitForRender();
+		}
+		assert.ok(terminal.writesFrom().includes("\x1bPtmux;\x1b\x1b_Ga=d,d=I,i=500,q=2\x1b\x1b\\\x1b\\"));
+		const from = terminal.events.length;
+		tui.scrollToTop();
+		await terminal.waitForRender();
+		assert.ok(terminal.writesFrom(from).includes("U=1,f=100,q=2,c=1,r=1,i=500;"));
+		tui.stop({ preserveScreen: true });
+	});
+
+	it("uploads and replaces main-screen images even when the placeholder cells stay unchanged", async (t) => {
+		setCapabilities({
+			images: "kitty",
+			kittyPlaceholders: true,
+			tmuxPassthrough: true,
+			trueColor: true,
+			hyperlinks: true,
+		});
+		t.after(resetCapabilitiesCache);
+		const terminal = new RecordingTerminal(20, 3);
+		const tui = new TuiMainScreen(terminal);
+		const makeImage = (data: string) =>
+			new Image(
+				data,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 73, maxWidthCells: 1 },
+				{ widthPx: 9, heightPx: 18 },
+			);
+		let image = makeImage("AAAA");
+		tui.addChild({ render: (width) => image.render(width), invalidate() {} });
+		tui.start();
+		await terminal.waitForRender();
+		assert.ok(terminal.writesFrom().includes("i=73;AAAA"));
+		let from = terminal.events.length;
+		tui.requestRender();
+		await terminal.waitForRender();
+		assert.ok(!terminal.writesFrom(from).includes("U=1"));
+		image = makeImage("BBBB");
+		tui.requestRender();
+		await terminal.waitForRender();
+		assert.ok(terminal.writesFrom(from).includes("i=73;BBBB"));
+		from = terminal.events.length;
+		tui.stop();
+		assert.ok(!terminal.writesFrom(from).includes("a=d"), "scrollback images must survive main-screen exit");
 	});
 
 	it("redraws Kitty images after writes to covered rows", async () => {
