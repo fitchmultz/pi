@@ -346,6 +346,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		};
 		this.implicitScrollView = new ScrollView(this.implicitDocument, { follow: "end", primary: true });
 		this.flashes = new AltScreenFlashContainer(() => this.requestRender());
+		// 100 ms matches Nielsen's perceptual immediacy threshold and outlasts typical 16–67 ms scroll bursts.
 		this.sixelScrollSettleMs = options.sixelScrollSettleMs ?? 100;
 		this.wheelScroll = new WheelScrollAccelerator(options.wheelScrollLines ?? 1);
 		this.mouseEnabled = options.mouse ?? true;
@@ -2018,8 +2019,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				buffer += `${this.deleteKittyImages()}\x1b[2J`;
 			}
 		} else if (imagesNeedRedraw) {
-			if (inlineImagesChanged || this.imageProtocol === "iterm2") buffer += "\x1b[2J";
-			else if (this.imageProtocol === "kitty") buffer += deleteAllKittyPlacements();
+			// Never emit ED 2 on Kitty screens: Kitty frees uploaded image data on ED 2, breaking placement-only reuse.
+			if (this.imageProtocol === "iterm2" || (inlineImagesChanged && this.imageProtocol !== "kitty")) {
+				buffer += "\x1b[2J";
+			} else if (this.imageProtocol === "kitty") {
+				buffer += deleteAllKittyPlacements();
+			}
 		}
 		buffer += preparedKittyScreen.commands;
 

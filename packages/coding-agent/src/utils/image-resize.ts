@@ -141,7 +141,6 @@ class DisplayWorker {
 	private readonly worker: Worker;
 	private readonly jobs = new Map<number, DisplayJob>();
 	private nextId = 0;
-	private idle?: NodeJS.Timeout;
 
 	constructor(entry: string | URL) {
 		this.worker = new Worker(entry, { workerData: "display-images" });
@@ -152,11 +151,13 @@ class DisplayWorker {
 			this.jobs.delete(message.id);
 			job.resolve(message.result);
 			if (this.jobs.size === 0) {
-				this.worker.unref();
-				this.idle = setTimeout(() => {
-					if (displayWorker === this) displayWorker = undefined;
-					void this.worker.terminate();
-				}, 30_000).unref();
+				// Release Photon's WASM linear memory once the concurrent burst drains, awaiting termination
+				// before a future spawn so overlapping shutdowns cannot hit Node 24 macOS abort (#10695).
+				if (displayWorker === this) displayWorker = undefined;
+				displayWorkerClosing = this.worker.terminate().then(
+					() => undefined,
+					() => undefined,
+				);
 			}
 		});
 		this.worker.once("error", (error) => this.disconnected(error));
@@ -164,8 +165,6 @@ class DisplayWorker {
 	}
 
 	encode(request: DisplayImageRequest): Promise<string | null> {
-		clearTimeout(this.idle);
-		this.worker.ref();
 		const id = ++this.nextId;
 		return new Promise((resolve, reject) => {
 			this.jobs.set(id, { resolve, reject });
@@ -174,7 +173,6 @@ class DisplayWorker {
 	}
 
 	private disconnected(error: Error): void {
-		clearTimeout(this.idle);
 		if (displayWorker === this) displayWorker = undefined;
 		for (const job of this.jobs.values()) job.reject(error);
 		this.jobs.clear();
@@ -182,12 +180,16 @@ class DisplayWorker {
 }
 
 let displayWorker: DisplayWorker | undefined;
+let displayWorkerClosing: Promise<void> = Promise.resolve();
 
-/** Share one worker across visible image requests and release its WASM heap when idle. */
+/** Share one worker across concurrent image requests and release its WASM heap once the burst drains. */
 export async function encodeDisplayImageInWorker(request: DisplayImageRequest): Promise<string | null> {
 	for (const entry of imageWorkerEntries) {
 		try {
-			displayWorker ??= new DisplayWorker(entry);
+			if (!displayWorker) {
+				await displayWorkerClosing;
+				displayWorker ??= new DisplayWorker(entry);
+			}
 			return await displayWorker.encode(request);
 		} catch {
 			// The entry may be missing from a compiled executable.

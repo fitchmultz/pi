@@ -1749,6 +1749,25 @@ describe("TuiAltScreen", () => {
 		assert.ok(!writes.includes("\x1b[2J"));
 	});
 
+	it("deletes Kitty placements without ED 2 when an inline iTerm2 row changes on a Kitty screen", (t) => {
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false });
+		t.after(resetCapabilitiesCache);
+		const terminal = new RecordingTerminal(20, 4);
+		const tui = new TuiAltScreen(terminal);
+		const kitty = encodeKitty("AAAA", { columns: 2, rows: 1, imageId: 1245, moveCursor: false });
+		let inlineRow = "\x1b]1337;File=inline=1:AAAA\x07";
+		tui.setLayoutRoot({ render: () => [kitty, inlineRow, "", ""], invalidate() {} });
+		tui.start();
+		t.after(() => tui.stop({ preserveScreen: true }));
+		tui.renderNow();
+		const from = terminal.events.length;
+		inlineRow = "cleared";
+		tui.renderNow();
+		const writes = terminal.writesFrom(from);
+		assert.ok(writes.includes("\x1b_Ga=d,d=a,q=2\x1b\\"), "must clear Kitty placements");
+		assert.ok(!writes.includes("\x1b[2J"), "ED 2 would free uploaded Kitty image data");
+	});
+
 	it("suppresses Sixel while scrolling, then paints the settled viewport once", async (t) => {
 		setCapabilities({ images: "sixel", trueColor: true, hyperlinks: false });
 		t.after(resetCapabilitiesCache);

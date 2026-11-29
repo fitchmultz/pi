@@ -140,8 +140,7 @@ describe("convertToPng", () => {
 	});
 });
 
-it("multiplexes display encodes on one worker, handles corrupt input, and retires the idle worker", async () => {
-	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+it("multiplexes concurrent display encodes on one worker, handles corrupt input, and retires once drained", async () => {
 	const posts = vi.spyOn(Worker.prototype, "postMessage");
 	const terminate = vi.spyOn(Worker.prototype, "terminate");
 	try {
@@ -157,18 +156,12 @@ it("multiplexes display encodes on one worker, handles corrupt input, and retire
 		expect(invalid).toBeNull();
 		expect(posts.mock.calls).toHaveLength(3);
 		expect(new Set(posts.mock.contexts).size).toBe(1);
-		vi.advanceTimersByTime(29_999);
-		expect(terminate).not.toHaveBeenCalled();
-		vi.advanceTimersByTime(1);
 		expect(terminate.mock.contexts).toEqual([posts.mock.contexts[0]]);
-		await terminate.mock.results[0]!.value;
 		expect(await encodeDisplayImageInWorker({ op: "convert-png", ...source })).toBe(png);
 		expect(posts.mock.contexts.at(-1)).not.toBe(posts.mock.contexts[0]);
-		vi.advanceTimersByTime(30_000);
 		await terminate.mock.results.at(-1)!.value;
 	} finally {
 		vi.restoreAllMocks();
-		vi.useRealTimers();
 	}
 });
 

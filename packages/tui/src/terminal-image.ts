@@ -2,9 +2,11 @@ import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
+import { LRUCache } from "lru-cache";
+import semver from "semver";
 import type { TerminalColorMode } from "./colors.ts";
 import { parseExifOrientation, parseWebpExifOrientation } from "./exif-orientation.ts";
-import { sixelEncoding } from "./image-encoding.ts";
+import { MAX_ENCODED_IMAGE_ENTRIES, sixelEncoding } from "./image-encoding.ts";
 import { deleteKittyUnicodeImage, encodeKittyChunks } from "./kitty-unicode.ts";
 import { visibleWidth } from "./utils.ts";
 
@@ -162,27 +164,20 @@ function iTermVersion(): string | undefined {
 	);
 }
 
-function iTermVersionAtLeast(
-	minMajor: number,
-	minMinor: number,
-	minPatch: number,
-	fallbackWhenUnknown: boolean,
-): boolean {
+function iTermVersionAtLeast(minVersion: string, fallbackWhenUnknown: boolean): boolean {
 	const version = iTermVersion();
-	if (!version) return fallbackWhenUnknown;
-	const [major, minor, patch = 0] = version.split(".").map((part) => Number.parseInt(part, 10));
-	if (Number.isNaN(major) || Number.isNaN(minor) || Number.isNaN(patch)) return fallbackWhenUnknown;
-	return major > minMajor || (major === minMajor && (minor > minMinor || (minor === minMinor && patch >= minPatch)));
+	const parsed = version ? semver.coerce(version) : null;
+	return parsed ? semver.gte(parsed, minVersion) : fallbackWhenUnknown;
 }
 
 export function iTermSupportsKitty(): boolean {
 	// iTerm2 introduced direct Kitty graphics in 3.5.6.
-	return iTermVersionAtLeast(3, 5, 6, true);
+	return iTermVersionAtLeast("3.5.6", true);
 }
 
 function iTermSupportsKittyPlaceholders(): boolean {
 	// iTerm2 3.5.6-3.6.6 mis-parsed virtual placeholder image IDs; require 3.6.7+ and a known version.
-	return iTermVersionAtLeast(3, 6, 7, false);
+	return iTermVersionAtLeast("3.6.7", false);
 }
 
 function tmuxOuterSupportsPlaceholders(termProgram: string, term: string): boolean {
@@ -753,15 +748,12 @@ export function getSixelImageMetadata(line: string): SixelImageMetadata | undefi
 	};
 }
 
-const sixelBandsCache = new Map<string, ParsedSixelBands>();
+// One parsed-band slot per cached encoded Sixel image.
+const sixelBandsCache = new LRUCache<string, ParsedSixelBands>({ max: MAX_ENCODED_IMAGE_ENTRIES });
 
 function parseSixelBands(sequence: string): ParsedSixelBands | undefined {
 	const cached = sixelBandsCache.get(sequence);
-	if (cached) {
-		sixelBandsCache.delete(sequence);
-		sixelBandsCache.set(sequence, cached);
-		return cached;
-	}
+	if (cached) return cached;
 	const span = findSixelSequence(sequence);
 	if (!span) return undefined;
 	const prefix = sequence.slice(span.start, span.bodyStart);
@@ -797,7 +789,6 @@ function parseSixelBands(sequence: string): ParsedSixelBands | undefined {
 	}
 	const parsed = { prefix, rasterPrefix, paletteHeader, bands, bandStartColors };
 	sixelBandsCache.set(sequence, parsed);
-	if (sixelBandsCache.size > 32) sixelBandsCache.delete(sixelBandsCache.keys().next().value!);
 	return parsed;
 }
 
