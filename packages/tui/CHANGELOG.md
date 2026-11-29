@@ -20,6 +20,7 @@
 
 ### Fixed
 
+- Fixed multi-chunk Kitty graphics uploads leaking `Gi=0;OK` into tmux panes on iTerm2 by repeating `q=2` on every continuation chunk (`m=1` and `m=0`).
 - Fullscreen scrolling defers Sixel output until scrolling stops. Updating text outside a Kitty or Sixel image no longer clears and redraws its pixels.
 - Fixed fullscreen source-aware Markdown selection falling back to raw terminal cells when a `Markdown` `transform` (such as display-only styling, icons, or status pills) modifies the rendered text.
 - Fixed `Text` and `Markdown` returning private selection annotations from `render()` to callers outside a fullscreen frame, such as tests, HTML export and `TuiMainScreen`. They now add annotations only while `TuiAltScreen` renders a frame, so other callers get plain lines without calling `stripSelectionMetadata()`.

@@ -643,10 +643,14 @@ describe("Kitty image cursor movement", () => {
 			"\x1bPtmux;\x1b\x1b_Ga=T,U=1,f=100,q=2,c=7,r=2,i=42,m=1;" +
 				first +
 				"\x1b\x1b\\\x1b\\" +
-				"\x1bPtmux;\x1b\x1b_Gm=1;" +
+				"\x1bPtmux;\x1b\x1b_Gq=2,m=1;" +
 				second +
 				"\x1b\x1b\\\x1b\\" +
-				"\x1bPtmux;\x1b\x1b_Gm=0;CCCC\x1b\x1b\\\x1b\\",
+				"\x1bPtmux;\x1b\x1b_Gq=2,m=0;CCCC\x1b\x1b\\\x1b\\",
+		);
+		assert.equal(
+			encodeKitty(`${first}CCCC`, { columns: 2, rows: 2, imageId: 7, moveCursor: false }),
+			`\x1b_Ga=T,f=100,q=2,C=1,c=2,r=2,i=7,m=1;${first}\x1b\\\x1b_Gq=2,m=0;CCCC\x1b\\`,
 		);
 		assert.equal(
 			encodeKittyUnicodeUpload("AAAA", 42, 3, 2, false),

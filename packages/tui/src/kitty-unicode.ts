@@ -31,14 +31,23 @@ function kittyCommand(command: string, tmuxPassthrough: boolean): string {
 	return tmuxPassthrough ? `\x1bPtmux;${apc.replaceAll("\x1b", "\x1b\x1b")}\x1b\\` : apc;
 }
 
-/** Kitty sends base64 in chunks of at most 4096 bytes, with controls only on the first. */
+/**
+ * Kitty sends base64 in chunks of at most 4096 bytes. Repeat `q=` on continuation chunks per the
+ * Kitty graphics spec so terminals that evaluate verbosity per chunk (e.g. iTerm2) do not emit
+ * `\x1b_Gi=0;OK\x1b\\` on the final `m=0` chunk.
+ */
 export function encodeKittyChunks(base64: string, controls: string, tmuxPassthrough: boolean): string {
 	if (base64.length <= 4096) return kittyCommand(`${controls};${base64}`, tmuxPassthrough);
+	const quietMatch = /(?:^|,)(q=[12])(?:,|$)/.exec(controls);
+	const continuationPrefix = quietMatch ? `${quietMatch[1]},` : "";
 	const chunks: string[] = [];
 	for (let i = 0; i < base64.length; i += 4096) {
 		const more = i + 4096 < base64.length ? 1 : 0;
 		chunks.push(
-			kittyCommand(`${i === 0 ? `${controls},` : ""}m=${more};${base64.slice(i, i + 4096)}`, tmuxPassthrough),
+			kittyCommand(
+				`${i === 0 ? `${controls},` : continuationPrefix}m=${more};${base64.slice(i, i + 4096)}`,
+				tmuxPassthrough,
+			),
 		);
 	}
 	return chunks.join("");
