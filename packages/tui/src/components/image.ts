@@ -154,6 +154,7 @@ export class Image implements Component {
 						() => encodeKittyUnicodeUpload(data, imageId, columns, rows, passthrough),
 						dimensions.widthPx * dimensions.heightPx * 4,
 						passthrough,
+						{ base64Png: data, columns, rows },
 					);
 					this.cachedWidth = width;
 					this.cachedLines = renderKittyUnicodePlaceholderLines(this.imageId, columns, rows);

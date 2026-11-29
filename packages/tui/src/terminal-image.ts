@@ -181,7 +181,7 @@ function iTermSupportsKittyPlaceholders(): boolean {
 }
 
 function tmuxOuterSupportsPlaceholders(termProgram: string, term: string): boolean {
-	if (isKittyOrGhostty(termProgram, term)) return true;
+	if (process.env.POCKETMUX === "1" || termProgram === "pocketmux" || isKittyOrGhostty(termProgram, term)) return true;
 	const iTerm = process.env.ITERM_SESSION_ID || process.env.LC_TERMINAL?.toLowerCase() === "iterm2";
 	return (Boolean(iTerm) || termProgram === "iterm.app") && iTermSupportsKittyPlaceholders();
 }
