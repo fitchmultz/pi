@@ -71,6 +71,11 @@ export function renderKittyUnicodePlaceholderLines(imageId: number, columns: num
 	});
 }
 
+/** Remove image cells from copied text after slicing it by visible columns. */
+export function stripKittyUnicodePlaceholders(text: string): string {
+	return text.includes(PLACEHOLDER) ? text.replace(/\u{10eeee}\p{M}*/gu, "") : text;
+}
+
 export interface CachedKittyImage {
 	/** Cursor-anchored placements identify the original upload by its generation. */
 	transmissionGeneration?: number;
@@ -80,37 +85,36 @@ export interface CachedKittyImage {
 }
 
 interface KittyUnicodeUpload {
-	sequence: string;
+	build: () => string;
 	cacheEntry: CachedKittyImage;
 }
 
-const uploads = new Map<number, KittyUnicodeUpload>();
-const MAX_UPLOADS = 256;
-const MAX_UPLOAD_CHARS = 64 * 1024 * 1024;
-let uploadChars = 0;
+// The component owns the builder and PNG; terminal caches hold only the small cacheEntry.
+const ownedUploads = new WeakMap<object, KittyUnicodeUpload>();
+const uploads = new Map<number, WeakRef<KittyUnicodeUpload>>();
+const cleanup = new FinalizationRegistry<number>((id) => uploads.delete(id));
 
 export function registerKittyUnicodeImage(
+	owner: object,
 	imageId: number,
-	sequence: string,
+	build: () => string,
 	decodedBytes: number,
 	tmuxPassthrough: boolean,
 ): void {
-	uploadChars += sequence.length - (uploads.get(imageId)?.sequence.length ?? 0);
-	uploads.delete(imageId);
-	uploads.set(imageId, {
-		sequence,
+	const upload = {
+		build,
 		cacheEntry: {
-			transmissionBytes: sequence.length,
+			transmissionBytes: 0,
 			estimatedDecodedBytes: decodedBytes,
 			deletion: deleteKittyUnicodeImage(imageId, tmuxPassthrough),
 		},
-	});
-	// Keep one oversized upload so its placeholder cells can still be drawn.
-	while (uploads.size > 1 && (uploads.size > MAX_UPLOADS || uploadChars > MAX_UPLOAD_CHARS)) {
-		const [oldestId, oldest] = uploads.entries().next().value!;
-		uploads.delete(oldestId);
-		uploadChars -= oldest.sequence.length;
-	}
+	};
+	const previous = uploads.get(imageId);
+	if (previous) cleanup.unregister(previous); // An older owner may have used the same ID.
+	ownedUploads.set(owner, upload);
+	const ref = new WeakRef(upload);
+	uploads.set(imageId, ref);
+	cleanup.register(upload, imageId, ref);
 }
 
 /** Discover visible images after clipping/compositing. Each run carries its ID even without its first row or column. */
@@ -118,6 +122,7 @@ export function prepareKittyUnicodeUploads(
 	lines: readonly string[],
 	uploaded: Map<number, CachedKittyImage>,
 	visible: Set<number>,
+	retryIds?: Set<number>,
 ): string {
 	let sequence = "";
 	for (const line of lines) {
@@ -143,11 +148,13 @@ export function prepareKittyUnicodeUploads(
 			const id = rgb + (match[2] ? DIACRITICS.indexOf(match[2]) * 0x1000000 : 0);
 			if (visible.has(id)) continue;
 			visible.add(id);
-			const upload = uploads.get(id);
+			const upload = uploads.get(id)?.deref();
 			if (!upload) continue;
-			uploads.delete(id);
-			uploads.set(id, upload);
-			if (uploaded.get(id) !== upload.cacheEntry) sequence += upload.sequence;
+			if (retryIds?.delete(id) || uploaded.get(id) !== upload.cacheEntry) {
+				const payload = upload.build();
+				upload.cacheEntry.transmissionBytes = payload.length;
+				sequence += payload;
+			}
 			uploaded.delete(id);
 			uploaded.set(id, upload.cacheEntry);
 		}

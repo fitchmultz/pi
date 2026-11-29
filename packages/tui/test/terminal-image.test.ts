@@ -8,8 +8,11 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { Image, setImageTranscoder } from "../src/components/image.ts";
 import {
+	type CachedKittyImage,
 	deleteKittyUnicodeImage,
 	encodeKittyUnicodeUpload,
 	prepareKittyUnicodeUploads,
@@ -329,6 +332,7 @@ describe("detectCapabilities", () => {
 					const caps = detectCapabilities();
 					assert.equal(caps.images, value === "off" ? null : "kitty");
 					assert.equal(caps.tmuxPassthrough, value === "off" ? undefined : true);
+					assert.equal(caps.tmuxPassthroughAll === true, value === "all");
 				}
 			});
 		} finally {
@@ -671,30 +675,49 @@ describe("Kitty image cursor movement", () => {
 		assert.ok(clipped[296].endsWith(`${cell}\u{1d244}\u{1d244}\x1b[39m`));
 	});
 
-	it("evicts least recently used placeholder uploads by count and payload length", () => {
-		const uploadLength = (id: number) =>
-			prepareKittyUnicodeUploads(renderKittyUnicodePlaceholderLines(id, 1, 1), new Map(), new Set()).length;
-		for (let id = 1; id <= 256; id++) registerKittyUnicodeImage(id, "A", 4, false);
-		assert.equal(uploadLength(1), 1);
-		registerKittyUnicodeImage(257, "B", 4, false);
-		assert.equal(uploadLength(2), 0);
-		assert.equal(uploadLength(1), 1);
+	it("can upload an older, still-mounted Image after rendering 257 images", (t) => {
+		setCapabilities({ images: "kitty", kittyPlaceholders: true, trueColor: true, hyperlinks: true });
+		t.after(resetCapabilitiesCache);
+		const images = Array.from(
+			{ length: 257 },
+			(_, index) =>
+				new Image(
+					"AAAA",
+					"image/png",
+					{ fallbackColor: String },
+					{ imageId: index + 1, maxWidthCells: 1 },
+					{ widthPx: 9, heightPx: 18 },
+				),
+		);
+		for (const image of images) image.render(20);
+		assert.ok(prepareKittyUnicodeUploads(images[0].render(20), new Map(), new Set()).includes("i=1;AAAA"));
+	});
 
-		const half = "A".repeat(32 * 1024 * 1024);
-		registerKittyUnicodeImage(258, half, 4, false);
-		registerKittyUnicodeImage(258, half, 4, false);
-		registerKittyUnicodeImage(259, half, 4, false);
-		assert.equal(uploadLength(258), half.length, "replacements count only once");
-		assert.equal(uploadLength(259), half.length);
-		registerKittyUnicodeImage(260, "C", 4, false);
-		assert.equal(uploadLength(258), 0);
-		assert.equal(uploadLength(259), half.length);
-
-		const oversized = `${half}${half}A`;
-		registerKittyUnicodeImage(261, oversized, 4, false);
-		assert.equal(uploadLength(259), 0);
-		assert.equal(uploadLength(261), oversized.length, "the newest image remains available for its first upload");
-		registerKittyUnicodeImage(261, "D", 4, false);
+	it("builds uploads only on demand and allows dropped owners to be collected, including reused IDs", async () => {
+		const lines = renderKittyUnicodePlaceholderLines(42, 1, 1);
+		const uploaded = new Map<number, CachedKittyImage>();
+		const draw = () => prepareKittyUnicodeUploads(lines, uploaded, new Set());
+		const owners: object[] = [{}, {}];
+		let builds = 0;
+		const build = () => String(++builds);
+		registerKittyUnicodeImage(owners[0], 42, build, 4, false);
+		assert.equal(builds, 0);
+		assert.equal(draw(), "1");
+		assert.equal(draw(), "");
+		assert.equal(builds, 1);
+		registerKittyUnicodeImage(owners[1], 42, build, 4, false);
+		owners.shift();
+		setFlagsFromString("--expose-gc");
+		const gc = runInNewContext("gc") as () => void;
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		gc();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		assert.equal(draw(), "2", "collecting the old owner must not unregister its replacement");
+		owners.pop();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		gc();
+		uploaded.clear();
+		assert.equal(draw(), "", "a screen cannot resurrect a discarded owner's image payload");
 	});
 
 	it("suppresses Kitty replies for delete commands", () => {

@@ -280,6 +280,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private altScreenActive = false;
 	private imageProtocol: ImageProtocol = null;
 	private kittyPlaceholders = false;
+	private terminalFocused = false;
+	private visiblePaneUploadRetries?: Set<number>;
 	private savedCapabilities?: TerminalCapabilities;
 	private readonly uploadedKittyImages = new Map<number, CachedKittyImage>();
 	private selectionAnchor?: SelectionPoint;
@@ -410,6 +412,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const capabilities = getCapabilities();
 		this.imageProtocol = capabilities.images;
 		this.kittyPlaceholders = this.imageProtocol === "kitty" && capabilities.kittyPlaceholders === true;
+		this.terminalFocused = false;
+		this.visiblePaneUploadRetries =
+			this.kittyPlaceholders && capabilities.tmuxPassthrough && !capabilities.tmuxPassthroughAll
+				? new Set()
+				: undefined;
 		this.uploadedKittyImages.clear();
 		if (capabilities.images === "iterm2" && !process.env.TMUX && !process.env.TERM?.startsWith("tmux")) {
 			// OSC 1337 placements cannot be cropped. Prefer native Kitty graphics when available.
@@ -435,9 +442,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			term.startsWith("screen")
 				? ENABLE_BUTTON_MOTION_MOUSE
 				: ENABLE_ALL_MOTION_MOUSE;
-		this.terminal.write(
-			`${ENTER_ALT_SCREEN}${DISABLE_AUTOWRAP}${this.mouseEnabled ? mouseSequence : ""}\x1b[2J\x1b[H\x1b[?25l`,
-		);
+		const inputModes = this.mouseEnabled ? mouseSequence : this.visiblePaneUploadRetries ? "\x1b[?1004h" : "";
+		this.terminal.write(`${ENTER_ALT_SCREEN}${DISABLE_AUTOWRAP}${inputModes}\x1b[2J\x1b[H\x1b[?25l`);
 	}
 
 	protected override beforeTerminalStop(_options: TuiStopOptions): void {
@@ -447,7 +453,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.flashes.dispose();
 		if (!this.altScreenActive) return;
 		this.terminal.write(
-			`${BEGIN_SYNCHRONIZED_OUTPUT}${this.deleteKittyImages()}${this.mouseEnabled ? DISABLE_MOUSE : ""}${ENABLE_AUTOWRAP}${END_SYNCHRONIZED_OUTPUT}`,
+			`${BEGIN_SYNCHRONIZED_OUTPUT}${this.deleteKittyImages()}${this.disableInputModes()}${ENABLE_AUTOWRAP}${END_SYNCHRONIZED_OUTPUT}`,
 		);
 		this.uploadedKittyImages.clear();
 	}
@@ -518,7 +524,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	protected override getExitRestorePrefix(): string {
 		const prefix = super.getExitRestorePrefix();
 		if (!this.altScreenActive) return prefix;
-		return `${END_SYNCHRONIZED_OUTPUT}${this.mouseEnabled ? DISABLE_MOUSE : ""}${ENABLE_AUTOWRAP}${prefix}`;
+		return `${END_SYNCHRONIZED_OUTPUT}${this.disableInputModes()}${ENABLE_AUTOWRAP}${prefix}`;
+	}
+
+	private disableInputModes(): string {
+		return this.mouseEnabled ? DISABLE_MOUSE : this.visiblePaneUploadRetries ? "\x1b[?1004l" : "";
 	}
 
 	protected override getExitRestoreSuffix(): string {
@@ -538,7 +548,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private prepareKittyScreen(screen: string[]): { lines: string[]; commands: string } {
 		const visibleImageIds = new Set<number>();
 		let commands = this.kittyPlaceholders
-			? prepareKittyUnicodeUploads(screen, this.uploadedKittyImages, visibleImageIds)
+			? prepareKittyUnicodeUploads(screen, this.uploadedKittyImages, visibleImageIds, this.visiblePaneUploadRetries)
 			: "";
 		const lines = this.kittyPlaceholders
 			? screen
@@ -583,6 +593,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			if (visibleImageIds.has(imageId)) continue;
 			commands += cachedImage.deletion;
 			this.uploadedKittyImages.delete(imageId);
+			this.visiblePaneUploadRetries?.delete(imageId);
 			cachedOffscreenImageCount -= 1;
 			cachedOffscreenTransmissionBytes -= cachedImage.transmissionBytes;
 			cachedOffscreenDecodedBytes -= cachedImage.estimatedDecodedBytes;
@@ -593,6 +604,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	protected override resetRenderState(): void {
 		// After a tmux reattach the new outer terminal may not have the old uploads.
 		if (this.kittyPlaceholders) this.uploadedKittyImages.clear();
+		this.visiblePaneUploadRetries?.clear();
 		this.previousScreen = [];
 		this.selectionScreen = [];
 		this.previousScreenWidth = 0;
@@ -842,6 +854,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private handleViewportInput(data: string): { consume?: boolean } | undefined {
 		if (data === FOCUS_OUT) {
+			this.terminalFocused = false;
 			// Losing focus cancels the active gesture. A selection still being dragged is dropped, repainting only
 			// if it was visible; a completed selection stays.
 			if (this.gesture.kind === "selection") {
@@ -858,6 +871,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			return { consume: true };
 		}
 		if (data === FOCUS_IN) {
+			if (!this.terminalFocused && this.visiblePaneUploadRetries && this.uploadedKittyImages.size) {
+				// tmux does not acknowledge which writes reached the visible pane. Retry each image when next visible.
+				for (const id of this.uploadedKittyImages.keys()) this.visiblePaneUploadRetries.add(id);
+				this.requestViewRender();
+			}
+			this.terminalFocused = true;
 			return { consume: true };
 		}
 

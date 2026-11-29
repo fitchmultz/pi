@@ -1,4 +1,5 @@
 import { diffArrays } from "diff";
+import { stripKittyUnicodePlaceholders } from "./kitty-unicode.ts";
 import {
 	SELECTION_METADATA,
 	SELECTION_SOURCE_END,
@@ -368,7 +369,9 @@ export function copySelectionSource(lines: readonly string[], selection: readonl
 	const displayedText = () =>
 		selection
 			.map(({ row, start, end }) =>
-				stripTerminalSequences(sliceByColumn(lines[row] ?? "", start, Math.max(0, end - start), true)).trimEnd(),
+				stripKittyUnicodePlaceholders(
+					stripTerminalSequences(sliceByColumn(lines[row] ?? "", start, Math.max(0, end - start), true)),
+				).trimEnd(),
 			)
 			.join("\n");
 	const selectedSource = (id: number): SelectedSource | undefined => {
@@ -446,6 +449,7 @@ export function copySelectionSource(lines: readonly string[], selection: readonl
 			}
 			i = textEnd;
 		}
+		fallback = stripKittyUnicodePlaceholders(fallback);
 		// Independent side-by-side components have no shared source order or separator.
 		if (mixedDocuments || (rowDocument && fallback.trim())) {
 			return displayedText();

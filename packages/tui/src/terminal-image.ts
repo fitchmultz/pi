@@ -14,6 +14,8 @@ export interface TerminalCapabilities {
 	/** Kitty images occupy ordinary Unicode cells rather than cursor-anchored placements. */
 	kittyPlaceholders?: boolean;
 	tmuxPassthrough?: boolean;
+	/** tmux forwards uploads even when the pane is hidden. */
+	tmuxPassthroughAll?: boolean;
 	trueColor: boolean;
 	hyperlinks: boolean;
 }
@@ -63,6 +65,7 @@ export interface TmuxCapabilities {
 	hyperlinks: boolean;
 	sixel: boolean;
 	passthrough?: boolean;
+	passthroughAll?: boolean;
 	cellDimensions?: CellDimensions;
 }
 
@@ -125,6 +128,7 @@ function probeTmuxCapabilities(): TmuxCapabilities {
 			hyperlinks,
 			sixel,
 			passthrough: ["on", "all", "1"].includes(passthrough.trim()),
+			passthroughAll: passthrough.trim() === "all",
 			...(dims ? { cellDimensions: dims } : {}),
 		};
 	} catch {
@@ -198,6 +202,7 @@ function detectCapabilitiesFromEnvironment(
 		return {
 			images: kitty ? "kitty" : tmux.sixel ? "sixel" : null,
 			...(kitty ? { kittyPlaceholders: true, tmuxPassthrough: true } : {}),
+			...(kitty && tmux.passthroughAll ? { tmuxPassthroughAll: true } : {}),
 			trueColor: hasTrueColorHint,
 			hyperlinks: tmux.hyperlinks,
 		};
@@ -339,6 +344,7 @@ export function setCapabilityOverrides(overrides: Partial<TerminalCapabilities>)
 		capabilityOverrides.images === overrides.images &&
 		capabilityOverrides.kittyPlaceholders === overrides.kittyPlaceholders &&
 		capabilityOverrides.tmuxPassthrough === overrides.tmuxPassthrough &&
+		capabilityOverrides.tmuxPassthroughAll === overrides.tmuxPassthroughAll &&
 		capabilityOverrides.trueColor === overrides.trueColor &&
 		capabilityOverrides.hyperlinks === overrides.hyperlinks
 	) {

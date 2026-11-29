@@ -1579,6 +1579,48 @@ describe("TuiAltScreen", () => {
 		assert.ok(exit.indexOf(upload) < exit.indexOf(cell));
 	});
 
+	for (const passthroughAll of [false, true]) {
+		it(`retries hidden placeholder uploads only for visible-pane passthrough (all=${passthroughAll})`, async (t) => {
+			setCapabilities({
+				images: "kitty",
+				kittyPlaceholders: true,
+				tmuxPassthrough: true,
+				tmuxPassthroughAll: passthroughAll,
+				trueColor: true,
+				hyperlinks: true,
+			});
+			t.after(resetCapabilitiesCache);
+			const terminal = new RecordingTerminal(20, 3);
+			const tui = new TuiAltScreen(terminal, undefined, undefined, { mouse: false });
+			tui.start();
+			try {
+				await terminal.waitForRender();
+				terminal.sendInput("\x1b[O");
+				tui.addChild(
+					new Image(
+						"AAAA",
+						"image/png",
+						{ fallbackColor: String },
+						{ imageId: 91, maxWidthCells: 1 },
+						{ widthPx: 9, heightPx: 18 },
+					),
+				);
+				tui.requestRender();
+				await terminal.waitForRender();
+				assert.ok(terminal.writesFrom().includes("i=91;AAAA"));
+				const from = terminal.events.length;
+				terminal.sendInput("\x1b[I");
+				await terminal.waitForRender();
+				const focused = terminal.writesFrom(from);
+				assert.equal(focused.includes("i=91;AAAA"), !passthroughAll);
+				assert.ok(!focused.includes("\x1b[2J"));
+				if (!passthroughAll) assert.ok(terminal.writesFrom().includes("\x1b[?1004h"));
+			} finally {
+				tui.stop({ preserveScreen: true });
+			}
+		});
+	}
+
 	it("evicts offscreen placeholder images through tmux and uploads them again on reentry", async (t) => {
 		setCapabilities({
 			images: "kitty",

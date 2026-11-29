@@ -153,10 +153,11 @@ export class Image implements Component {
 						true,
 					);
 					const passthrough = caps.tmuxPassthrough ?? false;
-					const upload = encodeKittyUnicodeUpload(data, this.imageId, columns, rows, passthrough);
+					const imageId = this.imageId;
 					registerKittyUnicodeImage(
-						this.imageId,
-						upload,
+						this,
+						imageId,
+						() => encodeKittyUnicodeUpload(data, imageId, columns, rows, passthrough),
 						dimensions.widthPx * dimensions.heightPx * 4,
 						passthrough,
 					);

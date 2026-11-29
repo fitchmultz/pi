@@ -4,6 +4,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { Box } from "../src/components/box.ts";
 import { HStack } from "../src/components/h-stack.ts";
+import { Image } from "../src/components/image.ts";
 import { Markdown } from "../src/components/markdown.ts";
 import { Text } from "../src/components/text.ts";
 import { SELECTION_SOURCE_END } from "../src/selection-markers.ts";
@@ -33,6 +34,44 @@ We still need a **wall-power measurement** to know the actual electricity cost. 
 **No settings changed yet.**`;
 
 describe("source-aware fullscreen selection", () => {
+	it("copies text across a Kitty placeholder row without copying its cells or removing adjacent accents", async (t) => {
+		setCapabilities({
+			images: "kitty",
+			kittyPlaceholders: true,
+			tmuxPassthrough: true,
+			trueColor: true,
+			hyperlinks: true,
+		});
+		t.after(resetCapabilitiesCache);
+		const terminal = new VirtualTerminal(24, 4);
+		let copied: string | undefined;
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			copySelection: async (text) => {
+				copied = text;
+				return true;
+			},
+		});
+		const image = new Image(
+			"AAAA",
+			"image/png",
+			{ fallbackColor: String },
+			{ imageId: 0x12345678, maxWidthCells: 2, maxHeightCells: 1 },
+			{ widthPx: 18, heightPx: 18 },
+		);
+		tui.addChild({ render: (width) => ["before", `e\u0301${image.render(width)[0]}fin`, "after"], invalidate() {} });
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			terminal.sendInput("\x1b[<0;1;1M");
+			terminal.sendInput("\x1b[<32;5;3M");
+			terminal.sendInput("\x1b[<0;5;3m");
+			await terminal.waitForRender();
+			assert.equal(copied, "before\ne\u0301fin\nafter");
+		} finally {
+			tui.stop();
+		}
+	});
+
 	it("copies the highlighted response as original Markdown rather than padded display rows", async () => {
 		const terminal = new VirtualTerminal(72, 70);
 		const write = terminal.write.bind(terminal);
