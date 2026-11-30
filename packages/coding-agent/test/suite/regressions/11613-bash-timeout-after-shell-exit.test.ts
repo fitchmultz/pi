@@ -1,6 +1,8 @@
+import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 import { createBashTool } from "../../../src/core/tools/bash.ts";
+import { waitForChildProcess } from "../../../src/utils/child-process.ts";
 
 /**
  * Regression test for https://github.com/earendil-works/pi/issues/11613
@@ -36,5 +38,26 @@ describe.skipIf(process.platform === "win32")("issue #11613 bash timeout after t
 	it("keeps the plain timeout message when the shell was still running at the deadline", async () => {
 		const message = await runExpectingTimeout("echo started; sleep 30", 0.3);
 		expect(message).toMatch(/started\s+Command timed out after 0\.3 seconds$/);
+	});
+
+	it("polls buffered pipe bytes after a parent event-loop stall before declaring post-exit pipes idle", async () => {
+		const child = spawn(
+			"/bin/sh",
+			["-c", 'exec 3<&0; (IFS= read -r _ <&3; printf "after-stall\\n") & exec 3<&-; exit 3'],
+			{ stdio: ["pipe", "pipe", "pipe"] },
+		);
+		let output = "";
+		child.stdout.on("data", (chunk: Buffer) => {
+			output += chunk.toString("utf8");
+		});
+		const waiting = waitForChildProcess(child);
+		child.once("exit", () => {
+			// Release the already-forked subshell and stall past EXIT_STDIO_GRACE_MS (100ms) so its write sits in the OS pipe.
+			child.stdin.end("go\n");
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+		});
+		const code = await waiting;
+		expect(code).toBe(3);
+		expect(output).toBe("after-stall\n");
 	});
 });

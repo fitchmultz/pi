@@ -14,6 +14,10 @@ import type { Readable } from "node:stream";
 import crossSpawn from "cross-spawn";
 
 const EXIT_STDIO_GRACE_MS = 100;
+// Captured before test suites install fake timers: this hop yields across libuv's real `poll` -> `check`
+// boundary rather than advancing logical time.
+const realSetImmediate = globalThis.setImmediate;
+const realClearImmediate = globalThis.clearImmediate;
 
 export function spawnProcess(
 	command: string,
@@ -55,6 +59,7 @@ export function waitForChildProcess(child: ChildProcess, outputIsBackedUp?: () =
 		let exited = false;
 		let exitCode: number | null = null;
 		let postExitTimer: NodeJS.Timeout | undefined;
+		let postExitCheck: NodeJS.Immediate | undefined;
 		let stdoutEnded = child.stdout === null;
 		let stderrEnded = child.stderr === null;
 
@@ -62,6 +67,10 @@ export function waitForChildProcess(child: ChildProcess, outputIsBackedUp?: () =
 			if (postExitTimer) {
 				clearTimeout(postExitTimer);
 				postExitTimer = undefined;
+			}
+			if (postExitCheck) {
+				realClearImmediate(postExitCheck);
+				postExitCheck = undefined;
 			}
 			child.removeListener("error", onError);
 			child.removeListener("exit", onExit);
@@ -90,9 +99,19 @@ export function waitForChildProcess(child: ChildProcess, outputIsBackedUp?: () =
 
 		const armIdleTimer = () => {
 			if (postExitTimer) clearTimeout(postExitTimer);
+			if (postExitCheck) {
+				realClearImmediate(postExitCheck);
+				postExitCheck = undefined;
+			}
 			postExitTimer = setTimeout(() => {
-				if (outputIsBackedUp?.()) armIdleTimer();
-				else finalize(exitCode);
+				postExitTimer = undefined;
+				// `setTimeout` runs in libuv's timers phase before I/O polling. Defer to `check` so
+				// bytes queued in the OS pipe during an event-loop stall fire `data` and re-arm first.
+				postExitCheck = realSetImmediate(() => {
+					postExitCheck = undefined;
+					if (outputIsBackedUp?.()) armIdleTimer();
+					else finalize(exitCode);
+				});
 			}, EXIT_STDIO_GRACE_MS);
 		};
 

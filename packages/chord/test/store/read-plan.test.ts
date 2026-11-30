@@ -648,17 +648,24 @@ describe("a plan's statement texts (hot-path review)", () => {
 		};
 		expect(triples).toHaveLength(4_960);
 		const fewPlan = setup(triples.slice(0, 4));
+		const keyedPlan = setup(triples.slice(0, 16));
 		const manyPlan = setup(triples);
 		// Warm up V8 ICs and keep each sample well above Linux getrusage's 4 ms tick granularity.
 		measureCpuUs(fewPlan);
+		measureCpuUs(keyedPlan);
 		measureCpuUs(manyPlan);
 		// Interleave rounds and measure process CPU time so OS preemption from parallel vitest workers cannot skew the ratio.
 		let few = Number.POSITIVE_INFINITY;
+		let keyed = Number.POSITIVE_INFINITY;
 		let many = Number.POSITIVE_INFINITY;
 		for (let round = 0; round < 5; round++) {
 			few = Math.min(few, measureCpuUs(fewPlan));
+			keyed = Math.min(keyed, measureCpuUs(keyedPlan));
 			many = Math.min(many, measureCpuUs(manyPlan));
 		}
-		expect(many / few).toBeLessThan(5);
+		// Past `SCANNED` (8), `#byKey` keeps 4,960 shapes O(1) vs 16 shapes (~1x vs ~94x linear scan); compared to 4
+		// pointer-scanned shapes, building the string key plus an L3-cold 4,951-entry Map lookup adds a fixed ~4-5.5x step.
+		expect(many / keyed).toBeLessThan(3);
+		expect(many / few).toBeLessThan(10);
 	});
 });
