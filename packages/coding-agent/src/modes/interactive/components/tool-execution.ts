@@ -1,5 +1,7 @@
 import {
 	Box,
+	CHILD_LAYOUT,
+	type ChildLayoutNode,
 	type Component,
 	Container,
 	getCapabilities,
@@ -39,6 +41,7 @@ export class ToolExecutionComponent extends Container {
 	private contentBox: Box;
 	private selfRenderContainer: Container;
 	private selfRenderHeight = 0;
+	private selfChildLayout?: ChildLayoutNode;
 	private callRendererComponent?: Component;
 	private resultRendererComponent?: Component;
 	private rendererState: any = {};
@@ -261,7 +264,10 @@ export class ToolExecutionComponent extends Container {
 		if (this.isSelfRenderShell()) {
 			const contentLines = this.selfRenderContainer.render(width);
 			this.selfRenderHeight = contentLines.length;
+			const layoutChildren: Component[] = [this.selfRenderContainer];
+			const heights = [contentLines.length];
 			if (contentLines.length === 0 && this.imageComponents.length === 0) {
+				this.selfChildLayout = { paddingTop: 0, children: layoutChildren, heights };
 				return [];
 			}
 
@@ -274,17 +280,29 @@ export class ToolExecutionComponent extends Container {
 			for (let i = 0; i < this.imageComponents.length; i++) {
 				const spacer = this.imageSpacers[i];
 				if (spacer) {
-					lines.push(...spacer.render(width));
+					const spacerLines = spacer.render(width);
+					lines.push(...spacerLines);
+					layoutChildren.push(spacer);
+					heights.push(spacerLines.length);
 				}
 				const imageComponent = this.imageComponents[i];
 				if (imageComponent) {
-					lines.push(...imageComponent.render(width));
+					const imageLines = imageComponent.render(width);
+					lines.push(...imageLines);
+					layoutChildren.push(imageComponent);
+					heights.push(imageLines.length);
 				}
 			}
+			this.selfChildLayout = { paddingTop: contentLines.length > 0 ? 1 : 0, children: layoutChildren, heights };
 			return lines;
 		}
 
 		return super.render(width);
+	}
+
+	override [CHILD_LAYOUT](): ChildLayoutNode | undefined {
+		if (this.isSelfRenderShell() && (!this.compactView || this.expanded)) return this.selfChildLayout;
+		return super[CHILD_LAYOUT]();
 	}
 
 	override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {

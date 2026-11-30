@@ -13,7 +13,11 @@ import {
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AssistantMessageComponent } from "../src/modes/interactive/components/assistant-message.ts";
-import { extractLocalImagePaths, loadLocalImage } from "../src/modes/interactive/components/message-images.ts";
+import {
+	extractLocalImagePaths,
+	loadLocalImage,
+	MessageImagesContainer,
+} from "../src/modes/interactive/components/message-images.ts";
 import { UserMessageComponent } from "../src/modes/interactive/components/user-message.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
@@ -409,5 +413,36 @@ describe("inline images in UserMessageComponent and AssistantMessageComponent", 
 		await new Promise((resolve) => setTimeout(resolve, 100));
 		expect(loadCount).toBe(1);
 		expect(component.render(80).some((line) => isImageLine(line))).toBe(true);
+	});
+
+	it("loads deferred local images on flush or when resynced after leaving fullscreen", async () => {
+		const shotPath = join(tempDir, "flush.png");
+		writeFileSync(shotPath, PNG_1X1_BYTES);
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		let isFullscreen = true;
+		let resolveResynced!: () => void;
+		const resyncLoaded = new Promise<void>((resolve) => {
+			resolveResynced = resolve;
+		});
+		const create = (onImageLoaded?: () => void) =>
+			new MessageImagesContainer(String, {
+				cwd: tempDir,
+				showImages: true,
+				deferFileLoad: () => isFullscreen,
+				onImageLoaded,
+			});
+		const flushed = create();
+		const resynced = create(resolveResynced);
+		flushed.sync(shotPath, [], true);
+		resynced.sync(shotPath, [], true);
+		expect(flushed.hasImages()).toBe(false);
+		expect(resynced.hasImages()).toBe(false);
+
+		await flushed.flushPendingFileLoad();
+		expect(flushed.render(80).some(isImageLine)).toBe(true);
+		isFullscreen = false;
+		resynced.sync(shotPath, [], true);
+		await resyncLoaded;
+		expect(resynced.render(80).some(isImageLine)).toBe(true);
 	});
 });

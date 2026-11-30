@@ -3412,6 +3412,40 @@ describe("TuiAltScreen", () => {
 		}
 	});
 
+	it("encodes images inside a container that does not expose its rendered layout", async (t) => {
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		const encoded: string[] = [];
+		setAsyncImageTranscoder((data) => {
+			encoded.push(data);
+			return Promise.resolve(null);
+		});
+		t.after(() => {
+			resetCapabilitiesCache();
+			setAsyncImageTranscoder(undefined);
+		});
+		class OpaqueContainer extends Container {
+			override render(width: number): readonly string[] {
+				return this.children[0]!.render(width);
+			}
+		}
+		const opaque = new OpaqueContainer();
+		opaque.addChild(
+			new Image("opaque-jpeg", "image/jpeg", { fallbackColor: String }, {}, { widthPx: 1, heightPx: 1 }),
+		);
+		const transcript = new Container();
+		transcript.addChild(opaque);
+		const terminal = new VirtualTerminal(30, 5);
+		const tui = new TuiAltScreen(terminal);
+		tui.addChild(transcript);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.deepStrictEqual(encoded, ["opaque-jpeg"]);
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+	});
+
 	it("defers async image encoding for offscreen images and encodes visible images on demand", async (t) => {
 		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
 		t.after(() => {

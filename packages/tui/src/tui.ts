@@ -412,7 +412,12 @@ export function renderChildLines(
 		if (deferred && !hasChildLayout(child) && !isViewportActivatable(child)) {
 			return withoutDeferredScrollLayout(() => child.render(width));
 		}
-		return child.render(width);
+		const lines = child.render(width);
+		if (deferred && hasChildLayout(child) && !isViewportActivatable(child) && child[CHILD_LAYOUT]() === undefined) {
+			child.invalidate();
+			return withoutDeferredScrollLayout(() => child.render(width));
+		}
+		return lines;
 	});
 	if (
 		previous?.width === width &&

@@ -39,6 +39,31 @@ async function cacheHome(t: TestContext): Promise<string> {
 }
 
 describe("Kitty placeholder disk cache", () => {
+	it("persists each visible upload only once across frames", async (t) => {
+		const home = await cacheHome(t);
+		const directory = join(home, "pi", "kitty-images");
+		const image = { base64Png, columns: 2, rows: 2 };
+		const owners = [{}, {}];
+		const uploaded = new Map<number, CachedKittyImage>();
+		const drain = () => persistKittyImageCache(9999, { ...image, base64Png: "" });
+		for (const [index, persistNow] of [false, true].entries()) {
+			const id = 9000 + index;
+			const path = join(directory, `${id}.kimg`);
+			registerKittyUnicodeImage(owners[index]!, id, () => "upload", 4, false, image, persistNow);
+			const lines = renderKittyUnicodePlaceholderLines(id, 2, 2);
+			prepareKittyUnicodeUploads(lines, uploaded, new Set());
+			await drain();
+			assert.ok((await readFile(path)).length > 0);
+			await unlink(path);
+			// A new cache directory prevents the cache's in-memory deduplication from hiding another attempt.
+			process.env.XDG_CACHE_HOME = join(home, `other-${index}`);
+			prepareKittyUnicodeUploads(lines, uploaded, new Set());
+			await drain();
+			await assert.rejects(readFile(join(process.env.XDG_CACHE_HOME, "pi", "kitty-images", `${id}.kimg`)));
+			process.env.XDG_CACHE_HOME = home;
+		}
+	});
+
 	it("writes private PMKI files, skips unchanged grids, and replaces them in resize order", async (t) => {
 		const home = await cacheHome(t);
 		const directory = join(home, "pi", "kitty-images");

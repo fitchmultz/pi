@@ -82,6 +82,7 @@ export function activateVisibleScrollComponents(
 	root: Component,
 	scrollTop: number,
 	viewportHeight: number,
+	// One viewport covers a page jump (viewport height minus four rows) without encoding more distant images.
 	preloadRows = viewportHeight,
 ): void {
 	// Pass 1: visible range

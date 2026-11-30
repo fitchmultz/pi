@@ -178,6 +178,7 @@ import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./c
 import { LoginDialogComponent } from "./components/login-dialog.ts";
 import { createMarkdownTransform } from "./components/markdown-transform.ts";
 import { createMermaidMarkdownTransformer } from "./components/mermaid.ts";
+import { MessageImagesContainer } from "./components/message-images.ts";
 import { ModelSelectorComponent } from "./components/model-selector.ts";
 import {
 	type AuthSelectorProvider,
@@ -1205,8 +1206,24 @@ export class InteractiveMode {
 		}
 	}
 
-	private stopInteractiveTui(fullscreenExitOutput: FullscreenExitOutput): void {
+	private flushMessageImages(): Promise<void>[] {
+		const loads: Promise<void>[] = [];
+		const visit = (component: Component): void => {
+			if (component instanceof MessageImagesContainer) {
+				const load = component.flushPendingFileLoad();
+				if (load) loads.push(load);
+			}
+			if (component instanceof Container) component.children.forEach(visit);
+		};
+		visit(this.chatContainer);
+		return loads;
+	}
+
+	private async stopInteractiveTui(fullscreenExitOutput: FullscreenExitOutput): Promise<void> {
 		if (this.renderer.mode === "fullscreen" && fullscreenExitOutput === "transcript") {
+			this.ensureFullTranscriptMounted();
+			const loads = this.flushMessageImages();
+			if (loads.length > 0) await Promise.all(loads);
 			while (this.renderer.hasOverlayEntries) this.renderer.hideOverlay();
 			this.switchTuiMode("regular", false, false);
 			this.renderer.renderNow();
@@ -1220,6 +1237,7 @@ export class InteractiveMode {
 		if (previousUi.hasOverlayEntries) return false;
 		if (mode === "regular") {
 			this.ensureFullTranscriptMounted();
+			void Promise.all(this.flushMessageImages());
 		}
 
 		const components = [...previousUi.children];
@@ -2630,7 +2648,7 @@ export class InteractiveMode {
 			this.chatContainer.addChild(new ThemedText(() => theme.fg("muted", instructions), this.outputPad, 0));
 		}
 		stopThemeWatcher();
-		this.stop("transcript");
+		await this.stop("transcript");
 		await flushStdout();
 		process.exit(1);
 	}
@@ -4426,7 +4444,7 @@ export class InteractiveMode {
 			showImages: this.settingsManager.getShowImages(),
 			imageWidthCells: this.settingsManager.getImageWidthCells(),
 			onImageLoaded: () => this.ui.requestRender(),
-			deferFileLoad: this.renderer instanceof TuiAltScreen,
+			deferFileLoad: () => this.renderer instanceof TuiAltScreen,
 		};
 	}
 
@@ -5240,7 +5258,7 @@ export class InteractiveMode {
 			await this.runtimeHost.dispose({ disposition: () => this.options?.managedRestart?.disposition() });
 			this.themeController.disableAutoSync();
 			await this.ui.terminal.drainInput(1000);
-			this.stop();
+			await this.stop();
 			await flushStdout();
 			killTrackedDetachedChildren();
 			process.exit(0);
@@ -5259,7 +5277,7 @@ export class InteractiveMode {
 			this.programResume?.clear();
 		}
 
-		this.stop();
+		await this.stop();
 		let restartFailure: string | undefined;
 		try {
 			await this.runtimeHost.dispose({ disposition: () => this.options?.managedRestart?.disposition() });
@@ -8183,7 +8201,7 @@ export class InteractiveMode {
 		}
 	}
 
-	stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): void {
+	async stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): Promise<void> {
 		this.unsubscribeImageReady?.();
 		this.unsubscribeImageReady = undefined;
 		this.disposeActiveSelector();
@@ -8199,8 +8217,8 @@ export class InteractiveMode {
 			this.unsubscribe();
 		}
 		if (this.isInitialized) {
-			this.stopInteractiveTui(fullscreenExitOutput);
 			this.isInitialized = false;
+			await this.stopInteractiveTui(fullscreenExitOutput);
 		}
 		this.unregisterSignalHandlers();
 	}

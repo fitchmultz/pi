@@ -1,15 +1,21 @@
 import { join, resolve } from "node:path";
 import {
+	CHILD_LAYOUT,
+	Container,
+	Image,
 	resetCapabilitiesCache,
+	Spacer,
+	setAsyncImageTranscoder,
 	setCapabilities,
 	setKeybindings,
 	Text,
 	type TUI,
+	TuiAltScreen,
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
-
+import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { getReadmePath } from "../src/config.ts";
 import type { ToolDefinition } from "../src/core/extensions/types.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
@@ -52,7 +58,44 @@ describe("ToolExecutionComponent parity", () => {
 	});
 	afterEach(() => {
 		resetCapabilitiesCache();
+		setAsyncImageTranscoder(undefined);
 		vi.useRealTimers();
+	});
+
+	test("activates self-shell tool images at their rendered rows", () => {
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		const encoded: string[] = [];
+		setAsyncImageTranscoder((data) => {
+			encoded.push(data);
+			return Promise.resolve(null);
+		});
+		const toolDefinition: ToolDefinition = {
+			...createBaseToolDefinition(),
+			renderShell: "self",
+			renderCall: () => new Text("call\nsecond", 0, 0),
+		};
+		const component = new ToolExecutionComponent("custom_tool", "id", {}, {}, toolDefinition, createFakeTui(), ".");
+		component.updateResult({ content: [{ type: "image", data: TINY_JPEG, mimeType: "image/jpeg" }], isError: false });
+		const transcript = new Container();
+		transcript.addChild(component);
+		transcript.addChild(new Spacer(30));
+		const tui = new TuiAltScreen(new VirtualTerminal(80, 3));
+		tui.addChild(transcript);
+		tui.start();
+		try {
+			tui.renderNow();
+			expect(encoded).toEqual([]);
+			const layout = component[CHILD_LAYOUT]()!;
+			const index = layout.children.findIndex((child) => child instanceof Image);
+			expect(index).toBeGreaterThanOrEqual(0);
+			const imageRow = layout.paddingTop + layout.heights.slice(0, index).reduce((sum, height) => sum + height, 0);
+			expect(imageRow).toBe(4);
+			tui.scrollToTop();
+			tui.renderNow();
+			expect(encoded).toEqual([TINY_JPEG]);
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
 	});
 
 	// Issue #10292: the component loads the PNG transcoder itself, so this works in any TUI host.
