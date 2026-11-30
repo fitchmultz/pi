@@ -196,12 +196,12 @@ export class MessageImagesContainer extends Container {
 	}
 
 	/** Called by the viewport activation walk. Only visible:true triggers deferred file loading. */
-	activateInViewport(options: ViewportActivationOptions): void {
-		if (this.activatedInViewport) return;
+	activateInViewport(options: ViewportActivationOptions): Promise<void> | undefined {
 		// Only load local files when actually visible — never from the preload buffer,
 		// because loading inserts rows and would shift scroll position.
-		if (!options.visible) return;
-		void this.flushPendingFileLoad();
+		if (!options.visible) return undefined;
+		if (this.activatedInViewport) return this.activeLoadPromise;
+		return this.flushPendingFileLoad();
 	}
 
 	/** Load pending local files and wait for the current load to finish. */

@@ -2058,16 +2058,18 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	/**
 	 * Activate every deferred image/component across all scroll views and await any in-flight
-	 * async PNG or Sixel encodings. Call before `stop()` when printing the full document on exit
-	 * with an async image encoder registered.
+	 * async loads and PNG or Sixel encodings. Call before `stop()` when printing the full
+	 * document on exit with deferred image loads or an async image encoder registered.
 	 */
-	async flushDeferredImages(): Promise<void> {
+	async flushDeferredImages(extraRoot?: Component): Promise<void> {
+		const loads: Promise<void>[] = [];
 		const visited = new Set<Component>();
 		const visitComponent = (component: Component): void => {
 			if (visited.has(component)) return;
 			visited.add(component);
 			if (isViewportActivatable(component)) {
-				component.activateInViewport({ visible: true });
+				const pending = component.activateInViewport({ visible: true });
+				if (pending) loads.push(pending);
 			}
 			if (hasChildLayout(component)) {
 				const layout = component[CHILD_LAYOUT]();
@@ -2081,6 +2083,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		};
 		if (this.currentLayout) visitLayout(this.currentLayout.root);
 		for (const child of this.children) visitComponent(child);
+		if (extraRoot) visitComponent(extraRoot);
+		if (loads.length > 0) await Promise.all(loads);
 		if (hasImageTranscoder() || hasSixelEncoder()) {
 			// Render outside deferred scroll layout so newly mounted/activated images start transcoding.
 			const width = Math.max(1, this.terminal.columns);
@@ -2094,6 +2098,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				};
 				renderScrollRoots(this.currentLayout.root);
 			}
+			if (extraRoot) extraRoot.render(width);
 			if (hasPendingImageEncodings()) await flushPendingImageEncodings();
 		}
 	}

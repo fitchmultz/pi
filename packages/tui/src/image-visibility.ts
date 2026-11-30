@@ -31,7 +31,7 @@ export interface ViewportActivationOptions {
 
 /** Components that defer work until they enter (or approach) the viewport. */
 export interface ViewportActivatable {
-	activateInViewport(options: ViewportActivationOptions): void;
+	activateInViewport(options: ViewportActivationOptions): void | Promise<void>;
 }
 
 export function isViewportActivatable(component: Component): component is Component & ViewportActivatable {

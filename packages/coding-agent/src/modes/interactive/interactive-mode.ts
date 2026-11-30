@@ -33,18 +33,13 @@ import type {
 } from "@earendil-works/pi-tui";
 import * as TuiLayouts from "@earendil-works/pi-tui";
 import {
-	CHILD_LAYOUT,
 	CombinedAutocompleteProvider,
 	type Component,
 	Container,
 	type DefaultTextStyle,
 	fuzzyFilter,
 	getCapabilities,
-	hasChildLayout,
-	hasImageTranscoder,
-	hasSixelEncoder,
 	hyperlink,
-	isViewportActivatable,
 	Markdown,
 	matchesKey,
 	onAsyncImageReady,
@@ -183,7 +178,6 @@ import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./c
 import { LoginDialogComponent } from "./components/login-dialog.ts";
 import { createMarkdownTransform } from "./components/markdown-transform.ts";
 import { createMermaidMarkdownTransformer } from "./components/mermaid.ts";
-import { MessageImagesContainer } from "./components/message-images.ts";
 import { ModelSelectorComponent } from "./components/model-selector.ts";
 import {
 	type AuthSelectorProvider,
@@ -1211,37 +1205,10 @@ export class InteractiveMode {
 		}
 	}
 
-	private flushDeferredImages(): Promise<void>[] {
-		const loads: Promise<void>[] = [];
-		const visited = new Set<Component>();
-		const visit = (component: Component): void => {
-			if (visited.has(component)) return;
-			visited.add(component);
-			if (component instanceof MessageImagesContainer) {
-				const load = component.flushPendingFileLoad();
-				if (load) loads.push(load);
-			} else if (isViewportActivatable(component)) {
-				component.activateInViewport({ visible: true });
-			}
-			if (hasChildLayout(component)) {
-				const layout = component[CHILD_LAYOUT]();
-				if (layout) layout.children.forEach(visit);
-			}
-			if (component instanceof Container) component.children.forEach(visit);
-		};
-		visit(this.chatContainer);
-		return loads;
-	}
-
 	private async stopInteractiveTui(fullscreenExitOutput: FullscreenExitOutput): Promise<void> {
 		if (this.renderer.mode === "fullscreen" && fullscreenExitOutput === "transcript") {
 			this.ensureFullTranscriptMounted();
-			const loads = this.flushDeferredImages();
-			if (loads.length > 0) await Promise.all(loads);
-			if (hasImageTranscoder() || hasSixelEncoder()) {
-				this.chatContainer.render(Math.max(1, this.renderer.terminal.columns));
-				await this.renderer.flushDeferredImages();
-			}
+			if (TuiLayouts.isViewportTUI(this.renderer)) await this.renderer.flushDeferredImages(this.chatContainer);
 			while (this.renderer.hasOverlayEntries) this.renderer.hideOverlay();
 			this.switchTuiMode("regular", false, false);
 			this.renderer.renderNow();
@@ -1255,7 +1222,7 @@ export class InteractiveMode {
 		if (previousUi.hasOverlayEntries) return false;
 		if (mode === "regular") {
 			this.ensureFullTranscriptMounted();
-			void Promise.all(this.flushDeferredImages());
+			if (TuiLayouts.isViewportTUI(previousUi)) void previousUi.flushDeferredImages(this.chatContainer);
 		}
 
 		const components = [...previousUi.children];

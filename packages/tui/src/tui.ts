@@ -619,6 +619,7 @@ export const VIEWPORT_TUI = Symbol.for("@earendil-works/pi-tui/viewport");
 export interface ViewportTUI extends TUI {
 	readonly [VIEWPORT_TUI]: true;
 	setLayoutRoot(component: Component | undefined): void;
+	flushDeferredImages(extraRoot?: Component): Promise<void>;
 }
 
 export function isViewportTUI(tui: TUI): tui is ViewportTUI {
