@@ -14,6 +14,10 @@ import type { Readable } from "node:stream";
 import crossSpawn from "cross-spawn";
 
 const EXIT_STDIO_GRACE_MS = 100;
+// Captured before test suites install fake timers: this hop yields across libuv's real `poll` -> `check`
+// boundary rather than advancing logical time.
+const realSetImmediate = globalThis.setImmediate;
+const realClearImmediate = globalThis.clearImmediate;
 
 export function spawnProcess(
 	command: string,
@@ -66,7 +70,7 @@ export function waitForChildProcess(child: ChildProcess, outputIsBackedUp?: () =
 				postExitTimer = undefined;
 			}
 			if (postExitCheck) {
-				clearImmediate(postExitCheck);
+				realClearImmediate(postExitCheck);
 				postExitCheck = undefined;
 			}
 			child.removeListener("error", onError);
@@ -98,7 +102,7 @@ export function waitForChildProcess(child: ChildProcess, outputIsBackedUp?: () =
 			idleGeneration += 1;
 			if (postExitTimer) clearTimeout(postExitTimer);
 			if (postExitCheck) {
-				clearImmediate(postExitCheck);
+				realClearImmediate(postExitCheck);
 				postExitCheck = undefined;
 			}
 			const generation = idleGeneration;
@@ -106,7 +110,7 @@ export function waitForChildProcess(child: ChildProcess, outputIsBackedUp?: () =
 				postExitTimer = undefined;
 				// `setTimeout` runs in libuv's timers phase before I/O polling. Defer to `check` so
 				// bytes queued in the OS pipe during an event-loop stall fire `data` and re-arm first.
-				postExitCheck = setImmediate(() => {
+				postExitCheck = realSetImmediate(() => {
 					postExitCheck = undefined;
 					if (generation !== idleGeneration) return;
 					if (outputIsBackedUp?.()) armIdleTimer();

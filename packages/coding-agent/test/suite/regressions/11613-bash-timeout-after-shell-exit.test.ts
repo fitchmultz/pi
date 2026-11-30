@@ -43,11 +43,8 @@ describe.skipIf(process.platform === "win32")("issue #11613 bash timeout after t
 	it("polls buffered pipe bytes after a parent event-loop stall before declaring post-exit pipes idle", async () => {
 		const child = spawn(
 			"/bin/sh",
-			[
-				"-c",
-				`${JSON.stringify(process.execPath)} -e 'setTimeout(() => { process.stdout.write("after-stall\\n"); process.exit(0); }, 40)' & exit 3`,
-			],
-			{ stdio: ["ignore", "pipe", "pipe"] },
+			["-c", 'exec 3<&0; (IFS= read -r _ <&3; printf "after-stall\\n") & exec 3<&-; exit 3'],
+			{ stdio: ["pipe", "pipe", "pipe"] },
 		);
 		let output = "";
 		child.stdout.on("data", (chunk: Buffer) => {
@@ -55,8 +52,9 @@ describe.skipIf(process.platform === "win32")("issue #11613 bash timeout after t
 		});
 		const waiting = waitForChildProcess(child);
 		child.once("exit", () => {
-			// Block the parent event loop past EXIT_STDIO_GRACE_MS (100ms) while the descendant writes to the OS pipe.
-			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+			// Release the already-forked subshell and stall past EXIT_STDIO_GRACE_MS (100ms) so its write sits in the OS pipe.
+			child.stdin.end("go\n");
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
 		});
 		const code = await waiting;
 		expect(code).toBe(3);
