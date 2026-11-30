@@ -3657,4 +3657,61 @@ describe("TuiAltScreen", () => {
 
 		tui.stop();
 	});
+
+	it("activates visible images inside a nested ScrollView without double-rendering", async () => {
+		const terminal = new VirtualTerminal(80, 10);
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true, kittyPlaceholders: true });
+		const encoded: string[] = [];
+		setAsyncImageTranscoder(async (base64Data) => {
+			encoded.push(base64Data);
+			return "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		});
+
+		const tui = new TuiAltScreen(terminal);
+		const inner = new Container();
+		inner.addChild(
+			new Image(
+				"nested-offscreen",
+				"image/jpeg",
+				{ fallbackColor: String },
+				{ maxWidthCells: 4, maxHeightCells: 2 },
+				{ widthPx: 40, heightPx: 40 },
+			),
+		);
+		for (let i = 0; i < 30; i++) inner.addChild(new Text(`nested ${i}`, 0, 0));
+		inner.addChild(
+			new Image(
+				"nested-visible",
+				"image/jpeg",
+				{ fallbackColor: String },
+				{ maxWidthCells: 4, maxHeightCells: 2 },
+				{ widthPx: 40, heightPx: 40 },
+			),
+		);
+		const nestedScroll = new ScrollView(inner);
+		let renderCount = 0;
+		const origRender = nestedScroll.render.bind(nestedScroll);
+		nestedScroll.render = (width: number) => {
+			renderCount++;
+			return origRender(width);
+		};
+		const outer = new Container();
+		outer.addChild(nestedScroll);
+
+		tui.addChild(outer);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.strictEqual(renderCount, 1);
+			assert.ok(encoded.includes("nested-visible"), `expected visible nested image to encode, got ${encoded}`);
+			assert.ok(
+				!encoded.includes("nested-offscreen"),
+				`expected offscreen nested image to stay deferred, got ${encoded}`,
+			);
+		} finally {
+			tui.stop();
+			setAsyncImageTranscoder(undefined);
+			resetCapabilitiesCache();
+		}
+	});
 });

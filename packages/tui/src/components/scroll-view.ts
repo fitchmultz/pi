@@ -1,3 +1,4 @@
+import { CHILD_LAYOUT, type ChildLayoutNode } from "../image-visibility.ts";
 import { LAYOUT_NODE, type ScrollLayoutNode } from "../layout-node.ts";
 import { type Component, Container } from "../tui.ts";
 
@@ -33,6 +34,7 @@ export class ScrollView extends Container {
 	private readonly child: Component;
 	readonly followEnd: boolean;
 	readonly primary: boolean;
+	private renderedHeight = 0;
 	readonly overscroll: "chain" | "contain";
 	readonly scrollbarTrackStyle: (text: string) => string;
 	readonly scrollbarThumbStyle: (text: string) => string;
@@ -259,7 +261,12 @@ export class ScrollView extends Container {
 	override render(width: number): readonly string[] {
 		const contentWidth = this.getContentWidth(width);
 		const lines = this.child.render(contentWidth);
+		this.renderedHeight = lines.length;
 		return contentWidth === width ? lines : lines.map((line) => `${line} `);
+	}
+
+	override [CHILD_LAYOUT](): ChildLayoutNode {
+		return { paddingTop: 0, children: [this.child], heights: [this.renderedHeight] };
 	}
 
 	[LAYOUT_NODE](): ScrollLayoutNode {

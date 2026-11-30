@@ -7,6 +7,7 @@ import {
 	MouseRegion,
 	resetCapabilitiesCache,
 	Spacer,
+	setAsyncImageTranscoder,
 	setCapabilities,
 	setSixelEncoder,
 	Text,
@@ -885,6 +886,55 @@ describe("compact Activity and messages", () => {
 			expect(expandedLines[expandedLabelRow - 1]).not.toBe("");
 		} finally {
 			h.cleanup();
+		}
+	});
+
+	test("ChatContainer exposes child layout for fullscreen lazy image encoding without double-rendering", async () => {
+		const terminal = new VirtualTerminal(80, 10);
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true, kittyPlaceholders: true });
+		const encoded: string[] = [];
+		setAsyncImageTranscoder(async (base64Data) => {
+			encoded.push(base64Data);
+			return "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		});
+		const renderer = createInteractiveTui({
+			tuiMode: "fullscreen",
+			terminal,
+			showHardwareCursor: false,
+			logDirectory: "/tmp",
+		});
+		const chat = new ChatContainer();
+		chat.addChild(
+			new Image(
+				"offscreen-img",
+				"image/jpeg",
+				{ fallbackColor: String },
+				{ maxWidthCells: 4, maxHeightCells: 2 },
+				{ widthPx: 40, heightPx: 40 },
+			),
+		);
+		for (let i = 0; i < 30; i++) chat.addChild(new Text(`line ${i}`, 0, 0));
+		chat.addChild(
+			new Image(
+				"visible-img",
+				"image/jpeg",
+				{ fallbackColor: String },
+				{ maxWidthCells: 4, maxHeightCells: 2 },
+				{ widthPx: 40, heightPx: 40 },
+			),
+		);
+		const renderSpy = vi.spyOn(chat, "render");
+		renderer.addChild(chat);
+		renderer.start();
+		try {
+			await terminal.waitForRender();
+			expect(renderSpy).toHaveBeenCalledTimes(1);
+			expect(encoded).toContain("visible-img");
+			expect(encoded).not.toContain("offscreen-img");
+		} finally {
+			renderer.stop();
+			setAsyncImageTranscoder(undefined);
+			resetCapabilitiesCache();
 		}
 	});
 });

@@ -2,7 +2,17 @@
  * Component for displaying bash command execution with streaming output.
  */
 
-import { Container, Loader, Spacer, Text, type TUI, type TuiMouseEvent, truncateToWidth } from "@earendil-works/pi-tui";
+import {
+	CHILD_LAYOUT,
+	type ChildLayoutNode,
+	Container,
+	Loader,
+	Spacer,
+	Text,
+	type TUI,
+	type TuiMouseEvent,
+	truncateToWidth,
+} from "@earendil-works/pi-tui";
 import { bashTruncationNote } from "../../../core/messages.ts";
 import { formatExpandKeyHint } from "../../../core/tools/render-utils.ts";
 import {
@@ -109,6 +119,17 @@ export class BashExecutionComponent extends Container {
 			preview.lines = sources.flat();
 		}
 		return preview.lines;
+	}
+
+	override [CHILD_LAYOUT](): ChildLayoutNode | undefined {
+		if (this.compactView && !this.expanded && this.compactPreview) {
+			return {
+				paddingTop: 0,
+				children: this.compactPreview.components,
+				heights: this.compactPreview.sources.map((lines) => lines.length),
+			};
+		}
+		return super[CHILD_LAYOUT]();
 	}
 
 	private createCompactPreview(width: number): NonNullable<BashExecutionComponent["compactPreview"]> {
