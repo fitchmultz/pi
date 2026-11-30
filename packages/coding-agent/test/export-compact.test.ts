@@ -305,6 +305,12 @@ describe("compact lossless session exports", () => {
 			expect(entries[0]!.type).toBe("session");
 		}
 
+		// Re-exporting a compressed `.json.zst` archive to `.json` preserves the archived header cwd and id
+		const reexportedPath = await exportFromFile(jsonZstPath, join(dir, "roundtrip.json"));
+		const reexportedDoc = JSON.parse(readFileSync(reexportedPath, "utf8")) as { header: SessionHeader };
+		expect(reexportedDoc.header.cwd).toBe(parsedJson.header.cwd);
+		expect(reexportedDoc.header.id).toBe(parsedJson.header.id);
+
 		// Round-trip .json.zst through AgentSessionRuntime.importFromJsonl (backing /import)
 		const importDir = join(dir, "imported-sessions");
 		const runtime = await createAgentSessionRuntime(

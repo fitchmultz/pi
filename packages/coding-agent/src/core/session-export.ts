@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseArgs as parseUtilArgs } from "node:util";
 import { gunzipSync, gzipSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
@@ -190,9 +190,7 @@ function detectCompressionFromBytesOrPath(bytes: Buffer, filePath?: string): Exp
 		return "zstd";
 	}
 	if (filePath) {
-		const lower = filePath.toLowerCase();
-		if (lower.endsWith(".gz")) return "gzip";
-		if (lower.endsWith(".zst")) return "zstd";
+		return parseExportTarget(filePath).compression;
 	}
 	return "none";
 }
@@ -216,8 +214,14 @@ export function isCompressedOrJsonSessionFile(filePath: string): boolean {
 		return true;
 	}
 	if (existsSync(filePath)) {
-		const head = readFileSync(filePath).subarray(0, 4);
-		if (detectCompressionFromBytesOrPath(head) !== "none") return true;
+		const fd = openSync(filePath, "r");
+		try {
+			const head = Buffer.alloc(4);
+			const bytesRead = readSync(fd, head, 0, 4, 0);
+			if (detectCompressionFromBytesOrPath(head.subarray(0, bytesRead)) !== "none") return true;
+		} finally {
+			closeSync(fd);
+		}
 	}
 	return false;
 }

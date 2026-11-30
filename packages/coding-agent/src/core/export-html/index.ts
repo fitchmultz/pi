@@ -17,7 +17,7 @@ import {
 	parseExportedSessionFile,
 	parseExportTarget,
 } from "../session-export.ts";
-import type { SessionEntry } from "../session-manager.ts";
+import type { SessionEntry, SessionHeader } from "../session-manager.ts";
 import { SessionManager } from "../session-manager.ts";
 import type { ToolHtmlRenderer } from "./tool-renderer.ts";
 
@@ -345,9 +345,14 @@ export async function exportFromFile(inputPath: string, options?: ExportOptions 
 		throw new Error(`File not found: ${resolvedInputPath}`);
 	}
 
-	const sm = isCompressedOrJsonSessionFile(resolvedInputPath)
-		? SessionManager.inMemory(process.cwd(), undefined, parseExportedSessionFile(resolvedInputPath))
-		: SessionManager.open(resolvedInputPath);
+	let sm: SessionManager;
+	if (isCompressedOrJsonSessionFile(resolvedInputPath)) {
+		const parsed = parseExportedSessionFile(resolvedInputPath);
+		const header = parsed.find((entry): entry is SessionHeader => entry.type === "session");
+		sm = SessionManager.inMemory(header?.cwd || process.cwd(), undefined, parsed);
+	} else {
+		sm = SessionManager.open(resolvedInputPath);
+	}
 
 	let outputPath = opts.outputPath ? normalizePath(opts.outputPath) : undefined;
 	if (!outputPath) {
