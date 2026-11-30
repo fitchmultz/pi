@@ -548,7 +548,7 @@ export function exportSessionToJsonl(
 		outputPath ?? `session-${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`,
 		process.cwd(),
 	);
-	assertNotSameFile(sessionManager.getSessionFile?.(), filePath, "JSONL");
+	assertNotSameFile(sessionManager.getSessionFile(), filePath, "JSONL");
 	const dir = dirname(filePath);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 	const target = parseExportTarget(filePath);
@@ -572,7 +572,7 @@ export async function exportSessionToDataFile(
 	const filePath = resolvePath(outputPath, process.cwd());
 	const target = parseExportTarget(filePath);
 	const formatLabel = target.format === "json" ? "JSON" : "JSONL";
-	assertNotSameFile(sessionManager.getSessionFile?.(), filePath, formatLabel);
+	assertNotSameFile(sessionManager.getSessionFile(), filePath, formatLabel);
 
 	const { header, entries, trailing } = buildBranchExportData(sessionManager, options?.createTrailingEntries);
 	const optimized = await optimizeEntriesImagesLossless(entries);

@@ -349,7 +349,10 @@ export async function exportFromFile(inputPath: string, options?: ExportOptions 
 	if (isCompressedOrJsonSessionFile(resolvedInputPath)) {
 		const parsed = parseExportedSessionFile(resolvedInputPath);
 		const header = parsed.find((entry): entry is SessionHeader => entry.type === "session");
-		sm = SessionManager.inMemory(header?.cwd || process.cwd(), undefined, parsed);
+		if (!header) {
+			throw new Error(`Invalid or empty session file: ${resolvedInputPath}`);
+		}
+		sm = SessionManager.inMemory(header.cwd || process.cwd(), undefined, parsed);
 	} else {
 		sm = SessionManager.open(resolvedInputPath);
 	}

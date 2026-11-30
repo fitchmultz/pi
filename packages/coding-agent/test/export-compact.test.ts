@@ -311,6 +311,16 @@ describe("compact lossless session exports", () => {
 		expect(reexportedDoc.header.cwd).toBe(parsedJson.header.cwd);
 		expect(reexportedDoc.header.id).toBe(parsedJson.header.id);
 
+		// Non-session JSON and compressed HTML files are rejected instead of generating a blank session
+		const foreignJson = join(dir, "foreign.json");
+		writeFileSync(foreignJson, JSON.stringify({ foo: 1 }), "utf8");
+		await expect(exportFromFile(foreignJson, join(dir, "foreign.html"))).rejects.toThrow(
+			/Invalid or empty session file/,
+		);
+		await expect(exportFromFile(htmlGzPath, join(dir, "rehtml.html"))).rejects.toThrow(
+			/Invalid or empty session file/,
+		);
+
 		// Round-trip .json.zst through AgentSessionRuntime.importFromJsonl (backing /import)
 		const importDir = join(dir, "imported-sessions");
 		const runtime = await createAgentSessionRuntime(
