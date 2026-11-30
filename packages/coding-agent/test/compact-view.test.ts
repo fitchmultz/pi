@@ -1,9 +1,12 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import {
 	Box,
 	type Component,
 	Container,
 	Image,
+	isImageLine,
 	MouseRegion,
 	resetCapabilitiesCache,
 	Spacer,
@@ -12,6 +15,7 @@ import {
 	setSixelEncoder,
 	Text,
 	type TUI,
+	TuiAltScreen,
 	type TuiMouseEvent,
 	truncateToWidth,
 	visibleWidth,
@@ -32,6 +36,7 @@ import { CustomEntryComponent } from "../src/modes/interactive/components/custom
 import { CustomMessageComponent } from "../src/modes/interactive/components/custom-message.ts";
 import { keyText } from "../src/modes/interactive/components/keybinding-hints.ts";
 import { ToolExecutionComponent, type ToolRenderers } from "../src/modes/interactive/components/tool-execution.ts";
+import { UserMessageComponent } from "../src/modes/interactive/components/user-message.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { createInteractiveTui } from "../src/modes/interactive/tui-renderer.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
@@ -935,6 +940,118 @@ describe("compact Activity and messages", () => {
 			renderer.stop();
 			setAsyncImageTranscoder(undefined);
 			resetCapabilitiesCache();
+		}
+	});
+
+	test("ChatContainer activates deferred MessageImagesContainer local file loads when scrolled into view", async () => {
+		const h = await createHarness();
+		const shotPath = join(h.tempDir, "shot.png");
+		const png1x1 = Buffer.from(
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+			"base64",
+		);
+		writeFileSync(shotPath, png1x1);
+		const terminal = new VirtualTerminal(80, 10);
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		let loadCount = 0;
+		let resolveLoad!: () => void;
+		const loaded = new Promise<void>((resolve) => {
+			resolveLoad = resolve;
+		});
+		const renderer = new TuiAltScreen(terminal);
+		const chat = new ChatContainer();
+		const userMsg = new UserMessageComponent(`See ${shotPath}`, undefined, 1, [], undefined, undefined, {
+			cwd: h.tempDir,
+			showImages: true,
+			imageWidthCells: 10,
+			deferFileLoad: true,
+			onImageLoaded: () => {
+				loadCount++;
+				resolveLoad();
+			},
+		});
+		chat.addChild(userMsg);
+		for (let i = 0; i < 30; i++) chat.addChild(new Text(`line ${i}`, 0, 0));
+		renderer.addChild(chat);
+		renderer.start();
+		try {
+			await terminal.waitForRender();
+			await new Promise((resolve) => setTimeout(resolve, 40));
+			expect(loadCount).toBe(0);
+
+			renderer.scrollToTop();
+			renderer.renderNow();
+			await loaded;
+			expect(loadCount).toBeGreaterThanOrEqual(1);
+			expect(userMsg.render(80).some(isImageLine)).toBe(true);
+		} finally {
+			renderer.stop();
+			resetCapabilitiesCache();
+			h.cleanup();
+		}
+	});
+
+	test("fullscreen transcript exit flushes deferred local image reads and async transcodes before printing", async () => {
+		const h = await createHarness();
+		const png1x1Base64 =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		// Write a minimal valid JPEG (SOI + SOF0 800x600 + EOI) so Kitty requires async PNG conversion.
+		const jpegBytes = Buffer.from([
+			0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02, 0x58, 0x03, 0x20, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01,
+			0x03, 0x11, 0x01, 0xff, 0xd9,
+		]);
+		const shotPath = join(h.tempDir, "offscreen-exit.jpg");
+		writeFileSync(shotPath, jpegBytes);
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		let transcodeCalls = 0;
+		setAsyncImageTranscoder(async () => {
+			transcodeCalls++;
+			await new Promise((resolve) => setTimeout(resolve, 15));
+			return png1x1Base64;
+		});
+
+		h.session.sessionManager.appendMessage({
+			role: "user",
+			content: `Check ${shotPath}`,
+			timestamp: 1,
+		});
+		for (let i = 0; i < 30; i++) {
+			h.session.sessionManager.appendMessage({
+				role: "user",
+				content: `filler message ${i}`,
+				timestamp: 2 + i,
+			});
+		}
+
+		const { view, terminal } = await createTestInteractiveView(h, { width: 80, height: 12 });
+		const mode = view as unknown as {
+			renderInitialMessages(): void;
+			ui: { start(): void };
+			stop(output?: "transcript" | "resume-hint"): Promise<void>;
+		};
+		const writes: string[] = [];
+		const origWrite = terminal.write.bind(terminal);
+		terminal.write = (data: string) => {
+			writes.push(data);
+			origWrite(data);
+		};
+		try {
+			mode.renderInitialMessages();
+			mode.ui.start();
+			await terminal.waitForRender();
+			await new Promise((resolve) => setTimeout(resolve, 40));
+			expect(transcodeCalls).toBe(0);
+
+			writes.length = 0;
+			await mode.stop("transcript");
+			expect(transcodeCalls).toBe(1);
+			const printed = writes.join("");
+			expect(printed).toContain("\x1b_G");
+			expect(printed).not.toContain("[Image: offscreen-exit.jpg");
+		} finally {
+			setAsyncImageTranscoder(undefined);
+			resetCapabilitiesCache();
+			h.cleanup();
 		}
 	});
 });
