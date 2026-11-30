@@ -480,20 +480,26 @@ export async function fitExportAssetsToMaxSize(
 	}
 
 	const imageBudgetBytes = maxSizeBytes - textOnlyBytes;
+	const totalBase64Bytes = assets.reduce((sum, asset) => sum + asset.data.length, 0);
+	// Measure actual output bytes per base64 character (~1.0 uncompressed, ~0.75 for .gz/.zst)
+	// so both uncompressed and compressed exports convert output-byte caps to base64 targets accurately.
+	const bytesPerBase64Char =
+		totalBase64Bytes > 0 ? Math.max(0.1, (output.byteLength - textOnlyBytes) / totalBase64Bytes) : 1;
+	const minTierBase64Bytes = EXPORT_SHRINK_TIERS[EXPORT_SHRINK_TIERS.length - 1]!.maxBytes ?? 24 * 1024;
 
-	// Proportional gentle pass first so near-cap budgets preserve high resolution and quality
-	// instead of immediately dropping large images down to a fixed small tier. `resizeImage`
-	// measures `maxBytes` in base64 characters, matching `asset.data.length` directly.
+	// Proportional gentle pass first so near-cap budgets preserve high resolution (up to 4096px / q90,
+	// overriding resizeImage's 2000px / q80 ingest default) instead of immediately dropping to fixed
+	// small tiers. A 0.95 headroom absorbs minor container/compression framing shifts after resize.
 	const proportionalIndices = assets
 		.map((asset, index) => ({ index, len: asset.data.length }))
 		.sort((a, b) => b.len - a.len);
-	const fairShareBase64Bytes = Math.floor((imageBudgetBytes / assets.length) * 0.95);
+	const fairShareBase64Bytes = Math.floor((imageBudgetBytes / bytesPerBase64Char / assets.length) * 0.95);
 	for (const { index } of proportionalIndices) {
 		const asset = assets[index]!;
 		const excessBytes = output.byteLength - maxSizeBytes;
-		const singleTrimBase64Bytes = Math.floor((asset.data.length - excessBytes) * 0.95);
+		const singleTrimBase64Bytes = Math.floor((asset.data.length - excessBytes / bytesPerBase64Char) * 0.95);
 		const targetBase64Bytes = Math.max(singleTrimBase64Bytes, fairShareBase64Bytes);
-		if (targetBase64Bytes < 24 * 1024 || asset.data.length <= targetBase64Bytes) {
+		if (targetBase64Bytes < minTierBase64Bytes || asset.data.length <= targetBase64Bytes) {
 			continue;
 		}
 		const resized = await resizeImage(Buffer.from(asset.sourceData, "base64"), asset.sourceMimeType, {
@@ -513,7 +519,10 @@ export async function fitExportAssetsToMaxSize(
 	}
 
 	for (const tier of EXPORT_SHRINK_TIERS) {
-		if ((tier.maxBytes ?? 0) > imageBudgetBytes && tier !== EXPORT_SHRINK_TIERS[EXPORT_SHRINK_TIERS.length - 1]) {
+		if (
+			(tier.maxBytes ?? 0) * bytesPerBase64Char > imageBudgetBytes &&
+			tier !== EXPORT_SHRINK_TIERS[EXPORT_SHRINK_TIERS.length - 1]
+		) {
 			continue;
 		}
 		const indices = assets.map((asset, index) => ({ index, len: asset.data.length })).sort((a, b) => b.len - a.len);

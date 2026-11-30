@@ -461,6 +461,18 @@ describe("compact lossless session exports", () => {
 		expect(nearCapSize).toBeLessThanOrEqual(nearCap);
 		expect(nearCapSize).toBeGreaterThan(Math.floor(nearCap * 0.75));
 
+		// Compressed `.json.gz` near-cap --max-size converts output bytes via measured ratio so it
+		// fits cleanly without falling back to the 1 MiB fixed tier
+		const losslessGzSize = readFileSync(await exportFromFile(sessionPath, join(dir, "lossless.json.gz"))).byteLength;
+		const nearCapGz = Math.floor(losslessGzSize * 0.55);
+		const nearCapGzPath = await exportFromFile(sessionPath, {
+			outputPath: join(dir, "near-cap.json.gz"),
+			maxSizeBytes: nearCapGz,
+		});
+		const nearCapGzSize = readFileSync(nearCapGzPath).byteLength;
+		expect(nearCapGzSize).toBeLessThanOrEqual(nearCapGz);
+		expect(nearCapGzSize).toBeGreaterThan(Math.floor(nearCapGz * 0.75));
+
 		// Tight --max-size shrinks the large noisy image while fitting under budget
 		const tightCap = 120_000;
 		const tightPath = await exportFromFile(sessionPath, {
