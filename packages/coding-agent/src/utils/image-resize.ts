@@ -221,20 +221,17 @@ async function dispatchDisplayImage(request: DisplayImageRequest): Promise<strin
 
 /** Share one worker across concurrent image requests and release its WASM heap once the burst drains. */
 export async function encodeDisplayImageInWorker(request: DisplayImageRequest): Promise<string | null> {
-	// For convert-png, bucket dimensions once, check the persistent disk cache, then encode.
 	if (request.op === "convert-png") {
+		// Sharp is fast enough to preserve the exact requested dimensions without disk I/O.
+		const sharpResult = await encodeDisplayPngWithSharp(request.base64Data, request.maxWidthPx, request.maxHeightPx);
+		if (sharpResult !== null) return sharpResult;
+
 		const bucketW = bucketDisplayDimension(request.maxWidthPx);
 		const bucketH = bucketDisplayDimension(request.maxHeightPx);
-		const cacheKey = computeDisplayCacheKey(request.base64Data, bucketW, bucketH);
+		const cacheKey = computeDisplayCacheKey(request.base64Data, bucketW, bucketH, request.contentKey);
 		const cached = await readDisplayPngCache(cacheKey);
 		if (cached !== null) return cached;
 
-		// Sharp on its native libvips threadpool — no Worker spawn/teardown, no multi-MB postMessage clone.
-		const sharpResult = await encodeDisplayPngWithSharp(request.base64Data, bucketW, bucketH);
-		if (sharpResult !== null) {
-			void writeDisplayPngCache(cacheKey, sharpResult);
-			return sharpResult;
-		}
 		// Photon worker / in-process fallback with bucketed dimensions so the cached output matches.
 		const result = await dispatchDisplayImage({
 			...request,

@@ -1,7 +1,14 @@
 // Bounded, private, atomic-write disk cache under `${XDG_CACHE_HOME:-~/.cache}/pi/<subdir>`.
-import { mkdir, readdir, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+
+export const DEFAULT_DISK_CACHE_MAX_AGE_MS = 24 * 60 * 60_000;
+export const DEFAULT_DISK_CACHE_TEMP_MAX_AGE_MS = 5 * 60_000;
+export const DEFAULT_DISK_CACHE_PRUNE_INTERVAL_MS = 60_000;
+export const DEFAULT_DISK_CACHE_WRITES_PER_PRUNE = 16;
+export const DEFAULT_DISK_CACHE_MAX_FILES = 128;
+export const DEFAULT_DISK_CACHE_MAX_BYTES = 128 * 1024 * 1024;
 
 export interface BoundedDiskCacheOptions {
 	/** Subdirectory under `${XDG_CACHE_HOME:-~/.cache}/pi/`. */
@@ -9,24 +16,22 @@ export interface BoundedDiskCacheOptions {
 	/** File extension including the dot, e.g. `".kimg"` or `".png"`. */
 	extension: string;
 	/** Maximum age in ms before a cache file is considered expired. */
-	maxAgeMs: number;
+	maxAgeMs?: number;
 	/** Maximum age in ms before a `.tmp` file is considered stale. */
-	tempMaxAgeMs: number;
+	tempMaxAgeMs?: number;
 	/** Minimum interval in ms between prune sweeps. */
-	pruneIntervalMs: number;
+	pruneIntervalMs?: number;
 	/** Number of writes between forced prune sweeps. */
-	writesPerPrune: number;
+	writesPerPrune?: number;
 	/** Maximum number of non-temporary files before eviction. */
-	maxFiles: number;
+	maxFiles?: number;
 	/** Maximum total bytes of non-temporary files before eviction. */
-	maxBytes: number;
-	/** Optional lazy LRU: bump `mtime` on read when file is older than this threshold (ms). */
-	mtimeTouchThresholdMs?: number;
+	maxBytes?: number;
 	/** Called for each file evicted during pruning (receives the base name and directory). */
 	onEvict?: (name: string, directory: string) => void;
 }
 
-/** Bounded, private, atomic-write disk cache with serialized writes and throttled LRU pruning. */
+/** Bounded, private, atomic-write disk cache with serialized writes and throttled oldest-first pruning. */
 export class BoundedDiskCache {
 	private readonly subdir: string;
 	private readonly extension: string;
@@ -36,7 +41,6 @@ export class BoundedDiskCache {
 	private readonly writesPerPrune: number;
 	private readonly maxFiles: number;
 	private readonly maxBytes: number;
-	private readonly mtimeTouchThresholdMs: number | undefined;
 	private readonly onEvict: ((name: string, directory: string) => void) | undefined;
 	private pendingWrites: Promise<void>;
 	private writeSequence: number;
@@ -46,13 +50,12 @@ export class BoundedDiskCache {
 	constructor(options: BoundedDiskCacheOptions) {
 		this.subdir = options.subdir;
 		this.extension = options.extension;
-		this.maxAgeMs = options.maxAgeMs;
-		this.tempMaxAgeMs = options.tempMaxAgeMs;
-		this.pruneIntervalMs = options.pruneIntervalMs;
-		this.writesPerPrune = options.writesPerPrune;
-		this.maxFiles = options.maxFiles;
-		this.maxBytes = options.maxBytes;
-		this.mtimeTouchThresholdMs = options.mtimeTouchThresholdMs;
+		this.maxAgeMs = options.maxAgeMs ?? DEFAULT_DISK_CACHE_MAX_AGE_MS;
+		this.tempMaxAgeMs = options.tempMaxAgeMs ?? DEFAULT_DISK_CACHE_TEMP_MAX_AGE_MS;
+		this.pruneIntervalMs = options.pruneIntervalMs ?? DEFAULT_DISK_CACHE_PRUNE_INTERVAL_MS;
+		this.writesPerPrune = options.writesPerPrune ?? DEFAULT_DISK_CACHE_WRITES_PER_PRUNE;
+		this.maxFiles = options.maxFiles ?? DEFAULT_DISK_CACHE_MAX_FILES;
+		this.maxBytes = options.maxBytes ?? DEFAULT_DISK_CACHE_MAX_BYTES;
 		this.onEvict = options.onEvict;
 		this.pendingWrites = Promise.resolve();
 		this.writeSequence = 0;
@@ -65,20 +68,12 @@ export class BoundedDiskCache {
 		return join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "pi", this.subdir);
 	}
 
-	/** Read `${key}${extension}` from the cache, optionally bumping mtime for LRU. Returns `null` on miss/error. */
+	/** Read `${key}${extension}` from the cache. Returns `null` on miss/error. */
 	async read(key: string): Promise<Buffer | null> {
 		const dir = this.directory();
 		const path = join(dir, `${key}${this.extension}`);
 		try {
-			const bytes = await readFile(path);
-			if (this.mtimeTouchThresholdMs !== undefined) {
-				const st = await stat(path).catch(() => undefined);
-				if (st && Date.now() - st.mtimeMs > this.mtimeTouchThresholdMs) {
-					const now = new Date();
-					void utimes(path, now, now).catch(() => {});
-				}
-			}
-			return bytes;
+			return await readFile(path);
 		} catch {
 			return null;
 		}

@@ -115,12 +115,6 @@ const cachedKittyGrids = new Map<number, string>();
 const kittyDiskCache = new BoundedDiskCache({
 	subdir: "kitty-images",
 	extension: ".kimg",
-	maxAgeMs: 24 * 60 * 60_000,
-	tempMaxAgeMs: 5 * 60_000,
-	pruneIntervalMs: 60_000,
-	writesPerPrune: 16,
-	maxFiles: 128,
-	maxBytes: 128 * 1024 * 1024,
 	onEvict(name, directory) {
 		if (!name.endsWith(".kimg")) return;
 		const imageId = Number(name.slice(0, -5));

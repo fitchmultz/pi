@@ -1,28 +1,25 @@
 // Persistent bounded disk cache for resized display PNGs.
-import { createHash } from "node:crypto";
-import { BoundedDiskCache } from "@earendil-works/pi-tui";
+import {
+	BoundedDiskCache,
+	createImageContentKey,
+	DEFAULT_DISK_CACHE_MAX_AGE_MS,
+	DEFAULT_DISK_CACHE_MAX_BYTES,
+	DEFAULT_DISK_CACHE_TEMP_MAX_AGE_MS,
+} from "@earendil-works/pi-tui";
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-export const DISPLAY_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
-export const DISPLAY_CACHE_TEMP_MAX_AGE_MS = 5 * 60_000;
-export const DISPLAY_CACHE_PRUNE_INTERVAL_MS = 60_000;
-export const DISPLAY_CACHE_WRITES_PER_PRUNE = 16;
+export const DISPLAY_CACHE_MAX_AGE_MS = DEFAULT_DISK_CACHE_MAX_AGE_MS;
+export const DISPLAY_CACHE_TEMP_MAX_AGE_MS = DEFAULT_DISK_CACHE_TEMP_MAX_AGE_MS;
 // Sized for downscaled display PNGs (~213-553 KB at 60-100 cells, measured on a 222-image session):
 // 256 files holds a full heavy session (~55-140 MiB raw) across restarts while bounding disk usage at 128 MiB.
 export const DISPLAY_CACHE_MAX_FILES = 256;
-export const DISPLAY_CACHE_MAX_BYTES = 128 * 1024 * 1024;
+export const DISPLAY_CACHE_MAX_BYTES = DEFAULT_DISK_CACHE_MAX_BYTES;
 
 const displayDiskCache = new BoundedDiskCache({
 	subdir: "display-images",
 	extension: ".png",
-	maxAgeMs: DISPLAY_CACHE_MAX_AGE_MS,
-	tempMaxAgeMs: DISPLAY_CACHE_TEMP_MAX_AGE_MS,
-	pruneIntervalMs: DISPLAY_CACHE_PRUNE_INTERVAL_MS,
-	writesPerPrune: DISPLAY_CACHE_WRITES_PER_PRUNE,
 	maxFiles: DISPLAY_CACHE_MAX_FILES,
-	maxBytes: DISPLAY_CACHE_MAX_BYTES,
-	mtimeTouchThresholdMs: 60 * 60_000,
 });
 
 /**
@@ -41,8 +38,9 @@ export function computeDisplayCacheKey(
 	base64Data: string,
 	bucketW: number | undefined,
 	bucketH: number | undefined,
+	contentKey?: string,
 ): string {
-	const digest = createHash("sha256").update(base64Data).digest("base64url");
+	const digest = contentKey || createImageContentKey(base64Data);
 	return `${digest}-${bucketW ?? 0}x${bucketH ?? 0}`;
 }
 

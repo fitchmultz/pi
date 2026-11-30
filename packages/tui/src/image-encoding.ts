@@ -9,6 +9,7 @@ export type ImageTranscoder = (
 	mimeType: string,
 	maxWidthPx?: number,
 	maxHeightPx?: number,
+	contentKey?: string,
 ) => string | null;
 export type AsyncImageTranscoder = (...args: Parameters<ImageTranscoder>) => Promise<string | null>;
 export type AsyncSixelImageEncoder = (request: SixelEncodeRequest) => Promise<string | null>;
