@@ -114,7 +114,11 @@ describe("code mode description and section", () => {
 		setup.registry.install(createCodemodeExtension({ sandbox: new CodemodeSandbox() }));
 		setup.registry.install({
 			name: "tools",
-			tools: [tool("read", "Read a file."), tool("tool_search", "Load tools for the model.")],
+			tools: [
+				tool("read", "Read a file."),
+				tool("tool_search", "Load tools for the model."),
+				tool("tool-search", "Hyphenated search tool."),
+			],
 		});
 		setup.registry.install({
 			name: "mcp:github",

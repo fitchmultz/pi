@@ -316,13 +316,18 @@ describe("durable code mode", () => {
 		const chat = codemodeChat();
 		const publish = tool("publish", async () => ({}));
 		const installed = addTool(chat.setup.registry, publish);
+		addTool(chat.setup.registry, {
+			...tool("deferred_model", async () => ({})),
+			callers: ["model"],
+			deferred: true,
+		});
 		const path = await sqlitePath();
 		let opened = await openChat(await openNodeSqliteStorage(path), chat.setup);
 		await opened.root.configure({ tools: { remove: [publish] } }, context);
 		chat.setup.faux.setResponses([
 			script(`
 			const errors = [];
-			for (const name of ["codemode", "publish"]) {
+			for (const name of ["codemode", "publish", "deferred_model"]) {
 				try { await tools[name]({}); } catch (error) { errors.push(error.message); }
 			}
 			await tools.hold({ text: errors.join("\\n") });
@@ -342,6 +347,7 @@ describe("durable code mode", () => {
 		expect(JSON.parse(result.text)).toEqual([
 			expect.stringContaining("codemode is a direct model-only tool"),
 			expect.stringContaining("publish is inactive in this session"),
+			expect.stringContaining("deferred_model is inactive in this session"),
 		]);
 		expect(await nestedCount(opened.harness)).toBe(1);
 		await opened.harness.close(context);
@@ -1233,6 +1239,10 @@ describe("durable code mode output and tool search", () => {
 		addTool(
 			chat.setup.registry,
 			tool("tool_search", async () => ({})),
+		);
+		addTool(
+			chat.setup.registry,
+			tool("tool-search", async () => ({})),
 		);
 		// The namespace is the extension's: its tools belong to it whatever their names.
 		chat.setup.registry.install(
