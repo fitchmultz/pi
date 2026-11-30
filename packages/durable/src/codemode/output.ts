@@ -2,7 +2,7 @@
  * A script's result as the model reads it, copied from the coding agent's code mode: a "Script completed/failed"
  * header with the wall time, the script's text items (`==> text N/M <==` when there are several), its `console` lines
  * in one `<console_output>` block, the returned value, and on failure the error with the calls already made. Text past
- * the token budget is cut to its start and end, with the complete text in a temp file; images are saved to temp files
+ * the token budget is cut to its start and end, with the complete text and missing middle in temp files; images are saved
  * too, with their path next to them, because a script has no other way to hand their bytes on.
  */
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
@@ -23,7 +23,7 @@ type Limits = { readonly maxBytes: number; readonly maxLines: number };
 const LINE_MARGIN = 100;
 
 /** Default token budget for script output. */
-export const DEFAULT_MAX_OUTPUT_TOKENS = 10_000;
+export const DEFAULT_MAX_OUTPUT_TOKENS = 6000;
 /** Characters per token when estimating. */
 const CHARS_PER_TOKEN = 4;
 
@@ -97,14 +97,14 @@ function joinAdjacentText(items: readonly Item[]): Item[] {
 
 /**
  * Apply the token budget: when the combined text exceeds it, the text items become one item that keeps the start and
- * end of the text, and images follow it. The complete text is written to a temp file.
+ * end of the text, and images follow it. Save both the complete text and just the part the model has not seen.
  */
 async function truncate(
 	items: readonly Item[],
 	maxTokens: number,
 	limits: Limits,
 	write: OutputFile,
-): Promise<{ items: Item[]; fullOutputPath?: string }> {
+): Promise<{ items: Item[]; fullOutputPath?: string; omittedOutputPath?: string }> {
 	const texts = items.filter((item): item is TextContent => item.type === "text").map((item) => item.text);
 	const combined = texts.join("\n");
 	// Within the limits too: a UTF-16 unit is at most 3 UTF-8 bytes, and the rest of the result is a few short lines.
@@ -116,9 +116,13 @@ async function truncate(
 	const tailChars = budget - headChars;
 	const head = combined.slice(0, headChars).split("\n").slice(0, lineBudget).join("\n");
 	const tail = tailChars > 0 ? combined.slice(-tailChars).split("\n").slice(-lineBudget).join("\n") : "";
-	const removed = combined.length - head.length - tail.length;
-	let text = `Warning: truncated output (original token count: ${Math.ceil(combined.length / CHARS_PER_TOKEN)})\nTotal output lines: ${combined.split("\n").length}\n\n${head}…${Math.ceil(removed / CHARS_PER_TOKEN)} tokens truncated…${tail}`;
-	const spilled = await write("output.txt", combined);
+	const omitted = combined.slice(head.length, tail.length > 0 ? combined.length - tail.length : combined.length);
+	let text = `Warning: truncated output (original token count: ${Math.ceil(combined.length / CHARS_PER_TOKEN)})\nTotal output lines: ${lines}\n\n${head}…${Math.ceil(omitted.length / CHARS_PER_TOKEN)} tokens truncated…${tail}`;
+	const [spilled, recovery] = await Promise.all([write("output.txt", combined), write("omitted.txt", omitted)]);
+	text +=
+		recovery.kind === "saved"
+			? `\n\n[Omitted output: ${recovery.path} (read this to recover only the missing middle; use offset/limit to page)]`
+			: `\n\n[Could not save the omitted output: ${recovery.error}]`;
 	text +=
 		spilled.kind === "saved"
 			? `\n\n[Full output: ${spilled.path} (read with offset/limit)]`
@@ -126,6 +130,7 @@ async function truncate(
 	return {
 		items: [{ type: "text", text }, ...items.filter((item) => item.type === "image")],
 		...(spilled.kind === "saved" ? { fullOutputPath: spilled.path } : {}),
+		...(recovery.kind === "saved" ? { omittedOutputPath: recovery.path } : {}),
 	};
 }
 
@@ -175,7 +180,7 @@ function formatError(
 	return `${head}\n\n${summary}`;
 }
 
-/** The tool result's content for a script's result, and the path of the complete text when it was cut. */
+/** The script result's content and, when cut, the paths of the complete and omitted text. */
 export async function formatResult(
 	result: CodemodeResult,
 	options: {
@@ -187,7 +192,7 @@ export async function formatResult(
 		readonly limits: Limits;
 		readonly write: OutputFile;
 	},
-): Promise<{ content: Item[]; fullOutputPath?: string }> {
+): Promise<{ content: Item[]; fullOutputPath?: string; omittedOutputPath?: string }> {
 	const output = [...result.output];
 	if (result.ok && result.value !== undefined) output.push({ type: "text", text: valueText(result.value) });
 	const items = formatItems(output);
@@ -199,12 +204,17 @@ export async function formatResult(
 			text: `Note: models.generateImages() returned ${generated} image${generated === 1 ? "" : "s"} that the script did not show. Show each image block of result.output with image(block).`,
 		});
 	}
-	const truncated = await truncate(joinAdjacentText(items), options.maxOutputTokens, options.limits, options.write);
+	const { items: truncated, ...paths } = await truncate(
+		joinAdjacentText(items),
+		options.maxOutputTokens,
+		options.limits,
+		options.write,
+	);
 	// After truncation, which joins the text items and moves images after them, so each path stays next to its image.
-	const content = joinAdjacentText(await saveImages(truncated.items, options.write));
+	const content = joinAdjacentText(await saveImages(truncated, options.write));
 	const header = `${result.ok ? "Script completed" : "Script failed"}\nWall time ${(options.wallMs / 1000).toFixed(1)} seconds\nOutput:\n`;
 	return {
 		content: [{ type: "text", text: header }, ...content],
-		...(truncated.fullOutputPath === undefined ? {} : { fullOutputPath: truncated.fullOutputPath }),
+		...paths,
 	};
 }

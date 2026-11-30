@@ -9,10 +9,12 @@
 ### Added
 
 - Host Session, Harness and Conversation commits accept `{ admission: true }` as a third argument to check the assembled batch, including document revisions, before committing. A confirmed refusal throws `StorageCapacityError` without failing the Session; the callback is not replayed. Use only before external effects.
+- In code mode, `show(tools.read(...))` prints continuation notices while `await tools.read(...)` still returns the file text. `tools.tool_search({ query, limit?, namespace? })` finds callable tools without loading them for the model. Scripts now get distinct errors for model-only and inactive tools, including after a restart.
 
 ### Changed
 
 - Reduced historical-read work, skipped redundant SQLite writes and avoided repeated copying of partial lines.
+- Code mode now shows 6000 estimated output tokens by default and saves the omitted middle as well as the full output. Read `details.omittedOutputPath` to recover just the missing text. Scripts interrupted under code mode version 2 cannot resume under version 3.
 
 ### Fixed
 
