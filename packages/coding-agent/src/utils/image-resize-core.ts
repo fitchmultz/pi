@@ -26,6 +26,7 @@ export interface ResizedImage {
  */
 export const IMAGE_RESIZE_WORKER_RESPONSE_TYPE = "pi:image-resize-response";
 export const IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE = "pi:image-convert-png-response";
+export const IMAGE_ENCODE_WEBP_LOSSLESS_WORKER_RESPONSE_TYPE = "pi:image-encode-webp-lossless-response";
 
 export type ResizeImageWorkerResponse =
 	| { type: typeof IMAGE_RESIZE_WORKER_RESPONSE_TYPE; result: ResizedImage | null }
@@ -34,6 +35,10 @@ export type ResizeImageWorkerResponse =
 export type ConvertPngWorkerResponse =
 	| { type: typeof IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE; result: Uint8Array<ArrayBuffer> | null }
 	| { type: typeof IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE; error: string };
+
+export type EncodeLosslessWebpWorkerResponse =
+	| { type: typeof IMAGE_ENCODE_WEBP_LOSSLESS_WORKER_RESPONSE_TYPE; result: Uint8Array<ArrayBuffer> | null }
+	| { type: typeof IMAGE_ENCODE_WEBP_LOSSLESS_WORKER_RESPONSE_TYPE; error: string };
 
 export function encodePngSync(
 	photon: Photon,
@@ -74,6 +79,29 @@ export async function convertImageBytesToPngInProcess(bytes: Uint8Array): Promis
 		return null;
 	}
 	return encodePngSync(photon, bytes);
+}
+
+export function encodeLosslessWebpSync(photon: Photon, bytes: Uint8Array): Uint8Array<ArrayBuffer> | null {
+	try {
+		const rawImage = photon.PhotonImage.new_from_byteslice(bytes);
+		const image = applyExifOrientation(photon, rawImage, bytes);
+		if (image !== rawImage) rawImage.free();
+		try {
+			return new Uint8Array(image.get_bytes_webp());
+		} finally {
+			image.free();
+		}
+	} catch {
+		return null;
+	}
+}
+
+export async function encodeLosslessWebpInProcess(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer> | null> {
+	const photon = await loadPhoton();
+	if (!photon) {
+		return null;
+	}
+	return encodeLosslessWebpSync(photon, bytes);
 }
 
 // 4.5 MiB of base64 payload. Provides headroom below Anthropic's 5 MiB per-image limit.

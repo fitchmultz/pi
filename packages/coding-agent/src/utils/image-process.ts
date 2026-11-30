@@ -1,5 +1,7 @@
 import { convertImageBytesToPng } from "./image-convert.ts";
+import { compressImageLosslessly } from "./image-lossless.ts";
 import { formatDimensionNote, type ImageResizeOptions, resizeImage } from "./image-resize.ts";
+import { getPngBytesDimensions } from "./mime.ts";
 
 export interface ProcessImageOptions {
 	/** Whether to resize images to inline provider limits. Default: true */
@@ -84,7 +86,18 @@ export async function processImage(
 	}
 
 	if (autoResizeImages) {
-		const resized = await resizeImage(normalized.bytes, normalized.mimeType, options?.resizeOptions);
+		// Avoid double-encoding PNGs that already exceed target dimensions and will be downscaled anyway.
+		// For within-dimension PNGs, run lossless WebP first so images over maxBytes as PNG can fit
+		// losslessly without falling back to lossy JPEG re-encoding.
+		const maxWidth = options?.resizeOptions?.maxWidth ?? 2000;
+		const maxHeight = options?.resizeOptions?.maxHeight ?? 2000;
+		const pngDims = normalized.mimeType === "image/png" ? getPngBytesDimensions(normalized.bytes) : null;
+		const needsDimensionResize = pngDims !== null && (pngDims.width > maxWidth || pngDims.height > maxHeight);
+		const candidate = needsDimensionResize
+			? normalized
+			: await compressImageLosslessly(normalized.bytes, normalized.mimeType);
+
+		const resized = await resizeImage(candidate.bytes, candidate.mimeType, options?.resizeOptions);
 		if (!resized) {
 			return {
 				ok: false,
@@ -92,28 +105,40 @@ export async function processImage(
 			};
 		}
 
+		let finalData = resized.data;
+		let finalMimeType = resized.mimeType;
+		if (resized.wasResized && resized.mimeType === "image/png") {
+			const resizedBytes = Buffer.from(resized.data, "base64");
+			const compressedResized = await compressImageLosslessly(resizedBytes, resized.mimeType);
+			if (compressedResized.compressed) {
+				finalData = Buffer.from(compressedResized.bytes).toString("base64");
+				finalMimeType = compressedResized.mimeType;
+			}
+		}
+
 		const hints: string[] = [];
-		const convertedHint = conversionHint(normalized.convertedFrom, resized.mimeType);
+		const convertedHint = conversionHint(normalized.convertedFrom, finalMimeType);
 		if (convertedHint) hints.push(convertedHint);
 		const dimensionNote = formatDimensionNote(resized);
 		if (dimensionNote) hints.push(dimensionNote);
 
 		return {
 			ok: true,
-			data: resized.data,
-			mimeType: resized.mimeType,
+			data: finalData,
+			mimeType: finalMimeType,
 			hints,
 		};
 	}
 
+	const compressed = await compressImageLosslessly(normalized.bytes, normalized.mimeType);
 	const hints: string[] = [];
-	const convertedHint = conversionHint(normalized.convertedFrom, normalized.mimeType);
+	const convertedHint = conversionHint(normalized.convertedFrom, compressed.mimeType);
 	if (convertedHint) hints.push(convertedHint);
 
 	return {
 		ok: true,
-		data: Buffer.from(normalized.bytes).toString("base64"),
-		mimeType: normalized.mimeType,
+		data: Buffer.from(compressed.bytes).toString("base64"),
+		mimeType: compressed.mimeType,
 		hints,
 	};
 }

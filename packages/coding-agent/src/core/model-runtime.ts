@@ -99,7 +99,11 @@ import {
 	validateExtensionProvider,
 } from "./provider-composer.ts";
 import { withPersonalizedCatalog, withRemoteCatalog } from "./remote-catalog-provider.ts";
-import { createRequestImageFitCache, fitContextImagesToRequestLimit } from "./request-image-budget.ts";
+import {
+	createRequestImageFitCache,
+	fitClassifierImagesForModel,
+	fitContextImagesToRequestLimit,
+} from "./request-image-budget.ts";
 import { RuntimeCredentials } from "./runtime-credentials.ts";
 import {
 	createVirtualModel,
@@ -1359,8 +1363,18 @@ export class ModelRuntime implements Models {
 			if (!prepared.provider.classify) {
 				throw new ModelsError("provider", `Provider ${model.provider} does not support classification`);
 			}
+			const projectedContext = await fitClassifierImagesForModel(
+				prepared.model,
+				context,
+				this.requestImageFitCache,
+				options?.signal,
+			);
 			if (!this.canObserveCommandAuth(model.provider, options?.apiKey)) {
-				return await prepared.provider.classify(prepared.model, context, prepared.options as ClassifierOptions);
+				return await prepared.provider.classify(
+					prepared.model,
+					projectedContext,
+					prepared.options as ClassifierOptions,
+				);
 			}
 			let observedStatus: number | undefined;
 			const onStatus = (status: number): void => {
@@ -1369,7 +1383,7 @@ export class ModelRuntime implements Models {
 			const result = await statusObserverStorage.run(onStatus, () =>
 				prepared.provider.classify!(
 					prepared.model,
-					context,
+					projectedContext,
 					withStatusObserver(prepared.model, prepared.options, onStatus) as ClassifierOptions,
 				),
 			);
@@ -1383,7 +1397,7 @@ export class ModelRuntime implements Models {
 				if (refreshed?.provider.classify) {
 					return await refreshed.provider.classify(
 						refreshed.model,
-						context,
+						projectedContext,
 						withStatusObserver(refreshed.model, refreshed.options, () => {}) as ClassifierOptions,
 					);
 				}
