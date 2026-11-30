@@ -581,6 +581,52 @@ describe("llama.cpp extension", () => {
 			controller.provider.getModels().find((model) => model.id === "vision-chat")?.inputLimits?.images?.supportsWebp,
 		).toBe(false);
 
+		// Restoring older cached llama.cpp models that lack inputLimits still sets supportsWebp: false.
+		const restoredController = createLlamaProvider();
+		await restoredController.provider.refreshModels?.({
+			credential: undefined,
+			stored: {
+				checkedAt: 1,
+				models: [
+					{
+						id: "legacy-vision-chat",
+						name: "legacy-vision-chat",
+						api: "openai-completions",
+						provider: "llama.cpp",
+						baseUrl: `${url}/v1`,
+						reasoning: false,
+						input: ["text", "image"],
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+						contextWindow: 32768,
+						maxTokens: 32768,
+					},
+					{
+						type: "classifier",
+						id: "legacy-vision-classifier",
+						name: "legacy-vision-classifier",
+						api: "typesafe-system-one",
+						provider: "llama.cpp",
+						baseUrl: `${url}/v1`,
+						input: ["text", "image"],
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+						contextWindow: 8192,
+						compat: { imageInput: "images", sendImageOptInHeader: false },
+					},
+				],
+			},
+			publish: async (publication) => {
+				publication.update?.();
+				return true;
+			},
+			allowNetwork: false,
+			signal: new AbortController().signal,
+		});
+		expect(restoredController.provider.getModels()[0]?.inputLimits?.images?.supportsWebp).toBe(false);
+		expect(
+			restoredController.provider.getAllModels?.().find((model) => model.type === "classifier")?.inputLimits?.images
+				?.supportsWebp,
+		).toBe(false);
+
 		const clef = classifiers?.[0];
 		if (clef?.type !== "classifier") throw new Error("missing decision classifier model");
 		const result = await controller.provider.classify!(
