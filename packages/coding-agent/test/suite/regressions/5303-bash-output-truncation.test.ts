@@ -29,7 +29,7 @@ describe("issue #5303 bash output truncation past exit", () => {
 	}
 
 	beforeEach(() => {
-		vi.useFakeTimers();
+		vi.useFakeTimers({ toNotFake: ["setImmediate", "clearImmediate"] });
 	});
 
 	afterEach(() => {
