@@ -1,6 +1,6 @@
 import type { AnthropicMessagesCompat, AnyModel, Api, Model } from "../types.ts";
 import { isModelType } from "../utils/model-operations.ts";
-import { anthropicMaxImagesPerRequest } from "./anthropic-catalog.ts";
+import { ANTHROPIC_IMAGE_INPUT_LIMITS, anthropicMaxImagesPerRequest } from "./anthropic-catalog.ts";
 import {
 	GPT_6_NO_NONE_EFFORT_MODEL_IDS,
 	OPENAI_EXPLICIT_PROMPT_CACHE_TTL,
@@ -122,28 +122,40 @@ function normalizeCloudflareInputLimits(model: Model<Api>): Model<Api>["inputLim
 	}
 	const currentBytes = model.inputLimits?.maxRequestBytes;
 	const needsByteCap = currentBytes === undefined || currentBytes > CLOUDFLARE_AI_GATEWAY_MAX_REQUEST_BYTES;
+	const isAnthropicPassthrough =
+		model.api === "anthropic-messages" && CLOUDFLARE_AI_GATEWAY_ANTHROPIC_URL_PATTERN.test(model.baseUrl);
+	const currentImages = model.inputLimits?.images;
 	const needsAnthropicImageLimit =
-		model.api === "anthropic-messages" &&
-		CLOUDFLARE_AI_GATEWAY_ANTHROPIC_URL_PATTERN.test(model.baseUrl) &&
-		model.inputLimits?.images?.maxPerRequest === undefined;
+		isAnthropicPassthrough &&
+		(currentImages?.maxPerRequest === undefined ||
+			currentImages?.maxBase64Bytes === undefined ||
+			currentImages?.maxDimension === undefined ||
+			currentImages?.manyImagesThreshold === undefined ||
+			currentImages?.manyImagesMaxDimension === undefined);
 	const needsOpenAIImageLimit =
 		model.api === "openai-responses" &&
 		CLOUDFLARE_AI_GATEWAY_OPENAI_URL_PATTERN.test(model.baseUrl) &&
-		model.inputLimits?.images?.maxPerRequest === undefined;
+		currentImages?.maxPerRequest === undefined;
 	if (!needsByteCap && !needsAnthropicImageLimit && !needsOpenAIImageLimit) return model.inputLimits;
 	return {
 		...model.inputLimits,
 		...(needsByteCap ? { maxRequestBytes: CLOUDFLARE_AI_GATEWAY_MAX_REQUEST_BYTES } : {}),
-		...(needsAnthropicImageLimit || needsOpenAIImageLimit
+		...(needsAnthropicImageLimit
 			? {
 					images: {
-						...model.inputLimits?.images,
-						maxPerRequest: needsAnthropicImageLimit
-							? anthropicMaxImagesPerRequest(model.contextWindow)
-							: OPENAI_RESPONSES_INPUT_LIMITS.images.maxPerRequest,
+						...ANTHROPIC_IMAGE_INPUT_LIMITS,
+						maxPerRequest: anthropicMaxImagesPerRequest(model.contextWindow),
+						...currentImages,
 					},
 				}
-			: {}),
+			: needsOpenAIImageLimit
+				? {
+						images: {
+							...currentImages,
+							maxPerRequest: OPENAI_RESPONSES_INPUT_LIMITS.images.maxPerRequest,
+						},
+					}
+				: {}),
 	};
 }
 

@@ -100,6 +100,26 @@ function isChatModel(model: LlamaModelInfo): boolean {
  * answers from next-token label probabilities and takes no images. llama.cpp reads System One images
  * from the `images` list of data URLs, not from TypeSafe's `assets`.
  */
+// Workaround (ggml-org/llama.cpp#28230): llama.cpp builds without ffmpeg cannot decode
+// WebP, and ffmpeg-enabled builds still fail on WebP images with transparency.
+function withLlamaImageLimits<T extends Model<"openai-completions"> | ClassifierModel<LlamaClassifierApi>>(
+	model: T,
+): T {
+	if (!model.input.includes("image") || model.inputLimits?.images?.supportsWebp !== undefined) {
+		return model;
+	}
+	return {
+		...model,
+		inputLimits: {
+			...model.inputLimits,
+			images: {
+				...model.inputLimits?.images,
+				supportsWebp: false,
+			},
+		},
+	};
+}
+
 function toPiClassifierModel(
 	model: LlamaModelInfo,
 	serverUrl: string,
@@ -107,7 +127,7 @@ function toPiClassifierModel(
 ): ClassifierModel<LlamaClassifierApi> {
 	const decision = isDecisionModel(model);
 	const image = decision && model.architecture?.input_modalities?.includes("image") === true;
-	return {
+	return withLlamaImageLimits({
 		type: "classifier",
 		id: model.id,
 		name: model.id,
@@ -118,7 +138,7 @@ function toPiClassifierModel(
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: contextWindowOf(model, cachedContextWindow),
 		...(image && { compat: { imageInput: "images", sendImageOptInHeader: false } }),
-	};
+	});
 }
 
 function isLlamaClassifierModel(model: AnyModel): model is ClassifierModel<LlamaClassifierApi> {
@@ -135,7 +155,8 @@ function toPiModel(
 ): Model<"openai-completions"> {
 	const contextWindow = contextWindowOf(model, cachedContextWindow);
 	const reasoning = props?.chat_template?.includes("enable_thinking") === true;
-	return {
+	const supportsImages = model.architecture?.input_modalities?.includes("image") === true;
+	return withLlamaImageLimits({
 		id: model.id,
 		name: model.id,
 		api: "openai-completions",
@@ -145,7 +166,7 @@ function toPiModel(
 		...(reasoning && {
 			thinkingLevelMap: { off: "off", minimal: null, low: null, medium: "medium", high: null, xhigh: null },
 		}),
-		input: model.architecture?.input_modalities?.includes("image") ? ["text", "image"] : ["text"],
+		input: supportsImages ? ["text", "image"] : ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow,
 		maxTokens: contextWindow,
@@ -158,7 +179,7 @@ function toPiModel(
 			maxTokensField: "max_tokens",
 			...(reasoning && { thinkingFormat: "qwen-chat-template" }),
 		},
-	};
+	});
 }
 
 export interface LlamaProviderController {
@@ -235,11 +256,13 @@ export function createLlamaProvider(): LlamaProviderController {
 			const cachedContextWindows = new Map<string, number>();
 			if (context.stored) {
 				const stored = context.stored.models.filter((model) => model.provider === LLAMA_PROVIDER_ID);
-				const restored = stored.filter(
-					(model): model is Model<"openai-completions"> =>
-						isModelType(model, "chat") && model.api === "openai-completions",
-				);
-				const restoredClassifiers = stored.filter(isLlamaClassifierModel);
+				const restored = stored
+					.filter(
+						(model): model is Model<"openai-completions"> =>
+							isModelType(model, "chat") && model.api === "openai-completions",
+					)
+					.map(withLlamaImageLimits);
+				const restoredClassifiers = stored.filter(isLlamaClassifierModel).map(withLlamaImageLimits);
 				for (const model of [...restored, ...restoredClassifiers]) {
 					cachedContextWindows.set(model.id, model.contextWindow);
 				}

@@ -1367,7 +1367,7 @@ export class ModelRuntime implements Models {
 				prepared.model,
 				context,
 				this.requestImageFitCache,
-				options?.signal,
+				prepared.options.signal,
 			);
 			if (!this.canObserveCommandAuth(model.provider, options?.apiKey)) {
 				return await prepared.provider.classify(
@@ -1395,9 +1395,15 @@ export class ModelRuntime implements Models {
 			) {
 				const refreshed = await this.prepareRefreshedCommandRequest(model, options, prepared);
 				if (refreshed?.provider.classify) {
+					const refreshedContext = await fitClassifierImagesForModel(
+						refreshed.model,
+						context,
+						this.requestImageFitCache,
+						refreshed.options.signal,
+					);
 					return await refreshed.provider.classify(
 						refreshed.model,
-						projectedContext,
+						refreshedContext,
 						withStatusObserver(refreshed.model, refreshed.options, () => {}) as ClassifierOptions,
 					);
 				}

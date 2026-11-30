@@ -1,4 +1,8 @@
-import { anthropicMaxImagesPerRequest, applyAnthropicAllowedFallbackModels } from "../../src/api/anthropic-catalog.ts";
+import {
+	ANTHROPIC_IMAGE_INPUT_LIMITS,
+	anthropicMaxImagesPerRequest,
+	applyAnthropicAllowedFallbackModels,
+} from "../../src/api/anthropic-catalog.ts";
 import type { Model } from "../../src/types.ts";
 import { addMissing, defineProvider, mergeCompat, mergeThinking, modelsDevModels, withInputLimits } from "../define.ts";
 import {
@@ -58,7 +62,10 @@ export default defineProvider({
 		model.promptCache = { short: 300, long: 3600 };
 		withInputLimits(model, {
 			maxRequestBytes: 32 * 1024 * 1024,
-			images: { maxPerRequest: anthropicMaxImagesPerRequest(model.contextWindow) },
+			images: {
+				...ANTHROPIC_IMAGE_INPUT_LIMITS,
+				maxPerRequest: anthropicMaxImagesPerRequest(model.contextWindow),
+			},
 		});
 	},
 	finalizeAll: (models) => {

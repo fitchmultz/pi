@@ -16,6 +16,8 @@ import {
 	type TranscriptContext,
 	type UserMessage,
 } from "@earendil-works/pi-ai";
+import { getModel } from "@earendil-works/pi-ai/compat";
+import { getImageDimensions } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
@@ -25,8 +27,9 @@ import {
 	fitContextImagesToRequestLimit,
 	resolveEffectiveImageRequestLimits,
 } from "../src/core/request-image-budget.ts";
-import { compressImageLosslessly } from "../src/utils/image-lossless.ts";
+import { compressImageLosslessly, encodeLosslessWebp } from "../src/utils/image-lossless.ts";
 import { processImage } from "../src/utils/image-process.ts";
+import { loadSharp } from "../src/utils/sharp.ts";
 
 /** Build a valid, noisy PNG of width×height with a deterministic seed so Photon decodes and compresses it cleanly. */
 function makeNoisyPngBase64(width: number, height: number, seed: number): string {
@@ -488,6 +491,198 @@ describe("fitContextImagesToRequestLimit", () => {
 		expect(sent0!.data.length).toBeLessThan(img1.length);
 		expect(sent2!.data).toBe(img3);
 	});
+
+	it("projects image/webp losslessly to image/png when supportsWebp is false without mutating history", async () => {
+		const sharp = loadSharp()!;
+		const pngBytes = Buffer.from(makeNoisyPngBase64(120, 80, 7), "base64");
+		const webpBytes = (await encodeLosslessWebp(pngBytes))!;
+		const webpBase64 = Buffer.from(webpBytes).toString("base64");
+
+		const llamaModel = makeModel({
+			id: "qwen-vl",
+			provider: "llama.cpp",
+			api: "openai-completions",
+			inputLimits: { images: { supportsWebp: false } },
+		});
+		const originalMsg: ToolResultMessage = {
+			role: "toolResult",
+			toolCallId: "call_webp",
+			toolName: "read",
+			isError: false,
+			content: [{ type: "image", data: webpBase64, mimeType: "image/webp" }],
+			timestamp: Date.now(),
+		};
+		const cache = createRequestImageFitCache();
+		const fitted = await fitContextImagesToRequestLimit(
+			llamaModel,
+			normalizeContext({ messages: [originalMsg] }),
+			cache,
+		);
+
+		const projected = (fitted.messages[0] as ToolResultMessage).content[0];
+		expect(projected?.type).toBe("image");
+		if (projected?.type !== "image") return;
+		expect(projected.mimeType).toBe("image/png");
+
+		const [origPixels, projPixels] = await Promise.all([
+			sharp(webpBytes).ensureAlpha().raw().toBuffer(),
+			sharp(Buffer.from(projected.data, "base64")).ensureAlpha().raw().toBuffer(),
+		]);
+		expect(projPixels.equals(origPixels)).toBe(true);
+		// Saved history stays WebP untouched.
+		expect((originalMsg.content[0] as ImageContent).mimeType).toBe("image/webp");
+	});
+
+	it("tries lossless WebP before lossy resize when a legacy PNG exceeds maxBase64Bytes", async () => {
+		const sharp = loadSharp()!;
+		// Flat UI-like PNG compresses strongly with lossless WebP.
+		const width = 256;
+		const height = 256;
+		const rgba = new Uint8Array(width * height * 4);
+		for (let y = 0; y < height; y++) {
+			for (let x = 0; x < width; x++) {
+				const i = (y * width + x) * 4;
+				rgba[i] = ((x >> 4) * 37) & 0xff;
+				rgba[i + 1] = ((y >> 4) * 53) & 0xff;
+				rgba[i + 2] = 180;
+				rgba[i + 3] = 255;
+			}
+		}
+		const pngBytes = await sharp(rgba, { raw: { width, height, channels: 4 } })
+			.png({ compressionLevel: 1 })
+			.toBuffer();
+		const webpBytes = (await encodeLosslessWebp(pngBytes))!;
+		const pngBase64 = pngBytes.toString("base64");
+		const webpBase64 = Buffer.from(webpBytes).toString("base64");
+		expect(webpBase64.length).toBeLessThan(pngBase64.length);
+
+		const capBetween = Math.floor((pngBase64.length + webpBase64.length) / 2);
+		const model = makeModel({
+			inputLimits: { images: { maxBase64Bytes: capBetween } },
+		});
+		const fitted = await fitContextImagesToRequestLimit(
+			model,
+			normalizeContext({ messages: [toolResultWithImage("call_legacy", pngBase64)] }),
+		);
+
+		const out = (fitted.messages[0] as ToolResultMessage).content.find(
+			(part): part is ImageContent => part.type === "image",
+		);
+		expect(out?.mimeType).toBe("image/webp");
+		expect(out!.data.length).toBeLessThanOrEqual(capBetween);
+		const outPixels = await sharp(Buffer.from(out!.data, "base64")).ensureAlpha().raw().toBuffer();
+		const origPixels = await sharp(pngBytes).ensureAlpha().raw().toBuffer();
+		expect(outPixels.equals(origPixels)).toBe(true);
+	});
+
+	it("keeps high-res images untouched within maxDimension and enforces manyImagesMaxDimension only above the threshold", async () => {
+		const widePng = makeNoisyPngBase64(360, 120, 11);
+		const smallPng = makeNoisyPngBase64(100, 100, 12);
+		const model = makeModel({
+			inputLimits: {
+				images: {
+					maxDimension: 500,
+					manyImagesThreshold: 2,
+					manyImagesMaxDimension: 200,
+				},
+			},
+		});
+
+		// At or below threshold (2 images): 360px stays 100% untouched.
+		const twoImages = normalizeContext({
+			messages: [toolResultWithImage("c1", widePng), toolResultWithImage("c2", smallPng)],
+		});
+		expect(await fitContextImagesToRequestLimit(model, twoImages)).toBe(twoImages);
+
+		// Above threshold (3 images): >200px image is projected to <=200px, while 100x100 images stay untouched.
+		const threeImages = normalizeContext({
+			messages: [
+				toolResultWithImage("c1", widePng),
+				toolResultWithImage("c2", smallPng),
+				toolResultWithImage("c3", smallPng),
+			],
+		});
+		const fitted = await fitContextImagesToRequestLimit(model, threeImages);
+		const img0 = (fitted.messages[0] as ToolResultMessage).content.find(
+			(part): part is ImageContent => part.type === "image",
+		)!;
+		const dims0 = getImageDimensions(img0.data, img0.mimeType);
+		expect(dims0).not.toBeNull();
+		expect(dims0!.widthPx).toBeLessThanOrEqual(200);
+		expect(dims0!.heightPx).toBeLessThanOrEqual(200);
+		expect((fitted.messages[1] as ToolResultMessage).content[1]).toEqual(imagePart(smallPng));
+		expect((fitted.messages[2] as ToolResultMessage).content[1]).toEqual(imagePart(smallPng));
+	});
+
+	it("sets real provider hard per-image limits in built-in catalogs without imposing 2000px caps on Gemini or OpenAI", () => {
+		const claude = getModel("anthropic", "claude-sonnet-4-5");
+		expect(claude?.inputLimits?.images).toMatchObject({
+			maxBase64Bytes: 10 * 1024 * 1024,
+			maxDimension: 8000,
+			manyImagesThreshold: 20,
+			manyImagesMaxDimension: 3000,
+		});
+
+		const bedrock = getModel("amazon-bedrock", "global.anthropic.claude-sonnet-4-5-20250929-v1:0");
+		expect(bedrock?.inputLimits).toMatchObject({
+			maxRequestBytes: 20_000_000,
+			images: {
+				maxPerMessage: 20,
+				maxBase64Bytes: 5 * 1024 * 1024,
+				maxDimension: 8000,
+				manyImagesThreshold: 20,
+				manyImagesMaxDimension: 3000,
+			},
+		});
+
+		const gemini = getModel("google", "gemini-4-neon");
+		expect(gemini?.inputLimits?.images?.maxDimension).toBeUndefined();
+		expect(gemini?.inputLimits?.images?.maxBase64Bytes).toBeUndefined();
+
+		const openai = getModel("openai", "gpt-6-luna");
+		expect(openai?.inputLimits?.images?.maxDimension).toBeUndefined();
+		expect(openai?.inputLimits?.images?.maxBase64Bytes).toBeUndefined();
+	});
+
+	it("projects WebP classifier inputs to PNG for TypeSafe System One asset mode and llama.cpp only", async () => {
+		const pngBytes = Buffer.from(makeNoisyPngBase64(64, 64, 15), "base64");
+		const webpBase64 = Buffer.from((await encodeLosslessWebp(pngBytes))!).toString("base64");
+		const context: ClassifierContext = {
+			state: { ok: true },
+			images: [{ type: "image", data: webpBase64, mimeType: "image/webp" }],
+			questions: { q: { type: "bool", instructions: "ok?", criteria: { true: "yes", false: "no" } } },
+		};
+
+		const typesafeAssetModel: ClassifierModel<"typesafe-system-one"> = {
+			type: "classifier",
+			id: "jev",
+			name: "Jev",
+			api: "typesafe-system-one",
+			provider: "typesafe",
+			baseUrl: "https://api.typesafe.example",
+			input: ["text", "image"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 32000,
+		};
+		const projectedTypesafe = await fitClassifierImagesForModel(typesafeAssetModel, context);
+		expect(projectedTypesafe.images?.[0]?.mimeType).toBe("image/png");
+
+		const openRouterClassifier: ClassifierModel<"typesafe-system-one"> = {
+			...typesafeAssetModel,
+			provider: "openrouter",
+			compat: { imageInput: "state-image-urls" },
+		};
+		expect(await fitClassifierImagesForModel(openRouterClassifier, context)).toBe(context);
+
+		const llamaClassifier: ClassifierModel<"typesafe-system-one"> = {
+			...typesafeAssetModel,
+			provider: "llama.cpp",
+			compat: { imageInput: "images" },
+			inputLimits: { images: { supportsWebp: false } },
+		};
+		const projectedLlama = await fitClassifierImagesForModel(llamaClassifier, context);
+		expect(projectedLlama.images?.[0]?.mimeType).toBe("image/png");
+	});
 });
 
 describe("fitClassifierImagesForModel", () => {
@@ -590,6 +785,7 @@ describe("fitClassifierImagesForModel", () => {
 			provider: "llama.cpp",
 			baseUrl: "http://127.0.0.1:8080/v1",
 			compat: { imageInput: "images" },
+			inputLimits: { images: { supportsWebp: false } },
 		};
 
 		const cache = createRequestImageFitCache();
@@ -613,6 +809,7 @@ describe("fitClassifierImagesForModel", () => {
 			baseUrl: "http://127.0.0.1:8080/v1",
 			reasoning: false,
 			input: ["text", "image"],
+			inputLimits: { images: { supportsWebp: false } },
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 			contextWindow: 32768,
 			maxTokens: 4096,

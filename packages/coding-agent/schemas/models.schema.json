@@ -527,6 +527,30 @@
               "type": "integer",
               "minimum": 1,
               "description": "Maximum images accepted across one provider request."
+            },
+            "maxBase64Bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Hard maximum base64-encoded payload size per image accepted by the provider API."
+            },
+            "maxDimension": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Hard maximum width or height in pixels per image accepted by the provider API."
+            },
+            "manyImagesThreshold": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Image count above which the provider applies manyImagesMaxDimension to each image."
+            },
+            "manyImagesMaxDimension": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Hard maximum width or height in pixels per image when a request exceeds manyImagesThreshold."
+            },
+            "supportsWebp": {
+              "type": "boolean",
+              "description": "Whether the provider accepts inline image/webp payloads. Defaults to true when omitted."
             }
           }
         }
