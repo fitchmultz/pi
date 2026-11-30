@@ -25,6 +25,7 @@ import type {
 	ToolInfo,
 	ToolNamespace,
 } from "../../core/extensions/types.ts";
+import { allowsModelCaller } from "../../core/tool-callers.ts";
 
 export const TOOL_SEARCH_TOOL_NAME = "tool_search";
 const CODEMODE_TOOL_NAME = "codemode";
@@ -446,7 +447,7 @@ function searchAndLoad(
 ): ToolSearchOutcome {
 	const activeNames = tools.getActiveTools();
 	const isActive = (tool: ToolInfo) => activeNames.includes(tool.name);
-	const supportsModel = (tool: ToolInfo) => tool.callers === undefined || tool.callers.includes("model");
+	const supportsModel = (tool: ToolInfo) => allowsModelCaller(tool.callers, tool.exposure);
 	const callableByName = activeNames.includes(CODEMODE_TOOL_NAME)
 		? new Map((ctx?.tools ?? []).map((callable) => [callable.name, callable]))
 		: undefined;
@@ -592,7 +593,7 @@ export function createToolSearchToolDefinition(
 		description: TOOL_SEARCH_DESCRIPTION,
 		promptSnippet: "Search for undeclared tools and load them or return inline codemode declarations",
 		parameters: toolSearchSchema,
-		// Scripts can search without loading tools into the model's next request.
+		// Direct model-only loader; codemode scripts use their own local search alias instead.
 		exposure: "model-only",
 		callers: ["model"],
 		// A query can match any tool that is not declared yet.

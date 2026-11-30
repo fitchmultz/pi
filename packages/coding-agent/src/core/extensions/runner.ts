@@ -28,6 +28,7 @@ import {
 	type NormalizedBuildSystemPromptOptions,
 	normalizeBuildSystemPromptOptions,
 } from "../system-prompt.ts";
+import { allowsModelCaller, allowsToolCaller } from "../tool-callers.ts";
 import type { VirtualModelDefinition } from "../virtual-models.ts";
 import type { WorkingSessionReadiness, WorkingSessionSaveEvent } from "../working-session.ts";
 import type {
@@ -935,8 +936,8 @@ export class ExtensionRunner {
 			) {
 				return [];
 			}
-			const canPromote = tool.callers === undefined || tool.callers.includes("model");
-			const canCallFromTools = tool.callers === undefined || tool.callers.includes("tools");
+			const canPromote = allowsModelCaller(tool.callers, tool.exposure);
+			const canCallFromTools = allowsToolCaller(tool.callers, tool.exposure, false);
 			if ((hasCodemode && canCallFromTools) || (hasToolSearch && canPromote)) return [];
 			if (canPromote) return [`${tool.name} requires tool_search`];
 			if (canCallFromTools) return [`${tool.name} requires codemode`];

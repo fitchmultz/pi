@@ -170,6 +170,7 @@ import {
 	normalizeBuildSystemPromptOptions,
 	resolveHostEnvironmentInfo,
 } from "./system-prompt.ts";
+import { allowsModelCaller, allowsToolCaller } from "./tool-callers.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions } from "./tools/index.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
@@ -2385,19 +2386,18 @@ export class AgentSession {
 	}
 
 	private _supportsModelCaller(name: string): boolean {
-		const callers = this._toolDefinitions.get(name)?.definition.callers;
-		return callers === undefined || callers.includes("model");
+		return allowsModelCaller(this._toolDefinitions.get(name)?.definition.callers);
 	}
 
 	/** Tools callable through `ctx.executeTool()`, subject to caller and exposure policy. */
 	private _getCallableTools(active: ReadonlySet<string> = new Set(this.getActiveToolNames())): AgentTool[] {
-		return [...this._toolRegistry.values()].filter((tool) => {
-			const callers = this._toolDefinitions.get(tool.name)?.definition.callers;
-			if (callers !== undefined && !callers.includes("tools")) return false;
-			const exposure = this._getToolExposure(tool.name);
-			if (exposure === "hidden" || exposure === "model-only") return false;
-			return callers !== undefined || exposure === "codemode" || exposure === "deferred" || active.has(tool.name);
-		});
+		return [...this._toolRegistry.values()].filter((tool) =>
+			allowsToolCaller(
+				this._toolDefinitions.get(tool.name)?.definition.callers,
+				this._getToolExposure(tool.name),
+				active.has(tool.name),
+			),
+		);
 	}
 
 	/**

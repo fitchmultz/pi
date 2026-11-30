@@ -30,6 +30,7 @@ import {
 import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
 import type { ExtensionToolContext, ToolNamespace } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
+import { allowsToolCaller } from "../../core/tool-callers.ts";
 import { formatSize, sliceHead, sliceTail } from "../../core/tools/truncate.ts";
 import { combineUsage } from "../../core/usage-totals.ts";
 import { writeOutputFile } from "../../utils/output-files.ts";
@@ -713,13 +714,10 @@ function startScript(
 				const active = new Set(sessionTools.active);
 				nonCallable = sessionTools.all.flatMap<CodemodeNonCallableTool>(({ name, exposure, callers }) => {
 					if (callableNames.has(name) || exposure === "hidden" || callers?.length === 0) return [];
-					if (
-						active.has(name) &&
-						((callers !== undefined && !callers.includes("tools")) || exposure === "model-only")
-					) {
-						return [{ name, reason: "model-only" }];
-					}
-					return active.has(name) ? [] : [{ name, reason: "inactive" }];
+					const isActive = active.has(name);
+					return [
+						{ name, reason: isActive && !allowsToolCaller(callers, exposure, true) ? "model-only" : "inactive" },
+					];
 				});
 			}
 			sandbox = new CodemodeSandbox({
