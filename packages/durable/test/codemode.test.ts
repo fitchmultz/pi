@@ -271,6 +271,82 @@ describe("durable code mode", () => {
 		await harness.close(context);
 	});
 
+	it("replays tools.tool_search as discovery without loading a tool or creating a nested search task", async () => {
+		const chat = codemodeChat();
+		// An unscoped search would rank the tool named exactly "issues" first.
+		addTool(
+			chat.setup.registry,
+			tool("issues", async () => ({})),
+		);
+		chat.setup.registry.install(
+			defineExtension({
+				name: "tracker",
+				namespace: { name: "tracker", description: "Issue tracker" },
+				tools: ["issues_get", "issues_put"].map((name) => ({ ...tool(name, async () => ({})), deferred: true })),
+			}),
+		);
+		const args = { query: "issues", limit: 1, namespace: "tracker" };
+		const { harness, root, result } = await restart(
+			chat,
+			`let found;
+			try { found = await tools.tool_search(${JSON.stringify(args)}); } finally { await tools.hold({}); }
+			return found;`,
+			async (opened, task) => {
+				const journal = await opened.snapshot(CodemodeJournalDoc, task, context);
+				expect(journal?.entries[0]?.global).toMatchObject({
+					name: "tools.tool_search",
+					args,
+					outcome: { ok: true, value: [{ name: "issues_get" }] },
+				});
+			},
+		);
+		expect(chat.vm.starts).toBe(2);
+		expect(result.isError).toBe(false);
+		expect(JSON.parse(result.text)).toEqual([
+			{ name: "issues_get", description: expect.stringContaining("issues_get(args:") },
+		]);
+		expect((await root.agent(context)).deferred.map((tool) => tool.name)).toContain("issues_get");
+		expect(await nestedCount(harness)).toBe(1);
+		const entry = (await allEntries(root)).find((candidate) => ToolResultEntry.is(candidate))!;
+		expect(entry.model![0]).toMatchObject({ details: { calls: [{ name: "hold" }] } });
+		await harness.close(context);
+	});
+
+	it("keeps model-only and inactive tool errors after a restart changes the registered tools", async () => {
+		const chat = codemodeChat();
+		const publish = tool("publish", async () => ({}));
+		const installed = addTool(chat.setup.registry, publish);
+		const path = await sqlitePath();
+		let opened = await openChat(await openNodeSqliteStorage(path), chat.setup);
+		await opened.root.configure({ tools: { remove: [publish] } }, context);
+		chat.setup.faux.setResponses([
+			script(`
+			const errors = [];
+			for (const name of ["codemode", "publish"]) {
+				try { await tools[name]({}); } catch (error) { errors.push(error.message); }
+			}
+			await tools.hold({ text: errors.join("\\n") });
+			return errors;`),
+			DONE,
+		]);
+		const id = (await opened.root.submit({ type: "input", content: "go" }, context)).id;
+		await chat.holds.reached.promise;
+		await opened.harness.close(context);
+		installed.dispose();
+		chat.holds.block = false;
+		opened = await openChat(await openNodeSqliteStorage(path), chat.setup);
+		opened.harness.resume();
+		expect((await (await opened.harness.submission(id, context))!.wait(context)).status).toBe("done");
+		const result = await resultText(chat.setup, opened.root);
+		expect(result.isError).toBe(false);
+		expect(JSON.parse(result.text)).toEqual([
+			expect.stringContaining("codemode is a direct model-only tool"),
+			expect.stringContaining("publish is inactive in this session"),
+		]);
+		expect(await nestedCount(opened.harness)).toBe(1);
+		await opened.harness.close(context);
+	});
+
 	it("keeps the script's clock and randomness across a restart", async () => {
 		const chat = codemodeChat();
 		const { harness, result } = await restart(
@@ -987,17 +1063,17 @@ describe("durable code mode output and tool search", () => {
 		expect(text).toContain("<console_output>\nlog 1\n</console_output>");
 	});
 
-	it("cuts text past the token budget to its start and end, with the full text in a file", async () => {
-		const { text, message } = await runScript(
-			`// @options: {"max_output_tokens": 20}
-			text("BEGIN" + "x".repeat(1000) + "END");`,
-		);
+	it("cuts text past the default token budget and saves both the omitted middle and the full text", async () => {
+		const { text, message } = await runScript(`return "L".repeat(12000) + "missing\\nmiddle" + "R".repeat(12000);`);
 		expect(text).toContain("Warning: truncated output");
-		expect(text).toContain("BEGIN");
-		expect(text).toContain("END");
-		const path = message.details?.fullOutputPath;
-		expect(text).toContain(`[Full output: ${path}`);
-		expect(await readFile(path!, "utf8")).toBe(`BEGIN${"x".repeat(1000)}END`);
+		expect(text).toContain(`${"L".repeat(12000)}…4 tokens truncated…${"R".repeat(12000)}`);
+		const { fullOutputPath, omittedOutputPath } = message.details!;
+		expect(text).toContain(
+			`[Omitted output: ${omittedOutputPath} (read this to recover only the missing middle; use offset/limit to page)]\n\n[Full output: ${fullOutputPath} (read with offset/limit)]`,
+		);
+		expect(await readFile(omittedOutputPath!, "utf8")).toBe("missing\nmiddle");
+		expect(await readFile(fullOutputPath!, "utf8")).toBe(`${"L".repeat(12000)}missing\nmiddle${"R".repeat(12000)}`);
+		directories.add(dirname(fullOutputPath!));
 	});
 
 	it("keeps a result inside the tool's output limits whatever max_output_tokens says, spilling the rest", async () => {
@@ -1024,12 +1100,14 @@ describe("durable code mode output and tool search", () => {
 		chat.holds.block = false;
 		const cwd = await mkdtemp(join(tmpdir(), "pi-codemode-env-"));
 		directories.add(cwd);
-		const written = deferred<string>();
-		// The process dies after the full output was written and before the result was committed.
+		const paths: string[] = [];
+		const written = deferred();
+		// The process dies after both files were written and before the result was committed.
 		class CrashAfterWrite extends NodeExecutionEnv {
 			override async writeFile(path: string, content: string | Uint8Array, callContext: Context) {
 				const result = await super.writeFile(path, content, callContext);
-				written.resolve(path);
+				paths.push(path);
+				if (paths.length === 2) written.resolve();
 				await aborted(callContext.abortSignal!);
 				return result;
 			}
@@ -1040,16 +1118,17 @@ describe("durable code mode output and tool search", () => {
 			env: new CrashAfterWrite({ cwd }),
 		});
 		const id = (await opened.root.submit({ type: "input", content: "go" }, context)).id;
-		const first = await written.promise;
+		await written.promise;
 		await opened.harness.close(context);
 		opened = await openChat(await openNodeSqliteStorage(storage), chat.setup, { env: new NodeExecutionEnv({ cwd }) });
 		opened.harness.resume();
 		expect((await (await opened.harness.submission(id, context))!.wait(context)).status).toBe("done");
 		const entry = (await allEntries(opened.root)).find((candidate) => ToolResultEntry.is(candidate))!;
 		const details = (entry.model![0] as { details?: CodemodeToolDetails }).details;
-		expect(details?.fullOutputPath).toBe(first);
-		directories.add(dirname(first));
-		expect(await readdir(dirname(first))).toEqual(["output.txt"]);
+		expect(paths.toSorted()).toEqual([details?.omittedOutputPath, details?.fullOutputPath]);
+		const directory = dirname(details!.fullOutputPath!);
+		directories.add(directory);
+		expect((await readdir(directory)).sort()).toEqual(["omitted.txt", "output.txt"]);
 		await opened.harness.close(context);
 	});
 
@@ -1085,6 +1164,25 @@ describe("durable code mode output and tool search", () => {
 		expect(message.content.some((item) => item.type === "image")).toBe(true);
 	});
 
+	it("shows the read continuation notice while awaiting the same call returns only the file text", async () => {
+		const files = await mkdtemp(join(tmpdir(), "pi-codemode-read-"));
+		directories.add(files);
+		const path = join(files, "lines.txt");
+		await writeFile(path, `${"x\n".repeat(2000)}last`);
+		const chat = codemodeChat();
+		addTool(chat.setup.registry, createReadTool());
+		const { text, message } = await runScript(
+			`const page = tools.read({ path: ${JSON.stringify(path)} });
+			await show(page);
+			return (await page) === Array(2000).fill("x").join("\\n");`,
+			chat,
+		);
+		expect(message.isError).toBe(false);
+		expect(text).toContain(
+			"x\n\n[Showing lines 1-2000 of 2001. Use offset=2001 to continue.]\n==> text 2/2 <==\ntrue",
+		);
+	});
+
 	it("calls a deferred tool the model is not offered, and finds it in ALL_TOOLS", async () => {
 		const chat = codemodeChat();
 		addTool(
@@ -1112,8 +1210,30 @@ describe("durable code mode output and tool search", () => {
 		expect(text).toContain("Tool calls made before the failure (they are not undone): echo (ok)");
 	});
 
+	it("names tools.tool_search in errors for invalid search arguments", async () => {
+		const { text, message } = await runScript(`
+			const errors = [];
+			for (const args of ["echo", {}, { query: "echo", limit: 0 }, { query: "echo", namespace: 1 }]) {
+				try { await tools.tool_search(args); } catch (error) { errors.push(error.message); }
+			}
+			return errors;`);
+		expect(message.isError).toBe(false);
+		expect(text).toContain(
+			JSON.stringify([
+				"tools.tool_search() expects an object with a query string",
+				"tools.tool_search() expects a query string",
+				"tools.tool_search() limit must be a positive integer",
+				"tools.tool_search() namespace must be a string",
+			]),
+		);
+	});
+
 	it("finds tools with searchTools(), describeTool(), and describeNamespace(), and lists them in ALL_TOOLS", async () => {
 		const chat = codemodeChat();
+		addTool(
+			chat.setup.registry,
+			tool("tool_search", async () => ({})),
+		);
 		// The namespace is the extension's: its tools belong to it whatever their names.
 		chat.setup.registry.install(
 			defineExtension({
@@ -1139,6 +1259,8 @@ describe("durable code mode output and tool search", () => {
 				byInstructions: byInstructions.map((tool) => tool.name),
 				inNamespace,
 				described: (await describeTool("echo")).includes("echo(args:"),
+				searchDescription: await describeTool("tool_search"),
+				foundSearchItself: (await tools.tool_search({ query: "tool_search" })).some((tool) => tool.name === "tool_search"),
 				missing: (await describeTool("nope")) ?? null,
 				namespace: await describeNamespace("github"),
 				empty: await describeNamespace("linear"),
@@ -1151,6 +1273,8 @@ describe("durable code mode output and tool search", () => {
 			byInstructions: ["list_issues"],
 			inNamespace: [],
 			described: true,
+			searchDescription: expect.stringContaining("finds callable tools without loading them"),
+			foundSearchItself: false,
 			missing: null,
 			namespace: {
 				name: "github",

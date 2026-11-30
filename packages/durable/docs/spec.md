@@ -4953,8 +4953,11 @@ error result that carries one (`bash` with a nonzero exit resolves with
 resolves with its text output, images left out, as its declaration
 (`Promise<string>`) says. Every other error rejects, with the schema-less tool's
 text as message when it is not empty, else the error diagnostics' messages, and
-the value, if any, as `error.structuredOutput`. Which tools declare a schema is
-recorded in the start data, so a resumed script maps results as it began.
+the value, if any, as `error.structuredOutput`. For a string result, `show()`
+prints the tool's info and warning notices after its text. Awaiting that call
+returns only the value. The start data records which tools declare a schema and
+which known tools are model-only or inactive, so a resumed script gets the same
+values and errors.
 
 The tool's description is fixed: the script environment and its globals. The
 extension's `codemode` prompt section lists the agent's `callable` tools as
@@ -4970,18 +4973,21 @@ are returned by `describeNamespace()` only; `searchTools()` searches its name,
 description and instructions. Scripts find
 tools with `ALL_TOOLS`, `searchTools(query, { limit?, namespace? })` (BM25),
 `describeTool(name)`, and `describeNamespace(name)`, answered from the start
-data and journaled like other globals. The result's content is a
+data and journaled like other globals. `tools.tool_search({ query, limit?, namespace? })`
+returns the same matches as `searchTools()`. It is also journaled as a global:
+it creates no nested call and does not load tools for the model. The result's content is a
 `Script completed`/`Script failed` header with the wall time since
 `startedAt`, the text items (`==> text N/M <==` when there are several), the
 `console` lines in one `<console_output>` block, the returned value, and on
 failure the error with the calls already made. Text past `max_output_tokens`
-(default 10000) keeps its start and end, the complete text written to a file
+(default 6000) keeps its start and end. The result names both the file with the
+omitted middle (`details.omittedOutputPath`) and the file with the complete text
 (`details.fullOutputPath`); images are saved to files, their paths next to them.
 The Harness cuts a result past the tool's `outputLimits` (4 MiB, 100,000 lines)
 without such a file, so the text is also cut when it exceeds 1 Mi characters or
 the line limit, whatever `max_output_tokens` says. The files go to a temp
 directory of the environment that the run creates once and records in its run
-document (`outputDir`) before writing to it, under fixed names (`output.txt`,
+document (`outputDir`) before writing to it, under fixed names (`output.txt`, `omitted.txt`,
 `image-<n>.<ext>`): a rerun after a crash overwrites them instead of adding new
 ones.
 

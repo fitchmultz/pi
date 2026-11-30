@@ -41,6 +41,7 @@ import type { TextContent } from "@earendil-works/pi-ai";
 import { toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
 import type {
 	CodemodeHostCall,
+	CodemodeNonCallableTool,
 	CodemodeOutcome,
 	CodemodeResult,
 	CodemodeRun,
@@ -54,6 +55,7 @@ import { errorMessage } from "../errors.ts";
 import { defineExtension, defineTool, section } from "../harness/define.ts";
 import { NestedCallDoc, type ToolTaskInput } from "../harness/tool.ts";
 import type {
+	Agent,
 	Extension,
 	NestedToolExecutionResult,
 	ToolExecutionApi,
@@ -61,6 +63,7 @@ import type {
 	ToolRegistration,
 } from "../harness/types.ts";
 import { rankDocuments } from "../search.ts";
+import { DEFAULT_TOOL_SEARCH_LIMIT, TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool-search.ts";
 import type { JsonObject } from "../types.ts";
 import {
 	codemodeDescription,
@@ -85,7 +88,7 @@ import { DEFAULT_MAX_OUTPUT_TOKENS, formatResult, type OutputFile } from "./outp
  * Version of everything in this module that turns stored results into what a script sees: result mapping, globals,
  * start data. Bump it when that changes, so a call started before an upgrade is not replayed by different code.
  */
-export const CODEMODE_MODULE_VERSION = 2;
+export const CODEMODE_MODULE_VERSION = 3;
 
 export const CODEMODE_TOOL_NAME = "codemode";
 
@@ -107,6 +110,8 @@ type Start = {
 	/** `startedAt + timeout_ms` when the script set one. */
 	deadline?: number;
 	tools: DeclaredTool[];
+	/** Known but unavailable sandbox tools; a replay gives the same error even if the agent's tools changed. */
+	nonCallable?: Pick<CodemodeNonCallableTool, "name" | "reason">[];
 	/**
 	 * The namespaces the selected extensions declare (`Extension.namespace`), with their tools, as `describeNamespace()`
 	 * and `searchTools()` see them; a namespace without tools yet is listed too.
@@ -197,6 +202,8 @@ export type CodemodeToolDetails = {
 	calls: CodemodeNestedCall[];
 	/** Temp file with the complete text output, when the output was cut to its token budget. */
 	fullOutputPath?: string;
+	/** Temp file with only the text omitted between the displayed start and end. */
+	omittedOutputPath?: string;
 };
 
 const ARGS_PREVIEW_CHARS = 200;
@@ -234,7 +241,13 @@ const OUTPUT_LIMITS = { maxBytes: 4 * 1024 * 1024, maxLines: 100_000 } as const;
 
 /** Globals for finding tools, answered from the start data, so a replay sees what the first run saw. */
 const DISCOVERY_GLOBALS = ["searchTools", "describeTool", "describeNamespace"] as const;
-const DEFAULT_SEARCH_LIMIT = 8;
+const SEARCH_GLOBAL = `tools.${TOOL_SEARCH_TOOL_NAME}`;
+const SEARCH_TOOL = {
+	name: TOOL_SEARCH_TOOL_NAME,
+	jsName: TOOL_SEARCH_TOOL_NAME,
+	description:
+		"`await tools.tool_search({ query, limit?, namespace? })` finds callable tools without loading them. Returns `{ name, description }[]`.",
+};
 
 /** The code mode tool. Scripts call the conversation's callable tools as `tools.<name>(args)`. */
 export function createCodemodeTool(options: CodemodeToolOptions): ToolRegistration<typeof codemodeSchema> {
@@ -263,7 +276,10 @@ export function createCodemodeExtension(options: CodemodeToolOptions): Extension
 				codemodeSection(
 					// Deferred tools are found with `searchTools()`, as the coding agent leaves them out too.
 					input.agent.callable.filter(
-						(tool) => !tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) && tool.deferred !== true,
+						(tool) =>
+							tool.name !== TOOL_SEARCH_TOOL_NAME &&
+							!tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) &&
+							tool.deferred !== true,
 					),
 					input.agent.extensions,
 					options.inlineBudget ?? DEFAULT_CODEMODE_INLINE_BUDGET,
@@ -281,7 +297,21 @@ export function createCodemodeExtension(options: CodemodeToolOptions): Extension
  */
 function outcomeOf(name: string, structured: boolean, result: NestedToolExecutionResult): CodemodeOutcome {
 	const value = structured ? result.structuredOutput : textOf(result.structuredOutput);
-	if (!result.isError || (structured && value !== undefined)) return { ok: true, value };
+	if (!result.isError || (structured && value !== undefined)) {
+		if (typeof value === "string") {
+			const notices = result.diagnostics
+				.filter((d) => d.severity === "info" || d.severity === "warn")
+				.map((d) => `[${d.message}]`);
+			if (notices.length > 0) {
+				return {
+					ok: true,
+					value,
+					display: value === "" ? notices.join("\n") : `${value}\n\n${notices.join("\n")}`,
+				};
+			}
+		}
+		return { ok: true, value };
+	}
 	const message = structured ? "" : (value as string);
 	const diagnostics = result.diagnostics
 		.filter((diagnostic) => diagnostic.severity === "error")
@@ -307,6 +337,26 @@ function isText(item: unknown): item is TextContent {
 
 function errorResult(message: string): ToolExecutionResult {
 	return { output: [{ type: "text", text: message }], isError: true };
+}
+
+/** Explain only tools known to this agent, using its resolved registration before extension defaults. */
+function nonCallableTools(agent: Agent): CodemodeNonCallableTool[] {
+	const known = new Map<string, ToolRegistration>();
+	for (const ext of agent.extensions) for (const tool of ext.tools ?? []) known.set(tool.name, tool);
+	const enabled = new Set<string>();
+	for (const tool of [...agent.tools, ...agent.deferred]) {
+		known.set(tool.name, tool);
+		enabled.add(tool.name);
+	}
+	for (const tool of agent.callable) known.delete(tool.name);
+	known.delete(TOOL_SEARCH_TOOL_NAME);
+	const nonCallable: CodemodeNonCallableTool[] = [];
+	for (const tool of known.values()) {
+		if (tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) || tool.callers?.length === 0) continue;
+		const modelOnly = enabled.has(tool.name) && tool.callers !== undefined && !tool.callers.includes("tools");
+		nonCallable.push({ name: tool.name, reason: modelOnly ? "model-only" : "inactive" });
+	}
+	return nonCallable;
 }
 
 /** One execution of the code mode tool: a first run, or a rerun after a restart that replays the journal. */
@@ -374,14 +424,14 @@ class CodemodeCall {
 		const { code, options: sourceOptions } = parseCodemodeSource(source);
 		const { api, context } = this;
 		const agent = await api.agent(context);
-		const tools: DeclaredTool[] = agent.callable.map((tool) => ({
+		const callable = agent.callable.filter((tool) => tool.name !== TOOL_SEARCH_TOOL_NAME);
+		const tools: DeclaredTool[] = callable.map((tool) => ({
 			name: tool.name,
 			jsName: toCodemodeIdentifier(tool.name),
 			description: sampleOf(tool),
 			...(tool.structuredOutputSchema === undefined ? {} : { structured: true as const }),
 			...(tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) ? { hidden: true as const } : {}),
 		}));
-		const callable = agent.callable.filter((tool) => !tool.name.startsWith(CODEMODE_INTERNAL_PREFIX));
 		const models = this.options.models === false ? [] : [...CATALOG_GLOBALS, ...Object.keys(MODEL_CALLS)];
 		const globals = [
 			...DISCOVERY_GLOBALS.map((name) => ({ name, spread: true })),
@@ -393,8 +443,8 @@ class CodemodeCall {
 			name: namespace.name,
 			description: namespace.description,
 			...(namespace.instructions === undefined ? {} : { instructions: namespace.instructions }),
-			tools: callable
-				.filter((tool) => toolNamespaces.get(tool.name)?.name === namespace.name)
+			tools: tools
+				.filter((tool) => tool.hidden !== true && toolNamespaces.get(tool.name)?.name === namespace.name)
 				.map((tool) => tool.name),
 		}));
 		const now = api.now();
@@ -410,12 +460,14 @@ class CodemodeCall {
 			if (run.start === undefined) {
 				const store = await tx.doc(CodemodeStoreDoc, api.conversationId);
 				const timeout = sourceOptions.timeoutMs;
+				const nonCallable = nonCallableTools(agent);
 				run.start = {
 					version: CODEMODE_MODULE_VERSION,
 					startedAt: now,
 					seed,
 					...(timeout === undefined ? {} : { deadline: now + timeout }),
 					tools,
+					...(nonCallable.length === 0 ? {} : { nonCallable }),
 					namespaces,
 					globals,
 					maxOutputTokens: sourceOptions.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
@@ -464,7 +516,8 @@ class CodemodeCall {
 			this.run = this.options.sandbox.start(code, {
 				startedAt: this.start.startedAt,
 				seed: this.start.seed,
-				tools: this.start.tools.filter((tool) => tool.hidden !== true),
+				tools: [SEARCH_TOOL, ...this.start.tools.filter((tool) => tool.hidden !== true)],
+				nonCallable: this.start.nonCallable,
 				globals: this.start.globals,
 				store: this.start.store,
 				signal: this.controller.signal,
@@ -548,7 +601,7 @@ class CodemodeCall {
 	/** The script's own outcome, stored with its store writes in one transaction. */
 	private async complete(result: CodemodeResult): Promise<ToolExecutionResult> {
 		const details = this.details();
-		const formatted = await formatResult(result, {
+		const { content, ...paths } = await formatResult(result, {
 			generatedImages: this.generatedImages,
 			wallMs: this.api.now() - this.start.startedAt,
 			maxOutputTokens: this.start.maxOutputTokens,
@@ -557,12 +610,9 @@ class CodemodeCall {
 			write: this.outputFiles(),
 		});
 		const tool: ToolExecutionResult = {
-			output: formatted.content,
+			output: content,
 			isError: !result.ok,
-			details: {
-				...details,
-				...(formatted.fullOutputPath === undefined ? {} : { fullOutputPath: formatted.fullOutputPath }),
-			} as unknown as JsonValue,
+			details: { ...details, ...paths } as unknown as JsonValue,
 		};
 		const writes = result.ok ? result.storeWrites : undefined;
 		return this.api.commit(async (tx) => {
@@ -642,7 +692,7 @@ class CodemodeCall {
 
 	private onCall(made: CodemodeHostCall): void {
 		if (this.stopped) return;
-		const call = asToolCall(made);
+		const call = normalizeCall(made);
 		if (call.target === "tool") this.started(call);
 		this.issued = Math.max(this.issued, call.id);
 		const index = this.replaying ? (this.replayIndex.get(call.id) ?? -1) : -1;
@@ -874,7 +924,7 @@ class CodemodeCall {
 	}
 
 	private async callGlobal(call: CodemodeHostCall): Promise<CodemodeOutcome> {
-		const discovery = (DISCOVERY_GLOBALS as readonly string[]).includes(call.name);
+		const discovery = call.name === SEARCH_GLOBAL || (DISCOVERY_GLOBALS as readonly string[]).includes(call.name);
 		const catalog = (CATALOG_GLOBALS as readonly string[]).includes(call.name);
 		const global =
 			discovery || catalog ? undefined : this.options.globals?.find((candidate) => candidate.name === call.name);
@@ -905,7 +955,7 @@ class CodemodeCall {
 		this.modelWaiters.shift()?.();
 	}
 
-	/** `searchTools()`, `describeTool()`, `describeNamespace()`: answered from the start data. */
+	/** Script discovery calls: answered from the start data without changing what the model can call. */
 	private discover(call: CodemodeHostCall): JsonValue | undefined {
 		const args = Array.isArray(call.args) ? call.args : [];
 		const { namespaces } = this.start;
@@ -916,6 +966,7 @@ class CodemodeCall {
 		if (call.name === "describeTool") {
 			const [name] = args;
 			if (typeof name !== "string") throw new Error("describeTool() expects a tool name");
+			if (name === SEARCH_TOOL.name) return SEARCH_TOOL.description;
 			return tools.find((tool) => tool.name === name || tool.jsName === name)?.description;
 		}
 		if (call.name === "describeNamespace") {
@@ -930,15 +981,24 @@ class CodemodeCall {
 				tools: namespace.tools.map((tool) => toCodemodeIdentifier(tool)),
 			};
 		}
-		const [query, options] = args as [unknown, { limit?: unknown; namespace?: unknown } | undefined];
-		if (typeof query !== "string") throw new Error("searchTools() expects a query string");
-		const limit = options?.limit ?? DEFAULT_SEARCH_LIMIT;
+		let [query, options] = args as [unknown, { limit?: unknown; namespace?: unknown } | undefined];
+		if (call.name === SEARCH_GLOBAL) {
+			if (typeof call.args !== "object" || call.args === null || Array.isArray(call.args)) {
+				throw new Error("tools.tool_search() expects an object with a query string");
+			}
+			// The sandbox sent a JSON object; its fields are validated below, as for searchTools().
+			const input = call.args as Record<string, unknown>;
+			query = input.query;
+			options = input;
+		}
+		if (typeof query !== "string") throw new Error(`${call.name}() expects a query string`);
+		const limit = options?.limit ?? DEFAULT_TOOL_SEARCH_LIMIT;
 		if (typeof limit !== "number" || !Number.isInteger(limit) || limit <= 0) {
-			throw new Error("searchTools() limit must be a positive integer");
+			throw new Error(`${call.name}() limit must be a positive integer`);
 		}
 		const namespace = options?.namespace;
 		if (namespace !== undefined && namespace !== null && typeof namespace !== "string") {
-			throw new Error("searchTools() namespace must be a string");
+			throw new Error(`${call.name}() namespace must be a string`);
 		}
 		const documents = tools.flatMap((tool) => {
 			const own = namespaceOfTool(tool.name);
@@ -1001,8 +1061,11 @@ class CodemodeCall {
 	}
 }
 
-/** A script's call of `models.classify()` or `models.generateImages()` as the call of its internal tool. */
-function asToolCall(call: CodemodeHostCall): CodemodeHostCall {
+/** Journal tool search as a global, and run effectful model globals as nested tools. */
+function normalizeCall(call: CodemodeHostCall): CodemodeHostCall {
+	if (call.target === "tool" && call.name === TOOL_SEARCH_TOOL_NAME) {
+		return { id: call.id, target: "global", name: SEARCH_GLOBAL, args: call.args };
+	}
 	const tool = call.target === "global" ? MODEL_CALLS[call.name] : undefined;
 	if (tool === undefined) return call;
 	const [model, context] = Array.isArray(call.args) ? call.args : [];

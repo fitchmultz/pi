@@ -42,6 +42,9 @@ describe("code mode description and section", () => {
 		const text = codemodeDescription(false);
 		expect(text).toContain("`await tools.<name>({ ...args })`");
 		expect(text).toContain("searchTools(query");
+		expect(text).toContain("await tools.tool_search({ query, limit?, namespace? })");
+		expect(text).toContain("await show(tools.read({ path }), tools.grep({ pattern }))");
+		expect(text).toContain('"max_output_tokens": 6000');
 		expect(text).toContain("The `codemode` section of the system prompt lists the tools scripts can call");
 		expect(text).not.toContain("`models`");
 		expect(codemodeDescription(true)).toContain("`models`");
@@ -109,7 +112,10 @@ describe("code mode description and section", () => {
 	it("renders the section from the conversation's extensions and callable tools into the system prompt", async () => {
 		const setup = chatSetup();
 		setup.registry.install(createCodemodeExtension({ sandbox: new CodemodeSandbox() }));
-		setup.registry.install({ name: "tools", tools: [tool("read", "Read a file.")] });
+		setup.registry.install({
+			name: "tools",
+			tools: [tool("read", "Read a file."), tool("tool_search", "Load tools for the model.")],
+		});
 		setup.registry.install({
 			name: "mcp:github",
 			namespace: GITHUB,
@@ -130,6 +136,7 @@ describe("code mode description and section", () => {
 		expect(sections.codemode).not.toContain("get_issue");
 		// The code mode tool itself is not callable from scripts.
 		expect(sections.codemode).not.toContain("### `codemode`");
+		expect(sections.codemode).not.toContain("### `tool_search`");
 		// The tool declaration carries the script grammar; pi-ai applies it only for models that support it.
 		const tools = (system.model![0] as { toolsAdded?: { name: string; constrainedSampling?: unknown }[] })
 			.toolsAdded!;
