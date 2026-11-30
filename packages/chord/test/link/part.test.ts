@@ -43,10 +43,11 @@ describe("limits per part", () => {
 			for (let index = 0; index < 200; index++) oversized(text, 16 * 1024 * 1024);
 			return performance.now() - started;
 		};
+		const fastest = (text: string) => Math.min(...Array.from({ length: 5 }, () => time(text)));
 		time(long);
 		time('"x"');
-		// Walked, a MiB of text took about a millisecond per check: a served hold's params at every placement.
-		expect(time(long)).toBeLessThan(20 * time('"x"') + 5);
+		// Walked, a MiB of text took about a millisecond per check (~200ms across 200 checks); min-of-5 filters single vCPU preemptions.
+		expect(fastest(long)).toBeLessThan(20 * fastest('"x"') + 5);
 		expect(oversized(long, 1024 * 1024)?.code).toBe("too_large");
 	});
 
