@@ -277,7 +277,7 @@ export function createCodemodeExtension(options: CodemodeToolOptions): Extension
 					// Deferred tools are found with `searchTools()`, as the coding agent leaves them out too.
 					input.agent.callable.filter(
 						(tool) =>
-							tool.name !== TOOL_SEARCH_TOOL_NAME &&
+							!isSearchIdentifier(tool.name) &&
 							!tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) &&
 							tool.deferred !== true,
 					),
@@ -339,21 +339,27 @@ function errorResult(message: string): ToolExecutionResult {
 	return { output: [{ type: "text", text: message }], isError: true };
 }
 
+function isSearchIdentifier(name: string): boolean {
+	return toCodemodeIdentifier(name) === TOOL_SEARCH_TOOL_NAME;
+}
+
 /** Explain only tools known to this agent, using its resolved registration before extension defaults. */
 function nonCallableTools(agent: Agent): CodemodeNonCallableTool[] {
 	const known = new Map<string, ToolRegistration>();
 	for (const ext of agent.extensions) for (const tool of ext.tools ?? []) known.set(tool.name, tool);
-	const enabled = new Set<string>();
-	for (const tool of [...agent.tools, ...agent.deferred]) {
-		known.set(tool.name, tool);
-		enabled.add(tool.name);
-	}
+	const offered = new Set(agent.tools.map((tool) => tool.name));
+	for (const tool of [...agent.tools, ...agent.deferred]) known.set(tool.name, tool);
 	for (const tool of agent.callable) known.delete(tool.name);
-	known.delete(TOOL_SEARCH_TOOL_NAME);
 	const nonCallable: CodemodeNonCallableTool[] = [];
 	for (const tool of known.values()) {
-		if (tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) || tool.callers?.length === 0) continue;
-		const modelOnly = enabled.has(tool.name) && tool.callers !== undefined && !tool.callers.includes("tools");
+		if (
+			isSearchIdentifier(tool.name) ||
+			tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) ||
+			tool.callers?.length === 0
+		) {
+			continue;
+		}
+		const modelOnly = offered.has(tool.name) && tool.callers !== undefined && !tool.callers.includes("tools");
 		nonCallable.push({ name: tool.name, reason: modelOnly ? "model-only" : "inactive" });
 	}
 	return nonCallable;
@@ -424,7 +430,7 @@ class CodemodeCall {
 		const { code, options: sourceOptions } = parseCodemodeSource(source);
 		const { api, context } = this;
 		const agent = await api.agent(context);
-		const callable = agent.callable.filter((tool) => tool.name !== TOOL_SEARCH_TOOL_NAME);
+		const callable = agent.callable.filter((tool) => !isSearchIdentifier(tool.name));
 		const tools: DeclaredTool[] = callable.map((tool) => ({
 			name: tool.name,
 			jsName: toCodemodeIdentifier(tool.name),

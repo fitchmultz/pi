@@ -94,6 +94,7 @@
 
 ### Fixed
 
+- Fixed `waitForChildProcess()` closing inherited stdout/stderr pipes before reading bytes queued during a parent event-loop stall when the post-exit idle timer expired in libuv's timers phase ahead of I/O polling.
 - Removed superseded retried assistant error rows from the interactive chat scrollback once a retry succeeds or exhausts (`auto_retry_start` / `auto_retry_end`) instead of leaving duplicate error lines in the transcript.
 - Fixed `background-command` completion notices being appended on errored `turn_end` boundaries (where the agent loop exits without running `continue`) and then marked seen before `agent_before_settle`, which stranded finished jobs until a later prompt; `boundary()` now skips `turn_end` when `outcome === "error"` so delivery waits for retry recovery or `agent_before_settle`.
 - Fixed managed restarts (`pi restart`, `/restart`, and `restartWhenStale`) restoring stale pre-restart `settings.json` snapshots over updated disk settings files; managed restarts now refresh global and trusted project settings from disk while preserving transient `applyOverrides` (falling back per scope on parse errors), and `/reload` now also refreshes setting-managed `httpProxy` environment variables. Explicit `--working-session` and SDK restores keep exact captured settings.
