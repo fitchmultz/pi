@@ -7,7 +7,6 @@ import type {
 	ImageContent,
 	Message,
 	Model,
-	SystemOneCompat,
 	TextContent,
 	ToolResultMessage,
 	TranscriptContext,
@@ -689,11 +688,22 @@ export async function fitContextImagesToRequestLimit(
 	return { ...context, messages: nextMessages };
 }
 
+/**
+ * Matches `packages/ai/src/api/typesafe-system-one.ts` and `cloudflare-workers-ai-system-one.ts`:
+ * System One `assets` mode accepts only PNG and JPEG, whereas `images` and `state-image-urls`
+ * accept PNG, JPEG, and WebP. Also covers llama.cpp classifiers.
+ */
 function classifierNeedsPngForWebp(model: ClassifierModel<ClassifierApi>): boolean {
 	if (model.provider === "llama.cpp") return true;
 	if (model.api === "typesafe-system-one") {
-		const compat = model.compat as SystemOneCompat | undefined;
-		return (compat?.imageInput ?? "assets") === "assets";
+		const imageInput = model.compat?.imageInput;
+		if (imageInput !== undefined) return imageInput === "assets";
+		return model.provider !== "openrouter" && !model.baseUrl.includes("openrouter.ai");
+	}
+	if (model.api === "cloudflare-workers-ai-system-one") {
+		const imageInput = model.compat?.imageInput;
+		if (imageInput !== undefined) return imageInput === "assets";
+		return !model.id.startsWith("@cf/cloudflare/clef");
 	}
 	return false;
 }

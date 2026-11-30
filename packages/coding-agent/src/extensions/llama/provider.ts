@@ -147,7 +147,8 @@ function toPiModel(
 			thinkingLevelMap: { off: "off", minimal: null, low: null, medium: "medium", high: null, xhigh: null },
 		}),
 		input: supportsImages ? ["text", "image"] : ["text"],
-		// llama.cpp decodes inline images via stb_image, which does not support WebP.
+		// Workaround (ggml-org/llama.cpp#28230): llama.cpp builds without ffmpeg cannot decode
+		// WebP, and ffmpeg-enabled builds still fail on WebP images with transparency.
 		...(supportsImages && { inputLimits: { images: { supportsWebp: false } } }),
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow,
