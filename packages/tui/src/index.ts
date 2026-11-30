@@ -1,3 +1,5 @@
+// Bounded disk cache
+export { BoundedDiskCache, type BoundedDiskCacheOptions } from "./bounded-disk-cache.ts";
 // Core TUI interfaces and classes
 
 export { Marked, type Token, type Tokens } from "marked";

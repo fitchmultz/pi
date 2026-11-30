@@ -1,8 +1,6 @@
 // Persistent bounded disk cache for resized display PNGs.
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { BoundedDiskCache } from "@earendil-works/pi-tui";
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -15,16 +13,17 @@ export const DISPLAY_CACHE_WRITES_PER_PRUNE = 16;
 export const DISPLAY_CACHE_MAX_FILES = 256;
 export const DISPLAY_CACHE_MAX_BYTES = 128 * 1024 * 1024;
 
-const MTIME_TOUCH_THRESHOLD_MS = 60 * 60_000;
-
-let pendingWrites = Promise.resolve();
-let writeSequence = 0;
-let nextPrune = 0;
-let writesSincePrune = 0;
-
-function cacheDirectory(): string {
-	return join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "pi", "display-images");
-}
+const displayDiskCache = new BoundedDiskCache({
+	subdir: "display-images",
+	extension: ".png",
+	maxAgeMs: DISPLAY_CACHE_MAX_AGE_MS,
+	tempMaxAgeMs: DISPLAY_CACHE_TEMP_MAX_AGE_MS,
+	pruneIntervalMs: DISPLAY_CACHE_PRUNE_INTERVAL_MS,
+	writesPerPrune: DISPLAY_CACHE_WRITES_PER_PRUNE,
+	maxFiles: DISPLAY_CACHE_MAX_FILES,
+	maxBytes: DISPLAY_CACHE_MAX_BYTES,
+	mtimeTouchThresholdMs: 60 * 60_000,
+});
 
 /**
  * Round a display dimension to a 128 px bucket so minor pane width changes share the same
@@ -49,84 +48,20 @@ export function computeDisplayCacheKey(
 
 /** Read a cached display PNG, returning base64 on hit or null on miss/invalid/error. */
 export async function readDisplayPngCache(key: string): Promise<string | null> {
-	const directory = cacheDirectory();
-	const path = join(directory, `${key}.png`);
-	try {
-		const bytes = await readFile(path);
-		if (!bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return null;
-		// Lazy LRU touch: bump mtime when older than the threshold so frequently viewed
-		// sessions stay warm without spamming utimes on every read.
-		const st = await stat(path).catch(() => undefined);
-		if (st && Date.now() - st.mtimeMs > MTIME_TOUCH_THRESHOLD_MS) {
-			const now = new Date();
-			void utimes(path, now, now).catch(() => {});
-		}
-		return bytes.toString("base64");
-	} catch {
-		return null;
-	}
+	const bytes = await displayDiskCache.read(key);
+	if (!bytes || !bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return null;
+	return bytes.toString("base64");
 }
 
 /** Write a display PNG to disk with atomic rename, triggering throttled pruning. */
 export function writeDisplayPngCache(key: string, base64Png: string): Promise<void> {
-	const directory = cacheDirectory();
-	// Serialize writes so rapid concurrent calls never race pruning or temp files.
-	pendingWrites = pendingWrites
-		.then(async () => {
-			const png = Buffer.from(base64Png, "base64");
-			if (!png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return;
-			const temp = join(directory, `${key}.${process.pid}.${++writeSequence}.tmp`);
-			try {
-				await mkdir(directory, { recursive: true, mode: 0o700 });
-				await writeFile(temp, png, { mode: 0o600, flag: "wx" });
-				await rename(temp, join(directory, `${key}.png`));
-			} catch {
-				await unlink(temp).catch(() => {});
-				return;
-			}
-			const now = Date.now();
-			if (++writesSincePrune >= DISPLAY_CACHE_WRITES_PER_PRUNE || now >= nextPrune) {
-				writesSincePrune = 0;
-				nextPrune = now + DISPLAY_CACHE_PRUNE_INTERVAL_MS;
-				await pruneDisplayImageCache(directory, now);
-			}
-		})
-		.catch(() => {});
-	return pendingWrites;
-}
-
-async function pruneDisplayImageCache(directory: string, now: number): Promise<void> {
-	const images: { name: string; mtimeMs: number; size: number }[] = [];
-	let totalBytes = 0;
-	for (const file of await readdir(directory, { withFileTypes: true })) {
-		const temporary = file.name.endsWith(".tmp");
-		if (!file.isFile() || (!temporary && !file.name.endsWith(".png"))) continue;
-		const path = join(directory, file.name);
-		const entry = await stat(path).catch(() => undefined);
-		if (!entry) continue;
-		if (now - entry.mtimeMs > (temporary ? DISPLAY_CACHE_TEMP_MAX_AGE_MS : DISPLAY_CACHE_MAX_AGE_MS)) {
-			await unlink(path).catch(() => {});
-		} else if (!temporary) {
-			images.push({ name: file.name, mtimeMs: entry.mtimeMs, size: entry.size });
-			totalBytes += entry.size;
-		}
-	}
-	if (images.length <= DISPLAY_CACHE_MAX_FILES && totalBytes <= DISPLAY_CACHE_MAX_BYTES) return;
-	images.sort((a, b) => a.mtimeMs - b.mtimeMs);
-	let count = images.length;
-	for (const { name, size } of images) {
-		if (count <= DISPLAY_CACHE_MAX_FILES && totalBytes <= DISPLAY_CACHE_MAX_BYTES) break;
-		try {
-			await unlink(join(directory, name));
-			count--;
-			totalBytes -= size;
-		} catch {
-			// Best-effort eviction.
-		}
-	}
+	const png = Buffer.from(base64Png, "base64");
+	if (!png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return Promise.resolve();
+	void displayDiskCache.write(key, png);
+	return displayDiskCache.flush();
 }
 
 /** Flush pending writes for clean test synchronization. */
 export function flushDisplayImageCacheWrites(): Promise<void> {
-	return pendingWrites;
+	return displayDiskCache.flush();
 }
