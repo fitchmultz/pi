@@ -208,7 +208,14 @@ export async function loadSixelEncoder(): Promise<SixelImageEncoder | undefined>
 }
 
 export type DisplayImageRequest =
-	| { op: "convert-png"; base64Data: string; mimeType: string; maxWidthPx?: number; maxHeightPx?: number }
+	| {
+			op: "convert-png";
+			base64Data: string;
+			mimeType: string;
+			maxWidthPx?: number;
+			maxHeightPx?: number;
+			contentKey?: string;
+	  }
 	| ({ op: "encode-sixel" } & SixelEncodeRequest);
 
 let png: ReturnType<typeof loadPngTranscoder> | undefined;

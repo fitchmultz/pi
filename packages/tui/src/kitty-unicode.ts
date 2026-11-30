@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { LRUCache } from "lru-cache";
+import { BoundedDiskCache } from "./bounded-disk-cache.ts";
 
 // Each placeholder cell names its image (foreground color), row, column, and optional high ID byte.
 const PLACEHOLDER = "\u{10eeee}";
@@ -112,102 +110,47 @@ interface KittyImageCacheInput {
 }
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const KITTY_CACHE_MAX_AGE_MS = 24 * 60 * 60_000;
-const KITTY_CACHE_TEMP_MAX_AGE_MS = 5 * 60_000;
-const KITTY_CACHE_PRUNE_INTERVAL_MS = 60_000;
-const KITTY_CACHE_WRITES_PER_PRUNE = 16;
-const KITTY_CACHE_MAX_FILES = 128;
-const KITTY_CACHE_MAX_BYTES = 128 * 1024 * 1024;
 const cachedKittyGrids = new Map<number, string>();
-let pendingKittyCacheWrites = Promise.resolve();
-let kittyCacheWriteSequence = 0;
-let nextKittyCachePrune = 0;
-let writesSinceKittyCachePrune = 0;
+
+const kittyDiskCache = new BoundedDiskCache({
+	subdir: "kitty-images",
+	extension: ".kimg",
+	onEvict(name, directory) {
+		if (!name.endsWith(".kimg")) return;
+		const imageId = Number(name.slice(0, -5));
+		if (cachedKittyGrids.get(imageId)?.startsWith(`${directory}\0`)) {
+			cachedKittyGrids.delete(imageId);
+		}
+	},
+});
 
 /** Persist a placeholder image for late-attaching PocketMux clients. Cache failures never affect rendering. */
 export function persistKittyImageCache(
 	imageId: number,
 	{ base64Png, columns, rows }: KittyImageCacheInput,
 ): Promise<void> {
-	if (!Number.isInteger(imageId) || imageId < 1 || imageId > 0x7fffffff) return Promise.resolve();
-	const directory = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "pi", "kitty-images");
-	// Serialize writes so rapid resizes cannot publish an older grid after a newer one.
-	pendingKittyCacheWrites = pendingKittyCacheWrites
-		.then(async () => {
-			const cols = Math.max(1, Math.min(KITTY_PLACEHOLDER_LIMIT, Math.trunc(columns) || 1));
-			const height = Math.max(1, Math.min(KITTY_PLACEHOLDER_LIMIT, Math.trunc(rows) || 1));
-			const png = Buffer.from(base64Png, "base64");
-			if (!png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return;
-			const digest = createHash("sha256").update(png).digest("base64url");
-			const key = `${directory}\0${cols}x${height}\0${digest}`;
-			if (cachedKittyGrids.get(imageId) === key) return;
+	if (!Number.isInteger(imageId) || imageId < 1 || imageId > 0x7fffffff) return kittyDiskCache.flush();
+	const cols = Math.max(1, Math.min(KITTY_PLACEHOLDER_LIMIT, Math.trunc(columns) || 1));
+	const height = Math.max(1, Math.min(KITTY_PLACEHOLDER_LIMIT, Math.trunc(rows) || 1));
+	const png = Buffer.from(base64Png, "base64");
+	if (!png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return kittyDiskCache.flush();
+	const digest = createHash("sha256").update(png).digest("base64url");
+	const directory = kittyDiskCache.directory();
+	const dedupKey = `${directory}\0${cols}x${height}\0${digest}`;
+	if (cachedKittyGrids.get(imageId) === dedupKey) return kittyDiskCache.flush();
 
-			// PocketMux's .kimg file: PMKI, uint16BE columns, uint16BE rows, then the raw PNG.
-			const header = Buffer.alloc(8);
-			header.write("PMKI");
-			header.writeUInt16BE(cols, 4);
-			header.writeUInt16BE(height, 6);
-			const temp = join(directory, `${imageId}.${process.pid}.${++kittyCacheWriteSequence}.tmp`);
-			try {
-				await mkdir(directory, { recursive: true, mode: 0o700 });
-				await writeFile(temp, [header, png], { mode: 0o600, flag: "wx" });
-				await rename(temp, join(directory, `${imageId}.kimg`));
-			} catch {
-				await unlink(temp).catch(() => {});
-				return;
-			}
-			cachedKittyGrids.set(imageId, key);
+	// PocketMux's .kimg file: PMKI, uint16BE columns, uint16BE rows, then the raw PNG.
+	const header = Buffer.alloc(8);
+	header.write("PMKI");
+	header.writeUInt16BE(cols, 4);
+	header.writeUInt16BE(height, 6);
 
-			const now = Date.now();
-			if (++writesSinceKittyCachePrune >= KITTY_CACHE_WRITES_PER_PRUNE || now >= nextKittyCachePrune) {
-				writesSinceKittyCachePrune = 0;
-				nextKittyCachePrune = now + KITTY_CACHE_PRUNE_INTERVAL_MS;
-				await pruneKittyImageCache(directory, now);
-			}
-		})
-		.catch(() => {});
-	return pendingKittyCacheWrites;
-}
-
-async function pruneKittyImageCache(directory: string, now: number): Promise<void> {
-	const images: { name: string; mtimeMs: number; size: number }[] = [];
-	let totalBytes = 0;
-	for (const file of await readdir(directory, { withFileTypes: true })) {
-		const temporary = file.name.endsWith(".tmp");
-		if (!file.isFile() || (!temporary && !file.name.endsWith(".kimg"))) continue;
-		const path = join(directory, file.name);
-		const entry = await stat(path).catch(() => undefined);
-		if (!entry) continue;
-		if (now - entry.mtimeMs > (temporary ? KITTY_CACHE_TEMP_MAX_AGE_MS : KITTY_CACHE_MAX_AGE_MS)) {
-			await unlinkKittyCacheFile(directory, file.name);
-		} else if (!temporary) {
-			images.push({ name: file.name, mtimeMs: entry.mtimeMs, size: entry.size });
-			totalBytes += entry.size;
-		}
-	}
-	if (images.length <= KITTY_CACHE_MAX_FILES && totalBytes <= KITTY_CACHE_MAX_BYTES) return;
-	images.sort((a, b) => a.mtimeMs - b.mtimeMs);
-	let count = images.length;
-	for (const { name, size } of images) {
-		if (count <= KITTY_CACHE_MAX_FILES && totalBytes <= KITTY_CACHE_MAX_BYTES) break;
-		if (await unlinkKittyCacheFile(directory, name)) {
-			count--;
-			totalBytes -= size;
-		}
-	}
-}
-
-async function unlinkKittyCacheFile(directory: string, name: string): Promise<boolean> {
-	try {
-		await unlink(join(directory, name));
-		if (name.endsWith(".kimg")) {
-			const imageId = Number(name.slice(0, -5));
-			if (cachedKittyGrids.get(imageId)?.startsWith(`${directory}\0`)) cachedKittyGrids.delete(imageId);
-		}
-		return true;
-	} catch {
-		return false;
-	}
+	cachedKittyGrids.set(imageId, dedupKey);
+	const written = kittyDiskCache.write(String(imageId), [header, png]);
+	void written.then((ok) => {
+		if (!ok && cachedKittyGrids.get(imageId) === dedupKey) cachedKittyGrids.delete(imageId);
+	});
+	return kittyDiskCache.flush();
 }
 
 // The component owns the builder and PNG; terminal caches hold only the small cacheEntry.

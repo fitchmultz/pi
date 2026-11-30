@@ -1,4 +1,5 @@
 import { Worker } from "node:worker_threads";
+import { computeDisplayCacheKey, readDisplayPngCache, writeDisplayPngCache } from "./display-image-cache.ts";
 import { type DisplayImageRequest, encodeDisplayImage, encodeDisplayPngWithSharp } from "./display-image-codecs.ts";
 import {
 	convertImageBytesToPngInProcess,
@@ -197,15 +198,8 @@ class DisplayWorker {
 let displayWorker: DisplayWorker | undefined;
 let displayWorkerClosing: Promise<void> = Promise.resolve();
 
-/** Share one worker across concurrent image requests and release its WASM heap once the burst drains. */
-export async function encodeDisplayImageInWorker(request: DisplayImageRequest): Promise<string | null> {
-	// For convert-png, try sharp first on its native libvips threadpool — no Worker spawn/teardown,
-	// no multi-MB postMessage clone, true multi-core parallelism.
-	if (request.op === "convert-png") {
-		const sharpResult = await encodeDisplayPngWithSharp(request.base64Data, request.maxWidthPx, request.maxHeightPx);
-		if (sharpResult !== null) return sharpResult;
-	}
-	// Sixel stays in the Worker so pure-JS quantization stays off the main thread.
+/** Try the shared display worker, then the in-process fallback. */
+async function dispatchDisplayImage(request: DisplayImageRequest): Promise<string | null> {
 	for (const entry of imageWorkerEntries) {
 		try {
 			if (!displayWorker) {
@@ -218,6 +212,31 @@ export async function encodeDisplayImageInWorker(request: DisplayImageRequest): 
 		}
 	}
 	return encodeDisplayImage(request);
+}
+
+/** Share one worker across concurrent image requests and release its WASM heap once the burst drains. */
+export async function encodeDisplayImageInWorker(request: DisplayImageRequest): Promise<string | null> {
+	if (request.op === "convert-png") {
+		// Sharp is fast enough to preserve the exact requested dimensions without disk I/O.
+		const sharpResult = await encodeDisplayPngWithSharp(request.base64Data, request.maxWidthPx, request.maxHeightPx);
+		if (sharpResult !== null) return sharpResult;
+
+		const cacheKey = computeDisplayCacheKey(
+			request.base64Data,
+			request.maxWidthPx,
+			request.maxHeightPx,
+			request.contentKey,
+		);
+		const cached = await readDisplayPngCache(cacheKey);
+		if (cached !== null) return cached;
+
+		// Photon worker / in-process fallback at exact display dimensions, cached on disk across restarts.
+		const result = await dispatchDisplayImage(request);
+		if (result !== null) void writeDisplayPngCache(cacheKey, result);
+		return result;
+	}
+	// Sixel stays in the Worker so pure-JS quantization stays off the main thread.
+	return dispatchDisplayImage(request);
 }
 
 /**

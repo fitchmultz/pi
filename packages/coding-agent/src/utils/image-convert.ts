@@ -44,8 +44,8 @@ export function ensureImageEncoders(onRegistered: () => void): void {
 	if (protocol === "sixel" && !hasSixelEncoder()) {
 		setAsyncSixelEncoder((request) => encodeDisplayImageInWorker({ op: "encode-sixel", ...request }));
 	} else if (protocol === "kitty" && !hasImageTranscoder()) {
-		setAsyncImageTranscoder((base64Data, mimeType, maxWidthPx, maxHeightPx) =>
-			encodeDisplayImageInWorker({ op: "convert-png", base64Data, mimeType, maxWidthPx, maxHeightPx }),
+		setAsyncImageTranscoder((base64Data, mimeType, maxWidthPx, maxHeightPx, contentKey) =>
+			encodeDisplayImageInWorker({ op: "convert-png", base64Data, mimeType, maxWidthPx, maxHeightPx, contentKey }),
 		);
 	} else {
 		return;

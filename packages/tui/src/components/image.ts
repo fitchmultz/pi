@@ -117,7 +117,15 @@ export class Image implements Component {
 				const png =
 					this.encoded?.key === key
 						? this.encoded.value
-						: pngEncoding.encode(key, this.imageReady, this.base64Data, this.mimeType, targetMaxW, targetMaxH);
+						: pngEncoding.encode(
+								key,
+								this.imageReady,
+								this.base64Data,
+								this.mimeType,
+								targetMaxW,
+								targetMaxH,
+								this.contentKey,
+							);
 				if (png === undefined) return this.placeholder(width, size.rows);
 				this.encoded = { key, value: png };
 				if (png) {
