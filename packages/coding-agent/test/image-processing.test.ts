@@ -146,32 +146,47 @@ describe("convertToPng", () => {
 });
 
 it("multiplexes concurrent display encodes on one worker, handles corrupt input, and retires once drained", async () => {
+	const source = { base64Data: jpegWithXmpBeforeOrientation(), mimeType: "image/jpeg" };
+	const [png, invalidPng, downscaled] = await Promise.all([
+		encodeDisplayImageInWorker({ op: "convert-png", ...source }),
+		encodeDisplayImageInWorker({ op: "convert-png", ...source, base64Data: "bad" }),
+		encodeDisplayImageInWorker({
+			op: "convert-png",
+			base64Data: LARGE_PNG_200x200,
+			mimeType: "image/png",
+			maxWidthPx: 40,
+			maxHeightPx: 60,
+		}),
+	]);
+	const bytes = Buffer.from(png!, "base64");
+	expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([1, 2]);
+	const reduced = Buffer.from(downscaled!, "base64");
+	expect([reduced.readUInt32BE(16), reduced.readUInt32BE(20)]).toEqual([40, 40]);
+	expect(invalidPng).toBeNull();
+
 	const posts = vi.spyOn(Worker.prototype, "postMessage");
 	const terminate = vi.spyOn(Worker.prototype, "terminate");
 	try {
-		const source = { base64Data: jpegWithXmpBeforeOrientation(), mimeType: "image/jpeg" };
-		const [png, sixel, invalid, downscaled] = await Promise.all([
-			encodeDisplayImageInWorker({ op: "convert-png", ...source }),
+		const [sixel, sixelDownscaled, invalidSixel] = await Promise.all([
 			encodeDisplayImageInWorker({ op: "encode-sixel", ...source, widthPx: 12, heightPx: 24 }),
-			encodeDisplayImageInWorker({ op: "convert-png", ...source, base64Data: "bad" }),
 			encodeDisplayImageInWorker({
-				op: "convert-png",
+				op: "encode-sixel",
 				base64Data: LARGE_PNG_200x200,
 				mimeType: "image/png",
-				maxWidthPx: 40,
-				maxHeightPx: 60,
+				widthPx: 24,
+				heightPx: 24,
 			}),
+			encodeDisplayImageInWorker({ op: "encode-sixel", ...source, base64Data: "bad", widthPx: 12, heightPx: 24 }),
 		]);
-		const bytes = Buffer.from(png!, "base64");
-		expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([1, 2]);
-		const reduced = Buffer.from(downscaled!, "base64");
-		expect([reduced.readUInt32BE(16), reduced.readUInt32BE(20)]).toEqual([40, 40]);
 		expect(sixel).toMatch(/^\x1bP[0-9;]*q"1;1;12;24/);
-		expect(invalid).toBeNull();
-		expect(posts.mock.calls).toHaveLength(4);
+		expect(sixelDownscaled).toMatch(/^\x1bP[0-9;]*q"1;1;24;24/);
+		expect(invalidSixel).toBeNull();
+		expect(posts.mock.calls).toHaveLength(3);
 		expect(new Set(posts.mock.contexts).size).toBe(1);
 		expect(terminate.mock.contexts).toEqual([posts.mock.contexts[0]]);
-		expect(await encodeDisplayImageInWorker({ op: "convert-png", ...source })).toBe(png);
+		expect(await encodeDisplayImageInWorker({ op: "encode-sixel", ...source, widthPx: 12, heightPx: 24 })).toBe(
+			sixel,
+		);
 		expect(posts.mock.contexts.at(-1)).not.toBe(posts.mock.contexts[0]);
 		await terminate.mock.results.at(-1)!.value;
 	} finally {
