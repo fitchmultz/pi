@@ -216,8 +216,7 @@ let sixel: ReturnType<typeof loadSixelEncoder> | undefined;
 
 export async function encodeDisplayImage(request: DisplayImageRequest): Promise<string | null> {
 	if (request.op === "convert-png") {
-		const sharpResult = await encodeDisplayPngWithSharp(request.base64Data, request.maxWidthPx, request.maxHeightPx);
-		if (sharpResult !== null) return sharpResult;
+		// Main-thread encodeDisplayImageInWorker already tried sharp before falling back to this worker path.
 		png ??= loadPngTranscoder();
 		const encode = await png;
 		return encode?.(request.base64Data, request.mimeType, request.maxWidthPx, request.maxHeightPx) ?? null;
