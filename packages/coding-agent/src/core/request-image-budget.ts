@@ -82,7 +82,7 @@ export function resolveEffectiveImageRequestLimits(model: Model<Api>): Effective
 	const manyImagesMaxDimension = isPositiveLimit(model.inputLimits?.images?.manyImagesMaxDimension)
 		? Math.floor(model.inputLimits.images.manyImagesMaxDimension)
 		: undefined;
-	const supportsWebp = model.inputLimits?.images?.supportsWebp ?? model.provider !== "llama.cpp";
+	const supportsWebp = model.inputLimits?.images?.supportsWebp !== false;
 
 	if (
 		maxRequestBytes === undefined &&
@@ -691,10 +691,11 @@ export async function fitContextImagesToRequestLimit(
 /**
  * Matches `packages/ai/src/api/typesafe-system-one.ts` and `cloudflare-workers-ai-system-one.ts`:
  * System One `assets` mode accepts only PNG and JPEG, whereas `images` and `state-image-urls`
- * accept PNG, JPEG, and WebP. Also covers llama.cpp classifiers.
+ * accept PNG, JPEG, and WebP. Also honors `model.inputLimits?.images?.supportsWebp === false`
+ * (for example llama.cpp classifiers).
  */
 function classifierNeedsPngForWebp(model: ClassifierModel<ClassifierApi>): boolean {
-	if (model.provider === "llama.cpp") return true;
+	if (model.inputLimits?.images?.supportsWebp === false) return true;
 	if (model.api === "typesafe-system-one") {
 		const imageInput = model.compat?.imageInput;
 		if (imageInput !== undefined) return imageInput === "assets";

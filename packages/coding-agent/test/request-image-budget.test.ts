@@ -630,6 +630,8 @@ describe("fitContextImagesToRequestLimit", () => {
 				maxPerMessage: 20,
 				maxBase64Bytes: 5 * 1024 * 1024,
 				maxDimension: 8000,
+				manyImagesThreshold: 20,
+				manyImagesMaxDimension: 3000,
 			},
 		});
 
@@ -676,6 +678,7 @@ describe("fitContextImagesToRequestLimit", () => {
 			...typesafeAssetModel,
 			provider: "llama.cpp",
 			compat: { imageInput: "images" },
+			inputLimits: { images: { supportsWebp: false } },
 		};
 		const projectedLlama = await fitClassifierImagesForModel(llamaClassifier, context);
 		expect(projectedLlama.images?.[0]?.mimeType).toBe("image/png");
@@ -782,6 +785,7 @@ describe("fitClassifierImagesForModel", () => {
 			provider: "llama.cpp",
 			baseUrl: "http://127.0.0.1:8080/v1",
 			compat: { imageInput: "images" },
+			inputLimits: { images: { supportsWebp: false } },
 		};
 
 		const cache = createRequestImageFitCache();
@@ -805,6 +809,7 @@ describe("fitClassifierImagesForModel", () => {
 			baseUrl: "http://127.0.0.1:8080/v1",
 			reasoning: false,
 			input: ["text", "image"],
+			inputLimits: { images: { supportsWebp: false } },
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 			contextWindow: 32768,
 			maxTokens: 4096,

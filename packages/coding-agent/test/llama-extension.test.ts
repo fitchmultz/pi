@@ -576,6 +576,10 @@ describe("llama.cpp extension", () => {
 			["clef", ["text", "image"]],
 			["vision-chat", ["text"]],
 		]);
+		expect(classifiers?.[0]?.inputLimits?.images?.supportsWebp).toBe(false);
+		expect(
+			controller.provider.getModels().find((model) => model.id === "vision-chat")?.inputLimits?.images?.supportsWebp,
+		).toBe(false);
 
 		const clef = classifiers?.[0];
 		if (clef?.type !== "classifier") throw new Error("missing decision classifier model");

@@ -115,6 +115,9 @@ function toPiClassifierModel(
 		provider: LLAMA_PROVIDER_ID,
 		baseUrl: decision ? llamaInferenceUrl(serverUrl) : serverUrl,
 		input: image ? ["text", "image"] : ["text"],
+		// Workaround (ggml-org/llama.cpp#28230): llama.cpp builds without ffmpeg cannot decode
+		// WebP, and ffmpeg-enabled builds still fail on WebP images with transparency.
+		...(image && { inputLimits: { images: { supportsWebp: false } } }),
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: contextWindowOf(model, cachedContextWindow),
 		...(image && { compat: { imageInput: "images", sendImageOptInHeader: false } }),

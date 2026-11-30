@@ -53,8 +53,10 @@ export default defineProvider({
 			},
 		}),
 	// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html
+	// https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
 	// https://platform.claude.com/docs/en/api/overview#request-size-limits
 	// Converse limits: 20 images/message, 3.75 MiB raw (= 5 MiB base64) per image, 8000x8000 px, 20 MB request.
+	// Claude on Bedrock also enforces Anthropic's >20-image 3000 px per-image limit across messages.
 	finalize: (model) =>
 		withInputLimits(model, {
 			maxRequestBytes: 20_000_000,
@@ -62,6 +64,12 @@ export default defineProvider({
 				maxPerMessage: 20,
 				maxBase64Bytes: 5 * 1024 * 1024,
 				maxDimension: 8000,
+				...(model.id.includes("anthropic.claude")
+					? {
+							manyImagesThreshold: 20,
+							manyImagesMaxDimension: 3000,
+						}
+					: {}),
 			},
 		}),
 });
