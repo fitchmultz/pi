@@ -53,10 +53,11 @@ export default defineProvider({
 			},
 		}),
 	// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html
-	// Converse limits: 20 images/message, 3.75 MiB raw (= 5 MiB base64) per image, 8000x8000 px, 25 MiB request.
+	// https://platform.claude.com/docs/en/api/overview#request-size-limits
+	// Converse limits: 20 images/message, 3.75 MiB raw (= 5 MiB base64) per image, 8000x8000 px, 20 MB request.
 	finalize: (model) =>
 		withInputLimits(model, {
-			maxRequestBytes: 25 * 1024 * 1024,
+			maxRequestBytes: 20_000_000,
 			images: {
 				maxPerMessage: 20,
 				maxBase64Bytes: 5 * 1024 * 1024,

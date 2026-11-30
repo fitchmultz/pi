@@ -82,7 +82,7 @@ export function resolveEffectiveImageRequestLimits(model: Model<Api>): Effective
 	const manyImagesMaxDimension = isPositiveLimit(model.inputLimits?.images?.manyImagesMaxDimension)
 		? Math.floor(model.inputLimits.images.manyImagesMaxDimension)
 		: undefined;
-	const supportsWebp = model.inputLimits?.images?.supportsWebp !== false;
+	const supportsWebp = model.inputLimits?.images?.supportsWebp ?? model.provider !== "llama.cpp";
 
 	if (
 		maxRequestBytes === undefined &&
