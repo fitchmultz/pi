@@ -87,6 +87,7 @@
 - The description of the `tool_search` `query` parameter now tells the model that a `+` before a server or tool name searches only there. Claude and Gemini models rarely wrote `+word` unprompted, so a query for one of two servers that offer the same tools, such as two Slack workspaces, could load the tools of both. A session resumed from an earlier build declares `tool_search` again once. See [Tool search](docs/cli.md#tool-search).
 - Default shell timeout messages recommend `background_command` for long builds, tests, and watches, or an explicit `timeout` when the result is needed in the current turn.
 - Clarified that `read` in codemode returns up to 1 MiB of untruncated text when `limit` is omitted and returns a page when `limit` is set.
+- Downscale oversized Kitty images in the display worker before uploading them or writing the PocketMux `.kimg` cache. Model inputs and session journals keep their original image bytes.
 
 ### Fixed
 

@@ -3,11 +3,28 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, truncate, unlink, utimes, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { KITTY_PLACEHOLDER_LIMIT, persistKittyImageCache } from "../src/kitty-unicode.ts";
+import { Image, setImageTranscoder } from "../src/components/image.ts";
+import {
+	type CachedKittyImage,
+	KITTY_PLACEHOLDER_LIMIT,
+	persistKittyImageCache,
+	prepareKittyUnicodeUploads,
+	registerKittyUnicodeImage,
+	renderKittyUnicodePlaceholderLines,
+} from "../src/kitty-unicode.ts";
+import {
+	getCellDimensions,
+	getKittyImagePlacement,
+	resetCapabilitiesCache,
+	setCapabilities,
+	setCellDimensions,
+} from "../src/terminal-image.ts";
 
 const base64Png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
 const alternateBase64Png =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const twoPixelPng =
+	"iVBORw0KGgoAAAANSUhEUgAAAAIAAAACAQMAAABIeJ9nAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAAGUExURf8AAP///0EdNBEAAAABYktHRAH/Ai3eAAAAB3RJTUUH6gEOADM5Ddoh/wAAAAxJREFUCNdjYGBgAAAABAABJzQnCgAAACV0RVh0ZGF0ZTpjcmVhdGUAMjAyNi0wMS0xNFQwMDo1MTo1NyswMDowMOnKzHgAAAAldEVYdGRhdGU6bW9kaWZ5ADIwMjYtMDEtMTRUMDA6NTE6NTcrMDA6MDCYl3TEAAAAKHRFWHRkYXRlOnRpbWVzdGFtcAAyMDI2LTAxLTE0VDAwOjUxOjU3KzAwOjAwz4JVGwAAAABJRU5ErkJggg==";
 
 async function cacheHome(t: TestContext): Promise<string> {
 	const home = await mkdtemp(join(tmpdir(), "pi-kitty-cache-"));
@@ -120,4 +137,80 @@ describe("Kitty placeholder disk cache", () => {
 		assert.ok(files.includes("401.kimg"));
 		assert.equal(files.filter((name) => name.endsWith(".kimg")).length, 18);
 	});
+});
+
+describe("Kitty display PNGs", () => {
+	for (const kittyPlaceholders of [false, true]) {
+		it(`fits the display pixels for ${kittyPlaceholders ? "Unicode placeholders" : "direct Kitty"} and retains the source`, async (t) => {
+			const home = await cacheHome(t);
+			const cellDimensions = getCellDimensions();
+			setCellDimensions({ widthPx: 1, heightPx: 1 });
+			setCapabilities({ images: "kitty", kittyPlaceholders, trueColor: true, hyperlinks: true });
+			t.after(() => {
+				setImageTranscoder(undefined);
+				resetCapabilitiesCache();
+				setCellDimensions(cellDimensions);
+			});
+			const image = new Image(twoPixelPng, "image/png", { fallbackColor: String }, { imageId: 44 });
+			const uploaded = new Map<number, CachedKittyImage>();
+			const payload = (lines: readonly string[]) =>
+				kittyPlaceholders ? prepareKittyUnicodeUploads(lines, uploaded, new Set()) : lines[0]!;
+			assert.ok(payload(image.render(3)).includes(`;${twoPixelPng}\x1b\\`), "PNG displays without a transcoder");
+
+			const calls: (string | number | undefined)[][] = [];
+			setImageTranscoder((...args) => {
+				calls.push(args);
+				return base64Png;
+			});
+			const lines = image.render(3);
+			const sequence = payload(lines);
+			assert.equal(lines.length, 1);
+			assert.match(sequence, /,c=1,r=1,/);
+			assert.ok(sequence.includes(`;${base64Png}\x1b\\`));
+			assert.equal(
+				kittyPlaceholders
+					? uploaded.get(44)?.estimatedDecodedBytes
+					: getKittyImagePlacement(sequence)?.estimatedDecodedBytes,
+				4,
+			);
+
+			if (kittyPlaceholders) {
+				// Wait for the pending Image cache write without changing its entry.
+				await persistKittyImageCache(45, { base64Png: "", columns: 1, rows: 1 });
+				const bytes = await readFile(join(home, "pi", "kitty-images", "44.kimg"));
+				assert.equal(bytes.readUInt16BE(4), 1);
+				assert.equal(bytes.readUInt16BE(6), 1);
+				assert.deepStrictEqual(bytes.subarray(8), Buffer.from(base64Png, "base64"));
+			}
+
+			assert.ok(payload(image.render(4)).includes(`;${twoPixelPng}\x1b\\`), "fitting PNG passes through as-is");
+			assert.deepStrictEqual(calls, [[twoPixelPng, "image/png", 1, 1]]);
+			if (kittyPlaceholders) await persistKittyImageCache(45, { base64Png: "", columns: 1, rows: 1 });
+		});
+	}
+});
+
+it("reuses IDs from a multi-image row without caching upload or late-attach retry state", (t) => {
+	const owners = [{}, {}];
+	const [first, second, offscreen] = [0x01123456, 0x02123456, 0x03123456];
+	registerKittyUnicodeImage(owners[0], first, () => "first", 8, false);
+	registerKittyUnicodeImage(owners[1], second, () => "second", 8, false);
+	const line = `${renderKittyUnicodePlaceholderLines(first, 2, 1)[0]} ${renderKittyUnicodePlaceholderLines(second, 2, 1)[0]}`;
+	const matchAll = t.mock.method(String.prototype, "matchAll");
+	const uploaded = new Map<number, CachedKittyImage>();
+	const retryIds = new Set([offscreen]);
+	const draw = (expected: string) => {
+		const visible = new Set<number>();
+		assert.equal(prepareKittyUnicodeUploads([line, line], uploaded, visible, retryIds), expected);
+		assert.deepStrictEqual([...visible], [first, second]);
+		assert.deepStrictEqual([...uploaded.keys()], [first, second]);
+	};
+	draw("firstsecond");
+	draw("");
+	retryIds.add(second);
+	draw("second");
+	assert.deepStrictEqual([...retryIds], [offscreen]);
+	uploaded.delete(first);
+	draw("first");
+	assert.equal(matchAll.mock.calls.length, 1, "the unchanged row is scanned only on its first use");
 });

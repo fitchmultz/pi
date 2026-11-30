@@ -8,10 +8,14 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import {
+	getCellDimensions,
 	getSixelImageMetadata,
 	Image,
+	onAsyncImageReady,
 	resetCapabilitiesCache,
+	setAsyncImageTranscoder,
 	setCapabilities,
+	setCellDimensions,
 	setSixelEncoder,
 } from "@earendil-works/pi-tui";
 import { build as esbuild } from "esbuild";
@@ -19,6 +23,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	convertImageBytesToPng,
 	convertToPng,
+	ensureImageEncoders,
 	loadPngTranscoder,
 	loadSixelEncoder,
 } from "../src/utils/image-convert.ts";
@@ -145,16 +150,25 @@ it("multiplexes concurrent display encodes on one worker, handles corrupt input,
 	const terminate = vi.spyOn(Worker.prototype, "terminate");
 	try {
 		const source = { base64Data: jpegWithXmpBeforeOrientation(), mimeType: "image/jpeg" };
-		const [png, sixel, invalid] = await Promise.all([
+		const [png, sixel, invalid, downscaled] = await Promise.all([
 			encodeDisplayImageInWorker({ op: "convert-png", ...source }),
 			encodeDisplayImageInWorker({ op: "encode-sixel", ...source, widthPx: 12, heightPx: 24 }),
 			encodeDisplayImageInWorker({ op: "convert-png", ...source, base64Data: "bad" }),
+			encodeDisplayImageInWorker({
+				op: "convert-png",
+				base64Data: LARGE_PNG_200x200,
+				mimeType: "image/png",
+				maxWidthPx: 40,
+				maxHeightPx: 60,
+			}),
 		]);
 		const bytes = Buffer.from(png!, "base64");
 		expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([1, 2]);
+		const reduced = Buffer.from(downscaled!, "base64");
+		expect([reduced.readUInt32BE(16), reduced.readUInt32BE(20)]).toEqual([40, 40]);
 		expect(sixel).toMatch(/^\x1bP[0-9;]*q"1;1;12;24/);
 		expect(invalid).toBeNull();
-		expect(posts.mock.calls).toHaveLength(3);
+		expect(posts.mock.calls).toHaveLength(4);
 		expect(new Set(posts.mock.contexts).size).toBe(1);
 		expect(terminate.mock.contexts).toEqual([posts.mock.contexts[0]]);
 		expect(await encodeDisplayImageInWorker({ op: "convert-png", ...source })).toBe(png);
@@ -168,9 +182,38 @@ it("multiplexes concurrent display encodes on one worker, handles corrupt input,
 // Issue #10292: pi-tui uses this transcoder to show non-PNG images on Kitty-protocol terminals.
 it("loadPngTranscoder converts synchronously to oriented PNG data", async () => {
 	const transcoder = (await loadPngTranscoder())!;
-	const png = Buffer.from(transcoder(jpegWithXmpBeforeOrientation(), "image/jpeg")!, "base64");
+	const jpeg = jpegWithXmpBeforeOrientation();
+	const png = Buffer.from(transcoder(jpeg, "image/jpeg")!, "base64");
 	expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1, 2]);
+	const downscaled = Buffer.from(transcoder(jpeg, "image/jpeg", 2, 1)!, "base64");
+	expect([downscaled.readUInt32BE(16), downscaled.readUInt32BE(20)]).toEqual([1, 1]);
+	expect(transcoder(jpeg, "image/jpeg", 100, 100)).toBe(png.toString("base64"));
 	expect(transcoder(Buffer.from("not an image").toString("base64"), "image/jpeg")).toBeNull();
+});
+
+it("shows a worker-downscaled PNG after reserving its Kitty display rows", async () => {
+	const cellDimensions = getCellDimensions();
+	setCellDimensions({ widthPx: 9, heightPx: 18 });
+	setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+	const ready = Promise.withResolvers<void>();
+	const unsubscribe = onAsyncImageReady(ready.resolve);
+	try {
+		ensureImageEncoders(() => {});
+		const image = new Image(LARGE_PNG_200x200, "image/png", { fallbackColor: String }, { maxWidthCells: 8 });
+		const pending = image.render(10);
+		expect(pending[0]).toMatch(/^\[Image:/);
+		await ready.promise;
+		const lines = image.render(10);
+		const chunks = Array.from(lines[0]!.matchAll(/\x1b_G[^;]*;([^\x1b]*)\x1b\\/g), (match) => match[1]);
+		const png = Buffer.from(chunks.join(""), "base64");
+		expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([72, 72]);
+		expect(lines).toHaveLength(pending.length);
+	} finally {
+		unsubscribe();
+		setAsyncImageTranscoder(undefined);
+		resetCapabilitiesCache();
+		setCellDimensions(cellDimensions);
+	}
 });
 
 it("loadSixelEncoder converts synchronously to an oriented Sixel DCS sequence", async () => {

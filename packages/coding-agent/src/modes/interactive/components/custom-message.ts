@@ -215,7 +215,7 @@ export class CustomMessageComponent extends Container {
 				{ fallbackColor: (text: string) => theme.fg("customMessageText", text) },
 				{ maxWidthCells: this.imageWidthCells },
 			);
-			ensureImageEncoders(() => this.invalidate(), block.mimeType);
+			ensureImageEncoders(() => this.invalidate());
 			this.imageChildren.push(spacer, image);
 			this.addChild(spacer);
 			this.addChild(image);

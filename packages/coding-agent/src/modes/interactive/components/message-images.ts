@@ -364,7 +364,7 @@ export class MessageImagesContainer extends Container {
 			ensureImageEncoders(() => {
 				this.invalidate();
 				this.onImageLoaded?.();
-			}, item.mimeType);
+			});
 		}
 		this.imageSources = nextSources;
 		this.imageComponents = nextComponents;
