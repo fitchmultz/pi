@@ -3,6 +3,7 @@ import type { ImageTranscoder, SixelEncodeRequest, SixelImageEncoder } from "@ea
 import { applyExifOrientation } from "./exif-orientation.ts";
 import { encodePngSync } from "./image-resize-core.ts";
 import { loadPhoton } from "./photon.ts";
+import { loadSharp } from "./sharp.ts";
 
 /**
  * Load photon and return a synchronous PNG transcoder for pi-tui's Kitty image rendering.
@@ -96,20 +97,85 @@ function encodeRgbaToSixel(rgba: Uint8Array, width: number, height: number, sixe
  * Load photon and sixel and return a synchronous Sixel encoder for pi-tui.
  * Returns undefined if photon or sixel cannot be loaded.
  */
-export async function loadSixelEncoder(): Promise<SixelImageEncoder | undefined> {
+async function loadSixelModule(): Promise<SixelModule | undefined> {
 	// Workaround for sixel@0.16.0: upng.js executes sloppy-mode `module.exports = UPNG = {};` and
 	// references `UPNG` inside `UPNG.quantize`, throwing `ReferenceError: UPNG is not defined` in
 	// strict ESM bundles (esbuild and Bun `--compile`). Remove once upstream sixel declares `UPNG`.
 	if (!("UPNG" in globalThis)) {
 		(globalThis as Record<string, unknown>).UPNG = undefined;
 	}
-	const [photon, sixelImport] = await Promise.all([loadPhoton(), import("sixel").catch(() => undefined)]);
+	const sixelImport = await import("sixel").catch(() => undefined);
 	// Split strict-ESM bundles wrap CJS dynamic imports behind `default` (`export default require_lib()`).
 	const sixelMod =
 		sixelImport && "image2sixel" in sixelImport
 			? sixelImport
 			: (sixelImport as { default?: SixelModule } | undefined)?.default;
-	if (!photon || !sixelMod?.image2sixel || !sixelMod?.sixelEncode) return undefined;
+	if (!sixelMod?.image2sixel || !sixelMod?.sixelEncode) return undefined;
+	return sixelMod;
+}
+
+/**
+ * Decode and resize with sharp, then Sixel-encode the RGBA result.
+ * Returns null if sharp is unavailable or cannot decode the input.
+ */
+async function encodeDisplaySixelWithSharp(request: SixelEncodeRequest): Promise<string | null> {
+	const sharp = loadSharp();
+	if (!sharp) return null;
+	const sixelMod = await loadSixelModule();
+	if (!sixelMod) return null;
+	try {
+		const bytes = Buffer.from(request.base64Data, "base64");
+		const boxW = Math.max(1, Math.round(request.widthPx));
+		const boxH = Math.max(1, Math.round(request.heightPx));
+		// autoOrient + fit:"inside" handles EXIF rotation and aspect-preserving resize in one pass.
+		// Sixel draws 1:1 device pixels, so small images scale up to fill the box (no withoutEnlargement).
+		const { data, info } = await sharp(bytes)
+			.autoOrient()
+			.resize({ width: boxW, height: boxH, fit: "inside" })
+			.ensureAlpha()
+			.raw()
+			.toBuffer({ resolveWithObject: true });
+		const rgba = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+		return encodeRgbaToSixel(rgba, info.width, info.height, sixelMod);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Encode a display PNG using native sharp, returning base64 or null if sharp is unavailable.
+ */
+export async function encodeDisplayPngWithSharp(
+	base64Data: string,
+	maxWidthPx?: number,
+	maxHeightPx?: number,
+): Promise<string | null> {
+	const sharp = loadSharp();
+	if (!sharp) return null;
+	try {
+		const bytes = Buffer.from(base64Data, "base64");
+		let pipeline = sharp(bytes).autoOrient().keepIccProfile();
+		const finiteW = Number.isFinite(maxWidthPx) && maxWidthPx! > 0 ? Math.max(1, Math.round(maxWidthPx!)) : undefined;
+		const finiteH =
+			Number.isFinite(maxHeightPx) && maxHeightPx! > 0 ? Math.max(1, Math.round(maxHeightPx!)) : undefined;
+		if (finiteW || finiteH) {
+			pipeline = pipeline.resize({
+				width: finiteW,
+				height: finiteH,
+				fit: "inside",
+				withoutEnlargement: true,
+			});
+		}
+		const result = await pipeline.png({ compressionLevel: 3 }).toBuffer();
+		return result.toString("base64");
+	} catch {
+		return null;
+	}
+}
+
+export async function loadSixelEncoder(): Promise<SixelImageEncoder | undefined> {
+	const [photon, sixelMod] = await Promise.all([loadPhoton(), loadSixelModule()]);
+	if (!photon || !sixelMod) return undefined;
 	return ({ base64Data, widthPx, heightPx }) => {
 		try {
 			const bytes = new Uint8Array(Buffer.from(base64Data, "base64"));
@@ -150,10 +216,15 @@ let sixel: ReturnType<typeof loadSixelEncoder> | undefined;
 
 export async function encodeDisplayImage(request: DisplayImageRequest): Promise<string | null> {
 	if (request.op === "convert-png") {
+		const sharpResult = await encodeDisplayPngWithSharp(request.base64Data, request.maxWidthPx, request.maxHeightPx);
+		if (sharpResult !== null) return sharpResult;
 		png ??= loadPngTranscoder();
 		const encode = await png;
 		return encode?.(request.base64Data, request.mimeType, request.maxWidthPx, request.maxHeightPx) ?? null;
 	}
+	// encode-sixel: try sharp for decode/resize, then Sixel-encode the RGBA.
+	const sharpSixel = await encodeDisplaySixelWithSharp(request);
+	if (sharpSixel !== null) return sharpSixel;
 	sixel ??= loadSixelEncoder();
 	const encode = await sixel;
 	return encode?.(request) ?? null;
