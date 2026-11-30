@@ -482,25 +482,25 @@ export async function fitExportAssetsToMaxSize(
 	const imageBudgetBytes = maxSizeBytes - textOnlyBytes;
 
 	// Proportional gentle pass first so near-cap budgets preserve high resolution and quality
-	// instead of immediately dropping large images down to a fixed small tier.
+	// instead of immediately dropping large images down to a fixed small tier. `resizeImage`
+	// measures `maxBytes` in base64 characters, matching `asset.data.length` directly.
 	const proportionalIndices = assets
 		.map((asset, index) => ({ index, len: asset.data.length }))
 		.sort((a, b) => b.len - a.len);
-	const fairShareRawBytes = Math.floor((imageBudgetBytes / assets.length) * 0.75 * 0.92);
+	const fairShareBase64Bytes = Math.floor((imageBudgetBytes / assets.length) * 0.95);
 	for (const { index } of proportionalIndices) {
 		const asset = assets[index]!;
 		const excessBytes = output.byteLength - maxSizeBytes;
-		const singleTrimRawBytes = Math.floor((asset.data.length - excessBytes) * 0.75 * 0.92);
-		const targetRawBytes = Math.max(singleTrimRawBytes, fairShareRawBytes);
-		const currentRawBytes = Math.ceil((asset.data.length * 3) / 4);
-		if (targetRawBytes < 24 * 1024 || currentRawBytes <= targetRawBytes) {
+		const singleTrimBase64Bytes = Math.floor((asset.data.length - excessBytes) * 0.95);
+		const targetBase64Bytes = Math.max(singleTrimBase64Bytes, fairShareBase64Bytes);
+		if (targetBase64Bytes < 24 * 1024 || asset.data.length <= targetBase64Bytes) {
 			continue;
 		}
 		const resized = await resizeImage(Buffer.from(asset.sourceData, "base64"), asset.sourceMimeType, {
 			maxWidth: 4096,
 			maxHeight: 4096,
 			jpegQuality: 90,
-			maxBytes: targetRawBytes,
+			maxBytes: targetBase64Bytes,
 		}).catch(() => null);
 		if (!resized || resized.data.length >= asset.data.length) {
 			continue;

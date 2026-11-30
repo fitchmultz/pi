@@ -417,7 +417,7 @@ describe("compact lossless session exports", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-export-max-size-"));
 		tempDirs.push(dir);
 
-		const bigNoisy = await makeNoisyPng(800, 800, 1);
+		const bigNoisy = await makeNoisyPng(1200, 1200, 1);
 		const smallUi = await makeScreenshotPng(120, 120, 2);
 		const sessionPath = join(dir, "big.jsonl");
 		writeSessionJsonl(sessionPath, dir, [
@@ -450,15 +450,16 @@ describe("compact lossless session exports", () => {
 		});
 		expect(readFileSync(generousPath).byteLength).toBe(losslessSize);
 
-		// Near-cap --max-size (just below lossless size) fits without over-shrinking to tiny tiers
-		const nearCap = Math.floor(losslessSize * 0.85);
+		// Near-cap --max-size (>1 MiB budget below lossless size) uses base64 units and stays close
+		// to the cap instead of dropping to the 1 MiB fixed tier or over-shrinking by ~31%
+		const nearCap = Math.floor(losslessSize * 0.5);
 		const nearCapPath = await exportFromFile(sessionPath, {
 			outputPath: join(dir, "near-cap.json"),
 			maxSizeBytes: nearCap,
 		});
 		const nearCapSize = readFileSync(nearCapPath).byteLength;
 		expect(nearCapSize).toBeLessThanOrEqual(nearCap);
-		expect(nearCapSize).toBeGreaterThan(Math.floor(nearCap * 0.35));
+		expect(nearCapSize).toBeGreaterThan(Math.floor(nearCap * 0.75));
 
 		// Tight --max-size shrinks the large noisy image while fitting under budget
 		const tightCap = 120_000;
