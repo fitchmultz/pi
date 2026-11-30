@@ -1,6 +1,7 @@
 import {
 	type Annotations,
 	arr,
+	bool,
 	int,
 	nul,
 	num,
@@ -100,6 +101,35 @@ export const ModelImageInputLimitsSchema = object({
 	),
 	maxPerMessage: opt(int({ minimum: 1, description: "Maximum images accepted in one provider message." })),
 	maxPerRequest: opt(int({ minimum: 1, description: "Maximum images accepted across one provider request." })),
+	maxBase64Bytes: opt(
+		int({
+			minimum: 1,
+			description: "Hard maximum base64-encoded payload size per image accepted by the provider API.",
+		}),
+	),
+	maxDimension: opt(
+		int({
+			minimum: 1,
+			description: "Hard maximum width or height in pixels per image accepted by the provider API.",
+		}),
+	),
+	manyImagesThreshold: opt(
+		int({
+			minimum: 1,
+			description: "Image count above which the provider applies manyImagesMaxDimension to each image.",
+		}),
+	),
+	manyImagesMaxDimension: opt(
+		int({
+			minimum: 1,
+			description: "Hard maximum width or height in pixels per image when a request exceeds manyImagesThreshold.",
+		}),
+	),
+	supportsWebp: opt(
+		bool({
+			description: "Whether the provider accepts inline image/webp payloads. Defaults to true when omitted.",
+		}),
+	),
 });
 
 export const ModelInputLimitsSchema = object({

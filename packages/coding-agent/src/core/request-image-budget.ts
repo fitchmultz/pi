@@ -1,15 +1,21 @@
 import { createHash } from "node:crypto";
 import type {
 	Api,
+	ClassifierApi,
+	ClassifierContext,
+	ClassifierModel,
 	ImageContent,
 	Message,
 	Model,
+	SystemOneCompat,
 	TextContent,
 	ToolResultMessage,
 	TranscriptContext,
 	UserMessage,
 } from "@earendil-works/pi-ai";
+import { getImageDimensions } from "@earendil-works/pi-tui";
 import { LRUCache } from "lru-cache";
+import { compressImageLosslessly, transcodeWebpToPng } from "../utils/image-lossless.ts";
 import {
 	DEFAULT_IMAGE_RESIZE_MAX_BYTES,
 	formatDimensionNote,
@@ -27,20 +33,27 @@ const DEFAULT_IMAGE_FIT_CACHE_MAX_BYTES = 100 * 1024 * 1024;
 
 const OMITTED_PER_MESSAGE_TEXT = "[Image omitted: exceeds model per-message image limit.]";
 const OMITTED_PER_REQUEST_TEXT = "[Image omitted: exceeds model per-request image limit.]";
+const OMITTED_PER_IMAGE_LIMIT_TEXT = "[Image omitted: exceeds model per-image limit.]";
+const OMITTED_WEBP_UNSUPPORTED_TEXT = "[Image omitted: could not convert WebP image for this model.]";
 const OMITTED_REQUEST_BYTES_TEXT = "[Image omitted: exceeds model request size limit.]";
 
 export interface EffectiveImageRequestLimits {
 	maxRequestBytes?: number;
 	maxImagesPerRequest?: number;
 	maxImagesPerMessage?: number;
+	maxImageBase64Bytes?: number;
+	maxImageDimension?: number;
+	manyImagesThreshold?: number;
+	manyImagesMaxDimension?: number;
+	supportsWebp: boolean;
 	resizeOptions?: ImageResizeOptions;
 }
 
-export interface CachedResizeResult {
-	result: ResizedImage | null;
-}
+export type CachedImageTransform =
+	| { kind: "resize"; result: ResizedImage | null }
+	| { kind: "bytes"; result: { data: string; mimeType: string } | null };
 
-export type RequestImageFitCache = LRUCache<string, CachedResizeResult>;
+export type RequestImageFitCache = LRUCache<string, CachedImageTransform>;
 
 function isPositiveLimit(value: number | undefined): value is number {
 	return typeof value === "number" && Number.isFinite(value) && value >= 1;
@@ -58,8 +71,29 @@ export function resolveEffectiveImageRequestLimits(model: Model<Api>): Effective
 	const maxImagesPerMessage = isPositiveLimit(model.inputLimits?.images?.maxPerMessage)
 		? Math.floor(model.inputLimits.images.maxPerMessage)
 		: undefined;
+	const maxImageBase64Bytes = isPositiveLimit(model.inputLimits?.images?.maxBase64Bytes)
+		? Math.floor(model.inputLimits.images.maxBase64Bytes)
+		: undefined;
+	const maxImageDimension = isPositiveLimit(model.inputLimits?.images?.maxDimension)
+		? Math.floor(model.inputLimits.images.maxDimension)
+		: undefined;
+	const manyImagesThreshold = isPositiveLimit(model.inputLimits?.images?.manyImagesThreshold)
+		? Math.floor(model.inputLimits.images.manyImagesThreshold)
+		: undefined;
+	const manyImagesMaxDimension = isPositiveLimit(model.inputLimits?.images?.manyImagesMaxDimension)
+		? Math.floor(model.inputLimits.images.manyImagesMaxDimension)
+		: undefined;
+	const supportsWebp = model.inputLimits?.images?.supportsWebp !== false;
 
-	if (maxRequestBytes === undefined && maxImagesPerRequest === undefined && maxImagesPerMessage === undefined) {
+	if (
+		maxRequestBytes === undefined &&
+		maxImagesPerRequest === undefined &&
+		maxImagesPerMessage === undefined &&
+		maxImageBase64Bytes === undefined &&
+		maxImageDimension === undefined &&
+		(manyImagesThreshold === undefined || manyImagesMaxDimension === undefined) &&
+		supportsWebp
+	) {
 		return undefined;
 	}
 
@@ -67,17 +101,35 @@ export function resolveEffectiveImageRequestLimits(model: Model<Api>): Effective
 		...(maxRequestBytes !== undefined ? { maxRequestBytes } : {}),
 		...(maxImagesPerRequest !== undefined ? { maxImagesPerRequest } : {}),
 		...(maxImagesPerMessage !== undefined ? { maxImagesPerMessage } : {}),
+		...(maxImageBase64Bytes !== undefined ? { maxImageBase64Bytes } : {}),
+		...(maxImageDimension !== undefined ? { maxImageDimension } : {}),
+		...(manyImagesThreshold !== undefined ? { manyImagesThreshold } : {}),
+		...(manyImagesMaxDimension !== undefined ? { manyImagesMaxDimension } : {}),
+		supportsWebp,
 		...(model.inputLimits?.images?.resize ? { resizeOptions: model.inputLimits.images.resize } : {}),
 	};
 }
 
-function cacheKey(sourceData: string, sourceMimeType: string, options?: ImageResizeOptions): string {
+function resolveEffectiveMaxDimension(
+	limits: EffectiveImageRequestLimits,
+	activeImageCount: number,
+): number | undefined {
+	const baseMax = limits.maxImageDimension;
+	const manyApplies =
+		limits.manyImagesThreshold !== undefined &&
+		limits.manyImagesMaxDimension !== undefined &&
+		activeImageCount > limits.manyImagesThreshold;
+	if (!manyApplies) return baseMax;
+	return baseMax !== undefined ? Math.min(baseMax, limits.manyImagesMaxDimension!) : limits.manyImagesMaxDimension;
+}
+
+function cacheKey(prefix: string, sourceData: string, sourceMimeType: string, extra = ""): string {
 	const hash = createHash("sha256");
+	hash.update(prefix);
+	hash.update("\0");
 	hash.update(sourceMimeType);
 	hash.update("\0");
-	hash.update(
-		`${options?.maxWidth ?? ""}|${options?.maxHeight ?? ""}|${options?.maxBytes ?? ""}|${options?.jpegQuality ?? ""}`,
-	);
+	hash.update(extra);
 	hash.update("\0");
 	hash.update(sourceData);
 	return hash.digest("hex");
@@ -89,9 +141,16 @@ function cacheKey(sourceData: string, sourceMimeType: string, options?: ImageRes
  * cache-warming replays emit byte-identical images without redoing Photon work.
  */
 export function createRequestImageFitCache(maxSize: number = DEFAULT_IMAGE_FIT_CACHE_MAX_BYTES): RequestImageFitCache {
-	return new LRUCache<string, CachedResizeResult>({
+	return new LRUCache<string, CachedImageTransform>({
 		maxSize,
-		sizeCalculation: (entry) => Math.max(1, entry.result ? entry.result.data.length : 1),
+		sizeCalculation: (entry) => {
+			switch (entry.kind) {
+				case "resize":
+					return Math.max(1, entry.result ? entry.result.data.length : 1);
+				case "bytes":
+					return Math.max(1, entry.result ? entry.result.data.length : 1);
+			}
+		},
 	});
 }
 
@@ -101,12 +160,47 @@ async function resizeCached(
 	sourceMimeType: string,
 	options?: ImageResizeOptions,
 ): Promise<ResizedImage | null> {
-	const key = cacheKey(sourceData, sourceMimeType, options);
+	const key = cacheKey(
+		"resize",
+		sourceData,
+		sourceMimeType,
+		`${options?.maxWidth ?? ""}|${options?.maxHeight ?? ""}|${options?.maxBytes ?? ""}|${options?.jpegQuality ?? ""}`,
+	);
 	const cached = cache.get(key);
-	if (cached !== undefined) return cached.result;
+	if (cached !== undefined && cached.kind === "resize") return cached.result;
 
 	const result = await resizeImage(Buffer.from(sourceData, "base64"), sourceMimeType, options).catch(() => null);
-	cache.set(key, { result });
+	cache.set(key, { kind: "resize", result });
+	return result;
+}
+
+async function transcodeWebpToPngCached(
+	cache: RequestImageFitCache,
+	sourceData: string,
+): Promise<{ data: string; mimeType: string } | null> {
+	const key = cacheKey("webp-to-png", sourceData, "image/webp");
+	const cached = cache.get(key);
+	if (cached !== undefined && cached.kind === "bytes") return cached.result;
+
+	const pngBytes = await transcodeWebpToPng(Buffer.from(sourceData, "base64")).catch(() => null);
+	const result = pngBytes ? { data: Buffer.from(pngBytes).toString("base64"), mimeType: "image/png" } : null;
+	cache.set(key, { kind: "bytes", result });
+	return result;
+}
+
+async function compressLosslessWebpCached(
+	cache: RequestImageFitCache,
+	sourceData: string,
+): Promise<{ data: string; mimeType: string } | null> {
+	const key = cacheKey("lossless-webp", sourceData, "image/png");
+	const cached = cache.get(key);
+	if (cached !== undefined && cached.kind === "bytes") return cached.result;
+
+	const compressed = await compressImageLosslessly(Buffer.from(sourceData, "base64"), "image/png").catch(() => null);
+	const result = compressed?.compressed
+		? { data: Buffer.from(compressed.bytes).toString("base64"), mimeType: compressed.mimeType }
+		: null;
+	cache.set(key, { kind: "bytes", result });
 	return result;
 }
 
@@ -273,7 +367,23 @@ function dropSlot(slot: ImageSlot, reasonText: string): number {
 	return delta;
 }
 
-function applyResizedSlot(slot: ImageSlot, resized: ResizedImage): number {
+function applyReplacedImageSlot(slot: ImageSlot, data: string, mimeType: string): number {
+	const nextPart: ImageContent = { type: "image", data, mimeType };
+	const nextBytes = slotSerializedBytes(nextPart);
+	const delta = nextBytes - slot.currentBytes;
+	slot.currentPart = nextPart;
+	slot.notePart = undefined;
+	slot.sourceData = data;
+	slot.sourceMimeType = mimeType;
+	slot.currentBytes = nextBytes;
+	return delta;
+}
+
+function applyResizedSlot(
+	slot: ImageSlot,
+	resized: ResizedImage,
+	options: { requireSmallerBytes?: boolean } = {},
+): { applied: boolean; delta: number } {
 	const nextPart: ImageContent = {
 		type: "image",
 		data: resized.data,
@@ -283,14 +393,31 @@ function applyResizedSlot(slot: ImageSlot, resized: ResizedImage): number {
 	const note = dimensionsChanged ? formatDimensionNote(resized) : undefined;
 	const notePart: TextContent | undefined = note ? { type: "text", text: note } : undefined;
 	const nextBytes = slotSerializedBytes(nextPart, notePart);
-	if (nextBytes >= slot.currentBytes) {
-		return 0;
+	if (options.requireSmallerBytes !== false && nextBytes >= slot.currentBytes) {
+		return { applied: false, delta: 0 };
 	}
 	const delta = nextBytes - slot.currentBytes;
 	slot.currentPart = nextPart;
 	slot.notePart = notePart;
 	slot.currentBytes = nextBytes;
-	return delta;
+	return { applied: true, delta };
+}
+
+function imageExceedsPerImageLimits(
+	data: string,
+	mimeType: string,
+	maxBase64Bytes: number | undefined,
+	maxDimension: number | undefined,
+): { overBytes: boolean; overDim: boolean } {
+	const overBytes = maxBase64Bytes !== undefined && data.length > maxBase64Bytes;
+	let overDim = false;
+	if (maxDimension !== undefined) {
+		const dims = getImageDimensions(data, mimeType);
+		if (dims && (dims.widthPx > maxDimension || dims.heightPx > maxDimension)) {
+			overDim = true;
+		}
+	}
+	return { overBytes, overDim };
 }
 
 /**
@@ -346,8 +473,21 @@ export async function fitContextImagesToRequestLimit(
 	const exceedsPerMessage =
 		limits.maxImagesPerMessage !== undefined && maxImagesInAnyMessage > limits.maxImagesPerMessage;
 	const exceedsPerRequest = limits.maxImagesPerRequest !== undefined && slots.length > limits.maxImagesPerRequest;
+	const needsWebpFallback = !limits.supportsWebp && slots.some((slot) => slot.sourceMimeType === "image/webp");
+	const fastMaxDim = resolveEffectiveMaxDimension(limits, slots.length);
+	const anyExceedsPerImageLimit =
+		(limits.maxImageBase64Bytes !== undefined || fastMaxDim !== undefined) &&
+		slots.some((slot) => {
+			const check = imageExceedsPerImageLimits(
+				slot.sourceData,
+				slot.sourceMimeType,
+				limits.maxImageBase64Bytes,
+				fastMaxDim,
+			);
+			return check.overBytes || check.overDim;
+		});
 
-	if (!exceedsPerMessage && !exceedsPerRequest) {
+	if (!exceedsPerMessage && !exceedsPerRequest && !needsWebpFallback && !anyExceedsPerImageLimit) {
 		if (limits.maxRequestBytes === undefined) return context;
 		if (roughWireUpperBoundBytes(context.messages) <= limits.maxRequestBytes) return context;
 	}
@@ -362,7 +502,13 @@ export async function fitContextImagesToRequestLimit(
 	}
 
 	const maxRequestBytes = limits.maxRequestBytes;
-	if (!exceedsPerMessage && !exceedsPerRequest && (maxRequestBytes === undefined || totalBytes <= maxRequestBytes)) {
+	if (
+		!exceedsPerMessage &&
+		!exceedsPerRequest &&
+		!needsWebpFallback &&
+		!anyExceedsPerImageLimit &&
+		(maxRequestBytes === undefined || totalBytes <= maxRequestBytes)
+	) {
 		return context;
 	}
 
@@ -389,6 +535,72 @@ export async function fitContextImagesToRequestLimit(
 		}
 	}
 
+	// Phase 1c: losslessly project WebP -> PNG when the target provider/server lacks WebP decoding
+	// (for example llama.cpp / stb_image).
+	if (!limits.supportsWebp) {
+		for (const slot of slots) {
+			if (slot.dropped || slot.currentPart.type !== "image" || slot.currentPart.mimeType !== "image/webp") {
+				continue;
+			}
+			throwIfAborted(signal);
+			const transcoded = await transcodeWebpToPngCached(cache, slot.currentPart.data);
+			if (!transcoded) {
+				totalBytes += dropSlot(slot, OMITTED_WEBP_UNSUPPORTED_TEXT);
+			} else {
+				totalBytes += applyReplacedImageSlot(slot, transcoded.data, transcoded.mimeType);
+			}
+			changed = true;
+		}
+	}
+
+	// Phase 1d: enforce hard per-image byte and dimension ceilings (including Anthropic's >20-image
+	// 2000px cap) while keeping every image that already satisfies the provider's limits untouched.
+	const activeAfterCounts = slots.filter((slot) => !slot.dropped);
+	const effectiveMaxDim = resolveEffectiveMaxDimension(limits, activeAfterCounts.length);
+	if (limits.maxImageBase64Bytes !== undefined || effectiveMaxDim !== undefined) {
+		for (const slot of activeAfterCounts) {
+			if (slot.currentPart.type !== "image") continue;
+			const { overBytes, overDim } = imageExceedsPerImageLimits(
+				slot.currentPart.data,
+				slot.currentPart.mimeType,
+				limits.maxImageBase64Bytes,
+				effectiveMaxDim,
+			);
+			if (!overBytes && !overDim) continue;
+			throwIfAborted(signal);
+
+			// For legacy PNGs that exceed only the byte ceiling, try lossless WebP before any lossy resize.
+			if (overBytes && !overDim && limits.supportsWebp && slot.currentPart.mimeType === "image/png") {
+				const lossless = await compressLosslessWebpCached(cache, slot.currentPart.data);
+				if (lossless && lossless.data.length <= limits.maxImageBase64Bytes!) {
+					totalBytes += applyReplacedImageSlot(slot, lossless.data, lossless.mimeType);
+					changed = true;
+					continue;
+				}
+			}
+
+			const perImageOptions: ImageResizeOptions = {
+				maxWidth: effectiveMaxDim ?? Number.MAX_SAFE_INTEGER,
+				maxHeight: effectiveMaxDim ?? Number.MAX_SAFE_INTEGER,
+				// resizeImage requires strictly `< maxBytes`; +1 enforces an inclusive `<= maxImageBase64Bytes` cap.
+				maxBytes:
+					limits.maxImageBase64Bytes !== undefined ? limits.maxImageBase64Bytes + 1 : Number.MAX_SAFE_INTEGER,
+				jpegQuality: limits.resizeOptions?.jpegQuality ?? 80,
+			};
+			const resized = await resizeCached(cache, slot.sourceData, slot.sourceMimeType, perImageOptions);
+			if (!resized) {
+				totalBytes += dropSlot(slot, OMITTED_PER_IMAGE_LIMIT_TEXT);
+				changed = true;
+				continue;
+			}
+			const { applied, delta } = applyResizedSlot(slot, resized, { requireSmallerBytes: false });
+			if (applied) {
+				totalBytes += delta;
+				changed = true;
+			}
+		}
+	}
+
 	if (maxRequestBytes !== undefined && totalBytes > maxRequestBytes) {
 		const omittedBytes = slotSerializedBytes({ type: "text", text: OMITTED_REQUEST_BYTES_TEXT });
 		const activeImages = slots.filter((slot) => !slot.dropped);
@@ -397,7 +609,17 @@ export async function fitContextImagesToRequestLimit(
 
 		// Phase 2: if text/tool history alone exceeds maxRequestBytes, image changes cannot make the request fit.
 		if (nonImageBytes <= maxRequestBytes) {
-			const configuredMaxBytes = limits.resizeOptions?.maxBytes ?? DEFAULT_IMAGE_RESIZE_MAX_BYTES;
+			const configuredMaxBytes = Math.min(
+				limits.resizeOptions?.maxBytes ?? DEFAULT_IMAGE_RESIZE_MAX_BYTES,
+				limits.maxImageBase64Bytes !== undefined ? limits.maxImageBase64Bytes + 1 : Number.MAX_SAFE_INTEGER,
+			);
+			const requestResizeBounds: Partial<ImageResizeOptions> =
+				effectiveMaxDim !== undefined
+					? {
+							maxWidth: Math.min(limits.resizeOptions?.maxWidth ?? 2000, effectiveMaxDim),
+							maxHeight: Math.min(limits.resizeOptions?.maxHeight ?? 2000, effectiveMaxDim),
+						}
+					: {};
 
 			// Phase 3: gentle oldest-first resize using the model's resize profile (keeps newest full-size).
 			// Cap maxBytes at this image's own source base64 length (intrinsic to the image, independent of
@@ -408,13 +630,14 @@ export async function fitContextImagesToRequestLimit(
 				throwIfAborted(signal);
 				const gentleOptions: ImageResizeOptions = {
 					...limits.resizeOptions,
+					...requestResizeBounds,
 					maxBytes: Math.min(configuredMaxBytes, slot.sourceData.length),
 				};
 				const resized = await resizeCached(cache, slot.sourceData, slot.sourceMimeType, gentleOptions);
 				if (resized) {
-					const delta = applyResizedSlot(slot, resized);
-					if (delta < 0) {
-						totalBytes += delta;
+					const outcome = applyResizedSlot(slot, resized);
+					if (outcome.applied) {
+						totalBytes += outcome.delta;
 						changed = true;
 					}
 				}
@@ -436,15 +659,16 @@ export async function fitContextImagesToRequestLimit(
 					throwIfAborted(signal);
 					const resized = await resizeCached(cache, slot.sourceData, slot.sourceMimeType, {
 						...limits.resizeOptions,
+						...requestResizeBounds,
 						maxBytes: tierMaxBytes,
 					});
 					if (!resized) {
 						slot.exhausted = true;
 						continue;
 					}
-					const delta = applyResizedSlot(slot, resized);
-					if (delta < 0) {
-						totalBytes += delta;
+					const outcome = applyResizedSlot(slot, resized);
+					if (outcome.applied) {
+						totalBytes += outcome.delta;
 						changed = true;
 					}
 				}
@@ -463,4 +687,49 @@ export async function fitContextImagesToRequestLimit(
 	if (!changed) return context;
 	const nextMessages = buildUpdatedMessages(context.messages, slots);
 	return { ...context, messages: nextMessages };
+}
+
+function classifierNeedsPngForWebp(model: ClassifierModel<ClassifierApi>): boolean {
+	if (model.provider === "llama.cpp") return true;
+	if (model.api === "typesafe-system-one") {
+		const compat = model.compat as SystemOneCompat | undefined;
+		return (compat?.imageInput ?? "assets") === "assets";
+	}
+	return false;
+}
+
+/**
+ * Losslessly project `image/webp` attachments to `image/png` in memory for classifier endpoints
+ * that only decode PNG/JPEG (TypeSafe System One asset mode and llama.cpp).
+ */
+export async function fitClassifierImagesForModel(
+	model: ClassifierModel<ClassifierApi>,
+	context: ClassifierContext,
+	cache: RequestImageFitCache = createRequestImageFitCache(),
+	signal?: AbortSignal,
+): Promise<ClassifierContext> {
+	if (!context.images?.length || !classifierNeedsPngForWebp(model)) {
+		return context;
+	}
+	if (!context.images.some((image) => image.mimeType === "image/webp")) {
+		return context;
+	}
+
+	const nextImages: ImageContent[] = [];
+	let changed = false;
+	for (const image of context.images) {
+		if (image.mimeType !== "image/webp") {
+			nextImages.push(image);
+			continue;
+		}
+		throwIfAborted(signal);
+		const transcoded = await transcodeWebpToPngCached(cache, image.data);
+		if (transcoded) {
+			nextImages.push({ type: "image", data: transcoded.data, mimeType: transcoded.mimeType });
+			changed = true;
+		} else {
+			nextImages.push(image);
+		}
+	}
+	return changed ? { ...context, images: nextImages } : context;
 }

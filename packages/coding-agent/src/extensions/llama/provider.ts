@@ -135,6 +135,7 @@ function toPiModel(
 ): Model<"openai-completions"> {
 	const contextWindow = contextWindowOf(model, cachedContextWindow);
 	const reasoning = props?.chat_template?.includes("enable_thinking") === true;
+	const supportsImages = model.architecture?.input_modalities?.includes("image") === true;
 	return {
 		id: model.id,
 		name: model.id,
@@ -145,7 +146,9 @@ function toPiModel(
 		...(reasoning && {
 			thinkingLevelMap: { off: "off", minimal: null, low: null, medium: "medium", high: null, xhigh: null },
 		}),
-		input: model.architecture?.input_modalities?.includes("image") ? ["text", "image"] : ["text"],
+		input: supportsImages ? ["text", "image"] : ["text"],
+		// llama.cpp decodes inline images via stb_image, which does not support WebP.
+		...(supportsImages && { inputLimits: { images: { supportsWebp: false } } }),
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow,
 		maxTokens: contextWindow,

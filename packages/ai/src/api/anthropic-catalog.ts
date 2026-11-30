@@ -20,6 +20,19 @@ export function anthropicMaxImagesPerRequest(contextWindow: number): number {
 }
 
 /**
+ * Hard per-image limits enforced by the Anthropic Messages API:
+ * - 5 MiB base64 payload per image
+ * - 8000x8000 px max dimensions (2000x2000 px when a request contains more than 20 images)
+ * https://platform.claude.com/docs/en/build-with-claude/vision
+ */
+export const ANTHROPIC_IMAGE_INPUT_LIMITS = {
+	maxBase64Bytes: 5 * 1024 * 1024,
+	maxDimension: 8000,
+	manyImagesThreshold: 20,
+	manyImagesMaxDimension: 2000,
+} as const;
+
+/**
  * Populate `compat.allowedFallbackModels` for Anthropic Messages models in a provider catalog
  * from `ANTHROPIC_ALLOWED_FALLBACK_MODELS` and that provider's own fallback model pricing.
  */
