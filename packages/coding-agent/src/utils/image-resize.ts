@@ -2,7 +2,9 @@ import { Worker } from "node:worker_threads";
 import { type DisplayImageRequest, encodeDisplayImage } from "./display-image-codecs.ts";
 import {
 	convertImageBytesToPngInProcess,
+	encodeLosslessWebpInProcess,
 	IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE,
+	IMAGE_ENCODE_WEBP_LOSSLESS_WORKER_RESPONSE_TYPE,
 	IMAGE_RESIZE_WORKER_RESPONSE_TYPE,
 	type ImageResizeOptions,
 	type ResizedImage,
@@ -129,6 +131,19 @@ export async function convertImageBytesToPngInWorker(inputBytes: Uint8Array): Pr
 		{ op: "convert-png" },
 		IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE,
 		() => convertImageBytesToPngInProcess(inputBytes),
+	);
+}
+
+/**
+ * Decode an image and re-encode it as oriented lossless WebP (`VP8L`) bytes in a short-lived
+ * worker thread, releasing Photon's WASM linear memory on exit. Falls back in-process if needed.
+ */
+export async function encodeLosslessWebpInWorker(inputBytes: Uint8Array): Promise<Uint8Array | null> {
+	return runPhotonTaskWithFallback<Uint8Array | null>(
+		inputBytes,
+		{ op: "encode-webp-lossless" },
+		IMAGE_ENCODE_WEBP_LOSSLESS_WORKER_RESPONSE_TYPE,
+		() => encodeLosslessWebpInProcess(inputBytes),
 	);
 }
 

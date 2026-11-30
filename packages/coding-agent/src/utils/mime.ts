@@ -22,6 +22,29 @@ export function detectSupportedImageMimeType(buffer: Uint8Array): string | null 
 	return null;
 }
 
+/**
+ * Return true when `buffer` is a static PNG with <=8 bits per channel (IHDR byte 24 !== 16),
+ * which can be losslessly represented by 8-bit static WebP (`VP8L`).
+ */
+export function isLosslessWebpEligiblePng(buffer: Uint8Array): boolean {
+	if (!startsWith(buffer, PNG_SIGNATURE) || !isPng(buffer) || isAnimatedPng(buffer)) {
+		return false;
+	}
+	// IHDR data starts at byte 16: width (4), height (4), bit depth (1) at byte 24.
+	return buffer.length >= 25 && buffer[24] !== 16;
+}
+
+/** Read width and height from a PNG IHDR header without decoding pixel data. */
+export function getPngBytesDimensions(buffer: Uint8Array): { width: number; height: number } | null {
+	if (!startsWith(buffer, PNG_SIGNATURE) || !isPng(buffer) || buffer.length < 24) {
+		return null;
+	}
+	const width = readUint32BE(buffer, 16);
+	const height = readUint32BE(buffer, 20);
+	if (width <= 0 || height <= 0) return null;
+	return { width, height };
+}
+
 export async function detectSupportedImageMimeTypeFromFile(filePath: string): Promise<string | null> {
 	const fileHandle = await open(filePath, "r");
 	try {

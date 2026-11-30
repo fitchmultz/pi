@@ -1,4 +1,5 @@
 import { crc32, deflateSync } from "node:zlib";
+import { getImageDimensions } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import type { ToolResultContent } from "../src/utils/tool-result-images.ts";
 import { normalizeToolResultImages } from "../src/utils/tool-result-images.ts";
@@ -32,11 +33,6 @@ function createPng(width: number, height: number): Buffer {
 		pngChunk("IDAT", deflateSync(raw)),
 		pngChunk("IEND", Buffer.alloc(0)),
 	]);
-}
-
-function readPngDimensions(base64Data: string): { width: number; height: number } {
-	const buffer = Buffer.from(base64Data, "base64");
-	return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
 }
 
 function createTinyBmp1x1Red24bpp(): Buffer {
@@ -85,21 +81,28 @@ describe("normalizeToolResultImages", () => {
 		const image = normalized[0];
 		expect(image.type).toBe("image");
 		if (image.type !== "image") return;
-		const { width, height } = readPngDimensions(image.data);
-		expect(width).toBeLessThanOrEqual(2000);
-		expect(height).toBeLessThanOrEqual(2000);
+		const dims = getImageDimensions(image.data, image.mimeType);
+		expect(dims).not.toBeNull();
+		expect(dims!.widthPx).toBeLessThanOrEqual(2000);
+		expect(dims!.heightPx).toBeLessThanOrEqual(2000);
 		const note = normalized[1];
 		expect(note.type).toBe("text");
 		if (note.type !== "text") return;
 		expect(note.text).toContain("original 2400x4800");
 	});
 
-	it("leaves oversized images alone when auto-resize is disabled", async () => {
+	it("preserves full dimensions while compressing PNGs losslessly when auto-resize is disabled", async () => {
 		const content: ToolResultContent[] = [imageBlock(createPng(2400, 4800), "image/png")];
 
 		const normalized = await normalizeToolResultImages(content, { autoResizeImages: false });
 
-		expect(normalized).toBe(content);
+		expect(normalized).toHaveLength(1);
+		const image = normalized[0];
+		expect(image?.type).toBe("image");
+		if (image?.type !== "image") return;
+		expect(image.mimeType).toBe("image/webp");
+		expect(image.data.length).toBeLessThan((content[0] as { data: string }).data.length);
+		expect(getImageDimensions(image.data, image.mimeType)).toEqual({ widthPx: 2400, heightPx: 4800 });
 	});
 
 	it("converts unsupported image formats even when auto-resize is disabled", async () => {

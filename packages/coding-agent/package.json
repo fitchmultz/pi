@@ -70,6 +70,9 @@
 		"undici": "8.12.4",
 		"yaml": "2.9.1"
 	},
+	"optionalDependencies": {
+		"sharp": "0.35.5"
+	},
 	"overrides": {
 		"protobufjs": "7.6.6"
 	},

@@ -3483,11 +3483,13 @@ export class AgentSession {
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
 		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 	): Promise<void> {
+		const rawContent = message.content ?? [];
+		const content = Array.isArray(rawContent) ? await this._normalizeImages(rawContent) : rawContent;
 		const appMessage = {
 			role: "custom" as const,
 			customType: message.customType,
 			// Untyped extensions can pass null/missing content; normalize at ingestion.
-			content: message.content ?? [],
+			content,
 			display: message.display,
 			details: message.details,
 			timestamp: Date.now(),
