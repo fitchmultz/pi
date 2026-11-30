@@ -6,12 +6,9 @@
       // ============================================================
 
       function decodeBase64Bytes(base64) {
-        const binary = atob(base64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-          bytes[i] = binary.charCodeAt(i);
-        }
-        return bytes;
+        return typeof Uint8Array.fromBase64 === 'function'
+          ? Uint8Array.fromBase64(base64)
+          : Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
       }
 
       function loadImageTable(dataEl) {
@@ -2096,12 +2093,7 @@
           }
           return;
         }
-        const stream = new ReadableStream({
-          start(controller) {
-            controller.enqueue(rawBytes);
-            controller.close();
-          }
-        }).pipeThrough(new DecompressionStream('gzip'));
+        const stream = new Blob([rawBytes]).stream().pipeThrough(new DecompressionStream('gzip'));
         return new Response(stream)
           .text()
           .then((jsonText) => startViewer(hydrateSessionImages(JSON.parse(jsonText), imageTable)))

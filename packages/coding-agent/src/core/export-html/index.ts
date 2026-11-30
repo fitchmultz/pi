@@ -332,15 +332,6 @@ export async function exportSessionToHtml(
 	return outputPath;
 }
 
-function stripSessionInputExtensions(filePath: string): string {
-	let name = basename(filePath);
-	if (name.toLowerCase().endsWith(".gz")) name = name.slice(0, -3);
-	else if (name.toLowerCase().endsWith(".zst")) name = name.slice(0, -4);
-	if (name.toLowerCase().endsWith(".jsonl")) name = name.slice(0, -6);
-	else if (name.toLowerCase().endsWith(".json")) name = name.slice(0, -5);
-	return name;
-}
-
 /**
  * Export session file to HTML, JSON, or JSONL (optionally `.gz` / `.zst` compressed,
  * standalone without AgentState).
@@ -360,7 +351,7 @@ export async function exportFromFile(inputPath: string, options?: ExportOptions 
 
 	let outputPath = opts.outputPath ? normalizePath(opts.outputPath) : undefined;
 	if (!outputPath) {
-		const inputBasename = stripSessionInputExtensions(resolvedInputPath);
+		const inputBasename = basename(parseExportTarget(resolvedInputPath).basePath);
 		outputPath = `${APP_NAME}-session-${inputBasename}.html`;
 	}
 

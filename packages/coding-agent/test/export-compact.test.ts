@@ -75,16 +75,16 @@ describe("compact lossless session exports", () => {
 	});
 
 	it("parses export targets, byte sizes, /export command arguments, and CLI --max-size", () => {
-		expect(parseExportTarget()).toEqual({ format: "html", compression: "none" });
-		expect(parseExportTarget("out.html")).toEqual({ format: "html", compression: "none" });
-		expect(parseExportTarget("out.html.gz")).toEqual({ format: "html", compression: "gzip" });
-		expect(parseExportTarget("out.html.zst")).toEqual({ format: "html", compression: "zstd" });
-		expect(parseExportTarget("out.json")).toEqual({ format: "json", compression: "none" });
-		expect(parseExportTarget("out.json.gz")).toEqual({ format: "json", compression: "gzip" });
-		expect(parseExportTarget("out.json.zst")).toEqual({ format: "json", compression: "zstd" });
-		expect(parseExportTarget("out.jsonl")).toEqual({ format: "jsonl", compression: "none" });
-		expect(parseExportTarget("out.jsonl.gz")).toEqual({ format: "jsonl", compression: "gzip" });
-		expect(parseExportTarget("out.jsonl.zst")).toEqual({ format: "jsonl", compression: "zstd" });
+		expect(parseExportTarget()).toEqual({ format: "html", compression: "none", basePath: "" });
+		expect(parseExportTarget("out.html")).toEqual({ format: "html", compression: "none", basePath: "out" });
+		expect(parseExportTarget("out.html.gz")).toEqual({ format: "html", compression: "gzip", basePath: "out" });
+		expect(parseExportTarget("out.html.zst")).toEqual({ format: "html", compression: "zstd", basePath: "out" });
+		expect(parseExportTarget("out.json")).toEqual({ format: "json", compression: "none", basePath: "out" });
+		expect(parseExportTarget("out.json.gz")).toEqual({ format: "json", compression: "gzip", basePath: "out" });
+		expect(parseExportTarget("out.json.zst")).toEqual({ format: "json", compression: "zstd", basePath: "out" });
+		expect(parseExportTarget("out.jsonl")).toEqual({ format: "jsonl", compression: "none", basePath: "out" });
+		expect(parseExportTarget("out.jsonl.gz")).toEqual({ format: "jsonl", compression: "gzip", basePath: "out" });
+		expect(parseExportTarget("out.jsonl.zst")).toEqual({ format: "jsonl", compression: "zstd", basePath: "out" });
 
 		expect(parseByteSize("10MB")).toBe(10_000_000);
 		expect(parseByteSize("10MiB")).toBe(10 * 1024 * 1024);
@@ -103,7 +103,7 @@ describe("compact lossless session exports", () => {
 			outputPath: "out.html.gz",
 			maxSizeBytes: 5 * 1024 * 1024,
 		});
-		expect(() => parseExportCommandArgs("/export --unknown")).toThrow(/Unknown \/export option/);
+		expect(() => parseExportCommandArgs("/export --unknown")).toThrow(/Unknown option/);
 
 		const cliOk = parseArgs(["--export", "in.jsonl", "out.json.zst", "--max-size", "10MB"]);
 		expect(cliOk.export).toBe("in.jsonl");
@@ -196,9 +196,9 @@ describe("compact lossless session exports", () => {
 		const viewerScript = scripts.pop()!;
 		const vmContext = createContext({
 			atob,
+			Blob,
 			TextDecoder,
 			URLSearchParams,
-			ReadableStream,
 			DecompressionStream,
 			Response,
 			document: {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { parseArgs as parseUtilArgs } from "node:util";
 import { gunzipSync, gzipSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { compressImageLosslessly } from "../utils/image-lossless.ts";
@@ -21,6 +22,8 @@ export type ExportCompression = "none" | "gzip" | "zstd";
 export interface ExportTarget {
 	format: ExportFormat;
 	compression: ExportCompression;
+	/** Path with any recognized `.gz`/`.zst` and `.html`/`.json`/`.jsonl` suffixes removed (original case preserved). */
+	basePath: string;
 }
 
 export interface ExportImageAsset {
@@ -65,23 +68,25 @@ const EXPORT_SHRINK_TIERS: readonly ImageResizeOptions[] = [
 	{ maxWidth: 512, maxHeight: 512, jpegQuality: 50, maxBytes: 24 * 1024 },
 ];
 
-/** Detect target export format and outer compression from an output path. */
+/** Detect target export format, outer compression, and stripped base path from a file path. */
 export function parseExportTarget(filePath?: string): ExportTarget {
-	if (!filePath) return { format: "html", compression: "none" };
+	if (!filePath) return { format: "html", compression: "none", basePath: "" };
 	const lower = filePath.toLowerCase();
 	let compression: ExportCompression = "none";
-	let inner = lower;
+	let inner = filePath;
 	if (lower.endsWith(".gz")) {
 		compression = "gzip";
-		inner = lower.slice(0, -3);
+		inner = filePath.slice(0, -3);
 	} else if (lower.endsWith(".zst")) {
 		compression = "zstd";
-		inner = lower.slice(0, -4);
+		inner = filePath.slice(0, -4);
 	}
 
-	if (inner.endsWith(".jsonl")) return { format: "jsonl", compression };
-	if (inner.endsWith(".json")) return { format: "json", compression };
-	return { format: "html", compression };
+	const innerLower = inner.toLowerCase();
+	if (innerLower.endsWith(".jsonl")) return { format: "jsonl", compression, basePath: inner.slice(0, -6) };
+	if (innerLower.endsWith(".json")) return { format: "json", compression, basePath: inner.slice(0, -5) };
+	if (innerLower.endsWith(".html")) return { format: "html", compression, basePath: inner.slice(0, -5) };
+	return { format: "html", compression, basePath: inner };
 }
 
 /** Parse a human-readable byte size string (e.g. `10MB`, `10MiB`, `500KB`, `1048576`). */
@@ -142,24 +147,19 @@ export function parseExportCommandArgs(text: string): { outputPath?: string; max
 		}
 	}
 
-	let outputPath: string | undefined;
-	let maxSizeBytes: number | undefined;
-	for (let idx = 0; idx < tokens.length; idx++) {
-		const token = tokens[idx]!;
-		if (token === "--max-size") {
-			const value = tokens[++idx];
-			if (!value) throw new Error("--max-size requires a size value (e.g. --max-size 10MB)");
-			maxSizeBytes = parseByteSize(value);
-		} else if (token.startsWith("--max-size=")) {
-			maxSizeBytes = parseByteSize(token.slice("--max-size=".length));
-		} else if (token.startsWith("-")) {
-			throw new Error(`Unknown /export option: ${token}`);
-		} else if (outputPath === undefined) {
-			outputPath = token;
-		} else {
-			throw new Error(`Unexpected extra /export argument: ${token}`);
-		}
+	const { values, positionals } = parseUtilArgs({
+		args: tokens,
+		strict: true,
+		allowPositionals: true,
+		options: {
+			"max-size": { type: "string" },
+		},
+	});
+	if (positionals.length > 1) {
+		throw new Error(`Unexpected extra /export argument: ${positionals[1]}`);
 	}
+	const outputPath = positionals[0];
+	const maxSizeBytes = values["max-size"] !== undefined ? parseByteSize(values["max-size"]) : undefined;
 	return { outputPath, maxSizeBytes };
 }
 
@@ -211,8 +211,8 @@ export function decompressExportBytes(bytes: Buffer, filePath?: string): Buffer 
 
 /** True when a session file needs decompression or JSON-to-JSONL normalization on read/import. */
 export function isCompressedOrJsonSessionFile(filePath: string): boolean {
-	const lower = filePath.toLowerCase();
-	if (lower.endsWith(".gz") || lower.endsWith(".zst") || lower.endsWith(".json")) {
+	const target = parseExportTarget(filePath);
+	if (target.compression !== "none" || target.format === "json") {
 		return true;
 	}
 	if (existsSync(filePath)) {
@@ -235,9 +235,8 @@ export function parseExportedSessionFile(filePath: string): FileEntry[] {
 
 	// Check single-object JSON session export (`{ header, entries, leafId? }`) when the file
 	// parses as one JSON document whose root is not a JSONL header line.
-	const lower = resolvedPath.toLowerCase();
-	const stripped = lower.endsWith(".gz") ? lower.slice(0, -3) : lower.endsWith(".zst") ? lower.slice(0, -4) : lower;
-	if (stripped.endsWith(".json") || (!trimmed.includes("\n") && trimmed.startsWith("{"))) {
+	const isJsonPath = parseExportTarget(resolvedPath).format === "json";
+	if (isJsonPath || (!trimmed.includes("\n") && trimmed.startsWith("{"))) {
 		try {
 			const parsed = JSON.parse(trimmed) as Record<string, unknown>;
 			if (
@@ -256,7 +255,7 @@ export function parseExportedSessionFile(filePath: string): FileEntry[] {
 				return [parsed as unknown as SessionHeader];
 			}
 		} catch {
-			if (stripped.endsWith(".json")) {
+			if (isJsonPath) {
 				throw new Error(`Invalid JSON session file: ${resolvedPath}`);
 			}
 		}
@@ -545,7 +544,7 @@ export function exportSessionToJsonl(
 		outputPath ?? `session-${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`,
 		process.cwd(),
 	);
-	assertNotSameFile(sessionManager.getSessionFile(), filePath, "JSONL");
+	assertNotSameFile(sessionManager.getSessionFile?.(), filePath, "JSONL");
 	const dir = dirname(filePath);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 	const target = parseExportTarget(filePath);
@@ -569,7 +568,7 @@ export async function exportSessionToDataFile(
 	const filePath = resolvePath(outputPath, process.cwd());
 	const target = parseExportTarget(filePath);
 	const formatLabel = target.format === "json" ? "JSON" : "JSONL";
-	assertNotSameFile(sessionManager.getSessionFile(), filePath, formatLabel);
+	assertNotSameFile(sessionManager.getSessionFile?.(), filePath, formatLabel);
 
 	const { header, entries, trailing } = buildBranchExportData(sessionManager, options?.createTrailingEntries);
 	const optimized = await optimizeEntriesImagesLossless(entries);

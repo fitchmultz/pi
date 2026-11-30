@@ -13,7 +13,7 @@ import type {
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
 import { assertSessionCwdExists } from "./session-cwd.ts";
-import { isCompressedOrJsonSessionFile, parseExportedSessionFile } from "./session-export.ts";
+import { isCompressedOrJsonSessionFile, parseExportedSessionFile, parseExportTarget } from "./session-export.ts";
 import { SessionManager } from "./session-manager.ts";
 
 /**
@@ -459,13 +459,9 @@ export class AgentSessionRuntime {
 		}
 
 		const needsNormalize = isCompressedOrJsonSessionFile(resolvedPath);
-		let targetBase = basename(resolvedPath);
-		if (needsNormalize) {
-			if (targetBase.toLowerCase().endsWith(".gz")) targetBase = targetBase.slice(0, -3);
-			else if (targetBase.toLowerCase().endsWith(".zst")) targetBase = targetBase.slice(0, -4);
-			if (targetBase.toLowerCase().endsWith(".json")) targetBase = `${targetBase.slice(0, -5)}.jsonl`;
-			else if (!targetBase.toLowerCase().endsWith(".jsonl")) targetBase = `${targetBase}.jsonl`;
-		}
+		const targetBase = needsNormalize
+			? `${basename(parseExportTarget(resolvedPath).basePath)}.jsonl`
+			: basename(resolvedPath);
 		let destinationPath = join(sessionDir, targetBase);
 		const sourceAlreadyStored = !needsNormalize && pathsEqual(destinationPath, resolvedPath);
 		if (!sourceAlreadyStored) {
