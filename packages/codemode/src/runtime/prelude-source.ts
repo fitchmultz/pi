@@ -14,19 +14,20 @@
  *
  * `show(...calls)` is for calls whose results the model wants to read: it waits for every given promise, then
  * appends one text item per promise, in the order given: a label naming the tool call that created the promise,
- * then its result, or `FAILED:` and the error text of a rejected one. It never rejects for a failed call and
- * resolves to the `Promise.allSettled()` results. The shortest script, `text(await tools.a()); text(await
- * tools.b());`, ends at the first rejection and never makes the later calls.
+ * then its display text or formatted result, or `FAILED:` and the error text of a rejected one. It never rejects
+ * for a failed call and resolves to the `Promise.allSettled()` results. The shortest script,
+ * `text(await tools.a()); text(await tools.b());`, ends at the first rejection and never makes the later calls.
  *
  * `store(key, value)` and `load(key)` are synchronous: they work on a snapshot of
  * JSON text passed in as `storeJson`, and the keys the script wrote are reported
  * with a successful "done".
  *
- * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson) => { settle, run, stalled }`.
- * `settle(id, ok, payload, propertiesJson)` settles call `id`; a rejection's `Error` gets the own properties of the
- * `propertiesJson` object, except `name`, `message`, and `stack`.
+ * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson, nonCallableJson) => { settle, run, stalled }`.
+ * `settle(id, ok, payload, propertiesJson, display)` settles call `id`. A successful call keeps `display` for
+ * `show()`; a rejection's `Error` gets the own properties of `propertiesJson` except `name`, `message`, and `stack`.
  * `toolsJson` lists `{ name, jsName, description }`: `tools[jsName]` and `tools[name]` call the
  * tool, and `ALL_TOOLS` lists `{ name: jsName, description }`.
+ * `nonCallableJson` lists `{ name, jsName, reason }` for diagnostics on unavailable tools.
  * `stalled()` reports a script that has not finished while no host call is pending: with no timers
  * or I/O in the VM, nothing can ever resume it.
  * `globalsJson` lists `{ name, spread }`; `a.b` names are grouped into a frozen `a` object.
@@ -58,7 +59,7 @@ const SHOW_LABEL_ARGS_CHARS = 200;
 const IMAGE_HELPER_EXPECTS =
 	'image expects a non-empty image URL string, an object with image_url, or an image block { type: "image", data, mimeType }';
 
-export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson, storeJson) {
+export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson, storeJson, nonCallableJson) {
 	"use strict";
 
 	// Freeze every object reachable from the built-in globals, plus the intrinsics that are only
@@ -209,24 +210,24 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 		}
 	}
 
-	// The name and argument JSON of the call that created each promise, for the labels of show().
+	// The label and optional display text for show(), tied to the original call promise.
 	const callsByPromise = new WeakMap();
 
 	function caller(kind, name, spread) {
 		return (...args) => {
-			let json;
+			const call = { name, json: undefined, display: undefined };
 			const promise = new Promise((resolve, reject) => {
 				try {
-					json = serialize(spread ? args : args[0]);
+					call.json = serialize(spread ? args : args[0]);
 				} catch (error) {
 					reject(error);
 					return;
 				}
 				const id = nextId++;
-				pending.set(id, { resolve, reject });
-				bridge(kind, id, name, json);
+				pending.set(id, { resolve, reject, call });
+				bridge(kind, id, name, call.json);
 			});
-			callsByPromise.set(promise, { name, json });
+			callsByPromise.set(promise, call);
 			return promise;
 		};
 	}
@@ -245,13 +246,33 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 	Object.freeze(tools);
 	Object.freeze(allTools);
 
+	const nonCallableTools = Object.create(null);
+	for (const { name, jsName, reason } of parse(nonCallableJson)) {
+		const info = { name, reason };
+		for (const key of [jsName, name]) {
+			if (!Object.hasOwn(tools, key) && !Object.hasOwn(nonCallableTools, key)) {
+				Object.defineProperty(nonCallableTools, key, { value: info });
+			}
+		}
+	}
+
 	// Reading a member that does not exist throws an error that names the close matches, instead of
 	// a later "not a function". \`in\` checks still work.
 	const comparable = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
-	function guard(target, label, names, hint) {
+	function guard(target, label, names, hint, nonCallable) {
 		return new Proxy(target, {
 			get(object, property, receiver) {
-				if (typeof property !== "string" || property in object || property in Object.prototype || property === "then" || property === "toJSON") {
+				if (typeof property !== "string" || Object.hasOwn(object, property)) {
+					return Reflect.get(object, property, receiver);
+				}
+				const info = nonCallable?.[property];
+				if (info?.reason === "model-only") {
+					throw new TypeErrorCtor("tools." + property + " cannot be called from a codemode script (" + info.name + " is a direct model-only tool). Call " + info.name + " directly outside codemode.");
+				}
+				if (info?.reason === "inactive") {
+					throw new TypeErrorCtor("tools." + property + " cannot be called because " + info.name + " is inactive in this session.");
+				}
+				if (property in Object.prototype || property === "then" || property === "toJSON") {
 					return Reflect.get(object, property, receiver);
 				}
 				const wanted = comparable(property);
@@ -271,6 +292,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 		"tools",
 		allTools.map((tool) => tool.name),
 		"ALL_TOOLS lists every tool; searchTools(query) finds tools by topic.",
+		nonCallableTools,
 	);
 
 	const namespaces = new Map();
@@ -526,6 +548,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 			const lines = call ? [callLabel(call)] : [];
 			const images = [];
 			if (result.status === "rejected") lines.push(failure(result.reason));
+			else if (call && call.display !== undefined) lines.push(call.display);
 			else describeResult(result.value, lines, images);
 			if (lines.length > 0) output("text", lines.join("\\n"));
 			for (const block of images) {
@@ -557,7 +580,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 	Object.defineProperty(globalThis, "show", { value: show, enumerable: true });
 
 	return {
-		settle(id, ok, payload, propertiesJson) {
+		settle(id, ok, payload, propertiesJson, display) {
 			const entry = pending.get(id);
 			if (!entry) return;
 			pending.delete(id);
@@ -580,6 +603,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 				entry.reject(error);
 				return;
 			}
+			if (display !== undefined) entry.call.display = display;
 			entry.resolve(value);
 		},
 		run(fn) {

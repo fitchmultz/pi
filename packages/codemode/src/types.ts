@@ -6,6 +6,8 @@ export interface CodemodeToolContext {
 	 * execution times out, the caller aborts, or the sandbox is closed.
 	 */
 	signal: AbortSignal;
+	/** Sets the text `show()` prints for this call's promise. The promise still resolves to the full value. */
+	setDisplay?(text: string): void;
 }
 
 /** A JSON Schema document. Only used to render declarations; values are not validated against it. */
@@ -108,9 +110,21 @@ export type CodemodeResult =
 			during?: CodemodeDuring;
 	  };
 
+export type CodemodeNonCallableReason = "model-only" | "inactive";
+
+/** A known tool that scripts cannot call. Used only for diagnostics. */
+export interface CodemodeNonCallableTool {
+	name: string;
+	/** Defaults to `toCodemodeIdentifier(name)`. The diagnostic also matches the raw `name`. */
+	jsName?: string;
+	reason: CodemodeNonCallableReason;
+}
+
 /** Options every sandbox accepts, wherever its VM runs. */
 export interface CodemodeSandboxBaseOptions {
 	tools?: CodemodeTool[];
+	/** Known but unavailable tools to explain in `execute()` scripts. */
+	nonCallable?: CodemodeNonCallableTool[];
 	/**
 	 * Functions exposed as top-level identifiers instead of on `tools`, for host helpers such as
 	 * attaching an image to the result. They behave like tools (JSON round trip, promise result)
@@ -190,11 +204,12 @@ export interface CodemodeDeclaredGlobal {
 }
 
 /**
- * A call's answer. A rejection becomes an `Error` with `message` in the script, carrying the own properties of
+ * A call's answer. `display` replaces what `show()` prints for a fulfilled call without changing its `value`.
+ * A rejection becomes an `Error` with `message` in the script, carrying the own properties of
  * `properties` (JSON values; `name`, `message`, and `stack` are ignored), for example `{ structuredOutput }`.
  */
 export type CodemodeOutcome =
-	| { ok: true; value: unknown }
+	| { ok: true; value: unknown; display?: string }
 	| { ok: false; message: string; properties?: Record<string, unknown> };
 
 /** In a {@link CodemodeSandboxBase.start} run: the result the VM was processing when the script finished, 0 for its first run, and the calls issued by then. */
@@ -209,6 +224,8 @@ export interface CodemodeRunOptions {
 	/** Seeds `Math.random()` and the VM's other randomness. A 32-bit unsigned integer. */
 	seed: number;
 	tools?: CodemodeDeclaredTool[];
+	/** Known but unavailable tools to explain in this run's script. */
+	nonCallable?: CodemodeNonCallableTool[];
 	globals?: CodemodeDeclaredGlobal[];
 	store?: Readonly<Record<string, unknown>>;
 	signal?: AbortSignal;

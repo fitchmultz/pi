@@ -409,6 +409,46 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			).toEqual([true, false, "undefined", "{}"]);
 		});
 
+		it("explains non-callable tools without exposing them", async () => {
+			const sandbox = newSandbox({
+				tools: [echo],
+				nonCallable: [
+					{ name: "direct-query", reason: "model-only" },
+					{ name: "disabled-query", jsName: "disabled", reason: "inactive" },
+					{ name: "__proto__", reason: "inactive" },
+					{ name: "echo", reason: "inactive" },
+				],
+			});
+			const result = await sandbox.execute(`
+				const names = ["direct-query", "direct_query", "disabled-query", "disabled", "__proto__", "Echo"];
+				const errors = names.map((name) => {
+					try { tools[name](); } catch (error) { return error.name + ": " + error.message; }
+				});
+				return { errors, has: names.map((name) => name in tools), all: ALL_TOOLS, echo: await tools.echo(7) };
+			`);
+			expect(result).toMatchObject({
+				ok: true,
+				value: {
+					errors: [
+						...["direct-query", "direct_query"].map(
+							(name) =>
+								`TypeError: tools.${name} cannot be called from a codemode script (direct-query is a direct model-only tool). Call direct-query directly outside codemode.`,
+						),
+						...["disabled-query", "disabled"].map(
+							(name) =>
+								`TypeError: tools.${name} cannot be called because disabled-query is inactive in this session.`,
+						),
+						"TypeError: tools.__proto__ cannot be called because __proto__ is inactive in this session.",
+						expect.stringContaining("TypeError: tools.Echo does not exist. Did you mean tools.echo?"),
+					],
+					has: [false, false, false, false, false, false],
+					all: [{ name: "echo", description: "" }],
+					echo: 7,
+				},
+				calls: [{ name: "echo", status: "ok" }],
+			});
+		});
+
 		it("supports register and unregister between executions", async () => {
 			const sandbox = createSandbox();
 			sandbox.registerTool(echo);
@@ -461,6 +501,41 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 				["grep", "ok"],
 				["read", "ok"],
 			]);
+		});
+
+		it("uses setDisplay for the original call promise without changing its value", async () => {
+			const value = { lines: ["first", "second"] };
+			const sandbox = createSandbox([
+				{
+					name: "read",
+					execute: async (args, { setDisplay }) => {
+						await Promise.resolve();
+						if (args === "preview") setDisplay?.("first\n…");
+						if (args === "empty") setDisplay?.("");
+						return value;
+					},
+				},
+			]);
+			const result = await sandbox.execute(`
+				const preview = tools.read("preview");
+				const full = tools.read("full");
+				const direct = await preview;
+				const settled = await show(preview, full, tools.read("empty"), preview.then((value) => value));
+				return { direct, settled };
+			`);
+			expect(result).toMatchObject({
+				ok: true,
+				output: [
+					{ type: "text", text: 'read "preview"\nfirst\n…' },
+					{ type: "text", text: 'read "full"\n{"lines":["first","second"]}' },
+					{ type: "text", text: 'read "empty"\n' },
+					{ type: "text", text: '{"lines":["first","second"]}' },
+				],
+			});
+			expect(result.ok && result.value).toEqual({
+				direct: value,
+				settled: Array(4).fill({ status: "fulfilled", value }),
+			});
 		});
 
 		it("prints the long text of object results as it is, and shows their images", async () => {

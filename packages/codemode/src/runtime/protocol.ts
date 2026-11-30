@@ -1,4 +1,4 @@
-import type { CodemodeDuring, CodemodeOutputItem } from "../types.ts";
+import type { CodemodeDuring, CodemodeNonCallableReason, CodemodeOutputItem } from "../types.ts";
 import type { CodemodeWasmModule } from "../wasm.ts";
 
 /**
@@ -15,6 +15,7 @@ export interface VmStartData {
 	code: string;
 	/** `jsName` is the identifier the script uses; `description` is listed in `ALL_TOOLS`. */
 	tools: { name: string; jsName: string; description: string }[];
+	nonCallable?: { name: string; jsName: string; reason: CodemodeNonCallableReason }[];
 	globals: { name: string; spread: boolean }[];
 	memoryLimitBytes: number | undefined;
 	/** Snapshot for `load()`: key to JSON text. */
@@ -69,6 +70,8 @@ export type HostToWorkerMessage =
 		id: number;
 		ok: boolean;
 		payload: string | undefined;
+		/** When `ok`, text `show()` prints instead of formatting the result. */
+		display?: string;
 		seq?: number;
 		now?: number;
 		/** Deterministic mode, `ok: false`: a JSON object whose properties the script's `Error` gets. */

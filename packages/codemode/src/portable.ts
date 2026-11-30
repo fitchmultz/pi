@@ -40,6 +40,8 @@ export type {
 	CodemodeExecuteOptions,
 	CodemodeHostCall,
 	CodemodeJsonSchema,
+	CodemodeNonCallableReason,
+	CodemodeNonCallableTool,
 	CodemodeOutcome,
 	CodemodeOutputItem,
 	CodemodeResult,

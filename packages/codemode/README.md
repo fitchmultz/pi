@@ -47,14 +47,18 @@ await sandbox.close();
 `code` is the body of an async function: `return` and top-level `await` work. Inside the script, with every sandbox:
 
 - `tools.<name>(args)` returns a promise. Arguments and results make a JSON round trip. A tool that throws rejects with an `Error` carrying the same message. Tool names are also exposed as identifiers: characters that are not valid in identifiers become `_` (`toCodemodeIdentifier`), so `my-tool` is `tools.my_tool` as well as `tools["my-tool"]`.
-- `ALL_TOOLS` lists `{ name, description }` for every tool, with `name` as the identifier.
+- `ALL_TOOLS` lists `{ name, description }` for every callable tool, with `name` as the identifier.
 - `text(value)` appends a text item to `result.output`; values other than strings are JSON-stringified. `console.log/info/warn/error/debug` append text items with `console: true`.
 - `image(urlOrItem)` appends an image item. It accepts a base64 `data:` URL, `{ image_url }`, or an image block (`{ type: "image", data, mimeType }`, as MCP tools and `@earendil-works/pi-ai` produce). Remote URLs are rejected.
-- `await show(...calls)` takes promises returned by `tools.<name>()`, or arrays of them, and appends one text item per call: a label (the tool's name and the argument JSON, cut after 200 characters), then the result. A string is appended as it is, an image block as an image item after its `note`, an MCP result as its content blocks, and any other object as one line of JSON followed by each of its string fields that has a line break. A rejected call appends `FAILED:` and its error message. It resolves to the `Promise.allSettled()` results and never rejects for a failed call.
+- `await show(...calls)` takes promises returned by `tools.<name>()`, or arrays of them, and appends one text item per call: a label (the tool's name and the argument JSON, cut after 200 characters), then the tool's display text or its formatted result. By default, a string is appended as it is, an image block as an image item after its `note`, an MCP result as its content blocks, and any other object as one line of JSON followed by each of its string fields that has a line break. A rejected call appends `FAILED:` and its error message. It resolves to the `Promise.allSettled()` results and never rejects for a failed call.
 - `exit()` ends the script successfully right away, keeping its output and store writes.
 - `globals` passed to the sandbox are called as top-level functions, for example a host helper `image(ref)`. They behave like tools but are not recorded in `result.calls`. A name like `models.classify` puts the function on a frozen `models` object. With `spread: true`, `execute` receives all call arguments as an array instead of the first one, and `signature` replaces the declaration generated from the schemas.
 - `store(key, value)` and `load(key)` read and write JSON values synchronously. See [Store](#store).
 - Nothing else: no timers, `fetch`, `process`, `require`, modules, or `WebAssembly`. `eval` and `Function` work but only produce more code inside the same VM.
+
+A tool's `execute(args, context)` can call `context.setDisplay?.(text)` to give `show()` a shorter preview while returning the full result for the script to use. For example, a file reader can display a page of text and return the whole file. `show()` uses the preview under the call's label when given the original promise. `await` and the fulfilled `value` returned by `show()` still give the full result.
+
+Pass `nonCallable: [{ name: "tool-search", reason: "model-only" }]` to explain why a known tool cannot be called. Reading `tools.tool_search` or `tools["tool-search"]` throws a `TypeError` directing the model to call it outside codemode. Use `reason: "inactive"` for a tool that is inactive in the session, and pass `jsName` to override the default identifier. These entries are absent from `ALL_TOOLS` and `"name" in tools` is false unless a callable tool owns that name.
 
 `timeoutMs: Infinity` disables the deadline; the script then runs until it settles or `signal` aborts it. A script that waits on a promise nothing can settle (no tool call pending, and the VM has no timers or I/O) fails right away instead of hanging.
 
@@ -334,7 +338,7 @@ The VM only runs when the host hands it something, and has no timers or I/O, so 
 - **Garbage collection:** `WeakRef` and `FinalizationRegistry` do not exist.
 - **Result order:** the host answers each call with a result number (1, 2, ...), and the VM applies results strictly in that order, whatever order a transport delivers them in.
 
-The run declares its own tools and globals, and the host answers every call itself:
+The run declares its own `tools`, `globals`, and `nonCallable` entries instead of using the sandbox's defaults. The host answers every call itself:
 
 ```ts
 const run = sandbox.start(code, {
@@ -351,7 +355,9 @@ const run = sandbox.start(code, {
 const result = await run.result;
 ```
 
-A run has no deadline unless `timeoutMs` is given. Result numbers must run 1, 2, ... without gaps. The same script, `startedAt`, `seed`, tools (with their `jsName`), globals and store, answered with the same results in the same order, makes the same calls with the same arguments and produces the same output on any VM with the same fingerprint. To end a run with an error the script cannot catch, abort its `signal`.
+Use `display` on a successful `run.deliver()` outcome to supply the text `show()` prints for that call. Keep `value` as the full result the script receives.
+
+A run has no deadline unless `timeoutMs` is given. Result numbers must run 1, 2, ... without gaps. The same script, `startedAt`, `seed`, tools (with their `jsName`), globals, `nonCallable` entries, and store, answered with the same outcomes (including `display`) in the same order, makes the same calls with the same arguments and produces the same output on any VM with the same fingerprint. To end a run with an error the script cannot catch, abort its `signal`.
 
 ## Results
 
