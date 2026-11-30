@@ -19,6 +19,8 @@
 - Fullscreen selection copies source fragments from Markdown and Text without display padding or artificial wraps. Complete Markdown spans retain their syntax; partial spans copy only the selected content. Lines rendered for a `TuiAltScreen` frame carry private zero-width OSC annotations, which it removes before terminal output.
 - Reuse unchanged editor layouts and stream long-token wrapping and grapheme scans without rebuilding intermediate arrays.
 - Reuse unchanged same-index content rows in unstyled Boxes after child changes, preserving native invalidation, mouse geometry and styled-background sampling.
+- Reuse the scrollbar slices and Kitty Unicode image IDs of unchanged fullscreen rows so spinner updates do less work.
+- Pass display pixel bounds to registered Kitty PNG transcoders. PNGs already within those bounds pass through unchanged.
 
 ### Fixed
 

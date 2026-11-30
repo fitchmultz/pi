@@ -35,14 +35,32 @@ export type ConvertPngWorkerResponse =
 	| { type: typeof IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE; result: Uint8Array<ArrayBuffer> | null }
 	| { type: typeof IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE; error: string };
 
-export function encodePngSync(photon: Photon, bytes: Uint8Array): Uint8Array<ArrayBuffer> | null {
+export function encodePngSync(
+	photon: Photon,
+	bytes: Uint8Array,
+	maxWidthPx = Infinity,
+	maxHeightPx = Infinity,
+): Uint8Array<ArrayBuffer> | null {
 	try {
 		const rawImage = photon.PhotonImage.new_from_byteslice(bytes);
 		const image = applyExifOrientation(photon, rawImage, bytes);
 		if (image !== rawImage) rawImage.free();
+		let resized: typeof image | undefined;
 		try {
-			return new Uint8Array(image.get_bytes());
+			const width = image.get_width();
+			const height = image.get_height();
+			const scale = Math.min(maxWidthPx / width, maxHeightPx / height, 1);
+			if (scale < 1) {
+				resized = photon.resize(
+					image,
+					Math.max(1, Math.round(width * scale)),
+					Math.max(1, Math.round(height * scale)),
+					photon.SamplingFilter.Triangle,
+				);
+			}
+			return new Uint8Array((resized ?? image).get_bytes());
 		} finally {
+			resized?.free();
 			image.free();
 		}
 	} catch {

@@ -2,8 +2,14 @@
 import { LRUCache } from "lru-cache";
 import type { SixelEncodeRequest } from "./terminal-image.ts";
 
-export type ImageTranscoder = (base64Data: string, mimeType: string) => string | null;
-export type AsyncImageTranscoder = (base64Data: string, mimeType: string) => Promise<string | null>;
+/** Encode a display PNG, optionally fitting it within a pixel box without upscaling. */
+export type ImageTranscoder = (
+	base64Data: string,
+	mimeType: string,
+	maxWidthPx?: number,
+	maxHeightPx?: number,
+) => string | null;
+export type AsyncImageTranscoder = (...args: Parameters<ImageTranscoder>) => Promise<string | null>;
 export type AsyncSixelImageEncoder = (request: SixelEncodeRequest) => Promise<string | null>;
 
 type Result = string | null;

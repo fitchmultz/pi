@@ -39,13 +39,13 @@ export async function convertToPng(
 }
 
 /** Register lazy worker-backed codecs without loading Photon or Sixel on the render thread. */
-export function ensureImageEncoders(onRegistered: () => void, mimeType?: string): void {
+export function ensureImageEncoders(onRegistered: () => void): void {
 	const protocol = getCapabilities().images;
 	if (protocol === "sixel" && !hasSixelEncoder()) {
 		setAsyncSixelEncoder((request) => encodeDisplayImageInWorker({ op: "encode-sixel", ...request }));
-	} else if (protocol === "kitty" && mimeType !== "image/png" && !hasImageTranscoder()) {
-		setAsyncImageTranscoder((base64Data, type) =>
-			encodeDisplayImageInWorker({ op: "convert-png", base64Data, mimeType: type }),
+	} else if (protocol === "kitty" && !hasImageTranscoder()) {
+		setAsyncImageTranscoder((base64Data, mimeType, maxWidthPx, maxHeightPx) =>
+			encodeDisplayImageInWorker({ op: "convert-png", base64Data, mimeType, maxWidthPx, maxHeightPx }),
 		);
 	} else {
 		return;

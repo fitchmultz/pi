@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { LRUCache } from "lru-cache";
 
 // Each placeholder cell names its image (foreground color), row, column, and optional high ID byte.
 const PLACEHOLDER = "\u{10eeee}";
@@ -239,6 +240,35 @@ export function registerKittyUnicodeImage(
 	if (cache) void persistKittyImageCache(imageId, cache);
 }
 
+// Repeated frames usually have the same visible placeholder rows. Match the visible-width cache's bound.
+const placeholderRowIds = new LRUCache<string, readonly number[]>({ max: 512 });
+
+function getPlaceholderImageIds(line: string): readonly number[] {
+	const cached = placeholderRowIds.get(line);
+	if (cached) return cached;
+	const ids: number[] = [];
+	let rgb = 0;
+	// Slicing can combine the RGB foreground with other SGR attributes. Read it from the
+	// active style, and inspect only the first cell of each identically styled run.
+	for (const match of line.matchAll(/\x1b\[([\d;]*)m|(?:\u{10eeee}\p{M}\p{M}(\p{M})?)(?:\u{10eeee}\p{M}{2,3})*/gu)) {
+		if (match[1] !== undefined) {
+			const parts = match[1].split(";");
+			for (let i = 0; i < parts.length; i++) {
+				if (parts[i] !== "38" && parts[i] !== "48") continue;
+				if (parts[i + 1] === "2") {
+					if (parts[i] === "38")
+						rgb = Number(parts[i + 2]) * 65536 + Number(parts[i + 3]) * 256 + Number(parts[i + 4]);
+					i += 4;
+				} else if (parts[i + 1] === "5") i += 2;
+			}
+		} else {
+			ids.push(rgb + (match[2] ? DIACRITICS.indexOf(match[2]) * 0x1000000 : 0));
+		}
+	}
+	placeholderRowIds.set(line, ids);
+	return ids;
+}
+
 /** Discover visible images after clipping/compositing. Each run carries its ID even without its first row or column. */
 export function prepareKittyUnicodeUploads(
 	lines: readonly string[],
@@ -249,25 +279,7 @@ export function prepareKittyUnicodeUploads(
 	let sequence = "";
 	for (const line of lines) {
 		if (!line.includes(PLACEHOLDER)) continue;
-		let rgb = 0;
-		// Slicing can combine the RGB foreground with other SGR attributes. Read it from the
-		// active style, and inspect only the first cell of each identically styled run.
-		for (const match of line.matchAll(
-			/\x1b\[([\d;]*)m|(?:\u{10eeee}\p{M}\p{M}(\p{M})?)(?:\u{10eeee}\p{M}{2,3})*/gu,
-		)) {
-			if (match[1] !== undefined) {
-				const parts = match[1].split(";");
-				for (let i = 0; i < parts.length; i++) {
-					if (parts[i] !== "38" && parts[i] !== "48") continue;
-					if (parts[i + 1] === "2") {
-						if (parts[i] === "38")
-							rgb = Number(parts[i + 2]) * 65536 + Number(parts[i + 3]) * 256 + Number(parts[i + 4]);
-						i += 4;
-					} else if (parts[i + 1] === "5") i += 2;
-				}
-				continue;
-			}
-			const id = rgb + (match[2] ? DIACRITICS.indexOf(match[2]) * 0x1000000 : 0);
+		for (const id of getPlaceholderImageIds(line)) {
 			if (visible.has(id)) continue;
 			visible.add(id);
 			const upload = uploads.get(id)?.deref();

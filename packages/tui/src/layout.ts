@@ -1,3 +1,4 @@
+import { LRUCache } from "lru-cache";
 import type { ScrollView } from "./components/scroll-view.ts";
 import { allocateStackSizes, visibleStackEntries } from "./components/stack.ts";
 import { getLayoutNode } from "./layout-node.ts";
@@ -253,14 +254,22 @@ function layoutComponent(
 	return box;
 }
 
-function replaceScrollbarCell(
-	line: string,
-	column: number,
-	totalWidth: number,
-	replacement: string,
-	preserveTargetBackground: boolean,
-): string {
-	if (isImageLine(line)) return line;
+interface ScrollbarRow {
+	column: number;
+	totalWidth: number;
+	before: string;
+	after: string;
+	background: string;
+	paddingBefore: string;
+}
+
+// The glyph can change on any frame, but slicing and styling the underlying row only depends on its
+// text and the scrollbar geometry. Bound the cache like the visible-width cache in utils.ts.
+const scrollbarRows = new LRUCache<string, ScrollbarRow>({ max: 512 });
+
+function getScrollbarRow(line: string, column: number, totalWidth: number): ScrollbarRow {
+	const cached = scrollbarRows.get(line);
+	if (cached?.column === column && cached.totalWidth === totalWidth) return cached;
 
 	const graphemeRange = getGraphemeCellRange(line, column);
 	const start = graphemeRange?.start ?? column;
@@ -277,11 +286,16 @@ function replaceScrollbarCell(
 		targetPrefix += ansi.code;
 		targetIndex += ansi.length;
 	}
-	const beforePadding = " ".repeat(Math.max(0, start - visibleWidth(before)));
-	const cellPaddingBefore = " ".repeat(Math.max(0, column - start));
-	const cellPaddingAfter = " ".repeat(Math.max(0, end - column - 1));
-	const targetStyle = `\x1b[0m\x1b]8;;\x07${preserveTargetBackground ? getActiveBackgroundAnsi(targetPrefix) : ""}`;
-	return `${before}${beforePadding}${targetStyle}${cellPaddingBefore}${replacement}${cellPaddingAfter}${after}`;
+	const row = {
+		column,
+		totalWidth,
+		before: `${before}${" ".repeat(Math.max(0, start - visibleWidth(before)))}\x1b[0m\x1b]8;;\x07`,
+		after: " ".repeat(Math.max(0, end - column - 1)) + after,
+		background: targetPrefix ? getActiveBackgroundAnsi(targetPrefix) : "",
+		paddingBefore: " ".repeat(Math.max(0, column - start)),
+	};
+	scrollbarRows.set(line, row);
+	return row;
 }
 
 export function getScrollbarGeometry(box: LayoutBox, includeHiddenAuto = false): ScrollbarGeometry | undefined {
@@ -324,13 +338,11 @@ function paintScrollbar(box: LayoutBox, screen: string[], totalWidth: number): v
 		const replacement = isThumb
 			? box.scrollView.scrollbarThumbStyle(box.scrollView.isScrollbarActive ? "█" : "┃")
 			: box.scrollView.scrollbarTrackStyle("│");
-		screen[row] = replaceScrollbarCell(
-			screen[row] ?? "",
-			geometry.column,
-			totalWidth,
-			replacement,
-			box.scrollView.scrollbar !== "always",
-		);
+		const line = screen[row] ?? "";
+		if (isImageLine(line)) continue;
+		const { before, after, background, paddingBefore } = getScrollbarRow(line, geometry.column, totalWidth);
+		screen[row] =
+			`${before}${box.scrollView.scrollbar === "always" ? "" : background}${paddingBefore}${replacement}${after}`;
 	}
 }
 

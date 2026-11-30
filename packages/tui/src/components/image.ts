@@ -15,6 +15,7 @@ import {
 	type ImageDimensions,
 	imageFallback,
 	renderImage,
+	renderKittyImage,
 	renderSixelImage,
 } from "../terminal-image.ts";
 import type { Component } from "../tui.ts";
@@ -35,7 +36,7 @@ export interface ImageOptions {
 }
 
 export class Image implements Component {
-	private base64Data: string;
+	private readonly base64Data: string;
 	private mimeType: string;
 	private dimensions: ImageDimensions;
 	private theme: ImageTheme;
@@ -93,31 +94,66 @@ export class Image implements Component {
 		const defaultMaxHeight = Math.max(1, Math.ceil((maxWidth * cellDimensions.widthPx) / cellDimensions.heightPx));
 		const maxHeight = this.options.maxHeightCells ?? defaultMaxHeight;
 
-		let data: string | null = this.base64Data;
-		let dimensions = this.dimensions;
-		if (caps.images === "kitty" && this.mimeType !== "image/png") {
-			const key = this.base64Data;
-			const png =
-				this.encoded?.key === key
-					? this.encoded.value
-					: pngEncoding.encode(key, this.imageReady, key, this.mimeType);
-			if (png === undefined) {
-				const limit = caps.kittyPlaceholders ? KITTY_PLACEHOLDER_LIMIT : Infinity;
-				const size = calculateImageCellSize(
+		if (caps.images === "kitty") {
+			const limit = caps.kittyPlaceholders ? KITTY_PLACEHOLDER_LIMIT : Infinity;
+			const getSize = (dimensions: ImageDimensions) =>
+				calculateImageCellSize(
 					dimensions,
 					Math.min(maxWidth, limit),
 					Math.min(maxHeight, limit),
 					cellDimensions,
 					true,
 				);
-				return this.placeholder(width, size.rows);
+			let size = getSize(this.dimensions);
+			let displayDimensions = this.dimensions;
+			let data = this.base64Data;
+			const targetMaxW = Math.max(1, Math.round(size.columns * cellDimensions.widthPx));
+			const targetMaxH = Math.max(1, Math.round(size.rows * cellDimensions.heightPx));
+			const isPng = this.mimeType === "image/png";
+			if (!isPng || displayDimensions.widthPx > targetMaxW || displayDimensions.heightPx > targetMaxH) {
+				const key = `${this.base64Data}\0${targetMaxW}x${targetMaxH}`;
+				const png =
+					this.encoded?.key === key
+						? this.encoded.value
+						: pngEncoding.encode(key, this.imageReady, this.base64Data, this.mimeType, targetMaxW, targetMaxH);
+				if (png === undefined) return this.placeholder(width, size.rows);
+				this.encoded = { key, value: png };
+				if (png) {
+					data = png;
+					displayDimensions = getPngDimensions(png) ?? displayDimensions;
+					// Keep the selected grid for PNG downscales. Other formats may have
+					// been rotated by EXIF or lacked dimensions before conversion.
+					if (!isPng) size = getSize(displayDimensions);
+				} else if (!isPng) {
+					return this.placeholder(width, 1);
+				}
 			}
-			this.encoded = { key, value: png };
-			data = png;
-			// The transcoder may have applied EXIF rotation.
-			if (data) dimensions = getPngDimensions(data) ?? dimensions;
+			if (!data) return this.placeholder(width, 1);
+
+			this.imageId ??= allocateImageId();
+			const imageId = this.imageId;
+			const { columns, rows } = size;
+			if (caps.kittyPlaceholders) {
+				const passthrough = caps.tmuxPassthrough ?? false;
+				registerKittyUnicodeImage(
+					this,
+					imageId,
+					() => encodeKittyUnicodeUpload(data, imageId, columns, rows, passthrough),
+					displayDimensions.widthPx * displayDimensions.heightPx * 4,
+					passthrough,
+					{ base64Png: data, columns, rows },
+				);
+				this.cachedLines = renderKittyUnicodePlaceholderLines(imageId, columns, rows);
+			} else {
+				const { sequence } = renderKittyImage(data, displayDimensions, size, { imageId, moveCursor: false });
+				// Kitty (C=1) draws downward from its first row; reserve the rest for layout and cropping.
+				this.cachedLines = [sequence, ...Array<string>(rows - 1).fill("")];
+			}
+			this.cachedWidth = width;
+			return this.cachedLines;
 		}
 		if (caps.images === "sixel") {
+			const dimensions = this.dimensions;
 			const size = calculateImageCellSize(dimensions, maxWidth, maxHeight, cellDimensions, true);
 			let pending = false;
 			const result = renderSixelImage(this.base64Data, this.mimeType, dimensions, size, (request) => {
@@ -133,83 +169,18 @@ export class Image implements Component {
 			this.cachedLines = [result.sequence, ...Array<string>(size.rows - 1).fill("")];
 			return this.cachedLines;
 		}
-		let lines: string[];
-
-		if (caps.images && data) {
-			if (caps.images === "kitty") {
-				this.imageId ??= allocateImageId();
-				if (caps.kittyPlaceholders) {
-					const { columns, rows } = calculateImageCellSize(
-						dimensions,
-						Math.min(maxWidth, KITTY_PLACEHOLDER_LIMIT),
-						Math.min(maxHeight, KITTY_PLACEHOLDER_LIMIT),
-						cellDimensions,
-						true,
-					);
-					const passthrough = caps.tmuxPassthrough ?? false;
-					const imageId = this.imageId;
-					registerKittyUnicodeImage(
-						this,
-						imageId,
-						() => encodeKittyUnicodeUpload(data, imageId, columns, rows, passthrough),
-						dimensions.widthPx * dimensions.heightPx * 4,
-						passthrough,
-						{ base64Png: data, columns, rows },
-					);
-					this.cachedWidth = width;
-					this.cachedLines = renderKittyUnicodePlaceholderLines(this.imageId, columns, rows);
-					return this.cachedLines;
-				}
-			}
-			const result = renderImage(data, dimensions, {
-				maxWidthCells: maxWidth,
-				maxHeightCells: maxHeight,
-				imageId: this.imageId,
-				moveCursor: false,
-				mimeType: this.mimeType,
-			});
-
-			if (result) {
-				// Store the image ID for later cleanup
-				if (result.imageId) {
-					this.imageId = result.imageId;
-				}
-
-				if (caps.images === "kitty") {
-					// Kitty (C=1) is top-anchored: emit the sequence on the first row
-					// followed by empty reservation rows so cropping and layout share one model.
-					lines = [result.sequence];
-
-					// Return `rows` lines so TUI accounts for image height.
-					for (let i = 0; i < result.rows - 1; i++) {
-						lines.push("");
-					}
-				} else {
-					// Return `rows` lines so TUI accounts for image height.
-					// First (rows-1) lines are empty and cleared before the image is drawn.
-					// Last line: move cursor back up, draw the image, then move back down
-					// so TUI cursor accounting stays inside the scroll area.
-					lines = [];
-					for (let i = 0; i < result.rows - 1; i++) {
-						lines.push("");
-					}
-					const rowOffset = result.rows - 1;
-					const moveUp = rowOffset > 0 ? `\x1b[${rowOffset}A` : "";
-					lines.push(moveUp + result.sequence);
-				}
-			} else {
-				const fallback = imageFallback(this.mimeType, this.dimensions, this.options.filename);
-				lines = [truncateToWidth(this.theme.fallbackColor(fallback), width)];
-			}
-		} else {
-			const fallback = imageFallback(this.mimeType, this.dimensions, this.options.filename);
-			lines = [truncateToWidth(this.theme.fallbackColor(fallback), width)];
-		}
-
-		this.cachedLines = lines;
+		if (!caps.images || !this.base64Data) return this.placeholder(width, 1);
+		const result = renderImage(this.base64Data, this.dimensions, {
+			maxWidthCells: maxWidth,
+			maxHeightCells: maxHeight,
+		});
+		if (!result) return this.placeholder(width, 1);
+		// iTerm2 draws last, after its reservation rows have been cleared.
+		const rowOffset = result.rows - 1;
+		const moveUp = rowOffset > 0 ? `\x1b[${rowOffset}A` : "";
+		this.cachedLines = [...Array<string>(rowOffset).fill(""), moveUp + result.sequence];
 		this.cachedWidth = width;
-
-		return lines;
+		return this.cachedLines;
 	}
 
 	private placeholder(width: number, rows: number): readonly string[] {

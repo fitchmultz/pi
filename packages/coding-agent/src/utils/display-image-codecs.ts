@@ -11,8 +11,8 @@ import { loadPhoton } from "./photon.ts";
 export async function loadPngTranscoder(): Promise<ImageTranscoder | undefined> {
 	const photon = await loadPhoton();
 	if (!photon) return undefined;
-	return (base64Data) => {
-		const pngBytes = encodePngSync(photon, new Uint8Array(Buffer.from(base64Data, "base64")));
+	return (base64Data, _mimeType, maxWidthPx, maxHeightPx) => {
+		const pngBytes = encodePngSync(photon, Buffer.from(base64Data, "base64"), maxWidthPx, maxHeightPx);
 		return pngBytes ? Buffer.from(pngBytes).toString("base64") : null;
 	};
 }
@@ -142,7 +142,7 @@ export async function loadSixelEncoder(): Promise<SixelImageEncoder | undefined>
 }
 
 export type DisplayImageRequest =
-	| { op: "convert-png"; base64Data: string; mimeType: string }
+	| { op: "convert-png"; base64Data: string; mimeType: string; maxWidthPx?: number; maxHeightPx?: number }
 	| ({ op: "encode-sixel" } & SixelEncodeRequest);
 
 let png: ReturnType<typeof loadPngTranscoder> | undefined;
@@ -152,7 +152,7 @@ export async function encodeDisplayImage(request: DisplayImageRequest): Promise<
 	if (request.op === "convert-png") {
 		png ??= loadPngTranscoder();
 		const encode = await png;
-		return encode?.(request.base64Data, request.mimeType) ?? null;
+		return encode?.(request.base64Data, request.mimeType, request.maxWidthPx, request.maxHeightPx) ?? null;
 	}
 	sixel ??= loadSixelEncoder();
 	const encode = await sixel;

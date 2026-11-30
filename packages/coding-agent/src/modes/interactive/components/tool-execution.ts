@@ -396,7 +396,7 @@ export class ToolExecutionComponent extends Container {
 					ensureImageEncoders(() => {
 						this.invalidate();
 						this.ui.requestRender();
-					}, source.mimeType);
+					});
 					this.imageComponents.push(imageComponent);
 					this.imageSources.push(source);
 					this.addChild(imageComponent);

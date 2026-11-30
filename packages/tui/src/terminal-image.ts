@@ -1214,22 +1214,7 @@ export function renderImage(
 	);
 
 	if (caps.images === "kitty") {
-		if (options.imageId !== undefined) {
-			registerKittyImageMetadata({
-				imageId: options.imageId,
-				columns: size.columns,
-				rows: size.rows,
-				widthPx: imageDimensions.widthPx,
-				heightPx: imageDimensions.heightPx,
-			});
-		}
-		const sequence = encodeKitty(base64Data, {
-			columns: size.columns,
-			rows: size.rows,
-			imageId: options.imageId,
-			moveCursor: options.moveCursor,
-		});
-		return { sequence, columns: size.columns, rows: size.rows, imageId: options.imageId };
+		return renderKittyImage(base64Data, imageDimensions, size, options);
 	}
 
 	if (caps.images === "iterm2") {
@@ -1246,6 +1231,21 @@ export function renderImage(
 	}
 
 	return null;
+}
+
+/** Encode a Kitty image with placement metadata for the selected cell grid. */
+export function renderKittyImage(
+	base64Data: string,
+	imageDimensions: ImageDimensions,
+	size: ImageCellSize,
+	{ imageId, moveCursor }: Pick<ImageRenderOptions, "imageId" | "moveCursor">,
+): { sequence: string; columns: number; rows: number; imageId?: number } {
+	const { columns, rows } = size;
+	if (imageId !== undefined) {
+		registerKittyImageMetadata({ ...imageDimensions, columns, rows, imageId });
+	}
+	const sequence = encodeKitty(base64Data, { columns, rows, imageId, moveCursor });
+	return { sequence, columns, rows, imageId };
 }
 
 export function renderSixelImage(

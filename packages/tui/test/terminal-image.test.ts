@@ -1139,15 +1139,17 @@ describe("Image transcoding", () => {
 		assert.ok(image.render(80)[0].includes("\x1b_G"));
 	});
 
-	it("converts each image once", () => {
+	it("reuses conversion across components at the same pixel box and re-encodes at another size", () => {
 		setImageTranscoder(transcode);
-		const image = new Image(jpeg, "image/jpeg", { fallbackColor: (value) => value });
-		image.render(80);
+		const image = new Image(jpeg, "image/jpeg", { fallbackColor: String }, {}, { widthPx: 20, heightPx: 20 });
+		image.render(20);
 		render(jpeg, "image/jpeg"); // New instance hits the shared cache.
 		for (let i = 0; i < 40; i++) render(`other-${i}`, "image/jpeg"); // Evicts the shared entry.
 		image.invalidate();
-		image.render(40); // Instance keeps its own PNG.
+		image.render(20); // Instance keeps its own PNG.
 		assert.strictEqual(calls.filter((data) => data === jpeg).length, 1);
+		image.render(40);
+		assert.strictEqual(calls.filter((data) => data === jpeg).length, 2);
 	});
 
 	it("does not convert PNG data or iTerm2 output", () => {

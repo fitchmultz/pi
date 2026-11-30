@@ -6,6 +6,7 @@ import { Image } from "../src/components/image.ts";
 import { ScrollView } from "../src/components/scroll-view.ts";
 import { Text } from "../src/components/text.ts";
 import { VStack } from "../src/components/v-stack.ts";
+import { renderKittyUnicodePlaceholderLines } from "../src/kitty-unicode.ts";
 import { renderLayoutFrame } from "../src/layout.ts";
 import {
 	encodeKitty,
@@ -15,7 +16,7 @@ import {
 	setCellDimensions,
 	setSixelEncoder,
 } from "../src/terminal-image.ts";
-import { stripTerminalSequences } from "../src/utils.ts";
+import { getGraphemeSegmenter, stripTerminalSequences } from "../src/utils.ts";
 
 function visibleLines(lines: string[]): string[] {
 	return lines.map((line) => stripTerminalSequences(line).trimEnd());
@@ -466,6 +467,37 @@ describe("viewport layout", () => {
 		scrollView.setScrollbar("hidden");
 		assert.strictEqual(render().root.children[0]?.children[0]?.rect.width, 6);
 		assert.strictEqual(scrollView.isScrollbarVisible, false);
+	});
+
+	it("paints a scrollbar over repeated Kitty placeholder rows without re-segmenting them", (t) => {
+		const background = "\x1b[42m";
+		const short = renderKittyUnicodePlaceholderLines(0x02fedcba, 3, 1)[0]!;
+		const exact = renderKittyUnicodePlaceholderLines(0x02fedcba, 4, 1)[0]!;
+		const wide = `${background}${exact}界\u0301\x1b[49m`;
+		const sourceLines = [short, exact, wide, "offscreen"];
+		const scrollView = new ScrollView(
+			{ render: () => sourceLines, invalidate: () => {} },
+			{ scrollbar: "auto", scrollbarThumbStyle: String, scrollbarTrackStyle: String },
+		);
+		const render = (width = 5) => renderLayoutFrame(scrollView, width, 3, () => {}).lines;
+		render();
+		scrollView.setScrollbarActive(true);
+		const original = render();
+		assert.deepStrictEqual(original.map(stripTerminalSequences), [
+			`${stripTerminalSequences(short)} █`,
+			`${stripTerminalSequences(exact)}█`,
+			`${stripTerminalSequences(exact)}│ `,
+		]);
+		assert.ok(original[2]?.includes(`\x1b[0m\x1b]8;;\x07${background}│`));
+		const segment = t.mock.method(getGraphemeSegmenter(), "segment");
+		assert.deepStrictEqual(render(), original);
+		assert.equal(segment.mock.callCount(), 0);
+
+		assert.deepStrictEqual(render(6).map(stripTerminalSequences), [
+			`${stripTerminalSequences(short)}  █`,
+			`${stripTerminalSequences(exact)} █`,
+			`${stripTerminalSequences(exact)} │`,
+		]);
 	});
 
 	it("measures nested scroll content from constrained child geometry", () => {
