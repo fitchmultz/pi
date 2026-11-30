@@ -60,7 +60,6 @@ export function waitForChildProcess(child: ChildProcess, outputIsBackedUp?: () =
 		let exitCode: number | null = null;
 		let postExitTimer: NodeJS.Timeout | undefined;
 		let postExitCheck: NodeJS.Immediate | undefined;
-		let idleGeneration = 0;
 		let stdoutEnded = child.stdout === null;
 		let stderrEnded = child.stderr === null;
 
@@ -99,20 +98,17 @@ export function waitForChildProcess(child: ChildProcess, outputIsBackedUp?: () =
 		};
 
 		const armIdleTimer = () => {
-			idleGeneration += 1;
 			if (postExitTimer) clearTimeout(postExitTimer);
 			if (postExitCheck) {
 				realClearImmediate(postExitCheck);
 				postExitCheck = undefined;
 			}
-			const generation = idleGeneration;
 			postExitTimer = setTimeout(() => {
 				postExitTimer = undefined;
 				// `setTimeout` runs in libuv's timers phase before I/O polling. Defer to `check` so
 				// bytes queued in the OS pipe during an event-loop stall fire `data` and re-arm first.
 				postExitCheck = realSetImmediate(() => {
 					postExitCheck = undefined;
-					if (generation !== idleGeneration) return;
 					if (outputIsBackedUp?.()) armIdleTimer();
 					else finalize(exitCode);
 				});
