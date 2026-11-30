@@ -584,10 +584,17 @@ describe("fitClassifierImagesForModel", () => {
 			...workersJev,
 			id: "@cf/cloudflare/clef-1",
 		};
+		const llamaClassifier: ClassifierModel<"typesafe-system-one"> = {
+			...jevDefault,
+			id: "local-decision",
+			provider: "llama.cpp",
+			baseUrl: "http://127.0.0.1:8080/v1",
+			compat: { imageInput: "images" },
+		};
 
 		const cache = createRequestImageFitCache();
-		for (const assetsModel of [jevExplicit, jevDefault, workersJev]) {
-			const fitted = await fitClassifierImagesForModel(assetsModel, ctx, cache);
+		for (const pngOnlyModel of [jevExplicit, jevDefault, workersJev, llamaClassifier]) {
+			const fitted = await fitClassifierImagesForModel(pngOnlyModel, ctx, cache);
 			expect(fitted.images?.[0]?.mimeType).toBe("image/png");
 			expect(Buffer.from(fitted.images![0]!.data, "base64").subarray(0, 8)).toEqual(
 				Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -596,6 +603,37 @@ describe("fitClassifierImagesForModel", () => {
 
 		expect(await fitClassifierImagesForModel(openrouterSystemOne, ctx, cache)).toBe(ctx);
 		expect(await fitClassifierImagesForModel(workersClef, ctx, cache)).toBe(ctx);
+
+		// Also verify llama.cpp chat vision models receive lossless PNG without mutating original context.
+		const llamaChatModel: Model<Api> = {
+			id: "qwen-vl",
+			name: "Qwen VL",
+			api: "openai-completions",
+			provider: "llama.cpp",
+			baseUrl: "http://127.0.0.1:8080/v1",
+			reasoning: false,
+			input: ["text", "image"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 32768,
+			maxTokens: 4096,
+		};
+		const chatCtx = normalizeContext({
+			messages: [
+				{
+					role: "user",
+					content: [{ type: "text", text: "inspect" }, webpImage],
+					timestamp: 1,
+				} satisfies UserMessage,
+			],
+		});
+		const fittedChat = await fitContextImagesToRequestLimit(llamaChatModel, chatCtx, cache);
+		const sentImage = (fittedChat.messages[0] as UserMessage).content[1] as ImageContent;
+		expect(sentImage.mimeType).toBe("image/png");
+		expect(Buffer.from(sentImage.data, "base64").subarray(0, 8)).toEqual(
+			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		);
+		// Original context stays untouched as WebP.
+		expect(((chatCtx.messages[0] as UserMessage).content[1] as ImageContent).mimeType).toBe("image/webp");
 	});
 
 	it("ModelRuntime.classify projects processImage WebP output back to PNG for System One assets-mode models", async () => {

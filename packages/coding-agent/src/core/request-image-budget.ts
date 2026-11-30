@@ -141,9 +141,11 @@ async function webpToPngCached(cache: RequestImageFitCache, sourceData: string):
 /**
  * Matches `packages/ai/src/api/typesafe-system-one.ts` and `cloudflare-workers-ai-system-one.ts`:
  * System One `assets` mode accepts only PNG and JPEG, whereas `images` and `state-image-urls`
- * accept PNG, JPEG, and WebP.
+ * accept PNG, JPEG, and WebP. Also covers `llama.cpp`, where builds without ffmpeg lack WebP
+ * decoding and ffmpeg-enabled builds fail on alpha WebP (ggml-org/llama.cpp#28230).
  */
 function classifierRequiresPngForWebp(model: ClassifierModel<ClassifierApi>): boolean {
+	if (model.provider === "llama.cpp") return true;
 	if (model.api === "typesafe-system-one") {
 		const imageInput = model.compat?.imageInput;
 		if (imageInput !== undefined) return imageInput === "assets";
@@ -389,7 +391,10 @@ export async function fitContextImagesToRequestLimit(
 	signal?: AbortSignal,
 ): Promise<TranscriptContext> {
 	const limits = resolveEffectiveImageRequestLimits(model);
-	if (!limits) return context;
+	// Workaround (ggml-org/llama.cpp#28230): llama.cpp builds without ffmpeg cannot decode WebP,
+	// and ffmpeg-enabled builds fail on WebP images with transparency.
+	const requiresPngForWebp = model.input.includes("image") && model.provider === "llama.cpp";
+	if (!limits && !requiresPngForWebp) return context;
 
 	const slots: ImageSlot[] = [];
 	const slotsByMessage = new Map<number, ImageSlot[]>();
@@ -423,12 +428,13 @@ export async function fitContextImagesToRequestLimit(
 
 	if (slots.length === 0) return context;
 
+	const hasWebpSlot = requiresPngForWebp && slots.some((slot) => slot.sourceMimeType === "image/webp");
 	const exceedsPerMessage =
-		limits.maxImagesPerMessage !== undefined && maxImagesInAnyMessage > limits.maxImagesPerMessage;
-	const exceedsPerRequest = limits.maxImagesPerRequest !== undefined && slots.length > limits.maxImagesPerRequest;
+		limits?.maxImagesPerMessage !== undefined && maxImagesInAnyMessage > limits.maxImagesPerMessage;
+	const exceedsPerRequest = limits?.maxImagesPerRequest !== undefined && slots.length > limits.maxImagesPerRequest;
 
-	if (!exceedsPerMessage && !exceedsPerRequest) {
-		if (limits.maxRequestBytes === undefined) return context;
+	if (!hasWebpSlot && !exceedsPerMessage && !exceedsPerRequest) {
+		if (limits?.maxRequestBytes === undefined) return context;
 		if (roughWireUpperBoundBytes(context.messages) <= limits.maxRequestBytes) return context;
 	}
 
@@ -441,15 +447,20 @@ export async function fitContextImagesToRequestLimit(
 		slot.currentBytes = slotSerializedBytes(slot.currentPart);
 	}
 
-	const maxRequestBytes = limits.maxRequestBytes;
-	if (!exceedsPerMessage && !exceedsPerRequest && (maxRequestBytes === undefined || totalBytes <= maxRequestBytes)) {
+	const maxRequestBytes = limits?.maxRequestBytes;
+	if (
+		!hasWebpSlot &&
+		!exceedsPerMessage &&
+		!exceedsPerRequest &&
+		(maxRequestBytes === undefined || totalBytes <= maxRequestBytes)
+	) {
 		return context;
 	}
 
 	let changed = false;
 
 	// Phase 1a: enforce per-message image count cap (drop oldest images in each over-limit message).
-	if (limits.maxImagesPerMessage !== undefined) {
+	if (limits?.maxImagesPerMessage !== undefined) {
 		for (const messageSlots of slotsByMessage.values()) {
 			const excess = messageSlots.length - limits.maxImagesPerMessage;
 			for (let i = 0; i < excess; i++) {
@@ -460,12 +471,33 @@ export async function fitContextImagesToRequestLimit(
 	}
 
 	// Phase 1b: enforce per-request image count cap (drop oldest remaining images across the request).
-	if (limits.maxImagesPerRequest !== undefined) {
+	if (limits?.maxImagesPerRequest !== undefined) {
 		const active = slots.filter((slot) => !slot.dropped);
 		const excess = active.length - limits.maxImagesPerRequest;
 		for (let i = 0; i < excess; i++) {
 			totalBytes += dropSlot(active[i]!, OMITTED_PER_REQUEST_TEXT);
 			changed = true;
+		}
+	}
+
+	// Phase 1c: losslessly project image/webp to image/png for providers without reliable WebP decoding.
+	if (hasWebpSlot) {
+		for (const slot of slots) {
+			if (slot.dropped || slot.currentPart.type !== "image" || slot.currentPart.mimeType !== "image/webp") {
+				continue;
+			}
+			throwIfAborted(signal);
+			const png = await webpToPngCached(cache, slot.currentPart.data);
+			if (png) {
+				const nextPart: ImageContent = { type: "image", data: png.data, mimeType: "image/png" };
+				const nextBytes = slotSerializedBytes(nextPart);
+				totalBytes += nextBytes - slot.currentBytes;
+				slot.currentPart = nextPart;
+				slot.sourceData = png.data;
+				slot.sourceMimeType = "image/png";
+				slot.currentBytes = nextBytes;
+				changed = true;
+			}
 		}
 	}
 
@@ -477,7 +509,7 @@ export async function fitContextImagesToRequestLimit(
 
 		// Phase 2: if text/tool history alone exceeds maxRequestBytes, image changes cannot make the request fit.
 		if (nonImageBytes <= maxRequestBytes) {
-			const configuredMaxBytes = limits.resizeOptions?.maxBytes ?? DEFAULT_IMAGE_RESIZE_MAX_BYTES;
+			const configuredMaxBytes = limits?.resizeOptions?.maxBytes ?? DEFAULT_IMAGE_RESIZE_MAX_BYTES;
 
 			// Phase 3: gentle oldest-first resize using the model's resize profile (keeps newest full-size).
 			// Cap maxBytes at this image's own source base64 length (intrinsic to the image, independent of
@@ -487,7 +519,7 @@ export async function fitContextImagesToRequestLimit(
 				if (totalBytes <= maxRequestBytes) break;
 				throwIfAborted(signal);
 				const gentleOptions: ImageResizeOptions = {
-					...limits.resizeOptions,
+					...limits?.resizeOptions,
 					maxBytes: Math.min(configuredMaxBytes, slot.sourceData.length),
 				};
 				const resized = await resizeCached(cache, slot.sourceData, slot.sourceMimeType, gentleOptions);
@@ -515,7 +547,7 @@ export async function fitContextImagesToRequestLimit(
 					if (slot.currentPart.data.length <= tierMaxBytes) continue;
 					throwIfAborted(signal);
 					const resized = await resizeCached(cache, slot.sourceData, slot.sourceMimeType, {
-						...limits.resizeOptions,
+						...limits?.resizeOptions,
 						maxBytes: tierMaxBytes,
 					});
 					if (!resized) {
