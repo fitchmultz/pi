@@ -1,3 +1,14 @@
+// Bounded disk cache
+export {
+	BoundedDiskCache,
+	type BoundedDiskCacheOptions,
+	DEFAULT_DISK_CACHE_MAX_AGE_MS,
+	DEFAULT_DISK_CACHE_MAX_BYTES,
+	DEFAULT_DISK_CACHE_MAX_FILES,
+	DEFAULT_DISK_CACHE_PRUNE_INTERVAL_MS,
+	DEFAULT_DISK_CACHE_TEMP_MAX_AGE_MS,
+	DEFAULT_DISK_CACHE_WRITES_PER_PRUNE,
+} from "./bounded-disk-cache.ts";
 // Core TUI interfaces and classes
 
 export { Marked, type Token, type Tokens } from "marked";
@@ -84,6 +95,7 @@ export { type FuzzyMatch, fuzzyFilter, fuzzyMatch } from "./fuzzy.ts";
 export {
 	type AsyncImageTranscoder,
 	type AsyncSixelImageEncoder,
+	createImageContentKey,
 	hasImageTranscoder,
 	hasSixelEncoder,
 	onAsyncImageReady,

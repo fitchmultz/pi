@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { Image, setImageTranscoder } from "../src/components/image.ts";
+import { createImageContentKey } from "../src/image-encoding.ts";
 import {
 	type CachedKittyImage,
 	KITTY_PLACEHOLDER_LIMIT,
@@ -209,7 +210,7 @@ describe("Kitty display PNGs", () => {
 			}
 
 			assert.ok(payload(image.render(4)).includes(`;${twoPixelPng}\x1b\\`), "fitting PNG passes through as-is");
-			assert.deepStrictEqual(calls, [[twoPixelPng, "image/png", 1, 1]]);
+			assert.deepStrictEqual(calls, [[twoPixelPng, "image/png", 1, 1, createImageContentKey(twoPixelPng)]]);
 			if (kittyPlaceholders) await persistKittyImageCache(45, { base64Png: "", columns: 1, rows: 1 });
 		});
 	}

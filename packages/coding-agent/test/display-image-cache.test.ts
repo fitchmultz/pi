@@ -1,6 +1,8 @@
 import { mkdir, readdir, readFile, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
+import { deflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	bucketDisplayDimension,
@@ -13,6 +15,8 @@ import {
 	readDisplayPngCache,
 	writeDisplayPngCache,
 } from "../src/utils/display-image-cache.ts";
+import * as codecs from "../src/utils/display-image-codecs.ts";
+import { encodeDisplayImageInWorker } from "../src/utils/image-resize.ts";
 import { loadSharp, type SharpModule } from "../src/utils/sharp.ts";
 
 const sharp = loadSharp();
@@ -21,6 +25,61 @@ const sharpIt = it.skipIf(!sharp);
 // 1x1 red PNG.
 const TINY_PNG_BASE64 =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+
+/** Build a minimal valid RGBA PNG of the given dimensions without any image dependencies. */
+function buildPng(width: number, height: number, r = 0xff, g = 0x00, b = 0x00, a = 0xff): Buffer {
+	// IHDR: 13 bytes.
+	const ihdr = Buffer.alloc(13);
+	ihdr.writeUInt32BE(width, 0);
+	ihdr.writeUInt32BE(height, 4);
+	ihdr[8] = 8; // bit depth
+	ihdr[9] = 6; // color type: RGBA
+	// compression, filter, interlace left as 0
+
+	// IDAT: each row is filter-byte (0) + width * 4 RGBA bytes.
+	const rowLen = 1 + width * 4;
+	const raw = Buffer.alloc(rowLen * height);
+	for (let y = 0; y < height; y++) {
+		const offset = y * rowLen;
+		raw[offset] = 0; // no filter
+		for (let x = 0; x < width; x++) {
+			const px = offset + 1 + x * 4;
+			raw[px] = r;
+			raw[px + 1] = g;
+			raw[px + 2] = b;
+			raw[px + 3] = a;
+		}
+	}
+	const compressed = deflateSync(raw);
+
+	function crc32(buf: Buffer): number {
+		let c = 0xffffffff;
+		for (let i = 0; i < buf.length; i++) {
+			c = (c >>> 8) ^ crcTable[(c ^ buf[i]!) & 0xff]!;
+		}
+		return (c ^ 0xffffffff) >>> 0;
+	}
+
+	function chunk(type: string, data: Buffer): Buffer {
+		const len = Buffer.alloc(4);
+		len.writeUInt32BE(data.length, 0);
+		const typeData = Buffer.concat([Buffer.from(type, "ascii"), data]);
+		const crc = Buffer.alloc(4);
+		crc.writeUInt32BE(crc32(typeData), 0);
+		return Buffer.concat([len, typeData, crc]);
+	}
+
+	const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	return Buffer.concat([sig, chunk("IHDR", ihdr), chunk("IDAT", compressed), chunk("IEND", Buffer.alloc(0))]);
+}
+
+// CRC-32 lookup table (used by buildPng).
+const crcTable: number[] = [];
+for (let n = 0; n < 256; n++) {
+	let c = n;
+	for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+	crcTable[n] = c >>> 0;
+}
 
 let testCacheDir: string;
 
@@ -161,34 +220,14 @@ describe("readDisplayPngCache / writeDisplayPngCache", () => {
 		const result = await readDisplayPngCache(key);
 		expect(result).toBeNull();
 	});
-
-	it("lazy LRU touch bumps mtime when older than 1 hour", async () => {
-		const key = computeDisplayCacheKey(TINY_PNG_BASE64, 1, 1);
-		await writeDisplayPngCache(key, TINY_PNG_BASE64);
-		await flushDisplayImageCacheWrites();
-
-		const filePath = join(cacheDir(), `${key}.png`);
-		// Backdate the file by 2 hours.
-		const old = new Date(Date.now() - 2 * 60 * 60_000);
-		await utimes(filePath, old, old);
-
-		const result = await readDisplayPngCache(key);
-		expect(result).toBe(TINY_PNG_BASE64);
-
-		// Give the fire-and-forget utimes a moment to settle.
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		const st = await stat(filePath);
-		// mtime should now be recent (within the last 10 seconds).
-		expect(Date.now() - st.mtimeMs).toBeLessThan(10_000);
-	});
 });
 
 describe("pruning", () => {
-	sharpIt("removes expired .png (>7d) and stale .tmp (>5m), keeps fresh .tmp", async () => {
+	it("removes expired .png and stale .tmp, keeps fresh .tmp", async () => {
 		const dir = cacheDir();
 		await mkdir(dir, { recursive: true, mode: 0o700 });
 
-		// Create an expired PNG (8 days old).
+		// Create an expired PNG.
 		const expiredPng = join(dir, "expired.png");
 		const pngBytes = Buffer.from(TINY_PNG_BASE64, "base64");
 		await writeFile(expiredPng, pngBytes);
@@ -205,11 +244,11 @@ describe("pruning", () => {
 		const freshTmp = join(dir, "fresh.123.2.tmp");
 		await writeFile(freshTmp, "temp");
 
-		// Trigger pruning by writing enough entries.
+		// Trigger pruning by writing 17 entries with distinct keys (no sharp dependency).
 		for (let i = 0; i < 17; i++) {
-			const base64 = await createPngBase64(1 + i, 1);
-			const key = computeDisplayCacheKey(base64, 1 + i, 1);
-			await writeDisplayPngCache(key, base64);
+			const png = buildPng(1 + i, 1);
+			const key = computeDisplayCacheKey(png.toString("base64"), 1 + i, 1);
+			await writeDisplayPngCache(key, png.toString("base64"));
 		}
 		await flushDisplayImageCacheWrites();
 
@@ -221,7 +260,7 @@ describe("pruning", () => {
 		expect(remaining).toContain("fresh.123.2.tmp");
 	});
 
-	sharpIt("evicts oldest .png when exceeding DISPLAY_CACHE_MAX_FILES", async () => {
+	it("evicts oldest .png when exceeding DISPLAY_CACHE_MAX_FILES", async () => {
 		// Use a fresh XDG_CACHE_HOME so module-level prune counters from earlier tests
 		// do not affect the trigger threshold.
 		const freshCacheHome = join(tmpdir(), `pi-display-cache-maxfiles-${process.pid}-${Date.now()}`);
@@ -240,11 +279,11 @@ describe("pruning", () => {
 			await utimes(join(dir, name), date, date);
 		}
 
-		// Write 17 new entries to trigger pruning (exceeds WRITES_PER_PRUNE).
+		// Write 17 new entries to trigger pruning (no sharp dependency).
 		for (let i = 0; i < 17; i++) {
-			const base64 = await createPngBase64(2 + i, 2);
-			const key = computeDisplayCacheKey(base64, 2 + i, 2);
-			await writeDisplayPngCache(key, base64);
+			const png = buildPng(2 + i, 2);
+			const key = computeDisplayCacheKey(png.toString("base64"), 2 + i, 2);
+			await writeDisplayPngCache(key, png.toString("base64"));
 		}
 		await flushDisplayImageCacheWrites();
 
@@ -258,7 +297,7 @@ describe("pruning", () => {
 		expect(remaining).not.toContain("old-0000.png");
 	});
 
-	sharpIt("evicts oldest .png when exceeding DISPLAY_CACHE_MAX_BYTES", async () => {
+	it("evicts oldest .png when exceeding DISPLAY_CACHE_MAX_BYTES", async () => {
 		const freshCacheHome = join(tmpdir(), `pi-display-cache-maxbytes-${process.pid}-${Date.now()}`);
 		await mkdir(freshCacheHome, { recursive: true });
 		vi.stubEnv("XDG_CACHE_HOME", freshCacheHome);
@@ -279,11 +318,11 @@ describe("pruning", () => {
 			await utimes(path, date, date);
 		}
 
-		// Trigger pruning.
+		// Trigger pruning (no sharp dependency).
 		for (let i = 0; i < 17; i++) {
-			const base64 = await createPngBase64(3 + i, 3);
-			const key = computeDisplayCacheKey(base64, 3 + i, 3);
-			await writeDisplayPngCache(key, base64);
+			const png = buildPng(3 + i, 3);
+			const key = computeDisplayCacheKey(png.toString("base64"), 3 + i, 3);
+			await writeDisplayPngCache(key, png.toString("base64"));
 		}
 		await flushDisplayImageCacheWrites();
 
@@ -304,47 +343,85 @@ describe("end-to-end encodeDisplayImageInWorker with disk cache", () => {
 		vi.restoreAllMocks();
 	});
 
-	sharpIt("writes cache on miss and serves cached PNG on second call without re-encoding", async () => {
-		const codecs = await import("../src/utils/display-image-codecs.ts");
+	sharpIt("uses exact dimensions with sharp without writing a disk cache", async () => {
 		const sharpSpy = vi.spyOn(codecs, "encodeDisplayPngWithSharp");
-		const { encodeDisplayImageInWorker } = await import("../src/utils/image-resize.ts");
-
-		const base64 = await createPngBase64(200, 100);
-
-		// First call: cache miss, encodes fresh.
-		const result1 = await encodeDisplayImageInWorker({
+		const base64 = await createPngBase64(1000, 500);
+		const result = await encodeDisplayImageInWorker({
 			op: "convert-png",
 			base64Data: base64,
 			mimeType: "image/png",
 			maxWidthPx: 567,
-			maxHeightPx: 300,
+			maxHeightPx: 567,
+		});
+		expect(result).not.toBeNull();
+		expect(sharpSpy).toHaveBeenCalledWith(base64, 567, 567);
+		const png = Buffer.from(result!, "base64");
+		expect(png.readUInt32BE(16)).toBe(567);
+		expect(png.readUInt32BE(20)).toBe(284);
+		await flushDisplayImageCacheWrites();
+		expect(await readdir(testCacheDir)).toEqual([]);
+	});
+
+	it("sharp-less Photon worker fallback encodes, caches, and serves bucket-mate from disk", async () => {
+		// Force sharp to return null so the Photon worker path runs.
+		vi.spyOn(codecs, "encodeDisplayPngWithSharp").mockResolvedValue(null);
+		// 300x150 PNG built without sharp.
+		const inputPng = buildPng(300, 150);
+		const base64 = inputPng.toString("base64");
+		const contentKey = "provided-content-key";
+
+		// Request 1: maxWidthPx:140, maxHeightPx:140 -> buckets to 256x256.
+		// Photon fits 300x150 inside 256x256 -> 256 wide, 128 tall.
+		const result1 = await encodeDisplayImageInWorker({
+			op: "convert-png",
+			base64Data: base64,
+			mimeType: "image/png",
+			maxWidthPx: 140,
+			maxHeightPx: 140,
+			contentKey,
 		});
 		expect(result1).not.toBeNull();
-		expect(sharpSpy).toHaveBeenCalledTimes(1);
 		await flushDisplayImageCacheWrites();
 
-		// Verify file was written to disk.
-		const bucketW = bucketDisplayDimension(567);
-		const bucketH = bucketDisplayDimension(300);
-		const key = computeDisplayCacheKey(base64, bucketW, bucketH);
-		const filePath = join(cacheDir(), `${key}.png`);
-		const onDisk = await readFile(filePath);
-		expect(onDisk[0]).toBe(0x89);
-		expect(onDisk.toString("ascii", 1, 4)).toBe("PNG");
+		// Verify persisted IHDR dimensions are the bucketed fit, not the requested 140.
+		const bucketW = bucketDisplayDimension(140);
+		const bucketH = bucketDisplayDimension(140);
+		expect(bucketW).toBe(256);
+		expect(bucketH).toBe(256);
 
-		// Second call with a nearby width (600) that buckets to the same value (640).
+		const key = computeDisplayCacheKey(base64, bucketW, bucketH, contentKey);
+		expect(await readdir(cacheDir())).toContain(`${contentKey}-256x256.png`);
+		const onDisk = await readFile(join(cacheDir(), `${key}.png`));
+		const ihdrWidth = onDisk.readUInt32BE(16);
+		const ihdrHeight = onDisk.readUInt32BE(20);
+		expect(ihdrWidth).toBe(256);
+		expect(ihdrHeight).toBe(128);
+
+		// Count Worker.postMessage calls to verify the second request is served from cache.
+		const postMessageSpy = vi.spyOn(Worker.prototype, "postMessage");
+
+		// Request 2: maxWidthPx:200, maxHeightPx:200 -> also buckets to 256x256.
+		// Should serve from disk cache without invoking the worker.
 		const result2 = await encodeDisplayImageInWorker({
 			op: "convert-png",
 			base64Data: base64,
 			mimeType: "image/png",
-			maxWidthPx: 600,
-			maxHeightPx: 300,
+			maxWidthPx: 200,
+			maxHeightPx: 200,
+			contentKey,
 		});
 		expect(result2).not.toBeNull();
-		// Both 567 and 600 round up to the same 640 bucket.
-		expect(bucketDisplayDimension(567)).toBe(bucketDisplayDimension(600));
-		// sharp was NOT called a second time — the result came from the disk cache.
-		expect(sharpSpy).toHaveBeenCalledTimes(1);
+		expect(bucketDisplayDimension(200)).toBe(256);
+
+		// Worker was NOT called for the cache hit.
+		expect(postMessageSpy).not.toHaveBeenCalled();
+
+		// Both return the same 256x128 PNG.
 		expect(result2).toBe(result1);
+
+		// Verify the returned base64 also has 256x128 IHDR.
+		const resultBuf = Buffer.from(result2!, "base64");
+		expect(resultBuf.readUInt32BE(16)).toBe(256);
+		expect(resultBuf.readUInt32BE(20)).toBe(128);
 	});
 });

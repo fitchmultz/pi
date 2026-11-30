@@ -181,7 +181,15 @@ export class Image implements Component {
 							notifyAsyncImageReady();
 							return;
 						}
-						pngEncoding.encode(key, this.imageReady, this.base64Data, this.mimeType, targetMaxW, targetMaxH);
+						pngEncoding.encode(
+							key,
+							this.imageReady,
+							this.base64Data,
+							this.mimeType,
+							targetMaxW,
+							targetMaxH,
+							this.contentKey,
+						);
 					};
 					return this.placeholder(width, size.rows);
 				} else {
@@ -192,6 +200,7 @@ export class Image implements Component {
 						this.mimeType,
 						targetMaxW,
 						targetMaxH,
+						this.contentKey,
 					);
 					if (png === undefined) return this.placeholder(width, size.rows);
 					this.encoded = { key, value: png };
