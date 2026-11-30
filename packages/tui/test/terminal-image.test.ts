@@ -1152,7 +1152,7 @@ describe("Image transcoding", () => {
 		const image = new Image(jpeg, "image/jpeg", { fallbackColor: String }, {}, { widthPx: 20, heightPx: 20 });
 		image.render(20);
 		render(jpeg, "image/jpeg"); // New instance hits the shared cache.
-		for (let i = 0; i < 40; i++) render(`other-${i}`, "image/jpeg"); // Evicts the shared entry.
+		for (let i = 0; i < MAX_ENCODED_IMAGE_ENTRIES + 1; i++) render(`other-${i}`, "image/jpeg"); // Evicts the shared entry.
 		image.invalidate();
 		image.render(20); // Instance keeps its own PNG.
 		assert.strictEqual(calls.filter((data) => data === jpeg).length, 1);
