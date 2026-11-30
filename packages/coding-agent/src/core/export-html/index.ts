@@ -1,11 +1,23 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { gzipSync } from "node:zlib";
 import type { AgentState } from "@earendil-works/pi-agent-core";
-import { existsSync, readFileSync, statSync, writeFileSync } from "fs";
-import { basename, join, resolve } from "path";
 import { APP_NAME, getExportTemplateDir } from "../../config.ts";
 import { getResolvedThemeColors, getThemeExportColors } from "../../modes/interactive/theme/theme.ts";
 import { normalizePath, resolvePath } from "../../utils/paths.ts";
 import type { ToolDefinition } from "../extensions/types.ts";
-import type { SessionEntry } from "../session-manager.ts";
+import {
+	assertNotSameFile,
+	compressExportBytes,
+	type ExportImageAsset,
+	exportSessionToDataFile,
+	fitExportAssetsToMaxSize,
+	isCompressedOrJsonSessionFile,
+	optimizeEntriesImagesLossless,
+	parseExportedSessionFile,
+	parseExportTarget,
+} from "../session-export.ts";
+import type { SessionEntry, SessionHeader } from "../session-manager.ts";
 import { SessionManager } from "../session-manager.ts";
 import type { ToolHtmlRenderer } from "./tool-renderer.ts";
 
@@ -23,6 +35,8 @@ export interface ExportOptions {
 	themeName?: string;
 	/** Optional tool renderer for custom tools */
 	toolRenderer?: ToolHtmlRenderer;
+	/** Optional maximum exported file size in bytes (opt-in progressive image shrink when lossless export exceeds it). */
+	maxSizeBytes?: number;
 }
 
 /** Parse a color string to RGB values. Supports hex (#RRGGBB) and rgb(r,g,b) formats. */
@@ -126,7 +140,7 @@ interface SessionData {
 /**
  * Core HTML generation logic shared by both export functions.
  */
-function generateHtml(sessionData: SessionData, themeName?: string): string {
+function renderHtmlDocument(sessionData: SessionData, assets: readonly ExportImageAsset[], themeName?: string): string {
 	const templateDir = getExportTemplateDir();
 	const template = readFileSync(join(templateDir, "template.html"), "utf-8");
 	const templateCss = readFileSync(join(templateDir, "template.css"), "utf-8");
@@ -143,8 +157,19 @@ function generateHtml(sessionData: SessionData, themeName?: string): string {
 	const containerBg = themeExport.cardBg ?? derivedExportColors.cardBg;
 	const infoBg = themeExport.infoBg ?? derivedExportColors.infoBg;
 
-	// Base64 encode session data to avoid escaping issues
-	const sessionDataBase64 = Buffer.from(JSON.stringify(sessionData)).toString("base64");
+	const jsonBuf = Buffer.from(JSON.stringify(sessionData), "utf8");
+	const plainBase64 = jsonBuf.toString("base64");
+	const gzipBase64 = gzipSync(jsonBuf).toString("base64");
+	const useGzip = gzipBase64.length < plainBase64.length;
+	const sessionDataAttrs = useGzip ? ' data-encoding="gzip"' : "";
+	const sessionDataBase64 = useGzip ? gzipBase64 : plainBase64;
+
+	const imageTable: Record<string, { mimeType: string; data: string }> = {};
+	for (const asset of assets) {
+		imageTable[asset.id] = { mimeType: asset.mimeType, data: asset.data };
+	}
+	// Escape `<` so no malformed MIME string can close the `<script>` tag.
+	const sessionImagesJson = JSON.stringify(imageTable).replace(/</g, "\\u003c");
 
 	// Build the CSS with theme variables injected
 	const css = templateCss
@@ -156,10 +181,31 @@ function generateHtml(sessionData: SessionData, themeName?: string): string {
 	return template
 		.replace("{{CSS}}", css)
 		.replace("{{JS}}", templateJs)
+		.replace("{{SESSION_DATA_ATTRS}}", sessionDataAttrs)
 		.replace("{{SESSION_DATA}}", sessionDataBase64)
+		.replace("{{SESSION_IMAGES}}", sessionImagesJson)
 		.replace("{{MARKED_JS}}", markedJs)
 		.replace("{{MARKED_CJK_FRIENDLY_JS}}", markedCjkFriendlyJs)
 		.replace("{{HIGHLIGHT_JS}}", hljsJs);
+}
+
+async function buildHtmlExportBytes(
+	sessionData: SessionData,
+	outputPath: string,
+	options: ExportOptions,
+): Promise<Buffer> {
+	const target = parseExportTarget(outputPath);
+	const optimized = await optimizeEntriesImagesLossless(sessionData.entries);
+	const renderBytes = (): Buffer => {
+		const refEntries = optimized.toRefEntries();
+		const html = renderHtmlDocument({ ...sessionData, entries: refEntries }, optimized.assets, options.themeName);
+		return compressExportBytes(Buffer.from(html, "utf8"), target.compression);
+	};
+
+	if (options.maxSizeBytes !== undefined) {
+		return fitExportAssetsToMaxSize(optimized.assets, options.maxSizeBytes, renderBytes);
+	}
+	return renderBytes();
 }
 
 /** Tools rendered directly by the HTML template (not pre-rendered via TUI→ANSI→HTML pipeline) */
@@ -232,14 +278,6 @@ function preRenderCustomTools(
 	return renderedTools;
 }
 
-function assertNotSessionJournal(inputPath: string, outputPath: string): void {
-	const input = statSync(inputPath);
-	const output = statSync(outputPath, { throwIfNoEntry: false });
-	if (resolve(inputPath) === resolve(outputPath) || (output && input.dev === output.dev && input.ino === output.ino)) {
-		throw new Error("Cannot export HTML over the session journal");
-	}
-}
-
 /**
  * Export session to HTML using SessionManager and AgentState.
  * Used by TUI's /export command.
@@ -280,21 +318,23 @@ export async function exportSessionToHtml(
 		renderedTools,
 	};
 
-	const html = generateHtml(sessionData, opts.themeName);
-
 	let outputPath = opts.outputPath ? normalizePath(opts.outputPath) : undefined;
 	if (!outputPath) {
 		const sessionBasename = basename(sessionFile, ".jsonl");
 		outputPath = `${APP_NAME}-session-${sessionBasename}.html`;
 	}
 
-	assertNotSessionJournal(sessionFile, outputPath);
-	writeFileSync(outputPath, html, "utf8");
+	assertNotSameFile(sessionFile, outputPath, "HTML");
+	const bytes = await buildHtmlExportBytes(sessionData, outputPath, opts);
+	const dir = dirname(outputPath);
+	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+	writeFileSync(outputPath, bytes);
 	return outputPath;
 }
 
 /**
- * Export session file to HTML (standalone, without AgentState).
+ * Export session file to HTML, JSON, or JSONL (optionally `.gz` / `.zst` compressed,
+ * standalone without AgentState).
  * Used by CLI for exporting arbitrary session files.
  */
 export async function exportFromFile(inputPath: string, options?: ExportOptions | string): Promise<string> {
@@ -305,7 +345,29 @@ export async function exportFromFile(inputPath: string, options?: ExportOptions 
 		throw new Error(`File not found: ${resolvedInputPath}`);
 	}
 
-	const sm = SessionManager.open(resolvedInputPath);
+	let sm: SessionManager;
+	if (isCompressedOrJsonSessionFile(resolvedInputPath)) {
+		const parsed = parseExportedSessionFile(resolvedInputPath);
+		const header = parsed.find((entry): entry is SessionHeader => entry.type === "session");
+		if (!header) {
+			throw new Error(`Invalid or empty session file: ${resolvedInputPath}`);
+		}
+		sm = SessionManager.inMemory(header.cwd || process.cwd(), undefined, parsed);
+	} else {
+		sm = SessionManager.open(resolvedInputPath);
+	}
+
+	let outputPath = opts.outputPath ? normalizePath(opts.outputPath) : undefined;
+	if (!outputPath) {
+		const inputBasename = basename(parseExportTarget(resolvedInputPath).basePath);
+		outputPath = `${APP_NAME}-session-${inputBasename}.html`;
+	}
+
+	const target = parseExportTarget(outputPath);
+	if (target.format === "json" || target.format === "jsonl") {
+		assertNotSameFile(resolvedInputPath, outputPath, target.format === "json" ? "JSON" : "JSONL");
+		return exportSessionToDataFile(sm, outputPath, { maxSizeBytes: opts.maxSizeBytes });
+	}
 
 	const sessionData: SessionData = {
 		header: sm.getHeader(),
@@ -315,15 +377,10 @@ export async function exportFromFile(inputPath: string, options?: ExportOptions 
 		tools: undefined,
 	};
 
-	const html = generateHtml(sessionData, opts.themeName);
-
-	let outputPath = opts.outputPath ? normalizePath(opts.outputPath) : undefined;
-	if (!outputPath) {
-		const inputBasename = basename(resolvedInputPath, ".jsonl");
-		outputPath = `${APP_NAME}-session-${inputBasename}.html`;
-	}
-
-	assertNotSessionJournal(resolvedInputPath, outputPath);
-	writeFileSync(outputPath, html, "utf8");
+	assertNotSameFile(resolvedInputPath, outputPath, "HTML");
+	const bytes = await buildHtmlExportBytes(sessionData, outputPath, opts);
+	const dir = dirname(outputPath);
+	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+	writeFileSync(outputPath, bytes);
 	return outputPath;
 }

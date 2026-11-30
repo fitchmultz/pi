@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import type { Message } from "@earendil-works/pi-ai";
 import type { AutocompleteProvider, Container } from "@earendil-works/pi-tui";
 import { onTestFinished } from "vitest";
@@ -101,9 +102,13 @@ export async function exportSessionToolCards(
 	for (const message of messages) sessionManager.appendMessage(message);
 
 	const html = readFileSync(await harness.session.exportToHtml(join(dir, "export.html")), "utf8");
-	const data = /<script id="session-data" type="application\/json">([^<]*)<\/script>/.exec(html)?.[1] ?? "";
+	const match = /<script id="session-data" type="application\/json"( data-encoding="gzip")?>([^<]*)<\/script>/.exec(
+		html,
+	);
+	const rawPayload = Buffer.from(match?.[2] ?? "", "base64");
+	const jsonText = match?.[1] ? gunzipSync(rawPayload).toString("utf8") : rawPayload.toString("utf8");
 	const rendered: Record<string, { callHtml?: string; resultHtmlCollapsed?: string; resultHtmlExpanded?: string }> =
-		JSON.parse(Buffer.from(data, "base64").toString("utf8")).renderedTools ?? {};
+		JSON.parse(jsonText).renderedTools ?? {};
 	return Object.fromEntries(
 		Object.entries(rendered).map(([id, card]) => [
 			id,

@@ -41,6 +41,7 @@ export interface Args {
 	noMcp?: boolean;
 	print?: boolean;
 	export?: string;
+	maxSize?: string;
 	noSkills?: boolean;
 	skills?: string[];
 	promptTemplates?: string[];
@@ -237,6 +238,21 @@ export function parseArgs(args: string[], onOption?: (option: string, tokens: st
 			}
 		} else if (arg === "--export" && i + 1 < args.length) {
 			result.export = args[++i];
+		} else if (arg === "--max-size") {
+			const value = args[i + 1];
+			if (value === undefined || value.startsWith("-")) {
+				result.diagnostics.push({ type: "error", message: "--max-size requires a size value (e.g. 10MB)" });
+			} else {
+				result.maxSize = value;
+				i++;
+			}
+		} else if (arg.startsWith("--max-size=")) {
+			const value = arg.slice("--max-size=".length);
+			if (!value) {
+				result.diagnostics.push({ type: "error", message: "--max-size requires a size value (e.g. 10MB)" });
+			} else {
+				result.maxSize = value;
+			}
 		} else if ((arg === "--extension" || arg === "-e") && i + 1 < args.length) {
 			result.extensions = result.extensions ?? [];
 			result.extensions.push(args[++i]);
@@ -328,6 +344,10 @@ export function parseArgs(args: string[], onOption?: (option: string, tokens: st
 		}
 	}
 
+	if (result.maxSize !== undefined && !result.export) {
+		result.diagnostics.push({ type: "error", message: "--max-size can only be used with --export" });
+	}
+
 	return result;
 }
 
@@ -398,7 +418,8 @@ ${chalk.bold("Options:")}
   --use-theme <name[/name]>      Set the initial interactive theme for this run
   --no-themes                    Disable theme discovery and loading
   --no-context-files, -nc        Disable AGENTS.md and CLAUDE.md discovery and loading
-  --export <file> [output]       Export session file to HTML and exit
+  --export <file> [output]       Export session file (.html default, .json, .jsonl; optional .gz/.zst) and exit
+  --max-size <size>              With --export, shrink largest images if lossless export exceeds <size> (e.g. 10MB)
   --list-models [search]         List available models (with optional fuzzy search)
   --verbose                      Force verbose startup (overrides quietStartup setting)
   --tui-mode <mode>              TUI mode: fullscreen (default) or regular
@@ -476,9 +497,11 @@ ${chalk.bold("Examples:")}
   # Disable one tool while keeping the rest available
   ${APP_NAME} --exclude-tools ask_question
 
-  # Export a session file to HTML
+  # Export a session file to HTML, JSON, or compressed archive
   ${APP_NAME} --export ~/${CONFIG_DIR_NAME}/agent/sessions/--path--/session.jsonl
   ${APP_NAME} --export session.jsonl output.html
+  ${APP_NAME} --export session.jsonl output.json.zst
+  ${APP_NAME} --export session.jsonl output.html --max-size 10MB
 
 ${chalk.bold("Environment Variables:")}
   ANTHROPIC_AUTH_TOKEN             - Anthropic bearer auth token

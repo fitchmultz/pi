@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { runInNewContext } from "node:vm";
+import { gunzipSync } from "node:zlib";
 import type { TUI } from "@earendil-works/pi-tui";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { exportFromFile } from "../src/core/export-html/index.ts";
@@ -26,7 +27,14 @@ interface HtmlViewer {
 
 // Runs the exported viewer's real data loading and renderers, stopping before DOM initialization.
 function loadHtmlViewer(html: string): HtmlViewer {
-	const sessionData = html.match(/<script id="session-data" type="application\/json">([^<]+)<\/script>/)?.[1];
+	const match = html.match(
+		/<script id="session-data" type="application\/json"( data-encoding="gzip")?>([^<]+)<\/script>/,
+	);
+	const sessionData = match?.[2]
+		? match[1]
+			? gunzipSync(Buffer.from(match[2], "base64")).toString("base64")
+			: match[2]
+		: undefined;
 	const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)?.[1];
 	if (!sessionData || !script) throw new Error("Missing exported session data or viewer script");
 	return runInNewContext(

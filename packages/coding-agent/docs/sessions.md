@@ -69,7 +69,7 @@ Use `--no-session` for an ephemeral run. An ephemeral session cannot be resumed 
 
 ## Export or share a session
 
-Use `/export` to write the current session as HTML or JSONL. Use `/share` to upload it and get a viewer link. By default, Pi uses a Radius artifact when Radius authentication is configured; otherwise, it uses a private GitHub gist. Set [`sessionShareDestination`](settings.md#sessions-and-context) to `gist` or `radius` to force one destination.
+Use `/export` to write the current session as HTML (default), JSON (`.json`), or JSONL (`.jsonl`), with optional `.gz` or `.zst` compression (for example `/export session.json.zst` or `/export session.html.gz`) and opt-in `--max-size <size>` when fitting an upload cap. HTML exports are lossless by default, deduplicate images into a single-encoded table, and gzip-compress transcript data for offline decompression in the browser. `/import` accepts `.jsonl`, `.json`, and `.gz`/`.zst` compressed session exports. Use `/share` to upload a session and get a viewer link. By default, Pi uses a Radius artifact when Radius authentication is configured; otherwise, it uses a private GitHub gist. Set [`sessionShareDestination`](settings.md#sessions-and-context) to `gist` or `radius` to force one destination.
 
 Review exported or shared sessions first. They can contain prompts, model responses, tool arguments, command output, file contents, and extension messages.
 

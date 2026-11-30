@@ -142,7 +142,7 @@ import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts
 import { clearConfigValueCache } from "./resolve-config-value.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
 import { describeRuntime, RUNTIME_RECORD_ENTRY, type RuntimeRecordData } from "./runtime-record.ts";
-import { exportSessionToJsonl } from "./session-export.ts";
+import { exportSessionToDataFile, exportSessionToJsonl, parseExportTarget } from "./session-export.ts";
 import {
 	type BranchSummaryEntry,
 	type CompactionEntry,
@@ -5790,7 +5790,10 @@ export class AgentSession {
 	 * @param options Optional export presentation settings
 	 * @returns Path to exported file
 	 */
-	async exportToHtml(outputPath?: string, options: { themeName?: string } = {}): Promise<string> {
+	async exportToHtml(
+		outputPath?: string,
+		options: { themeName?: string; maxSizeBytes?: number } = {},
+	): Promise<string> {
 		const themeName = [options.themeName, this.settingsManager.getTheme()].find(
 			(candidate) => candidate !== undefined && getThemeByName(candidate) !== undefined,
 		);
@@ -5807,6 +5810,7 @@ export class AgentSession {
 			outputPath,
 			themeName,
 			toolRenderer,
+			maxSizeBytes: options.maxSizeBytes,
 		});
 	}
 
@@ -5818,6 +5822,23 @@ export class AgentSession {
 	 */
 	exportToJsonl(outputPath?: string): string {
 		return exportSessionToJsonl(this.sessionManager, outputPath);
+	}
+
+	/**
+	 * Export the current session to HTML, JSON, or JSONL (with optional `.gz`/`.zst` compression
+	 * and opt-in `--max-size`) based on the target path extension.
+	 */
+	async exportToFile(
+		outputPath?: string,
+		options: { themeName?: string; maxSizeBytes?: number } = {},
+	): Promise<string> {
+		const target = parseExportTarget(outputPath);
+		if (outputPath && (target.format === "json" || target.format === "jsonl")) {
+			return await exportSessionToDataFile(this.sessionManager, outputPath, {
+				maxSizeBytes: options.maxSizeBytes,
+			});
+		}
+		return await this.exportToHtml(outputPath, options);
 	}
 
 	/**
