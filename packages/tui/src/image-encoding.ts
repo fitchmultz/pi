@@ -30,6 +30,13 @@ export function onAsyncImageReady(listener: () => void): () => void {
 	return () => listeners.delete(listener);
 }
 
+/** Schedule a render notification when a deferred component resolves synchronously from cache. */
+export function notifyAsyncImageReady(): void {
+	queueMicrotask(() => {
+		for (const listener of listeners) listener();
+	});
+}
+
 /** SHA-256 content hash for compact, allocation-free cache keys on repeated renders. */
 export function createImageContentKey(base64Data: string): string {
 	return createHash("sha256").update(base64Data).digest("base64url");

@@ -103,6 +103,8 @@ export interface CachedKittyImage {
 interface KittyUnicodeUpload {
 	build: () => string;
 	cacheEntry: CachedKittyImage;
+	/** Stored so prepareKittyUnicodeUploads can persist visible images that deferred during render. */
+	cache?: KittyImageCacheInput;
 }
 
 interface KittyImageCacheInput {
@@ -222,8 +224,9 @@ export function registerKittyUnicodeImage(
 	decodedBytes: number,
 	tmuxPassthrough: boolean,
 	cache?: KittyImageCacheInput,
+	persistNow = true,
 ): void {
-	const upload = {
+	const upload: KittyUnicodeUpload = {
 		build,
 		cacheEntry: {
 			transmissionBytes: 0,
@@ -231,13 +234,16 @@ export function registerKittyUnicodeImage(
 			deletion: deleteKittyUnicodeImage(imageId, tmuxPassthrough),
 		},
 	};
+	// Store cache input so prepareKittyUnicodeUploads can persist on behalf of
+	// offscreen images that deferred persistence during render.
+	if (cache) upload.cache = cache;
 	const previous = uploads.get(imageId);
 	if (previous) cleanup.unregister(previous); // An older owner may have used the same ID.
 	ownedUploads.set(owner, upload);
 	const ref = new WeakRef(upload);
 	uploads.set(imageId, ref);
 	cleanup.register(upload, imageId, ref);
-	if (cache) void persistKittyImageCache(imageId, cache);
+	if (cache && persistNow) void persistKittyImageCache(imageId, cache);
 }
 
 // Repeated frames usually have the same visible placeholder rows. Match the visible-width cache's bound.
@@ -289,6 +295,9 @@ export function prepareKittyUnicodeUploads(
 				upload.cacheEntry.transmissionBytes = payload.length;
 				sequence += payload;
 			}
+			// Persist .kimg for visible images whose render deferred persistence.
+			// cachedKittyGrids deduplicates cheaply so repeated frames are free.
+			if (upload.cache) void persistKittyImageCache(id, upload.cache);
 			uploaded.delete(id);
 			uploaded.set(id, upload.cacheEntry);
 		}

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
+	activateVisibleScrollComponents,
 	isImageLine,
 	isSixelImageLine,
 	resetCapabilitiesCache,
@@ -372,5 +373,41 @@ describe("inline images in UserMessageComponent and AssistantMessageComponent", 
 		component.setHideThinkingBlock(true);
 		const secondImageLine = component.render(80).find((line) => isImageLine(line));
 		expect(secondImageLine).toBe(firstImageLine);
+	});
+
+	it("defers local file loading with deferFileLoad until activateInViewport({ visible: true })", async () => {
+		const shotPath = join(tempDir, "deferred.png");
+		writeFileSync(shotPath, PNG_1X1_BYTES);
+
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		let loadCount = 0;
+
+		const component = new UserMessageComponent(`Check ${shotPath}`, undefined, 1, [], undefined, undefined, {
+			cwd: tempDir,
+			showImages: true,
+			imageWidthCells: 10,
+			deferFileLoad: true,
+			onImageLoaded: () => {
+				loadCount++;
+			},
+		});
+
+		// Render to establish child layout, then give time for any async operations.
+		component.render(80);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(loadCount).toBe(0);
+		expect(component.render(80).some((line) => isImageLine(line))).toBe(false);
+
+		// Preload buffer activation (visible: false) traverses CHILD_LAYOUT to
+		// MessageImagesContainer but should NOT trigger file loading.
+		activateVisibleScrollComponents(component, 0, 0, 100);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(loadCount).toBe(0);
+
+		// Visible activation triggers the deferred file load through the layout walk.
+		activateVisibleScrollComponents(component, 0, 100);
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(loadCount).toBe(1);
+		expect(component.render(80).some((line) => isImageLine(line))).toBe(true);
 	});
 });

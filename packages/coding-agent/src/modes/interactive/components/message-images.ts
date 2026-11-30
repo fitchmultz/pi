@@ -2,7 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import { extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { Container, getCapabilities, Image, Spacer } from "@earendil-works/pi-tui";
+import { Container, getCapabilities, Image, Spacer, type ViewportActivationOptions } from "@earendil-works/pi-tui";
 import { resolveReadPathAsync } from "../../../core/tools/path-utils.ts";
 import { ensureImageEncoders } from "../../../utils/image-convert.ts";
 import { detectSupportedImageMimeTypeFromFile } from "../../../utils/mime.ts";
@@ -21,6 +21,8 @@ export interface MessageImageDisplayOptions {
 	showImages?: boolean;
 	imageWidthCells?: number;
 	onImageLoaded?: () => void;
+	/** When true, local file loading is deferred until `activateInViewport({ visible: true })`. */
+	deferFileLoad?: boolean;
 }
 
 function hasSupportedImageExtension(candidate: string): boolean {
@@ -165,6 +167,7 @@ export class MessageImagesContainer extends Container {
 	private imageWidthCells: number;
 	private onImageLoaded?: () => void;
 	private fallbackColor: (text: string) => string;
+	private deferFileLoad: boolean;
 
 	private lastText = "";
 	private lastAttached: readonly ImageContent[] = [];
@@ -176,6 +179,10 @@ export class MessageImagesContainer extends Container {
 	private imageSources: Array<{ data: string; mimeType: string; widthCells: number; filename?: string }> = [];
 	private imageComponents: Image[] = [];
 	private loadGeneration = 0;
+	/** Set once the viewport walk has activated this container. */
+	private activatedInViewport = false;
+	/** Stored candidate paths + key for deferred file loading. */
+	private pendingFileLoad?: { candidatePaths: string[]; pathsKey: string };
 
 	constructor(fallbackColor: (text: string) => string, options: MessageImageDisplayOptions = {}) {
 		super();
@@ -184,6 +191,21 @@ export class MessageImagesContainer extends Container {
 		this.showImages = options.showImages ?? false;
 		this.imageWidthCells = options.imageWidthCells ?? 60;
 		this.onImageLoaded = options.onImageLoaded;
+		this.deferFileLoad = options.deferFileLoad ?? false;
+	}
+
+	/** Called by the viewport activation walk. Only visible:true triggers deferred file loading. */
+	activateInViewport(options: ViewportActivationOptions): void {
+		if (this.activatedInViewport) return;
+		// Only load local files when actually visible — never from the preload buffer,
+		// because loading inserts rows and would shift scroll position.
+		if (!options.visible) return;
+		this.activatedInViewport = true;
+		const pending = this.pendingFileLoad;
+		if (pending) {
+			this.pendingFileLoad = undefined;
+			this.startFileLoad(pending.candidatePaths, pending.pathsKey);
+		}
 	}
 
 	hasImages(): boolean {
@@ -261,6 +283,7 @@ export class MessageImagesContainer extends Container {
 		this.lastLoadedPathsKey = pathsKey;
 
 		if (candidatePaths.length === 0) {
+			this.pendingFileLoad = undefined;
 			if (this.loadedFileImages.length > 0) {
 				this.loadedFileImages = [];
 				this.rebuildChildren();
@@ -268,8 +291,19 @@ export class MessageImagesContainer extends Container {
 			return;
 		}
 
-		const generation = ++this.loadGeneration;
+		// When deferring file loads, store the candidate paths and wait for activation.
+		if (this.deferFileLoad && !this.activatedInViewport) {
+			this.pendingFileLoad = { candidatePaths, pathsKey };
+			return;
+		}
+
+		this.startFileLoad(candidatePaths, pathsKey);
+	}
+
+	private startFileLoad(candidatePaths: string[], _pathsKey: string): void {
 		const cwd = this.cwd;
+		if (!cwd) return;
+		const generation = ++this.loadGeneration;
 		void Promise.all(candidatePaths.map((candidate) => loadLocalImage(candidate, cwd))).then((results) => {
 			if (generation !== this.loadGeneration || !this.showImages || getCapabilities().images === null) {
 				return;

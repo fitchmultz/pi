@@ -3,6 +3,14 @@
  */
 
 import { performance } from "node:perf_hooks";
+import {
+	CHILD_LAYOUT,
+	type ChildLayoutNode,
+	hasChildLayout,
+	isDeferredScrollLayout,
+	isViewportActivatable,
+	withoutDeferredScrollLayout,
+} from "./image-visibility.ts";
 import { isKeyRelease, matchesKey } from "./keys.ts";
 import { stripSelectionMetadata } from "./selection-markers.ts";
 import type { Terminal } from "./terminal.ts";
@@ -396,7 +404,16 @@ export function renderChildLines(
 	width: number,
 	previous: ChildLines | undefined,
 ): ChildLines {
-	const parts = children.map((child) => child.render(width));
+	const deferred = isDeferredScrollLayout();
+	const parts = children.map((child) => {
+		// Inside a deferred scroll layout, opaque children (neither CHILD_LAYOUT nor
+		// ViewportActivatable) must render outside the deferred context so their nested
+		// Image components encode eagerly and are never stuck waiting for activation.
+		if (deferred && !hasChildLayout(child) && !isViewportActivatable(child)) {
+			return withoutDeferredScrollLayout(() => child.render(width));
+		}
+		return child.render(width);
+	});
 	if (
 		previous?.width === width &&
 		previous.children.length === children.length &&
@@ -471,6 +488,15 @@ export class Container implements Component {
 	render(width: number): readonly string[] {
 		this.childLines = renderChildLines(this.children, width, this.childLines);
 		return this.childLines.lines;
+	}
+
+	[CHILD_LAYOUT](): ChildLayoutNode | undefined {
+		if (!this.childLines) return undefined;
+		return {
+			paddingTop: 0,
+			children: this.childLines.children,
+			heights: this.childLines.parts.map((p) => p.length),
+		};
 	}
 }
 

@@ -4426,6 +4426,7 @@ export class InteractiveMode {
 			showImages: this.settingsManager.getShowImages(),
 			imageWidthCells: this.settingsManager.getImageWidthCells(),
 			onImageLoaded: () => this.ui.requestRender(),
+			deferFileLoad: this.renderer instanceof TuiAltScreen,
 		};
 	}
 

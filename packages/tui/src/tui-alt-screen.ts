@@ -8,6 +8,7 @@ import {
 } from "./alt-screen-search.ts";
 import { AltScreenFlashContainer } from "./components/alt-screen-flash.ts";
 import { ScrollView } from "./components/scroll-view.ts";
+import { activateVisibleScrollComponents, CHILD_LAYOUT, type ChildLayoutComponent } from "./image-visibility.ts";
 import { getKeybindings } from "./keybindings.ts";
 import { isKeyRelease } from "./keys.ts";
 import { type CachedKittyImage, prepareKittyUnicodeUploads } from "./kitty-unicode.ts";
@@ -16,6 +17,7 @@ import {
 	getScrollbarGeometry,
 	getScrollViewBox,
 	getScrollViewsAt,
+	type LayoutBox,
 	type LayoutFrame,
 	renderLayoutFrame,
 	type ScrollbarGeometry,
@@ -315,7 +317,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private previousScreenHeight = 0;
 	private layoutRoot: Component | undefined;
 	private currentLayout: LayoutFrame | undefined;
-	private readonly implicitDocument: Component;
+	private readonly implicitDocument: ChildLayoutComponent;
 	private readonly implicitScrollView: ScrollView;
 	private readonly flashes: AltScreenFlashContainer;
 	private altScreenActive = false;
@@ -369,6 +371,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			invalidate: () => {
 				for (const child of this.children) child.invalidate();
 			},
+			// Expose the Container's child layout so the scroll-view deferred-layout
+			// gate recognises it and Image components can defer their encoding.
+			[CHILD_LAYOUT]: () => super[CHILD_LAYOUT](),
 		};
 		this.implicitScrollView = new ScrollView(this.implicitDocument, { follow: "end", primary: true });
 		this.flashes = new AltScreenFlashContainer(() => this.requestRender());
@@ -2020,6 +2025,25 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		renderForSelectionReader(() => this.renderFrame());
 	}
 
+	/** Walk every scroll-view box in `layout` and activate images in the visible + preload ranges. */
+	private activateScrollViewImages(layout: LayoutFrame): void {
+		const visit = (box: LayoutBox): void => {
+			if (box.scrollView) {
+				// The scroll view's child is the content component.
+				const childBox = box.children[0];
+				if (childBox) {
+					activateVisibleScrollComponents(
+						childBox.component,
+						box.scrollView.scrollTop,
+						box.scrollView.viewportHeight,
+					);
+				}
+			}
+			for (const child of box.children) visit(child);
+		};
+		visit(layout.root);
+	}
+
 	private renderFrame(): void {
 		if (this.stopped || !this.altScreenActive) return;
 		const width = Math.max(1, this.terminal.columns);
@@ -2032,6 +2056,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (this.refreshSearch(nextLayout)) {
 			nextLayout = renderLayoutFrame(root, width, height, requestViewRender, nextLayout.renderCache);
 		}
+		// Activate visible images that deferred their encoding/persistence during the
+		// deferred-scroll-layout pass. Walk every scroll view in the layout tree.
+		this.activateScrollViewImages(nextLayout);
 		// Resolve fake cursors before highlighting and compositing, which only track SGR codes
 		let screen = this.resolveFakeCursors(nextLayout.lines.map((line) => line.replace(OSC133_ZONE_PREFIX, "")));
 		screen = this.applySearchHighlights(screen, nextLayout);

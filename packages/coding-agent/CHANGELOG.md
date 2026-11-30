@@ -52,6 +52,7 @@
 
 ### Changed
 
+- `MessageImagesContainer` now accepts `deferFileLoad` to defer local image file reads until `activateInViewport({ visible: true })`. In fullscreen mode, offscreen messages never read files from disk; loading starts only when the viewport activation walk marks the container as visible.
 - Ingested static 8-bit PNG images >= 1 KiB (from `read`, tool results, `@file`, clipboard, and drag-and-drop attachments) are now losslessly encoded as `image/webp` via optional `sharp` whenever strictly smaller—independent of `images.autoResize`, preserving pixel fidelity and transparency, and falling back cleanly when `sharp` is unavailable. `ModelRuntime` transparently transcodes `image/webp` back to lossless `image/png` for PNG/JPEG-only System One `assets` classifiers (such as `typesafe/jev-latest` and Workers AI `typesafe/jev`) and local `llama.cpp` models.
 - Interactive Kitty PNG conversion and Sixel encoding share a background worker across concurrent requests and terminate it once the burst drains to release Photon's WASM memory.
 - Display PNG conversion and Sixel decode/resize now try native `sharp` first (on its libvips threadpool, no Worker spawn/teardown or multi-MB `postMessage` clone), falling back to Photon when `sharp` is unavailable or cannot decode the input.
