@@ -602,8 +602,8 @@ export interface ToolRenderContext<TState = any, TArgs = any> extends Keybinding
  * - `deferred`: like `codemode`, but codemode tools do not list it; tool search can find it.
  * - `hidden`: registered but unreachable. Activating it has no effect.
  *
- * `direct` and `model-only` tools are activated when they are registered; the others are not.
- * The active tool set (`getActiveTools`/`setActiveTools`) is the set declared to the model.
+ * `direct` and `model-only` tools that allow model callers are activated by default. The active tool set
+ * (`getActiveTools`/`setActiveTools`) contains the tools selected for model declarations.
  */
 export type ToolExposure = "direct" | "model-only" | "codemode" | "deferred" | "hidden";
 
@@ -700,6 +700,14 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	 */
 	exposure?: ToolExposure;
 
+	/**
+	 * Who may call this tool. Omit to follow `exposure` and the active set, or specify `"model"`,
+	 * `"tools"` (through `ctx.executeTool()`), both, or neither (`[]`). An explicit `"tools"` caller
+	 * does not need the tool to be active. `hidden` still blocks both callers, and `model-only`
+	 * still blocks other tools.
+	 */
+	callers?: readonly ("model" | "tools")[];
+
 	/** Group the tool belongs to, for example its MCP server. */
 	namespace?: ToolNamespace;
 
@@ -717,8 +725,9 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 
 	/**
 	 * Whether registering the tool activates it. Default: `true` for `direct` and `model-only` tools;
-	 * other exposures are never activated on registration. A tool with `defaultActive: false` is
-	 * activated by naming it in `--tools` or the `defaultTools` setting, or with `setActiveTools()`.
+	 * other exposures are never activated on registration. Only tools that allow model callers can
+	 * be activated. A tool with `defaultActive: false` can be activated by naming it in `--tools`
+	 * or the `defaultTools` setting, or with `setActiveTools()`.
 	 * A `-name` entry there keeps a tool inactive that registering would activate.
 	 */
 	defaultActive?: boolean;
@@ -2282,10 +2291,10 @@ export type GetSessionNameHandler = () => string | undefined;
 
 export type GetActiveToolsHandler = () => string[];
 
-/** Tool info with name, description, parameter schema, prompt guidelines, and source metadata. */
+/** Tool metadata, including its effective exposure and any explicit callers. */
 export type ToolInfo = Pick<
 	ToolDefinition,
-	"name" | "description" | "parameters" | "promptGuidelines" | "reachesTools"
+	"name" | "description" | "parameters" | "promptGuidelines" | "reachesTools" | "callers"
 > & {
 	exposure: ToolExposure;
 	namespace?: ToolNamespace;

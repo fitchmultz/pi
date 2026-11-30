@@ -648,7 +648,9 @@ export class AgentSession {
 	private _backgroundDeliveryRequested = false;
 	/** Blocks delivery during synchronous disposal callbacks, before every run has been aborted. */
 	private _disposed = false;
-	/** Declared tools whose declarations requests leave out, from `prepareLoadout` hooks. */
+	/** Registered tools whose caller policy excludes model declarations. */
+	private _modelExcludedDeclarations: readonly string[] = [];
+	/** Declarations to remove from requests, including those hidden by `prepareLoadout`. */
 	private _hiddenDeclarations: ReadonlySet<string> = new Set();
 	private _toolDefinitions: Map<string, ToolDefinitionEntry> = new Map();
 	private _toolPromptSnippets: Map<string, string> = new Map();
@@ -2274,7 +2276,8 @@ export class AgentSession {
 
 	/**
 	 * Get the names of currently active tools, which are the tools declared to the model.
-	 * Tools with `codemode` or `deferred` exposure are callable from other tools without being active.
+	 * Tools with `codemode` or `deferred` exposure or an explicit `"tools"` caller can be callable
+	 * without being active.
 	 */
 	getActiveToolNames(): string[] {
 		return this.agent.state.tools.map((t) => t.name);
@@ -2295,6 +2298,7 @@ export class AgentSession {
 			parameters: definition.parameters,
 			promptGuidelines: definition.promptGuidelines,
 			exposure: this._getToolExposure(definition.name),
+			...(definition.callers ? { callers: [...definition.callers] } : {}),
 			...(definition.namespace ? { namespace: definition.namespace } : {}),
 			...(definition.annotations ? { annotations: { ...definition.annotations } } : {}),
 			...(definition.reachesTools ? { reachesTools: definition.reachesTools } : {}),
@@ -2308,7 +2312,7 @@ export class AgentSession {
 
 	/**
 	 * Set active tools by name.
-	 * Only tools in the registry can be enabled. Unknown and hidden tool names are ignored.
+	 * Only registered tools that allow the model to call them can be enabled.
 	 * Also rebuilds the system prompt to reflect the new tool set.
 	 * Changes take effect on the next agent turn.
 	 */
@@ -2365,6 +2369,7 @@ export class AgentSession {
 	 * also applies to tools restored from the transcript, activated by a reload or set by extensions.
 	 */
 	private _isActivatable(name: string): boolean {
+		if (!this._supportsModelCaller(name)) return false;
 		if (!this._allowedTools || this._allowedTools(name) || !isMcpToolName(name)) return true;
 		const exposure = this._getToolExposure(name);
 		return (exposure === "codemode" || exposure === "deferred") && this._toolRegistry.has("tool_search");
@@ -2379,20 +2384,25 @@ export class AgentSession {
 		return registered === "hidden" ? registered : (this.settingsManager.getToolExposure(name) ?? registered);
 	}
 
-	/**
-	 * Tools callable through `ctx.executeTool()`: the active `direct` tools and every registered
-	 * `codemode` or `deferred` tool.
-	 */
+	private _supportsModelCaller(name: string): boolean {
+		const callers = this._toolDefinitions.get(name)?.definition.callers;
+		return callers === undefined || callers.includes("model");
+	}
+
+	/** Tools callable through `ctx.executeTool()`, subject to caller and exposure policy. */
 	private _getCallableTools(active: ReadonlySet<string> = new Set(this.getActiveToolNames())): AgentTool[] {
 		return [...this._toolRegistry.values()].filter((tool) => {
+			const callers = this._toolDefinitions.get(tool.name)?.definition.callers;
+			if (callers !== undefined && !callers.includes("tools")) return false;
 			const exposure = this._getToolExposure(tool.name);
-			return exposure === "codemode" || exposure === "deferred" || (exposure === "direct" && active.has(tool.name));
+			if (exposure === "hidden" || exposure === "model-only") return false;
+			return callers !== undefined || exposure === "codemode" || exposure === "deferred" || active.has(tool.name);
 		});
 	}
 
 	/**
 	 * Set the agent's tools for the given active tool names and return them. The active tools are
-	 * the registered, non-hidden ones; they are declared to the model. Active tools with a
+	 * the registered, non-hidden ones the model may call. Active tools with a
 	 * `prepareLoadout` hook can change the declared descriptions and hide declarations from
 	 * requests (see {@link _installHiddenDeclarationsProjection}).
 	 *
@@ -2410,7 +2420,7 @@ export class AgentSession {
 			const entry = this._toolDefinitions.get(tool.name);
 			return entry?.definition.prepareLoadout ? [entry] : [];
 		});
-		const hidden = new Set<string>();
+		const hidden = new Set(this._modelExcludedDeclarations);
 		let declared = tools;
 		if (hooks.length > 0) {
 			const loadout: ToolLoadout = {
@@ -2596,9 +2606,8 @@ export class AgentSession {
 	 * `context` extension handlers.
 	 */
 	/**
-	 * Remove the declarations that `prepareLoadout` hooks hide from every request. The whole
-	 * transcript is filtered with the current set, so the projected declarations stay consistent
-	 * across requests and only change when the loadout does.
+	 * Remove declarations hidden by caller policy or `prepareLoadout` from every request,
+	 * including declarations recorded before the tool was hidden. The transcript stays intact.
 	 */
 	private _installHiddenDeclarationsProjection(): void {
 		const previousTransformContext = this.agent.transformContext;
@@ -4954,6 +4963,9 @@ export class AgentSession {
 			});
 		}
 		this._toolDefinitions = definitionRegistry;
+		this._modelExcludedDeclarations = [...definitionRegistry.keys()].filter(
+			(name) => !this._supportsModelCaller(name),
+		);
 		this._toolPromptSnippets = new Map(
 			Array.from(definitionRegistry.values())
 				.map(({ definition }) => {
@@ -5023,6 +5035,7 @@ export class AgentSession {
 
 	/** Whether activating the tool declares it to the model. */
 	private _isDeclarable(name: string): boolean {
+		if (!this._supportsModelCaller(name)) return false;
 		const exposure = this._getToolExposure(name);
 		return exposure === "direct" || exposure === "model-only";
 	}
@@ -5127,7 +5140,9 @@ export class AgentSession {
 		// Whether a new session declares the tool unasked. Built-in tools follow `defaultTools`.
 		const isDeclaredByDefault = (name: string) =>
 			this._baseToolDefinitions.has(name)
-				? getDefaultTools().includes(name) && this._getToolExposure(name) !== "hidden"
+				? getDefaultTools().includes(name) &&
+					this._supportsModelCaller(name) &&
+					this._getToolExposure(name) !== "hidden"
 				: this._isActivatedOnRegistration(name);
 		const previouslyUndeclared = [...this._toolRegistry.keys()].filter((name) => !isDeclaredByDefault(name));
 		await this.settingsManager.reload();

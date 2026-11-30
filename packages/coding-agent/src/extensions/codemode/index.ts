@@ -37,6 +37,7 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 			...createCodemodeToolDefinition({
 				appendEntry: (customType, data) => pi.appendEntry(customType, data),
 				models: options.models ?? true,
+				getSessionTools: () => ({ all: pi.getAllTools(), active: pi.getActiveTools() }),
 				getToolNamespace: (name) => pi.getAllTools().find((tool) => tool.name === name)?.namespace,
 				getToolGuidelines: () =>
 					new Map(pi.getAllTools().map((tool) => [tool.name, tool.promptGuidelines ?? []] as const)),

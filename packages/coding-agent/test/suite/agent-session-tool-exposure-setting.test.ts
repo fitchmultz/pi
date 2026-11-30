@@ -278,6 +278,19 @@ describe("toolExposure setting", () => {
 			const harness = await resume(recordedSession(["read"]));
 			expect(harness.session.getActiveToolNames()).toEqual(["read"]);
 		});
+
+		it("does not restore a model declaration when the tool now has only tools callers", async () => {
+			const harness = await setup({
+				sessionManager: recordedSession(["read", "lookup_weather"]),
+				extensionFactories: [(pi) => pi.registerTool(weatherTool({ callers: ["tools"] }))],
+			});
+			expect(harness.session.getActiveToolNames()).toEqual(["read"]);
+			expect(harness.session.getCallableToolNames()).toContain("lookup_weather");
+			const requests: RequestRecord[] = [];
+			harness.setResponses([recording(requests, fauxAssistantMessage("done"))]);
+			await harness.session.prompt("go");
+			expect(requests[0]?.tools).toEqual(["read"]);
+		});
 	});
 
 	describe("unreachable tools", () => {
@@ -297,6 +310,22 @@ describe("toolExposure setting", () => {
 				notifications,
 			);
 			expect(notifications).toEqual([]);
+		});
+
+		it.each([
+			{ active: "codemode", caller: "model", missing: "tool_search" },
+			{ active: "tool_search", caller: "tools", missing: "codemode" },
+		] as const)("warns when deferred callers need $missing and only $active is active", async (test) => {
+			const notifications: string[] = [];
+			await setup(
+				{
+					settings,
+					initialActiveToolNames: [test.active],
+					extensionFactories: [(pi) => pi.registerTool(weatherTool({ callers: [test.caller] })), ...discovery],
+				},
+				notifications,
+			);
+			expect(notifications).toEqual([expect.stringContaining(`lookup_weather requires ${test.missing}`)]);
 		});
 
 		/** Starts a session and returns its extension API, to register tools after `session_start`. */

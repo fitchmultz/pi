@@ -188,7 +188,7 @@ const CodemodeSettingsSchema = Type.Object({
 	mode: Type.Optional(
 		codemodeMode({
 			description:
-				'How codemode presents tools. "on" keeps direct tools declared and annotates tools callable from scripts; codemode lists only tools without direct exposure. "only" lists every script-callable tool in codemode and does not declare active direct tools.',
+				'How codemode presents tools. "on" annotates declared tools that scripts can call and omits declared direct tools from the codemode list. "only" lists callable direct tools in codemode instead of declaring them to the model. Deferred tools are not listed in either mode.',
 			default: SETTINGS_DEFAULTS.codemode.mode,
 		}),
 	),
@@ -394,7 +394,7 @@ export const SettingsSchema = Type.Object(
 		toolExposure: Type.Optional(
 			Type.Record(Type.String(), ToolExposureSchema, {
 				description:
-					"Exposure of registered tools, replacing the exposure each tool registered with. Keys are tool names or patterns where * matches any characters; an exact name wins over patterns, and among patterns the first match wins.",
+					"Exposure of registered tools, replacing the exposure each tool registered with without overriding its callers. Keys are tool names or patterns where * matches any characters; an exact name wins over patterns, and among patterns the first match wins.",
 			}),
 		),
 		skillExposure: Type.Optional(

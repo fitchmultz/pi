@@ -63,9 +63,9 @@ Calls a script makes share one nested-call queue with other scripts. A tool that
 
 ## Call tools
 
-Every callable tool is a method of `tools`, named by its identifier: characters that are not valid in a JavaScript identifier become `_`, so the MCP tool `mcp__dev-radius__search` is `tools.mcp__dev_radius__search`. Each method takes one object with the tool's arguments. Tools with `model-only` or `hidden` exposure are excluded.
+Every callable tool is a method of `tools`, named by its identifier: characters that are not valid in a JavaScript identifier become `_`, so the MCP tool `mcp__dev-radius__search` is `tools.mcp__dev_radius__search`. Each method takes one object with the tool's arguments. A tool with an explicit [`callers`](extensions.md#tool-exposure) list must include `"tools"` to be callable. Tools with `model-only` or `hidden` exposure are always excluded. Without a caller list, scripts can call active `direct` tools and registered `codemode` or `deferred` tools.
 
-`await tools.tool_search({ query, limit?, namespace? })` is an alias for `await searchTools(query, { limit, namespace })`. Both return ranked `{ name, description }` matches for tools the script can call. Neither loads tools into the model's next request. The standalone `tool_search` tool loads deferred matches for direct calls except when `codemode` is active on a model without cache-preserving mid-conversation tool additions (such as Gemini 4 or Bedrock), where it returns inline `codemode` declarations instead so top-level tool declarations stay cached.
+`await searchTools(query, { limit, namespace })` returns ranked `{ name, description }` matches for tools the script can call. It does not load tools into the model's next request. Unless a callable tool is named `tool_search`, `await tools.tool_search({ query, limit?, namespace? })` is an alias for that lookup. See [Tool search](cli.md#tool-search) for what the standalone `tool_search` tool does.
 
 What other calls resolve to depends on the tool:
 
@@ -75,6 +75,8 @@ What other calls resolve to depends on the tool:
 - Other tools, such as `edit` and `write`, resolve to their text output.
 
 A call that fails without a structured value, is blocked, or gets invalid arguments rejects with an `Error` that carries the tool's error text. A `bash` timeout rejects rather than returning an `exit_code`. An uncaught rejection ends the script: the calls after it do not run. Use `show()` or `Promise.allSettled()` to keep the results of the calls that succeed.
+
+If a script tries to call a known model-only tool or an inactive direct tool, codemode explains why it cannot call that tool.
 
 ### Show several results
 
@@ -104,7 +106,7 @@ src/retry.ts:12: export function retry(
 
 - The label is the tool's name and the call's arguments as JSON, cut after 200 characters.
 - A failed call prints `FAILED:` and its error text. `show()` does not throw for it, and the other calls are not affected.
-- A string result is printed as it is. An image block is shown with `image()` after its `note`. An MCP result prints its content blocks, after a `FAILED:` line when `isError` is set. Any other object prints as one line of JSON, except that each string field with a line break, such as the `output` of `bash`, follows under its name as it is.
+- A string result is printed as it is unless the call supplies shorter display text, such as the page from `read`. An image block is shown with `image()` after its `note`. An MCP result prints its content blocks, after a `FAILED:` line when `isError` is set. Any other object prints as one line of JSON, except that each string field with a line break, such as the `output` of `bash`, follows under its name as it is.
 - `show()` resolves to the `Promise.allSettled()` results of the calls, so the script can still branch on them: `settled[1].status === "rejected"`.
 
 The calls are already running when `show()` receives them, so they run concurrently. Use it for look-ups. Make calls that must run in order, and calls that change state, one after the other with `await`.
@@ -125,13 +127,13 @@ What `tools.read()` resolves to:
 | A `json` selection | The formatted selection, by the same rules: all of it up to 1 MiB without `limit`. |
 | An image | An image block `{ type: "image", data, mimeType, note }` that `image()` shows. `data` is the base64 image the model would see and `note` the text that goes with it, such as resize hints. |
 
-Where a script prints the whole text of a longer file unchanged, with `text()`, `show()`, `return`, or inside JSON, the model sees the text of a direct `read` instead, when that is shorter: the first 2000 lines or 50KB and the notice with the offsets to continue from. Text the script selects or changes is printed as it is.
+For a longer file, `await show(tools.read({ path }))` prints the same page and continuation notice as a direct `read`. The fulfilled value still holds the full text when the table above says it does. `text(value)` and `return` use the value the script supplies, subject to the script output budget.
 
 Reuse instructions and reference documents whose full text remains in context. After a change or compaction, read the missing material again. Full output remains available for inspection; these practices do not change tool limits or hide errors.
 
 The `codemode` description lists tools with their TypeScript declarations, grouped by namespace (for example one MCP server). Tools with `deferred` exposure, which includes MCP tools with the default `codemode` exposure, are not listed, so the description stays the same while MCP servers connect. Listed declarations share a budget of 3000 estimated tokens (`codemode.inlineBudget` in [settings](settings.md#tools)). Scripts find the other tools with `searchTools()`, `describeTool()`, `describeNamespace()`, or by filtering `ALL_TOOLS`.
 
-While `codemode` is active, `codemode.mode` in [settings](settings.md#tools) decides how the other tools are presented. With `on` (default) declared tools stay declared, and their descriptions say how to call them from scripts. With `only` they are hidden from the model and listed in the `codemode` description instead, so the model calls them through scripts. Tool declarations in the `codemode` description, `describeTool()`, and `ALL_TOOLS` carry the tools' prompt guidelines, since the system prompt rules only cover declared tools.
+While `codemode` is active, `codemode.mode` in [settings](settings.md#tools) decides how callable tools are presented. With `on` (default), declared tools that scripts can call get a note in their description. The `codemode` list omits `direct` tools the model already has. With `only`, callable `direct` tools are listed by `codemode` instead of being declared to the model. Tool declarations in the `codemode` description, `describeTool()`, and `ALL_TOOLS` carry the tools' prompt guidelines, since the system prompt rules only cover declared tools.
 
 ## Store values
 

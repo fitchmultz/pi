@@ -469,11 +469,10 @@ export class ExtensionRunner {
 	/** Registered MCP servers already reported as unhandled. */
 	private readonly reportedMcpServers = new Set<string>();
 	/**
-	 * The `toolExposure` setting while registered tools are checked against it: from `session_start`
-	 * until the unreachable-tools warning was shown or the codemode or tool_search tool was found
-	 * active. Unset, registering a tool costs nothing more.
+	 * Check the startup `toolExposure` setting as tools register, until we warn or the user
+	 * deactivates discovery. Unset, registering a tool costs nothing more.
 	 */
-	private watchedToolExposure: Settings["toolExposure"];
+	private watchedToolExposure?: { setting: NonNullable<Settings["toolExposure"]>; sawDiscovery: boolean };
 	private newSessionHandler: NewSessionHandler = async () => ({ cancelled: false });
 	private forkHandler: ForkHandler = async () => ({ cancelled: false });
 	private navigateTreeHandler: NavigateTreeHandler = async () => ({ cancelled: false });
@@ -901,14 +900,13 @@ export class ExtensionRunner {
 	}
 
 	/**
-	 * Warn when the `toolExposure` setting makes tools reachable only from the codemode or
-	 * tool_search tool and neither is active, as the MCP extension warns for its tools. Call it
-	 * after `session_start`, whose handlers activate those tools. The warning is shown at most once
-	 * per call: now, or when the first such tool registers later. Registrations are checked until
-	 * then, or until one of the two tools is found active.
+	 * Warn when the `toolExposure` setting leaves a tool without an active way to reach it. Call
+	 * this after `session_start`, whose handlers can activate codemode and tool search. Warn at
+	 * most once: now, or when an unreachable tool registers later.
 	 */
 	reportUnreachableTools(): void {
-		this.watchedToolExposure = this.runtime.getSettings().toolExposure;
+		const setting = this.runtime.getSettings().toolExposure;
+		this.watchedToolExposure = setting === undefined ? undefined : { setting, sawDiscovery: false };
 		this.checkUnreachableTools();
 	}
 
@@ -920,21 +918,36 @@ export class ExtensionRunner {
 		// Only a tool of these names that declares `reachesTools` reaches other tools.
 		const reaches = (name: string) =>
 			active.has(name) && tools.some((tool) => tool.name === name && tool.reachesTools !== undefined);
-		if (reaches("codemode") || reaches("tool_search")) {
-			// Turning the tool off later is the user's choice: no warning follows it.
+		const hasCodemode = reaches("codemode");
+		const hasToolSearch = reaches("tool_search");
+		if (hasCodemode || hasToolSearch) {
+			toolExposure.sawDiscovery = true;
+		} else if (toolExposure.sawDiscovery) {
+			// Turning off discovery later is the user's choice.
 			this.watchedToolExposure = undefined;
 			return;
 		}
-		const unreachable = tools.some(
-			(tool) =>
-				(tool.exposure === "codemode" || tool.exposure === "deferred") &&
-				!active.has(tool.name) &&
-				getToolExposureSetting(toolExposure, tool.name) === tool.exposure,
-		);
-		if (!unreachable) return;
+		const unreachable = tools.flatMap((tool) => {
+			if (
+				(tool.exposure !== "codemode" && tool.exposure !== "deferred") ||
+				active.has(tool.name) ||
+				getToolExposureSetting(toolExposure.setting, tool.name) !== tool.exposure
+			) {
+				return [];
+			}
+			const canPromote = tool.callers === undefined || tool.callers.includes("model");
+			const canCallFromTools = tool.callers === undefined || tool.callers.includes("tools");
+			if ((hasCodemode && canCallFromTools) || (hasToolSearch && canPromote)) return [];
+			if (canPromote) return [`${tool.name} requires tool_search`];
+			if (canCallFromTools) return [`${tool.name} requires codemode`];
+			return [`${tool.name} allows no callers`];
+		});
+		if (unreachable.length === 0) return;
 		this.watchedToolExposure = undefined;
 		this.uiContext.notify(
-			"Tools that the toolExposure setting makes codemode or deferred are only reachable from the codemode or tool_search tool, but neither is active; they cannot be called.",
+			hasCodemode || hasToolSearch
+				? `Tools that the toolExposure setting makes codemode or deferred cannot be called: ${unreachable.join("; ")}.`
+				: "Tools that the toolExposure setting makes codemode or deferred are only reachable from the codemode or tool_search tool, but neither is active; they cannot be called.",
 			"warning",
 		);
 	}

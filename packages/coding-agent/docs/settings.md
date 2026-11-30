@@ -54,7 +54,7 @@ See [Choose a Model](models.md) for model selection and thinking controls.
 |---|---|---|---|
 | `defaultTools` | `string[]` | `read`, `bash`, `edit`, `write` | Tools enabled at startup. Plain names replace the defaults; `+name` adds a tool and `-name` removes one. An empty array disables all built-in tools but not extension or SDK tools. |
 | `toolExposure` | object | unset | How the model reaches individual tools, replacing the exposure each tool registered with. See [Tool exposure](#tool-exposure). |
-| `codemode.mode` | `"on"` \| `"only"` | `"on"` | How the `codemode` tool presents tools while it is active. `on`: declared tools get a note on calling them from scripts appended to their description, and `codemode` lists only tools that are not declared. `only`: `codemode` lists every tool scripts can call, and active built-in and extension tools are hidden from the model, so it reaches them through `codemode`. |
+| `codemode.mode` | `"on"` \| `"only"` | `"on"` | How [codemode](codemode.md) lists tools. `on` keeps `direct` tools declared and omits those declarations from its list. `only` lists callable `direct` tools in codemode instead of declaring them to the model. |
 | `codemode.inlineBudget` | number | `3000` | Estimated tokens (characters / 4) the `codemode` tool's description may spend on tool declarations. Tools that do not fit are left out and found with `searchTools()`. `0` lists only namespaces. |
 
 The `builtin:background-command` extension registers `background_command` active by default. Use `"defaultTools": ["-background_command"]` to disable the tool, or `"extensions": ["-builtin:background-command"]` to disable the extension and its completion monitor. A plain `defaultTools` list keeps the tool enabled unless the list also holds `-background_command`. [Background commands](sdk.md#background-commands) use `shellPath` and `shellCommandPrefix` and store artifacts in the session directory.
@@ -81,7 +81,7 @@ CLI tool options override this setting for one invocation. `--tools` with only `
 
 ### Tool exposure
 
-Every tool registers with an [exposure](extensions.md#tool-exposure): how the model reaches it. `toolExposure` replaces it for the tools you name. Use it for a tool that a session rarely needs but must still reach. Turning a `direct` tool off makes it unreachable; with `deferred` it costs no request tokens until it is needed:
+Every tool registers with an [exposure](extensions.md#tool-exposure): how the model reaches it. `toolExposure` replaces it for the tools you name. Use `deferred` for a rarely needed tool that should remain discoverable without being declared in every request:
 
 ```json
 {
@@ -93,26 +93,26 @@ Every tool registers with an [exposure](extensions.md#tool-exposure): how the mo
 }
 ```
 
-Keys are tool names or patterns where `*` matches any characters. An exact name wins over patterns; among patterns, the first match wins. Project entries replace user entries with the same key, and project patterns match before user patterns. A tool without an entry keeps its registered exposure.
+Keys are tool names or patterns where `*` matches any characters. An exact name wins over patterns; among patterns, the first match wins. Project entries replace user entries with the same key, and project patterns match before user patterns. A tool without an entry keeps its registered exposure. These rules do not override the tool's `callers` list.
 
 | Value | Behavior |
 |---|---|
 | `direct` | Declared to the model while active, and callable from [`codemode`](cli.md#tools) scripts while active. |
 | `model-only` | Declared to the model while active, never callable from scripts. |
-| `codemode` | Not declared. Scripts call it, and the `codemode` tool lists it. `tool_search` can discover it (loading it directly, or returning inline `codemode` declarations when `codemode` is active on a model without cache-preserving mid-conversation tool additions). |
-| `deferred` | Not declared. `tool_search` finds and loads it (declaring it with its prompt snippet and guidelines until a compaction or context rollover prunes it when idle; see [Compaction](compaction.md#how-it-works)), except when `codemode` is active on a model without cache-preserving mid-conversation tool additions, where `tool_search` returns inline `codemode` declarations instead without mutating active tools. Scripts call it without loading it. |
+| `codemode` | Not declared by default. Codemode lists it when scripts can call it. [`tool_search`](cli.md#tool-search) can discover it. |
+| `deferred` | Not declared or listed by codemode by default. `tool_search` can discover it. Scripts can call it without loading it if the tool allows script calls. |
 | `hidden` | Unreachable. |
 
 The tool then behaves like a tool that registered with that exposure:
 
 - A `codemode` or `deferred` tool is declared only when a selection names it: `defaultTools` (`"+macuse"` or a plain name), `--tools`, the SDK `tools` option, or an extension's `pi.setActiveTools()`. The default selection names `read`, `bash`, `edit` and `write`, so also remove a built-in default tool from it: `"defaultTools": ["-edit"]`.
 - `--tools` with plain names and `--exclude-tools` still remove the tools they exclude. An MCP tool that no `--tools` entry names or matches is never declared directly, whatever its exposure; only `tool_search`, if listed, can load it, and it loads only tools with `codemode` or `deferred` exposure (see [Tools](cli.md#mcp-tools)). A `--tools` pattern that matches a `codemode` or `deferred` tool keeps it registered without declaring it.
-- A resumed session keeps the tools its journal recorded as declared, also when the setting now defers them.
-- A `-name` entry in `defaultTools` or `--tools` does not make a `codemode` or `deferred` tool unreachable: scripts still call it, and `tool_search` still discovers it (loading it into active tools, or returning inline `codemode` declarations when `codemode` is active on a model without cache-preserving mid-conversation tool additions). Set the tool to `hidden` or use `--exclude-tools` for that.
+- A resumed session keeps the tools its journal recorded as declared when their caller policy still permits the model to call them, even if the setting now defers them.
+- A `-name` entry in `defaultTools` or `--tools` does not stop eligible `codemode` or `deferred` tools from being called by scripts or discovered by `tool_search`. Set the tool to `hidden` or use `--exclude-tools` to make it unreachable.
 - An entry wins over the exposure an MCP server entry in `mcp.json` gives the tool.
 - A tool that its extension registered as `hidden` stays hidden.
 
-`codemode` and `deferred` tools need the `codemode` or `tool_search` tool to be active. Pi does not activate them for this setting. When neither is active and the setting leaves a registered tool unreachable, Pi warns once per session start and once per `/reload`: after the extensions handled `session_start`, or when the first such tool registers later, as MCP tools do once their server connects. Once Pi has found `codemode` or `tool_search` active, it does not warn when that tool is turned off later in the session.
+An inactive `codemode` or `deferred` tool needs an active route that its caller list permits: `codemode` for script calls or `tool_search` to load it for direct model calls. Pi does not activate either tool for this setting. If the setting leaves a registered tool unreachable, Pi warns once per session start or `/reload`, including when the tool registers late. Turning off discovery later does not itself trigger a warning.
 
 `/reload` applies a changed setting to the running session. Tools that are declared stay declared, except tools set to `hidden` and MCP tools that `--tools` does not name once `tool_search` can no longer load them. A tool whose entry was removed or changed to `direct` or `model-only` is declared as in a new session.
 

@@ -141,6 +141,86 @@ describe("AgentSession codemode tool", () => {
 		return harness;
 	}
 
+	it("lists undeclared direct tools with callers and uses a callable tool_search instead of the alias", async () => {
+		const harness = await setup([
+			(pi) => {
+				pi.registerTool({
+					...createToolDefinitionFromAgentTool(statsTool),
+					name: "tool_search",
+					callers: ["tools"],
+				});
+				pi.registerTool({
+					...createToolDefinitionFromAgentTool(statsTool),
+					name: "optional_stats",
+					callers: ["model", "tools"],
+					defaultActive: false,
+				});
+			},
+		]);
+		await harness.session.bindExtensions({});
+		expect(harness.session.getActiveToolNames()).not.toContain("tool_search");
+		const description = harness.session.agent.state.tools.find((tool) => tool.name === "codemode")?.description;
+		expect(description).toContain("### `tool_search`");
+		expect(description).toContain("### `optional_stats`");
+
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("codemode", {
+						code: "return [await tools.tool_search({}), await tools.optional_stats({})];",
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		expect(JSON.parse(resultText(codemodeResult(harness)))).toEqual([
+			{ files: 2, names: ["a", "b"] },
+			{ files: 2, names: ["a", "b"] },
+		]);
+	});
+
+	it("explains model-only and inactive tools without listing them as callable", async () => {
+		const harness = await setup([
+			(pi) =>
+				pi.registerTool({
+					...createToolDefinitionFromAgentTool(statsTool),
+					name: "direct_stats",
+					callers: ["model"],
+				}),
+		]);
+		await harness.session.bindExtensions({});
+		expect(harness.session.getAllTools().find((tool) => tool.name === "stats")).not.toHaveProperty("callers");
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("codemode", {
+						code: `
+const errors = [];
+for (const name of ["codemode", "direct_stats", "read"]) {
+  try { await tools[name]({}); } catch (error) { errors.push(error.message); }
+}
+return errors;
+`,
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		expect(JSON.parse(resultText(codemodeResult(harness)))).toEqual([
+			"tools.codemode cannot be called from a codemode script (codemode is a direct model-only tool). Call codemode directly outside codemode.",
+			"tools.direct_stats cannot be called from a codemode script (direct_stats is a direct model-only tool). Call direct_stats directly outside codemode.",
+			"tools.read cannot be called because read is inactive in this session.",
+		]);
+		const callable = harness.session.getCallableToolNames();
+		expect(callable).not.toContain("codemode");
+		expect(callable).not.toContain("direct_stats");
+		expect(callable).not.toContain("read");
+	});
+
 	it("presents callable tools per codemode.mode", async () => {
 		const harness = await setup();
 		const description = (name: string) =>
@@ -766,7 +846,7 @@ describe("codemode options and store", () => {
 		]);
 	});
 
-	it("resolves a cut read to all of its text and shows the model the page where the script prints it", async () => {
+	it("shows a cut read's page with show() and preserves all its text with text() or return", async () => {
 		const harness = await createHarness({
 			initialActiveToolNames: ["codemode", "read"],
 			extensionFactories: [createCodemodeExtension()],
@@ -774,7 +854,8 @@ describe("codemode options and store", () => {
 		harnesses.push(harness);
 		const rows = Array.from({ length: 3000 }, (_, id) => id);
 		// 3002 lines: a direct read shows 2000 of them.
-		writeFileSync(join(harness.tempDir, "rows.json"), JSON.stringify(rows, null, 1));
+		const file = JSON.stringify(rows, null, 1);
+		writeFileSync(join(harness.tempDir, "rows.json"), file);
 		const page = `${["[", ...rows.slice(0, 1999).map((id) => ` ${id},`)].join("\n")}\n\n[Showing lines 1-2000 of 3002. Use offset=2001 to continue.]`;
 
 		const parsed = await run(
@@ -783,13 +864,13 @@ describe("codemode options and store", () => {
 		);
 		expect(resultText(parsed)).toBe('[3000,[" 2999","]"]]');
 
-		// Printed unchanged, the text is the page a direct read shows, so the model can continue from its notice.
+		// show() uses the call's display text. The script's own output uses its full value.
 		const read = 'await tools.read({ path: "rows.json" })';
-		expect(resultText(await run(harness, `text(${read});`))).toBe(page);
 		expect(resultText(await run(harness, `await show(tools.read({ path: "rows.json" }));`))).toBe(
 			`read {"path":"rows.json"}\n${page}`,
 		);
-		expect(resultText(await run(harness, `return { file: ${read} };`))).toBe(JSON.stringify({ file: page }));
+		expect(resultText(await run(harness, `text(${read});`))).toBe(file);
+		expect(resultText(await run(harness, `return { file: ${read} };`))).toBe(JSON.stringify({ file }));
 		// A read with a limit resolves to its page.
 		expect(
 			resultText(await run(harness, 'return (await tools.read({ path: "rows.json", limit: 2 })).split("\\n");')),
