@@ -1,3 +1,4 @@
+import { CHILD_LAYOUT, type ChildLayoutNode } from "../image-visibility.ts";
 import {
 	type Component,
 	dispatchMouseEvent,
@@ -12,6 +13,7 @@ export type MouseRegionHandler = (event: TuiMouseEvent) => TuiMouseEventResult |
 export class MouseRegion implements Component {
 	private readonly child: Component;
 	private readonly onMouse: MouseRegionHandler;
+	private lastRenderedHeight = 0;
 
 	constructor(child: Component, onMouse: MouseRegionHandler) {
 		this.child = child;
@@ -19,7 +21,13 @@ export class MouseRegion implements Component {
 	}
 
 	render(width: number): readonly string[] {
-		return this.child.render(width);
+		const lines = this.child.render(width);
+		this.lastRenderedHeight = lines.length;
+		return lines;
+	}
+
+	[CHILD_LAYOUT](): ChildLayoutNode {
+		return { paddingTop: 0, children: [this.child], heights: [this.lastRenderedHeight] };
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseDispatchResult | TuiMouseEventResult | undefined {

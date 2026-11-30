@@ -1,3 +1,4 @@
+import { CHILD_LAYOUT, type ChildLayoutNode } from "../image-visibility.ts";
 import {
 	type ChildLines,
 	type Component,
@@ -144,6 +145,15 @@ export class Box implements Component {
 		this.cache = { childLines, width, bgSample, lines: result };
 
 		return result;
+	}
+
+	[CHILD_LAYOUT](): ChildLayoutNode | undefined {
+		if (!this.childLines) return undefined;
+		return {
+			paddingTop: this.paddingY,
+			children: this.childLines.children,
+			heights: this.childLines.parts.map((p) => p.length),
+		};
 	}
 
 	private applyBg(line: string, width: number): string {

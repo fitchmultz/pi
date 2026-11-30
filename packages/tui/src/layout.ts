@@ -1,6 +1,7 @@
 import { LRUCache } from "lru-cache";
 import type { ScrollView } from "./components/scroll-view.ts";
 import { allocateStackSizes, visibleStackEntries } from "./components/stack.ts";
+import { hasChildLayout, withDeferredScrollLayout } from "./image-visibility.ts";
 import { getLayoutNode } from "./layout-node.ts";
 import { cropImageLine, getCroppableImageMetadata, getMaxImageRows, isImageLine } from "./terminal-image.ts";
 import { type Component, CURSOR_MARKER, compositeTuiLine } from "./tui.ts";
@@ -144,15 +145,13 @@ function layoutComponent(
 	if (node.type === "scroll") {
 		const previousScrollTop = node.state.scrollTop;
 		const contentWidth = node.state.getContentWidth(safeWidth);
-		const childBox = layoutComponent(
-			context,
-			node.component,
-			x,
-			y - previousScrollTop,
-			contentWidth,
-			undefined,
-			clip,
-		);
+		// Wrap the scroll child's layout in a deferred context only when the child
+		// participates in the CHILD_LAYOUT protocol; opaque components passed directly
+		// to ScrollView (e.g. anonymous render-only components in tests) keep eager
+		// rendering so their images encode synchronously with no regressions.
+		const layoutChild = () =>
+			layoutComponent(context, node.component, x, y - previousScrollTop, contentWidth, undefined, clip);
+		const childBox = hasChildLayout(node.component) ? withDeferredScrollLayout(layoutChild) : layoutChild();
 		const contentHeight = childBox.rect.height;
 		const viewportHeight = height === undefined ? contentHeight : Math.max(0, Math.floor(height));
 		node.state.updateLayout(contentHeight, viewportHeight, context.requestRender, contentWidth);

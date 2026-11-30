@@ -1205,8 +1205,10 @@ export class InteractiveMode {
 		}
 	}
 
-	private stopInteractiveTui(fullscreenExitOutput: FullscreenExitOutput): void {
+	private async stopInteractiveTui(fullscreenExitOutput: FullscreenExitOutput): Promise<void> {
 		if (this.renderer.mode === "fullscreen" && fullscreenExitOutput === "transcript") {
+			this.ensureFullTranscriptMounted();
+			if (TuiLayouts.isViewportTUI(this.renderer)) await this.renderer.flushDeferredImages(this.chatContainer);
 			while (this.renderer.hasOverlayEntries) this.renderer.hideOverlay();
 			this.switchTuiMode("regular", false, false);
 			this.renderer.renderNow();
@@ -1220,6 +1222,7 @@ export class InteractiveMode {
 		if (previousUi.hasOverlayEntries) return false;
 		if (mode === "regular") {
 			this.ensureFullTranscriptMounted();
+			if (TuiLayouts.isViewportTUI(previousUi)) void previousUi.flushDeferredImages(this.chatContainer);
 		}
 
 		const components = [...previousUi.children];
@@ -2630,7 +2633,7 @@ export class InteractiveMode {
 			this.chatContainer.addChild(new ThemedText(() => theme.fg("muted", instructions), this.outputPad, 0));
 		}
 		stopThemeWatcher();
-		this.stop("transcript");
+		await this.stop("transcript");
 		await flushStdout();
 		process.exit(1);
 	}
@@ -4426,6 +4429,7 @@ export class InteractiveMode {
 			showImages: this.settingsManager.getShowImages(),
 			imageWidthCells: this.settingsManager.getImageWidthCells(),
 			onImageLoaded: () => this.ui.requestRender(),
+			deferFileLoad: () => this.renderer instanceof TuiAltScreen,
 		};
 	}
 
@@ -5239,7 +5243,7 @@ export class InteractiveMode {
 			await this.runtimeHost.dispose({ disposition: () => this.options?.managedRestart?.disposition() });
 			this.themeController.disableAutoSync();
 			await this.ui.terminal.drainInput(1000);
-			this.stop();
+			await this.stop();
 			await flushStdout();
 			killTrackedDetachedChildren();
 			process.exit(0);
@@ -5258,7 +5262,7 @@ export class InteractiveMode {
 			this.programResume?.clear();
 		}
 
-		this.stop();
+		await this.stop();
 		let restartFailure: string | undefined;
 		try {
 			await this.runtimeHost.dispose({ disposition: () => this.options?.managedRestart?.disposition() });
@@ -8182,7 +8186,7 @@ export class InteractiveMode {
 		}
 	}
 
-	stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): void {
+	async stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): Promise<void> {
 		this.unsubscribeImageReady?.();
 		this.unsubscribeImageReady = undefined;
 		this.disposeActiveSelector();
@@ -8198,8 +8202,8 @@ export class InteractiveMode {
 			this.unsubscribe();
 		}
 		if (this.isInitialized) {
-			this.stopInteractiveTui(fullscreenExitOutput);
 			this.isInitialized = false;
+			await this.stopInteractiveTui(fullscreenExitOutput);
 		}
 		this.unregisterSignalHandlers();
 	}

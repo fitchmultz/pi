@@ -31,6 +31,13 @@ export function onAsyncImageReady(listener: () => void): () => void {
 	return () => listeners.delete(listener);
 }
 
+/** Schedule a render notification when a deferred component resolves synchronously from cache. */
+export function notifyAsyncImageReady(): void {
+	queueMicrotask(() => {
+		for (const listener of listeners) listener();
+	});
+}
+
 /** SHA-256 content hash for compact, allocation-free cache keys on repeated renders. */
 export function createImageContentKey(base64Data: string): string {
 	return createHash("sha256").update(base64Data).digest("base64url");
@@ -38,6 +45,7 @@ export function createImageContentKey(base64Data: string): string {
 
 class ImageEncoding<Args extends unknown[]> {
 	private readonly cache: LRUCache<string, EncodedResult, { args: Args }>;
+	private readonly inflight = new Set<Promise<void>>();
 	generation = 0;
 	sync?: (...args: Args) => Result;
 	async?: (...args: Args) => Promise<Result>;
@@ -61,6 +69,17 @@ class ImageEncoding<Args extends unknown[]> {
 	reset(): void {
 		this.generation++;
 		this.cache.clear();
+		this.inflight.clear();
+	}
+
+	hasPending(): boolean {
+		return this.inflight.size > 0;
+	}
+
+	async flush(): Promise<void> {
+		while (this.inflight.size > 0) {
+			await Promise.all([...this.inflight]);
+		}
 	}
 
 	peek(key: string): Result | undefined {
@@ -80,13 +99,17 @@ class ImageEncoding<Args extends unknown[]> {
 		const generation = this.generation;
 		const status: LRUCache.Status<string, EncodedResult, { args: Args }> = {};
 		const promise = this.cache.fetch(key, { context: { args }, status });
-		void promise.then(
+		const settled = promise.then(
 			(entry) => {
 				if (this.generation !== generation) return;
 				waiter(key, entry?.value ?? null);
 			},
 			() => undefined,
 		);
+		this.inflight.add(settled);
+		void settled.finally(() => {
+			this.inflight.delete(settled);
+		});
 		if (status.fetch !== "inflight") {
 			void promise.then(
 				() => {
@@ -128,4 +151,16 @@ export function hasImageTranscoder(): boolean {
 
 export function hasSixelEncoder(): boolean {
 	return Boolean(sixelEncoding.sync || sixelEncoding.async);
+}
+
+/** Returns true if any async display PNG or Sixel encode is currently in flight. */
+export function hasPendingImageEncodings(): boolean {
+	return pngEncoding.hasPending() || sixelEncoding.hasPending();
+}
+
+/** Wait for all in-flight async display PNG and Sixel encodes (and their waiters) to settle. */
+export async function flushPendingImageEncodings(): Promise<void> {
+	while (hasPendingImageEncodings()) {
+		await Promise.all([pngEncoding.flush(), sixelEncoding.flush()]);
+	}
 }

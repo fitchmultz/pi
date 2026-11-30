@@ -96,12 +96,27 @@ export {
 	type AsyncImageTranscoder,
 	type AsyncSixelImageEncoder,
 	createImageContentKey,
+	flushPendingImageEncodings,
 	hasImageTranscoder,
+	hasPendingImageEncodings,
 	hasSixelEncoder,
 	onAsyncImageReady,
 	setAsyncImageTranscoder,
 	setAsyncSixelEncoder,
 } from "./image-encoding.ts";
+export {
+	activateVisibleScrollComponents,
+	CHILD_LAYOUT,
+	type ChildLayoutComponent,
+	type ChildLayoutNode,
+	hasChildLayout,
+	isDeferredScrollLayout,
+	isViewportActivatable,
+	type ViewportActivatable,
+	type ViewportActivationOptions,
+	withDeferredScrollLayout,
+	withoutDeferredScrollLayout,
+} from "./image-visibility.ts";
 // Keybindings
 export {
 	getKeybindings,

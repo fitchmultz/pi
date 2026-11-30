@@ -1208,7 +1208,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			// Give the TUI's stdin handler a brief chance to consume terminal query replies
 			// (Kitty keyboard protocol, device attributes, cell size) before restoring the terminal.
 			await new Promise((resolve) => setTimeout(resolve, 150));
-			interactiveMode.stop();
+			await interactiveMode.stop();
 			await runtime.dispose();
 			stopThemeWatcher();
 			printTimings();

@@ -1,4 +1,7 @@
 import assert from "node:assert";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import {
 	AltScreenSearchComponent,
@@ -13,8 +16,10 @@ import { Loader } from "../src/components/loader.ts";
 import { MouseRegion } from "../src/components/mouse-region.ts";
 import { ScrollView } from "../src/components/scroll-view.ts";
 import { SelectList } from "../src/components/select-list.ts";
+import { Spacer } from "../src/components/spacer.ts";
 import { Text } from "../src/components/text.ts";
 import { VStack } from "../src/components/v-stack.ts";
+import { onAsyncImageReady, setAsyncImageTranscoder } from "../src/image-encoding.ts";
 import { getKeybindings, KeybindingsManager, setKeybindings, TUI_KEYBINDINGS } from "../src/keybindings.ts";
 import {
 	encodeKitty,
@@ -27,7 +32,7 @@ import {
 	setCellDimensions,
 	setSixelEncoder,
 } from "../src/terminal-image.ts";
-import { CURSOR_MARKER, renderFakeCursor, type TuiMouseEvent } from "../src/tui.ts";
+import { Container, CURSOR_MARKER, renderFakeCursor, type TuiMouseEvent } from "../src/tui.ts";
 import {
 	MAX_CACHED_OFFSCREEN_KITTY_DECODED_BYTES,
 	MAX_CACHED_OFFSCREEN_KITTY_IMAGES,
@@ -3404,6 +3409,361 @@ describe("TuiAltScreen", () => {
 			assert.strictEqual(copied, "line-11");
 		} finally {
 			tui.stop();
+		}
+	});
+
+	it("encodes images inside a container that does not expose its rendered layout", async (t) => {
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		const encoded: string[] = [];
+		setAsyncImageTranscoder((data) => {
+			encoded.push(data);
+			return Promise.resolve(null);
+		});
+		t.after(() => {
+			resetCapabilitiesCache();
+			setAsyncImageTranscoder(undefined);
+		});
+		class OpaqueContainer extends Container {
+			override render(width: number): readonly string[] {
+				return this.children[0]!.render(width);
+			}
+		}
+		const opaque = new OpaqueContainer();
+		opaque.addChild(
+			new Image("opaque-jpeg", "image/jpeg", { fallbackColor: String }, {}, { widthPx: 1, heightPx: 1 }),
+		);
+		const transcript = new Container();
+		transcript.addChild(opaque);
+		const terminal = new VirtualTerminal(30, 5);
+		const tui = new TuiAltScreen(terminal);
+		tui.addChild(transcript);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.deepStrictEqual(encoded, ["opaque-jpeg"]);
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+	});
+
+	it("defers async image encoding for offscreen images and encodes visible images on demand", async (t) => {
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		t.after(() => {
+			resetCapabilitiesCache();
+			setAsyncImageTranscoder(undefined);
+		});
+
+		const encodedKeys: string[] = [];
+
+		// Async transcoder that records which images were encoded.
+		setAsyncImageTranscoder((base64Data) => {
+			encodedKeys.push(base64Data);
+			return Promise.resolve(null);
+		});
+
+		const terminal = new VirtualTerminal(30, 10);
+		const tui = new TuiAltScreen(terminal);
+		const container = new Container();
+
+		// 20 images: each is a unique base64 key so they don't share cache entries.
+		// Each image is a 1x1 non-PNG (triggers transcoding) placed in a Container
+		// inside a follow-end ScrollView. Only the bottom images should be visible.
+		const imageCount = 20;
+		for (let i = 0; i < imageCount; i++) {
+			container.addChild(new Spacer(1));
+			container.addChild(
+				new Image(
+					String(i).padStart(4, "0"),
+					"image/jpeg",
+					{ fallbackColor: String },
+					{ maxWidthCells: 4, maxHeightCells: 1 },
+					{ widthPx: 40, heightPx: 18 },
+				),
+			);
+		}
+
+		tui.addChild(container);
+		tui.start();
+		await terminal.waitForRender();
+
+		// With follow-end and viewport height 10, only the bottom images are visible.
+		// Offscreen images above should NOT have triggered async encoding.
+		const visibleImageKeys = encodedKeys.slice();
+		assert.ok(
+			visibleImageKeys.length > 0 && visibleImageKeys.length < imageCount,
+			`Expected only visible images to be encoded, got ${visibleImageKeys.length} of ${imageCount}`,
+		);
+
+		// All encoded keys should be from the bottom images (highest indices).
+		for (const key of visibleImageKeys) {
+			const index = Number(key);
+			assert.ok(index >= imageCount - 10, `Offscreen image ${index} should not have been encoded`);
+		}
+
+		// Scroll up to bring earlier images into view.
+		const beforeCount = encodedKeys.length;
+		tui.scrollToTop();
+		tui.renderNow();
+		await terminal.waitForRender();
+
+		// New images at the top should now be encoded.
+		assert.ok(
+			encodedKeys.length > beforeCount,
+			`Scrolling up should have encoded new images (before: ${beforeCount}, after: ${encodedKeys.length})`,
+		);
+
+		tui.stop();
+	});
+
+	it("renders a deferred duplicate image once scrolled into view after a sibling cached its key", async (t) => {
+		const PNG_1X1 =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		let transcodeCalls = 0;
+		setAsyncImageTranscoder(() => {
+			transcodeCalls++;
+			return Promise.resolve(PNG_1X1);
+		});
+		t.after(() => {
+			resetCapabilitiesCache();
+			setAsyncImageTranscoder(undefined);
+		});
+
+		const terminal = new RecordingTerminal(30, 5);
+		const tui = new TuiAltScreen(terminal);
+		const unsubscribe = onAsyncImageReady(() => tui.requestRender());
+		t.after(unsubscribe);
+		const container = new Container();
+		// Top offscreen image shares identical base64 content with the bottom visible image.
+		container.addChild(
+			new Image(
+				"DUPLICATE_JPEG",
+				"image/jpeg",
+				{ fallbackColor: String },
+				{ maxWidthCells: 4, maxHeightCells: 1 },
+				{ widthPx: 40, heightPx: 18 },
+			),
+		);
+		container.addChild(new Spacer(20));
+		container.addChild(
+			new Image(
+				"DUPLICATE_JPEG",
+				"image/jpeg",
+				{ fallbackColor: String },
+				{ maxWidthCells: 4, maxHeightCells: 1 },
+				{ widthPx: 40, heightPx: 18 },
+			),
+		);
+
+		tui.addChild(container);
+		tui.start();
+		await terminal.waitForRender();
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		assert.strictEqual(transcodeCalls, 1, "only the visible bottom image should encode");
+
+		// Scrolling to top activates the top duplicate whose key is now already cached in pngEncoding;
+		// it must invalidate AND schedule a render so it replaces its placeholder with the Kitty image.
+		const eventsBeforeScroll = terminal.events.length;
+		tui.scrollToTop();
+		tui.renderNow();
+		await terminal.waitForRender();
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		assert.strictEqual(transcodeCalls, 1, "duplicate image must reuse cached PNG without re-encoding");
+		const scrollWrites = terminal.events
+			.slice(eventsBeforeScroll)
+			.filter((event): event is { type: "write"; data: string } => event.type === "write")
+			.map((event) => event.data)
+			.join("");
+		assert.ok(
+			scrollWrites.includes("\x1b_G"),
+			"scrolled-in duplicate image should render its Kitty upload rather than stay a placeholder",
+		);
+
+		tui.stop();
+	});
+
+	it("defers .kimg disk persistence for offscreen Kitty placeholder images until they become visible", async (t) => {
+		const cacheDir = mkdtempSync(join(tmpdir(), "pi-kimg-test-"));
+		const originalXdg = process.env.XDG_CACHE_HOME;
+		process.env.XDG_CACHE_HOME = cacheDir;
+
+		setCapabilities({ images: "kitty", kittyPlaceholders: true, trueColor: true, hyperlinks: true });
+		setCellDimensions({ widthPx: 10, heightPx: 18 });
+		t.after(() => {
+			if (originalXdg === undefined) delete process.env.XDG_CACHE_HOME;
+			else process.env.XDG_CACHE_HOME = originalXdg;
+			resetCapabilitiesCache();
+			setCellDimensions({ widthPx: 9, heightPx: 18 });
+			rmSync(cacheDir, { recursive: true, force: true });
+		});
+
+		const terminal = new VirtualTerminal(30, 5);
+		const tui = new TuiAltScreen(terminal);
+		const container = new Container();
+
+		// Valid 1x1 PNG so Kitty placeholder path is taken without transcoding.
+		const PNG_1X1 =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+
+		const imageCount = 10;
+		for (let i = 0; i < imageCount; i++) {
+			container.addChild(new Spacer(1));
+			container.addChild(
+				new Image(
+					PNG_1X1,
+					"image/png",
+					{ fallbackColor: String },
+					{ maxWidthCells: 4, maxHeightCells: 1 },
+					{ widthPx: 1, heightPx: 1 },
+				),
+			);
+		}
+
+		tui.addChild(container);
+		tui.start();
+		await terminal.waitForRender();
+
+		// Let async .kimg writes complete.
+		await new Promise((resolve) => setTimeout(resolve, 100));
+
+		const kimgDir = join(cacheDir, "pi", "kitty-images");
+		const listKimgFiles = (): string[] => {
+			try {
+				return readdirSync(kimgDir).filter((f) => f.endsWith(".kimg"));
+			} catch {
+				return [];
+			}
+		};
+
+		const initialFiles = listKimgFiles();
+		// Viewport height 5 with 10 images (each 1 spacer + 1 image row = 2 rows, total 20):
+		// only the bottom ~2-3 images should be visible. Offscreen images should NOT have .kimg files.
+		assert.ok(
+			initialFiles.length > 0 && initialFiles.length < imageCount,
+			`Expected only visible images to persist .kimg files, got ${initialFiles.length} of ${imageCount}`,
+		);
+
+		// Scroll to top to bring offscreen images into view.
+		tui.scrollToTop();
+		tui.renderNow();
+		await terminal.waitForRender();
+		await new Promise((resolve) => setTimeout(resolve, 100));
+
+		const afterScrollFiles = listKimgFiles();
+		assert.ok(
+			afterScrollFiles.length > initialFiles.length,
+			`Scrolling to top should persist newly visible .kimg files (before: ${initialFiles.length}, after: ${afterScrollFiles.length})`,
+		);
+
+		tui.stop();
+	});
+
+	it("activates visible images inside a nested ScrollView without double-rendering", async () => {
+		const terminal = new VirtualTerminal(80, 10);
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true, kittyPlaceholders: true });
+		const encoded: string[] = [];
+		setAsyncImageTranscoder(async (base64Data) => {
+			encoded.push(base64Data);
+			return "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		});
+
+		const tui = new TuiAltScreen(terminal);
+		const inner = new Container();
+		inner.addChild(
+			new Image(
+				"nested-offscreen",
+				"image/jpeg",
+				{ fallbackColor: String },
+				{ maxWidthCells: 4, maxHeightCells: 2 },
+				{ widthPx: 40, heightPx: 40 },
+			),
+		);
+		for (let i = 0; i < 30; i++) inner.addChild(new Text(`nested ${i}`, 0, 0));
+		inner.addChild(
+			new Image(
+				"nested-visible",
+				"image/jpeg",
+				{ fallbackColor: String },
+				{ maxWidthCells: 4, maxHeightCells: 2 },
+				{ widthPx: 40, heightPx: 40 },
+			),
+		);
+		const nestedScroll = new ScrollView(inner);
+		let renderCount = 0;
+		const origRender = nestedScroll.render.bind(nestedScroll);
+		nestedScroll.render = (width: number) => {
+			renderCount++;
+			return origRender(width);
+		};
+		const outer = new Container();
+		outer.addChild(nestedScroll);
+
+		tui.addChild(outer);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.strictEqual(renderCount, 1);
+			assert.ok(encoded.includes("nested-visible"), `expected visible nested image to encode, got ${encoded}`);
+			assert.ok(
+				!encoded.includes("nested-offscreen"),
+				`expected offscreen nested image to stay deferred, got ${encoded}`,
+			);
+		} finally {
+			tui.stop();
+			setAsyncImageTranscoder(undefined);
+			resetCapabilitiesCache();
+		}
+	});
+
+	it("flushDeferredImages encodes offscreen images before stop() prints the final document", async () => {
+		const terminal = new VirtualTerminal(80, 10);
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true, kittyPlaceholders: true });
+		const PNG_1X1 =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		let transcodeCalls = 0;
+		setAsyncImageTranscoder(async () => {
+			transcodeCalls++;
+			await new Promise((resolve) => setTimeout(resolve, 15));
+			return PNG_1X1;
+		});
+
+		const writes: string[] = [];
+		const origWrite = terminal.write.bind(terminal);
+		terminal.write = (data: string) => {
+			writes.push(data);
+			origWrite(data);
+		};
+
+		const tui = new TuiAltScreen(terminal);
+		const doc = new Container();
+		doc.addChild(
+			new Image(
+				"offscreen-jpeg-data",
+				"image/jpeg",
+				{ fallbackColor: String },
+				{ maxWidthCells: 4, maxHeightCells: 2, filename: "offscreen.jpg" },
+				{ widthPx: 40, heightPx: 40 },
+			),
+		);
+		for (let i = 0; i < 30; i++) doc.addChild(new Text(`row ${i}`, 0, 0));
+
+		tui.addChild(doc);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.strictEqual(transcodeCalls, 0, "offscreen image should remain deferred while scrolled at bottom");
+
+			writes.length = 0;
+			await tui.flushDeferredImages();
+			tui.stop();
+
+			assert.strictEqual(transcodeCalls, 1, "flushDeferredImages should encode the offscreen image");
+			const printed = writes.join("");
+			assert.ok(printed.includes("\x1b_G"), "printed final document should include the Kitty graphics upload");
+			assert.ok(!printed.includes("[Image: offscreen.jpg"), "printed final document should not fall back to text");
+		} finally {
+			setAsyncImageTranscoder(undefined);
+			resetCapabilitiesCache();
 		}
 	});
 });

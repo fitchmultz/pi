@@ -1,5 +1,7 @@
 import {
 	Box,
+	CHILD_LAYOUT,
+	type ChildLayoutNode,
 	type Component,
 	Container,
 	isImageLine,
@@ -164,5 +166,9 @@ export class ChatContainer extends Container {
 
 	override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
 		return this.presentation.handleMouse(event);
+	}
+
+	override [CHILD_LAYOUT](): ChildLayoutNode | undefined {
+		return this.presentation[CHILD_LAYOUT]();
 	}
 }
