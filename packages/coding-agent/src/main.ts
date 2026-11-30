@@ -76,6 +76,7 @@ import {
 	getMissingSessionCwdOptions,
 	MissingSessionCwdError,
 } from "./core/session-cwd.ts";
+import { parseByteSize } from "./core/session-export.ts";
 import { assertValidSessionId, listAllSessions, listProjectSessions, SessionManager } from "./core/session-manager.ts";
 import { collectSettingsDiagnostics, deduplicateDiagnostics } from "./core/settings-diagnostics.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
@@ -774,7 +775,8 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		let result: string;
 		try {
 			const outputPath = parsed.messages.length > 0 ? parsed.messages[0] : undefined;
-			result = await exportFromFile(parsed.export, outputPath);
+			const maxSizeBytes = parsed.maxSize !== undefined ? parseByteSize(parsed.maxSize) : undefined;
+			result = await exportFromFile(parsed.export, { outputPath, maxSizeBytes });
 		} catch (error: unknown) {
 			const message = error instanceof Error ? error.message : "Failed to export session";
 			console.error(chalk.red(`Error: ${message}`));

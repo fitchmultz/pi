@@ -30,14 +30,14 @@ Extensions, prompt templates, and skills can add commands. The command menu in P
 | `/fork` | Create a new session from an earlier user message |
 | `/clone` | Duplicate the current session at its current position |
 | `/compact [instructions]` | Compact the current context, optionally with custom instructions |
-| `/import <path>` | Import a JSONL session, preserving its ID and working directory |
+| `/import <path>` | Import a `.jsonl` or `.json` session (including `.gz` / `.zst` compressed files), preserving its ID and working directory |
 
 ## Export and share
 
 | Command | Description |
 |---|---|
 | `/copy` | Copy the last assistant message |
-| `/export [path]` | Export the session as HTML or JSONL |
+| `/export [path] [--max-size <size>]` | Export the session as HTML (default), JSON, or JSONL (optionally `.gz` / `.zst` compressed), with opt-in `--max-size` |
 | `/share` | Upload the session and return a viewer link |
 | `/bug [description]` | Prepare a private bug report for the Pi developers |
 

@@ -5,13 +5,51 @@
       // DATA LOADING
       // ============================================================
 
-      const base64 = document.getElementById('session-data').textContent;
-      const binary = atob(base64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
+      function decodeBase64Bytes(base64) {
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        return bytes;
       }
-      const data = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+
+      function loadImageTable(dataEl) {
+        const imagesEl = document.getElementById('session-images');
+        if (!imagesEl || imagesEl === dataEl || !imagesEl.textContent) return null;
+        const trimmed = imagesEl.textContent.trim();
+        if (!trimmed.startsWith('{')) return null;
+        try {
+          return JSON.parse(trimmed);
+        } catch {
+          return null;
+        }
+      }
+
+      function hydrateContentImages(content, imageTable) {
+        if (!imageTable || !Array.isArray(content)) return;
+        for (const block of content) {
+          if (block && block.type === 'image' && !block.data && block.imageRef && imageTable[block.imageRef]) {
+            const asset = imageTable[block.imageRef];
+            block.data = asset.data;
+            if (!block.mimeType && asset.mimeType) block.mimeType = asset.mimeType;
+          }
+        }
+      }
+
+      function hydrateSessionImages(session, imageTable) {
+        if (!imageTable || !session || !Array.isArray(session.entries)) return session;
+        for (const entry of session.entries) {
+          if (entry.type === 'message' && entry.message) {
+            hydrateContentImages(entry.message.content, imageTable);
+          } else if (entry.type === 'custom_message') {
+            hydrateContentImages(entry.content, imageTable);
+          }
+        }
+        return session;
+      }
+
+      function startViewer(data) {
       const { header, entries, leafId: defaultLeafId, systemPrompt, tools, renderedTools } = data;
 
       // ============================================================
@@ -2044,4 +2082,35 @@
         // Fallback: use last entry if no leafId
         navigateTo(entries[entries.length - 1].id, 'none');
       }
+      }
+
+      const dataEl = document.getElementById('session-data');
+      const imageTable = loadImageTable(dataEl);
+      const rawBytes = decodeBase64Bytes(dataEl.textContent);
+      const encoding = dataEl.getAttribute ? dataEl.getAttribute('data-encoding') : null;
+      if (encoding === 'gzip') {
+        if (typeof DecompressionStream === 'undefined') {
+          const container = document.getElementById('messages');
+          if (container) {
+            container.textContent = 'This session export requires a browser with DecompressionStream support.';
+          }
+          return;
+        }
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(rawBytes);
+            controller.close();
+          }
+        }).pipeThrough(new DecompressionStream('gzip'));
+        return new Response(stream)
+          .text()
+          .then((jsonText) => startViewer(hydrateSessionImages(JSON.parse(jsonText), imageTable)))
+          .catch((error) => {
+            const container = document.getElementById('messages');
+            if (container) {
+              container.textContent = 'Failed to decompress session data: ' + (error?.message || String(error));
+            }
+          });
+      }
+      return startViewer(hydrateSessionImages(JSON.parse(new TextDecoder('utf-8').decode(rawBytes)), imageTable));
     })();

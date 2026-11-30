@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
+import { gunzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { exportFromFile } from "../src/core/export-html/index.ts";
 import { CURRENT_SESSION_VERSION, type SessionHeader, type SessionMessageEntry } from "../src/core/session-manager.ts";
@@ -21,7 +22,14 @@ interface TreeApi {
 }
 
 function loadTreeApi(html: string): TreeApi {
-	const sessionData = html.match(/<script id="session-data" type="application\/json">([^<]+)<\/script>/)?.[1];
+	const match = html.match(
+		/<script id="session-data" type="application\/json"( data-encoding="gzip")?>([^<]+)<\/script>/,
+	);
+	const sessionData = match?.[2]
+		? match[1]
+			? gunzipSync(Buffer.from(match[2], "base64")).toString("base64")
+			: match[2]
+		: undefined;
 	const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
 	const viewer = scripts.pop();
 	if (!sessionData || !viewer) throw new Error("Missing exported session data or viewer script");

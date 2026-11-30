@@ -118,6 +118,7 @@ import {
 	type MissingSessionCwdChoice,
 	MissingSessionCwdError,
 } from "../../core/session-cwd.ts";
+import { parseExportCommandArgs } from "../../core/session-export.ts";
 import {
 	type CompactionEntry,
 	type ContextEditEntry,
@@ -7573,18 +7574,13 @@ export class InteractiveMode {
 	}
 
 	private async handleExportCommand(text: string): Promise<void> {
-		const outputPath = this.getPathCommandArgument(text, "/export");
-
 		try {
-			if (outputPath?.endsWith(".jsonl")) {
-				const filePath = this.session.exportToJsonl(outputPath);
-				this.showStatus(`Session exported to: ${filePath}`);
-			} else {
-				const filePath = await this.session.exportToHtml(outputPath, {
-					themeName: theme.name,
-				});
-				this.showStatus(`Session exported to: ${filePath}`);
-			}
+			const { outputPath, maxSizeBytes } = parseExportCommandArgs(text);
+			const filePath = await this.session.exportToFile(outputPath, {
+				themeName: theme.name,
+				maxSizeBytes,
+			});
+			this.showStatus(`Session exported to: ${filePath}`);
 		} catch (error: unknown) {
 			this.showError(`Failed to export session: ${error instanceof Error ? error.message : "Unknown error"}`);
 		}
@@ -7622,7 +7618,7 @@ export class InteractiveMode {
 	private async handleImportCommand(text: string): Promise<void> {
 		const inputPath = this.getPathCommandArgument(text, "/import");
 		if (!inputPath) {
-			this.showError("Usage: /import <path.jsonl>");
+			this.showError("Usage: /import <path.jsonl|.json[.gz|.zst]>");
 			return;
 		}
 

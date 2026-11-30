@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { setKeybindings } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import type { ToolRenderContext } from "../../../src/core/extensions/types.ts";
@@ -74,8 +75,10 @@ describe("MCP tool renderers", () => {
 			});
 
 			const html = readFileSync(await harness.session.exportToHtml(join(dir, "export.html")), "utf8");
-			const data = /<script id="session-data" type="application\/json">([^<]*)<\/script>/.exec(html)?.[1] ?? "";
-			const session = JSON.parse(Buffer.from(data, "base64").toString("utf8"));
+			const match =
+				/<script id="session-data" type="application\/json"( data-encoding="gzip")?>([^<]*)<\/script>/.exec(html);
+			const rawPayload = Buffer.from(match?.[2] ?? "", "base64");
+			const session = JSON.parse(match?.[1] ? gunzipSync(rawPayload).toString("utf8") : rawPayload.toString("utf8"));
 			expect(stripAnsi(session.renderedTools?.["call-1"]?.callHtml ?? "")).toContain("my_docs/search");
 		} finally {
 			harness.cleanup();

@@ -1,4 +1,4 @@
-import { constants, copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, parse } from "node:path";
 import { pathsEqual, resolvePath } from "../utils/paths.ts";
 import type { AgentSession } from "./agent-session.ts";
@@ -13,6 +13,7 @@ import type {
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
 import { assertSessionCwdExists } from "./session-cwd.ts";
+import { isCompressedOrJsonSessionFile, parseExportedSessionFile } from "./session-export.ts";
 import { SessionManager } from "./session-manager.ts";
 
 /**
@@ -457,8 +458,16 @@ export class AgentSessionRuntime {
 			mkdirSync(sessionDir, { recursive: true });
 		}
 
-		let destinationPath = join(sessionDir, basename(resolvedPath));
-		const sourceAlreadyStored = pathsEqual(destinationPath, resolvedPath);
+		const needsNormalize = isCompressedOrJsonSessionFile(resolvedPath);
+		let targetBase = basename(resolvedPath);
+		if (needsNormalize) {
+			if (targetBase.toLowerCase().endsWith(".gz")) targetBase = targetBase.slice(0, -3);
+			else if (targetBase.toLowerCase().endsWith(".zst")) targetBase = targetBase.slice(0, -4);
+			if (targetBase.toLowerCase().endsWith(".json")) targetBase = `${targetBase.slice(0, -5)}.jsonl`;
+			else if (!targetBase.toLowerCase().endsWith(".jsonl")) targetBase = `${targetBase}.jsonl`;
+		}
+		let destinationPath = join(sessionDir, targetBase);
+		const sourceAlreadyStored = !needsNormalize && pathsEqual(destinationPath, resolvedPath);
 		if (!sourceAlreadyStored) {
 			const { name, ext } = parse(destinationPath);
 			let suffix = 1;
@@ -466,6 +475,12 @@ export class AgentSessionRuntime {
 				destinationPath = join(sessionDir, `${name}-${suffix++}${ext}`);
 			}
 		}
+
+		const normalizedEntries = needsNormalize ? parseExportedSessionFile(resolvedPath) : undefined;
+		if (needsNormalize && (!normalizedEntries || normalizedEntries.length === 0)) {
+			throw new Error(`Invalid or empty session file: ${resolvedPath}`);
+		}
+
 		const beforeResult = await this.emitBeforeSwitch("resume", destinationPath);
 		if (beforeResult.cancelled) {
 			return beforeResult;
@@ -473,7 +488,12 @@ export class AgentSessionRuntime {
 
 		const previousSessionFile = this.session.sessionFile;
 		if (!sourceAlreadyStored) {
-			copyFileSync(resolvedPath, destinationPath, constants.COPYFILE_EXCL);
+			if (normalizedEntries) {
+				const jsonl = `${normalizedEntries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
+				writeFileSync(destinationPath, jsonl, { flag: "wx", mode: 0o600 });
+			} else {
+				copyFileSync(resolvedPath, destinationPath, constants.COPYFILE_EXCL);
+			}
 		}
 
 		const sessionManager = SessionManager.open(destinationPath, sessionDir, cwdOverride);

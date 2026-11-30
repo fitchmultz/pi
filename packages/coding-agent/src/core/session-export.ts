@@ -1,15 +1,512 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { gunzipSync, gzipSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import { compressImageLosslessly } from "../utils/image-lossless.ts";
+import { type ImageResizeOptions, resizeImage } from "../utils/image-resize.ts";
 import { resolvePath } from "../utils/paths.ts";
-import { CURRENT_SESSION_VERSION, type SessionHeader, type SessionManager } from "./session-manager.ts";
+import {
+	CURRENT_SESSION_VERSION,
+	type FileEntry,
+	type SessionEntry,
+	type SessionHeader,
+	type SessionManager,
+} from "./session-manager.ts";
+import { formatSize } from "./tools/truncate.ts";
+
+export type ExportFormat = "html" | "json" | "jsonl";
+export type ExportCompression = "none" | "gzip" | "zstd";
+
+export interface ExportTarget {
+	format: ExportFormat;
+	compression: ExportCompression;
+}
+
+export interface ExportImageAsset {
+	id: string;
+	mimeType: string;
+	data: string;
+	sourceBytes: Buffer;
+	sourceMimeType: string;
+}
+
+export interface OptimizedExportEntries {
+	entries: SessionEntry[];
+	assets: ExportImageAsset[];
+	/** Update inline image blocks in `entries` from current `assets` values. */
+	syncInlineBlocks: () => void;
+	/** Replace inline image blocks in `entries` with `{ type: "image", imageRef, mimeType }`. */
+	toRefEntries: () => SessionEntry[];
+}
+
+export interface StructuredExportOptions {
+	maxSizeBytes?: number;
+	createTrailingEntries?: TrailingEntries;
+}
 
 type TrailingEntries = (parentId: string | null, timestamp: string) => readonly object[];
 
-/** Serialize the current branch and optional export-only entries as JSONL. */
-export function serializeSessionBranch(
+interface ImageBlockSlot {
+	block: ImageContent;
+	assetIndex: number;
+}
+
+const GZIP_MAGIC_0 = 0x1f;
+const GZIP_MAGIC_1 = 0x8b;
+const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd] as const;
+
+const EXPORT_SHRINK_TIERS: readonly ImageResizeOptions[] = [
+	{ maxWidth: 2000, maxHeight: 2000, jpegQuality: 85, maxBytes: 1024 * 1024 },
+	{ maxWidth: 1600, maxHeight: 1600, jpegQuality: 80, maxBytes: 512 * 1024 },
+	{ maxWidth: 1280, maxHeight: 1280, jpegQuality: 75, maxBytes: 256 * 1024 },
+	{ maxWidth: 1024, maxHeight: 1024, jpegQuality: 70, maxBytes: 128 * 1024 },
+	{ maxWidth: 800, maxHeight: 800, jpegQuality: 60, maxBytes: 64 * 1024 },
+	{ maxWidth: 512, maxHeight: 512, jpegQuality: 50, maxBytes: 24 * 1024 },
+];
+
+/** Detect target export format and outer compression from an output path. */
+export function parseExportTarget(filePath?: string): ExportTarget {
+	if (!filePath) return { format: "html", compression: "none" };
+	const lower = filePath.toLowerCase();
+	let compression: ExportCompression = "none";
+	let inner = lower;
+	if (lower.endsWith(".gz")) {
+		compression = "gzip";
+		inner = lower.slice(0, -3);
+	} else if (lower.endsWith(".zst")) {
+		compression = "zstd";
+		inner = lower.slice(0, -4);
+	}
+
+	if (inner.endsWith(".jsonl")) return { format: "jsonl", compression };
+	if (inner.endsWith(".json")) return { format: "json", compression };
+	return { format: "html", compression };
+}
+
+/** Parse a human-readable byte size string (e.g. `10MB`, `10MiB`, `500KB`, `1048576`). */
+export function parseByteSize(input: string): number {
+	const trimmed = input.trim();
+	const match = trimmed.match(/^(\d+(?:\.\d+)?)\s*(b|k|kb|kib|m|mb|mib|g|gb|gib)?$/i);
+	if (!match) {
+		throw new Error(`Invalid --max-size value: "${input}" (expected e.g. 10MB, 5MiB, 500KB, or bytes)`);
+	}
+	const value = Number(match[1]);
+	const unit = (match[2] ?? "b").toLowerCase();
+	const multipliers: Record<string, number> = {
+		b: 1,
+		k: 1024,
+		kib: 1024,
+		kb: 1000,
+		m: 1024 * 1024,
+		mib: 1024 * 1024,
+		mb: 1000 * 1000,
+		g: 1024 * 1024 * 1024,
+		gib: 1024 * 1024 * 1024,
+		gb: 1000 * 1000 * 1000,
+	};
+	const bytes = Math.floor(value * multipliers[unit]!);
+	if (!Number.isFinite(bytes) || bytes < 1) {
+		throw new Error(`Invalid --max-size value: "${input}" (must be at least 1 byte)`);
+	}
+	return bytes;
+}
+
+/**
+ * Parse `/export [path] [--max-size <size>]` arguments, supporting quoted paths and `--max-size=<size>`.
+ */
+export function parseExportCommandArgs(text: string): { outputPath?: string; maxSizeBytes?: number } {
+	if (text === "/export") return {};
+	if (!text.startsWith("/export ")) return {};
+	const rest = text.slice("/export ".length).trim();
+	if (!rest) return {};
+
+	const tokens: string[] = [];
+	let i = 0;
+	while (i < rest.length) {
+		while (i < rest.length && /\s/.test(rest[i]!)) i++;
+		if (i >= rest.length) break;
+		const ch = rest[i]!;
+		if (ch === '"' || ch === "'") {
+			const close = rest.indexOf(ch, i + 1);
+			if (close < 0) {
+				throw new Error("Unterminated quote in /export arguments");
+			}
+			tokens.push(rest.slice(i + 1, close));
+			i = close + 1;
+		} else {
+			let end = i;
+			while (end < rest.length && !/\s/.test(rest[end]!)) end++;
+			tokens.push(rest.slice(i, end));
+			i = end;
+		}
+	}
+
+	let outputPath: string | undefined;
+	let maxSizeBytes: number | undefined;
+	for (let idx = 0; idx < tokens.length; idx++) {
+		const token = tokens[idx]!;
+		if (token === "--max-size") {
+			const value = tokens[++idx];
+			if (!value) throw new Error("--max-size requires a size value (e.g. --max-size 10MB)");
+			maxSizeBytes = parseByteSize(value);
+		} else if (token.startsWith("--max-size=")) {
+			maxSizeBytes = parseByteSize(token.slice("--max-size=".length));
+		} else if (token.startsWith("-")) {
+			throw new Error(`Unknown /export option: ${token}`);
+		} else if (outputPath === undefined) {
+			outputPath = token;
+		} else {
+			throw new Error(`Unexpected extra /export argument: ${token}`);
+		}
+	}
+	return { outputPath, maxSizeBytes };
+}
+
+/** Compress export bytes with Node's native `zlib` when `.gz` or `.zst` was requested. */
+export function compressExportBytes(bytes: Buffer | Uint8Array, compression: ExportCompression): Buffer {
+	const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	switch (compression) {
+		case "none":
+			return buf;
+		case "gzip":
+			return gzipSync(buf);
+		case "zstd":
+			return zstdCompressSync(buf);
+	}
+}
+
+function detectCompressionFromBytesOrPath(bytes: Buffer, filePath?: string): ExportCompression {
+	if (bytes.length >= 2 && bytes[0] === GZIP_MAGIC_0 && bytes[1] === GZIP_MAGIC_1) {
+		return "gzip";
+	}
+	if (
+		bytes.length >= 4 &&
+		bytes[0] === ZSTD_MAGIC[0] &&
+		bytes[1] === ZSTD_MAGIC[1] &&
+		bytes[2] === ZSTD_MAGIC[2] &&
+		bytes[3] === ZSTD_MAGIC[3]
+	) {
+		return "zstd";
+	}
+	if (filePath) {
+		const lower = filePath.toLowerCase();
+		if (lower.endsWith(".gz")) return "gzip";
+		if (lower.endsWith(".zst")) return "zstd";
+	}
+	return "none";
+}
+
+/** Decompress gzip or zstd bytes detected by magic header or filename suffix. */
+export function decompressExportBytes(bytes: Buffer, filePath?: string): Buffer {
+	switch (detectCompressionFromBytesOrPath(bytes, filePath)) {
+		case "none":
+			return bytes;
+		case "gzip":
+			return gunzipSync(bytes);
+		case "zstd":
+			return zstdDecompressSync(bytes);
+	}
+}
+
+/** True when a session file needs decompression or JSON-to-JSONL normalization on read/import. */
+export function isCompressedOrJsonSessionFile(filePath: string): boolean {
+	const lower = filePath.toLowerCase();
+	if (lower.endsWith(".gz") || lower.endsWith(".zst") || lower.endsWith(".json")) {
+		return true;
+	}
+	if (existsSync(filePath)) {
+		const head = readFileSync(filePath).subarray(0, 4);
+		if (detectCompressionFromBytesOrPath(head) !== "none") return true;
+	}
+	return false;
+}
+
+/**
+ * Parse a `.jsonl`, `.json`, `.jsonl.gz`, `.jsonl.zst`, `.json.gz`, or `.json.zst` session file
+ * into validated `FileEntry[]` records (session header followed by entries).
+ */
+export function parseExportedSessionFile(filePath: string): FileEntry[] {
+	const resolvedPath = resolvePath(filePath);
+	const raw = readFileSync(resolvedPath);
+	const text = decompressExportBytes(raw, resolvedPath).toString("utf8");
+	const trimmed = text.trim();
+	if (!trimmed) return [];
+
+	// Check single-object JSON session export (`{ header, entries, leafId? }`) when the file
+	// parses as one JSON document whose root is not a JSONL header line.
+	const lower = resolvedPath.toLowerCase();
+	const stripped = lower.endsWith(".gz") ? lower.slice(0, -3) : lower.endsWith(".zst") ? lower.slice(0, -4) : lower;
+	if (stripped.endsWith(".json") || (!trimmed.includes("\n") && trimmed.startsWith("{"))) {
+		try {
+			const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+			if (
+				parsed &&
+				typeof parsed === "object" &&
+				"header" in parsed &&
+				Array.isArray(parsed.entries) &&
+				parsed.header &&
+				typeof parsed.header === "object" &&
+				(parsed.header as { type?: unknown }).type === "session" &&
+				typeof (parsed.header as { id?: unknown }).id === "string"
+			) {
+				return [parsed.header as SessionHeader, ...(parsed.entries as SessionEntry[])];
+			}
+			if (parsed && typeof parsed === "object" && parsed.type === "session" && typeof parsed.id === "string") {
+				return [parsed as unknown as SessionHeader];
+			}
+		} catch {
+			if (stripped.endsWith(".json")) {
+				throw new Error(`Invalid JSON session file: ${resolvedPath}`);
+			}
+		}
+	}
+
+	const entries: FileEntry[] = [];
+	for (const line of text.split("\n")) {
+		const lineTrimmed = line.trim();
+		if (!lineTrimmed) continue;
+		try {
+			entries.push(JSON.parse(lineTrimmed) as FileEntry);
+		} catch {
+			// Skip malformed lines to match loadEntriesFromFile().
+		}
+	}
+	if (entries.length === 0) return [];
+	const header = entries[0];
+	if (header?.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {
+		return [];
+	}
+	return entries;
+}
+
+/** Throw if `outputPath` points to the same file on disk as `sourcePath`. */
+export function assertNotSameFile(sourcePath: string | undefined, outputPath: string, label: string): void {
+	if (!sourcePath || !existsSync(sourcePath)) return;
+	const input = statSync(sourcePath);
+	const output = statSync(outputPath, { throwIfNoEntry: false });
+	if (
+		resolve(sourcePath) === resolve(outputPath) ||
+		(output && input.dev === output.dev && input.ino === output.ino)
+	) {
+		throw new Error(`Cannot export ${label} over the session journal`);
+	}
+}
+
+function hashImageKey(mimeType: string, data: string): string {
+	return createHash("sha256").update(mimeType).update("\0").update(data).digest("hex");
+}
+
+function hasImageBlock(content: unknown): content is Array<TextContent | ImageContent> {
+	return Array.isArray(content) && content.some((part) => part && typeof part === "object" && part.type === "image");
+}
+
+function isContentBearingMessage(
+	message: Extract<SessionEntry, { type: "message" }>["message"],
+): message is Extract<typeof message, { role: "user" | "toolResult" | "custom" }> {
+	return message.role === "user" || message.role === "toolResult" || message.role === "custom";
+}
+
+/**
+ * Losslessly optimize legacy PNG images in a cloned entry array (without mutating inputs) and
+ * deduplicate identical images by SHA-256 across the session.
+ */
+export async function optimizeEntriesImagesLossless(entries: readonly SessionEntry[]): Promise<OptimizedExportEntries> {
+	const clonedEntries: SessionEntry[] = [];
+	const slots: ImageBlockSlot[] = [];
+	const preDedupByHash = new Map<string, number>();
+	const rawAssets: Array<{ mimeType: string; data: string }> = [];
+
+	const cloneContent = (content: Array<TextContent | ImageContent>): Array<TextContent | ImageContent> =>
+		content.map((part) => {
+			if (part.type !== "image") return part;
+			const block: ImageContent = { ...part };
+			const key = hashImageKey(block.mimeType, block.data);
+			let index = preDedupByHash.get(key);
+			if (index === undefined) {
+				index = rawAssets.length;
+				preDedupByHash.set(key, index);
+				rawAssets.push({ mimeType: block.mimeType, data: block.data });
+			}
+			slots.push({ block, assetIndex: index });
+			return block;
+		});
+
+	for (const entry of entries) {
+		if (entry.type === "message" && isContentBearingMessage(entry.message) && hasImageBlock(entry.message.content)) {
+			clonedEntries.push({
+				...entry,
+				message: {
+					...entry.message,
+					content: cloneContent(entry.message.content),
+				} as typeof entry.message,
+			});
+		} else if (entry.type === "custom_message" && hasImageBlock(entry.content)) {
+			clonedEntries.push({
+				...entry,
+				content: cloneContent(entry.content),
+			});
+		} else {
+			clonedEntries.push(entry);
+		}
+	}
+
+	// Run lossless PNG -> WebP compression once per unique image, then deduplicate again on final bytes.
+	const assets: ExportImageAsset[] = [];
+	const postDedupByHash = new Map<string, number>();
+	const remapIndex = new Map<number, number>();
+
+	for (let i = 0; i < rawAssets.length; i++) {
+		const raw = rawAssets[i]!;
+		const sourceBytes = Buffer.from(raw.data, "base64");
+		let mimeType = raw.mimeType;
+		let data = raw.data;
+		if (mimeType === "image/png") {
+			const compressed = await compressImageLosslessly(sourceBytes, mimeType);
+			if (compressed.compressed) {
+				mimeType = compressed.mimeType;
+				data = Buffer.from(compressed.bytes).toString("base64");
+			}
+		}
+		const finalKey = hashImageKey(mimeType, data);
+		let finalIndex = postDedupByHash.get(finalKey);
+		if (finalIndex === undefined) {
+			finalIndex = assets.length;
+			postDedupByHash.set(finalKey, finalIndex);
+			assets.push({
+				id: `i${finalIndex}`,
+				mimeType,
+				data,
+				sourceBytes,
+				sourceMimeType: raw.mimeType,
+			});
+		}
+		remapIndex.set(i, finalIndex);
+	}
+
+	for (const slot of slots) {
+		slot.assetIndex = remapIndex.get(slot.assetIndex)!;
+	}
+
+	const syncInlineBlocks = (): void => {
+		for (const slot of slots) {
+			const asset = assets[slot.assetIndex]!;
+			slot.block.data = asset.data;
+			slot.block.mimeType = asset.mimeType;
+		}
+	};
+	syncInlineBlocks();
+
+	const toRefEntries = (): SessionEntry[] => {
+		const blockToRef = new Map<ImageContent, { imageRef: string; mimeType: string }>();
+		for (const slot of slots) {
+			const asset = assets[slot.assetIndex]!;
+			blockToRef.set(slot.block, { imageRef: asset.id, mimeType: asset.mimeType });
+		}
+		const mapContent = (content: Array<TextContent | ImageContent>) =>
+			content.map((part) => {
+				if (part.type !== "image") return part;
+				const ref = blockToRef.get(part);
+				return ref
+					? ({ type: "image", imageRef: ref.imageRef, mimeType: ref.mimeType } as unknown as ImageContent)
+					: part;
+			});
+
+		return clonedEntries.map((entry) => {
+			if (
+				entry.type === "message" &&
+				isContentBearingMessage(entry.message) &&
+				hasImageBlock(entry.message.content)
+			) {
+				return {
+					...entry,
+					message: {
+						...entry.message,
+						content: mapContent(entry.message.content),
+					} as typeof entry.message,
+				};
+			}
+			if (entry.type === "custom_message" && hasImageBlock(entry.content)) {
+				return {
+					...entry,
+					content: mapContent(entry.content),
+				};
+			}
+			return entry;
+		});
+	};
+
+	return { entries: clonedEntries, assets, syncInlineBlocks, toRefEntries };
+}
+
+/**
+ * Progressively shrink the largest unique images in `assets` from their clean originals until
+ * `renderBytes().byteLength <= maxSizeBytes`. Only invoked when `--max-size` is explicitly set.
+ */
+export async function fitExportAssetsToMaxSize(
+	assets: readonly ExportImageAsset[],
+	maxSizeBytes: number,
+	renderBytes: () => Buffer,
+): Promise<Buffer> {
+	let output = renderBytes();
+	if (output.byteLength <= maxSizeBytes) return output;
+
+	if (assets.length === 0) {
+		throw new Error(
+			`Cannot fit export within ${formatSize(maxSizeBytes)}: minimum size is ${formatSize(output.byteLength)} (no images to resize).`,
+		);
+	}
+
+	// Fast-fail before running any image encoder if text/wrapper overhead alone already exceeds maxSizeBytes.
+	const savedAssets = assets.map((asset) => ({ data: asset.data, mimeType: asset.mimeType }));
+	for (const asset of assets) {
+		asset.data = "";
+	}
+	const textOnlyBytes = renderBytes().byteLength;
+	for (let i = 0; i < assets.length; i++) {
+		assets[i]!.data = savedAssets[i]!.data;
+		assets[i]!.mimeType = savedAssets[i]!.mimeType;
+	}
+	if (textOnlyBytes > maxSizeBytes) {
+		throw new Error(
+			`Cannot fit export within ${formatSize(maxSizeBytes)}: non-image content alone requires ${formatSize(textOnlyBytes)}.`,
+		);
+	}
+
+	const imageBudgetBytes = maxSizeBytes - textOnlyBytes;
+
+	for (const tier of EXPORT_SHRINK_TIERS) {
+		if ((tier.maxBytes ?? 0) > imageBudgetBytes && tier !== EXPORT_SHRINK_TIERS[EXPORT_SHRINK_TIERS.length - 1]) {
+			continue;
+		}
+		const indices = assets.map((asset, index) => ({ index, len: asset.data.length })).sort((a, b) => b.len - a.len);
+
+		for (const { index } of indices) {
+			const asset = assets[index]!;
+			if (asset.data.length <= (tier.maxBytes ?? Number.MAX_SAFE_INTEGER)) {
+				continue;
+			}
+			const resized = await resizeImage(asset.sourceBytes, asset.sourceMimeType, tier).catch(() => null);
+			if (!resized || resized.data.length >= asset.data.length) {
+				continue;
+			}
+			asset.data = resized.data;
+			asset.mimeType = resized.mimeType;
+
+			output = renderBytes();
+			if (output.byteLength <= maxSizeBytes) return output;
+		}
+	}
+
+	throw new Error(
+		`Cannot fit export within ${formatSize(maxSizeBytes)}: minimum achievable size after resizing images is ${formatSize(output.byteLength)}.`,
+	);
+}
+
+function buildBranchExportData(
 	sessionManager: SessionManager,
 	createTrailingEntries?: TrailingEntries,
-): string {
+): { header: SessionHeader; entries: SessionEntry[]; trailing: readonly object[] } {
 	const timestamp = new Date().toISOString();
 	const header: SessionHeader = {
 		type: "session",
@@ -18,17 +515,27 @@ export function serializeSessionBranch(
 		timestamp,
 		cwd: sessionManager.getCwd(),
 	};
-	const entries: object[] = [header];
+	const entries: SessionEntry[] = [];
 	let parentId: string | null = null;
 	for (const entry of sessionManager.getBranch()) {
 		entries.push({ ...entry, parentId });
 		parentId = entry.id;
 	}
-	entries.push(...(createTrailingEntries?.(parentId, timestamp) ?? []));
-	return `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
+	const trailing = createTrailingEntries?.(parentId, timestamp) ?? [];
+	return { header, entries, trailing };
 }
 
-/** Write the current session branch and optional export-only entries as JSONL. */
+/** Serialize the current branch and optional export-only entries as JSONL. */
+export function serializeSessionBranch(
+	sessionManager: SessionManager,
+	createTrailingEntries?: TrailingEntries,
+): string {
+	const { header, entries, trailing } = buildBranchExportData(sessionManager, createTrailingEntries);
+	const all: object[] = [header, ...entries, ...trailing];
+	return `${all.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
+}
+
+/** Write the current session branch and optional export-only entries as JSONL (or `.jsonl.gz`/`.jsonl.zst`). */
 export function exportSessionToJsonl(
 	sessionManager: SessionManager,
 	outputPath?: string,
@@ -38,8 +545,52 @@ export function exportSessionToJsonl(
 		outputPath ?? `session-${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`,
 		process.cwd(),
 	);
+	assertNotSameFile(sessionManager.getSessionFile(), filePath, "JSONL");
 	const dir = dirname(filePath);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-	writeFileSync(filePath, serializeSessionBranch(sessionManager, createTrailingEntries));
+	const target = parseExportTarget(filePath);
+	const bytes = compressExportBytes(
+		Buffer.from(serializeSessionBranch(sessionManager, createTrailingEntries), "utf8"),
+		target.compression,
+	);
+	writeFileSync(filePath, bytes);
+	return filePath;
+}
+
+/**
+ * Export the current session branch to `.json`, `.jsonl`, `.json.gz`, `.json.zst`, `.jsonl.gz`,
+ * or `.jsonl.zst` with lossless legacy-PNG optimization and opt-in `--max-size`.
+ */
+export async function exportSessionToDataFile(
+	sessionManager: SessionManager,
+	outputPath: string,
+	options?: StructuredExportOptions,
+): Promise<string> {
+	const filePath = resolvePath(outputPath, process.cwd());
+	const target = parseExportTarget(filePath);
+	const formatLabel = target.format === "json" ? "JSON" : "JSONL";
+	assertNotSameFile(sessionManager.getSessionFile(), filePath, formatLabel);
+
+	const { header, entries, trailing } = buildBranchExportData(sessionManager, options?.createTrailingEntries);
+	const optimized = await optimizeEntriesImagesLossless(entries);
+	const leafId = optimized.entries.length > 0 ? optimized.entries[optimized.entries.length - 1]!.id : null;
+
+	const renderBytes = (): Buffer => {
+		optimized.syncInlineBlocks();
+		const text =
+			target.format === "json"
+				? `${JSON.stringify({ header, entries: [...optimized.entries, ...trailing], leafId })}\n`
+				: `${[header, ...optimized.entries, ...trailing].map((entry) => JSON.stringify(entry)).join("\n")}\n`;
+		return compressExportBytes(Buffer.from(text, "utf8"), target.compression);
+	};
+
+	const bytes =
+		options?.maxSizeBytes !== undefined
+			? await fitExportAssetsToMaxSize(optimized.assets, options.maxSizeBytes, renderBytes)
+			: renderBytes();
+
+	const dir = dirname(filePath);
+	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+	writeFileSync(filePath, bytes);
 	return filePath;
 }
