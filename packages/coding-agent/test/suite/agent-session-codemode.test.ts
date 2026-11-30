@@ -183,12 +183,25 @@ describe("AgentSession codemode tool", () => {
 
 	it("explains model-only and inactive tools without listing them as callable", async () => {
 		const harness = await setup([
-			(pi) =>
+			(pi) => {
 				pi.registerTool({
 					...createToolDefinitionFromAgentTool(statsTool),
 					name: "direct_stats",
 					callers: ["model"],
-				}),
+				});
+				pi.registerTool({
+					...createToolDefinitionFromAgentTool(statsTool),
+					name: "deferred_stats",
+					callers: ["model"],
+					exposure: "deferred",
+				});
+				pi.registerTool({
+					...createToolDefinitionFromAgentTool(statsTool),
+					name: "standby_stats",
+					exposure: "model-only",
+					defaultActive: false,
+				});
+			},
 		]);
 		await harness.session.bindExtensions({});
 		expect(harness.session.getAllTools().find((tool) => tool.name === "stats")).not.toHaveProperty("callers");
@@ -198,7 +211,7 @@ describe("AgentSession codemode tool", () => {
 					fauxToolCall("codemode", {
 						code: `
 const errors = [];
-for (const name of ["codemode", "direct_stats", "read"]) {
+for (const name of ["codemode", "direct_stats", "deferred_stats", "standby_stats", "read"]) {
   try { await tools[name]({}); } catch (error) { errors.push(error.message); }
 }
 return errors;
@@ -213,11 +226,15 @@ return errors;
 		expect(JSON.parse(resultText(codemodeResult(harness)))).toEqual([
 			"tools.codemode cannot be called from a codemode script (codemode is a direct model-only tool). Call codemode directly outside codemode.",
 			"tools.direct_stats cannot be called from a codemode script (direct_stats is a direct model-only tool). Call direct_stats directly outside codemode.",
+			"tools.deferred_stats cannot be called because deferred_stats is inactive in this session.",
+			"tools.standby_stats cannot be called because standby_stats is inactive in this session.",
 			"tools.read cannot be called because read is inactive in this session.",
 		]);
 		const callable = harness.session.getCallableToolNames();
 		expect(callable).not.toContain("codemode");
 		expect(callable).not.toContain("direct_stats");
+		expect(callable).not.toContain("deferred_stats");
+		expect(callable).not.toContain("standby_stats");
 		expect(callable).not.toContain("read");
 	});
 

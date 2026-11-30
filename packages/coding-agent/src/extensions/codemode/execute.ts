@@ -713,7 +713,10 @@ function startScript(
 				const active = new Set(sessionTools.active);
 				nonCallable = sessionTools.all.flatMap<CodemodeNonCallableTool>(({ name, exposure, callers }) => {
 					if (callableNames.has(name) || exposure === "hidden" || callers?.length === 0) return [];
-					if ((callers !== undefined && !callers.includes("tools")) || exposure === "model-only") {
+					if (
+						active.has(name) &&
+						((callers !== undefined && !callers.includes("tools")) || exposure === "model-only")
+					) {
 						return [{ name, reason: "model-only" }];
 					}
 					return active.has(name) ? [] : [{ name, reason: "inactive" }];
@@ -833,7 +836,9 @@ function createDiscovery(
 		});
 		return ranker.rank(query, documents, limit).map((match) => entry(match.name));
 	};
-	const searchTool: CodemodeTool | undefined = tools.some((tool) => tool.name === TOOL_SEARCH_TOOL_NAME)
+	const searchTool: CodemodeTool | undefined = tools.some(
+		(tool) => toCodemodeIdentifier(tool.name) === TOOL_SEARCH_TOOL_NAME,
+	)
 		? undefined
 		: {
 				name: TOOL_SEARCH_TOOL_NAME,
