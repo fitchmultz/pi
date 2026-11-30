@@ -20,7 +20,7 @@ interface EncodedResult {
 type Waiter = (key: string, value: Result) => void;
 const listeners = new Set<() => void>();
 
-// Inherited from packages/tui's original transcoded PNG cache (components/image.ts).
+// Sized for downscaled display PNGs (~213-553 KB base64 at 60-100 cells): holds 128 at 60-80c (~27-44 MiB) and ~118 at 100c.
 export const MAX_ENCODED_IMAGE_ENTRIES = 128;
 export const MAX_ENCODED_IMAGE_CHARS = 64 * 1024 * 1024;
 
@@ -63,7 +63,7 @@ class ImageEncoding<Args extends unknown[]> {
 	}
 
 	peek(key: string): Result | undefined {
-		const cached = this.cache.get(key);
+		const cached = this.cache.peek(key);
 		return cached === undefined ? undefined : cached.value;
 	}
 

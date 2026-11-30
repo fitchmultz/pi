@@ -85,9 +85,11 @@ const OSC133_ZONE_PREFIX = /^(?:\x1b\]133;[ABC](?:\x07|\x1b\\))+/;
 const OSC133_PROMPT_START = /^\x1b\]133;A(?:\x07|\x1b\\)/;
 const PAGE_SCROLL_OVERLAP = 4;
 const ALT_WHEEL_SCROLL_MULTIPLIER = 5;
+// Sized for downscaled display PNGs (Image.render replaces displayDimensions after resize):
+// at 60-100 cells each image is ~0.64-1.78 MiB decoded RGBA and ~0.21-0.55 MiB base64 (~41-114 MiB decoded / ~15-48 MiB tx for 64 images).
 export const MAX_CACHED_OFFSCREEN_KITTY_IMAGES = 64;
-export const MAX_CACHED_OFFSCREEN_KITTY_TRANSMISSION_BYTES = 96 * 1024 * 1024;
-export const MAX_CACHED_OFFSCREEN_KITTY_DECODED_BYTES = 192 * 1024 * 1024;
+export const MAX_CACHED_OFFSCREEN_KITTY_TRANSMISSION_BYTES = 64 * 1024 * 1024;
+export const MAX_CACHED_OFFSCREEN_KITTY_DECODED_BYTES = 128 * 1024 * 1024;
 const TMUX_CLIENT_POLL_INTERVAL_MS = 2000;
 const DOUBLE_CLICK_INTERVAL_MS = 500;
 const COPY_ERROR_FLASH_DURATION_MS = 5000;

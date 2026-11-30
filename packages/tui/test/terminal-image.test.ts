@@ -1341,6 +1341,14 @@ describe("asynchronous Image rendering", () => {
 		const key = `${createImageContentKey("AAAA")}\x00252x252`;
 		assert.equal(pngEncoding.peek(key), "encoded");
 		assert.equal(pngEncoding.peek("nonexistent"), undefined);
+		// peek() must not refresh LRU recency: filling the remaining slots then peeking the oldest
+		// entry must still evict it when one more entry is inserted.
+		for (let i = 0; i < MAX_ENCODED_IMAGE_ENTRIES - 1; i++) {
+			new Image(`fill${i}`, "image/jpeg", { fallbackColor: String }, {}, { widthPx: 100, heightPx: 100 }).render(30);
+		}
+		assert.equal(pngEncoding.peek(key), "encoded");
+		new Image("overflow", "image/jpeg", { fallbackColor: String }, {}, { widthPx: 100, heightPx: 100 }).render(30);
+		assert.equal(pngEncoding.peek(key), undefined, "peek() must not bump LRU recency");
 	});
 });
 
