@@ -22,26 +22,23 @@ const displayDiskCache = new BoundedDiskCache({
 	maxFiles: DISPLAY_CACHE_MAX_FILES,
 });
 
-/**
- * Round a display dimension to a 128 px bucket so minor pane width changes share the same
- * cached PNG. Values below 128 stay exact so tiny test fixtures keep their pixel dimensions.
- */
-export function bucketDisplayDimension(px: number | undefined): number | undefined {
-	if (px === undefined || !Number.isFinite(px) || px <= 0) return undefined;
-	const rounded = Math.max(1, Math.round(px));
-	if (rounded < 128) return rounded;
-	return Math.ceil(rounded / 128) * 128;
-}
-
-/** SHA-256 base64url digest of the base64 data string plus bucketed dimensions. */
+/** SHA-256 base64url digest of the base64 data string plus exact target dimensions. */
 export function computeDisplayCacheKey(
 	base64Data: string,
-	bucketW: number | undefined,
-	bucketH: number | undefined,
+	maxWidthPx: number | undefined,
+	maxHeightPx: number | undefined,
 	contentKey?: string,
 ): string {
 	const digest = contentKey || createImageContentKey(base64Data);
-	return `${digest}-${bucketW ?? 0}x${bucketH ?? 0}`;
+	const w =
+		maxWidthPx !== undefined && Number.isFinite(maxWidthPx) && maxWidthPx > 0
+			? Math.max(1, Math.round(maxWidthPx))
+			: 0;
+	const h =
+		maxHeightPx !== undefined && Number.isFinite(maxHeightPx) && maxHeightPx > 0
+			? Math.max(1, Math.round(maxHeightPx))
+			: 0;
+	return `${digest}-${w}x${h}`;
 }
 
 /** Read a cached display PNG, returning base64 on hit or null on miss/invalid/error. */

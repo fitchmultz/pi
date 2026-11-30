@@ -1,10 +1,5 @@
 import { Worker } from "node:worker_threads";
-import {
-	bucketDisplayDimension,
-	computeDisplayCacheKey,
-	readDisplayPngCache,
-	writeDisplayPngCache,
-} from "./display-image-cache.ts";
+import { computeDisplayCacheKey, readDisplayPngCache, writeDisplayPngCache } from "./display-image-cache.ts";
 import { type DisplayImageRequest, encodeDisplayImage, encodeDisplayPngWithSharp } from "./display-image-codecs.ts";
 import {
 	convertImageBytesToPngInProcess,
@@ -226,18 +221,17 @@ export async function encodeDisplayImageInWorker(request: DisplayImageRequest): 
 		const sharpResult = await encodeDisplayPngWithSharp(request.base64Data, request.maxWidthPx, request.maxHeightPx);
 		if (sharpResult !== null) return sharpResult;
 
-		const bucketW = bucketDisplayDimension(request.maxWidthPx);
-		const bucketH = bucketDisplayDimension(request.maxHeightPx);
-		const cacheKey = computeDisplayCacheKey(request.base64Data, bucketW, bucketH, request.contentKey);
+		const cacheKey = computeDisplayCacheKey(
+			request.base64Data,
+			request.maxWidthPx,
+			request.maxHeightPx,
+			request.contentKey,
+		);
 		const cached = await readDisplayPngCache(cacheKey);
 		if (cached !== null) return cached;
 
-		// Photon worker / in-process fallback with bucketed dimensions so the cached output matches.
-		const result = await dispatchDisplayImage({
-			...request,
-			maxWidthPx: bucketW,
-			maxHeightPx: bucketH,
-		});
+		// Photon worker / in-process fallback at exact display dimensions, cached on disk across restarts.
+		const result = await dispatchDisplayImage(request);
 		if (result !== null) void writeDisplayPngCache(cacheKey, result);
 		return result;
 	}

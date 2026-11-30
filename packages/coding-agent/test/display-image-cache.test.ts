@@ -5,7 +5,6 @@ import { Worker } from "node:worker_threads";
 import { deflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-	bucketDisplayDimension,
 	computeDisplayCacheKey,
 	DISPLAY_CACHE_MAX_AGE_MS,
 	DISPLAY_CACHE_MAX_BYTES,
@@ -105,35 +104,6 @@ async function createPngBase64(width: number, height: number): Promise<string> {
 	return buf.toString("base64");
 }
 
-describe("bucketDisplayDimension", () => {
-	it("returns undefined for non-finite and non-positive values", () => {
-		expect(bucketDisplayDimension(undefined)).toBeUndefined();
-		expect(bucketDisplayDimension(0)).toBeUndefined();
-		expect(bucketDisplayDimension(-10)).toBeUndefined();
-		expect(bucketDisplayDimension(NaN)).toBeUndefined();
-		expect(bucketDisplayDimension(Infinity)).toBeUndefined();
-	});
-
-	it("returns exact value below 128", () => {
-		expect(bucketDisplayDimension(1)).toBe(1);
-		expect(bucketDisplayDimension(32)).toBe(32);
-		expect(bucketDisplayDimension(127)).toBe(127);
-		expect(bucketDisplayDimension(127.4)).toBe(127);
-	});
-
-	it("rounds up to 128 px buckets at and above 128", () => {
-		expect(bucketDisplayDimension(128)).toBe(128);
-		expect(bucketDisplayDimension(129)).toBe(256);
-		expect(bucketDisplayDimension(256)).toBe(256);
-		expect(bucketDisplayDimension(567)).toBe(640);
-		expect(bucketDisplayDimension(576)).toBe(640);
-		expect(bucketDisplayDimension(585)).toBe(640);
-		expect(bucketDisplayDimension(600)).toBe(640);
-		expect(bucketDisplayDimension(640)).toBe(640);
-		expect(bucketDisplayDimension(641)).toBe(768);
-	});
-});
-
 describe("computeDisplayCacheKey", () => {
 	it("produces a stable key with dimensions", () => {
 		const key = computeDisplayCacheKey("abc", 640, 480);
@@ -142,9 +112,11 @@ describe("computeDisplayCacheKey", () => {
 		expect(computeDisplayCacheKey("abc", 640, 480)).toBe(key);
 	});
 
-	it("uses 0 for undefined dimensions", () => {
+	it("uses 0 for undefined, non-finite, or non-positive dimensions", () => {
 		const key = computeDisplayCacheKey("abc", undefined, undefined);
 		expect(key).toMatch(/-0x0$/);
+		expect(computeDisplayCacheKey("abc", 0, -10)).toBe(key);
+		expect(computeDisplayCacheKey("abc", Number.NaN, Number.POSITIVE_INFINITY)).toBe(key);
 	});
 
 	it("different data produces different keys", () => {
@@ -362,7 +334,7 @@ describe("end-to-end encodeDisplayImageInWorker with disk cache", () => {
 		expect(await readdir(testCacheDir)).toEqual([]);
 	});
 
-	it("sharp-less Photon worker fallback encodes, caches, and serves bucket-mate from disk", async () => {
+	it("sharp-less Photon worker fallback encodes at exact dimensions, caches, and serves repeat requests from disk", async () => {
 		// Force sharp to return null so the Photon worker path runs.
 		vi.spyOn(codecs, "encodeDisplayPngWithSharp").mockResolvedValue(null);
 		// 300x150 PNG built without sharp.
@@ -370,8 +342,8 @@ describe("end-to-end encodeDisplayImageInWorker with disk cache", () => {
 		const base64 = inputPng.toString("base64");
 		const contentKey = "provided-content-key";
 
-		// Request 1: maxWidthPx:140, maxHeightPx:140 -> buckets to 256x256.
-		// Photon fits 300x150 inside 256x256 -> 256 wide, 128 tall.
+		// Request 1: exact maxWidthPx:140, maxHeightPx:140.
+		// Photon fits 300x150 inside 140x140 -> 140 wide, 70 tall.
 		const result1 = await encodeDisplayImageInWorker({
 			op: "convert-png",
 			base64Data: base64,
@@ -383,45 +355,37 @@ describe("end-to-end encodeDisplayImageInWorker with disk cache", () => {
 		expect(result1).not.toBeNull();
 		await flushDisplayImageCacheWrites();
 
-		// Verify persisted IHDR dimensions are the bucketed fit, not the requested 140.
-		const bucketW = bucketDisplayDimension(140);
-		const bucketH = bucketDisplayDimension(140);
-		expect(bucketW).toBe(256);
-		expect(bucketH).toBe(256);
-
-		const key = computeDisplayCacheKey(base64, bucketW, bucketH, contentKey);
-		expect(await readdir(cacheDir())).toContain(`${contentKey}-256x256.png`);
+		const key = computeDisplayCacheKey(base64, 140, 140, contentKey);
+		expect(await readdir(cacheDir())).toContain(`${contentKey}-140x140.png`);
 		const onDisk = await readFile(join(cacheDir(), `${key}.png`));
 		const ihdrWidth = onDisk.readUInt32BE(16);
 		const ihdrHeight = onDisk.readUInt32BE(20);
-		expect(ihdrWidth).toBe(256);
-		expect(ihdrHeight).toBe(128);
+		expect(ihdrWidth).toBe(140);
+		expect(ihdrHeight).toBe(70);
 
 		// Count Worker.postMessage calls to verify the second request is served from cache.
 		const postMessageSpy = vi.spyOn(Worker.prototype, "postMessage");
 
-		// Request 2: maxWidthPx:200, maxHeightPx:200 -> also buckets to 256x256.
-		// Should serve from disk cache without invoking the worker.
+		// Request 2: same exact dimensions should serve from disk cache without invoking the worker.
 		const result2 = await encodeDisplayImageInWorker({
 			op: "convert-png",
 			base64Data: base64,
 			mimeType: "image/png",
-			maxWidthPx: 200,
-			maxHeightPx: 200,
+			maxWidthPx: 140,
+			maxHeightPx: 140,
 			contentKey,
 		});
 		expect(result2).not.toBeNull();
-		expect(bucketDisplayDimension(200)).toBe(256);
 
 		// Worker was NOT called for the cache hit.
 		expect(postMessageSpy).not.toHaveBeenCalled();
 
-		// Both return the same 256x128 PNG.
+		// Both return the same 140x70 PNG.
 		expect(result2).toBe(result1);
 
-		// Verify the returned base64 also has 256x128 IHDR.
+		// Verify the returned base64 also has 140x70 IHDR.
 		const resultBuf = Buffer.from(result2!, "base64");
-		expect(resultBuf.readUInt32BE(16)).toBe(256);
-		expect(resultBuf.readUInt32BE(20)).toBe(128);
+		expect(resultBuf.readUInt32BE(16)).toBe(140);
+		expect(resultBuf.readUInt32BE(20)).toBe(70);
 	});
 });
