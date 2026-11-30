@@ -28,7 +28,11 @@ import {
 	setSixelEncoder,
 } from "../src/terminal-image.ts";
 import { CURSOR_MARKER, renderFakeCursor, type TuiMouseEvent } from "../src/tui.ts";
-import { TuiAltScreen } from "../src/tui-alt-screen.ts";
+import {
+	MAX_CACHED_OFFSCREEN_KITTY_DECODED_BYTES,
+	MAX_CACHED_OFFSCREEN_KITTY_IMAGES,
+	TuiAltScreen,
+} from "../src/tui-alt-screen.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { stripTerminalSequences, visibleWidth } from "../src/utils.ts";
 import { defaultEditorTheme } from "./test-themes.ts";
@@ -1771,8 +1775,10 @@ describe("TuiAltScreen", () => {
 		t.after(resetCapabilitiesCache);
 		const terminal = new RecordingTerminal(20, 1);
 		const tui = new TuiAltScreen(terminal);
+		// MAX + 2: need MAX + 1 offscreen images to exceed the limit, plus 1 visible.
+		const imageCount = MAX_CACHED_OFFSCREEN_KITTY_IMAGES + 2;
 		const images = Array.from(
-			{ length: 18 },
+			{ length: imageCount },
 			(_, i) =>
 				new Image(
 					"AAAA",
@@ -2152,7 +2158,8 @@ describe("TuiAltScreen", () => {
 			const terminal = new RecordingTerminal(20, 1);
 			const tui = new TuiAltScreen(terminal);
 			const firstImageId = 500;
-			const imageLines = Array.from({ length: 18 }, (_, index) => {
+			// MAX + 2: need MAX + 1 offscreen to exceed the count limit, plus 1 visible.
+			const imageLines = Array.from({ length: MAX_CACHED_OFFSCREEN_KITTY_IMAGES + 2 }, (_, index) => {
 				const imageId = firstImageId + index;
 				registerKittyImageMetadata({ imageId, columns: 2, rows: 1, widthPx: 100, heightPx: 50 });
 				return encodeKitty("AAAA", { columns: 2, rows: 1, imageId, moveCursor: false });
@@ -2199,7 +2206,11 @@ describe("TuiAltScreen", () => {
 			const terminal = new RecordingTerminal(20, 1);
 			const tui = new TuiAltScreen(terminal);
 			const firstImageId = 600;
-			const imageLines = Array.from({ length: 4 }, (_, index) => {
+			// Each image decodes to widthPx * heightPx * 4 bytes of RGBA raster.
+			// Need enough offscreen images to exceed MAX_CACHED_OFFSCREEN_KITTY_DECODED_BYTES.
+			const decodedBytesPerImage = 3840 * 2160 * 4;
+			const imageCount = Math.floor(MAX_CACHED_OFFSCREEN_KITTY_DECODED_BYTES / decodedBytesPerImage) + 2;
+			const imageLines = Array.from({ length: imageCount }, (_, index) => {
 				const imageId = firstImageId + index;
 				registerKittyImageMetadata({ imageId, columns: 2, rows: 1, widthPx: 3840, heightPx: 2160 });
 				return encodeKitty("AAAA", { columns: 2, rows: 1, imageId, moveCursor: false });

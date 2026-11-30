@@ -1,4 +1,4 @@
-import { pngEncoding, sixelEncoding } from "../image-encoding.ts";
+import { createImageContentKey, pngEncoding, sixelEncoding } from "../image-encoding.ts";
 import {
 	encodeKittyUnicodeUpload,
 	KITTY_PLACEHOLDER_LIMIT,
@@ -44,6 +44,7 @@ export class Image implements Component {
 	private imageId?: number;
 	private encodingGeneration?: number;
 	private encoded?: { key: string; value: string | null };
+	private contentKey?: string;
 	private readonly imageReady = (key: string, value: string | null): void => {
 		this.encoded = { key, value };
 		this.invalidate();
@@ -111,7 +112,8 @@ export class Image implements Component {
 			const targetMaxH = Math.max(1, Math.round(size.rows * cellDimensions.heightPx));
 			const isPng = this.mimeType === "image/png";
 			if (!isPng || displayDimensions.widthPx > targetMaxW || displayDimensions.heightPx > targetMaxH) {
-				const key = `${this.base64Data}\0${targetMaxW}x${targetMaxH}`;
+				this.contentKey ??= createImageContentKey(this.base64Data);
+				const key = `${this.contentKey}\0${targetMaxW}x${targetMaxH}`;
 				const png =
 					this.encoded?.key === key
 						? this.encoded.value
@@ -157,7 +159,8 @@ export class Image implements Component {
 			const size = calculateImageCellSize(dimensions, maxWidth, maxHeight, cellDimensions, true);
 			let pending = false;
 			const result = renderSixelImage(this.base64Data, this.mimeType, dimensions, size, (request) => {
-				const key = `${request.base64Data}\0${request.widthPx}x${request.heightPx}`;
+				this.contentKey ??= createImageContentKey(request.base64Data);
+				const key = `${this.contentKey}\0${request.widthPx}x${request.heightPx}`;
 				if (this.encoded?.key === key) return this.encoded.value;
 				const value = sixelEncoding.encode(key, this.imageReady, request);
 				if (value === undefined) pending = true;

@@ -11,7 +11,15 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { Image, setImageTranscoder } from "../src/components/image.ts";
-import { onAsyncImageReady, setAsyncImageTranscoder, setAsyncSixelEncoder } from "../src/image-encoding.ts";
+import {
+	createImageContentKey,
+	MAX_ENCODED_IMAGE_CHARS,
+	MAX_ENCODED_IMAGE_ENTRIES,
+	onAsyncImageReady,
+	pngEncoding,
+	setAsyncImageTranscoder,
+	setAsyncSixelEncoder,
+} from "../src/image-encoding.ts";
 import {
 	type CachedKittyImage,
 	deleteKittyUnicodeImage,
@@ -1144,7 +1152,7 @@ describe("Image transcoding", () => {
 		const image = new Image(jpeg, "image/jpeg", { fallbackColor: String }, {}, { widthPx: 20, heightPx: 20 });
 		image.render(20);
 		render(jpeg, "image/jpeg"); // New instance hits the shared cache.
-		for (let i = 0; i < 40; i++) render(`other-${i}`, "image/jpeg"); // Evicts the shared entry.
+		for (let i = 0; i < MAX_ENCODED_IMAGE_ENTRIES + 1; i++) render(`other-${i}`, "image/jpeg"); // Evicts the shared entry.
 		image.invalidate();
 		image.render(20); // Instance keeps its own PNG.
 		assert.strictEqual(calls.filter((data) => data === jpeg).length, 1);
@@ -1160,29 +1168,27 @@ describe("Image transcoding", () => {
 		assert.deepStrictEqual(calls, []);
 	});
 
-	it("evicts shared PNG cache entries when cumulative character size exceeds 16 MiB before 32 entries", () => {
-		setImageTranscoder((data) => (data.startsWith("large-") ? png : null));
-		const fiveMegChars = "A".repeat(5 * 1024 * 1024);
-		const key0 = `large-0-${fiveMegChars}`;
-		const key1 = `large-1-${fiveMegChars}`;
-		const key2 = `large-2-${fiveMegChars}`;
-		const key3 = `large-3-${fiveMegChars}`;
+	it("evicts shared PNG cache entries when cumulative result size exceeds MAX_ENCODED_IMAGE_CHARS", () => {
+		// With compact hash keys, the key contribution is constant (~50 chars).
+		// Use large result values to trigger the character-size eviction budget.
+		const resultCharsPerEntry = Math.ceil(MAX_ENCODED_IMAGE_CHARS / 3);
+		const largeResult = "B".repeat(resultCharsPerEntry);
 		let transcodeCount = 0;
 		setImageTranscoder((data) => {
 			transcodeCount++;
-			return data.startsWith("large-") ? png : null;
+			return data.startsWith("large-") ? largeResult : null;
 		});
 
-		render(key0, "image/jpeg");
-		render(key0, "image/jpeg"); // Hits cache before byte cap is exceeded.
+		render("large-0", "image/jpeg");
+		render("large-0", "image/jpeg"); // Hits cache.
 		assert.strictEqual(transcodeCount, 1);
 
-		render(key1, "image/jpeg");
-		render(key2, "image/jpeg");
-		render(key3, "image/jpeg"); // Cumulative chars > 16 MiB with only 4 entries -> evicts key0.
+		render("large-1", "image/jpeg");
+		render("large-2", "image/jpeg");
+		render("large-3", "image/jpeg"); // 4 entries × resultCharsPerEntry > MAX_ENCODED_IMAGE_CHARS → evicts large-0.
 		assert.strictEqual(transcodeCount, 4);
 
-		render(key0, "image/jpeg"); // Evicted by byte budget, so transcoded again.
+		render("large-0", "image/jpeg"); // Evicted by byte budget, so transcoded again.
 		assert.strictEqual(transcodeCount, 5);
 	});
 });
@@ -1259,28 +1265,24 @@ describe("asynchronous Image rendering", () => {
 		assert.equal(calls, 1);
 	});
 
-	it("ignores replaced jobs and remembers even an oversized failed conversion on its component", async (t) => {
+	it("ignores replaced jobs and remembers a failed conversion after shared LRU eviction", async (t) => {
 		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false });
 		const oldJob = Promise.withResolvers<string | null>();
 		setAsyncImageTranscoder(() => oldJob.promise);
-		const image = new Image(
-			"A".repeat(16 * 1024 * 1024 + 1),
-			"image/jpeg",
-			{ fallbackColor: String },
-			{},
-			{ widthPx: 10, heightPx: 10 },
-		);
+		const image = new Image("AAAA", "image/jpeg", { fallbackColor: String }, {}, { widthPx: 10, heightPx: 10 });
 		image.render(30);
 		await Promise.resolve();
-		let calls = 0,
-			notifications = 0;
+		let calls = 0;
 		const completed = Promise.withResolvers<void>();
+		let notifications = 0;
 		t.after(
 			onAsyncImageReady(() => {
 				notifications++;
 				completed.resolve();
 			}),
 		);
+		// Replace the transcoder (resets generation, clearing image.encoded) so the
+		// next render starts a fresh encode that completes with null.
 		setAsyncImageTranscoder(async () => {
 			calls++;
 			return null;
@@ -1290,10 +1292,63 @@ describe("asynchronous Image rendering", () => {
 		oldJob.resolve("stale");
 		await new Promise<void>((resolve) => setImmediate(resolve));
 		image.invalidate();
+		// Component remembers its own failed result without re-invoking the encoder.
 		assert.match(image.render(30)[0]!, /^\[Image:/);
 		await Promise.resolve();
 		assert.equal(calls, 1);
 		assert.equal(notifications, 1);
+
+		// Now verify that the component retains its result even after the shared LRU evicts
+		// the key. Fill the LRU through the SAME async encoder (no generation reset) so
+		// image.encoded stays intact.
+		const evictionCount = MAX_ENCODED_IMAGE_ENTRIES + 1;
+		for (let i = 0; i < evictionCount; i++) {
+			new Image(`evict${i}`, "image/jpeg", { fallbackColor: String }, {}, { widthPx: 10, heightPx: 10 }).render(30);
+		}
+		// Flush all pending async encodes and their queueMicrotask notifications.
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		assert.equal(calls, 1 + evictionCount, "all eviction encodes completed");
+		const callsAfterEviction = calls;
+		// Confirm the original key was truly evicted from the shared LRU.
+		// Image("AAAA", jpeg, 10x10) at width=30 with default cells {9,18} produces
+		// targetMaxW=252, targetMaxH=252.
+		const originalKey = `${createImageContentKey("AAAA")}\x00252x252`;
+		assert.equal(pngEncoding.peek(originalKey), undefined, "shared LRU evicted the original key");
+		// The component still remembers its own result without re-invoking the encoder.
+		image.invalidate();
+		assert.match(image.render(30)[0]!, /^\[Image:/);
+		await Promise.resolve();
+		// No additional encoder calls beyond the eviction fills.
+		assert.equal(calls, callsAfterEviction, "component did not re-invoke encoder after shared LRU eviction");
+	});
+
+	it("uses compact content-hash keys so identical images coalesce and peek() returns cached results", (t) => {
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false });
+		const transcoderCalls: string[] = [];
+		setImageTranscoder((base64Data) => {
+			transcoderCalls.push(base64Data);
+			return "encoded";
+		});
+		t.after(() => setImageTranscoder(undefined));
+		const imageA = new Image("AAAA", "image/jpeg", { fallbackColor: String }, {}, { widthPx: 100, heightPx: 100 });
+		const imageB = new Image("AAAA", "image/jpeg", { fallbackColor: String }, {}, { widthPx: 100, heightPx: 100 });
+		imageA.render(30);
+		imageB.render(30);
+		// Same base64Data => same content key => transcoder called only once.
+		assert.equal(transcoderCalls.length, 1);
+		// peek() returns the cached value without encoding.
+		// 100x100 image at width=30, cells {9,18}: 28 columns x 14 rows => 252x252 target pixels.
+		const key = `${createImageContentKey("AAAA")}\x00252x252`;
+		assert.equal(pngEncoding.peek(key), "encoded");
+		assert.equal(pngEncoding.peek("nonexistent"), undefined);
+		// peek() must not refresh LRU recency: filling the remaining slots then peeking the oldest
+		// entry must still evict it when one more entry is inserted.
+		for (let i = 0; i < MAX_ENCODED_IMAGE_ENTRIES - 1; i++) {
+			new Image(`fill${i}`, "image/jpeg", { fallbackColor: String }, {}, { widthPx: 100, heightPx: 100 }).render(30);
+		}
+		assert.equal(pngEncoding.peek(key), "encoded");
+		new Image("overflow", "image/jpeg", { fallbackColor: String }, {}, { widthPx: 100, heightPx: 100 }).render(30);
+		assert.equal(pngEncoding.peek(key), undefined, "peek() must not bump LRU recency");
 	});
 });
 

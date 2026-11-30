@@ -156,8 +156,9 @@ const BUDGETS = {
 			],
 			forbidExternal: ["typebox"],
 		},
+		// display-image-codecs.ts reaches utils/sharp.ts for the native sharp fast-path.
 		"./src/utils/image-resize-worker.ts": {
-			maxFiles: 6,
+			maxFiles: 7,
 			forbid: [
 				"core/settings-manager.ts",
 				"modes/",

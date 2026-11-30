@@ -1,4 +1,5 @@
 // Shared encoder results outlive component invalidation; LRUCache#fetch coalesces identical in-flight jobs.
+import { createHash } from "node:crypto";
 import { LRUCache } from "lru-cache";
 import type { SixelEncodeRequest } from "./terminal-image.ts";
 
@@ -19,14 +20,19 @@ interface EncodedResult {
 type Waiter = (key: string, value: Result) => void;
 const listeners = new Set<() => void>();
 
-// Inherited from packages/tui's original transcoded PNG cache (components/image.ts).
-export const MAX_ENCODED_IMAGE_ENTRIES = 32;
-const MAX_ENCODED_IMAGE_CHARS = 16 * 1024 * 1024;
+// Sized for downscaled display PNGs (~213-553 KB base64 at 60-100 cells): holds 128 at 60-80c (~27-44 MiB) and ~118 at 100c.
+export const MAX_ENCODED_IMAGE_ENTRIES = 128;
+export const MAX_ENCODED_IMAGE_CHARS = 64 * 1024 * 1024;
 
 /** Subscribe to completed image jobs, after the waiting components have invalidated their lines. */
 export function onAsyncImageReady(listener: () => void): () => void {
 	listeners.add(listener);
 	return () => listeners.delete(listener);
+}
+
+/** SHA-256 content hash for compact, allocation-free cache keys on repeated renders. */
+export function createImageContentKey(base64Data: string): string {
+	return createHash("sha256").update(base64Data).digest("base64url");
 }
 
 class ImageEncoding<Args extends unknown[]> {
@@ -54,6 +60,11 @@ class ImageEncoding<Args extends unknown[]> {
 	reset(): void {
 		this.generation++;
 		this.cache.clear();
+	}
+
+	peek(key: string): Result | undefined {
+		const cached = this.cache.peek(key);
+		return cached === undefined ? undefined : cached.value;
 	}
 
 	encode(key: string, waiter: Waiter, ...args: Args): Result | undefined {
