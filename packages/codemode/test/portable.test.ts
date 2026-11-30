@@ -7,8 +7,8 @@ import {
 	InlineCodemodeSandbox,
 	loadQuickJSWasm,
 	RemoteCodemodeSandbox,
-	serveCodemodeRemote,
 } from "../src/index.ts";
+import { type CodemodeRemoteMessage, serveCodemodeRemote } from "../src/portable.ts";
 
 const wasm = loadQuickJSWasm();
 
@@ -180,5 +180,34 @@ describe("RemoteCodemodeSandbox", () => {
 			ok: false,
 			error: { kind: "sandbox", message: "Failed to reach the remote sandbox: no binding" },
 		});
+	});
+});
+
+describe("serveCodemodeRemote", () => {
+	it("uses a result's display with plain VM start data", async () => {
+		const seen: CodemodeRemoteMessage[] = [];
+		const payload = JSON.stringify({ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" });
+		await serveCodemodeRemote(
+			{
+				data: {
+					code: "const [result] = await show(tools.photo()); return result.value;",
+					tools: [{ name: "photo", jsName: "photo", description: "" }],
+					globals: [],
+					store: {},
+					memoryLimitBytes: undefined,
+				},
+			},
+			async (messages) => {
+				seen.push(...messages);
+				const call = messages.find((message) => message.type === "call");
+				return call ? { type: "result", id: call.id, ok: true, payload, display: "Image preview" } : null;
+			},
+			{ wasm },
+		);
+		expect(seen).toMatchObject([
+			{ type: "call", target: "tool", name: "photo" },
+			{ type: "output", item: { type: "text", text: "photo\nImage preview" } },
+			{ type: "done", ok: true, value: payload },
+		]);
 	});
 });

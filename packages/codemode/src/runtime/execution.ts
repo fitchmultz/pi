@@ -30,6 +30,7 @@ import type {
 	CodemodeDuring,
 	CodemodeError,
 	CodemodeExecuteOptions,
+	CodemodeNonCallableTool,
 	CodemodeOutcome,
 	CodemodeOutputItem,
 	CodemodeResult,
@@ -178,6 +179,7 @@ type Control = Pick<CodemodeRunOptions, "onStarted" | "onCall" | "onIdle">;
 interface ExecutionOptions {
 	code: string;
 	tools: readonly CodemodeDeclaredTool[];
+	nonCallable?: readonly CodemodeNonCallableTool[];
 	globals: readonly CodemodeDeclaredGlobal[];
 	/** Run the script's calls; unused when `control` is set. */
 	executors: { tools: ReadonlyMap<string, CodemodeTool>; globals: ReadonlyMap<string, CodemodeTool> };
@@ -239,6 +241,15 @@ class Execution {
 				jsName: tool.jsName ?? toCodemodeIdentifier(tool.name),
 				description: tool.description ?? "",
 			})),
+			...(options.nonCallable?.length
+				? {
+						nonCallable: options.nonCallable.map(({ name, jsName, reason }) => ({
+							name,
+							jsName: jsName ?? toCodemodeIdentifier(name),
+							reason,
+						})),
+					}
+				: {}),
 			globals: options.globals.map((global) => ({ name: global.name, spread: global.spread === true })),
 			memoryLimitBytes: options.memoryLimitBytes,
 			store: options.store,
@@ -300,6 +311,7 @@ class Execution {
 			seq,
 			now,
 			...(properties === undefined ? {} : { properties }),
+			...(outcome.ok && outcome.display !== undefined ? { display: outcome.display } : {}),
 		});
 	}
 
@@ -395,8 +407,20 @@ class Execution {
 			const tool = (isTool ? this.executors.tools : this.executors.globals).get(name);
 			if (!tool) throw new Error(`Unknown ${isTool ? "tool" : "global"} "${name}"`);
 			const args: unknown = message.args === undefined ? undefined : JSON.parse(message.args);
-			const value = await tool.execute(args, { signal: pending.controller.signal });
-			reply = { type: "result", id, ok: true, payload: value === undefined ? undefined : JSON.stringify(value) };
+			let display: string | undefined;
+			const value = await tool.execute(args, {
+				signal: pending.controller.signal,
+				setDisplay: (text) => {
+					display = text;
+				},
+			});
+			reply = {
+				type: "result",
+				id,
+				ok: true,
+				payload: value === undefined ? undefined : JSON.stringify(value),
+				...(display === undefined ? {} : { display }),
+			};
 			status = "ok";
 		} catch (error) {
 			reply = { type: "result", id, ok: false, payload: errorMessage(error) };
@@ -466,6 +490,7 @@ class Execution {
 export class CodemodeSandboxBase {
 	private readonly toolsByName = new Map<string, CodemodeTool>();
 	private readonly globalsByName = new Map<string, CodemodeTool>();
+	private readonly nonCallable: readonly CodemodeNonCallableTool[] | undefined;
 	private readonly timeoutMs: number;
 	private readonly memoryLimitBytes: number | undefined;
 	private readonly launch: VmLauncher;
@@ -473,6 +498,7 @@ export class CodemodeSandboxBase {
 	private closed = false;
 
 	constructor(options: CodemodeSandboxBaseOptions, launch: VmLauncher) {
+		this.nonCallable = options.nonCallable;
 		this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 		this.memoryLimitBytes = options.memoryLimitBytes;
 		this.launch = launch;
@@ -510,6 +536,7 @@ export class CodemodeSandboxBase {
 		const execution = new Execution({
 			code,
 			tools: [...tools.values()],
+			nonCallable: this.nonCallable,
 			globals: [...this.globalsByName.values()],
 			executors: { tools, globals: this.globalsByName },
 			timeoutMs: options.timeoutMs ?? this.timeoutMs,
@@ -524,14 +551,15 @@ export class CodemodeSandboxBase {
 
 	/**
 	 * Run `code` deterministically, with the caller answering its calls: the same script, start time, seed, tools,
-	 * globals, and store, answered with the same results in the same `seq` order, makes the same calls with the same
-	 * arguments and produces the same output, on any VM with the same fingerprint. A host can therefore replay it
-	 * after a restart. The VM runs in UTC, its clock reads `startedAt` and then the `now` of the result being
+	 * globals, non-callable tool diagnostics, and store, answered with the same results in the same `seq` order,
+	 * makes the same calls with the same arguments and produces the same output on any VM with the same
+	 * fingerprint. A host can therefore replay it after a restart.
+	 * The VM runs in UTC, its clock reads `startedAt` and then the `now` of the result being
 	 * processed, its randomness comes from `seed`, and `WeakRef` and `FinalizationRegistry` do not exist.
 	 *
-	 * The sandbox's own tools and globals are not used: the run declares its own, and every call goes to
-	 * `options.onCall`. Never rejects for script failures; abort through `options.signal` to end the run with an
-	 * error the script cannot catch.
+	 * The run declares its own tools, globals, and non-callable tool diagnostics, and every call goes to
+	 * `options.onCall`. Never rejects for script failures; abort through `options.signal` to end the run with
+	 * an error the script cannot catch.
 	 */
 	start(code: string, options: CodemodeRunOptions): CodemodeRun {
 		if (this.closed) throw new Error("Sandbox is closed");
@@ -550,6 +578,7 @@ export class CodemodeSandboxBase {
 		const execution = new Execution({
 			code,
 			tools,
+			nonCallable: options.nonCallable,
 			globals,
 			executors: { tools: new Map(), globals: new Map() },
 			timeoutMs: options.timeoutMs ?? Number.POSITIVE_INFINITY,

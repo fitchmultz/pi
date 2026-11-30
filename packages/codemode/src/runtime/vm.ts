@@ -195,6 +195,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 				message.ok ? vm.true : vm.false,
 				message.payload === undefined ? vm.undefined : vm.newString(message.payload),
 				message.properties === undefined ? vm.undefined : vm.newString(message.properties),
+				message.display === undefined ? vm.undefined : vm.newString(message.display),
 			);
 		});
 		drain();
@@ -305,6 +306,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 					vm.newString(JSON.stringify(data.tools)),
 					vm.newString(JSON.stringify(data.globals)),
 					vm.newString(JSON.stringify(data.store)),
+					vm.newString(JSON.stringify(data.nonCallable ?? [])),
 				),
 			),
 		);

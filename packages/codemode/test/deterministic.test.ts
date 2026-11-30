@@ -324,6 +324,39 @@ for (const [backend, create] of Object.entries(BACKENDS)) {
 			});
 		});
 
+		it("uses outcome display and non-callable names declared for the deterministic run", async () => {
+			const sandbox = create({ nonCallable: [{ name: "constructor-only", reason: "model-only" }] });
+			const recorded = start(
+				sandbox,
+				`const errors = ["constructor_only", "offline"].map((name) => {
+					try { tools[name](); } catch (error) { return error.message; }
+				});
+				const call = tools.echo({ id: 7 });
+				const [settled] = await show(call);
+				return [errors, "offline" in tools, ALL_TOOLS.map((tool) => tool.name), settled.value, await call];`,
+				{
+					tools: [{ name: "echo" }],
+					nonCallable: [{ name: "offline-tool", jsName: "offline", reason: "inactive" }],
+					answer: (call) => ({ ok: true, value: call.args, display: "Found item 7" }),
+				},
+			);
+			expect(await recorded.run.result).toMatchObject({
+				ok: true,
+				value: [
+					[
+						expect.stringContaining("tools.constructor_only does not exist."),
+						"tools.offline cannot be called because offline-tool is inactive in this session.",
+					],
+					false,
+					["echo"],
+					{ id: 7 },
+					{ id: 7 },
+				],
+				output: [{ type: "text", text: 'echo {"id":7}\nFound item 7' }],
+			});
+			expect(recorded.calls).toMatchObject([{ target: "tool", name: "echo" }]);
+		});
+
 		it("ends with an error the script cannot catch when the caller aborts", async () => {
 			const sandbox = create();
 			const controller = new AbortController();
