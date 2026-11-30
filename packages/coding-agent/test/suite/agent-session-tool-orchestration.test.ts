@@ -3,8 +3,10 @@ import { fauxAssistantMessage, fauxToolCall, getCurrentTools, type TranscriptCon
 import type { ToolResultMessage } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
+import type { ExtensionAPI, ToolDefinition } from "../../src/core/extensions/types.ts";
+import { wrapToolDefinition } from "../../src/core/tools/tool-definition-wrapper.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
+import { createCodemodeToolDefinition } from "../../src/extensions/codemode/tool.ts";
 import { createToolSearchExtension } from "../../src/extensions/tool-search/index.ts";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
@@ -131,6 +133,33 @@ describe("AgentSession tool orchestration", () => {
 		expect(initial.session.getActiveToolNames()).toEqual(["tool_search"]);
 	});
 
+	it("respects explicit callers through an allowlist, activation, and reload", async () => {
+		const harness = await createHarness({
+			tools: [wrapToolDefinition(createCodemodeToolDefinition())],
+			allowedToolNames: ["codemode", "script_only", "off"],
+			extensionFactories: [
+				(pi) => {
+					registerCallerTool(pi, "script_only", ["tools"]);
+					registerCallerTool(pi, "off", []);
+				},
+			],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({});
+
+		expect(harness.session.getAllTools().find((tool) => tool.name === "codemode")?.callers).toEqual(["model"]);
+		expect(harness.session.getAllTools().find((tool) => tool.name === "off")?.callers).toEqual([]);
+		const expectSelection = () => {
+			expect(harness.session.getActiveToolNames()).toEqual(["codemode"]);
+			expect(harness.session.getCallableToolNames()).toEqual(["script_only"]);
+		};
+		expectSelection();
+		harness.session.setActiveToolsByName(["codemode", "script_only", "off"]);
+		expectSelection();
+		await harness.session.reload();
+		expectSelection();
+	});
+
 	it("leaves results without nested calls unchanged", async () => {
 		const harness = await createHarness({ initialActiveToolNames: [], extensionFactories: [orchestratorExtension] });
 		harnesses.push(harness);
@@ -144,6 +173,23 @@ describe("AgentSession tool orchestration", () => {
 		expect(result && "nestedCalls" in result).toBe(false);
 	});
 });
+
+function registerCallerTool(
+	pi: ExtensionAPI,
+	name: string,
+	callers: ToolDefinition["callers"],
+	exposure?: ToolDefinition["exposure"],
+): void {
+	pi.registerTool({
+		name,
+		label: name,
+		description: `Call ${name}.`,
+		parameters: Type.Object({}),
+		callers,
+		exposure,
+		execute: async () => ({ content: [{ type: "text", text: name }], details: {} }),
+	});
+}
 
 /** Tools as a session with MCP servers has them: some loadable by `tool_search`, one active, one unreachable. */
 function searchCatalogExtension(pi: ExtensionAPI): void {
@@ -200,7 +246,7 @@ describe("tool_search", () => {
 		);
 		expect(results[0]).toEqual({
 			text: [
-				"No tool is a close match, so none was loaded. Closest matches; search for an exact name to load one:",
+				"No tool is a close match, so none was loaded. Closest matches; search for an exact name to use one:",
 				"- metrics_query: Query metrics. Set start and end to choose the command interval.",
 			].join("\n"),
 			details: { loaded: [], listed: ["metrics_query"] },
@@ -262,7 +308,7 @@ describe("tool_search", () => {
 		expect(results[1]).toEqual({
 			text: [
 				"write is not available in this session; tool_search cannot load it.",
-				"No tool is a close match, so none was loaded. Closest matches; search for an exact name to load one:",
+				"No tool is a close match, so none was loaded. Closest matches; search for an exact name to use one:",
 				"- sprint_report: Write the status of each board to a report.",
 			].join("\n"),
 			details: { loaded: [], listed: ["sprint_report"], unavailable: ["write"] },
@@ -292,7 +338,7 @@ describe("tool_search", () => {
 		expect(results[2]).toEqual({
 			text: [
 				"No tool or server in this session has background_command in its name.",
-				"No tool is a close match, so none was loaded. Closest matches; search for an exact name to load one:",
+				"No tool is a close match, so none was loaded. Closest matches; search for an exact name to use one:",
 				"- metrics_query: Query metrics. Set start and end to choose the command interval.",
 			].join("\n"),
 			details: { loaded: [], listed: ["metrics_query"], unavailable: ["background_command"] },
@@ -332,10 +378,46 @@ describe("tool_search", () => {
 		expect(harness.session.getActiveToolNames()).toEqual(["codemode", "tool_search", "board_status"]);
 	});
 
-	it("still loads tools via setActiveTools when codemode is active on a model with mid-convo tool additions", async () => {
+	it.each([false, true])("respects deferred callers in tool_search with codemode active: %s", async (codemode) => {
+		const active = codemode ? ["codemode", "tool_search"] : ["tool_search"];
+		const harness = await createHarness({
+			initialActiveToolNames: active,
+			extensionFactories: [
+				createCodemodeExtension(),
+				createToolSearchExtension(),
+				(pi) => {
+					registerCallerTool(pi, "model_metric", ["model"], "deferred");
+					registerCallerTool(pi, "script_lookup", ["tools"], "deferred");
+				},
+			],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({});
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("tool_search", { query: "script_lookup" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxToolCall("tool_search", { query: "model_metric" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		const results = harness.session.messages.filter((message) => message.role === "toolResult");
+		expect(results[0]?.details).toEqual(
+			codemode ? { loaded: [], inline: ["script_lookup"] } : { loaded: [], unavailable: ["script_lookup"] },
+		);
+		expect(results[1]?.details).toEqual({ loaded: ["model_metric"] });
+		expect(harness.session.getActiveToolNames()).toEqual([...active, "model_metric"]);
+		expect(harness.session.getCallableToolNames()).toContain("script_lookup");
+		expect(harness.session.getCallableToolNames()).not.toContain("model_metric");
+	});
+
+	it("promotes model-callable tools and inlines script-only tools on models with mid-convo tool additions", async () => {
 		const harness = await createHarness({
 			initialActiveToolNames: ["codemode", "tool_search", "board_status"],
-			extensionFactories: [createCodemodeExtension(), createToolSearchExtension(), searchCatalogExtension],
+			extensionFactories: [
+				createCodemodeExtension(),
+				createToolSearchExtension(),
+				searchCatalogExtension,
+				(pi) => registerCallerTool(pi, "script_lookup", ["tools"], "deferred"),
+			],
 		});
 		harnesses.push(harness);
 		await harness.session.bindExtensions({});
@@ -350,14 +432,14 @@ describe("tool_search", () => {
 			harness.session.modelRuntime.streamSimple(harness.getModel(model.id) ?? faux, context, options);
 		harness.setResponses([
 			fauxAssistantMessage([fauxToolCall("tool_search", { query: "metrics_query" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxToolCall("tool_search", { query: "script_lookup" })], { stopReason: "toolUse" }),
 			fauxAssistantMessage("done"),
 		]);
 		await harness.session.prompt("go");
 
-		const result = harness.session.messages.find(
-			(message): message is ToolResultMessage => message.role === "toolResult",
-		);
-		expect(result?.details).toEqual({ loaded: ["metrics_query"] });
+		const results = harness.session.messages.filter((message) => message.role === "toolResult");
+		expect(results[0]?.details).toEqual({ loaded: ["metrics_query"] });
+		expect(results[1]?.details).toEqual({ loaded: [], inline: ["script_lookup"] });
 		expect(harness.session.getActiveToolNames()).toEqual([
 			"codemode",
 			"tool_search",

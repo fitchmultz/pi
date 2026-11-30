@@ -1623,7 +1623,7 @@ Handlers run in extension load order, then registration order within each extens
 
 Register a custom tool callable by the LLM. See [Custom Tools](#custom-tools) for full details.
 
-`pi.registerTool()` works both during extension load and after startup. You can call it inside `session_start`, command handlers, or other event handlers. New tools are refreshed immediately in the same session, so they appear in `pi.getAllTools()` without `/reload`. Registering a tool activates it unless it sets `defaultActive: false` or an [exposure](#tool-exposure) other than `direct` or `model-only`, or the user removed it with a `-name` entry in `--tools` or the [`defaultTools` setting](settings.md#tools).
+`pi.registerTool()` works both during extension load and after startup. You can call it inside `session_start`, command handlers, or other event handlers. New tools appear in `pi.getAllTools()` without `/reload`. Registering a tool activates it by default if its [exposure](#tool-exposure) is `direct` or `model-only` and it allows the model to call it.
 
 Use `pi.setActiveTools()` to enable or disable tools (including dynamically added tools) at runtime.
 
@@ -1970,7 +1970,7 @@ pi.setActiveTools([...new Set([...active, "my_custom_tool"])]); // Keep current 
 pi.setActiveTools(["read", "bash"]); // Only read and bash
 ```
 
-`pi.getAllTools()` returns `name`, `description`, `parameters`, `promptGuidelines`, `exposure`, `sourceInfo`, and, when set, `namespace`, `annotations`, and `reachesTools`. `exposure` is the [exposure in effect](#tool-exposure): the `toolExposure` setting's entry for the tool, else the one it registered with.
+`pi.getAllTools()` returns `name`, `description`, `parameters`, `promptGuidelines`, `exposure`, `sourceInfo`, and, when set, `callers`, `namespace`, `annotations`, and `reachesTools`. `exposure` is the [exposure in effect](#tool-exposure): the `toolExposure` setting's entry for the tool, else the one it registered with.
 
 Typical `sourceInfo` values:
 - `source: "builtin"` for tools shipped with Pi: core tools (`path: "builtin:<tool>"`) and tools registered by built-in extensions such as `builtin:mcp` (`path: "builtin:<extension>"`)
@@ -2815,17 +2815,26 @@ When `search_tools` adds a match, the model receives the complete updated tool l
 
 ### Tool Exposure
 
-`exposure` controls how the model reaches a tool. "Callable" means callable from other tools through `ctx.executeTool()` (`ctx.tools`), as the `codemode` tool's scripts do:
+`exposure` controls how the model reaches a tool. "Callable" means callable from other tools through `ctx.executeTool()` (`ctx.tools`), as the `codemode` tool's scripts do. When the tool omits `callers`, these rules apply:
 
 - `direct` (default): declared to the model while active, and callable while active.
 - `model-only`: declared to the model while active, never callable. Use it for tools that orchestrate other tools or ask the user.
 - `codemode`: callable whenever registered, and listed by the `codemode` tool. Not declared to the model unless activated explicitly.
-- `deferred`: like `codemode`, but codemode tools do not list it; `tool_search` discovers it (activating it directly, or returning inline `codemode` declarations when `codemode` is active on a model without cache-preserving mid-conversation tool additions).
+- `deferred`: like `codemode`, but codemode tools do not list it. [`tool_search`](cli.md#tool-search) discovers it.
 - `hidden`: registered but unreachable. Re-register a tool with `exposure: "hidden"` to withdraw it, since tools cannot be unregistered.
+
+Use `callers` to specify who may call a tool:
+
+- `["model"]`: only the model can call it, when active.
+- `["tools"]`: only other tools can call it, even when inactive. The model cannot activate it.
+- `["model", "tools"]`: the model can call it when active, and other tools can call it even when inactive.
+- `[]`: neither caller can call it.
+
+`hidden` still blocks both callers, and `model-only` still blocks calls from other tools. A `toolExposure` setting can change the exposure but does not change the caller list.
 
 `namespace: { name, aliases, description, instructions }` groups related tools, as MCP servers do. Codemode tools list a namespace under one heading with its `description`. `instructions` holds longer usage guidance; it is not listed, and codemode scripts read it with `describeNamespace(name)`. `aliases` are other names scripts may look the namespace up by, for example the server name `docs` for `mcp__docs`; a name and the same name as a script identifier (`my-docs`, `my_docs`) match alike.
 
-Registering a `direct` or `model-only` tool activates it unless it sets `defaultActive: false` or the user removed it with a `-name` entry in `--tools` or the `defaultTools` setting; the other exposures are not activated on registration. The active set (`pi.getActiveTools()`, `pi.setActiveTools()`) is the set of tools declared to the model, except active tools whose declarations `prepareLoadout` hides. `pi.getAllTools()` reports each tool's `exposure`, `namespace`, `annotations`, and `reachesTools`.
+Registering a `direct` or `model-only` tool that allows model callers activates it unless it sets `defaultActive: false` or the user removed it with a `-name` entry in `--tools` or the `defaultTools` setting. Other exposures are not activated on registration. The active set (`pi.getActiveTools()`, `pi.setActiveTools()`) is the set of tools declared to the model, except active tools whose declarations `prepareLoadout` hides.
 
 The exposure a tool registers with is its default. The user's [`toolExposure` setting](settings.md#tool-exposure) replaces it by tool name or pattern, and the tool then behaves as if it had registered with the setting's exposure. A tool registered as `hidden` stays hidden. `pi.getAllTools()` reports the exposure in effect, so an extension that adds prompt text for its tool, or activates `tool_search` for it, should read the exposure and `pi.getActiveTools()` there instead of assuming what it registered.
 
@@ -2843,7 +2852,7 @@ pi.on("tool_call", async (event, ctx) => {
 });
 ```
 
-A tool that orchestrates other tools can adjust what the model sees while it is active with `prepareLoadout(loadout)`. It runs whenever the active tools change and receives the declared tools, the callable tools, and every registered tool with its exposure, namespace, and prompt guidelines. It returns replacement `descriptions` for declared tools (including its own) and `hiddenDeclarations`: active tools whose declarations requests leave out while they stay active and callable. The default system prompt leaves hidden tools out of its tool list and rules, and names no tool in the skills hint when the file reader is hidden, so the orchestrating tool should present their guidelines itself. `codemode` uses only this hook, `exposure`, `reachesTools`, and `ctx.executeTool()`, so another tool can implement the same behavior under a different name.
+A tool that orchestrates other tools can adjust what the model sees while it is active with `prepareLoadout(loadout)`. It runs whenever the active tools change and receives the declared tools, the callable tools, and every registered tool with its exposure, namespace, and prompt guidelines. It returns replacement `descriptions` for declared tools (including its own) and `hiddenDeclarations`: active tools whose declarations requests leave out while they stay active and callable. The default system prompt leaves hidden tools out of its tool list and rules, and names no tool in the skills hint when the file reader is hidden, so the orchestrating tool should present their guidelines itself. Other tools can use the same hook and `ctx.executeTool()` as `codemode`.
 
 A tool that reaches other tools declares which ones a call may reach with `reachesTools(input)`: `"all"`, or the words of the input that may name them, where a word refers to every tool or namespace whose name it contains. `codemode` returns `"all"` for scripts that search or list tools and the words of the script otherwise; `tool_search` always returns `"all"`. Extensions that register tools late use it from their `tool_call` handler to finish registering the tools a call needs before it runs, as the MCP extension does for servers that are still connecting. The MCP extension also activates `codemode` or `tool_search` for MCP tools only when the tool of that name declares `reachesTools`.
 

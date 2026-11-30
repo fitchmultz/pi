@@ -4,15 +4,15 @@
  * may start with a `// @options:` line, and reach the model catalog, classifiers, and image models
  * through `models.*`. Results start with a "Script completed" or "Script failed" header.
  *
- * Scripts can call the agent loop's nested tools: active `direct` tools and every `codemode` or
- * `deferred` tool. Nested calls run through the agent loop's tool pipeline (`ctx.executeTool`), so
+ * Scripts can call the session's nested tools, as allowed by `callers` and `exposure`.
+ * Nested calls run through the agent loop's tool pipeline (`ctx.executeTool`), so
  * validation, `tool_call`/`tool_result` hooks, and permission checks apply exactly as for direct
  * calls. Only the script's output reaches the model; nested results do not.
  *
  * Nested results are handed to the script as follows:
  * - A tool that declares `outputSchema` resolves to its `structuredContent`, also for error
- *   results that carry one. Where that is a string other than the text content (a cut `read`
- *   resolves to all of its text) and the script prints it unchanged, the model sees the text content.
+ *   results that carry one. A cut `read` can resolve to all its text. `show(call)` prints the
+ *   short page and continuation notice; `text()` and `return` use the value as given.
  * - Any other tool resolves to its text content as one string.
  * - A failed, blocked, or invalid call rejects with an Error carrying the tool's error text.
  *
@@ -34,12 +34,17 @@ import {
 import { CODEMODE_SOURCE_GRAMMAR } from "@earendil-works/pi-codemode/source";
 import { type Static, Type } from "typebox";
 import { getDocsPath } from "../../config.ts";
-import type { ToolDefinition, ToolLoadout, ToolLoadoutChanges, ToolNamespace } from "../../core/extensions/types.ts";
+import type {
+	ToolDefinition,
+	ToolInfo,
+	ToolLoadout,
+	ToolLoadoutChanges,
+	ToolNamespace,
+} from "../../core/extensions/types.ts";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 import { SETTINGS_DEFAULTS } from "../../core/settings-defaults.ts";
 import type { CodemodeMode } from "../../core/settings-manager.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "../../core/tools/tool-definition-wrapper.ts";
-import { TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool.ts";
 import { loadCodemodeExecutor } from "./execute.lazy.ts";
 import { codemodeRenderers } from "./renderer.ts";
 
@@ -63,6 +68,8 @@ export type CodemodeModelRuntime = Pick<
 >;
 
 export interface CodemodeToolOptions {
+	/** Session tool names and metadata for diagnostics about calls to unavailable tools. */
+	getSessionTools?: () => { all: ToolInfo[]; active: string[] };
 	/** Namespace of a tool, for `searchTools()` ranking and its `namespace` filter. */
 	getToolNamespace?: (toolName: string) => ToolNamespace | undefined;
 	/** Prompt guidelines of every tool, by tool name, shown with declarations by `describeTool()` and `ALL_TOOLS`. */
@@ -145,9 +152,10 @@ function describeGlobals(models: boolean): string {
 		"Globals:",
 		"- `text(value)`, `image(dataUrlOrImageBlock)`, `console.log(...)`, and top-level `return` add output; `exit()` ends the script. With several text items, each starts with a `==> text N/M <==` line, and `console` lines follow the other output in one `<console_output>` block. `image()` also saves the image to a temp file and the result names its path.",
 		"- Print look-ups with `await show(tools.read({ path }), tools.grep({ pattern }))`, not `text(await ...)` or `Promise.all`, which stop at the first failed call. It prints each result under its call, a failed call as `FAILED:` and its error, and returns the `Promise.allSettled` results. The calls run concurrently: keep ordered and state-changing calls out of it.",
+		"- For a long file, `show(tools.read({ path }))` prints the page and continuation notice; the call can still resolve to the full file for the script to process.",
 		"- `store(key, value)` and `load(key)` keep small JSON values across codemode calls. A value may use at most 256 KiB of JSON; keys and values together may use at most 1 MiB per session branch. Keep large data in variables or files, and delete keys with `store(key, undefined)`.",
 		"- `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, `await describeNamespace(name)`: find unlisted tools, such as MCP tools.",
-		"- `await tools.tool_search({ query, limit?, namespace? })` returns the same ranked matches as `searchTools()` without loading tools for the model.",
+		"- Unless a callable tool uses that name, `await tools.tool_search({ query, limit?, namespace? })` is an alias for `searchTools()`.",
 	];
 	if (models) {
 		// "docs/codemode.md" resolves through the system prompt's docs section. `models.docs()` covers
@@ -183,7 +191,7 @@ export function toCodemodeDeclaration(
 
 /** Scripts cannot run codemode recursively or call the session's tool loader by overriding its exposure. */
 export function getCodemodeCallableTools(tools: readonly AgentTool<any>[]): AgentTool<any>[] {
-	return tools.filter((tool) => tool.name !== CODEMODE_TOOL_NAME && tool.name !== TOOL_SEARCH_TOOL_NAME);
+	return tools.filter((tool) => tool.name !== CODEMODE_TOOL_NAME);
 }
 
 export interface CodemodeDescriptionOptions {
@@ -379,27 +387,28 @@ function describeScriptCall(tool: AgentTool<any>): string {
 /**
  * How the codemode tool presents tools that are both declared and callable from scripts:
  * - `on`: their descriptions say how scripts call them, and the codemode description
- *   lists only the callable tools without `direct` exposure.
- * - `only`: the codemode description lists every callable tool, and requests leave out the
- *   declarations of active `direct` tools.
+ *   omits the callable `direct` tools the model already has.
+ * - `only`: callable `direct` tools move from model declarations to the codemode list.
  *
  * Listed tools carry their prompt guidelines, which the system prompt only has for declared tools.
  *
- * Listing by exposure, not by the active set, keeps the codemode description unchanged when
- * `tool_search` loads a tool, so loads do not redeclare codemode.
+ * Excluding only declared `direct` tools keeps the codemode description unchanged when
+ * `tool_search` loads a `codemode` or `deferred` tool.
  */
 function prepareCodemodeLoadout(loadout: ToolLoadout, options: CodemodeToolOptions): ToolLoadoutChanges {
 	const mode = options.getMode?.() ?? SETTINGS_DEFAULTS.codemode.mode;
 	const isDirect = (tool: AgentTool) => loadout.getExposure(tool.name) === "direct";
 	const callable = getCodemodeCallableTools(loadout.callable);
 	const callableNames = new Set(callable.map((tool) => tool.name));
+	const declaredNames = new Set(loadout.declared.map((tool) => tool.name));
 	const descriptions: Record<string, string> = {};
 	if (mode === "on") {
 		for (const tool of loadout.declared) {
 			if (callableNames.has(tool.name)) descriptions[tool.name] = describeScriptCall(tool);
 		}
 	}
-	const listed = mode === "only" ? callable : callable.filter((tool) => !isDirect(tool));
+	const listed =
+		mode === "only" ? callable : callable.filter((tool) => !(isDirect(tool) && declaredNames.has(tool.name)));
 	const namespaces = new Map(
 		listed.flatMap((tool) => {
 			const namespace = loadout.getNamespace(tool.name);
@@ -416,7 +425,6 @@ function prepareCodemodeLoadout(loadout: ToolLoadout, options: CodemodeToolOptio
 		),
 		inlineBudget: options.getInlineBudget?.() ?? DEFAULT_CODEMODE_INLINE_BUDGET,
 	});
-	const declaredNames = new Set(loadout.declared.map((tool) => tool.name));
 	return {
 		descriptions,
 		hiddenDeclarations:
@@ -452,6 +460,7 @@ export function createCodemodeToolDefinition(
 		parameters: codemodeSchema,
 		// Scripts must not start other scripts.
 		exposure: "model-only",
+		callers: ["model"],
 		prepareLoadout: (loadout) => prepareCodemodeLoadout(loadout, options),
 		reachesTools: (input) => getScriptReach(input.code),
 		// Capable models write the script as raw text instead of a JSON-escaped string.

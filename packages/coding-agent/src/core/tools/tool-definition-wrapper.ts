@@ -11,6 +11,7 @@ export type TypeBoxAgentTool<TParams extends TSchema = TSchema, TDetails = any> 
 	AgentTool<TParams, TDetails>,
 	"prepareArguments" | "execute"
 > & {
+	callers?: ToolDefinition["callers"];
 	prepareArguments?: (args: unknown) => Static<TParams>;
 	execute: (
 		toolCallId: string,
@@ -27,7 +28,7 @@ export type ToolContextFactory = (toolCallId: string, signal: AbortSignal | unde
 export function wrapToolDefinition<TDetails = unknown>(
 	definition: ToolDefinition<any, TDetails>,
 	ctxFactory?: ToolContextFactory,
-): AgentTool<any, TDetails> {
+): AgentTool<any, TDetails> & Pick<ToolDefinition, "callers"> {
 	return {
 		name: definition.name,
 		label: definition.label,
@@ -37,6 +38,7 @@ export function wrapToolDefinition<TDetails = unknown>(
 		constrainedSampling: definition.constrainedSampling,
 		prepareArguments: definition.prepareArguments,
 		executionMode: definition.executionMode,
+		...(definition.callers !== undefined ? { callers: definition.callers } : {}),
 		execute: (toolCallId, params, signal, onUpdate, ctx?: ExtensionToolContext) =>
 			definition.execute(
 				toolCallId,
@@ -62,7 +64,9 @@ export function wrapToolDefinitions(
  * This keeps AgentSession's internal registry definition-first even when a caller
  * provides plain AgentTool overrides that do not include prompt metadata or renderers.
  */
-export function createToolDefinitionFromAgentTool(tool: AgentTool<any>): ToolDefinition<any, unknown> {
+export function createToolDefinitionFromAgentTool(
+	tool: AgentTool<any> & Pick<ToolDefinition, "callers">,
+): ToolDefinition<any, unknown> {
 	return {
 		name: tool.name,
 		label: tool.label,
@@ -72,6 +76,7 @@ export function createToolDefinitionFromAgentTool(tool: AgentTool<any>): ToolDef
 		constrainedSampling: tool.constrainedSampling,
 		prepareArguments: tool.prepareArguments,
 		executionMode: tool.executionMode,
+		...(tool.callers !== undefined ? { callers: tool.callers } : {}),
 		execute: async (toolCallId, params, signal, onUpdate) => tool.execute(toolCallId, params, signal, onUpdate),
 	};
 }

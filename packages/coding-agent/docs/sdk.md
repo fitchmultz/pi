@@ -173,6 +173,8 @@ Each boundary can be supplied explicitly:
 - `tools`, `noTools`, `excludeTools`, and `customTools` control the active tool set.
 - The [`toolExposure` setting](settings.md#tool-exposure) controls how the model reaches individual tools: declared, loaded by `tool_search`, or called from codemode scripts.
 
+SDK `customTools` use the same [`ToolDefinition.callers`](extensions.md#tool-exposure) policy as extension tools. For example, `callers: ["tools"]` lets a tool run from `ctx.executeTool()` without declaring it to the model, even if the `tools` selection names it. `session.getAllTools()` reports `callers` when set. Settings can change the tool's `exposure` without granting it new callers.
+
 Use `DefaultResourceLoader` when you want standard discovery with selected overrides. Supply a custom `ResourceLoader` when the host owns resource storage and discovery completely. Its optional `getWorkingSessionResources()` enables complete persistence by returning the current explicit extension, skill, prompt and theme paths, discovery switches and prompt inputs; `reload({ workingSession })` must restore those selections before discovery under the saved settings.
 
 <a id="settings-overrides"></a>

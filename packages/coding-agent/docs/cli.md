@@ -133,6 +133,8 @@ See [Settings](settings.md#tools) for configuring the default tool selection.
 
 Default enabled tools are `read`, `bash`, `edit`, and `write`, unless `defaultTools` changes them. `--tools` with plain names replaces the whole selection, so name every tool you want. Like `defaultTools`, it also accepts a list of only `+name` and `-name` entries, which adds tools to or removes them from the default selection: `pi --tools +codemode,-write` keeps the other default tools, enables `codemode`, and disables `write`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools`, but a tool removed with `-name` stays removed.
 
+`--tools` cannot activate a tool whose [`callers` list](extensions.md#tool-exposure) excludes the model.
+
 <a id="mcp-tools"></a>
 
 `--tools` selects the tools declared to the model. It does not remove MCP tools, whose reach is set by their [exposure](mcp.md#control-tool-exposure): `pi --tools read,codemode` keeps every MCP tool callable from codemode scripts. An MCP tool that no entry names or matches is never declared directly, whatever its exposure; only `tool_search`, if listed, can load it, and it loads only tools with `codemode` or `deferred` exposure. This also holds after `/tree`, `/reload` and a resumed session. Once an entry starts with `mcp__`, `--tools` filters MCP tools too, so this keeps only the tools of the `radius` server:
@@ -186,9 +188,9 @@ Scripts run in a QuickJS sandbox and reach the other tools through `tools.<name>
 
 ### Tool search
 
-`tool_search` is off by default; enable it with `"defaultTools": ["+tool_search"]` or `--tools`. It uses the same ranking as `searchTools()` over the tools with `codemode` or `deferred` exposure, up to `limit` (default 8). By default it declares the good matches for the next model call, recording loaded tools in the session like other tool changes until a compaction or context rollover prunes idle ones back to deferred (see [Compaction](compaction.md#how-it-works)).
+`tool_search` is off by default; enable it with `"defaultTools": ["+tool_search"]` or `--tools`. It uses the same ranking as `searchTools()` over eligible tools with `codemode` or `deferred` exposure, up to `limit` (default 8). It loads matches for direct model calls by default, recording them in the session until a compaction or context rollover prunes idle ones back to deferred (see [Compaction](compaction.md#how-it-works)).
 
-When `codemode` is active on a model that cannot add tools mid-conversation without rewriting the top-level tool list (such as Gemini 4 or Bedrock), `tool_search` keeps the prompt cache intact: instead of mutating active tools, it returns the matching tools' inline `codemode` TypeScript declarations (`await tools.<name>({ ... })`) in the search result. Models that support cache-preserving mid-conversation tool additions (such as Claude Opus 5.5, Fable 5.2, GPT-6.2, and Kimi K3) and sessions without `codemode` continue loading matched tools directly.
+The tool's [`callers` list](extensions.md#tool-exposure) determines which routes are available. A match restricted to model calls is loaded on any model. A match restricted to scripts returns an inline TypeScript declaration (`await tools.<name>({ ... })`) if `codemode` is active. Otherwise, searching for that tool by name reports it as unavailable. When both routes are available, `tool_search` prefers inline declarations on models that cannot add tools mid-conversation without rewriting the top-level list, such as Gemini 4 or Bedrock. This avoids changing the cached declarations.
 
 A tool is a good match when one of these holds:
 
@@ -204,8 +206,8 @@ The result tells the model what to do next:
 
 | Case | Result |
 | --- | --- |
-| Good matches | `Loaded 2 tools. They are available from your next call:` and one line per tool: its name and the first line of its description. |
-| No good match | `No tool is a close match, so none was loaded. Closest matches; search for an exact name to load one:` and the same lines for the best `limit` matches. Nothing is loaded. A second search for one of the names loads that tool. |
+| Good matches | `Loaded 2 tools. They are available from your next call:` followed by names and short descriptions for loaded tools. For script matches, the result shows an inline declaration and says to call it through `codemode`. |
+| No good match | `No tool is a close match, so none was loaded. Closest matches; search for an exact name to use one:` followed by the best `limit` matches. |
 | A good match, or a tool the query names, is already declared | `<name> is already active; call it directly.` The search does not load the next best tool instead. |
 | The query names a registered tool that `tool_search` does not search, for example a `hidden` tool or a deselected built-in tool | `<name> is not available in this session; tool_search cannot load it.` |
 | The query names something that no tool name and no server name contains, and nothing was loaded | `No tool or server in this session has <name> in its name.` |

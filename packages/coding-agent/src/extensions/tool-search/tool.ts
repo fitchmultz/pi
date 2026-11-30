@@ -7,10 +7,10 @@
  * next model call, recorded in the transcript like any other tool change across `/tree`, resume,
  * and fork until a compaction or context rollover prunes idle loaded tools back to deferred. When
  * `codemode` is active on a model without cache-preserving mid-conversation tool additions
- * (`getMidConvoToolSupport(model) === "none"`), it instead returns inline `codemode` declarations
- * for those matches without mutating active tools so top-level tool declarations stay cached. It
- * lists weaker matches without loading them, and says when the query names a tool that is already
- * active or that it cannot load.
+ * (`getMidConvoToolSupport(model) === "none"`), it prefers inline `codemode` declarations for tools
+ * callable from scripts. Tools that only allow scripts always take this route. It lists weaker
+ * matches without loading them, and says when the query names a tool that is already active or
+ * cannot be offered.
  */
 
 import type { AgentTool } from "@earendil-works/pi-agent-core";
@@ -22,10 +22,10 @@ import type {
 	ExtensionAPI,
 	ExtensionToolContext,
 	ToolDefinition,
-	ToolExposure,
 	ToolInfo,
 	ToolNamespace,
 } from "../../core/extensions/types.ts";
+import { allowsModelCaller } from "../../core/tool-callers.ts";
 
 export const TOOL_SEARCH_TOOL_NAME = "tool_search";
 const CODEMODE_TOOL_NAME = "codemode";
@@ -430,14 +430,9 @@ interface ToolSearchOutcome {
 	unknown: string[];
 }
 
-/** Whether `tool_search` can load a tool with this exposure. */
-function isSearchable(exposure: ToolExposure): boolean {
-	return exposure === "codemode" || exposure === "deferred";
-}
-
 /**
- * Rank the searchable tools and activate the good matches that are not active yet, so the next model
- * call declares them. Activation is recorded in the transcript like any tool change.
+ * Rank the searchable tools and offer good inactive matches inline or activate them for the next
+ * model call. Activation is recorded in the transcript like any tool change.
  *
  * Active tools are ranked too. Otherwise a search for a tool that is already loaded would find the
  * next best tool instead and load it. For the same reason the ranker gets the names of the tools that
@@ -452,16 +447,18 @@ function searchAndLoad(
 ): ToolSearchOutcome {
 	const activeNames = tools.getActiveTools();
 	const isActive = (tool: ToolInfo) => activeNames.includes(tool.name);
-	const preferInlineCodemode =
-		ctx?.model !== undefined &&
-		getMidConvoToolSupport(ctx.model) === "none" &&
-		activeNames.includes(CODEMODE_TOOL_NAME);
-	const callableByName = preferInlineCodemode
+	const supportsModel = (tool: ToolInfo) => allowsModelCaller(tool.callers, tool.exposure);
+	const callableByName = activeNames.includes(CODEMODE_TOOL_NAME)
 		? new Map((ctx?.tools ?? []).map((callable) => [callable.name, callable]))
 		: undefined;
+	const preferInlineCodemode =
+		callableByName !== undefined && ctx?.model !== undefined && getMidConvoToolSupport(ctx.model) === "none";
+	const isSearchable = (tool: ToolInfo) =>
+		(tool.exposure === "codemode" || tool.exposure === "deferred") &&
+		(supportsModel(tool) || callableByName?.has(tool.name) === true);
 	const all = tools.getAllTools();
-	const searchable = all.filter((tool) => isSearchable(tool.exposure));
-	const others = all.filter((tool) => !isSearchable(tool.exposure));
+	const searchable = all.filter(isSearchable);
+	const others = all.filter((tool) => !isSearchable(tool));
 	const documents = searchable.map((tool) => createToolSearchDocument(tool, tool.namespace));
 	const otherNames = others.map((tool) => tool.name);
 	const matches = new Bm25Ranker().rank(query, documents, documents.length, otherNames).flatMap((match) => {
@@ -479,10 +476,11 @@ function searchAndLoad(
 		if (isActive(tool)) {
 			passed.push(tool.name);
 		} else {
-			const callable = callableByName?.get(tool.name);
+			const modelAllowed = supportsModel(tool);
+			const callable = !modelAllowed || preferInlineCodemode ? callableByName?.get(tool.name) : undefined;
 			if (callable) {
 				inline.push({ info: tool, callable });
-			} else {
+			} else if (modelAllowed) {
 				loaded.push(tool);
 			}
 			active.push(...passed);
@@ -557,8 +555,9 @@ function describeOutcome({ loaded, inline, closest, active, notOffered, unknown 
 	}
 	if (unknown.length > 0) lines.push(`No tool or server in this session has ${unknown.join(" or ")} in its name.`);
 	if (inline.length > 0) {
+		const unchanged = loaded.length === 0 ? " (top-level tool declarations were not modified)" : "";
 		lines.push(
-			`Found ${inline.length} tool${inline.length === 1 ? "" : "s"}. Call ${inline.length === 1 ? "it" : "them"} through \`${CODEMODE_TOOL_NAME}\` (\`await tools.<name>({ ... })\`) to keep the prompt cache intact (top-level tool declarations were not modified):`,
+			`Found ${inline.length} tool${inline.length === 1 ? "" : "s"}. Call ${inline.length === 1 ? "it" : "them"} through \`${CODEMODE_TOOL_NAME}\` (\`await tools.<name>({ ... })\`)${unchanged}:`,
 			"",
 			inline.map(formatInlineCodemodeTool).join("\n\n"),
 		);
@@ -570,7 +569,7 @@ function describeOutcome({ loaded, inline, closest, active, notOffered, unknown 
 		);
 	} else if (inline.length === 0 && closest.length > 0) {
 		lines.push(
-			"No tool is a close match, so none was loaded. Closest matches; search for an exact name to load one:",
+			"No tool is a close match, so none was loaded. Closest matches; search for an exact name to use one:",
 			...closest.map((match) => `- ${match.tool.name}: ${match.active ? "already active" : summary(match.tool)}`),
 		);
 	} else if (inline.length === 0 && lines.length === 0) {
@@ -583,7 +582,7 @@ function describeOutcome({ loaded, inline, closest, active, notOffered, unknown 
  * The `tool_search` description. It does not list the searchable tools or their namespaces, so it
  * stays the same while tools are registered, for example when MCP servers connect.
  */
-export const TOOL_SEARCH_DESCRIPTION = `# Tool discovery\n\nSearches over deferred tool metadata with BM25 and makes matching tools available (exposing them for the next model call, or returning inline \`codemode\` declarations on models that cannot add tools mid-conversation).\n\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (\`${TOOL_SEARCH_TOOL_NAME}\`) to search for the required tools. For MCP tool discovery, always use \`${TOOL_SEARCH_TOOL_NAME}\`.`;
+export const TOOL_SEARCH_DESCRIPTION = `# Tool discovery\n\nSearches over deferred tool metadata with BM25. A match can be declared for the next model call or returned as an inline \`codemode\` declaration. Tools that only scripts can call require active \`codemode\`. When both routes are possible, prefer inline declarations on models that cannot add tools mid-conversation without changing the prompt cache.\n\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (\`${TOOL_SEARCH_TOOL_NAME}\`) to search for the required tools. For MCP tool discovery, always use \`${TOOL_SEARCH_TOOL_NAME}\`.`;
 
 export function createToolSearchToolDefinition(
 	options: ToolSearchToolOptions = {},
@@ -594,8 +593,9 @@ export function createToolSearchToolDefinition(
 		description: TOOL_SEARCH_DESCRIPTION,
 		promptSnippet: "Search for undeclared tools and load them or return inline codemode declarations",
 		parameters: toolSearchSchema,
-		// Scripts can search without loading tools into the model's next request.
+		// Direct model-only loader; codemode scripts use their own local search alias instead.
 		exposure: "model-only",
+		callers: ["model"],
 		// A query can match any tool that is not declared yet.
 		reachesTools: () => "all",
 		async execute(_toolCallId, { query, limit }, _signal, _onUpdate, ctx) {

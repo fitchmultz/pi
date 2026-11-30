@@ -16,6 +16,7 @@ import type {
 	Usage,
 } from "@earendil-works/pi-ai";
 import {
+	type CodemodeNonCallableTool,
 	type CodemodeOutputItem,
 	type CodemodeResult,
 	CodemodeSandbox,
@@ -29,6 +30,7 @@ import {
 import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
 import type { ExtensionToolContext, ToolNamespace } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
+import { allowsToolCaller } from "../../core/tool-callers.ts";
 import { formatSize, sliceHead, sliceTail } from "../../core/tools/truncate.ts";
 import { combineUsage } from "../../core/usage-totals.ts";
 import { writeOutputFile } from "../../utils/output-files.ts";
@@ -532,8 +534,7 @@ async function truncateOutput(
  * The value a script receives for a nested call: a tool that declares
  * `outputSchema` resolves to its `structuredContent`, also for error results that carry one (such
  * as MCP results with `isError`); any other tool resolves to its text content. Other failures
- * reject with the tool's error text. A string `structuredContent` longer than the text content is
- * an {@link UncutValue}.
+ * reject with the tool's error text.
  */
 function toScriptValue(tool: AgentTool<any>, outcome: AgentToolCallOutcome): unknown {
 	const { result } = outcome;
@@ -541,42 +542,6 @@ function toScriptValue(tool: AgentTool<any>, outcome: AgentToolCallOutcome): unk
 	const text = textOf(result);
 	if (outcome.isError) throw new Error(text || `Tool "${tool.name}" failed`);
 	return text;
-}
-
-/** A nested call's string value that holds more than the text of its result: a cut `read` resolves to all of its text. */
-interface UncutValue {
-	value: string;
-	/** The text a direct call shows the model: the page and its notice. */
-	shown: string;
-}
-
-/**
- * Where a script prints an uncut value unchanged, show the text of the call instead, as a string or
- * inside JSON. A script gets all the text to parse or search; the model gets the page whose notice
- * names the offsets to continue with. Printed whole, a long file would be cut by the output budget
- * to its head and tail with no notice.
- */
-function showCallText(output: CodemodeOutputItem[], uncut: readonly UncutValue[]): CodemodeOutputItem[] {
-	if (uncut.length === 0) return output;
-	let longestText = 0;
-	for (const item of output) {
-		if (item.type === "text") longestText = Math.max(longestText, item.text.length);
-	}
-	const forms = uncut
-		.filter(({ value }) => value.length <= longestText)
-		// Longest first: a read from a later offset resolves to the end of a read of the whole file.
-		.sort((a, b) => b.value.length - a.value.length)
-		.flatMap(({ value, shown }) => [
-			[JSON.stringify(value).slice(1, -1), JSON.stringify(shown).slice(1, -1)],
-			[value, shown],
-		]);
-	if (forms.length === 0) return output;
-	return output.map((item) => {
-		if (item.type !== "text") return item;
-		let { text } = item;
-		for (const [from, to] of forms) text = text.replaceAll(from, () => to);
-		return { ...item, text };
-	});
 }
 
 /**
@@ -664,8 +629,6 @@ function startScript(
 		modelUsage = modelUsage ? combineUsage(modelUsage, usage) : usage;
 	};
 
-	const uncutValues: UncutValue[] = [];
-
 	const snapshot = (): CodemodeToolDetails => ({ calls: calls.map((call) => ({ ...call })) });
 	const publish = () => onUpdate?.({ content: [], details: snapshot() });
 	// Show the script as running before its first nested call, so the row's timer starts.
@@ -680,7 +643,7 @@ function startScript(
 	const sandboxTools: CodemodeTool[] = callable.map((tool) => ({
 		name: tool.name,
 		description: samples.get(tool.name),
-		execute: async (args, { signal: callSignal }) => {
+		execute: async (args, { signal: callSignal, setDisplay }) => {
 			const record: CodemodeNestedCall = {
 				id: `${toolCallId}/?`,
 				name: tool.name,
@@ -703,10 +666,9 @@ function startScript(
 			}
 			publish();
 			const value = toScriptValue(tool, outcome);
-			if (typeof value === "string") {
+			if (!outcome.isError && typeof value === "string") {
 				const shown = textOf(outcome.result);
-				// Only a longer value: its text then never lengthens the output, and no empty value is searched for.
-				if (value.length > shown.length) uncutValues.push({ value, shown });
+				if (shown.length > 0 && value.length > shown.length) setDisplay?.(shown);
 			}
 			return value;
 		},
@@ -744,8 +706,23 @@ function startScript(
 		let sandbox: CodemodeSandbox | undefined;
 		try {
 			const { searchTool, globals } = createDiscovery(callable, samples, options);
+			if (searchTool) sandboxTools.unshift(searchTool);
+			const sessionTools = ctx ? options.getSessionTools?.() : undefined;
+			let nonCallable: CodemodeNonCallableTool[] | undefined;
+			if (sessionTools) {
+				const callableNames = new Set(sandboxTools.map((tool) => tool.name));
+				const active = new Set(sessionTools.active);
+				nonCallable = sessionTools.all.flatMap<CodemodeNonCallableTool>(({ name, exposure, callers }) => {
+					if (callableNames.has(name) || exposure === "hidden" || callers?.length === 0) return [];
+					const isActive = active.has(name);
+					return [
+						{ name, reason: isActive && !allowsToolCaller(callers, exposure, true) ? "model-only" : "inactive" },
+					];
+				});
+			}
 			sandbox = new CodemodeSandbox({
-				tools: [searchTool, ...sandboxTools],
+				tools: sandboxTools,
+				nonCallable,
 				globals: [
 					...globals,
 					...(options.models && ctx
@@ -781,7 +758,7 @@ function startScript(
 			// pi extension: a returned value is appended like text().
 			if (result.value !== undefined) scriptOutput.push({ type: "text", text: valueText(result.value) });
 		}
-		const items = formatOutput(showCallText(scriptOutput, uncutValues));
+		const items = formatOutput(scriptOutput);
 		if (!result.ok) items.push({ type: "text", text: `Script error:\n${formatError(result, calls)}` });
 		if (generatedImages > 0 && !items.some((item) => item.type === "image")) {
 			items.push({
@@ -837,7 +814,7 @@ function createDiscovery(
 	tools: readonly AgentTool<any>[],
 	samples: ReadonlyMap<string, string>,
 	options: CodemodeToolOptions,
-): { searchTool: CodemodeTool; globals: CodemodeTool[] } {
+): { searchTool: CodemodeTool | undefined; globals: CodemodeTool[] } {
 	const ranker = new Bm25Ranker();
 	const entry = (name: string) => ({ name: toCodemodeIdentifier(name), description: samples.get(name) ?? "" });
 	const search = (caller: string, query: unknown, searchOptions: ScriptValue) => {
@@ -857,15 +834,19 @@ function createDiscovery(
 		});
 		return ranker.rank(query, documents, limit).map((match) => entry(match.name));
 	};
-	const searchTool: CodemodeTool = {
-		name: TOOL_SEARCH_TOOL_NAME,
-		description:
-			"`await tools.tool_search({ query, limit?, namespace? })` finds callable tools without loading them. Returns `{ name, description }[]`.",
-		execute: (input) => {
-			const args = input as ScriptValue;
-			return search("tools.tool_search()", args?.query, args);
-		},
-	};
+	const searchTool: CodemodeTool | undefined = tools.some(
+		(tool) => toCodemodeIdentifier(tool.name) === TOOL_SEARCH_TOOL_NAME,
+	)
+		? undefined
+		: {
+				name: TOOL_SEARCH_TOOL_NAME,
+				description:
+					"`await tools.tool_search({ query, limit?, namespace? })` finds callable tools without loading them. Returns `{ name, description }[]`.",
+				execute: (input) => {
+					const args = input as ScriptValue;
+					return search("tools.tool_search()", args?.query, args);
+				},
+			};
 	const globals: CodemodeTool[] = [
 		{
 			name: "searchTools",
@@ -881,7 +862,7 @@ function createDiscovery(
 			execute: (args) => {
 				const [name] = args as unknown[];
 				if (typeof name !== "string") throw new Error("describeTool() expects a tool name");
-				if (name === searchTool.name) return searchTool.description;
+				if (name === searchTool?.name) return searchTool.description;
 				const tool = tools.find(
 					(candidate) => candidate.name === name || toCodemodeIdentifier(candidate.name) === name,
 				);
