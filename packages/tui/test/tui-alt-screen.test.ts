@@ -3714,4 +3714,56 @@ describe("TuiAltScreen", () => {
 			resetCapabilitiesCache();
 		}
 	});
+
+	it("flushDeferredImages encodes offscreen images before stop() prints the final document", async () => {
+		const terminal = new VirtualTerminal(80, 10);
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true, kittyPlaceholders: true });
+		const PNG_1X1 =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		let transcodeCalls = 0;
+		setAsyncImageTranscoder(async () => {
+			transcodeCalls++;
+			await new Promise((resolve) => setTimeout(resolve, 15));
+			return PNG_1X1;
+		});
+
+		const writes: string[] = [];
+		const origWrite = terminal.write.bind(terminal);
+		terminal.write = (data: string) => {
+			writes.push(data);
+			origWrite(data);
+		};
+
+		const tui = new TuiAltScreen(terminal);
+		const doc = new Container();
+		doc.addChild(
+			new Image(
+				"offscreen-jpeg-data",
+				"image/jpeg",
+				{ fallbackColor: String },
+				{ maxWidthCells: 4, maxHeightCells: 2, filename: "offscreen.jpg" },
+				{ widthPx: 40, heightPx: 40 },
+			),
+		);
+		for (let i = 0; i < 30; i++) doc.addChild(new Text(`row ${i}`, 0, 0));
+
+		tui.addChild(doc);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.strictEqual(transcodeCalls, 0, "offscreen image should remain deferred while scrolled at bottom");
+
+			writes.length = 0;
+			await tui.flushDeferredImages();
+			tui.stop();
+
+			assert.strictEqual(transcodeCalls, 1, "flushDeferredImages should encode the offscreen image");
+			const printed = writes.join("");
+			assert.ok(printed.includes("\x1b_G"), "printed final document should include the Kitty graphics upload");
+			assert.ok(!printed.includes("[Image: offscreen.jpg"), "printed final document should not fall back to text");
+		} finally {
+			setAsyncImageTranscoder(undefined);
+			resetCapabilitiesCache();
+		}
+	});
 });

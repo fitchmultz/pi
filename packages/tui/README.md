@@ -59,7 +59,7 @@ tui.start();
 `TUI` is the shared interface for component management, focus, overlays, input, lifecycle, terminal queries, and rendering. Choose a concrete renderer only when constructing the application:
 
 - `TuiMainScreen` renders into the main terminal buffer and preserves terminal scrollback.
-- `TuiAltScreen` renders a fixed-height viewport in the alternate terminal buffer with application-owned scrolling. When stopped, it restores the main buffer and prints the complete final document.
+- `TuiAltScreen` renders a fixed-height viewport in the alternate terminal buffer with application-owned scrolling. When stopped, it restores the main buffer and prints the complete final document. When using async image encoders (`setAsyncImageTranscoder` or `setAsyncSixelEncoder`), call `await tui.flushDeferredImages()` before `tui.stop()` so offscreen images finish encoding before the final document is printed.
 
 ```typescript
 import { type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";

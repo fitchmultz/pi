@@ -8,7 +8,19 @@ import {
 } from "./alt-screen-search.ts";
 import { AltScreenFlashContainer } from "./components/alt-screen-flash.ts";
 import { ScrollView } from "./components/scroll-view.ts";
-import { activateVisibleScrollComponents, CHILD_LAYOUT, type ChildLayoutComponent } from "./image-visibility.ts";
+import {
+	flushPendingImageEncodings,
+	hasImageTranscoder,
+	hasPendingImageEncodings,
+	hasSixelEncoder,
+} from "./image-encoding.ts";
+import {
+	activateVisibleScrollComponents,
+	CHILD_LAYOUT,
+	type ChildLayoutComponent,
+	hasChildLayout,
+	isViewportActivatable,
+} from "./image-visibility.ts";
 import { getKeybindings } from "./keybindings.ts";
 import { isKeyRelease } from "./keys.ts";
 import { type CachedKittyImage, prepareKittyUnicodeUploads } from "./kitty-unicode.ts";
@@ -2042,6 +2054,48 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			for (const child of box.children) visit(child);
 		};
 		visit(layout.root);
+	}
+
+	/**
+	 * Activate every deferred image/component across all scroll views and await any in-flight
+	 * async PNG or Sixel encodings. Call before `stop()` when printing the full document on exit
+	 * with an async image encoder registered.
+	 */
+	async flushDeferredImages(): Promise<void> {
+		const visited = new Set<Component>();
+		const visitComponent = (component: Component): void => {
+			if (visited.has(component)) return;
+			visited.add(component);
+			if (isViewportActivatable(component)) {
+				component.activateInViewport({ visible: true });
+			}
+			if (hasChildLayout(component)) {
+				const layout = component[CHILD_LAYOUT]();
+				if (layout) layout.children.forEach(visitComponent);
+			}
+			if (component instanceof Container) component.children.forEach(visitComponent);
+		};
+		const visitLayout = (box: LayoutBox): void => {
+			visitComponent(box.component);
+			for (const child of box.children) visitLayout(child);
+		};
+		if (this.currentLayout) visitLayout(this.currentLayout.root);
+		for (const child of this.children) visitComponent(child);
+		if (hasImageTranscoder() || hasSixelEncoder()) {
+			// Render outside deferred scroll layout so newly mounted/activated images start transcoding.
+			const width = Math.max(1, this.terminal.columns);
+			if (this.children.length > 0) this.render(width);
+			if (this.currentLayout) {
+				const renderScrollRoots = (box: LayoutBox): void => {
+					if (box.scrollView && box.children[0]) {
+						box.children[0].component.render(Math.max(1, box.scrollView.getContentWidth(box.rect.width)));
+					}
+					for (const child of box.children) renderScrollRoots(child);
+				};
+				renderScrollRoots(this.currentLayout.root);
+			}
+			if (hasPendingImageEncodings()) await flushPendingImageEncodings();
+		}
 	}
 
 	private renderFrame(): void {

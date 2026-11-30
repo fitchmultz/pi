@@ -38,12 +38,10 @@ import {
 	type Component,
 	Container,
 	type DefaultTextStyle,
-	flushPendingImageEncodings,
 	fuzzyFilter,
 	getCapabilities,
 	hasChildLayout,
 	hasImageTranscoder,
-	hasPendingImageEncodings,
 	hasSixelEncoder,
 	hyperlink,
 	isViewportActivatable,
@@ -1241,9 +1239,8 @@ export class InteractiveMode {
 			const loads = this.flushDeferredImages();
 			if (loads.length > 0) await Promise.all(loads);
 			if (hasImageTranscoder() || hasSixelEncoder()) {
-				// Render outside deferred scroll layout so newly loaded or newly mounted images start transcoding.
 				this.chatContainer.render(Math.max(1, this.renderer.terminal.columns));
-				if (hasPendingImageEncodings()) await flushPendingImageEncodings();
+				await this.renderer.flushDeferredImages();
 			}
 			while (this.renderer.hasOverlayEntries) this.renderer.hideOverlay();
 			this.switchTuiMode("regular", false, false);
