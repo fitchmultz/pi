@@ -30,7 +30,8 @@ export interface ExportImageAsset {
 	id: string;
 	mimeType: string;
 	data: string;
-	sourceBytes: Buffer;
+	/** Original base64 string reference (reused without decoding unless `--max-size` resizes it). */
+	sourceData: string;
 	sourceMimeType: string;
 }
 
@@ -240,6 +241,7 @@ export function parseExportedSessionFile(filePath: string): FileEntry[] {
 	// Check single-object JSON session export (`{ header, entries, leafId? }`) when the file
 	// parses as one JSON document whose root is not a JSONL header line.
 	const isJsonPath = parseExportTarget(resolvedPath).format === "json";
+	let jsonParseFailed = false;
 	if (isJsonPath || (!trimmed.includes("\n") && trimmed.startsWith("{"))) {
 		try {
 			const parsed = JSON.parse(trimmed) as Record<string, unknown>;
@@ -259,9 +261,8 @@ export function parseExportedSessionFile(filePath: string): FileEntry[] {
 				return [parsed as unknown as SessionHeader];
 			}
 		} catch {
-			if (isJsonPath) {
-				throw new Error(`Invalid JSON session file: ${resolvedPath}`);
-			}
+			// Fall through to line-by-line JSONL parsing so `.json`-named JSONL sessions remain readable.
+			jsonParseFailed = true;
 		}
 	}
 
@@ -278,6 +279,9 @@ export function parseExportedSessionFile(filePath: string): FileEntry[] {
 	if (entries.length === 0) return [];
 	const header = entries[0];
 	if (header?.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {
+		if (isJsonPath && jsonParseFailed) {
+			throw new Error(`Invalid JSON session file: ${resolvedPath}`);
+		}
 		return [];
 	}
 	return entries;
@@ -361,11 +365,10 @@ export async function optimizeEntriesImagesLossless(entries: readonly SessionEnt
 
 	for (let i = 0; i < rawAssets.length; i++) {
 		const raw = rawAssets[i]!;
-		const sourceBytes = Buffer.from(raw.data, "base64");
 		let mimeType = raw.mimeType;
 		let data = raw.data;
 		if (mimeType === "image/png") {
-			const compressed = await compressImageLosslessly(sourceBytes, mimeType);
+			const compressed = await compressImageLosslessly(Buffer.from(raw.data, "base64"), mimeType);
 			if (compressed.compressed) {
 				mimeType = compressed.mimeType;
 				data = Buffer.from(compressed.bytes).toString("base64");
@@ -380,7 +383,7 @@ export async function optimizeEntriesImagesLossless(entries: readonly SessionEnt
 				id: `i${finalIndex}`,
 				mimeType,
 				data,
-				sourceBytes,
+				sourceData: raw.data,
 				sourceMimeType: raw.mimeType,
 			});
 		}
@@ -478,6 +481,37 @@ export async function fitExportAssetsToMaxSize(
 
 	const imageBudgetBytes = maxSizeBytes - textOnlyBytes;
 
+	// Proportional gentle pass first so near-cap budgets preserve high resolution and quality
+	// instead of immediately dropping large images down to a fixed small tier.
+	const proportionalIndices = assets
+		.map((asset, index) => ({ index, len: asset.data.length }))
+		.sort((a, b) => b.len - a.len);
+	const fairShareRawBytes = Math.floor((imageBudgetBytes / assets.length) * 0.75 * 0.92);
+	for (const { index } of proportionalIndices) {
+		const asset = assets[index]!;
+		const excessBytes = output.byteLength - maxSizeBytes;
+		const singleTrimRawBytes = Math.floor((asset.data.length - excessBytes) * 0.75 * 0.92);
+		const targetRawBytes = Math.max(singleTrimRawBytes, fairShareRawBytes);
+		const currentRawBytes = Math.ceil((asset.data.length * 3) / 4);
+		if (targetRawBytes < 24 * 1024 || currentRawBytes <= targetRawBytes) {
+			continue;
+		}
+		const resized = await resizeImage(Buffer.from(asset.sourceData, "base64"), asset.sourceMimeType, {
+			maxWidth: 4096,
+			maxHeight: 4096,
+			jpegQuality: 90,
+			maxBytes: targetRawBytes,
+		}).catch(() => null);
+		if (!resized || resized.data.length >= asset.data.length) {
+			continue;
+		}
+		asset.data = resized.data;
+		asset.mimeType = resized.mimeType;
+
+		output = renderBytes();
+		if (output.byteLength <= maxSizeBytes) return output;
+	}
+
 	for (const tier of EXPORT_SHRINK_TIERS) {
 		if ((tier.maxBytes ?? 0) > imageBudgetBytes && tier !== EXPORT_SHRINK_TIERS[EXPORT_SHRINK_TIERS.length - 1]) {
 			continue;
@@ -489,7 +523,9 @@ export async function fitExportAssetsToMaxSize(
 			if (asset.data.length <= (tier.maxBytes ?? Number.MAX_SAFE_INTEGER)) {
 				continue;
 			}
-			const resized = await resizeImage(asset.sourceBytes, asset.sourceMimeType, tier).catch(() => null);
+			const resized = await resizeImage(Buffer.from(asset.sourceData, "base64"), asset.sourceMimeType, tier).catch(
+				() => null,
+			);
 			if (!resized || resized.data.length >= asset.data.length) {
 				continue;
 			}
@@ -511,12 +547,15 @@ function buildBranchExportData(
 	createTrailingEntries?: TrailingEntries,
 ): { header: SessionHeader; entries: SessionEntry[]; trailing: readonly object[] } {
 	const timestamp = new Date().toISOString();
+	const existingHeader = sessionManager.getHeader();
 	const header: SessionHeader = {
 		type: "session",
 		version: CURRENT_SESSION_VERSION,
 		id: sessionManager.getSessionId(),
 		timestamp,
 		cwd: sessionManager.getCwd(),
+		...(existingHeader?.parentSession !== undefined ? { parentSession: existingHeader.parentSession } : {}),
+		...(existingHeader?.cacheSessionId !== undefined ? { cacheSessionId: existingHeader.cacheSessionId } : {}),
 	};
 	const entries: SessionEntry[] = [];
 	let parentId: string | null = null;

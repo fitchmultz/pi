@@ -11,6 +11,7 @@ import { createAgentSessionFromServices, createAgentSessionServices } from "../s
 import { exportFromFile } from "../src/core/export-html/index.ts";
 import {
 	exportSessionToDataFile,
+	optimizeEntriesImagesLossless,
 	parseByteSize,
 	parseExportCommandArgs,
 	parseExportedSessionFile,
@@ -311,6 +312,51 @@ describe("compact lossless session exports", () => {
 		expect(reexportedDoc.header.cwd).toBe(parsedJson.header.cwd);
 		expect(reexportedDoc.header.id).toBe(parsedJson.header.id);
 
+		// Optional SessionHeader metadata (parentSession, cacheSessionId) survives `.json` export
+		const forkedJsonl = join(dir, "forked.jsonl");
+		writeFileSync(
+			forkedJsonl,
+			`${[
+				{
+					type: "session",
+					version: CURRENT_SESSION_VERSION,
+					id: "forked-id",
+					timestamp: "2026-11-30T00:00:00.000Z",
+					cwd: dir,
+					parentSession: "/tmp/parent-session.jsonl",
+					cacheSessionId: "cache-affinity-123",
+				},
+				{
+					type: "message",
+					id: "m1",
+					parentId: null,
+					timestamp: "2026-11-30T00:00:01.000Z",
+					message: { role: "user", content: "hello", timestamp: 1 },
+				},
+			]
+				.map((e) => JSON.stringify(e))
+				.join("\n")}\n`,
+			"utf8",
+		);
+		const forkedOut = await exportFromFile(forkedJsonl, join(dir, "forked.json"));
+		const forkedDoc = JSON.parse(readFileSync(forkedOut, "utf8")) as { header: SessionHeader };
+		expect(forkedDoc.header.parentSession).toBe("/tmp/parent-session.jsonl");
+		expect(forkedDoc.header.cacheSessionId).toBe("cache-affinity-123");
+
+		// Multi-line JSONL content stored in a `.json`-named file remains readable
+		const jsonlNamedJson = join(dir, "renamed-jsonl.json");
+		writeFileSync(jsonlNamedJson, readFileSync(forkedJsonl, "utf8"), "utf8");
+		expect(parseExportedSessionFile(jsonlNamedJson)).toHaveLength(2);
+		const exportedFromRenamed = await exportFromFile(jsonlNamedJson, join(dir, "from-renamed.html"));
+		expect(readFileSync(exportedFromRenamed, "utf8")).toContain("<!DOCTYPE html>");
+
+		// Non-PNG assets are not decoded into retained Buffers on the default optimization path
+		const webpEntry = parsedJson.entries[0]!;
+		const opt = await optimizeEntriesImagesLossless([webpEntry as never]);
+		expect(opt.assets).toHaveLength(1);
+		expect("sourceBytes" in opt.assets[0]!).toBe(false);
+		expect(typeof opt.assets[0]!.sourceData).toBe("string");
+
 		// Non-session JSON and compressed HTML files are rejected instead of generating a blank session
 		const foreignJson = join(dir, "foreign.json");
 		writeFileSync(foreignJson, JSON.stringify({ foo: 1 }), "utf8");
@@ -403,6 +449,16 @@ describe("compact lossless session exports", () => {
 			maxSizeBytes: losslessSize + 1024,
 		});
 		expect(readFileSync(generousPath).byteLength).toBe(losslessSize);
+
+		// Near-cap --max-size (just below lossless size) fits without over-shrinking to tiny tiers
+		const nearCap = Math.floor(losslessSize * 0.85);
+		const nearCapPath = await exportFromFile(sessionPath, {
+			outputPath: join(dir, "near-cap.json"),
+			maxSizeBytes: nearCap,
+		});
+		const nearCapSize = readFileSync(nearCapPath).byteLength;
+		expect(nearCapSize).toBeLessThanOrEqual(nearCap);
+		expect(nearCapSize).toBeGreaterThan(Math.floor(nearCap * 0.35));
 
 		// Tight --max-size shrinks the large noisy image while fitting under budget
 		const tightCap = 120_000;
