@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import type {
 	Api,
+	ClassifierApi,
+	ClassifierContext,
+	ClassifierModel,
 	ImageContent,
 	Message,
 	Model,
@@ -10,6 +13,7 @@ import type {
 	UserMessage,
 } from "@earendil-works/pi-ai";
 import { LRUCache } from "lru-cache";
+import { transcodeWebpToPng } from "../utils/image-lossless.ts";
 import {
 	DEFAULT_IMAGE_RESIZE_MAX_BYTES,
 	formatDimensionNote,
@@ -108,6 +112,82 @@ async function resizeCached(
 	const result = await resizeImage(Buffer.from(sourceData, "base64"), sourceMimeType, options).catch(() => null);
 	cache.set(key, { result });
 	return result;
+}
+
+async function webpToPngCached(cache: RequestImageFitCache, sourceData: string): Promise<ResizedImage | null> {
+	const hash = createHash("sha256");
+	hash.update("webp-to-png\0");
+	hash.update(sourceData);
+	const key = hash.digest("hex");
+	const cached = cache.get(key);
+	if (cached !== undefined) return cached.result;
+
+	const png = await transcodeWebpToPng(Buffer.from(sourceData, "base64")).catch(() => null);
+	const result: ResizedImage | null = png
+		? {
+				data: Buffer.from(png.buffer, png.byteOffset, png.byteLength).toString("base64"),
+				mimeType: "image/png",
+				originalWidth: 0,
+				originalHeight: 0,
+				width: 0,
+				height: 0,
+				wasResized: false,
+			}
+		: null;
+	cache.set(key, { result });
+	return result;
+}
+
+/**
+ * Matches `packages/ai/src/api/typesafe-system-one.ts` and `cloudflare-workers-ai-system-one.ts`:
+ * System One `assets` mode accepts only PNG and JPEG, whereas `images` and `state-image-urls`
+ * accept PNG, JPEG, and WebP.
+ */
+function classifierRequiresPngForWebp(model: ClassifierModel<ClassifierApi>): boolean {
+	if (model.api === "typesafe-system-one") {
+		const imageInput = model.compat?.imageInput;
+		if (imageInput !== undefined) return imageInput === "assets";
+		return model.provider !== "openrouter" && !model.baseUrl.includes("openrouter.ai");
+	}
+	if (model.api === "cloudflare-workers-ai-system-one") {
+		const imageInput = model.compat?.imageInput;
+		if (imageInput !== undefined) return imageInput === "assets";
+		return !model.id.startsWith("@cf/cloudflare/clef");
+	}
+	return false;
+}
+
+/**
+ * Project `image/webp` attachments on a classifier context to lossless `image/png` when the
+ * target classifier API only accepts PNG and JPEG (System One `assets` mode).
+ */
+export async function fitClassifierImagesForModel(
+	model: ClassifierModel<ClassifierApi>,
+	context: ClassifierContext,
+	cache: RequestImageFitCache = createRequestImageFitCache(),
+	signal?: AbortSignal,
+): Promise<ClassifierContext> {
+	if (!context.images?.length) return context;
+	if (!classifierRequiresPngForWebp(model)) return context;
+	if (!context.images.some((img) => img.mimeType === "image/webp")) return context;
+
+	let changed = false;
+	const nextImages: ImageContent[] = [];
+	for (const image of context.images) {
+		if (image.mimeType !== "image/webp") {
+			nextImages.push(image);
+			continue;
+		}
+		throwIfAborted(signal);
+		const png = await webpToPngCached(cache, image.data);
+		if (png) {
+			nextImages.push({ type: "image", data: png.data, mimeType: "image/png" });
+			changed = true;
+		} else {
+			nextImages.push(image);
+		}
+	}
+	return changed ? { ...context, images: nextImages } : context;
 }
 
 type ImageBearingMessage =

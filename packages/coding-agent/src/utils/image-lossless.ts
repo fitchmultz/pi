@@ -3,7 +3,11 @@ import { encodeLosslessWebpInWorker } from "./image-resize.ts";
 import { isLosslessWebpEligiblePng } from "./mime.ts";
 import { loadSharp } from "./sharp.ts";
 
-/** Skip codec/worker overhead for sub-KiB images where savings are negligible. */
+/**
+ * Skip lossless WebP re-encoding below 1 KiB: maximum possible savings are under 1 KiB
+ * (not worth codec or Photon-worker overhead on tiny icons/fixtures), and tiny BMP-to-PNG
+ * conversions keep their upstream `image/png` contract.
+ */
 export const MIN_LOSSLESS_COMPRESS_BYTES = 1024;
 
 export interface LosslessCompressionResult {
@@ -20,11 +24,7 @@ export async function encodeLosslessWebp(bytes: Uint8Array): Promise<Uint8Array 
 	const sharp = loadSharp();
 	if (sharp) {
 		try {
-			const encoded = await sharp(bytes)
-				.autoOrient()
-				.keepIccProfile()
-				.webp({ lossless: true, effort: 4 })
-				.toBuffer();
+			const encoded = await sharp(bytes).autoOrient().keepIccProfile().webp({ lossless: true }).toBuffer();
 			return new Uint8Array(encoded.buffer, encoded.byteOffset, encoded.byteLength);
 		} catch {
 			// Fall back to Photon below if sharp cannot decode this input.

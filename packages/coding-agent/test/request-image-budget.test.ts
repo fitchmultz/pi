@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import {
 	type Api,
+	type ClassifierContext,
+	type ClassifierModel,
 	createAssistantMessageEventStream,
 	createProvider,
 	type ImageContent,
@@ -19,9 +21,12 @@ import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
 import {
 	createRequestImageFitCache,
+	fitClassifierImagesForModel,
 	fitContextImagesToRequestLimit,
 	resolveEffectiveImageRequestLimits,
 } from "../src/core/request-image-budget.ts";
+import { compressImageLosslessly } from "../src/utils/image-lossless.ts";
+import { processImage } from "../src/utils/image-process.ts";
 
 /** Build a valid, noisy PNG of width×height with a deterministic seed so Photon decodes and compresses it cleanly. */
 function makeNoisyPngBase64(width: number, height: number, seed: number): string {
@@ -482,5 +487,151 @@ describe("fitContextImagesToRequestLimit", () => {
 		);
 		expect(sent0!.data.length).toBeLessThan(img1.length);
 		expect(sent2!.data).toBe(img3);
+	});
+});
+
+describe("fitClassifierImagesForModel", () => {
+	function makeUiPngBuffer(width: number, height: number): Buffer {
+		const rows = Buffer.alloc((width * 4 + 1) * height);
+		for (let y = 0; y < height; y++) {
+			const rowStart = y * (width * 4 + 1);
+			rows[rowStart] = 0;
+			for (let x = 0; x < width; x++) {
+				const idx = rowStart + 1 + x * 4;
+				const stripe = Math.floor(x / 16) + Math.floor(y / 16);
+				rows[idx] = (stripe * 53) & 0xff;
+				rows[idx + 1] = (stripe * 97) & 0xff;
+				rows[idx + 2] = (stripe * 193) & 0xff;
+				rows[idx + 3] = 255;
+			}
+		}
+		const ihdr = Buffer.alloc(13);
+		ihdr.writeUInt32BE(width, 0);
+		ihdr.writeUInt32BE(height, 4);
+		ihdr[8] = 8;
+		ihdr[9] = 6;
+		const crcTable = new Uint32Array(256);
+		for (let n = 0; n < 256; n++) {
+			let c = n;
+			for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+			crcTable[n] = c >>> 0;
+		}
+		const chunk = (type: string, data: Uint8Array): Buffer => {
+			const len = Buffer.alloc(4);
+			len.writeUInt32BE(data.length, 0);
+			const payload = Buffer.concat([Buffer.from(type, "ascii"), data]);
+			let c = 0xffffffff;
+			for (let i = 0; i < payload.length; i++) c = crcTable[(c ^ payload[i]!) & 0xff]! ^ (c >>> 8);
+			const crc = Buffer.alloc(4);
+			crc.writeUInt32BE((c ^ 0xffffffff) >>> 0, 0);
+			return Buffer.concat([len, payload, crc]);
+		};
+		return Buffer.concat([
+			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+			chunk("IHDR", ihdr),
+			chunk("IDAT", deflateSync(rows)),
+			chunk("IEND", Buffer.alloc(0)),
+		]);
+	}
+
+	it("transcodes image/webp to lossless image/png for System One assets-mode classifiers and leaves WebP-capable classifiers untouched", async () => {
+		const compressed = await compressImageLosslessly(makeUiPngBuffer(200, 200), "image/png");
+		expect(compressed.mimeType).toBe("image/webp");
+		const webpImage: ImageContent = {
+			type: "image",
+			data: Buffer.from(compressed.bytes).toString("base64"),
+			mimeType: "image/webp",
+		};
+		const ctx: ClassifierContext = {
+			state: { check: true },
+			images: [webpImage],
+			questions: { q: { type: "bool", instructions: "ok?", criteria: { true: "yes", false: "no" } } },
+		};
+
+		const jevExplicit: ClassifierModel<"typesafe-system-one"> = {
+			id: "jev-latest",
+			name: "Jev",
+			type: "classifier",
+			api: "typesafe-system-one",
+			provider: "typesafe",
+			baseUrl: "https://api.typesafe.ai/v1",
+			input: ["text", "image"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128000,
+			compat: { imageInput: "assets" },
+		};
+		const jevDefault: ClassifierModel<"typesafe-system-one"> = {
+			...jevExplicit,
+			compat: undefined,
+		};
+		const workersJev: ClassifierModel<"cloudflare-workers-ai-system-one"> = {
+			id: "typesafe/jev",
+			name: "Workers Jev",
+			type: "classifier",
+			api: "cloudflare-workers-ai-system-one",
+			provider: "cloudflare-workers-ai",
+			baseUrl: "https://api.cloudflare.com/client/v4/accounts/acct/ai",
+			input: ["text", "image"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128000,
+		};
+		const openrouterSystemOne: ClassifierModel<"typesafe-system-one"> = {
+			...jevDefault,
+			provider: "openrouter",
+			baseUrl: "https://openrouter.ai/api/v1",
+		};
+		const workersClef: ClassifierModel<"cloudflare-workers-ai-system-one"> = {
+			...workersJev,
+			id: "@cf/cloudflare/clef-1",
+		};
+
+		const cache = createRequestImageFitCache();
+		for (const assetsModel of [jevExplicit, jevDefault, workersJev]) {
+			const fitted = await fitClassifierImagesForModel(assetsModel, ctx, cache);
+			expect(fitted.images?.[0]?.mimeType).toBe("image/png");
+			expect(Buffer.from(fitted.images![0]!.data, "base64").subarray(0, 8)).toEqual(
+				Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+			);
+		}
+
+		expect(await fitClassifierImagesForModel(openrouterSystemOne, ctx, cache)).toBe(ctx);
+		expect(await fitClassifierImagesForModel(workersClef, ctx, cache)).toBe(ctx);
+	});
+
+	it("ModelRuntime.classify projects processImage WebP output back to PNG for System One assets-mode models", async () => {
+		const processed = await processImage(makeUiPngBuffer(200, 200), "image/png", { autoResizeImages: false });
+		expect(processed.ok).toBe(true);
+		if (!processed.ok) return;
+		expect(processed.mimeType).toBe("image/webp");
+
+		const runtime = await ModelRuntime.create({
+			credentials: AuthStorage.inMemory({ typesafe: { type: "api_key", key: "sk-typesafe" } }),
+			modelsPath: null,
+			allowModelNetwork: false,
+		});
+		const jev = runtime.getModelOfType("classifier", "typesafe", "jev-latest")!;
+		const requests: Array<Record<string, unknown>> = [];
+		const result = await runtime.classify(
+			jev,
+			{
+				state: { ok: true },
+				images: [{ type: "image", data: processed.data, mimeType: processed.mimeType }],
+				questions: { q: { type: "bool", instructions: "ok?", criteria: { true: "yes", false: "no" } } },
+			},
+			{
+				fetch: async (_input, init) => {
+					requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+					return Response.json({ answers: { q: { type: "noul", noul: 0.9 } } });
+				},
+			},
+		);
+		expect(result.stopReason).toBe("stop");
+		expect(requests).toHaveLength(1);
+		const assets = requests[0]!.assets as Record<string, { type: string; format: string; data_base64: string }>;
+		const firstAsset = Object.values(assets)[0]!;
+		expect(firstAsset.format).toBe("png");
+		expect(Buffer.from(firstAsset.data_base64, "base64").subarray(0, 8)).toEqual(
+			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		);
 	});
 });
