@@ -49,6 +49,8 @@ const { session } = await createAgentSession({
 });
 ```
 
+File-backed sessions load image data when you request complete entries or model context. For metadata scans, `getEntries({ images: "defer" })`, `getBranch({ images: "defer" })`, and `getTree({ images: "defer" })` can leave disk-backed `image.data` fields empty. Use the default methods for history, exports, or other consumers that need complete messages.
+
 See the checked [sessions example](../examples/sdk/11-sessions.ts) for creating, opening, continuing, listing, and forking sessions. [Session File Format](session-format.md) defines the persisted JSONL contract, and [Message Types](message-types.md) defines transcript values. For exact methods and signatures, use the exported TypeScript declarations or [`session-manager.ts`](../src/core/session-manager.ts).
 
 `cwd` selects the workspace used for project resource discovery, context files, session grouping, and built-in tool paths. Pass it explicitly when the target differs from `process.cwd()`.

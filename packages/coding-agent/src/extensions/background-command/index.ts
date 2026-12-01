@@ -158,7 +158,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				throw error;
 			}
 			if (!monitor || saving || controller?.signal.aborted || ctx.hasPendingMessages()) return;
-			receipts(ctx.sessionManager.getEntries());
+			receipts(ctx.sessionManager.getEntries({ images: "defer" }));
 			const jobs = listBackgroundCommands(root, acknowledged);
 			for (const job of jobs) {
 				// Unknown outcomes can resolve later; only acknowledged final records are immutable.
@@ -288,7 +288,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 		pi.on("session_start", (_event, ctx) => {
 			start(ctx);
 			const state = ctx.sessionManager
-				.getEntries()
+				.getEntries({ images: "defer" })
 				.findLast((entry) => entry.type === "custom" && entry.customType === RUN_STATE);
 			wakeSuppressed = state?.type === "custom" && state.data === true;
 		});
@@ -308,7 +308,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			// on its next pass.
 			if (!monitor || !root || (!release && lockfile.checkSync(root, { realpath: false }))) return;
 			const directory = root;
-			receipts(ctx.sessionManager.getEntries());
+			receipts(ctx.sessionManager.getEntries({ images: "defer" }));
 			return {
 				work: listBackgroundCommands(directory, seen).map((job) => ({
 					id: job.id,

@@ -51,8 +51,8 @@ import {
 import { type CreateAgentSessionRuntimeFactory, createAgentSessionRuntime } from "./core/agent-session-runtime.ts";
 import {
 	type AgentSessionRuntimeDiagnostic,
-	createAgentSessionFromServices,
 	createAgentSessionServices,
+	createSessionFromPreparedServices,
 } from "./core/agent-session-services.ts";
 import { formatNoModelsAvailableMessage } from "./core/auth-guidance.ts";
 import { AuthStorage, ReadOnlyAuthStorage } from "./core/auth-storage.ts";
@@ -82,7 +82,7 @@ import { collectSettingsDiagnostics, deduplicateDiagnostics } from "./core/setti
 import { SettingsManager } from "./core/settings-manager.ts";
 import { printTimings, resetTimings, time } from "./core/timings.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "./core/trust-manager.ts";
-import { resolveWorkingSession } from "./core/working-session.ts";
+import { openAdmittedWorkingSession, resolveWorkingSession } from "./core/working-session.ts";
 import { builtInExtensions } from "./extensions/index.ts";
 import { loadMcpCommand } from "./extensions/mcp/cli.lazy.ts";
 import restartExtension, { createManagedRestart } from "./extensions/restart/index.ts";
@@ -630,7 +630,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	const programResumeToken = takeProgramResumeToken();
 	// Validate the cut and journal before migrations, setup, resources or model selection.
 	const parsed = parseArgs(args);
-	const saved = resolveWorkingSession(parsed.workingSession ? resolvePath(parsed.workingSession) : undefined);
+	let saved = resolveWorkingSession(parsed.workingSession ? resolvePath(parsed.workingSession) : undefined);
 	if (saved && !saved.launch)
 		throw new Error(
 			"CLI native restore requires a launch descriptor; use the SDK for an explicit host-bound restore",
@@ -649,15 +649,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	)
 		throw new Error("--working-session cannot be combined with journal selection or --name");
 	// The CLI owns this admitted tree; no callback or await precedes materialization.
-	const savedManager = saved
-		? SessionManager.fromWorkingSession(
-				saved.cwd,
-				saved.sessionDir,
-				saved.sessionFile,
-				[saved.header, ...saved.entries],
-				saved.leafId,
-			)
-		: undefined;
+	const savedManager = saved && openAdmittedWorkingSession(saved);
 	const handoff = process.env[RESTART_HANDOFF_ENV]
 		? parseRestartHandoff(process.env[RESTART_HANDOFF_ENV]!)
 		: undefined;
@@ -914,6 +906,12 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			console.error(chalk.dim(event.message));
 		}
 	};
+	const launchedFromRestore = saved !== undefined;
+	const disabledBuiltinExtensions = saved?.launch
+		? saved.launch.disabledBuiltinExtensions
+		: parsed.noMcp
+			? ["mcp"]
+			: undefined;
 	const createRuntime: CreateAgentSessionRuntimeFactory = async ({
 		cwd,
 		agentDir,
@@ -986,11 +984,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 				additionalPromptTemplatePaths: resolvedPromptTemplatePaths,
 				additionalThemePaths: resolvedThemePaths,
 				noExtensions: parsed.noExtensions,
-				disabledBuiltinExtensions: saved?.launch
-					? saved.launch.disabledBuiltinExtensions
-					: parsed.noMcp
-						? ["mcp"]
-						: undefined,
+				disabledBuiltinExtensions,
 				noSkills: parsed.noSkills,
 				noPromptTemplates: parsed.noPromptTemplates,
 				noThemes: parsed.noThemes,
@@ -1052,24 +1046,26 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			}
 		}
 
-		const created = await createAgentSessionFromServices({
-			services,
-			sessionManager,
-			sessionStartEvent,
-			runtimeTrigger: isInitialRuntime && saved && managedRestart && handoff ? "restart" : undefined,
-			workingSession: isInitialRuntime ? saved : undefined,
-			model: sessionOptions.model,
-			thinkingLevel: sessionOptions.thinkingLevel,
-			scopedModels: sessionOptions.scopedModels,
-			tools: sessionOptions.tools,
-			excludeTools: sessionOptions.excludeTools,
-			noTools: sessionOptions.noTools,
-			customTools: sessionOptions.customTools,
-		});
+		const created = await createSessionFromPreparedServices(
+			{
+				services,
+				sessionManager,
+				sessionStartEvent,
+				runtimeTrigger: isInitialRuntime && saved && managedRestart && handoff ? "restart" : undefined,
+				model: sessionOptions.model,
+				thinkingLevel: sessionOptions.thinkingLevel,
+				scopedModels: sessionOptions.scopedModels,
+				tools: sessionOptions.tools,
+				excludeTools: sessionOptions.excludeTools,
+				noTools: sessionOptions.noTools,
+				customTools: sessionOptions.customTools,
+			},
+			isInitialRuntime ? saved : undefined,
+		);
 		diagnostics.push(...created.diagnostics);
 		created.session.setWorkingSessionReady(false);
 		const cliThinkingOverride = parsed.thinking !== undefined || cliThinkingFromModel;
-		if (!saved && created.session.model && cliThinkingOverride) {
+		if (!launchedFromRestore && created.session.model && cliThinkingOverride) {
 			created.session.setThinkingLevel(created.session.thinkingLevel);
 		}
 		// "Could not restore model x/y. Using a/b." is set again on /resume and /fork. As a diagnostic, every
@@ -1092,6 +1088,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		sessionManager,
 	});
 	time("createAgentSessionRuntime");
+	saved = undefined;
 	managedRestart?.bindSession(() => runtime.session);
 	const { services, session, modelFallbackMessage } = runtime;
 	const { settingsManager, modelRuntime, resourceLoader } = services;

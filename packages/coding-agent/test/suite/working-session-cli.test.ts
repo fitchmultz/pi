@@ -10,6 +10,7 @@ import { ENV_AGENT_DIR } from "../../src/config.ts";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { createAgentSession } from "../../src/core/sdk.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import { RpcClient } from "../../src/modes/rpc/rpc-client.ts";
 import { createHarness } from "./harness.ts";
 
 // The SDK cannot exercise main's dispatcher before extension factories run.
@@ -82,6 +83,66 @@ async function proxy(label: string) {
 }
 
 describe("CLI working-session bootstrap", () => {
+	it("admits one manager and releases the restored journal after RPC switches sessions", async () => {
+		const h = await createHarness();
+		const statePath = join(h.tempDir, "working-session.json");
+		const observation = join(h.tempDir, "ownership.json");
+		const preload = join(h.tempDir, "observe.mjs");
+		const managerUrl = new URL("../../src/core/session-manager.ts", import.meta.url).href;
+		writeFileSync(
+			preload,
+			`
+import { writeFileSync } from "node:fs";
+import { SessionManager } from ${JSON.stringify(managerUrl)};
+const managers = [], entries = [];
+const open = SessionManager.fromWorkingSession;
+SessionManager.fromWorkingSession = function(...args) {
+	const manager = open.apply(this, args);
+	managers.push(new WeakRef(manager));
+	entries.push(new WeakRef(args[3].at(-1)));
+	return manager;
+};
+const get = SessionManager.prototype.getEntries;
+SessionManager.prototype.getEntries = function(...args) {
+	if (args.length === 0) {
+		global.gc();
+		writeFileSync(${JSON.stringify(observation)}, JSON.stringify({
+			opens: managers.length, managers: managers.filter(ref => ref.deref()).length,
+			entries: entries.filter(ref => ref.deref()).length
+		}));
+	}
+	return get.apply(this, args);
+};`,
+		);
+		const client = new RpcClient({
+			cliPath,
+			cwd: h.tempDir,
+			args: ["--working-session", statePath],
+			env: {
+				[ENV_AGENT_DIR]: h.tempDir,
+				PI_OFFLINE: "1",
+				NODE_OPTIONS: `--expose-gc --import=${resolverUrl} --import=${pathToFileURL(preload).href}`,
+			},
+		});
+		try {
+			h.sessionManager.appendCustomEntry("restore-probe", { value: "original" });
+			const hold = await h.session.acquireWorkingSession();
+			hold.state.model = { provider: "anthropic", id: "claude-haiku-5-5" };
+			hold.state.launch!.offline = true;
+			writeFileSync(statePath, JSON.stringify(hold.state));
+			await hold.release();
+			await client.start();
+			expect((await client.getEntries()).entries.at(-1)).toMatchObject({ customType: "restore-probe" });
+			expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual({ opens: 1, managers: 1, entries: 1 });
+			expect(await client.newSession()).toEqual({ cancelled: false });
+			await client.getEntries();
+			expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual({ opens: 1, managers: 0, entries: 0 });
+		} finally {
+			await client.stop();
+			h.cleanup();
+		}
+	});
+
 	it.each([true, false])("restores builtin MCP selection instead of new CLI flags; disabled=%s", async (disabled) => {
 		const h = await createHarness();
 		try {

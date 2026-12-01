@@ -306,7 +306,7 @@ export class CacheWarmer {
 		run.cycle = { kind: "deciding", nextWarmAt };
 		if (!this.validateRun(run)) return;
 		if (this.refreshDeadlineMissed(refreshDeadlineAt)) return;
-		const promptTokens = lastPromptTokens(this.sessionManager.getBranch());
+		const promptTokens = lastPromptTokens(this.sessionManager.getBranch({ images: "defer" }));
 		let decision: CacheWarmingDecision;
 		let action: CacheWarmingAction;
 		do {
@@ -428,7 +428,7 @@ export class CacheWarmer {
 
 	private evaluate(
 		run: ActiveRun,
-		promptTokens = lastPromptTokens(this.sessionManager.getBranch()),
+		promptTokens = lastPromptTokens(this.sessionManager.getBranch({ images: "defer" })),
 	): CacheWarmingDecision {
 		return evaluateCacheWarming(run.model, promptTokens, run.phase, run.retention);
 	}

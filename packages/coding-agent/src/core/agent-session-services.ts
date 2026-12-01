@@ -20,7 +20,7 @@ import {
 } from "./sdk.ts";
 import type { SessionManager } from "./session-manager.ts";
 import { SettingsManager } from "./settings-manager.ts";
-import { resolveWorkingSession } from "./working-session.ts";
+import { resolveWorkingSession, type WorkingSession } from "./working-session.ts";
 
 /**
  * Non-fatal issues collected while creating services or sessions.
@@ -226,25 +226,36 @@ export async function createAgentSessionServices(
 export async function createAgentSessionFromServices(
 	options: CreateAgentSessionFromServicesOptions,
 ): Promise<CreateAgentSessionResult> {
-	const created = await createAgentSessionWithDiagnostics({
-		cwd: options.services.cwd,
-		agentDir: options.services.agentDir,
-		modelRuntime: options.services.modelRuntime,
-		settingsManager: options.services.settingsManager,
-		resourceLoader: options.services.resourceLoader,
-		sessionManager: options.sessionManager,
-		model: options.model,
-		thinkingLevel: options.thinkingLevel,
-		scopedModels: options.scopedModels,
-		tools: options.tools,
-		excludeTools: options.excludeTools,
-		noTools: options.noTools,
-		customTools: options.customTools,
-		sessionStartEvent: options.sessionStartEvent,
-		runtimeTrigger: options.runtimeTrigger,
-		workingSession: options.workingSession,
-		workingSessionResourcesPrepared: options.services.workingSessionResourcesPrepared,
-	});
+	return createSessionFromPreparedServices(options);
+}
+
+/** Internal CLI startup can transfer its admitted state alongside its materialized manager. */
+export async function createSessionFromPreparedServices(
+	options: CreateAgentSessionFromServicesOptions,
+	cliState?: WorkingSession,
+): Promise<CreateAgentSessionResult> {
+	const created = await createAgentSessionWithDiagnostics(
+		{
+			cwd: options.services.cwd,
+			agentDir: options.services.agentDir,
+			modelRuntime: options.services.modelRuntime,
+			settingsManager: options.services.settingsManager,
+			resourceLoader: options.services.resourceLoader,
+			sessionManager: options.sessionManager,
+			model: options.model,
+			thinkingLevel: options.thinkingLevel,
+			scopedModels: options.scopedModels,
+			tools: options.tools,
+			excludeTools: options.excludeTools,
+			noTools: options.noTools,
+			customTools: options.customTools,
+			sessionStartEvent: options.sessionStartEvent,
+			runtimeTrigger: options.runtimeTrigger,
+			workingSession: options.workingSession,
+			workingSessionResourcesPrepared: options.services.workingSessionResourcesPrepared,
+		},
+		cliState ? { state: cliState, manager: options.sessionManager } : undefined,
+	);
 	for (const diagnostic of created.diagnostics) {
 		if (
 			!options.services.diagnostics.some(

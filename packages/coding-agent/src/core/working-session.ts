@@ -7,7 +7,8 @@ import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core"
 import type { Message } from "@earendil-works/pi-ai";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { resolvePath } from "../utils/paths.ts";
-import { jsonChunks, readFileChunksSync, readJsonFileSync } from "../utils/streaming-file.ts";
+import { jsonChunks, readJsonFileSync } from "../utils/streaming-file.ts";
+import { deferJournalImages, visitJournalLines } from "./journal-images.ts";
 import type { BashExecutionMessage, CustomMessage } from "./messages.ts";
 import { assertValidSessionId, type SessionEntry, type SessionHeader, SessionManager } from "./session-manager.ts";
 import {
@@ -555,36 +556,27 @@ function sameJournalJson(actual: unknown, expected: unknown): boolean {
 	}
 }
 
+const journalPreviews = new WeakMap<SessionEntry, SessionEntry>();
+
 function assertWorkingSessionJournal(state: WorkingSession): void {
 	if (state.sessionFile && existsSync(state.sessionFile)) {
 		const fail = (): never => {
 			throw new Error("Native working session journal differs from saved state; refusing to overwrite it");
 		};
 		let index = 0;
-		const compare = (line: string) => {
+		const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+		visitJournalLines(state.sessionFile, (bytes, offset, journal) => {
+			const line = decoder.decode(bytes);
 			if (!line.trim()) return;
 			if (index > state.entries.length) fail();
-			if (!sameJournalJson(JSON.parse(line), index === 0 ? state.header : state.entries[index - 1])) fail();
-			index++;
-		};
-		const decoder = new TextDecoder("utf-8", { fatal: true });
-		const lineChunks: string[] = [];
-		for (const bytes of readFileChunksSync(state.sessionFile)) {
-			const chunk = decoder.decode(bytes, { stream: true });
-			let start = 0;
-			let end = chunk.indexOf("\n", start);
-			while (end !== -1) {
-				lineChunks.push(chunk.slice(start, end));
-				const line = lineChunks.join("");
-				lineChunks.length = 0;
-				compare(line);
-				start = end + 1;
-				end = chunk.indexOf("\n", start);
+			const expected = index === 0 ? state.header : state.entries[index - 1];
+			if (!sameJournalJson(JSON.parse(offset === 0 ? line.replace(/^\uFEFF/, "") : line), expected)) fail();
+			if (expected.type !== "session") {
+				const preview = deferJournalImages(expected, bytes, offset, journal);
+				if (preview !== expected) journalPreviews.set(expected, preview);
 			}
-			lineChunks.push(chunk.slice(start));
-		}
-		lineChunks.push(decoder.decode());
-		compare(lineChunks.join(""));
+			index++;
+		});
 		if (index !== state.entries.length + 1) fail();
 	}
 }
@@ -593,11 +585,16 @@ function assertWorkingSessionJournal(state: WorkingSession): void {
 export function openWorkingSession(state: WorkingSession): SessionManager {
 	const saved = copyWorkingSession(state);
 	assertWorkingSessionJournal(saved);
+	return openAdmittedWorkingSession(saved);
+}
+
+/** Internal startup path: the caller owns the snapshot and has already compared its journal. */
+export function openAdmittedWorkingSession(saved: WorkingSession): SessionManager {
 	return SessionManager.fromWorkingSession(
 		saved.cwd,
 		saved.sessionDir,
 		saved.sessionFile,
-		[saved.header, ...saved.entries],
+		[saved.header, ...saved.entries.map((entry) => journalPreviews.get(entry) ?? entry)],
 		saved.leafId,
 	);
 }

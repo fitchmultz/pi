@@ -1041,7 +1041,7 @@ export class AgentSession {
 
 	/** Record the live model and thinking level on the current branch, so a resume restores them. */
 	private _recordSelection(): void {
-		const branch = this.sessionManager.getBranch();
+		const branch = this.sessionManager.getBranch({ images: "defer" });
 		this._recordModelSelection(branch);
 		this._recordThinkingLevel(branch);
 	}
@@ -1459,7 +1459,7 @@ export class AgentSession {
 	private _exceedsCompactionThreshold(model: Model<any>, projection: SessionProjection): boolean {
 		if (model.contextWindow <= 0) return false;
 		return shouldCompact(
-			estimateProjectedContextTokens(projection, this.sessionManager.getBranch()).tokens,
+			estimateProjectedContextTokens(projection, this.sessionManager.getBranch({ images: "defer" })).tokens,
 			model.contextWindow,
 			this.settingsManager.getCompactionSettings(this.model),
 		);
@@ -1510,7 +1510,11 @@ export class AgentSession {
 			// start a turn; extension messages can follow them, e.g. from before_agent_start.
 			const lastResponse = context.messages.findLastIndex((message) => message.role === "assistant");
 			const userTurn = context.messages.slice(lastResponse + 1).some((message) => message.role === "user");
-			const state = getVirtualModelState(this.sessionManager.getBranch(), model.provider, model.id);
+			const state = getVirtualModelState(
+				this.sessionManager.getBranch({ images: "defer" }),
+				model.provider,
+				model.id,
+			);
 			const route = await this._modelRuntime.resolveModel(model, convertToLlm(context.messages), {
 				reason: failed ? "retry" : userTurn ? "user" : "continuation",
 				thinkingLevel,
@@ -1660,7 +1664,7 @@ export class AgentSession {
 				case "compaction": {
 					const tokensBefore = estimateProjectedContextTokens(
 						manager.buildSessionProjection(),
-						manager.getBranch(),
+						manager.getBranch({ images: "defer" }),
 					).tokens;
 					entryId = manager.appendCompaction(
 						draft.summary,
@@ -1955,7 +1959,7 @@ export class AgentSession {
 	private _findPersistedMessageEntryId(message: AgentMessage): string | undefined {
 		const mapped = this._entryIdsByMessage.get(message);
 		if (mapped) return mapped;
-		for (const entry of [...this.sessionManager.getBranch()].reverse()) {
+		for (const entry of this.sessionManager.getBranch({ images: "defer" }).reverse()) {
 			if (entry.type === "message" && entry.message === message) return entry.id;
 		}
 
@@ -2674,7 +2678,7 @@ export class AgentSession {
 		if (firstKeptEntryId === null) return new Set(candidates);
 
 		const kept = new Set<string>();
-		const branch = manager.getBranch();
+		const branch = manager.getBranch({ images: "defer" });
 		const lastCompactionIndex = branch.findLastIndex((entry) => entry.type === "compaction");
 		const windowEntryIds =
 			lastCompactionIndex >= 0 ? new Set(branch.slice(lastCompactionIndex + 1).map((entry) => entry.id)) : undefined;
@@ -2731,7 +2735,7 @@ export class AgentSession {
 	private _restoreToolsFromTranscript(modifiers: readonly string[] = []): void {
 		this._pendingToolNames.clear();
 		this._restoredToolNames.clear();
-		const branch = this.sessionManager.getBranch();
+		const branch = this.sessionManager.getBranch({ images: "defer" });
 		const branchSystemMessages = branch.flatMap((entry) =>
 			entry.type === "message" && entry.message.role === "system" ? [entry.message] : [],
 		);
@@ -4122,7 +4126,7 @@ export class AgentSession {
 				providerSummary,
 				pruned,
 			);
-			const newEntries = this.sessionManager.getEntries();
+			const newEntries = this.sessionManager.getEntries({ images: "defer" });
 			this._refreshFinalizedContext();
 			this._deactivatePrunedTools(pruned);
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
@@ -4342,7 +4346,7 @@ export class AgentSession {
 		// Skip compaction checks if this assistant message is older than the latest
 		// compaction boundary. This prevents a stale pre-compaction usage/error
 		// from retriggering compaction on the first prompt after compaction.
-		const compactionEntry = getLatestCompactionEntry(this.sessionManager.getBranch());
+		const compactionEntry = getLatestCompactionEntry(this.sessionManager.getBranch({ images: "defer" }));
 		const assistantIsFromBeforeCompaction =
 			compactionEntry !== null && assistantMessage.timestamp <= new Date(compactionEntry.timestamp).getTime();
 		if (assistantIsFromBeforeCompaction) {
@@ -4361,7 +4365,7 @@ export class AgentSession {
 					entry.sourceEntry.id === assistantEntryId &&
 					entry.messages.some((message) => message.role === "assistant"),
 			);
-		const branch = this.sessionManager.getBranch();
+		const branch = this.sessionManager.getBranch({ images: "defer" });
 		const assistantIndex = assistantEntryId ? branch.findIndex((entry) => entry.id === assistantEntryId) : -1;
 		const entriesAfterAssistant = assistantIndex >= 0 ? branch.slice(assistantIndex + 1) : [];
 		const hasPostAssistantContextEdit = entriesAfterAssistant.some((entry) => entry.type === "context_edit");
@@ -4566,7 +4570,7 @@ export class AgentSession {
 				providerSummary,
 				pruned,
 			);
-			const newEntries = this.sessionManager.getEntries();
+			const newEntries = this.sessionManager.getEntries({ images: "defer" });
 			this._refreshFinalizedContext();
 			this._deactivatePrunedTools(pruned);
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
@@ -5663,7 +5667,7 @@ export class AgentSession {
 	 * Get all user messages from session for fork selector.
 	 */
 	getUserMessagesForForking(): Array<{ entryId: string; text: string }> {
-		const entries = this.sessionManager.getEntries();
+		const entries = this.sessionManager.getEntries({ images: "defer" });
 		const result: Array<{ entryId: string; text: string }> = [];
 
 		for (const entry of entries) {
@@ -5692,7 +5696,7 @@ export class AgentSession {
 		let toolCalls = 0;
 		const usageTotals = createUsageTotals();
 
-		for (const entry of this.sessionManager.getEntries()) {
+		for (const entry of this.sessionManager.getEntries({ images: "defer" })) {
 			if (entry.type === "usage") {
 				addUsageToTotals(usageTotals, entry.usage);
 			} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
@@ -5764,7 +5768,7 @@ export class AgentSession {
 		// We can only trust usage from an assistant that responded after the latest compaction.
 		// If no such assistant exists, context token count is unknown until the next LLM response.
 		const projection = this.sessionManager.buildSessionProjection();
-		const branch = this.sessionManager.getBranch();
+		const branch = this.sessionManager.getBranch({ images: "defer" });
 		const latestCompaction = getLatestCompactionEntry(branch);
 		let usageIsUnknown = false;
 
