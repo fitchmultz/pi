@@ -11,6 +11,7 @@ type ImageRecord = { journal: Journal; spans: Span[]; hydrated?: WeakRef<Session
 const records = new WeakMap<SessionEntry, ImageRecord>();
 // Model context holds messages/blocks, not journal entries. Reuse their payload and message identity across GC.
 const hydratedOwners = new WeakMap<ImageContent, SessionEntry>();
+const DATA_KEY = Buffer.from('"data"', "latin1");
 
 /** Visit complete physical JSONL records, with offsets in bytes on the descriptor actually read. */
 export function visitJournalLines(
@@ -74,25 +75,67 @@ function imageBlocks(entry: FileEntry): ImageContent[] {
 		: [];
 }
 
+function findDataFieldSpan(bytes: Buffer, literal: Buffer, from: number): number {
+	let pos = from;
+	while (pos <= bytes.length - literal.length) {
+		pos = bytes.indexOf(literal, pos);
+		if (pos < 0) return -1;
+		let j = pos - 1;
+		while (j >= 0 && (bytes[j] === 0x20 || bytes[j] === 0x09 || bytes[j] === 0x0a || bytes[j] === 0x0d)) j--;
+		if (j >= 0 && bytes[j] === 0x3a) {
+			j--;
+			while (j >= 0 && (bytes[j] === 0x20 || bytes[j] === 0x09 || bytes[j] === 0x0a || bytes[j] === 0x0d)) j--;
+			if (j >= 5 && bytes.subarray(j - 5, j + 1).equals(DATA_KEY)) return pos;
+		}
+		pos += 1;
+	}
+	return -1;
+}
+
 /** Make a detached metadata view of an image record, leaving the input (including SDK-owned objects) alone. */
 export function deferJournalImages(entry: SessionEntry, bytes: Buffer, offset: number, journal: Journal): SessionEntry {
 	const blocks = imageBlocks(entry);
 	if (!blocks.length) return entry;
+	let cursor = 0;
+	let parsedDataSources: Array<{ value: string; source: Buffer }> | undefined;
+	let parsedSourceCursor = 0;
 	const spans = blocks.map(({ data }): Span => {
 		let encoding: Span["encoding"] = "base64-text";
 		let length = data.length;
-		let index = /^[a-zA-Z0-9+/=]+$/.test(data) ? bytes.indexOf(data, 0, "latin1") : -1;
+		let index = -1;
+		if (/^[a-zA-Z0-9+/=]+$/.test(data)) {
+			const quoted = Buffer.from(`"${data}"`, "latin1");
+			const quotedIndex = findDataFieldSpan(bytes, quoted, cursor);
+			if (quotedIndex >= 0) {
+				index = quotedIndex + 1;
+				cursor = quotedIndex + quoted.length;
+			}
+		}
 		if (index < 0) {
 			// Hand-written JSON can escape base64 characters (e.g. "\\/"). Get the original string token from JSON.parse.
 			encoding = "json";
-			let literal = Buffer.from(JSON.stringify(data));
-			JSON.parse(bytes.toString("utf8"), (key, value, context?: { source?: string }) => {
-				if (key === "data" && value === data && context?.source) literal = Buffer.from(context.source);
-				return value;
-			});
-			index = bytes.indexOf(literal);
+			if (!parsedDataSources) {
+				parsedDataSources = [];
+				JSON.parse(bytes.toString("utf8"), (key, value, context?: { source?: string }) => {
+					if (key === "data" && typeof value === "string" && context?.source) {
+						parsedDataSources!.push({ value, source: Buffer.from(context.source) });
+					}
+					return value;
+				});
+			}
+			let literal: Buffer | undefined;
+			for (let i = parsedSourceCursor; i < parsedDataSources.length; i++) {
+				if (parsedDataSources[i]!.value === data) {
+					literal = parsedDataSources[i]!.source;
+					parsedSourceCursor = i + 1;
+					break;
+				}
+			}
+			literal ??= Buffer.from(JSON.stringify(data));
+			index = findDataFieldSpan(bytes, literal, cursor);
 			length = literal.length;
 			if (index < 0) throw new Error(`Cannot locate image in journal: ${journal.path}`);
+			cursor = index + length;
 		}
 		return {
 			offset: offset + index,

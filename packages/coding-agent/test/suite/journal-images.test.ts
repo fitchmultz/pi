@@ -114,3 +114,29 @@ it.each(["replace", "rewrite", "truncate"])("refuses wrong bytes after %s; metad
 	expect(manager.getEntries({ images: "defer" }).map((entry) => entry.id)).toContain(old);
 	expect(() => manager.getEntry(old)).toThrow("Session journal changed");
 });
+
+it("binds duplicate and substring image payloads on the same line to distinct byte spans", () => {
+	const dup = { type: "image" as const, mimeType: "image/png", data: "YWJjZGVm" };
+	const sub = { type: "image" as const, mimeType: "image/png", data: "YWJj" };
+	const writer = SessionManager.create(dir, dir);
+	const id = writer.appendMessage({
+		role: "user",
+		content: [{ type: "text", text: "YWJjZGVm" }, dup, dup, sub],
+		timestamp: 1,
+	});
+	writer.appendMessage({ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 2 } as never);
+	writer.appendCompaction("summary", id, 1);
+	const path = writer.getSessionFile()!;
+	const original = readFileSync(path, "utf8");
+
+	// Corrupt only the second identical image payload on disk.
+	const firstImagePos = original.indexOf('"data":"YWJjZGVm"');
+	const secondImagePos = original.indexOf('"data":"YWJjZGVm"', firstImagePos + 1);
+	expect(firstImagePos).toBeGreaterThan(-1);
+	expect(secondImagePos).toBeGreaterThan(firstImagePos);
+
+	const manager = SessionManager.open(path);
+	const mutated = `${original.slice(0, secondImagePos)}"data":"QUJDREVm"${original.slice(secondImagePos + '"data":"YWJjZGVm"'.length)}`;
+	writeFileSync(path, mutated);
+	expect(() => manager.getEntry(id)).toThrow("Session journal changed");
+});
