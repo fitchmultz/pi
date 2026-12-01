@@ -14,6 +14,7 @@ import {
 	writeFileSync,
 	writeSync,
 } from "fs";
+import { open } from "fs/promises";
 import { tmpdir } from "os";
 import { basename, join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -1061,7 +1062,6 @@ describe("SessionManager metadata index (.session-index.json) and listSummaries"
 		const targetFile = targetSession.getSessionFile()!;
 
 		// Deterministically append after targetFile has been stat'ed and before EOF is read.
-		const { open } = await import("node:fs/promises");
 		const probe = await open(targetFile, "r");
 		const fileHandleProto = Object.getPrototypeOf(probe) as { read: (...args: unknown[]) => Promise<unknown> };
 		await probe.close();
