@@ -88,7 +88,7 @@ describe("CLI working-session bootstrap", () => {
 			const hold = await h.session.acquireWorkingSession();
 			const state = hold.state;
 			await hold.release();
-			const model = h.session.modelRuntime.getModel("anthropic", "claude-haiku-4-5");
+			const model = h.session.modelRuntime.getModel("anthropic", "claude-haiku-5-5");
 			if (!model) throw new Error("Native capture model missing");
 			state.model = { provider: model.provider, id: model.id };
 			const observation = join(h.tempDir, "commands.json");
@@ -218,7 +218,7 @@ export default function(pi) {
 	writeFileSync(${JSON.stringify(layerObservation)}, "saved project origin");
 }`,
 				);
-				const model = h.session.modelRuntime.getModel("anthropic", "claude-haiku-4-5");
+				const model = h.session.modelRuntime.getModel("anthropic", "claude-haiku-5-5");
 				if (!model) throw new Error("Native capture model missing");
 				const observation = join(h.tempDir, "factory.json");
 				const extension = join(h.tempDir, "factory.ts");
@@ -350,7 +350,7 @@ export default async function() {
 				);
 				writeFileSync(join(h.tempDir, ".pi", "settings.json"), JSON.stringify({ extensions: ["../old-layer.ts"] }));
 
-				const model = h.session.modelRuntime.getModel("anthropic", "claude-haiku-4-5");
+				const model = h.session.modelRuntime.getModel("anthropic", "claude-haiku-5-5");
 				if (!model) throw new Error("Native capture model missing");
 				const observation = join(h.tempDir, "factory.json");
 				const extension = join(h.tempDir, "factory.ts");
