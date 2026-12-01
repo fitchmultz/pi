@@ -947,7 +947,7 @@ function readJournalEntries(filePath: string, images?: "defer"): FileEntry[] {
 		);
 	});
 
-	// Opening a journal is read-only, including a missing final newline.
+	// Reading the records does not repair a missing final newline.
 	if (entries.length === 0) return entries;
 	const header = entries[0];
 	if (header.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {
@@ -1503,10 +1503,11 @@ export class SessionManager {
 
 			this.sessionFile = explicitPath;
 			const migrated = this._loadEntries(entries);
+			if (migrated) this._rewriteFile();
 			this.journal = {
 				status: "owned",
-				writtenEntryCount: migrated ? 0 : this.fileEntries.length,
-				checkSeparator: true,
+				writtenEntryCount: this.fileEntries.length,
+				checkSeparator: !migrated,
 			};
 		} else {
 			this.newSession();
@@ -1553,7 +1554,6 @@ export class SessionManager {
 			this.fileEntries = entries;
 			this.sessionId = header.id;
 
-			// Legacy records are upgraded on disk only if this manager subsequently writes.
 			migrated = migrateToCurrentVersion(this.fileEntries);
 		} else {
 			this.newSession(options);
