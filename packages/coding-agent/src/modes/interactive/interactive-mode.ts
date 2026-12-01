@@ -2829,8 +2829,7 @@ export class InteractiveMode {
 	 * Set extension status text in the footer.
 	 */
 	private setExtensionStatus(key: string, text: string | undefined): void {
-		this.footerDataProvider.setExtensionStatus(key, text);
-		this.ui.requestRender();
+		if (this.footerDataProvider.setExtensionStatus(key, text)) this.ui.requestRender();
 	}
 
 	private setEditorWorkingStatusIndicator(indicator: StatusIndicator | undefined): boolean {
@@ -5285,7 +5284,8 @@ export class InteractiveMode {
 			this.programResume?.clear();
 		}
 
-		await this.stop();
+		// A fullscreen replacement reopens the transcript, so keep it out of shell scrollback.
+		await this.stop(restarting ? "resume-hint" : undefined);
 		let restartFailure: string | undefined;
 		try {
 			await this.runtimeHost.dispose({ disposition: () => this.options?.managedRestart?.disposition() });

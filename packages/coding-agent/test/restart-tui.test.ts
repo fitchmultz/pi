@@ -278,8 +278,9 @@ child.on('exit', code => {process.exitCode = code ?? 1;});
 						.map((line) => JSON.parse(line) as Receipt)
 				: [];
 		},
-		screen() {
-			return execFileSync("tmux", ["-L", socket, "capture-pane", "-p", "-S", "-200", "-t", "test"], {
+		screen(savedScreen = false) {
+			const capture = savedScreen ? ["-a"] : ["-S", "-200"];
+			return execFileSync("tmux", ["-L", socket, "capture-pane", "-p", ...capture, "-t", "test"], {
 				encoding: "utf8",
 			});
 		},
@@ -479,6 +480,8 @@ export default function(pi) {
 		expect(after.worker).not.toBe(before.worker);
 		expect(after.launch).toBe(before.launch);
 		expect(f.isFullscreen()).toBe(true);
+		// While the replacement is in fullscreen, tmux can read the saved regular screen.
+		expect(f.screen(true)).not.toContain("Seed completed");
 		f.keys("/quit", "Enter");
 		await f.wait(() => existsSync(f.status));
 		expect(readFileSync(f.status, "utf8").trim()).toBe("0");
@@ -497,6 +500,7 @@ export default function(pi) {
 			mode: { kind: "tui", data: { tuiMode: "fullscreen" } },
 			settings: { tuiMode: "regular" },
 		});
+		expect(f.screen()).toContain("Seed completed");
 		expect(f.screen()).toContain("Continuation handled");
 		expect(f.isFullscreen()).toBe(false);
 		expect(existsSync(socketPath)).toBe(false);
@@ -693,7 +697,7 @@ export default function(pi) {
 
 	it("reports a failed restart capture with a resume command instead of crashing", async () => {
 		const f = fixture();
-		f.start(f.extension("v1", { failSave: true }));
+		f.start(f.extension("v1", { failSave: true }), { tuiMode: "fullscreen" });
 		await f.wait((r) => r.some((x) => x.event === "settled"));
 		f.keys("/restart Must not run", "Enter");
 		await f.wait(() => existsSync(f.status));
@@ -702,6 +706,7 @@ export default function(pi) {
 		expect(screen).toContain("Restart failed:");
 		expect(screen).toContain("save hook failed");
 		expect(screen).toContain("To resume this session:");
+		expect(screen).not.toContain("Seed completed");
 		expect(screen).not.toContain("    at ");
 		expect(f.read().filter((r) => r.event === "start")).toHaveLength(1);
 	});

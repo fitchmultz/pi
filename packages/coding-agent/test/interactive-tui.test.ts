@@ -2,6 +2,7 @@ import type { Component, Terminal, TUI, WheelScrollLines } from "@earendil-works
 import { Container, getKeybindings, isViewportTUI, ScrollView, setKeybindings, Text } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
+import { FooterDataProvider } from "../src/core/footer-data-provider.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import type { FullscreenExitOutput, TuiMode } from "../src/core/settings-manager.ts";
 import { WorkingSessionGate } from "../src/core/working-session.ts";
@@ -286,6 +287,37 @@ describe("InteractiveMode right-click paste", () => {
 
 		expect(handleInput).toHaveBeenCalledWith("\x1b[200~clipboard text\x1b[201~");
 		expect(requestRender).toHaveBeenCalledOnce();
+	});
+});
+
+describe("InteractiveMode extension statuses", () => {
+	it("requests a render only when a footer status changes", () => {
+		const footerDataProvider = new FooterDataProvider(process.cwd());
+		const requestRender = vi.fn();
+		const context = { footerDataProvider, ui: { requestRender } };
+		const { setExtensionStatus } = InteractiveMode.prototype as unknown as {
+			setExtensionStatus(this: typeof context, key: string, text: string | undefined): void;
+		};
+		try {
+			setExtensionStatus.call(context, "progress", undefined);
+			expect(requestRender).not.toHaveBeenCalled();
+
+			setExtensionStatus.call(context, "progress", "Working");
+			setExtensionStatus.call(context, "progress", "Working");
+			expect(requestRender).toHaveBeenCalledOnce();
+			expect(footerDataProvider.getExtensionStatuses().get("progress")).toBe("Working");
+
+			setExtensionStatus.call(context, "progress", "Done");
+			expect(requestRender).toHaveBeenCalledTimes(2);
+			expect(footerDataProvider.getExtensionStatuses().get("progress")).toBe("Done");
+
+			setExtensionStatus.call(context, "progress", undefined);
+			setExtensionStatus.call(context, "progress", undefined);
+			expect(requestRender).toHaveBeenCalledTimes(3);
+			expect(footerDataProvider.getExtensionStatuses().has("progress")).toBe(false);
+		} finally {
+			footerDataProvider.dispose();
+		}
 	});
 });
 

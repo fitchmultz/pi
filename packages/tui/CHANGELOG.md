@@ -24,6 +24,7 @@
 - Reuse unchanged same-index content rows in unstyled Boxes after child changes, preserving native invalidation, mouse geometry and styled-background sampling.
 - Reuse the scrollbar slices and Kitty Unicode image IDs of unchanged fullscreen rows so spinner updates do less work.
 - Pass display pixel bounds to registered Kitty PNG transcoders. PNGs already within those bounds pass through unchanged.
+- Fullscreen frames write nothing to the terminal when the rows, images, and cursor are unchanged.
 
 ### Fixed
 

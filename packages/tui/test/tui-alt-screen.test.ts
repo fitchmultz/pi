@@ -102,6 +102,62 @@ class RecordingTerminal extends VirtualTerminal {
 }
 
 describe("TuiAltScreen", () => {
+	it("writes nothing for identical frames and restores the cursor after row updates", (t) => {
+		const terminal = new RecordingTerminal(20, 4);
+		const tui = new TuiAltScreen(terminal, false);
+		let lines = [`a${CURSOR_MARKER}b`, "second row"];
+		tui.addChild({ render: () => lines, invalidate() {} });
+		tui.start();
+		t.after(() => tui.stop({ preserveScreen: true }));
+		tui.renderNow();
+
+		let from = terminal.events.length;
+		tui.renderNow();
+		assert.equal(terminal.events.length, from, "an unchanged frame with a hidden cursor must not write");
+
+		tui.setShowHardwareCursor(true);
+		tui.renderNow();
+		assert.ok(terminal.writesFrom(from).includes("\x1b[1;2H\x1b[?25h"));
+
+		from = terminal.events.length;
+		tui.renderNow();
+		assert.equal(terminal.events.length, from, "an unchanged frame with a visible cursor must not write");
+
+		lines = [`ab${CURSOR_MARKER}`, "second row"];
+		tui.renderNow();
+		assert.ok(terminal.writesFrom(from).includes("\x1b[1;3H\x1b[?25h"));
+		assert.ok(!terminal.writesFrom(from).includes("\x1b[2K"), "moving only the cursor must not repaint rows");
+
+		from = terminal.events.length;
+		lines = [`ab${CURSOR_MARKER}`];
+		tui.renderNow();
+		assert.ok(terminal.writesFrom(from).includes("\x1b[2;1H\x1b[2K"), "clear the removed row");
+		assert.ok(terminal.writesFrom(from).includes("\x1b[1;3H\x1b[?25h"), "restore the cursor after painting");
+
+		from = terminal.events.length;
+		lines = ["ab"];
+		tui.renderNow();
+		assert.ok(terminal.writesFrom(from).includes("\x1b[?25l"), "hide the cursor when its marker disappears");
+	});
+
+	it("shows the cursor again after an overlay hides it between frames", (t) => {
+		const terminal = new RecordingTerminal(20, 4);
+		const tui = new TuiAltScreen(terminal, true);
+		tui.addChild({ render: () => [`a${CURSOR_MARKER}b`], invalidate() {} });
+		tui.start();
+		t.after(() => tui.stop({ preserveScreen: true }));
+		tui.renderNow();
+
+		// The overlay hides the hardware cursor immediately, but never paints a frame of its own.
+		const overlay = tui.showOverlay(new InputOverlay());
+		overlay.hide();
+		const from = terminal.events.length;
+		tui.renderNow();
+		const output = terminal.writesFrom(from);
+		assert.ok(output.includes("\x1b[1;2H\x1b[?25h"));
+		assert.ok(!output.includes("\x1b[2K"));
+	});
+
 	it("does not leak cursor markers while selecting after the caret", async () => {
 		const terminal = new RecordingTerminal(20, 4);
 		const tui = new TuiAltScreen(terminal, undefined, undefined, { copyOnSelect: false });
@@ -1623,6 +1679,8 @@ describe("TuiAltScreen", () => {
 			const focused = terminal.writesFrom(from);
 			assert.ok(focused.includes("i=91;AAAA"));
 			assert.ok(!focused.includes("\x1b[2J"));
+			assert.ok(!focused.includes("\x1b[2K"), "the image upload does not need a row repaint");
+			assert.ok(focused.includes("\x1b[?25l"), "restore cursor visibility after an image-only update");
 			assert.ok(terminal.writesFrom().includes("\x1b[?1004h"));
 		} finally {
 			tui.stop({ preserveScreen: true });
