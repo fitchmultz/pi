@@ -215,7 +215,7 @@
 - In fullscreen, scroll anywhere inside a selector to move its highlight. Click or tap a row to choose it, including wrapped rows. This also works in settings submenus and the bundled MCP and llama.cpp menus.
 - `background_command` now directs `status` and `cancel` callers to list the current session's jobs when the requested ID is not found. Errors for damaged or unreadable records are unchanged.
 - Resuming image-heavy sessions uses less memory. Pi reads historical images from the journal when needed and releases startup history after switching sessions. Working-session backups still contain the full history.
-- The Git branch footer now tracks reftable branch switches in linked worktrees and no longer polls `tables.list`.
+- The Git branch footer now tracks reftable branch switches in linked worktrees using directory watchers, retaining `tables.list` stat polling only on WSL `/mnt` mounts.
 
 ### Removed
 
