@@ -81,6 +81,7 @@ function mergeSessionLists(
 			...existing,
 			...incoming,
 			name: incoming.name ?? existing.name,
+			isSummary: incoming.isSummary === true,
 		});
 	}
 	return sortSessionInfos(Array.from(byPath.values()));

@@ -167,27 +167,27 @@ describe("session selector search selection", () => {
 
 		// Partial progress arrives for unrelatedSummary first (does NOT include summaryMatch yet).
 		// Merging by path must preserve summaryMatch so it never flickers out while full text hydrates.
+		const { isSummary: _u, ...unrelatedFullBase } = unrelatedSummary;
+		const { isSummary: _d, ...deepFullBase } = deepOnlySummary;
 		fullTextProgress?.(1, 3, [
 			{
-				...unrelatedSummary,
+				...unrelatedFullBase,
 				allMessagesText: "nothing here still unrelated",
-				isSummary: false,
 			},
 		]);
 		expect(list.getSelectedSessionPath()).toBe("/tmp/summary-match.jsonl");
 		expect(selector.render(120).join("\n")).toContain("First Prompt Match");
 
-		// Partial progress arrives for deepOnlySummary with "alpha" deep in allMessagesText.
+		// Partial progress arrives for deepOnlySummary with "alpha" deep in allMessagesText,
+		// omitting isSummary just like SessionManager.list() / buildSessionInfo() in production.
 		fullTextProgress?.(2, 3, [
 			{
-				...unrelatedSummary,
+				...unrelatedFullBase,
 				allMessagesText: "nothing here still unrelated",
-				isSummary: false,
 			},
 			{
-				...deepOnlySummary,
+				...deepFullBase,
 				allMessagesText: "initial setup and later a deep discussion about alpha migration",
-				isSummary: false,
 			},
 		]);
 		const renderedDuringHydration = selector.render(120).join("\n");

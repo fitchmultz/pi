@@ -1055,29 +1055,34 @@ describe("SessionManager metadata index (.session-index.json) and listSummaries"
 		const targetSession = SessionManager.create(projectA, tempDir, { id: "target-live" });
 		targetSession.appendMessage({
 			role: "user",
-			content: `initial large prompt ${"x".repeat(1024 * 1024 + 4096)}`,
+			content: `initial prompt ${"x".repeat(2048)}`,
 			timestamp: 1000,
 		});
 		const targetFile = targetSession.getSessionFile()!;
 
-		for (let i = 0; i < 12; i++) {
-			const filler = SessionManager.create(projectA, tempDir, { id: `filler-${String(i).padStart(2, "0")}` });
-			filler.appendMessage({ role: "user", content: `filler ${i}`, timestamp: 2000 + i });
-		}
-
+		// Deterministically append after targetFile has been stat'ed and before EOF is read.
+		const { open } = await import("node:fs/promises");
+		const probe = await open(targetFile, "r");
+		const fileHandleProto = Object.getPrototypeOf(probe) as { read: (...args: unknown[]) => Promise<unknown> };
+		await probe.close();
+		const originalRead = fileHandleProto.read;
 		let appendedDuringScan = false;
-		await listAllSessionSummaries(tempDir, {
-			onProgress: () => {
-				if (!appendedDuringScan) {
-					appendedDuringScan = true;
-					targetSession.appendMessage({
-						role: "user",
-						content: "concurrently appended during cold scan",
-						timestamp: 9000,
-					});
-				}
-			},
-		});
+		fileHandleProto.read = async function patchedRead(this: unknown, ...args: unknown[]) {
+			if (!appendedDuringScan) {
+				appendedDuringScan = true;
+				targetSession.appendMessage({
+					role: "user",
+					content: "concurrently appended during cold scan",
+					timestamp: 9000,
+				});
+			}
+			return originalRead.apply(this, args);
+		};
+		try {
+			await SessionManager.listSummaries(projectA, tempDir);
+		} finally {
+			fileHandleProto.read = originalRead;
+		}
 		expect(appendedDuringScan).toBe(true);
 
 		// Subsequent summary listings must observe the exact message count (2), never an inflated count (3).
