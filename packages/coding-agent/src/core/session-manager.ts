@@ -22,6 +22,7 @@ import {
 	appendFileSync,
 	closeSync,
 	existsSync,
+	fstatSync,
 	fsyncSync,
 	mkdirSync,
 	openSync,
@@ -38,6 +39,7 @@ import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { normalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
+import { deferJournalImages, materializeJournalEntry, visitJournalLines } from "./journal-images.ts";
 import {
 	type BashExecutionMessage,
 	type CustomMessage,
@@ -1124,49 +1126,33 @@ function parseSessionEntryLine(line: string): FileEntry | null {
 
 /** Exported for testing */
 export function loadEntriesFromFile(filePath: string): FileEntry[] {
+	return readJournalEntries(filePath);
+}
+
+function readJournalEntries(filePath: string, images?: "defer"): FileEntry[] {
 	const resolvedFilePath = normalizePath(filePath);
 	if (!existsSync(resolvedFilePath)) return [];
 
 	const entries: FileEntry[] = [];
-	let pending = "";
-	const fd = openSync(resolvedFilePath, "r");
-	try {
-		const decoder = new StringDecoder("utf8");
-		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
+	visitJournalLines(resolvedFilePath, (bytes, offset, journal) => {
+		const entry = parseSessionEntryLine(bytes.toString("utf8"));
+		if (!entry) return;
+		const header = entries[0];
+		// Migrations operate on complete records before atomically publishing the upgraded journal.
+		entries.push(
+			images && header?.type === "session" && header.version === CURRENT_SESSION_VERSION && entry.type !== "session"
+				? deferJournalImages(entry, bytes, offset, journal)
+				: entry,
+		);
+	});
 
-		while (true) {
-			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
-			if (bytesRead === 0) break;
-
-			const text = decoder.write(buffer.subarray(0, bytesRead));
-			// Only the new text is scanned, so a line longer than the read buffer is not rescanned per read.
-			let lineStart = 0;
-			let newlineIndex = text.indexOf("\n", lineStart);
-			while (newlineIndex !== -1) {
-				const entry = parseSessionEntryLine(pending + text.slice(lineStart, newlineIndex));
-				if (entry) entries.push(entry);
-				pending = "";
-				lineStart = newlineIndex + 1;
-				newlineIndex = text.indexOf("\n", lineStart);
-			}
-			pending += text.slice(lineStart);
-		}
-
-		pending += decoder.end();
-		const finalEntry = parseSessionEntryLine(pending);
-		if (finalEntry) entries.push(finalEntry);
-	} finally {
-		closeSync(fd);
-	}
-
-	// Validate session header before repairing the file.
+	// Reading the records does not repair a missing final newline.
 	if (entries.length === 0) return entries;
 	const header = entries[0];
 	if (header.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {
 		return [];
 	}
 
-	if (pending.length > 0) appendFileSync(resolvedFilePath, "\n");
 	return entries;
 }
 
@@ -2204,7 +2190,7 @@ interface ActiveBranch {
  * file, it owns it, even if a write then fails: its first `writtenEntryCount` entries are on disk, and the
  * next write repairs anything a failed write left behind by rewriting the file from memory.
  */
-type JournalState = { status: "deferred" } | { status: "owned"; writtenEntryCount: number };
+type JournalState = { status: "deferred" } | { status: "owned"; writtenEntryCount: number; checkSeparator?: boolean };
 
 function contextEntriesFor(path: SessionEntry[]): SessionEntry[] {
 	const contextEntries = buildContextEntriesFromPath(path);
@@ -2273,7 +2259,7 @@ export class SessionManager {
 		// Switch only after the file validates, so a rejected file never receives the current session's entries.
 		const explicitPath = resolvePath(sessionFile);
 		if (existsSync(explicitPath)) {
-			const entries = preloadedFileEntries ?? loadEntriesFromFile(explicitPath);
+			const entries = preloadedFileEntries ?? readJournalEntries(explicitPath, "defer");
 
 			// If file was empty, initialize it with a valid session header. If it was
 			// non-empty but did not parse as a pi session, fail without modifying it.
@@ -2289,8 +2275,13 @@ export class SessionManager {
 			}
 
 			this.sessionFile = explicitPath;
-			this._loadEntries(entries);
-			this.journal = { status: "owned", writtenEntryCount: this.fileEntries.length };
+			const migrated = this._loadEntries(entries);
+			if (migrated) this._rewriteFile();
+			this.journal = {
+				status: "owned",
+				writtenEntryCount: this.fileEntries.length,
+				checkSeparator: !migrated,
+			};
 		} else {
 			this.newSession();
 			this.sessionFile = explicitPath; // preserve explicit path from --session flag
@@ -2312,6 +2303,7 @@ export class SessionManager {
 			cwd: this.cwd,
 			parentSession: options?.parentSession,
 		};
+		this.activeBranch = undefined;
 		this.fileEntries = [header];
 		this.byId.clear();
 		this.labelsById.clear();
@@ -2327,25 +2319,26 @@ export class SessionManager {
 		return this.sessionFile;
 	}
 
-	private _loadEntries(entries: FileEntry[], options?: NewSessionOptions): void {
+	private _loadEntries(entries: FileEntry[], options?: NewSessionOptions): boolean {
+		let migrated = false;
 		const header = entries.find((e) => e.type === "session") as SessionHeader | undefined;
 
 		if (header) {
 			this.fileEntries = entries;
 			this.sessionId = header.id;
 
-			if (migrateToCurrentVersion(this.fileEntries)) {
-				this._rewriteFile();
-			}
+			migrated = migrateToCurrentVersion(this.fileEntries);
 		} else {
 			this.newSession(options);
 			this.fileEntries = this.fileEntries.concat(entries);
 		}
 
 		this._buildIndex();
+		return migrated;
 	}
 
 	private _buildIndex(): void {
+		this.activeBranch = undefined;
 		this.byId.clear();
 		this.labelsById.clear();
 		this.labelTimestampsById.clear();
@@ -2370,11 +2363,25 @@ export class SessionManager {
 
 	private _rewriteFile(): void {
 		if (!this.persist || !this.sessionFile) return;
-		atomicWriteFileSync(this.sessionFile, (fd) => {
-			for (const entry of this.fileEntries) {
-				writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+		// Replacing our own journal invalidates offsets into its old inode.
+		const entries: FileEntry[] = [];
+		const path = this.sessionFile;
+		atomicWriteFileSync(path, (fd) => {
+			const { dev, ino } = fstatSync(fd, { bigint: true });
+			const journal = { path, dev, ino };
+			let offset = 0;
+			for (const stored of this.fileEntries) {
+				const entry = stored.type === "session" ? stored : materializeJournalEntry(stored);
+				const bytes = Buffer.from(`${JSON.stringify(entry)}\n`);
+				writeFileSync(fd, bytes);
+				entries.push(entry.type === "session" ? entry : deferJournalImages(entry, bytes, offset, journal));
+				offset += bytes.length;
 			}
 		});
+		const leaf = this.leafId;
+		this.fileEntries = entries;
+		this._buildIndex();
+		this.leafId = leaf;
 	}
 
 	isPersisted(): boolean {
@@ -2444,7 +2451,18 @@ export class SessionManager {
 		const unwritten = this.fileEntries.slice(writtenEntryCount);
 		if (unwritten.length === 0) return;
 		if (unwritten[0] === appended) {
-			appendFileSync(sessionFile, `${JSON.stringify(appended)}\n`);
+			const line = `${JSON.stringify(appended)}\n`;
+			if (this.journal.status === "owned" && this.journal.checkSeparator) {
+				const fd = openSync(sessionFile, "a+");
+				try {
+					const { size } = fstatSync(fd);
+					const last = Buffer.allocUnsafe(1);
+					const needsSeparator = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
+					writeFileSync(fd, needsSeparator ? `\n${line}` : line);
+				} finally {
+					closeSync(fd);
+				}
+			} else appendFileSync(sessionFile, line);
 		} else {
 			// A failed write may have left nothing, complete records or a partial line; memory is authoritative.
 			this._rewriteFile();
@@ -2710,7 +2728,7 @@ export class SessionManager {
 		}
 		const target = this.byId.get(targetId);
 		if (!target) throw new Error(`Entry ${targetId} not found`);
-		if (!this.getBranch().some((entry) => entry.id === targetId)) {
+		if (!this._getActiveBranch().path.some((entry) => entry.id === targetId)) {
 			throw new Error(`Entry ${targetId} is not on the active branch`);
 		}
 		const editable =
@@ -2748,11 +2766,12 @@ export class SessionManager {
 	}
 
 	getLeafEntry(): SessionEntry | undefined {
-		return this.leafId ? this.byId.get(this.leafId) : undefined;
+		return this.leafId ? this.getEntry(this.leafId) : undefined;
 	}
 
 	getEntry(id: string): SessionEntry | undefined {
-		return this.byId.get(id);
+		const entry = this.byId.get(id);
+		return entry && materializeJournalEntry(entry);
 	}
 
 	/**
@@ -2762,7 +2781,7 @@ export class SessionManager {
 		const children: SessionEntry[] = [];
 		for (const entry of this.byId.values()) {
 			if (entry.parentId === parentId) {
-				children.push(entry);
+				children.push(materializeJournalEntry(entry));
 			}
 		}
 		return children;
@@ -2805,11 +2824,13 @@ export class SessionManager {
 
 	/**
 	 * Walk from entry to root, returning all entries in path order.
-	 * Includes all entry types (messages, compaction, model changes, etc.).
+	 * Includes all entry types. Metadata scans can defer disk-backed image strings.
 	 * Use buildSessionContext() to get the resolved messages for the LLM.
 	 */
-	getBranch(fromId?: string): SessionEntry[] {
-		if (fromId === undefined || fromId === this.leafId) return this._getActiveBranch().path.slice();
+	getBranch(fromId?: string | { images: "defer" }): SessionEntry[] {
+		if (typeof fromId === "object") return this._getActiveBranch().path.slice();
+		if (fromId === undefined || fromId === this.leafId)
+			return this._getActiveBranch().path.map(materializeJournalEntry);
 		const path: SessionEntry[] = [];
 		let current = fromId ? this.byId.get(fromId) : undefined;
 		while (current) {
@@ -2817,7 +2838,7 @@ export class SessionManager {
 			current = current.parentId ? this.byId.get(current.parentId) : undefined;
 		}
 		path.reverse();
-		return path;
+		return path.map(materializeJournalEntry);
 	}
 
 	private _getActiveBranch(): ActiveBranch {
@@ -2839,7 +2860,7 @@ export class SessionManager {
 	 * Uses tree traversal from current leaf.
 	 */
 	buildContextEntries(): SessionEntry[] {
-		return withoutSummaryPosition(this._getActiveBranch().contextEntries.slice());
+		return withoutSummaryPosition(this._getActiveBranch().contextEntries.map(materializeJournalEntry));
 	}
 
 	/**
@@ -2848,7 +2869,7 @@ export class SessionManager {
 	 */
 	buildSessionProjection(): SessionProjection {
 		const { contextEntries, settings } = this._getActiveBranch();
-		return projectContextEntries(contextEntries, settings);
+		return projectContextEntries(contextEntries.map(materializeJournalEntry), settings);
 	}
 
 	buildSessionContext(): SessionContext {
@@ -2870,12 +2891,13 @@ export class SessionManager {
 	}
 
 	/**
-	 * Get all session entries (excludes header). Returns a shallow copy.
+	 * Get all session entries (excludes header). Metadata scans can defer disk-backed image strings.
 	 * The session is append-only: use appendXXX() to add entries, branch() to
 	 * change the leaf pointer. Entries cannot be modified or deleted.
 	 */
-	getEntries(): SessionEntry[] {
-		return this.fileEntries.filter((e): e is SessionEntry => e.type !== "session");
+	getEntries(options?: { images: "defer" }): SessionEntry[] {
+		const entries = this.fileEntries.filter((e): e is SessionEntry => e.type !== "session");
+		return options ? entries : entries.map(materializeJournalEntry);
 	}
 
 	/**
@@ -2883,8 +2905,8 @@ export class SessionManager {
 	 * A well-formed session has exactly one root (first entry with parentId === null).
 	 * Orphaned entries (broken parent chain) are also returned as roots.
 	 */
-	getTree(): SessionTreeNode[] {
-		const entries = this.getEntries();
+	getTree(options?: { images: "defer" }): SessionTreeNode[] {
+		const entries = this.getEntries(options);
 		const nodeMap = new Map<string, SessionTreeNode>();
 		const roots: SessionTreeNode[] = [];
 
@@ -3131,7 +3153,7 @@ export class SessionManager {
 		manager.sessionFile = sessionFile;
 		manager.journal =
 			sessionFile !== undefined && existsSync(sessionFile)
-				? { status: "owned", writtenEntryCount: manager.fileEntries.length }
+				? { status: "owned", writtenEntryCount: manager.fileEntries.length, checkSeparator: true }
 				: { status: "deferred" };
 		if (leafId === null) manager.resetLeaf();
 		else manager.branch(leafId);
@@ -3173,7 +3195,7 @@ export class SessionManager {
 				if (!(error instanceof SessionHeaderScanLimitError)) throw error;
 				// The bounded scan is only a discovery optimization. A full load remains
 				// authoritative for legacy files with very large headers or prefixes.
-				preloadedFileEntries = loadEntriesFromFile(resolvedPath);
+				preloadedFileEntries = readJournalEntries(resolvedPath, "defer");
 				const firstEntry = preloadedFileEntries[0];
 				header = firstEntry?.type === "session" ? firstEntry : null;
 			}
@@ -3219,7 +3241,7 @@ export class SessionManager {
 	): SessionManager {
 		const resolvedSourcePath = resolvePath(sourcePath);
 		const resolvedTargetCwd = resolvePath(targetCwd);
-		const sourceEntries = loadEntriesFromFile(resolvedSourcePath);
+		const sourceEntries = readJournalEntries(resolvedSourcePath, "defer");
 		if (sourceEntries.length === 0) {
 			throw new Error(`Cannot fork: source session file is empty or invalid: ${resolvedSourcePath}`);
 		}
@@ -3258,10 +3280,16 @@ export class SessionManager {
 		const fd = openSync(newSessionFile, "wx", 0o600);
 		try {
 			let chunk = "";
-			for (const [index, entry] of forkEntries.entries()) {
-				const serialized = JSON.stringify(entry);
-				forkEntries[index] = JSON.parse(serialized) as FileEntry;
+			const { dev, ino } = fstatSync(fd, { bigint: true });
+			const journal = { path: newSessionFile, dev, ino };
+			let offset = 0;
+			for (const [index, stored] of forkEntries.entries()) {
+				const serialized = JSON.stringify(stored.type === "session" ? stored : materializeJournalEntry(stored));
+				const entry = JSON.parse(serialized) as FileEntry;
 				const line = `${serialized}\n`;
+				const bytes = Buffer.from(line);
+				forkEntries[index] = entry.type === "session" ? entry : deferJournalImages(entry, bytes, offset, journal);
+				offset += bytes.length;
 				if (chunk.length + line.length > SESSION_WRITE_CHUNK_CHARS) {
 					if (chunk) writeFileSync(fd, chunk);
 					chunk = "";

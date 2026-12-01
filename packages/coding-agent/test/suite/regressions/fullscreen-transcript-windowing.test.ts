@@ -1,5 +1,5 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import type { Container } from "@earendil-works/pi-tui";
+import { type Container, Text } from "@earendil-works/pi-tui";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
@@ -29,6 +29,7 @@ async function harnessWith(options: HarnessOptions = {}) {
 
 function buildLongCompactedSession(cwd: string, totalTurns = 310): string {
 	const sm = SessionManager.create(cwd);
+	sm.appendCustomMessageEntry("old-image", [{ type: "image", mimeType: "image/jpeg", data: "YWJj" }], true);
 	let keptId = "";
 	for (let turn = 1; turn <= totalTurns; turn++) {
 		const tag = String(turn).padStart(3, "0");
@@ -58,6 +59,14 @@ async function openInteractiveSession(
 ) {
 	const harness = await harnessWith({
 		sessionManager: SessionManager.open(sessionFile),
+		extensionFactories: [
+			(pi) => {
+				pi.registerMessageRenderer("old-image", (message) => {
+					const image = Array.isArray(message.content) && message.content.find((block) => block.type === "image");
+					return new Text(`Archived image: ${image ? image.data : "missing"}`, 0, 0);
+				});
+			},
+		],
 		settings: { quietStartup: true, tuiMode },
 	});
 	const terminal = new VirtualTerminal(dimensions.width, dimensions.height);
@@ -104,6 +113,7 @@ describe("fullscreen progressive transcript hydration", () => {
 			regular.internals.chatContainer.children.length / 2,
 		);
 		const initialMountedText = fullscreen.chatText();
+		expect(initialMountedText).not.toContain("Archived image:");
 		expect(initialMountedText).not.toContain("Prompt marker 001");
 		expect(initialMountedText).not.toContain("[compaction]");
 		expect(initialMountedText).not.toContain("Prompt marker 150");
@@ -128,6 +138,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		fullscreen.terminal.sendInput(SCROLL_TO_TOP);
 		await fullscreen.terminal.waitForRender();
 		expect(fullscreen.viewportText()).toContain("Prompt marker 001");
+		expect(fullscreen.chatText()).toContain("Archived image: YWJj");
 		expect(fullscreen.chatText()).toBe(fullRegularText);
 	});
 

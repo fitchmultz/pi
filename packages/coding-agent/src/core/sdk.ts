@@ -46,6 +46,7 @@ import {
 } from "./tools/index.ts";
 import { getBranchSelection } from "./virtual-models.ts";
 import {
+	openAdmittedWorkingSession,
 	openWorkingSession,
 	resolveWorkingSession,
 	type WorkingSession,
@@ -278,6 +279,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 
 export async function createAgentSessionWithDiagnostics(
 	options: CreateAgentSessionOptions = {},
+	cliRestore?: { state: WorkingSession; manager: SessionManager },
 ): Promise<CreateAgentSessionResult> {
 	let resourceLoader = options.resourceLoader;
 	const explicitAgentDir = options.agentDir;
@@ -288,7 +290,7 @@ export async function createAgentSessionWithDiagnostics(
 		(Object.getPrototypeOf(resourceLoader) === DefaultResourceLoader.prototype &&
 			reload === nativeResourceLoaderReload &&
 			getWorkingSessionResources === nativeWorkingSessionResources);
-	const saved = resolveWorkingSession(options.workingSession);
+	const saved = cliRestore?.state ?? resolveWorkingSession(options.workingSession);
 	const nativeRestore = nativeResourceLoader && saved?.launch !== undefined;
 	if (saved && resourceLoader && !getWorkingSessionResources)
 		throw new Error("Native working-session restore requires ResourceLoader persistence support");
@@ -305,13 +307,7 @@ export async function createAgentSessionWithDiagnostics(
 	// Only the native launch-bearing path has no caller callback between admission and ownership.
 	const savedManager = saved
 		? nativeRestore
-			? SessionManager.fromWorkingSession(
-					saved.cwd,
-					saved.sessionDir,
-					saved.sessionFile,
-					[saved.header, ...saved.entries],
-					saved.leafId,
-				)
+			? (cliRestore?.manager ?? openAdmittedWorkingSession(saved))
 			: openWorkingSession(saved)
 		: undefined;
 	const cwd = resolvePath(saved?.cwd ?? options.cwd ?? options.sessionManager?.getCwd() ?? process.cwd());
@@ -380,7 +376,9 @@ export async function createAgentSessionWithDiagnostics(
 	// Check if session has existing data to restore
 	const existingSession = sessionManager.buildSessionContext();
 	const hasExistingSession = existingSession.messages.length > 0;
-	const hasThinkingEntry = sessionManager.getBranch().some((entry) => entry.type === "thinking_level_change");
+	const hasThinkingEntry = sessionManager
+		.getBranch({ images: "defer" })
+		.some((entry) => entry.type === "thinking_level_change");
 
 	const explainUnavailable = (provider: string, modelId: string) =>
 		modelRuntime.explainModelUnavailability(provider, modelId).explanation;
@@ -395,7 +393,7 @@ export async function createAgentSessionWithDiagnostics(
 
 	// Assistant messages name the physical model that answered, so a virtual selection is only in
 	// model_change entries.
-	const sessionModel = getBranchSelection(sessionManager.getBranch(), (provider, modelId) =>
+	const sessionModel = getBranchSelection(sessionManager.getBranch({ images: "defer" }), (provider, modelId) =>
 		modelRuntime.getModel(provider, modelId),
 	);
 

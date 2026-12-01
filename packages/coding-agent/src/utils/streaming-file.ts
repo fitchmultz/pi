@@ -39,9 +39,11 @@ export function readJsonFileSync(path: string, hash?: Hash): unknown {
 		if (tokens === none) return;
 		for (const token of getManyValues(tokens)) {
 			if (token.name === "numberValue" && !Number.isFinite(Number(token.value))) nonFiniteNumber = true;
-			// Detach parser ropes/slices from input buffers; UTF-16 preserves lone surrogates as well.
-			if (token.name === "stringValue" || token.name === "keyValue")
-				token.value = Buffer.from(token.value, "utf16le").toString("utf16le");
+			// Detach parser slices without widening base64. UTF-16 preserves even unpaired surrogates.
+			if (token.name === "stringValue" || token.name === "keyValue") {
+				const encoding = /[^\u0000-\u007f]/u.test(token.value) ? "utf16le" : "latin1";
+				token.value = Buffer.from(token.value, encoding).toString(encoding);
+			}
 			assembler.consume(token);
 		}
 	};

@@ -98,6 +98,7 @@ import {
 	configureHttpDispatcher,
 	formatHttpIdleTimeoutMs,
 } from "../../core/http-dispatcher.ts";
+import { materializeJournalEntry } from "../../core/journal-images.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
 import { createCompactionSummaryMessage, createCustomMessage } from "../../core/messages.ts";
 import {
@@ -268,7 +269,7 @@ function addChatActivity(container: Container, component: Component): void {
 function hasSessionConversation(sessionManager: SessionManager): boolean {
 	if (sessionManager.buildSessionContext().messages.length > 0) return true;
 	return sessionManager
-		.getEntries()
+		.getEntries({ images: "defer" })
 		.some(
 			(entry) =>
 				entry.type === "message" ||
@@ -453,7 +454,7 @@ function projectSessionEntriesToRenderItems(
 		if (entry.type === "custom" || (entry.type === "usage" && entry.kind === "cache_warm")) {
 			return [entry];
 		}
-		const messages = sessionEntryToContextMessages(entry);
+		const messages = sessionEntryToContextMessages(materializeJournalEntry(entry));
 		for (const msg of messages) {
 			messageMeta.set(msg, { id: entry.id, timestamp: entry.timestamp });
 		}
@@ -4314,7 +4315,7 @@ export class InteractiveMode {
 					}
 				} else if (event.result) {
 					const compaction = this.sessionManager
-						.getBranch()
+						.getBranch({ images: "defer" })
 						.findLast((entry): entry is CompactionEntry => entry.type === "compaction");
 					if (!compaction) {
 						throw new Error("Completed compaction is missing from the session branch");
@@ -4679,7 +4680,7 @@ export class InteractiveMode {
 		// Cache misses on real responses are not persisted, unlike cache-warming usage.
 		// Re-derive estimates from each message's ancestry, including retained pre-compaction messages.
 		const cacheMisses = this.settingsManager.getNotices().cacheMisses
-			? collectCacheMisses(this.sessionManager.getEntries(), this.session.modelRuntime)
+			? collectCacheMisses(this.sessionManager.getEntries({ images: "defer" }), this.session.modelRuntime)
 			: new Map<AssistantMessage, CacheMiss>();
 
 		if (options.updateFooter) {
@@ -5071,7 +5072,10 @@ export class InteractiveMode {
 
 		// message_end reaches the UI before the current message is persisted,
 		// so the branch holds only the responses before it.
-		if (droppedCount <= InteractiveMode.countKnownThinkingDrops(this.sessionManager.getBranch(), providerLabel)) {
+		if (
+			droppedCount <=
+			InteractiveMode.countKnownThinkingDrops(this.sessionManager.getBranch({ images: "defer" }), providerLabel)
+		) {
 			return;
 		}
 
@@ -5101,7 +5105,11 @@ export class InteractiveMode {
 		if (!this.settingsManager.getNotices().cacheMisses) return;
 
 		// Entries don't contain `message` yet: message_end fires before persistence.
-		const miss = detectCacheMiss(this.sessionManager.getBranch(), message, this.session.modelRuntime);
+		const miss = detectCacheMiss(
+			this.sessionManager.getBranch({ images: "defer" }),
+			message,
+			this.session.modelRuntime,
+		);
 		if (miss) this.addCacheMissNotice(miss);
 	}
 
@@ -5133,7 +5141,7 @@ export class InteractiveMode {
 	}
 
 	renderInitialMessages(): void {
-		const entries = this.sessionManager.getBranch();
+		const entries = this.sessionManager.getBranch({ images: "defer" });
 		this.renderSessionEntries(entries, {
 			updateFooter: true,
 			populateHistory: true,
@@ -5141,7 +5149,7 @@ export class InteractiveMode {
 		this.renderProjectTrustWarningIfNeeded();
 
 		// Show compaction info if session was compacted
-		const allEntries = this.sessionManager.getEntries();
+		const allEntries = this.sessionManager.getEntries({ images: "defer" });
 		const compactionCount = allEntries.filter((e) => e.type === "compaction").length;
 		if (compactionCount > 0) {
 			const times = compactionCount === 1 ? "1 time" : `${compactionCount} times`;
@@ -5186,7 +5194,7 @@ export class InteractiveMode {
 	}
 
 	private rebuildChatFromMessages(): void {
-		const entries = this.sessionManager.getBranch();
+		const entries = this.sessionManager.getBranch({ images: "defer" });
 		const alreadyMountedEntries = entries.length - this.deferredSessionEntries.length;
 		this.chatContainer.clear();
 		this.lastFailedTurnComponents = [];
@@ -6639,7 +6647,7 @@ export class InteractiveMode {
 	}
 
 	private showTreeSelector(initialSelectedId?: string): void {
-		const tree = this.sessionManager.getTree();
+		const tree = this.sessionManager.getTree({ images: "defer" });
 		const realLeafId = this.sessionManager.getLeafId();
 		const initialFilterMode = this.settingsManager.getTreeFilterMode();
 
@@ -7798,7 +7806,7 @@ export class InteractiveMode {
 	private handleSessionCommand(): void {
 		const stats = this.session.getSessionStats();
 		const sessionName = this.sessionManager.getSessionName();
-		const entries = this.sessionManager.getEntries();
+		const entries = this.sessionManager.getEntries({ images: "defer" });
 		const cacheWaste = computeCacheWaste(entries, this.session.modelRuntime);
 
 		// Cost/token totals per provider/model actually used (e.g. OpenRouter `auto`

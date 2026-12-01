@@ -103,7 +103,7 @@ describe("loadEntriesFromFile", () => {
 		expect(entries).toHaveLength(2);
 	});
 
-	it("adds a newline after an unterminated valid record", () => {
+	it("leaves an unterminated valid record unchanged when reading", () => {
 		const file = join(tempDir, "unterminated.jsonl");
 		const content =
 			'{"type":"session","id":"abc","timestamp":"2025-01-01T00:00:00Z","cwd":"/tmp"}\n' +
@@ -111,17 +111,17 @@ describe("loadEntriesFromFile", () => {
 		writeFileSync(file, content);
 
 		expect(loadEntriesFromFile(file)).toHaveLength(2);
-		expect(readFileSync(file, "utf8")).toBe(`${content}\n`);
+		expect(readFileSync(file, "utf8")).toBe(content);
 	});
 
-	it("adds a newline after an unterminated malformed final fragment", () => {
+	it("leaves an unterminated malformed final fragment unchanged when reading", () => {
 		const file = join(tempDir, "malformed-tail.jsonl");
 		const content =
 			'{"type":"session","id":"abc","timestamp":"2025-01-01T00:00:00Z","cwd":"/tmp"}\n' + '{"type":"message"';
 		writeFileSync(file, content);
 
 		expect(loadEntriesFromFile(file)).toHaveLength(1);
-		expect(readFileSync(file, "utf8")).toBe(`${content}\n`);
+		expect(readFileSync(file, "utf8")).toBe(content);
 	});
 
 	it("does not modify an unterminated non-session file", () => {
@@ -208,7 +208,9 @@ describe("loadEntriesFromFile", () => {
 		expect(opened.getBranch(leaf)).toEqual(source.getBranch(leaf));
 		expect(opened.buildSessionContext()).toEqual(source.buildSessionContext());
 		expect(opened.getTree()).toEqual(source.getTree());
-		expect(readFileSync(file, "utf8")).toBe(separator ? content : `${content}\n`);
+		expect(readFileSync(file, "utf8")).toBe(content);
+		const appended = opened.appendCustomEntry("after-open", null);
+		expect(SessionManager.open(file).getLeafId()).toBe(appended);
 	});
 
 	it("opens session files larger than Node's max string length", () => {

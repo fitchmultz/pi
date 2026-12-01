@@ -740,7 +740,7 @@ function startScript(
 					return releaseCodemodeWorker;
 				},
 			});
-			const store = ctx ? readCodemodeStore(ctx.sessionManager.getBranch()) : {};
+			const store = ctx ? readCodemodeStore(ctx.sessionManager.getBranch({ images: "defer" })) : {};
 			result = await sandbox.execute(code, { signal, store });
 		} finally {
 			await sandbox?.close();

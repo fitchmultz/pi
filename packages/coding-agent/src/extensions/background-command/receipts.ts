@@ -1,11 +1,6 @@
 import { open } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import {
-	type FileEntry,
-	parseSessionEntries,
-	type ReadonlySessionManager,
-	type SessionEntry,
-} from "../../core/session-manager.ts";
+import { type FileEntry, parseSessionEntries, type ReadonlySessionManager } from "../../core/session-manager.ts";
 
 export const BACKGROUND_COMMAND_NOTICE = "background-command-complete";
 export const BACKGROUND_COMMAND_RUN_STATE = "background-command-run-state";
@@ -15,13 +10,13 @@ export class BackgroundCommandReceipts {
 	readonly seen = new Set<string>();
 	readonly pending = new Set<string>();
 	readonly wakeSuppressedOnBind: boolean;
-	private readonly indexed = new WeakSet<SessionEntry>();
+	private readonly indexed = new Set<string>();
 	private journal?: { path: string; dev: number; ino: number; offset: number };
 
 	constructor(owner: ReadonlySessionManager) {
 		let wakeSuppressed = false;
-		for (const entry of owner.getEntries()) {
-			this.indexed.add(entry);
+		for (const entry of owner.getEntries({ images: "defer" })) {
+			this.indexed.add(entry.id);
 			this.record(entry);
 			if (entry.type === "custom" && entry.customType === BACKGROUND_COMMAND_RUN_STATE) {
 				wakeSuppressed = entry.data === true;
@@ -32,10 +27,12 @@ export class BackgroundCommandReceipts {
 
 	/** Follow only new entries, even when the session switches to a different branch. */
 	update(owner: ReadonlySessionManager): void {
-		for (let entry = owner.getLeafEntry(); entry && !this.indexed.has(entry); ) {
-			this.indexed.add(entry);
+		for (let id = owner.getLeafId(); id && !this.indexed.has(id); ) {
+			const entry = owner.getEntry(id);
+			if (!entry) break;
+			this.indexed.add(entry.id);
 			this.record(entry);
-			entry = entry.parentId ? owner.getEntry(entry.parentId) : undefined;
+			id = entry.parentId;
 		}
 	}
 

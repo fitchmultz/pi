@@ -27,7 +27,7 @@ Sessions have a version field in the header:
 - **Version 2**: Tree structure with `id`/`parentId` linking
 - **Version 3**: Renamed `hookMessage` role to `custom` (extensions unification)
 
-Existing sessions are automatically migrated to the current version (v3) when loaded.
+Opening a current-version journal leaves its records unchanged. Pi migrates older journals atomically on open. If the migration write fails, opening fails and the original journal remains intact.
 
 ## Source Files
 
