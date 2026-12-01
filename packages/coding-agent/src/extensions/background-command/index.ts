@@ -96,6 +96,8 @@ export interface BackgroundCommandExtensionOptions {
 export function createBackgroundCommandExtension(options: BackgroundCommandExtensionOptions = {}): ExtensionFactory {
 	return (pi) => {
 		let monitor: Monitor | undefined;
+		// Detached jobs still block sleep after completion monitoring stops.
+		let sessionRoot: string | undefined;
 		let wakeSuppressed = false;
 		let saving = false;
 
@@ -122,6 +124,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 		}
 		function start(ctx: ExtensionContext): Monitor {
 			const root = backgroundCommandDirectory(ctx.sessionManager);
+			sessionRoot = root;
 			if (monitor?.root === root) {
 				monitor.context = ctx;
 				return monitor;
@@ -404,7 +407,9 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			const { root: directory, lease, receipts } = monitor;
 			receipts.update(ctx.sessionManager);
 			const jobs = listBackgroundCommands(directory, receipts.seen);
-			if (!jobs.length || (!lease && lockfile.checkSync(directory, { realpath: false }))) return;
+			if (!jobs.length) return;
+			schedule();
+			if (!lease && lockfile.checkSync(directory, { realpath: false })) return;
 			return {
 				work: jobs.map((job) => ({
 					id: job.id,
@@ -426,7 +431,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				},
 				{ once: true },
 			);
-			const jobs = monitor ? listBackgroundCommands(monitor.root) : [];
+			const jobs = sessionRoot ? listBackgroundCommands(sessionRoot) : [];
 			return {
 				blockers: jobs
 					.filter((job) => !backgroundCommandFinished(job))

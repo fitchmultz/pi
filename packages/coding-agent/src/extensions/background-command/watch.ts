@@ -3,13 +3,14 @@ import { basename, dirname, join } from "node:path";
 import { closeWatcher, watchWithErrorHandler } from "../../utils/fs-watch.ts";
 import { type BackgroundCommandJob, backgroundCommandControlDirectory } from "./jobs.ts";
 
-// File events are the normal path. While work is outstanding, check also for workers that die
-// without writing state and for missed events. Match half of the delivery lease's stale period.
+// Check for missed events and workers that die without writing state, and retry unavailable watches.
+// Match half of the delivery lease's stale period.
 const RECOVERY_MS = 5_000;
 
-/** Watch durable job creation and state changes without polling an idle session. */
+/** Watch durable job creation and state changes, polling only for recovery. */
 export class BackgroundCommandWatch {
 	private readonly watchers = new Map<string, FSWatcher>();
+	private readonly unavailable = new Set<string>();
 	private recovery?: NodeJS.Timeout;
 	private root: string;
 	private changed: () => void;
@@ -55,7 +56,10 @@ export class BackgroundCommandWatch {
 			closeWatcher(watcher);
 			this.watchers.delete(path);
 		}
-		if (outstanding) this.recovery ??= setInterval(this.changed, RECOVERY_MS).unref();
+		for (const path of this.unavailable) {
+			if (!paths.has(path)) this.unavailable.delete(path);
+		}
+		if (outstanding || this.unavailable.size > 0) this.recovery ??= setInterval(this.changed, RECOVERY_MS).unref();
 		else if (this.recovery) {
 			clearInterval(this.recovery);
 			this.recovery = undefined;
@@ -66,6 +70,7 @@ export class BackgroundCommandWatch {
 		clearInterval(this.recovery);
 		for (const watcher of this.watchers.values()) closeWatcher(watcher);
 		this.watchers.clear();
+		this.unavailable.clear();
 	}
 
 	private watch(path: string, matches: (name: string) => boolean): boolean {
@@ -75,9 +80,14 @@ export class BackgroundCommandWatch {
 			(_event, name) => {
 				if (!name || matches(name)) this.changed();
 			},
-			() => {
+			(error) => {
+				const disappeared =
+					error instanceof Error && "code" in error && error.code === "ENOENT" && !existsSync(path);
+				if (disappeared) this.unavailable.delete(path);
+				else this.unavailable.add(path);
 				const failed = this.watchers.get(path);
-				if (!failed) return; // A synchronous open failure needs no cleanup.
+				// A disappeared directory needs a new ancestor watch, not ongoing polling.
+				if (!failed && !disappeared) return;
 				closeWatcher(failed);
 				this.watchers.delete(path);
 				this.changed();
@@ -86,6 +96,7 @@ export class BackgroundCommandWatch {
 		if (!watcher) return false;
 		watcher.unref();
 		this.watchers.set(path, watcher);
+		this.unavailable.delete(path);
 		return true;
 	}
 }

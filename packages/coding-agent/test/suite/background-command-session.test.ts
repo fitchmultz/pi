@@ -14,7 +14,7 @@ import fs, {
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import lockfile from "proper-lockfile";
@@ -187,6 +187,60 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		await h.session.waitForIdle();
 		expect(vi.getTimerCount()).toBe(0);
 		expect(statuses).toEqual(["background: 1 running", undefined]);
+	});
+
+	it.each(["recovery timer", "SDK poll"])("delivers an external job via %s when fs.watch fails", async (trigger) => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-unwatched-")));
+		roots.push(directory);
+		const owner = SessionManager.create(directory, join(directory, "sessions"));
+		const root = backgroundCommandDirectory(owner);
+		const nativeWatch = fs.watch;
+		const rejectedWatch = vi.fn();
+		let watchesUnavailable = true;
+		const watch = vi.spyOn(fs, "watch").mockImplementation((path, listener) => {
+			if (
+				watchesUnavailable &&
+				typeof path === "string" &&
+				(path === directory || path.startsWith(`${directory}${sep}`))
+			) {
+				rejectedWatch(path);
+				throw Object.assign(new Error("watch limit reached"), { code: "ENOSPC" });
+			}
+			return nativeWatch(path, listener);
+		});
+		syncBuiltinESMExports();
+		try {
+			const h = await harness(owner);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(rejectedWatch).toHaveBeenCalled();
+			expect(existsSync(root)).toBe(false);
+
+			const command = "printf external";
+			const job = await startBackgroundCommand(root, command, { command, cwd: directory, env: getShellEnv() });
+			await until(() => backgroundCommandFinished(readBackgroundCommand(root, job.id)));
+			h.setResponses([fauxAssistantMessage("External job consumed")]);
+			rejectedWatch.mockClear();
+			if (trigger === "recovery timer") {
+				await vi.advanceTimersByTimeAsync(5000);
+			} else {
+				expect(await listWork(h)).toEqual([{ id: job.id, description: command }]);
+			}
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(rejectedWatch).toHaveBeenCalledWith(root);
+			await until(() => notices(h).length === 1 && !lockfile.checkSync(root, { realpath: false }));
+			await h.session.waitForIdle();
+			expect(notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
+			expect(await listWork(h)).toEqual([]);
+
+			watchesUnavailable = false;
+			await vi.advanceTimersByTimeAsync(5000);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			watch.mockRestore();
+			syncBuiltinESMExports();
+		}
 	});
 
 	it.skipIf(process.platform === "win32")("recovers a killed worker that never wrote final state", async () => {
@@ -400,7 +454,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(other.faux.state.callCount).toBe(0);
 		expect(notices(other)).toHaveLength(2);
 	});
-	it("stops delivery without crashing when another process takes over its lease, then resumes", async () => {
+	it("stops delivery but still blocks sleep after lease takeover, then resumes", async () => {
 		// The lease owner looks at its lock only when it refreshes it: every 5 seconds, half of
 		// proper-lockfile's default 10-second stale threshold.
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
@@ -414,8 +468,16 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		const replaced = new Date(statSync(lock).mtime.getTime() + 1);
 		utimesSync(lock, replaced, replaced);
 		await vi.advanceTimersByTimeAsync(5000);
+		await until(() => vi.getTimerCount() === 0);
 		vi.useRealTimers();
-		job.finish();
+		const hold = await h.session.acquireWorkingSession();
+		try {
+			expect(hold.blockers).toContain(`Background command ${job.id} is running`);
+			expect(hold.sleepReady).toBe(false);
+		} finally {
+			job.finish();
+			await hold.release();
+		}
 		h.setResponses([fauxAssistantMessage("Continued")]);
 		await h.session.prompt("Continue while the other process owns delivery");
 		expect(notices(h)).toHaveLength(0);

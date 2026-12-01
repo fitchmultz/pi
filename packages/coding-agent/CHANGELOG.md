@@ -95,7 +95,7 @@
 - Clarified that `read` in codemode returns up to 1 MiB of untruncated text when `limit` is omitted and returns a page when `limit` is set.
 - Downscale oversized Kitty images in the display worker before uploading them or writing the PocketMux `.kimg` cache. Model inputs and session journals keep their original image bytes.
 - OpenCode Zen defaults to Kimi K3.1 Pro because Zen no longer offers Kimi K2.7 Code.
-- Background commands use filesystem events for cancellation and completion. Idle sessions stop polling and release their delivery lease when no work remains. Pi removes old raw logs from acknowledged jobs after 14 days while keeping job records and session journals.
+- Background commands use filesystem events for cancellation and completion, with polling as a fallback if a watch is unavailable. Idle sessions release their delivery lease when no work remains. Pi removes old raw logs from acknowledged jobs after 14 days while keeping job records and session journals.
 
 ### Fixed
 
