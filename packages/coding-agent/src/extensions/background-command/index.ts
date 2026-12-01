@@ -1,5 +1,5 @@
-import { createReadStream, existsSync } from "node:fs";
-import { createInterface } from "node:readline";
+import { lstatSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
 import { Box, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import lockfile from "proper-lockfile";
 import type {
@@ -9,7 +9,6 @@ import type {
 	ExtensionFactory,
 	TurnEndEvent,
 } from "../../core/extensions/types.ts";
-import { type FileEntry, parseSessionEntries } from "../../core/session-manager.ts";
 import { formatExpandMoreHint } from "../../core/tools/render-utils.ts";
 import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
 import {
@@ -21,10 +20,13 @@ import {
 	summarizeBackgroundCommand,
 } from "./jobs.ts";
 import { backgroundCommandOutputTail } from "./output-tail.ts";
+import { BACKGROUND_COMMAND_NOTICE, BACKGROUND_COMMAND_RUN_STATE, BackgroundCommandReceipts } from "./receipts.ts";
 import { createBackgroundCommandTool } from "./tool.ts";
+import { BackgroundCommandWatch } from "./watch.ts";
 
-export const BACKGROUND_COMMAND_NOTICE = "background-command-complete";
-const RUN_STATE = "background-command-run-state";
+export { BACKGROUND_COMMAND_NOTICE } from "./receipts.ts";
+
+const LOG_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 /** First line of every notice. The card's summary row says the same, so the preview leaves it out. */
 const NOTICE_HEADING = "Background commands finished:\n";
 /** Rows of a notice before it is expanded: the row count of collapsed bash output. */
@@ -36,10 +38,51 @@ interface BackgroundCommandNoticeDetails {
 	jobs?: Pick<BackgroundCommandJob, "id" | "status">[];
 }
 
-/** Idle completion polling with the latest context a session event or tool call supplied; absent when stopped. */
+interface DeliveryLease {
+	release: () => void;
+	controller: AbortController;
+	recovery?: Promise<void>;
+}
+
 interface Monitor {
+	root: string;
 	context: ExtensionContext;
-	timer: NodeJS.Timeout;
+	watch: BackgroundCommandWatch;
+	receipts: BackgroundCommandReceipts;
+	lease?: DeliveryLease;
+	queued?: NodeJS.Immediate;
+	status?: string;
+	acknowledged: Set<string>;
+	logExpiry: Map<string, number>;
+	nextPruneAt: number;
+}
+
+function pruneExpiredLogs(monitor: Monitor, now: number): void {
+	if (now < monitor.nextPruneAt) return;
+	monitor.nextPruneAt = Number.POSITIVE_INFINITY;
+	for (const [id, expires] of monitor.logExpiry) {
+		if (expires > now) {
+			monitor.nextPruneAt = Math.min(monitor.nextPruneAt, expires);
+			continue;
+		}
+		monitor.logExpiry.delete(id);
+		// Unlink only the fixed log pathname in a job directory, never a path from job metadata.
+		const directory = join(monitor.root, id);
+		const log = join(directory, "output.log");
+		try {
+			if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) continue;
+			const info = lstatSync(log, { throwIfNoEntry: false });
+			if (!info?.isFile()) continue;
+			const logExpires = info.mtimeMs + LOG_RETENTION_MS;
+			if (logExpires <= now) unlinkSync(log);
+			else {
+				monitor.logExpiry.set(id, logExpires);
+				monitor.nextPruneAt = Math.min(monitor.nextPruneAt, logExpires);
+			}
+		} catch {
+			// Best effort: an unwritable log must not stop delivery. Retry on the next bind.
+		}
+	}
 }
 
 export interface BackgroundCommandExtensionOptions {
@@ -53,120 +96,142 @@ export interface BackgroundCommandExtensionOptions {
 export function createBackgroundCommandExtension(options: BackgroundCommandExtensionOptions = {}): ExtensionFactory {
 	return (pi) => {
 		let monitor: Monitor | undefined;
-		let release: (() => void) | undefined;
-		let recovery: Promise<void> | undefined;
-		let recoveryController: AbortController | undefined;
-		let root: string | undefined;
-		let ownerKey: string | undefined;
 		let wakeSuppressed = false;
 		let saving = false;
-		const seen = new Set<string>();
-		const pending = new Set<string>();
-		const acknowledged = new Set<string>();
 
-		function receipts(entries: readonly FileEntry[]): void {
-			for (const entry of entries) {
-				if (entry.type === "custom_message" && entry.customType === BACKGROUND_COMMAND_NOTICE) {
-					const details = entry.details as { jobIds?: string[] } | undefined;
-					for (const id of details?.jobIds ?? []) {
-						seen.add(id);
-						pending.delete(id);
-					}
-				}
-				if (
-					entry.type === "message" &&
-					entry.message.role === "toolResult" &&
-					entry.message.toolName === "background_command" &&
-					!entry.message.isError
-				) {
-					const details = entry.message.details as
-						| { id?: string; status?: string; jobs?: { id: string; status: string }[] }
-						| undefined;
-					for (const job of details?.jobs ??
-						(details?.id && details.status ? [{ id: details.id, status: details.status }] : [])) {
-						if (job.status !== "starting" && job.status !== "running") seen.add(job.id);
-					}
-				}
-			}
+		function releaseLease(current: Monitor): void {
+			const lease = current.lease;
+			current.lease = undefined;
+			lease?.controller.abort();
+			lease?.release();
 		}
 		function stop(): void {
-			if (monitor) clearInterval(monitor.timer);
+			const current = monitor;
 			monitor = undefined;
-			recoveryController?.abort();
-			recoveryController = undefined;
-			recovery = undefined;
-			release?.();
-			release = undefined;
+			if (!current) return;
+			clearImmediate(current.queued);
+			current.watch.close();
+			releaseLease(current);
 		}
-		async function recoverReceipts(journal: string, signal: AbortSignal): Promise<void> {
-			const input = createReadStream(journal, { encoding: "utf8", signal });
-			const lines = createInterface({ input, crlfDelay: Infinity });
+		function schedule(current = monitor): void {
+			if (!current || current.queued) return;
+			current.queued = setImmediate(() => {
+				current.queued = undefined;
+				void inspect(current);
+			}).unref();
+		}
+		function start(ctx: ExtensionContext): Monitor {
+			const root = backgroundCommandDirectory(ctx.sessionManager);
+			if (monitor?.root === root) {
+				monitor.context = ctx;
+				return monitor;
+			}
+			stop();
+			const receipts = new BackgroundCommandReceipts(ctx.sessionManager);
+			const current: Monitor = {
+				root,
+				context: ctx,
+				receipts,
+				watch: new BackgroundCommandWatch(root, () => schedule(current)),
+				acknowledged: new Set(),
+				logExpiry: new Map(),
+				nextPruneAt: Number.POSITIVE_INFINITY,
+			};
+			monitor = current;
+			wakeSuppressed = receipts.wakeSuppressedOnBind;
+			schedule(current);
+			return current;
+		}
+		function reconcile(current: Monitor, ctx: ExtensionContext): BackgroundCommandJob[] {
+			const { root, receipts, watch } = current;
+			receipts.update(ctx.sessionManager);
+			if (!ctx.sessionManager.getSessionFile()) {
+				for (const id of receipts.pending) if (receipts.seen.has(id)) receipts.pending.delete(id);
+			}
+			const paths = watch.watchStorage();
+			const jobs = listBackgroundCommands(root, current.acknowledged);
+			const remaining = jobs.filter((job) => {
+				// Unknown outcomes can resolve later; only acknowledged final records are immutable.
+				if (
+					!receipts.seen.has(job.id) ||
+					receipts.pending.has(job.id) ||
+					!backgroundCommandFinished(job) ||
+					job.status === "unknown"
+				)
+					return true;
+				current.acknowledged.add(job.id);
+				const expires = Date.parse(job.finishedAt ?? "") + LOG_RETENTION_MS;
+				if (Number.isFinite(expires)) {
+					current.logExpiry.set(job.id, expires);
+					current.nextPruneAt = Math.min(current.nextPruneAt, expires);
+				}
+				return false;
+			});
+			pruneExpiredLogs(current, Date.now());
+			const running = remaining.filter((job) => !backgroundCommandFinished(job)).length;
+			const outstanding =
+				running > 0 || receipts.pending.size > 0 || remaining.some((job) => !receipts.seen.has(job.id));
+			watch.watchJobs(paths, remaining, outstanding);
+			const status = running ? `background: ${running} running` : undefined;
+			if (status !== current.status) {
+				ctx.ui.setStatus("background-command", status);
+				current.status = status;
+			}
+			if (!outstanding) releaseLease(current);
+			return remaining;
+		}
+		function acquireLease(current: Monitor, ctx: ExtensionContext): DeliveryLease | undefined {
+			if (current.lease) return current.lease;
+			const controller = new AbortController();
 			try {
-				// ponytail: One JSONL entry must fit in a string; larger entries need a streaming JSON parser.
-				for await (const line of lines) {
-					signal.throwIfAborted();
-					receipts(parseSessionEntries(line));
-				}
-			} finally {
-				lines.close();
-				input.destroy();
-			}
-		}
-		function start(ctx: ExtensionContext): string {
-			const owner = ctx.sessionManager;
-			const key = `${owner.getSessionDir()}\0${owner.getSessionId()}`;
-			if (ownerKey !== key || !root) {
-				stop();
-				ownerKey = key;
-				root = backgroundCommandDirectory(owner);
-				seen.clear();
-				pending.clear();
-				acknowledged.clear();
-			}
-			if (monitor) monitor.context = ctx;
-			else monitor = { context: ctx, timer: setInterval(() => inspect(), 1000).unref() };
-			return root;
-		}
-		async function completion(ctx: ExtensionContext): Promise<CustomMessageEntryDraft | undefined> {
-			if (!monitor || saving || !root || !existsSync(root) || ctx.hasPendingMessages()) return;
-			if (!release) {
-				try {
-					// One live session process owns delivery. After a crash the lease expires;
-					// the replacement reads durable notices before sending anything.
-					release = lockfile.lockSync(root, {
-						realpath: false,
-						onCompromised: () => {
-							release = undefined;
-							stop();
-						},
-					});
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code === "ELOCKED") return;
-					throw error;
-				}
+				const release = lockfile.lockSync(current.root, {
+					realpath: false,
+					onCompromised: () => {
+						current.lease = undefined;
+						controller.abort();
+						if (monitor === current) stop();
+					},
+				});
 				const journal = ctx.sessionManager.getSessionFile();
-				recoveryController = new AbortController();
-				recovery =
-					journal && existsSync(journal) ? recoverReceipts(journal, recoveryController.signal) : Promise.resolve();
+				const recovery = journal ? current.receipts.recover(journal, controller.signal) : undefined;
+				current.lease = { release, controller, recovery };
+				return current.lease;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ELOCKED") return;
+				throw error;
 			}
-			const controller = recoveryController;
+		}
+		async function finishRecovery(current: Monitor, lease: DeliveryLease, recovery: Promise<void>): Promise<boolean> {
 			try {
 				await recovery;
 			} catch (error) {
-				if (controller?.signal.aborted) return;
+				if (lease.controller.signal.aborted) return false;
 				stop();
 				throw error;
 			}
-			if (!monitor || saving || controller?.signal.aborted || ctx.hasPendingMessages()) return;
-			receipts(ctx.sessionManager.getEntries());
-			const jobs = listBackgroundCommands(root, acknowledged);
-			for (const job of jobs) {
-				// Unknown outcomes can resolve later; only acknowledged final records are immutable.
-				if (seen.has(job.id) && backgroundCommandFinished(job) && job.status !== "unknown")
-					acknowledged.add(job.id);
+			if (lease.recovery === recovery) lease.recovery = undefined;
+			return current.lease === lease;
+		}
+		async function completion(
+			current: Monitor,
+			ctx: ExtensionContext,
+			jobs: BackgroundCommandJob[],
+		): Promise<CustomMessageEntryDraft | undefined> {
+			const { seen, pending } = current.receipts;
+			if (
+				saving ||
+				ctx.hasPendingMessages() ||
+				!jobs.some((job) => !seen.has(job.id) || !backgroundCommandFinished(job))
+			)
+				return;
+			const lease = acquireLease(current, ctx);
+			if (!lease) return;
+			const recovery = lease.recovery;
+			if (recovery) {
+				if (!(await finishRecovery(current, lease, recovery)) || saving || ctx.hasPendingMessages()) return;
+				jobs = reconcile(current, ctx);
 			}
-			const running = jobs.filter((job) => !backgroundCommandFinished(job)).length;
-			ctx.ui.setStatus("background-command", running ? `background: ${running} running` : undefined);
+			if (current.lease !== lease) return;
 			const completed = jobs
 				.filter((job) => backgroundCommandFinished(job) && !seen.has(job.id) && !pending.has(job.id))
 				.slice(0, 20);
@@ -191,19 +256,33 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 					.join("\n\n")}`,
 			};
 		}
-		async function inspect(): Promise<void> {
-			if (!monitor || saving) return;
-			const ctx = monitor.context;
+		async function inspect(current: Monitor): Promise<void> {
+			if (monitor !== current) return;
+			const ctx = current.context;
 			try {
-				if (!ctx.isIdle()) return;
-				const notice = await completion(ctx);
-				if (notice) pi.sendMessage(notice, { deliverAs: "steer", triggerTurn: !wakeSuppressed && !!ctx.model });
+				const idle = ctx.isIdle();
+				let jobs = reconcile(current, ctx);
+				const { lease, receipts } = current;
+				const journal = ctx.sessionManager.getSessionFile();
+				// An accepted in-memory notice can still await persistence. Keep the lease until
+				// the receipt is visible to another process reading the journal.
+				if (lease && journal && [...receipts.pending].some((id) => receipts.seen.has(id))) {
+					lease.recovery ??= receipts.recover(journal, lease.controller.signal);
+					if (!(await finishRecovery(current, lease, lease.recovery))) return;
+					jobs = reconcile(current, ctx);
+				}
+				if (!idle) return;
+				const notice = await completion(current, ctx, jobs);
+				if (notice && monitor === current) {
+					pi.sendMessage(notice, { deliverAs: "steer", triggerTurn: !wakeSuppressed && !!ctx.model });
+					// A notice that doesn't wake the model appends directly, without a turn boundary.
+					schedule(current);
+				}
 			} catch (error) {
-				stop();
-				// Disposed extension contexts also reach here; cleanup must not keep a session alive.
+				if (monitor === current) stop();
 				try {
 					ctx.ui.notify(
-						`Background command monitoring stopped: ${String(error)}. Job files remain in ${root}.`,
+						`Background command monitoring stopped: ${String(error)}. Job files remain in ${current.root}.`,
 						"error",
 					);
 				} catch {
@@ -212,7 +291,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			}
 		}
 		function suppressWake(): void {
-			if (!wakeSuppressed) pi.appendEntry(RUN_STATE, true);
+			if (!wakeSuppressed) pi.appendEntry(BACKGROUND_COMMAND_RUN_STATE, true);
 			wakeSuppressed = true;
 		}
 		async function boundary(event: TurnEndEvent | AgentBeforeSettleEvent, ctx: ExtensionContext) {
@@ -224,8 +303,8 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			// Error turns always exit the low-level loop and ignore turn_end continuation;
 			// defer completion delivery until retries finish or agent_before_settle can wake the run.
 			if (event.type === "turn_end" && event.outcome === "error") return;
-			start(ctx);
-			const notice = await completion(ctx);
+			const current = start(ctx);
+			const notice = await completion(current, ctx, reconcile(current, ctx));
 			if (signal?.aborted) suppressWake();
 			if (notice)
 				return {
@@ -233,7 +312,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 					continue: event.continue || (!wakeSuppressed && !!ctx.model),
 				};
 		}
-		pi.registerTool(createBackgroundCommandTool(pi, start, options));
+		pi.registerTool(createBackgroundCommandTool(pi, (ctx) => start(ctx).root, options));
 		pi.registerMessageRenderer<BackgroundCommandNoticeDetails>(
 			BACKGROUND_COMMAND_NOTICE,
 			(message, options, theme) => {
@@ -286,31 +365,48 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			},
 		);
 		pi.on("session_start", (_event, ctx) => {
+			stop();
 			start(ctx);
-			const state = ctx.sessionManager
-				.getEntries()
-				.findLast((entry) => entry.type === "custom" && entry.customType === RUN_STATE);
-			wakeSuppressed = state?.type === "custom" && state.data === true;
 		});
 		pi.on("before_agent_start", (event, ctx) => {
 			start(ctx);
 			// Only user input clears wake suppression; extension messages also start runs.
 			if (event.messageType !== "user") return;
-			if (wakeSuppressed) pi.appendEntry(RUN_STATE, false);
+			if (wakeSuppressed) pi.appendEntry(BACKGROUND_COMMAND_RUN_STATE, false);
 			wakeSuppressed = false;
 		});
 		pi.on("turn_end", boundary);
 		pi.on("agent_before_settle", boundary);
-		pi.on("agent_settled", () => pending.clear());
+		pi.on("message_end", ({ message }) => {
+			// Pi emits message_end before persistence. Read the committed entries on the next loop turn.
+			if (
+				(message.role === "toolResult" && message.toolName === "background_command") ||
+				(message.role === "custom" && message.customType === BACKGROUND_COMMAND_NOTICE)
+			)
+				schedule();
+		});
+		pi.on("turn_start", () => {
+			// A boundary draft may just have committed a notice without a message_end event.
+			if (monitor?.receipts.pending.size) schedule();
+		});
+		pi.on("agent_settled", (_event, ctx) => {
+			if (!monitor) return;
+			monitor.receipts.update(ctx.sessionManager);
+			for (const id of monitor.receipts.pending) {
+				if (!monitor.receipts.seen.has(id)) monitor.receipts.pending.delete(id);
+			}
+			schedule();
+		});
 		pi.on("background_work", (_event, ctx) => {
-			// A stopped monitor sends no notice, and another process that holds the lease sends them
-			// to its own copy of the session. Without a lease of its own, the monitor takes a free one
-			// on its next pass.
-			if (!monitor || !root || (!release && lockfile.checkSync(root, { realpath: false }))) return;
-			const directory = root;
-			receipts(ctx.sessionManager.getEntries());
+			// A stopped monitor sends no notice. When another process holds the shared lease,
+			// its copy of the session receives the notices instead.
+			if (!monitor) return;
+			const { root: directory, lease, receipts } = monitor;
+			receipts.update(ctx.sessionManager);
+			const jobs = listBackgroundCommands(directory, receipts.seen);
+			if (!jobs.length || (!lease && lockfile.checkSync(directory, { realpath: false }))) return;
 			return {
-				work: listBackgroundCommands(directory, seen).map((job) => ({
+				work: jobs.map((job) => ({
 					id: job.id,
 					description: summarizeBackgroundCommand(job).commandPreview.replace(/\s+/g, " "),
 					survivesRestart: true,
@@ -326,10 +422,11 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				"abort",
 				() => {
 					saving = false;
+					schedule();
 				},
 				{ once: true },
 			);
-			const jobs = root ? listBackgroundCommands(root) : [];
+			const jobs = monitor ? listBackgroundCommands(monitor.root) : [];
 			return {
 				blockers: jobs
 					.filter((job) => !backgroundCommandFinished(job))

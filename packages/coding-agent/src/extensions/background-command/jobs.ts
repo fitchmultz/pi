@@ -1,21 +1,30 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import {
 	closeSync,
+	createWriteStream,
 	existsSync,
 	lstatSync,
 	mkdirSync,
+	mkdtempSync,
 	openSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
+	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { finished } from "node:stream/promises";
 import { getBackgroundCommandWorker } from "../../config.ts";
 import type { ReadonlySessionManager } from "../../core/session-manager.ts";
-import { type BashSpawnContext, createLocalBashOperations } from "../../core/tools/local-shell.ts";
+import { type BashSpawnContext, createLocalBashOperations, ShellTimeoutError } from "../../core/tools/local-shell.ts";
+import { closeWatcher, watchWithErrorHandler } from "../../utils/fs-watch.ts";
+
+const CONTROL_DIRECTORY = "control";
+const CANCEL_WAIT_MS = 2_000;
+const CANCEL_FALLBACK_MS = 100;
 
 export interface BackgroundCommandJob {
 	id: string;
@@ -41,6 +50,11 @@ export function backgroundCommandDirectory(
 	owner: Pick<ReadonlySessionManager, "getSessionDir" | "getSessionId">,
 ): string {
 	return resolve(owner.getSessionDir(), "background-commands", owner.getSessionId());
+}
+/** Older jobs keep their control files next to their output log. */
+export function backgroundCommandControlDirectory(directory: string): string {
+	const control = join(directory, CONTROL_DIRECTORY);
+	return existsSync(control) ? control : directory;
 }
 export function backgroundCommandFinished(job: Pick<BackgroundCommandJob, "status">): boolean {
 	return job.status !== "starting" && job.status !== "running";
@@ -70,7 +84,7 @@ export function readBackgroundCommand(root: string, id: string): BackgroundComma
 		throw error;
 	}
 	const job = record.job;
-	const state = join(directory, "state.json");
+	const state = join(backgroundCommandControlDirectory(directory), "state.json");
 	if (job && existsSync(state)) Object.assign(job, JSON.parse(readFileSync(state, "utf8")));
 	if (
 		!job ||
@@ -130,7 +144,6 @@ export async function startBackgroundCommand(
 	}
 	const id = randomUUID();
 	const directory = resolve(root, id);
-	mkdirSync(directory, { recursive: true, mode: 0o700 });
 	const job: BackgroundCommandJob = {
 		id,
 		command,
@@ -141,10 +154,23 @@ export async function startBackgroundCommand(
 		status: "starting",
 	};
 	const record: JobRecord = { job, command: context.command, shellPath: options.shellPath, launcherPid: process.pid };
-	saveJson(join(directory, "job.json"), record);
-	const log = openSync(job.logFile, "a", 0o600);
-	const cancel = () => writeFileSync(join(directory, "cancel"), "");
+	mkdirSync(root, { recursive: true, mode: 0o700 });
+	// Publish the job only once its record and log exist, including for other session processes.
+	const staging = mkdtempSync(join(root, ".starting-"));
 	try {
+		mkdirSync(join(staging, CONTROL_DIRECTORY), { mode: 0o700 });
+		saveJson(join(staging, "job.json"), record);
+		closeSync(openSync(join(staging, "output.log"), "a", 0o600));
+		renameSync(staging, directory);
+	} catch (error) {
+		rmSync(staging, { recursive: true, force: true });
+		throw error;
+	}
+	const control = join(directory, CONTROL_DIRECTORY);
+	const cancel = () => writeFileSync(join(control, "cancel"), "");
+	let log: number | undefined;
+	try {
+		log = openSync(job.logFile, "a");
 		const worker = getBackgroundCommandWorker();
 		const child = spawn(worker.command, [...worker.args, directory], {
 			cwd: worker.cwd,
@@ -169,15 +195,15 @@ export async function startBackgroundCommand(
 			child.unref();
 		}
 	} catch (error) {
-		if (!existsSync(join(directory, "state.json")))
-			saveJson(join(directory, "state.json"), {
+		if (!existsSync(join(control, "state.json")))
+			saveJson(join(control, "state.json"), {
 				status: options.signal?.aborted ? "cancelled" : "failed",
 				error: String(error),
 				finishedAt: new Date().toISOString(),
 			});
 		throw error;
 	} finally {
-		closeSync(log);
+		if (log !== undefined) closeSync(log);
 	}
 	return readBackgroundCommand(root, id);
 }
@@ -186,34 +212,88 @@ export async function cancelBackgroundCommand(
 	id: string,
 	signal?: AbortSignal,
 ): Promise<BackgroundCommandJob> {
-	let job = readBackgroundCommand(root, id);
-	if (!backgroundCommandFinished(job)) {
-		// File requests cannot accidentally signal a reused PID, and work after detachment on Windows.
-		writeFileSync(join(root, id, "cancel"), "");
-		for (let i = 0; i < 40 && !backgroundCommandFinished(job); i++) {
-			await delay(50, undefined, { signal });
-			job = readBackgroundCommand(root, id);
+	const job = readBackgroundCommand(root, id);
+	if (backgroundCommandFinished(job)) return job;
+	const control = backgroundCommandControlDirectory(join(root, id));
+	// File requests cannot accidentally signal a reused PID, and work after detachment on Windows.
+	return new Promise((resolve, reject) => {
+		const abort = () => {
+			cleanup();
+			reject(signal?.reason);
+		};
+		const check = (deadline = false) => {
+			try {
+				const current = readBackgroundCommand(root, id);
+				if (!deadline && !backgroundCommandFinished(current)) return;
+				cleanup();
+				resolve(current);
+			} catch (error) {
+				cleanup();
+				reject(error);
+			}
+		};
+		const cleanup = () => {
+			clearTimeout(timer);
+			closeWatcher(watcher);
+			signal?.removeEventListener("abort", abort);
+		};
+		// Watch the directory, not the inode replaced by each atomic state write.
+		const watcher = watchWithErrorHandler(
+			control,
+			(_event, name) => {
+				if (!name || name === "state.json") check();
+			},
+			() => {}, // The deadline still reads the final snapshot if watching is unavailable.
+		);
+		const timer = setTimeout(() => check(true), CANCEL_WAIT_MS);
+		try {
+			writeFileSync(join(control, "cancel"), "");
+			if (signal?.aborted) abort();
+			else {
+				signal?.addEventListener("abort", abort, { once: true });
+				check();
+			}
+		} catch (error) {
+			cleanup();
+			reject(error);
 		}
-	}
-	return job;
+	});
 }
 
 /** Only the detached worker executes the shell; it never writes the session journal. */
 export async function runBackgroundCommandWorker(directory: string): Promise<void> {
 	const record: JobRecord = JSON.parse(readFileSync(join(directory, "job.json"), "utf8"));
+	const control = backgroundCommandControlDirectory(directory);
+	const cancel = join(control, "cancel");
 	const controller = new AbortController();
 	const abort = () => controller.abort();
 	process.on("SIGTERM", abort);
 	process.on("SIGINT", abort);
 	const checkCancel = () => {
-		if (existsSync(join(directory, "cancel"))) controller.abort();
+		if (existsSync(cancel)) abort();
 	};
-	const timer = setInterval(checkCancel, 100);
+	let fallback: NodeJS.Timeout | undefined;
+	const watcher = watchWithErrorHandler(
+		control,
+		(_event, name) => {
+			if (!name || name === "cancel") checkCancel();
+		},
+		() => {
+			fallback ??= setInterval(checkCancel, CANCEL_FALLBACK_MS).unref();
+		},
+	);
+	watcher?.unref();
 	const save = (state: Partial<BackgroundCommandJob>) =>
-		saveJson(join(directory, "state.json"), { pid: process.pid, ...state });
-	const log = openSync(record.job.logFile, "a");
+		saveJson(join(control, "state.json"), { pid: process.pid, ...state });
+	// Keep the shell's pipe drain and write-error handling; Node batches queued chunks with writev.
+	const log = createWriteStream(record.job.logFile, { flags: "a" });
+	let logError: unknown;
+	const closed = finished(log).catch((error: unknown) => {
+		logError = error;
+	});
 	try {
 		checkCancel();
+		await once(log, "open");
 		save({ status: "running" });
 		process.send?.("ready", () => {
 			if (process.connected) process.disconnect();
@@ -222,28 +302,34 @@ export async function runBackgroundCommandWorker(directory: string): Promise<voi
 			record.command,
 			record.job.cwd,
 			{
-				onData: (data) => {
-					writeFileSync(log, data);
-				},
+				onData: (data) =>
+					new Promise<void>((resolve, reject) => {
+						log.write(data, (error) => (error ? reject(error) : resolve()));
+					}),
 				signal: controller.signal,
 				timeout: record.job.timeout,
 				env: process.env,
 			},
 		);
+		log.end();
+		await closed;
+		if (logError) throw logError;
 		save({ status: exitCode === 0 ? "succeeded" : "failed", exitCode, finishedAt: new Date().toISOString() });
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		const timedOut = message.startsWith("timeout:");
+		const timedOut = error instanceof ShellTimeoutError;
 		const reason = timedOut ? `Command timed out after ${record.job.timeout} seconds` : message;
-		writeFileSync(log, `${reason}\n`);
+		if (log.writable) log.end(`${reason}\n`);
+		// Report the final state even if the underlying log write is what failed.
+		await closed;
 		save({
 			status: controller.signal.aborted ? "cancelled" : timedOut ? "timed_out" : "failed",
-			error: reason,
+			error: !timedOut && !controller.signal.aborted && logError instanceof Error ? logError.message : reason,
 			finishedAt: new Date().toISOString(),
 		});
 	} finally {
-		closeSync(log);
-		clearInterval(timer);
+		closeWatcher(watcher);
+		clearInterval(fallback);
 		process.off("SIGTERM", abort);
 		process.off("SIGINT", abort);
 	}

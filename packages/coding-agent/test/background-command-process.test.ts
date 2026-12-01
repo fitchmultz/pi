@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -10,6 +10,7 @@ import { BACKGROUND_COMMAND_NOTICE } from "../src/extensions/background-command/
 import {
 	backgroundCommandDirectory,
 	cancelBackgroundCommand,
+	listBackgroundCommands,
 	startBackgroundCommand,
 } from "../src/extensions/background-command/jobs.ts";
 import { getShellEnv } from "../src/utils/shell.ts";
@@ -26,7 +27,6 @@ it("delivers once across two processes sharing a session and another process res
 	const stopResumed = join(root, "stop-resumed");
 	const command = `while [ ! -f '${release}' ]; do sleep 0.02; done; printf finished`;
 	const jobs = backgroundCommandDirectory(owner);
-	const job = await startBackgroundCommand(jobs, command, { command, cwd: root, env: getShellEnv() });
 	const fixture = fileURLToPath(new URL("./fixtures/background-command-resume.ts", import.meta.url));
 	const resolver = fileURLToPath(new URL("../src/experimental/source-resolver.ts", import.meta.url));
 	const children: ReturnType<typeof spawn>[] = [];
@@ -74,12 +74,16 @@ it("delivers once across two processes sharing a session and another process res
 	// Runs after a timeout as well, where the test body is still waiting and a `finally` would never run.
 	onTestFinished(async () => {
 		for (const child of children) if (child.exitCode === null) child.kill("SIGKILL");
-		await cancelBackgroundCommand(jobs, job.id);
+		for (const job of listBackgroundCommands(jobs)) await cancelBackgroundCommand(jobs, job.id);
 		rmSync(root, { recursive: true, force: true });
 	});
 	const first = resume(stopConcurrent);
 	const second = resume(stopConcurrent);
 	await Promise.all([first.ready, second.ready]);
+	// Neither session has seen any jobs yet. The launcher creates the storage and starts the first
+	// job outside both session processes.
+	expect(existsSync(jobs)).toBe(false);
+	const job = await startBackgroundCommand(jobs, command, { command, cwd: root, env: getShellEnv() });
 	writeFileSync(release, "go");
 	do {
 		// Both processes compete for the completion; one that exited would leave the other unopposed.
@@ -87,9 +91,7 @@ it("delivers once across two processes sharing a session and another process res
 		await delay(50);
 	} while (notices().length === 0);
 	expect([first.child.exitCode, second.child.exitCode]).toEqual([null, null]);
-	// Each process answers the stop request after one more monitor pass over the finished job. The
-	// process without the delivery lease gets that pass by taking the lease over from the one that
-	// exits first, so it must find the notice in the journal instead of sending a second one.
+	// Both processes stay open until the delivery lease is idle and both have observed the receipt.
 	writeFileSync(stopConcurrent, "stop");
 	const calls = await Promise.all([first.done, second.done]);
 	expect(calls.reduce((sum, count) => sum + count, 0)).toBe(1);

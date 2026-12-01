@@ -70,7 +70,7 @@ export default function (pi) {
 		assert.ok(result && !result.isError, `No successful background start: ${stdout.slice(-8192)}`);
 		job = result.result.details;
 		assert.ok(job.logFile.startsWith(root));
-		const stateFile = join(dirname(job.logFile), "state.json");
+		const stateFile = join(dirname(job.logFile), "control", "state.json");
 		assert.equal(JSON.parse(await readFile(stateFile, "utf8")).status, "running");
 		await writeFile(release, "go");
 		let state;

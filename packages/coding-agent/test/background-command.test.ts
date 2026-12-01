@@ -1,12 +1,15 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getBackgroundCommandWorker } from "../src/config.ts";
 import {
+	backgroundCommandControlDirectory,
 	backgroundCommandFinished,
 	cancelBackgroundCommand,
 	listBackgroundCommands,
@@ -40,7 +43,7 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 	const start = (command: string, options?: { timeout?: number; signal?: AbortSignal }) =>
 		startBackgroundCommand(jobs, command, { command, cwd: root, env: getShellEnv() }, options);
 
-	it.each([0, 7])("keeps both pipes and exit %s", async (exitCode) => {
+	it.each([0, 7, 124])("keeps both pipes and exit %s", async (exitCode) => {
 		const release = join(root, "release");
 		const job = await start(
 			`while [ ! -f ${quote(release)} ]; do sleep 0.02; done; printf 'stdout\\n'; printf 'stderr\\n' >&2; exit ${exitCode}`,
@@ -79,7 +82,15 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 			() =>
 				existsSync(windows ? childPids : ready) || backgroundCommandFinished(readBackgroundCommand(jobs, job.id)),
 		);
-		if (kind === "cancel") await cancelBackgroundCommand(jobs, job.id);
+		if (kind === "cancel") {
+			// A real state-file event resolves the request even when its deadline timer cannot run.
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			try {
+				expect((await cancelBackgroundCommand(jobs, job.id)).status).toBe("cancelled");
+			} finally {
+				vi.useRealTimers();
+			}
+		}
 		await until(() => backgroundCommandFinished(readBackgroundCommand(jobs, job.id)));
 		const done = readBackgroundCommand(jobs, job.id);
 		expect(done.status).toBe(kind === "cancel" ? "cancelled" : "timed_out");
@@ -108,10 +119,46 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 			await expect(start("sleep 600", { timeout })).rejects.toThrow("Invalid timeout");
 		expect(listBackgroundCommands(jobs)).toEqual([]);
 		const controller = new AbortController();
-		const launching = start("sleep 600", { signal: controller.signal });
+		const marker = join(root, "shell-launched");
+		const launching = start(`printf unexpected > ${quote(marker)}`, { signal: controller.signal });
 		controller.abort();
 		const job = await launching;
 		await until(() => readBackgroundCommand(jobs, job.id).status === "cancelled");
+		expect(existsSync(marker)).toBe(false);
+	});
+	it("cancels through legacy control files when the worker cannot watch them", async () => {
+		const id = randomUUID();
+		const directory = join(jobs, id);
+		const logFile = join(directory, "output.log");
+		const command = "sleep 600";
+		mkdirSync(directory, { recursive: true });
+		writeFileSync(logFile, "");
+		writeFileSync(
+			join(directory, "job.json"),
+			JSON.stringify({
+				job: { id, command, cwd: root, createdAt: new Date().toISOString(), logFile, status: "starting" },
+				command,
+				launcherPid: process.pid,
+			}),
+		);
+		const preload = join(root, "no-watch.mjs");
+		writeFileSync(
+			preload,
+			`import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+fs.watch = () => { throw Object.assign(new Error("watch not supported"), { code: "ENOSYS" }); };
+syncBuiltinESMExports();`,
+		);
+		const worker = getBackgroundCommandWorker();
+		const exited = promisify(execFile)(worker.command, ["--import", preload, ...worker.args, directory], {
+			cwd: worker.cwd,
+			env: getShellEnv(),
+		});
+		await until(() => existsSync(join(directory, "state.json")));
+		expect(readBackgroundCommand(jobs, id).status).toBe("running");
+		expect((await cancelBackgroundCommand(jobs, id)).status).toBe("cancelled");
+		await exited;
+		expect(existsSync(join(directory, "cancel"))).toBe(true);
 	});
 	it("caps readable UTF-8 status tails without modifying raw logs", async () => {
 		const output = `\u001b[32m${"😀".repeat(5000)}\u001b[0m\n`;
@@ -209,7 +256,7 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 				return true;
 			}
 		});
-		rmSync(join(jobs, id, "state.json"));
+		rmSync(join(backgroundCommandControlDirectory(join(jobs, id)), "state.json"));
 		expect(readBackgroundCommand(jobs, id)).toMatchObject({
 			status: "unknown",
 			error: expect.stringContaining("not restarted"),
