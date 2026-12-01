@@ -17,19 +17,25 @@ export async function selectSession(
 	currentSessionsLoader: SessionsLoader,
 	allSessionsLoader: SessionsLoader,
 	settingsManager: SettingsManager,
+	options?: {
+		currentFullTextLoader?: SessionsLoader;
+		allFullTextLoader?: SessionsLoader;
+	},
 ): Promise<string | null> {
 	const ui = await createStartupTui(settingsManager);
 	return new Promise((resolve) => {
 		const keybindings = KeybindingsManager.create();
 		setKeybindings(keybindings);
 		let resolved = false;
+		let selector: SessionSelectorComponent | undefined;
 		// Callers may exit right after; flush the TUI's terminal mode resets first (#12133).
 		const stopUi = (): Promise<void> => {
+			selector?.dispose();
 			ui.stop();
 			return flushStdout();
 		};
 
-		const selector = new SessionSelectorComponent(
+		selector = new SessionSelectorComponent(
 			currentSessionsLoader,
 			allSessionsLoader,
 			(path: string) => {
@@ -48,7 +54,12 @@ export async function selectSession(
 				void stopUi().then(() => process.exit(0));
 			},
 			() => ui.requestRender(),
-			{ showRenameHint: false, keybindings },
+			{
+				showRenameHint: false,
+				keybindings,
+				currentFullTextLoader: options?.currentFullTextLoader,
+				allFullTextLoader: options?.allFullTextLoader,
+			},
 		);
 
 		ui.addChild(selector);

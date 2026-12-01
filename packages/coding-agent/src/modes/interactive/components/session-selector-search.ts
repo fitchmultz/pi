@@ -45,9 +45,10 @@ interface LowercaseCache {
 const messageTextCache = new WeakMap<SessionInfo, LowercaseCache>();
 
 function getMessageText(session: SessionInfo): LowercaseCache {
+	const source = session.allMessagesText || (session.firstMessage !== "(no messages)" ? session.firstMessage : "");
 	let cached = messageTextCache.get(session);
-	if (!cached || cached.source !== session.allMessagesText) {
-		cached = { source: session.allMessagesText, lower: session.allMessagesText.toLowerCase() };
+	if (!cached || cached.source !== source) {
+		cached = { source, lower: source.toLowerCase() };
 		messageTextCache.set(session, cached);
 	}
 	return cached;
@@ -96,7 +97,9 @@ function matchPhraseToken(session: SessionInfo, phrase: string): number | undefi
 
 function matchRegex(session: SessionInfo, regex: RegExp): number | undefined {
 	if (session.name && regex.test(session.name)) return tierScore(TIER_NAME);
-	if (regex.test(session.id) || regex.test(session.allMessagesText) || regex.test(session.cwd)) {
+	const messageText =
+		session.allMessagesText || (session.firstMessage !== "(no messages)" ? session.firstMessage : "");
+	if (regex.test(session.id) || regex.test(messageText) || regex.test(session.cwd)) {
 		return tierScore(TIER_TEXT);
 	}
 	return undefined;
