@@ -185,6 +185,7 @@ it("AgentSession boundary preview keeps compaction-inactive images deferred whil
 	writeFileSync(path, mutated);
 
 	let observedActiveImage: unknown;
+	let observedNoticeInPreview = false;
 	const harness = await createHarness({
 		sessionManager: manager,
 		settings: { compaction: { enabled: false } },
@@ -201,6 +202,9 @@ it("AgentSession boundary preview keeps compaction-inactive images deferred whil
 						activeUser && activeUser.role === "user" && Array.isArray(activeUser.content)
 							? activeUser.content[0]
 							: undefined;
+					observedNoticeInPreview = event.context.contextMessages.some(
+						(m) => m.role === "custom" && m.customType === "notice",
+					);
 				});
 			},
 		],
@@ -210,6 +214,10 @@ it("AgentSession boundary preview keeps compaction-inactive images deferred whil
 		harness.setResponses([fauxAssistantMessage("ok")]);
 		await harness.session.prompt("follow up");
 		expect(observedActiveImage).toEqual(activeImage);
+		expect(observedNoticeInPreview).toBe(true);
+		expect(manager.getEntries({ images: "defer" })).toContainEqual(
+			expect.objectContaining({ type: "custom_message", customType: "notice" }),
+		);
 		// Confirm the pre-compaction image really stayed deferred (explicitly hydrating it sees the disk change).
 		expect(() => manager.getEntry(oldId)).toThrow("Session journal changed");
 	} finally {
