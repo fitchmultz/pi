@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, truncateSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isJsonValue } from "@earendil-works/chord/json";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { exportSessionToHtml } from "../../src/core/export-html/index.ts";
 import { exportSessionToJsonl } from "../../src/core/session-export.ts";
@@ -161,7 +162,7 @@ it("handles mixed JSON-escaped and plain duplicate image payloads without throwi
 	expect(entry).toEqual(writer.getEntry(id));
 });
 
-it("boundary preview inMemory manager keeps compaction-inactive images deferred while hydrating active context", () => {
+it("AgentSession boundary preview keeps compaction-inactive images deferred while hydrating active context", async () => {
 	const oldImage = { type: "image" as const, mimeType: "image/png", data: "QUJDREVm" };
 	const activeImage = { type: "image" as const, mimeType: "image/png", data: "YWJjZGVm" };
 	const writer = SessionManager.create(dir, dir);
@@ -176,20 +177,42 @@ it("boundary preview inMemory manager keeps compaction-inactive images deferred 
 	const path = writer.getSessionFile()!;
 
 	const manager = SessionManager.open(path);
-	const header = manager.getHeader()!;
-	// Build an in-memory boundary preview manager from deferred branch entries (same path as AgentSession._createBoundaryPreviewManager).
-	const preview = SessionManager.inMemory(dir, undefined, [header, ...manager.getBranch({ images: "defer" })]);
-	preview.appendCustomMessageEntry("notice", "done", true);
-
-	// Mutate only the pre-compaction image on disk so any eager hydration of oldId would throw "Session journal changed".
+	// Mutate only the pre-compaction image on disk BEFORE the boundary runs so any eager hydration
+	// in AgentSession._createBoundaryPreviewManager throws "Session journal changed".
 	const original = readFileSync(path, "utf8");
 	const mutated = original.replace(`"data":"${oldImage.data}"`, `"data":"ZZZZZZZZ"`);
 	expect(mutated).not.toBe(original);
 	writeFileSync(path, mutated);
 
-	const projection = preview.buildSessionProjection();
-	const activeUser = projection.messages.find((m) => m.role === "user");
-	expect(activeUser && Array.isArray(activeUser.content) ? activeUser.content[0] : undefined).toEqual(activeImage);
-	// Confirm the old image really was deferred (hydrating it explicitly now sees the disk change).
-	expect(() => manager.getEntry(oldId)).toThrow("Session journal changed");
+	let observedActiveImage: unknown;
+	const harness = await createHarness({
+		sessionManager: manager,
+		settings: { compaction: { enabled: false } },
+		extensionFactories: [
+			(pi) => {
+				pi.on("agent_before_settle", () => ({
+					entries: [{ type: "custom_message", customType: "notice", content: "done", display: true }],
+				}));
+				pi.on("agent_before_settle", (event) => {
+					const activeUser = event.context.contextMessages.find(
+						(m) => m.role === "user" && Array.isArray(m.content) && m.content.some((p) => p.type === "image"),
+					);
+					observedActiveImage =
+						activeUser && activeUser.role === "user" && Array.isArray(activeUser.content)
+							? activeUser.content[0]
+							: undefined;
+				});
+			},
+		],
+	});
+	try {
+		harness.session.refreshContext();
+		harness.setResponses([fauxAssistantMessage("ok")]);
+		await harness.session.prompt("follow up");
+		expect(observedActiveImage).toEqual(activeImage);
+		// Confirm the pre-compaction image really stayed deferred (explicitly hydrating it sees the disk change).
+		expect(() => manager.getEntry(oldId)).toThrow("Session journal changed");
+	} finally {
+		harness.cleanup();
+	}
 });
