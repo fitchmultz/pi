@@ -160,3 +160,36 @@ it("handles mixed JSON-escaped and plain duplicate image payloads without throwi
 	const entry = manager.getEntry(id);
 	expect(entry).toEqual(writer.getEntry(id));
 });
+
+it("boundary preview inMemory manager keeps compaction-inactive images deferred while hydrating active context", () => {
+	const oldImage = { type: "image" as const, mimeType: "image/png", data: "QUJDREVm" };
+	const activeImage = { type: "image" as const, mimeType: "image/png", data: "YWJjZGVm" };
+	const writer = SessionManager.create(dir, dir);
+	const oldId = writer.appendMessage({ role: "user", content: [oldImage], timestamp: 1 });
+	const keptId = writer.appendMessage({
+		role: "assistant",
+		content: [{ type: "text", text: "kept" }],
+		timestamp: 2,
+	} as never);
+	writer.appendCompaction("summary", keptId, 1);
+	writer.appendMessage({ role: "user", content: [activeImage], timestamp: 3 });
+	const path = writer.getSessionFile()!;
+
+	const manager = SessionManager.open(path);
+	const header = manager.getHeader()!;
+	// Build an in-memory boundary preview manager from deferred branch entries (same path as AgentSession._createBoundaryPreviewManager).
+	const preview = SessionManager.inMemory(dir, undefined, [header, ...manager.getBranch({ images: "defer" })]);
+	preview.appendCustomMessageEntry("notice", "done", true);
+
+	// Mutate only the pre-compaction image on disk so any eager hydration of oldId would throw "Session journal changed".
+	const original = readFileSync(path, "utf8");
+	const mutated = original.replace(`"data":"${oldImage.data}"`, `"data":"ZZZZZZZZ"`);
+	expect(mutated).not.toBe(original);
+	writeFileSync(path, mutated);
+
+	const projection = preview.buildSessionProjection();
+	const activeUser = projection.messages.find((m) => m.role === "user");
+	expect(activeUser && Array.isArray(activeUser.content) ? activeUser.content[0] : undefined).toEqual(activeImage);
+	// Confirm the old image really was deferred (hydrating it explicitly now sees the disk change).
+	expect(() => manager.getEntry(oldId)).toThrow("Session journal changed");
+});

@@ -1688,7 +1688,10 @@ export class AgentSession {
 	private _createBoundaryPreviewManager(drafts: SessionBoundaryDraft[]): SessionManager {
 		const header = this.sessionManager.getHeader();
 		if (!header) throw new Error("Session header is missing");
-		const manager = SessionManager.inMemory(this._cwd, undefined, [header, ...this.sessionManager.getBranch()]);
+		const manager = SessionManager.inMemory(this._cwd, undefined, [
+			header,
+			...this.sessionManager.getBranch({ images: "defer" }),
+		]);
 		this._applyBoundaryDrafts(manager, drafts);
 		return manager;
 	}
