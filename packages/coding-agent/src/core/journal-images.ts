@@ -97,55 +97,77 @@ export function deferJournalImages(entry: SessionEntry, bytes: Buffer, offset: n
 	const blocks = imageBlocks(entry);
 	if (!blocks.length) return entry;
 	let cursor = 0;
-	let parsedDataSources: Array<{ value: string; source: Buffer }> | undefined;
-	let parsedSourceCursor = 0;
-	const spans = blocks.map(({ data }): Span => {
-		let encoding: Span["encoding"] = "base64-text";
-		let length = data.length;
-		let index = -1;
+	const fastSpans: Span[] = [];
+	let useParsedFallback = false;
+	for (const { data } of blocks) {
 		if (/^[a-zA-Z0-9+/=]+$/.test(data)) {
 			const quoted = Buffer.from(`"${data}"`, "latin1");
 			const quotedIndex = findDataFieldSpan(bytes, quoted, cursor);
 			if (quotedIndex >= 0) {
-				index = quotedIndex + 1;
+				const index = quotedIndex + 1;
+				const length = data.length;
 				cursor = quotedIndex + quoted.length;
+				fastSpans.push({
+					offset: offset + index,
+					length,
+					encoding: "base64-text",
+					digest: createHash("sha256")
+						.update(bytes.subarray(index, index + length))
+						.digest("hex"),
+				});
+				continue;
 			}
 		}
-		if (index < 0) {
-			// Hand-written JSON can escape base64 characters (e.g. "\\/"). Get the original string token from JSON.parse.
-			encoding = "json";
-			if (!parsedDataSources) {
-				parsedDataSources = [];
-				JSON.parse(bytes.toString("utf8"), (key, value, context?: { source?: string }) => {
-					if (key === "data" && typeof value === "string" && context?.source) {
-						parsedDataSources!.push({ value, source: Buffer.from(context.source) });
-					}
-					return value;
-				});
+		useParsedFallback = true;
+		break;
+	}
+
+	let spans: Span[] | undefined = fastSpans;
+	if (useParsedFallback) {
+		// Hand-written JSON can escape base64 characters (e.g. "\\/"), including mixed escaped/plain duplicates.
+		// Resolve all blocks from one monotonic JSON.parse source cursor so fast-path and fallback cannot desync.
+		const parsedDataSources: Array<{ value: string; source: Buffer }> = [];
+		JSON.parse(bytes.toString("utf8"), (key, value, context?: { source?: string }) => {
+			if (key === "data" && typeof value === "string" && context?.source) {
+				parsedDataSources.push({ value, source: Buffer.from(context.source) });
 			}
+			return value;
+		});
+		const resolved: Span[] = [];
+		let pos = 0;
+		let srcIdx = 0;
+		for (const { data } of blocks) {
 			let literal: Buffer | undefined;
-			for (let i = parsedSourceCursor; i < parsedDataSources.length; i++) {
+			for (let i = srcIdx; i < parsedDataSources.length; i++) {
 				if (parsedDataSources[i]!.value === data) {
 					literal = parsedDataSources[i]!.source;
-					parsedSourceCursor = i + 1;
+					srcIdx = i + 1;
 					break;
 				}
 			}
-			literal ??= Buffer.from(JSON.stringify(data));
-			index = findDataFieldSpan(bytes, literal, cursor);
-			length = literal.length;
-			if (index < 0) throw new Error(`Cannot locate image in journal: ${journal.path}`);
-			cursor = index + length;
+			if (!literal) {
+				spans = undefined;
+				break;
+			}
+			const index = findDataFieldSpan(bytes, literal, pos);
+			if (index < 0) {
+				spans = undefined;
+				break;
+			}
+			pos = index + literal.length;
+			resolved.push({
+				offset: offset + index,
+				length: literal.length,
+				encoding: "json",
+				digest: createHash("sha256")
+					.update(bytes.subarray(index, index + literal.length))
+					.digest("hex"),
+			});
 		}
-		return {
-			offset: offset + index,
-			length,
-			encoding,
-			digest: createHash("sha256")
-				.update(bytes.subarray(index, index + length))
-				.digest("hex"),
-		};
-	});
+		if (spans !== undefined) spans = resolved;
+	}
+	// Span location is best-effort: keep any exotic valid JSON entry in memory rather than failing open().
+	if (!spans) return entry;
 	// Other parsed strings (including IDs and text) may be V8 slices of the entire image-bearing line.
 	const images = new Set<object>(blocks);
 	// Clearing data changes neither an image block's type nor the enclosing array's type.

@@ -140,3 +140,23 @@ it("binds duplicate and substring image payloads on the same line to distinct by
 	writeFileSync(path, mutated);
 	expect(() => manager.getEntry(id)).toThrow("Session journal changed");
 });
+
+it("handles mixed JSON-escaped and plain duplicate image payloads without throwing", () => {
+	const payload = "/9j/QUJD";
+	const img = { type: "image" as const, mimeType: "image/jpeg", data: payload };
+	const writer = SessionManager.create(dir, dir);
+	const id = writer.appendMessage({ role: "user", content: [img, img], timestamp: 1 });
+	writer.appendMessage({ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 2 } as never);
+	writer.appendCompaction("summary", id, 1);
+	const path = writer.getSessionFile()!;
+	const original = readFileSync(path, "utf8");
+
+	// Escape only the first occurrence's slashes (`\/`), leaving the second plain.
+	const escapedFirst = original.replace(`"data":"${payload}"`, `"data":"\\/9j\\/QUJD"`);
+	expect(escapedFirst).not.toBe(original);
+	writeFileSync(path, escapedFirst);
+
+	const manager = SessionManager.open(path);
+	const entry = manager.getEntry(id);
+	expect(entry).toEqual(writer.getEntry(id));
+});
