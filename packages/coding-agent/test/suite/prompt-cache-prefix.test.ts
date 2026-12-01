@@ -31,6 +31,7 @@ import { createCodemodeExtension, createToolSearchExtension, type ExtensionAPI }
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../src/utils/ansi.ts";
+import { claudeSonnet45 } from "../fixtures/models.ts";
 import { createTestResourceLoader } from "../utilities.ts";
 import { createHarness } from "./harness.ts";
 
@@ -330,7 +331,7 @@ it.each([
 	{ model: getBuiltinModel("openai", "gpt-6.1-sol") },
 	{ model: getBuiltinModel("openai-codex", "gpt-6.1-sol") },
 	{ model: getBuiltinModel("cloudflare-ai-gateway", "gpt-6-astra") },
-	{ model: getBuiltinModel("anthropic", "claude-sonnet-4-5") },
+	{ model: claudeSonnet45 },
 	{ model: getBuiltinModel("deepseek", "deepseek-v4-pro") },
 ] as const)("$model.provider/$model.id starts a compacted request with the current tools", async ({ model }) => {
 	const serialize = async (context: TranscriptContext): Promise<string> => {

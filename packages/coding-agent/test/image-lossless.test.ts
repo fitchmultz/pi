@@ -1,5 +1,4 @@
 import { crc32, deflateSync } from "node:zlib";
-import { getModel } from "@earendil-works/pi-ai/compat";
 import { describe, expect, it } from "vitest";
 import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
@@ -9,6 +8,7 @@ import { processImage } from "../src/utils/image-process.ts";
 import { encodeLosslessWebpInProcess } from "../src/utils/image-resize-core.ts";
 import { isLosslessWebpEligiblePng } from "../src/utils/mime.ts";
 import { loadSharp } from "../src/utils/sharp.ts";
+import { claudeSonnet45 } from "./fixtures/models.ts";
 
 function createScreenshotLikeRgba(width: number, height: number): Uint8Array {
 	const rgba = new Uint8Array(width * height * 4);
@@ -209,7 +209,7 @@ describe("lossless WebP image compression", () => {
 		const settingsManager = SettingsManager.inMemory({ images: { autoResize: false } });
 		const { session } = await createAgentSession({
 			cwd: process.cwd(),
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: claudeSonnet45,
 			settingsManager,
 			sessionManager,
 		});

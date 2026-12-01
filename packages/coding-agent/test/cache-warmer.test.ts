@@ -41,16 +41,14 @@ import { type CacheWarmingMode, SettingsManager } from "../src/core/settings-man
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
+import { claudeSonnet45 } from "./fixtures/models.ts";
 import { createInMemoryModelRegistry } from "./model-runtime-test-utils.ts";
 
 const adaptiveModel: Model<Api> = {
 	...getBuiltinModel("anthropic", "claude-opus-4-6"),
 	promptCache: { short: 300, long: 3600 },
 };
-const budgetModel: Model<Api> = {
-	...getBuiltinModel("anthropic", "claude-sonnet-4-5"),
-	promptCache: { short: 300, long: 3600 },
-};
+const budgetModel: Model<Api> = claudeSonnet45;
 const openaiModel: Model<Api> = {
 	...getBuiltinModel("openai", "gpt-5"),
 	promptCache: { short: 300, long: 86_400 },

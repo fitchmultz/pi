@@ -45,7 +45,6 @@ describe("toolExposure setting through the SDK", () => {
 		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
 	});
 
-	const model = () => getModel("anthropic", "claude-sonnet-4-5")!;
 	const writeGlobal = (settings: Settings) => writeFileSync(join(agentDir, "settings.json"), JSON.stringify(settings));
 	const writeProject = (settings: Settings) =>
 		writeFileSync(join(tempDir, ".pi", "settings.json"), JSON.stringify(settings));
@@ -67,7 +66,7 @@ describe("toolExposure setting through the SDK", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: model(),
+			model: getModel("anthropic", "claude-haiku-4-5"),
 			settingsManager,
 			sessionManager: SessionManager.inMemory(tempDir),
 			resourceLoader,
@@ -257,7 +256,7 @@ describe("toolExposure setting through the SDK", () => {
 			const { session } = await createAgentSessionFromServices({
 				services,
 				sessionManager: SessionManager.inMemory(tempDir),
-				model: model(),
+				model: getModel("anthropic", "claude-haiku-4-5"),
 			});
 			sessions.push(session);
 			return session;

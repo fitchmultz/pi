@@ -615,7 +615,7 @@ describe("fitContextImagesToRequestLimit", () => {
 	});
 
 	it("sets real provider hard per-image limits in built-in catalogs without imposing 2000px caps on Gemini or OpenAI", () => {
-		const claude = getModel("anthropic", "claude-sonnet-4-5");
+		const claude = getModel("anthropic", "claude-sonnet-5-5");
 		expect(claude?.inputLimits?.images).toMatchObject({
 			maxBase64Bytes: 10 * 1024 * 1024,
 			maxDimension: 8000,
