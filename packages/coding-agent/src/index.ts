@@ -128,6 +128,7 @@ export type {
 	LsToolCallEvent,
 	ManagedHost,
 	MarkdownMessageType,
+	MarkdownRenderDecoratorFactory,
 	MarkdownTransformContext,
 	MarkdownTransformer,
 	MarkdownTransformerOptions,

@@ -13,6 +13,7 @@ import { Editor } from "../src/components/editor.ts";
 import { HStack } from "../src/components/h-stack.ts";
 import { Image } from "../src/components/image.ts";
 import { Loader } from "../src/components/loader.ts";
+import { Markdown } from "../src/components/markdown.ts";
 import { MouseRegion } from "../src/components/mouse-region.ts";
 import { ScrollView } from "../src/components/scroll-view.ts";
 import { SelectList } from "../src/components/select-list.ts";
@@ -40,7 +41,7 @@ import {
 } from "../src/tui-alt-screen.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { stripTerminalSequences, visibleWidth } from "../src/utils.ts";
-import { defaultEditorTheme } from "./test-themes.ts";
+import { defaultEditorTheme, defaultMarkdownTheme } from "./test-themes.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
 const OSC133_ZONE_START = "\x1b]133;A\x07";
@@ -2392,6 +2393,42 @@ describe("TuiAltScreen", () => {
 		assert.ok(terminal.getViewport().every((line) => !line.includes("Copied!")));
 
 		tui.stop();
+	});
+
+	it("copies source text through generated icons and atomic Markdown decorations", async (t) => {
+		const terminal = new RecordingTerminal(30, 4);
+		const copied: string[] = [];
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			copySelection: async (text) => {
+				copied.push(text);
+				return true;
+			},
+		});
+		const markdown = new Markdown("**Cause:** [[Completed]] next", 0, 0, defaultMarkdownTheme, undefined, {
+			decorators: () => [
+				{
+					strongPrefix: () => "+ ",
+					text: ({ text }) =>
+						text.startsWith(" [[Completed]]")
+							? { replacements: [{ start: 1, end: 14, text: "Done" }] }
+							: undefined,
+				},
+			],
+		});
+		tui.addChild(markdown);
+		tui.start();
+		t.after(() => tui.stop());
+		await terminal.waitForRender();
+		const viewport = terminal.getViewport();
+		const row = viewport.findIndex((line) => line.includes("+ Cause: Done next"));
+		assert.ok(row >= 0);
+		const pill = viewport[row].indexOf("Done");
+		const y = row + 1;
+		terminal.sendInput(`\x1b[<0;${pill + 2};${y}M`);
+		terminal.sendInput(`\x1b[<32;${pill + 3};${y}M`);
+		terminal.sendInput(`\x1b[<0;${pill + 3};${y}m`);
+		await terminal.waitForRender();
+		assert.deepStrictEqual(copied, ["[[Completed]]"]);
 	});
 
 	it("copies an active selection programmatically", async () => {

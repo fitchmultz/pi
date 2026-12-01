@@ -3,6 +3,7 @@ import {
 	type Component,
 	Container,
 	Markdown,
+	type MarkdownOptions,
 	type MarkdownTheme,
 	MouseRegion,
 	Spacer,
@@ -41,6 +42,7 @@ export class AssistantMessageComponent extends Container {
 	private outputPad: number;
 	private compactView: boolean;
 	private markdownTransformers: readonly MarkdownTransformer[];
+	private createMarkdownDecorators: MarkdownOptions["decorators"];
 	private lastMessage?: AssistantMessage;
 	private hasToolCalls = false;
 	private isStreaming = false;
@@ -61,6 +63,7 @@ export class AssistantMessageComponent extends Container {
 		timestamp?: string,
 		compactView = false,
 		imageOptions?: MessageImageDisplayOptions,
+		createMarkdownDecorators?: MarkdownOptions["decorators"],
 	) {
 		super();
 
@@ -70,6 +73,7 @@ export class AssistantMessageComponent extends Container {
 		this.outputPad = outputPad;
 		this.compactView = compactView;
 		this.markdownTransformers = markdownTransformers;
+		this.createMarkdownDecorators = createMarkdownDecorators;
 		this.messageId = messageId;
 		this.timestamp = timestamp;
 
@@ -205,6 +209,7 @@ export class AssistantMessageComponent extends Container {
 						text,
 						() =>
 							new Markdown(text, this.outputPad, 0, this.markdownTheme, undefined, {
+								decorators: this.createMarkdownDecorators,
 								transform: createMarkdownTransform(
 									"assistant",
 									() => this.isStreaming,

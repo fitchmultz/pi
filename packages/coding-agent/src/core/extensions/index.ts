@@ -119,6 +119,7 @@ export type {
 	LsToolResultEvent,
 	ManagedHost,
 	MarkdownMessageType,
+	MarkdownRenderDecoratorFactory,
 	MarkdownTransformContext,
 	MarkdownTransformer,
 	MarkdownTransformerOptions,

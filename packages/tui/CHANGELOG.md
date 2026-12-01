@@ -10,6 +10,7 @@
 - Added `stripSelectionMetadata()` for components that render a `Text` or `Markdown` inside a fullscreen frame without retaining the instance. It preserves terminal styling.
 - Added Kitty Unicode placeholder images in tmux on Kitty, Ghostty, and iTerm2 3.6.7+ when `allow-passthrough` is enabled. Use `all` to forward uploads from background windows. Direct iTerm2 3.5.6+ now uses native Kitty graphics in fullscreen mode.
 - Added OSC 8 `file://` links for absolute and `~/` paths in Markdown text and inline code, plus OSC 8 links for URLs in inline code, so wrapped paths stay clickable
+- Added display-only `MarkdownOptions.decorators` for styling parsed Markdown spans without changing link targets or the source copied from fullscreen.
 
 ### Changed
 
