@@ -691,6 +691,11 @@ export class WorkingSessionGate {
 		if (this.exiting) throw new Error("Native runtime is exiting; new turns are not admitted");
 	}
 
+	/** Prevent new turns before teardown starts without blocking shutdown persistence. */
+	closeTurnAdmission(): void {
+		this.exiting = true;
+	}
+
 	invalidate(reason: string): void {
 		this.held?.invalidate(reason);
 	}
@@ -756,7 +761,7 @@ export class WorkingSessionGate {
 	 * It closes turn admission for good, so shutdown handlers cannot start work that capture must refuse.
 	 */
 	async finalExit<T>(action: () => Promise<T>): Promise<T> {
-		this.exiting = true;
+		this.closeTurnAdmission();
 		const restore = this.foreground();
 		try {
 			return await this.context.exit(action);
