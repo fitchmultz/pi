@@ -43,9 +43,9 @@ Completion notices enter after the entire foreground tool batch, during idle or 
 
 After starting a job, do not sleep in `bash` or poll its log. Do independent work, or end the turn when nothing else is left: the completion notice wakes the session, and ending the turn does not end the task. A steering message enters only after the current tool calls return, so a session that sleeps in `bash` cannot be steered until the sleep ends. To look at progress once, call `status` with the job ID.
 
-Persisted notices and terminal status results acknowledge jobs across reload/resume. One process at a time owns delivery for a shared session. After a delivery-owner crash, its filesystem lease normally expires in about 10 seconds before another process takes over.
+Persisted notices and terminal status results acknowledge jobs across reload/resume. One process at a time owns delivery for a shared session. Pi releases the filesystem lease once no active or unacknowledged jobs remain. After a delivery-owner crash, the lease normally expires in about 10 seconds before another process can take over.
 
-Cancelling the agent leaves jobs running and records completions without waking the model. New user input clears wake suppression. Cancelling the job stops its shell process tree. `waitForIdle()` does not wait for detached jobs. Session shutdown releases the completion monitor; a disposed SDK context is cleaned up on its next idle tick without stopping jobs.
+Cancelling the agent leaves jobs running and records completions without waking the model. New user input clears wake suppression. Cancelling the job stops its shell process tree. `waitForIdle()` does not wait for detached jobs. Session shutdown stops monitoring without stopping jobs. The monitor listens for new jobs and state changes. It runs a periodic recovery check while there is active or unacknowledged work, or while a required filesystem watch is unavailable.
 
 An SDK host can wait for them: `session.getBackgroundWork()` lists every job whose completion notice this process still owes the session. A job is listed from its start, while it runs and after it finishes, until its notice is in the session entries. A job whose final status the model read with `status` is not listed, because no notice follows. Each item's `cancel()` requests cancellation like the tool's `cancel` action; the cancelled job stays listed until its notice records the outcome. The list is empty when this process sends no notices: after session shutdown or a monitoring failure, and while another process owns delivery for the shared session. See [Background work](sdk.md#background-work) for the host loop.
 
@@ -60,6 +60,8 @@ Each job stores its record, atomic state and unchanged raw log under:
 ```text
 <sessionDir>/background-commands/<sessionId>/<jobId>/
 ```
+
+Pi removes `output.log` on a later session bind or job check when the job has a recorded, acknowledged outcome and both the completion and the log's last write are at least 14 days old. Active, unacknowledged and unknown jobs keep their logs. The job record and state remain available through `status`, and log cleanup never modifies session journals.
 
 The detached worker executes the shell and writes job files, never the session journal. It uses effective `shellPath`, `shellCommandPrefix`, shell environment and current [session metadata](environment-variables.md#shell-tool-session-environment). Jobs require live compute and therefore block native working-session sleep readiness while unfinished; see [Native working sessions](working-session.md).
 

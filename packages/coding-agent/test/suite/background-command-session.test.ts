@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs, {
 	appendFileSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -13,7 +14,7 @@ import fs, {
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import lockfile from "proper-lockfile";
@@ -27,6 +28,7 @@ import backgroundCommand, {
 } from "../../src/extensions/background-command/index.ts";
 import {
 	type BackgroundCommandJob,
+	backgroundCommandControlDirectory,
 	backgroundCommandDirectory,
 	backgroundCommandFinished,
 	cancelBackgroundCommand,
@@ -118,7 +120,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		writeFileSync(logFile, "background result\n");
 		writeFileSync(join(directory, "job.json"), JSON.stringify({ job }));
 		return {
-			finish: () => writeFileSync(join(directory, "state.json"), JSON.stringify({ status: "failed", exitCode: 7 })),
+			id,
+			logFile,
+			finish: (finishedAt?: string) =>
+				writeFileSync(join(directory, "state.json"), JSON.stringify({ status: "failed", exitCode: 7, finishedAt })),
 		};
 	}
 	afterEach(async () => {
@@ -138,6 +143,165 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		}
 		for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 		expect(failures).toEqual([]);
+	});
+
+	it("uses no idle timer or lease and only changes the footer when the running count changes", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+		const h = await harness();
+		const root = backgroundCommandDirectory(h.sessionManager);
+		const statuses: (string | undefined)[] = [];
+		h.session.extensionRunner.setUIContext(
+			createTestUiContext({
+				setStatus: (key, value) => {
+					if (key === "background-command") statuses.push(value);
+				},
+			}),
+			"rpc",
+		);
+		await delay(25);
+		expect(vi.getTimerCount()).toBe(0);
+		expect(lockfile.checkSync(root, { realpath: false })).toBe(false);
+		expect(statuses).toEqual([]);
+
+		const job = seedRunningJob(h);
+		await until(() => lockfile.checkSync(root, { realpath: false }));
+		const getEntries = vi.spyOn(h.sessionManager, "getEntries");
+		try {
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect(getEntries).not.toHaveBeenCalled();
+			expect(statuses).toEqual(["background: 1 running"]);
+		} finally {
+			getEntries.mockRestore();
+		}
+		h.setResponses([
+			async () => {
+				await delay(25); // The notice is accepted in memory but the journal is still deferred.
+				expect(notices(h)).toHaveLength(1);
+				expect(existsSync(h.sessionManager.getSessionFile()!)).toBe(false);
+				expect(lockfile.checkSync(root, { realpath: false })).toBe(true);
+				return fauxAssistantMessage("Completion consumed");
+			},
+		]);
+		job.finish();
+		await until(() => notices(h).length === 1 && !lockfile.checkSync(root, { realpath: false }));
+		await h.session.waitForIdle();
+		expect(vi.getTimerCount()).toBe(0);
+		expect(statuses).toEqual(["background: 1 running", undefined]);
+	});
+
+	it.each(["recovery timer", "SDK poll"])("delivers an external job via %s when fs.watch fails", async (trigger) => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-unwatched-")));
+		roots.push(directory);
+		const owner = SessionManager.create(directory, join(directory, "sessions"));
+		const root = backgroundCommandDirectory(owner);
+		const nativeWatch = fs.watch;
+		const rejectedWatch = vi.fn();
+		let watchesUnavailable = true;
+		const watch = vi.spyOn(fs, "watch").mockImplementation((path, listener) => {
+			if (
+				watchesUnavailable &&
+				typeof path === "string" &&
+				(path === directory || path.startsWith(`${directory}${sep}`))
+			) {
+				rejectedWatch(path);
+				throw Object.assign(new Error("watch limit reached"), { code: "ENOSPC" });
+			}
+			return nativeWatch(path, listener);
+		});
+		syncBuiltinESMExports();
+		try {
+			const h = await harness(owner);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(rejectedWatch).toHaveBeenCalled();
+			expect(existsSync(root)).toBe(false);
+
+			const command = "printf external";
+			const job = await startBackgroundCommand(root, command, { command, cwd: directory, env: getShellEnv() });
+			await until(() => backgroundCommandFinished(readBackgroundCommand(root, job.id)));
+			h.setResponses([fauxAssistantMessage("External job consumed")]);
+			rejectedWatch.mockClear();
+			if (trigger === "recovery timer") {
+				await vi.advanceTimersByTimeAsync(5000);
+			} else {
+				expect(await listWork(h)).toEqual([{ id: job.id, description: command }]);
+			}
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(rejectedWatch).toHaveBeenCalledWith(root);
+			await until(() => notices(h).length === 1 && !lockfile.checkSync(root, { realpath: false }));
+			await h.session.waitForIdle();
+			expect(notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
+			expect(await listWork(h)).toEqual([]);
+
+			watchesUnavailable = false;
+			await vi.advanceTimersByTimeAsync(5000);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			watch.mockRestore();
+			syncBuiltinESMExports();
+		}
+	});
+
+	it.skipIf(process.platform === "win32")("recovers a killed worker that never wrote final state", async () => {
+		const h = await harness();
+		const root = backgroundCommandDirectory(h.sessionManager);
+		const pidFile = join(h.tempDir, "shell-pid");
+		const command = `printf '%s' "$$" > ${quote(pidFile)}; exec sleep 600`;
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+		const job = await startBackgroundCommand(root, command, { command, cwd: h.tempDir, env: getShellEnv() });
+		await until(() => existsSync(pidFile) && lockfile.checkSync(root, { realpath: false }));
+		const shellPid = Number(readFileSync(pidFile, "utf8"));
+		try {
+			const state = join(backgroundCommandControlDirectory(join(root, job.id)), "state.json");
+			const before = readFileSync(state, "utf8");
+			h.setResponses([fauxAssistantMessage("Worker loss consumed")]);
+			process.kill(job.pid!, "SIGKILL");
+			await until(() => readBackgroundCommand(root, job.id).status === "unknown");
+			expect(notices(h)).toHaveLength(0);
+			expect(readFileSync(state, "utf8")).toBe(before);
+			await vi.advanceTimersByTimeAsync(5000);
+			await until(() => notices(h).length === 1 && h.session.isIdle);
+			expect(notices(h)).toMatchObject([{ details: { jobs: [{ id: job.id, status: "unknown" }] } }]);
+		} finally {
+			process.kill(shellPid, "SIGKILL");
+		}
+	});
+
+	it("prunes only old, completed, acknowledged logs and preserves the journal and metadata", async () => {
+		const h = await harness();
+		const root = backgroundCommandDirectory(h.sessionManager);
+		const old = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
+		const acknowledged = seedRunningJob(h);
+		const unacknowledged = seedRunningJob(h);
+		const recent = seedRunningJob(h);
+		const active = seedRunningJob(h);
+		for (const job of [acknowledged, unacknowledged, recent, active]) utimesSync(job.logFile, old, old);
+		acknowledged.finish(old.toISOString());
+		unacknowledged.finish(old.toISOString());
+		recent.finish(new Date().toISOString());
+		h.sessionManager.appendMessage({ role: "user", content: "Saved session", timestamp: Date.now() });
+		h.sessionManager.appendCustomMessageEntry(BACKGROUND_COMMAND_NOTICE, "Previously acknowledged", true, {
+			jobIds: [acknowledged.id, recent.id],
+		});
+		const journal = h.sessionManager.getSessionFile()!;
+		const saved = readFileSync(journal, "utf8");
+		// Holding the lease elsewhere leaves the unacknowledged job unacknowledged through pruning.
+		const release = lockfile.lockSync(root, { realpath: false });
+		try {
+			await until(() => !existsSync(acknowledged.logFile));
+			expect(readFileSync(journal, "utf8")).toBe(saved);
+			expect(readBackgroundCommand(root, acknowledged.id)).toMatchObject({
+				status: "failed",
+				finishedAt: old.toISOString(),
+			});
+			for (const job of [unacknowledged, recent, active]) {
+				expect(readFileSync(job.logFile, "utf8")).toBe("background result\n");
+			}
+		} finally {
+			active.finish();
+			release();
+		}
 	});
 
 	it("delivers without errors or duplicates when the journal exceeds Node's string limit", async () => {
@@ -290,24 +454,30 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(other.faux.state.callCount).toBe(0);
 		expect(notices(other)).toHaveLength(2);
 	});
-	it("stops delivery without crashing when another process takes over its lease, then resumes", async () => {
-		// The monitor polls every second, and the lease owner looks at its lock only when it refreshes
-		// it: every 5 seconds, half of proper-lockfile's default 10-second stale threshold. A fake clock
-		// runs both timers at once.
+	it("stops delivery but still blocks sleep after lease takeover, then resumes", async () => {
+		// The lease owner looks at its lock only when it refreshes it: every 5 seconds, half of
+		// proper-lockfile's default 10-second stale threshold.
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 		const h = await harness();
 		const root = backgroundCommandDirectory(h.sessionManager);
 		const job = seedRunningJob(h);
-		await vi.advanceTimersByTimeAsync(1000);
-		expect(lockfile.checkSync(root, { realpath: false })).toBe(true);
+		await until(() => lockfile.checkSync(root, { realpath: false }));
 		// Another process sharing the session replaces the lease, as when this owner stalls past the
 		// stale threshold: the lock then carries a modification time this owner did not write.
 		const lock = `${root}.lock`;
 		const replaced = new Date(statSync(lock).mtime.getTime() + 1);
 		utimesSync(lock, replaced, replaced);
 		await vi.advanceTimersByTimeAsync(5000);
+		await until(() => vi.getTimerCount() === 0);
 		vi.useRealTimers();
-		job.finish();
+		const hold = await h.session.acquireWorkingSession();
+		try {
+			expect(hold.blockers).toContain(`Background command ${job.id} is running`);
+			expect(hold.sleepReady).toBe(false);
+		} finally {
+			job.finish();
+			await hold.release();
+		}
 		h.setResponses([fauxAssistantMessage("Continued")]);
 		await h.session.prompt("Continue while the other process owns delivery");
 		expect(notices(h)).toHaveLength(0);
@@ -379,7 +549,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			const root = backgroundCommandDirectory(h.sessionManager);
 			const job = seedRunningJob(h);
 			let releaseLease: (() => void) | undefined = lockfile.lockSync(root, { realpath: false });
-			// The monitor publishes its status once it has read the journal and listed the job records.
+			// The first running job updates the footer once.
 			let passes = 0;
 			h.session.extensionRunner.setUIContext(
 				createTestUiContext({
@@ -399,7 +569,6 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 					// read needs file I/O, which cannot complete before this callback at any journal size.
 					boundaryAtAbort = {
 						leaseHeld: lockfile.checkSync(root, { realpath: false }),
-						passes,
 						active: h.session.isStreaming,
 						lowLevelActive: h.session.agent.signal !== undefined,
 						agentEnds: h.eventsOfType("agent_end").length,
@@ -442,7 +611,6 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			await aborted;
 			expect(boundaryAtAbort).toEqual({
 				leaseHeld: true,
-				passes: 0,
 				active: true,
 				lowLevelActive: boundary === "turn_end",
 				agentEnds: initialAgentEnds + (boundary === "agent_before_settle" ? 1 : 0),
