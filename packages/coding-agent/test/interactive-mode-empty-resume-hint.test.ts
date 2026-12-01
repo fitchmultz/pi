@@ -14,9 +14,6 @@ import { claudeSonnet45 } from "./fixtures/models.ts";
 const maybeShowEmptySessionResumeHint = Reflect.get(InteractiveMode.prototype, "maybeShowEmptySessionResumeHint") as (
 	this: Record<string, unknown>,
 ) => Promise<void>;
-const cancelEmptySessionResumeHint = Reflect.get(InteractiveMode.prototype, "cancelEmptySessionResumeHint") as (
-	this: Record<string, unknown>,
-) => void;
 const handleStartupSubmit = Reflect.get(InteractiveMode.prototype, "handleStartupSubmit") as (
 	this: Record<string, unknown>,
 	text: string,
@@ -241,7 +238,6 @@ describe("InteractiveMode empty-session /resume hint", () => {
 				ui: { requestRender },
 				editor: { setText: vi.fn(), getText: () => "typed input" },
 				showStatus: vi.fn(),
-				cancelEmptySessionResumeHint,
 			};
 
 			const pendingHint = maybeShowEmptySessionResumeHint.call(context);
@@ -307,9 +303,9 @@ describe("InteractiveMode empty-session /resume hint", () => {
 
 			for (const trigger of triggers) {
 				const controller = new AbortController();
+				// Deliberately omit cancelEmptySessionResumeHint on the partial mock to match existing test harnesses
 				const ctx: Record<string, unknown> = {
 					emptySessionResumeHintController: controller,
-					cancelEmptySessionResumeHint,
 					isInitialized: true,
 					chatContainer: new Container(),
 					pendingTools: new Map(),

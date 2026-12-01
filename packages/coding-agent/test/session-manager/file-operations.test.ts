@@ -830,6 +830,8 @@ describe("SessionManager metadata index (.session-index.json) and listSummaries"
 
 		const cold = await SessionManager.listSummaries(projectA, tempDir);
 		expect(cold).toHaveLength(1);
+		expect(cold[0]!.isSummary).toBe(true);
+		expect(cold[0]!.allMessagesText).toBe("");
 		expect(Array.from(cold[0]!.firstMessage)).toHaveLength(512);
 		expect(cold[0]!.firstMessage).not.toContain("tail-beyond-512");
 		expect(cold[0]!.modified.getTime()).toBe(2000);
@@ -1047,5 +1049,50 @@ describe("SessionManager metadata index (.session-index.json) and listSummaries"
 			firstMessage: "hello from B",
 			messageCount: 2,
 		});
+	});
+
+	it("does not double-count messages appended while a cold summary scan is running", async () => {
+		const targetSession = SessionManager.create(projectA, tempDir, { id: "target-live" });
+		targetSession.appendMessage({
+			role: "user",
+			content: `initial large prompt ${"x".repeat(1024 * 1024 + 4096)}`,
+			timestamp: 1000,
+		});
+		const targetFile = targetSession.getSessionFile()!;
+
+		for (let i = 0; i < 12; i++) {
+			const filler = SessionManager.create(projectA, tempDir, { id: `filler-${String(i).padStart(2, "0")}` });
+			filler.appendMessage({ role: "user", content: `filler ${i}`, timestamp: 2000 + i });
+		}
+
+		let appendedDuringScan = false;
+		await listAllSessionSummaries(tempDir, {
+			onProgress: () => {
+				if (!appendedDuringScan) {
+					appendedDuringScan = true;
+					targetSession.appendMessage({
+						role: "user",
+						content: "concurrently appended during cold scan",
+						timestamp: 9000,
+					});
+				}
+			},
+		});
+		expect(appendedDuringScan).toBe(true);
+
+		// Subsequent summary listings must observe the exact message count (2), never an inflated count (3).
+		const secondPass = await SessionManager.listSummaries(projectA, tempDir);
+		const targetSummary = secondPass.find((s) => s.path === targetFile);
+		expect(targetSummary).toBeDefined();
+		expect(targetSummary!.messageCount).toBe(2);
+
+		// Appending one more message afterward must increment messageCount to 3 via incremental tail scan.
+		targetSession.appendMessage({
+			role: "user",
+			content: "third message after scan settled",
+			timestamp: 10_000,
+		});
+		const thirdPass = await SessionManager.listSummaries(projectA, tempDir);
+		expect(thirdPass.find((s) => s.path === targetFile)!.messageCount).toBe(3);
 	});
 });

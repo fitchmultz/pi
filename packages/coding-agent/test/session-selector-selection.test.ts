@@ -93,13 +93,14 @@ describe("session selector search selection", () => {
 		const summaryMatch: SessionInfo = {
 			path: "/tmp/summary-match.jsonl",
 			id: "summary-match",
-			cwd: "/workspace/alpha",
-			name: "Alpha Architecture",
+			cwd: "/workspace/project",
+			name: "First Prompt Match",
 			created: new Date(0),
 			modified: new Date(9000),
 			messageCount: 4,
 			firstMessage: "design alpha service",
-			allMessagesText: "design alpha service",
+			allMessagesText: "",
+			isSummary: true,
 		};
 		const deepOnlySummary: SessionInfo = {
 			path: "/tmp/deep-only.jsonl",
@@ -110,7 +111,8 @@ describe("session selector search selection", () => {
 			modified: new Date(8000),
 			messageCount: 10,
 			firstMessage: "initial setup",
-			allMessagesText: "initial setup",
+			allMessagesText: "",
+			isSummary: true,
 		};
 		const unrelatedSummary: SessionInfo = {
 			path: "/tmp/unrelated.jsonl",
@@ -121,7 +123,8 @@ describe("session selector search selection", () => {
 			modified: new Date(7000),
 			messageCount: 2,
 			firstMessage: "nothing here",
-			allMessagesText: "nothing here",
+			allMessagesText: "",
+			isSummary: true,
 		};
 
 		let fullTextProgress: SessionListProgress | undefined;
@@ -160,7 +163,7 @@ describe("session selector search selection", () => {
 		// Typing a non-empty query triggers full-text hydration lazily exactly once.
 		expect(currentFullTextLoader).toHaveBeenCalledOnce();
 		expect(list.getSelectedSessionPath()).toBe("/tmp/summary-match.jsonl");
-		expect(selector.render(120).join("\n")).toContain("Alpha Architecture");
+		expect(selector.render(120).join("\n")).toContain("First Prompt Match");
 
 		// Partial progress arrives for unrelatedSummary first (does NOT include summaryMatch yet).
 		// Merging by path must preserve summaryMatch so it never flickers out while full text hydrates.
@@ -168,24 +171,27 @@ describe("session selector search selection", () => {
 			{
 				...unrelatedSummary,
 				allMessagesText: "nothing here still unrelated",
+				isSummary: false,
 			},
 		]);
 		expect(list.getSelectedSessionPath()).toBe("/tmp/summary-match.jsonl");
-		expect(selector.render(120).join("\n")).toContain("Alpha Architecture");
+		expect(selector.render(120).join("\n")).toContain("First Prompt Match");
 
 		// Partial progress arrives for deepOnlySummary with "alpha" deep in allMessagesText.
 		fullTextProgress?.(2, 3, [
 			{
 				...unrelatedSummary,
 				allMessagesText: "nothing here still unrelated",
+				isSummary: false,
 			},
 			{
 				...deepOnlySummary,
 				allMessagesText: "initial setup and later a deep discussion about alpha migration",
+				isSummary: false,
 			},
 		]);
 		const renderedDuringHydration = selector.render(120).join("\n");
-		expect(renderedDuringHydration).toContain("Alpha Architecture");
+		expect(renderedDuringHydration).toContain("First Prompt Match");
 		expect(renderedDuringHydration).toContain("Unrelated Title");
 
 		// Cancelling aborts the in-flight full-text loader cleanly.

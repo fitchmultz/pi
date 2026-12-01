@@ -67,21 +67,20 @@ function mergeSessionLists(
 			byPath.set(incoming.path, incoming);
 			continue;
 		}
-		const allMessagesText =
-			incoming.allMessagesText.length >= existing.allMessagesText.length
-				? incoming.allMessagesText
-				: existing.allMessagesText;
-		const firstMessage =
-			incoming.firstMessage !== "(no messages)" &&
-			(existing.firstMessage === "(no messages)" || incoming.firstMessage.length >= existing.firstMessage.length)
-				? incoming.firstMessage
-				: existing.firstMessage;
+		if (incoming.isSummary && !existing.isSummary) {
+			byPath.set(incoming.path, {
+				...incoming,
+				name: incoming.name ?? existing.name,
+				firstMessage: existing.firstMessage,
+				allMessagesText: existing.allMessagesText,
+				isSummary: false,
+			});
+			continue;
+		}
 		byPath.set(incoming.path, {
 			...existing,
 			...incoming,
 			name: incoming.name ?? existing.name,
-			firstMessage,
-			allMessagesText,
 		});
 	}
 	return sortSessionInfos(Array.from(byPath.values()));

@@ -903,11 +903,11 @@ export class InteractiveMode {
 			);
 		}
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
-			this.cancelEmptySessionResumeHint();
+			InteractiveMode.cancelEmptySessionResumeHint(this);
 			this.resetExtensionUI();
 		});
 		this.runtimeHost.setRebindSession(async () => {
-			this.cancelEmptySessionResumeHint();
+			InteractiveMode.cancelEmptySessionResumeHint(this);
 			await this.rebindCurrentSession({ renderBeforeBind: true });
 			this.themeController.applyFromSettings();
 			this.showRuntimeDiagnostics(this.runtimeHost.takeUnreportedDiagnostics());
@@ -2533,7 +2533,7 @@ export class InteractiveMode {
 	}
 
 	private async rebindCurrentSession(options: { renderBeforeBind?: boolean } = {}): Promise<void> {
-		this.cancelEmptySessionResumeHint();
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		const session = this.session;
 
 		this.unsubscribe?.();
@@ -3648,7 +3648,7 @@ export class InteractiveMode {
 
 		this.defaultEditor.onChange = (text: string) => {
 			if (text.length > 0) {
-				this.cancelEmptySessionResumeHint();
+				InteractiveMode.cancelEmptySessionResumeHint(this);
 			}
 			const wasBashMode = this.isBashMode;
 			this.isBashMode = text.trimStart().startsWith("!");
@@ -3729,7 +3729,7 @@ export class InteractiveMode {
 	}
 
 	private handleStartupSubmit(text: string): void {
-		this.cancelEmptySessionResumeHint();
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		this.editor.setText(text);
 		this.showStatus("Startup is still in progress");
 	}
@@ -3746,7 +3746,7 @@ export class InteractiveMode {
 
 	private setupEditorSubmitHandler(): void {
 		const submit = this.asWorkingSessionActivity(async (text: string) => {
-			this.cancelEmptySessionResumeHint();
+			InteractiveMode.cancelEmptySessionResumeHint(this);
 			text = text.trim();
 			if (!text) return;
 
@@ -3993,7 +3993,7 @@ export class InteractiveMode {
 		// happens after its message_end reaches listeners. The reply's message_start or the run's end sees it.
 		if (event.type === "message_start" || event.type === "agent_settled") this.programResume?.reportIfNone();
 		if (event.type === "agent_start" || event.type === "message_start") {
-			this.cancelEmptySessionResumeHint();
+			InteractiveMode.cancelEmptySessionResumeHint(this);
 		}
 
 		switch (event.type) {
@@ -5235,7 +5235,7 @@ export class InteractiveMode {
 	private isShuttingDown = false;
 
 	private async shutdown(options?: { fromSignal?: boolean; fromExtension?: boolean }): Promise<void> {
-		this.cancelEmptySessionResumeHint();
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		const restarting = this.options?.managedRestart?.beginShutdown(
 			options?.fromSignal ? "signal" : options?.fromExtension ? "extension" : "user",
 		);
@@ -6313,14 +6313,13 @@ export class InteractiveMode {
 		}
 	}
 
-	private cancelEmptySessionResumeHint(): void {
-		this.emptySessionResumeHintController?.abort();
-		this.emptySessionResumeHintController = undefined;
+	private static cancelEmptySessionResumeHint(target: InteractiveMode): void {
+		target.emptySessionResumeHintController?.abort();
+		target.emptySessionResumeHintController = undefined;
 	}
 
 	private async maybeShowEmptySessionResumeHint(): Promise<void> {
-		this.emptySessionResumeHintController?.abort();
-		this.emptySessionResumeHintController = undefined;
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		if (this.options.initialMessage !== undefined || (this.options.initialMessages?.length ?? 0) > 0) {
 			return;
 		}
@@ -6790,7 +6789,7 @@ export class InteractiveMode {
 	}
 
 	private showSessionSelector(): void {
-		this.cancelEmptySessionResumeHint();
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		this.showSelector((done) => {
 			const selector = new SessionSelectorComponent(
 				(onProgress, signal) =>
@@ -6848,7 +6847,7 @@ export class InteractiveMode {
 		sessionPath: string,
 		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
-		this.cancelEmptySessionResumeHint();
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		this.clearStatusIndicator();
 		try {
 			const result = await this.runtimeHost.switchSession(sessionPath, {
@@ -8053,7 +8052,7 @@ export class InteractiveMode {
 	}
 
 	private async handleClearCommand(): Promise<void> {
-		this.cancelEmptySessionResumeHint();
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		this.clearStatusIndicator();
 		try {
 			const result = await this.runtimeHost.newSession();
@@ -8234,7 +8233,7 @@ export class InteractiveMode {
 	}
 
 	async stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): Promise<void> {
-		this.cancelEmptySessionResumeHint();
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		this.unsubscribeImageReady?.();
 		this.unsubscribeImageReady = undefined;
 		this.disposeActiveSelector();
