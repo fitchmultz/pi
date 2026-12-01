@@ -66,7 +66,7 @@ describe("toolExposure setting through the SDK", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-haiku-4-5"),
+			model: getModel("anthropic", "claude-haiku-5-5"),
 			settingsManager,
 			sessionManager: SessionManager.inMemory(tempDir),
 			resourceLoader,
@@ -256,7 +256,7 @@ describe("toolExposure setting through the SDK", () => {
 			const { session } = await createAgentSessionFromServices({
 				services,
 				sessionManager: SessionManager.inMemory(tempDir),
-				model: getModel("anthropic", "claude-haiku-4-5"),
+				model: getModel("anthropic", "claude-haiku-5-5"),
 			});
 			sessions.push(session);
 			return session;

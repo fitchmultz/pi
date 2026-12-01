@@ -15,7 +15,7 @@ import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 
-const anthropicModel = getModel("anthropic", "claude-haiku-4-5");
+const anthropicModel = getModel("anthropic", "claude-haiku-5-5");
 
 function nativeAnthropicProvider(baseUrl: string): Provider {
 	const model = { ...anthropicModel, baseUrl };

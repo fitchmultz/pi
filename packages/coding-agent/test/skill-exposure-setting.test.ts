@@ -68,7 +68,7 @@ describe("skillExposure setting", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-haiku-4-5"),
+			model: getModel("anthropic", "claude-haiku-5-5"),
 			settingsManager,
 			sessionManager: SessionManager.inMemory(tempDir),
 			resourceLoader,
@@ -202,7 +202,7 @@ describe("skillExposure setting", () => {
 			const { session: initial } = await createAgentSessionFromServices({
 				services,
 				sessionManager: SessionManager.inMemory(tempDir),
-				model: getModel("anthropic", "claude-haiku-4-5"),
+				model: getModel("anthropic", "claude-haiku-5-5"),
 			});
 			sessions.push(initial);
 
