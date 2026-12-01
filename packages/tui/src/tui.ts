@@ -1005,7 +1005,7 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	/** Hide the cursor while running. After stop(), the shell owns the cursor and it must stay visible. */
-	private hideTerminalCursor(): void {
+	protected hideTerminalCursor(): void {
 		if (!this.stopped) this.terminal.hideCursor();
 	}
 
@@ -1099,7 +1099,7 @@ export abstract class TuiBase extends Container implements TUI {
 			() => this.requestRender(),
 		);
 		this.afterTerminalStart();
-		this.terminal.hideCursor();
+		this.hideTerminalCursor();
 		if (this.terminalColorSchemeNotificationsEnabled) {
 			this.terminal.write("\x1b[?2031h");
 		}

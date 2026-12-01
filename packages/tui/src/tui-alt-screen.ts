@@ -327,6 +327,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private lastDocument: string[] = [];
 	private previousScreenWidth = 0;
 	private previousScreenHeight = 0;
+	private previousCursor?: { position: { row: number; col: number } | null; visible: boolean };
 	private layoutRoot: Component | undefined;
 	private currentLayout: LayoutFrame | undefined;
 	private readonly implicitDocument: ChildLayoutComponent;
@@ -748,7 +749,13 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.selectionScreen = [];
 		this.previousScreenWidth = 0;
 		this.previousScreenHeight = 0;
+		this.previousCursor = undefined;
 		this.currentLayout = undefined;
+	}
+
+	protected override hideTerminalCursor(): void {
+		super.hideTerminalCursor();
+		this.previousCursor = undefined;
 	}
 
 	/**
@@ -2131,6 +2138,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 
 		const cursorPos = this.extractCursorPosition(screen, height);
+		if (cursorPos) cursorPos.col = Math.min(width, cursorPos.col);
 		this.selectionScreen = [...screen];
 		screen = this.applyLineResets(screen).map((line) => {
 			if (isImageLine(line) || visibleWidth(line) <= width) return line;
@@ -2193,7 +2201,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				? this.prepareKittyScreen(screen)
 				: { lines: screen, commands: "" };
 
-		let buffer = BEGIN_SYNCHRONIZED_OUTPUT;
+		let buffer = "";
 		if (fullRedraw) {
 			this.fullRedrawCount += 1;
 			if (this.imageProtocol === "kitty" && hadUploadedKittyImages && !this.kittyPlaceholders) {
@@ -2253,14 +2261,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			}
 		}
 
-		if (cursorPos) {
-			buffer += `\x1b[${cursorPos.row + 1};${Math.min(width, cursorPos.col) + 1}H`;
-			buffer += this.getShowHardwareCursor() ? "\x1b[?25h" : "\x1b[?25l";
-		} else {
-			buffer += "\x1b[?25l";
+		const cursorVisible = cursorPos !== null && this.getShowHardwareCursor();
+		const previousCursor = this.previousCursor;
+		if (
+			buffer ||
+			previousCursor?.visible !== cursorVisible ||
+			previousCursor.position?.row !== cursorPos?.row ||
+			previousCursor.position?.col !== cursorPos?.col
+		) {
+			if (cursorPos) buffer += `\x1b[${cursorPos.row + 1};${cursorPos.col + 1}H`;
+			buffer += cursorVisible ? "\x1b[?25h" : "\x1b[?25l";
+			this.terminal.write(`${BEGIN_SYNCHRONIZED_OUTPUT}${buffer}${END_SYNCHRONIZED_OUTPUT}`);
+			this.previousCursor = { position: cursorPos, visible: cursorVisible };
 		}
-		buffer += END_SYNCHRONIZED_OUTPUT;
-		this.terminal.write(buffer);
 
 		this.previousScreen = screen;
 		this.previousScreenWidth = width;

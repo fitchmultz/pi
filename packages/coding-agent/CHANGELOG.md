@@ -97,6 +97,8 @@
 - Downscale oversized Kitty images in the display worker before uploading them or writing the PocketMux `.kimg` cache. Model inputs and session journals keep their original image bytes.
 - OpenCode Zen defaults to Kimi K3.1 Pro because Zen no longer offers Kimi K2.7 Code.
 - Background commands use filesystem events for cancellation and completion, with polling as a fallback if a watch is unavailable. Idle sessions release their delivery lease when no work remains. Pi removes old raw logs from acknowledged jobs after 14 days while keeping job records and session journals.
+- Streaming assistant messages apply the latest visual update once per frame, and unchanged extension statuses no longer request a redraw.
+- Managed restarts no longer print the fullscreen transcript to shell scrollback before reopening it. Normal quits still follow `fullscreenExitOutput`.
 
 ### Fixed
 
@@ -213,6 +215,7 @@
 - In fullscreen, scroll anywhere inside a selector to move its highlight. Click or tap a row to choose it, including wrapped rows. This also works in settings submenus and the bundled MCP and llama.cpp menus.
 - `background_command` now directs `status` and `cancel` callers to list the current session's jobs when the requested ID is not found. Errors for damaged or unreadable records are unchanged.
 - Resuming image-heavy sessions uses less memory. Pi reads historical images from the journal when needed and releases startup history after switching sessions. Working-session backups still contain the full history.
+- The Git branch footer now tracks reftable branch switches in linked worktrees and no longer polls `tables.list`.
 
 ### Removed
 

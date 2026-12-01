@@ -1,5 +1,5 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { TuiMouseEvent } from "@earendil-works/pi-tui";
+import { Container, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { AssistantMessageComponent } from "../src/modes/interactive/components/assistant-message.ts";
 import { UserMessageComponent } from "../src/modes/interactive/components/user-message.ts";
@@ -36,6 +36,23 @@ function createAssistantMessage(
 
 describe("AssistantMessageComponent", () => {
 	afterEach(() => vi.restoreAllMocks());
+
+	test.each(["render", "isEmpty"])("applies only the latest streaming update when consumed by %s", (consumer) => {
+		initTheme("dark");
+		const component = new AssistantMessageComponent();
+		const content = component.children[0];
+		if (!(content instanceof Container)) throw new Error("Missing assistant content container");
+		const rebuild = vi.spyOn(content, "clear");
+
+		expect(component.isEmpty()).toBe(true);
+		component.updateContent(createAssistantMessage([{ type: "text", text: "partial" }]), true);
+		component.updateContent(createAssistantMessage([{ type: "text", text: "latest text" }]), true);
+		expect(rebuild).not.toHaveBeenCalled();
+
+		if (consumer === "isEmpty") expect(component.isEmpty()).toBe(false);
+		expect(stripAnsi(component.render(80).join("\n"))).toContain("latest text");
+		expect(rebuild).toHaveBeenCalledOnce();
+	});
 
 	test("reuses its Markdown across streaming and its end, and renders like a new component after a theme change", () => {
 		initTheme("dark");

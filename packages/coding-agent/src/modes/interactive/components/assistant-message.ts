@@ -44,6 +44,7 @@ export class AssistantMessageComponent extends Container {
 	private markdownTransformers: readonly MarkdownTransformer[];
 	private createMarkdownDecorators: MarkdownOptions["decorators"];
 	private lastMessage?: AssistantMessage;
+	private contentPending = false;
 	private hasToolCalls = false;
 	private isStreaming = false;
 	private messageId?: string;
@@ -134,11 +135,13 @@ export class AssistantMessageComponent extends Container {
 	}
 
 	isEmpty(): boolean {
+		this.applyPendingContent();
 		// Spacers precede visible blocks only, so an empty container means nothing is displayed.
 		return this.contentContainer.children.length === 0 && !this.imagesContainer.hasImages();
 	}
 
 	override render(width: number): readonly string[] {
+		this.applyPendingContent();
 		const lines = super.render(width);
 		if (this.hasToolCalls || lines.length === 0) {
 			return lines;
@@ -165,6 +168,16 @@ export class AssistantMessageComponent extends Container {
 	updateContent(message: AssistantMessage, isStreaming = this.isStreaming): void {
 		this.lastMessage = message;
 		this.isStreaming = isStreaming;
+		// Streaming deltas share the next render; final messages still initialize their images immediately.
+		this.contentPending = true;
+		if (!isStreaming) this.applyPendingContent();
+	}
+
+	private applyPendingContent(): void {
+		const message = this.lastMessage;
+		if (!this.contentPending || !message) return;
+		this.contentPending = false;
+		const isStreaming = this.isStreaming;
 
 		// Clear content container
 		this.contentContainer.clear();

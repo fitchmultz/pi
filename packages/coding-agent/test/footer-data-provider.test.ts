@@ -98,9 +98,9 @@ function createReftableWorktree(tempDir: string): WorktreeFixture {
 }
 
 function emitReftableChange(provider: FooterDataProvider): void {
-	const { reftableWatcher } = provider as unknown as { reftableWatcher: FSWatcher | null };
-	expect(reftableWatcher).not.toBeNull();
-	reftableWatcher?.emit("change", "change", "tables.list");
+	const { reftableWatchers } = provider as unknown as { reftableWatchers: FSWatcher[] };
+	expect(reftableWatchers).toHaveLength(1);
+	reftableWatchers[0].emit("change", "change", "tables.list");
 }
 
 async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {

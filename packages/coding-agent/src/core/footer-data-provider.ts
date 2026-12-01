@@ -106,9 +106,7 @@ export class FooterDataProvider {
 	private headWatcher: FSWatcher | null = null;
 	private headWatchFilePath: string | null = null;
 	private headWatchFileListener: ((current: Stats, previous: Stats) => void) | null = null;
-	private reftableWatcher: FSWatcher | null = null;
-	private reftableTablesListWatcher: FSWatcher | null = null;
-	private reftableTablesListPath: string | null = null;
+	private reftableWatchers: FSWatcher[] = [];
 	private branchChangeCallbacks = new Set<() => void>();
 	private availableProviderCount = 0;
 	private refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -142,13 +140,15 @@ export class FooterDataProvider {
 		return () => this.branchChangeCallbacks.delete(callback);
 	}
 
-	/** Internal: set extension status */
-	setExtensionStatus(key: string, text: string | undefined): void {
+	/** Internal: set extension status and return whether it changed */
+	setExtensionStatus(key: string, text: string | undefined): boolean {
+		if (this.extensionStatuses.get(key) === text) return false;
 		if (text === undefined) {
 			this.extensionStatuses.delete(key);
 		} else {
 			this.extensionStatuses.set(key, text);
 		}
+		return true;
 	}
 
 	/** Internal: clear extension statuses */
@@ -276,14 +276,8 @@ export class FooterDataProvider {
 			this.headWatchFilePath = null;
 			this.headWatchFileListener = null;
 		}
-		closeWatcher(this.reftableWatcher);
-		this.reftableWatcher = null;
-		closeWatcher(this.reftableTablesListWatcher);
-		this.reftableTablesListWatcher = null;
-		if (this.reftableTablesListPath) {
-			unwatchFile(this.reftableTablesListPath);
-			this.reftableTablesListPath = null;
-		}
+		for (const watcher of this.reftableWatchers) closeWatcher(watcher);
+		this.reftableWatchers.length = 0;
 		if (this.gitWatcherRetryTimer) {
 			clearTimeout(this.gitWatcherRetryTimer);
 			this.gitWatcherRetryTimer = null;
@@ -310,13 +304,15 @@ export class FooterDataProvider {
 		this.clearGitWatchers();
 		if (!this.gitPaths) return;
 
+		const gitDir = dirname(this.gitPaths.headPath);
+		const commonGitDir = this.gitPaths.commonGitDir;
 		const pollGitHead = shouldPollGitHead(this.gitPaths.repoDir);
 
 		// Watch the directory containing HEAD, not HEAD itself.
 		// Git uses atomic writes (write temp, rename over HEAD), which changes the inode.
 		// fs.watch on a file stops working after the inode changes.
 		this.headWatcher = watchWithErrorHandler(
-			dirname(this.gitPaths.headPath),
+			gitDir,
 			(_eventType, filename) => {
 				if (!filename || filename === "HEAD") {
 					this.scheduleRefresh();
@@ -341,44 +337,18 @@ export class FooterDataProvider {
 			return;
 		}
 
-		// In reftable repos, branch switches update files in the reftable directory
-		// instead of HEAD. Watch it separately so the footer picks up those changes.
-		const reftableDir = join(this.gitPaths.commonGitDir, "reftable");
-		if (existsSync(reftableDir)) {
-			this.reftableWatcher = watchWithErrorHandler(
+		// Git replaces tables.list atomically. Watch its directory, including the separate
+		// reftable stack that stores HEAD for a linked worktree.
+		for (const dir of gitDir === commonGitDir ? [gitDir] : [commonGitDir, gitDir]) {
+			const reftableDir = join(dir, "reftable");
+			if (!existsSync(reftableDir)) continue;
+			const watcher = watchWithErrorHandler(
 				reftableDir,
-				() => {
-					this.scheduleRefresh();
-				},
+				() => this.scheduleRefresh(),
 				() => this.handleGitWatcherError(),
 			);
-			if (!this.reftableWatcher) {
-				return;
-			}
-
-			const tablesListPath = join(reftableDir, "tables.list");
-			if (existsSync(tablesListPath)) {
-				this.reftableTablesListPath = tablesListPath;
-				this.reftableTablesListWatcher = watchWithErrorHandler(
-					tablesListPath,
-					() => {
-						this.scheduleRefresh();
-					},
-					() => this.handleGitWatcherError(),
-				);
-				if (!this.reftableTablesListWatcher) {
-					return;
-				}
-				watchFile(tablesListPath, { interval: 250 }, (current, previous) => {
-					if (
-						current.mtimeMs !== previous.mtimeMs ||
-						current.ctimeMs !== previous.ctimeMs ||
-						current.size !== previous.size
-					) {
-						this.scheduleRefresh();
-					}
-				});
-			}
+			if (!watcher) return;
+			this.reftableWatchers.push(watcher);
 		}
 
 		// Catch changes missed while native watchers and polling baselines are starting.
