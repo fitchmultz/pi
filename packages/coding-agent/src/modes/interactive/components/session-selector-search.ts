@@ -39,15 +39,25 @@ interface LowercaseCache {
 }
 
 /**
- * Lowercased message text per session. allMessagesText holds every user/assistant message and
- * can be megabytes, so lowercase it once instead of on every keystroke.
+ * Lowercased searchable message text per session. Full-text sessions carry every user/assistant
+ * message in allMessagesText (which can be megabytes), while summary sessions (isSummary: true)
+ * carry a 512-code-point firstMessage preview until full text hydrates; cache the lowercased text
+ * once per source string instead of on every keystroke.
  */
 const messageTextCache = new WeakMap<SessionInfo, LowercaseCache>();
 
+function getSearchableMessageText(session: SessionInfo): string {
+	if (session.isSummary) {
+		return session.firstMessage !== "(no messages)" ? session.firstMessage : "";
+	}
+	return session.allMessagesText;
+}
+
 function getMessageText(session: SessionInfo): LowercaseCache {
+	const source = getSearchableMessageText(session);
 	let cached = messageTextCache.get(session);
-	if (!cached || cached.source !== session.allMessagesText) {
-		cached = { source: session.allMessagesText, lower: session.allMessagesText.toLowerCase() };
+	if (!cached || cached.source !== source) {
+		cached = { source, lower: source.toLowerCase() };
 		messageTextCache.set(session, cached);
 	}
 	return cached;
@@ -96,7 +106,8 @@ function matchPhraseToken(session: SessionInfo, phrase: string): number | undefi
 
 function matchRegex(session: SessionInfo, regex: RegExp): number | undefined {
 	if (session.name && regex.test(session.name)) return tierScore(TIER_NAME);
-	if (regex.test(session.id) || regex.test(session.allMessagesText) || regex.test(session.cwd)) {
+	const messageText = getSearchableMessageText(session);
+	if (regex.test(session.id) || regex.test(messageText) || regex.test(session.cwd)) {
 		return tierScore(TIER_TEXT);
 	}
 	return undefined;

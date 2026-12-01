@@ -26,12 +26,13 @@ import {
 	mkdirSync,
 	openSync,
 	readdirSync,
+	readFileSync,
 	readSync,
 	type Stats,
 	statSync,
 	writeFileSync,
 } from "fs";
-import { open, readdir, stat } from "fs/promises";
+import { type FileHandle, open, readdir, readFile, stat } from "fs/promises";
 import { basename, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
@@ -301,8 +302,12 @@ export interface SessionInfo {
 	created: Date;
 	modified: Date;
 	messageCount: number;
+	/** First user message text (truncated to a 512-code-point preview when `isSummary` is true), or "(no messages)". */
 	firstMessage: string;
+	/** Full concatenated user/assistant message text; empty string when `isSummary` is true. */
 	allMessagesText: string;
+	/** True when loaded from the summary index without full-text `allMessagesText` hydration. */
+	isSummary?: boolean;
 }
 
 export type ReadonlySessionManager = Pick<
@@ -905,6 +910,200 @@ const SESSION_WRITE_CHUNK_CHARS = 1024 * 1024;
 const SESSION_HEADER_READ_BUFFER_SIZE = 4096;
 /** Bound synchronous header discovery while allowing large cwd and custom metadata fields. */
 const MAX_SESSION_HEADER_SCAN_BYTES = 1024 * 1024;
+const SESSION_INDEX_FILENAME = ".session-index.json";
+const MAX_FIRST_MESSAGE_PREVIEW_CODE_POINTS = 512;
+
+interface SessionIndexStat {
+	ino: number;
+	size: number;
+	mtimeMs: number;
+	ctimeMs: number;
+}
+
+interface ValidSessionIndexEntry extends SessionIndexStat {
+	valid: true;
+	id: string;
+	cwd: string;
+	name?: string;
+	parentSessionPath?: string;
+	createdMs: number;
+	lastActivityTime?: number;
+	messageCount: number;
+	firstMessage: string;
+}
+
+interface InvalidSessionIndexEntry extends SessionIndexStat {
+	valid: false;
+}
+
+type SessionIndexEntry = ValidSessionIndexEntry | InvalidSessionIndexEntry;
+
+class SessionFileTruncatedError extends Error {
+	constructor() {
+		super("Session file was truncated during incremental read");
+		this.name = "SessionFileTruncatedError";
+	}
+}
+
+function truncateFirstMessagePreview(text: string): string {
+	if (text.length <= MAX_FIRST_MESSAGE_PREVIEW_CODE_POINTS) return text;
+	const bounded = text.slice(0, MAX_FIRST_MESSAGE_PREVIEW_CODE_POINTS * 2);
+	const codePoints = Array.from(bounded);
+	return codePoints.length > MAX_FIRST_MESSAGE_PREVIEW_CODE_POINTS
+		? codePoints.slice(0, MAX_FIRST_MESSAGE_PREVIEW_CODE_POINTS).join("")
+		: bounded;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value);
+}
+
+function indexStatMatches(cached: SessionIndexStat, stats: Stats): boolean {
+	return (
+		cached.ino === stats.ino &&
+		cached.size === stats.size &&
+		cached.mtimeMs === stats.mtimeMs &&
+		cached.ctimeMs === stats.ctimeMs
+	);
+}
+
+function parseSessionIndexEntry(value: unknown): SessionIndexEntry | null {
+	if (!value || typeof value !== "object") return null;
+	const candidate = value as Record<string, unknown>;
+	if (
+		!isFiniteNumber(candidate.ino) ||
+		!isFiniteNumber(candidate.size) ||
+		candidate.size < 0 ||
+		!isFiniteNumber(candidate.mtimeMs) ||
+		!isFiniteNumber(candidate.ctimeMs)
+	) {
+		return null;
+	}
+	if (candidate.valid === false) {
+		return {
+			valid: false,
+			ino: candidate.ino,
+			size: candidate.size,
+			mtimeMs: candidate.mtimeMs,
+			ctimeMs: candidate.ctimeMs,
+		};
+	}
+	if (
+		candidate.valid !== true ||
+		typeof candidate.id !== "string" ||
+		typeof candidate.cwd !== "string" ||
+		!isFiniteNumber(candidate.createdMs) ||
+		!isFiniteNumber(candidate.messageCount) ||
+		candidate.messageCount < 0 ||
+		typeof candidate.firstMessage !== "string"
+	) {
+		return null;
+	}
+	if (candidate.name !== undefined && typeof candidate.name !== "string") return null;
+	if (candidate.parentSessionPath !== undefined && typeof candidate.parentSessionPath !== "string") return null;
+	if (candidate.lastActivityTime !== undefined && !isFiniteNumber(candidate.lastActivityTime)) return null;
+	if ("allMessagesText" in candidate) return null;
+
+	return {
+		valid: true,
+		ino: candidate.ino,
+		size: candidate.size,
+		mtimeMs: candidate.mtimeMs,
+		ctimeMs: candidate.ctimeMs,
+		id: candidate.id,
+		cwd: candidate.cwd,
+		...(candidate.name !== undefined ? { name: candidate.name } : {}),
+		...(candidate.parentSessionPath !== undefined ? { parentSessionPath: candidate.parentSessionPath } : {}),
+		createdMs: candidate.createdMs,
+		...(candidate.lastActivityTime !== undefined ? { lastActivityTime: candidate.lastActivityTime } : {}),
+		messageCount: candidate.messageCount,
+		firstMessage: truncateFirstMessagePreview(candidate.firstMessage),
+	};
+}
+
+function parseSessionIndex(content: string): { entries: Record<string, SessionIndexEntry>; dirty: boolean } {
+	try {
+		const parsed: unknown = JSON.parse(content);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+			return { entries: {}, dirty: true };
+		}
+		const root = parsed as Record<string, unknown>;
+		const rawEntries =
+			root.entries && typeof root.entries === "object" && !Array.isArray(root.entries)
+				? (root.entries as Record<string, unknown>)
+				: root;
+		let dirty = rawEntries !== root;
+		const entries: Record<string, SessionIndexEntry> = {};
+		for (const [fileName, rawEntry] of Object.entries(rawEntries)) {
+			if (!fileName.endsWith(".jsonl")) {
+				dirty = true;
+				continue;
+			}
+			const entry = parseSessionIndexEntry(rawEntry);
+			if (!entry) {
+				dirty = true;
+				continue;
+			}
+			entries[fileName] = entry;
+		}
+		return { entries, dirty };
+	} catch {
+		return { entries: {}, dirty: true };
+	}
+}
+
+async function readSessionIndex(
+	dir: string,
+): Promise<{ entries: Record<string, SessionIndexEntry>; dirty: boolean; hadFile: boolean }> {
+	const indexPath = join(dir, SESSION_INDEX_FILENAME);
+	try {
+		const content = await readFile(indexPath, "utf8");
+		const parsed = parseSessionIndex(content);
+		return { ...parsed, hadFile: true };
+	} catch {
+		return { entries: {}, dirty: false, hadFile: false };
+	}
+}
+
+function readSessionIndexSync(dir: string): Record<string, SessionIndexEntry> {
+	const indexPath = join(dir, SESSION_INDEX_FILENAME);
+	try {
+		return parseSessionIndex(readFileSync(indexPath, "utf8")).entries;
+	} catch {
+		return {};
+	}
+}
+
+function writeSessionIndex(dir: string, entries: Record<string, SessionIndexEntry>): void {
+	try {
+		atomicWriteFileSync(join(dir, SESSION_INDEX_FILENAME), JSON.stringify(entries));
+	} catch {
+		// Index persistence is an optimization; listing still succeeds if the directory is read-only.
+	}
+}
+
+function sessionInfoFromIndexEntry(filePath: string, entry: ValidSessionIndexEntry): SessionInfo {
+	const created = new Date(entry.createdMs);
+	const modified =
+		typeof entry.lastActivityTime === "number" && entry.lastActivityTime > 0
+			? new Date(entry.lastActivityTime)
+			: !Number.isNaN(created.getTime())
+				? created
+				: new Date(entry.mtimeMs);
+	return {
+		path: filePath,
+		id: entry.id,
+		cwd: entry.cwd,
+		name: entry.name,
+		parentSessionPath: entry.parentSessionPath,
+		created,
+		modified,
+		messageCount: entry.messageCount,
+		firstMessage: entry.firstMessage || "(no messages)",
+		allMessagesText: "",
+		isSummary: true,
+	};
+}
 
 class SessionHeaderScanLimitError extends Error {
 	constructor(filePath: string) {
@@ -1099,32 +1298,89 @@ function getMessageActivityTime(entry: SessionMessageEntry): number | undefined 
 }
 
 /** Yield physical lines split on "\n", matching loadEntriesFromFile(). */
+async function* readSessionLinesFromHandle(
+	file: FileHandle,
+	startOffset = 0,
+	endOffset?: number,
+	signal?: AbortSignal,
+): AsyncGenerator<string> {
+	const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
+	const pending: Buffer[] = [];
+	let position = startOffset;
+	while (endOffset === undefined || position < endOffset) {
+		signal?.throwIfAborted();
+		const toRead = endOffset === undefined ? buffer.length : Math.min(buffer.length, endOffset - position);
+		if (toRead <= 0) break;
+		const { bytesRead } = await file.read(buffer, 0, toRead, position);
+		if (bytesRead === 0) {
+			if (endOffset !== undefined && position < endOffset) {
+				throw new SessionFileTruncatedError();
+			}
+			break;
+		}
+		position += bytesRead;
+		const chunk = buffer.subarray(0, bytesRead);
+		let lineStart = 0;
+		let newlineIndex = chunk.indexOf(10);
+		while (newlineIndex !== -1) {
+			const tail = chunk.subarray(lineStart, newlineIndex);
+			yield pending.length === 0
+				? tail.toString("utf8")
+				: Buffer.concat([...pending.splice(0), tail]).toString("utf8");
+			lineStart = newlineIndex + 1;
+			newlineIndex = chunk.indexOf(10, lineStart);
+		}
+		if (lineStart < chunk.length) pending.push(Buffer.from(chunk.subarray(lineStart)));
+	}
+	if (pending.length > 0) yield Buffer.concat(pending).toString("utf8");
+}
+
 async function* readSessionLines(filePath: string, signal?: AbortSignal): AsyncGenerator<string> {
 	const file = await open(filePath, "r");
 	try {
-		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
-		const pending: Buffer[] = [];
-		while (true) {
-			signal?.throwIfAborted();
-			const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
-			if (bytesRead === 0) break;
-			const chunk = buffer.subarray(0, bytesRead);
-			let lineStart = 0;
-			let newlineIndex = chunk.indexOf(10);
-			while (newlineIndex !== -1) {
-				const tail = chunk.subarray(lineStart, newlineIndex);
-				yield pending.length === 0
-					? tail.toString("utf8")
-					: Buffer.concat([...pending.splice(0), tail]).toString("utf8");
-				lineStart = newlineIndex + 1;
-				newlineIndex = chunk.indexOf(10, lineStart);
-			}
-			if (lineStart < chunk.length) pending.push(Buffer.from(chunk.subarray(lineStart)));
-		}
-		if (pending.length > 0) yield Buffer.concat(pending).toString("utf8");
+		yield* readSessionLinesFromHandle(file, 0, undefined, signal);
 	} finally {
 		await file.close();
 	}
+}
+
+async function readSessionHeaderFromHandle(
+	file: FileHandle,
+	maxBytes: number,
+	signal?: AbortSignal,
+): Promise<SessionHeader | null> {
+	const scanLimit = Math.min(maxBytes, MAX_SESSION_HEADER_SCAN_BYTES);
+	const buffer = Buffer.allocUnsafe(SESSION_HEADER_READ_BUFFER_SIZE);
+	const pending: Buffer[] = [];
+	let position = 0;
+
+	while (position < scanLimit) {
+		signal?.throwIfAborted();
+		const readLength = Math.min(buffer.length, scanLimit - position);
+		const { bytesRead } = await file.read(buffer, 0, readLength, position);
+		if (bytesRead === 0) break;
+		position += bytesRead;
+
+		const chunk = buffer.subarray(0, bytesRead);
+		let lineStart = 0;
+		let newlineIndex = chunk.indexOf(10);
+		while (newlineIndex !== -1) {
+			const tail = chunk.subarray(lineStart, newlineIndex);
+			const line =
+				pending.length === 0 ? tail.toString("utf8") : Buffer.concat([...pending.splice(0), tail]).toString("utf8");
+			const header = parseSessionHeaderCandidate(line);
+			if (header !== undefined) return header;
+			lineStart = newlineIndex + 1;
+			newlineIndex = chunk.indexOf(10, lineStart);
+		}
+		if (lineStart < chunk.length) pending.push(Buffer.from(chunk.subarray(lineStart)));
+	}
+
+	if (pending.length > 0 && position < MAX_SESSION_HEADER_SCAN_BYTES) {
+		const line = Buffer.concat(pending).toString("utf8");
+		return parseSessionHeaderCandidate(line) ?? null;
+	}
+	return null;
 }
 
 /** Header conditions a listed session must meet. Rejected transcripts are not parsed past their headers. */
@@ -1153,7 +1409,7 @@ async function buildSessionInfo(
 			if (!entry) continue;
 
 			if (!header) {
-				if (entry.type !== "session") return null;
+				if (entry.type !== "session" || typeof (entry as { id?: unknown }).id !== "string") return null;
 				header = entry;
 				if (
 					filter.resolvedCwd !== undefined &&
@@ -1220,6 +1476,316 @@ async function buildSessionInfo(
 		signal?.throwIfAborted();
 		return null;
 	}
+}
+
+interface SessionSummaryLoadResult {
+	info: SessionInfo | null;
+	indexEntry: SessionIndexEntry | undefined;
+	dirty: boolean;
+}
+
+function matchesHeaderFilter(cwd: string, id: string, filter: SessionHeaderFilter): boolean {
+	if (filter.resolvedCwd !== undefined && !sessionCwdMatches(cwd, filter.resolvedCwd)) {
+		return false;
+	}
+	if (filter.idPrefix !== undefined && !id.startsWith(filter.idPrefix)) {
+		return false;
+	}
+	return true;
+}
+
+async function tryIncrementalSessionSummary(
+	filePath: string,
+	cached: ValidSessionIndexEntry,
+	filter: SessionHeaderFilter,
+	signal?: AbortSignal,
+): Promise<SessionSummaryLoadResult | null> {
+	const file = await open(filePath, "r");
+	try {
+		signal?.throwIfAborted();
+		const readStats = await file.stat();
+		signal?.throwIfAborted();
+		if (readStats.ino !== cached.ino || readStats.size <= cached.size) {
+			return null;
+		}
+
+		const boundary = Buffer.allocUnsafe(1);
+		const boundaryRead = await file.read(boundary, 0, 1, cached.size - 1);
+		if (boundaryRead.bytesRead !== 1 || boundary[0] !== 10) {
+			return null;
+		}
+
+		const header = await readSessionHeaderFromHandle(file, cached.size, signal);
+		if (!header || header.id !== cached.id) {
+			return null;
+		}
+		const headerCwd = typeof header.cwd === "string" ? header.cwd : "";
+		if (headerCwd !== cached.cwd) {
+			return null;
+		}
+
+		if (!matchesHeaderFilter(cached.cwd, cached.id, filter)) {
+			return { info: null, indexEntry: cached, dirty: false };
+		}
+
+		let messageCount = cached.messageCount;
+		let lastActivityTime = cached.lastActivityTime;
+		let firstMessage = cached.firstMessage;
+		let name = cached.name;
+
+		for await (const line of readSessionLinesFromHandle(file, cached.size, readStats.size, signal)) {
+			const entry = parseSessionEntryLine(line);
+			if (!entry) continue;
+			if (entry.type === "session") {
+				return null;
+			}
+			if (entry.type === "session_info") {
+				name = entry.name?.trim() || undefined;
+			}
+			if (entry.type !== "message") continue;
+			messageCount++;
+
+			const activityTime = getMessageActivityTime(entry);
+			if (typeof activityTime === "number") {
+				lastActivityTime = Math.max(lastActivityTime ?? 0, activityTime);
+			}
+
+			if (!firstMessage) {
+				const message = entry.message;
+				if (isMessageWithContent(message) && message.role === "user") {
+					const textContent = extractTextContent(message);
+					if (textContent) {
+						firstMessage = truncateFirstMessagePreview(textContent);
+					}
+				}
+			}
+		}
+		signal?.throwIfAborted();
+		const postReadStats = await file.stat();
+		const stable = indexStatMatches(readStats, postReadStats);
+
+		const updated: ValidSessionIndexEntry = {
+			valid: true,
+			ino: readStats.ino,
+			size: readStats.size,
+			mtimeMs: readStats.mtimeMs,
+			ctimeMs: readStats.ctimeMs,
+			id: cached.id,
+			cwd: cached.cwd,
+			...(name !== undefined ? { name } : {}),
+			...(cached.parentSessionPath !== undefined ? { parentSessionPath: cached.parentSessionPath } : {}),
+			createdMs: cached.createdMs,
+			...(lastActivityTime !== undefined ? { lastActivityTime } : {}),
+			messageCount,
+			firstMessage,
+		};
+		return {
+			info: sessionInfoFromIndexEntry(filePath, updated),
+			indexEntry: stable ? updated : cached,
+			dirty: stable,
+		};
+	} catch (error) {
+		signal?.throwIfAborted();
+		if (error instanceof SessionFileTruncatedError) {
+			return null;
+		}
+		throw error;
+	} finally {
+		await file.close();
+	}
+}
+
+async function buildSessionSummary(
+	filePath: string,
+	cached: SessionIndexEntry | undefined,
+	signal?: AbortSignal,
+	fileStats?: Stats,
+	filter: SessionHeaderFilter = {},
+): Promise<SessionSummaryLoadResult> {
+	try {
+		signal?.throwIfAborted();
+		const stats = fileStats ?? (await stat(filePath));
+		signal?.throwIfAborted();
+
+		if (cached && indexStatMatches(cached, stats)) {
+			if (!cached.valid) {
+				return { info: null, indexEntry: cached, dirty: false };
+			}
+			if (!matchesHeaderFilter(cached.cwd, cached.id, filter)) {
+				return { info: null, indexEntry: cached, dirty: false };
+			}
+			return {
+				info: sessionInfoFromIndexEntry(filePath, cached),
+				indexEntry: cached,
+				dirty: false,
+			};
+		}
+
+		if (cached?.valid && cached.size > 0 && stats.ino === cached.ino && stats.size > cached.size) {
+			const incremental = await tryIncrementalSessionSummary(filePath, cached, filter, signal);
+			if (incremental) return incremental;
+		}
+
+		const file = await open(filePath, "r");
+		try {
+			const readStats = await file.stat();
+			signal?.throwIfAborted();
+
+			let header: SessionHeader | null = null;
+			let messageCount = 0;
+			let firstMessage = "";
+			let name: string | undefined;
+			let lastActivityTime: number | undefined;
+
+			for await (const line of readSessionLinesFromHandle(file, 0, readStats.size, signal)) {
+				const entry = parseSessionEntryLine(line);
+				if (!entry) continue;
+
+				if (!header) {
+					if (entry.type !== "session" || typeof (entry as { id?: unknown }).id !== "string") {
+						const postInvalidStats = await file.stat();
+						if (!indexStatMatches(readStats, postInvalidStats)) {
+							return { info: null, indexEntry: undefined, dirty: cached !== undefined };
+						}
+						const invalidEntry: InvalidSessionIndexEntry = {
+							valid: false,
+							ino: readStats.ino,
+							size: readStats.size,
+							mtimeMs: readStats.mtimeMs,
+							ctimeMs: readStats.ctimeMs,
+						};
+						return { info: null, indexEntry: invalidEntry, dirty: true };
+					}
+					header = entry;
+					const headerCwd = typeof header.cwd === "string" ? header.cwd : "";
+					if (!matchesHeaderFilter(headerCwd, header.id, filter)) {
+						return { info: null, indexEntry: undefined, dirty: cached !== undefined };
+					}
+					continue;
+				}
+
+				if (entry.type === "session_info") {
+					name = entry.name?.trim() || undefined;
+				}
+
+				if (entry.type !== "message") continue;
+				messageCount++;
+
+				const activityTime = getMessageActivityTime(entry);
+				if (typeof activityTime === "number") {
+					lastActivityTime = Math.max(lastActivityTime ?? 0, activityTime);
+				}
+
+				if (!firstMessage) {
+					const message = entry.message;
+					if (isMessageWithContent(message) && message.role === "user") {
+						const textContent = extractTextContent(message);
+						if (textContent) {
+							firstMessage = truncateFirstMessagePreview(textContent);
+						}
+					}
+				}
+			}
+			signal?.throwIfAborted();
+
+			const postReadStats = await file.stat();
+			const stable = indexStatMatches(readStats, postReadStats);
+
+			if (!header) {
+				if (!stable) {
+					return { info: null, indexEntry: undefined, dirty: cached !== undefined };
+				}
+				const invalidEntry: InvalidSessionIndexEntry = {
+					valid: false,
+					ino: readStats.ino,
+					size: readStats.size,
+					mtimeMs: readStats.mtimeMs,
+					ctimeMs: readStats.ctimeMs,
+				};
+				return { info: null, indexEntry: invalidEntry, dirty: true };
+			}
+
+			const cwd = typeof header.cwd === "string" ? header.cwd : "";
+			const headerTime = typeof header.timestamp === "string" ? new Date(header.timestamp).getTime() : NaN;
+			const createdMs = Number.isFinite(headerTime) ? headerTime : readStats.mtimeMs;
+			const validEntry: ValidSessionIndexEntry = {
+				valid: true,
+				ino: readStats.ino,
+				size: readStats.size,
+				mtimeMs: readStats.mtimeMs,
+				ctimeMs: readStats.ctimeMs,
+				id: header.id,
+				cwd,
+				...(name !== undefined ? { name } : {}),
+				...(header.parentSession !== undefined ? { parentSessionPath: header.parentSession } : {}),
+				createdMs,
+				...(lastActivityTime !== undefined ? { lastActivityTime } : {}),
+				messageCount,
+				firstMessage,
+			};
+			return {
+				info: sessionInfoFromIndexEntry(filePath, validEntry),
+				indexEntry: stable ? validEntry : undefined,
+				dirty: stable || cached !== undefined,
+			};
+		} finally {
+			await file.close();
+		}
+	} catch {
+		signal?.throwIfAborted();
+		return { info: null, indexEntry: undefined, dirty: cached !== undefined };
+	}
+}
+
+function buildSessionIndexEntryFromEntries(entries: FileEntry[], stats: Stats): ValidSessionIndexEntry | null {
+	const first = entries[0];
+	if (!first || first.type !== "session" || typeof (first as { id?: unknown }).id !== "string") return null;
+	const header = first;
+	let messageCount = 0;
+	let firstMessage = "";
+	let name: string | undefined;
+	let lastActivityTime: number | undefined;
+
+	for (let i = 1; i < entries.length; i++) {
+		const entry = entries[i]!;
+		if (entry.type === "session_info") {
+			name = entry.name?.trim() || undefined;
+		}
+		if (entry.type !== "message") continue;
+		messageCount++;
+		const activityTime = getMessageActivityTime(entry);
+		if (typeof activityTime === "number") {
+			lastActivityTime = Math.max(lastActivityTime ?? 0, activityTime);
+		}
+		if (!firstMessage) {
+			const message = entry.message;
+			if (isMessageWithContent(message) && message.role === "user") {
+				const textContent = extractTextContent(message);
+				if (textContent) {
+					firstMessage = truncateFirstMessagePreview(textContent);
+				}
+			}
+		}
+	}
+
+	const cwd = typeof header.cwd === "string" ? header.cwd : "";
+	const headerTime = typeof header.timestamp === "string" ? new Date(header.timestamp).getTime() : NaN;
+	const createdMs = Number.isFinite(headerTime) ? headerTime : stats.mtimeMs;
+	return {
+		valid: true,
+		ino: stats.ino,
+		size: stats.size,
+		mtimeMs: stats.mtimeMs,
+		ctimeMs: stats.ctimeMs,
+		id: header.id,
+		cwd,
+		...(name !== undefined ? { name } : {}),
+		...(header.parentSession !== undefined ? { parentSessionPath: header.parentSession } : {}),
+		createdMs,
+		...(lastActivityTime !== undefined ? { lastActivityTime } : {}),
+		messageCount,
+		firstMessage,
+	};
 }
 
 export type SessionListProgress = (
@@ -1318,6 +1884,65 @@ async function listSessionsFromDir(
 	}
 }
 
+async function listSessionSummariesFromDir(
+	dir: string,
+	onProgress?: SessionListProgress,
+	signal?: AbortSignal,
+	filter?: SessionHeaderFilter,
+): Promise<SessionInfo[]> {
+	signal?.throwIfAborted();
+	if (!existsSync(dir)) return [];
+
+	try {
+		const [dirEntries, loadedIndex] = await Promise.all([readdir(dir), readSessionIndex(dir)]);
+		const fileNames = dirEntries.filter((file) => file.endsWith(".jsonl")).sort((a, b) => b.localeCompare(a));
+		const currentFileSet = new Set(fileNames);
+		let dirty = loadedIndex.dirty;
+		for (const indexedFile of Object.keys(loadedIndex.entries)) {
+			if (!currentFileSet.has(indexedFile)) {
+				dirty = true;
+				break;
+			}
+		}
+
+		const total = fileNames.length;
+		const partialSessions: SessionInfo[] = [];
+		const nextEntries: Record<string, SessionIndexEntry> = {};
+		let loaded = 0;
+		const results = await mapWithConcurrency(
+			fileNames,
+			MAX_CONCURRENT_SESSION_INFO_LOADS,
+			async (fileName) => {
+				const filePath = join(dir, fileName);
+				const cached = loadedIndex.entries[fileName];
+				const result = await buildSessionSummary(filePath, cached, signal, undefined, filter);
+				if (result.indexEntry !== undefined) {
+					nextEntries[fileName] = result.indexEntry;
+				}
+				if (result.dirty) {
+					dirty = true;
+				}
+				loaded++;
+				if (result.info) partialSessions.push(result.info);
+				const publishPartial =
+					loaded === 1 || loaded % CURRENT_SESSION_LIST_PUBLISH_INTERVAL === 0 || loaded === fileNames.length;
+				onProgress?.(loaded, total, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
+				return result.info;
+			},
+			signal,
+		);
+		signal?.throwIfAborted();
+
+		if (dirty && (Object.keys(nextEntries).length > 0 || loadedIndex.hadFile)) {
+			writeSessionIndex(dir, nextEntries);
+		}
+		return results.filter((info): info is SessionInfo => info !== null);
+	} catch {
+		signal?.throwIfAborted();
+		return [];
+	}
+}
+
 interface SessionListOptions {
 	onProgress?: SessionListProgress;
 	signal?: AbortSignal;
@@ -1334,6 +1959,24 @@ export async function listProjectSessions(
 	const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
 	const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
 	const sessions = await listSessionsFromDir(dir, onProgress, signal, {
+		resolvedCwd: filterCwd ? resolvePath(cwd) : undefined,
+		idPrefix,
+	});
+	return sortSessionInfos(sessions);
+}
+
+/**
+ * Shared by SessionManager.listSummaries() and session ID prefix lookups.
+ * Returned rows set `isSummary: true`, `allMessagesText: ""`, and a 512-code-point `firstMessage` preview.
+ */
+export async function listProjectSessionSummaries(
+	cwd: string,
+	sessionDir: string | undefined,
+	{ onProgress, signal, idPrefix }: SessionListOptions = {},
+): Promise<SessionInfo[]> {
+	const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+	const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
+	const sessions = await listSessionSummariesFromDir(dir, onProgress, signal, {
 		resolvedCwd: filterCwd ? resolvePath(cwd) : undefined,
 		idPrefix,
 	});
@@ -1409,6 +2052,136 @@ export async function listAllSessions(
 			signal,
 			filter,
 		);
+
+		return sortSessionInfos(results.filter((info): info is SessionInfo => info !== null));
+	} catch {
+		signal?.throwIfAborted();
+		return [];
+	}
+}
+
+interface DirectoryIndexState {
+	dir: string;
+	existingEntries: Record<string, SessionIndexEntry>;
+	nextEntries: Record<string, SessionIndexEntry>;
+	dirty: boolean;
+	hadFile: boolean;
+}
+
+interface SummaryFileCandidate extends SessionFileCandidate {
+	dir: string;
+	fileName: string;
+}
+
+/**
+ * Shared by SessionManager.listAllSummaries() and global session ID prefix lookups.
+ * Returned rows set `isSummary: true`, `allMessagesText: ""`, and a 512-code-point `firstMessage` preview.
+ */
+export async function listAllSessionSummaries(
+	sessionDir: string | undefined,
+	{ onProgress, signal, idPrefix }: SessionListOptions = {},
+): Promise<SessionInfo[]> {
+	signal?.throwIfAborted();
+	const filter = { idPrefix };
+	if (sessionDir) {
+		return sortSessionInfos(await listSessionSummariesFromDir(normalizePath(sessionDir), onProgress, signal, filter));
+	}
+
+	const sessionsDir = getSessionsDir();
+
+	try {
+		if (!existsSync(sessionsDir)) return [];
+		const entries = await readdir(sessionsDir, { withFileTypes: true });
+		const dirs = entries
+			.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+			.map((entry) => join(sessionsDir, entry.name));
+
+		const dirStates = new Map<string, DirectoryIndexState>();
+		const dirFiles = await mapWithConcurrency(
+			dirs,
+			MAX_CONCURRENT_SESSION_DISCOVERY_LOADS,
+			async (dir) => {
+				try {
+					const [dirEntries, loadedIndex] = await Promise.all([readdir(dir), readSessionIndex(dir)]);
+					const fileNames = dirEntries.filter((file) => file.endsWith(".jsonl"));
+					const currentFileSet = new Set(fileNames);
+					let dirty = loadedIndex.dirty;
+					for (const indexedFile of Object.keys(loadedIndex.entries)) {
+						if (!currentFileSet.has(indexedFile)) {
+							dirty = true;
+							break;
+						}
+					}
+					dirStates.set(dir, {
+						dir,
+						existingEntries: loadedIndex.entries,
+						nextEntries: {},
+						dirty,
+						hadFile: loadedIndex.hadFile,
+					});
+					return fileNames.map((fileName) => ({ path: join(dir, fileName), dir, fileName }));
+				} catch {
+					return [];
+				}
+			},
+			signal,
+		);
+		const allFiles = dirFiles.flat();
+		const candidates = await mapWithConcurrency(
+			allFiles,
+			MAX_CONCURRENT_SESSION_DISCOVERY_LOADS,
+			async (item): Promise<SummaryFileCandidate> => {
+				try {
+					return { ...item, stats: await stat(item.path) };
+				} catch {
+					return item;
+				}
+			},
+			signal,
+		);
+		candidates.sort(
+			(a, b) =>
+				(b.stats?.mtimeMs ?? Number.NEGATIVE_INFINITY) - (a.stats?.mtimeMs ?? Number.NEGATIVE_INFINITY) ||
+				basename(b.path).localeCompare(basename(a.path)),
+		);
+
+		const totalFiles = candidates.length;
+		let loaded = 0;
+		let firstCandidateLoaded = false;
+		const partialSessions: SessionInfo[] = [];
+		const results = await mapWithConcurrency(
+			candidates,
+			MAX_CONCURRENT_SESSION_INFO_LOADS,
+			async (candidate, index) => {
+				const dirState = dirStates.get(candidate.dir);
+				const cached = dirState?.existingEntries[candidate.fileName];
+				const result = await buildSessionSummary(candidate.path, cached, signal, candidate.stats, filter);
+				if (dirState) {
+					if (result.indexEntry !== undefined) {
+						dirState.nextEntries[candidate.fileName] = result.indexEntry;
+					}
+					if (result.dirty) {
+						dirState.dirty = true;
+					}
+				}
+				loaded++;
+				if (index === 0) firstCandidateLoaded = true;
+				if (result.info) partialSessions.push(result.info);
+				const publishPartial =
+					firstCandidateLoaded &&
+					(index === 0 || loaded % ALL_SESSION_LIST_PUBLISH_INTERVAL === 0 || loaded === totalFiles);
+				onProgress?.(loaded, totalFiles, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
+				return result.info;
+			},
+			signal,
+		);
+		signal?.throwIfAborted();
+
+		for (const dirState of dirStates.values()) {
+			if (dirState.dirty && (Object.keys(dirState.nextEntries).length > 0 || dirState.hadFile)) {
+				writeSessionIndex(dirState.dir, dirState.nextEntries);
+			}
+		}
 
 		return sortSessionInfos(results.filter((info): info is SessionInfo => info !== null));
 	} catch {
@@ -1859,7 +2632,37 @@ export class SessionManager {
 			name: sanitizedName,
 		};
 		this._appendEntry(entry);
+		this._updateSessionIndexOnRename();
 		return entry.id;
+	}
+
+	private _updateSessionIndexOnRename(): void {
+		if (
+			!this.persist ||
+			!this.sessionFile ||
+			this.journal.status !== "owned" ||
+			this.journal.writtenEntryCount !== this.fileEntries.length
+		) {
+			return;
+		}
+		try {
+			const stats = statSync(this.sessionFile);
+			const indexEntry = buildSessionIndexEntryFromEntries(this.fileEntries, stats);
+			if (!indexEntry) return;
+			const dir = resolve(this.sessionFile, "..");
+			const existing = readSessionIndexSync(dir);
+			const currentJsonlFiles = new Set(readdirSync(dir).filter((file) => file.endsWith(".jsonl")));
+			const nextEntries: Record<string, SessionIndexEntry> = {};
+			for (const [fileName, entry] of Object.entries(existing)) {
+				if (currentJsonlFiles.has(fileName)) {
+					nextEntries[fileName] = entry;
+				}
+			}
+			nextEntries[basename(this.sessionFile)] = indexEntry;
+			writeSessionIndex(dir, nextEntries);
+		} catch {
+			// Best-effort index maintenance; read paths reconcile lazily.
+		}
 	}
 
 	/** Get the current session name from the latest session_info entry, if any. */
@@ -2519,6 +3322,22 @@ export class SessionManager {
 	}
 
 	/**
+	 * List session summaries for a directory using the per-directory metadata index.
+	 * Returned rows set `isSummary: true`, `allMessagesText: ""`, and a 512-code-point `firstMessage` preview.
+	 * @param cwd Working directory (used to compute default session directory)
+	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
+	 * @param onProgress Optional callback for progress updates (loaded, total)
+	 */
+	static async listSummaries(
+		cwd: string,
+		sessionDir?: string,
+		onProgress?: SessionListProgress,
+		signal?: AbortSignal,
+	): Promise<SessionInfo[]> {
+		return listProjectSessionSummaries(cwd, sessionDir, { onProgress, signal });
+	}
+
+	/**
 	 * List all sessions across all project directories.
 	 * @param onProgress Optional callback for progress updates (loaded, total)
 	 */
@@ -2544,6 +3363,38 @@ export class SessionManager {
 				? signal
 				: (onProgressOrSignal ?? signal);
 		return listAllSessions(typeof sessionDirOrOnProgress === "string" ? sessionDirOrOnProgress : undefined, {
+			onProgress: progress,
+			signal: abortSignal,
+		});
+	}
+
+	/**
+	 * List all session summaries across all project directories using per-directory metadata indexes.
+	 * Returned rows set `isSummary: true`, `allMessagesText: ""`, and a 512-code-point `firstMessage` preview.
+	 * @param onProgress Optional callback for progress updates (loaded, total)
+	 */
+	static async listAllSummaries(onProgress?: SessionListProgress, signal?: AbortSignal): Promise<SessionInfo[]>;
+	static async listAllSummaries(
+		sessionDir?: string,
+		onProgress?: SessionListProgress,
+		signal?: AbortSignal,
+	): Promise<SessionInfo[]>;
+	static async listAllSummaries(
+		sessionDirOrOnProgress?: string | SessionListProgress,
+		onProgressOrSignal?: SessionListProgress | AbortSignal,
+		signal?: AbortSignal,
+	): Promise<SessionInfo[]> {
+		const progress =
+			typeof sessionDirOrOnProgress === "function"
+				? sessionDirOrOnProgress
+				: typeof onProgressOrSignal === "function"
+					? onProgressOrSignal
+					: undefined;
+		const abortSignal =
+			typeof sessionDirOrOnProgress === "string" || typeof onProgressOrSignal === "function"
+				? signal
+				: (onProgressOrSignal ?? signal);
+		return listAllSessionSummaries(typeof sessionDirOrOnProgress === "string" ? sessionDirOrOnProgress : undefined, {
 			onProgress: progress,
 			signal: abortSignal,
 		});
