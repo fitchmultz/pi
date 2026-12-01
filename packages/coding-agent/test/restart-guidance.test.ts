@@ -260,6 +260,10 @@ describe("actual managed restart guidance", () => {
 			const writeSpy = vi.spyOn(process, "send");
 			try {
 				expect(await f.managed.captureFinal(f.h.session)).toBe(true);
+				await f.h.session.extensionRunner.emitMessageEnd({
+					type: "message_end",
+					message: fauxAssistantMessage("", { stopReason: "aborted" }),
+				});
 				await f.managed.completeShutdown();
 				const message = writeSpy.mock.calls
 					.map(([message]) => message)
@@ -285,6 +289,22 @@ describe("actual managed restart guidance", () => {
 			}
 		},
 	);
+	it("fails a committed shutdown without captured state even after an interrupt", async () => {
+		const f = await managedFixture();
+		f.faux.setResponses([f.response()]);
+		await f.h.session.prompt("save the native journal");
+		f.managed.bindInput(() => ({ busy: false, pendingInput: false }));
+		f.managed.start();
+		await f.h.session.prompt("/restart");
+		await vi.waitFor(() => expect(f.shutdownRequested()).toBe(true));
+		expect(f.managed.beginShutdown("extension")).toBe(true);
+
+		f.managed.interrupt();
+		await expect(f.managed.completeShutdown()).rejects.toThrow(
+			"Managed restart has no complete native working-session state",
+		);
+	});
+
 	it.each(["idle", "deferred"] as const)(
 		"keeps the serialized head across %s wake, tools, and next user with one hook per run",
 		async (delivery) => {

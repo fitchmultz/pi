@@ -72,10 +72,10 @@ export interface ManagedRestart {
 	ready(): Promise<void>;
 	start(): void;
 	interrupt(reason?: string): void;
-	/** An unready replacement declares a user or extension exit here, before drain and shutdown hooks can outlast its deadline. */
+	/** Begin teardown and report whether it will hand off. Explicit quits can still stop a handoff. */
 	beginShutdown(source: "user" | "extension" | "signal"): boolean;
 	/**
-	 * Derived when the quit event is built, so a signal or cancel after commit releases instead.
+	 * Derived when the quit event is built, so a user quit or signal can replace a handoff with release.
 	 * Undefined without {@link host}: older launchers neither acknowledge readiness nor honor exit intent.
 	 */
 	disposition(): ShutdownDisposition | undefined;
@@ -135,7 +135,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 		process.exit(1);
 	}
 	let phase: WorkerPhase = { kind: "starting", inherited: handoff !== undefined };
-	let shutdownSource: "user" | "extension" | "signal" | undefined;
+	let shutdown: { source: "user" | "extension" | "signal"; restarting: boolean } | undefined;
 	let exitNotice: Promise<void> | undefined;
 	let settleReady: (accepted: boolean) => void = () => {};
 	let host: ManagedHost | undefined;
@@ -151,7 +151,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 		process.on("message", (value: RestartLauncherMessage) => {
 			if (value?.type !== "pi:accepted" || phase.kind !== "starting") return;
 			phase = { kind: "accepted" };
-			settleReady(!closing);
+			settleReady(!shutdown);
 		});
 	}
 	process.once("disconnect", () => process.kill(process.pid, "SIGTERM"));
@@ -161,7 +161,6 @@ export function createManagedRestart(): ManagedRestart | undefined {
 	let ctx: ExtensionContext | undefined;
 	let api: ExtensionAPI | undefined;
 	let started = false;
-	let closing = false;
 	let pending: RestartRequest | undefined;
 	let workingSession: string | undefined;
 	let timer: NodeJS.Timeout | undefined;
@@ -175,14 +174,20 @@ export function createManagedRestart(): ManagedRestart | undefined {
 	let artifactDirectory: string | undefined;
 	const sockets = new Set<Socket>();
 
-	const cancel = (reason?: string) => {
-		const requested = pending !== undefined || phase.kind === "committed";
-		pending = undefined;
-		if (phase.kind === "committed") phase = { kind: "accepted" };
+	const discardWorkingSession = () => {
 		workingSession = undefined;
-		clearTimeout(timer);
 		if (artifactDirectory) rmSync(artifactDirectory, { recursive: true, force: true });
 		artifactDirectory = undefined;
+	};
+	const clearRequest = () => {
+		pending = undefined;
+		if (phase.kind === "committed") phase = { kind: "accepted" };
+		clearTimeout(timer);
+	};
+	const cancel = (reason?: string) => {
+		if (shutdown) return;
+		const requested = pending !== undefined || phase.kind === "committed";
+		clearRequest();
 		if (requested && reason && ctx) ctx.ui.notify(`Restart cancelled: ${reason}`, "warning");
 	};
 	const cleanup = () => {
@@ -216,7 +221,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 		context.shutdown();
 	};
 	const attempt = () => {
-		if (!pending || !ctx || closing) return;
+		if (!pending || !ctx || shutdown) return;
 		const ready = readiness(ctx);
 		if (ready.kind === "refuse") {
 			cancel(ready.reason);
@@ -285,7 +290,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 			return STALE_QUIET_MS;
 		// A restart aborts in-process background runs and non-detached extension work, which the idle test does not see.
 		if ((await current.getBackgroundWork()).some((item) => !item.survivesRestart)) return STALE_QUIET_MS;
-		if (ctx !== context || closing || pending || phase.kind === "committed") return STALE_QUIET_MS;
+		if (ctx !== context || shutdown || pending || phase.kind === "committed") return STALE_QUIET_MS;
 		const ready = readiness(context);
 		if (ready.kind === "ready") {
 			commit(
@@ -330,7 +335,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 	};
 	const queue = (value: unknown): string => {
 		const request = parseRestartRequest(value);
-		if (!ctx || closing) throw new Error("Restart control is unavailable in this session");
+		if (!ctx || shutdown) throw new Error("Restart control is unavailable in this session");
 		if (pending || phase.kind === "committed") throw new Error("A restart is already queued");
 		if (request.sessionId && request.sessionId !== ctx.sessionManager.getSessionId())
 			throw new Error("Restart request belongs to a different session");
@@ -498,27 +503,31 @@ export function createManagedRestart(): ManagedRestart | undefined {
 			cancel(reason);
 		},
 		beginShutdown(source) {
-			if (source !== "extension") cancel();
-			closing = true;
-			shutdownSource ??= source;
+			if (shutdown && (!shutdown.restarting || source === "extension")) return shutdown.restarting;
+			if (source !== "extension") {
+				clearRequest();
+				discardWorkingSession();
+			}
+			shutdown = { source, restarting: phase.kind === "committed" };
 			settleReady(false);
 			// A disconnected launcher cannot roll back, so the exit stands without the notice.
-			if (host && !exitNotice && phase.kind === "starting" && phase.inherited && shutdownSource !== "signal")
+			if (host && phase.kind === "starting" && phase.inherited && source !== "signal")
 				exitNotice = send({ type: "pi:exit" }).catch(() => {});
-			return phase.kind === "committed";
+			return shutdown.restarting;
 		},
 		disposition() {
 			if (!host) return undefined;
-			if (phase.kind === "committed") return "handoff";
-			if (phase.kind === "starting" && phase.inherited && shutdownSource === "signal") return "provisional";
+			if (shutdown?.restarting) return "handoff";
+			if (phase.kind === "starting" && phase.inherited && shutdown?.source === "signal") return "provisional";
 			return "release";
 		},
 		async completeShutdown() {
-			if (phase.kind !== "committed") {
+			if (!shutdown?.restarting) {
 				await exitNotice;
 				return;
 			}
 			try {
+				if (phase.kind !== "committed") throw new Error("Managed restart lost its committed request");
 				if (!workingSession) throw new Error("Managed restart has no complete native working-session state");
 				await send({
 					type: "pi:restart",
@@ -527,29 +536,31 @@ export function createManagedRestart(): ManagedRestart | undefined {
 				});
 				artifactDirectory = undefined;
 			} catch (error) {
-				cancel();
+				discardWorkingSession();
 				throw error;
 			}
 		},
 		async captureFinal(session) {
-			if (phase.kind !== "committed") return false;
+			if (!shutdown?.restarting) return false;
 			if (!session.workingSessionReady || !session.isIdle || session.isSettling || session.workingSessionGate.busy)
 				throw new Error("Managed restart still has admitted work");
 			const hold = await session.acquireWorkingSession();
 			try {
+				// A real quit can supersede the handoff while a save hook is running.
+				if (!shutdown.restarting) return false;
 				// Detached jobs survive worker replacement. Sleep readiness belongs to whole-compute exit.
 				artifactDirectory = realpathSync(mkdtempSync(join(tmpdir(), "pi-restart-state-")));
 				const path = join(artifactDirectory, "working-session.json");
 				writeWorkingSession(path, hold.state);
 				hold.assertHeld();
 				workingSession = path;
-				return true;
 			} catch (error) {
-				cancel();
+				discardWorkingSession();
 				throw error;
 			} finally {
 				await hold.release();
 			}
+			return shutdown.restarting;
 		},
 	};
 }

@@ -84,12 +84,22 @@ function fixture(rootDir = tmpdir()) {
 				failSave?: boolean;
 				holdDiscover?: boolean;
 				holdShutdown?: boolean;
+				onTerminalStop?: "wake" | "signal";
 				probeUrl?: string;
 				nested?: { probe: string; command: string; exitPath: string };
 			} = {},
 		) {
-			const { restartCommand, holdWork, settledFollowup, failSave, holdDiscover, holdShutdown, probeUrl, nested } =
-				options;
+			const {
+				restartCommand,
+				holdWork,
+				settledFollowup,
+				failSave,
+				holdDiscover,
+				holdShutdown,
+				onTerminalStop,
+				probeUrl,
+				nested,
+			} = options;
 			const path = join(root, `${version}.ts`);
 			writeFileSync(
 				path,
@@ -133,6 +143,19 @@ export default function(pi) {
 			: ""
  }
  pi.on('before_agent_start', async (event,ctx) => {
+  ${
+		onTerminalStop
+			? `if (event.prompt === 'Seed prompt') process.stdin.once('pause', () => {
+   ${
+		onTerminalStop === "wake"
+			? `record('wake-on-stop',ctx);
+   pi.sendMessage({customType:'late-wake',content:'Late wake during terminal stop',display:false},{triggerTurn:true});`
+			: `// Deliver the signal in this stop window without relying on OS scheduling.
+   process.emit('SIGTERM','SIGTERM');`
+	}
+  });`
+			: ""
+  }
   if (${settledFollowup === true} && event.prompt === 'Deferred settled followup') {
    record('deferred-start',ctx);
    while (!existsSync(${JSON.stringify(join(root, "release-deferred"))})) await new Promise(r=>setTimeout(r,10));
@@ -611,6 +634,43 @@ export default function(pi) {
 				.at(-1)?.text,
 		).toBe("[Restart continuation]\nSlash continuation");
 		expect(f.read().filter((r) => r.event === "work")).toHaveLength(2);
+	});
+
+	it("rejects an extension wakeup during terminal stop and hands off the same session", async () => {
+		const f = fixture();
+		f.start(f.extension("v1", { onTerminalStop: "wake" }), { tuiMode: "fullscreen" });
+		await f.wait((r) => r.some((x) => x.event === "settled"));
+		const first = f.read().find((r) => r.event === "start")!;
+		f.keys("/restart", "Enter");
+		await f.wait(
+			(r) => r.some((x) => x.event === "host-ready" && x.accepted && x.pid !== first.pid) || existsSync(f.status),
+		);
+
+		const receipts = f.read();
+		expect(receipts.find((r) => r.event === "wake-on-stop")).toMatchObject({ pid: first.pid });
+		const exitCode = existsSync(f.status) ? readFileSync(f.status, "utf8").trim() : undefined;
+		expect(exitCode, `${f.screen()}\n${readFileSync(f.log, "utf8")}`).toBeUndefined();
+		expect(receipts.find((r) => r.event === "shutdown")).toMatchObject({ pid: first.pid, disposition: "handoff" });
+		const replacement = receipts.find((r) => r.event === "start" && r.pid !== first.pid);
+		expect(replacement).toMatchObject({
+			sessionId: first.sessionId,
+			sessionFile: first.sessionFile,
+			owner: first.owner,
+		});
+		expect(readFileSync(first.sessionFile, "utf8")).not.toContain('"customType":"late-wake"');
+	});
+
+	it("releases extension work if a shutdown signal arrives during terminal stop for a restart", async () => {
+		const f = fixture();
+		f.start(f.extension("v1", { onTerminalStop: "signal" }), { tuiMode: "fullscreen" });
+		await f.wait((r) => r.some((x) => x.event === "settled"));
+		const first = f.read().find((r) => r.event === "start")!;
+		f.keys("/restart", "Enter");
+		await f.wait((r) => r.some((x) => x.event === "shutdown"));
+		expect(f.read().find((r) => r.event === "shutdown")).toMatchObject({ pid: first.pid, disposition: "release" });
+		await f.wait(() => existsSync(f.status));
+		expect(readFileSync(f.status, "utf8").trim()).toBe("0");
+		expect(f.read().filter((r) => r.event === "start")).toHaveLength(1);
 	});
 
 	it("tells extensions whether a managed worker hands off, retires unready, or releases on exit", async () => {

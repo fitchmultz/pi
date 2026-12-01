@@ -5245,11 +5245,14 @@ export class InteractiveMode {
 
 	private async shutdown(options?: { fromSignal?: boolean; fromExtension?: boolean }): Promise<void> {
 		InteractiveMode.cancelEmptySessionResumeHint(this);
+		// A real quit or signal can still cancel a handoff without starting teardown again.
 		const restarting = this.options?.managedRestart?.beginShutdown(
 			options?.fromSignal ? "signal" : options?.fromExtension ? "extension" : "user",
 		);
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
+		// An extension can wake the session while the terminal stops, before dispose() closes admission.
+		if (restarting) this.session.workingSessionGate.closeTurnAdmission();
 		// Keep signal handlers registered until terminal cleanup has completed.
 		// `signal-exit` checks the listener list during the same SIGTERM/SIGHUP
 		// dispatch and re-sends the signal if only its own listeners remain.
@@ -5277,7 +5280,7 @@ export class InteractiveMode {
 		// Drain any in-flight Kitty key release events before stopping.
 		// This prevents escape sequences from leaking to the parent shell over slow SSH.
 		this.themeController.disableAutoSync();
-		// Freeze admission immediately on restart; draining would discard a newly typed draft.
+		// Draining input on restart could discard a newly typed draft.
 		if (!restarting) {
 			await this.ui.terminal.drainInput(1000);
 			// Only normal quit clears the terminal command; a signal or managed restart keeps it.
