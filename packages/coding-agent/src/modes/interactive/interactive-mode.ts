@@ -802,6 +802,7 @@ export class InteractiveMode {
 
 	// Shutdown state
 	private shutdownRequested = false;
+	private emptySessionResumeHintController: AbortController | undefined = undefined;
 
 	/** Reports working, blocked, done, and error states to terminals that support OSC 7501. */
 	private readonly programStatus = new ProgramStatusReporter(
@@ -903,9 +904,11 @@ export class InteractiveMode {
 			);
 		}
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
+			InteractiveMode.cancelEmptySessionResumeHint(this);
 			this.resetExtensionUI();
 		});
 		this.runtimeHost.setRebindSession(async () => {
+			InteractiveMode.cancelEmptySessionResumeHint(this);
 			await this.rebindCurrentSession({ renderBeforeBind: true });
 			this.themeController.applyFromSettings();
 			this.showRuntimeDiagnostics(this.runtimeHost.takeUnreportedDiagnostics());
@@ -2531,6 +2534,7 @@ export class InteractiveMode {
 	}
 
 	private async rebindCurrentSession(options: { renderBeforeBind?: boolean } = {}): Promise<void> {
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		const session = this.session;
 
 		this.unsubscribe?.();
@@ -3644,6 +3648,9 @@ export class InteractiveMode {
 		this.defaultEditor.onAction("app.session.resume", () => this.showSessionSelector());
 
 		this.defaultEditor.onChange = (text: string) => {
+			if (text.length > 0) {
+				InteractiveMode.cancelEmptySessionResumeHint(this);
+			}
 			const wasBashMode = this.isBashMode;
 			this.isBashMode = text.trimStart().startsWith("!");
 			if (wasBashMode !== this.isBashMode) {
@@ -3723,6 +3730,7 @@ export class InteractiveMode {
 	}
 
 	private handleStartupSubmit(text: string): void {
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		this.editor.setText(text);
 		this.showStatus("Startup is still in progress");
 	}
@@ -3739,6 +3747,7 @@ export class InteractiveMode {
 
 	private setupEditorSubmitHandler(): void {
 		const submit = this.asWorkingSessionActivity(async (text: string) => {
+			InteractiveMode.cancelEmptySessionResumeHint(this);
 			text = text.trim();
 			if (!text) return;
 
@@ -3984,6 +3993,9 @@ export class InteractiveMode {
 		// The session file, and with it the resume command, appears when the first prompt is written, which
 		// happens after its message_end reaches listeners. The reply's message_start or the run's end sees it.
 		if (event.type === "message_start" || event.type === "agent_settled") this.programResume?.reportIfNone();
+		if (event.type === "agent_start" || event.type === "message_start") {
+			InteractiveMode.cancelEmptySessionResumeHint(this);
+		}
 
 		switch (event.type) {
 			case "agent_start":
@@ -4075,6 +4087,7 @@ export class InteractiveMode {
 						undefined,
 						!!this.compactView,
 						this.getMessageImageOptions(),
+						this.session.extensionRunner.getMarkdownRenderDecorators(),
 					);
 					this.streamingMessage = event.message;
 					this.chatContainer.addChild(this.streamingComponent);
@@ -4643,6 +4656,7 @@ export class InteractiveMode {
 					options?.timestamp,
 					!!this.compactView,
 					this.getMessageImageOptions(),
+					this.session.extensionRunner.getMarkdownRenderDecorators(),
 				);
 				this.chatContainer.addChild(assistantComponent);
 				break;
@@ -5231,6 +5245,7 @@ export class InteractiveMode {
 	private isShuttingDown = false;
 
 	private async shutdown(options?: { fromSignal?: boolean; fromExtension?: boolean }): Promise<void> {
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		const restarting = this.options?.managedRestart?.beginShutdown(
 			options?.fromSignal ? "signal" : options?.fromExtension ? "extension" : "user",
 		);
@@ -6308,7 +6323,13 @@ export class InteractiveMode {
 		}
 	}
 
+	private static cancelEmptySessionResumeHint(target: InteractiveMode): void {
+		target.emptySessionResumeHintController?.abort();
+		target.emptySessionResumeHintController = undefined;
+	}
+
 	private async maybeShowEmptySessionResumeHint(): Promise<void> {
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		if (this.options.initialMessage !== undefined || (this.options.initialMessages?.length ?? 0) > 0) {
 			return;
 		}
@@ -6317,19 +6338,32 @@ export class InteractiveMode {
 		}
 		const initialSessionId = this.sessionManager.getSessionId();
 		const initialSessionFile = this.sessionManager.getSessionFile();
+		const controller = new AbortController();
+		this.emptySessionResumeHintController = controller;
 		let sessions: SessionInfo[];
 		try {
-			sessions = await SessionManager.list(this.sessionManager.getCwd(), this.sessionManager.getSessionDir());
+			sessions = await SessionManager.listSummaries(
+				this.sessionManager.getCwd(),
+				this.sessionManager.getSessionDir(),
+				undefined,
+				controller.signal,
+			);
 		} catch {
 			return;
+		} finally {
+			if (this.emptySessionResumeHintController === controller) {
+				this.emptySessionResumeHintController = undefined;
+			}
 		}
 		if (
+			controller.signal.aborted ||
 			this.isShuttingDown ||
 			!this.isInitialized ||
 			this.session.isStreaming ||
 			this.sessionManager.getSessionId() !== initialSessionId ||
 			hasSessionConversation(this.sessionManager) ||
-			(this.pendingUserInputs?.length ?? 0) > 0
+			(this.pendingUserInputs?.length ?? 0) > 0 ||
+			(this.editor?.getText?.().trim().length ?? 0) > 0
 		) {
 			return;
 		}
@@ -6765,10 +6799,11 @@ export class InteractiveMode {
 	}
 
 	private showSessionSelector(): void {
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		this.showSelector((done) => {
 			const selector = new SessionSelectorComponent(
 				(onProgress, signal) =>
-					SessionManager.list(
+					SessionManager.listSummaries(
 						this.sessionManager.getCwd(),
 						this.sessionManager.getSessionDir(),
 						onProgress,
@@ -6776,8 +6811,8 @@ export class InteractiveMode {
 					),
 				(onProgress, signal) =>
 					this.sessionManager.usesDefaultSessionDir()
-						? SessionManager.listAll(onProgress, signal)
-						: SessionManager.listAll(this.sessionManager.getSessionDir(), onProgress, signal),
+						? SessionManager.listAllSummaries(onProgress, signal)
+						: SessionManager.listAllSummaries(this.sessionManager.getSessionDir(), onProgress, signal),
 				async (sessionPath) => {
 					done();
 					await this.handleResumeSession(sessionPath);
@@ -6799,11 +6834,22 @@ export class InteractiveMode {
 					},
 					showRenameHint: true,
 					keybindings: this.keybindings,
+					currentFullTextLoader: (onProgress, signal) =>
+						SessionManager.list(
+							this.sessionManager.getCwd(),
+							this.sessionManager.getSessionDir(),
+							onProgress,
+							signal,
+						),
+					allFullTextLoader: (onProgress, signal) =>
+						this.sessionManager.usesDefaultSessionDir()
+							? SessionManager.listAll(onProgress, signal)
+							: SessionManager.listAll(this.sessionManager.getSessionDir(), onProgress, signal),
 				},
 
 				this.sessionManager.getSessionFile(),
 			);
-			return { component: selector, focus: selector };
+			return { component: selector, focus: selector, dispose: () => selector.dispose() };
 		});
 	}
 
@@ -6811,6 +6857,7 @@ export class InteractiveMode {
 		sessionPath: string,
 		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		this.clearStatusIndicator();
 		try {
 			const result = await this.runtimeHost.switchSession(sessionPath, {
@@ -8015,6 +8062,7 @@ export class InteractiveMode {
 	}
 
 	private async handleClearCommand(): Promise<void> {
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		this.clearStatusIndicator();
 		try {
 			const result = await this.runtimeHost.newSession();
@@ -8195,6 +8243,7 @@ export class InteractiveMode {
 	}
 
 	async stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): Promise<void> {
+		InteractiveMode.cancelEmptySessionResumeHint(this);
 		this.unsubscribeImageReady?.();
 		this.unsubscribeImageReady = undefined;
 		this.disposeActiveSelector();

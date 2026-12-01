@@ -77,7 +77,12 @@ import {
 	MissingSessionCwdError,
 } from "./core/session-cwd.ts";
 import { parseByteSize } from "./core/session-export.ts";
-import { assertValidSessionId, listAllSessions, listProjectSessions, SessionManager } from "./core/session-manager.ts";
+import {
+	assertValidSessionId,
+	listAllSessionSummaries,
+	listProjectSessionSummaries,
+	SessionManager,
+} from "./core/session-manager.ts";
 import { collectSettingsDiagnostics, deduplicateDiagnostics } from "./core/settings-diagnostics.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
 import { printTimings, resetTimings, time } from "./core/timings.ts";
@@ -322,13 +327,13 @@ async function resolveSessionPath(sessionArg: string, cwd: string, sessionDir?: 
 		return exactLocalMatch;
 	}
 
-	const [localMatch] = await listProjectSessions(cwd, sessionDir, { idPrefix: sessionArg });
+	const [localMatch] = await listProjectSessionSummaries(cwd, sessionDir, { idPrefix: sessionArg });
 	if (localMatch) {
 		return { type: "local", path: localMatch.path };
 	}
 
 	// Try global search across all projects
-	const globalMatches = await listAllSessions(sessionDir, { idPrefix: sessionArg });
+	const globalMatches = await listAllSessionSummaries(sessionDir, { idPrefix: sessionArg });
 	const globalMatch = globalMatches.find((s) => s.id === sessionArg) ?? globalMatches[0];
 
 	if (globalMatch) {
@@ -472,9 +477,13 @@ export async function createSessionManager(
 	if (parsed.resume) {
 		try {
 			const selectedPath = await selectSession(
-				(onProgress, signal) => SessionManager.list(cwd, sessionDir, onProgress, signal),
-				(onProgress, signal) => SessionManager.listAll(sessionDir, onProgress, signal),
+				(onProgress, signal) => SessionManager.listSummaries(cwd, sessionDir, onProgress, signal),
+				(onProgress, signal) => SessionManager.listAllSummaries(sessionDir, onProgress, signal),
 				settingsManager,
+				{
+					currentFullTextLoader: (onProgress, signal) => SessionManager.list(cwd, sessionDir, onProgress, signal),
+					allFullTextLoader: (onProgress, signal) => SessionManager.listAll(sessionDir, onProgress, signal),
+				},
 			);
 			if (!selectedPath) {
 				console.log(chalk.dim("No session selected"));

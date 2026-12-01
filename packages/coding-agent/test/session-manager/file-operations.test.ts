@@ -10,13 +10,22 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	truncateSync,
 	writeFileSync,
 	writeSync,
 } from "fs";
+import { open } from "fs/promises";
 import { tmpdir } from "os";
-import { join } from "path";
+import { basename, join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { findMostRecentSession, loadEntriesFromFile, SessionManager } from "../../src/core/session-manager.ts";
+import {
+	findMostRecentSession,
+	listAllSessionSummaries,
+	listProjectSessionSummaries,
+	loadEntriesFromFile,
+	SessionManager,
+} from "../../src/core/session-manager.ts";
+import { atomicWriteFileSync } from "../../src/utils/atomic-file.ts";
 import { assistantMsg, readSessionFileRoles, userMsg } from "../utilities.ts";
 
 const HEADER_SCAN_LIMIT_BYTES = 1024 * 1024;
@@ -784,5 +793,313 @@ describe("SessionManager listing abort", () => {
 			process.off("uncaughtException", onUncaught);
 		}
 		expect(uncaught).toEqual([]);
+	});
+});
+
+describe("SessionManager metadata index (.session-index.json) and listSummaries", () => {
+	let tempDir: string;
+	let projectA: string;
+	let projectB: string;
+
+	beforeEach(() => {
+		tempDir = mkdtempSync(join(tmpdir(), "session-index-test-"));
+		projectA = join(tempDir, "project-a");
+		projectB = join(tempDir, "project-b");
+		mkdirSync(projectA, { recursive: true });
+		mkdirSync(projectB, { recursive: true });
+	});
+
+	afterEach(() => {
+		rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	function readIndex(dir = tempDir): Record<string, Record<string, unknown>> {
+		return JSON.parse(readFileSync(join(dir, ".session-index.json"), "utf8")) as Record<
+			string,
+			Record<string, unknown>
+		>;
+	}
+
+	it("writes compact 0o600 metadata without allMessagesText and serves warm cache hits with zero journal reads", async () => {
+		const longEmojiPrompt = `${"🚀".repeat(520)} tail-beyond-512`;
+		const session = SessionManager.create(projectA, tempDir);
+		session.appendMessage({ role: "user", content: longEmojiPrompt, timestamp: 1000 });
+		session.appendMessage({
+			...assistantMsg("detailed assistant body that must never be in index"),
+			timestamp: 2000,
+		});
+		const sessionFile = session.getSessionFile()!;
+		const fileName = basename(sessionFile);
+
+		const cold = await SessionManager.listSummaries(projectA, tempDir);
+		expect(cold).toHaveLength(1);
+		expect(cold[0]!.isSummary).toBe(true);
+		expect(cold[0]!.allMessagesText).toBe("");
+		expect(Array.from(cold[0]!.firstMessage)).toHaveLength(512);
+		expect(cold[0]!.firstMessage).not.toContain("tail-beyond-512");
+		expect(cold[0]!.modified.getTime()).toBe(2000);
+
+		const indexPath = join(tempDir, ".session-index.json");
+		expect(existsSync(indexPath)).toBe(true);
+		if (process.platform !== "win32") {
+			expect(statSync(indexPath).mode & 0o777).toBe(0o600);
+		}
+
+		const rawIndexText = readFileSync(indexPath, "utf8");
+		expect(rawIndexText).not.toContain("allMessagesText");
+		expect(rawIndexText).not.toContain("detailed assistant body");
+
+		const index = readIndex();
+		const entry = index[fileName]!;
+		expect(entry).toMatchObject({
+			valid: true,
+			id: session.getSessionId(),
+			cwd: projectA,
+			messageCount: 2,
+			lastActivityTime: 2000,
+		});
+		expect(Array.from(String(entry.firstMessage))).toHaveLength(512);
+
+		// Mutate only the cached summary field while keeping the journal's exact (ino, size, mtimeMs, ctimeMs).
+		// A warm cache hit returns the indexed metadata directly without opening or reading the .jsonl file.
+		index[fileName] = { ...entry, firstMessage: "from-warm-index-cache", messageCount: 99 };
+		writeFileSync(indexPath, JSON.stringify(index));
+
+		const warm = await SessionManager.listSummaries(projectA, tempDir);
+		expect(warm).toHaveLength(1);
+		expect(warm[0]).toMatchObject({
+			path: sessionFile,
+			firstMessage: "from-warm-index-cache",
+			messageCount: 99,
+		});
+	});
+
+	it("incrementally tail-scans grown journals including mid-file rename, late session_info, and late firstMessage", async () => {
+		const session = SessionManager.create(projectA, tempDir);
+		// Start with an assistant message only so firstMessage is initially unset ("")
+		session.appendMessage({ ...assistantMsg("assistant greeting first"), timestamp: 1000 });
+		session.appendSessionInfo("mid-file-name");
+		const sessionFile = session.getSessionFile()!;
+		const fileName = basename(sessionFile);
+
+		const initial = await SessionManager.listSummaries(projectA, tempDir);
+		expect(initial[0]).toMatchObject({
+			path: sessionFile,
+			name: "mid-file-name",
+			messageCount: 1,
+			firstMessage: "(no messages)",
+		});
+
+		// Seed a sentinel prefix messageCount in the index while keeping exact prefix stats.
+		// Incremental tail-scanning adds tail messages to the cached prefix count instead of rescanning byte 0.
+		const indexBeforeGrowth = readIndex();
+		indexBeforeGrowth[fileName] = { ...indexBeforeGrowth[fileName]!, messageCount: 10 };
+		writeFileSync(join(tempDir, ".session-index.json"), JSON.stringify(indexBeforeGrowth));
+
+		// Append first user message in the tail; mid-file rename must stay intact and firstMessage must populate.
+		session.appendMessage({ role: "user", content: "first user prompt in tail", timestamp: 3000 });
+		const afterFirstTail = await SessionManager.listSummaries(projectA, tempDir);
+		expect(afterFirstTail[0]).toMatchObject({
+			path: sessionFile,
+			name: "mid-file-name",
+			messageCount: 11,
+			firstMessage: "first user prompt in tail",
+		});
+		expect(afterFirstTail[0]!.modified.getTime()).toBe(3000);
+
+		// Append a late session_info rename and another message in a second tail growth.
+		appendFileSync(
+			sessionFile,
+			`${JSON.stringify({
+				type: "session_info",
+				id: "late-info",
+				parentId: session.getLeafId(),
+				timestamp: "2026-01-01T00:00:04Z",
+				name: "late-tail-rename",
+			})}\n${JSON.stringify({
+				type: "message",
+				id: "late-msg",
+				parentId: "late-info",
+				timestamp: "2026-01-01T00:00:05Z",
+				message: { role: "user", content: "second user prompt", timestamp: 5000 },
+			})}\n`,
+		);
+
+		const afterSecondTail = await SessionManager.listSummaries(projectA, tempDir);
+		expect(afterSecondTail[0]).toMatchObject({
+			path: sessionFile,
+			name: "late-tail-rename",
+			messageCount: 12,
+			firstMessage: "first user prompt in tail",
+		});
+		expect(afterSecondTail[0]!.modified.getTime()).toBe(5000);
+	});
+
+	it("falls back to a full byte-0 rescan on truncation, inode replacement, header id change, or broken newline boundary", async () => {
+		const session = SessionManager.create(projectA, tempDir, { id: "orig-session" });
+		session.appendMessage({ role: "user", content: "initial prompt", timestamp: 1000 });
+		session.appendMessage({ ...assistantMsg("initial reply"), timestamp: 2000 });
+		const sessionFile = session.getSessionFile()!;
+		const fileName = basename(sessionFile);
+
+		await SessionManager.listSummaries(projectA, tempDir);
+
+		// 1. Corrupt the cached boundary by setting cached.size to point mid-line (not after '\n') while file is larger.
+		const indexMidLine = readIndex();
+		const origSize = Number(indexMidLine[fileName]!.size);
+		indexMidLine[fileName] = {
+			...indexMidLine[fileName]!,
+			size: origSize - 5,
+			mtimeMs: 1,
+			messageCount: 500,
+		};
+		writeFileSync(join(tempDir, ".session-index.json"), JSON.stringify(indexMidLine));
+		const rescanBoundary = await SessionManager.listSummaries(projectA, tempDir);
+		expect(rescanBoundary[0]!.messageCount).toBe(2);
+
+		// 2. Overwrite in place with a different session header ID and larger content (same inode).
+		const replacementContent =
+			`${JSON.stringify({
+				type: "session",
+				version: 3,
+				id: "replaced-in-place",
+				timestamp: "2026-01-01T00:00:00Z",
+				cwd: projectA,
+			})}\n` +
+			`${JSON.stringify({
+				type: "message",
+				id: "m1",
+				parentId: null,
+				timestamp: "2026-01-01T00:00:01Z",
+				message: { role: "user", content: `replaced body ${"x".repeat(origSize)}`, timestamp: 4000 },
+			})}\n`;
+		writeFileSync(sessionFile, replacementContent);
+		const rescanHeaderChange = await SessionManager.listSummaries(projectA, tempDir);
+		expect(rescanHeaderChange[0]).toMatchObject({
+			id: "replaced-in-place",
+			messageCount: 1,
+		});
+
+		// 3. Truncate the file so size < cached.size.
+		const firstLineEnd = replacementContent.indexOf("\n") + 1;
+		truncateSync(sessionFile, firstLineEnd);
+		const rescanTruncated = await SessionManager.listSummaries(projectA, tempDir);
+		expect(rescanTruncated[0]).toMatchObject({
+			id: "replaced-in-place",
+			messageCount: 0,
+			firstMessage: "(no messages)",
+		});
+
+		// 4. Atomic rewrite (new inode) + deleted file pruning + explicit appendSessionInfo update.
+		const extraFile = join(tempDir, "deleted-later.jsonl");
+		writeFileSync(
+			extraFile,
+			`${JSON.stringify({ type: "session", version: 3, id: "extra", timestamp: "2026-01-01T00:00:00Z", cwd: projectA })}\n`,
+		);
+		await SessionManager.listSummaries(projectA, tempDir);
+		expect(Object.keys(readIndex())).toContain("deleted-later.jsonl");
+
+		rmSync(extraFile);
+		atomicWriteFileSync(sessionFile, replacementContent);
+		const reopened = SessionManager.open(sessionFile, tempDir);
+		reopened.appendSessionInfo("explicit-rename");
+
+		// appendSessionInfo immediately updates .session-index.json and prunes deleted files.
+		const indexAfterRename = readIndex();
+		expect(indexAfterRename["deleted-later.jsonl"]).toBeUndefined();
+		expect(indexAfterRename[fileName]).toMatchObject({
+			id: "replaced-in-place",
+			name: "explicit-rename",
+			messageCount: 1,
+		});
+	});
+
+	it("exits early at line-1 header on resolvedCwd and idPrefix cold misses without writing incomplete index rows", async () => {
+		const sessionA = SessionManager.create(projectA, tempDir, { id: "alpha-session" });
+		sessionA.appendMessage({ role: "user", content: "hello from A", timestamp: 1000 });
+		const fileA = basename(sessionA.getSessionFile()!);
+
+		const sessionB = SessionManager.create(projectB, tempDir, { id: "beta-session" });
+		sessionB.appendSessionInfo("beta-title");
+		sessionB.appendMessage({ role: "user", content: "hello from B", timestamp: 2000 });
+		sessionB.appendMessage({ ...assistantMsg("reply from B"), timestamp: 3000 });
+		const fileB = basename(sessionB.getSessionFile()!);
+
+		// Cold listing filtered by projectA (resolvedCwd) rejects sessionB at line 1 and must NOT write an incomplete row for fileB.
+		const onlyA = await SessionManager.listSummaries(projectA, tempDir);
+		expect(onlyA.map((s) => s.id)).toEqual(["alpha-session"]);
+		const indexAfterCwdFilter = readIndex();
+		expect(indexAfterCwdFilter[fileA]).toBeDefined();
+		expect(indexAfterCwdFilter[fileB]).toBeUndefined();
+
+		// Cold listing filtered by idPrefix "alpha" also skips fileB at line 1 without writing an incomplete row.
+		const byPrefix = await listAllSessionSummaries(tempDir, { idPrefix: "alpha" });
+		expect(byPrefix.map((s) => s.id)).toEqual(["alpha-session"]);
+		expect(readIndex()[fileB]).toBeUndefined();
+
+		// Subsequent listing for projectB (or listAllSummaries) scans fileB in full and records its complete summary.
+		const onlyB = await listProjectSessionSummaries(projectB, tempDir);
+		expect(onlyB).toHaveLength(1);
+		expect(onlyB[0]).toMatchObject({
+			id: "beta-session",
+			name: "beta-title",
+			firstMessage: "hello from B",
+			messageCount: 2,
+		});
+		expect(readIndex()[fileB]).toMatchObject({
+			id: "beta-session",
+			name: "beta-title",
+			firstMessage: "hello from B",
+			messageCount: 2,
+		});
+	});
+
+	it("does not double-count messages appended while a cold summary scan is running", async () => {
+		const targetSession = SessionManager.create(projectA, tempDir, { id: "target-live" });
+		targetSession.appendMessage({
+			role: "user",
+			content: `initial prompt ${"x".repeat(2048)}`,
+			timestamp: 1000,
+		});
+		const targetFile = targetSession.getSessionFile()!;
+
+		// Deterministically append after targetFile has been stat'ed and before EOF is read.
+		const probe = await open(targetFile, "r");
+		const fileHandleProto = Object.getPrototypeOf(probe) as { read: (...args: unknown[]) => Promise<unknown> };
+		await probe.close();
+		const originalRead = fileHandleProto.read;
+		let appendedDuringScan = false;
+		fileHandleProto.read = async function patchedRead(this: unknown, ...args: unknown[]) {
+			if (!appendedDuringScan) {
+				appendedDuringScan = true;
+				targetSession.appendMessage({
+					role: "user",
+					content: "concurrently appended during cold scan",
+					timestamp: 9000,
+				});
+			}
+			return originalRead.apply(this, args);
+		};
+		try {
+			await SessionManager.listSummaries(projectA, tempDir);
+		} finally {
+			fileHandleProto.read = originalRead;
+		}
+		expect(appendedDuringScan).toBe(true);
+
+		// Subsequent summary listings must observe the exact message count (2), never an inflated count (3).
+		const secondPass = await SessionManager.listSummaries(projectA, tempDir);
+		const targetSummary = secondPass.find((s) => s.path === targetFile);
+		expect(targetSummary).toBeDefined();
+		expect(targetSummary!.messageCount).toBe(2);
+
+		// Appending one more message afterward must increment messageCount to 3 via incremental tail scan.
+		targetSession.appendMessage({
+			role: "user",
+			content: "third message after scan settled",
+			timestamp: 10_000,
+		});
+		const thirdPass = await SessionManager.listSummaries(projectA, tempDir);
+		expect(thirdPass.find((s) => s.path === targetFile)!.messageCount).toBe(3);
 	});
 });

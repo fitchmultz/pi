@@ -50,6 +50,7 @@
 - Pruned idle `tool_search`-loaded (`deferred` and `codemode`) tool declarations during compaction and context rollover when `tool_search` is active. Tools outside the leading system message's initial tool list that were not called in the previous window and are not referenced in the retained post-compaction tail (and all search-loaded tools on retain-none resets) are dropped back to deferred so their schemas do not accumulate across windows, while preserving the leading tool list for prompt caching, keeping recently used or freshly loaded tools active, and recording post-summary `toolsRemoved` updates on signed provider summary block entries. Session resume and tree navigation restore the pruned loadout immediately from compaction snapshots.
 - Added `classifierOverrides` to `models.json` providers. It sends request headers with one classifier model only, for example Cloudflare AI Gateway's `cf-aig-max-attempts: 1` with `google`'s `gemini-decision-1`, while Google's chat models keep the gateway's retries. Provider `headers` reach every model, and `models` and `modelOverrides` change chat models only. A chat model with the same ID, such as `openai`'s `gpt-6-luna`, does not receive the headers. See [Classifier overrides](docs/models-configuration.md#classifier-overrides).
 - Added `ToolDefinition.callers` to distinguish tools the model can call from tools that scripts and other tools can call. Tool search respects those routes, and codemode explains failures to call known model-only or inactive tools. See [Tool exposure](docs/extensions.md#tool-exposure).
+- Added `pi.registerMarkdownRenderDecorator()` to style assistant replies during the cached Markdown render, without reparsing terminal styling. See [Markdown render decorators](docs/extensions.md#piregistermarkdownrenderdecoratorcreatedecorator).
 
 ### Changed
 
@@ -95,6 +96,7 @@
 - Clarified that `read` in codemode returns up to 1 MiB of untruncated text when `limit` is omitted and returns a page when `limit` is set.
 - Downscale oversized Kitty images in the display worker before uploading them or writing the PocketMux `.kimg` cache. Model inputs and session journals keep their original image bytes.
 - OpenCode Zen defaults to Kimi K3.1 Pro because Zen no longer offers Kimi K2.7 Code.
+- Background commands use filesystem events for cancellation and completion, with polling as a fallback if a watch is unavailable. Idle sessions release their delivery lease when no work remains. Pi removes old raw logs from acknowledged jobs after 14 days while keeping job records and session journals.
 
 ### Fixed
 

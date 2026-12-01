@@ -1884,6 +1884,28 @@ pi.registerMarkdownTransformer((markdown) => markdown.replaceAll(":warning:", "�
 
 If a transformer throws, Pi keeps the Markdown produced so far and continues with the next transformer. The hook is display-only: the original message remains unchanged in the session and model context. It runs for new messages, assistant streaming updates, restored session messages, and terminal width changes, so transformers should remain synchronous and inexpensive. An extension has one transformer; registering again replaces it.
 
+### pi.registerMarkdownRenderDecorator(createDecorator)
+
+On the fork, register a display-only decorator for assistant reply text. Use it for terminal styling after Markdown has been parsed, including while the reply is streaming. Use `registerMarkdownTransformer` when you need to change Markdown structure before parsing. Both can run on the same reply: transformers run first.
+
+```typescript
+pi.registerMarkdownRenderDecorator((theme) => ({
+  text({ kind, text, linked }) {
+    if (kind !== "text" || linked) return;
+    const replacements = Array.from(text.matchAll(/✓/g), ({ index }) => ({
+      start: index,
+      end: index + 1,
+      text: theme.fg("success", "✓"),
+    }));
+    if (replacements.length) return { replacements };
+  },
+}));
+```
+
+The factory receives the active theme. Pi calls it when a reply first renders and after invalidation, including theme changes. Its callbacks run only when Pi renders a block, so keep them synchronous and independent of other blocks. `headingPrefix` and `strongPrefix` can add display-only prefixes. `text` can style a span or replace sorted, nonoverlapping ranges within it. Ranges use JavaScript string offsets. Pi keeps explicit links, code, and HTML tokens out of these callbacks and resolves implicit path targets before styling.
+
+Decorators run in extension load order. The first result for a span wins. Each extension has one decorator factory; registering again replaces it. Prefixes are omitted from fullscreen copies, and selecting any part of a replacement copies its original Markdown range. The session, model context, and exports keep the original Markdown. On official Pi, feature-detect the method before registering.
+
 ### pi.registerEntryRenderer(customType, renderer)
 
 Register a custom TUI renderer for custom entries with your `customType`. Custom entries are created with `pi.appendEntry()` and do not participate in LLM context.

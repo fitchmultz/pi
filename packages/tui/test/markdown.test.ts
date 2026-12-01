@@ -72,6 +72,68 @@ describe("Markdown component", () => {
 		});
 	});
 
+	describe("Render decorators", () => {
+		afterEach(() => resetCapabilitiesCache());
+
+		it("decorates only changed blocks while streaming and recreates styles after invalidation", () => {
+			let style = "dark";
+			let factories = 0;
+			const decorated: string[] = [];
+			const markdown = new Markdown("Keep\n\nPartial", 0, 0, defaultMarkdownTheme, undefined, {
+				decorators: () => {
+					factories++;
+					const prefix = style;
+					return [
+						{
+							text({ text }) {
+								decorated.push(text);
+								return { replacements: [{ start: 0, end: text.length, text: `${prefix}:${text}` }] };
+							},
+						},
+					];
+				},
+			});
+
+			assert.match(markdown.render(80)[0], /dark:Keep/);
+			markdown.setText("Keep\n\nPartial reply");
+			assert.match(markdown.render(80)[2], /dark:Partial reply/);
+			assert.deepStrictEqual(decorated, ["Keep", "Partial", "Partial reply"]);
+			assert.strictEqual(factories, 1);
+
+			style = "light";
+			markdown.invalidate();
+			assert.match(markdown.render(80)[0], /light:Keep/);
+			assert.strictEqual(factories, 2);
+		});
+
+		it("keeps implicit path targets intact when their text is styled, including inside strong spans", () => {
+			setCapabilities({ images: null, trueColor: true, hyperlinks: true });
+			const path = "/tmp/name→part";
+			const markdown = new Markdown(`See ${path} and **${path}**.`, 0, 0, defaultMarkdownTheme, undefined, {
+				decorators: () => [
+					{
+						text({ text, linked }) {
+							if (!linked) return;
+							const start = text.indexOf("→");
+							return { replacements: [{ start, end: start + 1, text: chalk.cyan("→") }] };
+						},
+					},
+				],
+			});
+			const targets = [
+				...markdown
+					.render(80)
+					.join("\n")
+					.matchAll(/\x1b\]8;;(file:[^\x1b]+)\x1b\\/g),
+			];
+			assert.deepStrictEqual(
+				targets.map((match) => match[1]),
+				[pathToFileURL(path).href, pathToFileURL(path).href],
+			);
+			assert.match(markdown.render(80)[0], /\x1b\[36m→/);
+		});
+	});
+
 	describe("Block reuse", () => {
 		afterEach(() => resetCapabilitiesCache());
 

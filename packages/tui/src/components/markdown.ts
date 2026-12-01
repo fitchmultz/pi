@@ -651,13 +651,65 @@ export interface MarkdownOptions {
 	preserveBackslashEscapes?: boolean;
 	/** Transform source Markdown before parsing, with the exact width available for content. */
 	transform?: (markdown: string, availableWidth: number) => string;
+	/** Create display-only decorators on first render and after invalidate(), in priority order. */
+	decorators?: () => readonly MarkdownRenderDecorator[];
 	/** Render supported LaTeX math expressions as Unicode text (default: true). */
 	renderLatex?: boolean;
 }
 
+/** Inline context in the source, before wrapping or inserting any decoration. */
+export interface MarkdownInlineContext {
+	/** Any preceding text on this source line, excluding blockquote and list markers. */
+	linePrefix: string;
+	/** Zero outside a heading. */
+	headingLevel: number;
+	inQuote: boolean;
+	inItalic: boolean;
+	inStrong: boolean;
+}
+
+export interface MarkdownStrongSpan extends MarkdownInlineContext {
+	text: string;
+	/** True if this strong span contains only a single plain text token. */
+	plain: boolean;
+}
+
+export interface MarkdownTextSpan extends MarkdownInlineContext {
+	kind: "text" | "escape";
+	text: string;
+	/** True when the renderer owns an implicit link target for this span. Explicit links are skipped. */
+	linked: boolean;
+}
+
+export interface MarkdownTextDecoration {
+	/** Terminal escapes to open and close the style of the span's non-blank content. */
+	style?: { open: string; close: string };
+	/** Sorted, nonoverlapping UTF-16 ranges in the span. Each replacement copies its original source atomically. */
+	replacements?: readonly { start: number; end: number; text: string }[];
+}
+
+/** Display-only hooks called while rendering uncached blocks; the first result for each span wins. */
+export interface MarkdownRenderDecorator {
+	/** Generated text to display before a heading title, in the heading's style. */
+	headingPrefix?(text: string, level: number): string | undefined;
+	/** Generated text (optionally styled) to display inside a strong span before its contents. */
+	strongPrefix?(span: MarkdownStrongSpan): string | undefined;
+	/** Decorate one line of text. Return terminal styling here, never Markdown to reparse. */
+	text?(span: MarkdownTextSpan): MarkdownTextDecoration | undefined;
+}
+
+const ROOT_INLINE_CONTEXT: MarkdownInlineContext = {
+	linePrefix: "",
+	headingLevel: 0,
+	inQuote: false,
+	inItalic: false,
+	inStrong: false,
+};
+
 interface InlineStyleContext {
 	applyText: (text: string) => string;
 	stylePrefix: string;
+	inQuote?: boolean;
 }
 
 /** A top-level block of the last render, keyed by its source, reused by the next render. */
@@ -680,6 +732,7 @@ export class Markdown implements Component {
 	private options: MarkdownOptions;
 	private defaultStylePrefix?: string;
 	private renderingLinkText = false;
+	private decorators?: readonly MarkdownRenderDecorator[];
 
 	// Cache for rendered output
 	private cachedText?: string;
@@ -729,6 +782,7 @@ export class Markdown implements Component {
 		// The theme may have changed, which changes every styled line and the default style's prefix.
 		this.blocks = undefined;
 		this.defaultStylePrefix = undefined;
+		this.decorators = undefined;
 	}
 
 	private clearRenderCache(): void {
@@ -779,6 +833,7 @@ export class Markdown implements Component {
 		const normalizedText = normalizedSource.text;
 
 		// Parse markdown to HTML-like tokens
+		this.decorators ??= this.options.decorators?.();
 		const cached = this.cachedTokens?.deref();
 		let tokens = cached?.source === normalizedText ? cached.tokens : undefined;
 		let tokenOffsets = cached?.source === normalizedText ? cached.offsets : undefined;
@@ -1006,9 +1061,9 @@ export class Markdown implements Component {
 	}
 
 	/** Wrap local paths and URLs in OSC 8 hyperlinks so every wrapped row stays clickable. */
-	private linkifyText(text: string): string {
+	private linkifyText(text: string, render?: (start: number, end: number, linked: boolean) => string): string {
 		if (this.renderingLinkText || !getCapabilities().hyperlinks) {
-			return text;
+			return render?.(0, text.length, false) ?? text;
 		}
 		let result = "";
 		let start = 0;
@@ -1018,15 +1073,99 @@ export class Markdown implements Component {
 				continue;
 			}
 			if (match.index > start) {
-				result += text.slice(start, match.index);
+				result += render?.(start, match.index, false) ?? text.slice(start, match.index);
 			}
-			result += hyperlink(match[0], target);
 			start = match.index + match[0].length;
+			result += hyperlink(render?.(match.index, start, true) ?? match[0], target);
 		}
 		if (start === 0) {
-			return text;
+			return render?.(0, text.length, false) ?? text;
 		}
-		return start < text.length ? result + text.slice(start) : result;
+		return start < text.length ? result + (render?.(start, text.length, false) ?? text.slice(start)) : result;
+	}
+
+	private firstDecoration<T>(visit: (decorator: MarkdownRenderDecorator) => T | undefined): T | undefined {
+		for (const decorator of this.decorators ?? []) {
+			try {
+				const value = visit(decorator);
+				if (value !== undefined) return value;
+			} catch {
+				// A display-only extension must not interrupt rendering the reply.
+			}
+		}
+		return undefined;
+	}
+
+	private renderDecoratedText(
+		text: string,
+		mapped: SourceText | undefined,
+		context: MarkdownInlineContext,
+		kind: MarkdownTextSpan["kind"],
+		applyText: (text: string) => string,
+		linkPaths: boolean,
+	): string {
+		const source = this.blockSource;
+		const renderLine = (line: string, start: number, linePrefix: string): string => {
+			const renderSpan = (from: number, to: number, linked: boolean): string => {
+				const spanText = line.slice(from, to);
+				if (!spanText) return "";
+				const renderOriginal = (left: number, right: number) => {
+					const original = spanText.slice(left, right);
+					const offset = start + from;
+					return source && mapped && original
+						? source.annotate(original, mapped.slice(offset + left, offset + right))
+						: original;
+				};
+				const decoration = this.firstDecoration((decorator) =>
+					decorator.text?.({
+						...context,
+						kind,
+						text: spanText,
+						linePrefix: linePrefix + line.slice(0, from),
+						linked,
+					}),
+				);
+				const edits = decoration?.replacements ?? [];
+				const style = decoration?.style;
+				const spanEnd = style
+					? Math.max(spanText.trimEnd().length, edits[edits.length - 1]?.end ?? 0)
+					: spanText.length;
+				let cursor = style
+					? Math.min(spanText.length - spanText.trimStart().length, edits[0]?.start ?? spanEnd)
+					: 0;
+				let rendered = renderOriginal(0, cursor) + (style && cursor < spanEnd ? style.open : "");
+				for (const edit of edits) {
+					rendered += renderOriginal(cursor, edit.start);
+					const offset = start + from;
+					rendered +=
+						source && mapped
+							? source.atomic(edit.text, mapped.slice(offset + edit.start, offset + edit.end))
+							: edit.text;
+					cursor = edit.end;
+				}
+				rendered += renderOriginal(cursor, spanEnd);
+				if (style && spanEnd > 0) rendered += style.close;
+				return rendered + renderOriginal(spanEnd, spanText.length);
+			};
+			return applyText(linkPaths ? this.linkifyText(line, renderSpan) : renderSpan(0, line.length, false));
+		};
+
+		let result = "";
+		let offset = 0;
+		for (const line of text.split("\n")) {
+			if (offset > 0) result += "\n";
+			result += renderLine(line, offset, offset === 0 ? context.linePrefix : "");
+			offset += line.length + 1;
+		}
+		return result;
+	}
+
+	private renderStrongPrefix(token: Tokens.Strong, context: MarkdownInlineContext): string {
+		const { text, tokens } = token;
+		const child = tokens[0];
+		const plain = tokens.length === 1 && child?.type === "text" && !child.tokens?.length;
+		const prefix = this.firstDecoration((decorator) => decorator.strongPrefix?.({ ...context, text, plain })) ?? "";
+		return this.blockSource?.generatedPrefix(prefix) ?? prefix;
 	}
 
 	private renderCodespan(text: string): string {
@@ -1071,7 +1210,23 @@ export class Markdown implements Component {
 					stylePrefix: this.getStylePrefix(headingStyleFn),
 				};
 
-				const headingText = this.renderInlineTokens(token.tokens || [], headingStyleContext);
+				let decoration = "";
+				let context: MarkdownInlineContext | undefined;
+				if (this.decorators?.length) {
+					context = {
+						...ROOT_INLINE_CONTEXT,
+						headingLevel,
+						linePrefix: headingPrefix,
+						inQuote: styleContext?.inQuote ?? false,
+						inItalic: styleContext?.inQuote ?? false,
+					};
+					const prefix = this.firstDecoration((decorator) => decorator.headingPrefix?.(token.text, headingLevel));
+					if (prefix) {
+						const styled = headingStyleFn(prefix);
+						decoration = source?.generatedPrefix(styled) ?? styled;
+					}
+				}
+				const headingText = decoration + this.renderInlineTokens(token.tokens || [], headingStyleContext, context);
 				const styledHeading = headingLevel >= 3 ? headingStyleFn(headingPrefix) + headingText : headingText;
 				lines.push(styledHeading);
 				if (nextTokenType && nextTokenType !== "space") {
@@ -1211,6 +1366,7 @@ export class Markdown implements Component {
 				const quoteInlineStyleContext: InlineStyleContext = {
 					applyText: (text: string) => text,
 					stylePrefix: quoteStylePrefix,
+					inQuote: true,
 				};
 				const quoteTokens = token.tokens || [];
 				const renderedQuoteLines: string[] = [];
@@ -1278,7 +1434,11 @@ export class Markdown implements Component {
 		return lines;
 	}
 
-	private renderInlineTokens(tokens: Token[], styleContext?: InlineStyleContext): string {
+	private renderInlineTokens(
+		tokens: Token[],
+		styleContext?: InlineStyleContext,
+		context?: MarkdownInlineContext,
+	): string {
 		let result = "";
 		const resolvedStyleContext = styleContext ?? this.getDefaultInlineStyleContext();
 		const { applyText, stylePrefix } = resolvedStyleContext;
@@ -1286,6 +1446,12 @@ export class Markdown implements Component {
 			const segments: string[] = text.split("\n");
 			return segments.map((segment: string) => applyText(segment)).join("\n");
 		};
+		if (!context && this.decorators?.length && !this.renderingLinkText) {
+			context = resolvedStyleContext.inQuote
+				? { ...ROOT_INLINE_CONTEXT, inQuote: true, inItalic: true }
+				: ROOT_INLINE_CONTEXT;
+		}
+		let linePrefix = context?.linePrefix ?? "";
 
 		// After a skipped HTML comment, drop the next text's leading space if the text before ended with one,
 		// so "a <!-- c --> b" renders as "a b".
@@ -1294,6 +1460,11 @@ export class Markdown implements Component {
 			let token = tokens[i];
 			const source = this.blockSource;
 			let contentSource = source?.content(token);
+			const tokenContext = context && { ...context, linePrefix };
+			if (context) {
+				const newline = token.raw.lastIndexOf("\n");
+				linePrefix = newline < 0 ? linePrefix + token.raw : token.raw.slice(newline + 1);
+			}
 			if (dropLeadingSpace && token.type === "text" && !token.tokens?.length && /^[ \t]/.test(token.text)) {
 				contentSource = contentSource?.slice(token.text.length - token.text.trimStart().length);
 				token = { ...token, text: token.text.replace(/^[ \t]+/, "") };
@@ -1312,16 +1483,23 @@ export class Markdown implements Component {
 				}
 
 				case "escape": {
-					const styled = applyTextWithNewlines(this.options.preserveBackslashEscapes ? token.raw : token.text);
+					const text = this.options.preserveBackslashEscapes ? token.raw : token.text;
 					const mapped = this.options.preserveBackslashEscapes ? source?.raw(token) : contentSource;
-					result += source && mapped ? source.annotate(styled, mapped) : styled;
+					if (tokenContext) {
+						result += this.renderDecoratedText(text, mapped, tokenContext, "escape", applyText, false);
+					} else {
+						const styled = applyTextWithNewlines(text);
+						result += source && mapped ? source.annotate(styled, mapped) : styled;
+					}
 					break;
 				}
 
 				case "text":
 					// Text tokens in list items can have nested tokens for inline formatting
 					if (token.tokens && token.tokens.length > 0) {
-						result += this.renderInlineTokens(token.tokens, resolvedStyleContext);
+						result += this.renderInlineTokens(token.tokens, resolvedStyleContext, tokenContext);
+					} else if (tokenContext) {
+						result += this.renderDecoratedText(token.text, contentSource, tokenContext, "text", applyText, true);
 					} else {
 						const styled = applyTextWithNewlines(this.linkifyText(token.text));
 						result += source && contentSource ? source.annotate(styled, contentSource) : styled;
@@ -1330,17 +1508,31 @@ export class Markdown implements Component {
 
 				case "paragraph":
 					// Paragraph tokens contain nested inline tokens
-					result += this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
+					result += this.renderInlineTokens(token.tokens || [], resolvedStyleContext, tokenContext);
 					break;
 
 				case "strong": {
-					const boldContent = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
-					result += this.theme.bold(boldContent) + stylePrefix;
+					const boldContext = tokenContext && { ...tokenContext, inStrong: true };
+					const prefix = boldContext ? this.renderStrongPrefix(token as Tokens.Strong, boldContext) : "";
+					const boldContent = this.renderInlineTokens(
+						token.tokens || [],
+						resolvedStyleContext,
+						boldContext && { ...boldContext, linePrefix: `${boldContext.linePrefix}${token.raw.slice(0, 2)}` },
+					);
+					result += this.theme.bold(prefix + boldContent) + stylePrefix;
 					break;
 				}
 
 				case "em": {
-					const italicContent = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
+					const italicContent = this.renderInlineTokens(
+						token.tokens || [],
+						resolvedStyleContext,
+						tokenContext && {
+							...tokenContext,
+							inItalic: true,
+							linePrefix: `${tokenContext.linePrefix}${token.raw[0]}`,
+						},
+					);
 					result += this.theme.italic(italicContent) + stylePrefix;
 					break;
 				}
@@ -1388,7 +1580,11 @@ export class Markdown implements Component {
 					break;
 
 				case "del": {
-					const delContent = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
+					const delContent = this.renderInlineTokens(
+						token.tokens || [],
+						resolvedStyleContext,
+						tokenContext && { ...tokenContext, linePrefix: `${tokenContext.linePrefix}~~` },
+					);
 					result += this.theme.strikethrough(delContent) + stylePrefix;
 					break;
 				}
@@ -1520,6 +1716,93 @@ export class Markdown implements Component {
 		});
 	}
 
+	/** The narrow table still shows its Markdown syntax. Only decorate text owned by parsed cells. */
+	private renderRawTable(token: Tokens.Table, styleContext?: InlineStyleContext): string {
+		const source = this.blockSource;
+		const raw = source?.raw(token);
+		let offset = 0;
+		return token.raw
+			.split("\n")
+			.map((line, index) => {
+				const mapped = raw?.slice(offset, offset + line.length);
+				offset += line.length + 1;
+				const cells = index === 0 ? token.header : token.rows[index - 2];
+				if (!cells) return source && mapped ? source.annotate(line, mapped) : line;
+
+				// Marked removes backslashes before pipes inside cells. Keep them visible in the raw fallback.
+				const normalized = new SourceText(line).replace(/\\(?=\|)/g, "");
+				const quote = styleContext?.inQuote ?? false;
+				let result = "";
+				let cursor = 0;
+				const appendTo = (end: number) => {
+					if (end <= cursor) return;
+					const text = line.slice(cursor, end);
+					result += source && mapped ? source.annotate(text, mapped.slice(cursor, end)) : text;
+					cursor = end;
+				};
+				const walk = (tokens: readonly Token[], start: number, limit: number, context: MarkdownInlineContext) => {
+					for (const inline of tokens) {
+						const at = normalized.text.indexOf(inline.raw, start);
+						const end = at + inline.raw.length;
+						if (at < 0 || end > limit) continue;
+						start = end;
+						if (inline.type === "strong" || inline.type === "em" || inline.type === "del") {
+							const delimiter = (inline.raw.length - inline.text.length) / 2;
+							const innerStart = at + delimiter;
+							const innerEnd = end - delimiter;
+							if (inline.type === "strong") {
+								const span = normalized.slice(at, end).spans[0];
+								const inner = normalized.slice(innerStart, innerEnd).spans[0];
+								if (span && inner) {
+									const prefix = this.renderStrongPrefix(inline as Tokens.Strong, {
+										...context,
+										inStrong: true,
+										linePrefix: line.slice(0, span.sourceStart),
+									});
+									if (prefix) {
+										appendTo(inner.sourceStart);
+										result += prefix;
+									}
+								}
+							}
+							walk(inline.tokens ?? [], innerStart, innerEnd, {
+								...context,
+								inStrong: context.inStrong || inline.type === "strong",
+								inItalic: context.inItalic || inline.type === "em",
+							});
+						} else if (inline.type === "text" || inline.type === "escape") {
+							const spans = normalized.slice(at, end).spans;
+							if (!spans.length) continue;
+							const from = spans[0].sourceStart;
+							const to = spans[spans.length - 1].sourceEnd;
+							appendTo(from);
+							result += this.renderDecoratedText(
+								line.slice(from, to),
+								mapped?.slice(from, to),
+								{ ...context, linePrefix: line.slice(0, from) },
+								inline.type,
+								(text) => text,
+								false,
+							);
+							cursor = to;
+						}
+					}
+				};
+				let cellOffset = /^\s*\|/.exec(normalized.text)?.[0].length ?? 0;
+				for (const cell of cells) {
+					if (!cell.text) continue;
+					const start = normalized.text.indexOf(cell.text, cellOffset);
+					if (start < 0) continue;
+					const end = start + cell.text.length;
+					walk(cell.tokens, start, end, { ...ROOT_INLINE_CONTEXT, inQuote: quote, inItalic: quote });
+					cellOffset = end;
+				}
+				appendTo(line.length);
+				return result;
+			})
+			.join("\n");
+	}
+
 	/**
 	 * Render a table with width-aware cell wrapping.
 	 * Cells that don't fit are wrapped to multiple lines.
@@ -1543,7 +1826,9 @@ export class Markdown implements Component {
 		const availableForCells = availableWidth - borderOverhead;
 		if (availableForCells < numCols) {
 			// Too narrow to render a stable table. Fall back to raw markdown.
-			const raw = this.blockSource?.annotate(token.raw, this.blockSource.raw(token)) ?? token.raw;
+			const raw = this.decorators?.length
+				? this.renderRawTable(token, styleContext)
+				: (this.blockSource?.annotate(token.raw, this.blockSource.raw(token)) ?? token.raw);
 			const fallbackLines = raw ? wrapTextWithAnsi(raw, availableWidth) : [];
 			if (nextTokenType && nextTokenType !== "space") {
 				fallbackLines.push("");
@@ -1552,18 +1837,38 @@ export class Markdown implements Component {
 		}
 
 		const maxUnbrokenWordWidth = 30;
+		const renderCell = (cell: Tokens.TableCell, atLineStart: boolean): string =>
+			this.renderInlineTokens(
+				cell.tokens,
+				styleContext,
+				this.decorators?.length
+					? {
+							...ROOT_INLINE_CONTEXT,
+							linePrefix: atLineStart ? "" : "|",
+							inQuote: styleContext?.inQuote ?? false,
+							inItalic: styleContext?.inQuote ?? false,
+						}
+					: undefined,
+			);
+		const sourceRows = this.decorators?.length ? token.raw.split("\n") : undefined;
 
 		// Calculate natural column widths (what each column needs without constraints)
 		const naturalWidths: number[] = [];
 		const minWordWidths: number[] = [];
+		const header = token.header.map((cell, i) =>
+			renderCell(cell, i === 0 && !sourceRows?.[0]?.trimStart().startsWith("|")),
+		);
+		const rows = token.rows.map((row, r) =>
+			row.map((cell, i) => renderCell(cell, i === 0 && !sourceRows?.[r + 2]?.trimStart().startsWith("|"))),
+		);
 		for (let i = 0; i < numCols; i++) {
-			const headerText = this.renderInlineTokens(token.header[i].tokens || [], styleContext);
+			const headerText = header[i];
 			naturalWidths[i] = visibleWidth(headerText);
 			minWordWidths[i] = Math.max(1, this.getLongestWordWidth(headerText, maxUnbrokenWordWidth));
 		}
-		for (const row of token.rows) {
+		for (const row of rows) {
 			for (let i = 0; i < row.length; i++) {
-				const cellText = this.renderInlineTokens(row[i].tokens || [], styleContext);
+				const cellText = row[i];
 				naturalWidths[i] = Math.max(naturalWidths[i] || 0, visibleWidth(cellText));
 				minWordWidths[i] = Math.max(
 					minWordWidths[i] || 1,
@@ -1647,10 +1952,9 @@ export class Markdown implements Component {
 		lines.push(`┌─${topBorderCells.join("─┬─")}─┐`);
 
 		// Render header with wrapping
-		const headerCellLines: string[][] = token.header.map((cell, i) => {
-			const text = this.renderInlineTokens(cell.tokens || [], styleContext);
-			return this.wrapCellText(text, columnWidths[i], styleContext?.stylePrefix);
-		});
+		const headerCellLines = header.map((text, i) =>
+			this.wrapCellText(text, columnWidths[i], styleContext?.stylePrefix),
+		);
 		const headerLineCount = Math.max(...headerCellLines.map((c) => c.length));
 
 		for (let lineIdx = 0; lineIdx < headerLineCount; lineIdx++) {
@@ -1668,12 +1972,10 @@ export class Markdown implements Component {
 		lines.push(separatorLine);
 
 		// Render rows with wrapping
-		for (let rowIndex = 0; rowIndex < token.rows.length; rowIndex++) {
-			const row = token.rows[rowIndex];
-			const rowCellLines: string[][] = row.map((cell, i) => {
-				const text = this.renderInlineTokens(cell.tokens || [], styleContext);
-				return this.wrapCellText(text, columnWidths[i], styleContext?.stylePrefix);
-			});
+		for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+			const rowCellLines = rows[rowIndex].map((text, i) =>
+				this.wrapCellText(text, columnWidths[i], styleContext?.stylePrefix),
+			);
 			const rowLineCount = Math.max(...rowCellLines.map((c) => c.length));
 
 			for (let lineIdx = 0; lineIdx < rowLineCount; lineIdx++) {
@@ -1684,7 +1986,7 @@ export class Markdown implements Component {
 				lines.push(`│ ${rowParts.join(" │ ")} │`);
 			}
 
-			if (rowIndex < token.rows.length - 1) {
+			if (rowIndex < rows.length - 1) {
 				lines.push(separatorLine);
 			}
 		}

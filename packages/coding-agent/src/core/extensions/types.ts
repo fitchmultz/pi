@@ -53,6 +53,7 @@ import type {
 	EditorTheme,
 	Keybinding,
 	KeyId,
+	MarkdownRenderDecorator,
 	OverlayHandle,
 	OverlayOptions,
 	ProgramStatus,
@@ -1701,6 +1702,9 @@ export interface MarkdownTransformerRegistration {
 	messageTypes: ReadonlySet<MarkdownMessageType>;
 }
 
+/** Create display-only Markdown decorators for assistant replies using the current theme. */
+export type MarkdownRenderDecoratorFactory = (theme: Theme) => MarkdownRenderDecorator;
+
 export interface EntryRenderOptions extends KeybindingHints {
 	expanded: boolean;
 }
@@ -1879,6 +1883,9 @@ export interface ExtensionAPI {
 	 * assistant and thinking Markdown; `options.messageTypes` selects the surfaces instead.
 	 */
 	registerMarkdownTransformer(transformer: MarkdownTransformer, options?: MarkdownTransformerOptions): void;
+
+	/** Register a post-parse decorator for assistant reply text in interactive mode. */
+	registerMarkdownRenderDecorator(createDecorator: MarkdownRenderDecoratorFactory): void;
 
 	/** Register a custom renderer for CustomEntry. Custom entries do not participate in LLM context. */
 	registerEntryRenderer<T = unknown>(customType: string, renderer: EntryRenderer<T>): void;
@@ -2465,6 +2472,7 @@ export interface Extension {
 	messageRenderers: Map<string, MessageRenderer>;
 	toolRenderers?: ToolRendererResolver[];
 	markdownTransformer?: MarkdownTransformerRegistration;
+	markdownRenderDecorator?: MarkdownRenderDecoratorFactory;
 	entryRenderers?: Map<string, EntryRenderer>;
 	commands: Map<string, RegisteredCommand>;
 	flags: Map<string, ExtensionFlag>;

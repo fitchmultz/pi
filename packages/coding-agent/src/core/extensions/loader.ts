@@ -33,6 +33,7 @@ import type {
 	ExtensionVirtualModel,
 	LoadExtensionsResult,
 	MarkdownMessageType,
+	MarkdownRenderDecoratorFactory,
 	MarkdownTransformer,
 	MarkdownTransformerOptions,
 	MessageRenderer,
@@ -510,6 +511,11 @@ function createExtensionAPI(
 				transformer,
 				messageTypes: new Set(options?.messageTypes ?? DEFAULT_MARKDOWN_MESSAGE_TYPES),
 			};
+		},
+
+		registerMarkdownRenderDecorator(createDecorator: MarkdownRenderDecoratorFactory): void {
+			assertActive();
+			extension.markdownRenderDecorator = createDecorator;
 		},
 
 		registerEntryRenderer<T>(customType: string, renderer: EntryRenderer<T>): void {

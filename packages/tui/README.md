@@ -529,6 +529,8 @@ const md = new Markdown(
 md.setText("Updated markdown");
 ```
 
+To style text after parsing, pass `MarkdownOptions.decorators` in the sixth argument. It creates an ordered list of `MarkdownRenderDecorator` objects that can provide a heading or strong prefix, style a text span, or replace character ranges within it. Pi applies these in the existing block render, after resolving paths, and keeps the original source for fullscreen selection. Rebuild theme-derived values in the factory; `Markdown.invalidate()` clears both the factory result and the rendered block cache.
+
 **Features:**
 - Headings, bold, italic, code blocks, lists, links, blockquotes
 - HTML tags rendered as plain text
