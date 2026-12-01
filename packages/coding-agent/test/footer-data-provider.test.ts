@@ -5,21 +5,46 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+let virtualMount: { virtualRoot: string; realRoot: string } | null = null;
+const activeWatchFiles = new Map<string, fs.StatsListener>();
+
+function mapVirtualPath(input: fs.PathLike): fs.PathLike {
+	if (virtualMount && typeof input === "string" && input.startsWith(virtualMount.virtualRoot)) {
+		return `${virtualMount.realRoot}${input.slice(virtualMount.virtualRoot.length)}`;
+	}
+	return input;
+}
+
 // Fake timers do not control native watcher delivery. Keep emit-capable watchers,
 // but detach their native event sources for synthetic-event and missed-startup tests.
 vi.mock("fs", async (importOriginal) => {
 	const original = await importOriginal<typeof fs>();
 	return {
 		...original,
+		existsSync: (path: fs.PathLike) => original.existsSync(mapVirtualPath(path)),
+		statSync: ((path: fs.PathLike, options?: fs.StatSyncOptions) =>
+			original.statSync(mapVirtualPath(path), options)) as typeof fs.statSync,
+		readFileSync: ((path: fs.PathOrFileDescriptor, options?: unknown) =>
+			original.readFileSync(
+				typeof path === "string" ? mapVirtualPath(path) : path,
+				options as Parameters<typeof fs.readFileSync>[1],
+			)) as typeof fs.readFileSync,
 		watch: (path: fs.PathLike, listener: fs.WatchListener<string>) => {
-			const watcher = original.watch(path, listener);
+			const watcher = original.watch(mapVirtualPath(path), listener);
 			if (vi.isFakeTimers()) watcher.close();
 			return watcher;
 		},
 		watchFile: (path: fs.PathLike, options: fs.WatchFileOptions & { bigint?: false }, listener: fs.StatsListener) => {
-			const watcher = original.watchFile(path, options, listener);
-			if (vi.isFakeTimers()) original.unwatchFile(path, listener);
+			activeWatchFiles.set(String(path), listener);
+			const watcher = original.watchFile(mapVirtualPath(path), options, listener);
+			if (vi.isFakeTimers()) original.unwatchFile(mapVirtualPath(path), listener);
 			return watcher;
+		},
+		unwatchFile: (path: fs.PathLike, listener?: fs.StatsListener) => {
+			if (!listener || activeWatchFiles.get(String(path)) === listener) {
+				activeWatchFiles.delete(String(path));
+			}
+			return original.unwatchFile(mapVirtualPath(path), listener);
 		},
 	};
 });
@@ -127,6 +152,8 @@ describe("FooterDataProvider reftable branch detection", () => {
 
 	afterEach(() => {
 		process.chdir(originalCwd);
+		virtualMount = null;
+		activeWatchFiles.clear();
 		if (tempDir && existsSync(tempDir)) {
 			rmSync(tempDir, { recursive: true, force: true });
 		}
@@ -357,6 +384,55 @@ describe("FooterDataProvider reftable branch detection", () => {
 			expect(providerWithInternals.headWatcher).not.toBe(originalWatcher);
 		} finally {
 			provider.dispose();
+			vi.useRealTimers();
+		}
+	});
+
+	it("retains tables.list stat polling on WSL /mnt reftable repos when native watch events do not fire", async () => {
+		vi.useFakeTimers();
+		const realRepoDir = createPlainReftableRepo(tempDir);
+		const virtualRepoDir = "/mnt/c/wsl-reftable-repo";
+		virtualMount = { virtualRoot: virtualRepoDir, realRoot: realRepoDir };
+		const originalPlatform = process.platform;
+		const originalDistro = process.env.WSL_DISTRO_NAME;
+		Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+		process.env.WSL_DISTRO_NAME = "Ubuntu";
+
+		const provider = new FooterDataProvider(virtualRepoDir);
+		try {
+			expect(provider.getGitBranch()).toBe("main");
+			// Drain the startup refresh before triggering a simulated stat poll event.
+			await vi.advanceTimersByTimeAsync(501);
+			expect(provider.getGitBranch()).toBe("main");
+
+			const tablesListPath = join(virtualRepoDir, ".git", "reftable", "tables.list");
+			const headPath = join(virtualRepoDir, ".git", "HEAD");
+			expect(activeWatchFiles.has(headPath)).toBe(true);
+			expect(activeWatchFiles.has(tablesListPath)).toBe(true);
+
+			const onBranchChange = vi.fn();
+			provider.onBranchChange(onBranchChange);
+			resolvedBranch = "wsl-feature";
+
+			// Native fs.watch is detached under fake timers; only tables.list stat polling fires.
+			const listener = activeWatchFiles.get(tablesListPath)!;
+			listener(
+				{ mtimeMs: 200, ctimeMs: 200, size: 20 } as fs.Stats,
+				{ mtimeMs: 100, ctimeMs: 100, size: 10 } as fs.Stats,
+			);
+			await vi.advanceTimersByTimeAsync(501);
+
+			expect(provider.getGitBranch()).toBe("wsl-feature");
+			expect(onBranchChange).toHaveBeenCalledTimes(1);
+		} finally {
+			provider.dispose();
+			expect(activeWatchFiles.size).toBe(0);
+			Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+			if (originalDistro === undefined) {
+				delete process.env.WSL_DISTRO_NAME;
+			} else {
+				process.env.WSL_DISTRO_NAME = originalDistro;
+			}
 			vi.useRealTimers();
 		}
 	});

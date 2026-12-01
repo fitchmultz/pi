@@ -104,8 +104,7 @@ export class FooterDataProvider {
 	private cachedBranch: string | null | undefined = undefined;
 	private gitPaths: GitPaths | null | undefined = undefined;
 	private headWatcher: FSWatcher | null = null;
-	private headWatchFilePath: string | null = null;
-	private headWatchFileListener: ((current: Stats, previous: Stats) => void) | null = null;
+	private watchedFiles: Array<{ path: string; listener: (current: Stats, previous: Stats) => void }> = [];
 	private reftableWatchers: FSWatcher[] = [];
 	private branchChangeCallbacks = new Set<() => void>();
 	private availableProviderCount = 0;
@@ -271,17 +270,30 @@ export class FooterDataProvider {
 	private clearGitWatchers(): void {
 		closeWatcher(this.headWatcher);
 		this.headWatcher = null;
-		if (this.headWatchFilePath && this.headWatchFileListener) {
-			unwatchFile(this.headWatchFilePath, this.headWatchFileListener);
-			this.headWatchFilePath = null;
-			this.headWatchFileListener = null;
+		for (const { path, listener } of this.watchedFiles) {
+			unwatchFile(path, listener);
 		}
+		this.watchedFiles.length = 0;
 		for (const watcher of this.reftableWatchers) closeWatcher(watcher);
 		this.reftableWatchers.length = 0;
 		if (this.gitWatcherRetryTimer) {
 			clearTimeout(this.gitWatcherRetryTimer);
 			this.gitWatcherRetryTimer = null;
 		}
+	}
+
+	private pollFile(filePath: string): void {
+		const listener = (current: Stats, previous: Stats) => {
+			if (
+				current.mtimeMs !== previous.mtimeMs ||
+				current.ctimeMs !== previous.ctimeMs ||
+				current.size !== previous.size
+			) {
+				this.scheduleRefresh();
+			}
+		};
+		watchFile(filePath, { interval: 1000 }, listener);
+		this.watchedFiles.push({ path: filePath, listener });
 	}
 
 	private scheduleGitWatcherRetry(): void {
@@ -321,24 +333,15 @@ export class FooterDataProvider {
 			() => this.handleGitWatcherError(),
 		);
 		if (pollGitHead) {
-			this.headWatchFilePath = this.gitPaths.headPath;
-			this.headWatchFileListener = (current, previous) => {
-				if (
-					current.mtimeMs !== previous.mtimeMs ||
-					current.ctimeMs !== previous.ctimeMs ||
-					current.size !== previous.size
-				) {
-					this.scheduleRefresh();
-				}
-			};
-			watchFile(this.headWatchFilePath, { interval: 1000 }, this.headWatchFileListener);
+			this.pollFile(this.gitPaths.headPath);
 		}
 		if (!this.headWatcher && !pollGitHead) {
 			return;
 		}
 
 		// Git replaces tables.list atomically. Watch its directory, including the separate
-		// reftable stack that stores HEAD for a linked worktree.
+		// reftable stack that stores HEAD for a linked worktree. On WSL /mnt mounts where
+		// inotify events are not delivered, retain stat polling on tables.list.
 		for (const dir of gitDir === commonGitDir ? [gitDir] : [commonGitDir, gitDir]) {
 			const reftableDir = join(dir, "reftable");
 			if (!existsSync(reftableDir)) continue;
@@ -347,8 +350,14 @@ export class FooterDataProvider {
 				() => this.scheduleRefresh(),
 				() => this.handleGitWatcherError(),
 			);
-			if (!watcher) return;
-			this.reftableWatchers.push(watcher);
+			if (watcher) {
+				this.reftableWatchers.push(watcher);
+			} else if (!pollGitHead) {
+				return;
+			}
+			if (pollGitHead) {
+				this.pollFile(join(reftableDir, "tables.list"));
+			}
 		}
 
 		// Catch changes missed while native watchers and polling baselines are starting.
