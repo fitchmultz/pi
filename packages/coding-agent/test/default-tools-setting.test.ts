@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getModel } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
@@ -10,6 +9,7 @@ import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { type CreateAgentSessionOptions, createAgentSession, type InlineExtension } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { claudeSonnet45 } from "./fixtures/models.ts";
 
 type ToolOptions = Pick<CreateAgentSessionOptions, "tools" | "excludeTools" | "noTools" | "customTools">;
 
@@ -56,7 +56,7 @@ describe("defaultTools setting", () => {
 			await createAgentSession({
 				cwd: tempDir,
 				agentDir,
-				model: getModel("anthropic", "claude-sonnet-4-5")!,
+				model: claudeSonnet45,
 				settingsManager,
 				sessionManager: SessionManager.inMemory(tempDir),
 				resourceLoader,
@@ -304,7 +304,7 @@ describe("defaultTools setting", () => {
 				await createAgentSession({
 					cwd: tempDir,
 					agentDir,
-					model: getModel("anthropic", "claude-sonnet-4-5")!,
+					model: claudeSonnet45,
 					settingsManager,
 					sessionManager: SessionManager.inMemory(tempDir),
 					resourceLoader,
@@ -530,7 +530,7 @@ describe("defaultTools setting", () => {
 				await createAgentSession({
 					cwd: tempDir,
 					agentDir,
-					model: getModel("anthropic", "claude-sonnet-4-5")!,
+					model: claudeSonnet45,
 					settingsManager,
 					sessionManager,
 					resourceLoader,
@@ -675,7 +675,7 @@ describe("defaultTools setting", () => {
 		const { session } = await createAgentSessionFromServices({
 			services,
 			sessionManager: SessionManager.inMemory(tempDir),
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: claudeSonnet45,
 		});
 
 		expect(

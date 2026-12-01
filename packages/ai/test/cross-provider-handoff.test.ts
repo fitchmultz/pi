@@ -53,7 +53,7 @@ interface ProviderModelPair {
 
 const PROVIDER_MODEL_PAIRS: ProviderModelPair[] = [
 	// Anthropic
-	{ provider: "anthropic", model: "claude-sonnet-4-5", label: "anthropic-claude-sonnet-4-5" },
+	{ provider: "anthropic", model: "claude-sonnet-5-5", label: "anthropic-claude-sonnet-5-5" },
 	// Google
 	{ provider: "google", model: "gemini-3-flash-preview", label: "google-gemini-3-flash-preview" },
 	// OpenAI
@@ -92,8 +92,8 @@ const PROVIDER_MODEL_PAIRS: ProviderModelPair[] = [
 	},
 	{
 		provider: "cloudflare-ai-gateway",
-		model: "claude-sonnet-4-5",
-		label: "cloudflare-gateway-claude-sonnet-4-5",
+		model: "claude-sonnet-5-5",
+		label: "cloudflare-gateway-claude-sonnet-5-5",
 		upstreamApiKeyEnv: "ANTHROPIC_API_KEY",
 	},
 	{

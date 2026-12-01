@@ -15,8 +15,10 @@ import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 
+const anthropicModel = getModel("anthropic", "claude-haiku-4-5");
+
 function nativeAnthropicProvider(baseUrl: string): Provider {
-	const model = { ...getModel("anthropic", "claude-sonnet-4-5")!, baseUrl };
+	const model = { ...anthropicModel, baseUrl };
 	return {
 		id: "anthropic",
 		name: "Native Anthropic",
@@ -73,7 +75,7 @@ describe("AgentSession dynamic provider registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: anthropicModel,
 			settingsManager,
 			sessionManager,
 			modelRuntime,
@@ -145,7 +147,7 @@ describe("AgentSession dynamic provider registration", () => {
 		["full", "registration-first"],
 	] as const)("restores native cached models before %s startup returns with %s config I/O", async (scope, order) => {
 		const id = "startup-cache";
-		const cached = { ...getModel("anthropic", "claude-sonnet-4-5")!, provider: id, id: "cached" };
+		const cached = { ...anthropicModel, provider: id, id: "cached" };
 		const store = new InMemoryModelsStore();
 		await store.write(id, { models: [cached], checkedAt: 1 });
 		const credentials = AuthStorage.inMemory({ [id]: { type: "api_key", key: "fixture" } });

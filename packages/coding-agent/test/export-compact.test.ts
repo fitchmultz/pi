@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
-import { getModel } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseArgs } from "../src/cli/args.ts";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
@@ -20,6 +19,7 @@ import {
 import { CURRENT_SESSION_VERSION, type SessionHeader, SessionManager } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { loadSharp } from "../src/utils/sharp.ts";
+import { claudeSonnet45 } from "./fixtures/models.ts";
 
 async function makeScreenshotPng(width: number, height: number, seed: number): Promise<Buffer> {
 	const sharp = loadSharp()!;
@@ -385,7 +385,7 @@ describe("compact lossless session exports", () => {
 					services,
 					sessionManager,
 					sessionStartEvent,
-					model: getModel("anthropic", "claude-sonnet-4-5")!,
+					model: claudeSonnet45,
 				});
 				return {
 					...created,
