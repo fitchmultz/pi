@@ -115,7 +115,7 @@ for (;;) {
 const finalText = session.getLastAssistantText();
 ```
 
-Read `isIdle` and `isSettling` after `getBackgroundWork()` resolves, with no `await` in between. `isSettling` is true while `agent_settled` handlers run and while the prompts and messages they sent are being started; `isIdle` is already true then. The session marks a run active in the same call that delivers a completion, so no completion is taken off the list while the session still looks idle. One second is the `background_command` monitor's own delivery interval; a shorter wait learns nothing sooner about jobs.
+Read `isIdle` and `isSettling` after `getBackgroundWork()` resolves, with no `await` in between. `isSettling` is true while `agent_settled` handlers run and while the prompts and messages they sent are being started; `isIdle` is already true then. The session marks a run active in the same call that delivers a completion, so no completion is taken off the list while the session still looks idle. Normal `background_command` completion delivery is event-driven, with a periodic recovery check about every five seconds while work is outstanding; one second is a reasonable host fallback interval rather than a monitor polling floor.
 
 New input is anything the list does not cover: a prompt or message from the host, and a message from an extension that does not report its work. Await your own `prompt()` calls before ending the loop: a prompt is not a run until its input handlers and auth check have finished. A steering or follow-up message queued on an idle session holds job notices back until a prompt consumes it.
 
