@@ -660,6 +660,30 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			}
 		},
 	);
+	it.each([
+		{ action: "status", hasJobDirectory: false },
+		{ action: "cancel", hasJobDirectory: false },
+		{ action: "status", hasJobDirectory: true },
+	] as const)(
+		"$action diagnoses a missing job record (job directory exists: $hasJobDirectory)",
+		async ({ action, hasJobDirectory }) => {
+			const h = await harness();
+			const id = randomUUID();
+			if (hasJobDirectory) mkdirSync(join(backgroundCommandDirectory(h.sessionManager), id), { recursive: true });
+			h.setResponses([
+				fauxAssistantMessage(fauxToolCall("background_command", { action, id }), { stopReason: "toolUse" }),
+				fauxAssistantMessage("Noted"),
+			]);
+			await h.session.prompt("Look up the job");
+			const result = getToolResult(h, "background_command");
+			expect(result.isError).toBe(true);
+			expect(getMessageText(result)).toMatch(
+				hasJobDirectory
+					? /ENOENT: .*job\.json/
+					: /^No background job with that ID in this session\. Run status without an ID to list jobs\.$/,
+			);
+		},
+	);
 	it("lists newest first with capped pagination and activeOnly filtering", async () => {
 		const h = await harness();
 		const root = backgroundCommandDirectory(h.sessionManager);

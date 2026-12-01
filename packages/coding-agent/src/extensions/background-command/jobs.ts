@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
 	closeSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	openSync,
 	readdirSync,
@@ -54,7 +55,20 @@ function saveJson(path: string, value: unknown): void {
 export function readBackgroundCommand(root: string, id: string): BackgroundCommandJob {
 	if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid background job ID");
 	const directory = join(root, id);
-	const record: JobRecord = JSON.parse(readFileSync(join(directory, "job.json"), "utf8"));
+	let record: JobRecord;
+	try {
+		record = JSON.parse(readFileSync(join(directory, "job.json"), "utf8"));
+	} catch (error) {
+		if (
+			error instanceof Error &&
+			"code" in error &&
+			error.code === "ENOENT" &&
+			!lstatSync(directory, { throwIfNoEntry: false })
+		) {
+			throw new Error("No background job with that ID in this session. Run status without an ID to list jobs.");
+		}
+		throw error;
+	}
 	const job = record.job;
 	const state = join(directory, "state.json");
 	if (job && existsSync(state)) Object.assign(job, JSON.parse(readFileSync(state, "utf8")));

@@ -27,7 +27,9 @@ Use it for long tests, builds and watches; do not add `&` or repeatedly poll for
 
 Status with an ID returns a readable output tail capped at 16KB/100 lines. Without an ID, it lists at most 20 jobs newest first, with `total` and `nextOffset`. Read the returned absolute `logFile` for full output. Status is a snapshot, not a wait.
 
-Jobs report `starting`, `running`, `succeeded`, `failed`, `cancelled`, `timed_out` or `unknown`. Missing or inaccessible workers and corrupt records report an unknown outcome without hiding healthy jobs or rerunning commands. Cancellation can return `cancelRequested: true` while the worker is still stopping.
+If `status` or `cancel` cannot find the ID in this session, run `status` without an ID to list this session's jobs.
+
+Jobs report `starting`, `running`, `succeeded`, `failed`, `cancelled`, `timed_out` or `unknown`. A missing or inaccessible worker reports `unknown`. A damaged or unreadable record reports its error on lookup by ID and appears as `unknown` in the job list. Pi does not rerun the command in either case. Cancellation can return `cancelRequested: true` while the worker is still stopping.
 
 ## Cards in the terminal
 
