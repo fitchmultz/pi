@@ -1,7 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getModel } from "@earendil-works/pi-ai/compat";
 import { Container } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { createAgentSession } from "../src/core/sdk.ts";
@@ -10,6 +9,7 @@ import { SettingsManager } from "../src/core/settings-manager.ts";
 import { formatEmptySessionResumeHint, InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
+import { claudeSonnet45 } from "./fixtures/models.ts";
 
 const maybeShowEmptySessionResumeHint = Reflect.get(InteractiveMode.prototype, "maybeShowEmptySessionResumeHint") as (
 	this: Record<string, unknown>,
@@ -98,7 +98,7 @@ describe("InteractiveMode empty-session /resume hint", () => {
 			agentDir,
 			settingsManager: SettingsManager.inMemory(),
 			sessionManager: fresh,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: claudeSonnet45,
 			thinkingLevel: "off",
 		});
 		// Real createAgentSession appends setup entries (model_change, thinking_level_change) before InteractiveMode.run().

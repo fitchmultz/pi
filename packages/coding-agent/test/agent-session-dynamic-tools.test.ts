@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getModel } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
@@ -12,6 +11,7 @@ import { SettingsManager } from "../src/core/settings-manager.ts";
 import { createBashTool } from "../src/core/tools/bash.ts";
 import { createCodemodeExtension } from "../src/extensions/codemode/index.ts";
 import { createMcpExtension } from "../src/extensions/mcp/index.ts";
+import { claudeSonnet45 } from "./fixtures/models.ts";
 
 describe("AgentSession dynamic tool registration", () => {
 	let tempDir: string;
@@ -64,7 +64,7 @@ describe("AgentSession dynamic tool registration", () => {
 		});
 		await resourceLoader.reload();
 
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = claudeSonnet45;
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
@@ -131,7 +131,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: claudeSonnet45,
 			settingsManager,
 			sessionManager,
 			resourceLoader,
@@ -181,7 +181,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: claudeSonnet45,
 			settingsManager,
 			sessionManager,
 			resourceLoader,
@@ -241,7 +241,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: claudeSonnet45,
 			settingsManager,
 			sessionManager,
 			resourceLoader,
@@ -261,7 +261,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 		try {
 			const settingsManager = SettingsManager.inMemory();
-			const model = getModel("anthropic", "claude-sonnet-4-5")!;
+			const model = claudeSonnet45;
 
 			const unloadedLoader = new DefaultResourceLoader({
 				cwd: tempDir,

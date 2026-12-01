@@ -94,6 +94,7 @@
 - Default shell timeout messages recommend `background_command` for long builds, tests, and watches, or an explicit `timeout` when the result is needed in the current turn.
 - Clarified that `read` in codemode returns up to 1 MiB of untruncated text when `limit` is omitted and returns a page when `limit` is set.
 - Downscale oversized Kitty images in the display worker before uploading them or writing the PocketMux `.kimg` cache. Model inputs and session journals keep their original image bytes.
+- OpenCode Zen defaults to Kimi K3.1 Pro because Zen no longer offers Kimi K2.7 Code.
 
 ### Fixed
 

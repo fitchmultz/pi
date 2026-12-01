@@ -13,7 +13,8 @@ import { SettingsManager } from "../../src/core/settings-manager.ts";
 import { createHarness, type Harness } from "./harness.ts";
 
 // fitchmultz/pi#241: explain why the effective registry excludes a saved or selected model.
-const HIDDEN = "claude-sonnet-4-5";
+const HIDDEN = "claude-haiku-4-5";
+const DATED_SIBLING = "claude-haiku-4-5-20251001";
 const SCOPED = "claude-opus-4-8";
 
 describe("model unavailability diagnostics", () => {
@@ -225,9 +226,9 @@ describe("model unavailability diagnostics", () => {
 
 		// Fuzzy matching still selects the dated sibling; the warning now says why.
 		const sibling = resolveCliModel({ cliModel: `anthropic/${HIDDEN}`, modelRuntime: runtime });
-		expect(sibling.model).toMatchObject({ provider: "anthropic", id: `${HIDDEN}-20250929` });
+		expect(sibling.model).toMatchObject({ provider: "anthropic", id: DATED_SIBLING });
 		expect(sibling.warning).toBe(
-			`Using anthropic/${HIDDEN}-20250929 for "anthropic/${HIDDEN}" because the named model is unavailable (${reason(HIDDEN)}).`,
+			`Using anthropic/${DATED_SIBLING} for "anthropic/${HIDDEN}" because the named model is unavailable (${reason(HIDDEN)}).`,
 		);
 
 		// Without a sibling, the explicit id is kept as a custom model id rather than replaced.
@@ -243,7 +244,7 @@ describe("model unavailability diagnostics", () => {
 			cliModel: `anthropic/${HIDDEN}`,
 			modelRuntime: runtime,
 		});
-		expect(redundant.model).toMatchObject({ provider: "anthropic", id: `${HIDDEN}-20250929` });
+		expect(redundant.model).toMatchObject({ provider: "anthropic", id: DATED_SIBLING });
 		expect(redundant.warning).toContain(`(${reason(HIDDEN)})`);
 
 		const bare = resolveCliModel({ cliModel: SCOPED, modelRuntime: runtime });
