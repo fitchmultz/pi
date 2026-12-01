@@ -22,6 +22,7 @@ import { Text } from "../src/components/text.ts";
 import { VStack } from "../src/components/v-stack.ts";
 import { onAsyncImageReady, setAsyncImageTranscoder } from "../src/image-encoding.ts";
 import { getKeybindings, KeybindingsManager, setKeybindings, TUI_KEYBINDINGS } from "../src/keybindings.ts";
+import { copySelectionSource, renderForSelectionReader } from "../src/selection-source.ts";
 import {
 	encodeKitty,
 	getCapabilities,
@@ -2395,6 +2396,78 @@ describe("TuiAltScreen", () => {
 		tui.stop();
 	});
 
+	it("copies only the source letter when a drag includes a generated heading prefix and part of its title", async (t) => {
+		const terminal = new RecordingTerminal(30, 4);
+		const copied: string[] = [];
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			copySelection: async (text) => {
+				copied.push(text);
+				return true;
+			},
+		});
+		tui.addChild(
+			new Markdown("### Done heading", 0, 0, defaultMarkdownTheme, undefined, {
+				decorators: () => [{ headingPrefix: () => "▶ " }],
+			}),
+		);
+		tui.start();
+		t.after(() => tui.stop());
+		await terminal.waitForRender();
+		assert.ok(terminal.getViewport()[0].startsWith("### ▶ Done heading"));
+
+		terminal.sendInput("\x1b[<0;1;1M");
+		terminal.sendInput("\x1b[<32;7;1M");
+		terminal.sendInput("\x1b[<0;7;1m");
+		await terminal.waitForRender();
+		assert.deepStrictEqual(copied, ["D"]);
+
+		terminal.sendInput("\x1b[<0;5;1M");
+		terminal.sendInput("\x1b[<32;6;1M");
+		terminal.sendInput("\x1b[<0;6;1m");
+		await terminal.waitForRender();
+		assert.equal(await tui.copyActiveSelectionToClipboard(), false);
+		assert.deepStrictEqual(copied, ["D"]);
+	});
+
+	it("keeps Markdown source across a partial decorated heading, a blank row, and a bold span and pill", () => {
+		const markdown = new Markdown(
+			"### Cause: [[Completed]] fixed\n\nThen **bold** and [[Done]] pill.",
+			0,
+			0,
+			defaultMarkdownTheme,
+			undefined,
+			{
+				decorators: () => [
+					{
+						headingPrefix: () => ">> ",
+						strongPrefix: () => "** ",
+						text: ({ text }) => {
+							const match = /\[\[[^\]]+\]\]/.exec(text);
+							if (match) {
+								return {
+									replacements: [{ start: match.index, end: match.index + match[0].length, text: "PILL" }],
+								};
+							}
+						},
+					},
+				],
+			},
+		);
+		const lines = renderForSelectionReader(() => markdown.render(40));
+		assert.deepStrictEqual(
+			lines.map((line) => stripTerminalSequences(line).trimEnd()),
+			["### >> Cause: PILL fixed", "", "Then ** bold and PILL pill."],
+		);
+		assert.strictEqual(
+			copySelectionSource(lines, [
+				{ row: 0, start: 0, end: 12 },
+				{ row: 1, start: 0, end: 40 },
+				{ row: 2, start: 0, end: 30 },
+			]),
+			"Cause: [[Completed]] fixed\n\nThen **bold** and [[Done]] pill.",
+		);
+	});
+
 	it("copies source text through generated icons and atomic Markdown decorations", async (t) => {
 		const terminal = new RecordingTerminal(30, 4);
 		const copied: string[] = [];
@@ -2424,11 +2497,17 @@ describe("TuiAltScreen", () => {
 		assert.ok(row >= 0);
 		const pill = viewport[row].indexOf("Done");
 		const y = row + 1;
+		terminal.sendInput(`\x1b[<0;1;${y}M`);
+		terminal.sendInput(`\x1b[<32;4;${y}M`);
+		terminal.sendInput(`\x1b[<0;4;${y}m`);
+		await terminal.waitForRender();
+		assert.deepStrictEqual(copied, ["Ca"]);
+
 		terminal.sendInput(`\x1b[<0;${pill + 2};${y}M`);
 		terminal.sendInput(`\x1b[<32;${pill + 3};${y}M`);
 		terminal.sendInput(`\x1b[<0;${pill + 3};${y}m`);
 		await terminal.waitForRender();
-		assert.deepStrictEqual(copied, ["[[Completed]]"]);
+		assert.deepStrictEqual(copied, ["Ca", "[[Completed]]"]);
 	});
 
 	it("copies an active selection programmatically", async () => {

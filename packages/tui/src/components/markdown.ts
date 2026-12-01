@@ -1160,12 +1160,12 @@ export class Markdown implements Component {
 		return result;
 	}
 
-	private renderStrongPrefix(token: Tokens.Strong, context: MarkdownInlineContext, mapped?: SourceText): string {
+	private renderStrongPrefix(token: Tokens.Strong, context: MarkdownInlineContext): string {
 		const { text, tokens } = token;
 		const child = tokens[0];
 		const plain = tokens.length === 1 && child?.type === "text" && !child.tokens?.length;
 		const prefix = this.firstDecoration((decorator) => decorator.strongPrefix?.({ ...context, text, plain })) ?? "";
-		return this.blockSource && mapped ? this.blockSource.atomic(prefix, mapped, "generated") : prefix;
+		return this.blockSource?.generatedPrefix(prefix) ?? prefix;
 	}
 
 	private renderCodespan(text: string): string {
@@ -1223,7 +1223,7 @@ export class Markdown implements Component {
 					const prefix = this.firstDecoration((decorator) => decorator.headingPrefix?.(token.text, headingLevel));
 					if (prefix) {
 						const styled = headingStyleFn(prefix);
-						decoration = source ? source.atomic(styled, source.content(token), "generated") : styled;
+						decoration = source?.generatedPrefix(styled) ?? styled;
 					}
 				}
 				const headingText = decoration + this.renderInlineTokens(token.tokens || [], headingStyleContext, context);
@@ -1513,9 +1513,7 @@ export class Markdown implements Component {
 
 				case "strong": {
 					const boldContext = tokenContext && { ...tokenContext, inStrong: true };
-					const prefix = boldContext
-						? this.renderStrongPrefix(token as Tokens.Strong, boldContext, contentSource)
-						: "";
+					const prefix = boldContext ? this.renderStrongPrefix(token as Tokens.Strong, boldContext) : "";
 					const boldContent = this.renderInlineTokens(
 						token.tokens || [],
 						resolvedStyleContext,
@@ -1756,11 +1754,11 @@ export class Markdown implements Component {
 								const span = normalized.slice(at, end).spans[0];
 								const inner = normalized.slice(innerStart, innerEnd).spans[0];
 								if (span && inner) {
-									const prefix = this.renderStrongPrefix(
-										inline as Tokens.Strong,
-										{ ...context, inStrong: true, linePrefix: line.slice(0, span.sourceStart) },
-										mapped?.slice(inner.sourceStart, inner.sourceEnd),
-									);
+									const prefix = this.renderStrongPrefix(inline as Tokens.Strong, {
+										...context,
+										inStrong: true,
+										linePrefix: line.slice(0, span.sourceStart),
+									});
 									if (prefix) {
 										appendTo(inner.sourceStart);
 										result += prefix;
