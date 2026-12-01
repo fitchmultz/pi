@@ -61,7 +61,17 @@ export {
 } from "./components/image.ts";
 export { Input } from "./components/input.ts";
 export { Loader, type LoaderIndicatorOptions } from "./components/loader.ts";
-export { type DefaultTextStyle, Markdown, type MarkdownOptions, type MarkdownTheme } from "./components/markdown.ts";
+export {
+	type DefaultTextStyle,
+	Markdown,
+	type MarkdownInlineContext,
+	type MarkdownOptions,
+	type MarkdownRenderDecorator,
+	type MarkdownStrongSpan,
+	type MarkdownTextDecoration,
+	type MarkdownTextSpan,
+	type MarkdownTheme,
+} from "./components/markdown.ts";
 export { MouseRegion, type MouseRegionHandler } from "./components/mouse-region.ts";
 export {
 	ScrollView,

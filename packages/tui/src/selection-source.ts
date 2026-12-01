@@ -264,6 +264,13 @@ export class SelectionSource {
 		return selectionRunMarker({ kind, id: this.id, start, end }) + styled + SELECTION_SOURCE_END;
 	}
 
+	/** A display-only prefix has no source range and does not require any adjacent text to be selected. */
+	generatedPrefix(styled: string): string {
+		return styled
+			? selectionRunMarker({ kind: "generated", id: this.id, start: 0, end: 0 }) + styled + SELECTION_SOURCE_END
+			: "";
+	}
+
 	wrap(lines: string[]): string[] {
 		if (!lines.length) return lines;
 		if (!this.contentRanges.length && lines.some((line) => stripTerminalSequences(line).trim())) {
@@ -366,6 +373,7 @@ export function copySelectionSource(lines: readonly string[], selection: readonl
 	const sources = new Map<number, SelectedSource>();
 	const parts: Array<SelectedSource | string> = [];
 	const generated = new Map<SourceRange, SelectedSource>();
+	let selectedPrefix = false;
 	const displayedText = () =>
 		selection
 			.map(({ row, start, end }) =>
@@ -429,7 +437,8 @@ export function copySelectionSource(lines: readonly string[], selection: readonl
 						if (rowDocument && rowDocument !== source.source.document) mixedDocuments = true;
 						rowDocument = source.source.document;
 						if (run.kind === "generated") {
-							generated.set(run, source);
+							if (run.start === run.end) selectedPrefix = true;
+							else generated.set(run, source);
 						} else {
 							if (!source.ranges.length) parts.push(source);
 							const start = run.kind === "identity" ? run.offset : run.start;
@@ -482,7 +491,7 @@ export function copySelectionSource(lines: readonly string[], selection: readonl
 			previousDocument = document;
 		}
 	}
-	if (text.trim()) return text;
+	if (text.trim() || selectedPrefix) return text;
 	const displayed = displayedText();
 	return displayed.trim() ? displayed : text;
 }

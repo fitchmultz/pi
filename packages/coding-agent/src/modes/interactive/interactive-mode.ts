@@ -4074,6 +4074,7 @@ export class InteractiveMode {
 						undefined,
 						!!this.compactView,
 						this.getMessageImageOptions(),
+						this.session.extensionRunner.getMarkdownRenderDecorators(),
 					);
 					this.streamingMessage = event.message;
 					this.chatContainer.addChild(this.streamingComponent);
@@ -4642,6 +4643,7 @@ export class InteractiveMode {
 					options?.timestamp,
 					!!this.compactView,
 					this.getMessageImageOptions(),
+					this.session.extensionRunner.getMarkdownRenderDecorators(),
 				);
 				this.chatContainer.addChild(assistantComponent);
 				break;

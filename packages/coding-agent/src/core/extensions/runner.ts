@@ -12,7 +12,7 @@ import {
 	type Provider,
 	type ProviderHeaders,
 } from "@earendil-works/pi-ai";
-import type { Component, KeyId } from "@earendil-works/pi-tui";
+import type { Component, KeyId, MarkdownOptions } from "@earendil-works/pi-tui";
 import { type Theme, theme } from "../../modes/interactive/theme/theme.ts";
 import type { BackgroundWork, BackgroundWorkEvent, BackgroundWorkEventResult } from "../background-work.ts";
 import type { CacheWarmingAction } from "../cache-warmer.ts";
@@ -982,6 +982,21 @@ export class ExtensionRunner {
 				(markdown, context) => (messageTypes.has(context.messageType) ? transformer(markdown, context) : markdown),
 			];
 		});
+	}
+
+	/** Capture registered decorators in extension load order. Markdown calls the factories after invalidation. */
+	getMarkdownRenderDecorators(): MarkdownOptions["decorators"] {
+		const factories = this.extensions.flatMap((ext) => ext.markdownRenderDecorator ?? []);
+		if (factories.length === 0) return undefined;
+		return () =>
+			factories.flatMap((createDecorator) => {
+				try {
+					return [createDecorator(theme)];
+				} catch {
+					// Keep rendering the reply if a decorator could not be initialized.
+					return [];
+				}
+			});
 	}
 
 	/** Renderers of calls to `toolName`: extension resolvers in load order, then `base`. */
