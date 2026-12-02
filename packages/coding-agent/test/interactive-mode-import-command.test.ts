@@ -1,18 +1,35 @@
-import { describe, expect, it, vi } from "vitest";
-import { SessionImportFileNotFoundError } from "../src/core/agent-session-runtime.ts";
-import type { MissingSessionCwdChoice } from "../src/core/session-cwd.ts";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	type AgentSessionRuntime,
+	createAgentSessionRuntime,
+	SessionImportFileNotFoundError,
+} from "../src/core/agent-session-runtime.ts";
+import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
+import { type MissingSessionCwdChoice, MissingSessionCwdError } from "../src/core/session-cwd.ts";
+import { exportSessionToDataFile } from "../src/core/session-export.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
+import { claudeSonnet45 } from "./fixtures/models.ts";
 
 type PathCommand = "/export" | "/import";
 
 type InteractiveModePrototype = {
 	getPathCommandArgument(this: unknown, text: string, command: PathCommand): string | undefined;
 	handleImportCommand(this: ImportCommandContext, text: string): Promise<void>;
+	switchToForkedSession: unknown;
 };
 
 type ImportCommandContext = {
 	clearStatusIndicator: () => void;
-	runtimeHost: { importFromJsonl: (inputPath: string, cwdOverride?: string) => Promise<{ cancelled: boolean }> };
+	runtimeHost: {
+		importFromJsonl: (inputPath: string, cwdOverride?: string) => Promise<{ cancelled: boolean }>;
+		switchSession?: AgentSessionRuntime["switchSession"];
+	};
+	sessionManager?: SessionManager;
+	createProjectTrustContext?: (cwd: string) => unknown;
 	showError: (message: string) => void;
 	showStatus: (message: string) => void;
 	showExtensionConfirm: (title: string, message: string) => Promise<boolean>;
@@ -20,6 +37,7 @@ type ImportCommandContext = {
 	renderCurrentSessionState: () => void;
 	handleFatalRuntimeError: (prefix: string, error: unknown) => Promise<never>;
 	promptForMissingSessionCwd: (error: unknown) => Promise<MissingSessionCwdChoice | undefined>;
+	switchToForkedSession?: unknown;
 	getPathCommandArgument: (text: string, command: PathCommand) => string | undefined;
 };
 
@@ -140,5 +158,143 @@ describe("InteractiveMode /import parsing", () => {
 		expect(showError).toHaveBeenCalledWith("Failed to import session: File not found: /tmp/missing-session.jsonl");
 		expect(showStatus).not.toHaveBeenCalled();
 		expect(handleFatalRuntimeError).not.toHaveBeenCalled();
+	});
+
+	describe("forking imported archives with a missing cwd", () => {
+		const cleanupDirs: string[] = [];
+
+		afterEach(() => {
+			for (const dir of cleanupDirs.splice(0)) {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+
+		for (const ext of [".json", ".json.gz", ".json.zst", ".jsonl.gz", ".jsonl.zst"] as const) {
+			it(`forks a ${ext} archive into the current directory without leaving temp files`, async () => {
+				const root = join(tmpdir(), `pi-import-fork-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+				const currentCwd = join(root, "current");
+				const missingCwd = join(root, "deleted-project");
+				const sourceSessionDir = join(root, "source-sessions");
+				const targetSessionDir = join(root, "target-sessions");
+				mkdirSync(currentCwd, { recursive: true });
+				mkdirSync(targetSessionDir, { recursive: true });
+				cleanupDirs.push(root);
+
+				const source = SessionManager.create(missingCwd, sourceSessionDir);
+				source.appendMessage({ role: "user", content: `hello from ${ext}`, timestamp: 1 });
+				const archivePath = await exportSessionToDataFile(source, join(root, `archive${ext}`));
+
+				const switchSession = vi.fn<AgentSessionRuntime["switchSession"]>(async () => ({ cancelled: false }));
+				const showStatus = vi.fn();
+				const context: ImportCommandContext = {
+					clearStatusIndicator: vi.fn(),
+					runtimeHost: {
+						importFromJsonl: vi.fn(async () => {
+							throw new MissingSessionCwdError({
+								sessionFile: archivePath,
+								sessionCwd: missingCwd,
+								fallbackCwd: currentCwd,
+							});
+						}),
+						switchSession,
+					},
+					sessionManager: SessionManager.create(currentCwd, targetSessionDir),
+					createProjectTrustContext: vi.fn(),
+					showError: vi.fn(),
+					showStatus,
+					showExtensionConfirm: vi.fn(async () => true),
+					handleRuntimeSessionChange: vi.fn(async () => {}),
+					renderCurrentSessionState: vi.fn(),
+					handleFatalRuntimeError: vi.fn(async (_prefix: string, error: unknown) => {
+						throw error;
+					}),
+					promptForMissingSessionCwd: vi.fn(async () => "fork" as const),
+					switchToForkedSession: interactiveModePrototype.switchToForkedSession,
+					getPathCommandArgument: interactiveModePrototype.getPathCommandArgument,
+				};
+
+				await interactiveModePrototype.handleImportCommand.call(context, `/import ${archivePath}`);
+
+				expect(switchSession).toHaveBeenCalledTimes(1);
+				const forkPath = switchSession.mock.calls[0]![0];
+				expect(existsSync(forkPath)).toBe(true);
+				expect(readdirSync(targetSessionDir)).toHaveLength(1);
+				const lines = readFileSync(forkPath, "utf8").trim().split("\n");
+				const header = JSON.parse(lines[0]!) as { type: string; id: string; cwd: string; parentSession: string };
+				expect(header).toMatchObject({ type: "session", cwd: currentCwd, parentSession: archivePath });
+				expect(JSON.parse(lines[1]!)).toMatchObject({ message: { content: `hello from ${ext}` } });
+				expect(showStatus).toHaveBeenCalledWith(`Forked into new session ${header.id} in ${currentCwd}`);
+			});
+		}
+
+		it("completes end-to-end /import fork against a real AgentSessionRuntime with no leaked files", async () => {
+			const root = join(tmpdir(), `pi-import-fork-e2e-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+			const currentCwd = join(root, "current");
+			const missingCwd = join(root, "deleted-project");
+			const sourceSessionDir = join(root, "source-sessions");
+			const targetSessionDir = join(root, "target-sessions");
+			mkdirSync(currentCwd, { recursive: true });
+			mkdirSync(targetSessionDir, { recursive: true });
+			cleanupDirs.push(root);
+
+			const source = SessionManager.create(missingCwd, sourceSessionDir);
+			source.appendMessage({ role: "user", content: "hello from zstd archive", timestamp: 1 });
+			const archivePath = await exportSessionToDataFile(source, join(root, "archive.json.zst"));
+
+			const runtime = await createAgentSessionRuntime(
+				async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
+					const services = await createAgentSessionServices({
+						cwd,
+						agentDir,
+						resourceLoaderOptions: {
+							noExtensions: true,
+							noSkills: true,
+							noPromptTemplates: true,
+							noThemes: true,
+						},
+					});
+					const created = await createAgentSessionFromServices({
+						services,
+						sessionManager,
+						sessionStartEvent,
+						model: claudeSonnet45,
+					});
+					return { ...created, services, diagnostics: services.diagnostics };
+				},
+				{
+					cwd: currentCwd,
+					agentDir: join(root, "agent"),
+					sessionManager: SessionManager.create(currentCwd, targetSessionDir),
+				},
+			);
+			try {
+				const context: ImportCommandContext = {
+					clearStatusIndicator: vi.fn(),
+					runtimeHost: runtime,
+					sessionManager: runtime.session.sessionManager,
+					createProjectTrustContext: vi.fn(),
+					showError: vi.fn(),
+					showStatus: vi.fn(),
+					showExtensionConfirm: vi.fn(async () => true),
+					handleRuntimeSessionChange: vi.fn(async () => {}),
+					renderCurrentSessionState: vi.fn(),
+					handleFatalRuntimeError: vi.fn(async (_prefix: string, error: unknown) => {
+						throw error;
+					}),
+					promptForMissingSessionCwd: vi.fn(async () => "fork" as const),
+					switchToForkedSession: interactiveModePrototype.switchToForkedSession,
+					getPathCommandArgument: interactiveModePrototype.getPathCommandArgument,
+				};
+
+				await interactiveModePrototype.handleImportCommand.call(context, `/import ${archivePath}`);
+
+				expect(readdirSync(targetSessionDir)).toHaveLength(1);
+				expect(runtime.session.sessionManager.getCwd()).toBe(currentCwd);
+				const messages = runtime.session.sessionManager.getEntries().filter((entry) => entry.type === "message");
+				expect(messages).toMatchObject([{ message: { role: "user", content: "hello from zstd archive" } }]);
+			} finally {
+				await runtime.dispose();
+			}
+		});
 	});
 });

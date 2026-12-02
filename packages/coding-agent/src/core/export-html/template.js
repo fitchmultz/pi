@@ -41,6 +41,8 @@
             hydrateContentImages(entry.message.content, imageTable);
           } else if (entry.type === 'custom_message') {
             hydrateContentImages(entry.content, imageTable);
+          } else if (entry.type === 'context_edit' && entry.replacement) {
+            hydrateContentImages(entry.replacement.content, imageTable);
           }
         }
         return session;
