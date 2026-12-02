@@ -142,6 +142,7 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 					if (previousId && isRejectedPreviousId(error)) {
 						if (key !== undefined && threadState.get(key) === entry) threadState.delete(key);
 						previousId = undefined;
+						if (options?.signal?.aborted) throw error;
 						continue;
 					}
 					if (!preferred || !isGoogleStrictToolRejectionError(error)) throw error;
@@ -209,7 +210,7 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 					sessionId !== undefined &&
 					owner !== undefined &&
 					id &&
-					status !== "requires_continuation"
+					(status === "completed" || status === "requires_action")
 				) {
 					const prefix = steps.concat(nativeSteps);
 					const prefixHash = await hashPrefix(payload, prefix, owner);
@@ -688,6 +689,12 @@ async function hashJson(value: unknown): Promise<string> {
 	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+const REJECTED_PREVIOUS_INTERACTION_400_PATTERN =
+	/previous_interaction_id\s+must\s+point\s+to|cannot\s+continue\s+from\s+an?\s+[\w-]+\s+(?:or\s+[\w-]+\s+)?interaction|previous[_\s]+interaction[_\s]+id\b[^.\n"]*?\bnot\s+found/i;
+
 function isRejectedPreviousId(error: unknown): boolean {
-	return normalizeProviderError(error).status === 404;
+	const norm = normalizeProviderError(error);
+	if (norm.status === 404) return true;
+	if (norm.status !== 400) return false;
+	return REJECTED_PREVIOUS_INTERACTION_400_PATTERN.test(`${norm.message}\n${norm.body ?? ""}`);
 }

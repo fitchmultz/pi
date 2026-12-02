@@ -418,13 +418,113 @@ describe("Google Interactions stored history", () => {
 			});
 	});
 
-	it("restarts a missing stored interaction exactly once on HTTP 404", async () => {
+	it("replays the full projected steps after an incomplete response while preserving earlier branchable prefixes", async () => {
+		const incompleteTurn = (id: string) =>
+			sse(
+				begin(0, { type: "thought" }),
+				delta(0, { type: "thought_summary", content: { type: "text", text: "Drafting..." } }),
+				delta(0, { type: "thought_signature", signature: "dGhvdWdodA==" }),
+				end(0),
+				begin(1, { type: "model_output" }),
+				delta(1, { type: "text", text: "Partial essay..." }),
+				end(1),
+				completed(id, "incomplete"),
+			);
 		const { fetch, bodies } = stub(
-			answer("expired"),
-			Response.json({ error: { message: "Requested entity was not found.", code: "not_found" } }, { status: 404 }),
-			answer("replacement"),
-			answer("continued"),
+			answer("done-1", "first answer"),
+			incompleteTurn("inc-2"),
+			answer("fresh-3", "summary answer"),
+			answer("chained-4", "final answer"),
 		);
+		const essayPrompt = prompt("write a long essay");
+		const followUp3 = prompt("summarize instead");
+		const followUp4 = prompt("one more");
+		const turn1 = await send(fetch, [initial]).result();
+		const turn2 = await send(fetch, [initial, turn1, essayPrompt]).result();
+		expect(turn2).toMatchObject({ stopReason: "length", rawStopReason: "incomplete", responseId: "inc-2" });
+		const turn3 = await send(fetch, [initial, turn1, essayPrompt, turn2, followUp3]).result();
+		expect(turn3).toMatchObject({ stopReason: "stop", responseId: "fresh-3" });
+		const turn4 = await send(fetch, [initial, turn1, essayPrompt, turn2, followUp3, turn3, followUp4]).result();
+		expect(turn4).toMatchObject({ stopReason: "stop", responseId: "chained-4" });
+		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "done-1", undefined, "fresh-3"]);
+		expect(bodies[2].input).toEqual([
+			{ type: "user_input", content: [{ type: "text", text: "initial prompt" }] },
+			{ type: "model_output", content: [{ type: "text", text: "first answer" }] },
+			{ type: "user_input", content: [{ type: "text", text: "write a long essay" }] },
+			{ type: "thought", summary: [{ type: "text", text: "Drafting..." }], signature: "dGhvdWdodA==" },
+			{ type: "model_output", content: [{ type: "text", text: "Partial essay..." }] },
+			{ type: "user_input", content: [{ type: "text", text: "summarize instead" }] },
+		]);
+		expect(bodies[3].input).toEqual([{ type: "user_input", content: [{ type: "text", text: "one more" }] }]);
+
+		const branchStub = stub(answer("done-1", "first answer"), incompleteTurn("inc-2"), answer("branched-3"));
+		const branchOpts = { sessionId: "branch-session" };
+		const branchTurn1 = await send(branchStub.fetch, [initial], branchOpts).result();
+		const branchTurn2 = await send(branchStub.fetch, [initial, branchTurn1, essayPrompt], branchOpts).result();
+		expect(branchTurn2.rawStopReason).toBe("incomplete");
+		const branched = await send(
+			branchStub.fetch,
+			[initial, branchTurn1, prompt("alternate follow-up")],
+			branchOpts,
+		).result();
+		expect(branched.stopReason).toBe("stop");
+		expect(branchStub.bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "done-1", "done-1"]);
+		expect(branchStub.bodies[2].input).toEqual([
+			{ type: "user_input", content: [{ type: "text", text: "alternate follow-up" }] },
+		]);
+	});
+
+	it.each([
+		{
+			label: "HTTP 404 not found",
+			makeError: () =>
+				Response.json(
+					{ error: { message: "Requested entity was not found.", code: "not_found" } },
+					{ status: 404 },
+				),
+		},
+		{
+			label: "HTTP 400 incomplete or in-progress parent (flat JSON)",
+			makeError: () =>
+				Response.json(
+					{
+						error: {
+							code: 400,
+							message:
+								"Cannot continue from an incomplete or in-progress interaction. previous_interaction_id must point to a completed interaction.",
+							status: "INVALID_ARGUMENT",
+						},
+					},
+					{ status: 400 },
+				),
+		},
+		{
+			label: "HTTP 400 incomplete or in-progress parent (array-wrapped JSON)",
+			makeError: () =>
+				Response.json(
+					[
+						{
+							error: {
+								code: 400,
+								message:
+									"Cannot continue from an incomplete or in-progress interaction. previous_interaction_id must point to a completed interaction.",
+								status: "INVALID_ARGUMENT",
+							},
+						},
+					],
+					{ status: 400, statusText: "Bad Request" },
+				),
+		},
+		{
+			label: "HTTP 400 Vertex previous interaction ID not found",
+			makeError: () =>
+				Response.json(
+					{ error: { code: 400, message: "Previous Interaction ID not found", status: "INVALID_ARGUMENT" } },
+					{ status: 400 },
+				),
+		},
+	])("evicts a rejected stored interaction and retries once pre-output on $label", async ({ makeError }) => {
+		const { fetch, bodies } = stub(answer("expired"), makeError(), answer("replacement"), answer("continued"));
 		const first = await send(fetch, [initial]).result();
 		const second = await send(fetch, [initial, first, next]).result();
 		const third = await send(fetch, [initial, first, next, second, prompt("again")]).result();
@@ -436,6 +536,64 @@ describe("Google Interactions stored history", () => {
 			"replacement",
 		]);
 		expect(bodies[2].input?.map((step) => step.type)).toEqual(["user_input", "model_output", "user_input"]);
+	});
+
+	it.each([
+		{ status: 500, message: "Internal error encountered." },
+		{ status: 400, message: "Request contains an invalid argument." },
+	])(
+		"keeps threadState evicted when the invalid-parent fallback replay fails with HTTP $status",
+		async ({ status, message }) => {
+			const invalidParent = () =>
+				rejection(
+					400,
+					"Cannot continue from an incomplete or in-progress interaction. previous_interaction_id must point to a completed interaction.",
+				);
+			const { fetch, bodies } = stub(
+				answer("poisoned"),
+				invalidParent(),
+				rejection(status, message),
+				answer("recovered"),
+				answer("chained"),
+			);
+			const first = await send(fetch, [initial]).result();
+			const failedReplay = await send(fetch, [initial, first, next]).result();
+			expect(failedReplay).toMatchObject({
+				stopReason: "error",
+				errorMessage: expect.stringContaining(message),
+			});
+			const recovered = await send(fetch, [initial, first, next]).result();
+			expect(recovered).toMatchObject({ stopReason: "stop", responseId: "recovered" });
+			const chained = await send(fetch, [initial, first, next, recovered, prompt("after recovery")]).result();
+			expect(chained).toMatchObject({ stopReason: "stop", responseId: "chained" });
+			expect(bodies.map((body) => body.previous_interaction_id)).toEqual([
+				undefined,
+				"poisoned",
+				undefined,
+				undefined,
+				"recovered",
+			]);
+		},
+	);
+
+	it("does not replay a rejected stored interaction when the request is aborted", async () => {
+		const controller = new AbortController();
+		const { fetch, bodies } = stub(
+			answer("poisoned"),
+			rejection(
+				400,
+				"Cannot continue from an incomplete or in-progress interaction. previous_interaction_id must point to a completed interaction.",
+			),
+		);
+		const first = await send(fetch, [initial]).result();
+		const aborted = await send(fetch, [initial, first, next], {
+			signal: controller.signal,
+			onResponse: ({ status }) => {
+				if (status === 400) controller.abort();
+			},
+		}).result();
+		expect(aborted.stopReason).toBe("aborted");
+		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "poisoned"]);
 	});
 
 	it("reports a generic HTTP 400 from a stored interaction without replaying the transcript", async () => {
@@ -451,6 +609,38 @@ describe("Google Interactions stored history", () => {
 		expect(second).toMatchObject({
 			stopReason: "error",
 			errorMessage: expect.stringContaining("Request contains an invalid argument."),
+		});
+		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "stored"]);
+	});
+
+	it("relaxes preferred strict tools on HTTP 400 without dropping previous_interaction_id", async () => {
+		const { fetch, bodies } = stub(
+			answer("stored"),
+			rejection(400, "VALIDATED constraint has too many states"),
+			answer("continued"),
+		);
+		const first = await send(fetch, [initial], undefined, [strict]).result();
+		const second = await send(fetch, [initial, first, next], undefined, [strict]).result();
+		expect(second).toMatchObject({ stopReason: "stop", responseId: "continued" });
+		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "stored", "stored"]);
+		expect(bodies.map((body) => body.generation_config?.tool_choice)).toEqual(["validated", "validated", "auto"]);
+		expect(bodies[2].input).toEqual([{ type: "user_input", content: [{ type: "text", text: "follow-up" }] }]);
+	});
+
+	it("does not replay open() when an SSE error arrives after partial output on a chained turn", async () => {
+		const { fetch, bodies } = stub(
+			answer("stored"),
+			sse(begin(0, { type: "model_output" }), delta(0, { type: "text", text: "Partial output" }), {
+				event_type: "error",
+				error: { code: "internal", message: "Mid-stream failure" },
+			}),
+		);
+		const first = await send(fetch, [initial]).result();
+		const second = await send(fetch, [initial, first, next]).result();
+		expect(second).toMatchObject({
+			stopReason: "error",
+			rawStopReason: "internal",
+			errorMessage: "Mid-stream failure",
 		});
 		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "stored"]);
 	});
