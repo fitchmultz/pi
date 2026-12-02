@@ -1,3 +1,4 @@
+import pLimit from "p-limit";
 import { convertImageBytesToPng } from "./image-convert.ts";
 import { encodeLosslessWebpInWorker } from "./image-resize.ts";
 import { isLosslessWebpEligiblePng } from "./mime.ts";
@@ -10,9 +11,6 @@ import { loadSharp } from "./sharp.ts";
  */
 export const MIN_LOSSLESS_COMPRESS_BYTES = 1024;
 
-let activeLosslessWebpEncodes = 0;
-const pendingLosslessWebpEncodes: Array<() => void> = [];
-
 function getMaxConcurrentLosslessWebpEncodes(): number {
 	const parsed = Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? "", 10);
 	const poolSize = Number.isFinite(parsed) && parsed > 0 ? parsed : 4;
@@ -20,27 +18,7 @@ function getMaxConcurrentLosslessWebpEncodes(): number {
 	return Math.max(1, poolSize - 2);
 }
 
-async function withLosslessWebpEncodeSlot<T>(run: () => Promise<T>): Promise<T> {
-	const maxConcurrent = getMaxConcurrentLosslessWebpEncodes();
-	if (activeLosslessWebpEncodes < maxConcurrent) {
-		activeLosslessWebpEncodes += 1;
-	} else {
-		await new Promise<void>((resolve) => pendingLosslessWebpEncodes.push(resolve));
-	}
-	try {
-		return await run();
-	} finally {
-		const next =
-			activeLosslessWebpEncodes <= getMaxConcurrentLosslessWebpEncodes()
-				? pendingLosslessWebpEncodes.shift()
-				: undefined;
-		if (next) {
-			next();
-		} else {
-			activeLosslessWebpEncodes -= 1;
-		}
-	}
-}
+const limitLosslessWebpEncode = pLimit(getMaxConcurrentLosslessWebpEncodes());
 
 export interface LosslessCompressionResult {
 	bytes: Uint8Array;
@@ -56,7 +34,7 @@ export async function encodeLosslessWebp(bytes: Uint8Array): Promise<Uint8Array 
 	const sharp = loadSharp();
 	if (sharp) {
 		try {
-			const encoded = await withLosslessWebpEncodeSlot(() =>
+			const encoded = await limitLosslessWebpEncode(() =>
 				sharp(bytes).autoOrient().keepIccProfile().webp({ lossless: true }).toBuffer(),
 			);
 			return new Uint8Array(encoded.buffer, encoded.byteOffset, encoded.byteLength);
