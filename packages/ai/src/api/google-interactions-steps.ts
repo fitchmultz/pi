@@ -4,7 +4,7 @@ import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
 import { parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
-import { contentText, getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
+import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
 	getCurrentTools,
 	getInitialSystemMessage,
@@ -26,10 +26,35 @@ export interface GoogleInteractionsReplay {
 	steps: ModelStep[];
 }
 
-function toContent(block: TextContent | ImageContent): Interactions.TextContent | Interactions.ImageContent {
-	return block.type === "text"
-		? { type: "text", text: sanitizeSurrogates(block.text) }
-		: { type: "image", mime_type: block.mimeType, data: block.data };
+function toContentBlocks(
+	blocks: readonly (TextContent | ImageContent)[],
+): (Interactions.TextContent | Interactions.ImageContent)[] {
+	const projected: (Interactions.TextContent | Interactions.ImageContent)[] = [];
+	for (const block of blocks) {
+		if (block.type === "text") {
+			const text = sanitizeSurrogates(block.text);
+			if (text) projected.push({ type: "text", text });
+		} else {
+			projected.push({ type: "image", mime_type: block.mimeType, data: block.data });
+		}
+	}
+	return projected;
+}
+
+function projectToolResult(
+	content: readonly (TextContent | ImageContent)[],
+	plan: boolean,
+): Interactions.FunctionResultStep["result"] {
+	const blocks = toContentBlocks(content);
+	if (!plan) return blocks.length > 0 ? blocks : "";
+	const texts: string[] = [];
+	const images: Interactions.ImageContent[] = [];
+	for (const block of blocks) {
+		if (block.type === "text") texts.push(block.text);
+		else images.push(block);
+	}
+	const text = texts.join("\n");
+	return images.length > 0 ? [...(text ? [{ type: "text" as const, text }] : []), ...images] : text;
 }
 
 export function replayMetadata(output: AssistantMessage, steps: ModelStep[]): GoogleInteractionsReplay {
@@ -72,22 +97,22 @@ export function projectTranscript(model: Model<"google-interactions">, context: 
 	for (const message of messages) {
 		switch (message.role) {
 			case "system": {
-				const text = renderSystemMessageUpdate(message);
+				const text = sanitizeSurrogates(renderSystemMessageUpdate(message));
 				if (text) {
 					steps.push({
 						type: "user_input",
-						content: [{ type: "text", text: `<system_update>\n${sanitizeSurrogates(text)}\n</system_update>` }],
+						content: [{ type: "text", text: `<system_update>\n${text}\n</system_update>` }],
 					});
 				}
 				break;
 			}
 			case "user": {
-				const content = (
+				const content = toContentBlocks(
 					typeof message.content === "string"
 						? [{ type: "text" as const, text: message.content }]
-						: message.content
-				).map(toContent);
-				if (!plan || content.length > 0) steps.push({ type: "user_input", content });
+						: message.content,
+				);
+				if (content.length > 0) steps.push({ type: "user_input", content });
 				break;
 			}
 			case "toolResult":
@@ -95,7 +120,7 @@ export function projectTranscript(model: Model<"google-interactions">, context: 
 					type: "function_result",
 					call_id: message.toolCallId,
 					name: message.toolName,
-					result: plan ? planToolResult(message.content) : message.content.map(toContent),
+					result: projectToolResult(message.content, plan),
 					...(message.isError ? { is_error: true } : {}),
 				});
 				break;
@@ -112,21 +137,23 @@ export function projectTranscript(model: Model<"google-interactions">, context: 
 				for (const block of message.content) {
 					if (block.type === "text") {
 						// GenerateContent can end a tool call with an empty text part. Interactions rejects it.
-						if (!block.text) continue;
-						const text = toContent(block);
+						const text = sanitizeSurrogates(block.text);
+						if (!text) continue;
+						const part: Interactions.TextContent = { type: "text", text };
 						const previous = steps.at(-1);
-						if (plan && previous?.type === "model_output" && previous.content) previous.content.push(text);
-						else steps.push({ type: "model_output", content: [text] });
+						if (plan && previous?.type === "model_output" && previous.content) previous.content.push(part);
+						else steps.push({ type: "model_output", content: [part] });
 					} else if (block.type === "thinking" && canReplaySignature) {
 						const signature =
 							plan || isValidThoughtSignature(block.thinkingSignature) ? block.thinkingSignature : undefined;
-						const summary = plan ? block.thinking.trim() : block.thinking;
-						if (signature || summary) {
+						const thinking = sanitizeSurrogates(block.thinking);
+						const hasSummary = Boolean(plan ? thinking.trim() : thinking);
+						if (signature || hasSummary) {
 							signedThought ||= Boolean(signature);
 							steps.push({
 								type: "thought",
 								signature,
-								summary: summary ? [{ type: "text", text: sanitizeSurrogates(block.thinking) }] : undefined,
+								summary: hasSummary ? [{ type: "text", text: thinking }] : undefined,
 							});
 						}
 					} else if (block.type === "toolCall") {
@@ -166,12 +193,6 @@ export function projectTranscript(model: Model<"google-interactions">, context: 
 		instruction: initial ? sanitizeSurrogates(getSystemMessageText(initial)) : "",
 		tools: getCurrentTools(transcript.messages),
 	};
-}
-
-function planToolResult(content: (TextContent | ImageContent)[]) {
-	const text = sanitizeSurrogates(contentText(content));
-	const images = content.filter((block) => block.type === "image");
-	return images.length > 0 ? [...(text ? [{ type: "text" as const, text }] : []), ...images.map(toContent)] : text;
 }
 
 function isModelStep(step: Interactions.Step): step is ModelStep {
