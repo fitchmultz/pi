@@ -169,6 +169,9 @@
 			"@earendil-works/pi-coding-agent": [
 				"../../../packages/coding-agent/src/index.ts"
 			],
+			"@earendil-works/pi-coding-agent/sdk": [
+				"../../../packages/coding-agent/src/index.ts"
+			],
 			"@earendil-works/pi-coding-agent/hooks": [
 				"../../../packages/coding-agent/src/core/hooks/index.ts"
 			],

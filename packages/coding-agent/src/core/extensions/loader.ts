@@ -69,6 +69,7 @@ function getVirtualModules(): Promise<Record<string, unknown>> {
 
 type NodeExtensionHookMode =
 	| { kind: "virtual"; modules: Record<string, unknown> }
+	| { kind: "virtual-fallback"; modules: Record<string, unknown> }
 	| { kind: "alias"; aliases: Record<string, string> };
 
 interface NodeExtensionHookState {
@@ -87,10 +88,15 @@ function getExtensionHookState(): NodeExtensionHookState {
 }
 
 /**
- * Fall back to Pi's host packages in Node's native ESM and CommonJS loaders when an extension has
- * no physical copy installed. Jiti delegates `.mjs` and `"type": "module"` `.js` entrypoints and
- * dynamic `import()` calls to Node's native loader, which bypasses Jiti's `virtualModules`/`alias`
- * table while `DefaultPackageManager` omits peer dependencies (#9863).
+ * Map Pi's host packages in Node's native ESM and CommonJS loaders. Jiti delegates `.mjs` and
+ * `"type": "module"` `.js` entrypoints and dynamic `import()` calls to Node's native loader,
+ * bypassing Jiti's `virtualModules`/`alias` table.
+ *
+ * In embedded/bundled runtimes (`kind: "virtual"`), short-circuit before `nextResolve` so native
+ * ESM/CJS extensions reuse the host's bundled `VIRTUAL_MODULES` even when the host project has
+ * `@earendil-works/pi-coding-agent` physically installed in `node_modules` (preventing split
+ * class identities and double-loading unbundled `dist/index.js`). In source/unbundled runtimes
+ * (`virtual-fallback` / `alias`), try `nextResolve` first and fall back on missing modules (#9863).
  */
 function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 	const state = getExtensionHookState();
@@ -103,23 +109,52 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 	nodeModule.registerHooks({
 		resolve(specifier, context, nextResolve) {
 			const current = getExtensionHookState().mode;
+			if (!current) {
+				return nextResolve(specifier, context);
+			}
+			if (current.kind === "virtual") {
+				if (Object.hasOwn(current.modules, specifier)) {
+					return {
+						url: `${VIRTUAL_MODULE_URL_PREFIX}${encodeURIComponent(specifier)}`,
+						shortCircuit: true,
+					};
+				}
+				return nextResolve(specifier, context);
+			}
 			const isHostModule =
-				current !== undefined &&
-				(current.kind === "virtual"
+				current.kind === "virtual-fallback"
 					? Object.hasOwn(current.modules, specifier)
-					: Object.hasOwn(current.aliases, specifier));
+					: Object.hasOwn(current.aliases, specifier);
 			if (!isHostModule) {
 				return nextResolve(specifier, context);
 			}
 			try {
-				return nextResolve(specifier, context);
+				const resolved = nextResolve(specifier, context);
+				// When an unbundled host runs `dist/index.js`, keep extensions importing
+				// `@earendil-works/pi-coding-agent/sdk` on the same unbundled entry instead
+				// of double-loading this package's `dist/bundle/index.js`.
+				if (
+					current.kind === "alias" &&
+					specifier === "@earendil-works/pi-coding-agent/sdk" &&
+					resolved.url.startsWith("file:") &&
+					pathsEqual(
+						canonicalizePath(fileURLToPath(resolved.url)),
+						canonicalizePath(path.resolve(path.dirname(current.aliases[specifier]), "bundle", "index.js")),
+					)
+				) {
+					return {
+						url: pathToFileURL(current.aliases[specifier]).href,
+						shortCircuit: true,
+					};
+				}
+				return resolved;
 			} catch (error) {
 				const code = (error as NodeJS.ErrnoException).code;
 				if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") {
 					throw error;
 				}
 			}
-			if (current.kind === "virtual") {
+			if (current.kind === "virtual-fallback") {
 				return {
 					url: `${VIRTUAL_MODULE_URL_PREFIX}${encodeURIComponent(specifier)}`,
 					shortCircuit: true,
@@ -135,7 +170,7 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 				return nextLoad(url, context);
 			}
 			const current = getExtensionHookState().mode;
-			if (current?.kind !== "virtual") {
+			if (current?.kind !== "virtual" && current?.kind !== "virtual-fallback") {
 				return nextLoad(url, context);
 			}
 			const specifier = decodeURIComponent(url.slice(VIRTUAL_MODULE_URL_PREFIX.length));
@@ -207,6 +242,7 @@ function getAliases(): Record<string, string> {
 	);
 
 	_aliases = {
+		"@earendil-works/pi-coding-agent/sdk": piCodingAgentEntry,
 		"@earendil-works/pi-coding-agent": piCodingAgentEntry,
 		"@earendil-works/pi-agent-core": piAgentCoreEntry,
 		"@earendil-works/pi-tui": piTuiEntry,
@@ -763,7 +799,7 @@ async function getJitiLoader(): Promise<ReturnType<typeof createJiti>> {
 		resolutionOptions = { virtualModules, tryNative: false };
 	} else if (isTypeScriptSourceRuntime) {
 		const virtualModules = await getVirtualModules();
-		ensureNodeExtensionHooks({ kind: "virtual", modules: virtualModules });
+		ensureNodeExtensionHooks({ kind: "virtual-fallback", modules: virtualModules });
 		resolutionOptions = { virtualModules, tsconfigPaths: true };
 	} else {
 		const aliases = getAliases();
