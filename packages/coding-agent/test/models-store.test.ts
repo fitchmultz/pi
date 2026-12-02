@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
@@ -19,6 +20,7 @@ afterAll(() => {
 
 afterEach(() => {
 	vi.restoreAllMocks();
+	syncBuiltinESMExports();
 });
 
 function model(provider: string, id: string): Model<"openai-completions"> {
@@ -74,7 +76,10 @@ describe("FileModelsStore", () => {
 		);
 		const first = new FileModelsStore(sharedModelsPath);
 		const second = new FileModelsStore(sharedModelsPath);
-		const lockSpy = vi.spyOn(lockfile, "lock");
+		const opens = vi.spyOn(fs, "openSync");
+		syncBuiltinESMExports();
+		const snapshotReads = () =>
+			opens.mock.calls.filter(([path, flags]) => path === sharedModelsPath && flags === "r").length;
 
 		const [one, two, missing] = await Promise.all([
 			first.read("one", { signal: new AbortController().signal }),
@@ -84,10 +89,10 @@ describe("FileModelsStore", () => {
 		expect(one?.models.map((entry) => entry.id)).toEqual(["old"]);
 		expect(two?.models.map((entry) => entry.id)).toEqual(["m2"]);
 		expect(missing).toBeUndefined();
-		expect(lockSpy).toHaveBeenCalledTimes(1);
+		expect(snapshotReads()).toBe(1);
 
 		await expect(second.read("one")).resolves.toMatchObject({ models: [{ id: "old" }] });
-		expect(lockSpy).toHaveBeenCalledTimes(1);
+		expect(snapshotReads()).toBe(1);
 
 		const otherPath = join(sharedTempDir, "other-models-store.json");
 		writeFileSync(otherPath, "{}");
@@ -99,32 +104,23 @@ describe("FileModelsStore", () => {
 		const [firstReload, thirdReload] = await Promise.all([first.read("one"), third.read("one")]);
 		expect(firstReload).toMatchObject({ models: [{ id: "newest-model" }] });
 		expect(thirdReload).toMatchObject({ models: [{ id: "newest-model" }] });
-		expect(lockSpy).toHaveBeenCalledTimes(3);
+		expect(snapshotReads()).toBe(2);
 	});
 
-	it("keeps a coalesced reload alive while another reader is still waiting", async () => {
+	it("reads a cold catalog under the write lock and cancels readers independently", async () => {
 		writeFileSync(sharedModelsPath, JSON.stringify({ one: { models: [model("one", "stored")] } }));
 		const store = new FileModelsStore(sharedModelsPath);
-		let grantLock: (() => void) | undefined;
-		const lockGranted = new Promise<void>((resolve) => {
-			grantLock = resolve;
-		});
-		const release = vi.fn(async () => {});
-		const lockSpy = vi.spyOn(lockfile, "lock").mockImplementation(async () => {
-			await lockGranted;
-			return release;
-		});
-		const firstController = new AbortController();
-		const secondController = new AbortController();
-		const first = store.read("one", { signal: firstController.signal });
-		const second = store.read("one", { signal: secondController.signal });
-
-		firstController.abort();
-		await expect(first).rejects.toMatchObject({ name: "AbortError" });
-		grantLock?.();
-		await expect(second).resolves.toMatchObject({ models: [{ id: "stored" }] });
-		expect(lockSpy).toHaveBeenCalledTimes(1);
-		expect(release).toHaveBeenCalledTimes(1);
+		const release = lockfile.lockSync(sharedModelsPath);
+		try {
+			const controller = new AbortController();
+			const first = store.read("one", { signal: controller.signal });
+			const second = store.read("one", { signal: AbortSignal.timeout(1000) });
+			controller.abort();
+			await expect(first).rejects.toMatchObject({ name: "AbortError" });
+			await expect(second).resolves.toMatchObject({ models: [{ id: "stored" }] });
+		} finally {
+			release();
+		}
 	});
 
 	it("cancels a catalog write waiting for a held file lock without writing later", async () => {

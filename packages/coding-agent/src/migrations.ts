@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { dirname, join } from "path";
 import { CONFIG_DIR_NAME, getAgentDir, getBinDir } from "./config.ts";
 import { migrateKeybindingsConfig } from "./core/keybindings.ts";
+import { atomicWriteFileSync } from "./utils/atomic-file.ts";
 import { stripBom } from "./utils/text.ts";
 
 const MIGRATION_GUIDE_URL =
@@ -57,7 +58,7 @@ export function migrateAuthToAuthJson(): string[] {
 					}
 				}
 				delete settings.apiKeys;
-				writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
+				atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2));
 			}
 		} catch {
 			// Skip on error
@@ -66,7 +67,7 @@ export function migrateAuthToAuthJson(): string[] {
 
 	if (Object.keys(migrated).length > 0) {
 		mkdirSync(dirname(authPath), { recursive: true });
-		writeFileSync(authPath, JSON.stringify(migrated, null, 2), { mode: 0o600 });
+		atomicWriteFileSync(authPath, JSON.stringify(migrated, null, 2));
 	}
 
 	return providers;

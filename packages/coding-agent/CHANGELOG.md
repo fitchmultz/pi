@@ -219,6 +219,7 @@
 - Resuming image-heavy sessions uses less memory. Pi reads historical images from the journal when needed and releases startup history after switching sessions. Working-session backups still contain the full history.
 - The Git branch footer now tracks reftable branch switches in linked worktrees using directory watchers, retaining `tables.list` stat polling only on WSL `/mnt` mounts.
 - Fixed `/restart` and `restartWhenStale` silently returning to the shell when an extension wakes the session during shutdown. The replacement worker now resumes the session; if the handoff fails, Pi prints the error and resume command.
+- Settings, credentials, provider catalogs, and project trust now load the last published file while another process holds its write lock. Synchronous writers no longer spin the CPU while retrying a lock.
 
 ### Removed
 

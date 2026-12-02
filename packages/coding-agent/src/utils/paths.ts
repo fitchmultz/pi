@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from "node:fs";
+import { type BigIntStats, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve as nodeResolvePath, posix, relative, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,10 +77,13 @@ export function shortenHomePath(path: string, homeDir: string = homedir()): stri
 	return relativePath ? `~${pathApi.sep}${relativePath}` : "~";
 }
 
+export function fileRevision(stats: BigIntStats): string {
+	return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
+}
+
 export function getFileRevision(path: string): string | undefined {
 	try {
-		const stats = statSync(path, { bigint: true });
-		return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
+		return fileRevision(statSync(path, { bigint: true }));
 	} catch {
 		return undefined;
 	}

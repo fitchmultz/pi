@@ -85,7 +85,7 @@ export function resolveFileTarget(path: string): string {
 }
 
 /** Replace a file only after its complete contents have been written and synced. */
-export function atomicWriteFileSync(path: string, content: string | ((fd: number) => void)): void {
+export function atomicWriteFileSync(path: string, content: string | ((fd: number) => void), createMode = 0o600): void {
 	const destination = resolveFileTarget(path);
 	const existing = statSync(destination, { throwIfNoEntry: false });
 	if (existing) accessSync(destination, constants.W_OK);
@@ -107,7 +107,7 @@ export function atomicWriteFileSync(path: string, content: string | ((fd: number
 			if (typeof content === "string") writeFileSync(fd, content, "utf8");
 			else content(fd);
 			// Writing or changing ownership can clear special mode bits.
-			fchmodSync(fd, existing ? existing.mode & 0o7777 : 0o600);
+			fchmodSync(fd, existing ? existing.mode & 0o7777 : createMode);
 			fsyncSync(fd);
 		} finally {
 			closeSync(fd);

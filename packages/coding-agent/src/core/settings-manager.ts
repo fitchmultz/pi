@@ -8,6 +8,7 @@ import lockfile from "proper-lockfile";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { atomicWriteFileSync, resolveFileTarget } from "../utils/atomic-file.ts";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
+import { sleepSync } from "../utils/sleep-sync.ts";
 import { stripBom } from "../utils/text.ts";
 import type { ToolExposure } from "./extensions/types.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
@@ -248,10 +249,7 @@ export class FileSettingsStorage implements SettingsStorage {
 					throw error;
 				}
 				lastError = error;
-				const start = Date.now();
-				while (Date.now() - start < delayMs) {
-					// Sleep synchronously to avoid changing callers to async.
-				}
+				sleepSync(delayMs);
 			}
 		}
 
@@ -268,8 +266,8 @@ export class FileSettingsStorage implements SettingsStorage {
 
 		let release: (() => void) | undefined;
 		try {
-			if (!options.readOnly) mkdirSync(dir, { recursive: true });
-			if (!options.readOnly || existsSync(path)) {
+			if (!options.readOnly) {
+				mkdirSync(dir, { recursive: true });
 				const target = resolveFileTarget(path);
 				const lockPath = join(realpathSync(dirname(target)), basename(target));
 				release = this.acquireLockSyncWithRetry(lockPath);

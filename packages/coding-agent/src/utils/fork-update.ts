@@ -201,7 +201,7 @@ export async function runForkUpdate(options: ForkUpdateOptions = {}): Promise<vo
 			await run(node, [installer, "--prune", "--keep", "5", ...location]);
 		} catch (error) {
 			console.warn(
-				`Warning: the update succeeded, but old-release cleanup failed: ${error instanceof Error ? error.message : String(error)}. Rerun pi update --fork --force to retry cleanup.`,
+				`Warning: the update succeeded, but old-release cleanup failed: ${error instanceof Error ? error.message : String(error)}. From the fork checkout, retry cleanup with: node scripts/install-fork.mjs --prune --keep 5 --selector '${selector.replaceAll("'", "'\\''")}'`,
 			);
 		}
 		console.log(
