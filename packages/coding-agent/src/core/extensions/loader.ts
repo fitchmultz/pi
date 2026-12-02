@@ -129,7 +129,25 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 				return nextResolve(specifier, context);
 			}
 			try {
-				return nextResolve(specifier, context);
+				const resolved = nextResolve(specifier, context);
+				// When an unbundled host runs `dist/index.js`, keep extensions importing
+				// `@earendil-works/pi-coding-agent/sdk` on the same unbundled entry instead
+				// of double-loading this package's `dist/bundle/index.js`.
+				if (
+					current.kind === "alias" &&
+					specifier === "@earendil-works/pi-coding-agent/sdk" &&
+					resolved.url.startsWith("file:") &&
+					pathsEqual(
+						canonicalizePath(fileURLToPath(resolved.url)),
+						canonicalizePath(path.resolve(path.dirname(current.aliases[specifier]), "bundle", "index.js")),
+					)
+				) {
+					return {
+						url: pathToFileURL(current.aliases[specifier]).href,
+						shortCircuit: true,
+					};
+				}
+				return resolved;
 			} catch (error) {
 				const code = (error as NodeJS.ErrnoException).code;
 				if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") {
@@ -224,6 +242,7 @@ function getAliases(): Record<string, string> {
 	);
 
 	_aliases = {
+		"@earendil-works/pi-coding-agent/sdk": piCodingAgentEntry,
 		"@earendil-works/pi-coding-agent": piCodingAgentEntry,
 		"@earendil-works/pi-agent-core": piAgentCoreEntry,
 		"@earendil-works/pi-tui": piTuiEntry,
