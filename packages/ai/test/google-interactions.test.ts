@@ -639,28 +639,27 @@ describe("Google Interactions stored history", () => {
 		});
 	});
 
-	it("falls back to full replay when persisted previous_interaction_id is evicted, remembers rejected IDs, and respects system prompt or option changes", async () => {
+	it("falls back to full replay when persisted previous_interaction_id is evicted, keeps refusal across failed-fallback retries, and respects system prompt or option changes", async () => {
 		const { fetch, bodies } = stub(
 			answer("persisted-evicted"),
 			Response.json({ error: { message: "Requested entity was not found.", code: "not_found" } }, { status: 404 }),
+			rejection(500, "Internal error encountered."),
 			answer("replayed-ok"),
-			answer("after-rejected-skip"),
 		);
 		const first = await send(fetch, [initial]).result();
 		const serializedFirst = JSON.parse(JSON.stringify(first)) as AssistantMessage;
 		cleanupSessionResources();
 
-		const recovered = await send(fetch, [initial, serializedFirst, next]).result();
-		expect(recovered.responseId).toBe("replayed-ok");
+		// First attempt hits 404 on the persisted anchor, then the full-replay fallback fails with 500.
+		const failed = await send(fetch, [initial, serializedFirst, next]).result();
+		expect(failed.stopReason).toBe("error");
 		expect(bodies[1].previous_interaction_id).toBe("persisted-evicted");
 		expect(bodies[2].previous_interaction_id).toBeUndefined();
 		expect(bodies[2].input?.length).toBe(3);
 
-		// Reusing the same transcript in the same process does not retry the rejected persisted ID.
-		const skipped = await send(fetch, [initial, serializedFirst, prompt("try again")], {
-			sessionId: "another-branch",
-		}).result();
-		expect(skipped.responseId).toBe("after-rejected-skip");
+		// Retrying the same turn in the same session skips the rejected persisted ID without another 404.
+		const recovered = await send(fetch, [initial, serializedFirst, next]).result();
+		expect(recovered.responseId).toBe("replayed-ok");
 		expect(bodies[3].previous_interaction_id).toBeUndefined();
 		expect(bodies[3].input?.length).toBe(3);
 
