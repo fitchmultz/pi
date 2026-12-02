@@ -88,6 +88,28 @@ const VIRTUAL_MODULE_URL_PREFIX = "pi-virtual:";
 const JS_IDENTIFIER_RE = /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u;
 const EXTENSION_HOOK_STATE_KEY = Symbol.for("pi.codingAgent.extensionHookState");
 
+function isAlternatePiPackageParent(parentURL: string | undefined): boolean {
+	if (!parentURL?.startsWith("file:")) {
+		return false;
+	}
+	const manifest = nodeModule.findPackageJSON("./", parentURL);
+	if (!manifest || path.basename(manifest) !== "package.json") {
+		return false;
+	}
+	try {
+		if (!fs.statSync(manifest, { throwIfNoEntry: false })?.isFile()) {
+			return false;
+		}
+		const parsed = JSON.parse(fs.readFileSync(manifest, "utf8")) as { name?: unknown };
+		return (
+			parsed?.name === "@earendil-works/pi-coding-agent" &&
+			!pathsEqual(canonicalizePath(path.dirname(manifest)), runtimePackageDir)
+		);
+	} catch {
+		return false;
+	}
+}
+
 function getExtensionHookState(): NodeExtensionHookState {
 	const proc = process as unknown as Record<symbol, NodeExtensionHookState | undefined>;
 	proc[EXTENSION_HOOK_STATE_KEY] ??= { registered: false };
@@ -122,15 +144,8 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 			if (current.kind === "virtual") {
 				if (Object.hasOwn(current.modules, specifier)) {
 					// An SDK consumer resolving from another Pi install wants that install's exports.
-					if (context.parentURL?.startsWith("file:")) {
-						const manifest = nodeModule.findPackageJSON("./", context.parentURL);
-						if (
-							manifest &&
-							require(manifest)?.name === "@earendil-works/pi-coding-agent" &&
-							!pathsEqual(canonicalizePath(path.dirname(manifest)), runtimePackageDir)
-						) {
-							return nextResolve(specifier, context);
-						}
+					if (isAlternatePiPackageParent(context.parentURL)) {
+						return nextResolve(specifier, context);
 					}
 					return {
 						url: `${VIRTUAL_MODULE_URL_PREFIX}${encodeURIComponent(specifier)}`,

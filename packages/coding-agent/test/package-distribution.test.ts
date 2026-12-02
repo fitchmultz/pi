@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 
 interface CodingAgentPackageJson {
@@ -173,7 +173,7 @@ describe("package distribution entrypoints", () => {
 		// #635: a host can select a different Pi SDK by resolving from its package root.
 		const alternate = join(root, "selected-pi");
 		mkdirSync(alternate);
-		writeFileSync(join(alternate, "sdk.js"), "");
+		writeFileSync(join(alternate, "sdk.js"), 'module.exports = { alternateMarker: "alternate-sdk" };\n');
 		writeFileSync(
 			join(alternate, "package.json"),
 			JSON.stringify({
@@ -189,6 +189,14 @@ describe("package distribution entrypoints", () => {
 				name: "@earendil-works/pi-coding-agent",
 				exports: { ".": "./index.js" },
 			}),
+		);
+		// Standalone .mjs with no enclosing package.json (Node 24+ findPackageJSON returns a directory).
+		const noPkgDir = join(root, "no-pkg");
+		mkdirSync(noPkgDir);
+		const noPkgMjsPath = join(noPkgDir, "standalone.mjs");
+		writeFileSync(
+			noPkgMjsPath,
+			'export async function loadHostSdk() { return await import("@earendil-works/pi-coding-agent/sdk"); }\n',
 		);
 		const hostEntryPath = join(hostDir, "host.mjs");
 		writeFileSync(
@@ -208,10 +216,15 @@ describe("package distribution entrypoints", () => {
 				"assert.equal(loaded.extensions.length, 7);",
 				'const specifier = "@earendil-works/pi-coding-agent/sdk";',
 				`process.env.PI_PACKAGE_DIR = ${JSON.stringify(alternate)};`,
-				"assert.match(createRequire(import.meta.url).resolve(specifier), /^pi-virtual:/);",
-				`assert.match(createRequire(${JSON.stringify(join(packageDir, "package.json"))}).resolve(specifier), /^pi-virtual:/);`,
+				"assert.match(import.meta.resolve(specifier), /^pi-virtual:/);",
+				"assert.equal(createRequire(import.meta.url)(specifier).SessionManager, sdk.SessionManager);",
+				`assert.equal(createRequire(${JSON.stringify(join(packageDir, "package.json"))})(specifier).SessionManager, sdk.SessionManager);`,
+				`const standaloneSdk = await (await import(${JSON.stringify(pathToFileURL(noPkgMjsPath).href)})).loadHostSdk();`,
+				"assert.equal(standaloneSdk.SessionManager, sdk.SessionManager);",
 				`assert.equal(createRequire(${JSON.stringify(join(alternate, "package.json"))}).resolve(specifier), ${JSON.stringify(realpathSync(join(alternate, "sdk.js")))});`,
+				`assert.equal(createRequire(${JSON.stringify(join(alternate, "package.json"))})(specifier).alternateMarker, "alternate-sdk");`,
 				`assert.throws(() => createRequire(${JSON.stringify(join(legacy, "package.json"))}).resolve(specifier), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });`,
+				`assert.throws(() => createRequire(${JSON.stringify(join(legacy, "package.json"))})(specifier), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });`,
 				"assert.equal(globalThis.__piBundledSdkTsProbe?.SessionManager, sdk.SessionManager);",
 				"assert.equal(globalThis.__piBundledSdkTsProbe?.AgentSession, sdk.AgentSession);",
 				"assert.equal(globalThis.__piBundledSdkMjsProbe?.SessionManager, sdk.SessionManager);",
