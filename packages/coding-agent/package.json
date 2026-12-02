@@ -16,6 +16,11 @@
 			"types": "./dist/index.d.ts",
 			"import": "./dist/index.js"
 		},
+		"./sdk": {
+			"types": "./dist/index.d.ts",
+			"import": "./dist/bundle/index.js",
+			"default": "./dist/bundle/index.js"
+		},
 		"./rpc-entry": {
 			"import": "./dist/bundle/rpc-entry.js"
 		}

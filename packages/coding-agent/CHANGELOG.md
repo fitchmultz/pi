@@ -13,6 +13,7 @@
 
 ### Added
 
+- Added the `@earendil-works/pi-coding-agent/sdk` package export backed by the pre-bundled `dist/bundle/index.js` entrypoint for standalone Node hosts and subagent runners, reducing startup latency and memory footprint while sharing host module identities with extensions via `VIRTUAL_MODULES`.
 - Added a persistent bounded disk cache for Photon display PNG conversion when `sharp` is unavailable or cannot decode an image (e.g. Android/Termux), keyed by content hash and exact target dimensions for reuse across restarts. The cache uses private atomic writes, oldest-first pruning, and limits of 256 files, 128 MiB, and 24 hours. The `sharp` path keeps exact dimensions without disk I/O.
 - Compact lossless session exports and compressed session imports: HTML exports now losslessly compress legacy PNGs to WebP, deduplicate identical images by SHA-256 into a single-encoded `<script id="session-images">` table (eliminating double-base64 bloat), and gzip-compress `<script id="session-data" data-encoding="gzip">` decoded offline in the browser with native `DecompressionStream('gzip')`. `/export`, `--export`, and `/import` now support `.json` (fixing `/export file.json` writing HTML), `.jsonl`, and `.html` with optional `.gz` and `.zst` compression via Node's native `zlib`, plus opt-in `--max-size <size>` (e.g. `--max-size 10MB`) to progressively shrink only the largest images when fitting an upload cap.
 - Extended managed stale-code detection and `restartWhenStale` to cover Pi runtime updates in addition to loaded extensions: unpinned launcher workers track both the invocation entrypoint worker path and `fork-release.json` commit / `package.json` version on disk, displaying `pi changed on disk: /restart` or `pi and extensions changed on disk: /restart` in the footer and automatically restarting idle managed sessions after 30 quiet seconds (while `--runtime` pinned restarts remain pinned).
@@ -99,6 +100,7 @@
 - Background commands use filesystem events for cancellation and completion, with polling as a fallback if a watch is unavailable. Idle sessions release their delivery lease when no work remains. Pi removes old raw logs from acknowledged jobs after 14 days while keeping job records and session journals.
 - Streaming assistant messages apply the latest visual update once per frame, and unchanged extension statuses no longer request a redraw.
 - Managed restarts no longer print the fullscreen transcript to shell scrollback before reopening it. Normal quits still follow `fullscreenExitOutput`.
+- Stale-extension checks reuse Git's answer for an unchanged package checkout instead of starting Git on every check. This includes linked worktrees and reftable checkouts.
 
 ### Fixed
 

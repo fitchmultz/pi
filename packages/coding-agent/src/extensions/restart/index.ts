@@ -32,12 +32,7 @@ import { writeWorkingSession } from "../../core/working-session.ts";
 const guidance =
 	'Use /reload to apply changed extension source and resources. For core/runtime or clean-process changes, use bash: pi restart --message "what to continue after restarting". Keep the working runtime and extension files intact; activate staged paths for rollback. Run pi restart --help for options. Restart waits for final idle and does not replay completed commands.';
 
-/**
- * How long a session waits between comparing its loaded extension code with the disk. Each comparison
- * starts one `git` process per loaded git package; with 26 installed packages it took 0.1 s of CPU when
- * measured. Once a minute, that is about 0.17% of one core for each open session, and an idle session
- * notices a change within a minute. A session that is used also checks after every agent run.
- */
+/** An idle session notices a change within a minute. Active sessions also check after every agent run. */
 const STALE_CHECK_INTERVAL_MS = 60_000;
 
 /**

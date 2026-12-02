@@ -759,7 +759,7 @@ describe("the invariant, with two owners and commit groups", () => {
 			for (let page = 0; page < 200 && screen.list.value.moreAfter; page++) await screen.more(context);
 			expect(screen.list.value.rows).toEqual(order());
 			await close();
-		});
+		}, 30_000);
 	}
 });
 

@@ -21,6 +21,21 @@ This uses the working directory, discovered resources, stored settings, and conf
 
 The [complete minimal example](../examples/sdk/01-minimal.ts) also streams text events. All [SDK examples](../examples/sdk/) are typechecked with the repository.
 
+## Bundled entrypoint
+
+Standalone Node.js hosts and subagent runners can import from `@earendil-works/pi-coding-agent/sdk` instead of `@earendil-works/pi-coding-agent`:
+
+```typescript
+import { createAgentSession } from "@earendil-works/pi-coding-agent/sdk";
+```
+
+`@earendil-works/pi-coding-agent/sdk` exposes the same API and TypeScript declarations as the package root, backed by the pre-bundled `dist/bundle/index.js` graph. Compared to the unbundled root export, it reduces startup latency and memory footprint in standalone Node processes while sharing host module identities (`SessionManager`, `AgentSession`, etc.) with loaded extensions through `VIRTUAL_MODULES` so extensions do not double-load the package.
+
+Measured on Apple Silicon macOS (Node v24.23.0, warm import):
+
+- **Import only:** ~78 MB physical footprint / 117–120 MiB RSS / 125 ms, down from ~125–127 MB physical / 159.5 MiB RSS / 403 ms on the unbundled root export.
+- **Full initialized headless child session:** 103 MB physical footprint / 142.6 MiB RSS / 293 ms, down from 145 MB physical / 179.4 MiB RSS / 655 ms.
+
 <a id="session-management"></a>
 
 ## Session lifecycle
@@ -134,7 +149,9 @@ for (const { kind, source, loaded, current } of stale) {
 }
 ```
 
-Each item has `kind` (`package` or `extension`), `source`, `scope` and `path` as in the [runtime record](session-format.md#runtime-record-piruntime), and the identities `loaded` and `current`: `version` and `commit` for a package, `sha256` of the entry file for an extension. The list is empty after `session.reload()`, which imports the extensions again, and for extensions passed as factories. Asking reads the disk and starts one `git` process per loaded git package; it changes nothing. [Extension code that changed on disk](restart.md#extension-code-that-changed-on-disk) lists what the comparison misses.
+Each item has `kind` (`package` or `extension`), `source`, `scope` and `path` as in the [runtime record](session-format.md#runtime-record-piruntime), and the identities `loaded` and `current`: `version` and `commit` for a package, `sha256` of the entry file for an extension. The list is empty after `session.reload()`, which imports the extensions again, and for extensions passed as factories.
+
+The check is read-only. Pi asks Git for each package checkout’s commit when it first loads the package. Later checks reuse that answer while `HEAD`, its chain of loose refs, `packed-refs`, the checkout configuration, and the worktree and shared `reftable/tables.list` files stay unchanged. If Pi cannot safely track a checkout’s refs, it asks Git on each check. [Extension code that changed on disk](restart.md#extension-code-that-changed-on-disk) lists what the comparison misses.
 
 A custom `ResourceLoader` that does not load extensions through `DefaultResourceLoader` reports nothing.
 

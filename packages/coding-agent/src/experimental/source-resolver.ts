@@ -40,7 +40,12 @@ const aliases: SourceAlias[] = Object.entries(paths)
 			replacements,
 		};
 	})
-	.sort((left, right) => right.pattern.length - left.pattern.length);
+	.sort((left, right) => {
+		const leftWildcard = left.pattern.includes("*") ? 1 : 0;
+		const rightWildcard = right.pattern.includes("*") ? 1 : 0;
+		if (leftWildcard !== rightWildcard) return leftWildcard - rightWildcard;
+		return right.pattern.length - left.pattern.length;
+	});
 
 registerHooks({
 	resolve(specifier, context, nextResolve) {
