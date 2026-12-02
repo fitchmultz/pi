@@ -576,6 +576,15 @@ describe("Google Interactions stored history", () => {
 				messages.splice(0, 2);
 				break;
 			case "cleanup":
+				messages[1] = first.googleInteractionsReplay
+					? {
+							...first,
+							googleInteractionsReplay: {
+								contentHash: first.googleInteractionsReplay.contentHash,
+								steps: first.googleInteractionsReplay.steps,
+							},
+						}
+					: first;
 				cleanupSessionResources("session");
 				break;
 		}
@@ -595,6 +604,91 @@ describe("Google Interactions stored history", () => {
 				type: "model_output",
 				content: [{ type: "text", text: "New assistant content" }],
 			});
+	});
+
+	it("resumes previous_interaction_id from persisted replay metadata after process restart or session switch", async () => {
+		const { fetch, bodies } = stub(answer("persisted-1"), answer("resumed-2"));
+		const first = await send(fetch, [initial], { sessionId: "before-restart" }).result();
+		expect(first.googleInteractionsReplay?.thread).toEqual({
+			prefixCount: 2,
+			prefixHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+		});
+
+		// Simulate a process restart (in-memory threadState cleared) plus a mid-conversation system update.
+		cleanupSessionResources();
+		const serializedFirst = JSON.parse(JSON.stringify(first)) as AssistantMessage;
+		const second = await send(fetch, [initial, serializedFirst, steer, next], {
+			sessionId: "after-restart",
+		}).result();
+		expect(second.responseId).toBe("resumed-2");
+		expect(bodies[1]).toMatchObject({
+			previous_interaction_id: "persisted-1",
+			store: true,
+			input: [
+				{
+					type: "user_input",
+					content: [
+						{
+							type: "text",
+							text: '<system_update>\nUpdated system prompt section "format":\n\nReply in one word\n</system_update>',
+						},
+					],
+				},
+				{ type: "user_input", content: [{ type: "text", text: "follow-up" }] },
+			],
+		});
+	});
+
+	it("falls back to full replay when persisted previous_interaction_id is evicted, remembers rejected IDs, and respects system prompt or option changes", async () => {
+		const { fetch, bodies } = stub(
+			answer("persisted-evicted"),
+			Response.json({ error: { message: "Requested entity was not found.", code: "not_found" } }, { status: 404 }),
+			answer("replayed-ok"),
+			answer("after-rejected-skip"),
+		);
+		const first = await send(fetch, [initial]).result();
+		const serializedFirst = JSON.parse(JSON.stringify(first)) as AssistantMessage;
+		cleanupSessionResources();
+
+		const recovered = await send(fetch, [initial, serializedFirst, next]).result();
+		expect(recovered.responseId).toBe("replayed-ok");
+		expect(bodies[1].previous_interaction_id).toBe("persisted-evicted");
+		expect(bodies[2].previous_interaction_id).toBeUndefined();
+		expect(bodies[2].input?.length).toBe(3);
+
+		// Reusing the same transcript in the same process does not retry the rejected persisted ID.
+		const skipped = await send(fetch, [initial, serializedFirst, prompt("try again")], {
+			sessionId: "another-branch",
+		}).result();
+		expect(skipped.responseId).toBe("after-rejected-skip");
+		expect(bodies[3].previous_interaction_id).toBeUndefined();
+		expect(bodies[3].input?.length).toBe(3);
+
+		// Changed initial system prompt invalidates the persisted prefixHash and skips previous_interaction_id.
+		cleanupSessionResources();
+		const customSystemStub = stub(answer("after-sys"));
+		const sysResult = await stream(
+			model,
+			normalizeContext({
+				systemPrompt: "Different system prompt",
+				messages: [initial, serializedFirst, next],
+				tools: [tool],
+			}),
+			{ apiKey: "offline-key", sessionId: "sys-diff", maxRetries: 0, fetch: customSystemStub.fetch },
+		).result();
+		expect(sysResult.responseId).toBe("after-sys");
+		expect(customSystemStub.bodies[0].previous_interaction_id).toBeUndefined();
+		expect(customSystemStub.bodies[0].input?.length).toBe(3);
+
+		// disableContinuation must also ignore the persisted anchor.
+		const disabledStub = stub(answer("after-disabled"));
+		const disabledResult = await send(disabledStub.fetch, [initial, serializedFirst, next], {
+			sessionId: "disabled-cont",
+			disableContinuation: true,
+		}).result();
+		expect(disabledResult.responseId).toBe("after-disabled");
+		expect(disabledStub.bodies[0].previous_interaction_id).toBeUndefined();
+		expect(disabledStub.bodies[0].input?.length).toBe(3);
 	});
 
 	it("replays the full projected steps after an incomplete response while preserving earlier branchable prefixes", async () => {

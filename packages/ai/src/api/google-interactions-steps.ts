@@ -20,10 +20,21 @@ import { canReplayGoogleThoughtSignature, transformMessages } from "./transform-
 
 type ModelStep = Exclude<Interactions.Step, { type: "user_input" | "function_result" }>;
 
+export interface GoogleInteractionsThreadAnchor {
+	prefixCount: number;
+	prefixHash: string;
+}
+
+export interface PersistedThreadCandidate extends GoogleInteractionsThreadAnchor {
+	id: string;
+}
+
 export interface GoogleInteractionsReplay {
 	/** Verify Pi has not edited the portable content before reusing signed steps. */
 	contentHash: string;
 	steps: ModelStep[];
+	/** Prefix anchor persisted on completed turns so restarted/resumed sessions can continue via previous_interaction_id. */
+	thread?: GoogleInteractionsThreadAnchor;
 }
 
 function toContentBlocks(
@@ -57,8 +68,16 @@ function projectToolResult(
 	return images.length > 0 ? [...(text ? [{ type: "text" as const, text }] : []), ...images] : text;
 }
 
-export function replayMetadata(output: AssistantMessage, steps: ModelStep[]): GoogleInteractionsReplay {
-	return { contentHash: shortHash(JSON.stringify(output.content)), steps };
+export function replayMetadata(
+	output: AssistantMessage,
+	steps: ModelStep[],
+	thread?: GoogleInteractionsThreadAnchor,
+): GoogleInteractionsReplay {
+	return {
+		contentHash: shortHash(JSON.stringify(output.content)),
+		steps,
+		...(thread ? { thread } : {}),
+	};
 }
 
 /** Project the request transcript using the system and step formats of the destination route. */
@@ -94,6 +113,7 @@ export function projectTranscript(model: Model<"google-interactions">, context: 
 		/^[a-zA-Z0-9_-]{1,64}$/.test(id) ? id : `call_${shortHash(id)}`,
 	);
 	const needsSkipSignature = needsGoogleThoughtSignatureSkip(model);
+	let lastAssistant: AssistantMessage | undefined;
 	for (const message of messages) {
 		switch (message.role) {
 			case "system": {
@@ -125,6 +145,7 @@ export function projectTranscript(model: Model<"google-interactions">, context: 
 				});
 				break;
 			case "assistant": {
+				lastAssistant = message;
 				const replay = message.googleInteractionsReplay;
 				// The quota route must group text and mark unsigned calls even when replaying its own output.
 				if (!plan && replay) {
@@ -188,10 +209,19 @@ export function projectTranscript(model: Model<"google-interactions">, context: 
 		}
 	}
 	const initial = getInitialSystemMessage(transcript.messages);
+	const thread = lastAssistant?.googleInteractionsReplay?.thread;
+	const threadAnchor: PersistedThreadCandidate | undefined =
+		!plan &&
+		lastAssistant?.responseId &&
+		thread &&
+		(lastAssistant.rawStopReason === "completed" || lastAssistant.rawStopReason === "requires_action")
+			? { id: lastAssistant.responseId, prefixCount: thread.prefixCount, prefixHash: thread.prefixHash }
+			: undefined;
 	return {
 		steps,
 		instruction: initial ? sanitizeSurrogates(getSystemMessageText(initial)) : "",
 		tools: getCurrentTools(transcript.messages),
+		threadAnchor,
 	};
 }
 
