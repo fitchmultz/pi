@@ -114,16 +114,20 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 		if (!windows) expect(existsSync(continued)).toBe(false);
 		expect(backgroundCommandOutputTail(done)).not.toContain("should not run");
 	});
-	it("honors cancellation during startup and rejects invalid timeouts without launching", async () => {
+	it("rejects invalid timeouts without launching", async () => {
 		for (const timeout of [0, -1, Number.POSITIVE_INFINITY, 2_147_484])
 			await expect(start("sleep 600", { timeout })).rejects.toThrow("Invalid timeout");
 		expect(listBackgroundCommands(jobs)).toEqual([]);
+	});
+	it("records an immediate startup abort without launching a worker", async () => {
 		const controller = new AbortController();
 		const marker = join(root, "shell-launched");
 		const launching = start(`printf unexpected > ${quote(marker)}`, { signal: controller.signal });
 		controller.abort();
 		const job = await launching;
-		await until(() => readBackgroundCommand(jobs, job.id).status === "cancelled");
+		expect(job.pid).toBeUndefined();
+		expect(job.status).toBe("cancelled");
+		expect(readBackgroundCommand(jobs, job.id)).toEqual(job);
 		expect(existsSync(marker)).toBe(false);
 	});
 	it("cancels through legacy control files when the worker cannot watch them", async () => {
