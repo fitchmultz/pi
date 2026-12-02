@@ -812,9 +812,10 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		expect(console.log).toHaveBeenCalledWith(expect.stringContaining(`Fork commit ${expectedCommit} is active`));
 		expect(console.warn).toHaveBeenCalledWith(
 			expect.stringMatching(
-				/update succeeded.*cleanup.*exited with code 42.*Rerun pi update --fork --force to retry cleanup\./,
+				/update succeeded.*cleanup.*exited with code 42.*retry cleanup with: node scripts\/install-fork\.mjs --prune --keep 5 --selector /,
 			),
 		);
+		expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(`--selector '${selector}'`));
 		expect(existsSync(temporarySource!)).toBe(false);
 		expect(existsSync(`${selector}.lock`)).toBe(false);
 	});

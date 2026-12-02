@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
+import lockfile from "proper-lockfile";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../src/core/http-dispatcher.ts";
 import { SETTINGS_DEFAULTS } from "../src/core/settings-defaults.ts";
@@ -24,6 +25,25 @@ describe("SettingsManager", () => {
 		if (existsSync(testDir)) {
 			rmSync(testDir, { recursive: true });
 		}
+	});
+
+	it("reads symlinked settings while the target is write-locked", async () => {
+		const target = join(agentDir, "managed.json");
+		const path = join(agentDir, "settings.json");
+		writeFileSync(target, '{"theme":"dark"}');
+		symlinkSync(target, path);
+		const release = lockfile.lockSync(target);
+		let manager: SettingsManager;
+		try {
+			manager = SettingsManager.create(projectDir, agentDir);
+			expect(manager.getTheme()).toBe("dark");
+		} finally {
+			release();
+		}
+		manager.setTheme("light");
+		await manager.flush();
+		expect(lstatSync(path).isSymbolicLink()).toBe(true);
+		expect(JSON.parse(readFileSync(target, "utf8")).theme).toBe("light");
 	});
 
 	describe("preserves externally added settings", () => {

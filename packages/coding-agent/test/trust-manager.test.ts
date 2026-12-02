@@ -1,6 +1,7 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import lockfile from "proper-lockfile";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../src/core/trust-manager.ts";
 
@@ -34,6 +35,28 @@ describe("ProjectTrustStore", () => {
 		expect(store.get(childDir)).toBe(false);
 		store.set(childDir, null);
 		expect(store.get(childDir)).toBe(true);
+	});
+
+	it("keeps an open reader on the old trust snapshot when publishing a decision", () => {
+		const store = new ProjectTrustStore(agentDir);
+		const path = join(agentDir, "trust.json");
+		store.set(cwd, false);
+		expect(statSync(path).mode & 0o777).toBe(0o666 & ~process.umask());
+		chmodSync(path, 0o640);
+		const fd = openSync(path, "r");
+		try {
+			store.set(cwd, true);
+			expect(Object.values(JSON.parse(readFileSync(fd, "utf8")))).toEqual([false]);
+		} finally {
+			closeSync(fd);
+		}
+		const release = lockfile.lockSync(agentDir, { realpath: false, lockfilePath: `${path}.lock` });
+		try {
+			expect(store.get(cwd)).toBe(true);
+			expect(statSync(path).mode & 0o777).toBe(0o640);
+		} finally {
+			release();
+		}
 	});
 
 	it("detects trust-requiring project resources", () => {

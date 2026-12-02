@@ -1,9 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import lockfile from "proper-lockfile";
 import { CONFIG_DIR_NAME } from "../config.ts";
+import { atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { canonicalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
+import { sleepSync } from "../utils/sleep-sync.ts";
 import { stripBom } from "../utils/text.ts";
 
 export type ProjectTrustDecision = boolean | null;
@@ -138,8 +140,7 @@ function writeTrustFile(path: string, data: TrustFile): void {
 			sorted[key] = value;
 		}
 	}
-	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, `${JSON.stringify(sorted, null, 2)}\n`, "utf-8");
+	atomicWriteFileSync(path, `${JSON.stringify(sorted, null, 2)}\n`, 0o666 & ~process.umask());
 }
 
 function acquireTrustLockSync(path: string): () => void {
@@ -161,10 +162,7 @@ function acquireTrustLockSync(path: string): () => void {
 				throw error;
 			}
 			lastError = error;
-			const start = Date.now();
-			while (Date.now() - start < delayMs) {
-				// Sleep synchronously to avoid changing trust store callers to async.
-			}
+			sleepSync(delayMs);
 		}
 	}
 
@@ -226,10 +224,7 @@ export class ProjectTrustStore {
 	}
 
 	getEntry(cwd: string): ProjectTrustStoreEntry | null {
-		return withTrustFileLock(this.trustPath, () => {
-			const data = readTrustFile(this.trustPath);
-			return findNearestTrustEntry(data, cwd);
-		});
+		return findNearestTrustEntry(readTrustFile(this.trustPath), cwd);
 	}
 
 	set(cwd: string, decision: ProjectTrustDecision): void {

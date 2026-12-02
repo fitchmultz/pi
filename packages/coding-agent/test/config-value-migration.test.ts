@@ -38,6 +38,29 @@ describe("config value env var syntax migration", () => {
 		}
 	}
 
+	it("publishes migrated keys privately without changing an open settings snapshot or replacing its symlink", () => {
+		const agentDir = createAgentDir();
+		const settings = path.join(agentDir, "settings.json");
+		const target = path.join(agentDir, "managed.json");
+		const auth = path.join(agentDir, "auth.json");
+		const legacy = { theme: "dark", apiKeys: { anthropic: "stored-key" } };
+		fs.writeFileSync(target, JSON.stringify(legacy));
+		fs.chmodSync(target, 0o640);
+		fs.symlinkSync(target, settings);
+		const fd = fs.openSync(settings, "r");
+		try {
+			withAgentDir(agentDir, () => runMigrations(agentDir));
+			expect(JSON.parse(fs.readFileSync(fd, "utf8"))).toEqual(legacy);
+		} finally {
+			fs.closeSync(fd);
+		}
+		expect(fs.lstatSync(settings).isSymbolicLink()).toBe(true);
+		expect(JSON.parse(fs.readFileSync(target, "utf8"))).toEqual({ theme: "dark" });
+		expect(fs.statSync(target).mode & 0o777).toBe(0o640);
+		expect(JSON.parse(fs.readFileSync(auth, "utf8"))).toEqual({ anthropic: { type: "api_key", key: "stored-key" } });
+		expect(fs.statSync(auth).mode & 0o777).toBe(0o600);
+	});
+
 	it("leaves uppercase auth.json API key values unchanged", () => {
 		const agentDir = createAgentDir();
 		fs.writeFileSync(

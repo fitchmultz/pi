@@ -4,14 +4,15 @@
  */
 
 import type { AuthOperationOptions, Credential, CredentialInfo, CredentialStore } from "@earendil-works/pi-ai";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import lockfile from "proper-lockfile";
 import { setTimeout as sleep } from "timers/promises";
 import { getAgentDir } from "../config.ts";
 import { raceWithAbortSignal } from "../utils/abort.ts";
 import { atomicWriteFileSync, resolveFileTarget } from "../utils/atomic-file.ts";
-import { getFileRevision, normalizePath } from "../utils/paths.ts";
+import { fileRevision, getFileRevision, normalizePath } from "../utils/paths.ts";
+import { sleepSync } from "../utils/sleep-sync.ts";
 import { stripBom } from "../utils/text.ts";
 import {
 	clearConfigValueCacheEntry,
@@ -39,16 +40,9 @@ type LockResult<T> = {
 	next?: string;
 };
 
-type AuthFileReload = {
-	controller: AbortController;
-	promise: Promise<AuthStorageData>;
-	readers: number;
-};
-
 type AuthFileReadState = {
 	data: AuthStorageData;
 	revision?: string;
-	reload?: AuthFileReload;
 };
 
 let sharedAuthFileReadState: { authPath: string; readState: AuthFileReadState } | undefined;
@@ -61,28 +55,32 @@ export interface AuthStorageBackend {
 	): Promise<T>;
 }
 
+function ensureStorageFile(path: string): void {
+	if (existsSync(path)) return;
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+	try {
+		writeFileSync(resolveFileTarget(path), "{}", { encoding: "utf8", mode: 0o600, flag: "wx" });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+	}
+}
+
+/** Keep the contents and cache revision paired even if a writer replaces the path mid-read. */
+export function readStorageFileSnapshot(path: string): { content: string; revision: string } {
+	ensureStorageFile(path);
+	const fd = openSync(path, "r");
+	try {
+		return { content: readFileSync(fd, "utf8"), revision: fileRevision(fstatSync(fd, { bigint: true })) };
+	} finally {
+		closeSync(fd);
+	}
+}
+
 export class FileAuthStorageBackend implements AuthStorageBackend {
 	private authPath: string;
 
 	constructor(authPath: string = join(getAgentDir(), "auth.json")) {
 		this.authPath = normalizePath(authPath);
-	}
-
-	private ensureParentDir(): void {
-		const dir = dirname(this.authPath);
-		if (!existsSync(dir)) {
-			mkdirSync(dir, { recursive: true, mode: 0o700 });
-		}
-	}
-
-	private ensureFileExists(): void {
-		if (!existsSync(this.authPath)) {
-			try {
-				writeFileSync(resolveFileTarget(this.authPath), "{}", { encoding: "utf8", mode: 0o600, flag: "wx" });
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			}
-		}
 	}
 
 	private acquireLockSyncWithRetry(path: string): () => void {
@@ -94,17 +92,13 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 				return lockfile.lockSync(path);
 			} catch (error) {
 				if (!getRetryableLockErrorCode(error) || attempt === maxAttempts) throw error;
-				const start = Date.now();
-				while (Date.now() - start < delayMs) {
-					// Sleep synchronously to avoid changing callers to async.
-				}
+				sleepSync(delayMs);
 			}
 		}
 	}
 
 	withLock<T>(fn: (current: string | undefined) => LockResult<T>): T {
-		this.ensureParentDir();
-		this.ensureFileExists();
+		ensureStorageFile(this.authPath);
 
 		let release: (() => void) | undefined;
 		try {
@@ -168,8 +162,7 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 		options?: AuthOperationOptions,
 	): Promise<T> {
 		options?.signal?.throwIfAborted();
-		this.ensureParentDir();
-		this.ensureFileExists();
+		ensureStorageFile(this.authPath);
 
 		let release: (() => Promise<void>) | undefined;
 		let lockCompromised = false;
@@ -380,19 +373,23 @@ export class AuthStorage implements CredentialStore {
 		this.readState.revision = revision;
 	}
 
+	private loadFile(path: string): AuthStorageData {
+		const { content, revision } = readStorageFileSnapshot(path);
+		const data = this.parseStorageData(content);
+		this.updateReadState(data, revision);
+		return data;
+	}
+
 	/**
 	 * Reload credentials from storage.
 	 */
 	reload(): void {
-		let content: string | undefined;
-		let revision: string | undefined;
 		try {
-			this.storage.withLock((current) => {
-				content = current;
-				revision = this.authPath ? getFileRevision(this.authPath) : undefined;
-				return { result: undefined };
-			});
-			this.updateReadState(this.parseStorageData(content), revision);
+			if (this.authPath) this.loadFile(this.authPath);
+			else {
+				const content = this.storage.withLock((current) => ({ result: current }));
+				this.updateReadState(this.parseStorageData(content));
+			}
 		} catch {
 			// Preserve the last valid in-memory snapshot.
 		}
@@ -401,8 +398,7 @@ export class AuthStorage implements CredentialStore {
 	private async reloadFromStorageAsync(options?: AuthOperationOptions): Promise<AuthStorageData> {
 		return this.storage.withLockAsync(async (content) => {
 			const currentData = this.parseStorageData(content);
-			const revision = this.authPath ? getFileRevision(this.authPath) : undefined;
-			this.updateReadState(currentData, revision);
+			this.updateReadState(currentData);
 			return { result: currentData };
 		}, options);
 	}
@@ -415,35 +411,11 @@ export class AuthStorage implements CredentialStore {
 		}
 		const revision = getFileRevision(this.authPath);
 		if (revision !== undefined && revision === this.readState.revision) return this.readState.data;
-		if (!this.readState.reload) {
-			const controller = new AbortController();
-			const reload: AuthFileReload = {
-				controller,
-				promise: this.reloadFromStorageAsync({ signal: controller.signal }),
-				readers: 0,
-			};
-			this.readState.reload = reload;
-			void reload.promise.then(
-				() => {
-					if (this.readState.reload === reload) this.readState.reload = undefined;
-				},
-				() => {
-					if (this.readState.reload === reload) this.readState.reload = undefined;
-				},
-			);
-		}
-
-		const reload = this.readState.reload;
-		reload.readers++;
 		try {
-			const result = raceWithAbortSignal(reload.promise, options?.signal);
-			return options?.signal ? await result : await result.catch(() => this.readState.data);
-		} finally {
-			reload.readers--;
-			if (reload.readers === 0 && this.readState.reload === reload) {
-				this.readState.reload = undefined;
-				reload.controller.abort();
-			}
+			return this.loadFile(this.authPath);
+		} catch (error) {
+			if (options?.signal) throw error;
+			return this.readState.data;
 		}
 	}
 
@@ -479,14 +451,12 @@ export class AuthStorage implements CredentialStore {
 		options?: AuthOperationOptions,
 	): Promise<Credential | undefined> {
 		let latestData = this.readState.data;
-		let revision: string | undefined;
 		let written: Credential | undefined;
 		const result = await this.storage.withLockAsync(async (content) => {
 			const currentData = this.parseStorageData(content);
 			const next = await fn(currentData[provider]);
 			if (next === undefined) {
 				latestData = currentData;
-				revision = this.authPath ? getFileRevision(this.authPath) : undefined;
 				return { result: currentData[provider] };
 			}
 
@@ -495,7 +465,7 @@ export class AuthStorage implements CredentialStore {
 			written = next;
 			return { result: next, next: JSON.stringify(merged, null, 2) };
 		}, options);
-		this.updateReadState(latestData, revision);
+		this.updateReadState(latestData);
 		// Command results are cached for the process. Saving a `!command` key, even the same one, runs it
 		// again, so signing in to a secrets manager and saving the key again recovers from a failure.
 		if (written?.type === "api_key" && written.key) clearConfigValueCacheEntry(written.key);
