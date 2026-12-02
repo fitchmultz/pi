@@ -30,9 +30,42 @@ const DIACRITICS = [
 ].map((code) => String.fromCodePoint(code));
 export const KITTY_PLACEHOLDER_LIMIT = DIACRITICS.length;
 
+/**
+ * Maximum bytes placed inside one `\x1bPtmux;...\x1b\\` DCS passthrough envelope.
+ *
+ * tmux drops DCS strings at 1 MiB (`INPUT_BUF_DEFAULT_SIZE = 1048576` in tmux/input.c), while
+ * each separate passthrough envelope triggers `tty_reset()` and toggles mouse reporting OFF/ON
+ * on the outer terminal (causing synchronous main-thread joins in iTerm2 and cursor-shape floods
+ * in Ghostty). Packing consecutive 4096-byte Kitty APC chunks into <=768 KiB envelopes keeps
+ * every chunk spec-compliant and safely below tmux's 1 MiB limit while reducing a typical image
+ * upload from 100+ passthrough envelopes to 1.
+ */
+export const MAX_TMUX_PASSTHROUGH_BYTES = 768 * 1024;
+const TMUX_PASSTHROUGH_PREFIX = "tmux;";
+
+function wrapTmuxPassthrough(rawCommands: readonly string[], maxBytes = MAX_TMUX_PASSTHROUGH_BYTES): string {
+	if (rawCommands.length === 0) return "";
+	const envelopes: string[] = [];
+	let batch = "";
+	let batchBytes = TMUX_PASSTHROUGH_PREFIX.length;
+	for (const raw of rawCommands) {
+		const escaped = raw.replaceAll("\x1b", "\x1b\x1b");
+		if (batch.length > 0 && batchBytes + escaped.length > maxBytes) {
+			envelopes.push(`\x1bP${TMUX_PASSTHROUGH_PREFIX}${batch}\x1b\\`);
+			batch = escaped;
+			batchBytes = TMUX_PASSTHROUGH_PREFIX.length + escaped.length;
+		} else {
+			batch += escaped;
+			batchBytes += escaped.length;
+		}
+	}
+	if (batch.length > 0) envelopes.push(`\x1bP${TMUX_PASSTHROUGH_PREFIX}${batch}\x1b\\`);
+	return envelopes.join("");
+}
+
 function kittyCommand(command: string, tmuxPassthrough: boolean): string {
 	const apc = `\x1b_G${command}\x1b\\`;
-	return tmuxPassthrough ? `\x1bPtmux;${apc.replaceAll("\x1b", "\x1b\x1b")}\x1b\\` : apc;
+	return tmuxPassthrough ? wrapTmuxPassthrough([apc]) : apc;
 }
 
 /**
@@ -47,14 +80,9 @@ export function encodeKittyChunks(base64: string, controls: string, tmuxPassthro
 	const chunks: string[] = [];
 	for (let i = 0; i < base64.length; i += 4096) {
 		const more = i + 4096 < base64.length ? 1 : 0;
-		chunks.push(
-			kittyCommand(
-				`${i === 0 ? `${controls},` : continuationPrefix}m=${more};${base64.slice(i, i + 4096)}`,
-				tmuxPassthrough,
-			),
-		);
+		chunks.push(`\x1b_G${i === 0 ? `${controls},` : continuationPrefix}m=${more};${base64.slice(i, i + 4096)}\x1b\\`);
 	}
-	return chunks.join("");
+	return tmuxPassthrough ? wrapTmuxPassthrough(chunks) : chunks.join("");
 }
 
 export function encodeKittyUnicodeUpload(
@@ -69,7 +97,13 @@ export function encodeKittyUnicodeUpload(
 }
 
 export function deleteKittyUnicodeImage(imageId: number, tmuxPassthrough: boolean): string {
-	return kittyCommand(`a=d,d=I,i=${imageId},q=2`, tmuxPassthrough);
+	return deleteKittyUnicodeImages([imageId], tmuxPassthrough);
+}
+
+export function deleteKittyUnicodeImages(imageIds: Iterable<number>, tmuxPassthrough: boolean): string {
+	const commands: string[] = [];
+	for (const imageId of imageIds) commands.push(`\x1b_Ga=d,d=I,i=${imageId},q=2\x1b\\`);
+	return tmuxPassthrough ? wrapTmuxPassthrough(commands) : commands.join("");
 }
 
 export function renderKittyUnicodePlaceholderLines(imageId: number, columns: number, rows: number): string[] {

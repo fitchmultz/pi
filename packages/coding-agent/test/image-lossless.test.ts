@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
-import { compressImageLosslessly, transcodeWebpToPng } from "../src/utils/image-lossless.ts";
+import { compressImageLosslessly, encodeLosslessWebp, transcodeWebpToPng } from "../src/utils/image-lossless.ts";
 import { processImage } from "../src/utils/image-process.ts";
 import { encodeLosslessWebpInProcess } from "../src/utils/image-resize-core.ts";
 import { isLosslessWebpEligiblePng } from "../src/utils/mime.ts";
@@ -233,5 +233,34 @@ describe("lossless WebP image compression", () => {
 		} finally {
 			session.dispose();
 		}
+	});
+
+	it("drains concurrent lossless WebP bursts cleanly across queue handoffs and sharp errors", async () => {
+		const sharp = loadSharp()!;
+		const rgba = createScreenshotLikeRgba(128, 128);
+		const png = await sharp(rgba, { raw: { width: 128, height: 128, channels: 4 } })
+			.png()
+			.toBuffer();
+		const invalidBytes = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]);
+
+		const results = await Promise.all([
+			encodeLosslessWebp(png),
+			encodeLosslessWebp(invalidBytes),
+			encodeLosslessWebp(png),
+			encodeLosslessWebp(png),
+			encodeLosslessWebp(invalidBytes),
+			encodeLosslessWebp(png),
+		]);
+
+		expect(results[0]).not.toBeNull();
+		expect(results[1]).toBeNull();
+		expect(results[2]).not.toBeNull();
+		expect(results[3]).not.toBeNull();
+		expect(results[4]).toBeNull();
+		expect(results[5]).not.toBeNull();
+
+		// Follow-up encode verifies no concurrency slot leaked during queued handoffs or errors.
+		const followUp = await encodeLosslessWebp(png);
+		expect(followUp).not.toBeNull();
 	});
 });

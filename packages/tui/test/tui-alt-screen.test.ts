@@ -1870,7 +1870,14 @@ describe("TuiAltScreen", () => {
 		tui.scrollToTop();
 		await terminal.waitForRender();
 		assert.ok(terminal.writesFrom(from).includes("U=1,f=100,q=2,c=1,r=1,i=500;"));
+		const exitFrom = terminal.events.length;
 		tui.stop({ preserveScreen: true });
+		const exitWrites = terminal.writesFrom(exitFrom);
+		const deleteEnvelopes = exitWrites
+			.split("\x1bPtmux;")
+			.slice(1)
+			.filter((part) => part.includes("a=d,d=I,"));
+		assert.equal(deleteEnvelopes.length, 1, "all placeholder deletions on exit share one tmux passthrough envelope");
 	});
 
 	it("uploads and replaces main-screen images even when the placeholder cells stay unchanged", async (t) => {
@@ -1908,6 +1915,46 @@ describe("TuiAltScreen", () => {
 		from = terminal.events.length;
 		tui.stop();
 		assert.ok(!terminal.writesFrom(from).includes("a=d"), "scrollback images must survive main-screen exit");
+	});
+
+	it("batches removed main-screen placeholder deletions into one tmux passthrough envelope", async (t) => {
+		setCapabilities({
+			images: "kitty",
+			kittyPlaceholders: true,
+			tmuxPassthrough: true,
+			trueColor: true,
+			hyperlinks: true,
+		});
+		t.after(resetCapabilitiesCache);
+		const terminal = new RecordingTerminal(20, 4);
+		const tui = new TuiMainScreen(terminal);
+		let images = [74, 75, 76].map(
+			(imageId) =>
+				new Image(
+					"AAAA",
+					"image/png",
+					{ fallbackColor: String },
+					{ imageId, maxWidthCells: 1 },
+					{ widthPx: 9, heightPx: 18 },
+				),
+		);
+		tui.addChild({ render: (width) => images.flatMap((im) => im.render(width)), invalidate() {} });
+		tui.start();
+		await terminal.waitForRender();
+		const from = terminal.events.length;
+		images = [];
+		tui.requestRender();
+		await terminal.waitForRender();
+		const writes = terminal.writesFrom(from);
+		const deleteEnvelopes = writes
+			.split("\x1bPtmux;")
+			.slice(1)
+			.filter((part) => part.includes("a=d,d=I,"));
+		assert.equal(deleteEnvelopes.length, 1);
+		assert.ok(deleteEnvelopes[0]!.includes("i=74,q=2"));
+		assert.ok(deleteEnvelopes[0]!.includes("i=75,q=2"));
+		assert.ok(deleteEnvelopes[0]!.includes("i=76,q=2"));
+		tui.stop();
 	});
 
 	for (const protocol of ["kitty", "sixel"] as const) {

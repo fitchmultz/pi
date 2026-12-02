@@ -116,6 +116,19 @@ describe("ToolExecutionComponent parity", () => {
 		// Invalidation reuses the converted Image, so the Kitty image ID stays the same.
 		component.invalidate();
 		expect(component.render(120).join("\n")).toBe(rendered);
+
+		// Collapsing and re-expanding in compact view also preserves the Image and Kitty image ID.
+		component.setCompactView(true);
+		component.setExpanded(false);
+		expect(component.render(120).join("\n")).not.toContain(";iVBORw0KGgo");
+		component.setExpanded(true);
+		expect(component.render(120).join("\n")).toBe(rendered);
+
+		// Replacing the result while collapsed discards the retained Image.
+		component.setExpanded(false);
+		component.updateResult({ content: [{ type: "text", text: "replaced" }], isError: false });
+		component.setExpanded(true);
+		expect(component.render(120).join("\n")).not.toContain(";iVBORw0KGgo");
 	});
 
 	test("stacks custom call and result renderers like the old implementation", () => {

@@ -1,3 +1,4 @@
+import pLimit from "p-limit";
 import { convertImageBytesToPng } from "./image-convert.ts";
 import { encodeLosslessWebpInWorker } from "./image-resize.ts";
 import { isLosslessWebpEligiblePng } from "./mime.ts";
@@ -9,6 +10,15 @@ import { loadSharp } from "./sharp.ts";
  * conversions keep their upstream `image/png` contract.
  */
 export const MIN_LOSSLESS_COMPRESS_BYTES = 1024;
+
+function getMaxConcurrentLosslessWebpEncodes(): number {
+	const parsed = Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? "", 10);
+	const poolSize = Number.isFinite(parsed) && parsed > 0 ? parsed : 4;
+	// Leave at least two libuv worker threads free for interactive display PNG resizes and file I/O.
+	return Math.max(1, poolSize - 2);
+}
+
+const limitLosslessWebpEncode = pLimit(getMaxConcurrentLosslessWebpEncodes());
 
 export interface LosslessCompressionResult {
 	bytes: Uint8Array;
@@ -24,7 +34,9 @@ export async function encodeLosslessWebp(bytes: Uint8Array): Promise<Uint8Array 
 	const sharp = loadSharp();
 	if (sharp) {
 		try {
-			const encoded = await sharp(bytes).autoOrient().keepIccProfile().webp({ lossless: true }).toBuffer();
+			const encoded = await limitLosslessWebpEncode(() =>
+				sharp(bytes).autoOrient().keepIccProfile().webp({ lossless: true }).toBuffer(),
+			);
 			return new Uint8Array(encoded.buffer, encoded.byteOffset, encoded.byteLength);
 		} catch {
 			// Fall back to Photon below if sharp cannot decode this input.
