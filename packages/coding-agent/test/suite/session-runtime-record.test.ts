@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, registerFauxProvider } from "@earendil-works/pi-ai/compat";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	type CreateAgentSessionRuntimeFactory,
 	createAgentSessionFromServices,
@@ -441,7 +441,14 @@ describe("pi.runtime session record", () => {
 			package: { version: "1.2.3", commit: git("rev-parse", "HEAD") },
 			extension: { sha256: sha256(readFileSync(looseExtension)) },
 		};
-		expect(await runtime.session.getStaleSources()).toEqual([]);
+		const gitTrace = join(root, "stale-check-git.trace");
+		vi.stubEnv("GIT_TRACE2_EVENT", gitTrace);
+		try {
+			expect(await runtime.session.getStaleSources()).toEqual([]);
+			expect(existsSync(gitTrace)).toBe(false); // The import populated the same cache the stale check reads.
+		} finally {
+			vi.unstubAllEnvs();
+		}
 
 		writeFileSync(
 			join(packageDir, "package.json"),

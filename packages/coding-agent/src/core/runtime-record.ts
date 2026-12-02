@@ -87,7 +87,6 @@ export async function describeRuntime(
 					: [[getSourcePackageKey(sourceInfo), { ...sourceInfo, baseDir: sourceInfo.baseDir }]],
 		),
 	);
-	// Twenty git packages take about 180 ms one after the other, so every file and git read runs at once.
 	const [packages, looseExtensions] = await Promise.all([
 		Promise.all([...packagePaths.values()].map(describePackage)),
 		Promise.all(extensions.filter((extension) => extension.sourceInfo.origin !== "package").map(describeExtension)),

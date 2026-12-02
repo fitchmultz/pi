@@ -1,13 +1,10 @@
 import { type ExecFileException, execFile, spawnSync } from "child_process";
-import { existsSync, type FSWatcher, readFileSync, type Stats, statSync, unwatchFile, watchFile } from "fs";
-import { dirname, join, resolve } from "path";
+import { existsSync, type FSWatcher, readFileSync, type Stats, unwatchFile, watchFile } from "fs";
+import { dirname, join } from "path";
 import { closeWatcher, FS_WATCH_RETRY_DELAY_MS, watchWithErrorHandler } from "../utils/fs-watch.ts";
+import { type GitPaths, readGitPaths } from "./git-head.ts";
 
-export type GitPaths = {
-	repoDir: string;
-	commonGitDir: string;
-	headPath: string;
-};
+export type { GitPaths } from "./git-head.ts";
 
 /**
  * Find git metadata paths by walking up from cwd.
@@ -19,24 +16,8 @@ export function findGitPaths(cwd: string): GitPaths | null {
 		const gitPath = join(dir, ".git");
 		if (existsSync(gitPath)) {
 			try {
-				const stat = statSync(gitPath);
-				if (stat.isFile()) {
-					const content = readFileSync(gitPath, "utf8").trim();
-					if (content.startsWith("gitdir: ")) {
-						const gitDir = resolve(dir, content.slice(8).trim());
-						const headPath = join(gitDir, "HEAD");
-						if (!existsSync(headPath)) return null;
-						const commonDirPath = join(gitDir, "commondir");
-						const commonGitDir = existsSync(commonDirPath)
-							? resolve(gitDir, readFileSync(commonDirPath, "utf8").trim())
-							: gitDir;
-						return { repoDir: dir, commonGitDir, headPath };
-					}
-				} else if (stat.isDirectory()) {
-					const headPath = join(gitPath, "HEAD");
-					if (!existsSync(headPath)) return null;
-					return { repoDir: dir, commonGitDir: gitPath, headPath };
-				}
+				const paths = readGitPaths(dir);
+				if (paths) return existsSync(paths.headPath) ? paths : null;
 			} catch {
 				return null;
 			}

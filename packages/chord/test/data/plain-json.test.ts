@@ -92,4 +92,27 @@ describe("sameJson", () => {
 		// Measured about 50 B per comparison (V8's for-in over an object's keys), 7.5 KiB for two canonical texts.
 		expect(after - before + freed).toBeLessThan(10_000 * 500);
 	});
+
+	it("handles deeply nested objects and arrays without overflowing the stack", () => {
+		const nestObj = (depth: number, leaf: unknown) => {
+			let value: unknown = leaf;
+			for (let level = 0; level < depth; level++) value = { x: value };
+			return value;
+		};
+		const nestArr = (depth: number, leaf: unknown) => {
+			let value: unknown = leaf;
+			for (let level = 0; level < depth; level++) value = [value];
+			return value;
+		};
+		expect([
+			sameJson(nestObj(5_000, -0), nestObj(5_000, 0)),
+			sameJson(nestObj(5_000, 1), nestObj(5_000, 2)),
+			sameJson(nestObj(100, {}), nestObj(100, { a: undefined })),
+			sameJson(nestObj(100, { a: 1, b: 2 }), nestObj(100, { b: 2 })),
+			sameJson(nestArr(5_000, { a: 1, b: -0 }), nestArr(5_000, { b: 0, a: 1 })),
+			sameJson(nestArr(5_000, 1), nestArr(5_000, 2)),
+			sameJson(nestArr(100, [1]), nestArr(100, [1, 2])),
+			sameJson(nestObj(100, []), nestObj(100, {})),
+		]).toEqual([true, false, false, false, true, false, false, false]);
+	});
 });
