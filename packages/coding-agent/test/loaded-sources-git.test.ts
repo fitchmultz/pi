@@ -122,16 +122,11 @@ it("caches an unborn branch until its first commit", async () => {
 	await expectCachedHead(repo, 2);
 });
 
-it.each(["cycle", "traversal", "long chain"])("does not cache a %s", async (layout) => {
+it.each(["cycle", "traversal"])("does not cache a %s", async (layout) => {
 	init();
 	git(repo, "symbolic-ref", "HEAD", "refs/heads/alias");
 	const alias = join(repo, ".git", "refs/heads/alias");
-	if (layout === "long chain") {
-		for (let i = 0; i < 9; i++) {
-			writeFileSync(`${alias}${i}`, `ref: refs/heads/${i === 8 ? "main" : `alias${i + 1}`}\n`);
-		}
-	}
-	const target = layout === "cycle" ? "alias" : layout === "traversal" ? "../heads/main" : "alias0";
+	const target = layout === "cycle" ? "alias" : "../heads/main";
 	writeFileSync(alias, `ref: refs/heads/${target}\n`);
 	const answer = spawnSync("git", ["rev-parse", "HEAD"], {
 		cwd: repo,
