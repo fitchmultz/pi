@@ -11,6 +11,7 @@ import type {
 	TranscriptContext,
 } from "../types.ts";
 import { estimateContextTokens } from "../utils/estimate.ts";
+import { isOpenRouterModel } from "../utils/openrouter-cost.ts";
 
 const CONTEXT_SAFETY_TOKENS = 4096;
 // OpenRouter counts the input with its own tokenizer and rejects input + max_tokens above the
@@ -25,12 +26,18 @@ const MIN_MAX_TOKENS = 1;
 /** Fit maxTokens into the context window, leaving room for the input being counted higher than estimated. */
 export function clampMaxTokensToContext(model: Model<Api>, context: TranscriptContext, maxTokens: number): number {
 	if (model.contextWindow <= 0) return Math.max(MIN_MAX_TOKENS, maxTokens);
-	const input = estimateContextTokens(context, model).tokens;
-	const margin = Math.max(CONTEXT_SAFETY_TOKENS, Math.ceil(input * CONTEXT_SAFETY_RATIO));
-	let room = model.contextWindow - input - margin;
-	if (room < MIN_OUTPUT_WITH_RATIO_MARGIN) {
-		room = Math.min(MIN_OUTPUT_WITH_RATIO_MARGIN, model.contextWindow - input - CONTEXT_SAFETY_TOKENS);
+	const estimate = estimateContextTokens(context, model);
+	if (isOpenRouterModel(model)) {
+		const margin = Math.max(CONTEXT_SAFETY_TOKENS, Math.ceil(estimate.tokens * CONTEXT_SAFETY_RATIO));
+		let room = model.contextWindow - estimate.tokens - margin;
+		if (room < MIN_OUTPUT_WITH_RATIO_MARGIN) {
+			room = Math.min(MIN_OUTPUT_WITH_RATIO_MARGIN, model.contextWindow - estimate.tokens - CONTEXT_SAFETY_TOKENS);
+		}
+		return Math.min(maxTokens, Math.max(MIN_MAX_TOKENS, room));
 	}
+	// Direct providers already measured the prefix; only the unmeasured suffix needs a proportional buffer.
+	const margin = Math.max(CONTEXT_SAFETY_TOKENS, Math.ceil(estimate.trailingTokens * CONTEXT_SAFETY_RATIO));
+	const room = model.contextWindow - estimate.tokens - margin;
 	return Math.min(maxTokens, Math.max(MIN_MAX_TOKENS, room));
 }
 

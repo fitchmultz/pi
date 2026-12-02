@@ -6,19 +6,35 @@ import { normalizeContext } from "../src/utils/transcript.ts";
 
 const WINDOW = 1_048_576;
 
-function modelWith(maxTokens: number, contextWindow = WINDOW): Model<"openai-completions"> {
+function openRouterModelWith(maxTokens: number, contextWindow = WINDOW): Model<"openai-completions"> {
 	const { compat: _compat, ...base } = getModel("openai", "gpt-4o-mini")!;
-	return { ...base, api: "openai-completions", contextWindow, maxTokens };
+	return {
+		...base,
+		provider: "openrouter",
+		baseUrl: "https://openrouter.ai/api/v1",
+		api: "openai-completions",
+		contextWindow,
+		maxTokens,
+	};
 }
 
-// The last assistant usage anchors the estimate, so the estimated input is exactly `inputTokens`.
-function contextWithInput(inputTokens: number) {
+function directNeonModelWith(maxTokens = 65_536, contextWindow = 400_000): Model<"google-interactions"> {
+	const base = getModel("google", "gemini-4-neon")!;
+	return { ...base, api: "google-interactions", contextWindow, maxTokens };
+}
+
+// The last assistant usage anchors the estimate, so the estimated input is `inputTokens` plus any trailing text.
+function contextWithInput(
+	model: Pick<Model<"openai-completions" | "google-interactions">, "api" | "provider" | "id">,
+	inputTokens: number,
+	trailingChars = 0,
+) {
 	const assistant: AssistantMessage = {
 		role: "assistant",
 		content: [{ type: "text", text: "ok" }],
-		api: "openai-completions",
-		provider: "openai",
-		model: "gpt-4o-mini",
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
 		usage: {
 			input: inputTokens,
 			output: 0,
@@ -30,42 +46,78 @@ function contextWithInput(inputTokens: number) {
 		stopReason: "stop",
 		timestamp: 2,
 	};
-	return normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }, assistant] });
+	const messages =
+		trailingChars > 0
+			? [
+					{ role: "user" as const, content: "hi", timestamp: 1 },
+					assistant,
+					{ role: "user" as const, content: "x".repeat(trailingChars), timestamp: 3 },
+				]
+			: [{ role: "user" as const, content: "hi", timestamp: 1 }, assistant];
+	return normalizeContext({ messages });
 }
 
 describe("clampMaxTokensToContext", () => {
 	it("leaves 15% of the input unused so an OpenRouter overcount still fits (#10497)", () => {
 		// The failing request from #10497: OpenRouter counted 229,747 input tokens where pi estimated 220,815.
-		const maxTokens = clampMaxTokensToContext(modelWith(943_718), contextWithInput(220_815), 943_718);
+		const model = openRouterModelWith(943_718);
+		const maxTokens = clampMaxTokensToContext(model, contextWithInput(model, 220_815), 943_718);
 		expect(maxTokens).toBe(WINDOW - 220_815 - 33_123);
 		expect(229_747 + maxTokens).toBeLessThanOrEqual(WINDOW);
 	});
 
 	it("leaves at least 4096 tokens unused for small inputs", () => {
-		expect(clampMaxTokensToContext(modelWith(WINDOW), contextWithInput(10_000), WINDOW)).toBe(WINDOW - 10_000 - 4096);
+		const model = openRouterModelWith(WINDOW);
+		expect(clampMaxTokensToContext(model, contextWithInput(model, 10_000), WINDOW)).toBe(WINDOW - 10_000 - 4096);
 	});
 
 	it("keeps the model output limit when it already fits", () => {
-		expect(clampMaxTokensToContext(modelWith(64_000), contextWithInput(100_000), 64_000)).toBe(64_000);
+		const model = openRouterModelWith(64_000);
+		expect(clampMaxTokensToContext(model, contextWithInput(model, 100_000), 64_000)).toBe(64_000);
 	});
 
-	it("sends up to 32768 tokens when the proportional margin leaves no room", () => {
-		expect(clampMaxTokensToContext(modelWith(943_718), contextWithInput(912_000), 943_718)).toBe(32_768);
+	it("sends up to 32768 tokens for OpenRouter when the proportional margin leaves no room", () => {
+		const model = openRouterModelWith(943_718);
+		expect(clampMaxTokensToContext(model, contextWithInput(model, 912_000), 943_718)).toBe(32_768);
 	});
 
-	it("uses the real room minus 4096 when less than 32768 tokens fit", () => {
-		expect(clampMaxTokensToContext(modelWith(943_718), contextWithInput(1_030_000), 943_718)).toBe(
+	it("uses the real room minus 4096 for OpenRouter when less than 32768 tokens fit", () => {
+		const model = openRouterModelWith(943_718);
+		expect(clampMaxTokensToContext(model, contextWithInput(model, 1_030_000), 943_718)).toBe(
 			WINDOW - 1_030_000 - 4096,
 		);
 	});
 
 	it("keeps only the fixed 4096 margin for small windows", () => {
-		expect(clampMaxTokensToContext(modelWith(32_768, 32_768), contextWithInput(20_000), 32_768)).toBe(
+		const openRouter = openRouterModelWith(32_768, 32_768);
+		expect(clampMaxTokensToContext(openRouter, contextWithInput(openRouter, 20_000), 32_768)).toBe(
 			32_768 - 20_000 - 4096,
 		);
+		const direct = directNeonModelWith(32_768, 32_768);
+		expect(clampMaxTokensToContext(direct, contextWithInput(direct, 20_000), 32_768)).toBe(32_768 - 20_000 - 4096);
 	});
 
 	it("sends 1 token when the input already exceeds the window", () => {
-		expect(clampMaxTokensToContext(modelWith(943_718), contextWithInput(1_050_000), 943_718)).toBe(1);
+		const openRouter = openRouterModelWith(943_718);
+		expect(clampMaxTokensToContext(openRouter, contextWithInput(openRouter, 1_050_000), 943_718)).toBe(1);
+		const direct = directNeonModelWith(65_536, 400_000);
+		expect(clampMaxTokensToContext(direct, contextWithInput(direct, 410_000), 65_536)).toBe(1);
+	});
+
+	it("avoids taxing measured direct-provider prefixes or hitting a 32768 cliff (PIF-292)", () => {
+		const neon = directNeonModelWith(65_536, 400_000);
+		// 321,035 measured tokens + 4096 fixed margin leaves 74,869 tokens -> full 65,536 output budget.
+		expect(clampMaxTokensToContext(neon, contextWithInput(neon, 321_035), 65_536)).toBe(65_536);
+		// 333,372 measured tokens + 4096 fixed margin leaves 62,532 tokens (not clamped to 32,768).
+		expect(clampMaxTokensToContext(neon, contextWithInput(neon, 333_372), 65_536)).toBe(62_532);
+	});
+
+	it("keeps a 15% safety margin on unmeasured trailing tokens for direct providers", () => {
+		const neon = directNeonModelWith(65_536, 400_000);
+		// 100,000 measured prefix + 240,000 unmeasured trailing tokens (840,000 chars / 3.5) -> 36,000 suffix margin.
+		const trailingChars = 240_000 * 3.5;
+		expect(clampMaxTokensToContext(neon, contextWithInput(neon, 100_000, trailingChars), 65_536)).toBe(
+			400_000 - 340_000 - 36_000,
+		);
 	});
 });
