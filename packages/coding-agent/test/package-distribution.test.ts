@@ -1,5 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,11 +51,23 @@ describe("package distribution entrypoints", () => {
 	test("bundled ./sdk export shares SessionManager and AgentSession identities with extensions via VIRTUAL_MODULES", () => {
 		const root = mkdtempSync(join(tmpdir(), "pi-sdk-bundle-ext-"));
 		tempDirs.push(root);
+		const hostDir = join(root, "host-app");
+		const extensionsDir = join(hostDir, "extensions");
+		const externalDir = join(root, "external-ext");
 		const agentDir = join(root, "agent");
 		const xdgCache = join(root, "xdg-cache");
+		mkdirSync(extensionsDir, { recursive: true });
+		mkdirSync(externalDir, { recursive: true });
+		mkdirSync(join(hostDir, "node_modules", "@earendil-works"), { recursive: true });
 		mkdirSync(agentDir, { recursive: true });
 
-		const tsExtPath = join(root, "probe-ts.ts");
+		writeFileSync(
+			join(hostDir, "package.json"),
+			JSON.stringify({ name: "standalone-host", private: true, type: "module" }),
+		);
+		symlinkSync(packageDir, join(hostDir, "node_modules", "@earendil-works", "pi-coding-agent"), "dir");
+
+		const tsExtPath = join(extensionsDir, "probe-ts.ts");
 		writeFileSync(
 			tsExtPath,
 			[
@@ -59,7 +80,7 @@ describe("package distribution entrypoints", () => {
 			].join("\n"),
 		);
 
-		const mjsExtPath = join(root, "probe-mjs.mjs");
+		const mjsExtPath = join(extensionsDir, "probe-mjs.mjs");
 		writeFileSync(
 			mjsExtPath,
 			[
@@ -72,25 +93,59 @@ describe("package distribution entrypoints", () => {
 			].join("\n"),
 		);
 
-		const expectedBundlePath = realpathSync(resolve(packageDir, packageJson.exports["./sdk"].import));
-		const script = [
-			'import assert from "node:assert/strict";',
-			'import { realpathSync } from "node:fs";',
-			'import { fileURLToPath } from "node:url";',
-			'const resolved = realpathSync(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent/sdk")));',
-			`assert.equal(resolved, ${JSON.stringify(expectedBundlePath)});`,
-			'const sdk = await import("@earendil-works/pi-coding-agent/sdk");',
-			`const loaded = await sdk.discoverAndLoadExtensions(${JSON.stringify([tsExtPath, mjsExtPath])}, ${JSON.stringify(root)}, ${JSON.stringify(agentDir)});`,
-			"assert.deepEqual(loaded.errors, []);",
-			"assert.equal(loaded.extensions.length, 2);",
-			"assert.equal(globalThis.__piBundledSdkTsProbe?.SessionManager, sdk.SessionManager);",
-			"assert.equal(globalThis.__piBundledSdkTsProbe?.AgentSession, sdk.AgentSession);",
-			"assert.equal(globalThis.__piBundledSdkMjsProbe?.SessionManager, sdk.SessionManager);",
-			"assert.equal(globalThis.__piBundledSdkMjsProbe?.AgentSession, sdk.AgentSession);",
-		].join("\n");
+		const esmJsExtPath = join(extensionsDir, "probe-esm.js");
+		writeFileSync(
+			esmJsExtPath,
+			[
+				'import { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";',
+				"",
+				"export default function (pi) {",
+				"\tglobalThis.__piBundledSdkEsmJsProbe = { AgentSession, SessionManager };",
+				'\tpi.registerCommand("probe-esm-js", { description: "probe", handler: async () => {} });',
+				"}",
+			].join("\n"),
+		);
 
-		execFileSync(process.execPath, ["--input-type=module", "-e", script], {
-			cwd: packageDir,
+		const externalMjsExtPath = join(externalDir, "probe-external.mjs");
+		writeFileSync(
+			externalMjsExtPath,
+			[
+				'import { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";',
+				"",
+				"export default function (pi) {",
+				"\tglobalThis.__piBundledSdkExternalMjsProbe = { AgentSession, SessionManager };",
+				'\tpi.registerCommand("probe-external-mjs", { description: "probe", handler: async () => {} });',
+				"}",
+			].join("\n"),
+		);
+
+		const expectedBundlePath = realpathSync(resolve(packageDir, packageJson.exports["./sdk"].import));
+		const hostEntryPath = join(hostDir, "host.mjs");
+		writeFileSync(
+			hostEntryPath,
+			[
+				'import assert from "node:assert/strict";',
+				'import { realpathSync } from "node:fs";',
+				'import { fileURLToPath } from "node:url";',
+				'const resolved = realpathSync(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent/sdk")));',
+				`assert.equal(resolved, ${JSON.stringify(expectedBundlePath)});`,
+				'const sdk = await import("@earendil-works/pi-coding-agent/sdk");',
+				`const loaded = await sdk.discoverAndLoadExtensions(${JSON.stringify([tsExtPath, mjsExtPath, esmJsExtPath, externalMjsExtPath])}, ${JSON.stringify(hostDir)}, ${JSON.stringify(agentDir)});`,
+				"assert.deepEqual(loaded.errors, []);",
+				"assert.equal(loaded.extensions.length, 4);",
+				"assert.equal(globalThis.__piBundledSdkTsProbe?.SessionManager, sdk.SessionManager);",
+				"assert.equal(globalThis.__piBundledSdkTsProbe?.AgentSession, sdk.AgentSession);",
+				"assert.equal(globalThis.__piBundledSdkMjsProbe?.SessionManager, sdk.SessionManager);",
+				"assert.equal(globalThis.__piBundledSdkMjsProbe?.AgentSession, sdk.AgentSession);",
+				"assert.equal(globalThis.__piBundledSdkEsmJsProbe?.SessionManager, sdk.SessionManager);",
+				"assert.equal(globalThis.__piBundledSdkEsmJsProbe?.AgentSession, sdk.AgentSession);",
+				"assert.equal(globalThis.__piBundledSdkExternalMjsProbe?.SessionManager, sdk.SessionManager);",
+				"assert.equal(globalThis.__piBundledSdkExternalMjsProbe?.AgentSession, sdk.AgentSession);",
+			].join("\n"),
+		);
+
+		execFileSync(process.execPath, [hostEntryPath], {
+			cwd: hostDir,
 			env: { ...process.env, XDG_CACHE_HOME: xdgCache },
 			stdio: "pipe",
 			timeout: 30_000,
