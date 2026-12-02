@@ -240,4 +240,49 @@ describe("package distribution entrypoints", () => {
 			timeout: 30_000,
 		});
 	});
+
+	test("source-resolver maps @earendil-works/pi-coding-agent/sdk to src/index.ts with shared class identities", () => {
+		const root = mkdtempSync(join(tmpdir(), "pi-sdk-source-resolver-"));
+		tempDirs.push(root);
+		const agentDir = join(root, "agent");
+		const xdgCache = join(root, "xdg-cache");
+		mkdirSync(agentDir, { recursive: true });
+
+		const mjsExtPath = join(root, "probe-source-sdk.mjs");
+		writeFileSync(
+			mjsExtPath,
+			[
+				'import { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent/sdk";',
+				"",
+				"export default function (pi) {",
+				"\tglobalThis.__piSourceSdkMjsProbe = { AgentSession, SessionManager };",
+				'\tpi.registerCommand("probe-source-sdk", { description: "probe", handler: async () => {} });',
+				"}",
+			].join("\n"),
+		);
+
+		const script = [
+			'import assert from "node:assert/strict";',
+			'const rootPkg = await import("@earendil-works/pi-coding-agent");',
+			'const sdkPkg = await import("@earendil-works/pi-coding-agent/sdk");',
+			"assert.equal(sdkPkg.SessionManager, rootPkg.SessionManager);",
+			"assert.equal(sdkPkg.AgentSession, rootPkg.AgentSession);",
+			`const loaded = await rootPkg.discoverAndLoadExtensions(${JSON.stringify([mjsExtPath])}, ${JSON.stringify(root)}, ${JSON.stringify(agentDir)});`,
+			"assert.deepEqual(loaded.errors, []);",
+			"assert.equal(loaded.extensions.length, 1);",
+			"assert.equal(globalThis.__piSourceSdkMjsProbe?.SessionManager, rootPkg.SessionManager);",
+			"assert.equal(globalThis.__piSourceSdkMjsProbe?.AgentSession, rootPkg.AgentSession);",
+		].join("\n");
+
+		execFileSync(
+			process.execPath,
+			["--import", "./src/experimental/source-resolver.ts", "--input-type=module", "-e", script],
+			{
+				cwd: packageDir,
+				env: { ...process.env, XDG_CACHE_HOME: xdgCache },
+				stdio: "pipe",
+				timeout: 30_000,
+			},
+		);
+	});
 });
