@@ -75,8 +75,7 @@ function readHeadStamp({ headPath, commonGitDir }: GitPaths): HeadStamp | undefi
 	const seen = new Set<string>();
 	while (text?.startsWith("ref:")) {
 		const ref = text.slice(4).trimStart();
-		if (!ref.startsWith("refs/") || ref.includes("..") || ref.includes("\\") || seen.has(ref) || seen.size >= 8)
-			return undefined;
+		if (!ref.startsWith("refs/") || ref.includes("..") || ref.includes("\\") || seen.has(ref)) return undefined;
 		seen.add(ref);
 		text = undefined;
 		// Git decides which namespace is shared. Track both candidates rather than guessing.
