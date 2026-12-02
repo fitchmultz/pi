@@ -349,14 +349,17 @@ describe("what a host retains after work came and went", () => {
 			await round(next++, hosts, index === last ? held : undefined);
 			heaps.push(await dataHeap());
 		}
-		const base = heaps[WARM_UP - 1]!;
+		// Median of the last 5 warm-up rounds: a single warm-up reading can hit a V8 GC trough (150-190 KiB below
+		// neighboring warm-up rounds), which skews every measured delta upward without a leak.
+		const base = heaps.slice(WARM_UP - 5, WARM_UP).sort((a, b) => a - b)[2]!;
 		const kib = (bytes: number) => Math.round(bytes / 1024);
 		console.log(
 			`heap after warm-up ${kib(base)} KiB; after each round, from it: ${heaps.map((heap) => kib(heap - base)).join(" ")} KiB; a round's work at its peak: ${kib(peak - base)} KiB`,
 		);
 		expect([hosts.errors.server, hosts.errors.client]).toEqual([[], []]);
 		// The smallest of the last three rounds: a single reading wanders by 150 KiB or so (+132, +179, +180 seen in
-		// middle rounds of a run ending at +33), a leak of a round's 42 KiB lifts all three (168 KiB and more).
+		// middle rounds of a run ending at +33), while a 42 KiB/round leak lifts all three by 168-252 KiB over the 6
+		// measured rounds, well above TOLERANCE (128 KiB).
 		expect(Math.min(...heaps.slice(-3)) - base).toBeLessThan(TOLERANCE);
 	}, 60_000);
 
