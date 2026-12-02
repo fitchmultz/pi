@@ -142,7 +142,6 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 					if (previousId && isRejectedPreviousId(error)) {
 						if (key !== undefined && threadState.get(key) === entry) threadState.delete(key);
 						previousId = undefined;
-						if (options?.signal?.aborted) throw error;
 						continue;
 					}
 					if (!preferred || !isGoogleStrictToolRejectionError(error)) throw error;

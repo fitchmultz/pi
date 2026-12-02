@@ -26,6 +26,7 @@ function sseResponse(frames: string[]): Response {
 const completion = { event_type: "interaction.completed", interaction: { id: "i1", status: "completed" } };
 const completed = frame(completion);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
 
 describe("Google AI Ultra plan streaming", () => {
 	// Event shapes from a recorded gemini-4-hydrogen tool turn, plus a summary and a text step.
@@ -498,6 +499,95 @@ describe("Google AI Ultra plan replay", () => {
 			{ type: "thought", signature: "skip_thought_signature_validator" },
 			unsignedCall,
 			{ type: "function_result", call_id: "call_2", name: "read_file", result: "file contents" },
+		]);
+	});
+
+	it.each([
+		{ name: "zero-byte text", content: [{ type: "text" as const, text: "" }], isError: false, expected: "" },
+		{ name: "empty content array", content: [], isError: false, expected: "" },
+		{
+			name: "unpaired surrogate only",
+			content: [{ type: "text" as const, text: "\uD800" }],
+			isError: false,
+			expected: "",
+		},
+		{
+			name: "multiple empty text blocks without phantom newline",
+			content: [
+				{ type: "text" as const, text: "" },
+				{ type: "text" as const, text: "" },
+			],
+			isError: false,
+			expected: "",
+		},
+		{
+			name: "empty text with image",
+			content: [
+				{ type: "text" as const, text: "" },
+				{ type: "image" as const, mimeType: "image/png", data: imageData },
+			],
+			isError: false,
+			expected: [{ type: "image", mime_type: "image/png", data: imageData }],
+		},
+		{
+			name: "empty error result",
+			content: [{ type: "text" as const, text: "" }],
+			isError: true,
+			expected: "",
+		},
+		{
+			name: "whitespace-only text preserved verbatim",
+			content: [{ type: "text" as const, text: "\n" }],
+			isError: false,
+			expected: "\n",
+		},
+	])("projects plan tool result for $name", async ({ content, isError, expected }) => {
+		const previous = await stream(planNeon, context, {
+			headers,
+			fetch: async () =>
+				sseResponse([
+					frame({
+						event_type: "interaction.completed",
+						interaction: { id: "tool-turn", status: "requires_action", steps: signedSteps },
+					}),
+				]),
+		}).result();
+		let body: unknown;
+		const result = await stream(
+			planNeon,
+			normalizeContext({
+				messages: [
+					...context.messages,
+					previous,
+					{
+						role: "toolResult",
+						toolCallId: "call_1",
+						toolName: "read_file",
+						content,
+						isError,
+						timestamp: 2,
+					},
+				],
+			}),
+			{
+				headers,
+				fetch: async (url, init) => {
+					body = await new Request(url, init).json();
+					return sseResponse([completed]);
+				},
+			},
+		).result();
+		expect(result.stopReason, result.errorMessage).toBe("stop");
+		expect(body).toHaveProperty("input", [
+			{ type: "user_input", content: [{ type: "text", text: "Hi" }] },
+			...signedSteps,
+			{
+				type: "function_result",
+				call_id: "call_1",
+				name: "read_file",
+				result: expected,
+				...(isError ? { is_error: true } : {}),
+			},
 		]);
 	});
 });

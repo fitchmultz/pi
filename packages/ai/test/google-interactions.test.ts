@@ -204,6 +204,185 @@ describe("Google Interactions request projection", () => {
 	});
 
 	it.each([
+		{ name: "zero-byte text", content: [{ type: "text" as const, text: "" }], isError: false, expected: "" },
+		{ name: "empty content array", content: [], isError: false, expected: "" },
+		{
+			name: "unpaired surrogate only",
+			content: [{ type: "text" as const, text: "\uD800" }],
+			isError: false,
+			expected: "",
+		},
+		{
+			name: "empty error result",
+			content: [{ type: "text" as const, text: "" }],
+			isError: true,
+			expected: "",
+		},
+		{
+			name: "empty text with image",
+			content: [
+				{ type: "text" as const, text: "" },
+				{ type: "image" as const, mimeType: "image/png", data: imageData },
+			],
+			isError: false,
+			expected: [{ type: "image", mime_type: "image/png", data: imageData }],
+		},
+		{
+			name: "mixed empty and non-empty text blocks",
+			content: [
+				{ type: "text" as const, text: "a" },
+				{ type: "text" as const, text: "" },
+				{ type: "text" as const, text: "b" },
+			],
+			isError: false,
+			expected: [
+				{ type: "text", text: "a" },
+				{ type: "text", text: "b" },
+			],
+		},
+		{
+			name: "whitespace-only text preserved verbatim",
+			content: [{ type: "text" as const, text: "\n" }],
+			isError: false,
+			expected: [{ type: "text", text: "\n" }],
+		},
+	])("projects standard tool result for $name", async ({ content, isError, expected }) => {
+		const { fetch, bodies } = stub(toolAnswer("first"), answer("second"));
+		const first = await send(fetch, [initial], { store: false }).result();
+		const emptyResult: ToolResultMessage = {
+			role: "toolResult",
+			toolCallId: "call-1",
+			toolName: tool.name,
+			isError,
+			timestamp: 2,
+			content,
+		};
+		const result = await send(fetch, [initial, first, emptyResult], { store: false }).result();
+		expect(result.stopReason).toBe("stop");
+		expect(bodies[1].input?.[2]).toEqual({
+			type: "function_result",
+			call_id: "call-1",
+			name: tool.name,
+			result: expected,
+			...(isError ? { is_error: true } : {}),
+		});
+	});
+
+	it.each([true, false])(
+		"preserves signed native replay alongside a zero-byte tool result with store=%s",
+		async (store) => {
+			const signedThought: Interactions.ThoughtStep = {
+				type: "thought",
+				signature: "dGhvdWdodA==",
+				summary: [{ type: "text", text: "Reading empty file" }],
+			};
+			const signedCall: Interactions.FunctionCallStep & { signature: string } = {
+				type: "function_call",
+				id: "call-1",
+				name: tool.name,
+				arguments: { region: "west" },
+				signature: "Y2FsbA==",
+			};
+			const { fetch, bodies } = stub(
+				sse(
+					begin(0, signedThought),
+					end(0),
+					begin(1, signedCall),
+					end(1),
+					completed("signed-turn", "requires_action"),
+				),
+				answer("after-empty"),
+			);
+			const first = await send(fetch, [initial], { store }).result();
+			expect(first.googleInteractionsReplay?.steps).toEqual([signedThought, signedCall]);
+			const emptyRead: ToolResultMessage = {
+				role: "toolResult",
+				toolCallId: "call-1",
+				toolName: tool.name,
+				isError: false,
+				timestamp: 2,
+				content: [{ type: "text", text: "" }],
+			};
+			const second = await send(fetch, [initial, first, emptyRead], { store }).result();
+			expect(second.stopReason).toBe("stop");
+			const expectedToolResult = {
+				type: "function_result",
+				call_id: "call-1",
+				name: tool.name,
+				result: "",
+			};
+			if (store) {
+				expect(bodies[1].previous_interaction_id).toBe("signed-turn");
+				expect(bodies[1].input).toEqual([expectedToolResult]);
+			} else {
+				expect(bodies[1].previous_interaction_id).toBeUndefined();
+				expect(bodies[1].input).toEqual([
+					{ type: "user_input", content: [{ type: "text", text: "initial prompt" }] },
+					signedThought,
+					signedCall,
+					expectedToolResult,
+				]);
+			}
+		},
+	);
+
+	it("omits empty and surrogate-only text in user_input, system updates, model_output, and thought.summary while keeping thought signatures", async () => {
+		const { fetch, bodies } = stub(toolAnswer("first"), answer("second"));
+		const base = await send(fetch, [initial], { store: false }).result();
+		const prior: AssistantMessage = {
+			...base,
+			googleInteractionsReplay: undefined,
+			content: [
+				{ type: "thinking", thinking: "\uD800", thinkingSignature: "dGhvdWdodA==" },
+				{ type: "thinking", thinking: "\uD800" },
+				{ type: "text", text: "\uD800" },
+				{ type: "text", text: "" },
+				{ type: "toolCall", id: "call-1", name: tool.name, arguments: { region: "west" } },
+			],
+		};
+		const emptySystem = { role: "system", content: "\uD800", timestamp: 2 } as const;
+		const imageOnlyUser = prompt([
+			{ type: "text", text: "\uD800" },
+			{ type: "image", mimeType: "image/png", data: imageData },
+		]);
+		const emptyResult: ToolResultMessage = {
+			role: "toolResult",
+			toolCallId: "call-1",
+			toolName: tool.name,
+			isError: false,
+			timestamp: 3,
+			content: [{ type: "text", text: "" }],
+		};
+		const result = await send(
+			fetch,
+			[
+				prompt(""),
+				prompt([]),
+				prompt([{ type: "text", text: "\uD800" }]),
+				imageOnlyUser,
+				prior,
+				emptySystem,
+				emptyResult,
+			],
+			{ store: false },
+		).result();
+		expect(result.stopReason).toBe("stop");
+		expect(bodies[1].input).toEqual([
+			{ type: "user_input", content: [{ type: "image", mime_type: "image/png", data: imageData }] },
+			{ type: "thought", signature: "dGhvdWdodA==" },
+			{
+				type: "function_call",
+				id: "call-1",
+				name: tool.name,
+				arguments: { region: "west" },
+				signature: "skip_thought_signature_validator",
+			},
+			{ type: "function_result", call_id: "call-1", name: tool.name, result: "" },
+		]);
+		expect(bodies[1].input?.[1]).not.toHaveProperty("summary");
+	});
+
+	it.each([
 		{ api: "google-generative-ai", provider: "google", id: model.id, replay: true },
 		{ api: "google-vertex", provider: "google", id: model.id, replay: true },
 		{ api: "google-interactions", provider: "google", id: model.id, replay: true },
@@ -575,26 +754,6 @@ describe("Google Interactions stored history", () => {
 			]);
 		},
 	);
-
-	it("does not replay a rejected stored interaction when the request is aborted", async () => {
-		const controller = new AbortController();
-		const { fetch, bodies } = stub(
-			answer("poisoned"),
-			rejection(
-				400,
-				"Cannot continue from an incomplete or in-progress interaction. previous_interaction_id must point to a completed interaction.",
-			),
-		);
-		const first = await send(fetch, [initial]).result();
-		const aborted = await send(fetch, [initial, first, next], {
-			signal: controller.signal,
-			onResponse: ({ status }) => {
-				if (status === 400) controller.abort();
-			},
-		}).result();
-		expect(aborted.stopReason).toBe("aborted");
-		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "poisoned"]);
-	});
 
 	it("reports a generic HTTP 400 from a stored interaction without replaying the transcript", async () => {
 		const { fetch, bodies } = stub(

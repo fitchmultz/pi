@@ -1,4 +1,7 @@
-import { Worker } from "node:worker_threads";
+import { realpathSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { isAbsolute, parse, resolve } from "node:path";
+import { isMainThread, Worker } from "node:worker_threads";
 import type { CodemodeSandboxOptions } from "../types.ts";
 import { type CodemodeWasmModule, loadQuickJSWasm } from "../wasm.ts";
 import { CodemodeSandboxBase, errorMessage, type VmLauncher } from "./execution.ts";
@@ -7,6 +10,51 @@ import type { WorkerData } from "./protocol.ts";
 function defaultWorkerUrl(): URL {
 	// `.ts` when running from source (tests, tsx), `.js` from the published dist.
 	return new URL(import.meta.url.endsWith(".ts") ? "./worker.ts" : "./worker.js", import.meta.url);
+}
+
+function isMissingCwdError(error: unknown): boolean {
+	if (typeof error !== "object" || error === null || !("code" in error)) return false;
+	return error.code === "ENOENT" || error.code === "ESTALE";
+}
+
+/**
+ * Node's worker bootstrap calls `process.cwd()` before running the worker script. If the launch
+ * directory was deleted while Node's main-thread JS cwd cache still returns the old path,
+ * `realpathSync.native(".")` reveals the missing kernel cwd (`ENOENT`/`ESTALE`). Re-attach the
+ * cached path if recreated, or fall back to a non-project root before starting the worker.
+ */
+function recoverDeletedProcessCwd(): void {
+	if (!isMainThread) return;
+	try {
+		realpathSync.native(".");
+		return;
+	} catch (error) {
+		if (!isMissingCwdError(error)) return;
+	}
+	const candidates: string[] = [];
+	try {
+		candidates.push(process.cwd());
+	} catch {
+		// Process cwd was not cached before the directory disappeared.
+	}
+	const tempDir = tmpdir();
+	const rootDir = parse(tempDir).root;
+	if (rootDir) candidates.push(rootDir);
+	candidates.push(tempDir);
+	try {
+		candidates.push(homedir());
+	} catch {
+		// Ignore environments without a resolvable home directory.
+	}
+	for (const candidate of candidates) {
+		if (!candidate) continue;
+		try {
+			process.chdir(candidate);
+			return;
+		} catch {
+			// Try the next fallback directory.
+		}
+	}
 }
 
 /**
@@ -30,7 +78,13 @@ function workerLauncher(options: CodemodeSandboxOptions): VmLauncher {
 		const releaseWorker = options.acquireWorker?.();
 		let worker: Worker;
 		try {
-			worker = new Worker(options.workerUrl ?? defaultWorkerUrl(), { workerData });
+			const rawWorkerUrl = options.workerUrl ?? defaultWorkerUrl();
+			const workerUrl =
+				typeof rawWorkerUrl === "string" && !isAbsolute(rawWorkerUrl) && !process.versions.bun
+					? resolve(rawWorkerUrl)
+					: rawWorkerUrl;
+			recoverDeletedProcessCwd();
+			worker = new Worker(workerUrl, { workerData });
 		} catch (error) {
 			releaseWorker?.();
 			throw new Error(`Failed to start worker: ${errorMessage(error)}`);

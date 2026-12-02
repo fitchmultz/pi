@@ -167,9 +167,16 @@ export async function startBackgroundCommand(
 		throw error;
 	}
 	const control = join(directory, CONTROL_DIRECTORY);
+	const statePath = join(control, "state.json");
 	const cancel = () => writeFileSync(join(control, "cancel"), "");
 	let log: number | undefined;
 	try {
+		// Let the caller abort in the same turn before a detached worker can run the command.
+		await Promise.resolve();
+		if (options.signal?.aborted) {
+			saveJson(statePath, { status: "cancelled", error: "aborted", finishedAt: new Date().toISOString() });
+			return readBackgroundCommand(root, id);
+		}
 		log = openSync(job.logFile, "a");
 		const worker = getBackgroundCommandWorker();
 		const child = spawn(worker.command, [...worker.args, directory], {
@@ -195,8 +202,8 @@ export async function startBackgroundCommand(
 			child.unref();
 		}
 	} catch (error) {
-		if (!existsSync(join(control, "state.json")))
-			saveJson(join(control, "state.json"), {
+		if (!existsSync(statePath))
+			saveJson(statePath, {
 				status: options.signal?.aborted ? "cancelled" : "failed",
 				error: String(error),
 				finishedAt: new Date().toISOString(),
