@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { readFileSync, statSync } from "fs";
+import { type BigIntStats, lstatSync, readFileSync, statSync } from "fs";
 
 export type GitPaths = {
 	repoDir: string;
@@ -31,78 +30,95 @@ export function readGitPaths(repoDir: string): GitPaths | undefined {
 }
 
 function queryGitHead(dir: string): Promise<string | undefined> {
-	return new Promise((resolve) => {
+	return new Promise((resolve, reject) => {
 		execFile("git", ["rev-parse", "HEAD"], { cwd: dir }, (error, stdout) => {
-			resolve(error ? undefined : stdout.trim() || undefined);
+			if (!error) resolve(stdout.trim());
+			// rev-parse echoes an unresolved HEAD before exiting 128, including on an unborn branch.
+			else if (error.code === 128 && stdout.trim() === "HEAD") resolve(undefined);
+			else reject(error);
 		});
 	});
 }
 
-async function readOptionalFile(path: string): Promise<string | undefined> {
-	try {
-		return await readFile(path, "utf8");
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-		throw error;
-	}
-}
+type HeadStamp = (string | bigint | undefined)[];
 
-function objectId(value: string): string | undefined {
-	return /^(?:[\da-f]{40}|[\da-f]{64})$/i.test(value) ? value.toLowerCase() : undefined;
-}
-
-async function readFilesHead(head: string, gitDir: string, commonDir: string): Promise<string | undefined> {
-	if (!head.startsWith("ref: ")) return objectId(head);
-	const ref = head.slice(5);
-	// Leave unusual or invalid refnames to Git rather than interpreting them as filesystem paths.
-	if (!/^refs\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*$/.test(ref) || /\.\.|\.lock(?:\/|$)|\.$/.test(ref)) return undefined;
-	const privateRef = /^refs\/(?:bisect|rewritten|worktree)\//.test(ref);
-	const loose = await readOptionalFile(join(privateRef ? gitDir : commonDir, ref));
-	if (loose !== undefined) return objectId(loose.trimEnd());
-	const packed = await readOptionalFile(join(commonDir, "packed-refs"));
-	let match: string | undefined;
-	for (const line of packed?.split("\n") ?? []) {
-		if (line.startsWith("#") || line.startsWith("^") || !line.endsWith(` ${ref}`)) continue;
-		if (match) return undefined;
-		match = objectId(line.slice(0, -ref.length - 1));
-		if (!match) return undefined;
-	}
-	return match;
-}
-
-/** Cache only Git's reftable answers. Each list names the immutable tables that Git will read. */
-export function createGitHeadReader() {
-	const reftableHeads = new Map<string, { head: string; common: string; worktree?: string; commit: string }>();
-	return async (dir: string): Promise<string | undefined> => {
+/** Track the files Git could consult, without interpreting their object IDs or packed ref formats. */
+function readHeadStamp({ headPath, commonGitDir }: GitPaths): HeadStamp | undefined {
+	const gitDir = dirname(headPath);
+	const dirs = gitDir === commonGitDir ? [gitDir] : [gitDir, commonGitDir];
+	const stamp: HeadStamp = [];
+	function recordFile(path: string): boolean {
+		let stat: BigIntStats | undefined;
 		try {
-			const paths = readGitPaths(dir);
-			if (!paths || process.env.GIT_DIR || process.env.GIT_COMMON_DIR) return queryGitHead(dir);
-			const { headPath, commonGitDir } = paths;
-			const gitDir = dirname(headPath);
-			const [headFile, config, common, worktree] = await Promise.all([
-				readFile(headPath, "utf8"),
-				readFile(join(commonGitDir, "config"), "utf8"),
-				readOptionalFile(join(commonGitDir, "reftable", "tables.list")),
-				gitDir === commonGitDir ? undefined : readOptionalFile(join(gitDir, "reftable", "tables.list")),
-			]);
-			const head = headFile.trimEnd();
-			const storage = /^\s*refStorage\s*=\s*"?([^"\s;#]+)/im.exec(config)?.[1]?.toLowerCase();
-			const usesReftable = head === "ref: refs/heads/.invalid" || storage === "reftable";
-			if (usesReftable && common !== undefined) {
-				const cached = reftableHeads.get(gitDir);
-				if (cached && cached.head === head && cached.common === common && cached.worktree === worktree)
-					return cached.commit;
-				const commit = await queryGitHead(dir);
-				if (commit) reftableHeads.set(gitDir, { head, common, worktree, commit });
-				return commit;
+			stat = lstatSync(path, { throwIfNoEntry: false, bigint: true });
+		} catch (error) {
+			// Reftable uses a regular file for refs/heads, so refs/heads/.invalid cannot exist.
+			if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error;
+		}
+		if (stat && !stat.isFile()) throw new Error(`Unsupported Git metadata: ${path}`);
+		stamp.push(path, stat?.ino, stat?.mtimeNs, stat?.ctimeNs, stat?.size);
+		return stat !== undefined;
+	}
+	function recordText(path: string): string | undefined {
+		if (!recordFile(path)) return undefined;
+		const text = readFileSync(path, "utf8").trimEnd();
+		stamp.push(text);
+		return text;
+	}
+
+	recordFile(join(commonGitDir, "config"));
+	recordFile(join(commonGitDir, "packed-refs"));
+	for (const dir of dirs) recordText(join(dir, "reftable", "tables.list"));
+
+	let text = recordText(headPath);
+	if (text === undefined) return undefined;
+	const seen = new Set<string>();
+	while (text?.startsWith("ref:")) {
+		const ref = text.slice(4).trimStart();
+		if (!ref.startsWith("refs/") || ref.includes("..") || ref.includes("\\") || seen.has(ref) || seen.size >= 8)
+			return undefined;
+		seen.add(ref);
+		text = undefined;
+		// Git decides which namespace is shared. Track both candidates rather than guessing.
+		for (const dir of dirs) {
+			const candidate = recordText(join(dir, ref));
+			if (candidate?.startsWith("ref:")) {
+				if (text !== undefined && text !== candidate) return undefined;
+				text = candidate;
 			}
-			if ((!storage || storage === "files") && !usesReftable && common === undefined && worktree === undefined) {
-				const commit = await readFilesHead(head, gitDir, commonGitDir);
-				if (commit) return commit;
+		}
+	}
+	return stamp;
+}
+
+/** Ask Git once per checkout state; share the in-flight query with concurrent source checks. */
+export function createGitHeadReader() {
+	const heads = new Map<string, { stamp: HeadStamp; head: Promise<string | undefined> }>();
+	return (dir: string): Promise<string | undefined> => {
+		let stamp: HeadStamp | undefined;
+		try {
+			if (!process.env.GIT_DIR && !process.env.GIT_COMMON_DIR) {
+				const paths = readGitPaths(dir);
+				if (paths) stamp = readHeadStamp(paths);
 			}
 		} catch {
-			// Missing or unreadable metadata: use the same authoritative query as an unsupported layout.
+			// An unreadable or unsupported layout still gets Git's answer, without caching.
 		}
-		return queryGitHead(dir);
+		const cached = heads.get(dir);
+		if (
+			stamp &&
+			cached &&
+			stamp.length === cached.stamp.length &&
+			stamp.every((value, i) => value === cached.stamp[i])
+		)
+			return cached.head;
+		const head = queryGitHead(dir).catch(() => {
+			// An execution error is not a cached answer (and a newer query may already own this entry).
+			if (heads.get(dir)?.head === head) heads.delete(dir);
+			return undefined;
+		});
+		if (stamp) heads.set(dir, { stamp, head });
+		else heads.delete(dir);
+		return head;
 	};
 }
