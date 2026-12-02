@@ -134,7 +134,9 @@ for (const { kind, source, loaded, current } of stale) {
 }
 ```
 
-Each item has `kind` (`package` or `extension`), `source`, `scope` and `path` as in the [runtime record](session-format.md#runtime-record-piruntime), and the identities `loaded` and `current`: `version` and `commit` for a package, `sha256` of the entry file for an extension. The list is empty after `session.reload()`, which imports the extensions again, and for extensions passed as factories. Asking reads the disk and starts one `git` process per loaded git package; it changes nothing. [Extension code that changed on disk](restart.md#extension-code-that-changed-on-disk) lists what the comparison misses.
+Each item has `kind` (`package` or `extension`), `source`, `scope` and `path` as in the [runtime record](session-format.md#runtime-record-piruntime), and the identities `loaded` and `current`: `version` and `commit` for a package, `sha256` of the entry file for an extension. The list is empty after `session.reload()`, which imports the extensions again, and for extensions passed as factories.
+
+The check is read-only. Pi asks Git for each package checkout’s commit when it first loads the package. Later checks reuse that answer while `HEAD`, its chain of loose refs, `packed-refs`, the checkout configuration, and the worktree and shared `reftable/tables.list` files stay unchanged. If Pi cannot safely track a checkout’s refs, it asks Git on each check. [Extension code that changed on disk](restart.md#extension-code-that-changed-on-disk) lists what the comparison misses.
 
 A custom `ResourceLoader` that does not load extensions through `DefaultResourceLoader` reports nothing.
 

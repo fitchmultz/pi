@@ -99,6 +99,7 @@
 - Background commands use filesystem events for cancellation and completion, with polling as a fallback if a watch is unavailable. Idle sessions release their delivery lease when no work remains. Pi removes old raw logs from acknowledged jobs after 14 days while keeping job records and session journals.
 - Streaming assistant messages apply the latest visual update once per frame, and unchanged extension statuses no longer request a redraw.
 - Managed restarts no longer print the fullscreen transcript to shell scrollback before reopening it. Normal quits still follow `fullscreenExitOutput`.
+- Stale-extension checks reuse Git's answer for an unchanged package checkout instead of starting Git on every check. This includes linked worktrees and reftable checkouts.
 
 ### Fixed
 
