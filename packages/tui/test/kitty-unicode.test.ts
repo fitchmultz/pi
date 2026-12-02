@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { Image, setImageTranscoder } from "../src/components/image.ts";
 import { createImageContentKey } from "../src/image-encoding.ts";
+import { withDeferredScrollLayout } from "../src/image-visibility.ts";
 import {
 	type CachedKittyImage,
 	KITTY_PLACEHOLDER_LIMIT,
@@ -162,6 +163,83 @@ describe("Kitty placeholder disk cache", () => {
 		assert.ok(!files.includes("400.kimg"));
 		assert.ok(files.includes("401.kimg"));
 		assert.equal(files.filter((name) => name.endsWith(".kimg")).length, 18);
+	});
+
+	it("re-persists evicted .kimg files when a cached Image scrolls back into view", async (t) => {
+		const home = await cacheHome(t);
+		const directory = join(home, "pi", "kitty-images");
+		const cellDimensions = getCellDimensions();
+		setCellDimensions({ widthPx: 1, heightPx: 1 });
+		setCapabilities({ images: "kitty", kittyPlaceholders: true, trueColor: true, hyperlinks: true });
+		t.after(() => {
+			resetCapabilitiesCache();
+			setCellDimensions(cellDimensions);
+		});
+
+		const drain = () => persistKittyImageCache(99999, { base64Png: "", columns: 1, rows: 1 });
+		const now = Date.now();
+
+		for (const [index, deferred] of [true, false].entries()) {
+			const imageId = 9100 + index;
+			const imagePath = join(directory, `${imageId}.kimg`);
+			const image = new Image(base64Png, "image/png", { fallbackColor: String }, { imageId });
+			const uploaded = new Map<number, CachedKittyImage>();
+
+			const lines = deferred ? withDeferredScrollLayout(() => image.render(10)) : image.render(10);
+			prepareKittyUnicodeUploads(lines, uploaded, new Set());
+			await drain();
+			assert.ok((await readFile(imagePath)).length > 0, "initial .kimg persisted");
+
+			// Age this image and seed 128 newer .kimg files, then trigger a write-count prune to evict imageId.
+			const oldDate = new Date(now - 3600_000);
+			await utimes(imagePath, oldDate, oldDate);
+			for (let other = 0; other < 128; other++) {
+				const otherPath = join(directory, `${9200 + index * 200 + other}.kimg`);
+				await writeFile(otherPath, "x");
+				const newerDate = new Date(now - (128 - other) * 1000);
+				await utimes(otherPath, newerDate, newerDate);
+			}
+			for (let writeIdx = 0; writeIdx < 16; writeIdx++) {
+				await persistKittyImageCache(9800 + index * 20 + writeIdx, {
+					base64Png: alternateBase64Png,
+					columns: 1,
+					rows: 1,
+				});
+			}
+			await assert.rejects(readFile(imagePath), "image .kimg was evicted by disk cache prune");
+
+			// Simulate scrollback at the same width (hits Image.cachedLines fast path) after offscreen terminal eviction.
+			uploaded.delete(imageId);
+			const scrollbackLines = image.render(10);
+			assert.equal(scrollbackLines, lines, "Image reused cachedLines without re-registering");
+			assert.ok(prepareKittyUnicodeUploads(scrollbackLines, uploaded, new Set()).includes(`i=${imageId}`));
+			await drain();
+
+			const repersisted = await readFile(imagePath);
+			assert.equal(repersisted.toString("ascii", 0, 4), "PMKI");
+			assert.deepStrictEqual(repersisted.subarray(8), Buffer.from(base64Png, "base64"));
+		}
+	});
+
+	it("persists updated grid dimensions when a deferred upload re-registers the same imageId", async (t) => {
+		const home = await cacheHome(t);
+		const directory = join(home, "pi", "kitty-images");
+		const drain = () => persistKittyImageCache(99999, { base64Png: "", columns: 1, rows: 1 });
+		const owner = {};
+		const uploaded = new Map<number, CachedKittyImage>();
+		const imageId = 9150;
+		const imagePath = join(directory, `${imageId}.kimg`);
+
+		registerKittyUnicodeImage(owner, imageId, () => "v1", 4, false, { base64Png, columns: 2, rows: 2 }, false);
+		prepareKittyUnicodeUploads(renderKittyUnicodePlaceholderLines(imageId, 2, 2), uploaded, new Set());
+		await drain();
+		assert.equal((await readFile(imagePath)).readUInt16BE(4), 2);
+
+		registerKittyUnicodeImage(owner, imageId, () => "v2", 4, false, { base64Png, columns: 5, rows: 3 }, false);
+		prepareKittyUnicodeUploads(renderKittyUnicodePlaceholderLines(imageId, 5, 3), uploaded, new Set());
+		await drain();
+		assert.equal((await readFile(imagePath)).readUInt16BE(4), 5);
+		assert.equal((await readFile(imagePath)).readUInt16BE(6), 3);
 	});
 });
 
