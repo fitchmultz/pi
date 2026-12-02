@@ -165,6 +165,7 @@ const kittyDiskCache = new BoundedDiskCache({
 function persistKittyImageCacheEntry(
 	imageId: number,
 	{ base64Png, columns, rows }: KittyImageCacheInput,
+	onFailure?: () => void,
 ): { dedupKey?: string; flushed: Promise<void> } {
 	if (!Number.isInteger(imageId) || imageId < 1 || imageId > 0x7fffffff) {
 		return { flushed: kittyDiskCache.flush() };
@@ -191,7 +192,10 @@ function persistKittyImageCacheEntry(
 	cachedKittyGrids.set(imageId, dedupKey);
 	const written = kittyDiskCache.write(String(imageId), [header, png]);
 	void written.then((ok) => {
-		if (!ok && cachedKittyGrids.get(imageId) === dedupKey) cachedKittyGrids.delete(imageId);
+		if (!ok) {
+			if (cachedKittyGrids.get(imageId) === dedupKey) cachedKittyGrids.delete(imageId);
+			onFailure?.();
+		}
 	});
 	return { dedupKey, flushed: kittyDiskCache.flush() };
 }
@@ -225,7 +229,9 @@ export function registerKittyUnicodeImage(
 	};
 	if (cache) {
 		if (persistNow) {
-			const { dedupKey } = persistKittyImageCacheEntry(imageId, cache);
+			const { dedupKey } = persistKittyImageCacheEntry(imageId, cache, () => {
+				upload.cache = undefined;
+			});
 			if (dedupKey) {
 				upload.cache = cache;
 				upload.persistedCacheKey = dedupKey;
@@ -292,7 +298,9 @@ export function prepareKittyUnicodeUploads(
 				sequence += payload;
 			}
 			if (upload.cache && (!upload.persistedCacheKey || cachedKittyGrids.get(id) !== upload.persistedCacheKey)) {
-				const { dedupKey } = persistKittyImageCacheEntry(id, upload.cache);
+				const { dedupKey } = persistKittyImageCacheEntry(id, upload.cache, () => {
+					upload.cache = undefined;
+				});
 				if (dedupKey) {
 					upload.persistedCacheKey = dedupKey;
 				} else {

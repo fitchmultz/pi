@@ -241,6 +241,32 @@ describe("Kitty placeholder disk cache", () => {
 		assert.equal((await readFile(imagePath)).readUInt16BE(4), 5);
 		assert.equal((await readFile(imagePath)).readUInt16BE(6), 3);
 	});
+
+	it("drops cache input after a failed .kimg write instead of retrying every frame", async (t) => {
+		const home = await cacheHome(t);
+		// Place a regular file at the cache directory path so mkdir/write fails deterministically.
+		const piDir = join(home, "pi");
+		await writeFile(piDir, "not-a-directory");
+		const drain = () => persistKittyImageCache(99998, { base64Png: "", columns: 1, rows: 1 });
+		const owner = {};
+		const uploaded = new Map<number, CachedKittyImage>();
+		const imageId = 9151;
+		const lines = renderKittyUnicodePlaceholderLines(imageId, 2, 2);
+		const fromSpy = t.mock.method(Buffer, "from");
+
+		registerKittyUnicodeImage(owner, imageId, () => "v1", 4, false, { base64Png, columns: 2, rows: 2 }, false);
+		prepareKittyUnicodeUploads(lines, uploaded, new Set());
+		await drain();
+		const callsAfterFailure = fromSpy.mock.calls.filter((call) => call.arguments[0] === base64Png).length;
+		assert.equal(callsAfterFailure, 1);
+
+		// Subsequent visible frames must not re-decode/re-hash/re-write after the failed write.
+		prepareKittyUnicodeUploads(lines, uploaded, new Set());
+		prepareKittyUnicodeUploads(lines, uploaded, new Set());
+		await drain();
+		const callsAfterRetries = fromSpy.mock.calls.filter((call) => call.arguments[0] === base64Png).length;
+		assert.equal(callsAfterRetries, 1);
+	});
 });
 
 describe("Kitty display PNGs", () => {
