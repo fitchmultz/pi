@@ -170,6 +170,26 @@ describe("package distribution entrypoints", () => {
 		];
 
 		const expectedBundlePath = realpathSync(resolve(packageDir, packageJson.exports["./sdk"].import));
+		// #635: a host can select a different Pi SDK by resolving from its package root.
+		const alternate = join(root, "selected-pi");
+		mkdirSync(alternate);
+		writeFileSync(join(alternate, "sdk.js"), "");
+		writeFileSync(
+			join(alternate, "package.json"),
+			JSON.stringify({
+				name: "@earendil-works/pi-coding-agent",
+				exports: { "./sdk": "./sdk.js" },
+			}),
+		);
+		const legacy = join(root, "legacy-pi");
+		mkdirSync(legacy);
+		writeFileSync(
+			join(legacy, "package.json"),
+			JSON.stringify({
+				name: "@earendil-works/pi-coding-agent",
+				exports: { ".": "./index.js" },
+			}),
+		);
 		const hostEntryPath = join(hostDir, "host.mjs");
 		writeFileSync(
 			hostEntryPath,
@@ -186,6 +206,12 @@ describe("package distribution entrypoints", () => {
 				`const loaded = await sdk.discoverAndLoadExtensions(${JSON.stringify(allExtensionPaths)}, ${JSON.stringify(hostDir)}, ${JSON.stringify(agentDir)});`,
 				"assert.deepEqual(loaded.errors, []);",
 				"assert.equal(loaded.extensions.length, 7);",
+				'const specifier = "@earendil-works/pi-coding-agent/sdk";',
+				`process.env.PI_PACKAGE_DIR = ${JSON.stringify(alternate)};`,
+				"assert.match(createRequire(import.meta.url).resolve(specifier), /^pi-virtual:/);",
+				`assert.match(createRequire(${JSON.stringify(join(packageDir, "package.json"))}).resolve(specifier), /^pi-virtual:/);`,
+				`assert.equal(createRequire(${JSON.stringify(join(alternate, "package.json"))}).resolve(specifier), ${JSON.stringify(realpathSync(join(alternate, "sdk.js")))});`,
+				`assert.throws(() => createRequire(${JSON.stringify(join(legacy, "package.json"))}).resolve(specifier), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });`,
 				"assert.equal(globalThis.__piBundledSdkTsProbe?.SessionManager, sdk.SessionManager);",
 				"assert.equal(globalThis.__piBundledSdkTsProbe?.AgentSession, sdk.AgentSession);",
 				"assert.equal(globalThis.__piBundledSdkMjsProbe?.SessionManager, sdk.SessionManager);",

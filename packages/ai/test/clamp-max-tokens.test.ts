@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampMaxTokensToContext } from "../src/api/simple-options.ts";
+import { buildBaseOptions, clampMaxTokensToContext } from "../src/api/simple-options.ts";
 import { getModel } from "../src/compat.ts";
 import type { AssistantMessage, Model } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
@@ -112,12 +112,27 @@ describe("clampMaxTokensToContext", () => {
 		expect(clampMaxTokensToContext(neon, contextWithInput(neon, 333_372), 65_536)).toBe(62_532);
 	});
 
+	// #645: a large first request has no measured prefix.
+	it.each([
+		{ model: getModel("anthropic", "claude-sonnet-5-5")!, contextWindow: 200_000, tokens: 180_000, room: 15_904 },
+		{ model: getModel("openai", "gpt-6.2-sol")!, contextWindow: 400_000, tokens: 355_000, room: 32_768 },
+	])(
+		"preserves first-turn output for $model.id with a $contextWindow-token window",
+		({ model, contextWindow, tokens, room }) => {
+			const context = normalizeContext({
+				messages: [{ role: "user", content: "x".repeat(tokens * 3.5), timestamp: 1 }],
+			});
+			expect(buildBaseOptions({ ...model, contextWindow }, context).maxTokens).toBe(room);
+		},
+	);
+
 	it("keeps a 15% safety margin on unmeasured trailing tokens for direct providers", () => {
 		const neon = directNeonModelWith(65_536, 400_000);
-		// 100,000 measured prefix + 240,000 unmeasured trailing tokens (840,000 chars / 3.5) -> 36,000 suffix margin.
+		// 240,000 unmeasured trailing tokens (840,000 chars / 3.5) -> 36,000 suffix margin.
 		const trailingChars = 240_000 * 3.5;
-		expect(clampMaxTokensToContext(neon, contextWithInput(neon, 100_000, trailingChars), 65_536)).toBe(
-			400_000 - 340_000 - 36_000,
+		expect(clampMaxTokensToContext(neon, contextWithInput(neon, 80_000, trailingChars), 65_536)).toBe(
+			400_000 - 320_000 - 36_000,
 		);
+		expect(clampMaxTokensToContext(neon, contextWithInput(neon, 100_000, trailingChars), 65_536)).toBe(32_768);
 	});
 });

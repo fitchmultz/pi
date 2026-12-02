@@ -223,6 +223,9 @@
 - Fixed `/restart` and `restartWhenStale` silently returning to the shell when an extension wakes the session during shutdown. The replacement worker now resumes the session; if the handoff fails, Pi prints the error and resume command.
 - Settings, credentials, provider catalogs, and project trust now load the last published file while another process holds its write lock. Synchronous writers no longer spin the CPU while retrying a lock.
 - Fixed aborting a `background_command` start in the same JavaScript turn sometimes letting the shell run. Pi records that immediate cancellation before spawning a worker.
+- Bundled hosts resolving modules from another Pi installation now use that installation's exports. Ordinary extensions still share the running host's SDK.
+- `tool_search` now returns inline declarations for tools registered with `callers: ["tools"]` and default exposure when `codemode` is active.
+- Idle background commands now release the delivery lock and recovery timer when their completion notice is recorded before the session journal exists.
 
 ### Removed
 

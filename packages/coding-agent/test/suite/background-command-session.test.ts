@@ -36,6 +36,7 @@ import {
 	readBackgroundCommand,
 	startBackgroundCommand,
 } from "../../src/extensions/background-command/jobs.ts";
+import { BACKGROUND_COMMAND_RUN_STATE } from "../../src/extensions/background-command/receipts.ts";
 import { getShellEnv } from "../../src/utils/shell.ts";
 import {
 	createHarness,
@@ -187,6 +188,26 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		await h.session.waitForIdle();
 		expect(vi.getTimerCount()).toBe(0);
 		expect(statuses).toEqual(["background: 1 running", undefined]);
+	});
+
+	// #631: suppressed delivery appends the notice without a model turn to materialize the journal.
+	it("releases the delivery lock and recovery timer after an idle notice in a deferred journal", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const directory = mkdtempSync(join(tmpdir(), "pi-background-deferred-"));
+		roots.push(directory);
+		const owner = SessionManager.create(directory, join(directory, "sessions"));
+		owner.appendCustomEntry(BACKGROUND_COMMAND_RUN_STATE, true);
+		const h = await harness(owner);
+		const root = backgroundCommandDirectory(owner);
+		const command = "printf done";
+		const job = await startBackgroundCommand(root, command, { command, cwd: directory, env: getShellEnv() });
+		await until(() => notices(h).length === 1);
+		expect(notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
+		expect(existsSync(owner.getSessionFile()!)).toBe(false);
+		expect(h.faux.state.callCount).toBe(0);
+		await expect
+			.poll(() => ({ locked: lockfile.checkSync(root, { realpath: false }), timers: vi.getTimerCount() }))
+			.toEqual({ locked: false, timers: 0 });
 	});
 
 	it.each(["recovery timer", "SDK poll"])("delivers an external job via %s when fs.watch fails", async (trigger) => {

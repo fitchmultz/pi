@@ -12,7 +12,14 @@ import type { Provider } from "@earendil-works/pi-ai";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import type { KeyId } from "@earendil-works/pi-tui";
 import type { createJiti } from "jiti";
-import { CONFIG_DIR_NAME, getAgentDir, isBunBinary, isBundledNode, isBunRuntime } from "../../config.ts";
+import {
+	CONFIG_DIR_NAME,
+	getAgentDir,
+	isBunBinary,
+	isBundledNode,
+	isBunRuntime,
+	runtimePackageDir,
+} from "../../config.ts";
 import { canonicalizePath, pathsEqual, resolvePath } from "../../utils/paths.ts";
 import { createEventBus, type EventBus } from "../event-bus.ts";
 import type { ExecOptions } from "../exec.ts";
@@ -114,6 +121,17 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 			}
 			if (current.kind === "virtual") {
 				if (Object.hasOwn(current.modules, specifier)) {
+					// An SDK consumer resolving from another Pi install wants that install's exports.
+					if (context.parentURL?.startsWith("file:")) {
+						const manifest = nodeModule.findPackageJSON("./", context.parentURL);
+						if (
+							manifest &&
+							require(manifest)?.name === "@earendil-works/pi-coding-agent" &&
+							!pathsEqual(canonicalizePath(path.dirname(manifest)), runtimePackageDir)
+						) {
+							return nextResolve(specifier, context);
+						}
+					}
 					return {
 						url: `${VIRTUAL_MODULE_URL_PREFIX}${encodeURIComponent(specifier)}`,
 						shortCircuit: true,

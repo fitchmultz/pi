@@ -1,4 +1,4 @@
-import { lstatSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { Box, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import lockfile from "proper-lockfile";
@@ -148,7 +148,9 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 		function reconcile(current: Monitor, ctx: ExtensionContext): BackgroundCommandJob[] {
 			const { root, receipts, watch } = current;
 			receipts.update(ctx.sessionManager);
-			if (!ctx.sessionManager.getSessionFile()) {
+			const journal = ctx.sessionManager.getSessionFile();
+			// A waking model turn will materialize its journal; an idle session may never do so.
+			if (receipts.pending.size && (!journal || (ctx.isIdle() && !existsSync(journal)))) {
 				for (const id of receipts.pending) if (receipts.seen.has(id)) receipts.pending.delete(id);
 			}
 			const paths = watch.watchStorage();
