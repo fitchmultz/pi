@@ -143,9 +143,15 @@ function streamInteractions(
 		const owner = sessionId !== undefined ? await request.threadOwner() : undefined;
 		const key = owner === undefined ? undefined : JSON.stringify([sessionId, owner]);
 		const entry = key === undefined ? undefined : threadState.get(key);
-		let delta = entry && owner !== undefined ? await getDelta(entry, payload, steps, owner) : undefined;
-		let previousId = delta && entry ? entry.id : undefined;
-		if (!previousId && owner !== undefined && threadAnchor && !rejectedPreviousIds.has(threadAnchor.id)) {
+		let delta =
+			entry?.kind === "anchor" && owner !== undefined ? await getDelta(entry, payload, steps, owner) : undefined;
+		let previousId = delta && entry?.kind === "anchor" ? entry.id : undefined;
+		if (
+			!previousId &&
+			owner !== undefined &&
+			threadAnchor &&
+			!(entry?.kind === "rejected" && entry.id === threadAnchor.id)
+		) {
 			delta = await getDelta(threadAnchor, payload, steps, owner);
 			if (delta) previousId = threadAnchor.id;
 		}
@@ -163,8 +169,9 @@ function streamInteractions(
 					);
 				} catch (error) {
 					if (previousId && isRejectedPreviousId(error)) {
-						if (key !== undefined && threadState.get(key)?.id === previousId) threadState.delete(key);
-						markRejectedPreviousId(previousId);
+						if (key !== undefined && sessionId !== undefined) {
+							setThreadEntry(key, { kind: "rejected", sessionId, id: previousId });
+						}
 						previousId = undefined;
 						continue;
 					}
@@ -227,7 +234,7 @@ function streamInteractions(
 			) {
 				const prefix = steps.concat(nativeSteps);
 				const prefixHash = await hashPrefix(payload, prefix, owner);
-				setThreadEntry(key, { sessionId, id: finalId, prefixCount: prefix.length, prefixHash });
+				setThreadEntry(key, { kind: "anchor", sessionId, id: finalId, prefixCount: prefix.length, prefixHash });
 				thread = { prefixCount: prefix.length, prefixHash };
 			}
 			output.googleInteractionsReplay = replayMetadata(output, nativeSteps, thread);
@@ -834,36 +841,31 @@ function restoreIncompleteFallback(output: AssistantMessage, fallback: Incomplet
 	output.usage = fallback.usage;
 }
 
-interface ThreadEntry {
-	sessionId: string;
-	id: string;
-	prefixCount: number;
-	prefixHash: string;
-}
+type ThreadEntry =
+	| {
+			kind: "anchor";
+			sessionId: string;
+			id: string;
+			prefixCount: number;
+			prefixHash: string;
+	  }
+	| {
+			kind: "rejected";
+			sessionId: string;
+			id: string;
+	  };
 
 // ~2 MB process-wide fallback (~220 B/entry), matching Anthropic's thread cap; session cleanup normally frees entries.
 const MAX_THREAD_STATE_ENTRIES = 10_000;
-const MAX_REJECTED_PREVIOUS_IDS = 1_000;
 const threadState = new Map<string, ThreadEntry>();
-const rejectedPreviousIds = new Set<string>();
 
 registerSessionResourceCleanup((sessionId) => {
 	if (sessionId === undefined) {
 		threadState.clear();
-		rejectedPreviousIds.clear();
 	} else {
 		for (const [key, entry] of threadState) if (entry.sessionId === sessionId) threadState.delete(key);
 	}
 });
-
-function markRejectedPreviousId(id: string): void {
-	rejectedPreviousIds.delete(id);
-	rejectedPreviousIds.add(id);
-	if (rejectedPreviousIds.size > MAX_REJECTED_PREVIOUS_IDS) {
-		const oldest = rejectedPreviousIds.values().next().value;
-		if (oldest !== undefined) rejectedPreviousIds.delete(oldest);
-	}
-}
 
 function setThreadEntry(key: string, entry: ThreadEntry): void {
 	threadState.delete(key);
