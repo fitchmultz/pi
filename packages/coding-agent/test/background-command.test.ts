@@ -42,6 +42,29 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 	});
 	const start = (command: string, options?: { timeout?: number; signal?: AbortSignal }) =>
 		startBackgroundCommand(jobs, command, { command, cwd: root, env: getShellEnv() }, options);
+	const writeStartingJob = (command: string) => {
+		const id = randomUUID();
+		const directory = join(jobs, id);
+		const logFile = join(directory, "output.log");
+		mkdirSync(directory, { recursive: true });
+		writeFileSync(logFile, "");
+		writeFileSync(
+			join(directory, "job.json"),
+			JSON.stringify({
+				job: { id, command, cwd: root, createdAt: new Date().toISOString(), logFile, status: "starting" },
+				command,
+				launcherPid: process.pid,
+			}),
+		);
+		return { id, directory };
+	};
+	const runWorker = (directory: string, nodeArgs: string[] = []) => {
+		const worker = getBackgroundCommandWorker();
+		return promisify(execFile)(worker.command, [...nodeArgs, ...worker.args, directory], {
+			cwd: worker.cwd,
+			env: getShellEnv(),
+		});
+	};
 
 	it.each([0, 7, 124])("keeps both pipes and exit %s", async (exitCode) => {
 		const release = join(root, "release");
@@ -130,21 +153,18 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 		expect(readBackgroundCommand(jobs, job.id)).toEqual(job);
 		expect(existsSync(marker)).toBe(false);
 	});
+	it("does not launch the shell if cancellation is already on disk when the worker boots", async () => {
+		const marker = join(root, "shell-launched");
+		const { id, directory } = writeStartingJob(`printf unexpected > ${quote(marker)}`);
+		const control = join(directory, "control");
+		mkdirSync(control);
+		writeFileSync(join(control, "cancel"), "");
+		await runWorker(directory);
+		expect(readBackgroundCommand(jobs, id).status).toBe("cancelled");
+		expect(existsSync(marker)).toBe(false);
+	});
 	it("cancels through legacy control files when the worker cannot watch them", async () => {
-		const id = randomUUID();
-		const directory = join(jobs, id);
-		const logFile = join(directory, "output.log");
-		const command = "sleep 600";
-		mkdirSync(directory, { recursive: true });
-		writeFileSync(logFile, "");
-		writeFileSync(
-			join(directory, "job.json"),
-			JSON.stringify({
-				job: { id, command, cwd: root, createdAt: new Date().toISOString(), logFile, status: "starting" },
-				command,
-				launcherPid: process.pid,
-			}),
-		);
+		const { id, directory } = writeStartingJob("sleep 600");
 		const preload = join(root, "no-watch.mjs");
 		writeFileSync(
 			preload,
@@ -153,11 +173,7 @@ import { syncBuiltinESMExports } from "node:module";
 fs.watch = () => { throw Object.assign(new Error("watch not supported"), { code: "ENOSYS" }); };
 syncBuiltinESMExports();`,
 		);
-		const worker = getBackgroundCommandWorker();
-		const exited = promisify(execFile)(worker.command, ["--import", preload, ...worker.args, directory], {
-			cwd: worker.cwd,
-			env: getShellEnv(),
-		});
+		const exited = runWorker(directory, ["--import", preload]);
 		await until(() => existsSync(join(directory, "state.json")));
 		expect(readBackgroundCommand(jobs, id).status).toBe("running");
 		expect((await cancelBackgroundCommand(jobs, id)).status).toBe("cancelled");
