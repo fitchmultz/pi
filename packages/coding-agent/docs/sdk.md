@@ -21,6 +21,16 @@ This uses the working directory, discovered resources, stored settings, and conf
 
 The [complete minimal example](../examples/sdk/01-minimal.ts) also streams text events. All [SDK examples](../examples/sdk/) are typechecked with the repository.
 
+## Bundled entrypoint
+
+Standalone Node.js hosts and subagent runners can import from `@earendil-works/pi-coding-agent/sdk` instead of `@earendil-works/pi-coding-agent`:
+
+```typescript
+import { createAgentSession } from "@earendil-works/pi-coding-agent/sdk";
+```
+
+`@earendil-works/pi-coding-agent/sdk` exposes the same API and TypeScript declarations as the package root, backed by the pre-bundled `dist/bundle/index.js` graph. Compared to the unbundled root export, it reduces startup latency and memory footprint in standalone Node processes while sharing host module identities (`SessionManager`, `AgentSession`, etc.) with loaded extensions through `VIRTUAL_MODULES` so extensions do not double-load the package.
+
 <a id="session-management"></a>
 
 ## Session lifecycle
