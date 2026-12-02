@@ -674,7 +674,7 @@ describe("Google Interactions stored history", () => {
 				messages: [initial, serializedFirst, next],
 				tools: [tool],
 			}),
-			{ apiKey: "test-key", sessionId: "sys-diff", fetch: customSystemStub.fetch },
+			{ apiKey: "offline-key", sessionId: "sys-diff", maxRetries: 0, fetch: customSystemStub.fetch },
 		).result();
 		expect(sysResult.responseId).toBe("after-sys");
 		expect(customSystemStub.bodies[0].previous_interaction_id).toBeUndefined();
@@ -682,15 +682,10 @@ describe("Google Interactions stored history", () => {
 
 		// disableContinuation must also ignore the persisted anchor.
 		const disabledStub = stub(answer("after-disabled"));
-		const disabledResult = await stream(
-			model,
-			normalizeContext({
-				systemPrompt: "Be concise.",
-				messages: [initial, serializedFirst, next],
-				tools: [tool],
-			}),
-			{ apiKey: "test-key", sessionId: "disabled-cont", disableContinuation: true, fetch: disabledStub.fetch },
-		).result();
+		const disabledResult = await send(disabledStub.fetch, [initial, serializedFirst, next], {
+			sessionId: "disabled-cont",
+			disableContinuation: true,
+		}).result();
 		expect(disabledResult.responseId).toBe("after-disabled");
 		expect(disabledStub.bodies[0].previous_interaction_id).toBeUndefined();
 		expect(disabledStub.bodies[0].input?.length).toBe(3);
