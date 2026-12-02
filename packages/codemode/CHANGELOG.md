@@ -9,6 +9,10 @@
 - Added `setDisplay()` for tool executors and `display` for successful deterministic outcomes. `show()` can print a call-specific preview while the script still receives the full result.
 - Added `nonCallable` tool diagnostics to sandbox options and deterministic runs. Known model-only and inactive tools get specific errors without appearing in `tools` or `ALL_TOOLS`.
 
+### Fixed
+
+- Fixed `CodemodeSandbox` worker startup failing with `ENOENT: process.cwd failed` on Node after the main thread's launch directory is deleted while `process.cwd()` remains cached; `workerLauncher()` now detects a missing kernel cwd via `realpathSync.native(".")`, resolves relative string `workerUrl` values on Node before changing directories, and re-attaches a recreated path or falls back to the filesystem root (`tmpdir()` / `homedir()` if unavailable).
+
 ## [1.7.0] - 2026-11-27
 
 ## [1.6.1] - 2026-11-25

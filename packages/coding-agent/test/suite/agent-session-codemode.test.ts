@@ -1,5 +1,6 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, parse, resolve } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
 	type AssistantImages,
@@ -17,8 +18,13 @@ import type { ToolResultMessage, Usage } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { getPackageDir } from "../../src/config.ts";
-import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
+import type { ExtensionAPI, ExtensionToolContext } from "../../src/core/extensions/types.ts";
 import type { CustomEntry } from "../../src/core/session-manager.ts";
+import {
+	createBashToolDefinition,
+	createEditToolDefinition,
+	createReadToolDefinition,
+} from "../../src/core/tools/index.ts";
 import {
 	createToolDefinitionFromAgentTool,
 	type TypeBoxAgentTool,
@@ -1456,5 +1462,226 @@ describe("codemode models", () => {
 			["models.classify", "error", "Model scorer/judge does not accept image input"],
 		]);
 		expect(result.usage).toBeUndefined();
+	});
+});
+
+describe("codemode deleted launch worktree recovery", () => {
+	const harnesses: Harness[] = [];
+
+	afterEach(() => {
+		while (harnesses.length > 0) harnesses.pop()?.cleanup();
+	});
+
+	function assertAvailableDir(dir: string): void {
+		let isDir = false;
+		try {
+			isDir = statSync(dir).isDirectory();
+		} catch {
+			isDir = false;
+		}
+		if (!isDir) {
+			throw new Error(
+				`Working directory unavailable: ${dir}. Restore it or use change_dir to select another directory.`,
+			);
+		}
+	}
+
+	/**
+	 * Models pi-change-working-dir: tracks the logical tool directory without calling process.chdir(),
+	 * rebinds read/bash/edit to the selected directory, and blocks operations while it is missing.
+	 */
+	function createLogicalCwdExtension(initialCwd: string): (pi: ExtensionAPI) => void {
+		let selectedCwd = initialCwd;
+		const withSelectedCwd = (ctx: ExtensionToolContext): ExtensionToolContext =>
+			Object.create(ctx, { cwd: { value: selectedCwd, enumerable: true } }) as ExtensionToolContext;
+		return (pi) => {
+			pi.registerTool({
+				name: "change_dir",
+				label: "Change Directory",
+				description: "Change the logical working directory for subsequent tool calls.",
+				parameters: Type.Object({ path: Type.String({ minLength: 1 }) }),
+				async execute(_id, params) {
+					const next = resolve(selectedCwd, params.path);
+					assertAvailableDir(next);
+					selectedCwd = realpathSync.native(next);
+					return {
+						content: [{ type: "text", text: `Working directory: ${selectedCwd}` }],
+						details: { cwd: selectedCwd },
+					};
+				},
+			});
+			const readDef = createReadToolDefinition(initialCwd);
+			pi.registerTool({
+				...readDef,
+				async execute(id, params, signal, onUpdate, ctx) {
+					assertAvailableDir(selectedCwd);
+					return createReadToolDefinition(selectedCwd).execute(id, params, signal, onUpdate, withSelectedCwd(ctx));
+				},
+			});
+			const bashDef = createBashToolDefinition(initialCwd);
+			pi.registerTool({
+				...bashDef,
+				async execute(id, params, signal, onUpdate, ctx) {
+					assertAvailableDir(selectedCwd);
+					return createBashToolDefinition(selectedCwd).execute(id, params, signal, onUpdate, withSelectedCwd(ctx));
+				},
+			});
+			const editDef = createEditToolDefinition(initialCwd);
+			pi.registerTool({
+				...editDef,
+				async execute(id, params, signal, onUpdate, ctx) {
+					assertAvailableDir(selectedCwd);
+					return createEditToolDefinition(selectedCwd).execute(id, params, signal, onUpdate, withSelectedCwd(ctx));
+				},
+			});
+		};
+	}
+
+	async function setupWithWorktrees() {
+		const base = mkdtempSync(join(tmpdir(), "pi-codemode-wt-"));
+		const wtLaunch = join(base, "wt-launch");
+		const wtTarget = join(base, "wt-target");
+		mkdirSync(wtLaunch);
+		mkdirSync(wtTarget);
+		writeFileSync(join(wtTarget, "marker.txt"), "hello from target worktree\n");
+		writeFileSync(join(wtTarget, "target.txt"), "untouched\n");
+
+		const sessionHarness = await createHarness({
+			initialActiveToolNames: ["codemode", "change_dir", "read", "bash", "edit"],
+			extensionFactories: [createCodemodeExtension(), createLogicalCwdExtension(wtLaunch)],
+		});
+		harnesses.push(sessionHarness);
+		return { base, wtLaunch, wtTarget, harness: sessionHarness };
+	}
+
+	it("recovers codemode after top-level change_dir when the launch worktree is deleted", async () => {
+		const originalCwd = process.cwd();
+		const { base, wtLaunch, wtTarget, harness } = await setupWithWorktrees();
+		try {
+			process.chdir(wtLaunch);
+			const cachedCwd = process.cwd();
+			rmSync(wtLaunch, { recursive: true, force: true });
+			expect(process.cwd()).toBe(cachedCwd);
+			expect(() => realpathSync.native(".")).toThrow(/ENOENT/);
+
+			harness.setResponses([
+				fauxAssistantMessage([fauxToolCall("change_dir", { path: wtTarget })], { stopReason: "toolUse" }),
+				fauxAssistantMessage(
+					[
+						fauxToolCall("codemode", {
+							code: `
+								const content = await tools.read({ path: "marker.txt" });
+								const pwd = await tools.bash({ command: "pwd" });
+								return { content: content.trim(), pwd: pwd.output.trim() };
+							`,
+						}),
+					],
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("switch worktree and run codemode");
+
+			const changeDirResult = getToolResult(harness, "change_dir");
+			expect(changeDirResult.isError).toBe(false);
+			const result = codemodeResult(harness);
+			expect(result.isError).toBe(false);
+			expect(JSON.parse(resultText(result))).toEqual({
+				content: "hello from target worktree",
+				pwd: realpathSync.native(wtTarget),
+			});
+			expect(realpathSync.native(".")).toBe(realpathSync.native(parse(tmpdir()).root));
+		} finally {
+			process.chdir(originalCwd);
+			rmSync(base, { recursive: true, force: true });
+		}
+	});
+
+	it("recovers codemode via nested tools.change_dir without a prior top-level change_dir", async () => {
+		const originalCwd = process.cwd();
+		const { base, wtLaunch, wtTarget, harness } = await setupWithWorktrees();
+		try {
+			process.chdir(wtLaunch);
+			const cachedCwd = process.cwd();
+			rmSync(wtLaunch, { recursive: true, force: true });
+			expect(process.cwd()).toBe(cachedCwd);
+			expect(() => realpathSync.native(".")).toThrow(/ENOENT/);
+
+			harness.setResponses([
+				fauxAssistantMessage(
+					[
+						fauxToolCall("codemode", {
+							code: `
+								await tools.change_dir({ path: ${JSON.stringify(wtTarget)} });
+								const content = await tools.read({ path: "marker.txt" });
+								const pwd = await tools.bash({ command: "pwd" });
+								return { content: content.trim(), pwd: pwd.output.trim() };
+							`,
+						}),
+					],
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("switch inside codemode");
+
+			const result = codemodeResult(harness);
+			expect(result.isError).toBe(false);
+			expect(JSON.parse(resultText(result))).toEqual({
+				content: "hello from target worktree",
+				pwd: realpathSync.native(wtTarget),
+			});
+			expect(realpathSync.native(".")).toBe(realpathSync.native(parse(tmpdir()).root));
+		} finally {
+			process.chdir(originalCwd);
+			rmSync(base, { recursive: true, force: true });
+		}
+	});
+
+	it("blocks relative tools.edit when the logical worktree is missing and leaves other checkouts untouched", async () => {
+		const originalCwd = process.cwd();
+		const { base, wtLaunch, wtTarget, harness } = await setupWithWorktrees();
+		try {
+			process.chdir(wtLaunch);
+			const cachedCwd = process.cwd();
+			rmSync(wtLaunch, { recursive: true, force: true });
+			expect(process.cwd()).toBe(cachedCwd);
+			expect(() => realpathSync.native(".")).toThrow(/ENOENT/);
+
+			harness.setResponses([
+				fauxAssistantMessage(
+					[
+						fauxToolCall("codemode", {
+							code: `
+								try {
+									await tools.edit({
+										path: "target.txt",
+										edits: [{ oldText: "untouched", newText: "mutated" }],
+									});
+									return { edited: true };
+								} catch (error) {
+									return { edited: false, error: error.message };
+								}
+							`,
+						}),
+					],
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("attempt relative edit in deleted worktree");
+
+			const result = codemodeResult(harness);
+			expect(result.isError).toBe(false);
+			expect(JSON.parse(resultText(result))).toEqual({
+				edited: false,
+				error: expect.stringMatching(/Working directory unavailable:/),
+			});
+			expect(readFileSync(join(wtTarget, "target.txt"), "utf8")).toBe("untouched\n");
+			expect(realpathSync.native(".")).toBe(realpathSync.native(parse(tmpdir()).root));
+		} finally {
+			process.chdir(originalCwd);
+			rmSync(base, { recursive: true, force: true });
+		}
 	});
 });
