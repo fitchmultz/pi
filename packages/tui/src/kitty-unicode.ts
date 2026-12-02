@@ -97,7 +97,7 @@ export function encodeKittyUnicodeUpload(
 }
 
 export function deleteKittyUnicodeImage(imageId: number, tmuxPassthrough: boolean): string {
-	return kittyCommand(`a=d,d=I,i=${imageId},q=2`, tmuxPassthrough);
+	return deleteKittyUnicodeImages([imageId], tmuxPassthrough);
 }
 
 export function deleteKittyUnicodeImages(imageIds: Iterable<number>, tmuxPassthrough: boolean): string {

@@ -28,7 +28,7 @@
 
 ### Fixed
 
-- Fixed multi-second terminal freezes when displaying Kitty Unicode placeholder images inside tmux (notably on iTerm2, where each separate `\x1bPtmux;...\x1b\\` envelope triggered a tmux mouse-mode reset and synchronous main-thread join). `encodeKittyChunks()` and `TuiAltScreen` placeholder deletions now batch consecutive 4096-byte Kitty APC chunks and deletions into bounded tmux passthrough envelopes (<=768 KiB, safely under tmux's 1 MiB DCS limit).
+- Fixed multi-second terminal freezes when displaying Kitty Unicode placeholder images inside tmux (notably on iTerm2, where each separate `\x1bPtmux;...\x1b\\` envelope triggered a tmux mouse-mode reset and synchronous main-thread join). `encodeKittyChunks()` and fullscreen/main-screen placeholder deletions now batch consecutive 4096-byte Kitty APC chunks and deletions into bounded tmux passthrough envelopes (<=768 KiB, safely under tmux's 1 MiB DCS limit).
 - Fixed `getWebpDimensions()` decoding the full base64 payload for `VP8X` WebP images that do not set the EXIF metadata flag (`0x08`).
 - Fixed multi-chunk Kitty graphics uploads leaking `Gi=0;OK` into tmux panes on iTerm2 by repeating `q=2` on every continuation chunk (`m=1` and `m=0`).
 - Fullscreen scrolling defers Sixel output until scrolling stops. Updating text outside a Kitty or Sixel image no longer clears and redraws its pixels.

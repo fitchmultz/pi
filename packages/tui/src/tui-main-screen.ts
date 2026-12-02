@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type CachedKittyImage, prepareKittyUnicodeUploads } from "./kitty-unicode.ts";
+import { type CachedKittyImage, deleteKittyUnicodeImages, prepareKittyUnicodeUploads } from "./kitty-unicode.ts";
 import {
 	deleteKittyImage,
 	getCapabilities,
@@ -191,8 +191,11 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	}
 
 	private clearKittyUnicodeImages(): string {
-		let deletions = "";
-		for (const image of this.uploadedKittyUnicodeImages.values()) deletions += image.deletion;
+		if (this.uploadedKittyUnicodeImages.size === 0) return "";
+		const deletions = deleteKittyUnicodeImages(
+			this.uploadedKittyUnicodeImages.keys(),
+			getCapabilities().tmuxPassthrough === true,
+		);
 		this.uploadedKittyUnicodeImages.clear();
 		return deletions;
 	}
@@ -201,11 +204,15 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		if (!getCapabilities().kittyPlaceholders && this.uploadedKittyUnicodeImages.size === 0) return "";
 		const visible = new Set<number>();
 		let commands = prepareKittyUnicodeUploads(lines, this.uploadedKittyUnicodeImages, visible);
-		for (const [id, image] of this.uploadedKittyUnicodeImages) {
+		const removedIds: number[] = [];
+		for (const id of this.uploadedKittyUnicodeImages.keys()) {
 			if (!visible.has(id)) {
-				commands += image.deletion;
+				removedIds.push(id);
 				this.uploadedKittyUnicodeImages.delete(id);
 			}
+		}
+		if (removedIds.length > 0) {
+			commands += deleteKittyUnicodeImages(removedIds, getCapabilities().tmuxPassthrough === true);
 		}
 		return commands;
 	}
