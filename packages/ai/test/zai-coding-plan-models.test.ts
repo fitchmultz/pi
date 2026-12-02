@@ -1,4 +1,8 @@
 import { expect, it } from "vitest";
+import { buildCatalog } from "../catalog/build.ts";
+import zai from "../catalog/providers/zai.ts";
+import zaiCodingCn from "../catalog/providers/zai-coding-cn.ts";
+import type { ModelsDevV2Model } from "../catalog/sources/models-dev.ts";
 import { isZaiMidConvoSystemModel } from "../src/api/zai-catalog.ts";
 import { getBuiltinModel } from "../src/providers/all.ts";
 
@@ -12,7 +16,6 @@ it("exposes GLM-5.3-Flash on the China Coding Plan catalog", () => {
 		baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
 		reasoning: true,
 		input: ["text", "image"],
-		cost: { input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0 },
 		contextWindow: 1000000,
 		maxTokens: 131072,
 		compat: {
@@ -21,23 +24,6 @@ it("exposes GLM-5.3-Flash on the China Coding Plan catalog", () => {
 			zaiToolStream: true,
 		},
 	});
-});
-
-it("uses API-equivalent reference costs for Coding Plan models", () => {
-	expect(getBuiltinModel("zai", "glm-5.2").cost).toEqual({
-		input: 1.4,
-		output: 4.4,
-		cacheRead: 0.26,
-		cacheWrite: 0,
-	});
-	for (const provider of ["zai", "zai-coding-cn"] as const) {
-		expect(getBuiltinModel(provider, "glm-5.3").cost).toEqual({
-			input: 1.4,
-			output: 4.4,
-			cacheRead: 0.26,
-			cacheWrite: 0,
-		});
-	}
 });
 
 it("exposes GLM-5.3+ on Z.AI via OpenAI Responses with verified compat defaults", () => {
@@ -91,10 +77,58 @@ it("exposes GLM-5.3+ on Z.AI via OpenAI Responses with verified compat defaults"
 	expect(isZaiMidConvoSystemModel("glm-4.7")).toBe(false);
 });
 
-it("keeps zero costs for Coding Plan models without a matching API price", () => {
-	const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-
-	expect(getBuiltinModel("zai", "glm-5.2-highspeed").cost).toEqual(zeroCost);
-	expect(getBuiltinModel("zai", "glm-5.3-highspeed").cost).toEqual(zeroCost);
-	expect(getBuiltinModel("zai-coding-cn", "glm-5.4").cost).toEqual(zeroCost);
+it("uses matching API prices for both Coding Plans and preserves zeros without a match", () => {
+	const planModel: ModelsDevV2Model = {
+		id: "glm-5.4",
+		name: "GLM-5.4",
+		type: "chat",
+		modalities: { input: ["text"], output: ["text"] },
+		capabilities: { tools: { supported: true }, reasoning: { supported: true } },
+		cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+		api: {},
+	};
+	const plan = {
+		models: {
+			"glm-5.4": planModel,
+			"glm-5.3-highspeed": { ...planModel, id: "glm-5.3-highspeed", name: "GLM-5.3 Highspeed" },
+		},
+	};
+	const catalog = buildCatalog(
+		[zai, zaiCodingCn],
+		{
+			modelsDev: {
+				zai: {
+					models: {
+						"glm-5.4": {
+							...planModel,
+							cost: { text: { input: { price: 1.4, cache: { read: 0.26 } }, output: { price: 4.4 } } },
+						},
+					},
+				},
+				"zai-coding-plan": plan,
+				"zhipuai-coding-plan": plan,
+			},
+			modelsDevDecisions: {},
+			openRouter: { chat: [], images: [], classifiers: [] },
+			aiGateway: { chat: [], classifiers: [] },
+			nvidiaModelIds: new Map(),
+			radius: { chat: [], images: [], classifiers: [] },
+		},
+		true,
+	);
+	for (const provider of [zai, zaiCodingCn]) {
+		const models = catalog[provider.id].chat;
+		expect(models.find((model) => model.id === "glm-5.4")?.cost).toEqual({
+			input: 1.4,
+			output: 4.4,
+			cacheRead: 0.26,
+			cacheWrite: 0,
+		});
+		expect(models.find((model) => model.id === "glm-5.3-highspeed")?.cost).toEqual({
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+		});
+	}
 });
