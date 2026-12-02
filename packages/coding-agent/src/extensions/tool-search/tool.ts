@@ -2,9 +2,9 @@
  * Tool discovery: a BM25 ranker over tool metadata, shared by `searchTools()` in codemode scripts and
  * the optional `tool_search` tool.
  *
- * `tool_search` searches the tools that are not declared upfront (`codemode` and `deferred`
- * exposure). Normally it loads good matches into the active tool set so they are declared for the
- * next model call, recorded in the transcript like any other tool change across `/tree`, resume,
+ * `tool_search` searches tools with `codemode` or `deferred` exposure and script-only tools
+ * reachable through active `codemode`. Normally it loads good matches into the active tool set for
+ * the next model call, recorded in the transcript like any other tool change across `/tree`, resume,
  * and fork until a compaction or context rollover prunes idle loaded tools back to deferred. When
  * `codemode` is active on a model without cache-preserving mid-conversation tool additions
  * (`getMidConvoToolSupport(model) === "none"`), it prefers inline `codemode` declarations for tools
@@ -454,8 +454,9 @@ function searchAndLoad(
 	const preferInlineCodemode =
 		callableByName !== undefined && ctx?.model !== undefined && getMidConvoToolSupport(ctx.model) === "none";
 	const isSearchable = (tool: ToolInfo) =>
-		(tool.exposure === "codemode" || tool.exposure === "deferred") &&
-		(supportsModel(tool) || callableByName?.has(tool.name) === true);
+		supportsModel(tool)
+			? tool.exposure === "codemode" || tool.exposure === "deferred"
+			: callableByName?.has(tool.name) === true;
 	const all = tools.getAllTools();
 	const searchable = all.filter(isSearchable);
 	const others = all.filter((tool) => !isSearchable(tool));

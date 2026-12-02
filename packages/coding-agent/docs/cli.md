@@ -162,7 +162,7 @@ Built-in extensions also add the following tools. `background_command` starts, i
 |---|---|
 | `background_command` | Start, inspect, and cancel durable background shell commands that survive Pi exit and report completion later |
 | `codemode` | Run JavaScript that calls the other tools, for example in parallel with `Promise.allSettled`; only the script's output reaches the model |
-| `tool_search` | Search tools that are not declared to the model (`codemode` and `deferred` exposure, such as MCP tools) and load or return inline `codemode` declarations for the good matches |
+| `tool_search` | Find tools to load for the next model call or use through `codemode` |
 
 ### Enable codemode
 
@@ -188,7 +188,7 @@ Scripts run in a QuickJS sandbox and reach the other tools through `tools.<name>
 
 ### Tool search
 
-`tool_search` is off by default; enable it with `"defaultTools": ["+tool_search"]` or `--tools`. It uses the same ranking as `searchTools()` over eligible tools with `codemode` or `deferred` exposure, up to `limit` (default 8). It loads matches for direct model calls by default, recording them in the session until a compaction or context rollover prunes idle ones back to deferred (see [Compaction](compaction.md#how-it-works)).
+`tool_search` is off by default; enable it with `"defaultTools": ["+tool_search"]` or `--tools`. It searches eligible tools with `codemode` or `deferred` exposure, plus script-only tools when `codemode` is active. It uses the same ranking as `searchTools()` and returns up to `limit` matches (default 8). It loads matches for direct model calls by default, recording them in the session until a compaction or context rollover prunes idle ones back to deferred (see [Compaction](compaction.md#how-it-works)).
 
 The tool's [`callers` list](extensions.md#tool-exposure) determines which routes are available. A match restricted to model calls is loaded on any model. A match restricted to scripts returns an inline TypeScript declaration (`await tools.<name>({ ... })`) if `codemode` is active. Otherwise, searching for that tool by name reports it as unavailable. When both routes are available, `tool_search` prefers inline declarations on models that cannot add tools mid-conversation without rewriting the top-level list, such as Gemini 4 or Bedrock. This avoids changing the cached declarations.
 

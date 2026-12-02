@@ -416,7 +416,8 @@ describe("tool_search", () => {
 				createCodemodeExtension(),
 				createToolSearchExtension(),
 				searchCatalogExtension,
-				(pi) => registerCallerTool(pi, "script_lookup", ["tools"], "deferred"),
+				// #617: explicit script callers are callable without a deferred exposure.
+				(pi) => registerCallerTool(pi, "script_lookup", ["tools"]),
 			],
 		});
 		harnesses.push(harness);
@@ -440,6 +441,7 @@ describe("tool_search", () => {
 		const results = harness.session.messages.filter((message) => message.role === "toolResult");
 		expect(results[0]?.details).toEqual({ loaded: ["metrics_query"] });
 		expect(results[1]?.details).toEqual({ loaded: [], inline: ["script_lookup"] });
+		expect(getMessageText(results[1])).toContain("declare const tools: { script_lookup(");
 		expect(harness.session.getActiveToolNames()).toEqual([
 			"codemode",
 			"tool_search",

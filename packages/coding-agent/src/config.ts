@@ -429,7 +429,7 @@ export function getPackageDir(): string {
 	return findNodePackageDir(__dirname);
 }
 
-const runtimePackageDir = isBunBinary ? dirname(process.execPath) : realpathSync(findNodePackageDir(__dirname));
+export const runtimePackageDir = isBunBinary ? dirname(process.execPath) : realpathSync(findNodePackageDir(__dirname));
 const forkReleasePath = isBunBinary ? undefined : resolve(runtimePackageDir, "../../../fork-release.json");
 if (forkReleasePath) {
 	try {

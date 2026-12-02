@@ -83,6 +83,7 @@
 - Fixed model catalog generation aborting when one connection to a catalog source cannot be made or drops while the response is read; the source is now fetched once more.
 - Fixed OpenAI Codex turns failing when the workspace rejects Fast or Ultrafast. Pi retries once with the service tier omitted and estimates cost from the tier Codex returns, or at the Standard rate if none is returned. The assistant message carries a `service_tier_fallback` diagnostic with the rejected tier.
 - Fixed Bedrock Converse rejecting consecutive messages with the same role, such as a tool result followed by a user update. Pi combines them without reordering content and adds any message cache point after the combined content.
+- Large unmeasured inputs on direct providers no longer reduce the output budget to one token when there is still room for a reply.
 
 ### Removed
 
