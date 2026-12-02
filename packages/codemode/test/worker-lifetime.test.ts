@@ -240,6 +240,66 @@ describe("worker lifetime", () => {
 	});
 });
 
+describe("deleted process cwd recovery", () => {
+	const fixture = fileURLToPath(new URL("./fixtures/worker-deleted-cwd.ts", import.meta.url));
+
+	async function runScenario<T>(scenario: string): Promise<T> {
+		const { stdout } = await promisify(execFile)(process.execPath, [fixture, scenario], { timeout: 20000 });
+		return JSON.parse(stdout.trim()) as T;
+	}
+
+	it("recovers execute() and start() after the cached launch directory is deleted", async () => {
+		const out = await runScenario<{
+			executed: CodemodeResult;
+			executeRecoveredCwd: string;
+			started: CodemodeResult;
+			startRecoveredCwd: string;
+			rootRealpath: string;
+		}>("deleted");
+		expect(out.executed).toMatchObject({ ok: true, value: { echoed: { from: "execute" } } });
+		expect(out.executeRecoveredCwd).toBe(out.rootRealpath);
+		expect(out.started).toMatchObject({ ok: true, value: { echoed: { from: "start" } } });
+		expect(out.startRecoveredCwd).toBe(out.rootRealpath);
+	});
+
+	it("re-attaches kernel cwd when the launch directory is deleted and recreated at the same path", async () => {
+		const out = await runScenario<{
+			result: CodemodeResult;
+			recoveredCwd: string;
+			expectedCwd: string;
+		}>("recreated");
+		expect(out.result).toMatchObject({ ok: true, value: 42 });
+		expect(out.recoveredCwd).toBe(out.expectedCwd);
+	});
+
+	it("succeeds without moving kernel cwd when the launch directory is renamed", async () => {
+		const out = await runScenario<{
+			result: CodemodeResult;
+			cwdAfter: string;
+			expectedCwd: string;
+		}>("renamed");
+		expect(out.result).toMatchObject({ ok: true, value: 7 });
+		expect(out.cwdAfter).toBe(out.expectedCwd);
+	});
+
+	it("fails cleanly for a relative string workerUrl on Node after cwd deletion instead of loading from fallback root", async () => {
+		const out = await runScenario<{
+			result: CodemodeResult;
+			cachedCwd: string;
+			recoveredCwd: string;
+			rootRealpath: string;
+		}>("relative-worker");
+		expect(out.recoveredCwd).toBe(out.rootRealpath);
+		expect(out.result).toMatchObject({
+			ok: false,
+			error: { kind: "sandbox" },
+		});
+		if (!out.result.ok) {
+			expect(out.result.error.message).toContain(out.cachedCwd);
+		}
+	});
+});
+
 const runtimes = [
 	{ name: "Node", command: process.execPath, available: true },
 	{ name: "Bun", command: "bun", available: spawnSync("bun", ["--version"], { timeout: 5000 }).status === 0 },
