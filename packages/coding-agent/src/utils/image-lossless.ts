@@ -10,6 +10,38 @@ import { loadSharp } from "./sharp.ts";
  */
 export const MIN_LOSSLESS_COMPRESS_BYTES = 1024;
 
+let activeLosslessWebpEncodes = 0;
+const pendingLosslessWebpEncodes: Array<() => void> = [];
+
+function getMaxConcurrentLosslessWebpEncodes(): number {
+	const parsed = Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? "", 10);
+	const poolSize = Number.isFinite(parsed) && parsed > 0 ? parsed : 4;
+	// Leave at least two libuv worker threads free for interactive display PNG resizes and file I/O.
+	return Math.max(1, poolSize - 2);
+}
+
+async function withLosslessWebpEncodeSlot<T>(run: () => Promise<T>): Promise<T> {
+	const maxConcurrent = getMaxConcurrentLosslessWebpEncodes();
+	if (activeLosslessWebpEncodes < maxConcurrent) {
+		activeLosslessWebpEncodes += 1;
+	} else {
+		await new Promise<void>((resolve) => pendingLosslessWebpEncodes.push(resolve));
+	}
+	try {
+		return await run();
+	} finally {
+		const next =
+			activeLosslessWebpEncodes <= getMaxConcurrentLosslessWebpEncodes()
+				? pendingLosslessWebpEncodes.shift()
+				: undefined;
+		if (next) {
+			next();
+		} else {
+			activeLosslessWebpEncodes -= 1;
+		}
+	}
+}
+
 export interface LosslessCompressionResult {
 	bytes: Uint8Array;
 	mimeType: string;
@@ -24,7 +56,9 @@ export async function encodeLosslessWebp(bytes: Uint8Array): Promise<Uint8Array 
 	const sharp = loadSharp();
 	if (sharp) {
 		try {
-			const encoded = await sharp(bytes).autoOrient().keepIccProfile().webp({ lossless: true }).toBuffer();
+			const encoded = await withLosslessWebpEncodeSlot(() =>
+				sharp(bytes).autoOrient().keepIccProfile().webp({ lossless: true }).toBuffer(),
+			);
 			return new Uint8Array(encoded.buffer, encoded.byteOffset, encoded.byteLength);
 		} catch {
 			// Fall back to Photon below if sharp cannot decode this input.

@@ -1870,7 +1870,14 @@ describe("TuiAltScreen", () => {
 		tui.scrollToTop();
 		await terminal.waitForRender();
 		assert.ok(terminal.writesFrom(from).includes("U=1,f=100,q=2,c=1,r=1,i=500;"));
+		const exitFrom = terminal.events.length;
 		tui.stop({ preserveScreen: true });
+		const exitWrites = terminal.writesFrom(exitFrom);
+		const deleteEnvelopes = exitWrites
+			.split("\x1bPtmux;")
+			.slice(1)
+			.filter((part) => part.includes("a=d,d=I,"));
+		assert.equal(deleteEnvelopes.length, 1, "all placeholder deletions on exit share one tmux passthrough envelope");
 	});
 
 	it("uploads and replaces main-screen images even when the placeholder cells stay unchanged", async (t) => {

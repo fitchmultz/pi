@@ -23,7 +23,9 @@ import {
 import {
 	type CachedKittyImage,
 	deleteKittyUnicodeImage,
+	deleteKittyUnicodeImages,
 	encodeKittyUnicodeUpload,
+	MAX_TMUX_PASSTHROUGH_BYTES,
 	prepareKittyUnicodeUploads,
 	registerKittyUnicodeImage,
 	renderKittyUnicodePlaceholderLines,
@@ -646,19 +648,30 @@ describe("Kitty image cursor movement", () => {
 		assert.strictEqual(getKittyImagePlacementRows(sequence), 3);
 	});
 
-	it("wraps each Kitty Unicode upload chunk and deletion in a separate tmux passthrough", () => {
+	it("batches Kitty Unicode upload chunks and deletions into bounded tmux passthrough envelopes", () => {
 		const first = "A".repeat(4096);
 		const second = "B".repeat(4096);
 		assert.equal(
 			encodeKittyUnicodeUpload(`${first + second}CCCC`, 42, 7, 2, true),
 			"\x1bPtmux;\x1b\x1b_Ga=T,U=1,f=100,q=2,c=7,r=2,i=42,m=1;" +
 				first +
-				"\x1b\x1b\\\x1b\\" +
-				"\x1bPtmux;\x1b\x1b_Gq=2,m=1;" +
+				"\x1b\x1b\\" +
+				"\x1b\x1b_Gq=2,m=1;" +
 				second +
-				"\x1b\x1b\\\x1b\\" +
-				"\x1bPtmux;\x1b\x1b_Gq=2,m=0;CCCC\x1b\x1b\\\x1b\\",
+				"\x1b\x1b\\" +
+				"\x1b\x1b_Gq=2,m=0;CCCC\x1b\x1b\\\x1b\\",
 		);
+		// Large uploads exceeding MAX_TMUX_PASSTHROUGH_BYTES split cleanly on chunk boundaries.
+		const largeBase64 = "A".repeat(MAX_TMUX_PASSTHROUGH_BYTES + 16_384);
+		const largeEncoded = encodeKittyUnicodeUpload(largeBase64, 42, 7, 2, true);
+		const envelopes = largeEncoded.split("\x1bPtmux;").slice(1);
+		assert.equal(envelopes.length, 2);
+		for (const envelope of envelopes) {
+			assert.ok(envelope.endsWith("\x1b\\"), "every envelope ends with DCS ST");
+			const body = envelope.slice(0, -2);
+			assert.ok("tmux;".length + body.length <= MAX_TMUX_PASSTHROUGH_BYTES, "envelope stays within tmux DCS cap");
+			assert.ok(body.startsWith("\x1b\x1b_G") && body.endsWith("\x1b\x1b\\"), "split falls on complete APC chunk");
+		}
 		assert.equal(
 			encodeKitty(`${first}CCCC`, { columns: 2, rows: 2, imageId: 7, moveCursor: false }),
 			`\x1b_Ga=T,f=100,q=2,C=1,c=2,r=2,i=7,m=1;${first}\x1b\\\x1b_Gq=2,m=0;CCCC\x1b\\`,
@@ -668,6 +681,14 @@ describe("Kitty image cursor movement", () => {
 			"\x1b_Ga=T,U=1,f=100,q=2,c=3,r=2,i=42;AAAA\x1b\\",
 		);
 		assert.equal(deleteKittyUnicodeImage(42, true), "\x1bPtmux;\x1b\x1b_Ga=d,d=I,i=42,q=2\x1b\x1b\\\x1b\\");
+		assert.equal(
+			deleteKittyUnicodeImages([42, 43], true),
+			"\x1bPtmux;\x1b\x1b_Ga=d,d=I,i=42,q=2\x1b\x1b\\\x1b\x1b_Ga=d,d=I,i=43,q=2\x1b\x1b\\\x1b\\",
+		);
+		assert.equal(
+			deleteKittyUnicodeImages([42, 43], false),
+			"\x1b_Ga=d,d=I,i=42,q=2\x1b\\\x1b_Ga=d,d=I,i=43,q=2\x1b\\",
+		);
 	});
 
 	it("keeps image coordinates in each sliced cell, including the high byte of a 32-bit ID", () => {
@@ -1602,6 +1623,11 @@ describe("Sixel image protocol", () => {
 		riffHeader.writeUInt32LE(body.length, 4);
 		const webp = Buffer.concat([riffHeader, body]);
 		assert.deepStrictEqual(getWebpDimensions(webp.toString("base64")), { widthPx: 100, heightPx: 200 });
+
+		// Without the VP8X EXIF flag (bit 3 = 0x08), getWebpDimensions skips full-buffer EXIF scanning.
+		const noExifVp8x = Buffer.from(webp);
+		noExifVp8x[20] = 0x00;
+		assert.deepStrictEqual(getWebpDimensions(noExifVp8x.toString("base64")), { widthPx: 200, heightPx: 100 });
 	});
 
 	it("treats Sixel DCS sequences as zero-width escape codes in width, slicing, stripping, and compositing", () => {

@@ -1161,10 +1161,13 @@ export function getWebpDimensions(base64Data: string): ImageDimensions | null {
 			if (buffer.length < 30) return null;
 			const width = (buffer[24] | (buffer[25] << 8) | (buffer[26] << 16)) + 1;
 			const height = (buffer[27] | (buffer[28] << 8) | (buffer[29] << 16)) + 1;
-			const fullBuffer = Buffer.from(base64Data, "base64");
-			const orientation = parseWebpExifOrientation(fullBuffer);
-			if (orientation !== undefined && orientation >= 5 && orientation <= 8) {
-				return { widthPx: height, heightPx: width };
+			// VP8X flags byte bit 3 (0x08) indicates an EXIF metadata chunk (RFC 9649 §2.7).
+			if ((buffer[20]! & 0x08) !== 0) {
+				const fullBuffer = Buffer.from(base64Data, "base64");
+				const orientation = parseWebpExifOrientation(fullBuffer);
+				if (orientation !== undefined && orientation >= 5 && orientation <= 8) {
+					return { widthPx: height, heightPx: width };
+				}
 			}
 			return { widthPx: width, heightPx: height };
 		}

@@ -46,8 +46,8 @@ export class ToolExecutionComponent extends Container {
 	private resultRendererComponent?: Component;
 	private rendererState: any = {};
 	private imageComponents: Image[] = [];
-	/** Inputs of imageComponents, so updateDisplay can reuse images and keep their converted PNG data. */
-	private imageSources: Array<{ data: string; mimeType: string; widthCells: number }> = [];
+	/** Retained across compact-view collapse/re-expand so Kitty image IDs and encoded PNGs stay cached. */
+	private retainedImages: Array<{ data: string; mimeType: string; widthCells: number; component: Image }> = [];
 	private imageSpacers: Spacer[] = [];
 	private toolName: string;
 	private toolCallId: string;
@@ -243,6 +243,9 @@ export class ToolExecutionComponent extends Container {
 
 	override invalidate(): void {
 		super.invalidate();
+		if (this.imageComponents.length === 0) {
+			for (const entry of this.retainedImages) entry.component.invalidate();
+		}
 		this.updateDisplay();
 	}
 
@@ -377,49 +380,65 @@ export class ToolExecutionComponent extends Container {
 			}
 		}
 
-		const previousImages = this.imageComponents;
-		const previousSources = this.imageSources;
 		for (const img of this.imageComponents) {
 			this.removeChild(img);
 		}
 		this.imageComponents = [];
-		this.imageSources = [];
 		for (const spacer of this.imageSpacers) {
 			this.removeChild(spacer);
 		}
 		this.imageSpacers = [];
 
-		if (this.result && (!this.compactView || this.expanded)) {
-			const imageBlocks = this.result.content.filter((c) => c.type === "image");
+		const imageBlocks = this.result?.content.filter((c) => c.type === "image") ?? [];
+		if (!this.showImages || imageBlocks.length === 0) {
+			this.retainedImages = [];
+		} else if (this.compactView && !this.expanded) {
+			const validBlocks = imageBlocks.filter((img) => Boolean(img.data && img.mimeType));
+			const retainedMatches =
+				this.retainedImages.length === validBlocks.length &&
+				validBlocks.every(
+					(img, index) =>
+						this.retainedImages[index]?.data === img.data &&
+						this.retainedImages[index]?.mimeType === img.mimeType,
+				);
+			if (!retainedMatches) this.retainedImages = [];
+		} else {
+			const previousRetained = this.retainedImages;
+			const nextRetained: Array<{ data: string; mimeType: string; widthCells: number; component: Image }> = [];
 			const caps = getCapabilities();
 			for (const img of imageBlocks) {
 				if (caps.images && this.showImages && img.data && img.mimeType) {
 					const spacer = new Spacer(1);
 					this.addChild(spacer);
 					this.imageSpacers.push(spacer);
-					const source = { data: img.data, mimeType: img.mimeType, widthCells: this.imageWidthCells };
-					const index = this.imageComponents.length;
-					const previous = previousSources[index];
+					const index = nextRetained.length;
+					const previous = previousRetained[index];
 					const imageComponent =
-						previous?.data === source.data &&
-						previous.mimeType === source.mimeType &&
-						previous.widthCells === source.widthCells
-							? previousImages[index]
+						previous?.data === img.data &&
+						previous.mimeType === img.mimeType &&
+						previous.widthCells === this.imageWidthCells
+							? previous.component
 							: new Image(
-									source.data,
-									source.mimeType,
+									img.data,
+									img.mimeType,
 									{ fallbackColor: (s: string) => theme.fg("toolOutput", s) },
-									{ maxWidthCells: source.widthCells },
+									{ maxWidthCells: this.imageWidthCells },
 								);
 					ensureImageEncoders(() => {
 						this.invalidate();
 						this.ui.requestRender();
 					});
 					this.imageComponents.push(imageComponent);
-					this.imageSources.push(source);
+					nextRetained.push({
+						data: img.data,
+						mimeType: img.mimeType,
+						widthCells: this.imageWidthCells,
+						component: imageComponent,
+					});
 					this.addChild(imageComponent);
 				}
 			}
+			this.retainedImages = nextRetained;
 		}
 	}
 

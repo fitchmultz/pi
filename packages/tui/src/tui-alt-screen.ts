@@ -23,7 +23,7 @@ import {
 } from "./image-visibility.ts";
 import { getKeybindings } from "./keybindings.ts";
 import { isKeyRelease } from "./keys.ts";
-import { type CachedKittyImage, prepareKittyUnicodeUploads } from "./kitty-unicode.ts";
+import { type CachedKittyImage, deleteKittyUnicodeImages, prepareKittyUnicodeUploads } from "./kitty-unicode.ts";
 import {
 	getLayoutBoxesAt,
 	getScrollbarGeometry,
@@ -338,6 +338,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private readonly sixelScrollSettleMs: number;
 	private sixelScrollTimer?: NodeJS.Timeout;
 	private kittyPlaceholders = false;
+	private tmuxPassthrough = false;
 	private terminalFocused = false;
 	private visiblePaneUploadRetries?: Set<number>;
 	private readonly listTmuxClients: () => Promise<string>;
@@ -478,8 +479,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const capabilities = getCapabilities();
 		this.imageProtocol = capabilities.images;
 		this.kittyPlaceholders = this.imageProtocol === "kitty" && capabilities.kittyPlaceholders === true;
+		this.tmuxPassthrough = this.kittyPlaceholders && capabilities.tmuxPassthrough === true;
 		this.terminalFocused = false;
-		this.visiblePaneUploadRetries = this.kittyPlaceholders && capabilities.tmuxPassthrough ? new Set() : undefined;
+		this.visiblePaneUploadRetries = this.tmuxPassthrough ? new Set() : undefined;
 		this.tmuxClientTracking = this.visiblePaneUploadRetries && capabilities.tmuxPassthroughAll ? {} : undefined;
 		if (this.tmuxClientTracking) this.refreshTmuxClients(this.tmuxClientTracking);
 		this.uploadedKittyImages.clear();
@@ -676,9 +678,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private deleteKittyImages(): string {
 		if (this.kittyPlaceholders) {
-			let deletions = "";
-			for (const image of this.uploadedKittyImages.values()) deletions += image.deletion;
-			return deletions;
+			return deleteKittyUnicodeImages(this.uploadedKittyImages.keys(), this.tmuxPassthrough);
 		}
 		return this.imageProtocol === "kitty" ? deleteAllKittyImages() : "";
 	}
@@ -720,6 +720,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			cachedOffscreenDecodedBytes += cachedImage.estimatedDecodedBytes;
 		}
 
+		const evictedPlaceholderIds: number[] = [];
 		for (const [imageId, cachedImage] of this.uploadedKittyImages) {
 			if (
 				cachedOffscreenImageCount <= MAX_CACHED_OFFSCREEN_KITTY_IMAGES &&
@@ -729,12 +730,16 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				break;
 			}
 			if (visibleImageIds.has(imageId)) continue;
-			commands += cachedImage.deletion;
+			if (this.kittyPlaceholders) evictedPlaceholderIds.push(imageId);
+			else commands += cachedImage.deletion;
 			this.uploadedKittyImages.delete(imageId);
 			this.visiblePaneUploadRetries?.delete(imageId);
 			cachedOffscreenImageCount -= 1;
 			cachedOffscreenTransmissionBytes -= cachedImage.transmissionBytes;
 			cachedOffscreenDecodedBytes -= cachedImage.estimatedDecodedBytes;
+		}
+		if (evictedPlaceholderIds.length > 0) {
+			commands += deleteKittyUnicodeImages(evictedPlaceholderIds, this.tmuxPassthrough);
 		}
 		this.syncTmuxClientPoll();
 		return { lines, commands };
