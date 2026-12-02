@@ -27,6 +27,7 @@ import { createGoogleClient, createGoogleFetch, resolveGoogleApiKey, retryGoogle
 import { classifyGoogleInteractionsError } from "./google-interactions-errors.ts";
 import {
 	type GoogleInteractionsReplay,
+	type GoogleInteractionsThreadAnchor,
 	InteractionSteps,
 	projectTranscript,
 	replayMetadata,
@@ -84,7 +85,7 @@ function streamInteractions(
 		}
 
 		const request = createInteractionClient(model, options);
-		const { steps, instruction, tools } = projectTranscript(model, context);
+		const { steps, instruction, tools, threadAnchor } = projectTranscript(model, context);
 		const strict = prepareTools(model, tools, options);
 		const initialPayloadMaxOutput = options?.maxTokens ?? model.maxTokens;
 		const original: Request = {
@@ -142,8 +143,12 @@ function streamInteractions(
 		const owner = sessionId !== undefined ? await request.threadOwner() : undefined;
 		const key = owner === undefined ? undefined : JSON.stringify([sessionId, owner]);
 		const entry = key === undefined ? undefined : threadState.get(key);
-		const delta = entry && owner !== undefined ? await getDelta(entry, payload, steps, owner) : undefined;
+		let delta = entry && owner !== undefined ? await getDelta(entry, payload, steps, owner) : undefined;
 		let previousId = delta && entry ? entry.id : undefined;
+		if (!previousId && owner !== undefined && threadAnchor && !rejectedPreviousIds.has(threadAnchor.id)) {
+			delta = await getDelta(threadAnchor, payload, steps, owner);
+			if (delta) previousId = threadAnchor.id;
+		}
 		let preferred =
 			!options?.cacheWarm &&
 			strict.hasPreferred &&
@@ -158,7 +163,8 @@ function streamInteractions(
 					);
 				} catch (error) {
 					if (previousId && isRejectedPreviousId(error)) {
-						if (key !== undefined && threadState.get(key) === entry) threadState.delete(key);
+						if (key !== undefined && threadState.get(key)?.id === previousId) threadState.delete(key);
+						markRejectedPreviousId(previousId);
 						previousId = undefined;
 						continue;
 					}
@@ -211,7 +217,7 @@ function streamInteractions(
 		) => {
 			output.stopReason = finalReason;
 			output.responseId = finalId;
-			output.googleInteractionsReplay = replayMetadata(output, nativeSteps);
+			let thread: GoogleInteractionsThreadAnchor | undefined;
 			if (
 				key !== undefined &&
 				sessionId !== undefined &&
@@ -222,7 +228,9 @@ function streamInteractions(
 				const prefix = steps.concat(nativeSteps);
 				const prefixHash = await hashPrefix(payload, prefix, owner);
 				setThreadEntry(key, { sessionId, id: finalId, prefixCount: prefix.length, prefixHash });
+				thread = { prefixCount: prefix.length, prefixHash };
 			}
+			output.googleInteractionsReplay = replayMetadata(output, nativeSteps, thread);
 		};
 
 		for (let hop = 1; ; hop++) {
@@ -835,12 +843,27 @@ interface ThreadEntry {
 
 // ~2 MB process-wide fallback (~220 B/entry), matching Anthropic's thread cap; session cleanup normally frees entries.
 const MAX_THREAD_STATE_ENTRIES = 10_000;
+const MAX_REJECTED_PREVIOUS_IDS = 1_000;
 const threadState = new Map<string, ThreadEntry>();
+const rejectedPreviousIds = new Set<string>();
 
 registerSessionResourceCleanup((sessionId) => {
-	if (sessionId === undefined) threadState.clear();
-	else for (const [key, entry] of threadState) if (entry.sessionId === sessionId) threadState.delete(key);
+	if (sessionId === undefined) {
+		threadState.clear();
+		rejectedPreviousIds.clear();
+	} else {
+		for (const [key, entry] of threadState) if (entry.sessionId === sessionId) threadState.delete(key);
+	}
 });
+
+function markRejectedPreviousId(id: string): void {
+	rejectedPreviousIds.delete(id);
+	rejectedPreviousIds.add(id);
+	if (rejectedPreviousIds.size > MAX_REJECTED_PREVIOUS_IDS) {
+		const oldest = rejectedPreviousIds.values().next().value;
+		if (oldest !== undefined) rejectedPreviousIds.delete(oldest);
+	}
+}
 
 function setThreadEntry(key: string, entry: ThreadEntry): void {
 	threadState.delete(key);
@@ -852,7 +875,7 @@ function setThreadEntry(key: string, entry: ThreadEntry): void {
 }
 
 async function getDelta(
-	entry: ThreadEntry,
+	entry: GoogleInteractionsThreadAnchor,
 	payload: Request,
 	steps: Interactions.Step[],
 	owner: string,
