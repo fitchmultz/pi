@@ -1018,6 +1018,588 @@ describe("Google Interactions response stream", () => {
 		expect(requests).toHaveLength(16);
 	});
 
+	it.each([
+		{ finalStatus: "completed" as const, expectedStop: "stop" as const },
+		{ finalStatus: "requires_action" as const, expectedStop: "toolUse" as const },
+	])(
+		"recovers clamped empty-reply incomplete turns under streamSimple into $finalStatus and updates threadState and usage",
+		async ({ finalStatus, expectedStop }) => {
+			const narrowModel: Model<"google-interactions"> = { ...model, contextWindow: 400_000, maxTokens: 65_536 };
+			// Prior measured usage + large unmeasured trailing message clamps Hop 1 below 65,536,
+			// while Hop 1's reported initial_input_tokens proves plenty of exact context room.
+			const prior: AssistantMessage = {
+				role: "assistant",
+				content: [{ type: "text", text: "ok" }],
+				api: narrowModel.api,
+				provider: narrowModel.provider,
+				model: narrowModel.id,
+				usage: {
+					input: 200_000,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 200_000,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: "stop",
+				timestamp: 2,
+			};
+			const bigFollowUp = prompt("x".repeat(140_000 * 3.5)); // 140k estimated trailing -> margin 21k -> Hop 1 clamped to 39,000
+			const hop1 = sse(
+				completed("inc-hop-1", "incomplete", {
+					continuation_token: "inc-token-1",
+					usage: {
+						initial_input_tokens: 310_000,
+						total_input_tokens: 310_000,
+						total_cached_tokens: 300_000,
+						total_output_tokens: 30_000,
+						total_thought_tokens: 9_000,
+						total_tokens: 349_000,
+					},
+				}),
+			);
+			const hop2 =
+				finalStatus === "completed"
+					? sse(
+							begin(0, { type: "model_output" }),
+							delta(0, { type: "text", text: "Recovered answer" }),
+							end(0),
+							completed("rec-hop-2", "completed", {
+								usage: {
+									total_input_tokens: 349_000,
+									total_cached_tokens: 340_000,
+									total_output_tokens: 5_000,
+									total_thought_tokens: 1_000,
+									total_tokens: 355_000,
+								},
+							}),
+						)
+					: sse(
+							begin(0, { type: "function_call", name: tool.name, id: "call-1", arguments: { region: "west" } }),
+							end(0),
+							completed("rec-hop-2", "requires_action", {
+								usage: {
+									total_input_tokens: 349_000,
+									total_cached_tokens: 340_000,
+									total_output_tokens: 5_000,
+									total_thought_tokens: 1_000,
+									total_tokens: 355_000,
+								},
+							}),
+						);
+			const { fetch, bodies } = stub(hop1, hop2, answer("chained-after-recovery"));
+			const result = await streamSimple(
+				narrowModel,
+				normalizeContext({ tools: [tool], messages: [initial, prior, bigFollowUp] }),
+				{ apiKey: "offline-key", fetch, sessionId: `rec-${finalStatus}`, maxRetries: 0 },
+			).result();
+			expect(result.stopReason).toBe(expectedStop);
+			expect(result.responseId).toBe("rec-hop-2");
+			expect(bodies[0].generation_config?.max_output_tokens).toBe(39_000);
+			expect(bodies[1]).toMatchObject({
+				previous_interaction_id: "inc-hop-1",
+				continuation_token: "inc-token-1",
+				generation_config: { max_output_tokens: 65_536 },
+			});
+			expect(bodies[1].input).toBeUndefined();
+			expect(result.usage).toMatchObject({
+				input: 10_000,
+				cacheRead: 300_000,
+				output: 45_000,
+				reasoning: 10_000,
+				totalTokens: 355_000,
+			});
+			expect(result.usage.cost.input).toBeCloseTo(((10_000 + 9_000) * 3) / 1e6, 13);
+			expect(result.usage.cost.cacheRead).toBeCloseTo(((300_000 + 340_000) * 0.15) / 1e6, 13);
+			expect(result.usage.cost.output).toBeCloseTo((45_000 * 15) / 1e6, 13);
+			const nextMessages =
+				finalStatus === "requires_action"
+					? [initial, prior, bigFollowUp, result, toolResult()]
+					: [initial, prior, bigFollowUp, result, next];
+			const chained = await streamSimple(narrowModel, normalizeContext({ tools: [tool], messages: nextMessages }), {
+				apiKey: "offline-key",
+				fetch,
+				sessionId: `rec-${finalStatus}`,
+				maxRetries: 0,
+			}).result();
+			expect(chained.stopReason).toBe("stop");
+			expect(bodies[2].previous_interaction_id).toBe("rec-hop-2");
+		},
+	);
+
+	it("allows at most one bounded Long Decode extension hop on default 65,536 empty-reply incomplete within contextWindow", async () => {
+		const narrowModel: Model<"google-interactions"> = { ...model, contextWindow: 400_000, maxTokens: 65_536 };
+		// Plenty of room -> extends once to 131,072 and recovers.
+		const fullRoomStub = stub(
+			sse(
+				completed("ext-1", "incomplete", {
+					continuation_token: "tok-1",
+					usage: {
+						initial_input_tokens: 200_000,
+						total_input_tokens: 200_000,
+						total_output_tokens: 60_000,
+						total_thought_tokens: 5_536,
+					},
+				}),
+			),
+			answer("ext-2", "Done after extension"),
+		);
+		const recovered = await streamSimple(narrowModel, normalizeContext({ messages: [initial] }), {
+			apiKey: "offline-key",
+			fetch: fullRoomStub.fetch,
+			maxRetries: 0,
+		}).result();
+		expect(recovered.stopReason).toBe("stop");
+		expect(recovered.content).toEqual([{ type: "text", text: "Done after extension" }]);
+		expect(fullRoomStub.bodies[0].generation_config?.max_output_tokens).toBe(65_536);
+		expect(fullRoomStub.bodies[1].generation_config?.max_output_tokens).toBe(131_072);
+
+		// Tight room (100,000) -> caps extension at exactContextRoom and does NOT extend a second time.
+		const tightStub = stub(
+			sse(
+				completed("tight-1", "incomplete", {
+					continuation_token: "tok-1",
+					usage: {
+						initial_input_tokens: 300_000,
+						total_input_tokens: 300_000,
+						total_output_tokens: 65_536,
+					},
+				}),
+			),
+			sse(
+				completed("tight-2", "incomplete", {
+					continuation_token: "tok-2",
+					usage: {
+						total_input_tokens: 365_536,
+						total_output_tokens: 34_464,
+					},
+				}),
+			),
+		);
+		const capped = await streamSimple(narrowModel, normalizeContext({ messages: [initial] }), {
+			apiKey: "offline-key",
+			fetch: tightStub.fetch,
+			maxRetries: 0,
+		}).result();
+		expect(capped).toMatchObject({ stopReason: "length", rawStopReason: "incomplete", responseId: "tight-2" });
+		expect(tightStub.bodies).toHaveLength(2);
+		expect(tightStub.bodies[1].generation_config?.max_output_tokens).toBe(100_000);
+
+		// Even with plenty of room, never extends a second time beyond 2 * model.maxTokens.
+		const singleExtStub = stub(
+			sse(
+				completed("one-1", "incomplete", {
+					continuation_token: "tok-1",
+					usage: {
+						initial_input_tokens: 100_000,
+						total_input_tokens: 100_000,
+						total_output_tokens: 65_536,
+					},
+				}),
+			),
+			sse(
+				completed("one-2", "incomplete", {
+					continuation_token: "tok-2",
+					usage: {
+						total_input_tokens: 165_536,
+						total_output_tokens: 65_536,
+					},
+				}),
+			),
+		);
+		const stoppedAfterOne = await streamSimple(narrowModel, normalizeContext({ messages: [initial] }), {
+			apiKey: "offline-key",
+			fetch: singleExtStub.fetch,
+			maxRetries: 0,
+		}).result();
+		expect(stoppedAfterOne).toMatchObject({ stopReason: "length", rawStopReason: "incomplete", responseId: "one-2" });
+		expect(singleExtStub.bodies).toHaveLength(2);
+		expect(singleExtStub.bodies[1].generation_config?.max_output_tokens).toBe(131_072);
+	});
+
+	it("never exceeds an explicit options.maxTokens or an onPayload max_output_tokens override on incomplete", async () => {
+		const incompleteHop = () =>
+			sse(
+				completed("capped-1", "incomplete", {
+					continuation_token: "tok-1",
+					usage: {
+						initial_input_tokens: 10_000,
+						total_input_tokens: 10_000,
+						total_output_tokens: 20_000,
+					},
+				}),
+			);
+		const explicitSimple = stub(incompleteHop());
+		const r1 = await streamSimple(model, normalizeContext({ messages: [initial] }), {
+			apiKey: "offline-key",
+			fetch: explicitSimple.fetch,
+			maxTokens: 20_000,
+			maxRetries: 0,
+		}).result();
+		expect(r1).toMatchObject({ stopReason: "length", rawStopReason: "incomplete" });
+		expect(explicitSimple.bodies).toHaveLength(1);
+
+		const onPayloadReturn = stub(incompleteHop());
+		const r2 = await streamSimple(model, normalizeContext({ messages: [initial] }), {
+			apiKey: "offline-key",
+			fetch: onPayloadReturn.fetch,
+			maxRetries: 0,
+			onPayload: (payload) => {
+				const req = payload as CreateBody;
+				return { ...req, generation_config: { ...req.generation_config, max_output_tokens: 20_000 } };
+			},
+		}).result();
+		expect(r2).toMatchObject({ stopReason: "length", rawStopReason: "incomplete" });
+		expect(onPayloadReturn.bodies).toHaveLength(1);
+
+		const onPayloadMutate = stub(incompleteHop());
+		const r3 = await streamSimple(model, normalizeContext({ messages: [initial] }), {
+			apiKey: "offline-key",
+			fetch: onPayloadMutate.fetch,
+			maxRetries: 0,
+			onPayload: (payload) => {
+				(payload as CreateBody).generation_config!.max_output_tokens = 20_000;
+				return undefined;
+			},
+		}).result();
+		expect(r3).toMatchObject({ stopReason: "length", rawStopReason: "incomplete" });
+		expect(onPayloadMutate.bodies).toHaveLength(1);
+
+		// Clamped explicit options.maxTokens can recover up to the explicit cap, but never beyond it.
+		const narrowModel: Model<"google-interactions"> = { ...model, contextWindow: 400_000, maxTokens: 65_536 };
+		const prior: AssistantMessage = {
+			role: "assistant",
+			content: [{ type: "text", text: "ok" }],
+			api: narrowModel.api,
+			provider: narrowModel.provider,
+			model: narrowModel.id,
+			usage: {
+				input: 200_000,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 200_000,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "stop",
+			timestamp: 2,
+		};
+		const clampedExplicit = stub(
+			sse(
+				completed("clamped-1", "incomplete", {
+					continuation_token: "tok-1",
+					usage: { initial_input_tokens: 300_000, total_input_tokens: 300_000, total_output_tokens: 39_000 },
+				}),
+			),
+			sse(
+				completed("clamped-2", "incomplete", {
+					continuation_token: "tok-2",
+					usage: { total_input_tokens: 339_000, total_output_tokens: 11_000 },
+				}),
+			),
+		);
+		const r4 = await streamSimple(
+			narrowModel,
+			normalizeContext({ messages: [initial, prior, prompt("x".repeat(140_000 * 3.5))] }),
+			{ apiKey: "offline-key", fetch: clampedExplicit.fetch, maxTokens: 50_000, maxRetries: 0 },
+		).result();
+		expect(r4).toMatchObject({ stopReason: "length", rawStopReason: "incomplete", responseId: "clamped-2" });
+		expect(clampedExplicit.bodies.map((b) => b.generation_config?.max_output_tokens)).toEqual([39_000, 50_000]);
+	});
+
+	it.each(["requires_continuation", "incomplete"] as const)(
+		"continues stateless store=false %s hops when Google omits interaction.id",
+		async (firstStatus) => {
+			const hop1: Interactions.InteractionSSEEvent = {
+				event_type: "interaction.completed",
+				interaction: {
+					id: undefined as unknown as string,
+					status: firstStatus,
+					continuation_token: "stateless-tok",
+					usage: {
+						initial_input_tokens: 1_000,
+						total_input_tokens: 1_000,
+						total_output_tokens: 65_536,
+					},
+				},
+			};
+			const { fetch, bodies } = stub(
+				sse(hop1),
+				sse(begin(0, { type: "model_output" }), delta(0, { type: "text", text: "Stateless reply" }), end(0), {
+					event_type: "interaction.completed",
+					interaction: { id: undefined as unknown as string, status: "completed" },
+				}),
+			);
+			const result = await send(fetch, [initial], { store: false }).result();
+			expect(result.stopReason).toBe("stop");
+			expect(result.content).toEqual([{ type: "text", text: "Stateless reply" }]);
+			expect(bodies).toHaveLength(2);
+			expect(bodies[1].continuation_token).toBe("stateless-tok");
+			expect(bodies[1].previous_interaction_id).toBeUndefined();
+			expect(bodies[1].input).toEqual(bodies[0].input);
+			if (firstStatus === "incomplete") {
+				expect(bodies[1].generation_config?.max_output_tokens).toBe(131_072);
+			}
+		},
+	);
+
+	it("recovers incomplete turns that emitted thinking summaries with zero visible reply and preserves all thought steps", async () => {
+		const hop1 = sse(
+			begin(0, { type: "thought" }),
+			delta(0, { type: "thought_summary", content: { type: "text", text: "Thinking part 1" } }),
+			delta(0, { type: "thought_signature", signature: "c2lnMQ==" }),
+			end(0),
+			completed("think-1", "incomplete", {
+				continuation_token: "think-tok",
+				usage: {
+					initial_input_tokens: 10_000,
+					total_input_tokens: 10_000,
+					total_output_tokens: 5_536,
+					total_thought_tokens: 60_000,
+				},
+			}),
+		);
+		const hop2 = sse(
+			begin(0, { type: "thought" }),
+			delta(0, { type: "thought_summary", content: { type: "text", text: "Thinking part 2" } }),
+			delta(0, { type: "thought_signature", signature: "c2lnMg==" }),
+			end(0),
+			begin(1, { type: "model_output" }),
+			delta(1, { type: "text", text: "Final visible answer" }),
+			end(1),
+			completed("think-2", "completed", {
+				usage: {
+					total_input_tokens: 75_536,
+					total_output_tokens: 200,
+					total_thought_tokens: 500,
+				},
+			}),
+		);
+		const { fetch, bodies } = stub(hop1, hop2);
+		const result = await streamSimple(model, normalizeContext({ messages: [initial] }), {
+			apiKey: "offline-key",
+			fetch,
+			reasoning: "high",
+			maxRetries: 0,
+		}).result();
+		expect(result.stopReason).toBe("stop");
+		expect(result.responseId).toBe("think-2");
+		expect(bodies[1].generation_config?.max_output_tokens).toBe(131_072);
+		expect(result.content).toEqual([
+			{ type: "thinking", thinking: "Thinking part 1", thinkingSignature: "c2lnMQ==" },
+			{ type: "thinking", thinking: "Thinking part 2", thinkingSignature: "c2lnMg==" },
+			{ type: "text", text: "Final visible answer" },
+		]);
+		expect(result.googleInteractionsReplay?.steps).toEqual([
+			{ type: "thought", summary: [{ type: "text", text: "Thinking part 1" }], signature: "c2lnMQ==" },
+			{ type: "thought", summary: [{ type: "text", text: "Thinking part 2" }], signature: "c2lnMg==" },
+			{ type: "model_output", content: [{ type: "text", text: "Final visible answer" }] },
+		]);
+	});
+
+	it.each([
+		{
+			label: "no remaining context headroom",
+			contextWindow: 400_000,
+			usage: { initial_input_tokens: 340_000, total_input_tokens: 340_000, total_output_tokens: 65_536 },
+			options: {},
+		},
+		{
+			label: "missing usage on hop 1",
+			contextWindow: 400_000,
+			usage: undefined,
+			options: {},
+		},
+		{
+			label: "disableContinuation is true",
+			contextWindow: 400_000,
+			usage: { initial_input_tokens: 10_000, total_input_tokens: 10_000, total_output_tokens: 65_536 },
+			options: { disableContinuation: true },
+		},
+	])(
+		"stops as length/incomplete without Hop 2 or polluting threadState when $label",
+		async ({ label, contextWindow, usage, options }) => {
+			const testModel: Model<"google-interactions"> = { ...model, contextWindow, maxTokens: 65_536 };
+			const { fetch, bodies } = stub(
+				answer("good-1", "prior reply"),
+				sse(completed("inc-2", "incomplete", { continuation_token: "unused-tok", usage })),
+				answer("after-3", "recovered on next turn"),
+			);
+			const sessionId = `no-headroom-${label}`;
+			const first = await streamSimple(testModel, normalizeContext({ messages: [initial] }), {
+				apiKey: "offline-key",
+				fetch,
+				sessionId,
+				maxRetries: 0,
+			}).result();
+			const second = await streamSimple(testModel, normalizeContext({ messages: [initial, first, next] }), {
+				apiKey: "offline-key",
+				fetch,
+				sessionId,
+				maxRetries: 0,
+				...options,
+			}).result();
+			expect(second).toMatchObject({ stopReason: "length", rawStopReason: "incomplete", responseId: "inc-2" });
+			expect(bodies).toHaveLength(2);
+			const third = await streamSimple(
+				testModel,
+				normalizeContext({ messages: [initial, first, next, second, prompt("try again")] }),
+				{ apiKey: "offline-key", fetch, sessionId, maxRetries: 0 },
+			).result();
+			expect(third.stopReason).toBe("stop");
+			// `inc-2` produced no steps and did not pollute threadState, so turn 3 chains onto the prior valid parent `good-1`.
+			expect(bodies[2].previous_interaction_id).toBe("good-1");
+		},
+	);
+
+	it.each([
+		{ label: "sendHop HTTP 500", hop2: () => rejection(500, "Backend unavailable") },
+		{
+			label: "readInteraction pre-output SSE error",
+			hop2: () =>
+				sse(
+					{ event_type: "interaction.created", interaction: { id: "hop-2", status: "in_progress" } },
+					{ event_type: "error", error: { code: "internal", message: "Stream failed before output" } },
+				),
+		},
+		{
+			label: "readInteraction failed status before output",
+			hop2: () =>
+				sse(completed("hop-2", "failed", { usage: { total_input_tokens: 999, total_output_tokens: 999 } })),
+		},
+	])("falls back cleanly to Hop 1 incomplete result when recovery hop fails with $label", async ({ hop2 }) => {
+		const hop1Usage: Interactions.Usage = {
+			initial_input_tokens: 100_000,
+			total_input_tokens: 100_000,
+			total_cached_tokens: 80_000,
+			total_output_tokens: 30_000,
+			total_thought_tokens: 5_000,
+			total_tokens: 135_000,
+		};
+		const narrowModel: Model<"google-interactions"> = { ...model, contextWindow: 400_000, maxTokens: 65_536 };
+		const prior: AssistantMessage = {
+			role: "assistant",
+			content: [{ type: "text", text: "ok" }],
+			api: narrowModel.api,
+			provider: narrowModel.provider,
+			model: narrowModel.id,
+			usage: {
+				input: 200_000,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 200_000,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "stop",
+			timestamp: 2,
+		};
+		const bigFollowUp = prompt("x".repeat(140_000 * 3.5));
+		const { fetch, bodies } = stub(
+			sse(completed("inc-hop-1", "incomplete", { continuation_token: "tok-1", usage: hop1Usage })),
+			hop2(),
+		);
+		const result = await streamSimple(narrowModel, normalizeContext({ messages: [initial, prior, bigFollowUp] }), {
+			apiKey: "offline-key",
+			fetch,
+			maxRetries: 0,
+		}).result();
+		expect(bodies).toHaveLength(2);
+		expect(result).toMatchObject({
+			stopReason: "length",
+			rawStopReason: "incomplete",
+			responseId: "inc-hop-1",
+			usage: {
+				input: 20_000,
+				cacheRead: 80_000,
+				output: 35_000,
+				reasoning: 5_000,
+				totalTokens: 135_000,
+			},
+		});
+		expect(isRecoverableLength(result, narrowModel.maxTokens)).toBe(true);
+	});
+
+	it("surfaces context-overflow errors and post-output failures on recovery hops instead of falling back", async () => {
+		const hop1 = () =>
+			sse(
+				completed("inc-1", "incomplete", {
+					continuation_token: "tok-1",
+					usage: { initial_input_tokens: 100_000, total_input_tokens: 100_000, total_output_tokens: 65_536 },
+				}),
+			);
+		const overflowStub = stub(
+			hop1(),
+			rejection(400, "The input token count (1196265) exceeds the maximum number of tokens allowed (1048575)"),
+		);
+		const overflowResult = await send(overflowStub.fetch, [initial]).result();
+		expect(overflowResult.stopReason).toBe("error");
+		expect(overflowResult.errorMessage).toContain("exceeds the maximum");
+
+		const postOutputStub = stub(
+			hop1(),
+			sse(begin(0, { type: "model_output" }), delta(0, { type: "text", text: "Started" }), {
+				event_type: "error",
+				error: { code: "internal", message: "Mid-recovery failure" },
+			}),
+		);
+		const postOutputResult = await send(postOutputStub.fetch, [initial]).result();
+		expect(postOutputResult).toMatchObject({
+			stopReason: "error",
+			rawStopReason: "internal",
+			errorMessage: "Mid-recovery failure",
+		});
+
+		const controller = new AbortController();
+		const abortFetch: FetchFunction = async (input, init) => {
+			const request = new Request(input, init);
+			const body = (await request.json()) as CreateBody;
+			if (!body.continuation_token) return hop1();
+			controller.abort();
+			throw new DOMException("Aborted", "AbortError");
+		};
+		const abortedResult = await send(abortFetch, [initial], { signal: controller.signal }).result();
+		expect(abortedResult.stopReason).toBe("aborted");
+	});
+
+	it("does not inflate fetchDeferred totalTokens when multi-hop total_input_tokens exceeds initial_input_tokens", async () => {
+		const deferredUsage: Interactions.Usage = {
+			initial_input_tokens: 10_000,
+			total_input_tokens: 25_000,
+			total_cached_tokens: 18_000,
+			total_output_tokens: 1_000,
+			total_thought_tokens: 500,
+			total_tool_use_tokens: 200,
+			total_tokens: 26_700,
+		};
+		const { fetch } = stub(
+			Response.json({
+				id: "job-multi",
+				model: model.id,
+				status: "completed",
+				usage: deferredUsage,
+				steps: [{ type: "model_output", content: [{ type: "text", text: "Deferred multi-hop reply" }] }],
+			}),
+		);
+		const result = await fetchDeferred(
+			model,
+			{ id: "job-multi", provider: model.provider, api: model.api, modelId: model.id },
+			{ apiKey: "offline-key", fetch, maxRetries: 0 },
+		).result();
+		expect(result.stopReason).toBe("stop");
+		expect(result.usage).toMatchObject({
+			input: 0,
+			cacheRead: 18_000,
+			output: 1_500,
+			reasoning: 500,
+			totalTokens: 11_700,
+		});
+		// Cost still charges for the re-prefilled uncached input (25,000 - 18,000 + 200 tool input = 7,200).
+		expect(result.usage.cost.input).toBeCloseTo((7_200 * 3) / 1e6, 13);
+		expect(result.usage.cost.cacheRead).toBeCloseTo((18_000 * 0.15) / 1e6, 13);
+		expect(result.usage.cost.output).toBeCloseTo((1_500 * 15) / 1e6, 13);
+	});
+
 	it("preserves billed tokens and cost when aborted as the completion snapshot arrives", async () => {
 		const controller = new AbortController();
 		const { fetch } = stub(sse(completed("aborted", "completed", { usage: billedUsage })));

@@ -20,6 +20,7 @@ import { formatProviderError, normalizeProviderError } from "../utils/error-body
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
+import { isContextOverflow } from "../utils/overflow.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { SseDecoder } from "../utils/sse.ts";
 import { createGoogleClient, createGoogleFetch, resolveGoogleApiKey, retryGoogleRequest } from "./google-client.ts";
@@ -51,7 +52,8 @@ type SseEvent = Interactions.InteractionSSEEvent;
 
 // Each foreground segment reaches 65,536 tokens before it can request continuation.
 // https://aistudio.google.com/docs/long-decode bounds the whole decode at 1,048,576 tokens minus input.
-const MAX_FOREGROUND_HOPS = 1_048_576 / 65_536;
+const MAX_LONG_DECODE_TOKENS = 1_048_576;
+const MAX_FOREGROUND_HOPS = MAX_LONG_DECODE_TOKENS / 65_536;
 
 /** Google Interactions options. Use `store: false` to opt out of Google-side history. */
 export interface GoogleInteractionsOptions extends StreamOptions {
@@ -64,7 +66,15 @@ export interface GoogleInteractionsOptions extends StreamOptions {
 }
 
 export const stream: StreamFunction<"google-interactions", GoogleInteractionsOptions> = (model, context, options) =>
-	runStream(model, options?.signal, async (events, output) => {
+	streamInteractions(model, context, options, options?.maxTokens);
+
+function streamInteractions(
+	model: InteractionModel,
+	context: TranscriptContext,
+	options: GoogleInteractionsOptions | undefined,
+	callerExplicitMaxOutput: number | undefined,
+): AssistantMessageEventStream {
+	return runStream(model, options?.signal, async (events, output) => {
 		if (model.provider === "google-ai-plan") {
 			const source = await openPlanStream(model, context, options);
 			const { reason, steps } = await readInteraction(source, model, events, output, options);
@@ -76,13 +86,14 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 		const request = createInteractionClient(model, options);
 		const { steps, instruction, tools } = projectTranscript(model, context);
 		const strict = prepareTools(model, tools, options);
+		const initialPayloadMaxOutput = options?.maxTokens ?? model.maxTokens;
 		const original: Request = {
 			model: model.id,
 			input: steps,
 			system_instruction: instruction,
 			tools: strict.tools,
 			generation_config: {
-				max_output_tokens: options?.maxTokens ?? model.maxTokens,
+				max_output_tokens: initialPayloadMaxOutput,
 				...(supportsGoogleTemperature(model) ? { temperature: options?.temperature } : {}),
 				thinking_level: options?.thinkingLevel,
 				thinking_summaries: options?.thinkingSummaries,
@@ -111,6 +122,13 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 			);
 		}
 		payload.store ??= true;
+		const payloadMaxOutput = payload.generation_config?.max_output_tokens;
+		const hookChangedMaxOutput = payloadMaxOutput !== initialPayloadMaxOutput;
+		let currentMaxOutput =
+			typeof payloadMaxOutput === "number" && Number.isFinite(payloadMaxOutput) && payloadMaxOutput > 0
+				? payloadMaxOutput
+				: undefined;
+		const explicitMaxOutput = hookChangedMaxOutput ? currentMaxOutput : callerExplicitMaxOutput;
 
 		// If an extension rewrote the input in a different format we cannot prove it is the
 		// projected conversation; issue the payload without using or replacing a stored prefix.
@@ -182,61 +200,163 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 		const nativeSteps: GoogleInteractionsReplay["steps"] = [];
 		const seenTokens = new Set<string>();
 		let hopBaseUsage: Usage | undefined;
-		for (let hop = 1; ; hop++) {
-			const {
-				status,
-				reason,
-				id,
-				token,
-				usage,
-				steps: hopSteps,
-			} = await readInteraction(source, model, events, output, options, request.serviceTier(), hopBaseUsage);
-			nativeSteps.push(...hopSteps);
+		let initialInputTokens: number | undefined;
+		let extendedDefaultCap = false;
+		let incompleteFallback: IncompleteFallback | undefined;
+
+		const finishTurn = async (
+			finalStatus: string | undefined,
+			finalReason: "toolUse" | "stop" | "length" | "error",
+			finalId: string | undefined,
+		) => {
+			output.stopReason = finalReason;
+			output.responseId = finalId;
+			output.googleInteractionsReplay = replayMetadata(output, nativeSteps);
 			if (
-				status !== "requires_continuation" ||
-				!id ||
+				key !== undefined &&
+				sessionId !== undefined &&
+				owner !== undefined &&
+				finalId &&
+				(finalStatus === "completed" || finalStatus === "requires_action")
+			) {
+				const prefix = steps.concat(nativeSteps);
+				const prefixHash = await hashPrefix(payload, prefix, owner);
+				setThreadEntry(key, { sessionId, id: finalId, prefixCount: prefix.length, prefixHash });
+			}
+		};
+
+		for (let hop = 1; ; hop++) {
+			let hopStartedModelStep = false;
+			let hopResult: Awaited<ReturnType<typeof readInteraction>>;
+			try {
+				hopResult = await readInteraction(
+					source,
+					model,
+					events,
+					output,
+					options,
+					request.serviceTier(),
+					hopBaseUsage,
+					() => {
+						hopStartedModelStep = true;
+					},
+				);
+			} catch (error) {
+				if (
+					incompleteFallback &&
+					canFallbackIncompleteRecovery(
+						error,
+						options?.signal,
+						output,
+						incompleteFallback.contentLength,
+						hopStartedModelStep,
+					)
+				) {
+					restoreIncompleteFallback(output, incompleteFallback);
+					await finishTurn(incompleteFallback.status, incompleteFallback.reason, incompleteFallback.id);
+					return;
+				}
+				throw error;
+			}
+			incompleteFallback = undefined;
+			const { status, reason, id, token, usage, steps: hopSteps } = hopResult;
+			nativeSteps.push(...hopSteps);
+			if (hop === 1) {
+				const reportedInput = usage?.initial_input_tokens ?? usage?.total_input_tokens;
+				if (reportedInput !== undefined && Number.isFinite(reportedInput) && reportedInput >= 0) {
+					initialInputTokens = reportedInput;
+				}
+			}
+			if (
 				!token ||
 				seenTokens.has(token) ||
+				(payload.store && !id) ||
 				hop >= MAX_FOREGROUND_HOPS ||
 				options?.disableContinuation ||
 				options?.cacheWarm
 			) {
-				output.stopReason = reason;
-				output.responseId = id;
-				output.googleInteractionsReplay = replayMetadata(output, nativeSteps);
-				if (
-					key !== undefined &&
-					sessionId !== undefined &&
-					owner !== undefined &&
-					id &&
-					(status === "completed" || status === "requires_action")
-				) {
-					const prefix = steps.concat(nativeSteps);
-					const prefixHash = await hashPrefix(payload, prefix, owner);
-					setThreadEntry(key, { sessionId, id, prefixCount: prefix.length, prefixHash });
+				await finishTurn(status, reason, id);
+				return;
+			}
+			let nextMaxOutput: number | undefined;
+			let isIncompleteRecovery = false;
+			if (status === "incomplete" && !hasVisibleReply(output.content)) {
+				const recovery = planIncompleteRecovery({
+					model,
+					initialInputTokens,
+					currentMaxOutput,
+					explicitMaxOutput,
+					extendedDefaultCap,
+					outputTokens: output.usage.output,
+				});
+				if (recovery) {
+					nextMaxOutput = recovery.nextMaxOutput;
+					if (recovery.usesDefaultExtension) extendedDefaultCap = true;
+					isIncompleteRecovery = true;
 				}
+			}
+			if (status !== "requires_continuation" && !isIncompleteRecovery) {
+				await finishTurn(status, reason, id);
 				return;
 			}
 			seenTokens.add(token);
 			if (usage) hopBaseUsage = output.usage;
+			if (nextMaxOutput !== undefined) currentMaxOutput = nextMaxOutput;
 			const { input, ...settings } = payload;
-			source = await sendHop(
-				payload.store
-					? { ...settings, continuation_token: token, previous_interaction_id: id }
-					: { ...settings, input, continuation_token: token },
-			);
+			const generationConfig =
+				currentMaxOutput !== undefined && currentMaxOutput !== settings.generation_config?.max_output_tokens
+					? { ...settings.generation_config, max_output_tokens: currentMaxOutput }
+					: settings.generation_config;
+			const nextSettings =
+				generationConfig === settings.generation_config
+					? settings
+					: { ...settings, generation_config: generationConfig };
+			const nextParams: Request =
+				payload.store && id
+					? { ...nextSettings, continuation_token: token, previous_interaction_id: id }
+					: { ...nextSettings, input, continuation_token: token };
+			if (isIncompleteRecovery) {
+				incompleteFallback = {
+					status,
+					reason,
+					id,
+					responseModel: output.responseModel,
+					usage: output.usage,
+					contentLength: output.content.length,
+				};
+				try {
+					source = await sendHop(nextParams);
+				} catch (error) {
+					if (
+						canFallbackIncompleteRecovery(error, options?.signal, output, incompleteFallback.contentLength, false)
+					) {
+						restoreIncompleteFallback(output, incompleteFallback);
+						await finishTurn(incompleteFallback.status, incompleteFallback.reason, incompleteFallback.id);
+						return;
+					}
+					throw error;
+				}
+			} else {
+				source = await sendHop(nextParams);
+			}
 		}
 	});
+}
 
 export const streamSimple: StreamFunction<"google-interactions", SimpleStreamOptions> = (model, context, options) => {
 	const level = clampThinkingLevel(model, options?.reasoning ?? "off");
-	return stream(model, context, {
-		...buildBaseOptions(model, context, options),
-		background: Boolean(options?.deferred),
-		toolChoice: options?.toolChoice,
-		thinkingLevel: level === "off" ? undefined : resolveGoogleThinkingLevel(model, level),
-		thinkingSummaries: options?.thinkingDisplay === "omitted" ? "none" : level === "off" ? undefined : "auto",
-	});
+	return streamInteractions(
+		model,
+		context,
+		{
+			...buildBaseOptions(model, context, options),
+			background: Boolean(options?.deferred),
+			toolChoice: options?.toolChoice,
+			thinkingLevel: level === "off" ? undefined : resolveGoogleThinkingLevel(model, level),
+			thinkingSummaries: options?.thinkingDisplay === "omitted" ? "none" : level === "off" ? undefined : "auto",
+		},
+		options?.maxTokens,
+	);
 };
 
 async function openPlanStream(
@@ -354,6 +474,7 @@ async function readInteraction(
 	options: GoogleInteractionsOptions | undefined,
 	responseTier?: string,
 	hopBaseUsage?: Usage,
+	onModelStepStart?: () => void,
 ) {
 	const steps = new InteractionSteps(events, output);
 	const plan = model.provider === "google-ai-plan";
@@ -388,6 +509,7 @@ async function readInteraction(
 				usage = event.usage ?? usage;
 				break;
 			case "step.start":
+				if (event.step.type !== "user_input" && event.step.type !== "function_result") onModelStepStart?.();
 				steps.start(event.index, structuredClone(event.step));
 				break;
 			case "step.delta":
@@ -608,13 +730,19 @@ function buildUsage(
 	const toolInput = usage.total_tool_use_tokens ?? 0;
 	const reasoning = usage.total_thought_tokens ?? 0;
 	const completion = (usage.total_output_tokens ?? 0) + reasoning;
+	const rePrefilled =
+		usage.initial_input_tokens !== undefined &&
+		usage.total_input_tokens !== undefined &&
+		usage.total_input_tokens > usage.initial_input_tokens;
 	const hop: Usage = {
 		input: Math.max(0, prompt - cacheRead),
 		output: completion,
 		cacheRead,
 		cacheWrite: 0,
 		reasoning,
-		totalTokens: usage.total_tokens ?? prompt + toolInput + completion,
+		totalTokens: rePrefilled
+			? prompt + toolInput + completion
+			: (usage.total_tokens ?? prompt + toolInput + completion),
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
 	calculateCost(model, { ...hop, input: Math.max(0, (usage.total_input_tokens ?? prompt) - cacheRead) + toolInput });
@@ -634,6 +762,68 @@ function buildUsage(
 			total: hopBaseUsage.cost.total + hop.cost.total,
 		},
 	};
+}
+
+interface IncompleteFallback {
+	status: string | undefined;
+	reason: "toolUse" | "stop" | "length" | "error";
+	id: string | undefined;
+	responseModel: string | undefined;
+	usage: Usage;
+	contentLength: number;
+}
+
+function hasVisibleReply(content: readonly AssistantMessage["content"][number][]): boolean {
+	return content.some((block) => (block.type === "text" && block.text.length > 0) || block.type === "toolCall");
+}
+
+function planIncompleteRecovery(params: {
+	model: InteractionModel;
+	initialInputTokens: number | undefined;
+	currentMaxOutput: number | undefined;
+	explicitMaxOutput: number | undefined;
+	extendedDefaultCap: boolean;
+	outputTokens: number;
+}): { nextMaxOutput: number; usesDefaultExtension: boolean } | undefined {
+	const { model, initialInputTokens, currentMaxOutput, explicitMaxOutput, extendedDefaultCap, outputTokens } = params;
+	if (initialInputTokens === undefined || currentMaxOutput === undefined) return undefined;
+	let allowedMaxOutput: number;
+	let usesDefaultExtension = false;
+	if (explicitMaxOutput !== undefined) {
+		allowedMaxOutput = explicitMaxOutput;
+	} else if (currentMaxOutput < model.maxTokens) {
+		allowedMaxOutput = model.maxTokens;
+	} else if (!extendedDefaultCap) {
+		allowedMaxOutput = model.maxTokens * 2;
+		usesDefaultExtension = true;
+	} else {
+		return undefined;
+	}
+	const windowLimit =
+		model.contextWindow > 0 ? Math.min(model.contextWindow, MAX_LONG_DECODE_TOKENS) : MAX_LONG_DECODE_TOKENS;
+	const exactContextRoom = Math.max(0, windowLimit - initialInputTokens);
+	const nextMaxOutput = Math.min(allowedMaxOutput, exactContextRoom);
+	if (nextMaxOutput <= Math.max(currentMaxOutput, outputTokens)) return undefined;
+	return { nextMaxOutput, usesDefaultExtension };
+}
+
+function canFallbackIncompleteRecovery(
+	error: unknown,
+	signal: AbortSignal | undefined,
+	output: AssistantMessage,
+	contentLength: number,
+	hopStartedModelStep: boolean,
+): boolean {
+	if (signal?.aborted || hopStartedModelStep || output.content.length > contentLength) return false;
+	const errorMessage = formatProviderError(normalizeProviderError(error));
+	return !isContextOverflow({ ...output, stopReason: "error", errorMessage });
+}
+
+function restoreIncompleteFallback(output: AssistantMessage, fallback: IncompleteFallback): void {
+	output.rawStopReason = fallback.status;
+	output.responseId = fallback.id;
+	output.responseModel = fallback.responseModel;
+	output.usage = fallback.usage;
 }
 
 interface ThreadEntry {
