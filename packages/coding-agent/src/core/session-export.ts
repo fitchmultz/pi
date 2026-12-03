@@ -447,7 +447,17 @@ function buildBranchExportData(
 		...(existingHeader?.parentSession !== undefined ? { parentSession: existingHeader.parentSession } : {}),
 		...(existingHeader?.cacheSessionId !== undefined ? { cacheSessionId: existingHeader.cacheSessionId } : {}),
 	};
-	const entries = sessionManager.getNormalizedBranch();
+	let entries: SessionEntry[];
+	if (typeof sessionManager.getNormalizedBranch === "function") {
+		entries = sessionManager.getNormalizedBranch();
+	} else {
+		entries = [];
+		let fallbackParentId: string | null = null;
+		for (const entry of sessionManager.getBranch()) {
+			entries.push({ ...entry, parentId: fallbackParentId });
+			fallbackParentId = entry.id;
+		}
+	}
 	const parentId = entries.length > 0 ? entries[entries.length - 1]!.id : null;
 	const trailing = createTrailingEntries?.(parentId, timestamp) ?? [];
 	return { header, entries, trailing };
