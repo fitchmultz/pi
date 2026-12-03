@@ -39,10 +39,9 @@ function header(path: string, size: number): Uint8Array {
 	let name = bytes;
 	let prefix = new Uint8Array();
 	if (bytes.length > 100) {
-		// Split at a `/` so the name has at most 100 bytes and the prefix at most 155.
-		const at = path.lastIndexOf("/", path.length - 1);
-		const split = new TextEncoder().encode(path.slice(0, at)).length;
-		if (at < 0 || split > 155 || bytes.length - split - 1 > 100) throw new Error(`tar: the path ${path} is too long`);
+		// Split at the rightmost `/` within the 155-byte prefix that leaves at most 100 bytes for the name.
+		const split = bytes.lastIndexOf(0x2f, 155);
+		if (split < 0 || bytes.length - split - 1 > 100) throw new Error(`tar: the path ${path} is too long`);
 		prefix = bytes.subarray(0, split);
 		name = bytes.subarray(split + 1);
 	}

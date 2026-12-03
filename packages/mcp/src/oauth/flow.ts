@@ -136,6 +136,11 @@ function secureEndpoint(value: string | URL): URL {
 	return url;
 }
 
+/** Form-urlencoding per RFC 6749 §2.3.1 + Appendix B (`application/x-www-form-urlencoded`). */
+function formUrlEncode(value: string): string {
+	return encodeURIComponent(value).replaceAll("%20", "+");
+}
+
 function selectClientAuthMethod(information: OAuthClientInformationMixed, supported: string[]): ClientAuthMethod {
 	const hinted = "token_endpoint_auth_method" in information ? information.token_endpoint_auth_method : undefined;
 	if (
@@ -160,10 +165,8 @@ function applyClientAuthentication(
 ): void {
 	if (method === "client_secret_basic") {
 		if (!information.client_secret) throw new Error("client_secret_basic requires a client secret");
-		headers.set(
-			"Authorization",
-			`Basic ${Buffer.from(`${information.client_id}:${information.client_secret}`).toString("base64")}`,
-		);
+		const credentials = `${formUrlEncode(information.client_id)}:${formUrlEncode(information.client_secret)}`;
+		headers.set("Authorization", `Basic ${Buffer.from(credentials).toString("base64")}`);
 	} else {
 		params.set("client_id", information.client_id);
 		if (method === "client_secret_post" && information.client_secret)
@@ -269,20 +272,18 @@ export async function registerClient(
 	const endpoint = options.metadata?.registration_endpoint;
 	if (options.metadata && !endpoint)
 		throw new Error("Authorization server does not support dynamic client registration");
-	const response = await (options.fetch ?? globalThis.fetch)(
-		new URL(endpoint ?? new URL("/register", authorizationServerUrl)),
-		{
-			method: "POST",
-			headers: { Accept: "application/json", "content-type": "application/json" },
-			body: JSON.stringify({
-				...options.clientMetadata,
-				application_type:
-					options.clientMetadata.application_type ?? applicationType(options.clientMetadata.redirect_uris),
-				...(options.scope ? { scope: options.scope } : {}),
-			}),
-			signal: options.signal,
-		},
-	);
+	const url = secureEndpoint(endpoint ?? new URL("/register", authorizationServerUrl));
+	const response = await (options.fetch ?? globalThis.fetch)(url, {
+		method: "POST",
+		headers: { Accept: "application/json", "content-type": "application/json" },
+		body: JSON.stringify({
+			...options.clientMetadata,
+			application_type:
+				options.clientMetadata.application_type ?? applicationType(options.clientMetadata.redirect_uris),
+			...(options.scope ? { scope: options.scope } : {}),
+		}),
+		signal: options.signal,
+	});
 	if (!response.ok) throw new OAuthRegistrationError(response.status, await response.text());
 	return parseClientInformation(await response.json());
 }

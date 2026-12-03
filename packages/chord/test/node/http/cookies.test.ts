@@ -3,7 +3,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import type { Provenance } from "../../../src/node/http/admission.ts";
-import { cookie, type HttpRequest, readCookie } from "../../../src/node/http/index.ts";
+import { cookie, type HttpRequest, readCookie, readSignedCookie } from "../../../src/node/http/index.ts";
 
 /** A request carrying `header` as its `Cookie`, from `provenance`. */
 function requestWith(header: string, provenance: Provenance = { kind: "local" }): HttpRequest {
@@ -49,6 +49,21 @@ describe("cookies", () => {
 			expect(readCookie(requestWith(extended), "session", "s")).toBeUndefined();
 			vi.advanceTimersByTime(61_000);
 			expect(readCookie(requestWith(value), "session", "s")).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("skips preceding invalid, wrong-secret, or expired duplicate cookies with the same name", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			const expired = cookie("session", "old", { secret: "s", request: requestWith(""), maxAge: 10 }).split(";")[0]!;
+			vi.advanceTimersByTime(11_000);
+			const wrongSecret = cookie("session", "other", { secret: "t", request: requestWith("") }).split(";")[0]!;
+			const valid = cookie("session", "fresh", { secret: "s", request: requestWith(""), maxAge: 60 }).split(";")[0]!;
+			const header = `session=unsigned; ${wrongSecret}; ${expired}; ${valid}`;
+			expect(readCookie(requestWith(header), "session", "s")).toBe("fresh");
+			expect(readSignedCookie(requestWith(header), "session", "s")?.value).toBe("fresh");
 		} finally {
 			vi.useRealTimers();
 		}
