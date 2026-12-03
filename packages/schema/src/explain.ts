@@ -15,6 +15,7 @@ import {
 	uniqueCheck,
 } from "./checks.ts";
 import type { Compiler } from "./compiler.ts";
+import { appendPointer } from "./pointer.ts";
 import { isSchemaObject } from "./resolver.ts";
 import { sharedRegex } from "./shared.ts";
 import type { SchemaObject, ValidationError } from "./types.ts";
@@ -189,10 +190,11 @@ export class Explainer {
 			if (typeof k !== "string") continue;
 			// Present and set to undefined: missing unless its schema takes undefined (see declaredObject).
 			const accepted = v[k] === undefined && Object.hasOwn(properties, k) && this.ok(properties[k], b, undefined);
-			if (!Object.hasOwn(v, k) || (v[k] === undefined && !accepted)) push("required", "missing", pointer(path, k));
+			if (!Object.hasOwn(v, k) || (v[k] === undefined && !accepted))
+				push("required", "missing", appendPointer(path, k));
 		}
 		for (const k of Object.keys(properties)) {
-			if (Object.hasOwn(v, k) && v[k] !== undefined) this.walk(properties[k], b, v[k], pointer(path, k), out);
+			if (Object.hasOwn(v, k) && v[k] !== undefined) this.walk(properties[k], b, v[k], appendPointer(path, k), out);
 		}
 		const patterns = isSchemaObject(node.patternProperties) ? Object.entries(node.patternProperties) : [];
 		for (const k of Object.keys(v)) {
@@ -200,15 +202,16 @@ export class Explainer {
 			for (const [p, s] of patterns) {
 				if (sharedRegex(p).test(k)) {
 					matched = true;
-					this.walk(s, b, v[k], pointer(path, k), out);
+					this.walk(s, b, v[k], appendPointer(path, k), out);
 				}
 			}
 			if (!matched && node.additionalProperties !== undefined) {
-				if (node.additionalProperties === false) push("additionalProperties", "unknown field", pointer(path, k));
-				else this.walk(node.additionalProperties, b, v[k], pointer(path, k), out);
+				if (node.additionalProperties === false)
+					push("additionalProperties", "unknown field", appendPointer(path, k));
+				else this.walk(node.additionalProperties, b, v[k], appendPointer(path, k), out);
 			}
 			if (node.propertyNames !== undefined && !this.ok(node.propertyNames, b, k)) {
-				push("propertyNames", "invalid property name", pointer(path, k));
+				push("propertyNames", "invalid property name", appendPointer(path, k));
 			}
 		}
 		const count = Object.keys(v).length;
@@ -227,7 +230,8 @@ export class Explainer {
 			if (!Array.isArray(d)) this.walk(d, b, v, path, out);
 			else
 				for (const r of d)
-					if (!Object.hasOwn(v, r)) push("dependentRequired", `required when ${k} is present`, pointer(path, r));
+					if (!Object.hasOwn(v, r))
+						push("dependentRequired", `required when ${k} is present`, appendPointer(path, r));
 		}
 		if (this.c.draft !== "7" && isSchemaObject(node.dependentSchemas)) {
 			for (const [k, s] of Object.entries(node.dependentSchemas))
@@ -298,7 +302,7 @@ export class Explainer {
 			const i = tag.values.indexOf(v[tag.key]);
 			if (i < 0)
 				out.push({
-					path: pointer(path, tag.key),
+					path: appendPointer(path, tag.key),
 					keyword,
 					message: `expected one of ${listValues(tag.values)}`,
 				});
@@ -366,8 +370,12 @@ export class Explainer {
 			for (const k of Object.keys(v)) {
 				if (a.props?.has(k)) continue;
 				if (unevaluatedProperties === false) {
-					out.push({ path: pointer(path, k), keyword: "unevaluatedProperties", message: "unknown field" });
-				} else this.walk(unevaluatedProperties, b, v[k], pointer(path, k), out);
+					out.push({
+						path: appendPointer(path, k),
+						keyword: "unevaluatedProperties",
+						message: "unknown field",
+					});
+				} else this.walk(unevaluatedProperties, b, v[k], appendPointer(path, k), out);
 			}
 		}
 		if (Array.isArray(v) && unevaluatedItems !== undefined && !a.allItems) {
@@ -401,10 +409,6 @@ function containsMessage(min: number, max: number): string {
 
 function isBound(value: unknown): value is Bound {
 	return typeof value === "number" || typeof value === "bigint";
-}
-
-function pointer(path: string, key: string | number): string {
-	return `${path}/${String(key).replace(/~/g, "~0").replace(/\//g, "~1")}`;
 }
 
 function typeName(v: unknown): string {

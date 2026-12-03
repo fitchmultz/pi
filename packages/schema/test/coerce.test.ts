@@ -1115,5 +1115,17 @@ describe("member keywords across the passes", () => {
 			{ draft: "7", coerce: true },
 		);
 		expect(draft7RootRefUnion.parse({ x: null })).toEqual({ ok: true, value: { x: "null" } });
+
+		// Escaped JSON Pointer segments (~1 and /) round-trip through Explainer and repairDroppedNulls
+		const escapedKeyRef = compile(
+			{
+				type: "object",
+				properties: { "a/b~1": { $ref: "#/$defs/S" } },
+				anyOf: [{ required: ["a/b~1"] }],
+				$defs: { S: { type: "string" } },
+			},
+			{ coerce: true },
+		);
+		expect(escapedKeyRef.parse({ "a/b~1": null })).toEqual({ ok: true, value: { "a/b~1": "null" } });
 	});
 });
