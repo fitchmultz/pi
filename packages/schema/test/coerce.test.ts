@@ -964,5 +964,94 @@ describe("member keywords across the passes", () => {
 			ok: true,
 			value: { tools: [{}, { name: "null" }] },
 		});
+
+		// Union blaming a branch whose dropped null is enum-invalid while another branch succeeds
+		const rootUnionPoisonedBranch = compile(
+			{
+				type: "object",
+				properties: {
+					x: { type: "string", enum: ["ok"] },
+					a: { $ref: "#/$defs/T" },
+				},
+				anyOf: [
+					{ allOf: [{ required: ["x"] }], properties: { a: { required: ["cond"] } } },
+					{ properties: { a: { required: ["z"] } }, required: ["a"] },
+				],
+				$defs: {
+					T: { type: "object", properties: { cond: { type: "string" }, z: { type: "string" } } },
+				},
+			},
+			{ coerce: true },
+		);
+		expect(rootUnionPoisonedBranch.parse({ x: null, a: { z: null } })).toEqual({
+			ok: true,
+			value: { a: { z: "null" } },
+		});
+
+		for (const keyword of ["anyOf", "oneOf"] as const) {
+			const targetUnionPoisoned = compile(
+				{
+					type: "object",
+					properties: { a: { $ref: "#/$defs/T" } },
+					$defs: {
+						T: {
+							type: "object",
+							properties: { x: { type: "string", enum: ["ok"] }, z: { type: "string" } },
+							[keyword]: [{ required: ["x"] }, { required: ["z"] }],
+						},
+					},
+				},
+				{ coerce: true },
+			);
+			expect(targetUnionPoisoned.parse({ a: { x: null, z: null } }), keyword).toEqual({
+				ok: true,
+				value: { a: { z: "null" } },
+			});
+		}
+
+		// Ancestor if, uniqueItems, and not over $ref-dropped nulls alongside an outer enum-failing dropped null
+		const ancestorIf = compile(
+			JSON.parse(
+				'{"type":"object","properties":{"a":{"$ref":"#/$defs/T"},"note":{"type":"string","enum":["ok"]}},"if":{"properties":{"a":{"required":["cond"]}},"required":["a"]},"then":{"required":["x"]},"else":{"required":["z"]},"$defs":{"T":{"type":"object","properties":{"cond":{"type":"string"}}}}}',
+			),
+			{ coerce: true },
+		);
+		expect(ancestorIf.parse({ a: { cond: null }, x: "1", note: null })).toEqual({
+			ok: true,
+			value: { a: { cond: "null" }, x: "1" },
+		});
+
+		const ancestorUniqueItems = compile(
+			{
+				type: "object",
+				properties: {
+					mode: { type: "string", enum: ["ok"] },
+					tools: { type: "array", items: { $ref: "#/$defs/T" }, uniqueItems: true },
+				},
+				$defs: { T: { type: "object", properties: { name: { type: "string" } } } },
+			},
+			{ coerce: true },
+		);
+		expect(ancestorUniqueItems.parse({ mode: null, tools: [{}, { name: null }] })).toEqual({
+			ok: true,
+			value: { tools: [{}, { name: "null" }] },
+		});
+
+		const ancestorNot = compile(
+			{
+				type: "object",
+				properties: {
+					mode: { type: "string", enum: ["ok"] },
+					a: { $ref: "#/$defs/T" },
+				},
+				not: { properties: { a: { maxProperties: 0 } }, required: ["a"] },
+				$defs: { T: { type: "object", properties: { cond: { type: "string" } } } },
+			},
+			{ coerce: true },
+		);
+		expect(ancestorNot.parse({ mode: null, a: { cond: null } })).toEqual({
+			ok: true,
+			value: { a: { cond: "null" } },
+		});
 	});
 });
