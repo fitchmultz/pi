@@ -24,6 +24,31 @@ import { isSchemaObject } from "./resolver.ts";
 import { sharedRegex } from "./shared.ts";
 import type { SchemaObject } from "./types.ts";
 
+const NON_CONSTRAINT_REF_SIBLINGS: ReadonlySet<string> = new Set([
+	"$ref",
+	"$id",
+	"$schema",
+	"$defs",
+	"definitions",
+	"$anchor",
+	"$dynamicAnchor",
+	"$comment",
+	"title",
+	"description",
+	"default",
+	"examples",
+	"deprecated",
+	"readOnly",
+	"writeOnly",
+]);
+
+function hasRefSiblingConstraints(schema: SchemaObject): boolean {
+	for (const key of Object.keys(schema)) {
+		if (!NON_CONSTRAINT_REF_SIBLINGS.has(key)) return true;
+	}
+	return false;
+}
+
 interface PassState {
 	readonly entered: unknown[];
 	cuts: number;
@@ -186,17 +211,35 @@ export class Coercer {
 		}
 		if (typeof schema.$ref === "string") {
 			const dropped = this.dropRefNulls(value, schema.$ref, b);
-			if (dropped !== value && isObject(value) && isObject(dropped) && Array.isArray(schema.required)) {
-				let restored: Record<string, unknown> | undefined;
-				for (const key of schema.required) {
-					if (typeof key === "string" && Object.hasOwn(value, key) && !Object.hasOwn(dropped, key)) {
-						restored ??= { ...dropped };
-						restored[key] = value[key];
+			if (dropped !== value) {
+				let candidate: unknown = dropped;
+				if (isObject(value) && isObject(dropped) && Array.isArray(schema.required)) {
+					let restored: Record<string, unknown> | undefined;
+					for (const key of schema.required) {
+						if (typeof key === "string" && Object.hasOwn(value, key) && !Object.hasOwn(dropped, key)) {
+							restored ??= { ...dropped };
+							restored[key] = value[key];
+						}
+					}
+					candidate = restored ?? dropped;
+				}
+				if (candidate !== value && hasRefSiblingConstraints(schema)) {
+					const accepts = (v: unknown): boolean =>
+						this.passes(schema, b, this.coerceTypes(this.convert(schema, b, v), schema, b)) === true;
+					if (!accepts(candidate)) {
+						let reconciled: unknown;
+						if (isObject(value) && isObject(candidate)) {
+							for (const key of Object.keys(value)) {
+								if (!Object.hasOwn(candidate, key) && accepts({ ...candidate, [key]: value[key] })) {
+									reconciled = { ...candidate, [key]: value[key] };
+									break;
+								}
+							}
+						}
+						candidate = reconciled ?? (accepts(value) ? value : candidate);
 					}
 				}
-				value = restored ?? dropped;
-			} else {
-				value = dropped;
+				value = candidate;
 			}
 		}
 		return value;

@@ -750,4 +750,49 @@ describe("member keywords across the passes", () => {
 			expect(input).toEqual({ a: "3", c: "2" });
 		});
 	}
+
+	it("preserves null-to-string conversion on $ref properties needed by sibling union, allOf, minProperties, or dependentRequired constraints", () => {
+		const oneOfSibling = compile(
+			{
+				$ref: "#/$defs/T",
+				oneOf: [
+					{ properties: { x: { type: "string" } }, required: ["x"] },
+					{ properties: { z: { type: "string" } }, required: ["z"] },
+				],
+				$defs: { T: { type: "object", properties: { x: { type: "string" }, opt: { type: "string" } } } },
+			},
+			{ coerce: true },
+		);
+		expect(oneOfSibling.parse({ x: null, opt: null })).toEqual({ ok: true, value: { x: "null" } });
+
+		const allOfSibling = compile(
+			{
+				$ref: "#/$defs/T",
+				allOf: [{ required: ["x"] }],
+				$defs: { T: { type: "object", properties: { x: { type: "string" }, opt: { type: "string" } } } },
+			},
+			{ coerce: true },
+		);
+		expect(allOfSibling.parse({ x: null, opt: null })).toEqual({ ok: true, value: { x: "null" } });
+
+		const minPropsSibling = compile(
+			{
+				$ref: "#/$defs/T",
+				minProperties: 1,
+				$defs: { T: { type: "object", properties: { x: { type: "string" } } } },
+			},
+			{ coerce: true },
+		);
+		expect(minPropsSibling.parse({ x: null })).toEqual({ ok: true, value: { x: "null" } });
+
+		const depReqSibling = compile(
+			{
+				$ref: "#/$defs/T",
+				dependentRequired: { y: ["x"] },
+				$defs: { T: { type: "object", properties: { x: { type: "string" }, y: { type: "number" } } } },
+			},
+			{ coerce: true },
+		);
+		expect(depReqSibling.parse({ x: null, y: 1 })).toEqual({ ok: true, value: { x: "null", y: 1 } });
+	});
 });
