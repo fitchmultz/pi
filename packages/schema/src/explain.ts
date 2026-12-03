@@ -23,24 +23,29 @@ import type { SchemaObject, ValidationError } from "./types.ts";
 export class Explainer {
 	private readonly c: Compiler;
 	private readonly schema: unknown;
+	private readonly rootBase: string;
+	private allUnionBranches = false;
 	/**
 	 * The errors of `$ref` targets for object values, within one errors() call: a recursive union explains each branch
 	 * to pick the one to blame, and every branch would explain the same children again, exponentially in the depth.
 	 */
 	private memo: Map<object, Map<object, { path: string; errors: ValidationError[] }>> | undefined = undefined;
 
-	constructor(compiler: Compiler, schema: unknown) {
+	constructor(compiler: Compiler, schema: unknown, rootBase = compiler.r.rootBase) {
 		this.c = compiler;
 		this.schema = schema;
-		compiler.root();
+		this.rootBase = rootBase;
+		compiler.check(schema, rootBase);
 	}
 
 	/** The errors of `value`, at least one (`value` failed the check). */
-	errors(value: unknown): ValidationError[] {
+	errors(value: unknown, options?: { readonly allUnionBranches?: boolean }): ValidationError[] {
 		const out: ValidationError[] = [];
+		this.allUnionBranches = options?.allUnionBranches === true;
 		try {
-			this.walk(this.schema, this.c.r.rootBase, value, "", out);
+			this.walk(this.schema, this.rootBase, value, "", out);
 		} finally {
+			this.allUnionBranches = false;
 			this.memo = undefined;
 		}
 		if (out.length === 0) out.push({ path: "", keyword: "schema", message: "invalid" });
@@ -281,6 +286,10 @@ export class Explainer {
 		const keyword = exactlyOne ? "oneOf" : "anyOf";
 		if (matches > 1) {
 			out.push({ path, keyword, message: "matches more than one alternative" });
+			return;
+		}
+		if (this.allUnionBranches) {
+			for (const s of branches) this.walk(s, b, v, path, out);
 			return;
 		}
 		// A tagged union reports the branch its tag selects; otherwise the branch whose first error is deepest.

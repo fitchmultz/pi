@@ -20,9 +20,10 @@
 
 import { isObject } from "./checks.ts";
 import type { Compiler } from "./compiler.ts";
+import { Explainer } from "./explain.ts";
 import { isSchemaObject } from "./resolver.ts";
 import { sharedRegex } from "./shared.ts";
-import type { SchemaObject } from "./types.ts";
+import type { SchemaObject, ValidationError } from "./types.ts";
 
 interface PassState {
 	readonly entered: unknown[];
@@ -53,7 +54,6 @@ export class Coercer {
 	private readonly dropState = newPassState();
 	private readonly convertState = newPassState();
 	private readonly coerceState = newPassState();
-	private readonly reconcileState = newPassState();
 
 	constructor(compiler: Compiler, schema: unknown) {
 		this.c = compiler;
@@ -67,22 +67,17 @@ export class Coercer {
 			const withoutNulls = this.dropOptionalNulls(value, this.schema, base);
 			const result = this.coerceTypes(this.convert(this.schema, base, withoutNulls), this.schema, base);
 			if (withoutNulls === value || this.passes(this.schema, base, result) === true) return result;
-			const reconciled = this.restoreNeededNulls(this.schema, base, value, withoutNulls);
+			const reconciled = this.repairDroppedNulls(this.schema, base, value, withoutNulls, result);
 			if (reconciled !== withoutNulls) {
 				resetPassState(this.convertState);
 				resetPassState(this.coerceState);
-				const reconciledResult = this.coerceTypes(this.convert(this.schema, base, reconciled), this.schema, base);
-				if (this.passes(this.schema, base, reconciledResult) === true) return reconciledResult;
+				return this.coerceTypes(this.convert(this.schema, base, reconciled), this.schema, base);
 			}
-			resetPassState(this.convertState);
-			resetPassState(this.coerceState);
-			const unDropped = this.coerceTypes(this.convert(this.schema, base, value), this.schema, base);
-			return this.passes(this.schema, base, unDropped) === true ? unDropped : result;
+			return result;
 		} finally {
 			resetPassState(this.dropState);
 			resetPassState(this.convertState);
 			resetPassState(this.coerceState);
-			resetPassState(this.reconcileState);
 		}
 	}
 
@@ -200,190 +195,61 @@ export class Coercer {
 		}
 		if (typeof schema.$ref === "string") {
 			const dropped = this.dropRefNulls(value, schema.$ref, b);
-			if (dropped !== value && isObject(value) && isObject(dropped) && Array.isArray(schema.required)) {
-				let restored: Record<string, unknown> | undefined;
-				for (const key of schema.required) {
-					if (typeof key === "string" && Object.hasOwn(value, key) && !Object.hasOwn(dropped, key)) {
-						restored ??= { ...dropped };
-						restored[key] = value[key];
-					}
-				}
-				value = restored ?? dropped;
-			} else {
-				value = dropped;
+			if (dropped !== value) {
+				value = this.repairDroppedNulls(schema, b, value, dropped);
 			}
 		}
 		return value;
 	}
 
 	/**
-	 * Restores only dropped `null` keys that sibling, `$ref`-target, or ancestor constraints (`required`,
-	 * `dependentRequired`, `dependencies`, `dependentSchemas`, `minProperties`, `allOf`, `anyOf`/`oneOf`, `if`/`then`/
-	 * `else`) require on `cur`, skipping unchanged subtrees in O(1) via `orig === cur`.
+	 * Keeps `dropped` when `schema` accepts its converted value; otherwise uses `Explainer`'s own validation error paths
+	 * to iteratively restore only dropped `null` keys that `schema` rejects without, falling back to `orig` at this
+	 * node when a non-missing-key constraint (such as `if`/`else` branch switching or `uniqueItems`) only passes on `orig`.
 	 */
-	private restoreNeededNulls(node: unknown, base: string, orig: unknown, cur: unknown): unknown {
-		if (orig === cur || !isSchemaObject(node)) return cur;
-		const b = this.baseOf(node, base);
-		if (this.c.draft === "7" && typeof node.$ref === "string") {
-			return this.restoreRefNulls(node.$ref, b, orig, cur);
-		}
-		let next = cur;
-		if (Array.isArray(orig) && Array.isArray(next)) {
-			if (node.items !== undefined || Array.isArray(node.prefixItems)) {
-				next = mapItems(next, (item, i) => {
-					if (item === orig[i]) return item;
-					const itemSchema = itemSchemaAt(node, i);
-					return itemSchema === undefined ? item : this.restoreNeededNulls(itemSchema, b, orig[i], item);
-				});
-			}
-		} else if (isObject(orig) && isObject(next)) {
-			next = this.restoreObjectNulls(node, b, orig, next);
-		}
-		if (typeof node.$ref === "string") {
-			next = this.restoreRefNulls(node.$ref, b, orig, next);
-		}
-		if (Array.isArray(node.allOf)) {
-			for (const sub of node.allOf) next = this.restoreNeededNulls(sub, b, orig, next);
-		}
-		if (node.if !== undefined && (node.then !== undefined || node.else !== undefined)) {
-			resetPassState(this.convertState);
-			resetPassState(this.coerceState);
-			const condPassed = this.passes(node.if, b, this.coerceTypes(this.convert(node.if, b, next), node.if, b));
-			if (condPassed === true && node.then !== undefined) next = this.restoreNeededNulls(node.then, b, orig, next);
-			else if (condPassed === false && node.else !== undefined) {
-				next = this.restoreNeededNulls(node.else, b, orig, next);
-			}
-		}
-		if (Array.isArray(node.anyOf)) next = this.restoreUnionNulls(node, b, orig, next, node.anyOf);
-		if (Array.isArray(node.oneOf)) next = this.restoreUnionNulls(node, b, orig, next, node.oneOf);
-		return next;
-	}
-
-	private restoreRefNulls(ref: string, base: string, orig: unknown, cur: unknown): unknown {
-		const target = this.resolveRef(ref, base);
-		if (target === undefined || !isSchemaObject(target.node)) return cur;
-		const { node, base: targetBase } = target;
-		return this.reenter(this.reconcileState, node, cur, false, () =>
-			this.restoreNeededNulls(node, targetBase, orig, cur),
-		);
-	}
-
-	private restoreObjectNulls(
-		node: SchemaObject,
-		b: string,
-		orig: Record<string, unknown>,
-		cur: Record<string, unknown>,
-	): Record<string, unknown> {
-		let out: Record<string, unknown> | undefined;
-		const view = () => out ?? cur;
-		const set = (key: string, val: unknown) => {
-			const active = view();
-			if (Object.hasOwn(active, key) && Object.is(active[key], val)) return;
-			out ??= { ...cur };
-			out[key] = val;
-		};
-		const properties = isSchemaObject(node.properties) ? node.properties : {};
-		for (const [key, propSchema] of Object.entries(properties)) {
-			const active = view();
-			if (Object.hasOwn(active, key) && Object.hasOwn(orig, key) && active[key] !== orig[key]) {
-				set(key, this.restoreNeededNulls(propSchema, b, orig[key], active[key]));
-			}
-		}
-		const patterns = isSchemaObject(node.patternProperties)
-			? Object.entries(node.patternProperties).map(([pattern, item]) => [sharedRegex(pattern), item] as const)
-			: [];
-		const additional = isSchemaObject(node.additionalProperties) ? node.additionalProperties : undefined;
-		if (patterns.length > 0 || additional !== undefined) {
-			for (const key of Object.keys(view())) {
-				if (view()[key] === orig[key] || !Object.hasOwn(orig, key)) continue;
-				let matched = Object.hasOwn(properties, key);
-				for (const [pattern, item] of patterns) {
-					if (!pattern.test(key)) continue;
-					matched = true;
-					set(key, this.restoreNeededNulls(item, b, orig[key], view()[key]));
-				}
-				if (!matched && additional !== undefined) {
-					set(key, this.restoreNeededNulls(additional, b, orig[key], view()[key]));
-				}
-			}
-		}
-		if (Array.isArray(node.required)) {
-			for (const key of node.required) {
-				if (typeof key === "string" && !Object.hasOwn(view(), key) && Object.hasOwn(orig, key)) {
-					set(key, orig[key]);
-				}
-			}
-		}
-		if (this.c.draft !== "7" && isSchemaObject(node.dependentRequired)) {
-			for (const [key, deps] of Object.entries(node.dependentRequired)) {
-				if (!Object.hasOwn(view(), key) || !Array.isArray(deps)) continue;
-				for (const req of deps) {
-					if (typeof req === "string" && !Object.hasOwn(view(), req) && Object.hasOwn(orig, req)) {
-						set(req, orig[req]);
-					}
-				}
-			}
-		}
-		if (isSchemaObject(node.dependencies)) {
-			for (const [key, dep] of Object.entries(node.dependencies)) {
-				if (!Object.hasOwn(view(), key)) continue;
-				if (Array.isArray(dep)) {
-					for (const req of dep) {
-						if (typeof req === "string" && !Object.hasOwn(view(), req) && Object.hasOwn(orig, req)) {
-							set(req, orig[req]);
-						}
-					}
-				} else {
-					const next = this.restoreNeededNulls(dep, b, orig, view());
-					if (isObject(next) && next !== view()) out = next;
-				}
-			}
-		}
-		if (this.c.draft !== "7" && isSchemaObject(node.dependentSchemas)) {
-			for (const [key, depSchema] of Object.entries(node.dependentSchemas)) {
-				if (!Object.hasOwn(view(), key)) continue;
-				const next = this.restoreNeededNulls(depSchema, b, orig, view());
-				if (isObject(next) && next !== view()) out = next;
-			}
-		}
-		if (typeof node.minProperties === "number") {
-			let needed = node.minProperties - Object.keys(view()).length;
-			if (needed > 0) {
-				for (const key of Object.keys(orig)) {
-					if (Object.hasOwn(view(), key)) continue;
-					set(key, orig[key]);
-					if (--needed === 0) break;
-				}
-			}
-		}
-		return out ?? cur;
-	}
-
-	private restoreUnionNulls(
-		node: SchemaObject,
-		b: string,
+	private repairDroppedNulls(
+		schema: unknown,
+		base: string,
 		orig: unknown,
-		cur: unknown,
-		branches: readonly unknown[],
+		dropped: unknown,
+		preconverted?: unknown,
 	): unknown {
-		const acceptsNode = (v: unknown): boolean => {
+		if (orig === dropped || !isSchemaObject(schema)) return dropped;
+		const evaluate = (candidate: unknown): { ok: boolean; converted: unknown } => {
 			resetPassState(this.convertState);
 			resetPassState(this.coerceState);
-			return this.passes(node, b, this.coerceTypes(this.convert(node, b, v), node, b)) === true;
+			const converted = this.coerceTypes(this.convert(schema, base, candidate), schema, base);
+			return { ok: this.passes(schema, base, converted) === true, converted };
 		};
-		let checkedCur = false;
-		let firstCandidate: unknown;
-		for (const branch of branches) {
-			const candidate = this.restoreNeededNulls(branch, b, orig, cur);
-			if (candidate === cur) continue;
-			if (!checkedCur) {
-				checkedCur = true;
-				if (acceptsNode(cur)) return cur;
-			}
-			if (acceptsNode(candidate)) return candidate;
-			firstCandidate ??= candidate;
+		let cur = dropped;
+		let attempt =
+			preconverted !== undefined
+				? { ok: this.passes(schema, base, preconverted) === true, converted: preconverted }
+				: evaluate(cur);
+		if (attempt.ok) return cur;
+		let explainer: Explainer | undefined;
+		try {
+			explainer = new Explainer(this.c, schema, base);
+		} catch {
+			return evaluate(orig).ok ? orig : dropped;
 		}
-		return firstCandidate ?? cur;
+		for (let round = 0; round < 8; round++) {
+			let next = restoreMissingFromErrors(orig, cur, explainer.errors(attempt.converted));
+			if (next === cur) {
+				const branchErrors = explainer.errors(attempt.converted, { allUnionBranches: true });
+				for (const err of branchErrors) {
+					const single = restoreMissingFromErrors(orig, cur, [err]);
+					if (single === cur) continue;
+					next = single;
+					if (evaluate(single).ok) return single;
+				}
+			}
+			if (next === cur) break;
+			cur = next;
+			attempt = evaluate(cur);
+			if (attempt.ok) return cur;
+		}
+		return evaluate(orig).ok ? orig : dropped;
 	}
 
 	private dropRefNulls(value: unknown, ref: string, base: string): unknown {
@@ -901,4 +767,55 @@ function coercePrimitive(value: unknown, type: string): unknown {
 		default:
 			return value;
 	}
+}
+
+function parseJsonPointer(pointer: string): string[] {
+	if (pointer === "" || !pointer.startsWith("/")) return [];
+	return pointer
+		.slice(1)
+		.split("/")
+		.map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
+}
+
+function restoreAtPointer(orig: unknown, cur: unknown, segments: readonly string[], atObject: boolean): unknown {
+	if (segments.length === 0) {
+		if (atObject && isObject(orig) && isObject(cur) && orig !== cur) {
+			for (const key of Object.keys(orig)) {
+				if (!Object.hasOwn(cur, key)) return { ...cur, [key]: orig[key] };
+			}
+		}
+		return cur;
+	}
+	const [head, ...rest] = segments as [string, ...string[]];
+	if (rest.length === 0 && !atObject) {
+		if (isObject(orig) && isObject(cur) && Object.hasOwn(orig, head) && !Object.hasOwn(cur, head)) {
+			return { ...cur, [head]: orig[head] };
+		}
+		return cur;
+	}
+	if (isObject(orig) && isObject(cur) && Object.hasOwn(orig, head) && Object.hasOwn(cur, head)) {
+		const updated = restoreAtPointer(orig[head], cur[head], rest, atObject);
+		return updated === cur[head] ? cur : { ...cur, [head]: updated };
+	}
+	if (Array.isArray(orig) && Array.isArray(cur)) {
+		const idx = Number(head);
+		if (Number.isInteger(idx) && idx >= 0 && idx < orig.length && idx < cur.length) {
+			const updated = restoreAtPointer(orig[idx], cur[idx], rest, atObject);
+			if (updated !== cur[idx]) {
+				const copy = cur.slice();
+				copy[idx] = updated;
+				return copy;
+			}
+		}
+	}
+	return cur;
+}
+
+function restoreMissingFromErrors(orig: unknown, cur: unknown, errors: readonly ValidationError[]): unknown {
+	let next = cur;
+	for (const err of errors) {
+		const segments = parseJsonPointer(err.path);
+		next = restoreAtPointer(orig, next, segments, err.keyword === "minProperties");
+	}
+	return next;
 }

@@ -873,5 +873,96 @@ describe("member keywords across the passes", () => {
 		const t0 = performance.now();
 		expect(wideValidator.parse(wideInput)).toEqual({ ok: true, value: { z: "null" } });
 		expect(performance.now() - t0).toBeLessThan(100);
+
+		// Chained constraints inside $ref target + outer dropped null whose kept form fails validation
+		const chainedAllOfDepReq = compile(
+			{
+				type: "object",
+				properties: {
+					a: { $ref: "#/$defs/T" },
+					note: { type: "string", enum: ["ok"] },
+				},
+				$defs: {
+					T: {
+						type: "object",
+						properties: { x: { type: "string" }, y: { type: "string" }, opt: { type: "string" } },
+						allOf: [{ required: ["x"] }],
+						dependentRequired: { x: ["y"] },
+					},
+				},
+			},
+			{ coerce: true },
+		);
+		expect(chainedAllOfDepReq.parse({ a: { x: null, y: null, opt: null }, note: null })).toEqual({
+			ok: true,
+			value: { a: { x: "null", y: "null" } },
+		});
+
+		const chainedMinPropsDepSchema = compile(
+			{
+				type: "object",
+				properties: {
+					a: { $ref: "#/$defs/T" },
+					note: { type: "string", enum: ["ok"] },
+				},
+				$defs: {
+					T: {
+						type: "object",
+						properties: { x: { type: "string" }, y: { type: "string" } },
+						minProperties: 1,
+						dependentSchemas: { x: { required: ["y"] } },
+					},
+				},
+			},
+			{ coerce: true },
+		);
+		expect(chainedMinPropsDepSchema.parse({ a: { x: null, y: null }, note: null })).toEqual({
+			ok: true,
+			value: { a: { x: "null", y: "null" } },
+		});
+
+		// Dropped if-condition key and non-monotonic uniqueItems inside $ref with outer dropped null
+		const ifConditionRef = compile(
+			{
+				type: "object",
+				properties: {
+					a: { $ref: "#/$defs/T" },
+					note: { type: "string", enum: ["ok"] },
+				},
+				$defs: {
+					T: JSON.parse(
+						'{"type":"object","properties":{"cond":{"type":"string"},"x":{"type":"string"}},"if":{"required":["cond"]},"then":{"required":["x"]},"else":{"required":["z"]}}',
+					),
+				},
+			},
+			{ coerce: true },
+		);
+		expect(ifConditionRef.parse({ a: { cond: null, x: null }, note: null })).toEqual({
+			ok: true,
+			value: { a: { cond: "null", x: "null" } },
+		});
+
+		const uniqueItemsRef = compile(
+			{
+				type: "object",
+				properties: {
+					mode: { type: "string" },
+					tools: { $ref: "#/$defs/Tools" },
+				},
+				dependentRequired: { mode: ["fallback"] },
+				$defs: {
+					Tools: {
+						type: "array",
+						items: { type: "object", properties: { name: { type: "string" } } },
+						uniqueItems: true,
+					},
+				},
+			},
+			{ coerce: true },
+		);
+		expect(uniqueItemsRef.parse({ mode: null, tools: [{}, { name: null }] })).toEqual({
+			ok: true,
+			value: { tools: [{}, { name: "null" }] },
+		});
 	});
 });
