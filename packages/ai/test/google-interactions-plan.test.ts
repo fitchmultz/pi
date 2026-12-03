@@ -7,6 +7,7 @@ import { googleProvider } from "../src/providers/google.ts";
 import { GOOGLE_AI_PLAN_MODELS } from "../src/providers/google-ai-plan.models.ts";
 import { googleAiPlanProvider } from "../src/providers/google-ai-plan.ts";
 import type { Context, FetchFunction, Model } from "../src/types.ts";
+import { isRetryableAssistantError } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 const model = GOOGLE_AI_PLAN_MODELS["gemini-4-hydrogen"];
@@ -83,18 +84,64 @@ describe("Google AI Ultra plan streaming", () => {
 		expect(message.usage.cost).toMatchObject({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 });
 	});
 
-	it("fails a stream that closes before interaction.completed", async () => {
-		const fetch: FetchFunction = async () =>
-			sseResponse([
+	it.each([
+		{ name: "zero events", frames: [] },
+		{
+			name: "cutoff after interaction.created",
+			frames: [frame({ event_type: "interaction.created", interaction: { id: "i1", status: "in_progress" } })],
+		},
+		{
+			name: "status_update without interaction.completed",
+			frames: [
 				frame({ event_type: "step.start", index: 0, step: { type: "model_output" } }),
 				frame({ event_type: "step.delta", index: 0, delta: { type: "text", text: "Partial" } }),
 				frame({ event_type: "interaction.status_update", interaction_id: "i1", status: "completed" }),
-			]);
+			],
+		},
+	])("fails retryably when the stream closes before interaction.completed ($name)", async ({ frames }) => {
+		const fetch: FetchFunction = async () => sseResponse(frames);
 
 		const message = await stream(model, context, { headers, fetch, maxRetries: 0 }).result();
 
 		expect(message.stopReason).toBe("error");
-		expect(message.errorMessage).toContain("Google stream ended before interaction.completed");
+		expect(message.errorMessage).toBe("Google Interactions stream ended before a terminal response event");
+		expect(isRetryableAssistantError(message)).toBe(true);
+	});
+
+	it("extracts interaction.errors on failed interaction.completed and rejects requires_continuation", async () => {
+		const failedFetch: FetchFunction = async () =>
+			sseResponse([
+				frame({
+					event_type: "interaction.completed",
+					interaction: {
+						id: "i-fail",
+						status: "failed",
+						errors: [{ code: "deadline_exceeded", message: "Deadline expired before operation could complete." }],
+					},
+				}),
+			]);
+		const failed = await stream(model, context, { headers, fetch: failedFetch, maxRetries: 0 }).result();
+		expect(failed).toMatchObject({
+			stopReason: "error",
+			rawStopReason: "deadline_exceeded",
+			errorMessage: "Deadline expired before operation could complete.",
+		});
+		expect(isRetryableAssistantError(failed)).toBe(true);
+
+		const continuationFetch: FetchFunction = async () =>
+			sseResponse([
+				frame({
+					event_type: "interaction.completed",
+					interaction: { id: "i-cont", status: "requires_continuation" },
+				}),
+			]);
+		const continuation = await stream(model, context, { headers, fetch: continuationFetch, maxRetries: 0 }).result();
+		expect(continuation).toMatchObject({
+			stopReason: "error",
+			rawStopReason: "requires_continuation",
+			errorMessage: "Google Interactions stream ended with status: requires_continuation",
+		});
+		expect(isRetryableAssistantError(continuation)).toBe(false);
 	});
 
 	it("cancels the open body at completion without reading later events", async () => {

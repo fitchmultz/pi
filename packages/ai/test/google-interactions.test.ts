@@ -59,7 +59,9 @@ const toolResult = (id = "call-1"): ToolResultMessage => ({
 	],
 });
 
-type Lifecycle = Interactions.InteractionCompletedEvent["interaction"];
+type Lifecycle = Interactions.InteractionCompletedEvent["interaction"] & {
+	errors?: Interactions.Interaction["errors"];
+};
 type CreateBody = Omit<Interactions.InteractionCreateParams.CreateModelInteractionParams, "input" | "tools"> & {
 	input?: Interactions.Step[];
 	tools?: Interactions.Function[];
@@ -1788,6 +1790,110 @@ describe("Google Interactions response stream", () => {
 		expect(attempts).toBe(2);
 		expect(requests).toHaveLength(2);
 		expect(result).toMatchObject({ stopReason: "stop", responseId: "recovered" });
+	});
+
+	it.each([
+		{ name: "zero events", events: [] as Interactions.InteractionSSEEvent[] },
+		{
+			name: "cutoff after interaction.created",
+			events: [
+				{ event_type: "interaction.created", interaction: { id: "cut-1", status: "in_progress" } },
+			] as Interactions.InteractionSSEEvent[],
+		},
+		{
+			name: "cutoff after step delta without interaction.completed",
+			events: [
+				{ event_type: "interaction.created", interaction: { id: "cut-2", status: "in_progress" } },
+				begin(0, { type: "model_output" }),
+				delta(0, { type: "text", text: "Partial" }),
+			] as Interactions.InteractionSSEEvent[],
+		},
+	])("classifies premature HTTP 200 SSE EOF as a retryable terminal-event error ($name)", async ({ events }) => {
+		const { fetch } = stub(sse(...events));
+		const message = await send(fetch, [initial]).result();
+		expect(message.stopReason).toBe("error");
+		expect(message.rawStopReason).toBeUndefined();
+		expect(message.errorMessage).toBe("Google Interactions stream ended before a terminal response event");
+		expect(isRetryableAssistantError(message)).toBe(true);
+	});
+
+	it.each([
+		{
+			name: "retryable deadline_exceeded",
+			errors: [{ code: "deadline_exceeded", message: "Deadline expired before operation could complete." }],
+			expectedRawStopReason: "deadline_exceeded",
+			expectedMessage: "Deadline expired before operation could complete.",
+			expectedRetryable: true,
+		},
+		{
+			name: "retryable service_unavailable",
+			errors: [{ code: "service_unavailable", message: "The service is currently down." }],
+			expectedRawStopReason: "service_unavailable",
+			expectedMessage: "The service is currently down.",
+			expectedRetryable: true,
+		},
+		{
+			name: "retryable unavailable message",
+			errors: [{ code: "unavailable", message: "The service is temporarily unavailable." }],
+			expectedRawStopReason: "unavailable",
+			expectedMessage: "The service is temporarily unavailable.",
+			expectedRetryable: true,
+		},
+		{
+			name: "non-retryable invalid_argument",
+			errors: [{ code: "invalid_argument", message: "Invalid video format." }],
+			expectedRawStopReason: "invalid_argument",
+			expectedMessage: "Invalid video format.",
+			expectedRetryable: false,
+		},
+		{
+			name: "missing error code preserves status",
+			errors: [{ message: "Opaque failure without code." }],
+			expectedRawStopReason: "failed",
+			expectedMessage: "Opaque failure without code.",
+			expectedRetryable: false,
+		},
+		{
+			name: "absent errors preserves status and fallback message",
+			errors: undefined,
+			expectedRawStopReason: "failed",
+			expectedMessage: "Google Interactions stream ended with status: failed",
+			expectedRetryable: false,
+		},
+	])(
+		"extracts interaction.errors on failed interaction.completed ($name)",
+		async ({ errors, expectedRawStopReason, expectedMessage, expectedRetryable }) => {
+			const { fetch } = stub(sse(completed("failed-1", "failed", errors ? { errors } : undefined)));
+			const message = await send(fetch, [initial]).result();
+			expect(message).toMatchObject({
+				stopReason: "error",
+				rawStopReason: expectedRawStopReason,
+				errorMessage: expectedMessage,
+			});
+			expect(isRetryableAssistantError(message)).toBe(expectedRetryable);
+		},
+	);
+
+	it("extracts interaction.errors code and message on failed fetchDeferred", async () => {
+		const { fetch } = stub(
+			Response.json({
+				id: "job-failed",
+				model: model.id,
+				status: "failed",
+				errors: [{ code: "deadline_exceeded", message: "Deadline expired before operation could complete." }],
+			}),
+		);
+		const deferred = await fetchDeferred(
+			model,
+			{ id: "job-failed", provider: model.provider, api: model.api, modelId: model.id },
+			{ apiKey: "offline-key", fetch, maxRetries: 0 },
+		).result();
+		expect(deferred).toMatchObject({
+			stopReason: "error",
+			rawStopReason: "deadline_exceeded",
+			errorMessage: "Deadline expired before operation could complete.",
+		});
+		expect(isRetryableAssistantError(deferred)).toBe(true);
 	});
 });
 
