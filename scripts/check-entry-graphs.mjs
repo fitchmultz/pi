@@ -38,7 +38,7 @@ const WORKSPACE = {
 const BUDGETS = {
 	"packages/schema": {
 		// The format checks (vendored from TypeBox, about 40 KB) load only through ./formats.
-		".": { maxFiles: 10, forbid: ["schema/src/formats/"] },
+		".": { maxFiles: 11, forbid: ["schema/src/formats/"] },
 	},
 	"packages/tui": {
 		// Pure byte-level EXIF orientation reader shared by pi-tui and coding-agent's image-resize worker.
@@ -61,7 +61,7 @@ const BUDGETS = {
 			overrides: {
 				// Tool argument validation runs on pi-schema: its validator, coercion and format checks (the checks TypeBox's
 				// validator ran by default). TypeBox, an external package, was not counted before.
-				"./utils/validation": { maxFiles: 42, forbid: ["providers/", "api/", "packages/ai/src/index.ts"] },
+				"./utils/validation": { maxFiles: 43, forbid: ["providers/", "api/", "packages/ai/src/index.ts"] },
 				// Request retries stop on the provider-limit errors that assistant-turn retries stop on (retry.ts with its
 				// abort and sleep helpers), matched in the error text callers report (error-body.ts with its text helper),
 				// and report failed HTTP responses' headers (headers.ts).
@@ -90,7 +90,7 @@ const BUDGETS = {
 	},
 	"packages/durable": {
 		".": {
-			// Tool argument validation reaches pi-schema (validator, coercion and format checks; 39 files that replace
+			// Tool argument validation reaches pi-schema (validator, coercion and format checks; 40 files that replace
 			// TypeBox, which this walk did not count); provider-session creation reaches pi-ai's lean UUID utility; the
 			// memory and SQLite storages share scan order and cursor handling. Values from Chord's root (copyJson,
 			// replicatedState) reach its host runtime through the root barrel. Chord's context reaches pi-telemetry's root
@@ -114,8 +114,8 @@ const BUDGETS = {
 			],
 		},
 		// The file tools reach their environment helpers and the Harness definitions they need, not the Harness itself,
-		// and pi-schema's root for their schema builders (10 files; its format checks stay out).
-		"./tools": { maxFiles: 27, forbid: ["packages/durable/src/images/", "packages/schema/src/formats/"] },
+		// and pi-schema's root for their schema builders (11 files; its format checks stay out).
+		"./tools": { maxFiles: 28, forbid: ["packages/durable/src/images/", "packages/schema/src/formats/"] },
 		// pi-images' processor (6 files, 7 for the Workers entry): the shared policy and the header readers, never
 		// Photon's processor, whose 1.9 MB wasm a Workers bundle of `/images/pi-images/cloudflare` would otherwise carry.
 		"./images/pi-images": {
@@ -130,7 +130,7 @@ const BUDGETS = {
 		// user loads anyway); the processors stay behind `./images` and `./images/pi-images`.
 		// The fork's abort, sleep and message transforms above add three files to upstream's 100.
 		"./images/fit": {
-			maxFiles: 103,
+			maxFiles: 104,
 			forbid: [
 				"packages/durable/src/images/index.ts",
 				"packages/durable/src/images/node.ts",

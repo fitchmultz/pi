@@ -57,9 +57,17 @@ describe("errors", () => {
 	});
 
 	it("escapes ~ and / in paths as JSON Pointer does", () => {
-		const validator = compile({ type: "object", properties: { "a/b~c": { type: "string" } } });
-		expect(validator.errors({ "a/b~c": 1 })).toEqual([
+		const validator = compile({
+			$defs: { "space name~1": { type: "string" } },
+			type: "object",
+			properties: {
+				"a/b~c": { type: "string" },
+				"~1": { $ref: "#/$defs/space%20name~01" },
+			},
+		});
+		expect(validator.errors({ "a/b~c": 1, "~1": 2 })).toEqual([
 			{ path: "/a~1b~0c", keyword: "type", message: "expected string, got integer" },
+			{ path: "/~01", keyword: "type", message: "expected string, got integer" },
 		]);
 	});
 

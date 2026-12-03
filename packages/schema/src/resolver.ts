@@ -1,6 +1,7 @@
 // Reference resolution of one compile: schema resources, anchors and JSON Pointers over the root schema and the
 // registered documents. A Resolver lives only while a schema compiles (or while its errors are explained).
 
+import { parseJsonPointer } from "./pointer.ts";
 import type { CompileOptions, JsonSchema, SchemaObject } from "./types.ts";
 
 /** A schema and the base URI its references resolve against. */
@@ -161,8 +162,7 @@ export class Resolver {
 	private pointer(root: unknown, base: string, fragment: string): Resolved {
 		let node = root;
 		let b = base;
-		for (const raw of fragment.split("/").slice(1)) {
-			const key = raw.replace(/~1/g, "/").replace(/~0/g, "~");
+		for (const key of parseJsonPointer(fragment)) {
 			node =
 				typeof node === "object" && node !== null && Object.hasOwn(node, key)
 					? (node as SchemaObject)[key]

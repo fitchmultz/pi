@@ -21,6 +21,7 @@
 import { isObject } from "./checks.ts";
 import type { Compiler } from "./compiler.ts";
 import { Explainer } from "./explain.ts";
+import { formatJsonPointer, parseJsonPointer } from "./pointer.ts";
 import { isSchemaObject } from "./resolver.ts";
 import { sharedRegex } from "./shared.ts";
 import type { SchemaObject, ValidationError } from "./types.ts";
@@ -850,19 +851,6 @@ function coercePrimitive(value: unknown, type: string): unknown {
 	}
 }
 
-function parseJsonPointer(pointer: string): string[] {
-	if (pointer === "" || !pointer.startsWith("/")) return [];
-	return pointer
-		.slice(1)
-		.split("/")
-		.map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
-}
-
-function encodePointer(segments: readonly string[]): string {
-	if (segments.length === 0) return "";
-	return `/${segments.map((s) => s.replaceAll("~", "~0").replaceAll("/", "~1")).join("/")}`;
-}
-
 function restoreAtPointer(
 	orig: unknown,
 	cur: unknown,
@@ -875,7 +863,7 @@ function restoreAtPointer(
 		if (atObject && isObject(orig) && isObject(cur) && orig !== cur) {
 			for (const key of Object.keys(orig)) {
 				if (!Object.hasOwn(cur, key)) {
-					restoredPaths?.push(encodePointer([...prefix, key]));
+					restoredPaths?.push(formatJsonPointer([...prefix, key]));
 					return { ...cur, [key]: orig[key] };
 				}
 			}
@@ -885,7 +873,7 @@ function restoreAtPointer(
 	const [head, ...rest] = segments as [string, ...string[]];
 	if (rest.length === 0 && !atObject) {
 		if (isObject(orig) && isObject(cur) && Object.hasOwn(orig, head) && !Object.hasOwn(cur, head)) {
-			restoredPaths?.push(encodePointer([...prefix, head]));
+			restoredPaths?.push(formatJsonPointer([...prefix, head]));
 			return { ...cur, [head]: orig[head] };
 		}
 		return cur;
