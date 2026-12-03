@@ -813,8 +813,8 @@ export function getAgentDir(): string {
 }
 
 /** True unless `--agent-dir` or PI_CODING_AGENT_DIR moved the agent config directory away from ~/.pi/agent/ */
-export function usesDefaultAgentDir(): boolean {
-	return pathsEqual(getAgentDir(), getHomeAgentDir());
+export function usesDefaultAgentDir(agentDir: string = getAgentDir()): boolean {
+	return pathsEqual(expandTildePath(agentDir), getHomeAgentDir());
 }
 
 function getHomeAgentDir(): string {

@@ -305,13 +305,13 @@ export async function createAgentSessionWithDiagnostics(
 		};
 	}
 	// Only the native launch-bearing path has no caller callback between admission and ownership.
-	const savedManager = saved
-		? nativeRestore
-			? (cliRestore?.manager ?? openAdmittedWorkingSession(saved))
-			: openWorkingSession(saved)
-		: undefined;
 	const cwd = resolvePath(saved?.cwd ?? options.cwd ?? options.sessionManager?.getCwd() ?? process.cwd());
 	const agentDir = resolvePath(saved?.launch?.agentDir ?? explicitAgentDir ?? getDefaultAgentDir());
+	const savedManager = saved
+		? nativeRestore
+			? (cliRestore?.manager ?? openAdmittedWorkingSession(saved, agentDir))
+			: openWorkingSession(saved, agentDir)
+		: undefined;
 	if (saved && options.sessionManager && options.sessionManager.getSessionId() !== saved.header.id)
 		throw new Error("Working session and supplied SessionManager identity disagree");
 
@@ -332,7 +332,9 @@ export async function createAgentSessionWithDiagnostics(
 		settingsManager.restoreWorkingSession(saved.settings, saved.settingsLayers);
 	}
 	const sessionManager =
-		savedManager ?? options.sessionManager ?? SessionManager.create(cwd, getDefaultSessionDirPath(cwd, agentDir));
+		savedManager ??
+		options.sessionManager ??
+		SessionManager.create(cwd, getDefaultSessionDirPath(cwd, agentDir), { agentDir });
 
 	const reloadOptions = saved
 		? nativeResourceLoader

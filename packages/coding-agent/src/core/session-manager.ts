@@ -68,6 +68,7 @@ export interface SessionHeader {
 export interface NewSessionOptions {
 	id?: string;
 	parentSession?: string;
+	agentDir?: string;
 }
 
 export interface SessionEntryBase {
@@ -2217,6 +2218,7 @@ export class SessionManager {
 	private sessionDir: string;
 	private customSessionDir: string | undefined;
 	private cwd: string;
+	private agentDir: string;
 	private persist: boolean;
 	private journal: JournalState = { status: "deferred" };
 	private fileEntries: FileEntry[] = [];
@@ -2240,7 +2242,8 @@ export class SessionManager {
 		preloadedFileEntries?: FileEntry[],
 	) {
 		this.cwd = resolvePath(cwd);
-		const defaultSessionDir = getDefaultSessionDirPath(this.cwd);
+		this.agentDir = resolvePath(newSessionOptions?.agentDir ?? getDefaultAgentDir());
+		const defaultSessionDir = getDefaultSessionDirPath(this.cwd, this.agentDir);
 		// The cwd's own default directory counts as default storage, as in list() and continueRecent().
 		this.customSessionDir =
 			customSessionDir && !pathsEqual(customSessionDir, defaultSessionDir)
@@ -2400,6 +2403,10 @@ export class SessionManager {
 
 	getCwd(): string {
 		return this.cwd;
+	}
+
+	getAgentDir(): string {
+		return this.agentDir;
 	}
 
 	/** Directory where /new, /fork and /clone create session files: the custom directory or the cwd's default. */
@@ -3165,13 +3172,14 @@ export class SessionManager {
 		sessionFile: string | undefined,
 		entries: FileEntry[],
 		leafId: string | null,
+		agentDir?: string,
 	): SessionManager {
 		const manager = new SessionManager(
 			cwd,
 			customSessionDir,
 			undefined,
 			sessionFile !== undefined,
-			undefined,
+			agentDir !== undefined ? { agentDir } : undefined,
 			entries,
 		);
 		manager.sessionFile = sessionFile;
@@ -3209,7 +3217,12 @@ export class SessionManager {
 	 *   session's cwd (~/.pi/agent/sessions/<encoded-cwd>/), wherever the file itself is.
 	 * @param cwdOverride Optional cwd override instead of the session header cwd.
 	 */
-	static open(path: string, sessionDir?: string, cwdOverride?: string): SessionManager {
+	static open(
+		path: string,
+		sessionDir?: string,
+		cwdOverride?: string,
+		options?: { agentDir?: string },
+	): SessionManager {
 		const resolvedPath = resolvePath(path);
 		let header: SessionHeader | null = null;
 		let preloadedFileEntries: FileEntry[] | undefined;
@@ -3226,7 +3239,14 @@ export class SessionManager {
 			}
 		}
 		const cwd = cwdOverride ?? (header ? getSessionHeaderCwd(header) : undefined) ?? process.cwd();
-		return new SessionManager(cwd, sessionDir, resolvedPath, true, undefined, preloadedFileEntries);
+		return new SessionManager(
+			cwd,
+			sessionDir,
+			resolvedPath,
+			true,
+			options?.agentDir !== undefined ? { agentDir: options.agentDir } : undefined,
+			preloadedFileEntries,
+		);
 	}
 
 	/**
@@ -3234,14 +3254,16 @@ export class SessionManager {
 	 * @param cwd Working directory
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
 	 */
-	static continueRecent(cwd: string, sessionDir?: string): SessionManager {
-		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDirPath(cwd);
-		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
+	static continueRecent(cwd: string, sessionDir?: string, options?: { agentDir?: string }): SessionManager {
+		const defaultDir = getDefaultSessionDirPath(cwd, options?.agentDir);
+		const dir = sessionDir ? normalizePath(sessionDir) : defaultDir;
+		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, defaultDir);
 		const mostRecent = findMostRecentSession(dir, filterCwd ? cwd : undefined);
+		const managerOptions = options?.agentDir !== undefined ? { agentDir: options.agentDir } : undefined;
 		if (mostRecent) {
-			return new SessionManager(cwd, sessionDir, mostRecent, true);
+			return new SessionManager(cwd, sessionDir, mostRecent, true, managerOptions);
 		}
-		return new SessionManager(cwd, sessionDir, undefined, true);
+		return new SessionManager(cwd, sessionDir, undefined, true, managerOptions);
 	}
 
 	/** Create an in-memory session (no file persistence), optionally from entries held outside the filesystem. */
@@ -3278,7 +3300,9 @@ export class SessionManager {
 		}
 		migrateToCurrentVersion(sourceEntries);
 
-		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDirPath(resolvedTargetCwd);
+		const dir = sessionDir
+			? normalizePath(sessionDir)
+			: getDefaultSessionDirPath(resolvedTargetCwd, options?.agentDir);
 		if (!existsSync(dir)) {
 			mkdirSync(dir, { recursive: true });
 		}
@@ -3331,7 +3355,14 @@ export class SessionManager {
 			closeSync(fd);
 		}
 
-		return new SessionManager(resolvedTargetCwd, sessionDir, newSessionFile, true, undefined, forkEntries);
+		return new SessionManager(
+			resolvedTargetCwd,
+			sessionDir,
+			newSessionFile,
+			true,
+			options?.agentDir !== undefined ? { agentDir: options.agentDir } : undefined,
+			forkEntries,
+		);
 	}
 
 	/**
@@ -3340,9 +3371,10 @@ export class SessionManager {
 	 * @param id Exact session ID
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
 	 */
-	static findById(cwd: string, id: string, sessionDir?: string): string | undefined {
-		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDirPath(cwd);
-		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
+	static findById(cwd: string, id: string, sessionDir?: string, options?: { agentDir?: string }): string | undefined {
+		const defaultDir = getDefaultSessionDirPath(cwd, options?.agentDir);
+		const dir = sessionDir ? normalizePath(sessionDir) : defaultDir;
+		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, defaultDir);
 		const resolvedCwd = resolvePath(cwd);
 
 		try {

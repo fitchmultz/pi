@@ -535,8 +535,9 @@ function getResumeArgs(sessionManager: SessionManager): string[] | undefined {
 	if (!sessionFile || !fs.existsSync(sessionFile)) return undefined;
 
 	const args = [APP_NAME];
-	if (!usesDefaultAgentDir()) {
-		args.push("--agent-dir", resolvePath(getAgentDir()));
+	const effectiveAgentDir = sessionManager.getAgentDir?.() ?? getAgentDir();
+	if (!usesDefaultAgentDir(effectiveAgentDir)) {
+		args.push("--agent-dir", resolvePath(effectiveAgentDir));
 	}
 	const customSessionDir = sessionManager.getCustomSessionDir();
 	if (customSessionDir) {

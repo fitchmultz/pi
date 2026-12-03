@@ -7,9 +7,12 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { RESTART_HANDOFF_ENV } from "../../src/cli/restart-protocol.ts";
 import { ENV_AGENT_DIR } from "../../src/config.ts";
+import { createAgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
+import { createAgentSessionFromServices, createAgentSessionServices } from "../../src/core/agent-session-services.ts";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { createAgentSession } from "../../src/core/sdk.ts";
-import { SessionManager } from "../../src/core/session-manager.ts";
+import { getDefaultSessionDirPath, SessionManager } from "../../src/core/session-manager.ts";
+import { openWorkingSession } from "../../src/core/working-session.ts";
 import { RpcClient } from "../../src/modes/rpc/rpc-client.ts";
 import { createHarness } from "./harness.ts";
 
@@ -559,4 +562,141 @@ export default async function() {
 		},
 		15000,
 	);
+
+	it("preserves custom agentDir default session routing across SDK createAgentSession and CLI --working-session restore without ENV_AGENT_DIR", async () => {
+		const h = await createHarness();
+		try {
+			const customAgentDir = join(h.tempDir, "custom-agent");
+			const ambientAgentDir = join(h.tempDir, "ambient-agent");
+			const projectA = join(h.tempDir, "project-a");
+			const projectB = join(h.tempDir, "project-b");
+			mkdirSync(join(customAgentDir, "extensions"), { recursive: true });
+			mkdirSync(ambientAgentDir, { recursive: true });
+			mkdirSync(projectA, { recursive: true });
+			mkdirSync(projectB, { recursive: true });
+
+			const probeOutput = join(h.tempDir, "cli-probe.json");
+			writeFileSync(
+				join(customAgentDir, "extensions", "probe.ts"),
+				`import { writeFileSync } from "node:fs";
+export default function(pi) {
+	pi.on("session_start", (_event, ctx) => {
+		writeFileSync(${JSON.stringify(probeOutput)}, JSON.stringify({
+			envAgentDir: process.env.PI_CODING_AGENT_DIR,
+			sessionDir: ctx.sessionManager.getSessionDir(),
+			customSessionDir: ctx.sessionManager.getCustomSessionDir() ?? null,
+			usesDefaultSessionDir: ctx.sessionManager.usesDefaultSessionDir(),
+		}));
+	});
+}
+`,
+			);
+			writeFileSync(join(customAgentDir, "settings.json"), JSON.stringify({ defaultProjectTrust: "always" }));
+
+			const savedEnvAgentDir = process.env[ENV_AGENT_DIR];
+			process.env[ENV_AGENT_DIR] = ambientAgentDir;
+			try {
+				// Path B: SDK createAgentSession({ cwd, agentDir }) with ambient ENV_AGENT_DIR pointing elsewhere.
+				const sessionInB = SessionManager.create(projectB, undefined, { agentDir: customAgentDir });
+				sessionInB.appendMessage({ role: "user", content: "project b message", timestamp: 1 });
+				const sessionBPath = sessionInB.getSessionFile()!;
+
+				const runtime = await createAgentSessionRuntime(
+					async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
+						const services = await createAgentSessionServices({
+							cwd,
+							agentDir,
+							modelRuntime: h.session.modelRuntime,
+						});
+						return {
+							...(await createAgentSessionFromServices({
+								services,
+								sessionManager,
+								sessionStartEvent,
+								model: h.getModel(),
+							})),
+							services,
+							diagnostics: services.diagnostics,
+						};
+					},
+					{
+						cwd: projectA,
+						agentDir: customAgentDir,
+						sessionManager: (
+							await createAgentSession({
+								cwd: projectA,
+								agentDir: customAgentDir,
+								modelRuntime: h.session.modelRuntime,
+								model: h.getModel(),
+							})
+						).session.sessionManager,
+					},
+				);
+				try {
+					expect(runtime.session.sessionManager.getSessionDir()).toBe(
+						getDefaultSessionDirPath(projectA, customAgentDir),
+					);
+					expect(runtime.session.sessionManager.usesDefaultSessionDir()).toBe(true);
+					expect(runtime.session.sessionManager.getCustomSessionDir()).toBeUndefined();
+
+					const hold = await runtime.session.acquireWorkingSession();
+					hold.state.model = { provider: "anthropic", id: "claude-haiku-5-5" };
+					hold.state.launch!.offline = true;
+					const statePath = join(h.tempDir, "working-session.json");
+					writeFileSync(statePath, JSON.stringify(hold.state));
+					await hold.release();
+					expect(hold.state.usesDefaultSessionDir).toBe(true);
+
+					// Switching cwd via switchSession + newSession must follow projectB under customAgentDir,
+					// neither pinned to projectA nor redirected to ambientAgentDir.
+					await runtime.switchSession(sessionBPath);
+					await runtime.newSession();
+					expect(runtime.session.sessionManager.getSessionDir()).toBe(
+						getDefaultSessionDirPath(projectB, customAgentDir),
+					);
+					expect(runtime.session.sessionManager.usesDefaultSessionDir()).toBe(true);
+
+					// Path A (SDK): openWorkingSession without ENV_AGENT_DIR honors saved.launch.agentDir.
+					delete process.env[ENV_AGENT_DIR];
+					const restoredSdk = openWorkingSession(hold.state);
+					expect(restoredSdk.getSessionDir()).toBe(getDefaultSessionDirPath(projectA, customAgentDir));
+					expect(restoredSdk.usesDefaultSessionDir()).toBe(true);
+
+					// Path A (CLI): pi --working-session <path> without --agent-dir or ENV_AGENT_DIR.
+					const env: NodeJS.ProcessEnv = {
+						...process.env,
+						HOME: join(h.tempDir, "fake-home"),
+						PI_OFFLINE: "1",
+					};
+					delete env[ENV_AGENT_DIR];
+					const rpcChild = spawn(
+						process.execPath,
+						["--import", resolverUrl, cliPath, "--working-session", statePath, "--mode", "rpc"],
+						{ cwd: projectA, env, stdio: ["pipe", "pipe", "pipe"] },
+					);
+					let rpcStderr = "";
+					rpcChild.stderr.on("data", (chunk) => {
+						rpcStderr += chunk.toString();
+					});
+					rpcChild.stdin.end();
+					const rpcCode = await new Promise<number | null>((done) => rpcChild.on("close", done));
+					expect(rpcCode, rpcStderr).toBe(0);
+					const probed = JSON.parse(readFileSync(probeOutput, "utf8"));
+					expect(probed).toEqual({
+						envAgentDir: resolve(customAgentDir),
+						sessionDir: getDefaultSessionDirPath(projectA, customAgentDir),
+						customSessionDir: null,
+						usesDefaultSessionDir: true,
+					});
+				} finally {
+					await runtime.dispose();
+				}
+			} finally {
+				if (savedEnvAgentDir === undefined) delete process.env[ENV_AGENT_DIR];
+				else process.env[ENV_AGENT_DIR] = savedEnvAgentDir;
+			}
+		} finally {
+			h.cleanup();
+		}
+	}, 20000);
 });

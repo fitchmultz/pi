@@ -283,6 +283,7 @@ export class AgentSessionRuntime {
 			sessionPath,
 			this.session.sessionManager.getCustomSessionDir(),
 			options?.cwdOverride,
+			{ agentDir: this.services.agentDir },
 		);
 		assertSessionCwdExists(sessionManager, this.cwd);
 		await this.teardownCurrent("resume", sessionManager.getSessionFile());
@@ -320,8 +321,8 @@ export class AgentSessionRuntime {
 		const previousSessionFile = this.session.sessionFile;
 		const sessionDir = this.session.sessionManager.getCustomSessionDir();
 		const sessionManager = this.session.sessionManager.isPersisted()
-			? SessionManager.create(this.cwd, sessionDir)
-			: SessionManager.inMemory(this.cwd);
+			? SessionManager.create(this.cwd, sessionDir, { agentDir: this.services.agentDir })
+			: SessionManager.inMemory(this.cwd, { agentDir: this.services.agentDir });
 		if (options?.parentSession) {
 			sessionManager.newSession({ parentSession: options.parentSession });
 		}
@@ -385,7 +386,7 @@ export class AgentSessionRuntime {
 			}
 			const sessionDir = this.session.sessionManager.getCustomSessionDir();
 			if (!targetLeafId) {
-				const sessionManager = SessionManager.create(this.cwd, sessionDir);
+				const sessionManager = SessionManager.create(this.cwd, sessionDir, { agentDir: this.services.agentDir });
 				sessionManager.newSession({ parentSession: currentSessionFile });
 				await this.teardownCurrent("fork", sessionManager.getSessionFile());
 				this.apply(
@@ -404,7 +405,9 @@ export class AgentSessionRuntime {
 				throw new Error("This session has not been saved yet. Send a message before cloning or forking it.");
 			}
 			// Keep the cwd the session runs in; it differs from the header's after "continue in current cwd".
-			const sessionManager = SessionManager.open(currentSessionFile, sessionDir, this.cwd);
+			const sessionManager = SessionManager.open(currentSessionFile, sessionDir, this.cwd, {
+				agentDir: this.services.agentDir,
+			});
 			const forkedSessionPath = sessionManager.createBranchedSession(targetLeafId);
 			if (!forkedSessionPath) {
 				throw new Error("Failed to create forked session");
@@ -503,6 +506,7 @@ export class AgentSessionRuntime {
 			destinationPath,
 			this.session.sessionManager.getCustomSessionDir(),
 			cwdOverride,
+			{ agentDir: this.services.agentDir },
 		);
 		try {
 			assertSessionCwdExists(sessionManager, this.cwd);
