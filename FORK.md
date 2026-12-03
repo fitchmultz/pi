@@ -616,8 +616,10 @@ can detect JavaScript-only runtimes. Restart workers from older releases to gain
 Missing or failed process-inspection tools skip cleanup with a warning, not a failed update.
 A direct launch of an old release during pruning is not coordinated with the process snapshot.
 
-After activation, immediately restart running workers and verify their actual runtime, not only
-the selector. Launcher changes require a full CLI relaunch; worker restart leaves the launcher
+After `pi update --fork`, the shared `restartWhenStale: true` setting automatically restarts idle,
+unpinned Fitch Pi sessions managed by the launcher. Rollout agents must not kill or manually restart busy sessions.
+Sessions pinned with `--runtime <dir>` cut over on their next launch or an explicit `--runtime`
+restart. Launcher changes require a full CLI relaunch; worker restart leaves the launcher
 loaded. Preserve the previous immutable release until the new runtime is verified. Restart accepts
 only complete current native state, with no journal-only or pre-v1 handoff fallback.
 

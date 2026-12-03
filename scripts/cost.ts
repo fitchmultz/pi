@@ -1,183 +1,345 @@
 #!/usr/bin/env node
 
-import * as fs from "fs";
-import * as path from "path";
+import { globSync, statSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import type { Usage } from "../packages/ai/src/types.ts";
+import { getSessionsDir } from "../packages/coding-agent/src/config.ts";
+import { pathsEqual, resolvePath } from "../packages/coding-agent/src/utils/paths.ts";
 
-// Parse args
-const args = process.argv.slice(2);
-let directory: string | undefined;
-let days: number | undefined;
+const tokenFields = ["input", "output", "cacheRead", "cacheWrite"] as const;
+const costFields = [...tokenFields, "total"] as const;
+const legacyChildJournal = /^--[^/]*--\/[^/]+\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/run-\d+\//;
+type TokenCounts = Pick<Usage, (typeof tokenFields)[number]>;
+type Cost = Pick<Usage["cost"], (typeof costFields)[number]>;
 
-for (let i = 0; i < args.length; i++) {
-	if (args[i] === "--dir" || args[i] === "-d") {
-		directory = args[++i];
-	} else if (args[i] === "--days" || args[i] === "-n") {
-		days = parseInt(args[++i], 10);
-	} else if (args[i] === "--help" || args[i] === "-h") {
-		console.log(`Usage: cost.ts -d <path> -n <days>
-  -d, --dir <path>   Directory path (required)
-  -n, --days <num>   Number of days to track (required)
+interface Totals {
+	requests: number;
+	tokens: TokenCounts;
+	cost: Cost;
+	timedRequests: number;
+	timedOutputTokens: number;
+	durationMs: number;
+}
+
+interface Group {
+	total: Totals;
+	providers: Map<string, { total: Totals; models: Map<string, Totals> }>;
+}
+
+const notes = {
+	cost: "Recorded API-equivalent model cost in USD (catalog estimates or provider-reported API totals), not subscription billing.",
+	requests: "One request per recorded usage entry; an entry can summarize multiple calls.",
+	responseRate:
+		"End-to-end output tok/s uses only entries with a recorded response duration. It includes time to first token and is not decode-only throughput.",
+};
+
+async function main() {
+	const { values } = parseArgs({
+		options: {
+			dir: { type: "string", short: "d" },
+			days: { type: "string", short: "n", default: "7" },
+			"no-subagents": { type: "boolean" },
+			"by-model": { type: "boolean" },
+			json: { type: "boolean" },
+			help: { type: "boolean", short: "h" },
+		},
+	});
+	if (values.help) {
+		console.log(`Usage: cost.ts [options]
+  -d, --dir <path>   Only journals for this working directory (default: all)
+  -n, --days <num>   Since local midnight this many days ago (default: 7; group by UTC date)
+      --no-subagents Exclude current and legacy child-run journals
+      --by-model     Show provider/model rows instead of provider rows in text
+      --json         Output JSON with daily, provider, and model totals
   -h, --help         Show this help`);
-		process.exit(0);
+		return;
+	}
+
+	const days = Number(values.days);
+	const cutoff = new Date();
+	cutoff.setDate(cutoff.getDate() - days);
+	cutoff.setHours(0, 0, 0, 0);
+	if (!Number.isInteger(days) || days < 1 || !Number.isFinite(cutoff.getTime())) {
+		throw new Error("--days must be a positive integer in the supported date range");
+	}
+
+	const cwd = values.dir === undefined ? null : resolvePath(values.dir);
+	const sessionsDir = resolvePath(getSessionsDir());
+	const includeSubagents = !values["no-subagents"];
+	const cutoffMs = cutoff.getTime();
+	const files = globSync("**/*.jsonl", {
+		cwd: sessionsDir,
+		exclude: includeSubagents ? undefined : ["agent-runs", "subagent-runs"],
+	})
+		// pi-subagents 0.49 stored child runs beside the parent journal, in <parent-stem>/<run-id>/run-N.
+		.filter((path) => includeSubagents || !legacyChildJournal.test(path))
+		.map((path) => join(sessionsDir, path));
+	const scope = cwd === null ? undefined : createScope(cwd, files, cutoffMs);
+	const all = createGroup();
+	const byDay = new Map<string, Group>();
+	const seen = new Set<string>();
+	for (const path of files) {
+		const stat = statSync(path, { throwIfNoEntry: false });
+		if (!stat?.isFile() || stat.mtimeMs < cutoffMs) continue;
+		for await (const record of journalUsage(path, cutoffMs, scope)) {
+			// /fork, /clone, and fork-context child runs preserve IDs and timestamps of copied entries.
+			// IDs are journal-local, so include the timestamp and entry type in the key.
+			if (record.key !== undefined) {
+				if (seen.has(record.key)) continue;
+				seen.add(record.key);
+			}
+			collect(all, record);
+			collect(getOrCreate(byDay, record.day, createGroup), record);
+		}
+	}
+
+	const report = {
+		cwd,
+		cutoff: cutoff.toISOString(),
+		includeSubagents,
+		...summarizeGroup(all),
+		days: [...byDay]
+			.sort(([a], [b]) => a.localeCompare(b))
+			.map(([day, group]) => ({ day, ...summarizeGroup(group) })),
+		notes,
+	};
+	if (values.json) console.log(JSON.stringify(report, null, 2));
+	else printReport(report, values["by-model"] ?? false);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function hasNumbers<K extends string>(value: unknown, fields: readonly K[]): value is Record<K, number> {
+	return isRecord(value) && fields.every((field) => typeof value[field] === "number" && Number.isFinite(value[field]));
+}
+
+function parseLine(line: string): unknown {
+	try {
+		return JSON.parse(line);
+	} catch {
+		// A journal can end with a partial line while Pi is writing to it.
+		return undefined;
 	}
 }
 
-if (!directory || !days) {
-	console.error("Error: both --dir and --days are required");
-	console.error("Run with --help for usage");
-	process.exit(1);
-}
+function readUsage(entry: unknown, cutoffMs: number) {
+	if (!isRecord(entry) || typeof entry.timestamp !== "string") return;
+	const time = Date.parse(entry.timestamp);
+	if (!Number.isFinite(time) || time < cutoffMs) return;
 
-// Encode directory path to session folder name
-function encodeSessionDir(dir: string): string {
-	// Remove leading slash, replace remaining slashes with dashes
-	const normalized = dir.startsWith("/") ? dir.slice(1) : dir;
-	return "--" + normalized.replace(/\//g, "-") + "--";
-}
+	const source = entry.type === "message" ? entry.message : entry;
+	if (!isRecord(source)) return;
+	const assistant = entry.type === "message" && source.role === "assistant";
+	const attributed = assistant || entry.type === "usage";
+	if (
+		!attributed &&
+		entry.type !== "compaction" &&
+		entry.type !== "branch_summary" &&
+		!(entry.type === "message" && source.role === "toolResult")
+	)
+		return;
+	const { provider, model, responseModel, usage } = source;
+	const durationMs = attributed ? source.durationMs : undefined; // Tool execution time is not model response time.
+	if (!isRecord(usage)) return;
+	const { cost } = usage;
+	if (!hasNumbers(usage, tokenFields) || !hasNumbers(cost, costFields)) return;
 
-const sessionsBase = path.join(process.env.HOME!, ".pi/agent/sessions");
-const encodedDir = encodeSessionDir(directory);
-const sessionsDir = path.join(sessionsBase, encodedDir);
-
-if (!fs.existsSync(sessionsDir)) {
-	console.error(`Sessions directory not found: ${sessionsDir}`);
-	process.exit(1);
-}
-
-// Get cutoff date
-const cutoff = new Date();
-cutoff.setDate(cutoff.getDate() - days);
-cutoff.setHours(0, 0, 0, 0);
-
-interface DayCost {
-	total: number;
-	input: number;
-	output: number;
-	cacheRead: number;
-	cacheWrite: number;
-	requests: number;
-}
-
-interface Stats {
-	[day: string]: {
-		[provider: string]: DayCost;
+	return {
+		key: typeof entry.id === "string" ? `${entry.type}:${entry.timestamp}:${entry.id}` : undefined,
+		time,
+		day: new Date(time).toISOString().slice(0, 10),
+		provider: attributed && typeof provider === "string" && provider ? provider : "Tools/summaries",
+		model:
+			assistant && typeof responseModel === "string"
+				? responseModel
+				: attributed && typeof model === "string"
+					? model
+					: "",
+		usage,
+		cost,
+		durationMs:
+			typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs > 0 ? durationMs : undefined,
 	};
 }
 
-const stats: Stats = {};
+type UsageRecord = NonNullable<ReturnType<typeof readUsage>>;
 
-// Process session files
-const files = fs.readdirSync(sessionsDir).filter((f) => f.endsWith(".jsonl"));
-
-for (const file of files) {
-	// Extract timestamp from filename: <timestamp>_<uuid>.jsonl
-	// Format: 2025-12-17T08-25-07-381Z (dashes instead of colons)
-	const timestamp = file.split("_")[0];
-	// Convert back to valid ISO: replace T08-25-07-381Z with T08:25:07.381Z
-	const isoTimestamp = timestamp.replace(/T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/, "T$1:$2:$3.$4Z");
-	const fileDate = new Date(isoTimestamp);
-
-	if (fileDate < cutoff) continue;
-
-	const filepath = path.join(sessionsDir, file);
-	const content = fs.readFileSync(filepath, "utf8");
-	const lines = content.trim().split("\n");
-
-	for (const line of lines) {
-		if (!line) continue;
-
-		try {
-			const entry = JSON.parse(line);
-
-			if (entry.type !== "message") continue;
-			if (entry.message?.role !== "assistant") continue;
-			if (!entry.message?.usage?.cost) continue;
-
-			const { provider, usage } = entry.message;
-			const { cost } = usage;
-			const entryDate = new Date(entry.timestamp);
-			const day = entryDate.toISOString().split("T")[0];
-
-			if (!stats[day]) stats[day] = {};
-			if (!stats[day][provider]) {
-				stats[day][provider] = {
-					total: 0,
-					input: 0,
-					output: 0,
-					cacheRead: 0,
-					cacheWrite: 0,
-					requests: 0,
-				};
+function createScope(cwd: string, files: string[], cutoffMs: number) {
+	const scanned = new Set(files);
+	const parentKeys = new Map<string, Set<string>>();
+	return {
+		cwd,
+		async getParentKeys(parentSession: string) {
+			const path = resolvePath(parentSession);
+			// Only consult journals in the requested scan, not arbitrary paths embedded in a journal.
+			if (!scanned.has(path)) return;
+			let keys = parentKeys.get(path);
+			if (!keys) {
+				keys = new Set<string>();
+				for await (const record of journalUsage(path, cutoffMs)) {
+					if (record.key !== undefined) keys.add(record.key);
+				}
+				parentKeys.set(path, keys);
 			}
+			return keys;
+		},
+	};
+}
 
-			stats[day][provider].total += cost.total || 0;
-			stats[day][provider].input += cost.input || 0;
-			stats[day][provider].output += cost.output || 0;
-			stats[day][provider].cacheRead += cost.cacheRead || 0;
-			stats[day][provider].cacheWrite += cost.cacheWrite || 0;
-			stats[day][provider].requests += 1;
-		} catch {
-			// Skip malformed lines
+async function* journalUsage(
+	path: string,
+	cutoffMs: number,
+	scope?: ReturnType<typeof createScope>,
+): AsyncGenerator<UsageRecord> {
+	const file = await open(path);
+	try {
+		let header = true;
+		let inherited: Set<string> | undefined;
+		let forkTime: number | undefined;
+		for await (const line of file.readLines()) {
+			const entry = parseLine(line);
+			if (header) {
+				if (!isRecord(entry) || entry.type !== "session") return;
+				if (scope) {
+					if (typeof entry.cwd !== "string" || !pathsEqual(entry.cwd, scope.cwd)) return;
+					if (typeof entry.parentSession === "string") {
+						inherited = await scope.getParentKeys(entry.parentSession);
+						if (!inherited && typeof entry.timestamp === "string") forkTime = Date.parse(entry.timestamp);
+					}
+				}
+				header = false;
+				continue;
+			}
+			const usage = readUsage(entry, cutoffMs);
+			if (!usage || (usage.key !== undefined && inherited?.has(usage.key))) continue;
+			// Without the source journal, entries known to predate the fork cannot be attributed to this cwd.
+			if (forkTime !== undefined && usage.time < forkTime) continue;
+			yield usage;
+		}
+	} finally {
+		await file.close();
+	}
+}
+
+function createTotals(): Totals {
+	return {
+		requests: 0,
+		tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		timedRequests: 0,
+		timedOutputTokens: 0,
+		durationMs: 0,
+	};
+}
+
+function createGroup(): Group {
+	return { total: createTotals(), providers: new Map() };
+}
+
+function getOrCreate<T>(map: Map<string, T>, key: string, create: () => T): T {
+	let entry = map.get(key);
+	if (entry === undefined) {
+		entry = create();
+		map.set(key, entry);
+	}
+	return entry;
+}
+
+function collect(group: Group, record: UsageRecord) {
+	const provider = getOrCreate(group.providers, record.provider, () => ({ total: createTotals(), models: new Map() }));
+	const model = getOrCreate(provider.models, record.model, createTotals);
+	for (const totals of [group.total, provider.total, model]) {
+		totals.requests++;
+		for (const field of tokenFields) totals.tokens[field] += record.usage[field];
+		for (const field of costFields) totals.cost[field] += record.cost[field];
+		if (record.durationMs !== undefined) {
+			totals.timedRequests++;
+			totals.timedOutputTokens += record.usage.output;
+			totals.durationMs += record.durationMs;
 		}
 	}
 }
 
-// Sort days and output
-const sortedDays = Object.keys(stats).sort();
-
-if (sortedDays.length === 0) {
-	console.log(`No sessions found in the last ${days} days for: ${directory}`);
-	process.exit(0);
+function summarize(totals: Totals) {
+	const { tokens, timedOutputTokens, durationMs, ...rest } = totals;
+	const promptTokens = tokens.input + tokens.cacheRead + tokens.cacheWrite;
+	return {
+		...rest,
+		tokens,
+		cacheHitPercent: promptTokens > 0 ? (100 * tokens.cacheRead) / promptTokens : null,
+		endToEndOutputTokensPerSecond: durationMs > 0 ? (1000 * timedOutputTokens) / durationMs : null,
+	};
 }
 
-console.log(`\nCost breakdown for: ${directory}`);
-console.log(`Period: last ${days} days (since ${cutoff.toISOString().split("T")[0]})`);
-console.log("=".repeat(80));
+function summarizeGroup(group: Group) {
+	return {
+		total: summarize(group.total),
+		providers: [...group.providers.entries()]
+			.sort(([a], [b]) => a.localeCompare(b))
+			.map(([provider, { total, models }]) => ({
+				provider,
+				...summarize(total),
+				models: [...models.entries()]
+					.sort(([a], [b]) => a.localeCompare(b))
+					.map(([model, totals]) => ({ model, ...summarize(totals) })),
+			})),
+	};
+}
 
-let grandTotal = 0;
-const providerTotals: { [p: string]: DayCost } = {};
+function formatTotals(totals: ReturnType<typeof summarize>): string {
+	const { cost, tokens, requests, cacheHitPercent, timedRequests, endToEndOutputTokensPerSecond } = totals;
+	const usd = (value: number) => `$${value.toFixed(4)}`;
+	const count = (value: number) => value.toLocaleString("en-US");
+	const labels = ["in", "out", "cache read", "cache write"];
+	const parts = tokenFields.map((field, i) => `${labels[i]} ${count(tokens[field])} / ${usd(cost[field])}`);
+	const hit = cacheHitPercent === null ? "n/a" : `${cacheHitPercent.toFixed(1)}%`;
+	const rate = endToEndOutputTokensPerSecond === null ? "n/a" : endToEndOutputTokensPerSecond.toFixed(1);
+	return `${usd(cost.total)} | ${count(requests)} requests | ${parts.join(", ")} | cache hit ${hit} | end-to-end output tok/s: ${rate} (${count(timedRequests)} timed)`;
+}
 
-for (const day of sortedDays) {
-	console.log(`\n${day}`);
-	console.log("-".repeat(40));
+type GroupSummary = ReturnType<typeof summarizeGroup>;
+interface Report extends GroupSummary {
+	cwd: string | null;
+	cutoff: string;
+	days: (GroupSummary & { day: string })[];
+}
 
-	let dayTotal = 0;
-	const providers = Object.keys(stats[day]).sort();
-
-	for (const provider of providers) {
-		const s = stats[day][provider];
-		dayTotal += s.total;
-
-		if (!providerTotals[provider]) {
-			providerTotals[provider] = { total: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, requests: 0 };
+function printReport(report: Report, byModel: boolean) {
+	const printRows = (group: GroupSummary) => {
+		for (const provider of group.providers) {
+			const name = provider.provider || "Unattributed";
+			if (byModel) {
+				for (const model of provider.models) {
+					console.log(`  ${model.model ? `${name}/${model.model}` : name}: ${formatTotals(model)}`);
+				}
+			} else {
+				console.log(`  ${name}: ${formatTotals(provider)}`);
+			}
 		}
-		providerTotals[provider].total += s.total;
-		providerTotals[provider].input += s.input;
-		providerTotals[provider].output += s.output;
-		providerTotals[provider].cacheRead += s.cacheRead;
-		providerTotals[provider].cacheWrite += s.cacheWrite;
-		providerTotals[provider].requests += s.requests;
+	};
 
-		console.log(
-			`  ${provider.padEnd(15)} $${s.total.toFixed(4).padStart(8)}  (${s.requests} reqs, in: $${s.input.toFixed(4)}, out: $${s.output.toFixed(4)}, cache: $${(s.cacheRead + s.cacheWrite).toFixed(4)})`
-		);
+	console.log(`Usage for ${report.cwd ?? "all working directories"} since ${report.cutoff} (UTC dates)`);
+	for (const note of Object.values(notes)) console.log(note);
+	for (const day of report.days) {
+		console.log(`\n${day.day}`);
+		printRows(day);
+		console.log(`  Day total: ${formatTotals(day.total)}`);
 	}
-
-	console.log(`  ${"Day total:".padEnd(15)} $${dayTotal.toFixed(4).padStart(8)}`);
-	grandTotal += dayTotal;
+	if (report.total.requests === 0) console.log("\nNo usage recorded in this period.");
+	else {
+		console.log(`\nTOTALS BY ${byModel ? "MODEL" : "PROVIDER"}`);
+		printRows(report);
+		console.log(`  GRAND TOTAL: ${formatTotals(report.total)}`);
+	}
 }
 
-console.log("\n" + "=".repeat(80));
-console.log("TOTALS BY PROVIDER");
-console.log("-".repeat(40));
-
-for (const provider of Object.keys(providerTotals).sort()) {
-	const t = providerTotals[provider];
-	console.log(
-		`  ${provider.padEnd(15)} $${t.total.toFixed(4).padStart(8)}  (${t.requests} reqs, in: $${t.input.toFixed(4)}, out: $${t.output.toFixed(4)}, cache: $${(t.cacheRead + t.cacheWrite).toFixed(4)})`
-	);
+try {
+	await main();
+} catch (error) {
+	console.error(error instanceof Error ? error.message : error);
+	process.exitCode = 1;
 }
-
-console.log("-".repeat(40));
-console.log(`  ${"GRAND TOTAL:".padEnd(15)} $${grandTotal.toFixed(4).padStart(8)}`);
-console.log();
