@@ -48,6 +48,68 @@ describe("read JSON selection", () => {
 		);
 	});
 
+	it("selects compiler options from a tsconfig.json with comments and a BOM", async () => {
+		path = join(directory, "tsconfig.json");
+		const source = `\uFEFF{
+  // Type-check without emitting JavaScript.
+  "compilerOptions": {
+    "noEmit": true,
+    "strict": true, /* Keep errors visible. */
+  },
+}`;
+		writeFileSync(path, source);
+		expect(textOutput(await read({ path }))).toBe(source);
+		expect(textOutput(await read({ path, json: { path: "/compilerOptions", fields: ["strict"] } }))).toBe(
+			'{\n  "strict": true\n}',
+		);
+	});
+
+	it("selects Wrangler bindings with CRLF comments and trailing commas", async () => {
+		path = join(directory, "wrangler.jsonc");
+		writeFileSync(
+			path,
+			[
+				"{",
+				'  "kv_namespaces": [',
+				"    // Preview binding",
+				'    { "binding": "CACHE", "id": "preview", },',
+				"    /* Leave the trailing comma",
+				"       before the closing bracket. */",
+				"  ], // End of bindings",
+				"} // End of file",
+			].join("\r\n"),
+		);
+		expect(textOutput(await read({ path, json: { path: "/kv_namespaces", fields: ["binding"] } }))).toBe(
+			'[\n  {\n    "binding": "CACHE"\n  }\n]',
+		);
+	});
+
+	it("selects Oxlint categories from a config with a block comment and no trailing commas", async () => {
+		path = join(directory, ".oxlintrc.jsonc");
+		writeFileSync(path, '{"categories":{/* Start with correctness. */"correctness":"error","suspicious":"warn"}}');
+		expect(textOutput(await read({ path, json: { path: "/categories", fields: ["correctness"] } }))).toBe(
+			'{\n  "correctness": "error"\n}',
+		);
+	});
+
+	it("preserves comment markers, commas and escapes inside JSONC strings", async () => {
+		writeFileSync(
+			path,
+			String.raw`{
+  "url": "https://example.com/*not-a-comment*/",
+  "punctuation": ",}",
+  "quotes": "\"// still in the string\"",
+  "windowsPath": "C:\\tmp\\", // A backslash before the closing quote.
+}`,
+		);
+		expect(textOutput(await read({ path, json: {} }))).toBe(String.raw`{
+  "url": "https://example.com/*not-a-comment*/",
+  "punctuation": ",}",
+  "quotes": "\"// still in the string\"",
+  "windowsPath": "C:\\tmp\\"
+}`);
+	});
+
 	it("selects from complete minified input beyond the 50KB source limit", async () => {
 		const source = JSON.stringify({ padding: "x".repeat(60_000), result: { id: 42, name: "kept" } });
 		expect(Buffer.byteLength(source)).toBeGreaterThan(50 * 1024);
@@ -114,9 +176,22 @@ describe("read JSON selection", () => {
 		expect(textOutput(await read({ path, json: { fields: [] } }))).toBe("[\n  {},\n  {}\n]");
 	});
 
-	it("reports invalid JSON as a JSON selection error", async () => {
-		writeFileSync(path, '{"rows":');
-		await expect(read({ path, json: {} })).rejects.toThrow(/JSON selection.*valid JSON/);
+	it.each(['{"rows":', "[1,,2]", "[1,,]", "[,1]", "{,}", '{"a":}', "[1/* comment */2]"])(
+		"reports invalid input %j as a JSON selection error",
+		async (source) => {
+			writeFileSync(path, source);
+			await expect(read({ path, json: {} })).rejects.toThrow(/JSON selection.*valid JSON/);
+		},
+	);
+
+	it("rejects an unterminated block comment even after a complete value", async () => {
+		writeFileSync(path, '{"a":1} /* no closing delimiter');
+		await expect(read({ path, json: {} })).rejects.toThrow(/JSON selection.*unterminated block comment/i);
+	});
+
+	it("reports the original line and column after a multiline block comment", async () => {
+		writeFileSync(path, '{\r\n  /* first line\r\n     last line */ "a" }\r\n');
+		await expect(read({ path, json: {} })).rejects.toThrow(/line 3 column 23/);
 	});
 
 	it.each(["rows/0", "#/rows/0", "/rows/~2", "/rows/~", "\n"])(
