@@ -48,7 +48,11 @@ export type { GoogleInteractionsReplay } from "./google-interactions-steps.ts";
 
 type InteractionModel = Model<"google-interactions">;
 type Request = Interactions.InteractionCreateParams.CreateModelInteractionParams;
-type Lifecycle = Interactions.InteractionCompletedEvent["interaction"];
+type Lifecycle = Interactions.InteractionCompletedEvent["interaction"] & {
+	// Streaming interaction.completed payloads can include errors as on full Interactions.Interaction,
+	// though @google/genai's partial InteractionSseEventInteraction type omits the field.
+	errors?: Interactions.Interaction["errors"];
+};
 type SseEvent = Interactions.InteractionSSEEvent;
 
 // Each foreground segment reaches 65,536 tokens before it can request continuation.
@@ -196,7 +200,12 @@ function streamInteractions(
 				if (interaction.usage) {
 					output.usage = buildUsage(model, interaction.usage, interaction.service_tier ?? request.serviceTier());
 				}
-				throw new Error(interaction.errors?.[0]?.message ?? `Google Interactions: ${interaction.status}`);
+				throwFailedInteraction(
+					output,
+					interaction,
+					interaction.status,
+					`Google Interactions: ${interaction.status}`,
+				);
 			}
 			output.stopReason = "deferred";
 			output.deferred = { id: interaction.id, provider: model.provider, api: model.api, modelId: model.id };
@@ -546,11 +555,19 @@ async function readInteraction(
 		if (plan && completed) break;
 	}
 	options?.signal?.throwIfAborted();
-	if (plan && !completed) throw new Error("Google stream ended before interaction.completed");
+	if (!completed) throw new Error("Google Interactions stream ended before a terminal response event");
 	const reason = stopReason(status);
 	output.rawStopReason = status;
-	if (reason === "error" || (plan && status === "requires_continuation")) {
-		throw new Error(`Google Interactions stream ended with status: ${status ?? "missing"}`);
+	if (reason === "error") {
+		throwFailedInteraction(
+			output,
+			interaction,
+			status,
+			`Google Interactions stream ended with status: ${status ?? "missing"}`,
+		);
+	}
+	if (plan && status === "requires_continuation") {
+		throw new Error(`Google Interactions stream ended with status: ${status}`);
 	}
 	return { status, reason, id, token, usage, steps: steps.finish(interaction?.steps) };
 }
@@ -578,7 +595,7 @@ export function fetchDeferred(
 		}
 		const reason = stopReason(interaction.status);
 		if (reason === "error")
-			throw new Error(interaction.errors?.[0]?.message ?? `Google Interactions: ${interaction.status}`);
+			throwFailedInteraction(output, interaction, interaction.status, `Google Interactions: ${interaction.status}`);
 		const steps = new InteractionSteps(events, output);
 		output.googleInteractionsReplay = replayMetadata(output, steps.finish(interaction.steps));
 		output.stopReason = reason;
@@ -732,6 +749,17 @@ function stopReason(status: string | undefined): "toolUse" | "stop" | "length" |
 		default:
 			return "error";
 	}
+}
+
+function throwFailedInteraction(
+	output: AssistantMessage,
+	interaction: Lifecycle | undefined,
+	status: string | undefined,
+	fallbackMessage: string,
+): never {
+	const error = interaction?.errors?.[0];
+	output.rawStopReason = error?.code || status;
+	throw new Error(error?.message || fallbackMessage);
 }
 
 function buildUsage(
