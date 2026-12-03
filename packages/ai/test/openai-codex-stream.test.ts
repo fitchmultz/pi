@@ -2851,10 +2851,15 @@ describe("openai-codex streaming", () => {
 		);
 	});
 
-	// Regression test for https://github.com/earendil-works/pi/issues/12269
-	it("keeps sending input deltas in websocket-cached mode when the thinking level changes", async () => {
+	// Regressions for #12269 and #12444.
+	it("keeps sending cached WebSocket deltas when thinking level and output limit change", async () => {
 		const token = mockToken();
-		const sentBodies: Array<{ input: unknown[]; previous_response_id?: string; reasoning?: unknown }> = [];
+		const sentBodies: Array<{
+			input: unknown[];
+			previous_response_id?: string;
+			reasoning?: unknown;
+			max_output_tokens?: number;
+		}> = [];
 
 		class MockWebSocket {
 			static OPEN = 1;
@@ -2926,6 +2931,7 @@ describe("openai-codex streaming", () => {
 				sessionId,
 				transport: "websocket-cached",
 				reasoningEffort,
+				maxTokens: 1024 - turn * 128,
 			}).result();
 			messages.push(reply);
 		}
@@ -2936,6 +2942,7 @@ describe("openai-codex streaming", () => {
 			{ effort: "low", summary: "auto" },
 		]);
 		expect(sentBodies.map((body) => body.previous_response_id)).toEqual([undefined, "resp_1", "resp_2"]);
+		expect(sentBodies.map((body) => body.max_output_tokens)).toEqual([1024, 896, 768]);
 		expect(sentBodies.map((body) => summarizeInput(body as Record<string, unknown>))).toEqual([
 			["user"],
 			["user", "configuration_update:high"],

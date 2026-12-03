@@ -172,22 +172,25 @@ function renderHtmlDocument(sessionData: SessionData, assets: readonly ExportIma
 	// Escape `<` so no malformed MIME string can close the `<script>` tag.
 	const sessionImagesJson = JSON.stringify(imageTable).replace(/</g, "\\u003c");
 
+	// Every value is passed through a function: a replacement string expands "$$" and "$&", which the
+	// viewer script ("$${totalCost...}") and highlight.js contain, so they would be inserted changed.
+
 	// Build the CSS with theme variables injected
 	const css = templateCss
-		.replace("{{THEME_VARS}}", themeVars)
-		.replace("{{BODY_BG}}", bodyBg)
-		.replace("{{CONTAINER_BG}}", containerBg)
-		.replace("{{INFO_BG}}", infoBg);
+		.replace("{{THEME_VARS}}", () => themeVars)
+		.replace("{{BODY_BG}}", () => bodyBg)
+		.replace("{{CONTAINER_BG}}", () => containerBg)
+		.replace("{{INFO_BG}}", () => infoBg);
 
 	return template
-		.replace("{{CSS}}", css)
-		.replace("{{JS}}", templateJs)
-		.replace("{{SESSION_DATA_ATTRS}}", sessionDataAttrs)
-		.replace("{{SESSION_DATA}}", sessionDataBase64)
-		.replace("{{SESSION_IMAGES}}", sessionImagesJson)
-		.replace("{{MARKED_JS}}", markedJs)
-		.replace("{{MARKED_CJK_FRIENDLY_JS}}", markedCjkFriendlyJs)
-		.replace("{{HIGHLIGHT_JS}}", hljsJs);
+		.replace("{{CSS}}", () => css)
+		.replace("{{JS}}", () => templateJs)
+		.replace("{{SESSION_DATA_ATTRS}}", () => sessionDataAttrs)
+		.replace("{{SESSION_DATA}}", () => sessionDataBase64)
+		.replace("{{SESSION_IMAGES}}", () => sessionImagesJson)
+		.replace("{{MARKED_JS}}", () => markedJs)
+		.replace("{{MARKED_CJK_FRIENDLY_JS}}", () => markedCjkFriendlyJs)
+		.replace("{{HIGHLIGHT_JS}}", () => hljsJs);
 }
 
 async function buildHtmlExportBytes(

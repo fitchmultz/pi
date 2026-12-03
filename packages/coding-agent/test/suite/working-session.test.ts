@@ -1,12 +1,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, getCurrentTools } from "@earendil-works/pi-ai";
 import { Text, type TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
+import { ENV_AGENT_DIR } from "../../src/config.ts";
 import type { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../../src/core/agent-session-services.ts";
 import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "../../src/core/extensions/types.ts";
@@ -2347,6 +2348,53 @@ describe("Native working sessions", () => {
 			await hold.release();
 		}
 	});
+
+	it.each(["default", "custom"] as const)(
+		"preserves %s session storage across working-session restore",
+		async (kind) => {
+			const h = await createHarness();
+			harnesses.push(h);
+			const dir = realpathSync(h.tempDir);
+			const agentDir = join(dir, "original-agent");
+			vi.stubEnv(ENV_AGENT_DIR, agentDir);
+			try {
+				const customDir = kind === "custom" ? join(dir, "custom-sessions") : undefined;
+				// --session can open a journal outside the directory where new sessions belong.
+				const journal = join(dir, "external.jsonl");
+				const { session } = await createAgentSession({
+					agentDir,
+					sessionManager: SessionManager.open(journal, customDir, dir),
+					settingsManager: SettingsManager.inMemory(),
+					resourceLoader: createTestResourceLoader(),
+					modelRuntime: h.session.modelRuntime,
+					model: h.getModel(),
+				});
+				try {
+					const hold = await session.acquireWorkingSession();
+					await hold.release();
+					const saved = parseWorkingSession(JSON.stringify(hold.state));
+
+					const legacy = parseWorkingSession(JSON.stringify({ ...saved, usesDefaultSessionDir: undefined }));
+					expect(openWorkingSession(legacy).getCustomSessionDir()).toBe(customDir);
+
+					const nextAgentDir = join(dir, "next-agent");
+					vi.stubEnv(ENV_AGENT_DIR, nextAgentDir);
+					const restored = openWorkingSession(saved);
+					expect(restored.getSessionFile()).toBe(journal);
+					expect(restored.getCustomSessionDir()).toBe(customDir);
+					const expectedDir = customDir ?? join(nextAgentDir, "sessions", basename(saved.sessionDir));
+					expect(dirname(restored.newSession()!)).toBe(expectedDir);
+					expect(existsSync(expectedDir)).toBe(false);
+					restored.appendMessage({ role: "user", content: "New conversation", timestamp: 1 });
+					expect(existsSync(restored.getSessionFile()!)).toBe(true);
+				} finally {
+					session.dispose();
+				}
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		},
+	);
 
 	it("propagates save-hook failures and refuses a newer journal without writes", async () => {
 		const broken = await createHarness({

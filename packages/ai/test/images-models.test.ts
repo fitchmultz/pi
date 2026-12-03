@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AuthContext } from "../src/auth/types.ts";
 import { getModels as getCompatModels } from "../src/compat.ts";
+import { getImagesApiProvider } from "../src/images-api-registry.ts";
 import {
 	type CreateProviderOptions,
 	createModels,
@@ -141,6 +142,13 @@ describe("model discriminants", () => {
 });
 
 describe("Models with image models", () => {
+	it.each(["openrouter-chat-images", "openrouter-images", "pi-image", "google-images"])(
+		"registers the %s image adapter for global dispatch",
+		(api) => {
+			expect(getImagesApiProvider(api)?.generateImages).toBeTypeOf("function");
+		},
+	);
+
 	it("lists models without a type as chat models at createProvider boundaries", async () => {
 		const provider = createProvider({
 			id: "legacy",
@@ -393,19 +401,18 @@ describe("Models with image models", () => {
 		expect(images.length).toBeGreaterThan(0);
 		expect(provider.getModels().every((model) => isModelType(model, "chat"))).toBe(true);
 		expect(provider.getAllModels?.().some((model) => isModelType(model, "image"))).toBe(true);
-		expect(images.every((m) => m.type === "image" && m.api === "openrouter-images")).toBe(true);
-		const imageProviders = new Set(models.getModelsOfType("image").map((m) => m.provider));
-		expect(imageProviders.has("google")).toBe(true);
-		expect(imageProviders.has("openrouter")).toBe(true);
-		for (const id of imageProviders) {
-			expect(["google", "openrouter", "radius"]).toContain(id);
-		}
+		expect(
+			images.every(
+				(m) => m.type === "image" && (m.api === "openrouter-chat-images" || m.api === "openrouter-images"),
+			),
+		).toBe(true);
+		expect(models.getModelOfType("image", "google", "gemini-3-pro-image")?.api).toBe("google-images");
 
 		// One upstream id can expose separate chat and image operations.
 		const chat = models.getModel("openrouter", "google/gemini-3-pro-image");
 		const image = models.getModelOfType("image", "openrouter", "google/gemini-3-pro-image");
 		expect(chat?.api).toBe("openai-completions");
-		expect(image?.api).toBe("openrouter-images");
+		expect(image?.api).toBe("openrouter-chat-images");
 
 		// One credential covers both.
 		expect((await models.getAuth(images[0]))?.auth.apiKey).toBe("or-key");

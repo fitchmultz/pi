@@ -90,6 +90,8 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	"admission ceiling",
 	"rate.?limit",
 	"too many requests",
+	// formatBedrockError uses this prefix for ThrottlingException.
+	"^throttling error:",
 	// OpenAI 429 `slow_down` (Codex) and Alibaba Qwen throttle wording (#12240, #2952).
 	"rate increased too quickly",
 	// Status codes must not be part of a longer word or number, e.g. a request id or byte count (#11057).
@@ -124,6 +126,8 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	"worker exceeded resource limits",
 	"stream was interrupted",
 	"http/?2 stream failed",
+	// e.g. "upstream_error: upstream SSE stream failed" (#12605).
+	"upstream.?sse.?stream.?failed",
 
 	// Network, proxy, and fetch transport failures. This includes OpenAI Codex
 	// raw-fetch failures such as "upstream connect", "connection refused", and
@@ -220,7 +224,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	"subscription_sharing_user_unavailable",
 
 	// Gemini generation failures relayed through formatted error text or
-	// OpenAI-compatible gateways without `rawStopReason`.
+	// OpenAI-compatible gateways without `rawStopReason` (including MALFORMED_RESPONSE, #12622).
 	"(?<![a-z0-9_])(?:malformed_function_call|malformed_tool_call|malformed_response|prohibited_content|unexpected_tool_call)(?![a-z0-9_])",
 ]);
 

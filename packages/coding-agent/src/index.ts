@@ -21,7 +21,9 @@ export {
 	type ParsedSkillBlock,
 	type PromptOptions,
 	parseSkillBlock,
+	resolveTreeNavigationTarget,
 	type SessionStats,
+	type TreeNavigationTarget,
 } from "./core/agent-session.ts";
 export { readStoredCredential } from "./core/auth-storage.ts";
 export type { BackgroundWork, BackgroundWorkEvent, BackgroundWorkEventResult } from "./core/background-work.ts";
@@ -203,6 +205,7 @@ export type {
 	UIPromptEndEvent,
 	UIPromptKind,
 	UIPromptStartEvent,
+	UsageRecord,
 	UserBashEvent,
 	UserBashEventResult,
 	WidgetPlacement,
@@ -327,6 +330,7 @@ export {
 	type ProjectedSessionEntry,
 	parseSessionEntries,
 	type SessionContext,
+	type SessionDirectoryOptions,
 	type SessionEntry,
 	type SessionEntryBase,
 	type SessionHeader,
@@ -334,6 +338,7 @@ export {
 	type SessionInfoEntry,
 	type SessionListProgress,
 	SessionManager,
+	type SessionManagerOptions,
 	type SessionMessageEntry,
 	type SessionProjection,
 	type SessionTreeNode,
@@ -546,4 +551,4 @@ export { convertToPng } from "./utils/image-convert.ts";
 export { formatDimensionNote, type ResizedImage, resizeImage } from "./utils/image-resize.ts";
 export { detectSupportedImageMimeTypeFromFile } from "./utils/mime.ts";
 // Shell utilities
-export { getPowerShellConfig, getShellConfig } from "./utils/shell.ts";
+export { getPowerShellConfig, getShellConfig, SHELL_COMMAND_ENV_VAR, type ShellConfig } from "./utils/shell.ts";

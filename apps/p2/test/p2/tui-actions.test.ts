@@ -376,7 +376,7 @@ test(
 		terminal.sendInput("\x18");
 		await poll(() => copies.length === 1);
 		assert.equal(copies[0], "the answer");
-		await poll(async () => (await seen()).at(-1)?.kind === "redraw", 5000, "redraw after the summary");
+		await poll(async () => (await seen()).at(-1)?.kind === "redraw", "redraw after the summary");
 		terminal.sendInput("r");
 		await poll(() => writes.join("").includes("requested text"));
 		assert.equal(copies.length, 1);
@@ -455,13 +455,13 @@ test(
 			const { session, drafts } = (await client.snapshot()) as Snapshot;
 			return drafts.find(([id]) => id === `${session}#1`)?.[1];
 		};
-		await poll(async () => (await screen()).includes("New session"), 15000);
+		await poll(async () => (await screen()).includes("New session"));
 		terminal.sendInput("\x1b[B");
 		terminal.sendInput("\r");
 		await poll(async () => !(await screen()).includes("Connecting conversation") && (await screen()).includes("•"));
 		for (const char of "hello") terminal.sendInput(char);
 		terminal.sendInput("\r");
-		await poll(async () => (await screen()).includes("Echo: hello"), 20000);
+		await poll(async () => (await screen()).includes("Echo: hello"));
 		await new Promise((resolve) => setTimeout(resolve, 300));
 		terminal.sendInput("\x18");
 		await poll(() => copies.length === 1);

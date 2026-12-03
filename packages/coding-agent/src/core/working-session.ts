@@ -5,6 +5,7 @@ import { isDeepStrictEqual, types } from "node:util";
 import { copyJson, isJsonValue } from "@earendil-works/chord/json";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
+import { ENV_AGENT_DIR } from "../config.ts";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { jsonChunks, readJsonFileSync } from "../utils/streaming-file.ts";
@@ -29,6 +30,8 @@ export interface WorkingSession {
 	cwd: string;
 	sessionFile?: string;
 	sessionDir: string;
+	/** Absent in older snapshots; their resolved directory is treated as default if it matches the cwd's default. */
+	usesDefaultSessionDir?: boolean;
 	header: SessionHeader;
 	entries: SessionEntry[];
 	leafId: string | null;
@@ -261,6 +264,8 @@ function validateWorkingSession(value: unknown): WorkingSession {
 	if (typeof value.cwd !== "string" || !isAbsolute(value.cwd)) fail("cwd");
 	if (typeof value.sessionDir !== "string" || (value.sessionDir !== "" && !isAbsolute(value.sessionDir)))
 		fail("sessionDir");
+	if (value.usesDefaultSessionDir !== undefined && typeof value.usesDefaultSessionDir !== "boolean")
+		fail("usesDefaultSessionDir");
 	if (typeof value.createdAt !== "string") fail("createdAt");
 	if (value.sessionFile !== undefined && (typeof value.sessionFile !== "string" || !isAbsolute(value.sessionFile)))
 		fail("sessionFile");
@@ -586,20 +591,22 @@ function assertWorkingSessionJournal(state: WorkingSession): void {
 }
 
 /** Recheck the live journal immediately before the native manager can materialize it. */
-export function openWorkingSession(state: WorkingSession): SessionManager {
+export function openWorkingSession(state: WorkingSession, agentDir?: string): SessionManager {
 	const saved = copyWorkingSession(state);
 	assertWorkingSessionJournal(saved);
-	return openAdmittedWorkingSession(saved);
+	return openAdmittedWorkingSession(saved, agentDir);
 }
 
 /** Internal startup path: the caller owns the snapshot and has already compared its journal. */
-export function openAdmittedWorkingSession(saved: WorkingSession): SessionManager {
+export function openAdmittedWorkingSession(saved: WorkingSession, agentDir?: string): SessionManager {
+	const effectiveAgentDir = agentDir ?? (process.env[ENV_AGENT_DIR] ? undefined : saved.launch?.agentDir);
 	return SessionManager.fromWorkingSession(
 		saved.cwd,
-		saved.sessionDir,
+		saved.usesDefaultSessionDir ? undefined : saved.sessionDir,
 		saved.sessionFile,
 		[saved.header, ...saved.entries.map((entry) => journalPreviews.get(entry) ?? entry)],
 		saved.leafId,
+		effectiveAgentDir,
 	);
 }
 

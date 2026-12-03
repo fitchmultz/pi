@@ -131,6 +131,8 @@ describe("provider retry classification", () => {
 		"upstream_error: Upstream request failed",
 		"upstream_stream_read_error: Upstream response stream was interrupted",
 		"Upstream HTTP/2 stream failed",
+		// Regression for #12605.
+		"upstream_error: upstream SSE stream failed",
 	])("matches gateway upstream failure wording: %s", (errorMessage) => {
 		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
 	});
@@ -328,6 +330,8 @@ describe("provider retry classification", () => {
 		"waited 73.4s in queue, reaching this model's admission ceiling of 60s; retry after the hinted delay",
 		'{"type":"error","error":{"details":null,"type":"api_error","message":"Unable to complete this request right now. Please try again."},"request_id":"req_011CgfE1bTgPTDsor4TsApFv"}',
 		"Provider finish_reason: error",
+		// Regression for #12622: transient Gemini malformed-response stops on native Google adapters.
+		"Provider stopped with: MALFORMED_RESPONSE",
 		"Provider returned an empty response",
 		"Upstream error from Relace: The model stopped before completing the response.",
 		"Deadline expired before operation could complete.",
@@ -383,7 +387,17 @@ describe("provider retry classification", () => {
 		},
 	);
 
+	// Regression for #12573: the token throttle was not retried, while the request throttle was.
 	it.each([
+		"Throttling error: Too many tokens, please wait before trying again.",
+		"Throttling error: Too many requests, please wait before trying again.",
+	])("retries Bedrock throttling: %s", (errorMessage) => {
+		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
+	});
+
+	it.each([
+		// #12573: the Bedrock throttle prefix must start the message.
+		"Validation error: unexpected Throttling error: prefix",
 		// A cancellation, usually the user's.
 		"The operation was aborted",
 		// Only Anthropic's internal error is retried, not other error types.

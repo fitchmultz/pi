@@ -221,7 +221,8 @@ describe("openai-responses WebSocket mode", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("reuses one session socket and sends incremental previous_response_id deltas across turns including effort changes", async () => {
+	// #12444: the current output limit must travel with the delta without invalidating its baseline.
+	it("reuses one session socket across turns when reasoning effort and the output limit change", async () => {
 		const model = createOpenAIModel();
 		const sessionId = "ws-session-delta";
 
@@ -236,6 +237,7 @@ describe("openai-responses WebSocket mode", () => {
 			apiKey: "sk-test-key",
 			sessionId,
 			reasoningEffort: "medium",
+			maxTokens: 1024,
 			transport: "auto",
 		}).result();
 
@@ -248,6 +250,7 @@ describe("openai-responses WebSocket mode", () => {
 			type: "response.create",
 			model: "gpt-6.2-sol",
 			store: false,
+			max_output_tokens: 1024,
 		});
 		expect(harness.sent[0]?.payload.stream).toBeUndefined();
 		expect(harness.sent[0]?.payload.previous_response_id).toBeUndefined();
@@ -264,6 +267,7 @@ describe("openai-responses WebSocket mode", () => {
 			apiKey: "sk-test-key",
 			sessionId,
 			reasoningEffort: "high",
+			maxTokens: 768,
 			transport: "auto",
 		}).result();
 
@@ -271,6 +275,7 @@ describe("openai-responses WebSocket mode", () => {
 		expect(harness.sockets).toHaveLength(1);
 		expect(harness.sent[1]?.socketId).toBe(harness.sent[0]?.socketId);
 		expect(harness.sent[1]?.payload.previous_response_id).toBe("resp_turn_1");
+		expect(harness.sent[1]?.payload.max_output_tokens).toBe(768);
 		// Only the new user turn + configuration_update item should be sent on Turn 2.
 		expect(harness.sent[1]?.payload.input).toEqual([
 			{ role: "user", content: [{ type: "input_text", text: "What word?" }] },

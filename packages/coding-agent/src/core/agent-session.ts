@@ -484,6 +484,28 @@ function estimateMessagesTokens(messages: AgentMessage[]): number {
 	return tokens;
 }
 
+/** Where the leaf moves when the tree is navigated to an entry. */
+export interface TreeNavigationTarget {
+	/** New leaf, or null for the root */
+	newLeafId: string | null;
+	/** Text of a selected user or custom message, put back in the editor */
+	editorText?: string;
+}
+
+/**
+ * Resolve where the leaf moves when navigating the tree to an entry. A user or custom message
+ * moves the leaf to its parent and returns its text for the editor; any other entry becomes the leaf.
+ */
+export function resolveTreeNavigationTarget(entry: SessionEntry): TreeNavigationTarget {
+	if (entry.type === "message" && entry.message.role === "user") {
+		return { newLeafId: entry.parentId, editorText: contentText(entry.message.content, "") };
+	}
+	if (entry.type === "custom_message") {
+		return { newLeafId: entry.parentId, editorText: contentText(entry.content, "") };
+	}
+	return { newLeafId: entry.id };
+}
+
 // ============================================================================
 // AgentSession Class
 // ============================================================================
@@ -849,6 +871,9 @@ export class AgentSession {
 				cwd: this._cwd,
 				sessionFile: this.sessionFile,
 				sessionDir: this.sessionManager.getSessionDir(),
+				usesDefaultSessionDir: this.sessionManager.isPersisted()
+					? this.sessionManager.usesDefaultSessionDir()
+					: undefined,
 				header,
 				entries: this.sessionManager.getEntries(),
 				leafId: this.sessionManager.getLeafId(),
@@ -3151,7 +3176,8 @@ export class AgentSession {
 	 * Send a prompt to the agent.
 	 * - Handles extension commands (registered via pi.registerCommand) immediately, even during streaming
 	 * - Expands file-based prompt templates by default
-	 * - During streaming or manual compaction, queues based on streamingBehavior option
+	 * - During streaming or manual compaction, queues based on streamingBehavior, including when
+	 *   another prompt starts a run while this one is being prepared
 	 * - Validates model and API key before sending (when not streaming)
 	 * @throws Error if streaming or compacting and no streamingBehavior specified
 	 * @throws Error if no model selected or no API key available (when not streaming)
@@ -3196,30 +3222,44 @@ export class AgentSession {
 		}
 
 		// Reserve the context through async input hooks and auth checks so tree navigation cannot
-		// start meanwhile (#9154). _startRun marks the run active synchronously, so there is no gap.
+		// start meanwhile (#9154).
 		this._promptPreflightCount++;
-		let trigger: Extract<BeforeAgentStartTrigger, { messageType: "user" }> | undefined;
+		let prepared: { text: string; images: ImageContent[] | undefined } | undefined;
 		try {
-			trigger = await this._preparePrompt(text, options, signal);
+			prepared = await this._preparePrompt(text, options, signal);
+			if (!prepared || signal?.aborted) return;
+			// A prompt sent while a run streams is queued into it, without requiring a model and auth.
+			if (this.isStreaming) {
+				await this._queuePrompt(prepared.text, prepared.images, options);
+				return;
+			}
+			await this._validateModelAndAuth();
 		} finally {
 			this._promptPreflightCount--;
 		}
-		if (!trigger || signal?.aborted) return;
-		// Another prompt can start a run while this one awaits input hooks or auth. That run owns the
-		// session, so handle this prompt as one sent during it, without preparing it again.
-		if (this.isStreaming) await this._queuePrompt(trigger.prompt, trigger.images, options);
-		else await this._startRun(trigger, () => preflightResult?.("started"));
+		if (signal?.aborted) return;
+		// Check again: validating auth and returning from the awaits above yield, so a prompt sent in
+		// the same tick may have started a run meanwhile (#12186). Starting a second run would fail in
+		// agent.prompt() after before_agent_start ran and nextTurn messages were consumed. No await
+		// separates this check from _startRun marking the run active, so only one prompt can start.
+		if (this.isStreaming) {
+			await this._queuePrompt(prepared.text, prepared.images, options);
+			return;
+		}
+		await this._startRun({ messageType: "user", prompt: prepared.text, images: prepared.images }, () =>
+			preflightResult?.("started"),
+		);
 	}
 
 	/**
-	 * Run input hooks, expand templates, queue while streaming, and validate model and auth.
-	 * Returns the run trigger, or undefined when the prompt was handled or queued.
+	 * Run input hooks and expand skills and templates.
+	 * Returns the expanded prompt, or undefined when an input handler handled it.
 	 */
 	private async _preparePrompt(
 		text: string,
 		options?: PromptOptions,
 		signal?: AbortSignal,
-	): Promise<Extract<BeforeAgentStartTrigger, { messageType: "user" }> | undefined> {
+	): Promise<{ text: string; images: ImageContent[] | undefined } | undefined> {
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
 
@@ -3244,13 +3284,11 @@ export class AgentSession {
 			expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 		}
 
-		// Queueing into the active run needs no model or auth check.
-		if (this.isStreaming) {
-			await this._queuePrompt(expandedText, currentImages, options);
-			return undefined;
-		}
+		return { text: expandedText, images: currentImages };
+	}
 
-		// Validate model
+	/** Throw when no model is selected or its provider has no usable auth. */
+	private async _validateModelAndAuth(): Promise<void> {
 		if (!this.model) {
 			throw new Error(formatNoModelSelectedMessage());
 		}
@@ -3269,15 +3307,13 @@ export class AgentSession {
 			}
 			throw new Error(formatNoApiKeyFoundMessage(this.model.provider));
 		}
-
-		return { messageType: "user", prompt: expandedText, images: currentImages };
 	}
 
-	/** Queue a prepared prompt into the active run by its streamingBehavior, or reject it without one. */
+	/** Queue an expanded prompt into the active run by its streamingBehavior; throws without one. */
 	private async _queuePrompt(
 		text: string,
 		images: ImageContent[] | undefined,
-		options?: PromptOptions,
+		options: PromptOptions | undefined,
 	): Promise<void> {
 		if (!options?.streamingBehavior) {
 			throw new Error(
@@ -4970,6 +5006,10 @@ export class AgentSession {
 						this._emit({ type: "entry_appended", entry });
 					}
 				},
+				appendUsage: ({ kind, provider, model, usage, note }) => {
+					const entry = this.sessionManager.appendUsage(kind, provider, model, usage, note);
+					this._emit({ type: "entry_appended", entry });
+				},
 				setSessionName: (name) => {
 					this.setSessionName(name);
 				},
@@ -5624,9 +5664,15 @@ export class AgentSession {
 		}
 
 		const oldLeafId = this.sessionManager.getLeafId();
+		const targetEntry = this.sessionManager.getEntry(targetId);
+		if (!targetEntry) {
+			throw new Error(`Entry ${targetId} not found`);
+		}
+		const { newLeafId, editorText } = resolveTreeNavigationTarget(targetEntry);
 
-		// No-op if already at target
-		if (targetId === oldLeafId) {
+		// No-op only when the selected entry is the leaf and stays the leaf. A user or custom message at the
+		// leaf moves it to the parent; one whose parent is the leaf still returns its text for the editor.
+		if (targetId === oldLeafId && newLeafId === targetId) {
 			return { cancelled: false };
 		}
 
@@ -5635,16 +5681,12 @@ export class AgentSession {
 			throw new Error("No model available for summarization");
 		}
 
-		const targetEntry = this.sessionManager.getEntry(targetId);
-		if (!targetEntry) {
-			throw new Error(`Entry ${targetId} not found`);
-		}
-
-		// Collect entries to summarize (from old leaf to common ancestor)
+		// Collect entries to summarize (from old leaf to the common ancestor with the new leaf). A selected
+		// user or custom message leaves the context too, so it is summarized with the rest of the branch.
 		const { entries: entriesToSummarize, commonAncestorId } = collectEntriesForBranchSummary(
 			this.sessionManager,
 			oldLeafId,
-			targetId,
+			newLeafId,
 		);
 
 		// Prepare event data - mutable so extensions can override
@@ -5733,23 +5775,6 @@ export class AgentSession {
 				summaryText = extensionSummary.summary;
 				summaryDetails = extensionSummary.details;
 				summaryUsage = extensionSummary.usage;
-			}
-
-			// Determine the new leaf position based on target type
-			let newLeafId: string | null;
-			let editorText: string | undefined;
-
-			if (targetEntry.type === "message" && targetEntry.message.role === "user") {
-				// User message: leaf = parent (null if root), text goes to editor
-				newLeafId = targetEntry.parentId;
-				editorText = contentText(targetEntry.message.content, "");
-			} else if (targetEntry.type === "custom_message") {
-				// Custom message: leaf = parent (null if root), text goes to editor
-				newLeafId = targetEntry.parentId;
-				editorText = contentText(targetEntry.content, "");
-			} else {
-				// Non-user message: leaf = selected node
-				newLeafId = targetId;
 			}
 
 			// The run's captured context and store writes belong to the branch being left. Cancelling only

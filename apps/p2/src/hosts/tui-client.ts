@@ -82,6 +82,11 @@ export async function startTuiClient(options: {
 	transport?: TuiTransport;
 	reconnectMs?: number;
 	pollMs?: number;
+	/**
+	 * The process RSS past which the memory watchdog ends a worker (512 MiB by default, for a launcher's own process):
+	 * a client in a process shared with other work (a test beside its servers) sets it from that process's RSS.
+	 */
+	rssLimit?: number;
 	onExit?: () => void;
 	onFailure?: (message: string) => void;
 	/** The server stopped admitting these credentials while running (section 4.1 revocation); the client closes. */
@@ -406,6 +411,7 @@ export async function startTuiClient(options: {
 			let failure: string | undefined;
 			let candidate!: TuiSandbox;
 			candidate = new TuiSandbox(source, {
+				...(options.rssLimit === undefined ? {} : { rssLimit: options.rssLimit }),
 				input: {
 					...terminalSize(),
 					// The launcher's fixed origin, shown in the header (never credentials).

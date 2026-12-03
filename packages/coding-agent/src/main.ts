@@ -41,6 +41,7 @@ import { shouldRunFirstTimeSetup, showFirstTimeSetup, showStartupSelector } from
 import { consumeWorkingSessionEnvironment, startWorkingSessionControl } from "./cli/working-session-control.ts";
 import {
 	APP_NAME,
+	ENV_AGENT_DIR,
 	ENV_SESSION_DIR,
 	expandTildePath,
 	getAgentDir,
@@ -658,7 +659,14 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	)
 		throw new Error("--working-session cannot be combined with journal selection or --name");
 	// The CLI owns this admitted tree; no callback or await precedes materialization.
-	const savedManager = saved && openAdmittedWorkingSession(saved);
+	if (saved?.launch) {
+		if (agentDirArg.agentDir) {
+			saved.launch.agentDir = getAgentDir();
+		} else if (!process.env[ENV_AGENT_DIR]) {
+			process.env[ENV_AGENT_DIR] = resolvePath(saved.launch.agentDir);
+		}
+	}
+	const savedManager = saved && openAdmittedWorkingSession(saved, getAgentDir());
 	const handoff = process.env[RESTART_HANDOFF_ENV]
 		? parseRestartHandoff(process.env[RESTART_HANDOFF_ENV]!)
 		: undefined;

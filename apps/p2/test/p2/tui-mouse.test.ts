@@ -196,7 +196,7 @@ test(
 		t.after(() => client.close());
 		const lines = async () => terminal.flushAndGetViewport();
 		const screen = async () => (await lines()).join("\n");
-		await poll(async () => (await screen()).includes("New session"), 15000);
+		await poll(async () => (await screen()).includes("New session"));
 		assert(writes.join("").includes("\x1b[?1000h"), "pi-tui captures the mouse");
 		terminal.sendInput("\x1b[B");
 		terminal.sendInput("\r");
@@ -204,7 +204,7 @@ test(
 		for (const word of ["alpha", "bravo", "charlie", "delta"]) {
 			for (const char of word) terminal.sendInput(char);
 			terminal.sendInput("\r");
-			await poll(async () => (await screen()).includes(`Echo: ${word}`), 20000);
+			await poll(async () => (await screen()).includes(`Echo: ${word}`));
 		}
 		await poll(async () => !(await screen()).includes("Echo: alpha"));
 		// Wheel up scrolls the transcript back (pi: "auto" lines per notch).
@@ -212,7 +212,7 @@ test(
 			terminal.sendInput(wheelUp(10, 4));
 			await new Promise((resolve) => setTimeout(resolve, 40));
 		}
-		await poll(async () => (await screen()).includes("Echo: alpha"), 5000, "scrolled up");
+		await poll(async () => (await screen()).includes("Echo: alpha"), "scrolled up");
 		// Drag across "Echo: alpha" selects it in pi-tui; the release copies it, once.
 		const rows = await lines();
 		const row = rows.findIndex((line) => line.includes("Echo: alpha"));

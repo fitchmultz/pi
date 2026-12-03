@@ -15,7 +15,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
 import { getBackgroundCommandWorker } from "../../config.ts";
 import type { ReadonlySessionManager } from "../../core/session-manager.ts";
@@ -47,9 +47,15 @@ interface JobRecord {
 }
 
 export function backgroundCommandDirectory(
-	owner: Pick<ReadonlySessionManager, "getSessionDir" | "getSessionId">,
+	owner: Pick<ReadonlySessionManager, "getSessionDir" | "getSessionId"> &
+		Partial<Pick<ReadonlySessionManager, "getSessionFile">>,
 ): string {
-	return resolve(owner.getSessionDir(), "background-commands", owner.getSessionId());
+	const sessionFile = owner.getSessionFile?.();
+	return resolve(
+		sessionFile ? dirname(sessionFile) : owner.getSessionDir(),
+		"background-commands",
+		owner.getSessionId(),
+	);
 }
 /** Older jobs keep their control files next to their output log. */
 export function backgroundCommandControlDirectory(directory: string): string {

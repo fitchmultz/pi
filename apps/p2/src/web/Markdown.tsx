@@ -12,6 +12,7 @@ import {
 } from "react";
 import { CodeBlock } from "./Code.tsx";
 import { ELANOR_MARKDOWN } from "./ElanorMarkdown.tsx";
+import { MermaidBlock } from "./Mermaid.tsx";
 
 // Markdown (CommonMark with GitHub's tables, strikethrough, task lists and autolinks) parsed by marked and rendered as
 // React elements: never HTML injection. Raw HTML stays visible as text, except a few attribute-less inline tags.
@@ -315,13 +316,20 @@ function block(token: Token, key: string): ReactNode {
 		case "paragraph":
 		case "text":
 			return el("p", { key }, token.tokens ? inline(token.tokens, key) : entities(token.text));
-		case "code":
-			return createElement(current.codeBlock ?? CodeBlock, {
-				key,
-				// The fence separator ends the last code row; it isn't another row to display or copy.
-				code: token.codeBlockStyle === "indented" ? token.text : token.text.replace(/\n$/, ""),
-				language: token.lang?.split(/\s/)[0] || undefined,
-			});
+		case "code": {
+			const language = token.lang?.split(/\s/)[0] || undefined;
+			// The fence separator ends the last code row; it isn't another row to display or copy.
+			const code = token.codeBlockStyle === "indented" ? token.text : token.text.replace(/\n$/, "");
+			const component = current.codeBlock ?? CodeBlock;
+			// A diagram is drawn (Mermaid.tsx); its code shows until then, and when it cannot be drawn.
+			if (language === "mermaid")
+				return createElement(MermaidBlock, {
+					key,
+					code,
+					fallback: createElement(component, { code, language }),
+				});
+			return createElement(component, { key, code, language });
+		}
 		case "blockquote":
 			return el(
 				"blockquote",

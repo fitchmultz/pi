@@ -1046,6 +1046,11 @@ export class Markdown implements Component {
 		return this.defaultStylePrefix;
 	}
 
+	/** Style plain block text with the enclosing context (e.g. a blockquote's), else the default text style. */
+	private applyBlockTextStyle(text: string, styleContext?: InlineStyleContext): string {
+		return styleContext ? styleContext.applyText(text) : this.applyDefaultStyle(text);
+	}
+
 	private getStylePrefix(styleFn: (text: string) => string): string {
 		const sentinel = "\u0000";
 		const styled = styleFn(sentinel);
@@ -1260,7 +1265,7 @@ export class Markdown implements Component {
 					rendered = latexToken.raw.trim();
 				}
 				for (const line of rendered.split("\n")) {
-					const styled = this.applyDefaultStyle(line);
+					const styled = this.applyBlockTextStyle(line, styleContext);
 					lines.push(source?.atomic(styled, source.raw(token)) ?? styled);
 				}
 				if (nextTokenType && nextTokenType !== "space") {
@@ -1414,7 +1419,7 @@ export class Markdown implements Component {
 			case "html":
 				// Render HTML as plain text (escaped for terminal), without its comments
 				if ("raw" in token && typeof token.raw === "string") {
-					const styled = this.applyDefaultStyle(stripHtmlComments(token.raw).trim());
+					const styled = this.applyBlockTextStyle(stripHtmlComments(token.raw).trim(), styleContext);
 					lines.push(source?.annotate(styled, source.content(token).trim()) ?? styled);
 				}
 				break;
@@ -1653,6 +1658,7 @@ export class Markdown implements Component {
 				const prefix = /^(?: {0,3})(?:\d{1,9}[.)]|[-+*])(?:[ \t]+|$)(?:\[[ xX]\][ \t]+)?/.exec(raw.text);
 				if (prefix) firstPrefix = source.atomic(firstPrefix, raw.slice(0, prefix[0].length));
 			}
+			firstPrefix += styleContext?.stylePrefix ?? "";
 			const continuationPrefix = indent + " ".repeat(visibleWidth(marker));
 			const itemWidth = Math.max(1, width - visibleWidth(firstPrefix));
 			let renderedAnyLine = false;

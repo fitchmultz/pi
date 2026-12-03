@@ -813,8 +813,8 @@ export function getAgentDir(): string {
 }
 
 /** True unless `--agent-dir` or PI_CODING_AGENT_DIR moved the agent config directory away from ~/.pi/agent/ */
-export function usesDefaultAgentDir(): boolean {
-	return pathsEqual(getAgentDir(), getHomeAgentDir());
+export function usesDefaultAgentDir(agentDir: string = getAgentDir()): boolean {
+	return pathsEqual(expandTildePath(agentDir), getHomeAgentDir());
 }
 
 function getHomeAgentDir(): string {
@@ -857,8 +857,8 @@ export function getPromptsDir(): string {
 }
 
 /** Get path to sessions directory */
-export function getSessionsDir(): string {
-	return join(getAgentDir(), "sessions");
+export function getSessionsDir(agentDir: string = getAgentDir()): string {
+	return join(expandTildePath(agentDir), "sessions");
 }
 
 /** Get path to debug log file */

@@ -175,13 +175,16 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		expect(functionCallSignatures(contents)).toEqual([undefined, undefined]);
 	});
 
-	it("keeps a same-model signature and adds no skip value to that message", () => {
-		const model = makeGemini3Model("google-generative-ai", "google");
-		const validSig = "AAAAAAAAAAAAAAAAAAAAAA==";
-		const contents = convertMessages(model, normalizeContext(makeContext(model, validSig)));
+	// #12637: Gemini-compatible hosts can return URL-safe base64 signatures.
+	it.each(["AAAAAAAAAAAAAAAAAAAAAA==", "AY89a18tFAnVDb0ig_7rIyoV"])(
+		"keeps the same-model signature %s without adding a skip value",
+		(signature) => {
+			const model = makeGemini3Model("google-generative-ai", "google");
+			const contents = convertMessages(model, normalizeContext(makeContext(model, signature)));
 
-		expect(functionCallSignatures(contents)).toEqual([validSig, undefined]);
-	});
+			expect(functionCallSignatures(contents)).toEqual([signature, undefined]);
+		},
+	);
 
 	it("does not add tool call IDs for non-Gemini-3 models", () => {
 		const model = makeGemini3Model("google-generative-ai", "google", "gemini-2.5-flash");

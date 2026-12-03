@@ -16,6 +16,7 @@ it("exposes GLM-5.3-Flash on the China Coding Plan catalog", () => {
 		baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
 		reasoning: true,
 		input: ["text", "image"],
+		cost: { input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0 },
 		contextWindow: 1000000,
 		maxTokens: 131072,
 		compat: {
@@ -75,6 +76,19 @@ it("exposes GLM-5.3+ on Z.AI via OpenAI Responses with verified compat defaults"
 	expect(isZaiMidConvoSystemModel("glm-5.2")).toBe(false);
 	expect(isZaiMidConvoSystemModel("glm-5-turbo")).toBe(false);
 	expect(isZaiMidConvoSystemModel("glm-4.7")).toBe(false);
+});
+
+it("lists the published API-equivalent rates for GLM-5.3 and GLM-5.4", () => {
+	for (const provider of ["zai", "zai-coding-cn"] as const) {
+		for (const id of ["glm-5.3", "glm-5.4"] as const) {
+			expect(getBuiltinModel(provider, id).cost).toEqual({
+				input: 1.4,
+				output: 4.4,
+				cacheRead: 0.26,
+				cacheWrite: 0,
+			});
+		}
+	}
 });
 
 it("uses matching API prices for both Coding Plans and preserves zeros without a match", () => {

@@ -737,6 +737,11 @@ describe("default model selection", () => {
 		}
 	});
 
+	test("OpenCode defaults track current models", () => {
+		expect(defaultModelPerProvider.opencode).toBe("kimi-k3.1-pro");
+		expect(defaultModelPerProvider["opencode-go"]).toBe("kimi-k3.1-pro");
+	});
+
 	test("ai-gateway default tracks current model", () => {
 		expect(defaultModelPerProvider["vercel-ai-gateway"]).toBe("zai/glm-5.3");
 	});
