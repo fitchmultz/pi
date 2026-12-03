@@ -535,7 +535,7 @@ function getResumeArgs(sessionManager: SessionManager): string[] | undefined {
 	if (!sessionFile || !fs.existsSync(sessionFile)) return undefined;
 
 	const args = [APP_NAME];
-	const effectiveAgentDir = sessionManager.getAgentDir?.() ?? getAgentDir();
+	const effectiveAgentDir = sessionManager.getAgentDir();
 	if (!usesDefaultAgentDir(effectiveAgentDir)) {
 		args.push("--agent-dir", resolvePath(effectiveAgentDir));
 	}
@@ -6402,6 +6402,7 @@ export class InteractiveMode {
 				this.sessionManager.getCustomSessionDir(),
 				undefined,
 				controller.signal,
+				{ agentDir: this.sessionManager.getAgentDir() },
 			);
 		} catch {
 			return;
@@ -6862,6 +6863,7 @@ export class InteractiveMode {
 	private showSessionSelector(): void {
 		InteractiveMode.cancelEmptySessionResumeHint(this);
 		this.showSelector((done) => {
+			const listOptions = { agentDir: this.sessionManager.getAgentDir() };
 			const selector = new SessionSelectorComponent(
 				(onProgress, signal) =>
 					SessionManager.listSummaries(
@@ -6869,9 +6871,15 @@ export class InteractiveMode {
 						this.sessionManager.getCustomSessionDir(),
 						onProgress,
 						signal,
+						listOptions,
 					),
 				(onProgress, signal) =>
-					SessionManager.listAllSummaries(this.sessionManager.getCustomSessionDir(), onProgress, signal),
+					SessionManager.listAllSummaries(
+						this.sessionManager.getCustomSessionDir(),
+						onProgress,
+						signal,
+						listOptions,
+					),
 				async (sessionPath) => {
 					done();
 					await this.handleResumeSession(sessionPath);
@@ -6888,7 +6896,7 @@ export class InteractiveMode {
 					renameSession: async (sessionFilePath: string, nextName: string | undefined) => {
 						const next = (nextName ?? "").trim();
 						if (!next) return;
-						const mgr = SessionManager.open(sessionFilePath);
+						const mgr = SessionManager.open(sessionFilePath, undefined, undefined, listOptions);
 						mgr.appendSessionInfo(next);
 					},
 					showRenameHint: true,
@@ -6899,9 +6907,10 @@ export class InteractiveMode {
 							this.sessionManager.getCustomSessionDir(),
 							onProgress,
 							signal,
+							listOptions,
 						),
 					allFullTextLoader: (onProgress, signal) =>
-						SessionManager.listAll(this.sessionManager.getCustomSessionDir(), onProgress, signal),
+						SessionManager.listAll(this.sessionManager.getCustomSessionDir(), onProgress, signal, listOptions),
 				},
 
 				this.sessionManager.getSessionFile(),
@@ -6955,7 +6964,9 @@ export class InteractiveMode {
 		cwd: string,
 		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
-		const fork = SessionManager.forkFrom(sourcePath, cwd, this.sessionManager.getCustomSessionDir());
+		const fork = SessionManager.forkFrom(sourcePath, cwd, this.sessionManager.getCustomSessionDir(), {
+			agentDir: this.sessionManager.getAgentDir(),
+		});
 		const forkPath = fork.getSessionFile()!;
 		const result = await this.runtimeHost.switchSession(forkPath, {
 			withSession: options?.withSession,

@@ -4,6 +4,7 @@ import http from "node:http";
 import net from "node:net";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { Container } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { RESTART_HANDOFF_ENV } from "../../src/cli/restart-protocol.ts";
 import { ENV_AGENT_DIR } from "../../src/config.ts";
@@ -13,6 +14,8 @@ import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { createAgentSession } from "../../src/core/sdk.ts";
 import { getDefaultSessionDirPath, SessionManager } from "../../src/core/session-manager.ts";
 import { openWorkingSession } from "../../src/core/working-session.ts";
+import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
+import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { RpcClient } from "../../src/modes/rpc/rpc-client.ts";
 import { createHarness } from "./harness.ts";
 
@@ -661,6 +664,83 @@ export default function(pi) {
 					const restoredSdk = openWorkingSession(hold.state);
 					expect(restoredSdk.getSessionDir()).toBe(getDefaultSessionDirPath(projectA, customAgentDir));
 					expect(restoredSdk.usesDefaultSessionDir()).toBe(true);
+
+					// /resume list loaders and missing-cwd fork under custom agentDir with ENV_AGENT_DIR unset
+					// must list and write into customAgentDir, never HOME's ~/.pi/agent.
+					const fakeHome = join(h.tempDir, "fake-home");
+					const savedHome = process.env.HOME;
+					process.env.HOME = fakeHome;
+					try {
+						const projectBSummaries = await SessionManager.listSummaries(
+							projectB,
+							runtime.session.sessionManager.getCustomSessionDir(),
+							undefined,
+							undefined,
+							{ agentDir: runtime.session.sessionManager.getAgentDir() },
+						);
+						expect(projectBSummaries.map((s) => s.path)).toEqual([sessionBPath]);
+						const allSummaries = await SessionManager.listAllSummaries(
+							runtime.session.sessionManager.getCustomSessionDir(),
+							undefined,
+							undefined,
+							{ agentDir: runtime.session.sessionManager.getAgentDir() },
+						);
+						expect(allSummaries.map((s) => s.path)).toContain(sessionBPath);
+
+						initTheme("dark");
+						const hintContainer = new Container();
+						const maybeShowEmptySessionResumeHint = Reflect.get(
+							InteractiveMode.prototype,
+							"maybeShowEmptySessionResumeHint",
+						) as (this: unknown) => Promise<void>;
+						await maybeShowEmptySessionResumeHint.call({
+							options: {},
+							sessionManager: runtime.session.sessionManager,
+							session: runtime.session,
+							isInitialized: true,
+							isShuttingDown: false,
+							pendingUserInputs: [],
+							chatContainer: hintContainer,
+							ui: { requestRender: () => {} },
+						});
+						expect(hintContainer.children.flatMap((c) => c.render(160)).join("\n")).toContain(
+							"1 saved session in this directory",
+						);
+
+						const missingCwdSession = join(h.tempDir, "orphan.jsonl");
+						writeFileSync(
+							missingCwdSession,
+							`${JSON.stringify({ type: "session", version: 3, id: "orphan", timestamp: new Date().toISOString(), cwd: join(h.tempDir, "deleted-cwd") })}\n${JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: new Date().toISOString(), message: { role: "user", content: "orphan msg", timestamp: 1 } })}\n`,
+						);
+						const switchToForkedSession = Reflect.get(InteractiveMode.prototype, "switchToForkedSession") as (
+							this: unknown,
+							sourcePath: string,
+							cwd: string,
+						) => Promise<{ cancelled: boolean }>;
+						const forkResult = await switchToForkedSession.call(
+							{
+								sessionManager: runtime.session.sessionManager,
+								runtimeHost: runtime,
+								createProjectTrustContext: () => undefined,
+								showStatus: () => {},
+							},
+							missingCwdSession,
+							projectA,
+						);
+						expect(forkResult).toEqual({ cancelled: false });
+						expect(runtime.session.sessionManager.getSessionDir()).toBe(
+							getDefaultSessionDirPath(projectA, customAgentDir),
+						);
+						expect(
+							runtime.session.sessionManager
+								.getSessionFile()!
+								.startsWith(getDefaultSessionDirPath(projectA, customAgentDir)),
+						).toBe(true);
+						expect(existsSync(join(fakeHome, ".pi", "agent", "sessions"))).toBe(false);
+					} finally {
+						if (savedHome === undefined) delete process.env.HOME;
+						else process.env.HOME = savedHome;
+					}
 
 					// Path A (CLI): pi --working-session <path> without --agent-dir or ENV_AGENT_DIR.
 					const env: NodeJS.ProcessEnv = {

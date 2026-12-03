@@ -68,8 +68,13 @@ export interface SessionHeader {
 export interface NewSessionOptions {
 	id?: string;
 	parentSession?: string;
+}
+
+export interface SessionDirectoryOptions {
 	agentDir?: string;
 }
+
+export interface SessionManagerOptions extends NewSessionOptions, SessionDirectoryOptions {}
 
 export interface SessionEntryBase {
 	type: string;
@@ -1936,16 +1941,18 @@ interface SessionListOptions {
 	signal?: AbortSignal;
 	/** List only sessions whose IDs start with this prefix; other transcripts are not parsed past their headers. */
 	idPrefix?: string;
+	agentDir?: string;
 }
 
 /** Shared by SessionManager.list() and session ID prefix lookups. */
 export async function listProjectSessions(
 	cwd: string,
 	sessionDir: string | undefined,
-	{ onProgress, signal, idPrefix }: SessionListOptions = {},
+	{ onProgress, signal, idPrefix, agentDir }: SessionListOptions = {},
 ): Promise<SessionInfo[]> {
-	const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDirPath(cwd);
-	const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
+	const defaultDir = getDefaultSessionDirPath(cwd, agentDir);
+	const dir = sessionDir ? normalizePath(sessionDir) : defaultDir;
+	const filterCwd = sessionDir !== undefined && !pathsEqual(dir, defaultDir);
 	const sessions = await listSessionsFromDir(dir, onProgress, signal, {
 		resolvedCwd: filterCwd ? resolvePath(cwd) : undefined,
 		idPrefix,
@@ -1960,10 +1967,11 @@ export async function listProjectSessions(
 export async function listProjectSessionSummaries(
 	cwd: string,
 	sessionDir: string | undefined,
-	{ onProgress, signal, idPrefix }: SessionListOptions = {},
+	{ onProgress, signal, idPrefix, agentDir }: SessionListOptions = {},
 ): Promise<SessionInfo[]> {
-	const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDirPath(cwd);
-	const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
+	const defaultDir = getDefaultSessionDirPath(cwd, agentDir);
+	const dir = sessionDir ? normalizePath(sessionDir) : defaultDir;
+	const filterCwd = sessionDir !== undefined && !pathsEqual(dir, defaultDir);
 	const sessions = await listSessionSummariesFromDir(dir, onProgress, signal, {
 		resolvedCwd: filterCwd ? resolvePath(cwd) : undefined,
 		idPrefix,
@@ -1974,7 +1982,7 @@ export async function listProjectSessionSummaries(
 /** Shared by SessionManager.listAll() and session ID prefix lookups. */
 export async function listAllSessions(
 	sessionDir: string | undefined,
-	{ onProgress, signal, idPrefix }: SessionListOptions = {},
+	{ onProgress, signal, idPrefix, agentDir }: SessionListOptions = {},
 ): Promise<SessionInfo[]> {
 	signal?.throwIfAborted();
 	const filter = { idPrefix };
@@ -1982,7 +1990,7 @@ export async function listAllSessions(
 		return sortSessionInfos(await listSessionsFromDir(normalizePath(sessionDir), onProgress, signal, filter));
 	}
 
-	const sessionsDir = getSessionsDir();
+	const sessionsDir = getSessionsDir(agentDir);
 
 	try {
 		if (!existsSync(sessionsDir)) return [];
@@ -2067,7 +2075,7 @@ interface SummaryFileCandidate extends SessionFileCandidate {
  */
 export async function listAllSessionSummaries(
 	sessionDir: string | undefined,
-	{ onProgress, signal, idPrefix }: SessionListOptions = {},
+	{ onProgress, signal, idPrefix, agentDir }: SessionListOptions = {},
 ): Promise<SessionInfo[]> {
 	signal?.throwIfAborted();
 	const filter = { idPrefix };
@@ -2075,7 +2083,7 @@ export async function listAllSessionSummaries(
 		return sortSessionInfos(await listSessionSummariesFromDir(normalizePath(sessionDir), onProgress, signal, filter));
 	}
 
-	const sessionsDir = getSessionsDir();
+	const sessionsDir = getSessionsDir(agentDir);
 
 	try {
 		if (!existsSync(sessionsDir)) return [];
@@ -2238,7 +2246,7 @@ export class SessionManager {
 		customSessionDir: string | undefined,
 		sessionFile: string | undefined,
 		persist: boolean,
-		newSessionOptions?: NewSessionOptions,
+		newSessionOptions?: SessionManagerOptions,
 		preloadedFileEntries?: FileEntry[],
 	) {
 		this.cwd = resolvePath(cwd);
@@ -3161,7 +3169,7 @@ export class SessionManager {
 	 * @param cwd Working directory (stored in session header)
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
 	 */
-	static create(cwd: string, sessionDir?: string, options?: NewSessionOptions): SessionManager {
+	static create(cwd: string, sessionDir?: string, options?: SessionManagerOptions): SessionManager {
 		return new SessionManager(cwd, sessionDir, undefined, true, options);
 	}
 
@@ -3221,7 +3229,7 @@ export class SessionManager {
 		path: string,
 		sessionDir?: string,
 		cwdOverride?: string,
-		options?: { agentDir?: string },
+		options?: SessionDirectoryOptions,
 	): SessionManager {
 		const resolvedPath = resolvePath(path);
 		let header: SessionHeader | null = null;
@@ -3254,7 +3262,7 @@ export class SessionManager {
 	 * @param cwd Working directory
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
 	 */
-	static continueRecent(cwd: string, sessionDir?: string, options?: { agentDir?: string }): SessionManager {
+	static continueRecent(cwd: string, sessionDir?: string, options?: SessionDirectoryOptions): SessionManager {
 		const defaultDir = getDefaultSessionDirPath(cwd, options?.agentDir);
 		const dir = sessionDir ? normalizePath(sessionDir) : defaultDir;
 		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, defaultDir);
@@ -3267,7 +3275,11 @@ export class SessionManager {
 	}
 
 	/** Create an in-memory session (no file persistence), optionally from entries held outside the filesystem. */
-	static inMemory(cwd: string = process.cwd(), options?: NewSessionOptions, entries?: FileEntry[]): SessionManager {
+	static inMemory(
+		cwd: string = process.cwd(),
+		options?: SessionManagerOptions,
+		entries?: FileEntry[],
+	): SessionManager {
 		return new SessionManager(cwd, undefined, undefined, false, options, entries);
 	}
 
@@ -3282,7 +3294,7 @@ export class SessionManager {
 		sourcePath: string,
 		targetCwd: string,
 		sessionDir?: string,
-		options?: NewSessionOptions,
+		options?: SessionManagerOptions,
 	): SessionManager {
 		const resolvedSourcePath = resolvePath(sourcePath);
 		const resolvedTargetCwd = resolvePath(targetCwd);
@@ -3371,7 +3383,12 @@ export class SessionManager {
 	 * @param id Exact session ID
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
 	 */
-	static findById(cwd: string, id: string, sessionDir?: string, options?: { agentDir?: string }): string | undefined {
+	static findById(
+		cwd: string,
+		id: string,
+		sessionDir?: string,
+		options?: SessionDirectoryOptions,
+	): string | undefined {
 		const defaultDir = getDefaultSessionDirPath(cwd, options?.agentDir);
 		const dir = sessionDir ? normalizePath(sessionDir) : defaultDir;
 		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, defaultDir);
@@ -3403,8 +3420,9 @@ export class SessionManager {
 		sessionDir?: string,
 		onProgress?: SessionListProgress,
 		signal?: AbortSignal,
+		options?: SessionDirectoryOptions,
 	): Promise<SessionInfo[]> {
-		return listProjectSessions(cwd, sessionDir, { onProgress, signal });
+		return listProjectSessions(cwd, sessionDir, { onProgress, signal, agentDir: options?.agentDir });
 	}
 
 	/**
@@ -3419,8 +3437,9 @@ export class SessionManager {
 		sessionDir?: string,
 		onProgress?: SessionListProgress,
 		signal?: AbortSignal,
+		options?: SessionDirectoryOptions,
 	): Promise<SessionInfo[]> {
-		return listProjectSessionSummaries(cwd, sessionDir, { onProgress, signal });
+		return listProjectSessionSummaries(cwd, sessionDir, { onProgress, signal, agentDir: options?.agentDir });
 	}
 
 	/**
@@ -3432,11 +3451,13 @@ export class SessionManager {
 		sessionDir?: string,
 		onProgress?: SessionListProgress,
 		signal?: AbortSignal,
+		options?: SessionDirectoryOptions,
 	): Promise<SessionInfo[]>;
 	static async listAll(
 		sessionDirOrOnProgress?: string | SessionListProgress,
 		onProgressOrSignal?: SessionListProgress | AbortSignal,
 		signal?: AbortSignal,
+		options?: SessionDirectoryOptions,
 	): Promise<SessionInfo[]> {
 		const progress =
 			typeof sessionDirOrOnProgress === "function"
@@ -3451,6 +3472,7 @@ export class SessionManager {
 		return listAllSessions(typeof sessionDirOrOnProgress === "string" ? sessionDirOrOnProgress : undefined, {
 			onProgress: progress,
 			signal: abortSignal,
+			agentDir: options?.agentDir,
 		});
 	}
 
@@ -3464,11 +3486,13 @@ export class SessionManager {
 		sessionDir?: string,
 		onProgress?: SessionListProgress,
 		signal?: AbortSignal,
+		options?: SessionDirectoryOptions,
 	): Promise<SessionInfo[]>;
 	static async listAllSummaries(
 		sessionDirOrOnProgress?: string | SessionListProgress,
 		onProgressOrSignal?: SessionListProgress | AbortSignal,
 		signal?: AbortSignal,
+		options?: SessionDirectoryOptions,
 	): Promise<SessionInfo[]> {
 		const progress =
 			typeof sessionDirOrOnProgress === "function"
@@ -3483,6 +3507,7 @@ export class SessionManager {
 		return listAllSessionSummaries(typeof sessionDirOrOnProgress === "string" ? sessionDirOrOnProgress : undefined, {
 			onProgress: progress,
 			signal: abortSignal,
+			agentDir: options?.agentDir,
 		});
 	}
 }

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { APP_NAME, CONFIG_DIR_NAME, ENV_AGENT_DIR } from "../src/config.ts";
+import { APP_NAME, CONFIG_DIR_NAME, ENV_AGENT_DIR, getAgentDir } from "../src/config.ts";
 import type { SessionManager } from "../src/core/session-manager.ts";
 import { formatResumeCommand, getProgramResumeCommand } from "../src/modes/interactive/interactive-mode.ts";
 
@@ -50,6 +50,7 @@ function createSessionManager(options: {
 	sessionDir?: string;
 	customSessionDir?: string;
 	cwd?: string;
+	agentDir?: string;
 }): SessionManager {
 	return {
 		isPersisted: () => options.persisted ?? true,
@@ -59,6 +60,7 @@ function createSessionManager(options: {
 		getSessionDir: () => options.sessionDir ?? (options.sessionFile && dirname(options.sessionFile)),
 		getCustomSessionDir: () => options.customSessionDir,
 		getCwd: () => options.cwd ?? process.cwd(),
+		getAgentDir: () => options.agentDir ?? getAgentDir(),
 	} as unknown as SessionManager;
 }
 
@@ -135,6 +137,20 @@ describe("formatResumeCommand", () => {
 		const sessionManager = createSessionManager({ sessionFile, sessionId: "test-session" });
 
 		expect(formatResumeCommand(sessionManager)).toBe(`${APP_NAME} --session test-session`);
+	});
+
+	it("uses the session manager's explicit agent dir even when PI_CODING_AGENT_DIR is unset", () => {
+		setStdoutIsTTY(true);
+		const sessionFile = createTempFile();
+		const sessionManager = createSessionManager({
+			sessionFile,
+			sessionId: "test-session",
+			agentDir: "/tmp/sdk-custom-agent",
+		});
+
+		expect(formatResumeCommand(sessionManager)).toBe(
+			`${APP_NAME} --agent-dir /tmp/sdk-custom-agent --session test-session`,
+		);
 	});
 
 	it("resumes a session file outside the session directory by its path", () => {
