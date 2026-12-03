@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { getModel, streamSimple } from "../src/compat.ts";
+import { type AnthropicOptions, stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
+import { getModel, normalizeContext, streamSimple } from "../src/compat.ts";
 import type { Context, Model, SimpleStreamOptions } from "../src/types.ts";
 
 interface AnthropicThinkingPayload {
+	max_tokens?: number;
+	betas?: string[];
 	thinking?: { type: string; budget_tokens?: number; display?: string };
 	output_config?: { effort?: string };
 }
@@ -168,6 +171,61 @@ describe("Anthropic thinking disable payload", () => {
 
 		expect(payload.thinking).toEqual({ type: "adaptive", display: "summarized" });
 		expect(payload.output_config).toEqual({ effort: "xhigh" });
+	});
+
+	// PIF-315: Anthropic requires budget_tokens >= 1024 and budget_tokens < max_tokens.
+	it("disables budget-based thinking when clamped maxTokens <= 1024 and clamps budget_tokens into [1024, maxTokens - 1]", async () => {
+		const budgetModel: Model<"anthropic-messages"> = {
+			id: "claude-sonnet-4-5",
+			name: "Claude Sonnet 4.5",
+			provider: "anthropic",
+			api: "anthropic-messages",
+			baseUrl: "http://127.0.0.1:9",
+			reasoning: true,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 200000,
+			maxTokens: 1024,
+		};
+
+		const disabledPayload = await capturePayload(budgetModel, { reasoning: "high" });
+		expect(disabledPayload.max_tokens).toBe(1024);
+		expect(disabledPayload.thinking).toEqual({ type: "disabled" });
+		expect(disabledPayload.betas ?? []).not.toContain("interleaved-thinking-2025-05-14");
+
+		const midPayload = await capturePayload({ ...budgetModel, maxTokens: 1500 }, { reasoning: "high" });
+		expect(midPayload.max_tokens).toBe(1500);
+		expect(midPayload.thinking).toEqual({ type: "enabled", budget_tokens: 1024, display: "summarized" });
+
+		const captureDirect = async (options: AnthropicOptions): Promise<AnthropicThinkingPayload> => {
+			let captured: AnthropicThinkingPayload | undefined;
+			await streamAnthropic({ ...budgetModel, maxTokens: 64000 }, normalizeContext(makePayloadCaptureContext()), {
+				...options,
+				apiKey: "fake-key",
+				onPayload: (payload) => {
+					captured = payload as AnthropicThinkingPayload;
+					throw new PayloadCaptured();
+				},
+			}).result();
+			return captured!;
+		};
+
+		const directLowMax = await captureDirect({ maxTokens: 500, thinkingEnabled: true });
+		expect(directLowMax.thinking).toEqual({ type: "disabled" });
+		expect(directLowMax.betas ?? []).not.toContain("interleaved-thinking-2025-05-14");
+
+		const directClampedHigh = await captureDirect({
+			maxTokens: 1500,
+			thinkingEnabled: true,
+			thinkingBudgetTokens: 2048,
+		});
+		expect(directClampedHigh.thinking).toEqual({ type: "enabled", budget_tokens: 1499, display: "summarized" });
+
+		const adaptiveLowMax = await capturePayload(
+			{ ...getModel("anthropic", "claude-opus-4-8"), maxTokens: 500 },
+			{ reasoning: "high" },
+		);
+		expect(adaptiveLowMax.thinking).toEqual({ type: "adaptive", display: "summarized" });
 	});
 });
 

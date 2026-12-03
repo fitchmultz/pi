@@ -26,7 +26,7 @@ import type {
 } from "../types.ts";
 import { appendAssistantMessageDiagnostic, createAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
-import { headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
+import { hasCredentialHeader, headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { SseDecoder } from "../utils/sse.ts";
@@ -55,7 +55,13 @@ export type PiMessagesRewriteImpact = {
 
 /** Serialized assistant-message event as sent by a pi-messages backend. */
 export type PiMessagesEvent =
-	| { type: "start" }
+	| {
+			type: "start";
+			usage?: PiMessagesUsage;
+			responseId?: string;
+			responseModel?: string;
+			providerThinkingLevel?: string;
+	  }
 	| { type: "text_start"; contentIndex: number }
 	| { type: "text_delta"; contentIndex: number; delta: string }
 	| { type: "text_end"; contentIndex: number; content: string; contentSignature?: string }
@@ -182,8 +188,8 @@ function appendRewriteDiagnostic(message: AssistantMessage, rewrite: PiMessagesR
 	});
 }
 
-function createEventConverter(model: Model<"pi-messages">) {
-	const partial: AssistantMessage = {
+function createOutput(model: Model<"pi-messages">): AssistantMessage {
+	return {
 		role: "assistant",
 		content: [],
 		api: model.api,
@@ -193,6 +199,9 @@ function createEventConverter(model: Model<"pi-messages">) {
 		stopReason: "pending",
 		timestamp: Date.now(),
 	};
+}
+
+function createEventConverter(partial: AssistantMessage) {
 	const toolArguments = new Map<number, ToolCallArgumentsStream>();
 
 	return (event: PiMessagesEvent): AssistantMessageEvent => {
@@ -209,8 +218,8 @@ function createEventConverter(model: Model<"pi-messages">) {
 			case "done":
 				Object.assign(partial, {
 					stopReason: event.reason,
-					usage: event.usage,
-					responseId: event.responseId,
+					...(event.usage !== undefined ? { usage: event.usage } : {}),
+					...(event.responseId !== undefined ? { responseId: event.responseId } : {}),
 				});
 				if (event.responseModel !== undefined) {
 					partial.responseModel = event.responseModel;
@@ -223,9 +232,9 @@ function createEventConverter(model: Model<"pi-messages">) {
 			case "error":
 				Object.assign(partial, {
 					stopReason: event.reason,
-					usage: event.usage,
+					...(event.usage !== undefined ? { usage: event.usage } : {}),
 					errorMessage: event.errorMessage,
-					responseId: event.responseId,
+					...(event.responseId !== undefined ? { responseId: event.responseId } : {}),
 				});
 				if (event.responseModel !== undefined) {
 					partial.responseModel = event.responseModel;
@@ -236,6 +245,12 @@ function createEventConverter(model: Model<"pi-messages">) {
 				appendRewriteDiagnostic(partial, event.rewrite);
 				return { type: "error", reason: event.reason, error: partial };
 			case "start":
+				if (event.usage !== undefined) partial.usage = event.usage;
+				if (event.responseId !== undefined) partial.responseId = event.responseId;
+				if (event.responseModel !== undefined) partial.responseModel = event.responseModel;
+				if (event.providerThinkingLevel !== undefined) {
+					partial.providerThinkingLevel = event.providerThinkingLevel;
+				}
 				break;
 			case "text_start":
 				partial.content[event.contentIndex] = { type: "text", text: "" };
@@ -292,13 +307,22 @@ function createEventConverter(model: Model<"pi-messages">) {
 	};
 }
 
-async function* readPiMessagesEvents(stream: ReadableStream<Uint8Array>): AsyncGenerator<PiMessagesEvent> {
+async function* readPiMessagesEvents(
+	stream: ReadableStream<Uint8Array>,
+	signal?: AbortSignal,
+): AsyncGenerator<PiMessagesEvent> {
 	const reader = stream.getReader();
 	const sse = new SseDecoder();
+	const onAbort = () => {
+		void reader.cancel().catch(() => {});
+	};
+	signal?.addEventListener("abort", onAbort, { once: true });
 
 	try {
 		while (true) {
+			if (signal?.aborted) throw signal.reason ?? new Error("Request was aborted");
 			const { done, value } = await reader.read();
+			if (signal?.aborted) throw signal.reason ?? new Error("Request was aborted");
 			const events = done ? sse.end() : sse.push(value);
 
 			for (const { data } of events) {
@@ -314,32 +338,24 @@ async function* readPiMessagesEvents(stream: ReadableStream<Uint8Array>): AsyncG
 			}
 		}
 	} finally {
+		signal?.removeEventListener("abort", onAbort);
 		reader.releaseLock();
 	}
 }
 
-function createErrorEvent(model: Model<"pi-messages">, error: unknown, aborted: boolean): AssistantMessageEvent {
+function createErrorEvent(output: AssistantMessage, error: unknown, aborted: boolean): AssistantMessageEvent {
 	const reason = aborted ? "aborted" : "error";
-	const assistantMessage: AssistantMessage = {
-		role: "assistant",
-		content: [],
-		api: model.api,
-		provider: model.provider,
-		model: model.id,
-		usage: createEmptyUsage(),
-		stopReason: reason,
-		errorMessage: error instanceof Error ? error.message : String(error),
-		timestamp: Date.now(),
-	};
+	output.stopReason = reason;
+	output.errorMessage = error instanceof Error ? error.message : String(error);
 
 	if (!aborted && error instanceof PiMessagesResponseError) {
 		appendAssistantMessageDiagnostic(
-			assistantMessage,
+			output,
 			createAssistantMessageDiagnostic("pi_messages_response_failure", error, error.diagnosticDetails),
 		);
 	}
 
-	return { type: "error", reason, error: assistantMessage };
+	return { type: "error", reason, error: output };
 }
 
 function resolveCacheRetention(cacheRetention?: CacheRetention, env?: ProviderEnv): CacheRetention | undefined {
@@ -356,12 +372,13 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 	options?: PiMessagesOptions,
 ): AssistantMessageEventStream => {
 	const eventStream = new AssistantMessageEventStream();
-	const convertEvent = createEventConverter(model);
+	const output = createOutput(model);
+	const convertEvent = createEventConverter(output);
 
 	void (async () => {
 		try {
 			const apiKey = options?.apiKey;
-			if (!apiKey) {
+			if (!apiKey && !hasCredentialHeader(providerHeadersToRecord(model.headers, options?.headers))) {
 				throw new Error(`No API key provided for provider "${model.provider}"`);
 			}
 
@@ -392,10 +409,11 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 				headers: providerHeadersToRecord(
 					getIdentityHeaders(model, options?.identity),
 					{
-						authorization: `Bearer ${apiKey}`,
+						...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
 						accept: "text/event-stream",
 						"content-type": "application/json",
 					},
+					model.headers,
 					options?.headers,
 				),
 				body: JSON.stringify(payload),
@@ -412,18 +430,23 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 				throw new Error(`${model.provider} response has no body`);
 			}
 
-			for await (const piEvent of readPiMessagesEvents(response.body)) {
+			for await (const piEvent of readPiMessagesEvents(response.body, options?.signal)) {
 				await options?.onProviderStreamEvent?.(piEvent, model);
+				if (options?.signal?.aborted) {
+					throw options.signal.reason ?? new Error("Request was aborted");
+				}
 				const event = convertEvent(piEvent);
 				eventStream.push(event);
 				if (event.type === "done" || event.type === "error") {
+					eventStream.end();
 					return;
 				}
 			}
 
 			throw new Error(`${model.provider} stream ended without a terminal event`);
 		} catch (error) {
-			eventStream.push(createErrorEvent(model, error, options?.signal?.aborted ?? false));
+			eventStream.push(createErrorEvent(output, error, options?.signal?.aborted ?? false));
+			eventStream.end();
 		}
 	})();
 

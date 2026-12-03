@@ -71,8 +71,10 @@ import {
 import {
 	adjustMaxTokensForThinking,
 	buildBaseOptions,
+	clampClaudeThinkingBudget,
 	clampMaxTokensToContext,
 	clampReasoning,
+	clampThinkingBudgetToAnswerRoom,
 } from "./simple-options.ts";
 import {
 	hasExceededStrictToolLimits,
@@ -312,7 +314,7 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 						...(options.temperature !== undefined && { temperature: options.temperature }),
 					},
 					toolConfig: tools.toolConfig,
-					additionalModelRequestFields: buildAdditionalModelRequestFields(model, options),
+					additionalModelRequestFields: buildAdditionalModelRequestFields(model, options, inferenceMaxTokens),
 					...(options.requestMetadata !== undefined && { requestMetadata: options.requestMetadata }),
 				};
 				const nextCommandInput = await options?.onPayload?.(commandInput, model);
@@ -627,6 +629,17 @@ export const streamSimple: StreamFunction<"bedrock-converse-stream", SimpleStrea
 		);
 
 		const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens);
+		const thinkingBudget = clampClaudeThinkingBudget(
+			clampThinkingBudgetToAnswerRoom(adjusted.thinkingBudget, maxTokens),
+			maxTokens,
+		);
+		if (thinkingBudget === undefined) {
+			return stream(model, context, {
+				...base,
+				maxTokens: Math.min(base.maxTokens ?? maxTokens, maxTokens),
+				reasoning: undefined,
+			} satisfies BedrockOptions);
+		}
 
 		return stream(model, context, {
 			...base,
@@ -634,7 +647,7 @@ export const streamSimple: StreamFunction<"bedrock-converse-stream", SimpleStrea
 			reasoning: options.reasoning,
 			thinkingBudgets: {
 				...(options.thinkingBudgets || {}),
-				[clampReasoning(options.reasoning)!]: Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024)),
+				[clampReasoning(options.reasoning)!]: thinkingBudget,
 			},
 		} satisfies BedrockOptions);
 	}
@@ -1326,6 +1339,7 @@ function isGovCloudBedrockTarget(model: Model<"bedrock-converse-stream">, option
 function buildAdditionalModelRequestFields(
 	model: Model<"bedrock-converse-stream">,
 	options: BedrockOptions,
+	inferenceMaxTokens?: number,
 ): Record<string, any> | undefined {
 	if (!model.reasoning) {
 		return undefined;
@@ -1359,40 +1373,43 @@ function buildAdditionalModelRequestFields(
 		// created with. Bedrock 400s on replay after either changes unless stale blocks are
 		// dropped, matching the Anthropic provider. Skipped on GovCloud like display.
 		const useBlockBinding = !isGovCloud && supportsThinkingBlockBinding(model);
-		const result: Record<string, any> = supportsAdaptiveThinking(model.id, model.name)
-			? {
-					thinking: {
-						type: "adaptive",
-						...(display !== undefined ? { display } : {}),
-						...(useBlockBinding ? { block_binding: { prefix_mismatch_behavior: "drop_block" } } : {}),
-					},
-					output_config: { effort: mapThinkingLevelToEffort(model, options.reasoning) },
-					...(useBlockBinding ? { anthropic_beta: [THINKING_BINDING_CONTROLS_BETA] } : {}),
-				}
-			: (() => {
-					const defaultBudgets: Record<ThinkingLevel, number> = {
-						minimal: 1024,
-						low: 2048,
-						medium: 8192,
-						high: 16384,
-						xhigh: 16384, // Budget-based Claude clamps extended levels to high
-						max: 16384,
-					};
+		if (supportsAdaptiveThinking(model.id, model.name)) {
+			return {
+				thinking: {
+					type: "adaptive",
+					...(display !== undefined ? { display } : {}),
+					...(useBlockBinding ? { block_binding: { prefix_mismatch_behavior: "drop_block" } } : {}),
+				},
+				output_config: { effort: mapThinkingLevelToEffort(model, options.reasoning) },
+				...(useBlockBinding ? { anthropic_beta: [THINKING_BINDING_CONTROLS_BETA] } : {}),
+			};
+		}
 
-					// Custom budgets only cover token-based levels through high.
-					const level = options.reasoning === "xhigh" || options.reasoning === "max" ? "high" : options.reasoning;
-					const budget = options.thinkingBudgets?.[level] ?? defaultBudgets[options.reasoning];
+		const defaultBudgets: Record<ThinkingLevel, number> = {
+			minimal: 1024,
+			low: 2048,
+			medium: 8192,
+			high: 16384,
+			xhigh: 16384, // Budget-based Claude clamps extended levels to high
+			max: 16384,
+		};
 
-					return {
-						thinking: {
-							type: "enabled",
-							budget_tokens: budget,
-							...(display !== undefined ? { display } : {}),
-						},
-					};
-				})();
+		// Custom budgets only cover token-based levels through high.
+		const level = options.reasoning === "xhigh" || options.reasoning === "max" ? "high" : options.reasoning;
+		const requestedBudget = options.thinkingBudgets?.[level] ?? defaultBudgets[options.reasoning];
+		const budget = clampClaudeThinkingBudget(requestedBudget, inferenceMaxTokens ?? model.maxTokens);
+		if (budget === undefined) {
+			return undefined;
+		}
 
-		if (!supportsAdaptiveThinking(model.id, model.name) && (options.interleavedThinking ?? true)) {
+		const result: Record<string, any> = {
+			thinking: {
+				type: "enabled",
+				budget_tokens: budget,
+				...(display !== undefined ? { display } : {}),
+			},
+		};
+		if (options.interleavedThinking ?? true) {
 			result.anthropic_beta = ["interleaved-thinking-2025-05-14"];
 		}
 

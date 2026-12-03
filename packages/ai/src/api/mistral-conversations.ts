@@ -15,7 +15,7 @@ import type {
 } from "../types.ts";
 import { truncateErrorText } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
-import { shortHash } from "../utils/hash.ts";
+import { shortAlphanumericId9 } from "../utils/hash.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
@@ -96,8 +96,8 @@ type MistralStreamToolCall = {
 	id?: string;
 	index?: number;
 	function: {
-		name: string;
-		arguments: string | Record<string, unknown>;
+		name?: string;
+		arguments?: unknown;
 	};
 };
 
@@ -259,9 +259,7 @@ function deriveMistralToolCallId(id: string, attempt: number): string {
 	if (attempt === 0 && normalized.length === MISTRAL_TOOL_CALL_ID_LENGTH) return normalized;
 	const seedBase = normalized || id;
 	const seed = attempt === 0 ? seedBase : `${seedBase}:${attempt}`;
-	return shortHash(seed)
-		.replace(/[^a-zA-Z0-9]/g, "")
-		.slice(0, MISTRAL_TOOL_CALL_ID_LENGTH);
+	return shortAlphanumericId9(seed);
 }
 
 function formatMistralError(error: unknown): string {
@@ -702,23 +700,22 @@ async function consumeChatStream(
 			const key = toolCall.index ?? callId;
 			let open = toolCallsByKey.get(key);
 			if (!open) {
-				output.content.push({ type: "toolCall", id: callId, name: toolCall.function.name, arguments: {} });
+				output.content.push({ type: "toolCall", id: callId, name: toolCall.function.name ?? "", arguments: {} });
 				open = { contentIndex: output.content.length - 1, arguments: new ToolCallArgumentsStream() };
 				toolCallsByKey.set(key, open);
 				stream.push({ type: "toolcall_start", contentIndex: open.contentIndex, partial: output });
 			}
 
-			const argsDelta =
-				typeof toolCall.function.arguments === "string"
-					? toolCall.function.arguments
-					: JSON.stringify(toolCall.function.arguments || {});
-			(output.content[open.contentIndex] as ToolCall).arguments = open.arguments.append(argsDelta);
-			stream.push({
-				type: "toolcall_delta",
-				contentIndex: open.contentIndex,
-				delta: argsDelta,
-				partial: output,
-			});
+			const argsDelta = serializeMistralToolArgumentsDelta(toolCall.function.arguments);
+			if (argsDelta !== undefined) {
+				(output.content[open.contentIndex] as ToolCall).arguments = open.arguments.append(argsDelta);
+				stream.push({
+					type: "toolcall_delta",
+					contentIndex: open.contentIndex,
+					delta: argsDelta,
+					partial: output,
+				});
+			}
 		}
 	}
 
@@ -733,6 +730,20 @@ async function consumeChatStream(
 			partial: output,
 		});
 	}
+}
+
+function serializeMistralToolArgumentsDelta(rawArgs: unknown): string | undefined {
+	if (typeof rawArgs === "string") {
+		return rawArgs.length > 0 ? rawArgs : undefined;
+	}
+	if (rawArgs === null || rawArgs === undefined) {
+		return undefined;
+	}
+	// Mistral's opening tool_calls chunk sends `arguments: {}` before streaming JSON text deltas.
+	if (isMistralRecord(rawArgs) && Object.keys(rawArgs).length === 0) {
+		return undefined;
+	}
+	return JSON.stringify(rawArgs);
 }
 
 function toFunctionTools(tools: Tool[], supportsStrictMode: boolean): MistralFunctionTool[] {
@@ -822,7 +833,7 @@ function toChatMessages(messages: Message[], supportsImages: boolean): MistralCh
 					id: block.id,
 					type: "function",
 					function: { name: block.name, arguments: JSON.stringify(block.arguments || {}) },
-					index: 0,
+					index: toolCalls.length,
 				});
 			}
 

@@ -326,8 +326,14 @@ describe("Anthropic message threads", () => {
 		["cache retention", {}, { options: { cacheRetention: "long" } }],
 		[
 			"thinking level",
-			{ model: { ...baseModel, reasoning: true }, options: { thinkingEnabled: true, thinkingBudgetTokens: 1024 } },
-			{ model: { ...baseModel, reasoning: true }, options: { thinkingEnabled: true, thinkingBudgetTokens: 2048 } },
+			{
+				model: { ...baseModel, reasoning: true, maxTokens: 4096 },
+				options: { thinkingEnabled: true, thinkingBudgetTokens: 1024 },
+			},
+			{
+				model: { ...baseModel, reasoning: true, maxTokens: 4096 },
+				options: { thinkingEnabled: true, thinkingBudgetTokens: 2048 },
+			},
 		],
 	])("creates a new thread when the %s changes", async (_name, before, after) => {
 		const h = harness();
