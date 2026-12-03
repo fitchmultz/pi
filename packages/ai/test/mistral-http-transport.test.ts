@@ -346,6 +346,163 @@ describe("Mistral HTTP transport", () => {
 		expect(message.usage).toMatchObject({ input: 7, output: 4, cacheRead: 3, cacheWrite: 0, totalTokens: 14 });
 	});
 
+	// PIF-314: Mistral's opening tool_calls chunk sends `arguments: {}` before streaming JSON string deltas.
+	it("skips empty-object tool-call argument placeholders while supporting single-chunk object arguments", async () => {
+		const model = getModel("mistral", "mistral-large-latest");
+		const context = normalizeContext({
+			messages: [{ role: "user", content: "weather", timestamp: 1 }],
+		});
+		const streamedDeltas: string[] = [];
+		const events = [
+			{
+				id: "response-obj-placeholder",
+				model: model.id,
+				choices: [
+					{
+						index: 0,
+						finish_reason: null,
+						delta: {
+							tool_calls: [
+								{
+									id: "abc123456",
+									index: 0,
+									function: { name: "get_weather", arguments: {} },
+								},
+								{
+									id: "def123456",
+									index: 1,
+									function: { name: "ping", arguments: {} },
+								},
+								{
+									id: "ghi123456",
+									index: 2,
+									function: { name: "single_chunk", arguments: { city: "Lyon" } },
+								},
+							],
+						},
+					},
+				],
+			},
+			{
+				id: "response-obj-placeholder",
+				model: model.id,
+				choices: [
+					{
+						index: 0,
+						finish_reason: null,
+						delta: {
+							tool_calls: [
+								{
+									index: 0,
+									function: { name: "", arguments: '{"city":' },
+								},
+							],
+						},
+					},
+				],
+			},
+			{
+				id: "response-obj-placeholder",
+				model: model.id,
+				choices: [
+					{
+						index: 0,
+						finish_reason: "tool_calls",
+						delta: {
+							tool_calls: [
+								{
+									index: 0,
+									function: { name: "", arguments: '"Paris"}' },
+								},
+							],
+						},
+					},
+				],
+			},
+		];
+
+		const stream = streamMistral(model, context, {
+			apiKey: "test",
+			fetch: async () => createSseResponse(events),
+		});
+		for await (const event of stream) {
+			if (event.type === "toolcall_delta") streamedDeltas.push(event.delta);
+		}
+		const message = await stream.result();
+
+		expect(streamedDeltas).toEqual(['{"city":"Lyon"}', '{"city":', '"Paris"}']);
+		expect(message.content).toEqual([
+			{ type: "toolCall", id: "abc123456", name: "get_weather", arguments: { city: "Paris" } },
+			{ type: "toolCall", id: "def123456", name: "ping", arguments: {} },
+			{ type: "toolCall", id: "ghi123456", name: "single_chunk", arguments: { city: "Lyon" } },
+		]);
+	});
+
+	// PIF-314: Parallel tool_calls must carry sequential index values and exact 9-char alphanumeric IDs.
+	it("assigns sequential tool_calls indices and normalizes foreign IDs to exact 9-character alphanumeric strings", async () => {
+		const model = getModel("mistral", "mistral-large-latest");
+		const foreignIds = ["call_190964", "1", "abc123456", "call_pipe|very_long_foreign_identifier_1234567890"];
+		const context = normalizeContext({
+			messages: [
+				{
+					role: "assistant",
+					api: "openai-completions",
+					provider: "openai",
+					model: "gpt-4o",
+					content: foreignIds.map((id, idx) => ({
+						type: "toolCall" as const,
+						id,
+						name: `tool_${idx}`,
+						arguments: { idx },
+					})),
+					usage: {
+						input: 0,
+						output: 0,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 0,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+					stopReason: "toolUse",
+					timestamp: 1,
+				},
+				...foreignIds.map((toolCallId, idx) => ({
+					role: "toolResult" as const,
+					toolCallId,
+					toolName: `tool_${idx}`,
+					content: [{ type: "text" as const, text: `ok_${idx}` }],
+					isError: false,
+					timestamp: 2 + idx,
+				})),
+			],
+		});
+		let requestInit: RequestInit | undefined;
+		await streamMistral(model, context, {
+			apiKey: "test",
+			fetch: async (_input, init) => {
+				requestInit = init;
+				return createSseResponse([createTerminalEvent()]);
+			},
+		}).result();
+
+		const wirePayload = JSON.parse(String(requestInit?.body)) as {
+			messages: Array<{
+				role: string;
+				tool_calls?: Array<{ id: string; index: number }>;
+				tool_call_id?: string;
+			}>;
+		};
+		const assistant = wirePayload.messages[0]!;
+		const toolCalls = assistant.tool_calls ?? [];
+		expect(toolCalls.map((call) => call.index)).toEqual([0, 1, 2, 3]);
+		for (const call of toolCalls) {
+			expect(call.id).toMatch(/^[a-zA-Z0-9]{9}$/);
+		}
+		expect(toolCalls[2]?.id).toBe("abc123456");
+		expect(new Set(toolCalls.map((call) => call.id)).size).toBe(4);
+		expect(wirePayload.messages.slice(1).map((msg) => msg.tool_call_id)).toEqual(toolCalls.map((call) => call.id));
+	});
+
 	// #9674: GLM models on Mistral send empty content deltas at the start, around tool calls,
 	// and sometimes mid-thinking. They must not open blocks or split thinking.
 	it("ignores empty content deltas", async () => {
