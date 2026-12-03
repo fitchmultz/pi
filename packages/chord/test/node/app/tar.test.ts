@@ -58,10 +58,14 @@ async function patched(offset: number, value: string): Promise<Uint8Array> {
 describe("round trip", () => {
 	it("reads back what it wrote: long paths, empty and multi-block files, data left unread", async () => {
 		const long = `files/${"d".repeat(90)}/${"f".repeat(90)}`;
+		const multiSegment = `${"a".repeat(95)}/${"b".repeat(90)}/leaf`;
+		const maxUstar = `${"p".repeat(155)}/${"q".repeat(50)}/${"r".repeat(49)}`;
 		const big = "y".repeat(1500);
 		const archive = await archiveOf([
 			entry("manifest.json", "{}"),
 			entry(long, "long"),
+			entry(multiSegment, "multi"),
+			entry(maxUstar, "max"),
 			entry("files/empty", ""),
 			entry("files/big", big),
 			entry("files/last", "z"),
@@ -70,10 +74,18 @@ describe("round trip", () => {
 		expect(await entriesOf(archive, ["files/big"])).toEqual([
 			["manifest.json", "{}"],
 			[long, "long"],
+			[multiSegment, "multi"],
+			[maxUstar, "max"],
 			["files/empty", ""],
 			["files/big", "skipped"],
 			["files/last", "z"],
 		]);
+	});
+
+	it("refuses paths that cannot fit ustar's 155-byte prefix and 100-byte name", async () => {
+		for (const path of [`${"a".repeat(156)}/b`, `a/${"b".repeat(101)}`, "x".repeat(101)]) {
+			await expect(archiveOf([entry(path, "x")])).rejects.toThrow("is too long");
+		}
 	});
 
 	it("refuses to write a path it would refuse to read", async () => {

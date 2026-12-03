@@ -4,6 +4,8 @@ import { SELECTION_SOURCE_END, SelectionSourceTracker } from "./selection-marker
 // segmenters (shared instance)
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
+const TAB_WIDTH = 3;
+const TAB_SPACES = "   ";
 
 /**
  * Get the shared grapheme segmenter instance.
@@ -113,7 +115,7 @@ function truncateFragmentToWidth(text: string, maxWidth: number): { text: string
 		}
 
 		if (text[i] === "\t") {
-			if (width + 3 > maxWidth) {
+			if (width + TAB_WIDTH > maxWidth) {
 				break;
 			}
 			if (pendingAnsi) {
@@ -121,7 +123,7 @@ function truncateFragmentToWidth(text: string, maxWidth: number): { text: string
 				pendingAnsi = "";
 			}
 			result += "\t";
-			width += 3;
+			width += TAB_WIDTH;
 			i++;
 			continue;
 		}
@@ -254,7 +256,7 @@ function graphemeWidth(segment: string): number {
 	if (segment.length !== 1) return clusterWidth(segment);
 	const code = segment.charCodeAt(0);
 	if (code >= 0x20 && code <= 0x7e) return 1;
-	if (code === 0x09) return 3;
+	if (code === 0x09) return TAB_WIDTH;
 	let width = singleUnitWidths.get(code);
 	if (width === undefined) {
 		width = clusterWidth(segment);
@@ -346,7 +348,7 @@ export function visibleWidth(str: string): number {
 	// Normalize: tabs to 3 spaces, strip ANSI escape codes
 	let clean = str;
 	if (str.includes("\t")) {
-		clean = clean.replace(/\t/g, "   ");
+		clean = clean.replace(/\t/g, TAB_SPACES);
 	}
 	let escapeIndex = clean.indexOf("\x1b");
 	if (escapeIndex !== -1) {
@@ -507,7 +509,7 @@ export function getOsc8LinkAtColumn(line: string, column: number): string | unde
 		let textEnd = i;
 		while (textEnd < line.length && !extractAnsiCode(line, textEnd)) textEnd++;
 		for (const { segment } of graphemeSegmenter.segment(line.slice(i, textEnd))) {
-			const width = segment === "\t" ? 3 : graphemeWidth(segment);
+			const width = graphemeWidth(segment);
 			if (column >= currentCol && column < currentCol + width) return activeUrl;
 			currentCol += width;
 		}
@@ -539,7 +541,8 @@ export function normalizeTerminalOutput(str: string): string {
 			continue;
 		}
 		const char = str[i];
-		result += char === "\t" ? "   " : char === "\u0e33" ? "\u0e4d\u0e32" : char === "\u0eb3" ? "\u0ecd\u0eb2" : char;
+		result +=
+			char === "\t" ? TAB_SPACES : char === "\u0e33" ? "\u0e4d\u0e32" : char === "\u0eb3" ? "\u0ecd\u0eb2" : char;
 		i++;
 	}
 	return result;
@@ -566,7 +569,7 @@ function asciiVisibleWidth(str: string): number {
 			width++;
 			i++;
 		} else if (code === 0x09) {
-			width += 3;
+			width += TAB_WIDTH;
 			i++;
 		} else if (code === 0x1b) {
 			const length = ansiCodeLength(str, i);
@@ -585,12 +588,22 @@ function ansiCodeLength(str: string, pos: number): number {
 
 	const next = str[pos + 1];
 
-	// CSI sequence: ESC [ ... m/G/K/H/J
+	// CSI sequence (ECMA-48 §5.4): ESC [ parameter bytes (0x30..0x3F)* intermediate bytes (0x20..0x2F)* final byte (0x40..0x7E)
 	if (next === "[") {
-		for (let j = pos + 2; j < str.length; j++) {
+		let j = pos + 2;
+		while (j < str.length) {
 			const c = str.charCodeAt(j);
-			// m, G, K, H, J
-			if (c === 0x6d || c === 0x47 || c === 0x4b || c === 0x48 || c === 0x4a) return j + 1 - pos;
+			if (c < 0x30 || c > 0x3f) break;
+			j++;
+		}
+		while (j < str.length) {
+			const c = str.charCodeAt(j);
+			if (c < 0x20 || c > 0x2f) break;
+			j++;
+		}
+		if (j < str.length) {
+			const c = str.charCodeAt(j);
+			if (c >= 0x40 && c <= 0x7e) return j + 1 - pos;
 		}
 		return 0;
 	}
@@ -1341,18 +1354,18 @@ export function truncateToWidth(
 			}
 
 			if (text[i] === "\t") {
-				if (keepContiguousPrefix && keptWidth + 3 <= targetWidth) {
+				if (keepContiguousPrefix && keptWidth + TAB_WIDTH <= targetWidth) {
 					if (pendingAnsi) {
 						result += pendingAnsi;
 						pendingAnsi = "";
 					}
 					result += "\t";
-					keptWidth += 3;
+					keptWidth += TAB_WIDTH;
 				} else {
 					keepContiguousPrefix = false;
 					pendingAnsi = "";
 				}
-				visibleSoFar += 3;
+				visibleSoFar += TAB_WIDTH;
 				if (visibleSoFar > maxWidth) {
 					overflowed = true;
 					break;

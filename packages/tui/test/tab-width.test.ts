@@ -2,7 +2,15 @@ import assert from "node:assert";
 import { describe, it } from "node:test";
 import { type Component, CURSOR_MARKER, type TUI } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
-import { extractSegments, normalizeTerminalOutput, sliceWithWidth, visibleWidth } from "../src/utils.ts";
+import {
+	extractSegments,
+	getGraphemeCellRange,
+	getOsc8LinkAtColumn,
+	normalizeTerminalOutput,
+	sliceByColumn,
+	sliceWithWidth,
+	visibleWidth,
+} from "../src/utils.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
 class FullViewportContent implements Component {
@@ -42,6 +50,18 @@ describe("tab width accounting", () => {
 		assert.strictEqual(slice.text, "out 192M");
 		assert.strictEqual(slice.width, 8);
 		assert.strictEqual(visibleWidth(slice.text), slice.width);
+
+		assert.strictEqual(visibleWidth("a\tb"), 5);
+		assert.deepStrictEqual(sliceWithWidth("a\tb", 0, 5, true), { text: "a\tb", width: 5 });
+		assert.deepStrictEqual(sliceWithWidth("a\tb", 1, 3, true), { text: "\t", width: 3 });
+		assert.deepStrictEqual(sliceWithWidth("a\tb", 4, 1, true), { text: "b", width: 1 });
+		assert.strictEqual(sliceByColumn("a\tb", 1, 3, true), "\t");
+		assert.strictEqual(sliceByColumn("a\tb", 4, 1, true), "b");
+		assert.deepStrictEqual(getGraphemeCellRange("a\tb", 2), { start: 1, end: 4 });
+		assert.strictEqual(
+			getOsc8LinkAtColumn("a\t\x1b]8;;https://example.test\x07b\x1b]8;;\x07", 4),
+			"https://example.test",
+		);
 	});
 
 	it("does not carry cursor markers into later slices", () => {

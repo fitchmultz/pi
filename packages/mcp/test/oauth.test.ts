@@ -7,6 +7,7 @@ import {
 	adaptOAuthProvider,
 	authorizeMcp,
 	discoverAuthorizationServerMetadata,
+	exchangeAuthorizationCode,
 	McpOAuthAuthorizationRequiredError,
 	McpOAuthProvider,
 	MemoryOAuthStateStore,
@@ -430,6 +431,62 @@ describe("MCP OAuth", () => {
 		await register(["https://app.example/callback"]);
 		await register(["http://localhost/callback"], "web");
 		expect(bodies.map((body) => body.application_type)).toEqual(["native", "native", "native", "web", "web"]);
+	});
+
+	it("form-urlencodes client_id and client_secret before base64 in client_secret_basic", async () => {
+		let authorizationHeader: string | undefined;
+		await exchangeAuthorizationCode("https://auth.example.com", {
+			metadata: {
+				issuer: "https://auth.example.com",
+				authorization_endpoint: "https://auth.example.com/authorize",
+				token_endpoint: "https://auth.example.com/token",
+				response_types_supported: ["code"],
+				token_endpoint_auth_methods_supported: ["client_secret_basic"],
+			},
+			clientInformation: {
+				client_id: "https://client.example/app?env=prod&v=1+2",
+				client_secret: "sec:ret %&+!'()~\u00A3\u20AC",
+			},
+			code: "abc",
+			codeVerifier: "verifier",
+			redirectUrl: "http://127.0.0.1/callback",
+			fetch: async (_input, init) => {
+				authorizationHeader = new Headers(init?.headers).get("Authorization") ?? undefined;
+				return new Response(JSON.stringify({ access_token: "tok", token_type: "Bearer" }), { status: 200 });
+			},
+		});
+
+		const expectedCredentials =
+			"https%3A%2F%2Fclient.example%2Fapp%3Fenv%3Dprod%26v%3D1%2B2:sec%3Aret+%25%26%2B%21%27%28%29%7E%C2%A3%E2%82%AC";
+		expect(authorizationHeader).toBe(`Basic ${Buffer.from(expectedCredentials).toString("base64")}`);
+	});
+
+	it("rejects insecure non-loopback registration_endpoint URLs before sending requests", async () => {
+		let called = false;
+		const trackFetch = async () => {
+			called = true;
+			return new Response("{}", { status: 201 });
+		};
+		await expect(
+			registerClient("https://auth.example.com", {
+				metadata: {
+					issuer: "https://auth.example.com",
+					authorization_endpoint: "https://auth.example.com/authorize",
+					token_endpoint: "https://auth.example.com/token",
+					registration_endpoint: "http://auth.example.com/register",
+					response_types_supported: ["code"],
+				},
+				clientMetadata: { redirect_uris: ["http://127.0.0.1/callback"] },
+				fetch: trackFetch,
+			}),
+		).rejects.toBeInstanceOf(OAuthInsecureEndpointError);
+		await expect(
+			registerClient("http://auth.example.com", {
+				clientMetadata: { redirect_uris: ["http://127.0.0.1/callback"] },
+				fetch: trackFetch,
+			}),
+		).rejects.toBeInstanceOf(OAuthInsecureEndpointError);
+		expect(called).toBe(false);
 	});
 
 	it("rejects authorization metadata whose issuer does not match discovery", async () => {

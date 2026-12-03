@@ -18,30 +18,43 @@
 // members: `properties`, then `patternProperties`, then `additionalProperties` for keys neither names; tuple items by
 // `prefixItems` (or a draft-7 `items` array), the rest by `items`. Draft 7's `additionalItems` is not coerced.
 
+import { isObject } from "./checks.ts";
 import type { Compiler } from "./compiler.ts";
+import { Explainer } from "./explain.ts";
 import { isSchemaObject } from "./resolver.ts";
 import { sharedRegex } from "./shared.ts";
-import type { SchemaObject } from "./types.ts";
+import type { SchemaObject, ValidationError } from "./types.ts";
+
+interface PassState {
+	readonly entered: unknown[];
+	cuts: number;
+	memo: Map<object, Map<unknown, unknown>> | undefined;
+}
+
+function newPassState(): PassState {
+	return { entered: [], cuts: 0, memo: undefined };
+}
+
+function resetPassState(state: PassState): void {
+	state.entered.length = 0;
+	state.cuts = 0;
+	state.memo = undefined;
+}
 
 /** Coerces values for one compiled schema. */
 export class Coercer {
 	private readonly c: Compiler;
 	private readonly schema: unknown;
 	/**
-	 * The (schema node, value) pairs pass 2 is converting through a re-entry point, as a stack. Conversion can enter
-	 * a node again with the same value only through a `$ref` or by wrapping a single value into an array (also for
-	 * schemas that cycle through shared JS objects): a recursive schema that meets a value no branch accepts would
-	 * convert it without end. A pair already on the stack (primitives by value, objects by reference) leaves the value
-	 * unchanged. Only those two points push, so schemas without references or wraps pay nothing.
+	 * Re-entry stacks and `$ref` target memos per pass: each pass can enter a node again with the same value through a
+	 * `$ref` (and pass 2 by wrapping a single value into an array), and recursive unions would otherwise walk the same
+	 * children exponentially in the depth. Separate state per pass keeps pass 1's `dropBranchNulls` probes from colliding
+	 * with active pass 1 `$ref` frames.
 	 */
-	private readonly entered: unknown[] = [];
-	/** How often a re-entry was cut short in this coerce() call; results computed across one are not memoized. */
-	private cuts = 0;
-	/**
-	 * Results of `$ref` targets by (node, value) within one coerce() call: a recursive union whose branches all
-	 * convert the same children (and all fail) would convert them once per branch, exponentially in the depth.
-	 */
-	private memo: Map<object, Map<unknown, unknown>> | undefined = undefined;
+	private readonly dropState = newPassState();
+	private readonly convertState = newPassState();
+	private readonly coerceState = newPassState();
+	private descendRefs = true;
 
 	constructor(compiler: Compiler, schema: unknown) {
 		this.c = compiler;
@@ -53,10 +66,28 @@ export class Coercer {
 		const base = this.c.r.rootBase;
 		try {
 			const withoutNulls = this.dropOptionalNulls(value, this.schema, base);
-			return this.coerceTypes(this.convert(this.schema, base, withoutNulls), this.schema, base);
+			const result = this.coerceTypes(this.convert(this.schema, base, withoutNulls), this.schema, base);
+			if (withoutNulls === value || this.passes(this.schema, base, result) === true) return result;
+			resetPassState(this.dropState);
+			this.descendRefs = false;
+			let baseWithoutNulls: unknown;
+			try {
+				baseWithoutNulls = this.dropOptionalNulls(value, this.schema, base);
+			} finally {
+				this.descendRefs = true;
+			}
+			if (withoutNulls === baseWithoutNulls) return result;
+			const reconciled = this.repairDroppedNulls(this.schema, base, baseWithoutNulls, withoutNulls, result);
+			if (reconciled !== withoutNulls) {
+				resetPassState(this.convertState);
+				resetPassState(this.coerceState);
+				return this.coerceTypes(this.convert(this.schema, base, reconciled), this.schema, base);
+			}
+			return result;
 		} finally {
-			this.memo = undefined;
-			this.cuts = 0;
+			resetPassState(this.dropState);
+			resetPassState(this.convertState);
+			resetPassState(this.coerceState);
 		}
 	}
 
@@ -65,40 +96,64 @@ export class Coercer {
 		try {
 			return this.convert(this.schema, this.c.r.rootBase, value);
 		} finally {
-			this.memo = undefined;
-			this.cuts = 0;
+			resetPassState(this.convertState);
 		}
 	}
 
 	/** `node` converted for `value` at a re-entry point: unchanged when that pair is already being converted. */
-	private reenter(node: object, base: string, value: unknown, memoize: boolean): unknown {
-		const entered = this.entered;
+	private reenter(state: PassState, node: object, value: unknown, memoize: boolean, run: () => unknown): unknown {
+		const entered = state.entered;
 		for (let i = 0; i < entered.length; i += 2) {
 			if (entered[i] === node && Object.is(entered[i + 1], value)) {
-				this.cuts++;
+				state.cuts++;
 				return value;
 			}
 		}
-		const memo = memoize ? this.memo?.get(node) : undefined;
+		const memo = memoize ? state.memo?.get(node) : undefined;
 		if (memo?.has(value)) return memo.get(value);
-		const cuts = this.cuts;
+		const cuts = state.cuts;
 		entered.push(node, value);
 		let result: unknown;
 		try {
-			result = this.convert(node, base, value);
+			result = run();
 		} finally {
 			entered.length -= 2;
 		}
-		if (memoize && this.cuts === cuts) {
-			this.memo ??= new Map();
-			let values = this.memo.get(node);
+		if (memoize && state.cuts === cuts) {
+			state.memo ??= new Map();
+			let values = state.memo.get(node);
 			if (values === undefined) {
 				values = new Map();
-				this.memo.set(node, values);
+				state.memo.set(node, values);
 			}
 			values.set(value, result);
 		}
 		return result;
+	}
+
+	/** Resolved target of `$ref`, or undefined when it cannot be resolved (including `unresolvedRefs: "reject"`). */
+	private resolveRef(ref: string, base: string): { node: unknown; base: string } | undefined {
+		try {
+			const target = this.c.r.resolve(ref, base);
+			return target.node === false && this.c.r.isUnresolved(ref, base) ? undefined : target;
+		} catch {
+			return undefined;
+		}
+	}
+
+	private isUnresolvedTarget(node: unknown, base: string): boolean {
+		if (!this.c.r.hasUnresolvedRefs()) return false;
+		const seen = new Set<object>();
+		let cur = node;
+		let b = base;
+		while (isSchemaObject(cur) && !seen.has(cur)) {
+			seen.add(cur);
+			b = this.baseOf(cur, b);
+			if (typeof cur.$ref !== "string") return false;
+			if (this.c.r.isUnresolved(cur.$ref, b)) return true;
+			cur = this.resolveRef(cur.$ref, b)?.node;
+		}
+		return false;
 	}
 
 	/** Whether `value` passes the schema `node`; undefined when `node` cannot be compiled. */
@@ -121,6 +176,9 @@ export class Coercer {
 	private dropOptionalNulls(value: unknown, schema: unknown, base: string): unknown {
 		if (!isSchemaObject(schema)) return value;
 		const b = this.baseOf(schema, base);
+		if (this.descendRefs && this.c.draft === "7" && typeof schema.$ref === "string") {
+			return this.dropRefNulls(value, schema.$ref, b);
+		}
 		if (Array.isArray(value)) {
 			if (schema.items !== undefined || Array.isArray(schema.prefixItems)) {
 				value = mapItems(value, (item, i) => {
@@ -128,7 +186,7 @@ export class Coercer {
 					return itemSchema === undefined ? item : this.dropOptionalNulls(item, itemSchema, b);
 				});
 			}
-		} else if (isPlainObject(value)) {
+		} else if (isObject(value)) {
 			value = this.dropPropertyNulls(value, schema, b);
 		}
 		if (
@@ -147,7 +205,130 @@ export class Coercer {
 				value = this.dropBranchNulls(schema, value, schema.oneOf, b);
 			}
 		}
+		if (this.descendRefs && typeof schema.$ref === "string") {
+			value = this.dropRefNulls(value, schema.$ref, b);
+		}
 		return value;
+	}
+
+	/**
+	 * Keeps `dropped` when `schema` accepts its converted value; otherwise searches `Explainer` error paths (across all
+	 * union branches, retracting any key whose restored form fails its own schema) over `$ref`-only dropped nulls in
+	 * `orig`, then falls back to `orig` (exact pre-`$ref`-descent pass-1 output) and prunes any `$ref` nulls that fail.
+	 */
+	private repairDroppedNulls(
+		schema: unknown,
+		base: string,
+		orig: unknown,
+		dropped: unknown,
+		preconverted?: unknown,
+	): unknown {
+		if (orig === dropped || !isSchemaObject(schema)) return dropped;
+		const evaluate = (candidate: unknown): { ok: boolean; converted: unknown } => {
+			resetPassState(this.convertState);
+			resetPassState(this.coerceState);
+			const converted = this.coerceTypes(this.convert(schema, base, candidate), schema, base);
+			return { ok: this.passes(schema, base, converted) === true, converted };
+		};
+		const first =
+			preconverted !== undefined
+				? { ok: this.passes(schema, base, preconverted) === true, converted: preconverted }
+				: evaluate(dropped);
+		if (first.ok) return dropped;
+		let explainer: Explainer | undefined;
+		try {
+			explainer = new Explainer(this.c, schema, base);
+		} catch {
+			return evaluate(orig).ok ? orig : dropped;
+		}
+		const maxEvals = 32;
+		let evals = 0;
+		const seen = new Set<string>([""]);
+		const queue: Array<{ candidate: unknown; converted: unknown; keys: readonly string[] }> = [
+			{ candidate: dropped, converted: first.converted, keys: [] },
+		];
+		const tryCandidate = (
+			candidate: unknown,
+			keys: readonly string[],
+			addedPaths: readonly string[],
+		): { hit?: unknown; poisoned: boolean } => {
+			const sig = keys.slice().sort().join("\0");
+			if (seen.has(sig) || evals >= maxEvals) return { poisoned: false };
+			seen.add(sig);
+			evals++;
+			const ev = evaluate(candidate);
+			if (ev.ok) return { hit: candidate, poisoned: false };
+			const nextErrors = explainer.errors(ev.converted);
+			const poisoned = addedPaths.some((added) =>
+				nextErrors.some(
+					(e) =>
+						(e.path === added || e.path.startsWith(`${added}/`)) &&
+						e.keyword !== "required" &&
+						e.keyword !== "minProperties" &&
+						e.keyword !== "dependentRequired",
+				),
+			);
+			if (!poisoned && queue.length < maxEvals) {
+				queue.push({ candidate, converted: ev.converted, keys });
+			}
+			return { poisoned };
+		};
+		while (queue.length > 0 && evals < maxEvals) {
+			const current = queue.shift()!;
+			const primary = explainer.errors(current.converted);
+			if (primary.length > 1) {
+				const restoredPaths: string[] = [];
+				const bulk = restoreMissingFromErrors(orig, current.candidate, primary, restoredPaths);
+				if (bulk !== current.candidate) {
+					const { hit } = tryCandidate(bulk, [...current.keys, ...restoredPaths], restoredPaths);
+					if (hit !== undefined) return hit;
+				}
+			}
+			const allErrors = explainer.errors(current.converted, { allUnionBranches: true });
+			for (const err of allErrors) {
+				if (err.keyword === "minProperties") {
+					for (const single of restoreEachMissingProperty(orig, current.candidate, err.path)) {
+						const { hit, poisoned } = tryCandidate(
+							single.candidate,
+							[...current.keys, single.path],
+							[single.path],
+						);
+						if (hit !== undefined) return hit;
+						if (!poisoned || evals >= maxEvals) break;
+					}
+				} else {
+					const restoredPaths: string[] = [];
+					const single = restoreMissingFromErrors(orig, current.candidate, [err], restoredPaths);
+					if (single === current.candidate) continue;
+					const { hit } = tryCandidate(single, [...current.keys, ...restoredPaths], restoredPaths);
+					if (hit !== undefined) return hit;
+				}
+				if (evals >= maxEvals) break;
+			}
+		}
+		const origEval = evaluate(orig);
+		if (origEval.ok) return orig;
+		let pruned = orig;
+		let prunedEval = origEval;
+		for (let round = 0; round < 8; round++) {
+			const nextPruned = pruneFailingDroppedNulls(
+				pruned,
+				dropped,
+				explainer.errors(prunedEval.converted, { allUnionBranches: true }),
+			);
+			if (nextPruned === pruned) break;
+			pruned = nextPruned;
+			prunedEval = evaluate(pruned);
+			if (prunedEval.ok) return pruned;
+		}
+		return dropped;
+	}
+
+	private dropRefNulls(value: unknown, ref: string, base: string): unknown {
+		const target = this.resolveRef(ref, base);
+		if (target === undefined || !isSchemaObject(target.node)) return value;
+		const { node, base: targetBase } = target;
+		return this.reenter(this.dropState, node, value, true, () => this.dropOptionalNulls(value, node, targetBase));
 	}
 
 	private dropPropertyNulls(
@@ -171,7 +352,13 @@ export class Coercer {
 		for (const [key, property] of Object.entries(properties)) {
 			if (!Object.hasOwn(value, key)) continue;
 			const isRef = isSchemaObject(property) && typeof property.$ref === "string";
-			if (value[key] === null && !required.has(key) && !isRef && this.passes(property, base, null) === false) {
+			if (
+				value[key] === null &&
+				!required.has(key) &&
+				(this.descendRefs || !isRef) &&
+				this.passes(property, base, null) === false &&
+				(!this.descendRefs || !this.isUnresolvedTarget(property, base))
+			) {
 				out ??= { ...value };
 				delete out[key];
 				continue;
@@ -206,6 +393,13 @@ export class Coercer {
 			if (candidate === value) continue;
 			const converted = this.coerceTypes(this.convert(schema, base, candidate), schema, base);
 			if (this.passes(schema, base, converted) === true) return candidate;
+			if (this.descendRefs) {
+				const repaired = this.repairDroppedNulls(schema, base, value, candidate, converted);
+				if (repaired !== value && repaired !== candidate) {
+					const repairedConverted = this.coerceTypes(this.convert(schema, base, repaired), schema, base);
+					if (this.passes(schema, base, repairedConverted) === true) return repaired;
+				}
+			}
 		}
 		return value;
 	}
@@ -218,13 +412,12 @@ export class Coercer {
 		if (!isSchemaObject(node)) return value;
 		const b = this.baseOf(node, base);
 		if (typeof node.$ref === "string") {
-			let target: { node: unknown; base: string };
-			try {
-				target = this.c.r.resolve(node.$ref, b);
-			} catch {
-				return value;
-			}
-			return isSchemaObject(target.node) ? this.reenter(target.node, target.base, value, true) : value;
+			const target = this.resolveRef(node.$ref, b);
+			if (target === undefined || !isSchemaObject(target.node)) return value;
+			const { node: targetNode, base: targetBase } = target;
+			return this.reenter(this.convertState, targetNode, value, true, () =>
+				this.convert(targetNode, targetBase, value),
+			);
 		}
 		return this.convertNode(node, b, value);
 	}
@@ -264,7 +457,11 @@ export class Coercer {
 			case "object":
 				return this.convertObject(node, b, value);
 			case undefined:
-				if (node.properties !== undefined || node.patternProperties !== undefined) {
+				if (
+					node.properties !== undefined ||
+					node.patternProperties !== undefined ||
+					isSchemaObject(node.additionalProperties)
+				) {
 					return this.convertObject(node, b, value);
 				}
 				if (node.items !== undefined || node.prefixItems !== undefined) return this.convertArray(node, b, value);
@@ -329,11 +526,15 @@ export class Coercer {
 		}
 		// The wrapped single value is converted by the item schema with the same value: a re-entry point.
 		const item = node.items;
-		return [isSchemaObject(item) ? this.reenter(item, base, value, false) : value];
+		return [
+			isSchemaObject(item)
+				? this.reenter(this.convertState, item, value, false, () => this.convert(item, base, value))
+				: value,
+		];
 	}
 
 	private convertObject(node: SchemaObject, base: string, value: unknown): unknown {
-		if (!isPlainObject(value)) return value;
+		if (!isObject(value)) return value;
 		const properties = isSchemaObject(node.properties) ? node.properties : {};
 		const patterns = isSchemaObject(node.patternProperties)
 			? Object.entries(node.patternProperties).map(([pattern, schema]) => [sharedRegex(pattern), schema] as const)
@@ -367,7 +568,9 @@ export class Coercer {
 	private coerceTypes(value: unknown, schema: unknown, base: string): unknown {
 		if (!isSchemaObject(schema)) return value;
 		const b = this.baseOf(schema, base);
+		if (this.c.draft === "7" && typeof schema.$ref === "string") return this.coerceRefTypes(value, schema.$ref, b);
 		let next = value;
+		if (typeof schema.$ref === "string") next = this.coerceRefTypes(next, schema.$ref, b);
 		if (Array.isArray(schema.allOf)) for (const member of schema.allOf) next = this.coerceTypes(next, member, b);
 		if (Array.isArray(schema.anyOf)) next = this.coerceUnion(next, schema.anyOf, b);
 		if (Array.isArray(schema.oneOf)) next = this.coerceUnion(next, schema.oneOf, b);
@@ -382,9 +585,20 @@ export class Coercer {
 				}
 			}
 		}
-		if (types.includes("object") && isPlainObject(next)) next = this.coerceProperties(next, schema, b);
-		if (types.includes("array") && Array.isArray(next)) next = this.coerceItems(next, schema, b);
+		if ((types.length === 0 || types.includes("object")) && isObject(next)) {
+			next = this.coerceProperties(next, schema, b);
+		}
+		if ((types.length === 0 || types.includes("array")) && Array.isArray(next)) {
+			next = this.coerceItems(next, schema, b);
+		}
 		return next;
+	}
+
+	private coerceRefTypes(value: unknown, ref: string, base: string): unknown {
+		const target = this.resolveRef(ref, base);
+		if (target === undefined || !isSchemaObject(target.node)) return value;
+		const { node, base: targetBase } = target;
+		return this.reenter(this.coerceState, node, value, true, () => this.coerceTypes(value, node, targetBase));
 	}
 
 	private coerceUnion(value: unknown, branches: readonly unknown[], base: string): unknown {
@@ -429,6 +643,7 @@ export class Coercer {
 	}
 
 	private coerceItems(value: unknown[], schema: SchemaObject, base: string): unknown[] {
+		if (schema.items === undefined && !Array.isArray(schema.prefixItems)) return value;
 		return mapItems(value, (item, i) => {
 			const itemSchema = itemSchemaAt(schema, i);
 			return isSchemaObject(itemSchema) ? this.coerceTypes(item, itemSchema, base) : item;
@@ -601,7 +816,7 @@ function matchesType(value: unknown, type: string): boolean {
 		case "array":
 			return Array.isArray(value);
 		case "object":
-			return isPlainObject(value);
+			return isObject(value);
 		default:
 			return false;
 	}
@@ -635,6 +850,150 @@ function coercePrimitive(value: unknown, type: string): unknown {
 	}
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
+function parseJsonPointer(pointer: string): string[] {
+	if (pointer === "" || !pointer.startsWith("/")) return [];
+	return pointer
+		.slice(1)
+		.split("/")
+		.map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
+}
+
+function encodePointer(segments: readonly string[]): string {
+	if (segments.length === 0) return "";
+	return `/${segments.map((s) => s.replaceAll("~", "~0").replaceAll("/", "~1")).join("/")}`;
+}
+
+function restoreAtPointer(
+	orig: unknown,
+	cur: unknown,
+	segments: readonly string[],
+	atObject: boolean,
+	prefix: readonly string[],
+	restoredPaths?: string[],
+): unknown {
+	if (segments.length === 0) {
+		if (atObject && isObject(orig) && isObject(cur) && orig !== cur) {
+			for (const key of Object.keys(orig)) {
+				if (!Object.hasOwn(cur, key)) {
+					restoredPaths?.push(encodePointer([...prefix, key]));
+					return { ...cur, [key]: orig[key] };
+				}
+			}
+		}
+		return cur;
+	}
+	const [head, ...rest] = segments as [string, ...string[]];
+	if (rest.length === 0 && !atObject) {
+		if (isObject(orig) && isObject(cur) && Object.hasOwn(orig, head) && !Object.hasOwn(cur, head)) {
+			restoredPaths?.push(encodePointer([...prefix, head]));
+			return { ...cur, [head]: orig[head] };
+		}
+		return cur;
+	}
+	if (isObject(orig) && isObject(cur) && Object.hasOwn(orig, head) && Object.hasOwn(cur, head)) {
+		const updated = restoreAtPointer(orig[head], cur[head], rest, atObject, [...prefix, head], restoredPaths);
+		return updated === cur[head] ? cur : { ...cur, [head]: updated };
+	}
+	if (Array.isArray(orig) && Array.isArray(cur)) {
+		const idx = Number(head);
+		if (Number.isInteger(idx) && idx >= 0 && idx < orig.length && idx < cur.length) {
+			const updated = restoreAtPointer(orig[idx], cur[idx], rest, atObject, [...prefix, head], restoredPaths);
+			if (updated !== cur[idx]) {
+				const copy = cur.slice();
+				copy[idx] = updated;
+				return copy;
+			}
+		}
+	}
+	return cur;
+}
+
+function restoreMissingFromErrors(
+	orig: unknown,
+	cur: unknown,
+	errors: readonly ValidationError[],
+	restoredPaths?: string[],
+): unknown {
+	let next = cur;
+	for (const err of errors) {
+		const segments = parseJsonPointer(err.path);
+		next = restoreAtPointer(orig, next, segments, err.keyword === "minProperties", [], restoredPaths);
+	}
+	return next;
+}
+
+function restoreEachMissingProperty(
+	orig: unknown,
+	cur: unknown,
+	pointer: string,
+): Array<{ candidate: unknown; path: string }> {
+	const segments = parseJsonPointer(pointer);
+	let origNode: unknown = orig;
+	let curNode: unknown = cur;
+	for (const seg of segments) {
+		if (isObject(origNode) && isObject(curNode) && Object.hasOwn(origNode, seg) && Object.hasOwn(curNode, seg)) {
+			origNode = origNode[seg];
+			curNode = curNode[seg];
+		} else if (Array.isArray(origNode) && Array.isArray(curNode)) {
+			const idx = Number(seg);
+			if (!Number.isInteger(idx) || idx < 0 || idx >= origNode.length || idx >= curNode.length) return [];
+			origNode = origNode[idx];
+			curNode = curNode[idx];
+		} else {
+			return [];
+		}
+	}
+	if (!isObject(origNode) || !isObject(curNode) || origNode === curNode) return [];
+	const results: Array<{ candidate: unknown; path: string }> = [];
+	for (const key of Object.keys(origNode)) {
+		if (Object.hasOwn(curNode, key)) continue;
+		const restoredPaths: string[] = [];
+		const candidate = restoreAtPointer(orig, cur, [...segments, key], false, [], restoredPaths);
+		if (candidate !== cur && restoredPaths.length > 0) {
+			results.push({ candidate, path: restoredPaths[0] });
+		}
+	}
+	return results;
+}
+
+function deleteDroppedAtPointer(cur: unknown, dropped: unknown, segments: readonly string[]): unknown {
+	if (segments.length === 0) return cur;
+	const [head, ...rest] = segments as [string, ...string[]];
+	if (isObject(cur) && isObject(dropped) && Object.hasOwn(cur, head)) {
+		if (!Object.hasOwn(dropped, head)) {
+			const copy = { ...cur };
+			delete copy[head];
+			return copy;
+		}
+		if (rest.length > 0) {
+			const updated = deleteDroppedAtPointer(cur[head], dropped[head], rest);
+			return updated === cur[head] ? cur : { ...cur, [head]: updated };
+		}
+	}
+	if (Array.isArray(cur) && Array.isArray(dropped) && rest.length > 0) {
+		const idx = Number(head);
+		if (Number.isInteger(idx) && idx >= 0 && idx < cur.length && idx < dropped.length) {
+			const updated = deleteDroppedAtPointer(cur[idx], dropped[idx], rest);
+			if (updated !== cur[idx]) {
+				const copy = cur.slice();
+				copy[idx] = updated;
+				return copy;
+			}
+		}
+	}
+	return cur;
+}
+
+function pruneFailingDroppedNulls(cur: unknown, dropped: unknown, errors: readonly ValidationError[]): unknown {
+	let next = cur;
+	for (const err of errors) {
+		if (err.keyword === "required" || err.keyword === "minProperties" || err.keyword === "dependentRequired") {
+			continue;
+		}
+		const segments = parseJsonPointer(err.path);
+		if (segments.length > 0) {
+			next = deleteDroppedAtPointer(next, dropped, segments);
+		}
+	}
+	return next;
 }

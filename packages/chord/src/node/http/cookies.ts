@@ -62,18 +62,16 @@ export function readSignedCookie(
 		const dot = signed.lastIndexOf(".");
 		const payload = signed.slice(0, dot);
 		const expiresAt = payload.lastIndexOf(".");
-		if (dot < 0 || expiresAt < 0) return undefined;
+		if (dot < 0 || expiresAt < 0) continue;
 		const given = Buffer.from(signed.slice(dot + 1));
 		const expected = Buffer.from(signature(name, payload, secret));
-		if (given.length !== expected.length || !timingSafeEqual(given, expected)) return undefined;
+		if (given.length !== expected.length || !timingSafeEqual(given, expected)) continue;
 		const stamp = payload.slice(expiresAt + 1);
 		const expires = stamp === "" ? undefined : Number(stamp) * 1000;
-		if (expires !== undefined && expires <= Date.now()) return undefined;
+		if (expires !== undefined && expires <= Date.now()) continue;
 		try {
 			return { value: decodeURIComponent(payload.slice(0, expiresAt)), expires };
-		} catch {
-			return undefined;
-		}
+		} catch {}
 	}
 	return undefined;
 }

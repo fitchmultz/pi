@@ -28,6 +28,7 @@
 
 ### Fixed
 
+- Fixed `ansiCodeLength()` swallowing visible text after non-`m`/`G`/`K`/`H`/`J` CSI sequences (such as `\x1b[2A` or `\x1b[?25l`) by parsing ECMA-48 CSI parameter (`0x30..0x3F`), intermediate (`0x20..0x2F`), and final (`0x40..0x7E`) bytes, and extracted `TAB_WIDTH = 3` across width and truncation helpers.
 - Fixed `Image` `.kimg` caching failing to re-persist evicted `.kimg` files on scrollback (and avoiding per-frame retry loops after a failed `.kimg` write), and cleared stale `pendingEncode` state on terminal resize.
 - Fixed multi-second terminal freezes when displaying Kitty Unicode placeholder images inside tmux (notably on iTerm2, where each separate `\x1bPtmux;...\x1b\\` envelope triggered a tmux mouse-mode reset and synchronous main-thread join). `encodeKittyChunks()` and fullscreen/main-screen placeholder deletions now batch consecutive 4096-byte Kitty APC chunks and deletions into bounded tmux passthrough envelopes (<=768 KiB, safely under tmux's 1 MiB DCS limit).
 - Fixed `getWebpDimensions()` decoding the full base64 payload for `VP8X` WebP images that do not set the EXIF metadata flag (`0x08`).

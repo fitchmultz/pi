@@ -88,7 +88,7 @@ export function annotateAll(plain: Check, parts: readonly AnnotatingCheck[]): An
 
 /** `properties`, `patternProperties` and `additionalProperties`. */
 export function annotateObject(
-	props: readonly (readonly [string, Check])[],
+	props: readonly (readonly [string, Check, boolean])[],
 	patterns: readonly (readonly [RegExp, Check])[],
 	additional: Check | undefined,
 ): AnnotatingCheck {
@@ -96,9 +96,10 @@ export function annotateObject(
 	return (v, a) => {
 		if (!isObject(v)) return true;
 		const seen: string[] = [];
-		for (const [k, check] of props) {
+		for (const [k, check, required] of props) {
 			if (!Object.hasOwn(v, k)) continue;
-			if (!check(v[k])) return false;
+			// Match declaredObject/openObject: an optional property set to undefined counts as absent, while still evaluated.
+			if ((v[k] !== undefined || required) && !check(v[k])) return false;
 			seen.push(k);
 		}
 		for (const k of Object.keys(v)) {

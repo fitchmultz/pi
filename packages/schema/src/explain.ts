@@ -23,24 +23,29 @@ import type { SchemaObject, ValidationError } from "./types.ts";
 export class Explainer {
 	private readonly c: Compiler;
 	private readonly schema: unknown;
+	private readonly rootBase: string;
+	private allUnionBranches = false;
 	/**
 	 * The errors of `$ref` targets for object values, within one errors() call: a recursive union explains each branch
 	 * to pick the one to blame, and every branch would explain the same children again, exponentially in the depth.
 	 */
 	private memo: Map<object, Map<object, { path: string; errors: ValidationError[] }>> | undefined = undefined;
 
-	constructor(compiler: Compiler, schema: unknown) {
+	constructor(compiler: Compiler, schema: unknown, rootBase = compiler.r.rootBase) {
 		this.c = compiler;
 		this.schema = schema;
-		compiler.root();
+		this.rootBase = rootBase;
+		compiler.check(schema, rootBase);
 	}
 
 	/** The errors of `value`, at least one (`value` failed the check). */
-	errors(value: unknown): ValidationError[] {
+	errors(value: unknown, options?: { readonly allUnionBranches?: boolean }): ValidationError[] {
 		const out: ValidationError[] = [];
+		this.allUnionBranches = options?.allUnionBranches === true;
 		try {
-			this.walk(this.schema, this.c.r.rootBase, value, "", out);
+			this.walk(this.schema, this.rootBase, value, "", out);
 		} finally {
+			this.allUnionBranches = false;
 			this.memo = undefined;
 		}
 		if (out.length === 0) out.push({ path: "", keyword: "schema", message: "invalid" });
@@ -283,6 +288,10 @@ export class Explainer {
 			out.push({ path, keyword, message: "matches more than one alternative" });
 			return;
 		}
+		if (this.allUnionBranches) {
+			for (const s of branches) this.walk(s, b, v, path, out);
+			return;
+		}
 		// A tagged union reports the branch its tag selects; otherwise the branch whose first error is deepest.
 		const tag = this.tagOf(branches, b);
 		if (tag !== undefined && isObject(v)) {
@@ -328,12 +337,22 @@ export class Explainer {
 		const first = resolved[0];
 		if (!isSchemaObject(first) || !isSchemaObject(first.properties)) return undefined;
 		for (const key of Object.keys(first.properties)) {
-			const values = resolved.map((s) => {
-				const tag = isSchemaObject(s) && isSchemaObject(s.properties) ? s.properties[key] : undefined;
-				return isSchemaObject(tag) ? tag.const : undefined;
-			});
-			const primitive = values.every((x) => x !== undefined && (typeof x !== "object" || x === null));
-			if (primitive && new Set(values).size === values.length) return { key, values };
+			const values: unknown[] = [];
+			let valid = true;
+			for (const s of resolved) {
+				const required = isSchemaObject(s) && Array.isArray(s.required) && s.required.includes(key);
+				const tag = required && isSchemaObject(s.properties) ? s.properties[key] : undefined;
+				if (
+					!isSchemaObject(tag) ||
+					!Object.hasOwn(tag, "const") ||
+					(typeof tag.const === "object" && tag.const !== null)
+				) {
+					valid = false;
+					break;
+				}
+				values.push(tag.const);
+			}
+			if (valid && new Set(values).size === values.length) return { key, values };
 		}
 		return undefined;
 	}

@@ -184,6 +184,32 @@ describe("pass 1: optional nulls", () => {
 		expect(coerce(schema, { value: null })).toEqual({ value: null });
 	});
 
+	it("drops null on optional $ref properties whose target rejects null, including nested $ref objects", () => {
+		const schema = {
+			type: "object",
+			properties: {
+				label: { $ref: "#/$defs/Label" },
+				filter: { $ref: "#/$defs/Filter" },
+			},
+			$defs: {
+				Label: { type: "string" },
+				Filter: {
+					properties: {
+						label: { $ref: "#/$defs/Label" },
+						keepNull: { $ref: "#/$defs/NullableLabel" },
+					},
+				},
+				NullableLabel: { type: ["string", "null"] },
+			},
+		};
+		expect(compile(schema, { coerce: true }).parse({ label: null, filter: { label: null, keepNull: null } })).toEqual(
+			{
+				ok: true,
+				value: { filter: { keepNull: null } },
+			},
+		);
+	});
+
 	it("walks array items", () => {
 		const schema = { type: "array", items: obj({ a: str(), b: opt(int()) }) };
 		expect(coerce(schema, [{ a: "x", b: null }])).toEqual([{ a: "x" }]);
@@ -463,6 +489,55 @@ describe("pass 3: primitive coercion by type", () => {
 		expect(coerceValue({ oneOf: [{ type: "number" }, { type: "null" }] }, null)).toBe(null);
 	});
 
+	it("resolves $ref and recurses into typeless object and array schemas", () => {
+		const filterRef = {
+			$defs: {
+				Filter: {
+					properties: {
+						limit: { type: ["integer", "null"] },
+						tags: { items: { type: ["integer", "null"] } },
+					},
+				},
+			},
+			$ref: "#/$defs/Filter",
+		};
+		expect(compile(filterRef, { coerce: true }).parse({ limit: "25", tags: ["7", null] })).toEqual({
+			ok: true,
+			value: { limit: 25, tags: [7, null] },
+		});
+	});
+
+	it("terminates on cyclic $ref schemas in pass 1 and pass 3", () => {
+		const recursiveNode = {
+			$defs: {
+				Node: {
+					properties: {
+						label: { type: "string" },
+						limit: { type: ["integer", "null"] },
+						next: { $ref: "#/$defs/Node" },
+					},
+				},
+			},
+			$ref: "#/$defs/Node",
+		};
+		expect(
+			compile(recursiveNode, { coerce: true }).parse({
+				label: null,
+				limit: "10",
+				next: { label: null, limit: "20" },
+			}),
+		).toEqual({
+			ok: true,
+			value: { limit: 10, next: { limit: 20 } },
+		});
+
+		const selfCycle = {
+			$defs: { Loop: { $ref: "#/$defs/Loop" } },
+			$ref: "#/$defs/Loop",
+		};
+		expect(compile(selfCycle, { coerce: true }).coerce({ a: null })).toEqual({ a: null });
+	});
+
 	it("leaves values no rule coerces", () => {
 		const validator = compile(
 			{ type: "object", properties: { value: { type: "integer" } }, required: ["value"] },
@@ -675,4 +750,370 @@ describe("member keywords across the passes", () => {
 			expect(input).toEqual({ a: "3", c: "2" });
 		});
 	}
+
+	it("preserves null-to-string conversion on $ref properties needed by sibling union, allOf, minProperties, or dependentRequired constraints", () => {
+		const oneOfSibling = compile(
+			{
+				$ref: "#/$defs/T",
+				oneOf: [
+					{ properties: { x: { type: "string" } }, required: ["x"] },
+					{ properties: { z: { type: "string" } }, required: ["z"] },
+				],
+				$defs: { T: { type: "object", properties: { x: { type: "string" }, opt: { type: "string" } } } },
+			},
+			{ coerce: true },
+		);
+		expect(oneOfSibling.parse({ x: null, opt: null })).toEqual({ ok: true, value: { x: "null" } });
+
+		const allOfSibling = compile(
+			{
+				$ref: "#/$defs/T",
+				allOf: [{ required: ["x"] }],
+				$defs: { T: { type: "object", properties: { x: { type: "string" }, opt: { type: "string" } } } },
+			},
+			{ coerce: true },
+		);
+		expect(allOfSibling.parse({ x: null, opt: null })).toEqual({ ok: true, value: { x: "null" } });
+
+		const minPropsSibling = compile(
+			{
+				$ref: "#/$defs/T",
+				minProperties: 1,
+				$defs: { T: { type: "object", properties: { x: { type: "string" } } } },
+			},
+			{ coerce: true },
+		);
+		expect(minPropsSibling.parse({ x: null })).toEqual({ ok: true, value: { x: "null" } });
+
+		const depReqSibling = compile(
+			{
+				$ref: "#/$defs/T",
+				dependentRequired: { y: ["x"] },
+				$defs: { T: { type: "object", properties: { x: { type: "string" }, y: { type: "number" } } } },
+			},
+			{ coerce: true },
+		);
+		expect(depReqSibling.parse({ x: null, y: 1 })).toEqual({ ok: true, value: { x: "null", y: 1 } });
+
+		// Target-level constraints inside $defs.T (bare $ref wrapper with description)
+		const targetOneOf = compile(
+			{
+				$ref: "#/$defs/T",
+				description: "tool input",
+				$defs: {
+					T: {
+						type: "object",
+						properties: { x: { type: "string" }, opt: { type: "string" } },
+						oneOf: [{ required: ["x"] }, { required: ["z"] }],
+					},
+				},
+			},
+			{ coerce: true },
+		);
+		expect(targetOneOf.parse({ x: null, opt: null })).toEqual({ ok: true, value: { x: "null" } });
+
+		const targetMinProps = compile(
+			{
+				$ref: "#/$defs/T",
+				description: "tool input",
+				$defs: { T: { type: "object", properties: { x: { type: "string" } }, minProperties: 1 } },
+			},
+			{ coerce: true },
+		);
+		expect(targetMinProps.parse({ x: null })).toEqual({ ok: true, value: { x: "null" } });
+
+		const targetDepReq = compile(
+			{
+				$ref: "#/$defs/T",
+				$defs: {
+					T: {
+						type: "object",
+						properties: { x: { type: "string" }, y: { type: "number" }, opt: { type: "string" } },
+						dependentRequired: { y: ["x"] },
+					},
+				},
+			},
+			{ coerce: true },
+		);
+		expect(targetDepReq.parse({ x: null, opt: null, y: 1 })).toEqual({ ok: true, value: { x: "null", y: 1 } });
+
+		// Ancestor-level constraint reaching into a child $ref property
+		const ancestorDepSchema = compile(
+			{
+				type: "object",
+				properties: { a: { $ref: "#/$defs/A" }, b: { type: "number" } },
+				dependentSchemas: { b: { properties: { a: { required: ["x"] } } } },
+				$defs: { A: { type: "object", properties: { x: { type: "string" }, opt: { type: "string" } } } },
+			},
+			{ coerce: true },
+		);
+		expect(ancestorDepSchema.parse({ a: { x: null, opt: null }, b: 1 })).toEqual({
+			ok: true,
+			value: { a: { x: "null" }, b: 1 },
+		});
+
+		// Linear scaling on wide objects (N=2000 optional null keys + 1 sibling-required key)
+		const wideProps: Record<string, unknown> = {};
+		const wideInput: Record<string, unknown> = {};
+		for (let i = 0; i < 2000; i++) {
+			wideProps[`k${i}`] = { type: "string" };
+			wideInput[`k${i}`] = null;
+		}
+		wideProps.z = { type: "string" };
+		wideInput.z = null;
+		const wideValidator = compile(
+			{
+				$ref: "#/$defs/T",
+				oneOf: [{ required: ["nope"] }, { required: ["z"] }],
+				$defs: { T: { type: "object", properties: wideProps } },
+			},
+			{ coerce: true },
+		);
+		wideValidator.parse(wideInput);
+		const t0 = performance.now();
+		expect(wideValidator.parse(wideInput)).toEqual({ ok: true, value: { z: "null" } });
+		expect(performance.now() - t0).toBeLessThan(100);
+
+		// Chained constraints inside $ref target + outer dropped null whose kept form fails validation
+		const chainedAllOfDepReq = compile(
+			{
+				type: "object",
+				properties: {
+					a: { $ref: "#/$defs/T" },
+					note: { type: "string", enum: ["ok"] },
+				},
+				$defs: {
+					T: {
+						type: "object",
+						properties: { x: { type: "string" }, y: { type: "string" }, opt: { type: "string" } },
+						allOf: [{ required: ["x"] }],
+						dependentRequired: { x: ["y"] },
+					},
+				},
+			},
+			{ coerce: true },
+		);
+		expect(chainedAllOfDepReq.parse({ a: { x: null, y: null, opt: null }, note: null })).toEqual({
+			ok: true,
+			value: { a: { x: "null", y: "null" } },
+		});
+
+		const chainedMinPropsDepSchema = compile(
+			{
+				type: "object",
+				properties: {
+					a: { $ref: "#/$defs/T" },
+					note: { type: "string", enum: ["ok"] },
+				},
+				$defs: {
+					T: {
+						type: "object",
+						properties: { x: { type: "string" }, y: { type: "string" } },
+						minProperties: 1,
+						dependentSchemas: { x: { required: ["y"] } },
+					},
+				},
+			},
+			{ coerce: true },
+		);
+		expect(chainedMinPropsDepSchema.parse({ a: { x: null, y: null }, note: null })).toEqual({
+			ok: true,
+			value: { a: { x: "null", y: "null" } },
+		});
+
+		// Dropped if-condition key and non-monotonic uniqueItems inside $ref with outer dropped null
+		const ifConditionRef = compile(
+			{
+				type: "object",
+				properties: {
+					a: { $ref: "#/$defs/T" },
+					note: { type: "string", enum: ["ok"] },
+				},
+				$defs: {
+					T: JSON.parse(
+						'{"type":"object","properties":{"cond":{"type":"string"},"x":{"type":"string"}},"if":{"required":["cond"]},"then":{"required":["x"]},"else":{"required":["z"]}}',
+					),
+				},
+			},
+			{ coerce: true },
+		);
+		expect(ifConditionRef.parse({ a: { cond: null, x: null }, note: null })).toEqual({
+			ok: true,
+			value: { a: { cond: "null", x: "null" } },
+		});
+
+		const uniqueItemsRef = compile(
+			{
+				type: "object",
+				properties: {
+					mode: { type: "string" },
+					tools: { $ref: "#/$defs/Tools" },
+				},
+				dependentRequired: { mode: ["fallback"] },
+				$defs: {
+					Tools: {
+						type: "array",
+						items: { type: "object", properties: { name: { type: "string" } } },
+						uniqueItems: true,
+					},
+				},
+			},
+			{ coerce: true },
+		);
+		expect(uniqueItemsRef.parse({ mode: null, tools: [{}, { name: null }] })).toEqual({
+			ok: true,
+			value: { tools: [{}, { name: "null" }] },
+		});
+
+		// Union blaming a branch whose dropped null is enum-invalid while another branch succeeds
+		const rootUnionPoisonedBranch = compile(
+			{
+				type: "object",
+				properties: {
+					x: { type: "string", enum: ["ok"] },
+					a: { $ref: "#/$defs/T" },
+				},
+				anyOf: [
+					{ allOf: [{ required: ["x"] }], properties: { a: { required: ["cond"] } } },
+					{ properties: { a: { required: ["z"] } }, required: ["a"] },
+				],
+				$defs: {
+					T: { type: "object", properties: { cond: { type: "string" }, z: { type: "string" } } },
+				},
+			},
+			{ coerce: true },
+		);
+		expect(rootUnionPoisonedBranch.parse({ x: null, a: { z: null } })).toEqual({
+			ok: true,
+			value: { a: { z: "null" } },
+		});
+
+		for (const keyword of ["anyOf", "oneOf"] as const) {
+			const targetUnionPoisoned = compile(
+				{
+					type: "object",
+					properties: { a: { $ref: "#/$defs/T" } },
+					$defs: {
+						T: {
+							type: "object",
+							properties: { x: { type: "string", enum: ["ok"] }, z: { type: "string" } },
+							[keyword]: [{ required: ["x"] }, { required: ["z"] }],
+						},
+					},
+				},
+				{ coerce: true },
+			);
+			expect(targetUnionPoisoned.parse({ a: { x: null, z: null } }), keyword).toEqual({
+				ok: true,
+				value: { a: { z: "null" } },
+			});
+		}
+
+		// Ancestor if, uniqueItems, and not over $ref-dropped nulls alongside an outer enum-failing dropped null
+		const ancestorIf = compile(
+			JSON.parse(
+				'{"type":"object","properties":{"a":{"$ref":"#/$defs/T"},"note":{"type":"string","enum":["ok"]}},"if":{"properties":{"a":{"required":["cond"]}},"required":["a"]},"then":{"required":["x"]},"else":{"required":["z"]},"$defs":{"T":{"type":"object","properties":{"cond":{"type":"string"}}}}}',
+			),
+			{ coerce: true },
+		);
+		expect(ancestorIf.parse({ a: { cond: null }, x: "1", note: null })).toEqual({
+			ok: true,
+			value: { a: { cond: "null" }, x: "1" },
+		});
+
+		const ancestorUniqueItems = compile(
+			{
+				type: "object",
+				properties: {
+					mode: { type: "string", enum: ["ok"] },
+					tools: { type: "array", items: { $ref: "#/$defs/T" }, uniqueItems: true },
+				},
+				$defs: { T: { type: "object", properties: { name: { type: "string" } } } },
+			},
+			{ coerce: true },
+		);
+		expect(ancestorUniqueItems.parse({ mode: null, tools: [{}, { name: null }] })).toEqual({
+			ok: true,
+			value: { tools: [{}, { name: "null" }] },
+		});
+
+		const ancestorNot = compile(
+			{
+				type: "object",
+				properties: {
+					mode: { type: "string", enum: ["ok"] },
+					a: { $ref: "#/$defs/T" },
+				},
+				not: { properties: { a: { maxProperties: 0 } }, required: ["a"] },
+				$defs: { T: { type: "object", properties: { cond: { type: "string" } } } },
+			},
+			{ coerce: true },
+		);
+		expect(ancestorNot.parse({ mode: null, a: { cond: null } })).toEqual({
+			ok: true,
+			value: { a: { cond: "null" } },
+		});
+
+		// Whole-property null on a bare $ref-typed property needed by sibling or ancestor constraints
+		const bareRefPropDepReq = compile(
+			{
+				type: "object",
+				properties: { p: { $ref: "#/$defs/S" }, q: { type: "number" } },
+				dependentRequired: { q: ["p"] },
+				$defs: { S: { type: "string" } },
+			},
+			{ coerce: true },
+		);
+		expect(bareRefPropDepReq.parse({ p: null, q: 1 })).toEqual({ ok: true, value: { p: "null", q: 1 } });
+		expect(bareRefPropDepReq.parse({ p: null })).toEqual({ ok: true, value: {} });
+
+		const bareRefPropUnion = compile(
+			{
+				type: "object",
+				properties: { p: { $ref: "#/$defs/S" } },
+				anyOf: [{ required: ["p"] }],
+				$defs: { S: { type: "string" } },
+			},
+			{ coerce: true },
+		);
+		expect(bareRefPropUnion.parse({ p: null })).toEqual({ ok: true, value: { p: "null" } });
+
+		const bareRefPropIf = compile(
+			JSON.parse(
+				'{"type":"object","properties":{"p":{"$ref":"#/$defs/S"},"note":{"type":"string","enum":["ok"]}},"if":{"required":["p"]},"then":{},"else":{"required":["missing"]},"$defs":{"S":{"type":"string"}}}',
+			),
+			{ coerce: true },
+		);
+		expect(bareRefPropIf.parse({ p: null, note: null })).toEqual({ ok: true, value: { p: "null" } });
+
+		// Draft-7 $ref descent repairs ancestor dependencies and root $ref unions
+		const draft7Deps = compile(
+			{
+				type: "object",
+				properties: { a: { $ref: "#/definitions/T" }, b: { type: "number" } },
+				dependencies: { b: { properties: { a: { required: ["x"] } } } },
+				definitions: { T: { type: "object", properties: { x: { type: "string" }, opt: { type: "string" } } } },
+			},
+			{ draft: "7", coerce: true },
+		);
+		expect(draft7Deps.parse({ a: { x: null, opt: null }, b: 1 })).toEqual({
+			ok: true,
+			value: { a: { x: "null" }, b: 1 },
+		});
+
+		const draft7RootRefUnion = compile(
+			{
+				$ref: "#/definitions/T",
+				definitions: {
+					T: {
+						type: "object",
+						properties: { x: { type: "string" }, z: { type: "string" } },
+						oneOf: [{ required: ["x"] }, { required: ["z"] }],
+					},
+				},
+			},
+			{ draft: "7", coerce: true },
+		);
+		expect(draft7RootRefUnion.parse({ x: null })).toEqual({ ok: true, value: { x: "null" } });
+	});
 });
