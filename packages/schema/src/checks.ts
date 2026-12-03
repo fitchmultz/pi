@@ -580,6 +580,19 @@ export function taggedCheck(key: string, tags: readonly unknown[], checks: reado
 export function deepEqual(a: unknown, b: unknown): boolean {
 	if (a === b) return true;
 	if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+	if (a instanceof Uint8Array || b instanceof Uint8Array) {
+		if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || a.byteLength !== b.byteLength) return false;
+		for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false;
+		return true;
+	}
+	if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) {
+		if (!ArrayBuffer.isView(a) || !ArrayBuffer.isView(b)) return false;
+		if (a.constructor !== b.constructor || a.byteLength !== b.byteLength) return false;
+		const x = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+		const y = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+		for (let i = 0; i < x.byteLength; i++) if (x[i] !== y[i]) return false;
+		return true;
+	}
 	const array = Array.isArray(a);
 	if (array !== Array.isArray(b)) return false;
 	if (array) {

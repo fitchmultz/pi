@@ -26,4 +26,16 @@ describe("equal", () => {
 		];
 		for (const [a, b] of cases) expect(equal(a, b)).toBe(Value.Equal(a, b));
 	});
+
+	it("compares Uint8Array and typed views byte-for-byte without equating them to plain objects or arrays", () => {
+		expect(equal(new Uint8Array(0), {})).toBe(false);
+		expect(equal(new Uint8Array(0), [])).toBe(false);
+		expect(equal(new Uint8Array([1]), { 0: 1 })).toBe(false);
+		expect(equal(new Uint8Array([1, 2]), new Uint8Array([1, 2]))).toBe(true);
+		expect(equal(new Uint8Array([1, 2]), Buffer.from([1, 2]))).toBe(true);
+		expect(equal(new Uint8Array([1, 2]), new Uint8Array([1, 3]))).toBe(false);
+		expect(equal(new Int8Array([1, 2]), new Uint8Array([1, 2]))).toBe(false);
+		expect(equal(new Int8Array([1, -1]), new Int8Array([1, -1]))).toBe(true);
+		expect(equal(new Int8Array(0), {})).toBe(false);
+	});
 });

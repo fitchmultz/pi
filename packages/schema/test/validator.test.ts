@@ -78,6 +78,19 @@ describe("values", () => {
 		const validator = compile(read);
 		expect(validator.check({ path: "a.ts", offset: undefined })).toBe(true);
 		expect(validator.check({ path: undefined })).toBe(false);
+
+		const unevaluated = compile({
+			type: "object",
+			properties: { path: { type: "string" }, offset: { type: "integer", minimum: 1 } },
+			required: ["path"],
+			unevaluatedProperties: false,
+		});
+		expect(unevaluated.check({ path: "a.ts", offset: undefined })).toBe(true);
+		expect(unevaluated.check({ path: undefined })).toBe(false);
+		expect(unevaluated.check({ path: "a.ts", extra: undefined })).toBe(false);
+		expect(unevaluated.errors({ path: "a.ts", offset: undefined, extra: 1 })).toEqual([
+			{ path: "/extra", keyword: "unevaluatedProperties", message: "unknown field" },
+		]);
 	});
 
 	it("checks bytes as Uint8Array with length bounds", () => {
@@ -92,6 +105,11 @@ describe("values", () => {
 
 	it("does not treat bytes as an object", () => {
 		expect(compile({ type: "object" }).check(new Uint8Array(1))).toBe(false);
+		expect(compile({ const: {} }).check(new Uint8Array(0))).toBe(false);
+		expect(compile({ type: "array", uniqueItems: true }).check([new Uint8Array(0), {}])).toBe(true);
+		expect(
+			compile({ type: "array", uniqueItems: true }).check([new Uint8Array([1, 2]), new Uint8Array([1, 2])]),
+		).toBe(false);
 	});
 
 	it("checks properties named like Object.prototype members as own properties", () => {
@@ -305,6 +323,10 @@ describe("unresolved references", () => {
 			ok: false,
 			errors: [{ path: "/t", keyword: "$ref", message: "unresolved reference #/definitions/Missing" }],
 		});
+		expect(validator.parse({ t: null })).toEqual({
+			ok: false,
+			errors: [{ path: "/t", keyword: "$ref", message: "unresolved reference #/definitions/Missing" }],
+		});
 	});
 
 	it("reject a TypeBox Ref without its definition", () => {
@@ -437,6 +459,26 @@ describe("error messages", () => {
 		expect(compile(filter).errors({ where: { and: [{ field: "a", eq: 1, x: 2 }] } })).toEqual([
 			{ path: "/where/and/0/eq", keyword: "type", message: "expected string, got integer" },
 			{ path: "/where/and/0/x", keyword: "additionalProperties", message: "unknown field" },
+		]);
+	});
+
+	it("does not treat an optional const property as a union discriminator tag", () => {
+		const schema = {
+			anyOf: [
+				{
+					type: "object",
+					properties: { mode: { const: "fast" }, count: { type: "integer" } },
+					required: ["count"],
+				},
+				{
+					type: "object",
+					properties: { mode: { const: "slow" }, count: { type: "integer" } },
+					required: ["count"],
+				},
+			],
+		};
+		expect(compile(schema).errors({ count: "bad" })).toEqual([
+			{ path: "/count", keyword: "type", message: "expected integer, got string" },
 		]);
 	});
 

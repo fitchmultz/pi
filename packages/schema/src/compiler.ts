@@ -437,7 +437,8 @@ export class Compiler {
 			node.patternProperties !== undefined ||
 			node.additionalProperties !== undefined
 		) {
-			const props = entries(node.properties).map(([k, s]) => [k, this.check(s, base)] as const);
+			const required = new Set(Array.isArray(node.required) ? node.required : []);
+			const props = entries(node.properties).map(([k, s]) => [k, this.check(s, base), required.has(k)] as const);
 			const pats = entries(node.patternProperties).map(([p, s]) => [sharedRegex(p), this.check(s, base)] as const);
 			const extra =
 				node.additionalProperties === undefined ? undefined : this.check(node.additionalProperties, base);

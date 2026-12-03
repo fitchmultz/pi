@@ -328,12 +328,22 @@ export class Explainer {
 		const first = resolved[0];
 		if (!isSchemaObject(first) || !isSchemaObject(first.properties)) return undefined;
 		for (const key of Object.keys(first.properties)) {
-			const values = resolved.map((s) => {
-				const tag = isSchemaObject(s) && isSchemaObject(s.properties) ? s.properties[key] : undefined;
-				return isSchemaObject(tag) ? tag.const : undefined;
-			});
-			const primitive = values.every((x) => x !== undefined && (typeof x !== "object" || x === null));
-			if (primitive && new Set(values).size === values.length) return { key, values };
+			const values: unknown[] = [];
+			let valid = true;
+			for (const s of resolved) {
+				const required = isSchemaObject(s) && Array.isArray(s.required) && s.required.includes(key);
+				const tag = required && isSchemaObject(s.properties) ? s.properties[key] : undefined;
+				if (
+					!isSchemaObject(tag) ||
+					!Object.hasOwn(tag, "const") ||
+					(typeof tag.const === "object" && tag.const !== null)
+				) {
+					valid = false;
+					break;
+				}
+				values.push(tag.const);
+			}
+			if (valid && new Set(values).size === values.length) return { key, values };
 		}
 		return undefined;
 	}

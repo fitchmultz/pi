@@ -184,6 +184,32 @@ describe("pass 1: optional nulls", () => {
 		expect(coerce(schema, { value: null })).toEqual({ value: null });
 	});
 
+	it("drops null on optional $ref properties whose target rejects null, including nested $ref objects", () => {
+		const schema = {
+			type: "object",
+			properties: {
+				label: { $ref: "#/$defs/Label" },
+				filter: { $ref: "#/$defs/Filter" },
+			},
+			$defs: {
+				Label: { type: "string" },
+				Filter: {
+					properties: {
+						label: { $ref: "#/$defs/Label" },
+						keepNull: { $ref: "#/$defs/NullableLabel" },
+					},
+				},
+				NullableLabel: { type: ["string", "null"] },
+			},
+		};
+		expect(compile(schema, { coerce: true }).parse({ label: null, filter: { label: null, keepNull: null } })).toEqual(
+			{
+				ok: true,
+				value: { filter: { keepNull: null } },
+			},
+		);
+	});
+
 	it("walks array items", () => {
 		const schema = { type: "array", items: obj({ a: str(), b: opt(int()) }) };
 		expect(coerce(schema, [{ a: "x", b: null }])).toEqual([{ a: "x" }]);
@@ -461,6 +487,55 @@ describe("pass 3: primitive coercion by type", () => {
 	it("coerces nullable unions when the value matches no branch", () => {
 		expect(coerceValue({ anyOf: [{ type: "number" }, { type: "null" }] }, "42")).toBe(42);
 		expect(coerceValue({ oneOf: [{ type: "number" }, { type: "null" }] }, null)).toBe(null);
+	});
+
+	it("resolves $ref and recurses into typeless object and array schemas", () => {
+		const filterRef = {
+			$defs: {
+				Filter: {
+					properties: {
+						limit: { type: ["integer", "null"] },
+						tags: { items: { type: ["integer", "null"] } },
+					},
+				},
+			},
+			$ref: "#/$defs/Filter",
+		};
+		expect(compile(filterRef, { coerce: true }).parse({ limit: "25", tags: ["7", null] })).toEqual({
+			ok: true,
+			value: { limit: 25, tags: [7, null] },
+		});
+	});
+
+	it("terminates on cyclic $ref schemas in pass 1 and pass 3", () => {
+		const recursiveNode = {
+			$defs: {
+				Node: {
+					properties: {
+						label: { type: "string" },
+						limit: { type: ["integer", "null"] },
+						next: { $ref: "#/$defs/Node" },
+					},
+				},
+			},
+			$ref: "#/$defs/Node",
+		};
+		expect(
+			compile(recursiveNode, { coerce: true }).parse({
+				label: null,
+				limit: "10",
+				next: { label: null, limit: "20" },
+			}),
+		).toEqual({
+			ok: true,
+			value: { limit: 10, next: { limit: 20 } },
+		});
+
+		const selfCycle = {
+			$defs: { Loop: { $ref: "#/$defs/Loop" } },
+			$ref: "#/$defs/Loop",
+		};
+		expect(compile(selfCycle, { coerce: true }).coerce({ a: null })).toEqual({ a: null });
 	});
 
 	it("leaves values no rule coerces", () => {

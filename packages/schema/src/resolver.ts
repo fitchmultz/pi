@@ -91,6 +91,11 @@ export class Resolver {
 		return this.unresolved.has(resolveUri(ref, base));
 	}
 
+	/** Whether any reference resolved to `false` with `unresolvedRefs: "reject"`. */
+	hasUnresolvedRefs(): boolean {
+		return this.unresolved.size > 0;
+	}
+
 	private find(ref: string, base: string): Resolved {
 		const uri = resolveUri(ref, base);
 		const doc = documentOf(uri);
