@@ -176,7 +176,9 @@ export class Coercer {
 	private dropOptionalNulls(value: unknown, schema: unknown, base: string): unknown {
 		if (!isSchemaObject(schema)) return value;
 		const b = this.baseOf(schema, base);
-		if (this.c.draft === "7" && typeof schema.$ref === "string") return this.dropRefNulls(value, schema.$ref, b);
+		if (this.descendRefs && this.c.draft === "7" && typeof schema.$ref === "string") {
+			return this.dropRefNulls(value, schema.$ref, b);
+		}
 		if (Array.isArray(value)) {
 			if (schema.items !== undefined || Array.isArray(schema.prefixItems)) {
 				value = mapItems(value, (item, i) => {
@@ -349,11 +351,13 @@ export class Coercer {
 		};
 		for (const [key, property] of Object.entries(properties)) {
 			if (!Object.hasOwn(value, key)) continue;
+			const isRef = isSchemaObject(property) && typeof property.$ref === "string";
 			if (
 				value[key] === null &&
 				!required.has(key) &&
+				(this.descendRefs || !isRef) &&
 				this.passes(property, base, null) === false &&
-				!this.isUnresolvedTarget(property, base)
+				(!this.descendRefs || !this.isUnresolvedTarget(property, base))
 			) {
 				out ??= { ...value };
 				delete out[key];

@@ -75,13 +75,15 @@ function relocateRootSchema(
 	let rootAnchor: string | undefined;
 	if (typeof schema.$id === "string") {
 		if (schema.$id.startsWith("#")) {
-			if (schema.$id.length > 1) rootAnchor = decodeURIComponent(schema.$id.slice(1));
+			rootAnchor = decodeAnchorFragment(schema.$id.slice(1));
 		} else {
 			const resolved = resolveUri(schema.$id, DEFAULT_ROOT_BASE);
 			rootDoc = documentOf(resolved);
 			const hash = schema.$id.indexOf("#");
 			hoistedId = hash < 0 ? schema.$id : schema.$id.slice(0, hash);
-			if (resolved.length > rootDoc.length + 1) rootAnchor = decodeURIComponent(resolved.slice(rootDoc.length + 1));
+			if (resolved.length > rootDoc.length + 1) {
+				rootAnchor = decodeAnchorFragment(resolved.slice(rootDoc.length + 1));
+			}
 		}
 	}
 	return {
@@ -106,7 +108,8 @@ function relocateSchema(
 	let fragmentAnchor = hoistedAnchor;
 	if (!isRoot && typeof node.$id === "string") {
 		if (node.$id.startsWith("#")) {
-			if (node.$id.length > 1) fragmentAnchor = decodeURIComponent(node.$id.slice(1));
+			const anchor = decodeAnchorFragment(node.$id.slice(1));
+			if (anchor !== undefined) fragmentAnchor = anchor;
 		} else {
 			nextBase = documentOf(resolveUri(node.$id, base));
 		}
@@ -161,4 +164,13 @@ function resolveUri(ref: string, base: string): string {
 function documentOf(uri: string): string {
 	const hash = uri.indexOf("#");
 	return hash < 0 ? uri : uri.slice(0, hash);
+}
+
+function decodeAnchorFragment(raw: string): string | undefined {
+	if (raw.length === 0 || raw.startsWith("/")) return undefined;
+	try {
+		return decodeURIComponent(raw);
+	} catch {
+		return undefined;
+	}
 }

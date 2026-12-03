@@ -188,5 +188,20 @@ describe("createMcpResultSchema", () => {
 				structuredContent: { tag: "x", count: 3 },
 			}),
 		).toBe(false);
+
+		for (const malformed of [
+			{ $id: "#tag%2", type: "object", properties: { a: { type: "string" } }, required: ["a"] },
+			{ $id: "https://x.test/s.json#%ZZ", type: "object", properties: { a: { type: "string" } }, required: ["a"] },
+			{
+				type: "object",
+				definitions: { Bad: { $id: "#nested%2", type: "string" } },
+				properties: { a: { type: "string" } },
+				required: ["a"],
+			},
+		]) {
+			const validator = compile(createMcpResultSchema(malformed));
+			expect(validator.check({ content: [], structuredContent: { a: "ok" } })).toBe(true);
+			expect(validator.check({ content: [], structuredContent: { a: 123 } })).toBe(false);
+		}
 	});
 });

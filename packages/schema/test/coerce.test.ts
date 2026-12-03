@@ -1053,5 +1053,67 @@ describe("member keywords across the passes", () => {
 			ok: true,
 			value: { a: { cond: "null" } },
 		});
+
+		// Whole-property null on a bare $ref-typed property needed by sibling or ancestor constraints
+		const bareRefPropDepReq = compile(
+			{
+				type: "object",
+				properties: { p: { $ref: "#/$defs/S" }, q: { type: "number" } },
+				dependentRequired: { q: ["p"] },
+				$defs: { S: { type: "string" } },
+			},
+			{ coerce: true },
+		);
+		expect(bareRefPropDepReq.parse({ p: null, q: 1 })).toEqual({ ok: true, value: { p: "null", q: 1 } });
+		expect(bareRefPropDepReq.parse({ p: null })).toEqual({ ok: true, value: {} });
+
+		const bareRefPropUnion = compile(
+			{
+				type: "object",
+				properties: { p: { $ref: "#/$defs/S" } },
+				anyOf: [{ required: ["p"] }],
+				$defs: { S: { type: "string" } },
+			},
+			{ coerce: true },
+		);
+		expect(bareRefPropUnion.parse({ p: null })).toEqual({ ok: true, value: { p: "null" } });
+
+		const bareRefPropIf = compile(
+			JSON.parse(
+				'{"type":"object","properties":{"p":{"$ref":"#/$defs/S"},"note":{"type":"string","enum":["ok"]}},"if":{"required":["p"]},"then":{},"else":{"required":["missing"]},"$defs":{"S":{"type":"string"}}}',
+			),
+			{ coerce: true },
+		);
+		expect(bareRefPropIf.parse({ p: null, note: null })).toEqual({ ok: true, value: { p: "null" } });
+
+		// Draft-7 $ref descent repairs ancestor dependencies and root $ref unions
+		const draft7Deps = compile(
+			{
+				type: "object",
+				properties: { a: { $ref: "#/definitions/T" }, b: { type: "number" } },
+				dependencies: { b: { properties: { a: { required: ["x"] } } } },
+				definitions: { T: { type: "object", properties: { x: { type: "string" }, opt: { type: "string" } } } },
+			},
+			{ draft: "7", coerce: true },
+		);
+		expect(draft7Deps.parse({ a: { x: null, opt: null }, b: 1 })).toEqual({
+			ok: true,
+			value: { a: { x: "null" }, b: 1 },
+		});
+
+		const draft7RootRefUnion = compile(
+			{
+				$ref: "#/definitions/T",
+				definitions: {
+					T: {
+						type: "object",
+						properties: { x: { type: "string" }, z: { type: "string" } },
+						oneOf: [{ required: ["x"] }, { required: ["z"] }],
+					},
+				},
+			},
+			{ draft: "7", coerce: true },
+		);
+		expect(draft7RootRefUnion.parse({ x: null })).toEqual({ ok: true, value: { x: "null" } });
 	});
 });
