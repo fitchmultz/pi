@@ -102,6 +102,7 @@ export class Image implements Component {
 		if (this.cachedLines && this.cachedWidth === width) {
 			return this.cachedLines;
 		}
+		this.pendingEncode = undefined;
 
 		const maxWidth = Math.max(1, Math.min(width - 2, this.options.maxWidthCells ?? 60));
 		const cellDimensions = getCellDimensions();
@@ -169,7 +170,6 @@ export class Image implements Component {
 				const cached = pngEncoding.peek(key);
 				if (cached !== undefined) {
 					this.encoded = { key, value: cached };
-					this.pendingEncode = undefined;
 				} else if (isDeferredScrollLayout() && pngEncoding.async) {
 					// Defer the async encode until the viewport walk activates this image.
 					this.pendingEncode = () => {
@@ -262,7 +262,6 @@ export class Image implements Component {
 			const cached = sixelEncoding.peek(key);
 			if (cached !== undefined) {
 				this.encoded = { key, value: cached };
-				this.pendingEncode = undefined;
 				return cached;
 			}
 			if (isDeferredScrollLayout() && sixelEncoding.async) {

@@ -13,6 +13,7 @@ import { runInNewContext } from "node:vm";
 import { Image, setImageTranscoder } from "../src/components/image.ts";
 import {
 	createImageContentKey,
+	flushPendingImageEncodings,
 	MAX_ENCODED_IMAGE_CHARS,
 	MAX_ENCODED_IMAGE_ENTRIES,
 	onAsyncImageReady,
@@ -20,6 +21,7 @@ import {
 	setAsyncImageTranscoder,
 	setAsyncSixelEncoder,
 } from "../src/image-encoding.ts";
+import { withDeferredScrollLayout } from "../src/image-visibility.ts";
 import {
 	type CachedKittyImage,
 	deleteKittyUnicodeImage,
@@ -1221,6 +1223,40 @@ describe("asynchronous Image rendering", () => {
 		setImageTranscoder(undefined);
 		setSixelEncoder(undefined);
 		resetCapabilitiesCache();
+	});
+
+	it("clears deferred pendingEncode when a PNG re-renders wider and fits natively", async (t) => {
+		const cellDimensions = getCellDimensions();
+		setCellDimensions({ widthPx: 10, heightPx: 10 });
+		setCapabilities({ images: "kitty", kittyPlaceholders: false, trueColor: true, hyperlinks: false });
+		t.after(() => {
+			setCellDimensions(cellDimensions);
+		});
+
+		// Minimal PNG header (signature + IHDR) for a 300x100 image.
+		const png300x100 = Buffer.from("89504e470d0a1a0a0000000d494844520000012c00000064", "hex").toString("base64");
+		let transcodeCalls = 0;
+		setAsyncImageTranscoder(async () => {
+			transcodeCalls++;
+			return png300x100;
+		});
+
+		const image = new Image(png300x100, "image/png", { fallbackColor: String }, { imageId: 46 });
+
+		// Narrow offscreen layout (width=22 => maxWidth=20 => 200px < 300px): queues deferred downscale.
+		const narrowLines = withDeferredScrollLayout(() => image.render(22));
+		assert.match(narrowLines[0]!, /^\[Image:/);
+		assert.equal(transcodeCalls, 0);
+
+		// Terminal widens (width=40 => maxWidth=38 => 380px >= 300px): PNG now fits natively without downscaling.
+		const wideLines = withDeferredScrollLayout(() => image.render(40));
+		assert.ok(wideLines[0]!.includes(`;${png300x100}\x1b\\`), "native PNG renders synchronously");
+		assert.equal(transcodeCalls, 0);
+
+		// Entering the viewport must not fire the stale narrow pendingEncode closure.
+		image.activateInViewport({ visible: true });
+		await flushPendingImageEncodings();
+		assert.equal(transcodeCalls, 0, "stale narrow pendingEncode must not run after synchronous native render");
 	});
 
 	for (const protocol of ["kitty", "sixel"] as const) {

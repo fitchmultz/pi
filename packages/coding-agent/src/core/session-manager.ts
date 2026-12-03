@@ -47,6 +47,7 @@ import {
 	createCompactionSummaryMessage,
 	createCustomMessage,
 } from "./messages.ts";
+import { isCompressedOrJsonSessionFile, parseExportedSessionFile } from "./session-archive.ts";
 export const CURRENT_SESSION_VERSION = 3;
 
 export interface SessionHeader {
@@ -3241,7 +3242,10 @@ export class SessionManager {
 	): SessionManager {
 		const resolvedSourcePath = resolvePath(sourcePath);
 		const resolvedTargetCwd = resolvePath(targetCwd);
-		const sourceEntries = readJournalEntries(resolvedSourcePath, "defer");
+		const sourceEntries =
+			existsSync(resolvedSourcePath) && isCompressedOrJsonSessionFile(resolvedSourcePath)
+				? parseExportedSessionFile(resolvedSourcePath)
+				: readJournalEntries(resolvedSourcePath, "defer");
 		if (sourceEntries.length === 0) {
 			throw new Error(`Cannot fork: source session file is empty or invalid: ${resolvedSourcePath}`);
 		}

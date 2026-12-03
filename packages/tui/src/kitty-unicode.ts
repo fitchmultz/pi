@@ -135,8 +135,10 @@ export interface CachedKittyImage {
 interface KittyUnicodeUpload {
 	build: () => string;
 	cacheEntry: CachedKittyImage;
-	/** Stored so prepareKittyUnicodeUploads can persist visible images that deferred during render. */
+	/** Retained for deferred persistence and re-persistence if kittyDiskCache evicts the .kimg file. */
 	cache?: KittyImageCacheInput;
+	/** Last dedupKey written for this upload; compared against cachedKittyGrids on visible frames. */
+	persistedCacheKey?: string;
 }
 
 interface KittyImageCacheInput {
@@ -160,20 +162,26 @@ const kittyDiskCache = new BoundedDiskCache({
 	},
 });
 
-/** Persist a placeholder image for late-attaching PocketMux clients. Cache failures never affect rendering. */
-export function persistKittyImageCache(
+function persistKittyImageCacheEntry(
 	imageId: number,
 	{ base64Png, columns, rows }: KittyImageCacheInput,
-): Promise<void> {
-	if (!Number.isInteger(imageId) || imageId < 1 || imageId > 0x7fffffff) return kittyDiskCache.flush();
+	onFailure?: () => void,
+): { dedupKey?: string; flushed: Promise<void> } {
+	if (!Number.isInteger(imageId) || imageId < 1 || imageId > 0x7fffffff) {
+		return { flushed: kittyDiskCache.flush() };
+	}
 	const cols = Math.max(1, Math.min(KITTY_PLACEHOLDER_LIMIT, Math.trunc(columns) || 1));
 	const height = Math.max(1, Math.min(KITTY_PLACEHOLDER_LIMIT, Math.trunc(rows) || 1));
 	const png = Buffer.from(base64Png, "base64");
-	if (!png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return kittyDiskCache.flush();
+	if (!png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+		return { flushed: kittyDiskCache.flush() };
+	}
 	const digest = createHash("sha256").update(png).digest("base64url");
 	const directory = kittyDiskCache.directory();
 	const dedupKey = `${directory}\0${cols}x${height}\0${digest}`;
-	if (cachedKittyGrids.get(imageId) === dedupKey) return kittyDiskCache.flush();
+	if (cachedKittyGrids.get(imageId) === dedupKey) {
+		return { dedupKey, flushed: kittyDiskCache.flush() };
+	}
 
 	// PocketMux's .kimg file: PMKI, uint16BE columns, uint16BE rows, then the raw PNG.
 	const header = Buffer.alloc(8);
@@ -184,9 +192,17 @@ export function persistKittyImageCache(
 	cachedKittyGrids.set(imageId, dedupKey);
 	const written = kittyDiskCache.write(String(imageId), [header, png]);
 	void written.then((ok) => {
-		if (!ok && cachedKittyGrids.get(imageId) === dedupKey) cachedKittyGrids.delete(imageId);
+		if (!ok) {
+			if (cachedKittyGrids.get(imageId) === dedupKey) cachedKittyGrids.delete(imageId);
+			onFailure?.();
+		}
 	});
-	return kittyDiskCache.flush();
+	return { dedupKey, flushed: kittyDiskCache.flush() };
+}
+
+/** Persist a placeholder image for late-attaching PocketMux clients. Cache failures never affect rendering. */
+export function persistKittyImageCache(imageId: number, input: KittyImageCacheInput): Promise<void> {
+	return persistKittyImageCacheEntry(imageId, input).flushed;
 }
 
 // The component owns the builder and PNG; terminal caches hold only the small cacheEntry.
@@ -212,8 +228,17 @@ export function registerKittyUnicodeImage(
 		},
 	};
 	if (cache) {
-		if (persistNow) void persistKittyImageCache(imageId, cache);
-		else upload.cache = cache;
+		if (persistNow) {
+			const { dedupKey } = persistKittyImageCacheEntry(imageId, cache, () => {
+				upload.cache = undefined;
+			});
+			if (dedupKey) {
+				upload.cache = cache;
+				upload.persistedCacheKey = dedupKey;
+			}
+		} else {
+			upload.cache = cache;
+		}
 	}
 	const previous = uploads.get(imageId);
 	if (previous) cleanup.unregister(previous); // An older owner may have used the same ID.
@@ -272,10 +297,15 @@ export function prepareKittyUnicodeUploads(
 				upload.cacheEntry.transmissionBytes = payload.length;
 				sequence += payload;
 			}
-			const pendingCache = upload.cache;
-			if (pendingCache) {
-				upload.cache = undefined;
-				void persistKittyImageCache(id, pendingCache);
+			if (upload.cache && (!upload.persistedCacheKey || cachedKittyGrids.get(id) !== upload.persistedCacheKey)) {
+				const { dedupKey } = persistKittyImageCacheEntry(id, upload.cache, () => {
+					upload.cache = undefined;
+				});
+				if (dedupKey) {
+					upload.persistedCacheKey = dedupKey;
+				} else {
+					upload.cache = undefined;
+				}
 			}
 			uploaded.delete(id);
 			uploaded.set(id, upload.cacheEntry);

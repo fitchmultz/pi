@@ -495,4 +495,214 @@ describe("compact lossless session exports", () => {
 			}),
 		).rejects.toThrow(/Cannot fit export within/);
 	});
+
+	it("optimizes, deduplicates, hydrates, and caps context_edit replacement images across exports", async () => {
+		initTheme("dark");
+		const dir = mkdtempSync(join(tmpdir(), "pi-export-context-edit-images-"));
+		tempDirs.push(dir);
+		const sharp = loadSharp()!;
+
+		const legacyPng = await makeScreenshotPng(320, 240, 9);
+		const pngBase64 = legacyPng.toString("base64");
+		const sessionPath = join(dir, "context-edit.jsonl");
+		writeSessionJsonl(sessionPath, dir, [
+			{
+				type: "message",
+				id: "m1",
+				parentId: null,
+				timestamp: "2026-11-30T00:00:01.000Z",
+				message: {
+					role: "user",
+					content: [
+						{ type: "text", text: "Original message" },
+						{ type: "image", data: pngBase64, mimeType: "image/png" },
+					],
+					timestamp: 1,
+				},
+			},
+			{
+				type: "context_edit",
+				id: "e1",
+				parentId: "m1",
+				timestamp: "2026-11-30T00:00:02.000Z",
+				targetId: "m1",
+				replacement: {
+					content: [
+						{ type: "text", text: "Edited context with same screenshot" },
+						{ type: "image", data: pngBase64, mimeType: "image/png" },
+					],
+				},
+			},
+		]);
+
+		// 1. JSON export losslessly converts PNG inside context_edit.replacement.content to WebP.
+		const jsonPath = await exportFromFile(sessionPath, join(dir, "out.json"));
+		const jsonDoc = JSON.parse(readFileSync(jsonPath, "utf8")) as {
+			entries: Array<{
+				type: string;
+				replacement?: { content: Array<{ type: string; mimeType?: string; data?: string }> };
+			}>;
+		};
+		const editImage = jsonDoc.entries[1]!.replacement!.content[1]!;
+		expect(editImage.mimeType).toBe("image/webp");
+		const [origPixels, exportedPixels] = await Promise.all([
+			sharp(legacyPng).ensureAlpha().raw().toBuffer(),
+			sharp(Buffer.from(editImage.data!, "base64")).ensureAlpha().raw().toBuffer(),
+		]);
+		expect(exportedPixels.equals(origPixels)).toBe(true);
+
+		// 2. HTML export deduplicates message + context_edit images into one table entry and hydrates in template.js.
+		const htmlPath = await exportFromFile(sessionPath, join(dir, "out.html"));
+		const html = readFileSync(htmlPath, "utf8");
+		const dataMatch = html.match(
+			/<script id="session-data" type="application\/json"(?: data-encoding="(gzip)")?>([^<]+)<\/script>/,
+		);
+		expect(dataMatch?.[2]).toBeDefined();
+		const rawData = Buffer.from(dataMatch![2]!, "base64");
+		const decodedSession = JSON.parse(
+			(dataMatch![1] === "gzip" ? gunzipSync(rawData) : rawData).toString("utf8"),
+		) as {
+			entries: Array<{ replacement?: { content: Array<{ type: string; imageRef?: string; data?: string }> } }>;
+		};
+		expect(decodedSession.entries[1]!.replacement!.content[1]!.imageRef).toBe("i0");
+		expect(decodedSession.entries[1]!.replacement!.content[1]!.data).toBeUndefined();
+
+		const imagesMatch = html.match(/<script id="session-images" type="application\/json">([^<]+)<\/script>/);
+		const imageTable = JSON.parse(imagesMatch![1]!) as Record<string, { mimeType: string; data: string }>;
+		expect(Object.keys(imageTable)).toEqual(["i0"]);
+
+		const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+		const viewerScript = scripts.pop()!;
+		const vmContext = createContext({
+			atob,
+			Blob,
+			TextDecoder,
+			URLSearchParams,
+			DecompressionStream,
+			Response,
+			document: {
+				getElementById: (id: string) => {
+					if (id === "session-data") {
+						return {
+							textContent: dataMatch![2]!,
+							getAttribute: (name: string) => (name === "data-encoding" ? (dataMatch![1] ?? null) : null),
+						};
+					}
+					if (id === "session-images") {
+						return { textContent: imagesMatch![1]! };
+					}
+					return null;
+				},
+				querySelector: () => null,
+			},
+			window: { location: { search: "" } },
+		});
+		for (const vendor of scripts) {
+			runInContext(vendor, vmContext);
+		}
+		const viewer = (await runInContext(
+			viewerScript.replace("let treeNodeMap = null;", "let treeNodeMap = null; return { entries };"),
+			vmContext,
+		)) as {
+			entries: Array<{ replacement?: { content: Array<{ type: string; data?: string; mimeType?: string }> } }>;
+		};
+		expect(viewer.entries[1]!.replacement!.content[1]!.data).toBe(imageTable.i0!.data);
+
+		// 3. --max-size shrinks a large image that exists ONLY in a context_edit replacement.
+		const bigNoisy = await makeNoisyPng(800, 800, 11);
+		const onlyEditSessionPath = join(dir, "only-edit.jsonl");
+		writeSessionJsonl(onlyEditSessionPath, dir, [
+			{
+				type: "message",
+				id: "m1",
+				parentId: null,
+				timestamp: "2026-11-30T00:00:01.000Z",
+				message: { role: "user", content: "placeholder", timestamp: 1 },
+			},
+			{
+				type: "context_edit",
+				id: "e1",
+				parentId: "m1",
+				timestamp: "2026-11-30T00:00:02.000Z",
+				targetId: "m1",
+				replacement: {
+					content: [
+						{ type: "text", text: "Replaced with big image" },
+						{ type: "image", data: bigNoisy.toString("base64"), mimeType: "image/png" },
+					],
+				},
+			},
+		]);
+		const cappedPath = await exportFromFile(onlyEditSessionPath, {
+			outputPath: join(dir, "only-edit-capped.json"),
+			maxSizeBytes: 80_000,
+		});
+		expect(readFileSync(cappedPath).byteLength).toBeLessThanOrEqual(80_000);
+	});
+
+	it("fits feasible --max-size budgets when per-image fair share is below 24 KiB", async () => {
+		initTheme("dark");
+		const dir = mkdtempSync(join(tmpdir(), "pi-export-sub-24k-"));
+		tempDirs.push(dir);
+
+		const noisy1 = await makeNoisyPng(600, 600, 21);
+		const noisy2 = await makeNoisyPng(600, 600, 22);
+		const noisy3 = await makeNoisyPng(600, 600, 23);
+		const noisy4 = await makeNoisyPng(600, 600, 24);
+
+		const singlePath = join(dir, "single.jsonl");
+		writeSessionJsonl(singlePath, dir, [
+			{
+				type: "message",
+				id: "m1",
+				parentId: null,
+				timestamp: "2026-11-30T00:00:01.000Z",
+				message: {
+					role: "user",
+					content: [
+						{ type: "text", text: "Single noisy image" },
+						{ type: "image", data: noisy1.toString("base64"), mimeType: "image/png" },
+					],
+					timestamp: 1,
+				},
+			},
+		]);
+		const singleCapped = await exportFromFile(singlePath, {
+			outputPath: join(dir, "single-14k.json"),
+			maxSizeBytes: 14_000,
+		});
+		expect(readFileSync(singleCapped).byteLength).toBeLessThanOrEqual(14_000);
+
+		const multiPath = join(dir, "multi.jsonl");
+		writeSessionJsonl(multiPath, dir, [
+			{
+				type: "message",
+				id: "m1",
+				parentId: null,
+				timestamp: "2026-11-30T00:00:01.000Z",
+				message: {
+					role: "user",
+					content: [
+						{ type: "text", text: "Four noisy images" },
+						{ type: "image", data: noisy1.toString("base64"), mimeType: "image/png" },
+						{ type: "image", data: noisy2.toString("base64"), mimeType: "image/png" },
+						{ type: "image", data: noisy3.toString("base64"), mimeType: "image/png" },
+						{ type: "image", data: noisy4.toString("base64"), mimeType: "image/png" },
+					],
+					timestamp: 1,
+				},
+			},
+		]);
+		const multiCapped = await exportFromFile(multiPath, {
+			outputPath: join(dir, "multi-48k.json"),
+			maxSizeBytes: 48_000,
+		});
+		expect(readFileSync(multiCapped).byteLength).toBeLessThanOrEqual(48_000);
+
+		const multiGzCapped = await exportFromFile(multiPath, {
+			outputPath: join(dir, "multi-36k.json.gz"),
+			maxSizeBytes: 36_000,
+		});
+		expect(readFileSync(multiGzCapped).byteLength).toBeLessThanOrEqual(36_000);
+	});
 });
