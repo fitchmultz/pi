@@ -8,6 +8,7 @@ import {
 	SessionImportFileNotFoundError,
 } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
+import type { EventBus } from "../src/core/event-bus.ts";
 import { type MissingSessionCwdChoice, MissingSessionCwdError } from "../src/core/session-cwd.ts";
 import { exportSessionToDataFile } from "../src/core/session-export.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
@@ -25,6 +26,8 @@ type InteractiveModePrototype = {
 type ImportCommandContext = {
 	clearStatusIndicator: () => void;
 	runtimeHost: {
+		cwd?: string;
+		services?: { resourceLoader: { getEventBus?: () => EventBus | undefined } };
 		importFromJsonl: (inputPath: string, cwdOverride?: string) => Promise<{ cancelled: boolean }>;
 		switchSession?: AgentSessionRuntime["switchSession"];
 	};
@@ -189,6 +192,8 @@ describe("InteractiveMode /import parsing", () => {
 				const context: ImportCommandContext = {
 					clearStatusIndicator: vi.fn(),
 					runtimeHost: {
+						cwd: currentCwd,
+						services: { resourceLoader: { getEventBus: () => undefined } },
 						importFromJsonl: vi.fn(async () => {
 							throw new MissingSessionCwdError({
 								sessionFile: archivePath,

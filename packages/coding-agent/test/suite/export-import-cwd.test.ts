@@ -334,6 +334,58 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 		ownerError = "Selected directory is unavailable";
 		await expect(runtime.session.exportToHtml("blocked.html")).rejects.toThrow("Selected directory is unavailable");
 		await expect(runtime.importFromJsonl("imports/moved.jsonl")).rejects.toThrow("Selected directory is unavailable");
+
+		// Interactive /import surfaces owner cwd errors non-fatally and still imports absolute paths
+		const prototype = InteractiveMode.prototype as unknown as {
+			handleImportCommand(this: unknown, text: string): Promise<void>;
+			getPathCommandArgument: unknown;
+			switchToForkedSession: unknown;
+		};
+		const interactiveCtx = {
+			clearStatusIndicator: vi.fn(),
+			runtimeHost: runtime,
+			get sessionManager() {
+				return runtime.session.sessionManager;
+			},
+			createProjectTrustContext: vi.fn(),
+			showError: vi.fn(),
+			showStatus: vi.fn(),
+			showExtensionConfirm: vi.fn(async () => true),
+			handleRuntimeSessionChange: vi.fn(async () => {}),
+			renderCurrentSessionState: vi.fn(),
+			handleFatalRuntimeError: vi.fn(async (_prefix: string, error: unknown) => {
+				throw error;
+			}),
+			promptForMissingSessionCwd: vi.fn(async () => undefined),
+			switchToForkedSession: prototype.switchToForkedSession,
+			getPathCommandArgument: prototype.getPathCommandArgument,
+		};
+
+		await prototype.handleImportCommand.call(interactiveCtx, "/import imports/moved.jsonl");
+		expect(interactiveCtx.showError).toHaveBeenCalledWith(
+			"Failed to import session: Selected directory is unavailable",
+		);
+		expect(interactiveCtx.handleFatalRuntimeError).not.toHaveBeenCalled();
+
+		interactiveCtx.showError.mockClear();
+		const absSource = SessionManager.create(projDir, join(root, "abs-import-src"));
+		absSource.appendMessage({ role: "user", content: "from absolute import", timestamp: 4 });
+		const absImportPath = join(root, "abs-session.jsonl");
+		writeFileSync(absImportPath, readFileSync(absSource.getSessionFile()!, "utf8"));
+
+		await prototype.handleImportCommand.call(interactiveCtx, `/import ${absImportPath}`);
+		expect(interactiveCtx.showError).not.toHaveBeenCalled();
+		expect(interactiveCtx.handleFatalRuntimeError).not.toHaveBeenCalled();
+		expect(
+			runtime.session.sessionManager
+				.getEntries()
+				.some(
+					(entry) =>
+						entry.type === "message" &&
+						entry.message.role === "user" &&
+						entry.message.content === "from absolute import",
+				),
+		).toBe(true);
 	});
 
 	it("resolves relative paths when interactive /import forks a missing-cwd session", async () => {
