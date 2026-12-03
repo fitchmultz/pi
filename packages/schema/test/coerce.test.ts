@@ -794,5 +794,84 @@ describe("member keywords across the passes", () => {
 			{ coerce: true },
 		);
 		expect(depReqSibling.parse({ x: null, y: 1 })).toEqual({ ok: true, value: { x: "null", y: 1 } });
+
+		// Target-level constraints inside $defs.T (bare $ref wrapper with description)
+		const targetOneOf = compile(
+			{
+				$ref: "#/$defs/T",
+				description: "tool input",
+				$defs: {
+					T: {
+						type: "object",
+						properties: { x: { type: "string" }, opt: { type: "string" } },
+						oneOf: [{ required: ["x"] }, { required: ["z"] }],
+					},
+				},
+			},
+			{ coerce: true },
+		);
+		expect(targetOneOf.parse({ x: null, opt: null })).toEqual({ ok: true, value: { x: "null" } });
+
+		const targetMinProps = compile(
+			{
+				$ref: "#/$defs/T",
+				description: "tool input",
+				$defs: { T: { type: "object", properties: { x: { type: "string" } }, minProperties: 1 } },
+			},
+			{ coerce: true },
+		);
+		expect(targetMinProps.parse({ x: null })).toEqual({ ok: true, value: { x: "null" } });
+
+		const targetDepReq = compile(
+			{
+				$ref: "#/$defs/T",
+				$defs: {
+					T: {
+						type: "object",
+						properties: { x: { type: "string" }, y: { type: "number" }, opt: { type: "string" } },
+						dependentRequired: { y: ["x"] },
+					},
+				},
+			},
+			{ coerce: true },
+		);
+		expect(targetDepReq.parse({ x: null, opt: null, y: 1 })).toEqual({ ok: true, value: { x: "null", y: 1 } });
+
+		// Ancestor-level constraint reaching into a child $ref property
+		const ancestorDepSchema = compile(
+			{
+				type: "object",
+				properties: { a: { $ref: "#/$defs/A" }, b: { type: "number" } },
+				dependentSchemas: { b: { properties: { a: { required: ["x"] } } } },
+				$defs: { A: { type: "object", properties: { x: { type: "string" }, opt: { type: "string" } } } },
+			},
+			{ coerce: true },
+		);
+		expect(ancestorDepSchema.parse({ a: { x: null, opt: null }, b: 1 })).toEqual({
+			ok: true,
+			value: { a: { x: "null" }, b: 1 },
+		});
+
+		// Linear scaling on wide objects (N=2000 optional null keys + 1 sibling-required key)
+		const wideProps: Record<string, unknown> = {};
+		const wideInput: Record<string, unknown> = {};
+		for (let i = 0; i < 2000; i++) {
+			wideProps[`k${i}`] = { type: "string" };
+			wideInput[`k${i}`] = null;
+		}
+		wideProps.z = { type: "string" };
+		wideInput.z = null;
+		const wideValidator = compile(
+			{
+				$ref: "#/$defs/T",
+				oneOf: [{ required: ["nope"] }, { required: ["z"] }],
+				$defs: { T: { type: "object", properties: wideProps } },
+			},
+			{ coerce: true },
+		);
+		wideValidator.parse(wideInput);
+		const t0 = performance.now();
+		expect(wideValidator.parse(wideInput)).toEqual({ ok: true, value: { z: "null" } });
+		expect(performance.now() - t0).toBeLessThan(100);
 	});
 });

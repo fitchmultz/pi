@@ -3,6 +3,7 @@
  * schema as `structuredContent`.
  */
 
+// Kept inline because scripts/check-entry-graphs.mjs forbids @earendil-works/pi-mcp "." from reaching pi-schema.
 const DEFAULT_ROOT_BASE = "https://json-schema.invalid/root.json";
 
 /**
@@ -62,7 +63,8 @@ const SCHEMA_MAP_KEYWORDS: ReadonlySet<string> = new Set([
  * `schema` as a subschema at the JSON pointer `pointer` (`#/properties/structuredContent`) of
  * another schema: a root document `$id` is hoisted to the outer result schema so JSON Pointer
  * references into the root resource (`#`, `#/$defs/Item`, or same-document URI pointers) can be
- * rewritten below `pointer`, while nested subschema `$id` resource boundaries stay intact.
+ * rewritten below `pointer` (required by consumers like codemode's root-pointer `resolveSchemaRef`),
+ * while nested subschema `$id` resource boundaries stay intact.
  */
 function relocateRootSchema(
 	schema: Record<string, unknown>,

@@ -138,7 +138,7 @@ function secureEndpoint(value: string | URL): URL {
 
 /** Form-urlencoding per RFC 6749 §2.3.1 + Appendix B (`application/x-www-form-urlencoded`). */
 function formUrlEncode(value: string): string {
-	return encodeURIComponent(value).replaceAll("%20", "+");
+	return new URLSearchParams({ v: value }).toString().slice(2);
 }
 
 function selectClientAuthMethod(information: OAuthClientInformationMixed, supported: string[]): ClientAuthMethod {
