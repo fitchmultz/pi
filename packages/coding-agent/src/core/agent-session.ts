@@ -146,7 +146,6 @@ import { resolveActiveSessionCwd } from "./session-cwd.ts";
 import { exportSessionToDataFile, exportSessionToJsonl, parseExportTarget } from "./session-export.ts";
 import {
 	type BranchSummaryEntry,
-	type CompactionEntry,
 	type CompactionProviderSummary,
 	type ContextEditEntry,
 	getLatestCompactionEntry,
@@ -3805,6 +3804,10 @@ export class AgentSession {
 		return this._resourceLoader;
 	}
 
+	get cwd(): string {
+		return this._cwd;
+	}
+
 	/**
 	 * Abort current operation and wait for agent to become idle.
 	 */
@@ -4273,7 +4276,7 @@ export class AgentSession {
 			// The block request is part of what the compaction cost, in the entry and in the result.
 			usage = withProviderSummaryUsage(usage, providerSummary);
 			const pruned = this._findIdleSearchLoadedTools(firstKeptEntryId);
-			this.sessionManager.appendCompaction(
+			const compactionId = this.sessionManager.appendCompaction(
 				summary,
 				firstKeptEntryId,
 				tokensBefore,
@@ -4283,15 +4286,13 @@ export class AgentSession {
 				providerSummary,
 				pruned,
 			);
-			const newEntries = this.sessionManager.getEntries({ images: "defer" });
 			this._refreshFinalizedContext();
 			this._deactivatePrunedTools(pruned);
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
 
 			// Get the saved compaction entry for the extension event
-			const savedCompactionEntry = newEntries.find((e) => e.type === "compaction" && e.summary === summary) as
-				| CompactionEntry
-				| undefined;
+			const savedEntry = this.sessionManager.getEntry(compactionId);
+			const savedCompactionEntry = savedEntry?.type === "compaction" ? savedEntry : undefined;
 
 			if (this._extensionRunner && savedCompactionEntry) {
 				await this._extensionRunner.emit({
@@ -4717,7 +4718,7 @@ export class AgentSession {
 			// The block request is part of what the compaction cost, in the entry and in the result.
 			usage = withProviderSummaryUsage(usage, providerSummary);
 			const pruned = this._findIdleSearchLoadedTools(firstKeptEntryId);
-			this.sessionManager.appendCompaction(
+			const compactionId = this.sessionManager.appendCompaction(
 				summary,
 				firstKeptEntryId,
 				tokensBefore,
@@ -4727,15 +4728,13 @@ export class AgentSession {
 				providerSummary,
 				pruned,
 			);
-			const newEntries = this.sessionManager.getEntries({ images: "defer" });
 			this._refreshFinalizedContext();
 			this._deactivatePrunedTools(pruned);
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
 
 			// Get the saved compaction entry for the extension event
-			const savedCompactionEntry = newEntries.find((e) => e.type === "compaction" && e.summary === summary) as
-				| CompactionEntry
-				| undefined;
+			const savedEntry = this.sessionManager.getEntry(compactionId);
+			const savedCompactionEntry = savedEntry?.type === "compaction" ? savedEntry : undefined;
 
 			if (this._extensionRunner && savedCompactionEntry) {
 				await this._extensionRunner.emit({
@@ -5532,9 +5531,14 @@ export class AgentSession {
 		const resolvedCommand = prefix ? `${prefix}\n${command}` : command;
 
 		try {
+			// Custom BashOperations (such as an earlier `user_bash` remote/sandbox handler) own their
+			// directory semantics; default local execution follows the active session directory.
+			const activeCwd = options?.operations
+				? this._cwd
+				: resolveActiveSessionCwd(this.sessionManager, this._cwd, this._resourceLoader.getEventBus?.());
 			const result = await executeBashWithOperations(
 				resolvedCommand,
-				this.sessionManager.getCwd(),
+				activeCwd,
 				options?.operations ?? createLocalBashOperations({ shellPath }),
 				{
 					onChunk: (delta) => {

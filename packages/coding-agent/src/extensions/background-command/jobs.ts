@@ -15,6 +15,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
 import { getBackgroundCommandWorker } from "../../config.ts";
@@ -25,6 +26,7 @@ import { closeWatcher, watchWithErrorHandler } from "../../utils/fs-watch.ts";
 const CONTROL_DIRECTORY = "control";
 const CANCEL_WAIT_MS = 2_000;
 const CANCEL_FALLBACK_MS = 100;
+const ephemeralSessionRoots = new Map<string, string>();
 
 export interface BackgroundCommandJob {
 	id: string;
@@ -51,11 +53,17 @@ export function backgroundCommandDirectory(
 		Partial<Pick<ReadonlySessionManager, "getSessionFile">>,
 ): string {
 	const sessionFile = owner.getSessionFile?.();
-	return resolve(
-		sessionFile ? dirname(sessionFile) : owner.getSessionDir(),
-		"background-commands",
-		owner.getSessionId(),
-	);
+	const baseDir = sessionFile ? dirname(sessionFile) : owner.getSessionDir();
+	if (!baseDir) {
+		const sessionId = owner.getSessionId();
+		let ephemeralRoot = ephemeralSessionRoots.get(sessionId);
+		if (!ephemeralRoot || !existsSync(ephemeralRoot)) {
+			ephemeralRoot = mkdtempSync(join(tmpdir(), "pi-background-commands-"));
+			ephemeralSessionRoots.set(sessionId, ephemeralRoot);
+		}
+		return ephemeralRoot;
+	}
+	return resolve(baseDir, "background-commands", owner.getSessionId());
 }
 /** Older jobs keep their control files next to their output log. */
 export function backgroundCommandControlDirectory(directory: string): string {

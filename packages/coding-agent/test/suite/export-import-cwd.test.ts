@@ -2,19 +2,27 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai/compat";
+import { Container, Editor, getKeybindings, setKeybindings, TuiMainScreen } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import {
 	createAgentSessionFromServices,
 	createAgentSessionRuntime,
 	createAgentSessionServices,
 } from "../../src/core/agent-session-runtime.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
+import { BUG_REPORT_CUSTOM_ENTRY_TYPE, bugReportArchiveFileName } from "../../src/core/bug-report.ts";
 import { exportFromFile, exportSessionToHtml } from "../../src/core/export-html/index.ts";
+import { KeybindingsManager } from "../../src/core/keybindings.ts";
 import { exportSessionToDataFile, exportSessionToJsonl } from "../../src/core/session-export.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "../../src/index.ts";
+import { reportBug } from "../../src/modes/interactive/bug-report.ts";
+import { ExtensionEditorComponent } from "../../src/modes/interactive/components/extension-editor.ts";
+import { ExtensionSelectorComponent } from "../../src/modes/interactive/components/extension-selector.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
+import { getEditorTheme, initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { createHarness } from "./harness.ts";
 
 describe("export and import session cwd resolution (PIF-309)", () => {
@@ -295,6 +303,66 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 		const jsonPath = await harness.session.exportToFile("after-cd.json");
 		expect(jsonPath).toBe(join(projDir, "after-cd.json"));
 		expect(existsSync(join(projDir, "after-cd.json"))).toBe(true);
+
+		initTheme("dark");
+		const runExportBugZip = async () => {
+			const previousKeybindings = getKeybindings();
+			const keybindings = new KeybindingsManager();
+			setKeybindings(keybindings);
+			const ui = new TuiMainScreen(new VirtualTerminal());
+			const editorContainer = new Container();
+			const editor = new Editor(ui, getEditorTheme());
+			const showStatus = vi.fn();
+			const showError = vi.fn();
+			try {
+				const pending = reportBug({
+					session: harness.session,
+					ui,
+					editorContainer,
+					editor,
+					keybindings,
+					showStatus,
+					showError,
+				});
+				const descriptionEditor = editorContainer.children[0];
+				if (!(descriptionEditor instanceof ExtensionEditorComponent)) throw new Error("Missing description editor");
+				descriptionEditor.handleInput("\r");
+
+				await vi.waitFor(() => expect(editorContainer.children[0]).toBeInstanceOf(ExtensionSelectorComponent));
+				(editorContainer.children[0] as ExtensionSelectorComponent).handleInput("\r");
+
+				await vi.waitFor(() => expect(editorContainer.children[0]).toBeInstanceOf(ExtensionSelectorComponent));
+				const deliverySelector = editorContainer.children[0] as ExtensionSelectorComponent;
+				deliverySelector.handleInput("j");
+				deliverySelector.handleInput("\r");
+				await pending;
+				return { showStatus, showError };
+			} finally {
+				setKeybindings(previousKeybindings);
+			}
+		};
+
+		const zipOutcome = await runExportBugZip();
+		expect(zipOutcome.showError).not.toHaveBeenCalled();
+		const bugEntry = harness.sessionManager
+			.getEntries()
+			.findLast((entry) => entry.type === "custom" && entry.customType === BUG_REPORT_CUSTOM_ENTRY_TYPE);
+		expect(bugEntry?.type).toBe("custom");
+		const bugData = (bugEntry as { data: { id: string; path?: string } }).data;
+		expect(bugData.path).toBe(join(projDir, bugReportArchiveFileName(bugData.id)));
+		expect(existsSync(bugData.path!)).toBe(true);
+		expect(existsSync(join(launchDir, bugReportArchiveFileName(bugData.id)))).toBe(false);
+
+		const bashInChangedDir = await harness.session.executeBash("pwd");
+		expect(realpathSync(bashInChangedDir.output.trim())).toBe(realpathSync(projDir));
+
+		ownerError = "Selected directory is unavailable";
+		await expect(harness.session.executeBash("pwd")).rejects.toThrow("Selected directory is unavailable");
+		const blockedZip = await runExportBugZip();
+		expect(blockedZip.showError).toHaveBeenCalledWith(
+			"Failed to write bug report: Selected directory is unavailable",
+		);
+		ownerError = undefined;
 
 		// Also verify runtime importFromJsonl + exportToHtml after change_dir
 		const { runtime, faux } = await createRuntimeInDirs(launchDir, launchDir, agentDir, createChangeDirExtension());

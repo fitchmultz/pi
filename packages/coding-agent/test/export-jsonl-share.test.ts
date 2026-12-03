@@ -6,7 +6,8 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { defineTool } from "../src/core/extensions/types.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
-import { SessionManager } from "../src/core/session-manager.ts";
+import { parseExportedSessionFile, serializeSessionBranch } from "../src/core/session-export.ts";
+import { type CompactionEntry, type LabelEntry, SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { exportSessionForShare } from "../src/modes/interactive/session-share.ts";
 import { claudeSonnet45 } from "./fixtures/models.ts";
@@ -115,6 +116,98 @@ describe("JSONL share export", () => {
 				"assistant",
 				"toolResult",
 			]);
+		} finally {
+			session.dispose();
+		}
+	});
+
+	it("normalizes cross-branch labels and compaction label boundaries across /export, /share, and /bug serialization", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "pi-export-labels-"));
+		tempDirs.push(tempDir);
+		const sessionManager = SessionManager.inMemory(tempDir);
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: join(tempDir, "agent"),
+			model: claudeSonnet45,
+			settingsManager: SettingsManager.inMemory(),
+			sessionManager,
+		});
+
+		try {
+			// Branch 1: rootMsg -> staleLabel(rootMsg) -> boundaryLabel(rootMsg) -> keptMsg -> compaction(firstKeptEntryId: boundaryLabel) -> branch1Leaf
+			const rootId = sessionManager.appendMessage(userMsg("root"));
+			sessionManager.appendLabelChange(rootId, "stale-label");
+			const boundaryLabelId = sessionManager.appendLabelChange(rootId, "boundary-checkpoint");
+			const keptId = sessionManager.appendMessage(userMsg("kept-message"));
+			const compactionId = sessionManager.appendCompaction("summary", boundaryLabelId, 100);
+			const branch1LeafId = sessionManager.appendMessage(userMsg("branch-1-tail"));
+
+			// Branch 2 from rootId: clear rootId's label, label keptId from this other branch, and label an off-branch message
+			sessionManager.branch(rootId);
+			const branch2MsgId = sessionManager.appendMessage(userMsg("branch-2-only"));
+			sessionManager.appendLabelChange(rootId, undefined);
+			const crossBranchLabelId = sessionManager.appendLabelChange(keptId, "cross-branch-tag");
+			const crossBranchLabelEntry = sessionManager.getEntry(crossBranchLabelId) as LabelEntry;
+			sessionManager.appendLabelChange(branch2MsgId, "off-branch-tag");
+
+			// Switch back to Branch 1 and verify live state before exporting
+			sessionManager.branch(branch1LeafId);
+			expect(sessionManager.getLabel(rootId)).toBeUndefined();
+			expect(sessionManager.getLabel(keptId)).toBe("cross-branch-tag");
+
+			const verifyImported = (imported: SessionManager) => {
+				expect(imported.getLabel(rootId)).toBeUndefined();
+				expect(imported.getLabel(keptId)).toBe("cross-branch-tag");
+				expect(imported.getLabel(branch2MsgId)).toBeUndefined();
+				const labelEntries = imported.getEntries().filter((e): e is LabelEntry => e.type === "label");
+				expect(labelEntries).toHaveLength(1);
+				expect(labelEntries[0]).toMatchObject({
+					targetId: keptId,
+					label: "cross-branch-tag",
+					timestamp: crossBranchLabelEntry.timestamp,
+					parentId: branch1LeafId,
+				});
+				const importedCompaction = imported.getEntry(compactionId) as CompactionEntry;
+				expect(importedCompaction.firstKeptEntryId).toBe(keptId);
+				expect(imported.buildSessionContext().messages).toMatchObject([
+					{ role: "compactionSummary", summary: "summary" },
+					{ role: "user", content: "kept-message" },
+					{ role: "user", content: "branch-1-tail" },
+				]);
+			};
+
+			// 1. JSONL export (/export file.jsonl / exportToJsonl)
+			const jsonlPath = join(tempDir, "branch.jsonl");
+			await session.exportToFile(jsonlPath);
+			verifyImported(SessionManager.open(jsonlPath));
+
+			// 2. JSON export (/export file.json)
+			const jsonPath = join(tempDir, "branch.json");
+			await session.exportToFile(jsonPath);
+			const parsedJson = parseExportedSessionFile(jsonPath);
+			verifyImported(SessionManager.inMemory(tempDir, undefined, parsedJson));
+
+			// 3. Share export (/share -> exportSessionForShare)
+			const sharePath = join(tempDir, "share.jsonl");
+			exportSessionForShare(sharePath, session);
+			const shareImported = SessionManager.open(sharePath);
+			verifyImported(shareImported);
+			const shareEntries = shareImported.getEntries();
+			const shareLabel = shareEntries.find((e): e is LabelEntry => e.type === "label")!;
+			const shareCustom = shareEntries.at(-1)!;
+			expect(shareCustom).toMatchObject({
+				type: "custom",
+				customType: "pi.share",
+				parentId: shareLabel.id,
+			});
+
+			// 4. Bug-report transcript serialization (serializeSessionBranch)
+			const bugSerialized = serializeSessionBranch(sessionManager);
+			const bugEntries = bugSerialized
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line));
+			verifyImported(SessionManager.inMemory(tempDir, undefined, bugEntries));
 		} finally {
 			session.dispose();
 		}

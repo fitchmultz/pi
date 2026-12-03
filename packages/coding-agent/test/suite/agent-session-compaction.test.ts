@@ -1430,4 +1430,67 @@ describe("AgentSession compaction characterization", () => {
 			expect(harness.session.getActiveToolNames()).toEqual(["read", "linear_get_issue"]);
 		});
 	});
+
+	it("emits the newly appended CompactionEntry ID in session_compact for manual and auto compaction when summary repeats", async () => {
+		const emittedIds: Array<{ id: string; reason: string }> = [];
+		const harness = await createHarness({
+			tools: [],
+			models: [{ id: "faux-1", contextWindow: 3000, maxTokens: 100 }],
+			settings: { compaction: { enabled: true, reserveTokens: 600, keepRecentTokens: 1 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", async (event) => ({
+						compaction: {
+							summary: "",
+							firstKeptEntryId: event.preparation.firstKeptEntryId,
+							tokensBefore: event.preparation.tokensBefore,
+						},
+					}));
+					pi.on("session_compact", async (event) => {
+						emittedIds.push({ id: event.compactionEntry.id, reason: event.reason });
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({});
+
+		harness.setResponses([
+			() => fauxAssistantMessage("turn 1a"),
+			() => fauxAssistantMessage("turn 1b"),
+			() => fauxAssistantMessage("turn 2a"),
+			() => fauxAssistantMessage("turn 2b"),
+			() => fauxAssistantMessage("x".repeat(4800)),
+			() => fauxAssistantMessage("x".repeat(4400)),
+			() => fauxAssistantMessage("turn 4a"),
+			() => fauxAssistantMessage("z".repeat(7200)),
+		]);
+
+		await harness.session.prompt("message 1a");
+		await harness.session.prompt("message 1b");
+		await harness.session.compact();
+
+		await harness.session.prompt("message 2a");
+		await harness.session.prompt("message 2b");
+		await harness.session.compact();
+
+		await harness.session.prompt("message 3a");
+		await harness.session.prompt("message 3b");
+		await vi.waitFor(() => expect(harness.eventsOfType("compaction_end")).toHaveLength(3));
+		await harness.session.prompt("message 4a");
+		await harness.session.prompt("message 4b");
+		await vi.waitFor(() => expect(harness.eventsOfType("compaction_end")).toHaveLength(4));
+
+		const compactionEntries = harness.sessionManager
+			.getEntries()
+			.filter((entry): entry is CompactionEntry => entry.type === "compaction");
+		expect(compactionEntries).toHaveLength(4);
+		expect(new Set(compactionEntries.map((entry) => entry.id)).size).toBe(4);
+		expect(emittedIds).toEqual([
+			{ id: compactionEntries[0]!.id, reason: "manual" },
+			{ id: compactionEntries[1]!.id, reason: "manual" },
+			{ id: compactionEntries[2]!.id, reason: "threshold" },
+			{ id: compactionEntries[3]!.id, reason: "threshold" },
+		]);
+	});
 });
