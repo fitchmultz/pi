@@ -77,9 +77,9 @@ test(
 		});
 		t.after(() => client.close());
 		const screen = async () => (await terminal.flushAndGetViewport()).join("\n");
-		await poll(async () => (await screen()).includes("New session"), 15000, "bundled sessions surface");
+		await poll(async () => (await screen()).includes("New session"), "bundled sessions surface");
 		assert.equal(failures.length, 0);
-		await poll(() => writes.join("").includes("38;2;18;52;86"), 5000, "custom theme accent");
+		await poll(() => writes.join("").includes("38;2;18;52;86"), "custom theme accent");
 		terminal.sendInput("\x07");
 		terminal.sendInput("\x1bOR");
 		await new Promise((resolve) => setTimeout(resolve, 100));
@@ -99,7 +99,7 @@ test(
 		await poll(async () => !(await screen()).includes("Connecting conversation"));
 		for (const char of "hello terminal") terminal.sendInput(char);
 		terminal.sendInput("\r");
-		await poll(async () => (await screen()).includes("Echo: hello terminal"), 20000, "bundled chat answer");
+		await poll(async () => (await screen()).includes("Echo: hello terminal"), "bundled chat answer");
 		// pi's footer: conversation context against the owner's model catalog, model on the right.
 		await poll(async () => /\d%\/\d/.test(await screen()));
 		assert((await screen()).includes("(faux) faux-1"));
@@ -121,7 +121,9 @@ test(
 		);
 		terminal.resize(80, 24);
 		terminal.sendInput("\x15");
-		for (const char of "slow stream") terminal.sendInput(char);
+		// A run that streams until Escape stops it: the queue and its restore below happen while it runs, however long
+		// a loaded machine takes (ERNDL-1412: the 4 s "slow" stream ended first and sent the queued text).
+		for (const char of "endless stream") terminal.sendInput(char);
 		terminal.sendInput("\r");
 		// pi's working indicator in the editor border.
 		await poll(async () => (await screen()).includes("Working..."));
@@ -149,7 +151,6 @@ test(
 				client.connected &&
 				(await screen()).includes("Echo: hello terminal") &&
 				(await screen()).includes("queued text"),
-			20000,
 			"launcher reconnect",
 		);
 		assert.equal(((await client.snapshot()) as Snapshot).session, selected);
@@ -223,7 +224,7 @@ test(
 		});
 		t.after(() => client.close());
 		const screen = async () => (await terminal.flushAndGetViewport()).join("\n");
-		await poll(async () => (await screen()).includes("New session"), 15000, "bundled sessions surface");
+		await poll(async () => (await screen()).includes("New session"), "bundled sessions surface");
 		terminal.sendInput("\r");
 		terminal.sendInput("\x01");
 		terminal.sendInput("\x0b");
@@ -233,12 +234,8 @@ test(
 		await poll(async () => !(await screen()).includes("Connecting conversation"));
 		silent = true;
 		// Chord's heartbeat in the worker closes the silent link after 30 s; the launcher then drops the socket.
-		await poll(() => sockets === 2 && client.connected, 60000, "a second socket after the silent one");
-		await poll(
-			async () => !(await screen()).includes("Connecting conversation"),
-			15000,
-			"the conversation is live again",
-		);
+		await poll(() => sockets === 2 && client.connected, "a second socket after the silent one");
+		await poll(async () => !(await screen()).includes("Connecting conversation"), "the conversation is live again");
 		assert.deepEqual(failures, []);
 	},
 );
@@ -268,7 +265,7 @@ test(
 			const snapshot = (await client.snapshot()) as Snapshot;
 			return snapshot.drafts.find(([id]) => id === `${snapshot.session}#1`)?.[1];
 		};
-		await poll(async () => (await screen()).includes("New session"), 15000, "bundled sessions surface");
+		await poll(async () => (await screen()).includes("New session"), "bundled sessions surface");
 		terminal.sendInput("\r");
 		terminal.sendInput("\x01");
 		terminal.sendInput("\x0b");
@@ -287,7 +284,7 @@ test(
 		await poll(async () => (await draft())?.includes("!") === true);
 		// Ctrl+C (kitty encoding; the virtual terminal reports the protocol) is app.clear.
 		terminal.sendInput("\x1b[99;5u");
-		await poll(async () => (await draft()) === "", 5000, "Ctrl+C clears the editor after a click");
+		await poll(async () => (await draft()) === "", "Ctrl+C clears the editor after a click");
 		// Ctrl+R (p2.sessions) opens the sessions screen, whose search gets the next keys, not the chat draft.
 		terminal.sendInput("\x1b[114;5u");
 		await poll(async () => ((await client.snapshot()) as Snapshot).screen === "sessions");
@@ -355,6 +352,9 @@ test(
 			url: new URL(`http://127.0.0.1:${fixture.server.port}`),
 			credentials: { cookie: fixture.owner.cookie },
 			pollMs: 25,
+			// The client shares this process with the earlier cases' servers: the watchdog's default of 512 MiB counts
+			// them too, and ended the next worker at once (ERNDL-1301, ERNDL-1412).
+			rssLimit: process.memoryUsage().rss + 96 * 1024 * 1024,
 			onFailure: (message) => failures.push(message),
 		});
 		t.after(() => client.close());
@@ -384,6 +384,63 @@ test(
 		assert(!writes.join("").replaceAll(TERMINAL_COLOR_QUERY, "").includes("\x1b]"));
 		assert(!writes.join("").includes("raw-output"));
 		assert(!writes.join("").includes("raw-error"));
+		assert.deepEqual(failures, []);
+	},
+);
+
+// ERNDL-1412 (ERNDL-1301's second question): a reload candidate whose worker dies at its start is dropped, the running
+// worker kept, and the poll goes on: the next good bundle is adopted.
+test(
+	"a reload candidate that dies at its start leaves the client polling; the next bundle is adopted",
+	{ skip: !TUI_NODE },
+	async (t) => {
+		const directory = mkdtempSync(join(tmpdir(), "p2-tui-dying-"));
+		t.after(() => rmSync(directory, { recursive: true, force: true }));
+		mkdirSync(join(directory, "sessions"));
+		const file = join(directory, "sessions/tui.ts");
+		const module = fileURLToPath(new URL("../../src/runtime/tui.ts", import.meta.url));
+		const source = (label: string, start = "") =>
+			`${start}import {tuiFacet} from ${JSON.stringify(module)};export default tuiFacet("sessions",()=>({render:()=>[${JSON.stringify(label)}],invalidate(){},dispose(){}}));`;
+		writeFileSync(file, source("First"));
+		const fixture = await startFixture({ tuiDirectory: directory });
+		t.after(() => fixture.close());
+		const terminal = new VirtualTerminal();
+		const failures: string[] = [];
+		const requested: string[] = [];
+		const direct = cookieTransport(new URL(`http://127.0.0.1:${fixture.server.port}`), {
+			cookie: fixture.owner.cookie,
+		});
+		const transport: TuiTransport = {
+			request: (path, init) => {
+				requested.push(path);
+				return direct.request(path, init);
+			},
+			socket: (path, events) => direct.socket(path, events),
+		};
+		const client = await startTuiClient({
+			terminal,
+			url: new URL(`http://127.0.0.1:${fixture.server.port}`),
+			transport,
+			pollMs: 25,
+			// Beside this file's other servers: the watchdog's default counts them too.
+			rssLimit: process.memoryUsage().rss + 1024 * 1024 * 1024,
+			onFailure: (message) => failures.push(message),
+		});
+		t.after(() => client.close());
+		const screen = async () => (await terminal.flushAndGetViewport()).join("\n");
+		await poll(async () => (await screen()).includes("First"));
+		const first = client.version;
+		// It builds, but its worker exits as it starts.
+		writeFileSync(file, source("Dies", "process.exit(3);"));
+		await fixture.server.reload(["sessions"]);
+		const dying = JSON.parse(
+			(await http(fixture.server.port, "/__p2_tui", { headers: { Cookie: fixture.owner.cookie } })).body,
+		).bundle as string;
+		await poll(() => requested.includes(dying), "the dying bundle fetched");
+		writeFileSync(file, source("Second"));
+		await fixture.server.reload(["sessions"]);
+		await poll(async () => (await screen()).includes("Second"), "the next bundle adopted");
+		assert.notEqual(client.version, first);
 		assert.deepEqual(failures, []);
 	},
 );
@@ -544,7 +601,7 @@ test(
 			assert.equal(client.version, version);
 			assert.equal(writes.join(""), "", "the active worker's screen and modes stay");
 			terminal.sendInput("p");
-			await poll(() => writes.join("").includes("ALIVE"), 5000, `the active worker after "${failure}"`);
+			await poll(() => writes.join("").includes("ALIVE"), `the active worker after "${failure}"`);
 		}
 		assert.deepEqual(failures, []);
 	},
@@ -597,9 +654,9 @@ test(
 		await poll(() => writes.join("").includes("READY"));
 		const worker = client.sandbox!.worker;
 		const before = checks;
-		await poll(() => checks > before, 5000, "a version check in flight");
+		await poll(() => checks > before, "a version check in flight");
 		terminal.sendInput("r");
-		await poll(() => client.sandbox!.worker !== worker, 5000, "a fresh worker");
+		await poll(() => client.sandbox!.worker !== worker, "a fresh worker");
 		assert.deepEqual(failures, []);
 	},
 );
@@ -704,7 +761,7 @@ test(
 		const workers = countWorkers(t);
 		source = worker("second", 500);
 		const reloading = client.reload();
-		await poll(() => workers.started === 1, 5000, "the new worker");
+		await poll(() => workers.started === 1, "the new worker");
 		terminal.resize(100, 30);
 		await reloading;
 		await poll(() => writes.join("").includes("second at"));

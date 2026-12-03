@@ -22,7 +22,7 @@ import { extractPromptProgress } from "./prompt-progress.ts";
 import type { ResourceLoader } from "./resource-loader.ts";
 import { DefaultResourceLoader } from "./resource-loader.ts";
 import type { RuntimeRecordData } from "./runtime-record.ts";
-import { getDefaultSessionDir, SessionManager } from "./session-manager.ts";
+import { getDefaultSessionDirPath, SessionManager } from "./session-manager.ts";
 import {
 	applyToolModifiers,
 	DEFAULT_TOOL_NAMES,
@@ -332,7 +332,7 @@ export async function createAgentSessionWithDiagnostics(
 		settingsManager.restoreWorkingSession(saved.settings, saved.settingsLayers);
 	}
 	const sessionManager =
-		savedManager ?? options.sessionManager ?? SessionManager.create(cwd, getDefaultSessionDir(cwd, agentDir));
+		savedManager ?? options.sessionManager ?? SessionManager.create(cwd, getDefaultSessionDirPath(cwd, agentDir));
 
 	const reloadOptions = saved
 		? nativeResourceLoader

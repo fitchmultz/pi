@@ -185,7 +185,7 @@ describe("web host", () => {
 						(frame) => frame.parentId === page.id && frame.url !== "" && frame.url !== "about:blank",
 					);
 				};
-				await poll(async () => (await framed()) !== undefined, 30_000, "the framer's iframe to commit");
+				await poll(async () => (await framed()) !== undefined, "the framer's iframe to commit");
 				const child = await framed();
 				assert.ok(child, "the framer has its iframe");
 				assert.ok(

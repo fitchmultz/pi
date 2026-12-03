@@ -7,7 +7,7 @@ import {
 import type { Model } from "../../src/types.ts";
 import { defineProvider, modelsDevModels, type ProviderContext } from "../define.ts";
 import { getEffortThinkingLevelMap } from "../reasoning.ts";
-import { modelsDevChatModels, modelsDevCost } from "../sources/models-dev.ts";
+import { modelsDevCost, modelsDevModelsOfType } from "../sources/models-dev.ts";
 
 // Tool-call streaming (`tool_stream`) is rejected by the GLM-4.5 generation.
 const TOOL_STREAM_UNSUPPORTED_MODEL_IDS = new Set(["glm-4.5", "glm-4.5-air", "glm-4.5-flash", "glm-4.5v"]);
@@ -15,7 +15,9 @@ const TOOL_STREAM_UNSUPPORTED_MODEL_IDS = new Set(["glm-4.5", "glm-4.5-air", "gl
 /** The Z.AI coding plans. International GLM-5.3+ uses OpenAI Responses; older models and China stay on Completions. */
 export function zaiCodingPlanModels(ctx: ProviderContext, source: string, baseUrl: string, responsesBaseUrl?: string) {
 	// Coding-plan entries carry plan prices; show the pay-as-you-go API rates.
-	const apiModels = new Map(modelsDevChatModels(ctx.sources.modelsDev, "zai").map((model) => [model.id, model]));
+	const apiModels = new Map(
+		modelsDevModelsOfType(ctx.sources.modelsDev, "zai", "chat").map((model) => [model.id, model]),
+	);
 	return modelsDevModels(ctx, source, {
 		api: "openai-completions",
 		baseUrl,

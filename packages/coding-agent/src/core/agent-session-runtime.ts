@@ -279,7 +279,11 @@ export class AgentSessionRuntime {
 		}
 
 		const previousSessionFile = this.session.sessionFile;
-		const sessionManager = SessionManager.open(sessionPath, undefined, options?.cwdOverride);
+		const sessionManager = SessionManager.open(
+			sessionPath,
+			this.session.sessionManager.getCustomSessionDir(),
+			options?.cwdOverride,
+		);
 		assertSessionCwdExists(sessionManager, this.cwd);
 		await this.teardownCurrent("resume", sessionManager.getSessionFile());
 		this.apply(
@@ -314,7 +318,7 @@ export class AgentSessionRuntime {
 		}
 
 		const previousSessionFile = this.session.sessionFile;
-		const sessionDir = this.session.sessionManager.getSessionDir();
+		const sessionDir = this.session.sessionManager.getCustomSessionDir();
 		const sessionManager = this.session.sessionManager.isPersisted()
 			? SessionManager.create(this.cwd, sessionDir)
 			: SessionManager.inMemory(this.cwd);
@@ -379,7 +383,7 @@ export class AgentSessionRuntime {
 			if (!currentSessionFile) {
 				throw new Error("Persisted session is missing a session file");
 			}
-			const sessionDir = this.session.sessionManager.getSessionDir();
+			const sessionDir = this.session.sessionManager.getCustomSessionDir();
 			if (!targetLeafId) {
 				const sessionManager = SessionManager.create(this.cwd, sessionDir);
 				sessionManager.newSession({ parentSession: currentSessionFile });
@@ -399,7 +403,8 @@ export class AgentSessionRuntime {
 			if (!existsSync(currentSessionFile)) {
 				throw new Error("This session has not been saved yet. Send a message before cloning or forking it.");
 			}
-			const sessionManager = SessionManager.open(currentSessionFile, sessionDir);
+			// Keep the cwd the session runs in; it differs from the header's after "continue in current cwd".
+			const sessionManager = SessionManager.open(currentSessionFile, sessionDir, this.cwd);
 			const forkedSessionPath = sessionManager.createBranchedSession(targetLeafId);
 			if (!forkedSessionPath) {
 				throw new Error("Failed to create forked session");
@@ -459,10 +464,6 @@ export class AgentSessionRuntime {
 		}
 
 		const sessionDir = this.session.sessionManager.getSessionDir();
-		if (!existsSync(sessionDir)) {
-			mkdirSync(sessionDir, { recursive: true });
-		}
-
 		const needsNormalize = isCompressedOrJsonSessionFile(resolvedPath);
 		const targetBase = needsNormalize
 			? `${basename(parseExportTarget(resolvedPath).basePath)}.jsonl`
@@ -489,6 +490,7 @@ export class AgentSessionRuntime {
 
 		const previousSessionFile = this.session.sessionFile;
 		if (!sourceAlreadyStored) {
+			mkdirSync(sessionDir, { recursive: true });
 			if (normalizedEntries) {
 				const jsonl = `${normalizedEntries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
 				writeFileSync(destinationPath, jsonl, { flag: "wx", mode: 0o600 });
@@ -497,7 +499,11 @@ export class AgentSessionRuntime {
 			}
 		}
 
-		const sessionManager = SessionManager.open(destinationPath, sessionDir, cwdOverride);
+		const sessionManager = SessionManager.open(
+			destinationPath,
+			this.session.sessionManager.getCustomSessionDir(),
+			cwdOverride,
+		);
 		try {
 			assertSessionCwdExists(sessionManager, this.cwd);
 		} catch (error) {

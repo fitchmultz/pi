@@ -257,7 +257,7 @@ test(
 		});
 		t.after(() => client.close());
 		const screen = async () => (await terminal.flushAndGetViewport()).join("\n");
-		await poll(async () => (await screen()).includes("New session"), 15000);
+		await poll(async () => (await screen()).includes("New session"));
 		terminal.sendInput("\x1b[B");
 		terminal.sendInput("\r");
 		await poll(async () => !(await screen()).includes("Connecting conversation") && (await screen()).includes("•"));
@@ -289,7 +289,7 @@ test(
 			}
 		});
 		// The launcher's watcher posts the saved file; the worker repaints in the light theme.
-		await poll(() => writes.join("").includes(muted), 10000, "light theme applied");
+		await poll(() => writes.join("").includes(muted), "light theme applied");
 		await poll(async () => (await screen()).includes("Preferences saved"));
 	},
 );

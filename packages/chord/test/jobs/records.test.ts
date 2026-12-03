@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { type Context, BACKGROUND_CONTEXT as context } from "../../src/context/index.ts";
 import { arr, int, local, method, obj, str, unknown } from "../../src/contracts/index.ts";
-import { defineState, type SingletonHandle } from "../../src/documents/index.ts";
+import { defineDocument, type SingletonHandle } from "../../src/documents/index.ts";
 import { createHost, defineFacet, untilAborted } from "../../src/host/index.ts";
 import { ChordObject } from "../../src/host/object.ts";
 import { defineJob, type JobHandle, type Outcome, type Run, type RunningEntry } from "../../src/jobs/index.ts";
@@ -23,7 +23,7 @@ import {
 
 const objects = instancesOf(ChordObject, "attempt");
 
-const Progress = defineState("app.progress", {
+const Progress = defineDocument("app.progress", {
 	schema: obj({ output: str() }),
 	version: 1,
 	initial: () => ({ output: "" }),
@@ -150,7 +150,7 @@ describe("keep-alive", () => {
 });
 
 describe("the object's end during an admitted commit", () => {
-	const Saved = defineState("app.saved", {
+	const Saved = defineDocument("app.saved", {
 		schema: obj({ n: int() }),
 		version: 1,
 		initial: () => ({ n: 0 }),
@@ -171,7 +171,7 @@ describe("the object's end during an admitted commit", () => {
 					},
 					finish: () => {},
 				});
-				declared.push({ saved: self.state(Saved), job });
+				declared.push({ saved: self.document(Saved), job });
 			},
 			{ store },
 		);
@@ -458,7 +458,7 @@ describe("a reservation released during a restart (final review)", () => {
 describe("a start committing after its attempt's seal (in memory)", () => {
 	it("runs on the next attempt's newer code: its finish gets the result as that code returned it", async () => {
 		const Owner = local("app.late-owner", { version: 1, params: {}, members: {} });
-		const Saved = defineState("app.late-saved", {
+		const Saved = defineDocument("app.late-saved", {
 			schema: obj({ n: int() }),
 			version: 1,
 			initial: () => ({ n: 0 }),
@@ -482,7 +482,7 @@ describe("a start committing after its attempt's seal (in memory)", () => {
 		let start: (() => Promise<Run<unknown>>) | undefined;
 		const v1 = defineFacet((h) =>
 			h.serve(Owner, (_, self) => {
-				const saved = self.state(Saved);
+				const saved = self.document(Saved);
 				const job = self.job(V1, { run: async ({ n }) => n });
 				// A start written with a persisted document: its commit goes through the store.
 				start = () =>
@@ -498,7 +498,7 @@ describe("a start committing after its attempt's seal (in memory)", () => {
 		const finished: unknown[] = [];
 		const v2 = defineFacet((h) =>
 			h.serve(Owner, (_, self) => {
-				self.state(Saved);
+				self.document(Saved);
 				self.job(V2, {
 					run: async ({ label }) => `${label} by v2`,
 					finish: (outcome) => void finished.push(outcome),

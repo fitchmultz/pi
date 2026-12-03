@@ -66,7 +66,7 @@ it("a signal while the server starts closes it once started, and the next start 
 	assert.deepEqual({ code, signal, started: first.started() }, { code: 0, signal: null, started: true }, first.log());
 	const next = serve(await freePort(), dataDir);
 	servers.push(next.process);
-	await poll(() => next.started() || next.process.exitCode !== null, 30_000, "the next start");
+	await poll(() => next.started() || next.process.exitCode !== null, "the next start");
 	assert.ok(next.started(), next.log());
 	const closed = once(next.process, "exit");
 	next.process.kill("SIGTERM");

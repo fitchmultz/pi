@@ -688,10 +688,10 @@ test(
 				(total, model) => total + model.totalTokens,
 				0,
 			);
-		const answered = await until(chat.view, (view) => (view?.entries.length ?? 0) > 1 && !live(view)?.run, 30_000);
+		const answered = await until(chat.view, (view) => (view?.entries.length ?? 0) > 1 && !live(view)?.run);
 		const requests = () => readFileSync(requestLog, "utf8").split("\n").filter(Boolean);
 		// Idle now: the refreshes repeat the request exactly, and their spend is the conversation's.
-		await until(chat.view, (view) => tokens(view) > tokens(answered) && requests().length >= 3, 20_000);
+		await until(chat.view, (view) => tokens(view) > tokens(answered) && requests().length >= 3);
 		const [sent, ...refreshes] = requests();
 		for (const refresh of refreshes) assert.equal(refresh, sent);
 	},

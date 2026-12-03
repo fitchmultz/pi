@@ -29,7 +29,7 @@ test(
 		});
 		t.after(() => client.close());
 		const screen = async () => (await terminal.flushAndGetViewport()).join("\n");
-		await poll(async () => (await screen()).includes("New session"), 20_000, "sessions over the chord link");
+		await poll(async () => (await screen()).includes("New session"), "sessions over the chord link");
 		assert.equal(client.connected, true);
 		assert.deepEqual(failures, []);
 	},

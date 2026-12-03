@@ -34,7 +34,7 @@ import {
 	writeFileSync,
 } from "fs";
 import { type FileHandle, open, readdir, readFile, stat } from "fs/promises";
-import { basename, join, resolve } from "path";
+import { basename, dirname, join } from "path";
 import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { atomicWriteFileSync } from "../utils/atomic-file.ts";
@@ -893,7 +893,7 @@ export function buildSessionContext(
  * Compute the default session directory for a cwd.
  * Encodes cwd into a safe directory name under ~/.pi/agent/sessions/.
  */
-function getDefaultSessionDirPath(cwd: string, agentDir: string = getDefaultAgentDir()): string {
+export function getDefaultSessionDirPath(cwd: string, agentDir: string = getDefaultAgentDir()): string {
 	const resolvedCwd = resolvePath(cwd);
 	const resolvedAgentDir = resolvePath(agentDir);
 	const safePath = `--${resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
@@ -1943,7 +1943,7 @@ export async function listProjectSessions(
 	sessionDir: string | undefined,
 	{ onProgress, signal, idPrefix }: SessionListOptions = {},
 ): Promise<SessionInfo[]> {
-	const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+	const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDirPath(cwd);
 	const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
 	const sessions = await listSessionsFromDir(dir, onProgress, signal, {
 		resolvedCwd: filterCwd ? resolvePath(cwd) : undefined,
@@ -1961,7 +1961,7 @@ export async function listProjectSessionSummaries(
 	sessionDir: string | undefined,
 	{ onProgress, signal, idPrefix }: SessionListOptions = {},
 ): Promise<SessionInfo[]> {
-	const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+	const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDirPath(cwd);
 	const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
 	const sessions = await listSessionSummariesFromDir(dir, onProgress, signal, {
 		resolvedCwd: filterCwd ? resolvePath(cwd) : undefined,
@@ -2215,6 +2215,7 @@ export class SessionManager {
 	private sessionId: string = "";
 	private sessionFile: string | undefined;
 	private sessionDir: string;
+	private customSessionDir: string | undefined;
 	private cwd: string;
 	private persist: boolean;
 	private journal: JournalState = { status: "deferred" };
@@ -2226,20 +2227,27 @@ export class SessionManager {
 	private leafId: string | null = null;
 	private activeBranch: ActiveBranch | undefined;
 
+	/**
+	 * @param customSessionDir Custom session directory, or undefined for the cwd's default directory.
+	 *   The directory is created when the first session file is written.
+	 */
 	private constructor(
 		cwd: string,
-		sessionDir: string,
+		customSessionDir: string | undefined,
 		sessionFile: string | undefined,
 		persist: boolean,
 		newSessionOptions?: NewSessionOptions,
 		preloadedFileEntries?: FileEntry[],
 	) {
 		this.cwd = resolvePath(cwd);
-		this.sessionDir = normalizePath(sessionDir);
+		const defaultSessionDir = getDefaultSessionDirPath(this.cwd);
+		// The cwd's own default directory counts as default storage, as in list() and continueRecent().
+		this.customSessionDir =
+			customSessionDir && !pathsEqual(customSessionDir, defaultSessionDir)
+				? normalizePath(customSessionDir)
+				: undefined;
+		this.sessionDir = persist ? (this.customSessionDir ?? defaultSessionDir) : "";
 		this.persist = persist;
-		if (persist && this.sessionDir && !existsSync(this.sessionDir)) {
-			mkdirSync(this.sessionDir, { recursive: true });
-		}
 
 		if (sessionFile) {
 			this._setSessionFile(sessionFile, preloadedFileEntries);
@@ -2364,6 +2372,7 @@ export class SessionManager {
 
 	private _rewriteFile(): void {
 		if (!this.persist || !this.sessionFile) return;
+		mkdirSync(dirname(this.sessionFile), { recursive: true });
 		// Replacing our own journal invalidates offsets into its old inode.
 		const entries: FileEntry[] = [];
 		const path = this.sessionFile;
@@ -2393,12 +2402,19 @@ export class SessionManager {
 		return this.cwd;
 	}
 
+	/** Directory where /new, /fork and /clone create session files: the custom directory or the cwd's default. */
 	getSessionDir(): string {
 		return this.sessionDir;
 	}
 
+	/** The custom session directory (--session-dir, env or setting), or undefined when using the cwd's default. */
+	getCustomSessionDir(): string | undefined {
+		return this.customSessionDir;
+	}
+
+	/** True when sessions use the cwd's default directory rather than a custom session directory. */
 	usesDefaultSessionDir(): boolean {
-		return pathsEqual(this.sessionDir, getDefaultSessionDirPath(this.cwd));
+		return this.customSessionDir === undefined;
 	}
 
 	getSessionId(): string {
@@ -2431,6 +2447,7 @@ export class SessionManager {
 
 		if (this.journal.status === "deferred") {
 			if (!this._hasConversation()) return;
+			mkdirSync(dirname(this.sessionFile), { recursive: true });
 			const fd = openSync(this.sessionFile, "wx");
 			// Creating the file made it this session's journal: a failed write below is repaired, not created again.
 			this.journal = { status: "owned", writtenEntryCount: 0 };
@@ -2668,7 +2685,7 @@ export class SessionManager {
 			const stats = statSync(this.sessionFile);
 			const indexEntry = buildSessionIndexEntryFromEntries(this.fileEntries, stats);
 			if (!indexEntry) return;
-			const dir = resolve(this.sessionFile, "..");
+			const dir = dirname(this.sessionFile);
 			const existing = readSessionIndexSync(dir);
 			const currentJsonlFiles = new Set(readdirSync(dir).filter((file) => file.endsWith(".jsonl")));
 			const nextEntries: Record<string, SessionIndexEntry> = {};
@@ -3138,19 +3155,25 @@ export class SessionManager {
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
 	 */
 	static create(cwd: string, sessionDir?: string, options?: NewSessionOptions): SessionManager {
-		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
-		return new SessionManager(cwd, dir, undefined, true, options);
+		return new SessionManager(cwd, sessionDir, undefined, true, options);
 	}
 
 	/** Complete-state restore uses prevalidated entries and never parses/repairs a live journal. */
 	static fromWorkingSession(
 		cwd: string,
-		sessionDir: string,
+		customSessionDir: string | undefined,
 		sessionFile: string | undefined,
 		entries: FileEntry[],
 		leafId: string | null,
 	): SessionManager {
-		const manager = new SessionManager(cwd, sessionDir, undefined, sessionFile !== undefined, undefined, entries);
+		const manager = new SessionManager(
+			cwd,
+			customSessionDir,
+			undefined,
+			sessionFile !== undefined,
+			undefined,
+			entries,
+		);
 		manager.sessionFile = sessionFile;
 		manager.journal =
 			sessionFile !== undefined && existsSync(sessionFile)
@@ -3182,7 +3205,8 @@ export class SessionManager {
 	/**
 	 * Open a specific session file.
 	 * @param path Path to session file
-	 * @param sessionDir Optional session directory for /new or /branch. If omitted, derives from file's parent.
+	 * @param sessionDir Optional session directory for /new, /fork and /clone. If omitted, uses the default of the
+	 *   session's cwd (~/.pi/agent/sessions/<encoded-cwd>/), wherever the file itself is.
 	 * @param cwdOverride Optional cwd override instead of the session header cwd.
 	 */
 	static open(path: string, sessionDir?: string, cwdOverride?: string): SessionManager {
@@ -3202,9 +3226,7 @@ export class SessionManager {
 			}
 		}
 		const cwd = cwdOverride ?? (header ? getSessionHeaderCwd(header) : undefined) ?? process.cwd();
-		// If no sessionDir provided, derive from file's parent directory
-		const dir = sessionDir ? normalizePath(sessionDir) : resolve(resolvedPath, "..");
-		return new SessionManager(cwd, dir, resolvedPath, true, undefined, preloadedFileEntries);
+		return new SessionManager(cwd, sessionDir, resolvedPath, true, undefined, preloadedFileEntries);
 	}
 
 	/**
@@ -3213,18 +3235,18 @@ export class SessionManager {
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
 	 */
 	static continueRecent(cwd: string, sessionDir?: string): SessionManager {
-		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDirPath(cwd);
 		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
 		const mostRecent = findMostRecentSession(dir, filterCwd ? cwd : undefined);
 		if (mostRecent) {
-			return new SessionManager(cwd, dir, mostRecent, true);
+			return new SessionManager(cwd, sessionDir, mostRecent, true);
 		}
-		return new SessionManager(cwd, dir, undefined, true);
+		return new SessionManager(cwd, sessionDir, undefined, true);
 	}
 
 	/** Create an in-memory session (no file persistence), optionally from entries held outside the filesystem. */
 	static inMemory(cwd: string = process.cwd(), options?: NewSessionOptions, entries?: FileEntry[]): SessionManager {
-		return new SessionManager(cwd, "", undefined, false, options, entries);
+		return new SessionManager(cwd, undefined, undefined, false, options, entries);
 	}
 
 	/**
@@ -3256,7 +3278,7 @@ export class SessionManager {
 		}
 		migrateToCurrentVersion(sourceEntries);
 
-		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(resolvedTargetCwd);
+		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDirPath(resolvedTargetCwd);
 		if (!existsSync(dir)) {
 			mkdirSync(dir, { recursive: true });
 		}
@@ -3309,7 +3331,7 @@ export class SessionManager {
 			closeSync(fd);
 		}
 
-		return new SessionManager(resolvedTargetCwd, dir, newSessionFile, true, undefined, forkEntries);
+		return new SessionManager(resolvedTargetCwd, sessionDir, newSessionFile, true, undefined, forkEntries);
 	}
 
 	/**
@@ -3319,7 +3341,7 @@ export class SessionManager {
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
 	 */
 	static findById(cwd: string, id: string, sessionDir?: string): string | undefined {
-		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDirPath(cwd);
 		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
 		const resolvedCwd = resolvePath(cwd);
 

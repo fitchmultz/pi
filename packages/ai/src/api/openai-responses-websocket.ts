@@ -641,7 +641,7 @@ export class ResponsesWebSocketPool {
 
 /**
  * Build an incremental `previous_response_id` payload when the current request extends the
- * connection's previous request and output items without mutating non-input fields or the prefix.
+ * connection's previous request and output items without changing the prefix.
  */
 export function buildWebSocketContinuationBody<TBody extends Record<string, unknown>>(
 	entry: PooledResponsesWebSocketConnection | undefined,
@@ -653,7 +653,9 @@ export function buildWebSocketContinuationBody<TBody extends Record<string, unkn
 		return { body: fullBody, isDelta: false };
 	}
 
-	const { input, previous_response_id: existingPrev, ...rest } = fullBody;
+	// The context window clamp can change this limit as history grows. It only applies to the
+	// new response (#12444), so ignore it for the comparison but keep it on the wire.
+	const { input, previous_response_id: existingPrev, max_output_tokens: _maxOutputTokens, ...rest } = fullBody;
 	if (existingPrev || rest.conversation || !Array.isArray(input)) {
 		if (entry) entry.continuation = undefined;
 		return { body: fullBody, isDelta: false };
@@ -688,7 +690,7 @@ export function recordWebSocketContinuationState(
 	responseItems: ResponseInput,
 ): void {
 	if (!entry) return;
-	const { input, previous_response_id: _prev, ...rest } = fullBody;
+	const { input, previous_response_id: _prev, max_output_tokens: _maxOutputTokens, ...rest } = fullBody;
 	if (!Array.isArray(input)) return;
 	entry.continuation = {
 		requestKey: JSON.stringify(rest),

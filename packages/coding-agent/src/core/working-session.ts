@@ -29,6 +29,8 @@ export interface WorkingSession {
 	cwd: string;
 	sessionFile?: string;
 	sessionDir: string;
+	/** Absent in older snapshots; their resolved directory is treated as default if it matches the cwd's default. */
+	usesDefaultSessionDir?: boolean;
 	header: SessionHeader;
 	entries: SessionEntry[];
 	leafId: string | null;
@@ -261,6 +263,8 @@ function validateWorkingSession(value: unknown): WorkingSession {
 	if (typeof value.cwd !== "string" || !isAbsolute(value.cwd)) fail("cwd");
 	if (typeof value.sessionDir !== "string" || (value.sessionDir !== "" && !isAbsolute(value.sessionDir)))
 		fail("sessionDir");
+	if (value.usesDefaultSessionDir !== undefined && typeof value.usesDefaultSessionDir !== "boolean")
+		fail("usesDefaultSessionDir");
 	if (typeof value.createdAt !== "string") fail("createdAt");
 	if (value.sessionFile !== undefined && (typeof value.sessionFile !== "string" || !isAbsolute(value.sessionFile)))
 		fail("sessionFile");
@@ -596,7 +600,7 @@ export function openWorkingSession(state: WorkingSession): SessionManager {
 export function openAdmittedWorkingSession(saved: WorkingSession): SessionManager {
 	return SessionManager.fromWorkingSession(
 		saved.cwd,
-		saved.sessionDir,
+		saved.usesDefaultSessionDir ? undefined : saved.sessionDir,
 		saved.sessionFile,
 		[saved.header, ...saved.entries.map((entry) => journalPreviews.get(entry) ?? entry)],
 		saved.leafId,
