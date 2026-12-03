@@ -55,10 +55,10 @@ A host that keeps each run open until `getBackgroundWork()` is empty creates the
 
 ## Storage and execution policy
 
-Each job stores its record, atomic state and unchanged raw log under:
+Each job stores its record, atomic state and unchanged raw log beside the session journal (or under `getSessionDir()` for an in-memory session):
 
 ```text
-<sessionDir>/background-commands/<sessionId>/<jobId>/
+<journalDir>/background-commands/<sessionId>/<jobId>/
 ```
 
 Pi removes `output.log` on a later session bind or job check when the job has a recorded, acknowledged outcome and both the completion and the log's last write are at least 14 days old. Active, unacknowledged and unknown jobs keep their logs. The job record and state remain available through `status`, and log cleanup never modifies session journals.
