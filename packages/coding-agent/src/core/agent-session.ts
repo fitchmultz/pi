@@ -838,6 +838,9 @@ export class AgentSession {
 			const queues = this.agent.getQueuedMessages();
 			const header = this.sessionManager.getHeader();
 			if (!header) throw new Error("Native session header missing");
+			const activeTools = this.getActiveToolNames();
+			const defaultToolDeltas =
+				this._usesDefaultTools && !this._allowedTools ? this._computeDefaultToolDeltas(activeTools) : undefined;
 			const state = copyWorkingSession({
 				version: 1,
 				createdAt: new Date().toISOString(),
@@ -855,8 +858,10 @@ export class AgentSession {
 					id: model.id,
 					thinkingLevel,
 				})),
-				activeTools: this.getActiveToolNames(),
+				activeTools,
 				pendingTools: [...this._pendingToolNames],
+				activatedTools: defaultToolDeltas?.activatedTools,
+				deactivatedTools: defaultToolDeltas?.deactivatedTools,
 				allowedTools: this._allowedToolNames ? [...this._allowedToolNames] : undefined,
 				excludedTools: this._excludedToolNames ? [...this._excludedToolNames] : undefined,
 				usesDefaultTools: this._usesDefaultTools,
@@ -930,17 +935,158 @@ export class AgentSession {
 		this._usesDefaultTools = memory.usesDefaultTools;
 		this._defaultToolModifiers = memory.defaultToolModifiers ?? [];
 		this._setToolFilters(memory.allowedTools, memory.excludedTools);
-		const restoredTools = [...memory.activeTools, ...memory.pendingTools];
+		this._syncToolRegistry();
+		const restoredTools = this._resolveRestoredWorkingSessionTools(memory);
 		this._pendingToolNames = new Set(restoredTools);
 		this._restoredToolNames = new Set(restoredTools);
-		this._refreshToolRegistry({ activeToolNames: memory.activeTools });
+		this.agent.state.tools = [];
 		this._setActiveTools(restoredTools);
-		this._baseSystemPromptOptions = memory.prompt;
+		this._baseSystemPromptOptions = this._restoreWorkingSessionPrompt(memory.prompt);
 		this._runSystemPromptOptions = memory.runPrompt;
 		for (const [name, value] of memory.flags)
 			this._resourceLoader.getExtensions().runtime.flagValues.set(name, value);
 		this.workingSessionLaunch = launch;
 		this._workingSessionMode = memory.mode;
+	}
+
+	/** Capture explicit session activations and deactivations relative to current default tools. */
+	private _computeDefaultToolDeltas(activeTools: readonly string[]): {
+		activatedTools: string[];
+		deactivatedTools: string[];
+	} {
+		const defaults = this._getDefaultDeclaredToolNames();
+		const defaultSet = new Set(defaults);
+		const activeSet = new Set(activeTools);
+		return {
+			activatedTools: activeTools.filter((name) => !defaultSet.has(name)),
+			deactivatedTools: defaults.filter((name) => !activeSet.has(name)),
+		};
+	}
+
+	/**
+	 * Resolve the tool loadout to restore from a saved working session.
+	 * Explicit allowlists (`!usesDefaultTools` or `allowedTools`) restore their saved list verbatim.
+	 * Default-tool sessions compute `(currentDefaults \ deactivatedTools) ∪ activatedTools ∪ pendingTools`,
+	 * preserving saved `activeTools` order for surviving tools and appending newly entering tools.
+	 */
+	private _resolveRestoredWorkingSessionTools(memory: ReturnType<typeof copyWorkingSessionMemory>): string[] {
+		if (!this._usesDefaultTools || this._allowedTools) {
+			return [...memory.activeTools, ...memory.pendingTools];
+		}
+		const currentDefaults = this._getDefaultDeclaredToolNames();
+		if (
+			memory.activatedTools !== undefined &&
+			memory.deactivatedTools !== undefined &&
+			memory.defaultToolModifiers !== undefined
+		) {
+			const deactivated = new Set(memory.deactivatedTools);
+			const activeDefaults = currentDefaults.filter((name) => !deactivated.has(name));
+			const stillExpectedUnregisteredMcp = memory.activeTools.filter(
+				(name) =>
+					!this._toolRegistry.has(name) &&
+					isMcpToolName(name) &&
+					!deactivated.has(name) &&
+					this._isExpectedUnregisteredDefaultMcpTool(name),
+			);
+			const targetOrder = [
+				...new Set([
+					...activeDefaults,
+					...memory.activatedTools,
+					...memory.pendingTools,
+					...stillExpectedUnregisteredMcp,
+				]),
+			].filter((name) => this._isAllowedTool(name) && this.settingsManager.getToolExposure(name) !== "hidden");
+			const targetSet = new Set(targetOrder);
+			const preserved = memory.activeTools.filter((name) => targetSet.has(name));
+			return [...new Set([...preserved, ...targetOrder])];
+		}
+
+		// Legacy v1 working sessions lack saved delta fields; use branch system messages when present
+		// to admit newly default tools and drop newly deferred initial tools.
+		const { currentSystemMessages, mentioned } = this._getBranchToolTranscript();
+		if (currentSystemMessages.length === 0) {
+			return [...memory.activeTools, ...memory.pendingTools].filter(
+				(name) => this._isAllowedTool(name) && this.settingsManager.getToolExposure(name) !== "hidden",
+			);
+		}
+		const currentDefaultSet = new Set(currentDefaults);
+		const transcriptTools = new Set(getCurrentTools(currentSystemMessages).map((tool) => tool.name));
+		const addedMidSession = new Set(
+			currentSystemMessages.slice(1).flatMap((message) => (message.toolsAdded ?? []).map((tool) => tool.name)),
+		);
+		const keptActive = memory.activeTools.filter((name) => {
+			if (!this._isAllowedTool(name) || this.settingsManager.getToolExposure(name) === "hidden") return false;
+			if (currentDefaultSet.has(name)) return true;
+			if (!this._toolRegistry.has(name)) {
+				return (
+					addedMidSession.has(name) ||
+					!transcriptTools.has(name) ||
+					(isMcpToolName(name) && this._isExpectedUnregisteredDefaultMcpTool(name))
+				);
+			}
+			const exposure = this._getToolExposure(name);
+			if (
+				(exposure === "deferred" || exposure === "codemode") &&
+				transcriptTools.has(name) &&
+				!addedMidSession.has(name)
+			) {
+				return false;
+			}
+			return true;
+		});
+		const newDefaults = currentDefaults.filter((name) => !mentioned.has(name));
+		return [...new Set([...keptActive, ...newDefaults, ...memory.pendingTools])].filter(
+			(name) => this._isAllowedTool(name) && this.settingsManager.getToolExposure(name) !== "hidden",
+		);
+	}
+
+	/** Whether an unregistered saved MCP tool is still expected to declare by default on reconnect. */
+	private _isExpectedUnregisteredDefaultMcpTool(name: string): boolean {
+		if (!this._isAllowedTool(name)) return false;
+		const configuredExposure = this.settingsManager.getToolExposure(name);
+		if (configuredExposure === "hidden") return false;
+		if (this._getDefaultToolNames().includes(name)) return true;
+		if (configuredExposure === "deferred" || configuredExposure === "codemode") return false;
+		const modifiers = [...this.settingsManager.getDefaultToolModifiers(), ...this._defaultToolModifiers];
+		return applyToolModifiers([name], modifiers).includes(name);
+	}
+
+	/**
+	 * Restore saved base prompt options, updating tool selection and metadata only when the
+	 * restored loadout differs from what was saved (keeping unchanged restarts byte-identical).
+	 */
+	private _restoreWorkingSessionPrompt(
+		savedPrompt: NormalizedBuildSystemPromptOptions,
+	): NormalizedBuildSystemPromptOptions {
+		const activeNames = this.getActiveToolNames();
+		const hiddenNames = [...this._hiddenDeclarations];
+		const savedHidden = savedPrompt.hiddenTools ?? [];
+		const sameSelected =
+			activeNames.length === savedPrompt.selectedTools.length &&
+			activeNames.every((name, index) => name === savedPrompt.selectedTools[index]);
+		const sameHidden =
+			hiddenNames.length === savedHidden.length && hiddenNames.every((name, index) => name === savedHidden[index]);
+		if (sameSelected && sameHidden) return savedPrompt;
+
+		const toolSnippets = { ...savedPrompt.toolSnippets };
+		const toolGuidelines = { ...savedPrompt.toolGuidelines };
+		for (const name of activeNames) {
+			if (toolSnippets[name] === undefined) {
+				const snippet = this._toolPromptSnippets.get(name);
+				if (snippet) toolSnippets[name] = snippet;
+			}
+			if (toolGuidelines[name] === undefined) {
+				const guidelines = this._toolPromptGuidelines.get(name);
+				if (guidelines) toolGuidelines[name] = [...guidelines];
+			}
+		}
+		return {
+			...savedPrompt,
+			selectedTools: activeNames,
+			hiddenTools: hiddenNames,
+			toolSnippets,
+			toolGuidelines,
+		};
 	}
 
 	get modelRuntime(): ModelRuntime {
@@ -2729,15 +2875,11 @@ export class AgentSession {
 		this._setActiveTools(this.getActiveToolNames().filter((name) => !pruned.has(name)));
 	}
 
-	/**
-	 * Restore the active tool loadout declared by the session transcript, if it declares one.
-	 * Tools reachable only from other tools are never declared, but they do not depend on the active
-	 * set, so the transcript's declarations are the whole loadout.
-	 * @param modifiers `+name`/`-name` entries applied to the restored loadout.
-	 */
-	private _restoreToolsFromTranscript(modifiers: readonly string[] = []): void {
-		this._pendingToolNames.clear();
-		this._restoredToolNames.clear();
+	/** Active branch system messages and every tool name ever added or removed on the branch. */
+	private _getBranchToolTranscript(): {
+		currentSystemMessages: SystemMessage[];
+		mentioned: Set<string>;
+	} {
 		const branch = this.sessionManager.getBranch({ images: "defer" });
 		const branchSystemMessages = branch.flatMap((entry) =>
 			entry.type === "message" && entry.message.role === "system" ? [entry.message] : [],
@@ -2753,14 +2895,27 @@ export class AgentSession {
 						.messages.filter((message): message is SystemMessage => message.role === "system")
 				: [];
 		const currentSystemMessages = projectedSystemMessages.length > 0 ? projectedSystemMessages : branchSystemMessages;
-		// No recorded loadout: keep the current tools.
-		if (currentSystemMessages.length === 0) return;
 		// Tools the branch ever added or removed. Removed tools stay inactive.
 		const mentioned = new Set(
 			[...branchSystemMessages, ...projectedSystemMessages]
 				.flatMap((message) => [...(message.toolsAdded ?? []), ...(message.toolsRemoved ?? [])])
 				.map((tool) => tool.name),
 		);
+		return { currentSystemMessages, mentioned };
+	}
+
+	/**
+	 * Restore the active tool loadout declared by the session transcript, if it declares one.
+	 * Tools reachable only from other tools are never declared, but they do not depend on the active
+	 * set, so the transcript's declarations are the whole loadout.
+	 * @param modifiers `+name`/`-name` entries applied to the restored loadout.
+	 */
+	private _restoreToolsFromTranscript(modifiers: readonly string[] = []): void {
+		this._pendingToolNames.clear();
+		this._restoredToolNames.clear();
+		const { currentSystemMessages, mentioned } = this._getBranchToolTranscript();
+		// No recorded loadout: keep the current tools.
+		if (currentSystemMessages.length === 0) return;
 		// Extension tools the branch never mentioned were registered after it recorded its loadout, so
 		// they are activated like newly registered tools. Built-in tools follow `defaultTools` instead.
 		const newTools = [...this._toolRegistry.keys()].filter(
@@ -4935,15 +5090,8 @@ export class AgentSession {
 		);
 	}
 
-	private _refreshToolRegistry(options?: { activeToolNames?: string[]; includeAllExtensionTools?: boolean }): void {
-		// Tools that were already activated on registration. A tool whose exposure changes to
-		// `direct` or `model-only` (for example from `hidden`) is activated like a new tool.
-		const previousActivatedOnRegistration = new Set(
-			[...this._toolRegistry.keys()].filter((name) => this._isActivatedOnRegistration(name)),
-		);
-		const previousActiveToolNames = this.getActiveToolNames();
-		const allowedTools = this._allowedTools;
-
+	/** Rebuild `_toolDefinitions`, prompt metadata, and `_toolRegistry` from current registrations and filters. */
+	private _syncToolRegistry(): AgentTool[] {
 		const registeredTools = this._extensionRunner.getAllRegisteredTools();
 		const allCustomTools = [
 			...registeredTools,
@@ -5004,10 +5152,22 @@ export class AgentSession {
 		);
 
 		const toolRegistry = new Map(wrappedBuiltInTools.map((tool) => [tool.name, tool]));
-		for (const tool of wrappedExtensionTools as AgentTool[]) {
+		for (const tool of wrappedExtensionTools) {
 			toolRegistry.set(tool.name, tool);
 		}
 		this._toolRegistry = toolRegistry;
+		return wrappedExtensionTools;
+	}
+
+	private _refreshToolRegistry(options?: { activeToolNames?: string[]; includeAllExtensionTools?: boolean }): void {
+		// Tools that were already activated on registration. A tool whose exposure changes to
+		// `direct` or `model-only` (for example from `hidden`) is activated like a new tool.
+		const previousActivatedOnRegistration = new Set(
+			[...this._toolRegistry.keys()].filter((name) => this._isActivatedOnRegistration(name)),
+		);
+		const previousActiveToolNames = this.getActiveToolNames();
+		const allowedTools = this._allowedTools;
+		const wrappedExtensionTools = this._syncToolRegistry();
 
 		const nextActiveToolNames = (
 			options?.activeToolNames ? [...options.activeToolNames] : [...previousActiveToolNames]
@@ -5060,6 +5220,37 @@ export class AgentSession {
 			: this._defaultToolModifiers;
 		// The tool joins the default selection, and the entries apply to it in order.
 		return applyToolModifiers([name], modifiers).includes(name);
+	}
+
+	/** Configured default tool names under `usesDefaultTools`, with `defaultToolModifiers` applied. */
+	private _getDefaultToolNames(): string[] {
+		if (!this._usesDefaultTools) return [];
+		const base =
+			this.settingsManager.getDefaultTools() ??
+			(this._baseToolsOverride ? Object.keys(this._baseToolsOverride) : DEFAULT_TOOL_NAMES);
+		return applyToolModifiers(base, this._defaultToolModifiers);
+	}
+
+	/**
+	 * Tools declared by default in the current runtime under `usesDefaultTools`: configured
+	 * `defaultTools` (with `defaultToolModifiers`) plus non-base tools activated on registration.
+	 */
+	private _getDefaultDeclaredToolNames(): string[] {
+		if (!this._usesDefaultTools || this._allowedTools) return [];
+		const configured = this._getDefaultToolNames();
+		const candidates = [...configured];
+		for (const name of this._toolRegistry.keys()) {
+			if (!this._baseToolDefinitions.has(name) && this._isActivatedOnRegistration(name)) {
+				candidates.push(name);
+			}
+		}
+		return [...new Set(candidates)].filter(
+			(name) =>
+				this._toolRegistry.has(name) &&
+				this._isAllowedTool(name) &&
+				this._getToolExposure(name) !== "hidden" &&
+				this._isActivatable(name),
+		);
 	}
 
 	private _buildRuntime(options: {
@@ -5136,18 +5327,11 @@ export class AgentSession {
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		oldRunner.invalidate();
-		const getDefaultTools = () =>
-			this._usesDefaultTools
-				? applyToolModifiers(
-						this.settingsManager.getDefaultTools() ?? DEFAULT_TOOL_NAMES,
-						this._defaultToolModifiers,
-					)
-				: [];
-		const previousDefaultTools = new Set(getDefaultTools());
+		const previousDefaultTools = new Set(this._getDefaultToolNames());
 		// Whether a new session declares the tool unasked. Built-in tools follow `defaultTools`.
 		const isDeclaredByDefault = (name: string) =>
 			this._baseToolDefinitions.has(name)
-				? getDefaultTools().includes(name) &&
+				? this._getDefaultToolNames().includes(name) &&
 					this._supportsModelCaller(name) &&
 					this._getToolExposure(name) !== "hidden"
 				: this._isActivatedOnRegistration(name);
@@ -5159,7 +5343,7 @@ export class AgentSession {
 		await this._resourceLoader.reload();
 		// Activate tools newly added to defaultTools. Removed ones stay active, and tools disabled
 		// during the session stay disabled unless the setting newly adds them.
-		const addedDefaultTools = getDefaultTools().filter((name) => !previousDefaultTools.has(name));
+		const addedDefaultTools = this._getDefaultToolNames().filter((name) => !previousDefaultTools.has(name));
 		// Activate tools the reloaded `toolExposure` setting newly declares by default. Left inactive,
 		// a tool that tool_search and scripts could reach before would be unreachable.
 		const newlyDeclaredByDefault = previouslyUndeclared.filter(isDeclaredByDefault);

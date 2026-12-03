@@ -37,6 +37,8 @@ export interface WorkingSession {
 	scopedModels: Array<{ provider: string; id: string; thinkingLevel?: ThinkingLevel }>;
 	activeTools: string[];
 	pendingTools: string[];
+	activatedTools?: string[];
+	deactivatedTools?: string[];
 	allowedTools?: string[];
 	excludedTools?: string[];
 	usesDefaultTools: boolean;
@@ -334,7 +336,7 @@ function validateWorkingSession(value: unknown): WorkingSession {
 	if (value.leafId !== null && (typeof value.leafId !== "string" || !ids.has(value.leafId))) fail("leafId");
 	for (const name of ["activeTools", "pendingTools", "steeringText", "followUpText"])
 		if (!strings(value[name])) fail(name);
-	for (const name of ["allowedTools", "excludedTools"])
+	for (const name of ["allowedTools", "excludedTools", "activatedTools", "deactivatedTools"])
 		if (value[name] !== undefined && !strings(value[name])) fail(name);
 	const queues = {
 		steering: undefined,
@@ -436,6 +438,8 @@ export function copyWorkingSessionMemory(value: unknown) {
 		excludedTools: state.excludedTools,
 		activeTools: state.activeTools,
 		pendingTools: state.pendingTools,
+		activatedTools: state.activatedTools,
+		deactivatedTools: state.deactivatedTools,
 		prompt: state.prompt,
 		runPrompt: state.runPrompt,
 		flags: state.flags,
