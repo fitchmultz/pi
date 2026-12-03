@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import { parseArgs as parseUtilArgs } from "node:util";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { compressImageLosslessly } from "../utils/image-lossless.ts";
@@ -55,6 +55,7 @@ export interface OptimizedExportEntries {
 }
 
 export interface StructuredExportOptions {
+	cwd?: string;
 	maxSizeBytes?: number;
 	createTrailingEntries?: TrailingEntries;
 }
@@ -155,7 +156,7 @@ export function assertNotSameFile(sourcePath: string | undefined, outputPath: st
 	const input = statSync(sourcePath);
 	const output = statSync(outputPath, { throwIfNoEntry: false });
 	if (
-		resolve(sourcePath) === resolve(outputPath) ||
+		resolvePath(sourcePath) === resolvePath(outputPath) ||
 		(output && input.dev === output.dev && input.ino === output.ino)
 	) {
 		throw new Error(`Cannot export ${label} over the session journal`);
@@ -471,10 +472,11 @@ export function exportSessionToJsonl(
 	sessionManager: SessionManager,
 	outputPath?: string,
 	createTrailingEntries?: TrailingEntries,
+	cwd?: string,
 ): string {
 	const filePath = resolvePath(
 		outputPath ?? `session-${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`,
-		process.cwd(),
+		cwd ?? sessionManager.getCwd(),
 	);
 	assertNotSameFile(sessionManager.getSessionFile(), filePath, "JSONL");
 	const dir = dirname(filePath);
@@ -497,7 +499,7 @@ export async function exportSessionToDataFile(
 	outputPath: string,
 	options?: StructuredExportOptions,
 ): Promise<string> {
-	const filePath = resolvePath(outputPath, process.cwd());
+	const filePath = resolvePath(outputPath, options?.cwd ?? sessionManager.getCwd());
 	const target = parseExportTarget(filePath);
 	const formatLabel = target.format === "json" ? "JSON" : "JSONL";
 	assertNotSameFile(sessionManager.getSessionFile(), filePath, formatLabel);

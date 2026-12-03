@@ -1,4 +1,7 @@
 import { existsSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { resolvePath } from "../utils/paths.ts";
+import type { EventBus } from "./event-bus.ts";
 
 export interface SessionCwdIssue {
 	sessionFile?: string;
@@ -70,4 +73,41 @@ export function assertSessionCwdExists(sessionManager: SessionCwdSource, fallbac
 	if (issue) {
 		throw new MissingSessionCwdError(issue);
 	}
+}
+
+const INVALID_EXECUTION_CWD_ERROR =
+	"pi-change-working-dir returned an invalid execution directory. Update the extension and restart Pi.";
+
+/**
+ * Resolve the active working directory for a session, honoring `pi-change-working-dir`
+ * overrides on `eventBus` when available and falling back to `fallbackCwd`.
+ */
+export function resolveActiveSessionCwd(
+	sessionManager: SessionCwdSource,
+	fallbackCwd: string,
+	eventBus?: EventBus,
+): string {
+	const resolvedFallback = resolvePath(fallbackCwd);
+	if (!eventBus) {
+		return resolvedFallback;
+	}
+
+	const request: { sessionManager: SessionCwdSource; result?: unknown } = { sessionManager };
+	eventBus.emit("pi-change-working-dir:resolve-execution-cwd", request);
+	const result = request.result;
+	if (result === undefined) {
+		return resolvedFallback;
+	}
+	if (!result || typeof result !== "object" || Array.isArray(result)) {
+		throw new Error(INVALID_EXECUTION_CWD_ERROR);
+	}
+	if ("error" in result && result.error !== undefined) {
+		throw new Error(
+			typeof result.error === "string" && result.error.length > 0 ? result.error : INVALID_EXECUTION_CWD_ERROR,
+		);
+	}
+	if (!("cwd" in result) || typeof result.cwd !== "string" || !isAbsolute(result.cwd) || result.cwd.includes("\0")) {
+		throw new Error(INVALID_EXECUTION_CWD_ERROR);
+	}
+	return result.cwd;
 }

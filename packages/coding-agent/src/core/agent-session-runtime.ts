@@ -12,7 +12,7 @@ import type {
 } from "./extensions/index.ts";
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
-import { assertSessionCwdExists } from "./session-cwd.ts";
+import { assertSessionCwdExists, resolveActiveSessionCwd } from "./session-cwd.ts";
 import { isCompressedOrJsonSessionFile, parseExportedSessionFile, parseExportTarget } from "./session-export.ts";
 import { SessionManager } from "./session-manager.ts";
 
@@ -448,7 +448,12 @@ export class AgentSessionRuntime {
 	}
 
 	private async _importFromJsonl(inputPath: string, cwdOverride?: string): Promise<{ cancelled: boolean }> {
-		const resolvedPath = resolvePath(inputPath);
+		const activeCwd = resolveActiveSessionCwd(
+			this.session.sessionManager,
+			this.cwd,
+			this.services.resourceLoader.getEventBus?.(),
+		);
+		const resolvedPath = resolvePath(inputPath, activeCwd);
 		if (!existsSync(resolvedPath)) {
 			throw new SessionImportFileNotFoundError(resolvedPath);
 		}

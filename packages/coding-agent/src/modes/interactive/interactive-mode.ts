@@ -118,6 +118,7 @@ import {
 	getMissingSessionCwdOptions,
 	type MissingSessionCwdChoice,
 	MissingSessionCwdError,
+	resolveActiveSessionCwd,
 } from "../../core/session-cwd.ts";
 import { parseExportCommandArgs } from "../../core/session-export.ts";
 import {
@@ -7707,7 +7708,15 @@ export class InteractiveMode {
 						return;
 					}
 					case "fork": {
-						const result = await this.switchToForkedSession(inputPath, error.issue.fallbackCwd);
+						const activeCwd = this.runtimeHost.services
+							? resolveActiveSessionCwd(
+									this.sessionManager,
+									this.runtimeHost.cwd,
+									this.runtimeHost.services.resourceLoader.getEventBus?.(),
+								)
+							: this.sessionManager?.getCwd();
+						const resolvedInputPath = activeCwd ? resolvePath(inputPath, activeCwd) : inputPath;
+						const result = await this.switchToForkedSession(resolvedInputPath, error.issue.fallbackCwd);
 						if (result.cancelled) this.showStatus("Import cancelled");
 						return;
 					}

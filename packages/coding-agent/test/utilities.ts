@@ -12,7 +12,7 @@ import { getModel, streamSimple } from "@earendil-works/pi-ai/compat";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { AgentSession } from "../src/core/agent-session.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
-import { createEventBus } from "../src/core/event-bus.ts";
+import { createEventBus, type EventBus } from "../src/core/event-bus.ts";
 import type {
 	Extension,
 	ExtensionFactory,
@@ -198,9 +198,9 @@ type TestExtensionInput = InlineExtension | CreateTestExtensionsResultInput;
 export async function createTestExtensionsResult(
 	inputs: TestExtensionInput[],
 	cwd = process.cwd(),
+	eventBus: EventBus = createEventBus(),
 ): Promise<LoadExtensionsResult> {
 	const runtime = createExtensionRuntime();
-	const eventBus = createEventBus();
 	const extensions: Extension[] = [];
 
 	for (const [index, input] of inputs.entries()) {
@@ -222,6 +222,7 @@ export async function createTestExtensionsResult(
 
 export interface CreateTestResourceLoaderOptions {
 	extensionsResult?: LoadExtensionsResult;
+	eventBus?: EventBus;
 }
 
 export function createTestResourceLoader(options: CreateTestResourceLoaderOptions = {}): ResourceLoader {
@@ -233,6 +234,7 @@ export function createTestResourceLoader(options: CreateTestResourceLoaderOption
 
 	return {
 		getWorkingSessionResources: () => ({ extensions: [], skills: [], prompts: [], themes: [] }),
+		...(options.eventBus ? { getEventBus: () => options.eventBus! } : {}),
 		getExtensions: () => extensionsResult,
 		getSkills: () => ({ skills: [], diagnostics: [] }),
 		getPrompts: () => ({ prompts: [], diagnostics: [] }),

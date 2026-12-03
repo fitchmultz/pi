@@ -142,6 +142,7 @@ import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts
 import { clearConfigValueCache } from "./resolve-config-value.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
 import { describeRuntime, RUNTIME_RECORD_ENTRY, type RuntimeRecordData } from "./runtime-record.ts";
+import { resolveActiveSessionCwd } from "./session-cwd.ts";
 import { exportSessionToDataFile, exportSessionToJsonl, parseExportTarget } from "./session-export.ts";
 import {
 	type BranchSummaryEntry,
@@ -5965,17 +5966,19 @@ export class AgentSession {
 		const themeName = [options.themeName, this.settingsManager.getTheme()].find(
 			(candidate) => candidate !== undefined && getThemeByName(candidate) !== undefined,
 		);
+		const activeCwd = resolveActiveSessionCwd(this.sessionManager, this._cwd, this._resourceLoader.getEventBus?.());
 
 		// Create tool renderer if we have an extension runner (for custom tool HTML rendering)
 		const toolRenderer: ToolHtmlRenderer = createToolHtmlRenderer({
 			getToolRenderers: (name) =>
 				this._extensionRunner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
 			theme,
-			cwd: this.sessionManager.getCwd(),
+			cwd: activeCwd,
 		});
 
 		return await exportSessionToHtml(this.sessionManager, this.state, {
 			outputPath,
+			cwd: activeCwd,
 			themeName,
 			toolRenderer,
 			maxSizeBytes: options.maxSizeBytes,
@@ -5989,7 +5992,8 @@ export class AgentSession {
 	 * @returns The resolved output file path.
 	 */
 	exportToJsonl(outputPath?: string): string {
-		return exportSessionToJsonl(this.sessionManager, outputPath);
+		const activeCwd = resolveActiveSessionCwd(this.sessionManager, this._cwd, this._resourceLoader.getEventBus?.());
+		return exportSessionToJsonl(this.sessionManager, outputPath, undefined, activeCwd);
 	}
 
 	/**
@@ -6002,7 +6006,13 @@ export class AgentSession {
 	): Promise<string> {
 		const target = parseExportTarget(outputPath);
 		if (outputPath && (target.format === "json" || target.format === "jsonl")) {
+			const activeCwd = resolveActiveSessionCwd(
+				this.sessionManager,
+				this._cwd,
+				this._resourceLoader.getEventBus?.(),
+			);
 			return await exportSessionToDataFile(this.sessionManager, outputPath, {
+				cwd: activeCwd,
 				maxSizeBytes: options.maxSizeBytes,
 			});
 		}
