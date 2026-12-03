@@ -26,6 +26,24 @@ import { closeWatcher, watchWithErrorHandler } from "../../utils/fs-watch.ts";
 const CONTROL_DIRECTORY = "control";
 const CANCEL_WAIT_MS = 2_000;
 const CANCEL_FALLBACK_MS = 100;
+const ephemeralSessionRoots = new Map<string, string>();
+let ephemeralExitHookRegistered = false;
+
+function registerEphemeralExitCleanup(): void {
+	if (ephemeralExitHookRegistered) return;
+	ephemeralExitHookRegistered = true;
+	process.once("exit", () => {
+		for (const dir of ephemeralSessionRoots.values()) {
+			try {
+				if (listBackgroundCommands(dir).every(backgroundCommandFinished)) {
+					rmSync(dir, { recursive: true, force: true });
+				}
+			} catch {
+				// Best-effort cleanup on exit; leave directories with unreadable or active jobs intact.
+			}
+		}
+	});
+}
 
 export interface BackgroundCommandJob {
 	id: string;
@@ -54,8 +72,14 @@ export function backgroundCommandDirectory(
 	const sessionFile = owner.getSessionFile?.();
 	const baseDir = sessionFile ? dirname(sessionFile) : owner.getSessionDir();
 	if (!baseDir) {
-		const suffix = process.getuid ? `-${process.getuid()}` : "";
-		return resolve(tmpdir(), `pi-background-commands${suffix}`, owner.getSessionId());
+		const sessionId = owner.getSessionId();
+		let ephemeralRoot = ephemeralSessionRoots.get(sessionId);
+		if (!ephemeralRoot || !existsSync(ephemeralRoot)) {
+			ephemeralRoot = mkdtempSync(join(tmpdir(), "pi-background-commands-"));
+			ephemeralSessionRoots.set(sessionId, ephemeralRoot);
+			registerEphemeralExitCleanup();
+		}
+		return ephemeralRoot;
 	}
 	return resolve(baseDir, "background-commands", owner.getSessionId());
 }
