@@ -15,6 +15,7 @@ import { uploadBugReport } from "../../core/bug-report-upload.ts";
 import { clearCrashLog, readCrashLog } from "../../core/crash-log.ts";
 import type { KeybindingsManager } from "../../core/keybindings.ts";
 import { getRadiusGatewayUrl, RADIUS_PROVIDER_ID } from "../../core/radius.ts";
+import { resolveActiveSessionCwd } from "../../core/session-cwd.ts";
 import { serializeSessionBranch } from "../../core/session-export.ts";
 import { BorderedLoader } from "./components/bordered-loader.ts";
 import { ExtensionEditorComponent } from "./components/extension-editor.ts";
@@ -199,8 +200,14 @@ async function upload(context: BugReportContext, bundle: BugReportBundle): Promi
 }
 
 async function exportZip(context: BugReportContext, bundle: BugReportBundle): Promise<void> {
-	const archivePath = path.join(process.cwd(), bugReportArchiveFileName(bundle.metadata.id));
+	let archivePath: string;
 	try {
+		const activeCwd = resolveActiveSessionCwd(
+			context.session.sessionManager,
+			context.session.cwd,
+			context.session.resourceLoader.getEventBus?.(),
+		);
+		archivePath = path.join(activeCwd, bugReportArchiveFileName(bundle.metadata.id));
 		await writeBugReportArchive(bundle, archivePath);
 	} catch (error: unknown) {
 		context.showError(`Failed to write bug report: ${errorMessage(error)}`);

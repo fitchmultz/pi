@@ -15,6 +15,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
 import { getBackgroundCommandWorker } from "../../config.ts";
@@ -51,11 +52,12 @@ export function backgroundCommandDirectory(
 		Partial<Pick<ReadonlySessionManager, "getSessionFile">>,
 ): string {
 	const sessionFile = owner.getSessionFile?.();
-	return resolve(
-		sessionFile ? dirname(sessionFile) : owner.getSessionDir(),
-		"background-commands",
-		owner.getSessionId(),
-	);
+	const baseDir = sessionFile ? dirname(sessionFile) : owner.getSessionDir();
+	if (!baseDir) {
+		const suffix = process.getuid ? `-${process.getuid()}` : "";
+		return resolve(tmpdir(), `pi-background-commands${suffix}`, owner.getSessionId());
+	}
+	return resolve(baseDir, "background-commands", owner.getSessionId());
 }
 /** Older jobs keep their control files next to their output log. */
 export function backgroundCommandControlDirectory(directory: string): string {

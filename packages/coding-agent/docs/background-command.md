@@ -55,7 +55,7 @@ A host that keeps each run open until `getBackgroundWork()` is empty creates the
 
 ## Storage and execution policy
 
-Each job stores its record, atomic state and unchanged raw log beside the session journal (or under `getSessionDir()` for an in-memory session):
+Each job stores its record, atomic state and unchanged raw log beside the session journal (or in the OS temp directory for an in-memory session):
 
 ```text
 <journalDir>/background-commands/<sessionId>/<jobId>/

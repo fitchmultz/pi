@@ -1268,4 +1268,43 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(seenContexts[0]).toContain("Background commands finished:");
 		expect(h.session.getLastAssistantText()).toBe("Consumed completion after retry");
 	});
+	it("stores in-memory (--no-session) background command jobs under os.tmpdir() instead of process.cwd()", async () => {
+		const originalCwd = process.cwd();
+		const repoDir = realpathSync(mkdtempSync(join(tmpdir(), "pi-bg-nosession-repo-")));
+		roots.push(repoDir);
+		const inMemoryOwner = SessionManager.inMemory(repoDir);
+		expect(inMemoryOwner.getSessionDir()).toBe("");
+		expect(inMemoryOwner.getSessionFile()).toBeUndefined();
+
+		process.chdir(repoDir);
+		try {
+			const h = await harness(inMemoryOwner);
+			const root = backgroundCommandDirectory(h.sessionManager);
+			roots.push(root);
+
+			expect(root.startsWith(`${repoDir}${sep}`)).toBe(false);
+			const expectedTmpPrefix = `${realpathSync(tmpdir())}${sep}`;
+			const rawTmpPrefix = `${tmpdir()}${sep}`;
+			expect(root.startsWith(expectedTmpPrefix) || root.startsWith(rawTmpPrefix)).toBe(true);
+
+			h.setResponses([
+				fauxAssistantMessage(
+					fauxToolCall("background_command", { action: "start", command: "printf 'ephemeral ok\\n'" }),
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage("Launched"),
+				fauxAssistantMessage("Notified"),
+			]);
+			await h.session.prompt("Run background job without session persistence");
+			const job = jobFrom(h);
+			await until(() => backgroundCommandFinished(readBackgroundCommand(root, job.id)) && notices(h).length === 1);
+			await h.session.waitForIdle();
+
+			expect(existsSync(join(repoDir, "background-commands"))).toBe(false);
+			expect(statSync(root).mode & 0o777).toBe(0o700);
+			expect(readFileSync(job.logFile, "utf8")).toBe("ephemeral ok\n");
+		} finally {
+			process.chdir(originalCwd);
+		}
+	});
 });

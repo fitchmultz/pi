@@ -797,13 +797,27 @@ describe("AgentSessionRuntime characterization", () => {
 		mkdirSync(removedCwd);
 		const original = SessionManager.create(removedCwd, sessionDir);
 		original.appendMessage({ role: "user", content: "hello", timestamp: Date.now() });
+		original.appendMessage(fauxAssistantMessage("reply one"));
+		const secondUserId = original.appendMessage({ role: "user", content: "second", timestamp: Date.now() + 1 });
 		rmSync(removedCwd, { recursive: true });
 
 		await runtime.switchSession(original.getSessionFile()!, { cwdOverride: cwd });
 		await runtime.fork(runtime.session.sessionManager.getLeafId()!, { position: "at" });
 
 		expect(realpathSync(runtime.cwd)).toBe(realpathSync(cwd));
+		expect(realpathSync(runtime.session.sessionManager.getCwd())).toBe(realpathSync(cwd));
 		expect(realpathSync(runtime.session.sessionManager.getHeader()!.cwd)).toBe(realpathSync(cwd));
+		const cloneBash = await runtime.session.executeBash("pwd");
+		expect(realpathSync(cloneBash.output.trim())).toBe(realpathSync(cwd));
+
+		await runtime.switchSession(original.getSessionFile()!, { cwdOverride: cwd });
+		const forkBefore = await runtime.fork(secondUserId);
+		expect(forkBefore).toEqual({ cancelled: false, selectedText: "second" });
+		expect(realpathSync(runtime.cwd)).toBe(realpathSync(cwd));
+		expect(realpathSync(runtime.session.sessionManager.getCwd())).toBe(realpathSync(cwd));
+		expect(realpathSync(runtime.session.sessionManager.getHeader()!.cwd)).toBe(realpathSync(cwd));
+		const forkBash = await runtime.session.executeBash("pwd");
+		expect(realpathSync(forkBash.output.trim())).toBe(realpathSync(cwd));
 	});
 
 	// #11060

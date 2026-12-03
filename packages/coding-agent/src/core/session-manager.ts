@@ -2874,6 +2874,66 @@ export class SessionManager {
 		return path.map(materializeJournalEntry);
 	}
 
+	/**
+	 * Return a branch path with raw `LabelEntry` nodes stripped, remaining entries re-chained
+	 * from root, compaction `firstKeptEntryId` boundaries remapped past stripped labels, and
+	 * resolved current labels appended at the leaf.
+	 */
+	getNormalizedBranch(fromId?: string): SessionEntry[] {
+		return this._normalizeBranchEntries(this.getBranch(fromId));
+	}
+
+	private _normalizeBranchEntries(path: readonly SessionEntry[]): SessionEntry[] {
+		// Because labels are real tree entries, later entries can be children of labels;
+		// removing labels requires re-chaining the retained path to avoid orphaned subtrees.
+		const pathWithoutLabels: SessionEntry[] = [];
+		const replacementByLabelId = new Map<string, string>();
+		const pendingLabelIds: string[] = [];
+		let pathParentId: string | null = null;
+		for (const entry of path) {
+			if (entry.type === "label") {
+				pendingLabelIds.push(entry.id);
+				continue;
+			}
+			for (const labelId of pendingLabelIds) {
+				replacementByLabelId.set(labelId, entry.id);
+			}
+			pendingLabelIds.length = 0;
+			pathWithoutLabels.push(
+				entry.type === "compaction"
+					? {
+							...entry,
+							parentId: pathParentId,
+							firstKeptEntryId:
+								entry.firstKeptEntryId === entry.id
+									? entry.id
+									: (replacementByLabelId.get(entry.firstKeptEntryId) ?? entry.firstKeptEntryId),
+						}
+					: { ...entry, parentId: pathParentId },
+			);
+			pathParentId = entry.id;
+		}
+
+		const pathEntryIds = new Set(pathWithoutLabels.map((e) => e.id));
+		let parentId = pathWithoutLabels.at(-1)?.id ?? null;
+		const labelEntries: LabelEntry[] = [];
+		for (const [targetId, label] of this.labelsById) {
+			if (!pathEntryIds.has(targetId)) continue;
+			const labelEntry: LabelEntry = {
+				type: "label",
+				id: generateId(pathEntryIds),
+				parentId,
+				timestamp: this.labelTimestampsById.get(targetId)!,
+				targetId,
+				label,
+			};
+			pathEntryIds.add(labelEntry.id);
+			labelEntries.push(labelEntry);
+			parentId = labelEntry.id;
+		}
+		return [...pathWithoutLabels, ...labelEntries];
+	}
+
 	private _getActiveBranch(): ActiveBranch {
 		const cached = this.activeBranch;
 		if (cached?.fileEntries === this.fileEntries && cached.leafId === this.leafId) return cached;
@@ -3053,37 +3113,7 @@ export class SessionManager {
 			throw new Error(`Entry ${leafId} not found`);
 		}
 
-		// Filter out LabelEntry from path - we'll recreate them from the resolved map.
-		// Because labels are real tree entries, later entries can be children of labels;
-		// removing labels requires re-chaining the retained path to avoid orphaned subtrees.
-		const pathWithoutLabels: SessionEntry[] = [];
-		const replacementByLabelId = new Map<string, string>();
-		const pendingLabelIds: string[] = [];
-		let pathParentId: string | null = null;
-		for (const entry of path) {
-			if (entry.type === "label") {
-				pendingLabelIds.push(entry.id);
-				continue;
-			}
-			for (const labelId of pendingLabelIds) {
-				replacementByLabelId.set(labelId, entry.id);
-			}
-			pendingLabelIds.length = 0;
-			pathWithoutLabels.push(
-				entry.type === "compaction"
-					? {
-							...entry,
-							parentId: pathParentId,
-							firstKeptEntryId:
-								entry.firstKeptEntryId === entry.id
-									? entry.id
-									: (replacementByLabelId.get(entry.firstKeptEntryId) ?? entry.firstKeptEntryId),
-						}
-					: { ...entry, parentId: pathParentId },
-			);
-			pathParentId = entry.id;
-		}
-
+		const branchEntries = this._normalizeBranchEntries(path);
 		const newSessionId = createSessionId();
 		const timestamp = new Date().toISOString();
 		const fileTimestamp = timestamp.replace(/[:.]/g, "-");
@@ -3099,36 +3129,9 @@ export class SessionManager {
 			cacheSessionId,
 		};
 
-		// Collect labels for entries in the path
-		const pathEntryIds = new Set(pathWithoutLabels.map((e) => e.id));
-		const labelsToWrite: Array<{ targetId: string; label: string; timestamp: string }> = [];
-		for (const [targetId, label] of this.labelsById) {
-			if (pathEntryIds.has(targetId)) {
-				labelsToWrite.push({ targetId, label, timestamp: this.labelTimestampsById.get(targetId)! });
-			}
-		}
-
+		this.fileEntries = [header, ...branchEntries];
+		this.sessionId = newSessionId;
 		if (this.persist) {
-			// Build label entries
-			const lastEntryId = pathWithoutLabels[pathWithoutLabels.length - 1]?.id || null;
-			let parentId = lastEntryId;
-			const labelEntries: LabelEntry[] = [];
-			for (const { targetId, label, timestamp: labelTimestamp } of labelsToWrite) {
-				const labelEntry: LabelEntry = {
-					type: "label",
-					id: generateId(new Set(pathEntryIds)),
-					parentId,
-					timestamp: labelTimestamp,
-					targetId,
-					label,
-				};
-				pathEntryIds.add(labelEntry.id);
-				labelEntries.push(labelEntry);
-				parentId = labelEntry.id;
-			}
-
-			this.fileEntries = [header, ...pathWithoutLabels, ...labelEntries];
-			this.sessionId = newSessionId;
 			this.sessionFile = newSessionFile;
 			this.journal = { status: "deferred" };
 			this._buildIndex();
@@ -3143,23 +3146,6 @@ export class SessionManager {
 			return newSessionFile;
 		}
 
-		// In-memory mode: replace current session with the path + labels
-		const labelEntries: LabelEntry[] = [];
-		let parentId = pathWithoutLabels[pathWithoutLabels.length - 1]?.id || null;
-		for (const { targetId, label, timestamp: labelTimestamp } of labelsToWrite) {
-			const labelEntry: LabelEntry = {
-				type: "label",
-				id: generateId(new Set([...pathEntryIds, ...labelEntries.map((e) => e.id)])),
-				parentId,
-				timestamp: labelTimestamp,
-				targetId,
-				label,
-			};
-			labelEntries.push(labelEntry);
-			parentId = labelEntry.id;
-		}
-		this.fileEntries = [header, ...pathWithoutLabels, ...labelEntries];
-		this.sessionId = newSessionId;
 		this._buildIndex();
 		return undefined;
 	}
