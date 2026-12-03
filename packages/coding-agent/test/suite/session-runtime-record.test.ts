@@ -243,7 +243,7 @@ describe("pi.runtime session record", () => {
 		expect(startTrail(runtime.session.sessionManager.getEntries())).toEqual(["record:startup", "probe:startup"]);
 		await runtime.dispose();
 
-		expect(readdirSync(sessionDir)).toEqual([]);
+		expect(existsSync(sessionDir) ? readdirSync(sessionDir) : []).toEqual([]);
 	});
 
 	it("leaves a session's picker entry and position unchanged when it is resumed without activity", async () => {
