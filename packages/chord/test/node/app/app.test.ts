@@ -435,9 +435,9 @@ describe("base code", () => {
 					// Once the scan reads the pipe (a non-blocking open for writing succeeds; kept open, it ends nothing yet).
 					`let fd = -1; for (;;) { try { fd = openSync(${JSON.stringify(join(dir, "held.mjs"))}, constants.O_WRONLY | constants.O_NONBLOCK); break; } catch { await new Promise((resolve) => setTimeout(resolve, 10)); } }`,
 					"const origin = new URL(started.ownerLink()).origin;",
-					"const at = performance.now();",
+					// Returning while `fd` still holds the pipe open proves `close` cancelled the stalled scan rather than waiting.
 					"await started.close(context);",
-					'console.log("closed", performance.now() - at < 2000);',
+					'console.log("closed");',
 					// Closed: HTTP answers no more while the scan is still stalled.
 					'console.log("http", await fetch(origin + "/_chord/owner").then(() => "answered", () => "refused"));',
 					// The scan's child is killed: no other process holds the pipe open (its read would wait while this
@@ -450,7 +450,7 @@ describe("base code", () => {
 					'console.log("errors", errors.length, "base", named());',
 				],
 			);
-			expect(stdout).toEqual(["closed true", "http refused", "reader gone", "errors 0 base none"]);
+			expect(stdout).toEqual(["closed", "http refused", "reader gone", "errors 0 base none"]);
 		},
 	);
 
