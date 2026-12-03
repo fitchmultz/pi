@@ -1,5 +1,6 @@
 import { type Static, Type } from "typebox";
 import { Pointer } from "typebox/value";
+import { parseJsonc } from "../../utils/json.ts";
 
 export const readJsonSchema = Type.Object(
 	{
@@ -33,9 +34,11 @@ export function extractReadJson(text: string, { path = "", fields }: ReadJsonOpt
 
 	let value: unknown;
 	try {
-		value = JSON.parse(text.replace(/^\uFEFF/, ""));
+		value = parseJsonc(text.replace(/^\uFEFF/, ""));
 	} catch (error) {
-		throw new Error(`JSON selection requires valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+		throw new Error(
+			`JSON selection requires valid JSON or JSONC: ${error instanceof Error ? error.message : String(error)}`,
+		);
 	}
 
 	for (const key of Pointer.Fragments(path)) {

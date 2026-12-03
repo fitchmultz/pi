@@ -389,7 +389,7 @@ export function createReadToolDefinition(
 	return {
 		name: "read",
 		label: "read",
-		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. Text pages show up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024} KiB, with a [Showing ...] notice when capped. Use offset to continue. In codemode, omit limit to get the full text from offset to the end when it fits in ${STRUCTURED_MAX_BYTES / (1024 * 1024)} MiB. Setting limit (even ${DEFAULT_MAX_LINES}) returns a page. Use json.path/json.fields to select a JSON subtree or object fields; the same rules apply to the formatted selection.`,
+		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. Text pages show up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024} KiB, with a [Showing ...] notice when capped. Use offset to continue. In codemode, omit limit to get the full text from offset to the end when it fits in ${STRUCTURED_MAX_BYTES / (1024 * 1024)} MiB. Setting limit (even ${DEFAULT_MAX_LINES}) returns a page. Use json.path/json.fields to select a JSON/JSONC subtree or object fields; the same rules apply to the formatted selection.`,
 		promptSnippet: readToolSystemPromptContribution.snippet,
 		promptGuidelines: [...readToolSystemPromptContribution.guidelines],
 		parameters: readSchema,

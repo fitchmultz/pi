@@ -244,7 +244,7 @@ session settings, or synthesize fallback models.
 
 ### JSON selection with read
 
-`read` accepts `json: { path?, fields? }` to select part of a JSON file before paging and truncation:
+`read` accepts `json: { path?, fields? }` to select part of a JSON or JSONC file before paging and truncation. Selection accepts `//` comments, `/* ... */` comments, and trailing commas regardless of the file extension. The selection is formatted as standard JSON.
 
 ```typescript
 import { createReadTool } from "@earendil-works/pi-coding-agent";
@@ -260,7 +260,7 @@ const result = await read.execute("summary", {
 - `fields` keeps the listed immediate keys of the selected object, or of each object in a selected array. Keys such as `"a.b"` are literal names, not paths. Missing keys are omitted; `null`, `false`, and `0` values are kept. Array order and length stay the same, so a row without any listed key becomes `{}`.
 - Without `fields`, the whole selected value is returned, including arrays and scalars. `json: {}` pretty-prints the whole file.
 
-Invalid JSON, an invalid or missing pointer target, `json` on an image, and `fields` on anything other than an object or an array of objects produce tool errors.
+Invalid JSON or JSONC, an invalid or missing pointer target, `json` on an image, and `fields` on anything other than an object or an array of objects produce tool errors.
 
 `offset` and `limit` count lines of the pretty-printed selection, and the usual 2000-line and 50KB limits apply. To continue, pass the same `json` options with the returned offset. A paged or truncated result can be a JSON fragment followed by a continuation notice.
 
