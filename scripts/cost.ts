@@ -10,6 +10,7 @@ import { pathsEqual, resolvePath } from "../packages/coding-agent/src/utils/path
 
 const tokenFields = ["input", "output", "cacheRead", "cacheWrite"] as const;
 const costFields = [...tokenFields, "total"] as const;
+const legacyChildJournal = /^--[^/]*--\/[^/]+\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/run-\d+\//;
 type TokenCounts = Pick<Usage, (typeof tokenFields)[number]>;
 type Cost = Pick<Usage["cost"], (typeof costFields)[number]>;
 
@@ -29,7 +30,7 @@ interface Group {
 
 const notes = {
 	cost: "Recorded API-equivalent model cost in USD (catalog estimates or provider-reported API totals), not subscription billing.",
-	requests: "One request per assistant usage or standalone usage entry; an entry can summarize multiple calls.",
+	requests: "One request per recorded usage entry; an entry can summarize multiple calls.",
 	responseRate:
 		"End-to-end output tok/s uses only entries with a recorded response duration. It includes time to first token and is not decode-only throughput.",
 };
@@ -49,7 +50,7 @@ async function main() {
 		console.log(`Usage: cost.ts [options]
   -d, --dir <path>   Only journals for this working directory (default: all)
   -n, --days <num>   Since local midnight this many days ago (default: 7; group by UTC date)
-      --no-subagents Exclude child-run journals under sessions/agent-runs
+      --no-subagents Exclude current and legacy child-run journals
       --by-model     Show provider/model rows instead of provider rows in text
       --json         Output JSON with daily, provider, and model totals
   -h, --help         Show this help`);
@@ -65,18 +66,24 @@ async function main() {
 	}
 
 	const cwd = values.dir === undefined ? null : resolvePath(values.dir);
-	const sessionsDir = getSessionsDir();
+	const sessionsDir = resolvePath(getSessionsDir());
 	const includeSubagents = !values["no-subagents"];
 	const cutoffMs = cutoff.getTime();
-	const files = globSync("**/*.jsonl", { cwd: sessionsDir, exclude: includeSubagents ? undefined : ["agent-runs"] });
+	const files = globSync("**/*.jsonl", {
+		cwd: sessionsDir,
+		exclude: includeSubagents ? undefined : ["agent-runs", "subagent-runs"],
+	})
+		// pi-subagents 0.49 stored child runs beside the parent journal, in <parent-stem>/<run-id>/run-N.
+		.filter((path) => includeSubagents || !legacyChildJournal.test(path))
+		.map((path) => join(sessionsDir, path));
+	const scope = cwd === null ? undefined : createScope(cwd, files, cutoffMs);
 	const all = createGroup();
 	const byDay = new Map<string, Group>();
 	const seen = new Set<string>();
-	for (const relativePath of files) {
-		const path = join(sessionsDir, relativePath);
+	for (const path of files) {
 		const stat = statSync(path, { throwIfNoEntry: false });
 		if (!stat?.isFile() || stat.mtimeMs < cutoffMs) continue;
-		for await (const record of journalUsage(path, cwd, cutoffMs)) {
+		for await (const record of journalUsage(path, cutoffMs, scope)) {
 			// /fork, /clone, and fork-context child runs preserve IDs and timestamps of copied entries.
 			// IDs are journal-local, so include the timestamp and entry type in the key.
 			if (record.key !== undefined) {
@@ -124,19 +131,34 @@ function readUsage(entry: unknown, cutoffMs: number) {
 	const time = Date.parse(entry.timestamp);
 	if (!Number.isFinite(time) || time < cutoffMs) return;
 
-	// appendUsage records usage not carried by messages (e.g. cache warming).
-	const source = entry.type === "usage" ? entry : entry.type === "message" ? entry.message : undefined;
-	if (!isRecord(source) || (entry.type === "message" && source.role !== "assistant")) return;
-	const { provider, model, responseModel, durationMs, usage } = source;
-	if (typeof provider !== "string" || typeof model !== "string" || !isRecord(usage)) return;
+	const source = entry.type === "message" ? entry.message : entry;
+	if (!isRecord(source)) return;
+	const assistant = entry.type === "message" && source.role === "assistant";
+	const attributed = assistant || entry.type === "usage";
+	if (
+		!attributed &&
+		entry.type !== "compaction" &&
+		entry.type !== "branch_summary" &&
+		!(entry.type === "message" && source.role === "toolResult")
+	)
+		return;
+	const { provider, model, responseModel, usage } = source;
+	const durationMs = attributed ? source.durationMs : undefined; // Tool execution time is not model response time.
+	if (!isRecord(usage)) return;
 	const { cost } = usage;
 	if (!hasNumbers(usage, tokenFields) || !hasNumbers(cost, costFields)) return;
 
 	return {
 		key: typeof entry.id === "string" ? `${entry.type}:${entry.timestamp}:${entry.id}` : undefined,
+		time,
 		day: new Date(time).toISOString().slice(0, 10),
-		provider,
-		model: entry.type === "message" && typeof responseModel === "string" ? responseModel : model,
+		provider: attributed && typeof provider === "string" && provider ? provider : "Tools/summaries",
+		model:
+			assistant && typeof responseModel === "string"
+				? responseModel
+				: attributed && typeof model === "string"
+					? model
+					: "",
 		usage,
 		cost,
 		durationMs:
@@ -146,20 +168,57 @@ function readUsage(entry: unknown, cutoffMs: number) {
 
 type UsageRecord = NonNullable<ReturnType<typeof readUsage>>;
 
-async function* journalUsage(path: string, cwd: string | null, cutoffMs: number) {
+function createScope(cwd: string, files: string[], cutoffMs: number) {
+	const scanned = new Set(files);
+	const parentKeys = new Map<string, Set<string>>();
+	return {
+		cwd,
+		async getParentKeys(parentSession: string) {
+			const path = resolvePath(parentSession);
+			// Only consult journals in the requested scan, not arbitrary paths embedded in a journal.
+			if (!scanned.has(path)) return;
+			let keys = parentKeys.get(path);
+			if (!keys) {
+				keys = new Set<string>();
+				for await (const record of journalUsage(path, cutoffMs)) {
+					if (record.key !== undefined) keys.add(record.key);
+				}
+				parentKeys.set(path, keys);
+			}
+			return keys;
+		},
+	};
+}
+
+async function* journalUsage(
+	path: string,
+	cutoffMs: number,
+	scope?: ReturnType<typeof createScope>,
+): AsyncGenerator<UsageRecord> {
 	const file = await open(path);
 	try {
 		let header = true;
+		let inherited: Set<string> | undefined;
+		let forkTime: number | undefined;
 		for await (const line of file.readLines()) {
 			const entry = parseLine(line);
 			if (header) {
 				if (!isRecord(entry) || entry.type !== "session") return;
-				if (cwd !== null && (typeof entry.cwd !== "string" || !pathsEqual(entry.cwd, cwd))) return;
+				if (scope) {
+					if (typeof entry.cwd !== "string" || !pathsEqual(entry.cwd, scope.cwd)) return;
+					if (typeof entry.parentSession === "string") {
+						inherited = await scope.getParentKeys(entry.parentSession);
+						if (!inherited && typeof entry.timestamp === "string") forkTime = Date.parse(entry.timestamp);
+					}
+				}
 				header = false;
 				continue;
 			}
 			const usage = readUsage(entry, cutoffMs);
-			if (usage) yield usage;
+			if (!usage || (usage.key !== undefined && inherited?.has(usage.key))) continue;
+			// Without the source journal, entries known to predate the fork cannot be attributed to this cwd.
+			if (forkTime !== undefined && usage.time < forkTime) continue;
+			yield usage;
 		}
 	} finally {
 		await file.close();

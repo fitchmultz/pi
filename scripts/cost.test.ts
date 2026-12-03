@@ -74,14 +74,22 @@ test("reports multiple working directories and nested child runs unless excluded
 	write("agent-runs/main/child/nested/session.jsonl", { id: "child", cwd: "/work/one", timestamp: recent }, [
 		assistant("child", { model: "child-model" }),
 	]);
+	write("subagent-runs/legacy/child/session.jsonl", { id: "legacy", cwd: "/work/one", timestamp: recent }, [
+		assistant("legacy", { model: "child-model" }),
+	]);
+	write(
+		"--work-one--/main/81eb1e0d-8b0d-403d-891e-78f296a870c1/run-0/session.jsonl",
+		{ id: "legacy-local", cwd: "/work/one", timestamp: recent },
+		[assistant("legacy-local", { model: "child-model" })],
+	);
 
+	assert.partialDeepStrictEqual(JSON.parse(run("--no-subagents", "--json")), { total: { requests: 2 } });
 	assert.partialDeepStrictEqual(JSON.parse(run("--json")), {
-		days: [{ day: today, total: { requests: 3 } }],
-		total: { requests: 3, timedRequests: 0, endToEndOutputTokensPerSecond: null },
+		days: [{ day: today, total: { requests: 5 } }],
+		total: { requests: 5, timedRequests: 0, endToEndOutputTokensPerSecond: null },
 		providers: [{ provider: "anthropic", models: [{ model: "child-model" }, { model: "example" }] }],
 	});
-	assert.partialDeepStrictEqual(JSON.parse(run("--no-subagents", "--json")), { total: { requests: 2 } });
-	assert.partialDeepStrictEqual(JSON.parse(run("--dir", "/work/one", "--json")), { total: { requests: 2 } });
+	assert.partialDeepStrictEqual(JSON.parse(run("--dir", "/work/one", "--json")), { total: { requests: 4 } });
 	assert.partialDeepStrictEqual(JSON.parse(run("-d", "/work/two", "--json")), { total: { requests: 1 } });
 	assert.match(run("--by-model"), /anthropic\/child-model/);
 });
@@ -149,4 +157,86 @@ test("counts standalone usage once and uses only timed requests for response rat
 			endToEndOutputTokensPerSecond: 10,
 		},
 	});
+});
+
+test("counts tool and summary usage without treating tool runtime as response duration", (t) => {
+	const { write, run, cleanup } = fixture();
+	t.after(cleanup);
+	write("--work-one--/main.jsonl", { id: "main", cwd: "/work/one", timestamp: recent }, [
+		assistant("assistant", { durationMs: 1_000 }),
+		{
+			type: "message",
+			id: "tool",
+			parentId: "assistant",
+			timestamp: recent,
+			message: {
+				role: "toolResult",
+				toolCallId: "call-1",
+				toolName: "codemode",
+				content: [],
+				isError: false,
+				timestamp: Date.parse(recent),
+				durationMs: 3_000,
+				usage,
+			},
+		},
+		{
+			type: "compaction",
+			id: "compact",
+			parentId: "tool",
+			timestamp: recent,
+			summary: "Earlier context",
+			firstKeptEntryId: "tool",
+			tokensBefore: 300,
+			usage,
+			providerSummary: { provider: "anthropic", model: "example", api: "anthropic-messages", seconds: 2, usage },
+		},
+		{
+			type: "branch_summary",
+			id: "branch",
+			parentId: "compact",
+			timestamp: recent,
+			fromId: "tool",
+			summary: "Other branch",
+			usage,
+		},
+	]);
+
+	assert.partialDeepStrictEqual(JSON.parse(run("--json")), {
+		total: {
+			requests: 4,
+			tokens: { input: 40, output: 80, cacheRead: 240, cacheWrite: 120 },
+			cost: { total: 4 },
+			timedRequests: 1,
+			endToEndOutputTokensPerSecond: 20,
+		},
+		providers: [
+			{ provider: "anthropic", requests: 1 },
+			{ provider: "Tools/summaries", requests: 3, timedRequests: 0, cost: { total: 3 } },
+		],
+	});
+});
+
+test("scopes copied fork usage to the original working directory", (t) => {
+	const { write, run, cleanup } = fixture();
+	t.after(cleanup);
+	const inherited = assistant("parent", { model: "parent-model" });
+	const parentSession = write("--work-one--/parent.jsonl", { id: "parent", cwd: "/work/one", timestamp: recent }, [
+		inherited,
+	]);
+	write("agent-runs/parent/child/session.jsonl", { id: "child", cwd: "/work/two", timestamp: recent, parentSession }, [
+		inherited,
+		assistant("child", { model: "child-model" }),
+	]);
+
+	assert.partialDeepStrictEqual(JSON.parse(run("--json")), { total: { requests: 2, cost: { total: 2 } } });
+	for (const [cwd, model] of [
+		["/work/one", "parent-model"],
+		["/work/two", "child-model"],
+	]) {
+		assert.partialDeepStrictEqual(JSON.parse(run("--dir", cwd, "--json")), {
+			total: { requests: 1, cost: { total: 1 } },
+			providers: [{ models: [{ model }] }],
+		});
+	}
 });
