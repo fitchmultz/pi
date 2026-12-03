@@ -1,6 +1,6 @@
 import { constants, copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, parse } from "node:path";
-import { pathsEqual, resolvePath } from "../utils/paths.ts";
+import { pathsEqual } from "../utils/paths.ts";
 import type { AgentSession } from "./agent-session.ts";
 import type { AgentSessionRuntimeDiagnostic, AgentSessionServices } from "./agent-session-services.ts";
 import type {
@@ -12,7 +12,7 @@ import type {
 } from "./extensions/index.ts";
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
-import { assertSessionCwdExists } from "./session-cwd.ts";
+import { assertSessionCwdExists, resolveSessionInputPath } from "./session-cwd.ts";
 import { isCompressedOrJsonSessionFile, parseExportedSessionFile, parseExportTarget } from "./session-export.ts";
 import { SessionManager } from "./session-manager.ts";
 
@@ -448,7 +448,12 @@ export class AgentSessionRuntime {
 	}
 
 	private async _importFromJsonl(inputPath: string, cwdOverride?: string): Promise<{ cancelled: boolean }> {
-		const resolvedPath = resolvePath(inputPath);
+		const resolvedPath = resolveSessionInputPath(
+			inputPath,
+			this.session.sessionManager,
+			this.cwd,
+			this.services.resourceLoader.getEventBus?.(),
+		);
 		if (!existsSync(resolvedPath)) {
 			throw new SessionImportFileNotFoundError(resolvedPath);
 		}

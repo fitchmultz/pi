@@ -4,7 +4,7 @@ import { gzipSync } from "node:zlib";
 import type { AgentState } from "@earendil-works/pi-agent-core";
 import { APP_NAME, getExportTemplateDir } from "../../config.ts";
 import { getResolvedThemeColors, getThemeExportColors } from "../../modes/interactive/theme/theme.ts";
-import { normalizePath, resolvePath } from "../../utils/paths.ts";
+import { resolvePath } from "../../utils/paths.ts";
 import type { ToolDefinition } from "../extensions/types.ts";
 import {
 	assertNotSameFile,
@@ -32,6 +32,7 @@ interface RenderedToolHtml {
 
 export interface ExportOptions {
 	outputPath?: string;
+	cwd?: string;
 	themeName?: string;
 	/** Optional tool renderer for custom tools */
 	toolRenderer?: ToolHtmlRenderer;
@@ -318,11 +319,9 @@ export async function exportSessionToHtml(
 		renderedTools,
 	};
 
-	let outputPath = opts.outputPath ? normalizePath(opts.outputPath) : undefined;
-	if (!outputPath) {
-		const sessionBasename = basename(sessionFile, ".jsonl");
-		outputPath = `${APP_NAME}-session-${sessionBasename}.html`;
-	}
+	const baseDir = opts.cwd ?? sm.getCwd();
+	const sessionBasename = basename(sessionFile, ".jsonl");
+	const outputPath = resolvePath(opts.outputPath ?? `${APP_NAME}-session-${sessionBasename}.html`, baseDir);
 
 	assertNotSameFile(sessionFile, outputPath, "HTML");
 	const bytes = await buildHtmlExportBytes(sessionData, outputPath, opts);
@@ -339,7 +338,8 @@ export async function exportSessionToHtml(
  */
 export async function exportFromFile(inputPath: string, options?: ExportOptions | string): Promise<string> {
 	const opts: ExportOptions = typeof options === "string" ? { outputPath: options } : options || {};
-	const resolvedInputPath = resolvePath(inputPath);
+	const baseDir = opts.cwd ?? process.cwd();
+	const resolvedInputPath = resolvePath(inputPath, baseDir);
 
 	if (!existsSync(resolvedInputPath)) {
 		throw new Error(`File not found: ${resolvedInputPath}`);
@@ -357,16 +357,13 @@ export async function exportFromFile(inputPath: string, options?: ExportOptions 
 		sm = SessionManager.open(resolvedInputPath);
 	}
 
-	let outputPath = opts.outputPath ? normalizePath(opts.outputPath) : undefined;
-	if (!outputPath) {
-		const inputBasename = basename(parseExportTarget(resolvedInputPath).basePath);
-		outputPath = `${APP_NAME}-session-${inputBasename}.html`;
-	}
+	const inputBasename = basename(parseExportTarget(resolvedInputPath).basePath);
+	const outputPath = resolvePath(opts.outputPath ?? `${APP_NAME}-session-${inputBasename}.html`, baseDir);
 
 	const target = parseExportTarget(outputPath);
 	if (target.format === "json" || target.format === "jsonl") {
 		assertNotSameFile(resolvedInputPath, outputPath, target.format === "json" ? "JSON" : "JSONL");
-		return exportSessionToDataFile(sm, outputPath, { maxSizeBytes: opts.maxSizeBytes });
+		return exportSessionToDataFile(sm, outputPath, { cwd: baseDir, maxSizeBytes: opts.maxSizeBytes });
 	}
 
 	const sessionData: SessionData = {

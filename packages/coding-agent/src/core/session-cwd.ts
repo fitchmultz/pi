@@ -1,4 +1,7 @@
 import { existsSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { normalizePath, resolvePath } from "../utils/paths.ts";
+import type { EventBus } from "./event-bus.ts";
 
 export interface SessionCwdIssue {
 	sessionFile?: string;
@@ -70,4 +73,72 @@ export function assertSessionCwdExists(sessionManager: SessionCwdSource, fallbac
 	if (issue) {
 		throw new MissingSessionCwdError(issue);
 	}
+}
+
+const INVALID_EXECUTION_CWD_ERROR =
+	"pi-change-working-dir returned an invalid execution directory. Update the extension and restart Pi.";
+
+export class SessionExecutionCwdError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "SessionExecutionCwdError";
+	}
+}
+
+/**
+ * Validate a non-undefined reply from `pi-change-working-dir:resolve-execution-cwd`
+ * and return its validated absolute `cwd` or throw `SessionExecutionCwdError`.
+ */
+export function parseExecutionCwdReply(result: unknown): string {
+	if (!result || typeof result !== "object" || Array.isArray(result)) {
+		throw new SessionExecutionCwdError(INVALID_EXECUTION_CWD_ERROR);
+	}
+	if ("error" in result && result.error !== undefined) {
+		throw new SessionExecutionCwdError(
+			typeof result.error === "string" && result.error.length > 0 ? result.error : INVALID_EXECUTION_CWD_ERROR,
+		);
+	}
+	if (!("cwd" in result) || typeof result.cwd !== "string" || !isAbsolute(result.cwd) || result.cwd.includes("\0")) {
+		throw new SessionExecutionCwdError(INVALID_EXECUTION_CWD_ERROR);
+	}
+	return result.cwd;
+}
+
+/**
+ * Resolve the active working directory for a session, honoring `pi-change-working-dir`
+ * overrides on `eventBus` when available and falling back to `fallbackCwd`.
+ */
+export function resolveActiveSessionCwd(
+	sessionManager: SessionCwdSource,
+	fallbackCwd: string,
+	eventBus?: EventBus,
+): string {
+	const resolvedFallback = resolvePath(fallbackCwd);
+	if (!eventBus) {
+		return resolvedFallback;
+	}
+
+	const request: { sessionManager: SessionCwdSource; result?: unknown } = { sessionManager };
+	eventBus.emit("pi-change-working-dir:resolve-execution-cwd", request);
+	if (request.result === undefined) {
+		return resolvedFallback;
+	}
+	return parseExecutionCwdReply(request.result);
+}
+
+/**
+ * Resolve a session input path, skipping `pi-change-working-dir` lookup when `inputPath`
+ * is already absolute after tilde/`file://` normalization.
+ */
+export function resolveSessionInputPath(
+	inputPath: string,
+	sessionManager: SessionCwdSource,
+	fallbackCwd: string,
+	eventBus?: EventBus,
+): string {
+	const normalized = normalizePath(inputPath);
+	if (isAbsolute(normalized)) {
+		return resolvePath(normalized);
+	}
+	return resolvePath(normalized, resolveActiveSessionCwd(sessionManager, fallbackCwd, eventBus));
 }

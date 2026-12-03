@@ -4,6 +4,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "../../core/extensions/types.ts";
+import { parseExecutionCwdReply } from "../../core/session-cwd.ts";
 import type { SourceInfo } from "../../core/source-info.ts";
 import { formatExpandKeyHint, formatExpandMoreHint } from "../../core/tools/render-utils.ts";
 import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
@@ -98,23 +99,7 @@ export function createBackgroundCommandTool(
 					pi.events.emit("pi-change-working-dir:resolve-execution-cwd", request);
 					let baseCwd = ctx.cwd;
 					if (request.result !== undefined) {
-						const invalid =
-							"pi-change-working-dir returned an invalid execution directory. Update the extension and restart Pi.";
-						const result = request.result;
-						if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error(invalid);
-						if ("error" in result && result.error !== undefined) {
-							throw new Error(
-								typeof result.error === "string" && result.error.length > 0 ? result.error : invalid,
-							);
-						}
-						if (
-							!("cwd" in result) ||
-							typeof result.cwd !== "string" ||
-							!isAbsolute(result.cwd) ||
-							result.cwd.includes("\0")
-						)
-							throw new Error(invalid);
-						baseCwd = result.cwd;
+						baseCwd = parseExecutionCwdReply(request.result);
 					} else if (
 						pi.getAllTools().some((tool) => tool.name === "change_dir" && isDirectoryOwner(tool.sourceInfo)) ||
 						pi

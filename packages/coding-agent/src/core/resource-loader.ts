@@ -190,6 +190,7 @@ function omitReplacedExtensions(
 export interface ResourceLoader {
 	/** Complete persistence also requires honoring reload({ workingSession }) under saved settings. */
 	getWorkingSessionResources?(): Omit<WorkingSessionLaunch, "agentDir" | "trustProject" | "offline">;
+	getEventBus?(): EventBus;
 	getExtensions(): LoadExtensionsResult;
 	getSkills(): { skills: Skill[]; diagnostics: ResourceDiagnostic[] };
 	getPrompts(): { prompts: PromptTemplate[]; diagnostics: ResourceDiagnostic[] };
@@ -473,6 +474,10 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 	getExtensions(): LoadExtensionsResult {
 		return this.extensionsResult;
+	}
+
+	getEventBus(): EventBus {
+		return this.eventBus;
 	}
 
 	getWorkingSessionResources(): Omit<WorkingSessionLaunch, "agentDir" | "trustProject" | "offline"> {

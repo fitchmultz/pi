@@ -118,6 +118,8 @@ import {
 	getMissingSessionCwdOptions,
 	type MissingSessionCwdChoice,
 	MissingSessionCwdError,
+	resolveSessionInputPath,
+	SessionExecutionCwdError,
 } from "../../core/session-cwd.ts";
 import { parseExportCommandArgs } from "../../core/session-export.ts";
 import {
@@ -7707,7 +7709,22 @@ export class InteractiveMode {
 						return;
 					}
 					case "fork": {
-						const result = await this.switchToForkedSession(inputPath, error.issue.fallbackCwd);
+						let resolvedInputPath: string;
+						try {
+							resolvedInputPath = resolveSessionInputPath(
+								inputPath,
+								this.sessionManager,
+								this.runtimeHost.cwd,
+								this.runtimeHost.services.resourceLoader.getEventBus?.(),
+							);
+						} catch (forkError: unknown) {
+							if (forkError instanceof SessionExecutionCwdError) {
+								this.showError(`Failed to import session: ${forkError.message}`);
+								return;
+							}
+							throw forkError;
+						}
+						const result = await this.switchToForkedSession(resolvedInputPath, error.issue.fallbackCwd);
 						if (result.cancelled) this.showStatus("Import cancelled");
 						return;
 					}
@@ -7716,7 +7733,7 @@ export class InteractiveMode {
 						return;
 				}
 			}
-			if (error instanceof SessionImportFileNotFoundError) {
+			if (error instanceof SessionImportFileNotFoundError || error instanceof SessionExecutionCwdError) {
 				this.showError(`Failed to import session: ${error.message}`);
 				return;
 			}
