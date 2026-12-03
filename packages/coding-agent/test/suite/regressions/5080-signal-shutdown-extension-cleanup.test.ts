@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import chalk from "chalk";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { APP_NAME } from "../../../src/config.ts";
+import { APP_NAME, getAgentDir } from "../../../src/config.ts";
 import type { SessionManager } from "../../../src/core/session-manager.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 
@@ -49,6 +49,7 @@ function createSessionManager(options: { sessionFile?: string } = {}): SessionMa
 		getSessionId: () => "test-session",
 		getSessionDir: () => options.sessionFile && dirname(options.sessionFile),
 		getCustomSessionDir: () => undefined,
+		getAgentDir: () => getAgentDir(),
 	} as unknown as SessionManager;
 }
 
