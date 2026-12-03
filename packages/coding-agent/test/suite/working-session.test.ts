@@ -2446,211 +2446,201 @@ describe("Native working sessions", () => {
 		}
 	});
 
-	it.each(["modern-v1", "legacy-v1"] as const)(
-		"restores usesDefaultTools from current defaults plus session deltas across restart (%s)",
-		async (format) => {
-			const h = await createHarness();
-			harnesses.push(h);
-			const settingsPath = join(h.tempDir, "settings.json");
-			const makeTool = (
-				name: string,
-				options: { exposure?: "direct" | "deferred"; snippet?: string; guideline?: string } = {},
-			) => ({
-				name,
-				label: name,
-				description: `${name} helper tool`,
-				...(options.exposure ? { exposure: options.exposure } : {}),
-				...(options.snippet ? { promptSnippet: options.snippet } : {}),
-				...(options.guideline ? { promptGuidelines: [options.guideline] } : {}),
-				parameters: Type.Object({}),
-				execute: async () => ({ content: [{ type: "text" as const, text: name }], details: {} }),
-			});
-			const buildLoader = async (settingsManager: SettingsManager, includeNewDirect: boolean) => {
-				const loader = new DefaultResourceLoader({
-					cwd: h.tempDir,
-					agentDir: h.tempDir,
-					settingsManager,
-					extensionFactories: [
-						createToolSearchExtension(),
-						(pi) => {
-							pi.registerTool(makeTool("direct_to_deferred", { snippet: "Going deferred" }));
-							pi.registerTool(makeTool("deferred_to_direct", { snippet: "Becoming direct" }));
-							pi.registerTool(
-								makeTool("search_loaded_deferred", { exposure: "deferred", snippet: "Loaded via search" }),
-							);
-							pi.registerTool(makeTool("user_disabled_direct", { snippet: "Turned off by user" }));
-							if (includeNewDirect) {
-								pi.registerTool(
-									makeTool("newly_shipped_direct", {
-										exposure: "direct",
-										snippet: "Brand new direct tool",
-										guideline: "Use newly_shipped_direct when needed",
-									}),
-								);
-							}
-						},
-					],
-				});
-				await loader.reload();
-				return loader;
-			};
-
-			writeFileSync(
-				settingsPath,
-				JSON.stringify({
-					cacheWarming: "off",
-					defaultTools: ["+tool_search"],
-					toolExposure: {
-						direct_to_deferred: "direct",
-						deferred_to_direct: "deferred",
-						search_loaded_deferred: "deferred",
-					},
-				}),
-			);
-			const initialSettings = SettingsManager.create(h.tempDir, h.tempDir);
-			const initial = await createAgentSession({
+	it("restores usesDefaultTools from current defaults plus session deltas across restart", async () => {
+		const h = await createHarness();
+		harnesses.push(h);
+		const settingsPath = join(h.tempDir, "settings.json");
+		const makeTool = (
+			name: string,
+			options: { exposure?: "direct" | "deferred"; snippet?: string; guideline?: string } = {},
+		) => ({
+			name,
+			label: name,
+			description: `${name} helper tool`,
+			...(options.exposure ? { exposure: options.exposure } : {}),
+			...(options.snippet ? { promptSnippet: options.snippet } : {}),
+			...(options.guideline ? { promptGuidelines: [options.guideline] } : {}),
+			parameters: Type.Object({}),
+			execute: async () => ({ content: [{ type: "text" as const, text: name }], details: {} }),
+		});
+		const buildLoader = async (settingsManager: SettingsManager, includeNewDirect: boolean) => {
+			const loader = new DefaultResourceLoader({
 				cwd: h.tempDir,
 				agentDir: h.tempDir,
-				model: h.getModel(),
-				modelRuntime: h.session.modelRuntime,
-				settingsManager: initialSettings,
-				resourceLoader: await buildLoader(initialSettings, false),
-				sessionManager: SessionManager.inMemory(h.tempDir),
-			});
-			let saved: ReturnType<typeof parseWorkingSession>;
-			try {
-				// Turn 1 declares initial defaults, then turn 2 loads a deferred tool via tool_search
-				// and disables a built-in plus a direct extension tool.
-				h.setResponses([
-					fauxAssistantMessage("turn 1"),
-					fauxAssistantMessage(fauxToolCall("tool_search", { query: "search_loaded_deferred" }), {
-						stopReason: "toolUse",
-					}),
-					fauxAssistantMessage("loaded search_loaded_deferred"),
-				]);
-				await initial.session.prompt("turn 1");
-				await initial.session.prompt("find search_loaded_deferred");
-				initial.session.setActiveToolsByName(
-					initial.session
-						.getActiveToolNames()
-						.filter((name) => name !== "write" && name !== "user_disabled_direct"),
-				);
-				const hold = await initial.session.acquireWorkingSession();
-				try {
-					expect(hold.state.activatedTools).toEqual(["search_loaded_deferred"]);
-					expect(hold.state.deactivatedTools).toEqual(["write", "user_disabled_direct"]);
-					saved = parseWorkingSession(JSON.stringify(hold.state));
-				} finally {
-					await hold.release();
-				}
-			} finally {
-				initial.session.dispose();
-			}
-
-			if (format === "legacy-v1") {
-				delete saved.activatedTools;
-				delete saved.deactivatedTools;
-			}
-
-			// Simulate disk settings and extension updates before replacement worker startup.
-			writeFileSync(
-				settingsPath,
-				JSON.stringify({
-					cacheWarming: "off",
-					defaultTools: ["+tool_search"],
-					toolExposure: {
-						direct_to_deferred: "deferred",
-						deferred_to_direct: "direct",
-						search_loaded_deferred: "deferred",
-					},
-				}),
-			);
-			const restartedSettings = SettingsManager.create(h.tempDir, h.tempDir);
-			const refreshed = restartedSettings.refreshWorkingSessionSettings(saved.settingsLayers);
-			saved.settings = refreshed.settings;
-			saved.settingsLayers = refreshed.settingsLayers;
-			restartedSettings.restoreWorkingSession(saved.settings, saved.settingsLayers);
-
-			const restored = await createAgentSession({
-				workingSession: saved,
-				modelRuntime: h.session.modelRuntime,
-				settingsManager: restartedSettings,
-				resourceLoader: await buildLoader(restartedSettings, true),
-			});
-			try {
-				expect(restored.session.getActiveToolNames()).toEqual([
-					"read",
-					"bash",
-					"edit",
-					"tool_search",
-					"search_loaded_deferred",
-					"deferred_to_direct",
-					"newly_shipped_direct",
-				]);
-				expect(restored.session.systemPrompt).toContain("- newly_shipped_direct: Brand new direct tool");
-				expect(restored.session.systemPrompt).toContain("- Use newly_shipped_direct when needed");
-				expect(restored.session.systemPrompt).toContain("- deferred_to_direct: Becoming direct");
-				expect(restored.session.systemPrompt).not.toContain("- direct_to_deferred:");
-				expect(restored.session.systemPrompt).not.toContain("- user_disabled_direct:");
-
-				// Verify next model request declares the restored tools, newly shipped direct tool is
-				// recognized as active by tool_search, and newly deferred tool can be loaded via tool_search.
-				const declaredByTurn: string[][] = [];
-				h.setResponses([
-					(context) => {
-						declaredByTurn.push(getCurrentTools(context.messages).map(({ name }) => name));
-						return fauxAssistantMessage(
-							[
-								fauxToolCall("tool_search", { query: "newly_shipped_direct" }),
-								fauxToolCall("tool_search", { query: "direct_to_deferred" }),
-							],
-							{ stopReason: "toolUse" },
+				settingsManager,
+				extensionFactories: [
+					createToolSearchExtension(),
+					(pi) => {
+						pi.registerTool(makeTool("direct_to_deferred", { snippet: "Going deferred" }));
+						pi.registerTool(makeTool("deferred_to_direct", { snippet: "Becoming direct" }));
+						pi.registerTool(
+							makeTool("search_loaded_deferred", { exposure: "deferred", snippet: "Loaded via search" }),
 						);
+						pi.registerTool(makeTool("user_disabled_direct", { snippet: "Turned off by user" }));
+						if (includeNewDirect) {
+							pi.registerTool(
+								makeTool("newly_shipped_direct", {
+									exposure: "direct",
+									snippet: "Brand new direct tool",
+									guideline: "Use newly_shipped_direct when needed",
+								}),
+							);
+						}
 					},
-					(context) => {
-						declaredByTurn.push(getCurrentTools(context.messages).map(({ name }) => name));
-						return fauxAssistantMessage("done");
-					},
-				]);
-				await restored.session.prompt("check tools after restart");
-				expect(declaredByTurn[0]).toEqual([
-					"read",
-					"bash",
-					"edit",
-					"tool_search",
-					"search_loaded_deferred",
-					"deferred_to_direct",
-					"newly_shipped_direct",
-				]);
-				expect(declaredByTurn[1]).toContain("direct_to_deferred");
-				const searchResults = restored.session.messages
-					.filter(
-						(message): message is Extract<AgentMessage, { role: "toolResult" }> =>
-							message.role === "toolResult" && message.toolName === "tool_search",
-					)
-					.map((message) =>
-						message.content
-							.filter((part): part is { type: "text"; text: string } => part.type === "text")
-							.map((part) => part.text)
-							.join("\n"),
-					);
-				expect(searchResults.at(-2)).toContain("newly_shipped_direct is already active");
-				expect(searchResults.at(-1)).toContain("Loaded 1 tool");
-				expect(searchResults.at(-1)).toContain("direct_to_deferred");
+				],
+			});
+			await loader.reload();
+			return loader;
+		};
 
-				// A second restart preserves explicitly disabled tools and newly loaded deferred tool.
-				const secondHold = await restored.session.acquireWorkingSession();
-				try {
-					expect(secondHold.state.deactivatedTools).toEqual(["write", "user_disabled_direct"]);
-					expect(secondHold.state.activatedTools).toEqual(["search_loaded_deferred", "direct_to_deferred"]);
-				} finally {
-					await secondHold.release();
-				}
+		writeFileSync(
+			settingsPath,
+			JSON.stringify({
+				cacheWarming: "off",
+				defaultTools: ["+tool_search"],
+				toolExposure: {
+					direct_to_deferred: "direct",
+					deferred_to_direct: "deferred",
+					search_loaded_deferred: "deferred",
+				},
+			}),
+		);
+		const initialSettings = SettingsManager.create(h.tempDir, h.tempDir);
+		const initial = await createAgentSession({
+			cwd: h.tempDir,
+			agentDir: h.tempDir,
+			model: h.getModel(),
+			modelRuntime: h.session.modelRuntime,
+			settingsManager: initialSettings,
+			resourceLoader: await buildLoader(initialSettings, false),
+			sessionManager: SessionManager.inMemory(h.tempDir),
+		});
+		let saved: ReturnType<typeof parseWorkingSession>;
+		try {
+			// Turn 1 declares initial defaults, then turn 2 loads a deferred tool via tool_search
+			// and disables a built-in plus a direct extension tool.
+			h.setResponses([
+				fauxAssistantMessage("turn 1"),
+				fauxAssistantMessage(fauxToolCall("tool_search", { query: "search_loaded_deferred" }), {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage("loaded search_loaded_deferred"),
+			]);
+			await initial.session.prompt("turn 1");
+			await initial.session.prompt("find search_loaded_deferred");
+			initial.session.setActiveToolsByName(
+				initial.session.getActiveToolNames().filter((name) => name !== "write" && name !== "user_disabled_direct"),
+			);
+			const hold = await initial.session.acquireWorkingSession();
+			try {
+				expect(hold.state.activatedTools).toEqual(["search_loaded_deferred"]);
+				expect(hold.state.deactivatedTools).toEqual(["write", "user_disabled_direct"]);
+				saved = parseWorkingSession(JSON.stringify(hold.state));
 			} finally {
-				restored.session.dispose();
+				await hold.release();
 			}
-		},
-	);
+		} finally {
+			initial.session.dispose();
+		}
+
+		// Simulate disk settings and extension updates before replacement worker startup.
+		writeFileSync(
+			settingsPath,
+			JSON.stringify({
+				cacheWarming: "off",
+				defaultTools: ["+tool_search"],
+				toolExposure: {
+					direct_to_deferred: "deferred",
+					deferred_to_direct: "direct",
+					search_loaded_deferred: "deferred",
+				},
+			}),
+		);
+		const restartedSettings = SettingsManager.create(h.tempDir, h.tempDir);
+		const refreshed = restartedSettings.refreshWorkingSessionSettings(saved.settingsLayers);
+		saved.settings = refreshed.settings;
+		saved.settingsLayers = refreshed.settingsLayers;
+		restartedSettings.restoreWorkingSession(saved.settings, saved.settingsLayers);
+
+		const restored = await createAgentSession({
+			workingSession: saved,
+			modelRuntime: h.session.modelRuntime,
+			settingsManager: restartedSettings,
+			resourceLoader: await buildLoader(restartedSettings, true),
+		});
+		try {
+			expect(restored.session.getActiveToolNames()).toEqual([
+				"read",
+				"bash",
+				"edit",
+				"tool_search",
+				"search_loaded_deferred",
+				"deferred_to_direct",
+				"newly_shipped_direct",
+			]);
+			expect(restored.session.systemPrompt).toContain("- newly_shipped_direct: Brand new direct tool");
+			expect(restored.session.systemPrompt).toContain("- Use newly_shipped_direct when needed");
+			expect(restored.session.systemPrompt).toContain("- deferred_to_direct: Becoming direct");
+			expect(restored.session.systemPrompt).not.toContain("- direct_to_deferred:");
+			expect(restored.session.systemPrompt).not.toContain("- user_disabled_direct:");
+
+			// Verify next model request declares the restored tools, newly shipped direct tool is
+			// recognized as active by tool_search, and newly deferred tool can be loaded via tool_search.
+			const declaredByTurn: string[][] = [];
+			h.setResponses([
+				(context) => {
+					declaredByTurn.push(getCurrentTools(context.messages).map(({ name }) => name));
+					return fauxAssistantMessage(
+						[
+							fauxToolCall("tool_search", { query: "newly_shipped_direct" }),
+							fauxToolCall("tool_search", { query: "direct_to_deferred" }),
+						],
+						{ stopReason: "toolUse" },
+					);
+				},
+				(context) => {
+					declaredByTurn.push(getCurrentTools(context.messages).map(({ name }) => name));
+					return fauxAssistantMessage("done");
+				},
+			]);
+			await restored.session.prompt("check tools after restart");
+			expect(declaredByTurn[0]).toEqual([
+				"read",
+				"bash",
+				"edit",
+				"tool_search",
+				"search_loaded_deferred",
+				"deferred_to_direct",
+				"newly_shipped_direct",
+			]);
+			expect(declaredByTurn[1]).toContain("direct_to_deferred");
+			const searchResults = restored.session.messages
+				.filter(
+					(message): message is Extract<AgentMessage, { role: "toolResult" }> =>
+						message.role === "toolResult" && message.toolName === "tool_search",
+				)
+				.map((message) =>
+					message.content
+						.filter((part): part is { type: "text"; text: string } => part.type === "text")
+						.map((part) => part.text)
+						.join("\n"),
+				);
+			expect(searchResults.at(-2)).toContain("newly_shipped_direct is already active");
+			expect(searchResults.at(-1)).toContain("Loaded 1 tool");
+			expect(searchResults.at(-1)).toContain("direct_to_deferred");
+
+			// A second restart preserves explicitly disabled tools and newly loaded deferred tool.
+			const secondHold = await restored.session.acquireWorkingSession();
+			try {
+				expect(secondHold.state.deactivatedTools).toEqual(["write", "user_disabled_direct"]);
+				expect(secondHold.state.activatedTools).toEqual(["search_loaded_deferred", "direct_to_deferred"]);
+			} finally {
+				await secondHold.release();
+			}
+		} finally {
+			restored.session.dispose();
+		}
+	});
 
 	it("applies default tool deltas accurately before turn 1 and preserves exact order on unchanged restarts", async () => {
 		const h = await createHarness();

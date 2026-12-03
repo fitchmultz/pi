@@ -106,6 +106,7 @@
 
 ### Fixed
 
+- Fixed managed restarts (`pi restart`, `/restart`, `restartWhenStale`) and native working-session restores freezing default-tool sessions on their pre-restart `activeTools` snapshot when `defaultTools`, `defaultToolModifiers`, `toolExposure`, or direct extension tools changed on disk. Default-tool sessions now record session `activatedTools` and `deactivatedTools` deltas and recompute `(currentDefaults \ deactivatedTools) ∪ activatedTools ∪ pendingTools` on restore—keeping unchanged restarts byte-identical while admitting newly direct tools, dropping newly deferred tools, preserving explicit allowlists verbatim, and holding requests for expected unregistered MCP tools.
 - Fixed `/import` archive handling so imported archives fork cleanly into the active session directory, included `context_edit` images in compact session exports, and fixed `--max-size` budgets below 24 KiB.
 - Fixed `waitForChildProcess()` closing inherited stdout/stderr pipes before reading bytes queued during a parent event-loop stall when the post-exit idle timer expired in libuv's timers phase ahead of I/O polling.
 - Removed superseded retried assistant error rows from the interactive chat scrollback once a retry succeeds or exhausts (`auto_retry_start` / `auto_retry_end`) instead of leaving duplicate error lines in the transcript.

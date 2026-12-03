@@ -970,74 +970,36 @@ export class AgentSession {
 	 * preserving saved `activeTools` order for surviving tools and appending newly entering tools.
 	 */
 	private _resolveRestoredWorkingSessionTools(memory: ReturnType<typeof copyWorkingSessionMemory>): string[] {
-		if (!this._usesDefaultTools || this._allowedTools) {
+		if (
+			!this._usesDefaultTools ||
+			this._allowedTools ||
+			memory.activatedTools === undefined ||
+			memory.deactivatedTools === undefined ||
+			memory.defaultToolModifiers === undefined
+		) {
 			return [...memory.activeTools, ...memory.pendingTools];
 		}
 		const currentDefaults = this._getDefaultDeclaredToolNames();
-		if (
-			memory.activatedTools !== undefined &&
-			memory.deactivatedTools !== undefined &&
-			memory.defaultToolModifiers !== undefined
-		) {
-			const deactivated = new Set(memory.deactivatedTools);
-			const activeDefaults = currentDefaults.filter((name) => !deactivated.has(name));
-			const stillExpectedUnregisteredMcp = memory.activeTools.filter(
-				(name) =>
-					!this._toolRegistry.has(name) &&
-					isMcpToolName(name) &&
-					!deactivated.has(name) &&
-					this._isExpectedUnregisteredDefaultMcpTool(name),
-			);
-			const targetOrder = [
-				...new Set([
-					...activeDefaults,
-					...memory.activatedTools,
-					...memory.pendingTools,
-					...stillExpectedUnregisteredMcp,
-				]),
-			].filter((name) => this._isAllowedTool(name) && this.settingsManager.getToolExposure(name) !== "hidden");
-			const targetSet = new Set(targetOrder);
-			const preserved = memory.activeTools.filter((name) => targetSet.has(name));
-			return [...new Set([...preserved, ...targetOrder])];
-		}
-
-		// Legacy v1 working sessions lack saved delta fields; use branch system messages when present
-		// to admit newly default tools and drop newly deferred initial tools.
-		const { currentSystemMessages, mentioned } = this._getBranchToolTranscript();
-		if (currentSystemMessages.length === 0) {
-			return [...memory.activeTools, ...memory.pendingTools].filter(
-				(name) => this._isAllowedTool(name) && this.settingsManager.getToolExposure(name) !== "hidden",
-			);
-		}
-		const currentDefaultSet = new Set(currentDefaults);
-		const transcriptTools = new Set(getCurrentTools(currentSystemMessages).map((tool) => tool.name));
-		const addedMidSession = new Set(
-			currentSystemMessages.slice(1).flatMap((message) => (message.toolsAdded ?? []).map((tool) => tool.name)),
+		const deactivated = new Set(memory.deactivatedTools);
+		const activeDefaults = currentDefaults.filter((name) => !deactivated.has(name));
+		const stillExpectedUnregisteredMcp = memory.activeTools.filter(
+			(name) =>
+				!this._toolRegistry.has(name) &&
+				isMcpToolName(name) &&
+				!deactivated.has(name) &&
+				this._isExpectedUnregisteredDefaultMcpTool(name),
 		);
-		const keptActive = memory.activeTools.filter((name) => {
-			if (!this._isAllowedTool(name) || this.settingsManager.getToolExposure(name) === "hidden") return false;
-			if (currentDefaultSet.has(name)) return true;
-			if (!this._toolRegistry.has(name)) {
-				return (
-					addedMidSession.has(name) ||
-					!transcriptTools.has(name) ||
-					(isMcpToolName(name) && this._isExpectedUnregisteredDefaultMcpTool(name))
-				);
-			}
-			const exposure = this._getToolExposure(name);
-			if (
-				(exposure === "deferred" || exposure === "codemode") &&
-				transcriptTools.has(name) &&
-				!addedMidSession.has(name)
-			) {
-				return false;
-			}
-			return true;
-		});
-		const newDefaults = currentDefaults.filter((name) => !mentioned.has(name));
-		return [...new Set([...keptActive, ...newDefaults, ...memory.pendingTools])].filter(
-			(name) => this._isAllowedTool(name) && this.settingsManager.getToolExposure(name) !== "hidden",
-		);
+		const targetOrder = [
+			...new Set([
+				...activeDefaults,
+				...memory.activatedTools,
+				...memory.pendingTools,
+				...stillExpectedUnregisteredMcp,
+			]),
+		].filter((name) => this._isAllowedTool(name) && this.settingsManager.getToolExposure(name) !== "hidden");
+		const targetSet = new Set(targetOrder);
+		const preserved = memory.activeTools.filter((name) => targetSet.has(name));
+		return [...new Set([...preserved, ...targetOrder])];
 	}
 
 	/** Whether an unregistered saved MCP tool is still expected to declare by default on reconnect. */
