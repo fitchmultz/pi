@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
-import { visibleWidth } from "../src/utils.ts";
+import { sliceByColumn, stripTerminalSequences, visibleWidth } from "../src/utils.ts";
 
 describe("visibleWidth", () => {
 	it("measures styled ASCII without counting escape sequences", () => {
@@ -8,6 +8,21 @@ describe("visibleWidth", () => {
 		assert.strictEqual(visibleWidth("\x1b]8;;https://example.com\x07link\x1b]8;;\x07"), 4);
 		assert.strictEqual(visibleWidth("\x1b]133;A\x1b\\prompt"), 6);
 		assert.strictEqual(visibleWidth("\x1b_pi:c\x07cursor"), 6);
+	});
+
+	it("parses full ECMA-48 CSI final bytes without swallowing visible text", () => {
+		assert.strictEqual(visibleWidth("\x1b[?25lHello mom!"), 10);
+		assert.strictEqual(stripTerminalSequences("\x1b[?25lHello mom!\x1b[?25h"), "Hello mom!");
+		assert.strictEqual(sliceByColumn("\x1b[?25lHello mom!\x1b[?25h", 0, 5, true), "\x1b[?25lHello");
+		assert.strictEqual(visibleWidth("\x1b[2 qHello\x1b[0 q"), 5);
+		assert.strictEqual(visibleWidth("\x1b[200~pasted\x1b[201~"), 6);
+		assert.strictEqual(visibleWidth("\x1b[@insert"), 6);
+	});
+
+	it("does not swallow visible text after malformed CSI bytes", () => {
+		assert.strictEqual(stripTerminalSequences("\x1b[31\nHello"), "\x1b[31\nHello");
+		assert.strictEqual(visibleWidth("\x1b[31\x7fHello"), 8);
+		assert.strictEqual(stripTerminalSequences("\x1b[31\x1b[32mHello\x1b[0m"), "\x1b[31Hello");
 	});
 
 	it("counts tabs as three columns in styled text", () => {
