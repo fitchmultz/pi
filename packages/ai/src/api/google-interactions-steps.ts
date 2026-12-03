@@ -2,8 +2,8 @@ import type { Interactions } from "@google/genai";
 import type { AssistantMessage, ImageContent, Model, TextContent, ToolCall, TranscriptContext } from "../types.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
-import { parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
 	getCurrentTools,
@@ -237,7 +237,7 @@ type OpenBlock =
 interface OpenStep {
 	step: ModelStep;
 	blocks: OpenBlock[];
-	argumentsJson?: string;
+	arguments?: ToolCallArgumentsStream;
 }
 
 /** Accumulate one hop's indexed SSE steps and expose their portable blocks as they arrive. */
@@ -270,7 +270,11 @@ export class InteractionSteps {
 				break;
 			}
 			case "function_call": {
-				const block: ToolCall = { type: "toolCall", id: step.id, name: step.name, arguments: step.arguments ?? {} };
+				const initialArgs =
+					step.arguments && typeof step.arguments === "object" && !Array.isArray(step.arguments)
+						? step.arguments
+						: {};
+				const block: ToolCall = { type: "toolCall", id: step.id, name: step.name, arguments: initialArgs };
 				if ("signature" in step && typeof step.signature === "string") block.thoughtSignature = step.signature;
 				const contentIndex = this.output.content.push(block) - 1;
 				entry.blocks.push({ type: "toolCall", index: contentIndex, block });
@@ -317,8 +321,8 @@ export class InteractionSteps {
 				break;
 			case "arguments_delta":
 				if (step.type !== "function_call" || block?.type !== "toolCall" || !delta.arguments) break;
-				entry.argumentsJson = (entry.argumentsJson ?? "") + delta.arguments;
-				block.block.arguments = parseStreamingJson<ToolCall["arguments"]>(entry.argumentsJson);
+				entry.arguments ??= new ToolCallArgumentsStream();
+				block.block.arguments = entry.arguments.append(delta.arguments);
 				this.events.push({
 					type: "toolcall_delta",
 					contentIndex: block.index,
@@ -356,8 +360,8 @@ export class InteractionSteps {
 					this.events.push({ type: "thinking_end", contentIndex, content: block.thinking, partial: this.output });
 					break;
 				case "toolCall":
-					if (entry.step.type === "function_call" && entry.argumentsJson !== undefined) {
-						Object.assign(block, parseToolCallArguments(entry.argumentsJson));
+					if (entry.step.type === "function_call" && entry.arguments !== undefined) {
+						Object.assign(block, entry.arguments.finish());
 						entry.step.arguments = block.arguments;
 					}
 					this.events.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: this.output });

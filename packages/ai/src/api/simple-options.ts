@@ -88,6 +88,19 @@ export function buildBaseOptions(
 /** Tokens always left for the answer when a thinking budget shares the response ceiling. */
 export const MIN_ANSWER_TOKENS = 1024;
 
+/** Minimum `budget_tokens` accepted by Anthropic and Bedrock budget-based extended thinking. */
+export const MIN_THINKING_BUDGET_TOKENS = 1024;
+
+/**
+ * Fit a Claude `budget_tokens` value inside `maxTokens`.
+ * Anthropic and Bedrock require `budget_tokens >= 1024` and `budget_tokens < max_tokens`;
+ * returns `undefined` when `maxTokens <= 1024` so callers disable budget-based thinking.
+ */
+export function clampClaudeThinkingBudget(budgetTokens: number, maxTokens: number): number | undefined {
+	if (maxTokens <= MIN_THINKING_BUDGET_TOKENS) return undefined;
+	return Math.min(Math.max(MIN_THINKING_BUDGET_TOKENS, budgetTokens), maxTokens - 1);
+}
+
 export const DEFAULT_THINKING_BUDGETS: ThinkingBudgets = {
 	minimal: 1024,
 	low: 2048,

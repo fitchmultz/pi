@@ -318,6 +318,8 @@ describe("pi-messages", () => {
 				{ type: "start" },
 				{ type: "text_start", contentIndex: 0 },
 				{ type: "text_delta", contentIndex: 0, delta: "partial" },
+				{ type: "toolcall_start", contentIndex: 1, id: "call_1", toolName: "read" },
+				{ type: "toolcall_delta", contentIndex: 1, delta: '{"path":"src/index.ts"' },
 			],
 		});
 		const model = createModel(baseUrl);
@@ -326,6 +328,61 @@ describe("pi-messages", () => {
 
 		expect(message.stopReason).toBe("error");
 		expect(message.errorMessage).toContain("stream ended without a terminal event");
+		expect(message.content).toEqual([
+			{ type: "text", text: "partial" },
+			{ type: "toolCall", id: "call_1", name: "read", arguments: { path: "src/index.ts" } },
+		]);
+	});
+
+	// PIF-315: model.headers must be merged with options.headers taking precedence, and abort preserves partial output.
+	it("merges model.headers with options.headers precedence and preserves partial output on mid-stream abort", async () => {
+		const partialUsage = {
+			input: 12,
+			output: 0,
+			cacheRead: 4,
+			cacheWrite: 0,
+			totalTokens: 16,
+			cost: { input: 0.12, output: 0, cacheRead: 0.004, cacheWrite: 0, total: 0.124 },
+		};
+		const { baseUrl, requests } = await startServer({
+			events: [
+				{ type: "start", usage: partialUsage },
+				{ type: "text_start", contentIndex: 0 },
+				{ type: "text_delta", contentIndex: 0, delta: "kept text" },
+				{ type: "done", reason: "stop", usage },
+			],
+		});
+		const model: Model<"pi-messages"> = {
+			...createModel(baseUrl),
+			headers: {
+				Authorization: "Bearer model-token",
+				"X-Model-Only": "from-model",
+				"X-Override": "from-model",
+				"X-Remove": "remove-me",
+			},
+		};
+		const controller = new AbortController();
+		const message = await stream(model, normalizeContext(context), {
+			signal: controller.signal,
+			headers: {
+				"x-override": "from-options",
+				"x-remove": null,
+			},
+			onProviderStreamEvent: (event) => {
+				if ((event as { type?: string }).type === "done") {
+					controller.abort();
+				}
+			},
+		}).result();
+
+		expect(requests).toHaveLength(1);
+		expect(requests[0]!.headers.authorization).toBe("Bearer model-token");
+		expect(requests[0]!.headers["x-model-only"]).toBe("from-model");
+		expect(requests[0]!.headers["x-override"]).toBe("from-options");
+		expect(requests[0]!.headers["x-remove"]).toBeUndefined();
+		expect(message.stopReason).toBe("aborted");
+		expect(message.content).toEqual([{ type: "text", text: "kept text" }]);
+		expect(message.usage).toEqual(partialUsage);
 	});
 });
 

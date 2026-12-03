@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { type BedrockOptions, stream as streamBedrock } from "../src/api/bedrock-converse-stream.ts";
+import {
+	type BedrockOptions,
+	stream as streamBedrock,
+	streamSimple as streamSimpleBedrock,
+} from "../src/api/bedrock-converse-stream.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 import { getSupportedThinkingLevels } from "../src/models.ts";
-import type { Context, Model } from "../src/types.ts";
+import type { Context, Model, SimpleStreamOptions } from "../src/types.ts";
 import { hasBedrockCredentials } from "./bedrock-utils.ts";
 
 interface BedrockThinkingPayload {
+	inferenceConfig?: { maxTokens?: number };
 	additionalModelRequestFields?: {
 		thinking?: {
 			type: string;
@@ -197,6 +202,56 @@ describe("Bedrock thinking payload", () => {
 		expect(payload.additionalModelRequestFields?.thinking).toEqual({ type: "adaptive" });
 		expect(payload.additionalModelRequestFields?.output_config).toEqual({ effort: "high" });
 		expect(payload.additionalModelRequestFields?.anthropic_beta).toBeUndefined();
+	});
+
+	// PIF-315: Bedrock Claude budget thinking requires budget_tokens >= 1024 and budget_tokens < maxTokens.
+	it("disables non-adaptive Claude thinking when maxTokens <= 1024 and clamps budget_tokens into [1024, maxTokens - 1]", async () => {
+		const sonnet45 = getModel("amazon-bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v1:0");
+		const captureSimple = async (
+			model: Model<"bedrock-converse-stream">,
+			options?: SimpleStreamOptions,
+		): Promise<BedrockThinkingPayload> => {
+			let captured: BedrockThinkingPayload | undefined;
+			const s = streamSimpleBedrock(model, normalizeContext(makeContext()), {
+				...options,
+				onPayload: (payload) => {
+					captured = payload as BedrockThinkingPayload;
+					throw new PayloadCaptured();
+				},
+			});
+			for await (const event of s) {
+				if (event.type === "error") break;
+			}
+			return captured!;
+		};
+
+		const simpleLow = await captureSimple({ ...sonnet45, maxTokens: 1024 }, { reasoning: "high" });
+		expect(simpleLow.inferenceConfig?.maxTokens).toBe(1024);
+		expect(simpleLow.additionalModelRequestFields).toBeUndefined();
+
+		const simpleMid = await captureSimple({ ...sonnet45, maxTokens: 1500 }, { reasoning: "high" });
+		expect(simpleMid.inferenceConfig?.maxTokens).toBe(1500);
+		expect(simpleMid.additionalModelRequestFields?.thinking).toEqual({
+			type: "enabled",
+			budget_tokens: 1024,
+			display: "summarized",
+		});
+
+		const directLow = await capturePayload(sonnet45, { maxTokens: 500, reasoning: "high" });
+		expect(directLow.additionalModelRequestFields).toBeUndefined();
+
+		const directMid = await capturePayload(sonnet45, { maxTokens: 1500, reasoning: "high" });
+		expect(directMid.additionalModelRequestFields?.thinking).toEqual({
+			type: "enabled",
+			budget_tokens: 1499,
+			display: "summarized",
+		});
+
+		const adaptiveLow = await captureSimple(
+			{ ...getModel("amazon-bedrock", "global.anthropic.claude-opus-4-6-v1"), maxTokens: 500 },
+			{ reasoning: "high" },
+		);
+		expect(adaptiveLow.additionalModelRequestFields?.thinking).toEqual({ type: "adaptive", display: "summarized" });
 	});
 });
 

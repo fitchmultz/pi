@@ -1024,6 +1024,49 @@ describe("Google Interactions response stream", () => {
 		]);
 	});
 
+	// PIF-315: InteractionSteps must use ToolCallArgumentsStream so non-object deltas never expose null/array/primitive arguments.
+	it("keeps partial toolCall.arguments as a plain object when arguments_delta streams null or non-object JSON", async () => {
+		const { fetch } = stub(
+			sse(
+				{ event_type: "interaction.created", interaction: { id: "null-args", status: "in_progress" } },
+				begin(0, { type: "function_call", name: "lookup", id: "call-null", arguments: {} }),
+				delta(0, { type: "arguments_delta", arguments: "nu" }),
+				delta(0, { type: "arguments_delta", arguments: "ll" }),
+				end(0),
+				begin(1, { type: "function_call", name: "lookup", id: "call-arr", arguments: {} }),
+				delta(1, { type: "arguments_delta", arguments: "[1,2]" }),
+				end(1),
+				completed("null-args", "requires_action"),
+			),
+		);
+		const events = send(fetch, [initial], { store: false });
+		const observedDeltaArgs: unknown[] = [];
+		for await (const event of events) {
+			if (event.type === "toolcall_delta") {
+				const block = event.partial.content[event.contentIndex];
+				if (block?.type === "toolCall") observedDeltaArgs.push(block.arguments);
+			}
+		}
+		const result = await events.result();
+		expect(observedDeltaArgs).toEqual([{}, {}, {}]);
+		expect(result.content).toEqual([
+			{
+				type: "toolCall",
+				name: "lookup",
+				id: "call-null",
+				arguments: {},
+				argumentsError: expect.stringContaining("Tool arguments must be a JSON object"),
+			},
+			{
+				type: "toolCall",
+				name: "lookup",
+				id: "call-arr",
+				arguments: {},
+				argumentsError: expect.stringContaining("Tool arguments must be a JSON object"),
+			},
+		]);
+	});
+
 	it.each([true, false])(
 		"retries a rate-limited continuation with store=%s and prices each hop without inflating context",
 		async (store) => {

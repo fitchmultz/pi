@@ -35,6 +35,7 @@ import { bedrockConverseStreamApi } from "./api/bedrock-converse-stream.lazy.ts"
 import { googleGenerativeAIApi } from "./api/google-generative-ai.lazy.ts";
 import { googleInteractionsApi } from "./api/google-interactions.lazy.ts";
 import { googleVertexApi } from "./api/google-vertex.lazy.ts";
+import { lazyStream } from "./api/lazy.ts";
 import { mistralConversationsApi } from "./api/mistral-conversations.lazy.ts";
 import { openAICodexResponsesApi } from "./api/openai-codex-responses.lazy.ts";
 import { openAICompletionsApi } from "./api/openai-completions.lazy.ts";
@@ -221,7 +222,13 @@ const compatModels = builtinModels();
 const AMBIENT_AUTH_MARKER = "<authenticated>";
 
 function hasExplicitApiKey(apiKey: string | undefined): apiKey is string {
-	return typeof apiKey === "string" && apiKey.trim().length > 0;
+	return typeof apiKey === "string" && apiKey.trim().length > 0 && apiKey !== AMBIENT_AUTH_MARKER;
+}
+
+function stripAmbientApiKey<TOptions extends StreamOptions>(options: TOptions | undefined): TOptions | undefined {
+	if (options?.apiKey !== AMBIENT_AUTH_MARKER) return options;
+	const { apiKey: _apiKey, ...rest } = options;
+	return rest as TOptions;
 }
 
 function withEnvApiKey<TOptions extends StreamOptions>(
@@ -229,9 +236,10 @@ function withEnvApiKey<TOptions extends StreamOptions>(
 	options: TOptions | undefined,
 ): TOptions | undefined {
 	if (hasExplicitApiKey(options?.apiKey)) return options;
-	const apiKey = getEnvApiKey(model.provider, options?.env);
-	if (!apiKey || apiKey === AMBIENT_AUTH_MARKER) return options;
-	return { ...options, apiKey } as TOptions;
+	const cleaned = stripAmbientApiKey(options);
+	const apiKey = getEnvApiKey(model.provider, cleaned?.env);
+	if (!apiKey || apiKey === AMBIENT_AUTH_MARKER) return cleaned;
+	return { ...cleaned, apiKey } as TOptions;
 }
 
 function hasResolvedCloudflareAuth(options: StreamOptions | undefined): boolean {
@@ -260,10 +268,36 @@ export function stream<TApi extends Api>(
 	const transcript = normalizeContext(context);
 	const builtinProvider = getBuiltinProviderForModel(model);
 	if (builtinProvider) {
-		if (model.provider.startsWith("cloudflare-") && !hasResolvedCloudflareAuth(options)) {
-			return compatModels.stream(model, transcript, options as ModelsApiStreamOptions<TApi> | undefined);
+		const cleanedOptions = stripAmbientApiKey(options);
+		if (model.provider.startsWith("cloudflare-") && !hasResolvedCloudflareAuth(cleanedOptions)) {
+			return compatModels.stream(model, transcript, cleanedOptions as ModelsApiStreamOptions<TApi> | undefined);
 		}
-		return builtinProvider.stream(model, transcript, withEnvApiKey(model, options) as ApiStreamOptions<TApi>);
+		if (!hasExplicitApiKey(cleanedOptions?.apiKey)) {
+			return lazyStream(
+				model,
+				async () => {
+					const auth = await compatModels.getAuth(model, {
+						env: cleanedOptions?.env,
+						signal: cleanedOptions?.signal,
+					});
+					if (auth) {
+						return compatModels.stream(
+							model,
+							transcript,
+							cleanedOptions as ModelsApiStreamOptions<TApi> | undefined,
+						);
+					}
+					return builtinProvider.stream(
+						model,
+						transcript,
+						withEnvApiKey(model, cleanedOptions) as ApiStreamOptions<TApi>,
+					);
+				},
+				undefined,
+				cleanedOptions?.signal,
+			);
+		}
+		return builtinProvider.stream(model, transcript, cleanedOptions as ApiStreamOptions<TApi>);
 	}
 	const provider = resolveApiProvider(model.api);
 	return provider.stream(model, transcript, withEnvApiKey(model, options) as StreamOptions);
@@ -286,10 +320,28 @@ export function streamSimple<TApi extends Api>(
 	const transcript = normalizeContext(context);
 	const builtinProvider = getBuiltinProviderForModel(model);
 	if (builtinProvider) {
-		if (model.provider.startsWith("cloudflare-") && !hasResolvedCloudflareAuth(options)) {
-			return compatModels.streamSimple(model, transcript, options);
+		const cleanedOptions = stripAmbientApiKey(options);
+		if (model.provider.startsWith("cloudflare-") && !hasResolvedCloudflareAuth(cleanedOptions)) {
+			return compatModels.streamSimple(model, transcript, cleanedOptions);
 		}
-		return builtinProvider.streamSimple(model, transcript, withEnvApiKey(model, options));
+		if (!hasExplicitApiKey(cleanedOptions?.apiKey)) {
+			return lazyStream(
+				model,
+				async () => {
+					const auth = await compatModels.getAuth(model, {
+						env: cleanedOptions?.env,
+						signal: cleanedOptions?.signal,
+					});
+					if (auth) {
+						return compatModels.streamSimple(model, transcript, cleanedOptions);
+					}
+					return builtinProvider.streamSimple(model, transcript, withEnvApiKey(model, cleanedOptions));
+				},
+				undefined,
+				cleanedOptions?.signal,
+			);
+		}
+		return builtinProvider.streamSimple(model, transcript, cleanedOptions);
 	}
 	const provider = resolveApiProvider(model.api);
 	return provider.streamSimple(model, transcript, withEnvApiKey(model, options));

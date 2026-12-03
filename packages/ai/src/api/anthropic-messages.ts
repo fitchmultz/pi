@@ -75,7 +75,14 @@ import {
 } from "../utils/transcript.ts";
 import type { UnsupportedStrictSchemaKeywordCheck } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
-import { adjustMaxTokensForThinking, buildBaseOptions, clampMaxTokensToContext } from "./simple-options.ts";
+import {
+	adjustMaxTokensForThinking,
+	buildBaseOptions,
+	clampClaudeThinkingBudget,
+	clampMaxTokensToContext,
+	clampThinkingBudgetToAnswerRoom,
+	MIN_THINKING_BUDGET_TOKENS,
+} from "./simple-options.ts";
 import {
 	hasExceededStrictToolLimits,
 	isStrictToolLimitErrorMessage,
@@ -1265,12 +1272,23 @@ export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOpti
 	);
 
 	const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens);
+	const thinkingBudgetTokens = clampClaudeThinkingBudget(
+		clampThinkingBudgetToAnswerRoom(adjusted.thinkingBudget, maxTokens),
+		maxTokens,
+	);
+	if (thinkingBudgetTokens === undefined) {
+		return stream(model, context, {
+			...base,
+			maxTokens: Math.min(base.maxTokens ?? maxTokens, maxTokens),
+			thinkingEnabled: false,
+		} satisfies AnthropicOptions);
+	}
 
 	return stream(model, context, {
 		...base,
 		maxTokens,
 		thinkingEnabled: true,
-		thinkingBudgetTokens: Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024)),
+		thinkingBudgetTokens,
 	} satisfies AnthropicOptions);
 };
 
@@ -1395,6 +1413,8 @@ function createClient(
 
 interface BetaFeatureFlags {
 	isOAuthToken: boolean;
+	/** Extended thinking is effectively active for this request. */
+	thinkingEnabled: boolean;
 	/** Tool changes are sent as native `tool_addition` / `tool_removal` blocks. */
 	nativeToolChanges: boolean;
 	/** The session uses message threads. */
@@ -1407,7 +1427,7 @@ function getBetaFeatures(
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
 	options: AnthropicOptions | undefined,
-	{ isOAuthToken, nativeToolChanges, messageThreads, summary }: BetaFeatureFlags,
+	{ isOAuthToken, thinkingEnabled, nativeToolChanges, messageThreads, summary }: BetaFeatureFlags,
 ): NonNullable<MessageCreateParamsStreaming["betas"]> {
 	let configuredFeatures: string | null | undefined;
 	for (const headers of [model.headers, options?.headers]) {
@@ -1432,8 +1452,8 @@ function getBetaFeatures(
 	if (shouldUseFineGrainedToolStreamingBeta(model, context)) features.push(FINE_GRAINED_TOOL_STREAMING_BETA);
 	if (
 		model.reasoning &&
-		options?.thinkingEnabled === true &&
-		(options.interleavedThinking ?? true) &&
+		thinkingEnabled &&
+		(options?.interleavedThinking ?? true) &&
 		model.compat?.forceAdaptiveThinking !== true
 	) {
 		features.push(INTERLEAVED_THINKING_BETA);
@@ -1495,8 +1515,21 @@ function buildParams(
 		requestToolList,
 		compat.supportsCacheControlOnTools ? cacheControl : undefined,
 	);
+	const maxTokens = options?.maxTokens ?? model.maxTokens;
+	const usesAdaptiveThinking =
+		model.compat?.forceAdaptiveThinking === true || model.compat?.supportsMidConvoEffort === true;
+	const budgetThinkingTokens =
+		model.reasoning && options?.thinkingEnabled && !usesAdaptiveThinking
+			? clampClaudeThinkingBudget(options.thinkingBudgetTokens ?? MIN_THINKING_BUDGET_TOKENS, maxTokens)
+			: undefined;
+	const effectiveThinkingEnabled = Boolean(
+		model.reasoning && options?.thinkingEnabled && (usesAdaptiveThinking || budgetThinkingTokens !== undefined),
+	);
 	const thinkingDisabled =
-		model.reasoning && options?.thinkingEnabled === false && model.thinkingLevelMap?.off !== null;
+		model.reasoning &&
+		(options?.thinkingEnabled === false ||
+			(options?.thinkingEnabled === true && !usesAdaptiveThinking && budgetThinkingTokens === undefined)) &&
+		model.thinkingLevelMap?.off !== null;
 	// Effort cannot change between messages while thinking is disabled, so "off" sends no effort markers.
 	const effortMessages = model.compat?.supportsMidConvoEffort === true && !thinkingDisabled;
 	// The tool changes of system messages before the first kept message restate what the summarized
@@ -1530,6 +1563,7 @@ function buildParams(
 	const summaryRequest = options?.providerSummary;
 	const betaFeatures = getBetaFeatures(model, context, options, {
 		isOAuthToken,
+		thinkingEnabled: effectiveThinkingEnabled,
 		nativeToolChanges,
 		messageThreads: flags.messageThreads,
 		summary: flags.summaryBlock !== undefined || summaryRequest !== undefined,
@@ -1545,7 +1579,7 @@ function buildParams(
 			? // Opaque: the block is the JSON Anthropic returned, sent back as it is.
 				[{ role: "assistant", content: [flags.summaryBlock as unknown as ContentBlockParam] }, ...messages]
 			: messages,
-		max_tokens: options?.maxTokens ?? model.maxTokens,
+		max_tokens: maxTokens,
 		stream: true,
 		...(betaFeatures.length > 0 ? { betas: betaFeatures } : {}),
 		...(summaryRequest
@@ -1592,7 +1626,7 @@ function buildParams(
 	// Temperature is incompatible with extended thinking and unsupported on Claude Opus 4.7+.
 	if (
 		options?.temperature !== undefined &&
-		!options?.thinkingEnabled &&
+		!effectiveThinkingEnabled &&
 		model.compat?.supportsMidConvoEffort !== true &&
 		compat.supportsTemperature
 	) {
@@ -1625,21 +1659,21 @@ function buildParams(
 		// prompt, so it stays fixed. It is "low" because organizations can cap effort and reject
 		// requests containing any level above the cap.
 		params.output_config = { effort: "low" };
-	} else if (model.reasoning && options?.thinkingEnabled) {
+	} else if (effectiveThinkingEnabled) {
 		// Default to "summarized" so Opus 4.7 and Mythos Preview behave like
 		// older Claude 4 models (whose API default is also "summarized").
-		const display: AnthropicThinkingDisplay = options.thinkingDisplay ?? "summarized";
+		const display: AnthropicThinkingDisplay = options?.thinkingDisplay ?? "summarized";
 		if (model.compat?.forceAdaptiveThinking === true) {
 			// Adaptive thinking: Claude decides when and how much to think.
 			params.thinking = { type: "adaptive", display };
-			if (options.effort) {
+			if (options?.effort) {
 				params.output_config = { effort: options.effort };
 			}
-		} else {
+		} else if (budgetThinkingTokens !== undefined) {
 			// Budget-based thinking for older models
 			params.thinking = {
 				type: "enabled",
-				budget_tokens: options.thinkingBudgetTokens || 1024,
+				budget_tokens: budgetThinkingTokens,
 				display,
 			};
 		}
