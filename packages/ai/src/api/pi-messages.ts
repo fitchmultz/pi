@@ -313,6 +313,7 @@ async function* readPiMessagesEvents(
 ): AsyncGenerator<PiMessagesEvent> {
 	const reader = stream.getReader();
 	const sse = new SseDecoder();
+	// Custom options.fetch implementations may return a ReadableStream body not wired to init.signal.
 	const onAbort = () => {
 		void reader.cancel().catch(() => {});
 	};
@@ -320,9 +321,9 @@ async function* readPiMessagesEvents(
 
 	try {
 		while (true) {
-			if (signal?.aborted) throw signal.reason ?? new Error("Request was aborted");
+			signal?.throwIfAborted();
 			const { done, value } = await reader.read();
-			if (signal?.aborted) throw signal.reason ?? new Error("Request was aborted");
+			signal?.throwIfAborted();
 			const events = done ? sse.end() : sse.push(value);
 
 			for (const { data } of events) {
@@ -432,9 +433,7 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 
 			for await (const piEvent of readPiMessagesEvents(response.body, options?.signal)) {
 				await options?.onProviderStreamEvent?.(piEvent, model);
-				if (options?.signal?.aborted) {
-					throw options.signal.reason ?? new Error("Request was aborted");
-				}
+				options?.signal?.throwIfAborted();
 				const event = convertEvent(piEvent);
 				eventStream.push(event);
 				if (event.type === "done" || event.type === "error") {
