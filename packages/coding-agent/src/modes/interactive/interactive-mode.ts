@@ -103,7 +103,7 @@ import {
 	configureHttpDispatcher,
 	formatHttpIdleTimeoutMs,
 } from "../../core/http-dispatcher.ts";
-import { materializeJournalEntry } from "../../core/journal-images.ts";
+import { materializeJournalEntries } from "../../core/journal-images.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
 import { createCompactionSummaryMessage, createCustomMessage } from "../../core/messages.ts";
 import {
@@ -454,14 +454,12 @@ function projectSessionEntriesToRenderItems(
 	messageMeta: Map<AgentMessage, { id: string; timestamp: string }>;
 } {
 	const messageMeta = new Map<AgentMessage, { id: string; timestamp: string }>();
-	const items = entries.flatMap((entry): RenderSessionItem[] => {
-		if (omittedEntryIds.has(entry.id)) {
-			return [];
-		}
+	const visible = omittedEntryIds.size > 0 ? entries.filter((entry) => !omittedEntryIds.has(entry.id)) : entries;
+	const items = materializeJournalEntries(visible).flatMap((entry): RenderSessionItem[] => {
 		if (entry.type === "custom" || (entry.type === "usage" && entry.kind === "cache_warm")) {
 			return [entry];
 		}
-		const messages = sessionEntryToContextMessages(materializeJournalEntry(entry));
+		const messages = sessionEntryToContextMessages(entry);
 		for (const msg of messages) {
 			messageMeta.set(msg, { id: entry.id, timestamp: entry.timestamp });
 		}

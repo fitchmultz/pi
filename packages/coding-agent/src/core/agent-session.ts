@@ -184,6 +184,7 @@ import {
 	type VirtualModelStateData,
 } from "./virtual-models.ts";
 import {
+	attestWorkingSessionJournal,
 	copyWorkingSession,
 	copyWorkingSessionMemory,
 	type WorkingSession,
@@ -530,6 +531,7 @@ export class AgentSession {
 	/** An acquisition waiting for an eligible boundary; once granted, the gate's reservation owns it. */
 	private _workingSessionRequest?: {
 		boundary: WorkingSessionBoundary;
+		entries: "inline" | "journal";
 		resolve: (hold: WorkingSessionHold) => void;
 		reject: (error: unknown) => void;
 		onInvalidate?: (reason: string) => void;
@@ -762,6 +764,7 @@ export class AgentSession {
 	async acquireWorkingSession(
 		options: {
 			boundary?: WorkingSessionBoundary;
+			entries?: "inline" | "journal";
 			signal?: AbortSignal;
 			onInvalidate?: (reason: string) => void;
 		} = {},
@@ -791,6 +794,7 @@ export class AgentSession {
 			options.signal?.addEventListener("abort", abort, { once: true });
 			this._workingSessionRequest = {
 				boundary: options.boundary ?? "settled",
+				entries: options.entries ?? "inline",
 				resolve: (hold) => {
 					hold.signal.addEventListener("abort", () => options.signal?.removeEventListener("abort", abort), {
 						once: true,
@@ -863,6 +867,14 @@ export class AgentSession {
 			const activeTools = this.getActiveToolNames();
 			const defaultToolDeltas =
 				this._usesDefaultTools && !this._allowedTools ? this._computeDefaultToolDeltas(activeTools) : undefined;
+			const journal =
+				request.entries === "journal" && this.sessionManager.isPersisted() && this.sessionFile
+					? attestWorkingSessionJournal(
+							this.sessionFile,
+							header,
+							this.sessionManager.getEntries({ images: "defer" }),
+						)
+					: undefined;
 			const state = copyWorkingSession({
 				version: 1,
 				createdAt: new Date().toISOString(),
@@ -874,7 +886,8 @@ export class AgentSession {
 					? this.sessionManager.usesDefaultSessionDir()
 					: undefined,
 				header,
-				entries: this.sessionManager.getEntries(),
+				entries: journal ? [] : this.sessionManager.getEntries(),
+				journal,
 				leafId: this.sessionManager.getLeafId(),
 				model: this.model ? { provider: this.model.provider, id: this.model.id } : undefined,
 				thinkingLevel: this.thinkingLevel,

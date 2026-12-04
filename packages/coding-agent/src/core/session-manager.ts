@@ -30,6 +30,7 @@ import {
 	readSync,
 	type Stats,
 	statSync,
+	unlinkSync,
 	writeFileSync,
 } from "fs";
 import { type FileHandle, open, readdir, readFile, stat } from "fs/promises";
@@ -38,7 +39,13 @@ import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { normalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
-import { deferJournalImages, materializeJournalEntry, visitJournalLines } from "./journal-images.ts";
+import {
+	deferJournalImages,
+	materializeJournalEntries,
+	materializeJournalEntry,
+	parseDeferredJournalLine,
+	visitJournalLines,
+} from "./journal-images.ts";
 import {
 	type BashExecutionMessage,
 	type CustomMessage,
@@ -1141,15 +1148,20 @@ function readJournalEntries(filePath: string, images?: "defer"): FileEntry[] {
 
 	const entries: FileEntry[] = [];
 	visitJournalLines(resolvedFilePath, (bytes, offset, journal) => {
-		const entry = parseSessionEntryLine(bytes.toString("utf8"));
-		if (!entry) return;
 		const header = entries[0];
 		// Migrations operate on complete records before atomically publishing the upgraded journal.
-		entries.push(
-			images && header?.type === "session" && header.version === CURRENT_SESSION_VERSION && entry.type !== "session"
-				? deferJournalImages(entry, bytes, offset, journal)
-				: entry,
-		);
+		if (images && header?.type === "session" && header.version === CURRENT_SESSION_VERSION) {
+			try {
+				const deferred = parseDeferredJournalLine(bytes, offset, journal, (slice) => slice.toString("utf8"));
+				if (deferred && typeof deferred === "object") entries.push(deferred);
+			} catch (error) {
+				// Skip malformed JSON lines; propagate non-parse errors rather than dropping valid records.
+				if (!(error instanceof SyntaxError)) throw error;
+			}
+			return;
+		}
+		const entry = parseSessionEntryLine(bytes.toString("utf8"));
+		if (entry) entries.push(entry);
 	});
 
 	// Reading the records does not repair a missing final newline.
@@ -2235,6 +2247,7 @@ export class SessionManager {
 	private latestSessionInfo: SessionInfoEntry | undefined;
 	private leafId: string | null = null;
 	private activeBranch: ActiveBranch | undefined;
+	private expectedJournalIdentity: { dev: bigint; ino: bigint; size: bigint } | undefined;
 
 	/**
 	 * @param customSessionDir Custom session directory, or undefined for the cwd's default directory.
@@ -2384,24 +2397,30 @@ export class SessionManager {
 		if (!this.persist || !this.sessionFile) return;
 		mkdirSync(dirname(this.sessionFile), { recursive: true });
 		// Replacing our own journal invalidates offsets into its old inode.
-		const entries: FileEntry[] = [];
+		let entries: FileEntry[] = [];
 		const path = this.sessionFile;
 		atomicWriteFileSync(path, (fd) => {
-			const { dev, ino } = fstatSync(fd, { bigint: true });
-			const journal = { path, dev, ino };
-			let offset = 0;
-			for (const stored of this.fileEntries) {
-				const entry = stored.type === "session" ? stored : materializeJournalEntry(stored);
-				const bytes = Buffer.from(`${JSON.stringify(entry)}\n`);
-				writeFileSync(fd, bytes);
-				entries.push(entry.type === "session" ? entry : deferJournalImages(entry, bytes, offset, journal));
-				offset += bytes.length;
-			}
+			entries = this._writeEntriesToFd(fd, path, true);
 		});
 		const leaf = this.leafId;
 		this.fileEntries = entries;
 		this._buildIndex();
 		this.leafId = leaf;
+	}
+
+	private _writeEntriesToFd(fd: number, path: string, materialize: boolean): FileEntry[] {
+		const { dev, ino } = fstatSync(fd, { bigint: true });
+		const journal = { path, dev, ino };
+		const entries: FileEntry[] = [];
+		let offset = 0;
+		for (const stored of this.fileEntries) {
+			const entry = materialize && stored.type !== "session" ? materializeJournalEntry(stored) : stored;
+			const bytes = Buffer.from(`${JSON.stringify(entry)}\n`);
+			writeFileSync(fd, bytes);
+			entries.push(entry.type === "session" ? entry : deferJournalImages(entry, bytes, offset, journal));
+			offset += bytes.length;
+		}
+		return entries;
 	}
 
 	isPersisted(): boolean {
@@ -2476,20 +2495,12 @@ export class SessionManager {
 			if (!this._hasConversation()) return;
 			mkdirSync(dirname(this.sessionFile), { recursive: true });
 			const path = this.sessionFile;
-			const entries: FileEntry[] = [];
+			let entries: FileEntry[];
 			const fd = openSync(path, "wx");
 			// Creating the file made it this session's journal: a failed write below is repaired, not created again.
 			this.journal = { status: "owned", writtenEntryCount: 0 };
 			try {
-				const { dev, ino } = fstatSync(fd, { bigint: true });
-				const journal = { path, dev, ino };
-				let offset = 0;
-				for (const e of this.fileEntries) {
-					const bytes = Buffer.from(`${JSON.stringify(e)}\n`);
-					writeFileSync(fd, bytes);
-					entries.push(e.type === "session" ? e : deferJournalImages(e, bytes, offset, journal));
-					offset += bytes.length;
-				}
+				entries = this._writeEntriesToFd(fd, path, false);
 			} finally {
 				closeSync(fd);
 			}
@@ -2856,10 +2867,10 @@ export class SessionManager {
 		const children: SessionEntry[] = [];
 		for (const entry of this.byId.values()) {
 			if (entry.parentId === parentId) {
-				children.push(materializeJournalEntry(entry));
+				children.push(entry);
 			}
 		}
-		return children;
+		return materializeJournalEntries(children);
 	}
 
 	/**
@@ -2911,7 +2922,7 @@ export class SessionManager {
 		const fromId = typeof fromIdOrOptions === "string" ? fromIdOrOptions : undefined;
 		if (fromId === undefined || fromId === this.leafId) {
 			const path = this._getActiveBranch().path;
-			return defer ? path.slice() : path.map(materializeJournalEntry);
+			return defer ? path.slice() : materializeJournalEntries(path);
 		}
 		const path: SessionEntry[] = [];
 		let current = fromId ? this.byId.get(fromId) : undefined;
@@ -2920,7 +2931,7 @@ export class SessionManager {
 			current = current.parentId ? this.byId.get(current.parentId) : undefined;
 		}
 		path.reverse();
-		return defer ? path : path.map(materializeJournalEntry);
+		return defer ? path : materializeJournalEntries(path);
 	}
 
 	/**
@@ -3002,7 +3013,7 @@ export class SessionManager {
 	 * Uses tree traversal from current leaf.
 	 */
 	buildContextEntries(): SessionEntry[] {
-		return withoutSummaryPosition(this._getActiveBranch().contextEntries.map(materializeJournalEntry));
+		return withoutSummaryPosition(materializeJournalEntries(this._getActiveBranch().contextEntries));
 	}
 
 	/**
@@ -3011,7 +3022,7 @@ export class SessionManager {
 	 */
 	buildSessionProjection(): SessionProjection {
 		const { contextEntries, settings } = this._getActiveBranch();
-		return projectContextEntries(contextEntries.map(materializeJournalEntry), settings);
+		return projectContextEntries(materializeJournalEntries(contextEntries), settings);
 	}
 
 	buildSessionContext(): SessionContext {
@@ -3039,7 +3050,7 @@ export class SessionManager {
 	 */
 	getEntries(options?: { images: "defer" }): SessionEntry[] {
 		const entries = this.fileEntries.filter((e): e is SessionEntry => e.type !== "session");
-		return options ? entries : entries.map(materializeJournalEntry);
+		return options ? entries : materializeJournalEntries(entries);
 	}
 
 	/**
@@ -3216,6 +3227,7 @@ export class SessionManager {
 		entries: FileEntry[],
 		leafId: string | null,
 		agentDir?: string,
+		verifiedJournal?: { dev: bigint; ino: bigint; size: bigint },
 	): SessionManager {
 		const manager = new SessionManager(
 			cwd,
@@ -3226,8 +3238,9 @@ export class SessionManager {
 			entries,
 		);
 		manager.sessionFile = sessionFile;
+		manager.expectedJournalIdentity = verifiedJournal;
 		manager.journal =
-			sessionFile !== undefined && existsSync(sessionFile)
+			sessionFile !== undefined && verifiedJournal !== undefined
 				? { status: "owned", writtenEntryCount: manager.fileEntries.length, checkSeparator: true }
 				: { status: "deferred" };
 		if (leafId === null) manager.resetLeaf();
@@ -3240,13 +3253,54 @@ export class SessionManager {
 	flushWorkingSession(): void {
 		if (!this.persist || !this.sessionFile) return;
 		if (this.journal.status === "deferred") {
-			this._rewriteFile();
+			mkdirSync(dirname(this.sessionFile), { recursive: true });
+			let fd: number;
+			try {
+				fd = openSync(this.sessionFile, "wx");
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+					throw new Error("Native working session journal differs from saved state; refusing to overwrite it");
+				}
+				throw error;
+			}
+			let entries: FileEntry[];
+			try {
+				entries = this._writeEntriesToFd(fd, this.sessionFile, true);
+				fsyncSync(fd);
+			} catch (error) {
+				closeSync(fd);
+				try {
+					unlinkSync(this.sessionFile);
+				} catch {}
+				throw error;
+			}
+			closeSync(fd);
+			this._applyDeferredEntries(entries);
 			this.journal = { status: "owned", writtenEntryCount: this.fileEntries.length };
-		} else {
-			this._writeUnwritten(this.sessionFile, this.journal.writtenEntryCount);
+			return;
 		}
-		const fd = openSync(this.sessionFile, "r");
+		this._writeUnwritten(this.sessionFile, this.journal.writtenEntryCount);
+		let fd: number;
 		try {
+			fd = openSync(this.sessionFile, "r");
+		} catch (error) {
+			if (this.expectedJournalIdentity && (error as NodeJS.ErrnoException).code === "ENOENT") {
+				throw new Error("Native working session journal differs from saved state; refusing to overwrite it");
+			}
+			throw error;
+		}
+		try {
+			if (this.expectedJournalIdentity) {
+				const { dev, ino, size } = fstatSync(fd, { bigint: true });
+				if (
+					dev !== this.expectedJournalIdentity.dev ||
+					ino !== this.expectedJournalIdentity.ino ||
+					size !== this.expectedJournalIdentity.size
+				) {
+					throw new Error("Native working session journal differs from saved state; refusing to overwrite it");
+				}
+				this.expectedJournalIdentity = undefined;
+			}
 			fsyncSync(fd);
 		} finally {
 			closeSync(fd);

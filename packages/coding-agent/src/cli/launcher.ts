@@ -361,7 +361,7 @@ export async function superviseCli(
 					console.error(`Pi worker failed to start: ${error.message}`);
 					resolvePromise({ code: 1, signal: null });
 				});
-				current.on("exit", (code, signal) => resolvePromise({ code, signal }));
+				current.on("close", (code, signal) => resolvePromise({ code, signal }));
 			});
 			attempt = stopTimer(attempt);
 			child = undefined;

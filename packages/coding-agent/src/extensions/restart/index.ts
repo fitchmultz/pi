@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join, posix } from "node:path";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import chalk from "chalk";
 import { getCliWorkerPath, getRestartRuntimeWorker } from "../../cli/launcher.ts";
 import {
@@ -105,6 +105,51 @@ function send(message: RestartWorkerMessage): Promise<void> {
 		if (!process.send || !process.connected) return reject(new Error("Pi restart launcher disconnected"));
 		process.send(message, (error) => (error ? reject(error) : resolve()));
 	});
+}
+
+/** Older pinned or rolled-back runtimes lack `attestWorkingSessionJournal` and require inline `entries`. */
+function targetRuntimeSupportsJournalWorkingSession(
+	requestedRuntime: string | undefined,
+	managedInvocation: string | undefined,
+	managedWorker: string | undefined,
+): boolean {
+	if (!requestedRuntime && !managedInvocation && !managedWorker) return true;
+	try {
+		const workerPath = requestedRuntime
+			? getRestartRuntimeWorker(requestedRuntime)
+			: managedInvocation
+				? realpathSync(getCliWorkerPath(realpathSync(managedInvocation)))
+				: managedWorker;
+		if (!workerPath) return false;
+		const workerDir = dirname(workerPath);
+		const distModule = resolve(
+			workerDir,
+			basename(workerDir) === "bundle" ? "../core/working-session.js" : "core/working-session.js",
+		);
+		if (existsSync(distModule)) return readFileSync(distModule, "utf8").includes("attestWorkingSessionJournal");
+		const srcModule = resolve(workerDir, "core/working-session.ts");
+		if (existsSync(srcModule)) return readFileSync(srcModule, "utf8").includes("attestWorkingSessionJournal");
+		if (basename(workerDir) === "bundle") {
+			const bundleRuntime = join(workerDir, "cli-runtime.js");
+			if (existsSync(bundleRuntime) && readFileSync(bundleRuntime, "utf8").includes("attestWorkingSessionJournal")) {
+				return true;
+			}
+			const chunksDir = join(workerDir, "chunks");
+			if (existsSync(chunksDir)) {
+				for (const entry of readdirSync(chunksDir)) {
+					if (
+						entry.endsWith(".js") &&
+						readFileSync(join(chunksDir, entry), "utf8").includes("attestWorkingSessionJournal")
+					) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	} catch {
+		return false;
+	}
 }
 
 /** Called only by the managed Node CLI, not by SDK hosts. */
@@ -539,7 +584,15 @@ export function createManagedRestart(): ManagedRestart | undefined {
 			if (!shutdown?.restarting) return false;
 			if (!session.workingSessionReady || !session.isIdle || session.isSettling || session.workingSessionGate.busy)
 				throw new Error("Managed restart still has admitted work");
-			const hold = await session.acquireWorkingSession();
+			const requestedRuntime = phase.kind === "committed" ? phase.request.runtime : undefined;
+			const entriesMode = targetRuntimeSupportsJournalWorkingSession(
+				requestedRuntime,
+				managedInvocation,
+				managedWorker,
+			)
+				? "journal"
+				: "inline";
+			const hold = await session.acquireWorkingSession({ entries: entriesMode });
 			try {
 				// A real quit can supersede the handoff while a save hook is running.
 				if (!shutdown.restarting) return false;

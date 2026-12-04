@@ -1,7 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual, types } from "node:util";
+import { crc32 } from "node:zlib";
 import { copyJson, isJsonValue } from "@earendil-works/chord/json";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
@@ -9,9 +11,22 @@ import { ENV_AGENT_DIR } from "../config.ts";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { jsonChunks, readJsonFileSync } from "../utils/streaming-file.ts";
-import { deferJournalImages, visitJournalLines } from "./journal-images.ts";
+import {
+	deferJournalImages,
+	hasDeferredJournalImages,
+	materializeJournalEntry,
+	parseDeferredJournalLine,
+	sameDeferredJournalImages,
+	visitJournalLines,
+} from "./journal-images.ts";
 import type { BashExecutionMessage, CustomMessage } from "./messages.ts";
-import { assertValidSessionId, type SessionEntry, type SessionHeader, SessionManager } from "./session-manager.ts";
+import {
+	assertValidSessionId,
+	type FileEntry,
+	type SessionEntry,
+	type SessionHeader,
+	SessionManager,
+} from "./session-manager.ts";
 import {
 	getToolListError,
 	isToolModifier,
@@ -21,6 +36,14 @@ import {
 import type { NormalizedBuildSystemPromptOptions } from "./system-prompt.ts";
 
 export type WorkingSessionBoundary = "turn" | "settled";
+
+/** Digest of a flushed session journal file referenced by a same-host working-session handoff. */
+export interface WorkingSessionJournal {
+	bytes: number;
+	crc32: number;
+	entryCount: number;
+	entryIdsSha256: string;
+}
 
 /** Complete private state. Executable tools, credentials and callback memory stay with their native owners. */
 export interface WorkingSession {
@@ -34,6 +57,8 @@ export interface WorkingSession {
 	usesDefaultSessionDir?: boolean;
 	header: SessionHeader;
 	entries: SessionEntry[];
+	/** Present when a saved-journal snapshot attests `sessionFile` by byte length, CRC-32, and entry IDs instead of inline `entries` on disk. */
+	journal?: WorkingSessionJournal;
 	leafId: string | null;
 	model?: { provider: string; id: string };
 	thinkingLevel: ThinkingLevel;
@@ -257,7 +282,70 @@ function prompt(value: unknown, path: string): void {
 	});
 }
 
-function validateWorkingSession(value: unknown): WorkingSession {
+function validateWorkingSessionEntry(entry: unknown, at: string, ids: Set<string>): void {
+	if (!record(entry)) fail(at);
+	if (typeof entry.id !== "string" || !entry.id || ids.has(entry.id)) fail(`${at}.id`);
+	fields(entry, at, "string", "timestamp", "type");
+	if (entry.parentId !== null && (typeof entry.parentId !== "string" || !ids.has(entry.parentId)))
+		fail(`${at}.parentId`);
+	// Other types, such as pre-1.0 fork `context_window` boundaries, round-trip as opaque journal records
+	// because the session loader keeps them; the restored journal must still match the file byte for byte.
+	switch (entry.type) {
+		case "message":
+			message(entry.message, `${at}.message`);
+			break;
+		case "thinking_level_change":
+			fields(entry, at, "string", "thinkingLevel");
+			break;
+		case "model_change":
+			fields(entry, at, "string", "provider", "modelId");
+			break;
+		case "usage":
+			fields(entry, at, "string", "kind", "provider", "model");
+			if (!record(entry.usage)) fail(`${at}.usage`);
+			break;
+		case "compaction":
+			fields(entry, at, "string", "summary");
+			if (
+				typeof entry.firstKeptEntryId !== "string" ||
+				(entry.firstKeptEntryId !== entry.id && !ids.has(entry.firstKeptEntryId))
+			)
+				fail(`${at}.firstKeptEntryId`);
+			fields(entry, at, "number", "tokensBefore");
+			if (entry.systemMessage !== undefined) message(entry.systemMessage, `${at}.systemMessage`, "system");
+			if (entry.toolUpdate !== undefined) message(entry.toolUpdate, `${at}.toolUpdate`, "system");
+			break;
+		case "branch_summary":
+			// Provenance may name "root" or an abandoned path omitted by createBranchedSession().
+			fields(entry, at, "string", "summary", "fromId");
+			break;
+		case "custom":
+			fields(entry, at, "string", "customType");
+			break;
+		case "label":
+			if (typeof entry.targetId !== "string" || !ids.has(entry.targetId)) fail(`${at}.targetId`);
+			optionalFields(entry, at, "string", "label");
+			break;
+		case "session_info":
+			optionalFields(entry, at, "string", "name");
+			break;
+		case "custom_message":
+			fields(entry, at, "string", "customType");
+			fields(entry, at, "boolean", "display");
+			content(entry.content, `${at}.content`);
+			break;
+		case "context_edit":
+			if (typeof entry.targetId !== "string" || !ids.has(entry.targetId)) fail(`${at}.targetId`);
+			if (entry.replacement !== null) {
+				if (!record(entry.replacement)) fail(`${at}.replacement`);
+				content(entry.replacement.content, `${at}.replacement.content`);
+			}
+			break;
+	}
+	ids.add(entry.id);
+}
+
+function validateWorkingSession(value: unknown, wire = false): WorkingSession {
 	if (!record(value)) fail("(root)");
 	if (value.version !== 1) fail("version");
 	if (!["turn", "settled"].includes(String(value.boundary))) fail("boundary");
@@ -275,70 +363,49 @@ function validateWorkingSession(value: unknown): WorkingSession {
 	if (typeof value.header.id !== "string") fail("header.id");
 	fields(value.header, "header", "string", "cwd", "timestamp");
 	assertValidSessionId(value.header.id);
-	const ids = new Set<string>();
-	list(value.entries, "entries", (entry, at) => {
-		if (!record(entry)) fail(at);
-		if (typeof entry.id !== "string" || !entry.id || ids.has(entry.id)) fail(`${at}.id`);
-		fields(entry, at, "string", "timestamp", "type");
-		if (entry.parentId !== null && (typeof entry.parentId !== "string" || !ids.has(entry.parentId)))
-			fail(`${at}.parentId`);
-		// Other types, such as pre-1.0 fork `context_window` boundaries, round-trip as opaque journal records
-		// because the session loader keeps them; the restored journal must still match the file byte for byte.
-		switch (entry.type) {
-			case "message":
-				message(entry.message, `${at}.message`);
-				break;
-			case "thinking_level_change":
-				fields(entry, at, "string", "thinkingLevel");
-				break;
-			case "model_change":
-				fields(entry, at, "string", "provider", "modelId");
-				break;
-			case "usage":
-				fields(entry, at, "string", "kind", "provider", "model");
-				if (!record(entry.usage)) fail(`${at}.usage`);
-				break;
-			case "compaction":
-				fields(entry, at, "string", "summary");
-				if (
-					typeof entry.firstKeptEntryId !== "string" ||
-					(entry.firstKeptEntryId !== entry.id && !ids.has(entry.firstKeptEntryId))
-				)
-					fail(`${at}.firstKeptEntryId`);
-				fields(entry, at, "number", "tokensBefore");
-				if (entry.systemMessage !== undefined) message(entry.systemMessage, `${at}.systemMessage`, "system");
-				if (entry.toolUpdate !== undefined) message(entry.toolUpdate, `${at}.toolUpdate`, "system");
-				break;
-			case "branch_summary":
-				// Provenance may name "root" or an abandoned path omitted by createBranchedSession().
-				fields(entry, at, "string", "summary", "fromId");
-				break;
-			case "custom":
-				fields(entry, at, "string", "customType");
-				break;
-			case "label":
-				if (typeof entry.targetId !== "string" || !ids.has(entry.targetId)) fail(`${at}.targetId`);
-				optionalFields(entry, at, "string", "label");
-				break;
-			case "session_info":
-				optionalFields(entry, at, "string", "name");
-				break;
-			case "custom_message":
-				fields(entry, at, "string", "customType");
-				fields(entry, at, "boolean", "display");
-				content(entry.content, `${at}.content`);
-				break;
-			case "context_edit":
-				if (typeof entry.targetId !== "string" || !ids.has(entry.targetId)) fail(`${at}.targetId`);
-				if (entry.replacement !== null) {
-					if (!record(entry.replacement)) fail(`${at}.replacement`);
-					content(entry.replacement.content, `${at}.replacement.content`);
-				}
-				break;
+	const hasJournal = value.journal !== undefined;
+	if (hasJournal) {
+		if (value.sessionFile === undefined) fail("sessionFile");
+		if (!record(value.journal)) fail("journal");
+		if (
+			typeof value.journal.bytes !== "number" ||
+			!Number.isSafeInteger(value.journal.bytes) ||
+			value.journal.bytes < 0
+		) {
+			fail("journal.bytes");
 		}
-		ids.add(entry.id);
-	});
-	if (value.leafId !== null && (typeof value.leafId !== "string" || !ids.has(value.leafId))) fail("leafId");
+		if (
+			typeof value.journal.crc32 !== "number" ||
+			!Number.isInteger(value.journal.crc32) ||
+			value.journal.crc32 < 0 ||
+			value.journal.crc32 > 0xffffffff
+		) {
+			fail("journal.crc32");
+		}
+		if (
+			typeof value.journal.entryCount !== "number" ||
+			!Number.isSafeInteger(value.journal.entryCount) ||
+			value.journal.entryCount < 0
+		) {
+			fail("journal.entryCount");
+		}
+		if (typeof value.journal.entryIdsSha256 !== "string" || !/^[a-f0-9]{64}$/.test(value.journal.entryIdsSha256)) {
+			fail("journal.entryIdsSha256");
+		}
+		if (wire) {
+			if (value.entries !== undefined) fail("entries");
+			value.entries = [];
+		} else if (value.entries === undefined) {
+			value.entries = [];
+		}
+	}
+	const ids = new Set<string>();
+	list(value.entries, "entries", (entry, at) => validateWorkingSessionEntry(entry, at, ids));
+	if (hasJournal && (value.entries as unknown[]).length === 0) {
+		if (value.leafId !== null && (typeof value.leafId !== "string" || !value.leafId)) fail("leafId");
+	} else if (value.leafId !== null && (typeof value.leafId !== "string" || !ids.has(value.leafId))) {
+		fail("leafId");
+	}
 	for (const name of ["activeTools", "pendingTools", "steeringText", "followUpText"])
 		if (!strings(value[name])) fail(name);
 	for (const name of ["allowedTools", "excludedTools", "activatedTools", "deactivatedTools"])
@@ -414,6 +481,95 @@ function validateWorkingSession(value: unknown): WorkingSession {
 	return value as unknown as WorkingSession;
 }
 
+function sameJournalEntry(actual: FileEntry, expected: SessionEntry): boolean {
+	if (!actual || typeof actual !== "object" || actual.type === "session") return false;
+	const actualDeferred = hasDeferredJournalImages(actual);
+	const expectedDeferred = hasDeferredJournalImages(expected);
+	if (actualDeferred && expectedDeferred) {
+		return sameJournalJson(actual, expected) && sameDeferredJournalImages(actual, expected);
+	}
+	if (actualDeferred) {
+		try {
+			return sameJournalJson(materializeJournalEntry(actual), expected);
+		} catch {
+			return false;
+		}
+	}
+	if (expectedDeferred) {
+		try {
+			return sameJournalJson(actual, materializeJournalEntry(expected));
+		} catch {
+			return false;
+		}
+	}
+	return sameJournalJson(actual, expected);
+}
+
+/**
+ * Attest a flushed journal file against the owning manager's header and entries without materializing
+ * historical image strings, rejecting concurrent external appends before writing the snapshot.
+ */
+export function attestWorkingSessionJournal(
+	path: string,
+	header: SessionHeader,
+	entries: readonly SessionEntry[],
+): WorkingSessionJournal {
+	const failJournal = (): never => {
+		throw new Error("Native working session journal differs from saved state; refusing to overwrite it");
+	};
+	const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+	const idsHash = createHash("sha256");
+	let sum = 0;
+	let bytes = 0;
+	let sawHeader = false;
+	let index = 0;
+	visitJournalLines(
+		path,
+		(lineBytes, offset, journal) => {
+			if (!sawHeader) {
+				const raw = decoder.decode(lineBytes);
+				const line = offset === 0 ? raw.replace(/^\uFEFF/, "") : raw;
+				if (!line.trim()) return;
+				let parsedHeader: unknown;
+				try {
+					parsedHeader = JSON.parse(line);
+				} catch (error) {
+					if (error instanceof SyntaxError) failJournal();
+					throw error;
+				}
+				if (!sameJournalJson(parsedHeader, header)) failJournal();
+				idsHash.update(`${header.id}\n`);
+				sawHeader = true;
+				return;
+			}
+			let parsed: FileEntry | undefined;
+			try {
+				parsed = parseDeferredJournalLine(lineBytes, offset, journal, (slice) => decoder.decode(slice));
+			} catch (error) {
+				if (error instanceof SyntaxError) failJournal();
+				throw error;
+			}
+			if (parsed === undefined) return;
+			if (index >= entries.length) failJournal();
+			const expected = entries[index]!;
+			if (!sameJournalEntry(parsed, expected)) failJournal();
+			idsHash.update(`${expected.id}\n`);
+			index++;
+		},
+		(chunk) => {
+			bytes += chunk.length;
+			sum = crc32(chunk, sum);
+		},
+	);
+	if (!sawHeader || index !== entries.length) failJournal();
+	return {
+		bytes,
+		crc32: sum,
+		entryCount: entries.length,
+		entryIdsSha256: idsHash.digest("hex"),
+	};
+}
+
 /** An owned JSON snapshot; executable or lossy values cannot become persistence evidence. */
 export function copyWorkingSession(value: unknown): WorkingSession {
 	return validateWorkingSession(copyJson(value, { omitUndefinedProperties: true }));
@@ -454,27 +610,34 @@ export function copyWorkingSessionMemory(value: unknown) {
 	return plain ? (copyJson(memory, { omitUndefinedProperties: true }) as unknown as typeof memory) : memory;
 }
 
+const verifiedJournalFiles = new WeakMap<WorkingSession, { dev: bigint; ino: bigint; size: bigint }>();
+
 /** Parsed trees are already private; reject non-finite JSON numbers without cloning them again. */
 export function parseWorkingSession(text: string): WorkingSession {
 	const value: unknown = JSON.parse(text);
 	if (!isJsonValue(value)) throw new TypeError("Value contains a non-finite number and is not strict JSON");
-	return validateWorkingSession(value);
+	const state = validateWorkingSession(value, true);
+	if (state.journal) hydrateJournalWorkingSession(state);
+	return state;
 }
 
 export function readWorkingSession(path: string): WorkingSession {
 	// The parser constructs private JSON containers and rejects surviving non-finite numbers.
-	return validateWorkingSession(readJsonFileSync(path));
+	const state = validateWorkingSession(readJsonFileSync(path), true);
+	if (state.journal) hydrateJournalWorkingSession(state);
+	return state;
 }
 
 /** Read-only admission must precede services, discovery and extension factories. */
 export function resolveWorkingSession(input: WorkingSession | string | undefined): WorkingSession | undefined {
-	const state =
-		input === undefined
-			? undefined
-			: typeof input === "string"
-				? readWorkingSession(input)
-				: copyWorkingSession(input);
-	if (state) assertWorkingSessionJournal(state);
+	if (input === undefined) return undefined;
+	if (typeof input === "string") {
+		const state = readWorkingSession(input);
+		if (!state.journal) assertWorkingSessionJournal(state);
+		return state;
+	}
+	const state = copyWorkingSession(input);
+	assertWorkingSessionJournal(state);
 	return state;
 }
 
@@ -503,9 +666,10 @@ export function workingSessionResourcesMatch(
 export function writeWorkingSession(path: string, state: WorkingSession): void {
 	assertPrivateFilePath(path);
 	const saved = copyWorkingSession(state);
+	const serialized = saved.journal ? (({ entries: _entries, ...rest }) => rest)(saved) : saved;
 	atomicWriteFileSync(path, (fd) => {
 		let pending = "";
-		for (const chunk of jsonChunks(saved)) {
+		for (const chunk of jsonChunks(serialized)) {
 			pending += chunk;
 			if (pending.length >= 64 * 1024) {
 				writeFileSync(fd, pending);
@@ -526,6 +690,7 @@ function sameJournalJson(actual: unknown, expected: unknown): boolean {
 	while (true) {
 		// JSON.stringify normalizes overflowing parsed numbers and signed zero.
 		if (typeof actual === "number" && !Number.isFinite(actual)) actual = null;
+		if (typeof expected === "number" && !Number.isFinite(expected)) expected = null;
 		if (actual !== expected) {
 			if (actual === null || expected === null || typeof actual !== "object" || typeof expected !== "object")
 				return false;
@@ -537,11 +702,22 @@ function sameJournalJson(actual: unknown, expected: unknown): boolean {
 			} else {
 				const actualKeys = Object.keys(actual);
 				const expectedKeys = Object.keys(expected);
-				if (
-					actualKeys.length !== expectedKeys.length ||
-					actualKeys.some((key, index) => key !== expectedKeys[index])
-				)
-					return false;
+				const expectedRecord = expected as Record<string, unknown>;
+				if (actualKeys.length === expectedKeys.length) {
+					for (let i = 0; i < actualKeys.length; i++) {
+						const key = actualKeys[i]!;
+						if (key !== expectedKeys[i] || expectedRecord[key] === undefined) return false;
+					}
+				} else {
+					let ai = 0;
+					for (let ei = 0; ei < expectedKeys.length; ei++) {
+						const key = expectedKeys[ei]!;
+						if (expectedRecord[key] === undefined) continue;
+						if (ai >= actualKeys.length || actualKeys[ai] !== key) return false;
+						ai++;
+					}
+					if (ai !== actualKeys.length) return false;
+				}
 				keys = actualKeys.values();
 			}
 			stack.push({
@@ -567,26 +743,118 @@ function sameJournalJson(actual: unknown, expected: unknown): boolean {
 
 const journalPreviews = new WeakMap<SessionEntry, SessionEntry>();
 
+function normalizeJournalNumbersInPlace(value: unknown): void {
+	const stack: unknown[] = [value];
+	while (stack.length > 0) {
+		const current = stack.pop();
+		if (!current || typeof current !== "object") continue;
+		if (Array.isArray(current)) {
+			for (let i = 0; i < current.length; i++) {
+				const item = current[i];
+				if (typeof item === "number") {
+					if (!Number.isFinite(item)) current[i] = null;
+					else if (Object.is(item, -0)) current[i] = 0;
+				} else if (item && typeof item === "object") {
+					stack.push(item);
+				}
+			}
+			continue;
+		}
+		const obj = current as Record<string, unknown>;
+		for (const key of Object.keys(obj)) {
+			const item = obj[key];
+			if (typeof item === "number") {
+				if (!Number.isFinite(item)) obj[key] = null;
+				else if (Object.is(item, -0)) obj[key] = 0;
+			} else if (item && typeof item === "object") {
+				stack.push(item);
+			}
+		}
+	}
+}
+
+function hydrateJournalWorkingSession(state: WorkingSession): void {
+	const expectedJournal = state.journal;
+	if (!expectedJournal) return;
+	const failJournal = (): never => {
+		throw new Error("Native working session journal differs from saved state; refusing to overwrite it");
+	};
+	if (!state.sessionFile || !existsSync(state.sessionFile)) {
+		throw new Error("Native working session journal is missing; refusing to restore incomplete state");
+	}
+	const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+	const idsHash = createHash("sha256");
+	let sum = 0;
+	let totalBytes = 0;
+	let sawHeader = false;
+	const ids = new Set<string>();
+	const entries: SessionEntry[] = [];
+	const descriptor = visitJournalLines(
+		state.sessionFile,
+		(bytes, offset, journal) => {
+			if (!sawHeader) {
+				const raw = decoder.decode(bytes);
+				const line = offset === 0 ? raw.replace(/^\uFEFF/, "") : raw;
+				if (!line.trim()) return;
+				if (!sameJournalJson(JSON.parse(line), state.header)) failJournal();
+				idsHash.update(`${state.header.id}\n`);
+				sawHeader = true;
+				return;
+			}
+			const parsed = parseDeferredJournalLine(bytes, offset, journal, (slice) => decoder.decode(slice));
+			if (parsed === undefined) return;
+			if (parsed && typeof parsed === "object" && parsed.type === "session") {
+				fail(`entries[${entries.length}].type`);
+			}
+			if (!isJsonValue(parsed)) normalizeJournalNumbersInPlace(parsed);
+			validateWorkingSessionEntry(parsed, `entries[${entries.length}]`, ids);
+			entries.push(parsed);
+			idsHash.update(`${parsed.id}\n`);
+		},
+		(chunk) => {
+			totalBytes += chunk.length;
+			sum = crc32(chunk, sum);
+		},
+	);
+	if (
+		!sawHeader ||
+		totalBytes !== expectedJournal.bytes ||
+		sum !== expectedJournal.crc32 ||
+		entries.length !== expectedJournal.entryCount ||
+		idsHash.digest("hex") !== expectedJournal.entryIdsSha256
+	) {
+		failJournal();
+	}
+	if (state.leafId !== null && !ids.has(state.leafId)) fail("leafId");
+	state.entries = entries;
+	verifiedJournalFiles.set(state, { dev: descriptor.dev, ino: descriptor.ino, size: descriptor.size });
+}
+
 function assertWorkingSessionJournal(state: WorkingSession): void {
+	if (state.journal) {
+		hydrateJournalWorkingSession(state);
+		return;
+	}
 	if (state.sessionFile && existsSync(state.sessionFile)) {
-		const fail = (): never => {
+		const failJournal = (): never => {
 			throw new Error("Native working session journal differs from saved state; refusing to overwrite it");
 		};
 		let index = 0;
 		const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-		visitJournalLines(state.sessionFile, (bytes, offset, journal) => {
+		const descriptor = visitJournalLines(state.sessionFile, (bytes, offset, journal) => {
 			const line = decoder.decode(bytes);
 			if (!line.trim()) return;
-			if (index > state.entries.length) fail();
+			if (index > state.entries.length) failJournal();
 			const expected = index === 0 ? state.header : state.entries[index - 1];
-			if (!sameJournalJson(JSON.parse(offset === 0 ? line.replace(/^\uFEFF/, "") : line), expected)) fail();
+			if (!sameJournalJson(JSON.parse(offset === 0 ? line.replace(/^\uFEFF/, "") : line), expected)) failJournal();
 			if (expected.type !== "session") {
 				const preview = deferJournalImages(expected, bytes, offset, journal);
 				if (preview !== expected) journalPreviews.set(expected, preview);
 			}
 			index++;
 		});
-		if (index !== state.entries.length + 1) fail();
+		if (index !== state.entries.length + 1) failJournal();
+		verifiedJournalFiles.set(state, { dev: descriptor.dev, ino: descriptor.ino, size: descriptor.size });
 	}
 }
 
@@ -607,6 +875,7 @@ export function openAdmittedWorkingSession(saved: WorkingSession, agentDir?: str
 		[saved.header, ...saved.entries.map((entry) => journalPreviews.get(entry) ?? entry)],
 		saved.leafId,
 		effectiveAgentDir,
+		verifiedJournalFiles.get(saved),
 	);
 }
 

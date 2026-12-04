@@ -452,3 +452,79 @@ it("supports Official-Pi-safe getBranch(fromId, { images: 'defer' }) for active 
 		{ id: sideId, message: { content: [sideImg] } },
 	]);
 });
+
+it("splices unescaped base64 image spans before JSON.parse while leaving non-image data fields intact", () => {
+	const largeImageA = { type: "image" as const, mimeType: "image/png", data: "QUJD".repeat(120) };
+	const largeImageB = { type: "image" as const, mimeType: "image/jpeg", data: "/9j/".repeat(140) };
+	const customPayload = "X".repeat(512);
+	const argPayload = "Y".repeat(512);
+	const detailPayload = "Z".repeat(512);
+
+	const writer = SessionManager.create(dir, dir);
+	const customId = writer.appendCustomEntry("opaque", { data: customPayload });
+	const imgOnlyId = writer.appendMessage({
+		role: "user",
+		timestamp: 1,
+		content: [
+			{ type: "text", text: `literal {"type":"image","data":"${"Q".repeat(400)}"}` },
+			largeImageA,
+			largeImageB,
+		],
+	});
+	const mixedToolId = writer.appendMessage({
+		role: "toolResult",
+		toolCallId: "call-mixed",
+		toolName: "read",
+		isError: false,
+		timestamp: 2,
+		details: { data: detailPayload },
+		content: [{ type: "text", text: "ok" }, largeImageA],
+	});
+	const assistantId = writer.appendMessage({
+		role: "assistant",
+		timestamp: 3,
+		api: "openai-responses",
+		provider: "openai",
+		model: "gpt-6",
+		stopReason: "toolUse",
+		usage: {
+			input: 1,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 2,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		content: [{ type: "toolCall", id: "tc-1", name: "write", arguments: { data: argPayload } }],
+	});
+	const path = writer.getSessionFile()!;
+
+	const reopened = SessionManager.open(path);
+	const deferred = reopened.getEntries({ images: "defer" });
+	expect(deferred.find((e) => e.id === customId)).toMatchObject({ data: { data: customPayload } });
+	expect(deferred.find((e) => e.id === assistantId)).toMatchObject({
+		message: { content: [{ type: "toolCall", arguments: { data: argPayload } }] },
+	});
+	expect(deferred.find((e) => e.id === mixedToolId)).toMatchObject({
+		message: { details: { data: detailPayload }, content: [{ type: "text", text: "ok" }, { data: "" }] },
+	});
+	expect(deferred.find((e) => e.id === imgOnlyId)).toMatchObject({
+		message: {
+			content: [
+				{ type: "text", text: `literal {"type":"image","data":"${"Q".repeat(400)}"}` },
+				{ data: "" },
+				{ data: "" },
+			],
+		},
+	});
+
+	expect(reopened.getEntries()).toEqual(writer.getEntries());
+	expect(reopened.getBranch()).toEqual(writer.getBranch());
+
+	const raw = readFileSync(path, "utf8");
+	writeFileSync(path, raw.replace(largeImageB.data, "WFlab".padEnd(largeImageB.data.length, "A")));
+	const tampered = SessionManager.open(path);
+	tampered.getEntries({ images: "defer" });
+	writeFileSync(path, raw);
+	expect(() => tampered.getEntry(imgOnlyId)).toThrow("Session journal changed");
+});
