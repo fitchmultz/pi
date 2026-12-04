@@ -16,10 +16,19 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 export function readPiManifest(packageJsonPath: string): PiManifest | null {
+	return readPackageManifest(packageJsonPath)?.pi ?? null;
+}
+
+export function readPackageManifest(packageJsonPath: string): { name?: string; pi?: PiManifest } | null {
 	try {
 		const pkg: unknown = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8")));
-		if (!isObject(pkg) || !isObject(pkg.pi)) {
+		if (!isObject(pkg)) {
 			return null;
+		}
+
+		const name = typeof pkg.name === "string" ? pkg.name : undefined;
+		if (!isObject(pkg.pi)) {
+			return { name };
 		}
 
 		const manifest: PiManifest = {};
@@ -35,7 +44,7 @@ export function readPiManifest(packageJsonPath: string): PiManifest | null {
 			manifest.changelogPath = changelogPath;
 		}
 
-		return manifest;
+		return { name, pi: manifest };
 	} catch {
 		return null;
 	}

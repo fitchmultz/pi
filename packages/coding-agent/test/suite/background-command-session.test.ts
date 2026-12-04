@@ -18,10 +18,11 @@ import { dirname, join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import lockfile from "proper-lockfile";
-import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionContext, ExtensionFactory } from "../../src/core/extensions/types.ts";
+import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import { SettingsManager } from "../../src/core/settings-manager.ts";
 import backgroundCommand, {
 	BACKGROUND_COMMAND_NOTICE,
 	createBackgroundCommandExtension,
@@ -72,12 +73,17 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 	async function harness(
 		owner?: SessionManager,
 		extensions: NonNullable<HarnessOptions["extensionFactories"]> = [],
-		options?: { settings?: HarnessOptions["settings"]; allowAssistantErrors?: boolean },
+		options?: {
+			settings?: HarnessOptions["settings"];
+			allowAssistantErrors?: boolean;
+			resourceLoader?: HarnessOptions["resourceLoader"];
+		},
 	) {
 		const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-session-")));
 		roots.push(root);
 		const h = await createHarness({
-			extensionFactories: [backgroundCommand, ...extensions],
+			extensionFactories: options?.resourceLoader ? undefined : [backgroundCommand, ...extensions],
+			resourceLoader: options?.resourceLoader,
 			sessionManager: owner ?? SessionManager.create(root, join(root, "sessions")),
 			settings: options?.settings ?? { compaction: { enabled: false }, retry: { enabled: false } },
 		});
@@ -814,22 +820,31 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		async ({ route, packageName, identifiable }) => {
 			const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-cwd-owner-")));
 			roots.push(root);
-			writeFileSync(join(root, "package.json"), JSON.stringify({ name: packageName }));
-			const owner: ExtensionFactory = (pi) => {
-				if (route === "tool") {
-					pi.registerTool({
+			writeFileSync(
+				join(root, "package.json"),
+				JSON.stringify({ name: packageName, pi: { extensions: ["./index.mjs"] } }),
+			);
+			const registration =
+				route === "tool"
+					? `pi.registerTool({
 						name: "change_dir",
 						label: "Change directory",
 						description: "Legacy directory owner",
-						parameters: Type.Object({}),
+						parameters: { type: "object" },
 						defaultActive: false,
 						execute: async () => ({ content: [], details: undefined }),
-					});
-				} else {
-					pi.registerCommand("cwd", { description: "Legacy directory owner", handler: async () => {} });
-				}
-			};
-			const h = await harness(undefined, [{ factory: owner, path: join(root, "index.ts") }]);
+					});`
+					: `pi.registerCommand("cwd", { description: "Legacy directory owner", handler: async () => {} });`;
+			writeFileSync(join(root, "index.mjs"), `export default (pi) => { ${registration} };`);
+			const resourceLoader = new DefaultResourceLoader({
+				cwd: root,
+				agentDir: root,
+				settingsManager: SettingsManager.inMemory({ packages: [root] }),
+				extensionFactories: [backgroundCommand],
+			});
+			await resourceLoader.reload();
+			expect(resourceLoader.getExtensions().errors).toEqual([]);
+			const h = await harness(undefined, [], { resourceLoader });
 			const { command } = held(h);
 			h.setResponses([
 				fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command }), {

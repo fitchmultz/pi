@@ -11,8 +11,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DefaultPackageManager } from "../src/core/package-manager.ts";
+import { DefaultPackageManager, parsePackageSource } from "../src/core/package-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import type { GitSource } from "../src/utils/git.ts";
 import { allowNetwork } from "./test-network-env.ts";
 
 // Helper to run git commands in a directory
@@ -51,18 +52,8 @@ function getFileContent(repoDir: string, filename: string): string {
 	return readFileSync(join(repoDir, filename), "utf-8");
 }
 
-type GitSourceForTest = {
-	type: "git";
-	repo: string;
-	host: string;
-	path: string;
-	pinned: boolean;
-	ref?: string;
-};
-
 interface PackageManagerPathInternals {
-	parseSource(source: string): GitSourceForTest;
-	getGitInstallPath(source: GitSourceForTest, scope: "temporary"): string;
+	getGitInstallPath(source: GitSource, scope: "temporary"): string;
 }
 
 describe("DefaultPackageManager git update", () => {
@@ -74,7 +65,7 @@ describe("DefaultPackageManager git update", () => {
 	let packageManager: DefaultPackageManager;
 
 	// Git source that maps to our installed directory structure.
-	// Must use "git:" prefix so parseSource() treats it as a git source
+	// Must use "git:" prefix so parsePackageSource() treats it as a git source
 	// (bare "github.com/..." is not recognized as a git URL).
 	const gitSource = "git:github.com/test/extension";
 
@@ -300,7 +291,9 @@ describe("DefaultPackageManager git update", () => {
 	describe("temporary git sources", () => {
 		it("should refresh cached temporary git sources when resolving", async () => {
 			const managerWithPaths = packageManager as unknown as PackageManagerPathInternals;
-			const cachedDir = managerWithPaths.getGitInstallPath(managerWithPaths.parseSource(gitSource), "temporary");
+			const parsed = parsePackageSource(gitSource);
+			if (parsed.type !== "git") throw new Error(`Not a Git source: ${gitSource}`);
+			const cachedDir = managerWithPaths.getGitInstallPath(parsed, "temporary");
 			const extensionFile = join(cachedDir, "pi-extensions", "session-breakdown.ts");
 
 			rmSync(cachedDir, { recursive: true, force: true });

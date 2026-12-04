@@ -1856,11 +1856,12 @@ Each entry has this shape:
     scope: "user" | "project" | "temporary";
     origin: "package" | "top-level";
     baseDir?: string;
+    packageSource?: string;
   };
 }
 ```
 
-Use `sourceInfo` as the canonical provenance field. Do not infer ownership from command names or from ad hoc path parsing.
+Use `sourceInfo` as the canonical provenance field. `packageSource`, when present, identifies the package separately from the reported source, such as `cli`. Do not infer ownership from command names or from ad hoc path parsing.
 
 Built-in interactive commands (like `/model` and `/settings`) are not included here. They are handled only in interactive
 mode and would not execute if sent via `prompt`.

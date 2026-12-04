@@ -1301,7 +1301,10 @@ export default function(pi: ExtensionAPI) {
 				[customDir, "custom-cwd-owner", "custom"],
 			] as const) {
 				mkdirSync(join(dir, "src"), { recursive: true });
-				writeFileSync(join(dir, "package.json"), JSON.stringify({ name, pi: { extensions: ["./src/index.ts"] } }));
+				writeFileSync(
+					join(dir, "package.json"),
+					JSON.stringify({ name, version: "1.0.0", pi: { extensions: ["./src/index.ts"] } }),
+				);
 				writeFileSync(
 					join(dir, "src", "index.ts"),
 					`export default function(pi) {
@@ -1320,7 +1323,10 @@ export default function(pi: ExtensionAPI) {
 			writeFileSync(
 				join(agentDir, "settings.json"),
 				JSON.stringify({
-					packages: ["git:github.com/fitchmultz/pi-change-working-dir", "npm:@fitchmultz/pi-change-working-dir"],
+					packages: [
+						"git:github.com/fitchmultz/pi-change-working-dir",
+						"npm:@fitchmultz/pi-change-working-dir@1.0.0",
+					],
 				}),
 			);
 

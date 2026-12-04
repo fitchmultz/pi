@@ -1,8 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
-import { findNodePackageDir } from "../config.ts";
-import { canonicalizePath, normalizePath, resolvePath } from "../utils/paths.ts";
+import { existsSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { normalizePath, resolvePath } from "../utils/paths.ts";
 import type { EventBus } from "./event-bus.ts";
+import { getPackageIdentity } from "./package-manager.ts";
 import { isSyntheticPath, type SourceInfo } from "./source-info.ts";
 
 export interface SessionCwdIssue {
@@ -106,37 +106,16 @@ export function parseExecutionCwdReply(result: unknown): string {
 	return result.cwd;
 }
 
-const EXTERNAL_CHANGE_WORKING_DIR_PACKAGE_NAMES: ReadonlySet<string> = new Set([
-	"pi-change-working-dir",
-	"@fitchmultz/pi-change-working-dir",
+const EXTERNAL_CHANGE_WORKING_DIR_PACKAGE_IDENTITIES: ReadonlySet<string> = new Set([
+	"npm:pi-change-working-dir",
+	"npm:@fitchmultz/pi-change-working-dir",
+	"git:github.com/fitchmultz/pi-change-working-dir",
 ]);
 
-const EXTERNAL_CHANGE_WORKING_DIR_SOURCE_PATTERN =
-	/^(?:npm:(?:@fitchmultz\/)?pi-change-working-dir|git:(?:https?:\/\/|ssh:\/\/|git@)?github\.com[:/]fitchmultz\/pi-change-working-dir(?:\.git)?|(?:https?:\/\/|ssh:\/\/|git@)github\.com[:/]fitchmultz\/pi-change-working-dir(?:\.git)?)(?:[@#].+)?$/;
-
-function hasExternalChangeWorkingDirPackageJson(directory: string | undefined): boolean {
-	if (!directory || !isAbsolute(directory)) return false;
-	try {
-		const parsed: unknown = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
-		return (
-			typeof parsed === "object" &&
-			parsed !== null &&
-			"name" in parsed &&
-			typeof parsed.name === "string" &&
-			EXTERNAL_CHANGE_WORKING_DIR_PACKAGE_NAMES.has(parsed.name)
-		);
-	} catch {
-		return false;
-	}
-}
-
 export function isExternalChangeWorkingDirSourceInfo(source: SourceInfo): boolean {
-	if (isSyntheticPath(source.path)) return false;
-	if (EXTERNAL_CHANGE_WORKING_DIR_SOURCE_PATTERN.test(source.source)) return true;
-	if (hasExternalChangeWorkingDirPackageJson(source.baseDir)) return true;
 	return (
-		isAbsolute(source.path) &&
-		hasExternalChangeWorkingDirPackageJson(findNodePackageDir(canonicalizePath(source.path)))
+		!isSyntheticPath(source.path) &&
+		EXTERNAL_CHANGE_WORKING_DIR_PACKAGE_IDENTITIES.has(getPackageIdentity(source.packageSource ?? source.source))
 	);
 }
 

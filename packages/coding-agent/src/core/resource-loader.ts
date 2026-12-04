@@ -150,15 +150,17 @@ function isInlineChangeWorkingDir(input: InlineExtension): boolean {
 	return isChangeWorkingDirFactory(typeof input === "function" ? input : input.factory);
 }
 
+// Migration bridge for DOT-290 and pi-fitch-kit's retiredPackageSources. Remove once
+// active rollout manifests no longer reference the archived fitchmultz/pi-change-working-dir package.
 function omitStandaloneChangeWorkingDir(paths: string[], resources: ResolvedResource[]): string[] {
 	const standalone = new Set(
 		resources
 			.filter(
 				({ enabled, path, metadata }) => enabled && isExternalChangeWorkingDirSourceInfo({ path, ...metadata }),
 			)
-			.map(({ path }) => path),
+			.map(({ path }) => getResourcePathKey(path)),
 	);
-	return paths.filter((path) => !standalone.has(path));
+	return standalone.size === 0 ? paths : paths.filter((path) => !standalone.has(getResourcePathKey(path)));
 }
 
 /** Built-in extensions supply the code of `builtin:<name>` extension paths (see `InlineExtension`). */
@@ -683,7 +685,12 @@ export class DefaultResourceLoader implements ResourceLoader {
 		// Add CLI paths metadata
 		for (const r of cliExtensionPaths.extensions) {
 			if (!metadataByPath.has(r.path)) {
-				metadataByPath.set(r.path, { source: "cli", scope: "temporary", origin: "top-level" });
+				metadataByPath.set(r.path, {
+					source: "cli",
+					scope: "temporary",
+					origin: "top-level",
+					...(r.metadata.packageRoot ? { packageSource: r.metadata.packageSource ?? r.metadata.source } : {}),
+				});
 			}
 		}
 		for (const r of cliExtensionPaths.skills) {
