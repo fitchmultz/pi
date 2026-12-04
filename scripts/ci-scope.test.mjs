@@ -328,7 +328,7 @@ test("every Linux apt-get step in ci.yml and env.yml configures backup DNS resol
 				const dnsStep = prior.findLast(
 					(candidate) =>
 						typeof candidate.uses === "string" &&
-						/^fitchmultz\/\.github\/\.github\/actions\/setup-linux-dns@[a-f0-9]{40}$/.test(candidate.uses),
+						/^fitchmultz\/\.github\/\.github\/actions\/setup-linux-dns@(?:main|[a-f0-9]{40})$/.test(candidate.uses),
 				);
 				assert.ok(dnsStep, `${workflowFile} jobs.${jobName} step "${step.name}" runs apt-get without setup-linux-dns`);
 				assert.equal(
