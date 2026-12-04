@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -25,6 +25,8 @@ async function main() {
 	if (process.argv.length > 3 || process.argv[2]?.startsWith("-")) throw new Error(usage);
 	const cli = resolve(process.argv[2] ?? "packages/coding-agent/dist/bundle/cli.js");
 	const root = await realpath(await mkdtemp(join(tmpdir(), "pi-background-bundle-")));
+	const tmpRoot = join(root, "tmp");
+	await mkdir(tmpRoot);
 	const release = join(root, "release");
 	const marker = "BUNDLED_BACKGROUND_WORKER_SURVIVED";
 	const command = `${quote(process.execPath)} -e ${quote(`const fs = require('node:fs'); const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(release)})) { console.log(${JSON.stringify(marker)}); clearInterval(timer); } }, 20);`)}`;
@@ -53,7 +55,7 @@ export default function (pi) {
 			"--mode", "json", "--tools", "background_command", "--no-session", "--offline", "--no-context-files",
 			"--no-skills", "--no-prompt-templates", "--no-themes", "--no-extensions", "-e", "builtin:background-command", "-e", extension, "Start the held job"], {
 			cwd: root,
-			env: { ...process.env, HOME: root, PI_CODING_AGENT_DIR: root, PI_PACKAGE_DIR: resolve(dirname(cli), "../.."), PI_OFFLINE: "1" },
+			env: { ...process.env, HOME: root, TMPDIR: tmpRoot, TMP: tmpRoot, TEMP: tmpRoot, PI_CODING_AGENT_DIR: root, PI_PACKAGE_DIR: resolve(dirname(cli), "../.."), PI_OFFLINE: "1" },
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		let stdout = "";
@@ -69,7 +71,7 @@ export default function (pi) {
 		const result = stdout.trim().split("\n").map(line => JSON.parse(line)).find(event => event.type === "tool_execution_end" && event.toolName === "background_command");
 		assert.ok(result && !result.isError, `No successful background start: ${stdout.slice(-8192)}`);
 		job = result.result.details;
-		assert.ok(job.logFile.startsWith(root));
+		assert.ok(job.logFile.startsWith(join(tmpRoot, "pi-background-commands-")), `Expected --no-session logFile inside isolated TMPDIR (${tmpRoot}), got: ${job.logFile}`);
 		const stateFile = join(dirname(job.logFile), "control", "state.json");
 		assert.equal(JSON.parse(await readFile(stateFile, "utf8")).status, "running");
 		await writeFile(release, "go");

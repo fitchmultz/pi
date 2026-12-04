@@ -319,7 +319,7 @@ re-claimed stored record IDs on every update, so the fork keeps that filter. The
 
 The fork also keeps its own delivery tooling: `scripts/install-fork.mjs`, the isolated `./test.sh`,
 fork policy text in `AGENTS.md`/`CONTRIBUTING.md`, a macOS CI job for restart,
-`background_command`, bash abort and bash timeout, and no upstream publishing, binary (including Android APK) or
+`background_command`, bash abort, bash timeout and bundled `background_command` smoke verification, and no upstream publishing, binary (including Android APK) or
 issue-analysis workflows. macOS browser-test launchers use Chrome's mock keychain, not the user's
 keychain. Chord's browser harness starts with an explicit light color scheme; theme tests can override it.
 Upstream's `scripts/preview-packages.mjs` is kept but unused;
@@ -544,7 +544,7 @@ npm run check
 
 Open the PR with `gh pr create --repo fitchmultz/pi`, follow CI to completion, fix failures and actionable review findings (or record evidence-backed rebuttals), and merge through repository rules. Refresh the canonical local checkout without overwriting unrelated work, install and verify changed resources, then remove only the task's clean worktree and obsolete branch.
 CI adds tmux for the real-terminal restart test, a macOS job for restart, `background_command`,
-bash abort and bash timeout (gated by `scripts/ci-scope.mjs` so changes isolated to docs, changelogs or packages outside that macOS surface skip it), backup DNS resolvers before Linux `apt-get`, and one Linux standalone build with the compiled extension regression.
+bash abort and bash timeout (gated by `scripts/ci-scope.mjs` so changes isolated to docs, changelogs or packages outside that macOS surface skip it), backup DNS resolvers before Linux `apt-get`, one Linux standalone build with the compiled extension regression, and the bundled `background_command` smoke test (`scripts/smoke-test-background-command-bundle.mjs`, asserting `TMPDIR`-isolated `--no-session` job logs) in both the `coding-agent` Linux shard and the macOS job.
 The standalone step uses pinned Bun 1.4.4 and the existing package build.
 
 ## Install and activate

@@ -140,6 +140,10 @@ jobs:
           ./test.sh -- node node_modules/vitest/dist/cli.js --run \
             --root packages/coding-agent test/compiled-extension-packages.test.ts
 
+      - name: Bundled background-command smoke test
+        if: matrix.name == 'coding-agent'
+        run: ./test.sh -- node scripts/smoke-test-background-command-bundle.mjs packages/coding-agent/dist/bundle/cli.js
+
       - name: Build the pi-env daemon
         if: matrix.name == 'other'
         run: npm run build:daemon --workspace packages/env
@@ -200,6 +204,9 @@ jobs:
 
       - name: Case-insensitive workspace build and release liveness
         run: ./test.sh -- node --test scripts/workspace-build.test.mjs scripts/fork-release-liveness.test.mjs
+
+      - name: Bundled background-command smoke test
+        run: ./test.sh -- node scripts/smoke-test-background-command-bundle.mjs packages/coding-agent/dist/bundle/cli.js
 
   mcp-conformance:
     needs: scope
