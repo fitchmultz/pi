@@ -1,5 +1,6 @@
 import type { Interactions } from "@google/genai";
 import { afterEach, describe, expect, it } from "vitest";
+import { GEMINI_4_NEON_ID } from "../src/api/google-catalog.ts";
 import { fetchDeferred, type GoogleInteractionsOptions, stream, streamSimple } from "../src/api/google-interactions.ts";
 import { type InteractionStep, resolveGoogleInteractionsThreadAnchor } from "../src/api/google-interactions-steps.ts";
 import { getEffectiveCacheRetention } from "../src/cache-warming.ts";
@@ -609,7 +610,8 @@ describe("Google Interactions request projection", () => {
 					arguments: { region: "west" },
 					thoughtSignature: "Y2FsbA==",
 				},
-				{ type: "text", text: "" },
+				{ type: "text", text: "", textSignature: "ZW1wdHlUZXh0" },
+				{ type: "text", text: "Checking.", textSignature: "dGV4dFNpZw==" },
 			],
 		};
 		const result = await send(fetch, [initial, prior, toolResult()]).result();
@@ -625,9 +627,16 @@ describe("Google Interactions request projection", () => {
 						},
 						{ type: "thought", signature: "Y2FsbA==" },
 						call,
+						{ type: "thought", signature: "ZW1wdHlUZXh0" },
+						{ type: "thought", signature: "dGV4dFNpZw==" },
+						{ type: "model_output", content: [{ type: "text", text: "Checking." }] },
 					]
-				: [{ ...call, signature: "skip_thought_signature_validator" }],
+				: [
+						{ ...call, signature: "skip_thought_signature_validator" },
+						{ type: "model_output", content: [{ type: "text", text: "Checking." }] },
+					],
 		);
+		expect(GEMINI_4_NEON_ID).toBe("gemini-4-neon");
 	});
 
 	it.each([
@@ -2645,6 +2654,20 @@ describe("Google Interactions response stream", () => {
 			expectedRetryable: false,
 		},
 		{
+			name: "code-only non-retryable invalid_argument does not fall back to retryable failed message",
+			errors: [{ code: "invalid_argument" }],
+			expectedRawStopReason: "invalid_argument",
+			expectedMessage: "Google Interactions error: invalid_argument",
+			expectedRetryable: false,
+		},
+		{
+			name: "code-only retryable deadline_exceeded surfaces code and stays retryable",
+			errors: [{ code: "deadline_exceeded" }],
+			expectedRawStopReason: "deadline_exceeded",
+			expectedMessage: "Google Interactions error: deadline_exceeded",
+			expectedRetryable: true,
+		},
+		{
 			name: "missing error code preserves status",
 			errors: [{ message: "Opaque failure without code." }],
 			expectedRawStopReason: "failed",
@@ -2652,11 +2675,11 @@ describe("Google Interactions response stream", () => {
 			expectedRetryable: false,
 		},
 		{
-			name: "absent errors preserves status and fallback message",
+			name: "absent errors on status failed is retryable",
 			errors: undefined,
 			expectedRawStopReason: "failed",
 			expectedMessage: "Google Interactions stream ended with status: failed",
-			expectedRetryable: false,
+			expectedRetryable: true,
 		},
 	])(
 		"extracts interaction.errors on failed interaction.completed ($name)",
@@ -2671,6 +2694,50 @@ describe("Google Interactions response stream", () => {
 			expect(isRetryableAssistantError(message)).toBe(expectedRetryable);
 		},
 	);
+
+	it("keeps status cancelled without interaction.errors non-retryable", async () => {
+		const { fetch } = stub(sse(completed("cancelled-1", "cancelled")));
+		const message = await send(fetch, [initial]).result();
+		expect(message).toMatchObject({
+			stopReason: "error",
+			rawStopReason: "cancelled",
+			errorMessage: "Google Interactions stream ended with status: cancelled",
+		});
+		expect(isRetryableAssistantError(message)).toBe(false);
+	});
+
+	it("retries opaque mid-stream status: failed through retryAssistantCall without corrupting the stored anchor", async () => {
+		const sessionId = "retry-opaque-failed-session";
+		const { fetch, bodies } = stub(
+			answer("turn-1"),
+			sse(
+				{ event_type: "interaction.created", interaction: { id: "turn-2-failed", status: "in_progress" } },
+				begin(0, { type: "thought" }),
+				delta(0, { type: "thought_signature", signature: "partial-sig" }),
+				begin(1, { type: "model_output" }),
+				delta(1, { type: "text", text: "Partial reply" }),
+				completed("turn-2-failed", "failed"),
+			),
+			answer("turn-2-recovered"),
+		);
+		const first = await send(fetch, [initial], { sessionId }).result();
+		expect(first).toMatchObject({ stopReason: "stop", responseId: "turn-1" });
+		const followUp: UserMessage = { role: "user", content: "continue", timestamp: 2 };
+		let attempts = 0;
+		const result = await retryAssistantCall(
+			async () => {
+				attempts++;
+				return await send(fetch, [initial, first, followUp], { sessionId }).result();
+			},
+			{ enabled: true, maxRetries: 2, baseDelayMs: 0 },
+			undefined,
+		);
+		expect(attempts).toBe(2);
+		expect(result).toMatchObject({ stopReason: "stop", responseId: "turn-2-recovered" });
+		expect(bodies).toHaveLength(3);
+		expect(bodies[1]).toMatchObject({ previous_interaction_id: "turn-1" });
+		expect(bodies[2]).toMatchObject({ previous_interaction_id: "turn-1" });
+	});
 
 	it("extracts interaction.errors code and message on failed fetchDeferred", async () => {
 		const { fetch } = stub(
@@ -2713,19 +2780,23 @@ describe("Google Interactions provider registration", () => {
 	it("dispatches background submission, deferred fetch and cancel through the mixed Google provider", async () => {
 		const models = createModels();
 		const provider = googleProvider();
-		expect(getModel("google", "gemini-4-neon").api).toBe("google-interactions");
-		expect(provider.getModels().find((model) => model.id === "gemini-4-neon")?.api).toBe("google-interactions");
+		for (const gemini4Id of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-argon"] as const) {
+			expect(getModel("google", gemini4Id).api).toBe("google-interactions");
+			expect(provider.getModels().find((entry) => entry.id === gemini4Id)?.api).toBe("google-interactions");
+		}
 		models.setProvider(provider);
-		const neon = models.getModel("google", "gemini-4-neon");
-		expect(neon).toMatchObject({
-			api: "google-interactions",
-			promptCache: { short: 75 },
-			compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
-		});
-		expect(getMidConvoToolSupport(neon)).toBe("changes");
-		const carbon = models.getModel("google", "gemini-4-carbon");
-		expect(carbon?.api).toBe("google-generative-ai");
-		expect(getMidConvoToolSupport(carbon)).toBe("none");
+		for (const gemini4Id of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-argon"] as const) {
+			const gemini4 = models.getModel("google", gemini4Id);
+			expect(gemini4).toMatchObject({
+				api: "google-interactions",
+				promptCache: { short: 75 },
+				compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
+			});
+			expect(getMidConvoToolSupport(gemini4)).toBe("changes");
+		}
+		const flash38 = models.getModel("google", "gemini-3.8-flash");
+		expect(flash38?.api).toBe("google-generative-ai");
+		expect(getMidConvoToolSupport(flash38)).toBe("none");
 		expect(getMidConvoToolSupport({ ...model, provider: "google-ai-plan" })).toBe("none");
 		expect(getMidConvoToolSupport({ ...model, id: "gemini-3.8-flash" })).toBe("none");
 		expect(getMidConvoToolSupport({ ...model, compat: { supportsMidConvoToolChanges: false } })).toBe("none");

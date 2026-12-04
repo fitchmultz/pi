@@ -324,4 +324,328 @@ describe("package distribution entrypoints", () => {
 			},
 		);
 	});
+
+	test("bundled virtual shims stay lazy for providers/all, expose providers/openai, preserve pi-virtual: & typebox defaults, and use native Node TS with filtered fallback", () => {
+		const root = mkdtempSync(join(tmpdir(), "pi-bundle-virtual-lazy-"));
+		tempDirs.push(root);
+		const hostDir = join(root, "host-app");
+		const extDir = join(hostDir, "extensions");
+		const agentDir = join(root, "agent");
+		const xdgCache = join(root, "xdg-cache");
+		mkdirSync(extDir, { recursive: true });
+		mkdirSync(join(hostDir, "node_modules", "@earendil-works"), { recursive: true });
+		mkdirSync(agentDir, { recursive: true });
+
+		writeFileSync(
+			join(hostDir, "package.json"),
+			JSON.stringify({ name: "bundle-virtual-probe", private: true, type: "module" }),
+		);
+		symlinkSync(packageDir, join(hostDir, "node_modules", "@earendil-works", "pi-coding-agent"), "dir");
+
+		// 1. Verify virtual/pi-ai-providers-openai.js evaluates without loading virtual/pi-ai-providers-all.js
+		const openaiShimUrl = pathToFileURL(resolve(packageDir, "dist/bundle/virtual/pi-ai-providers-openai.js")).href;
+		const providersAllShimPath = resolve(packageDir, "dist/bundle/virtual/pi-ai-providers-all.js");
+		const shimIsolationScript = join(hostDir, "check-openai-shim.mjs");
+		writeFileSync(
+			shimIsolationScript,
+			[
+				'import assert from "node:assert/strict";',
+				`const mod = await import(${JSON.stringify(openaiShimUrl)});`,
+				'assert.equal(mod.openaiProvider().id, "openai");',
+				`assert.equal(process.moduleLoadList.some((m) => m.includes("pi-ai-providers-all")), false);`,
+				`assert.equal(process.moduleLoadList.some((m) => m.includes("models.generated")), false);`,
+				`import { readFileSync } from "node:fs";`,
+				`assert.equal(readFileSync(${JSON.stringify(providersAllShimPath)}, "utf8").includes("builtinProviders"), true);`,
+			].join("\n"),
+		);
+		execFileSync(process.execPath, [shimIsolationScript], {
+			cwd: hostDir,
+			env: { ...process.env, XDG_CACHE_HOME: xdgCache },
+			stdio: "pipe",
+			timeout: 30_000,
+		});
+
+		// 2. Native .ts extension using .js -> .ts, .mjs -> .mts, providers/openai, pi-ai StringEnum, typebox default+named
+		writeFileSync(join(extDir, "ts-helper.ts"), 'export const tsHelperValue = "from-ts-helper";\n');
+		writeFileSync(join(extDir, "mts-helper.mts"), 'export const mtsHelperValue = "from-mts-helper";\n');
+		writeFileSync(join(extDir, "prefer-js.js"), 'export const preferValue = "from-js";\n');
+		writeFileSync(join(extDir, "prefer-js.ts"), 'export const preferValue = "from-ts";\n');
+
+		const nativeTsExtPath = join(extDir, "native-ext.ts");
+		writeFileSync(
+			nativeTsExtPath,
+			[
+				'import { createRequire } from "node:module";',
+				'import { SessionManager } from "@earendil-works/pi-coding-agent";',
+				'import { StringEnum } from "@earendil-works/pi-ai";',
+				'import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";',
+				'import { openaiProvider as legacyOpenaiProvider } from "@mariozechner/pi-ai/providers/openai";',
+				'import TypeDefault, { Type } from "typebox";',
+				'import CompileDefault from "typebox/compile";',
+				'import ValueDefault from "typebox/value";',
+				'import { tsHelperValue } from "./ts-helper.js";',
+				'import { mtsHelperValue } from "./mts-helper.mjs";',
+				'import { preferValue } from "./prefer-js.js";',
+				"",
+				"export default function (pi: { registerCommand: (name: string, options: unknown) => void }): void {",
+				"\tconst req = createRequire(import.meta.url);",
+				'\tconst cjsOpenai = req("@earendil-works/pi-ai/providers/openai") as { openaiProvider: () => { id: string } };',
+				"\t(globalThis as Record<string, unknown>).__piNativeTsProbe = {",
+				"\t\tSessionManager,",
+				"\t\topenaiId: openaiProvider().id,",
+				"\t\tlegacyOpenaiId: legacyOpenaiProvider().id,",
+				"\t\tcjsOpenaiId: cjsOpenai.openaiProvider().id,",
+				'\t\tresolvedOpenaiUrl: import.meta.resolve("@earendil-works/pi-ai/providers/openai"),',
+				'\t\tresolvedLegacyOpenaiUrl: import.meta.resolve("@mariozechner/pi-ai/providers/openai"),',
+				'\t\tstringEnumSchema: StringEnum(["a", "b"]),',
+				"\t\ttypeSame: TypeDefault === Type,",
+				'\t\thasCompile: typeof CompileDefault === "function",',
+				'\t\thasValue: typeof ValueDefault?.Check === "function",',
+				"\t\ttsHelperValue,",
+				"\t\tmtsHelperValue,",
+				"\t\tpreferValue,",
+				"\t};",
+				'\tpi.registerCommand("native-ext", { description: "native", handler: async () => {} });',
+				"}",
+			].join("\n"),
+		);
+
+		const nativeOnlyScript = join(hostDir, "check-native-only.mjs");
+		writeFileSync(
+			nativeOnlyScript,
+			[
+				'import assert from "node:assert/strict";',
+				'import { existsSync } from "node:fs";',
+				'import { join } from "node:path";',
+				'const sdk = await import("@earendil-works/pi-coding-agent/sdk");',
+				`const loaded = await sdk.discoverAndLoadExtensions([${JSON.stringify(nativeTsExtPath)}], ${JSON.stringify(hostDir)}, ${JSON.stringify(agentDir)});`,
+				"assert.deepEqual(loaded.errors, []);",
+				"assert.equal(loaded.extensions.length, 1);",
+				"const probe = globalThis.__piNativeTsProbe;",
+				"assert.equal(probe.SessionManager, sdk.SessionManager);",
+				'assert.equal(probe.openaiId, "openai");',
+				'assert.equal(probe.legacyOpenaiId, "openai");',
+				'assert.equal(probe.cjsOpenaiId, "openai");',
+				"assert.match(probe.resolvedOpenaiUrl, /^pi-virtual:/);",
+				"assert.match(probe.resolvedLegacyOpenaiUrl, /^pi-virtual:/);",
+				'assert.deepEqual(probe.stringEnumSchema.enum, ["a", "b"]);',
+				"assert.equal(probe.typeSame, true);",
+				"assert.equal(probe.hasCompile, true);",
+				"assert.equal(probe.hasValue, true);",
+				'assert.equal(probe.tsHelperValue, "from-ts-helper");',
+				'assert.equal(probe.mtsHelperValue, "from-mts-helper");',
+				'assert.equal(probe.preferValue, "from-js");',
+				// Native TS path must not have created jiti cache or loaded pi-ai-providers-all virtual shim
+				`assert.equal(existsSync(join(${JSON.stringify(xdgCache)}, "pi", "jiti")), false);`,
+				'assert.equal(process.moduleLoadList.some((m) => m.includes("pi-ai-providers-all")), false);',
+			].join("\n"),
+		);
+		execFileSync(process.execPath, [nativeOnlyScript], {
+			cwd: hostDir,
+			env: { ...process.env, XDG_CACHE_HOME: xdgCache },
+			stdio: "pipe",
+			timeout: 30_000,
+		});
+
+		// 3. Filtered fallback (TS enum -> jiti, runtime throw -> NOT re-run in jiti),
+		//    preserve pi-virtual: mode after jiti init, /reload cache-busting, & deterministic order
+		const enumExtPath = join(extDir, "enum-fallback.ts");
+		writeFileSync(
+			enumExtPath,
+			[
+				'import { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";',
+				'import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";',
+				"enum Mode { Fast = 'fast' }",
+				"export default async function (pi: { registerCommand: (name: string, options: unknown) => void }): Promise<void> {",
+				"\tawait new Promise((r) => setTimeout(r, 20));",
+				"\t((globalThis as Record<string, unknown>).__piOrder ??= [] as string[]);",
+				"\t((globalThis as Record<string, unknown>).__piOrder as string[]).push('enum');",
+				"\t(globalThis as Record<string, unknown>).__piEnumProbe = { mode: Mode.Fast, AgentSession, SessionManager, openaiId: openaiProvider().id };",
+				'\tpi.registerCommand("cmd-enum", { description: "enum", handler: async () => {} });',
+				"}",
+			].join("\n"),
+		);
+
+		const runtimeBoomExtPath = join(extDir, "runtime-boom.ts");
+		writeFileSync(
+			runtimeBoomExtPath,
+			[
+				"const g = globalThis as Record<string, unknown>;",
+				"g.__piBoomCount = ((g.__piBoomCount as number | undefined) ?? 0) + 1;",
+				'throw new Error("runtime-eval-boom");',
+				"export default function () {}",
+			].join("\n"),
+		);
+
+		const fastExtPath = join(extDir, "fast-second.ts");
+		writeFileSync(
+			fastExtPath,
+			[
+				"export default function (pi: { registerCommand: (name: string, options: unknown) => void }): void {",
+				"\t((globalThis as Record<string, unknown>).__piOrder ??= [] as string[]);",
+				"\t((globalThis as Record<string, unknown>).__piOrder as string[]).push('fast');",
+				'\tpi.registerCommand("cmd-fast", { description: "fast", handler: async () => {} });',
+				"}",
+			].join("\n"),
+		);
+
+		const reloadHelperPath = join(extDir, "reload-helper.ts");
+		writeFileSync(reloadHelperPath, 'export const helperVersion = "helper-v1";\n');
+
+		const reloadDirectHelperPath = join(extDir, "reload-direct-helper.ts");
+		writeFileSync(reloadDirectHelperPath, 'export const directHelperVersion = "direct-v1";\n');
+
+		const reloadExtPath = join(extDir, "reloadable.ts");
+		writeFileSync(
+			reloadExtPath,
+			[
+				'import { helperVersion } from "./reload-helper.js";',
+				'import { directHelperVersion } from "./reload-direct-helper.ts";',
+				"const g = globalThis as Record<string, unknown>;",
+				"g.__piReloadLoads = ((g.__piReloadLoads as number | undefined) ?? 0) + 1;",
+				'export default function () { g.__piReloadVersion = ["entry-v1", helperVersion, directHelperVersion].join("|"); }',
+			].join("\n"),
+		);
+
+		// Managed npm TypeScript extension package under <agentDir>/npm/node_modules/<pkg>/src/index.ts
+		const npmTsPkgDir = join(agentDir, "npm", "node_modules", "npm-ts-ext");
+		mkdirSync(join(npmTsPkgDir, "src"), { recursive: true });
+		writeFileSync(
+			join(npmTsPkgDir, "package.json"),
+			JSON.stringify({
+				name: "npm-ts-ext",
+				version: "1.0.0",
+				type: "module",
+				pi: { extensions: ["./src/index.ts"] },
+			}),
+		);
+		writeFileSync(
+			join(npmTsPkgDir, "src", "helper.ts"),
+			'export const npmHelperValue: string = "from-npm-ts-helper";\n',
+		);
+		writeFileSync(
+			join(npmTsPkgDir, "src", "index.ts"),
+			[
+				'import { SessionManager } from "@earendil-works/pi-coding-agent";',
+				'import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";',
+				'import { npmHelperValue } from "./helper.js";',
+				"export default function (pi: { registerCommand: (name: string, options: unknown) => void }): void {",
+				"\t(globalThis as Record<string, unknown>).__piNpmTsProbe = {",
+				"\t\tSessionManager,",
+				"\t\topenaiId: openaiProvider().id,",
+				"\t\tnpmHelperValue,",
+				"\t};",
+				'\tpi.registerCommand("cmd-npm-ts", { description: "npm ts", handler: async () => {} });',
+				"}",
+			].join("\n"),
+		);
+
+		// Extension outside node_modules importing a directory module and a TypeScript dependency inside node_modules
+		mkdirSync(join(extDir, "dir-mod"), { recursive: true });
+		writeFileSync(join(extDir, "dir-mod", "index.ts"), 'export const dirValue: string = "from-dir-index";\n');
+		const tsDepDir = join(hostDir, "node_modules", "ts-only-dep");
+		mkdirSync(tsDepDir, { recursive: true });
+		writeFileSync(
+			join(tsDepDir, "package.json"),
+			JSON.stringify({ name: "ts-only-dep", version: "1.0.0", type: "module", exports: "./index.ts" }),
+		);
+		writeFileSync(join(tsDepDir, "index.ts"), 'export const tsDepValue: string = "from-nm-ts-dep";\n');
+		const dirAndNmDepExtPath = join(extDir, "dir-and-nm-dep.ts");
+		writeFileSync(
+			dirAndNmDepExtPath,
+			[
+				'import { dirValue } from "./dir-mod";',
+				'import { tsDepValue } from "ts-only-dep";',
+				"export default function (pi: { registerCommand: (name: string, options: unknown) => void }): void {",
+				"\t(globalThis as Record<string, unknown>).__piDirNmProbe = { dirValue, tsDepValue };",
+				'\tpi.registerCommand("cmd-dir-nm", { description: "dir+nm", handler: async () => {} });',
+				"}",
+			].join("\n"),
+		);
+
+		const combinedScript = join(hostDir, "check-fallback-reload-order.mjs");
+		writeFileSync(
+			combinedScript,
+			[
+				'import assert from "node:assert/strict";',
+				'import { writeFileSync } from "node:fs";',
+				'const sdk = await import("@earendil-works/pi-coding-agent/sdk");',
+				`const ordered = await sdk.discoverAndLoadExtensions([${JSON.stringify(enumExtPath)}, ${JSON.stringify(runtimeBoomExtPath)}, ${JSON.stringify(fastExtPath)}, ${JSON.stringify(dirAndNmDepExtPath)}], ${JSON.stringify(hostDir)}, ${JSON.stringify(agentDir)});`,
+				"assert.equal(ordered.extensions.length, 3);",
+				"assert.equal(ordered.errors.length, 1);",
+				"assert.match(ordered.errors[0].error, /runtime-eval-boom/);",
+				"assert.equal(globalThis.__piBoomCount, 1);",
+				'assert.deepEqual(globalThis.__piOrder, ["enum", "fast"]);',
+				'assert.deepEqual(ordered.extensions.map((ext) => Array.from(ext.commands.keys())), [["cmd-enum"], ["cmd-fast"], ["cmd-dir-nm"]]);',
+				'assert.deepEqual(globalThis.__piDirNmProbe, { dirValue: "from-dir-index", tsDepValue: "from-nm-ts-dep" });',
+				"assert.equal(globalThis.__piEnumProbe.SessionManager, sdk.SessionManager);",
+				"assert.equal(globalThis.__piEnumProbe.AgentSession, sdk.AgentSession);",
+				'assert.equal(globalThis.__piEnumProbe.mode, "fast");',
+				'assert.equal(globalThis.__piEnumProbe.openaiId, "openai");',
+				// Initializing jiti fallback must not overwrite bundle-virtual hook mode
+				'assert.match(import.meta.resolve("@earendil-works/pi-coding-agent/sdk"), /^pi-virtual:/);',
+				// Managed npm TypeScript extension package under <agentDir>/npm/node_modules/<pkg>/src/index.ts
+				"const npmLoader = new sdk.DefaultResourceLoader({",
+				`	cwd: ${JSON.stringify(hostDir)},`,
+				`	agentDir: ${JSON.stringify(agentDir)},`,
+				'	settingsManager: sdk.SettingsManager.inMemory({ packages: ["npm:npm-ts-ext"] }),',
+				"	noSkills: true,",
+				"	noPromptTemplates: true,",
+				"	noThemes: true,",
+				"});",
+				"await npmLoader.reload();",
+				"assert.deepEqual(npmLoader.getExtensions().errors, []);",
+				'assert.equal(npmLoader.getExtensions().extensions.some((ext) => ext.commands.has("cmd-npm-ts")), true);',
+				"assert.equal(globalThis.__piNpmTsProbe?.SessionManager, sdk.SessionManager);",
+				'assert.equal(globalThis.__piNpmTsProbe?.openaiId, "openai");',
+				'assert.equal(globalThis.__piNpmTsProbe?.npmHelperValue, "from-npm-ts-helper");',
+				// /reload cache busting via DefaultResourceLoader.reload(), including relative .js -> .ts & .ts submodules
+				"const loader = new sdk.DefaultResourceLoader({",
+				`	cwd: ${JSON.stringify(hostDir)},`,
+				`	agentDir: ${JSON.stringify(agentDir)},`,
+				"	noSkills: true,",
+				"	noPromptTemplates: true,",
+				"	noThemes: true,",
+				`	additionalExtensionPaths: [${JSON.stringify(reloadExtPath)}],`,
+				"});",
+				"await loader.reload();",
+				"assert.equal(globalThis.__piReloadLoads, 1);",
+				'assert.equal(globalThis.__piReloadVersion, "entry-v1|helper-v1|direct-v1");',
+				`writeFileSync(${JSON.stringify(reloadHelperPath)}, 'export const helperVersion = "helper-v2";\\n');`,
+				`writeFileSync(${JSON.stringify(reloadDirectHelperPath)}, 'export const directHelperVersion = "direct-v2";\\n');`,
+				`writeFileSync(${JSON.stringify(reloadExtPath)}, 'import { helperVersion } from "./reload-helper.js";\\nimport { directHelperVersion } from "./reload-direct-helper.ts";\\nconst g = globalThis; g.__piReloadLoads = (g.__piReloadLoads ?? 0) + 1; export default function () { g.__piReloadVersion = ["entry-v2", helperVersion, directHelperVersion].join("|"); }\\n');`,
+				"await loader.reload();",
+				"assert.equal(globalThis.__piReloadLoads, 2);",
+				'assert.equal(globalThis.__piReloadVersion, "entry-v2|helper-v2|direct-v2");',
+			].join("\n"),
+		);
+		execFileSync(process.execPath, [combinedScript], {
+			cwd: hostDir,
+			env: { ...process.env, XDG_CACHE_HOME: xdgCache },
+			stdio: "pipe",
+			timeout: 30_000,
+		});
+
+		// Verify unbundled root entry also loads a node_modules TypeScript extension cleanly on cold startup
+		const rootNpmTsScript = join(hostDir, "check-root-npm-ts.mjs");
+		writeFileSync(
+			rootNpmTsScript,
+			[
+				'import assert from "node:assert/strict";',
+				'const rootSdk = await import("@earendil-works/pi-coding-agent");',
+				`const loaded = await rootSdk.discoverAndLoadExtensions([${JSON.stringify(join(npmTsPkgDir, "src", "index.ts"))}], ${JSON.stringify(hostDir)}, ${JSON.stringify(agentDir)});`,
+				"assert.deepEqual(loaded.errors, []);",
+				"assert.equal(loaded.extensions.length, 1);",
+				"assert.equal(globalThis.__piNpmTsProbe?.SessionManager, rootSdk.SessionManager);",
+				'assert.equal(globalThis.__piNpmTsProbe?.openaiId, "openai");',
+				'assert.equal(globalThis.__piNpmTsProbe?.npmHelperValue, "from-npm-ts-helper");',
+			].join("\n"),
+		);
+		execFileSync(process.execPath, [rootNpmTsScript], {
+			cwd: hostDir,
+			env: { ...process.env, XDG_CACHE_HOME: xdgCache },
+			stdio: "pipe",
+			timeout: 30_000,
+		});
+	});
 });

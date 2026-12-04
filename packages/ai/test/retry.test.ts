@@ -332,6 +332,8 @@ describe("provider retry classification", () => {
 		"Provider finish_reason: error",
 		// Regression for #12622: transient Gemini malformed-response stops on native Google adapters.
 		"Provider stopped with: MALFORMED_RESPONSE",
+		"Google Interactions stream ended with status: failed",
+		"Error: Google Interactions stream ended with status: failed",
 		"Provider returned an empty response",
 		"Upstream error from Relace: The model stopped before completing the response.",
 		"Deadline expired before operation could complete.",
@@ -404,6 +406,11 @@ describe("provider retry classification", () => {
 		'{"type":"error","error":{"type":"invalid_request_error","message":"messages: at least one message is required"}}',
 		// A refusal ends the stream with a finish reason other than `error`.
 		"Provider finish_reason: content_filter",
+		// Non-failed Google Interactions terminal statuses and non-retryable code-only errors.
+		"Google Interactions stream ended with status: cancelled",
+		"Google Interactions stream ended with status: requires_continuation",
+		"Google Interactions stream ended with status: failed_permanently",
+		"Google Interactions error: invalid_argument",
 		// The quota exclusions are checked before the retryable patterns.
 		'{"type":"error","error":{"type":"api_error","message":"Monthly quota exceeded"}}',
 	])("does not retry: %s", (errorMessage) => {

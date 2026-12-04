@@ -636,14 +636,22 @@ describe("ModelRegistry", () => {
 			expect(glm5?.baseUrl).toBe("https://opencode.ai/zen/go/v1");
 		});
 
-		test("an explicit models.json API can roll Neon back to GenerateContent", async () => {
+		test("an explicit models.json API can roll Gemini 4 models back to GenerateContent", async () => {
 			const registry = await createModelRegistry(authStorage, modelsJsonPath);
-			expect(registry.find("google", "gemini-4-neon")?.api).toBe("google-interactions");
+			for (const id of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-argon"] as const) {
+				expect(registry.find("google", id)?.api).toBe("google-interactions");
+			}
 			writeRawModelsJson({
-				google: { models: [{ id: "gemini-4-neon", api: "google-generative-ai" }] },
+				google: {
+					models: [
+						{ id: "gemini-4-neon", api: "google-generative-ai" },
+						{ id: "gemini-4-carbon", api: "google-generative-ai" },
+					],
+				},
 			});
 			await registry.refresh();
 			expect(registry.find("google", "gemini-4-neon")?.api).toBe("google-generative-ai");
+			expect(registry.find("google", "gemini-4-carbon")?.api).toBe("google-generative-ai");
 		});
 
 		test("modelOverrides still apply when provider also defines models", async () => {

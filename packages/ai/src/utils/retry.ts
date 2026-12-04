@@ -184,6 +184,10 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// Mistral's `finish_reason: "error"` for a transient server failure; see `mapChatStopReason`
 	// in mistral-conversations.ts (#10487).
 	"provider stopped with: error",
+	// Google Interactions terminal `status: "failed"` without `interaction.errors` details,
+	// which Gemini 4 can emit mid-stream on transient server failures; see `readInteraction`
+	// in google-interactions.ts.
+	"google interactions stream ended with status: failed(?![a-z0-9_])",
 	// OpenRouter: "Provider returned an empty response", and its wrapper for a provider that
 	// gave up, e.g. "Upstream error from Relace: The model stopped before completing the response."
 	"returned an empty response",
