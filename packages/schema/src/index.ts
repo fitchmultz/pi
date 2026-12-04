@@ -32,5 +32,12 @@ export {
 	unsafe,
 } from "./builders.ts";
 export { deepEqual as equal } from "./checks.ts";
+export {
+	appendPointer,
+	escapePointerSegment,
+	formatJsonPointer,
+	parseJsonPointer,
+	unescapePointerSegment,
+} from "./pointer.ts";
 export type { Check, CompileOptions, FormatCheck, JsonSchema, ParseResult, ValidationError } from "./types.ts";
 export { CoercingValidator, compile, Validator } from "./validator.ts";

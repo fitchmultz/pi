@@ -1,4 +1,4 @@
-import { type CoercingValidator, compile } from "@earendil-works/pi-schema";
+import { type CoercingValidator, compile, parseJsonPointer } from "@earendil-works/pi-schema";
 import { formats } from "@earendil-works/pi-schema/formats";
 import type { Tool, ToolCall } from "../types.ts";
 
@@ -19,12 +19,7 @@ function getValidator(schema: Tool["parameters"]): CoercingValidator {
 
 /** A pi-schema error path (a JSON Pointer) as the dotted path the model sees: `/edits/0/oldText` -> `edits.0.oldText`. */
 function formatValidationPath(pointer: string): string {
-	if (pointer === "") return "root";
-	return pointer
-		.slice(1)
-		.split("/")
-		.map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"))
-		.join(".");
+	return parseJsonPointer(pointer).join(".") || "root";
 }
 
 /**
