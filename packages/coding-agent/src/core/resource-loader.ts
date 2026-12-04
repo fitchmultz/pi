@@ -685,11 +685,12 @@ export class DefaultResourceLoader implements ResourceLoader {
 		// Add CLI paths metadata
 		for (const r of cliExtensionPaths.extensions) {
 			if (!metadataByPath.has(r.path)) {
+				const packageSource = r.metadata.packageSource ?? (r.metadata.packageRoot ? r.metadata.source : undefined);
 				metadataByPath.set(r.path, {
 					source: "cli",
 					scope: "temporary",
 					origin: "top-level",
-					...(r.metadata.packageRoot ? { packageSource: r.metadata.packageSource ?? r.metadata.source } : {}),
+					...(packageSource ? { packageSource } : {}),
 				});
 			}
 		}

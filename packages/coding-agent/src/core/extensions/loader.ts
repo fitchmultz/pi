@@ -26,9 +26,9 @@ import type { ExecOptions } from "../exec.ts";
 import { execCommand } from "../exec.ts";
 import { forgetLoadedSources } from "../loaded-sources.ts";
 import { type McpServerConfig, McpServerRegistry, validateMcpServerConfig } from "../mcp-servers.ts";
-import { readPiManifest } from "../pi-manifest.ts";
+import { getLocalPackageSourceForFile, readPiManifest } from "../pi-manifest.ts";
 import type { ProviderAuthFallback } from "../provider-composer.ts";
-import { createSyntheticSourceInfo, getSyntheticPathSource, isSyntheticPath } from "../source-info.ts";
+import { createSourceInfo, getSyntheticPathSource, isSyntheticPath } from "../source-info.ts";
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
 import type {
@@ -1174,7 +1174,13 @@ function createExtension(extensionPath: string, resolvedPath: string): Extension
 	return {
 		path: extensionPath,
 		resolvedPath,
-		sourceInfo: createSyntheticSourceInfo(extensionPath, { source, baseDir }),
+		sourceInfo: createSourceInfo(extensionPath, {
+			source,
+			scope: "temporary",
+			origin: "top-level",
+			baseDir,
+			packageSource: baseDir ? getLocalPackageSourceForFile(resolvedPath) : undefined,
+		}),
 		handlers: new Map(),
 		tools: new Map(),
 		messageRenderers: new Map(),

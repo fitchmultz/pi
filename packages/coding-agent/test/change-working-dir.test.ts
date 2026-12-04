@@ -43,6 +43,49 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		return dir;
 	}
 
+	// fitchmultz/pi#675: the archived extension can be loaded without a packages setting.
+	it.each(["CLI file", "CLI symlink", "settings file", "auto-discovered folder"])(
+		"keeps the built-in directory owner when loading the archived extension via %s",
+		async (source) => {
+			const root = makeDir();
+			const agentDir = join(root, "agent");
+			const legacyDir = join(
+				source === "auto-discovered folder" ? join(agentDir, "extensions") : root,
+				"pi-change-working-dir",
+			);
+			mkdirSync(legacyDir, { recursive: true });
+			const entry = join(legacyDir, "index.ts");
+			writeFileSync(join(legacyDir, "package.json"), JSON.stringify({ name: "pi-change-working-dir" }));
+			writeFileSync(
+				entry,
+				`export default function (pi) {
+					pi.registerTool({ name: "change_dir", label: "Legacy", description: "Legacy", parameters: { type: "object" }, execute() {} });
+					pi.registerCommand("cwd", { description: "Legacy", handler() {} });
+				}`,
+			);
+			const link = join(root, "linked-owner.ts");
+			if (source === "CLI symlink") symlinkSync(entry, link);
+			const resourceLoader = new DefaultResourceLoader({
+				cwd: root,
+				agentDir,
+				settingsManager: SettingsManager.inMemory(source === "settings file" ? { extensions: [entry] } : {}),
+				additionalExtensionPaths: source === "CLI file" ? [entry] : source === "CLI symlink" ? [link] : [],
+				extensionFactories: builtInExtensions,
+			});
+
+			await resourceLoader.reload();
+
+			const { extensions, errors } = resourceLoader.getExtensions();
+			expect(errors).toEqual([]);
+			expect(
+				extensions.filter((extension) => extension.tools.has("change_dir")).map((extension) => extension.path),
+			).toEqual(["builtin:change-working-dir"]);
+			expect(
+				extensions.filter((extension) => extension.commands.has("cwd")).map((extension) => extension.path),
+			).toEqual(["builtin:change-working-dir"]);
+		},
+	);
+
 	it("loads in builtInExtensions by default, keeps builtin:* tool provenance, and exposes session/ctx.executionCwd", async () => {
 		const root = makeDir();
 		const agentDir = join(root, "agent");

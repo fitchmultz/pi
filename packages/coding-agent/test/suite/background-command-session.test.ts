@@ -19,8 +19,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import lockfile from "proper-lockfile";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEventBus } from "../../src/core/event-bus.ts";
+import { loadExtensionFromFactory, loadExtensions } from "../../src/core/extensions/loader.ts";
 import type { ExtensionContext, ExtensionFactory } from "../../src/core/extensions/types.ts";
-import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
+import { DefaultResourceLoader, type ResourceLoader } from "../../src/core/resource-loader.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { SettingsManager } from "../../src/core/settings-manager.ts";
 import backgroundCommand, {
@@ -39,6 +41,7 @@ import {
 } from "../../src/extensions/background-command/jobs.ts";
 import { BACKGROUND_COMMAND_RUN_STATE } from "../../src/extensions/background-command/receipts.ts";
 import { getShellEnv } from "../../src/utils/shell.ts";
+import { createTestResourceLoader } from "../utilities.ts";
 import {
 	createHarness,
 	createTestUiContext,
@@ -808,16 +811,20 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(getMessageText(getToolResult(h, "background_command"))).toContain(message);
 		expect(listBackgroundCommands(backgroundCommandDirectory(h.sessionManager))).toEqual([]);
 	});
+	// fitchmultz/pi#675: file-only loads must retain the same provenance as package-directory loads.
 	it.each([
-		{ route: "tool", packageName: "pi-change-working-dir", identifiable: true },
-		{ route: "command", packageName: "pi-change-working-dir", identifiable: true },
-		{ route: "tool", packageName: "@fitchmultz/pi-change-working-dir", identifiable: true },
-		{ route: "command", packageName: "@fitchmultz/pi-change-working-dir", identifiable: true },
-		{ route: "tool", packageName: "unrelated-extension", identifiable: false },
-		{ route: "command", packageName: "unrelated-extension", identifiable: false },
+		{ route: "tool", packageName: "pi-change-working-dir", source: "directory", identifiable: true },
+		{ route: "command", packageName: "pi-change-working-dir", source: "directory", identifiable: true },
+		{ route: "tool", packageName: "@fitchmultz/pi-change-working-dir", source: "directory", identifiable: true },
+		{ route: "command", packageName: "@fitchmultz/pi-change-working-dir", source: "directory", identifiable: true },
+		{ route: "tool", packageName: "unrelated-extension", source: "directory", identifiable: false },
+		{ route: "command", packageName: "unrelated-extension", source: "directory", identifiable: false },
+		{ route: "tool", packageName: "pi-change-working-dir", source: "CLI file", identifiable: true },
+		{ route: "command", packageName: "pi-change-working-dir", source: "CLI file", identifiable: true },
+		{ route: "tool", packageName: "pi-change-working-dir", source: "direct load", identifiable: true },
 	])(
-		"checks silent directory-owner provenance via $route ($packageName, identifiable=$identifiable)",
-		async ({ route, packageName, identifiable }) => {
+		"checks silent directory-owner provenance via $route ($packageName, $source)",
+		async ({ route, packageName, source, identifiable }) => {
 			const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-cwd-owner-")));
 			roots.push(root);
 			writeFileSync(
@@ -835,14 +842,27 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 						execute: async () => ({ content: [], details: undefined }),
 					});`
 					: `pi.registerCommand("cwd", { description: "Legacy directory owner", handler: async () => {} });`;
-			writeFileSync(join(root, "index.mjs"), `export default (pi) => { ${registration} };`);
-			const resourceLoader = new DefaultResourceLoader({
-				cwd: root,
-				agentDir: root,
-				settingsManager: SettingsManager.inMemory({ packages: [root] }),
-				extensionFactories: [backgroundCommand],
-			});
-			await resourceLoader.reload();
+			const entry = join(root, "index.mjs");
+			writeFileSync(entry, `export default (pi) => { ${registration} };`);
+			let resourceLoader: ResourceLoader;
+			if (source === "direct load") {
+				const eventBus = createEventBus();
+				const extensionsResult = await loadExtensions(["./index.mjs"], root, eventBus);
+				extensionsResult.extensions.push(
+					await loadExtensionFromFactory(backgroundCommand, root, eventBus, extensionsResult.runtime),
+				);
+				resourceLoader = createTestResourceLoader({ extensionsResult, eventBus });
+			} else {
+				const loader = new DefaultResourceLoader({
+					cwd: root,
+					agentDir: root,
+					settingsManager: SettingsManager.inMemory(source === "directory" ? { packages: [root] } : {}),
+					additionalExtensionPaths: source === "CLI file" ? [entry] : [],
+					extensionFactories: [backgroundCommand],
+				});
+				await loader.reload();
+				resourceLoader = loader;
+			}
 			expect(resourceLoader.getExtensions().errors).toEqual([]);
 			const h = await harness(undefined, [], { resourceLoader });
 			const { command } = held(h);

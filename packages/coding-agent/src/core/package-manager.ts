@@ -53,10 +53,16 @@ import {
 } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { isStdoutTakenOver } from "./output-guard.ts";
-import { type PiManifest, readPackageManifest, readPiManifest } from "./pi-manifest.ts";
+import {
+	getLocalPackageSourceForFile,
+	localPackageSourceFromManifest,
+	type PiManifest,
+	readPackageManifest,
+	readPiManifest,
+} from "./pi-manifest.ts";
 import { addIgnoreRules, type IgnoreMatcher, toPosixPath } from "./resource-ignore.ts";
 import type { PackageSource, SettingsManager } from "./settings-manager.ts";
-import { BUILTIN_PATH_PREFIX, getResourcePathKey } from "./source-info.ts";
+import { BUILTIN_PATH_PREFIX, getResourcePathKey, isSyntheticPath } from "./source-info.ts";
 
 const NETWORK_TIMEOUT_MS = 10000;
 
@@ -1833,9 +1839,7 @@ export class DefaultPackageManager implements PackageManager {
 				metadata.baseDir = resolved;
 				metadata.packageRoot = resolved;
 				const manifest = readPackageManifest(join(resolved, "package.json"));
-				if (manifest?.name) {
-					metadata.packageSource = `npm:${manifest.name}`;
-				}
+				metadata.packageSource = localPackageSourceFromManifest(manifest);
 				const resources = this.collectPackageResources(
 					resolved,
 					accumulator,
@@ -3072,7 +3076,14 @@ export class DefaultPackageManager implements PackageManager {
 		};
 
 		return {
-			extensions: mapToResolved(accumulator.extensions),
+			extensions: mapToResolved(accumulator.extensions).map((resource) => {
+				const { path, metadata } = resource;
+				if (metadata.packageRoot || isSyntheticPath(path)) return resource;
+
+				// File paths and auto-discovered entries have no configured package root.
+				const packageSource = getLocalPackageSourceForFile(path);
+				return packageSource ? { ...resource, metadata: { ...metadata, packageSource } } : resource;
+			}),
 			skills: mapToResolved(accumulator.skills),
 			prompts: mapToResolved(accumulator.prompts),
 			themes: mapToResolved(accumulator.themes),
