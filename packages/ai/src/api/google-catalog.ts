@@ -1,5 +1,13 @@
+import type { GoogleCompat } from "../providers/compat-schema.ts";
 import type { AnyModel, ModelPromptCache } from "../types.ts";
-import { isModelType } from "../utils/model-operations.ts";
+import { isGemini4OrLaterModelId, isModelType } from "../utils/model-operations.ts";
+
+export {
+	getGeminiVersion,
+	isGemini4OrLaterModelId,
+	supportsGoogleInteractionsMidConvoSystemMessages,
+	supportsGoogleInteractionsMidConvoToolChanges,
+} from "../utils/model-operations.ts";
 
 const CANONICAL_GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 const LEGACY_GOOGLE_MAX_REQUEST_BYTES = 20 * 1024 * 1024;
@@ -17,21 +25,6 @@ export const GOOGLE_MAX_REQUEST_BYTES = 100 * 1024 * 1024;
  * On Cloudflare AI Gateway, Neon hit on four 60s replays but missed on the first 90s replay.
  */
 export const GEMINI_4_PROMPT_CACHE: Readonly<ModelPromptCache> = { short: 75 };
-
-/** Read the Gemini version from an ID, including IDs with a host or vendor prefix (#12321). */
-export function getGeminiVersion(modelId: string): { major: number; minor: number } | undefined {
-	const match = modelId.toLowerCase().match(/gemini(?:-live)?-(\d+)(?:\.(\d+))?/);
-	if (!match) return undefined;
-	return {
-		major: Number.parseInt(match[1], 10),
-		minor: match[2] ? Number.parseInt(match[2], 10) : 0,
-	};
-}
-
-/** Whether the model ID identifies Gemini 4 or later, including prefixed and minor-version IDs. */
-export function isGemini4OrLaterModelId(modelId: string): boolean {
-	return (getGeminiVersion(modelId)?.major ?? 0) >= 4;
-}
 
 /**
  * Gemini 4 Carbon and Argon support 65,536 output tokens on streaming requests,
@@ -70,9 +63,20 @@ export function normalizeGoogleModel(model: AnyModel, options?: { preserveApi?: 
 			? { ...GEMINI_4_PROMPT_CACHE }
 			: model.promptCache;
 	const api = !options?.preserveApi && model.id === GEMINI_4_NEON_ID ? "google-interactions" : model.api;
+	// The API check above narrows to Google, but Model<Api> does not correlate api and compat.
+	const currentCompat = model.compat as GoogleCompat | undefined;
+	const compat =
+		!options?.preserveApi &&
+		api === "google-interactions" &&
+		isGemini4OrLaterModelId(model.id) &&
+		(currentCompat?.supportsMidConvoSystemMessages === undefined ||
+			currentCompat?.supportsMidConvoToolChanges === undefined)
+			? { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true, ...currentCompat }
+			: currentCompat;
 
 	if (
 		api === model.api &&
+		compat === model.compat &&
 		nextMaxTokens === model.maxTokens &&
 		nextInputLimits === model.inputLimits &&
 		nextPromptCache === model.promptCache
@@ -82,6 +86,7 @@ export function normalizeGoogleModel(model: AnyModel, options?: { preserveApi?: 
 	return {
 		...model,
 		api,
+		...(compat !== undefined ? { compat } : {}),
 		maxTokens: nextMaxTokens,
 		...(nextInputLimits ? { inputLimits: nextInputLimits } : {}),
 		...(nextPromptCache !== undefined ? { promptCache: nextPromptCache } : {}),

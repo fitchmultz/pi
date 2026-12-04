@@ -1,3 +1,4 @@
+import type { GoogleCompat } from "../providers/compat-schema.ts";
 import type {
 	AnyModel,
 	Api,
@@ -22,6 +23,46 @@ export function getModelType(model: AnyModel): ModelType {
 /** Runtime-checked model type narrowing, including legacy chat models without `type`. */
 export function isModelType<TType extends ModelType>(model: AnyModel, type: TType): model is ModelTypeMap[TType] {
 	return getModelType(model) === type;
+}
+
+/** Read the Gemini version from an ID, including IDs with a host or vendor prefix (#12321). */
+export function getGeminiVersion(modelId: string): { major: number; minor: number } | undefined {
+	const match = modelId.toLowerCase().match(/gemini(?:-live)?-(\d+)(?:\.(\d+))?/);
+	if (!match) return undefined;
+	return {
+		major: Number.parseInt(match[1], 10),
+		minor: match[2] ? Number.parseInt(match[2], 10) : 0,
+	};
+}
+
+/** Whether the model ID identifies Gemini 4 or later, including prefixed and minor-version IDs. */
+export function isGemini4OrLaterModelId(modelId: string): boolean {
+	return (getGeminiVersion(modelId)?.major ?? 0) >= 4;
+}
+
+/** Whether the Interactions route accepts native mid-conversation system text. */
+export function supportsGoogleInteractionsMidConvoSystemMessages(
+	model: Model<"google-interactions">,
+	compatOverride?: Pick<GoogleCompat, "supportsMidConvoSystemMessages">,
+): boolean {
+	return (
+		compatOverride?.supportsMidConvoSystemMessages ??
+		model.compat?.supportsMidConvoSystemMessages ??
+		(model.provider !== "google-ai-plan" && isGemini4OrLaterModelId(model.id))
+	);
+}
+
+/** Whether the Interactions route accepts inline additions, removals, and redefinitions. */
+export function supportsGoogleInteractionsMidConvoToolChanges(
+	model: Model<"google-interactions">,
+	compatOverride?: Pick<GoogleCompat, "supportsMidConvoSystemMessages" | "supportsMidConvoToolChanges">,
+): boolean {
+	if (!supportsGoogleInteractionsMidConvoSystemMessages(model, compatOverride)) return false;
+	return (
+		compatOverride?.supportsMidConvoToolChanges ??
+		model.compat?.supportsMidConvoToolChanges ??
+		(model.provider !== "google-ai-plan" && isGemini4OrLaterModelId(model.id))
+	);
 }
 
 export function assertChatModel(model: AnyModel): asserts model is Model<Api> {

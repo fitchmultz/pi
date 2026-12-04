@@ -12,7 +12,6 @@ import type {
 	SimpleStreamOptions,
 	StreamFunction,
 	StreamOptions,
-	Tool,
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
@@ -28,7 +27,10 @@ import { classifyGoogleInteractionsError } from "./google-interactions-errors.ts
 import {
 	type GoogleInteractionsReplay,
 	type GoogleInteractionsThreadAnchor,
+	type InteractionStep,
 	InteractionSteps,
+	isModelStep,
+	isSyntheticToolSearchCall,
 	projectTranscript,
 	replayMetadata,
 } from "./google-interactions-steps.ts";
@@ -37,17 +39,19 @@ import {
 	isGoogleStrictToolRejectionError,
 	needsGoogleNeonStopSequence,
 	resolveGoogleThinkingLevel,
-	rewriteConstAsEnum,
 	supportsGoogleStrictToolSampling,
 	supportsGoogleTemperature,
 } from "./google-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
-import { createStrictToolLimitSessionTracker, planStrictTools } from "./strict-tool-limits.ts";
+import { createStrictToolLimitSessionTracker } from "./strict-tool-limits.ts";
 
 export type { GoogleInteractionsReplay } from "./google-interactions-steps.ts";
 
 type InteractionModel = Model<"google-interactions">;
-type Request = Interactions.InteractionCreateParams.CreateModelInteractionParams;
+type SdkRequest = Interactions.InteractionCreateParams.CreateModelInteractionParams;
+type Request = Omit<SdkRequest, "input"> & {
+	input?: Exclude<SdkRequest["input"], Interactions.Step[]> | InteractionStep[];
+};
 type Lifecycle = Interactions.InteractionCompletedEvent["interaction"] & {
 	// Streaming interaction.completed payloads can include errors as on full Interactions.Interaction,
 	// though @google/genai's partial InteractionSseEventInteraction type omits the field.
@@ -89,8 +93,9 @@ function streamInteractions(
 		}
 
 		const request = createInteractionClient(model, options);
-		const { steps, instruction, tools, threadAnchor } = projectTranscript(model, context);
-		const strict = prepareTools(model, tools, options);
+		const strict = prepareTranscript(model, context, options);
+		const { instruction, threadAnchor } = strict;
+		let steps = strict.steps;
 		const initialPayloadMaxOutput = options?.maxTokens ?? model.maxTokens;
 		const original: Request = {
 			model: model.id,
@@ -137,12 +142,13 @@ function streamInteractions(
 
 		// If an extension rewrote the input in a different format we cannot prove it is the
 		// projected conversation; issue the payload without using or replacing a stored prefix.
+		const usesProjectedInput = payload.input === steps || JSON.stringify(payload.input) === JSON.stringify(steps);
 		const canTrack =
 			payload.store &&
 			!options?.disableContinuation &&
 			!options?.cacheWarm &&
 			options?.sessionId !== undefined &&
-			(payload.input === steps || JSON.stringify(payload.input) === JSON.stringify(steps));
+			usesProjectedInput;
 		const sessionId = canTrack ? options?.sessionId : undefined;
 		const owner = sessionId !== undefined ? await request.threadOwner() : undefined;
 		const key = owner === undefined ? undefined : JSON.stringify([sessionId, owner]);
@@ -162,6 +168,7 @@ function streamInteractions(
 		let preferred =
 			!options?.cacheWarm &&
 			strict.hasPreferred &&
+			usesProjectedInput &&
 			payload.tools === strict.tools &&
 			payload.generation_config?.tool_choice === "validated";
 
@@ -182,7 +189,11 @@ function streamInteractions(
 					if (!preferred || !isGoogleStrictToolRejectionError(error)) throw error;
 					preferred = false;
 					strictToolSessions.markExceeded(options?.sessionId);
-					const fallback = prepareTools(model, tools, options, true);
+					// Relaxed declarations can change both the entire input and the top-level tools.
+					previousId = undefined;
+					const fallback = prepareTranscript(model, context, options, true);
+					steps = fallback.steps;
+					payload.input = steps;
 					payload.tools = fallback.tools;
 					payload.generation_config = { ...payload.generation_config, tool_choice: fallback.choice };
 				}
@@ -191,7 +202,7 @@ function streamInteractions(
 
 		if (payload.background) {
 			const interaction = await open((params) =>
-				request.send((client, opts) => client.interactions.create({ ...params, stream: false }, opts)),
+				request.send((client, opts) => client.interactions.create({ ...sdkRequest(params), stream: false }, opts)),
 			);
 			output.responseId = interaction.id;
 			output.responseModel = interaction.model;
@@ -216,7 +227,7 @@ function streamInteractions(
 		// Pi's shared rate-limit retry policy. Open each hop through request.send.
 		const sendHop = (params: Request) =>
 			request.send((client, opts) =>
-				client.interactions.create({ ...params, stream: true, automatic_continuation: false }, opts),
+				client.interactions.create({ ...sdkRequest(params), stream: true, automatic_continuation: false }, opts),
 			);
 		let source = await open(sendHop);
 		const nativeSteps: GoogleInteractionsReplay["steps"] = [];
@@ -402,10 +413,10 @@ async function openPlanStream(
 	headers.delete("dpop");
 	headers.delete("x-goog-api-key");
 
-	const { instruction, steps, tools: currentTools } = projectTranscript(model, context);
-	const strict = prepareTools(model, currentTools, options);
-	const planToolChoice = (prepared: ReturnType<typeof prepareTools>) =>
-		prepared.tools && (options?.toolChoice || prepared.choice === "validated") ? prepared.choice : undefined;
+	const strict = prepareTranscript(model, context, options);
+	const { instruction, steps } = strict;
+	const planToolChoice = (prepared: ReturnType<typeof prepareTranscript>) =>
+		options?.toolChoice || prepared.choice === "validated" ? prepared.choice : undefined;
 	const toolChoice = planToolChoice(strict);
 	const thinkingSummaries = options?.thinkingSummaries ?? (options?.thinkingLevel ? "auto" : undefined);
 	const config: Interactions.GenerationConfig = {
@@ -426,7 +437,10 @@ async function openPlanStream(
 	const replacement = await options?.onPayload?.(original, model);
 	const payload = replacement === undefined ? original : { ...(replacement as Request) };
 	let preferred =
-		strict.hasPreferred && payload.tools === strict.tools && payload.generation_config?.tool_choice === "validated";
+		strict.hasPreferred &&
+		payload.input === steps &&
+		payload.tools === strict.tools &&
+		payload.generation_config?.tool_choice === "validated";
 	const url = `${model.baseUrl.replace(/\/+$/u, "")}/interactions:createPerUserQuota`;
 	const googleFetch = createGoogleFetch("Google", model, options);
 	for (;;) {
@@ -458,7 +472,8 @@ async function openPlanStream(
 			if (!preferred || !isGoogleStrictToolRejectionError(error)) throw error;
 			preferred = false;
 			strictToolSessions.markExceeded(options?.sessionId);
-			const fallback = prepareTools(model, currentTools, options, true);
+			const fallback = prepareTranscript(model, context, options, true);
+			payload.input = fallback.steps;
 			payload.tools = fallback.tools;
 			const fallbackChoice = planToolChoice(fallback);
 			if (fallbackChoice) {
@@ -533,7 +548,7 @@ async function readInteraction(
 				usage = event.usage ?? usage;
 				break;
 			case "step.start":
-				if (event.step.type !== "user_input" && event.step.type !== "function_result") onModelStepStart?.();
+				if (isModelStep(event.step)) onModelStepStart?.();
 				steps.start(event.index, structuredClone(event.step));
 				break;
 			case "step.delta":
@@ -708,28 +723,30 @@ function createInteractionClient(model: InteractionModel, options?: ProviderRequ
 
 const strictToolSessions = createStrictToolLimitSessionTracker();
 
-function prepareTools(model: InteractionModel, tools: Tool[], options?: GoogleInteractionsOptions, relaxed = false) {
+function sdkRequest(params: Request): SdkRequest {
+	// The 3.6.1 SDK forwards input verbatim; its Step type does not yet include system_input.
+	return params as SdkRequest;
+}
+
+function prepareTranscript(
+	model: InteractionModel,
+	context: TranscriptContext,
+	options?: GoogleInteractionsOptions,
+	relaxed = false,
+) {
 	const choice = options?.toolChoice;
-	const plan = planStrictTools(tools, {
+	const projected = projectTranscript(model, context, {
 		supportsStrictMode: supportsGoogleStrictToolSampling(model) && choice !== "none",
 		disablePreferred: relaxed || strictToolSessions.hasExceeded(options?.sessionId),
 		applyClaudeLimits: false,
 	});
-	let usesStrict = false;
-	const declarations = tools.map((tool): Interactions.Function => {
-		const schema = plan.admit(tool);
-		usesStrict ||= schema !== undefined;
-		return {
-			type: "function",
-			name: tool.name,
-			description: tool.description,
-			parameters: rewriteConstAsEnum(schema ?? tool.parameters),
-		};
-	});
 	return {
-		tools: declarations.length > 0 ? declarations : undefined,
-		choice: declarations.length > 0 ? (usesStrict && choice !== "any" ? "validated" : (choice ?? "auto")) : undefined,
-		hasPreferred: plan.hasPreferredStrictTools,
+		...projected,
+		choice: projected.hasTools
+			? projected.usesStrict && choice !== "any" && !projected.hasUnpromotedSearchTools
+				? ("validated" as const)
+				: (choice ?? "auto")
+			: undefined,
 	};
 }
 
@@ -907,23 +924,33 @@ function setThreadEntry(key: string, entry: ThreadEntry): void {
 async function getDelta(
 	entry: GoogleInteractionsThreadAnchor,
 	payload: Request,
-	steps: Interactions.Step[],
+	steps: InteractionStep[],
 	owner: string,
-): Promise<Interactions.Step[] | undefined> {
+): Promise<InteractionStep[] | undefined> {
 	if (steps.length <= entry.prefixCount) return undefined;
 	const delta = steps.slice(entry.prefixCount);
-	let hasUserInput = false;
-	for (const step of delta) {
-		if (step.type === "user_input") hasUserInput = true;
-		else if (step.type !== "function_result" || hasUserInput) return undefined;
+	let index = 0;
+	if (delta[index]?.type === "system_input") {
+		if (delta[++index]?.type !== "user_input") return undefined;
+	} else if (delta[index]?.type === "function_result") {
+		while (delta[index]?.type === "function_result") index++;
+		const call = delta[index];
+		const result = delta[index + 1];
+		if (call?.type === "function_call" && isSyntheticToolSearchCall(call)) {
+			if (result?.type !== "function_result" || result.name !== call.name || result.call_id !== call.id) {
+				return undefined;
+			}
+			index += 2;
+		}
 	}
+	for (; index < delta.length; index++) if (delta[index]?.type !== "user_input") return undefined;
 	return (await hashPrefix(payload, steps.slice(0, entry.prefixCount), owner)) === entry.prefixHash
 		? delta
 		: undefined;
 }
 
-function hashPrefix(payload: Request, steps: Interactions.Step[], owner: string): Promise<string> {
-	return hashJson([owner, payload.model, payload.system_instruction, steps]);
+function hashPrefix(payload: Request, steps: InteractionStep[], owner: string): Promise<string> {
+	return hashJson([owner, payload.model, payload.system_instruction, payload.tools, steps]);
 }
 
 async function hashJson(value: unknown): Promise<string> {

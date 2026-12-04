@@ -172,6 +172,7 @@ describe("remote catalog provider", () => {
 			expect(models.find((model) => model.id === "gemini-4-neon")).toMatchObject({
 				name: "Published Gemini 4 Neon",
 				api: "google-interactions",
+				compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
 			});
 		}
 	});
