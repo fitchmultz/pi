@@ -77,7 +77,6 @@ function getVirtualModules(): Promise<Record<string, unknown>> {
 }
 
 type NodeExtensionHookMode =
-	| { kind: "bundle-virtual"; entries: Record<string, string> }
 	| { kind: "virtual"; modules: Record<string, unknown> }
 	| { kind: "virtual-fallback"; modules: Record<string, unknown> }
 	| { kind: "alias"; aliases: Record<string, string> };
@@ -90,7 +89,17 @@ interface NodeExtensionHookState {
 const VIRTUAL_MODULE_URL_PREFIX = "pi-virtual:";
 const JS_IDENTIFIER_RE = /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u;
 const EXTENSION_HOOK_STATE_KEY = Symbol.for("pi.codingAgent.extensionHookState");
-const RELATIVE_JS_SPECIFIER_RE = /^([^?#]+)\.(js|mjs)([?#].*)?$/;
+const EXPLICIT_NON_FALLBACK_EXTENSIONS = new Set([
+	".ts",
+	".mts",
+	".cts",
+	".tsx",
+	".jsx",
+	".cjs",
+	".json",
+	".node",
+	".wasm",
+]);
 const NATIVE_IMPORT_FALLBACK_CODES = new Set([
 	"ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX",
 	"ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING",
@@ -155,10 +164,6 @@ function resolveRelativeTsFallback(specifier: string, parentURL: string | undefi
 	if (!specifier.startsWith("./") && !specifier.startsWith("../")) {
 		return undefined;
 	}
-	const match = RELATIVE_JS_SPECIFIER_RE.exec(specifier);
-	if (!match) {
-		return undefined;
-	}
 	let parentPath: string;
 	try {
 		parentPath = fileURLToPath(parentURL);
@@ -172,17 +177,41 @@ function resolveRelativeTsFallback(specifier: string, parentURL: string | undefi
 	if (parentPath.split(path.sep).includes("node_modules")) {
 		return undefined;
 	}
-	const baseDir = path.dirname(parentPath);
-	const jsCandidate = path.resolve(baseDir, `${match[1]}.${match[2]}`);
-	if (fs.statSync(jsCandidate, { throwIfNoEntry: false })?.isFile()) {
+	let url: URL;
+	let exact: string;
+	try {
+		url = new URL(specifier, parentURL);
+		exact = fileURLToPath(url);
+	} catch {
 		return undefined;
 	}
-	const tsExt = match[2] === "js" ? ".ts" : ".mts";
-	const tsCandidate = path.resolve(baseDir, `${match[1]}${tsExt}`);
-	if (!fs.statSync(tsCandidate, { throwIfNoEntry: false })?.isFile()) {
+	const ext = path.extname(exact);
+	if (EXPLICIT_NON_FALLBACK_EXTENSIONS.has(ext)) {
 		return undefined;
 	}
-	return `${pathToFileURL(tsCandidate).href}${match[3] ?? ""}`;
+	if (fs.statSync(exact, { throwIfNoEntry: false })?.isFile()) {
+		return undefined;
+	}
+	const candidates =
+		ext === ".js" || ext === ".mjs"
+			? [exact.slice(0, -ext.length) + (ext === ".js" ? ".ts" : ".mts")]
+			: [
+					`${exact}.js`,
+					`${exact}.mjs`,
+					`${exact}.ts`,
+					`${exact}.mts`,
+					path.join(exact, "index.js"),
+					path.join(exact, "index.mjs"),
+					path.join(exact, "index.ts"),
+					path.join(exact, "index.mts"),
+				];
+	for (const candidate of candidates) {
+		if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+			url.pathname = pathToFileURL(candidate).pathname;
+			return url.href;
+		}
+	}
+	return undefined;
 }
 
 function isAlternatePiPackageParent(parentURL: string | undefined): boolean {
@@ -253,19 +282,6 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 					return reloadedUrl === resolved.url ? resolved : { ...resolved, url: reloadedUrl };
 				}
 			}
-			if (current.kind === "bundle-virtual") {
-				if (Object.hasOwn(current.entries, specifier)) {
-					// An SDK consumer resolving from another Pi install wants that install's exports.
-					if (isAlternatePiPackageParent(context.parentURL)) {
-						return nextResolve(specifier, context);
-					}
-					return {
-						url: `${VIRTUAL_MODULE_URL_PREFIX}${encodeURIComponent(specifier)}`,
-						shortCircuit: true,
-					};
-				}
-				return nextResolve(specifier, context);
-			}
 			if (current.kind === "virtual") {
 				if (Object.hasOwn(current.modules, specifier)) {
 					// An SDK consumer resolving from another Pi install wants that install's exports.
@@ -329,25 +345,6 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 			}
 			const current = getExtensionHookState().mode;
 			const specifier = decodeURIComponent(url.slice(VIRTUAL_MODULE_URL_PREFIX.length));
-			if (current?.kind === "bundle-virtual") {
-				if (!Object.hasOwn(current.entries, specifier)) {
-					return nextLoad(url, context);
-				}
-				const bundleVirtualPath = current.entries[specifier];
-				if (context.conditions?.includes("require")) {
-					return {
-						format: "commonjs",
-						shortCircuit: true,
-						source: `module.exports = require(${JSON.stringify(bundleVirtualPath)});`,
-					};
-				}
-				const bundleVirtualUrl = pathToFileURL(bundleVirtualPath).href;
-				return {
-					format: "module",
-					shortCircuit: true,
-					source: `import * as __piMod from ${JSON.stringify(bundleVirtualUrl)};\nexport * from ${JSON.stringify(bundleVirtualUrl)};\nconst __piDefault = "default" in __piMod ? __piMod.default : __piMod;\nexport default __piDefault;\n`,
-				};
-			}
 			if (current?.kind !== "virtual" && current?.kind !== "virtual-fallback") {
 				return nextLoad(url, context);
 			}
@@ -379,10 +376,10 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 let cachedJitiLoader: { cacheDir: string; instance: ReturnType<typeof createJiti> } | undefined;
 let cachedJitiLoaderPromise: { cacheDir: string; promise: Promise<ReturnType<typeof createJiti>> } | undefined;
 
-let _bundleVirtualMap: Record<string, string> | null = null;
+let bundleVirtualModules: Record<string, unknown> | undefined;
 
-function getBundleVirtualMap(): Record<string, string> {
-	if (_bundleVirtualMap) return _bundleVirtualMap;
+function getBundleVirtualModules(): Record<string, unknown> {
+	if (bundleVirtualModules) return bundleVirtualModules;
 
 	const selfDir = path.dirname(fileURLToPath(import.meta.url));
 	const bundleDir = path.basename(selfDir) === "chunks" ? path.dirname(selfDir) : selfDir;
@@ -400,7 +397,7 @@ function getBundleVirtualMap(): Record<string, string> {
 	const typeboxCompileShim = path.join(virtualDir, "typebox-compile.js");
 	const typeboxValueShim = path.join(virtualDir, "typebox-value.js");
 
-	_bundleVirtualMap = {
+	const entries = {
 		typebox: typeboxShim,
 		"typebox/compile": typeboxCompileShim,
 		"typebox/value": typeboxValueShim,
@@ -428,20 +425,20 @@ function getBundleVirtualMap(): Record<string, string> {
 		"@mariozechner/pi-coding-agent": codingAgentShim,
 	};
 
-	return _bundleVirtualMap;
-}
-
-function createBundleVirtualModules(): Record<string, unknown> {
 	const modules: Record<string, unknown> = {};
-	for (const [specifier, shimPath] of Object.entries(getBundleVirtualMap())) {
+	for (const [specifier, shimPath] of Object.entries(entries)) {
 		Object.defineProperty(modules, specifier, {
 			enumerable: true,
 			configurable: true,
 			get() {
-				return require(shimPath);
+				// Both Node and Jiti must finish loading this shim before either links its exports.
+				const loaded = require(shimPath);
+				Object.defineProperty(modules, specifier, { value: loaded, enumerable: true, configurable: true });
+				return loaded;
 			},
 		});
 	}
+	bundleVirtualModules = modules;
 	return modules;
 }
 
@@ -525,6 +522,10 @@ type HandlerFn = (...args: unknown[]) => Promise<unknown>;
 let extensionCacheCwd: string | undefined;
 let extensionCacheGeneration = 0;
 const extensionCache = new Map<string, ExtensionFactory>();
+let nativeImportNonce = 0;
+// Node retains imported URLs even after Pi clears its factory cache.
+const nativeImportedBaseUrls = new Set<string>();
+const nativeCachedUrlByPath = new Map<string, { generation: number; url: string }>();
 
 interface ExtensionCacheToken {
 	cwd: string;
@@ -533,6 +534,7 @@ interface ExtensionCacheToken {
 
 export function clearExtensionCache(): void {
 	extensionCache.clear();
+	nativeCachedUrlByPath.clear();
 	forgetLoadedSources();
 	extensionCacheCwd = undefined;
 	extensionCacheGeneration++;
@@ -1038,6 +1040,19 @@ function isCurrentCacheToken(cacheToken: ExtensionCacheToken | undefined): cache
 	);
 }
 
+function resolveNativeExtensionImportUrl(canonicalPath: string, cacheToken: ExtensionCacheToken | undefined): string {
+	const baseUrl = pathToFileURL(canonicalPath).href;
+	const current = isCurrentCacheToken(cacheToken);
+	if (current) {
+		const cached = nativeCachedUrlByPath.get(canonicalPath);
+		if (cached?.generation === cacheToken.generation) return cached.url;
+	}
+	const url = nativeImportedBaseUrls.has(baseUrl) ? `${baseUrl}?piReload=${++nativeImportNonce}` : baseUrl;
+	nativeImportedBaseUrls.add(baseUrl);
+	if (current) nativeCachedUrlByPath.set(canonicalPath, { generation: cacheToken.generation, url });
+	return url;
+}
+
 function shouldFallbackToJiti(error: unknown): boolean {
 	if (error instanceof SyntaxError) {
 		return true;
@@ -1065,16 +1080,12 @@ async function getJitiLoader(): Promise<ReturnType<typeof createJiti>> {
 
 	const promise = (async () => {
 		const createJitiImpl = await getCreateJiti();
-		// Bundled Node keeps its lazy bundle-virtual hooks intact and exposes lazy
-		// virtual getters to jiti. Compiled Bun/SEA binaries use embedded modules.
+		// Bundled Node shares lazy shim getters with Jiti. Compiled Bun/SEA binaries use embedded modules.
 		// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
 		// Node builds use dist aliases and do not need the bundled virtual modules.
 		let resolutionOptions: Record<string, unknown>;
-		if (isBundledNode) {
-			ensureNodeExtensionHooks({ kind: "bundle-virtual", entries: getBundleVirtualMap() });
-			resolutionOptions = { virtualModules: createBundleVirtualModules(), tryNative: false };
-		} else if (usesEmbeddedModules) {
-			const virtualModules = await getVirtualModules();
+		if (usesEmbeddedModules) {
+			const virtualModules = isBundledNode ? getBundleVirtualModules() : await getVirtualModules();
 			ensureNodeExtensionHooks({ kind: "virtual", modules: virtualModules });
 			resolutionOptions = { virtualModules, tryNative: false };
 		} else if (isTypeScriptSourceRuntime) {
@@ -1129,13 +1140,11 @@ async function loadExtensionModule(
 	const importFactory = async (): Promise<ExtensionFactory | undefined> => {
 		if (canAttemptNativeExtensionImport(canonicalPath)) {
 			if (isBundledNode) {
-				ensureNodeExtensionHooks({ kind: "bundle-virtual", entries: getBundleVirtualMap() });
+				ensureNodeExtensionHooks({ kind: "virtual", modules: getBundleVirtualModules() });
 			} else {
 				ensureNodeExtensionHooks({ kind: "alias", aliases: getAliases() });
 			}
-			const baseUrl = pathToFileURL(canonicalPath).href;
-			const targetUrl =
-				cacheToken && cacheToken.generation > 0 ? `${baseUrl}?piReload=${cacheToken.generation}` : baseUrl;
+			const targetUrl = resolveNativeExtensionImportUrl(canonicalPath, cacheToken);
 			try {
 				const loaded = (await import(targetUrl)) as unknown;
 				const exported =

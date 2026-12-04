@@ -208,7 +208,9 @@ export default function (pi: ExtensionAPI) {
 }
 ```
 
-On Node runtimes, Pi imports extensions through Node's native ESM/TypeScript loader first (resolving relative `.js`/`.mjs` specifiers in `.ts`/`.mts` sources to `.ts`/`.mts` when no compiled `.js`/`.mjs` sibling exists) and falls back to [jiti](https://github.com/unjs/jiti) only for constructs or module locations Node cannot import directly (such as TypeScript sources under `node_modules`/`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, TypeScript `enum` declarations/`ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`, directory imports/`ERR_UNSUPPORTED_DIR_IMPORT`, `ERR_UNKNOWN_FILE_EXTENSION`, `ERR_MODULE_NOT_FOUND`, `ERR_IMPORT_ATTRIBUTE_MISSING`, or `ERR_REQUIRE_ESM`), so TypeScript works without compilation.
+On Node, Pi tries the native ESM/TypeScript loader first. In `.ts` and `.mts` files outside `node_modules`, relative imports such as `./helper.js` or `./helper.mjs` can resolve to `.ts` or `.mts` when the named file is missing. For an extensionless import such as `./helper`, Pi prefers the exact file, then tries `.js`, `.mjs`, `.ts`, and `.mts` files, then `helper/index` with the same extensions in the same order.
+
+Pi falls back to [jiti](https://github.com/unjs/jiti) for imports Node cannot load directly, including TypeScript under `node_modules` and syntax that needs compilation, such as enums and constructor parameter properties.
 
 If the factory returns a `Promise`, Pi awaits it before continuing startup. That means async initialization completes before `session_start`, before `resources_discover`, and before provider registrations queued via `pi.registerProvider()` are flushed.
 
