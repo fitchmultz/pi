@@ -12,7 +12,6 @@ import type { Provider } from "@earendil-works/pi-ai";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import type { KeyId } from "@earendil-works/pi-tui";
 import type { createJiti } from "jiti";
-import pLimit from "p-limit";
 import {
 	CONFIG_DIR_NAME,
 	getAgentDir,
@@ -99,7 +98,6 @@ const NATIVE_IMPORT_FALLBACK_CODES = new Set([
 	"ERR_IMPORT_ATTRIBUTE_MISSING",
 	"ERR_REQUIRE_ESM",
 ]);
-const EXTENSION_PREIMPORT_CONCURRENCY = 4;
 
 function getParentReloadGeneration(parentURL: string | undefined): string | undefined {
 	if (!parentURL?.startsWith("file:") || !parentURL.includes("?")) {
@@ -1252,9 +1250,8 @@ async function loadExtensionsInternal(
 	const resolvedEventBus = eventBus ?? createEventBus();
 	const resolvedRuntime = runtime ?? createExtensionRuntime();
 
-	const limit = pLimit(EXTENSION_PREIMPORT_CONCURRENCY);
 	const settled = await Promise.allSettled(
-		paths.map((extPath) => limit(() => preimportExtension(extPath, resolvedCwd, cacheToken, wrapImport))),
+		paths.map((extPath) => preimportExtension(extPath, resolvedCwd, cacheToken, wrapImport)),
 	);
 
 	for (let i = 0; i < paths.length; i++) {
