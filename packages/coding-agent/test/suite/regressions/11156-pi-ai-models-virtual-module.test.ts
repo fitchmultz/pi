@@ -14,4 +14,14 @@ describe("pi-ai/models virtual module", () => {
 	it("exposes the same module under the legacy @mariozechner scope", () => {
 		expect(VIRTUAL_MODULES["@mariozechner/pi-ai/models"]).toBe(VIRTUAL_MODULES["@earendil-works/pi-ai/models"]);
 	});
+
+	it("exposes the pi-ai /providers/openai entrypoint under both scopes", () => {
+		const openai = VIRTUAL_MODULES["@earendil-works/pi-ai/providers/openai"] as
+			| { openaiProvider?: () => { id: string } }
+			| undefined;
+		expect(openai).toBeDefined();
+		expect(typeof openai?.openaiProvider).toBe("function");
+		expect(openai?.openaiProvider?.().id).toBe("openai");
+		expect(VIRTUAL_MODULES["@mariozechner/pi-ai/providers/openai"]).toBe(openai);
+	});
 });

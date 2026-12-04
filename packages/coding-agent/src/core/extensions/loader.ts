@@ -12,6 +12,7 @@ import type { Provider } from "@earendil-works/pi-ai";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import type { KeyId } from "@earendil-works/pi-tui";
 import type { createJiti } from "jiti";
+import pLimit from "p-limit";
 import {
 	CONFIG_DIR_NAME,
 	getAgentDir,
@@ -58,6 +59,7 @@ const isNodeSeaBinary =
 	process.getBuiltinModule("node:sea")?.isSea() === true;
 const isTypeScriptSourceRuntime = !isBunBinary && path.extname(fileURLToPath(import.meta.url)) === ".ts";
 const usesEmbeddedModules = isBunBinary || isNodeSeaBinary || isBundledNode;
+const usesNativeExtensionImport = !isBunBinary && !isNodeSeaBinary && !isTypeScriptSourceRuntime;
 
 let createJitiPromise: Promise<typeof createJiti> | undefined;
 
@@ -76,6 +78,7 @@ function getVirtualModules(): Promise<Record<string, unknown>> {
 }
 
 type NodeExtensionHookMode =
+	| { kind: "bundle-virtual"; entries: Record<string, string> }
 	| { kind: "virtual"; modules: Record<string, unknown> }
 	| { kind: "virtual-fallback"; modules: Record<string, unknown> }
 	| { kind: "alias"; aliases: Record<string, string> };
@@ -88,6 +91,85 @@ interface NodeExtensionHookState {
 const VIRTUAL_MODULE_URL_PREFIX = "pi-virtual:";
 const JS_IDENTIFIER_RE = /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u;
 const EXTENSION_HOOK_STATE_KEY = Symbol.for("pi.codingAgent.extensionHookState");
+const RELATIVE_JS_SPECIFIER_RE = /^([^?#]+)\.(js|mjs)([?#].*)?$/;
+const NATIVE_IMPORT_FALLBACK_CODES = new Set([
+	"ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX",
+	"ERR_UNKNOWN_FILE_EXTENSION",
+	"ERR_MODULE_NOT_FOUND",
+	"ERR_IMPORT_ATTRIBUTE_MISSING",
+	"ERR_REQUIRE_ESM",
+]);
+const EXTENSION_PREIMPORT_CONCURRENCY = 4;
+
+function getParentReloadGeneration(parentURL: string | undefined): string | undefined {
+	if (!parentURL?.startsWith("file:") || !parentURL.includes("?")) {
+		return undefined;
+	}
+	try {
+		return new URL(parentURL).searchParams.get("piReload") ?? undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function isOutsideNodeModulesFileUrl(url: string): boolean {
+	if (!url.startsWith("file:")) {
+		return false;
+	}
+	try {
+		return !fileURLToPath(url).split(path.sep).includes("node_modules");
+	} catch {
+		return false;
+	}
+}
+
+function withReloadGeneration(resolvedUrl: string, reloadGeneration: string | undefined): string {
+	if (!reloadGeneration || !isOutsideNodeModulesFileUrl(resolvedUrl)) {
+		return resolvedUrl;
+	}
+	const parsed = new URL(resolvedUrl);
+	if (!parsed.searchParams.has("piReload")) {
+		parsed.searchParams.set("piReload", reloadGeneration);
+	}
+	return parsed.href;
+}
+
+function resolveRelativeTsFallback(specifier: string, parentURL: string | undefined): string | undefined {
+	if (!parentURL?.startsWith("file:")) {
+		return undefined;
+	}
+	if (!specifier.startsWith("./") && !specifier.startsWith("../")) {
+		return undefined;
+	}
+	const match = RELATIVE_JS_SPECIFIER_RE.exec(specifier);
+	if (!match) {
+		return undefined;
+	}
+	let parentPath: string;
+	try {
+		parentPath = fileURLToPath(parentURL);
+	} catch {
+		return undefined;
+	}
+	const parentExt = path.extname(parentPath);
+	if (parentExt !== ".ts" && parentExt !== ".mts") {
+		return undefined;
+	}
+	if (parentPath.split(path.sep).includes("node_modules")) {
+		return undefined;
+	}
+	const baseDir = path.dirname(parentPath);
+	const jsCandidate = path.resolve(baseDir, `${match[1]}.${match[2]}`);
+	if (fs.statSync(jsCandidate, { throwIfNoEntry: false })?.isFile()) {
+		return undefined;
+	}
+	const tsExt = match[2] === "js" ? ".ts" : ".mts";
+	const tsCandidate = path.resolve(baseDir, `${match[1]}${tsExt}`);
+	if (!fs.statSync(tsCandidate, { throwIfNoEntry: false })?.isFile()) {
+		return undefined;
+	}
+	return `${pathToFileURL(tsCandidate).href}${match[3] ?? ""}`;
+}
 
 function isAlternatePiPackageParent(parentURL: string | undefined): boolean {
 	if (!parentURL?.startsWith("file:")) {
@@ -140,6 +222,34 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 		resolve(specifier, context, nextResolve) {
 			const current = getExtensionHookState().mode;
 			if (!current) {
+				return nextResolve(specifier, context);
+			}
+			if (usesNativeExtensionImport && (specifier.startsWith("./") || specifier.startsWith("../"))) {
+				const reloadGeneration = getParentReloadGeneration(context.parentURL);
+				const tsFallbackUrl = resolveRelativeTsFallback(specifier, context.parentURL);
+				if (tsFallbackUrl) {
+					return {
+						url: withReloadGeneration(tsFallbackUrl, reloadGeneration),
+						shortCircuit: true,
+					};
+				}
+				if (reloadGeneration) {
+					const resolved = nextResolve(specifier, context);
+					const reloadedUrl = withReloadGeneration(resolved.url, reloadGeneration);
+					return reloadedUrl === resolved.url ? resolved : { ...resolved, url: reloadedUrl };
+				}
+			}
+			if (current.kind === "bundle-virtual") {
+				if (Object.hasOwn(current.entries, specifier)) {
+					// An SDK consumer resolving from another Pi install wants that install's exports.
+					if (isAlternatePiPackageParent(context.parentURL)) {
+						return nextResolve(specifier, context);
+					}
+					return {
+						url: `${VIRTUAL_MODULE_URL_PREFIX}${encodeURIComponent(specifier)}`,
+						shortCircuit: true,
+					};
+				}
 				return nextResolve(specifier, context);
 			}
 			if (current.kind === "virtual") {
@@ -204,10 +314,29 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 				return nextLoad(url, context);
 			}
 			const current = getExtensionHookState().mode;
+			const specifier = decodeURIComponent(url.slice(VIRTUAL_MODULE_URL_PREFIX.length));
+			if (current?.kind === "bundle-virtual") {
+				if (!Object.hasOwn(current.entries, specifier)) {
+					return nextLoad(url, context);
+				}
+				const bundleVirtualPath = current.entries[specifier];
+				if (context.conditions?.includes("require")) {
+					return {
+						format: "commonjs",
+						shortCircuit: true,
+						source: `module.exports = require(${JSON.stringify(bundleVirtualPath)});`,
+					};
+				}
+				const bundleVirtualUrl = pathToFileURL(bundleVirtualPath).href;
+				return {
+					format: "module",
+					shortCircuit: true,
+					source: `import * as __piMod from ${JSON.stringify(bundleVirtualUrl)};\nexport * from ${JSON.stringify(bundleVirtualUrl)};\nconst __piDefault = "default" in __piMod ? __piMod.default : __piMod;\nexport default __piDefault;\n`,
+				};
+			}
 			if (current?.kind !== "virtual" && current?.kind !== "virtual-fallback") {
 				return nextLoad(url, context);
 			}
-			const specifier = decodeURIComponent(url.slice(VIRTUAL_MODULE_URL_PREFIX.length));
 			if (!Object.hasOwn(current.modules, specifier)) {
 				return nextLoad(url, context);
 			}
@@ -234,6 +363,73 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 }
 
 let cachedJitiLoader: { cacheDir: string; instance: ReturnType<typeof createJiti> } | undefined;
+let cachedJitiLoaderPromise: { cacheDir: string; promise: Promise<ReturnType<typeof createJiti>> } | undefined;
+
+let _bundleVirtualMap: Record<string, string> | null = null;
+
+function getBundleVirtualMap(): Record<string, string> {
+	if (_bundleVirtualMap) return _bundleVirtualMap;
+
+	const selfDir = path.dirname(fileURLToPath(import.meta.url));
+	const bundleDir = path.basename(selfDir) === "chunks" ? path.dirname(selfDir) : selfDir;
+	const virtualDir = path.join(bundleDir, "virtual");
+
+	const codingAgentShim = path.join(virtualDir, "coding-agent.js");
+	const piAgentCoreShim = path.join(virtualDir, "pi-agent-core.js");
+	const piTuiShim = path.join(virtualDir, "pi-tui.js");
+	const piAiCompatShim = path.join(virtualDir, "pi-ai-compat.js");
+	const piAiModelsShim = path.join(virtualDir, "pi-ai-models.js");
+	const piAiOauthShim = path.join(virtualDir, "pi-ai-oauth.js");
+	const piAiProvidersAllShim = path.join(virtualDir, "pi-ai-providers-all.js");
+	const piAiProvidersOpenaiShim = path.join(virtualDir, "pi-ai-providers-openai.js");
+	const typeboxShim = path.join(virtualDir, "typebox.js");
+	const typeboxCompileShim = path.join(virtualDir, "typebox-compile.js");
+	const typeboxValueShim = path.join(virtualDir, "typebox-value.js");
+
+	_bundleVirtualMap = {
+		typebox: typeboxShim,
+		"typebox/compile": typeboxCompileShim,
+		"typebox/value": typeboxValueShim,
+		"@sinclair/typebox": typeboxShim,
+		"@sinclair/typebox/compile": typeboxCompileShim,
+		"@sinclair/typebox/value": typeboxValueShim,
+		"@earendil-works/pi-agent-core": piAgentCoreShim,
+		"@earendil-works/pi-tui": piTuiShim,
+		"@earendil-works/pi-ai": piAiCompatShim,
+		"@earendil-works/pi-ai/compat": piAiCompatShim,
+		"@earendil-works/pi-ai/models": piAiModelsShim,
+		"@earendil-works/pi-ai/oauth": piAiOauthShim,
+		"@earendil-works/pi-ai/providers/all": piAiProvidersAllShim,
+		"@earendil-works/pi-ai/providers/openai": piAiProvidersOpenaiShim,
+		"@earendil-works/pi-coding-agent": codingAgentShim,
+		"@earendil-works/pi-coding-agent/sdk": codingAgentShim,
+		"@mariozechner/pi-agent-core": piAgentCoreShim,
+		"@mariozechner/pi-tui": piTuiShim,
+		"@mariozechner/pi-ai": piAiCompatShim,
+		"@mariozechner/pi-ai/compat": piAiCompatShim,
+		"@mariozechner/pi-ai/models": piAiModelsShim,
+		"@mariozechner/pi-ai/oauth": piAiOauthShim,
+		"@mariozechner/pi-ai/providers/all": piAiProvidersAllShim,
+		"@mariozechner/pi-ai/providers/openai": piAiProvidersOpenaiShim,
+		"@mariozechner/pi-coding-agent": codingAgentShim,
+	};
+
+	return _bundleVirtualMap;
+}
+
+function createBundleVirtualModules(): Record<string, unknown> {
+	const modules: Record<string, unknown> = {};
+	for (const [specifier, shimPath] of Object.entries(getBundleVirtualMap())) {
+		Object.defineProperty(modules, specifier, {
+			enumerable: true,
+			configurable: true,
+			get() {
+				return require(shimPath);
+			},
+		});
+	}
+	return modules;
+}
 
 /**
  * Get aliases for jiti (used in built Node.js mode).
@@ -274,6 +470,10 @@ function getAliases(): Record<string, string> {
 		"ai/dist/providers/all.js",
 		"@earendil-works/pi-ai/providers/all",
 	);
+	const piAiProvidersOpenaiEntry = resolveWorkspaceOrImport(
+		"ai/dist/providers/openai.js",
+		"@earendil-works/pi-ai/providers/openai",
+	);
 
 	_aliases = {
 		"@earendil-works/pi-coding-agent/sdk": piCodingAgentEntry,
@@ -281,6 +481,7 @@ function getAliases(): Record<string, string> {
 		"@earendil-works/pi-agent-core": piAgentCoreEntry,
 		"@earendil-works/pi-tui": piTuiEntry,
 		"@earendil-works/pi-ai/providers/all": piAiProvidersEntry,
+		"@earendil-works/pi-ai/providers/openai": piAiProvidersOpenaiEntry,
 		"@earendil-works/pi-ai/compat": piAiCompatEntry,
 		"@earendil-works/pi-ai/models": piAiModelsEntry,
 		"@earendil-works/pi-ai/oauth": piAiOauthEntry,
@@ -289,6 +490,7 @@ function getAliases(): Record<string, string> {
 		"@mariozechner/pi-agent-core": piAgentCoreEntry,
 		"@mariozechner/pi-tui": piTuiEntry,
 		"@mariozechner/pi-ai/providers/all": piAiProvidersEntry,
+		"@mariozechner/pi-ai/providers/openai": piAiProvidersOpenaiEntry,
 		"@mariozechner/pi-ai/compat": piAiCompatEntry,
 		"@mariozechner/pi-ai/models": piAiModelsEntry,
 		"@mariozechner/pi-ai/oauth": piAiOauthEntry,
@@ -321,6 +523,7 @@ export function clearExtensionCache(): void {
 	extensionCacheCwd = undefined;
 	extensionCacheGeneration++;
 	cachedJitiLoader = undefined;
+	cachedJitiLoaderPromise = undefined;
 }
 
 function useExtensionCacheCwd(cwd: string): ExtensionCacheToken {
@@ -821,39 +1024,72 @@ function isCurrentCacheToken(cacheToken: ExtensionCacheToken | undefined): cache
 	);
 }
 
+function shouldFallbackToJiti(error: unknown): boolean {
+	if (error instanceof SyntaxError) {
+		return true;
+	}
+	if (typeof error === "object" && error !== null) {
+		if ("name" in error && (error as { name?: unknown }).name === "SyntaxError") {
+			return true;
+		}
+		if ("code" in error && typeof (error as { code?: unknown }).code === "string") {
+			return NATIVE_IMPORT_FALLBACK_CODES.has((error as { code: string }).code);
+		}
+	}
+	return false;
+}
+
 async function getJitiLoader(): Promise<ReturnType<typeof createJiti>> {
 	const cacheRoot = process.env.XDG_CACHE_HOME?.trim() || path.join(os.homedir(), ".cache");
 	const fsCache = path.join(cacheRoot, "pi", "jiti");
 	if (cachedJitiLoader?.cacheDir === fsCache) {
 		return cachedJitiLoader.instance;
 	}
-
-	const createJitiImpl = await getCreateJiti();
-	// Compiled binaries and the bundled Node distribution use embedded modules.
-	// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
-	// Node builds use dist aliases and do not need the bundled virtual modules.
-	let resolutionOptions: Record<string, unknown>;
-	if (usesEmbeddedModules) {
-		const virtualModules = await getVirtualModules();
-		ensureNodeExtensionHooks({ kind: "virtual", modules: virtualModules });
-		resolutionOptions = { virtualModules, tryNative: false };
-	} else if (isTypeScriptSourceRuntime) {
-		const virtualModules = await getVirtualModules();
-		ensureNodeExtensionHooks({ kind: "virtual-fallback", modules: virtualModules });
-		resolutionOptions = { virtualModules, tsconfigPaths: true };
-	} else {
-		const aliases = getAliases();
-		ensureNodeExtensionHooks({ kind: "alias", aliases });
-		resolutionOptions = { alias: aliases };
+	if (cachedJitiLoaderPromise?.cacheDir === fsCache) {
+		return cachedJitiLoaderPromise.promise;
 	}
 
-	const instance = createJitiImpl(import.meta.url, {
-		fsCache,
-		moduleCache: false,
-		...resolutionOptions,
-	});
-	cachedJitiLoader = { cacheDir: fsCache, instance };
-	return instance;
+	const promise = (async () => {
+		const createJitiImpl = await getCreateJiti();
+		// Bundled Node keeps its lazy bundle-virtual hooks intact and exposes lazy
+		// virtual getters to jiti. Compiled Bun/SEA binaries use embedded modules.
+		// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
+		// Node builds use dist aliases and do not need the bundled virtual modules.
+		let resolutionOptions: Record<string, unknown>;
+		if (isBundledNode) {
+			resolutionOptions = { virtualModules: createBundleVirtualModules(), tryNative: false };
+		} else if (usesEmbeddedModules) {
+			const virtualModules = await getVirtualModules();
+			ensureNodeExtensionHooks({ kind: "virtual", modules: virtualModules });
+			resolutionOptions = { virtualModules, tryNative: false };
+		} else if (isTypeScriptSourceRuntime) {
+			const virtualModules = await getVirtualModules();
+			ensureNodeExtensionHooks({ kind: "virtual-fallback", modules: virtualModules });
+			resolutionOptions = { virtualModules, tsconfigPaths: true };
+		} else {
+			const aliases = getAliases();
+			ensureNodeExtensionHooks({ kind: "alias", aliases });
+			resolutionOptions = { alias: aliases };
+		}
+
+		const instance = createJitiImpl(import.meta.url, {
+			fsCache,
+			moduleCache: false,
+			...resolutionOptions,
+		});
+		cachedJitiLoader = { cacheDir: fsCache, instance };
+		return instance;
+	})();
+
+	cachedJitiLoaderPromise = { cacheDir: fsCache, promise };
+	try {
+		return await promise;
+	} catch (error) {
+		if (cachedJitiLoaderPromise?.promise === promise) {
+			cachedJitiLoaderPromise = undefined;
+		}
+		throw error;
+	}
 }
 
 /** Runs the import of an extension's code and returns what the import returned. */
@@ -874,9 +1110,33 @@ async function loadExtensionModule(
 		}
 	}
 
-	const jiti = await getJitiLoader();
-	const importFactory = async () => {
-		const module = await jiti.import(canonicalizePath(extensionPath), { default: true });
+	const canonicalPath = canonicalizePath(extensionPath);
+	const importFactory = async (): Promise<ExtensionFactory | undefined> => {
+		if (usesNativeExtensionImport) {
+			if (isBundledNode) {
+				ensureNodeExtensionHooks({ kind: "bundle-virtual", entries: getBundleVirtualMap() });
+			} else {
+				ensureNodeExtensionHooks({ kind: "alias", aliases: getAliases() });
+			}
+			const baseUrl = pathToFileURL(canonicalPath).href;
+			const targetUrl =
+				cacheToken && cacheToken.generation > 0 ? `${baseUrl}?piReload=${cacheToken.generation}` : baseUrl;
+			try {
+				const loaded = (await import(targetUrl)) as unknown;
+				const exported =
+					loaded && typeof loaded === "object" && "default" in loaded
+						? (loaded as { default?: unknown }).default
+						: loaded;
+				return typeof exported === "function" ? (exported as ExtensionFactory) : undefined;
+			} catch (error) {
+				if (!shouldFallbackToJiti(error)) {
+					throw error;
+				}
+			}
+		}
+
+		const jiti = await getJitiLoader();
+		const module = await jiti.import(canonicalPath, { default: true });
 		return typeof module === "function" ? (module as ExtensionFactory) : undefined;
 	};
 	const factory = await (wrapImport ? wrapImport(extensionPath, importFactory) : importFactory());
@@ -931,29 +1191,31 @@ async function initializeExtension(
 	return extension;
 }
 
-async function loadExtension(
+type PreimportedExtension =
+	| { kind: "ok"; extensionPath: string; resolvedPath: string; factory: ExtensionFactory }
+	| { kind: "error"; extensionPath: string; error: string };
+
+async function preimportExtension(
 	extensionPath: string,
 	cwd: string,
-	eventBus: EventBus,
-	runtime: ExtensionRuntime,
 	cacheToken?: ExtensionCacheToken,
 	wrapImport?: ImportWrapper,
-): Promise<{ extension: Extension | null; error: string | null }> {
-	const resolvedPath = resolvePath(extensionPath, cwd, { normalizeUnicodeSpaces: true });
-
+): Promise<PreimportedExtension> {
 	try {
+		const resolvedPath = resolvePath(extensionPath, cwd, { normalizeUnicodeSpaces: true });
 		const factory = await loadExtensionModule(resolvedPath, cacheToken, wrapImport);
 		time(`${extensionPath} module import`, "extensions");
 		if (!factory) {
-			return { extension: null, error: `Extension does not export a valid factory function: ${extensionPath}` };
+			return {
+				kind: "error",
+				extensionPath,
+				error: `Extension does not export a valid factory function: ${extensionPath}`,
+			};
 		}
-
-		const extension = await initializeExtension(factory, extensionPath, resolvedPath, cwd, eventBus, runtime);
-
-		return { extension, error: null };
+		return { kind: "ok", extensionPath, resolvedPath, factory };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		return { extension: null, error: `Failed to load extension: ${message}` };
+		return { kind: "error", extensionPath, error: `Failed to load extension: ${message}` };
 	}
 }
 
@@ -990,23 +1252,36 @@ async function loadExtensionsInternal(
 	const resolvedEventBus = eventBus ?? createEventBus();
 	const resolvedRuntime = runtime ?? createExtensionRuntime();
 
-	for (const extPath of paths) {
-		const { extension, error } = await loadExtension(
-			extPath,
-			resolvedCwd,
-			resolvedEventBus,
-			resolvedRuntime,
-			cacheToken,
-			wrapImport,
-		);
+	const limit = pLimit(EXTENSION_PREIMPORT_CONCURRENCY);
+	const settled = await Promise.allSettled(
+		paths.map((extPath) => limit(() => preimportExtension(extPath, resolvedCwd, cacheToken, wrapImport))),
+	);
 
-		if (error) {
-			errors.push({ path: extPath, error });
+	for (let i = 0; i < paths.length; i++) {
+		const extPath = paths[i];
+		const entry = settled[i];
+		if (entry.status === "rejected") {
+			const message = entry.reason instanceof Error ? entry.reason.message : String(entry.reason);
+			errors.push({ path: extPath, error: `Failed to load extension: ${message}` });
 			continue;
 		}
-
-		if (extension) {
+		if (entry.value.kind === "error") {
+			errors.push({ path: extPath, error: entry.value.error });
+			continue;
+		}
+		try {
+			const extension = await initializeExtension(
+				entry.value.factory,
+				entry.value.extensionPath,
+				entry.value.resolvedPath,
+				resolvedCwd,
+				resolvedEventBus,
+				resolvedRuntime,
+			);
 			extensions.push(extension);
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			errors.push({ path: extPath, error: `Failed to load extension: ${message}` });
 		}
 	}
 

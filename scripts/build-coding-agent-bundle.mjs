@@ -76,6 +76,49 @@ const httpsProxyAgentNamedExportPlugin = {
 	},
 };
 
+const virtualShimTargets = {
+	"virtual/coding-agent": { target: join(codingAgentDistDir, "index.js"), hasDefault: false },
+	"virtual/pi-ai-compat": {
+		target: join(codingAgentDistDir, "core", "extensions", "pi-ai-extension-view.js"),
+		hasDefault: false,
+	},
+	"virtual/pi-ai-models": { target: join(aiDistDir, "models.js"), hasDefault: false },
+	"virtual/pi-ai-oauth": { target: join(aiDistDir, "oauth.js"), hasDefault: false },
+	"virtual/pi-ai-providers-all": { target: join(aiDistDir, "providers", "all.js"), hasDefault: false },
+	"virtual/pi-ai-providers-openai": { target: join(aiDistDir, "providers", "openai.js"), hasDefault: false },
+	"virtual/pi-tui": { target: join(repoRoot, "packages", "tui", "dist", "index.js"), hasDefault: false },
+	"virtual/pi-agent-core": { target: join(repoRoot, "packages", "agent", "dist", "index.js"), hasDefault: false },
+	"virtual/typebox": { target: "typebox", hasDefault: true },
+	"virtual/typebox-compile": { target: "typebox/compile", hasDefault: true },
+	"virtual/typebox-value": { target: "typebox/value", hasDefault: true },
+};
+
+const virtualShimsPlugin = {
+	name: "virtual-shims",
+	setup(build) {
+		build.onResolve({ filter: /^pi-bundle-virtual:/ }, (args) => ({
+			namespace: "pi-bundle-virtual",
+			path: args.path.slice("pi-bundle-virtual:".length),
+		}));
+		build.onLoad({ filter: /.*/, namespace: "pi-bundle-virtual" }, (args) => {
+			const spec = virtualShimTargets[args.path];
+			if (!spec) {
+				throw new Error(`Unknown virtual shim entry: ${args.path}`);
+			}
+			const targetLiteral = JSON.stringify(spec.target);
+			const lines = [`export * from ${targetLiteral};`];
+			if (spec.hasDefault) {
+				lines.push(`export { default } from ${targetLiteral};`);
+			}
+			return {
+				contents: `${lines.join("\n")}\n`,
+				loader: "js",
+				resolveDir: codingAgentDir,
+			};
+		});
+	},
+};
+
 function commonBuildOptions() {
 	return {
 		absWorkingDir: repoRoot,
@@ -143,11 +186,18 @@ for (const entry of [
 	join(codingAgentDistDir, "cli-launcher.js"),
 	join(codingAgentDistDir, "index.js"),
 	join(codingAgentDistDir, "rpc-entry.js"),
+	join(codingAgentDistDir, "core", "extensions", "pi-ai-extension-view.js"),
 	join(codingAgentDistDir, "utils", "image-resize-worker.js"),
 	join(codingAgentDistDir, "extensions", "codemode", "worker.js"),
 	join(codingAgentDistDir, "extensions", "background-command", "worker.js"),
+	join(aiDistDir, "models.js"),
+	join(aiDistDir, "oauth.js"),
+	join(aiDistDir, "providers", "all.js"),
+	join(aiDistDir, "providers", "openai.js"),
 	join(aiDistDir, "api", "bedrock-converse-stream.js"),
 	join(aiDistDir, "auth", "oauth", "anthropic.js"),
+	join(repoRoot, "packages", "tui", "dist", "index.js"),
+	join(repoRoot, "packages", "agent", "dist", "index.js"),
 ]) {
 	if (!existsSync(entry)) {
 		throw new Error(`Bundle input is missing: ${relative(repoRoot, entry)}. Build the workspace packages first.`);
@@ -169,16 +219,19 @@ const cliResult = await build({
 	splitting: false,
 });
 
+const mainBuildOptions = commonBuildOptions();
 const mainResult = await build({
-	...commonBuildOptions(),
-	entryNames: "[name]",
+	...mainBuildOptions,
+	entryNames: "[dir]/[name]",
 	entryPoints: {
 		"cli-runtime": join(codingAgentDistDir, "cli.js"),
 		index: join(codingAgentDistDir, "index.js"),
 		"rpc-entry": join(codingAgentDistDir, "rpc-entry.js"),
+		...Object.fromEntries(Object.keys(virtualShimTargets).map((name) => [name, `pi-bundle-virtual:${name}`])),
 	},
 	outdir: bundleDir,
 	chunkNames: "chunks/[name]-[hash]",
+	plugins: [...mainBuildOptions.plugins, virtualShimsPlugin],
 	splitting: true,
 });
 
