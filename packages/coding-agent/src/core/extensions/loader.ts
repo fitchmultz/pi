@@ -93,11 +93,27 @@ const EXTENSION_HOOK_STATE_KEY = Symbol.for("pi.codingAgent.extensionHookState")
 const RELATIVE_JS_SPECIFIER_RE = /^([^?#]+)\.(js|mjs)([?#].*)?$/;
 const NATIVE_IMPORT_FALLBACK_CODES = new Set([
 	"ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX",
+	"ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING",
+	"ERR_UNSUPPORTED_DIR_IMPORT",
 	"ERR_UNKNOWN_FILE_EXTENSION",
 	"ERR_MODULE_NOT_FOUND",
 	"ERR_IMPORT_ATTRIBUTE_MISSING",
 	"ERR_REQUIRE_ESM",
 ]);
+
+function canAttemptNativeExtensionImport(canonicalPath: string): boolean {
+	if (!usesNativeExtensionImport) {
+		return false;
+	}
+	const ext = path.extname(canonicalPath).toLowerCase();
+	if (ext === ".tsx" || ext === ".jsx") {
+		return false;
+	}
+	if ((ext === ".ts" || ext === ".mts" || ext === ".cts") && canonicalPath.split(path.sep).includes("node_modules")) {
+		return false;
+	}
+	return true;
+}
 
 function getParentReloadGeneration(parentURL: string | undefined): string | undefined {
 	if (!parentURL?.startsWith("file:") || !parentURL.includes("?")) {
@@ -1055,6 +1071,7 @@ async function getJitiLoader(): Promise<ReturnType<typeof createJiti>> {
 		// Node builds use dist aliases and do not need the bundled virtual modules.
 		let resolutionOptions: Record<string, unknown>;
 		if (isBundledNode) {
+			ensureNodeExtensionHooks({ kind: "bundle-virtual", entries: getBundleVirtualMap() });
 			resolutionOptions = { virtualModules: createBundleVirtualModules(), tryNative: false };
 		} else if (usesEmbeddedModules) {
 			const virtualModules = await getVirtualModules();
@@ -1110,7 +1127,7 @@ async function loadExtensionModule(
 
 	const canonicalPath = canonicalizePath(extensionPath);
 	const importFactory = async (): Promise<ExtensionFactory | undefined> => {
-		if (usesNativeExtensionImport) {
+		if (canAttemptNativeExtensionImport(canonicalPath)) {
 			if (isBundledNode) {
 				ensureNodeExtensionHooks({ kind: "bundle-virtual", entries: getBundleVirtualMap() });
 			} else {

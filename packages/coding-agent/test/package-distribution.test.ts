@@ -507,6 +507,62 @@ describe("package distribution entrypoints", () => {
 			].join("\n"),
 		);
 
+		// Managed npm TypeScript extension package under <agentDir>/npm/node_modules/<pkg>/src/index.ts
+		const npmTsPkgDir = join(agentDir, "npm", "node_modules", "npm-ts-ext");
+		mkdirSync(join(npmTsPkgDir, "src"), { recursive: true });
+		writeFileSync(
+			join(npmTsPkgDir, "package.json"),
+			JSON.stringify({
+				name: "npm-ts-ext",
+				version: "1.0.0",
+				type: "module",
+				pi: { extensions: ["./src/index.ts"] },
+			}),
+		);
+		writeFileSync(
+			join(npmTsPkgDir, "src", "helper.ts"),
+			'export const npmHelperValue: string = "from-npm-ts-helper";\n',
+		);
+		writeFileSync(
+			join(npmTsPkgDir, "src", "index.ts"),
+			[
+				'import { SessionManager } from "@earendil-works/pi-coding-agent";',
+				'import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";',
+				'import { npmHelperValue } from "./helper.js";',
+				"export default function (pi: { registerCommand: (name: string, options: unknown) => void }): void {",
+				"\t(globalThis as Record<string, unknown>).__piNpmTsProbe = {",
+				"\t\tSessionManager,",
+				"\t\topenaiId: openaiProvider().id,",
+				"\t\tnpmHelperValue,",
+				"\t};",
+				'\tpi.registerCommand("cmd-npm-ts", { description: "npm ts", handler: async () => {} });',
+				"}",
+			].join("\n"),
+		);
+
+		// Extension outside node_modules importing a directory module and a TypeScript dependency inside node_modules
+		mkdirSync(join(extDir, "dir-mod"), { recursive: true });
+		writeFileSync(join(extDir, "dir-mod", "index.ts"), 'export const dirValue: string = "from-dir-index";\n');
+		const tsDepDir = join(hostDir, "node_modules", "ts-only-dep");
+		mkdirSync(tsDepDir, { recursive: true });
+		writeFileSync(
+			join(tsDepDir, "package.json"),
+			JSON.stringify({ name: "ts-only-dep", version: "1.0.0", type: "module", exports: "./index.ts" }),
+		);
+		writeFileSync(join(tsDepDir, "index.ts"), 'export const tsDepValue: string = "from-nm-ts-dep";\n');
+		const dirAndNmDepExtPath = join(extDir, "dir-and-nm-dep.ts");
+		writeFileSync(
+			dirAndNmDepExtPath,
+			[
+				'import { dirValue } from "./dir-mod";',
+				'import { tsDepValue } from "ts-only-dep";',
+				"export default function (pi: { registerCommand: (name: string, options: unknown) => void }): void {",
+				"\t(globalThis as Record<string, unknown>).__piDirNmProbe = { dirValue, tsDepValue };",
+				'\tpi.registerCommand("cmd-dir-nm", { description: "dir+nm", handler: async () => {} });',
+				"}",
+			].join("\n"),
+		);
+
 		const combinedScript = join(hostDir, "check-fallback-reload-order.mjs");
 		writeFileSync(
 			combinedScript,
@@ -514,19 +570,35 @@ describe("package distribution entrypoints", () => {
 				'import assert from "node:assert/strict";',
 				'import { writeFileSync } from "node:fs";',
 				'const sdk = await import("@earendil-works/pi-coding-agent/sdk");',
-				`const ordered = await sdk.discoverAndLoadExtensions([${JSON.stringify(enumExtPath)}, ${JSON.stringify(runtimeBoomExtPath)}, ${JSON.stringify(fastExtPath)}], ${JSON.stringify(hostDir)}, ${JSON.stringify(agentDir)});`,
-				"assert.equal(ordered.extensions.length, 2);",
+				`const ordered = await sdk.discoverAndLoadExtensions([${JSON.stringify(enumExtPath)}, ${JSON.stringify(runtimeBoomExtPath)}, ${JSON.stringify(fastExtPath)}, ${JSON.stringify(dirAndNmDepExtPath)}], ${JSON.stringify(hostDir)}, ${JSON.stringify(agentDir)});`,
+				"assert.equal(ordered.extensions.length, 3);",
 				"assert.equal(ordered.errors.length, 1);",
 				"assert.match(ordered.errors[0].error, /runtime-eval-boom/);",
 				"assert.equal(globalThis.__piBoomCount, 1);",
 				'assert.deepEqual(globalThis.__piOrder, ["enum", "fast"]);',
-				'assert.deepEqual(ordered.extensions.map((ext) => Array.from(ext.commands.keys())), [["cmd-enum"], ["cmd-fast"]]);',
+				'assert.deepEqual(ordered.extensions.map((ext) => Array.from(ext.commands.keys())), [["cmd-enum"], ["cmd-fast"], ["cmd-dir-nm"]]);',
+				'assert.deepEqual(globalThis.__piDirNmProbe, { dirValue: "from-dir-index", tsDepValue: "from-nm-ts-dep" });',
 				"assert.equal(globalThis.__piEnumProbe.SessionManager, sdk.SessionManager);",
 				"assert.equal(globalThis.__piEnumProbe.AgentSession, sdk.AgentSession);",
 				'assert.equal(globalThis.__piEnumProbe.mode, "fast");',
 				'assert.equal(globalThis.__piEnumProbe.openaiId, "openai");',
 				// Initializing jiti fallback must not overwrite bundle-virtual hook mode
 				'assert.match(import.meta.resolve("@earendil-works/pi-coding-agent/sdk"), /^pi-virtual:/);',
+				// Managed npm TypeScript extension package under <agentDir>/npm/node_modules/<pkg>/src/index.ts
+				"const npmLoader = new sdk.DefaultResourceLoader({",
+				`	cwd: ${JSON.stringify(hostDir)},`,
+				`	agentDir: ${JSON.stringify(agentDir)},`,
+				'	settingsManager: sdk.SettingsManager.inMemory({ packages: ["npm:npm-ts-ext"] }),',
+				"	noSkills: true,",
+				"	noPromptTemplates: true,",
+				"	noThemes: true,",
+				"});",
+				"await npmLoader.reload();",
+				"assert.deepEqual(npmLoader.getExtensions().errors, []);",
+				'assert.equal(npmLoader.getExtensions().extensions.some((ext) => ext.commands.has("cmd-npm-ts")), true);',
+				"assert.equal(globalThis.__piNpmTsProbe?.SessionManager, sdk.SessionManager);",
+				'assert.equal(globalThis.__piNpmTsProbe?.openaiId, "openai");',
+				'assert.equal(globalThis.__piNpmTsProbe?.npmHelperValue, "from-npm-ts-helper");',
 				// /reload cache busting via DefaultResourceLoader.reload(), including relative .js -> .ts & .ts submodules
 				"const loader = new sdk.DefaultResourceLoader({",
 				`	cwd: ${JSON.stringify(hostDir)},`,
@@ -548,6 +620,28 @@ describe("package distribution entrypoints", () => {
 			].join("\n"),
 		);
 		execFileSync(process.execPath, [combinedScript], {
+			cwd: hostDir,
+			env: { ...process.env, XDG_CACHE_HOME: xdgCache },
+			stdio: "pipe",
+			timeout: 30_000,
+		});
+
+		// Verify unbundled root entry also loads a node_modules TypeScript extension cleanly on cold startup
+		const rootNpmTsScript = join(hostDir, "check-root-npm-ts.mjs");
+		writeFileSync(
+			rootNpmTsScript,
+			[
+				'import assert from "node:assert/strict";',
+				'const rootSdk = await import("@earendil-works/pi-coding-agent");',
+				`const loaded = await rootSdk.discoverAndLoadExtensions([${JSON.stringify(join(npmTsPkgDir, "src", "index.ts"))}], ${JSON.stringify(hostDir)}, ${JSON.stringify(agentDir)});`,
+				"assert.deepEqual(loaded.errors, []);",
+				"assert.equal(loaded.extensions.length, 1);",
+				"assert.equal(globalThis.__piNpmTsProbe?.SessionManager, rootSdk.SessionManager);",
+				'assert.equal(globalThis.__piNpmTsProbe?.openaiId, "openai");',
+				'assert.equal(globalThis.__piNpmTsProbe?.npmHelperValue, "from-npm-ts-helper");',
+			].join("\n"),
+		);
+		execFileSync(process.execPath, [rootNpmTsScript], {
 			cwd: hostDir,
 			env: { ...process.env, XDG_CACHE_HOME: xdgCache },
 			stdio: "pipe",
