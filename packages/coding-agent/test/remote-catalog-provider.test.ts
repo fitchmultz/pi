@@ -132,7 +132,7 @@ describe("remote catalog provider", () => {
 		},
 	);
 
-	it("normalizes Google limits and selects Interactions for Neon on fetched and restored overlays", async () => {
+	it("normalizes Google limits and selects Interactions for Gemini 4+ on fetched and restored overlays", async () => {
 		const baseline: Model<"google-generative-ai"> = {
 			...model("gemini-4-carbon"),
 			api: "google-generative-ai",
@@ -150,6 +150,7 @@ describe("remote catalog provider", () => {
 				promptCache: undefined,
 			},
 			{ ...baseline, id: "gemini-4-neon", name: "Published Gemini 4 Neon" },
+			{ ...baseline, id: "gemini-3.8-flash", name: "Published Gemini 3.8 Flash", promptCache: undefined },
 		];
 		vi.spyOn(globalThis, "fetch").mockResolvedValue(
 			new Response(JSON.stringify(remote), { headers: { "last-modified": "Thu, 15 Oct 2026 00:00:00 GMT" } }),
@@ -164,15 +165,20 @@ describe("remote catalog provider", () => {
 			const models = candidate.getModels();
 			expect(models.find((model) => model.id === "gemini-4-carbon")).toMatchObject({
 				name: "Published Gemini 4 Carbon",
-				api: "google-generative-ai",
+				api: "google-interactions",
 				maxTokens: 65536,
 				inputLimits: { maxRequestBytes: 100 * 1024 * 1024 },
 				promptCache: { short: 75 },
+				compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
 			});
 			expect(models.find((model) => model.id === "gemini-4-neon")).toMatchObject({
 				name: "Published Gemini 4 Neon",
 				api: "google-interactions",
 				compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
+			});
+			expect(models.find((model) => model.id === "gemini-3.8-flash")).toMatchObject({
+				name: "Published Gemini 3.8 Flash",
+				api: "google-generative-ai",
 			});
 		}
 	});

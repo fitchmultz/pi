@@ -1,4 +1,4 @@
-import { type GEMINI_4_NEON_ID, normalizeGoogleModel } from "./api/google-catalog.ts";
+import { normalizeGoogleModel } from "./api/google-catalog.ts";
 import type {
 	Api,
 	ClassifierApi,
@@ -28,12 +28,23 @@ type ApiForKey<TGroups extends ModelGroups, TKey extends ModelKey<TGroups>> = {
 	[TApi in keyof TGroups]: TKey extends keyof TGroups[TApi] ? TApi : never;
 }[keyof TGroups];
 
-// Runtime normalization may select Interactions for canonical Google Neon.
-type ChatCatalogApi<
-	TApi extends Api,
-	TProvider extends ProviderId,
-	TId extends string,
-> = `${TProvider}/${TId}` extends `google/${typeof GEMINI_4_NEON_ID}` ? TApi | "google-interactions" : TApi;
+type Gemini4To9Digit = "4" | "5" | "6" | "7" | "8" | "9";
+type NonZeroDigit = "1" | "2" | "3" | Gemini4To9Digit;
+type Digit = "0" | NonZeroDigit;
+type IsGemini4OrLaterId<TId extends string> = Lowercase<TId> extends
+	| `${string}gemini-${Gemini4To9Digit}${string}`
+	| `${string}gemini-live-${Gemini4To9Digit}${string}`
+	| `${string}gemini-${NonZeroDigit}${Digit}${string}`
+	| `${string}gemini-live-${NonZeroDigit}${Digit}${string}`
+	? true
+	: false;
+
+// Runtime normalization selects Interactions for canonical Google Gemini 4+ chat models.
+type ChatCatalogApi<TApi extends Api, TProvider extends ProviderId, TId extends string> = TProvider extends "google"
+	? IsGemini4OrLaterId<TId> extends true
+		? TApi | "google-interactions"
+		: TApi
+	: TApi;
 
 export type ChatModelCatalog<TGroups extends ModelGroups, TProvider extends ProviderId> = {
 	[TKey in KeyForType<TGroups, "chat"> as ModelId<TKey>]: Model<

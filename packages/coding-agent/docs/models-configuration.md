@@ -137,7 +137,7 @@ See [Describe model input and caching](models.md#describe-model-input-and-cachin
 
 ## Google Interactions
 
-The built-in `google/gemini-4-neon` model uses `google-interactions`. Other Google chat models in the `google` provider keep `google-generative-ai`.
+Built-in Gemini 4 and later chat models in the `google` provider (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-4-argon`) use `google-interactions`. Other Google chat models in the `google` provider keep `google-generative-ai`, and an explicit `models.json` `api` override can select `google-generative-ai` per model.
 
 For Gemini 4 and later on `google-interactions`, `compat.supportsMidConvoSystemMessages` and `compat.supportsMidConvoToolChanges` default to `true`. Pi sends native `system_input` updates immediately before a user turn that doesn't include tool results, keeping the initial instruction and tools stable for prompt caching. An initially registered `tool_search` can load tools during a tool loop. Both flags default to `false` for earlier model IDs and the `google-ai-plan` quota route.
 
