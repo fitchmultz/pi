@@ -156,10 +156,11 @@ The MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `re
 | `find` | Find paths using glob patterns |
 | `ls` | List directory contents |
 
-Built-in extensions also add the following tools. `background_command` starts, inspects, and cancels [durable background shell commands](sdk.md#background-commands); it is enabled by default for new CLI sessions. Explicit tool allowlists, saved selections, exclusions, and a `-background_command` entry in `--tools` or `defaultTools` still apply; `--no-extensions` disables it, and `--no-builtin-tools` does not disable extension tools. `codemode` and `tool_search` are off by default; the MCP extension turns them on when an MCP server needs them (see [MCP](mcp.md#control-tool-exposure)). To enable them yourself, name them in `--tools` or `defaultTools`.
+Built-in extensions also add the following tools. `change_dir` changes the working directory for subsequent file, shell, search, edit, and cooperating extension calls on the current session branch (paired with `/cwd`), and `background_command` starts, inspects, and cancels [durable background shell commands](sdk.md#background-commands); both are enabled by default for new CLI sessions. Explicit tool allowlists, saved selections, exclusions, and `-change_dir` or `-background_command` entries in `--tools` or `defaultTools` still apply; `--no-extensions` disables them, and `--no-builtin-tools` does not disable extension tools. `codemode` and `tool_search` are off by default; the MCP extension turns them on when an MCP server needs them (see [MCP](mcp.md#control-tool-exposure)). To enable them yourself, name them in `--tools` or `defaultTools`.
 
 | Built-in extension | Purpose |
 |---|---|
+| `change_dir` | Switch the active working directory on the current session branch without changing project settings or session identity |
 | `background_command` | Start, inspect, and cancel durable background shell commands that survive Pi exit and report completion later |
 | `codemode` | Run JavaScript that calls the other tools, for example in parallel with `Promise.allSettled`; only the script's output reaches the model |
 | `tool_search` | Find tools to load for the next model call or use through `codemode` |

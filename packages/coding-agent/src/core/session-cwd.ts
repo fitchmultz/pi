@@ -1,7 +1,9 @@
-import { existsSync } from "node:fs";
-import { isAbsolute } from "node:path";
-import { normalizePath, resolvePath } from "../utils/paths.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { findNodePackageDir } from "../config.ts";
+import { canonicalizePath, normalizePath, resolvePath } from "../utils/paths.ts";
 import type { EventBus } from "./event-bus.ts";
+import { isSyntheticPath, type SourceInfo } from "./source-info.ts";
 
 export interface SessionCwdIssue {
 	sessionFile?: string;
@@ -102,6 +104,67 @@ export function parseExecutionCwdReply(result: unknown): string {
 		throw new SessionExecutionCwdError(INVALID_EXECUTION_CWD_ERROR);
 	}
 	return result.cwd;
+}
+
+const EXTERNAL_CHANGE_WORKING_DIR_PACKAGE_NAMES: ReadonlySet<string> = new Set([
+	"pi-change-working-dir",
+	"@fitchmultz/pi-change-working-dir",
+]);
+
+const EXTERNAL_CHANGE_WORKING_DIR_SOURCE_PATTERN =
+	/^(?:npm:(?:@fitchmultz\/)?pi-change-working-dir|git:(?:https?:\/\/|ssh:\/\/|git@)?github\.com[:/]fitchmultz\/pi-change-working-dir(?:\.git)?|(?:https?:\/\/|ssh:\/\/|git@)github\.com[:/]fitchmultz\/pi-change-working-dir(?:\.git)?)(?:[@#].+)?$/;
+
+function hasExternalChangeWorkingDirPackageJson(directory: string | undefined): boolean {
+	if (!directory || !isAbsolute(directory)) return false;
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
+		return (
+			typeof parsed === "object" &&
+			parsed !== null &&
+			"name" in parsed &&
+			typeof parsed.name === "string" &&
+			EXTERNAL_CHANGE_WORKING_DIR_PACKAGE_NAMES.has(parsed.name)
+		);
+	} catch {
+		return false;
+	}
+}
+
+export function isExternalChangeWorkingDirSourceInfo(source: SourceInfo): boolean {
+	if (isSyntheticPath(source.path)) return false;
+	if (EXTERNAL_CHANGE_WORKING_DIR_SOURCE_PATTERN.test(source.source)) return true;
+	if (hasExternalChangeWorkingDirPackageJson(source.baseDir)) return true;
+	return (
+		isAbsolute(source.path) &&
+		hasExternalChangeWorkingDirPackageJson(findNodePackageDir(canonicalizePath(source.path)))
+	);
+}
+
+/**
+ * Non-throwing lookup of the session's selected execution working directory (for `session.executionCwd`
+ * and `ctx.executionCwd`). Returns the selected absolute directory even if it was deleted on disk;
+ * execution callers that must fail closed on a missing directory use `resolveActiveSessionCwd()`.
+ */
+export function resolveSessionExecutionCwd(
+	sessionManager: SessionCwdSource,
+	fallbackCwd: string,
+	eventBus?: EventBus,
+): string {
+	const resolvedFallback = resolvePath(fallbackCwd);
+	if (!eventBus) return resolvedFallback;
+
+	const request: { sessionManager: SessionCwdSource; allowUnavailable: true; result?: unknown } = {
+		sessionManager,
+		allowUnavailable: true,
+	};
+	eventBus.emit("pi-change-working-dir:resolve-execution-cwd", request);
+	const result = request.result;
+	if (!result || typeof result !== "object" || Array.isArray(result) || !("cwd" in result)) {
+		return resolvedFallback;
+	}
+	return typeof result.cwd === "string" && isAbsolute(result.cwd) && !result.cwd.includes("\0")
+		? result.cwd
+		: resolvedFallback;
 }
 
 /**

@@ -282,6 +282,7 @@ describe("AgentSession dynamic tool registration", () => {
 					"bash",
 					"codemode",
 					"background_command",
+					"change_dir",
 					"mcp",
 					"mcp__docs__search",
 					"nonexistent_tool",
@@ -292,6 +293,7 @@ describe("AgentSession dynamic tool registration", () => {
 			const expectedMessages = [
 				'Tool "codemode" was requested in tools, but its built-in extension is not loaded (SDK hosts add createCodemodeExtension() to DefaultResourceLoader extensionFactories).',
 				'Tool "background_command" was requested in tools, but its built-in extension is not loaded (SDK hosts add createBackgroundCommandExtension() to DefaultResourceLoader extensionFactories).',
+				'Tool "change_dir" was requested in tools, but its built-in extension is not loaded (SDK hosts add createChangeWorkingDirExtension() to DefaultResourceLoader extensionFactories).',
 				'Tool "mcp__docs__search" was requested in tools, but its built-in extension is not loaded (SDK hosts add createMcpExtension() to DefaultResourceLoader extensionFactories).',
 			];
 			expect(created.session.getActiveToolNames()).toEqual(["bash"]);

@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall, type TextContent } from "@earendil-works/pi-ai";
 import type { ClassifierModel, ToolResultMessage, Usage } from "@earendil-works/pi-ai/compat";
@@ -8,6 +10,7 @@ import type { CustomMessage } from "../../src/core/messages.ts";
 import type { CustomEntry } from "../../src/core/session-manager.ts";
 import { createToolDefinitionFromAgentTool } from "../../src/core/tools/tool-definition-wrapper.ts";
 import { getUsageCostBreakdown } from "../../src/core/usage-totals.ts";
+import { createChangeWorkingDirExtension } from "../../src/extensions/change-working-dir/index.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
 import {
 	CODEMODE_BACKGROUND_COMPLETION_TYPE,
@@ -250,6 +253,43 @@ describe("codemode background runs", () => {
 		]);
 		await harness.session.prompt("go");
 	}
+
+	it("allows a detached script to read while a failed change_dir blocks its top-level sibling", async () => {
+		const gate = createGatedTool();
+		const nestedRead = Promise.withResolvers<void>();
+		const h = await setup(
+			[gate.tool],
+			[
+				createChangeWorkingDirExtension(),
+				(pi) => {
+					pi.on("tool_execution_end", async (event) => {
+						if (event.toolName !== "read") return;
+						if (event.parentToolCallId !== undefined) {
+							nestedRead.resolve();
+						} else {
+							gate.release();
+							await nestedRead.promise;
+						}
+					});
+				},
+			],
+		);
+		writeFileSync(join(h.tempDir, "test.txt"), "background data");
+		h.session.setActiveToolsByName(["codemode", "change_dir", "read", "gated"]);
+		await launch(h, `${BACKGROUND}await tools.gated({}); return await tools.read({path: "test.txt"});`);
+		await gate.started;
+		h.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("change_dir", { path: "missing" }), fauxToolCall("read", { path: "test.txt" })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+			fauxAssistantMessage("after completion"),
+		]);
+		await h.session.prompt("Switch and read");
+		expect(getMessageText(getToolResult(h, "read"))).toContain("Skipped because change_dir failed");
+		expect(completionText(await waitForCompletion(h))).toContain("background data");
+	});
 
 	// #11184: the process-wide native admission queue also owns detached scripts. These tests use
 	// real sandbox workers and real session tool calls; only the nested tools wait for test input.

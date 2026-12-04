@@ -36,6 +36,41 @@ afterEach(() => {
 });
 
 describe("package distribution entrypoints", () => {
+	test("the SDK loader applies working-directory wrappers from the package root", () => {
+		const cwd = realpathSync(mkdtempSync(join(tmpdir(), "pi-sdk-cwd-")));
+		tempDirs.push(cwd);
+		mkdirSync(join(cwd, "sub"));
+		writeFileSync(join(cwd, "test.txt"), "root");
+		writeFileSync(join(cwd, "sub", "test.txt"), "sub");
+		execFileSync(
+			process.execPath,
+			[
+				"--input-type=module",
+				"-e",
+				`
+			import assert from "node:assert/strict";
+			import { createChangeWorkingDirExtension } from "@earendil-works/pi-coding-agent";
+			import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent/sdk";
+			const cwd = process.argv[1];
+			const options = { cwd, agentDir: cwd, settingsManager: SettingsManager.inMemory() };
+			const resourceLoader = new DefaultResourceLoader({ ...options, extensionFactories: [createChangeWorkingDirExtension()] });
+			await resourceLoader.reload();
+			const { session } = await createAgentSession({ ...options, sessionManager: SessionManager.inMemory(cwd), resourceLoader });
+			try {
+				await session.prompt("/cwd sub");
+				const read = session.agent.state.tools.find(tool => tool.name === "read");
+				const result = await read.execute("read-test", { path: "test.txt" });
+				assert.equal(result.content[0].text, "sub");
+			} finally {
+				session.dispose();
+			}
+		`,
+				cwd,
+			],
+			{ cwd: packageDir, stdio: "pipe" },
+		);
+	});
+
 	test("uses the bundle for executables and modular output for libraries", () => {
 		expect(packageJson.bin.pi).toBe("dist/bundle/cli.js");
 		expect(packageJson.main).toBe("./dist/index.js");

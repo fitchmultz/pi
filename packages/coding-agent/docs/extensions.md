@@ -1216,7 +1216,7 @@ Current run mode: `"tui"`, `"rpc"`, `"json"`, or `"print"`. Use `ctx.mode === "t
 
 ### ctx.cwd
 
-Current working directory.
+Session working directory (used for project settings, trust, and session storage).
 
 Use `CONFIG_DIR_NAME` instead of hardcoding `.pi` when constructing project-local config paths. Rebranded distributions can use a different config directory name.
 
@@ -1231,6 +1231,10 @@ export default function (pi: ExtensionAPI) {
   });
 }
 ```
+
+### ctx.executionCwd
+
+Use `ctx.executionCwd ?? ctx.cwd` for relative file and shell targets that follow `change_dir` or `/cwd`. Capture it when the operation starts. If the directory disappears, report the error rather than falling back to the project directory. The built-in also answers `pi-change-working-dir:resolve-execution-cwd` and `pi-change-working-dir:set-execution-cwd` for existing extensions.
 
 ### ctx.isProjectTrusted()
 

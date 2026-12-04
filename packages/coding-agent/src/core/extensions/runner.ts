@@ -347,8 +347,22 @@ export async function emitSessionShutdownEvent(
 	return false;
 }
 
+const EARLY_BASE_TOOL_WRAPPER_EVENTS: ReadonlySet<ExtensionEvent["type"]> = new Set([
+	"session_start",
+	"session_tree",
+	"before_agent_start",
+	"turn_start",
+	"tool_call",
+]);
+
 function snapshotEventHandlers(extensions: Extension[], event: ExtensionEvent["type"]) {
-	return extensions.map((ext) => ({ ext, handlers: ext.handlers.get(event)?.slice() ?? [] }));
+	const ordered = EARLY_BASE_TOOL_WRAPPER_EVENTS.has(event)
+		? [
+				...extensions.filter((ext) => ext.wrapBaseToolDefinition !== undefined),
+				...extensions.filter((ext) => ext.wrapBaseToolDefinition === undefined),
+			]
+		: extensions;
+	return ordered.map((ext) => ({ ext, handlers: ext.handlers.get(event)?.slice() ?? [] }));
 }
 
 function sameMessages(left: AgentMessage[], right: AgentMessage[]): boolean {
@@ -462,6 +476,7 @@ export class ExtensionRunner {
 	private getContextUsageFn: () => ContextUsage | undefined = () => undefined;
 	private compactFn: (options?: CompactOptions) => void = () => {};
 	private getSystemPromptFn: () => string = () => "";
+	private getExecutionCwdFn: () => string = () => this.cwd;
 	private getSystemPromptOptionsFn: () => BuildSystemPromptOptions = () =>
 		normalizeBuildSystemPromptOptions({ cwd: this.cwd });
 	private executeToolFn: ExtensionContextActions["executeTool"];
@@ -554,6 +569,7 @@ export class ExtensionRunner {
 		this.getContextUsageFn = contextActions.getContextUsage;
 		this.compactFn = contextActions.compact;
 		this.getSystemPromptFn = contextActions.getSystemPrompt;
+		this.getExecutionCwdFn = contextActions.getExecutionCwd ?? (() => this.cwd);
 		this.getSystemPromptOptionsFn =
 			contextActions.getSystemPromptOptions ?? (() => normalizeBuildSystemPromptOptions({ cwd: this.cwd }));
 		this.executeToolFn = contextActions.executeTool;
@@ -1238,6 +1254,10 @@ export class ExtensionRunner {
 			get cwd() {
 				runner.assertActive();
 				return runner.cwd;
+			},
+			get executionCwd() {
+				runner.assertActive();
+				return runner.getExecutionCwdFn();
 			},
 			get sessionManager() {
 				runner.assertActive();

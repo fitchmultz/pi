@@ -142,7 +142,7 @@ import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts
 import { clearConfigValueCache } from "./resolve-config-value.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
 import { describeRuntime, RUNTIME_RECORD_ENTRY, type RuntimeRecordData } from "./runtime-record.ts";
-import { resolveActiveSessionCwd } from "./session-cwd.ts";
+import { resolveActiveSessionCwd, resolveSessionExecutionCwd } from "./session-cwd.ts";
 import { exportSessionToDataFile, exportSessionToJsonl, parseExportTarget } from "./session-export.ts";
 import {
 	type BranchSummaryEntry,
@@ -654,8 +654,6 @@ export class AgentSession {
 	private _extensionShutdownHandler?: ShutdownHandler;
 	private _extensionErrorListener?: ExtensionErrorListener;
 	private _extensionErrorUnsubscriber?: () => void;
-	// Set by bindExtensions(): reload() restarts extensions only if the host started them.
-	private _extensionsBound = false;
 
 	private _modelRuntime: ModelRuntime;
 	private _cacheWarmer: AgentSessionConfig["cacheWarmer"];
@@ -3821,6 +3819,11 @@ export class AgentSession {
 		return this._cwd;
 	}
 
+	/** Active execution working directory for this session branch (defaults to `cwd`). */
+	get executionCwd(): string {
+		return resolveSessionExecutionCwd(this.sessionManager, this._cwd, this._resourceLoader.getEventBus?.());
+	}
+
 	/**
 	 * Abort current operation and wait for agent to become idle.
 	 */
@@ -4843,7 +4846,6 @@ export class AgentSession {
 			this._extensionErrorListener = bindings.onError;
 		}
 
-		this._extensionsBound = true;
 		this._applyExtensionBindings(this._extensionRunner);
 		await this._recordRuntime(this._runtimeTrigger ?? this._sessionStartEvent.reason);
 		await this._extensionRunner.emit(this._sessionStartEvent);
@@ -5075,6 +5077,7 @@ export class AgentSession {
 					})();
 				},
 				getSystemPrompt: () => this.systemPrompt,
+				getExecutionCwd: () => this.executionCwd,
 				getSystemPromptOptions: () => this._currentBaseSystemPromptOptions(),
 				executeTool: (callerId, name, args, options) => this._executeNestedToolCall(callerId, name, args, options),
 				getCallableTools: () => this._getCallableTools(),
@@ -5276,6 +5279,7 @@ export class AgentSession {
 		const autoResizeImages = this.settingsManager.getImageAutoResize();
 		const shellCommandPrefix = this.settingsManager.getShellCommandPrefix();
 		const shellPath = this.settingsManager.getShellPath();
+		const extensionsResult = this._resourceLoader.getExtensions();
 		const baseToolDefinitions = this._baseToolsOverride
 			? Object.fromEntries(
 					Object.entries(this._baseToolsOverride).map(([name, tool]) => [
@@ -5289,10 +5293,19 @@ export class AgentSession {
 				});
 
 		this._baseToolDefinitions = new Map(
-			Object.entries(baseToolDefinitions).map(([name, tool]) => [name, tool as ToolDefinition]),
+			Object.entries(baseToolDefinitions).map(([name, tool]) => {
+				let definition = tool as ToolDefinition;
+				if (!this._baseToolsOverride) {
+					for (const ext of extensionsResult.extensions) {
+						if (ext.wrapBaseToolDefinition) {
+							definition = ext.wrapBaseToolDefinition(definition);
+						}
+					}
+				}
+				return [name, definition] as const;
+			}),
 		);
 
-		const extensionsResult = this._resourceLoader.getExtensions();
 		extensionsResult.runtime.beforeMutation = this.workingSessionGate.beforeMutation;
 		extensionsResult.runtime.runWorkingSessionActivity = (action) => this.workingSessionGate.run(action);
 		if (options.flagValues) {
@@ -5372,14 +5385,12 @@ export class AgentSession {
 		});
 		await this._modelRuntime.refresh({ allowNetwork: false });
 
-		if (this._extensionsBound) {
-			await options?.beforeSessionStart?.();
-			await this._recordRuntime("reload");
-			await this._extensionRunner.emit({ type: "session_start", reason: "reload" });
-			this._extensionRunner.reportUnhandledMcpServers();
-			this._extensionRunner.reportUnreachableTools();
-			await this.extendResourcesFromExtensions("reload");
-		}
+		await options?.beforeSessionStart?.();
+		await this._recordRuntime("reload");
+		await this._extensionRunner.emit({ type: "session_start", reason: "reload" });
+		this._extensionRunner.reportUnhandledMcpServers();
+		this._extensionRunner.reportUnreachableTools();
+		await this.extendResourcesFromExtensions("reload");
 	}
 
 	// =========================================================================

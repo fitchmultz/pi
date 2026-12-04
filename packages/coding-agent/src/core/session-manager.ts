@@ -2855,9 +2855,9 @@ export class SessionManager {
 		return this.leafId ? this.getEntry(this.leafId) : undefined;
 	}
 
-	getEntry(id: string): SessionEntry | undefined {
+	getEntry(id: string, options?: { images: "defer" }): SessionEntry | undefined {
 		const entry = this.byId.get(id);
-		return entry && materializeJournalEntry(entry);
+		return entry && !options ? materializeJournalEntry(entry) : entry;
 	}
 
 	/**

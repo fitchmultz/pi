@@ -389,6 +389,8 @@ export interface ExtensionContext {
 	hasUI: boolean;
 	/** Current working directory */
 	cwd: string;
+	/** Active execution working directory for this session branch (defaults to `cwd`). */
+	executionCwd?: string;
 	/** Session manager (read-only) */
 	sessionManager: ReadonlySessionManager;
 	/** Model registry for API key resolution */
@@ -2422,6 +2424,7 @@ export interface ExtensionContextActions {
 	getContextUsage: () => ContextUsage | undefined;
 	compact: (options?: CompactOptions) => void;
 	getSystemPrompt: () => string;
+	getExecutionCwd?: () => string;
 	getSystemPromptOptions?: () => BuildSystemPromptOptions;
 	/** Backs `ExtensionToolContext.executeTool()`. Without it, nested calls fail. */
 	executeTool?: (
@@ -2484,6 +2487,7 @@ export interface Extension {
 	tools: Map<string, RegisteredTool>;
 	messageRenderers: Map<string, MessageRenderer>;
 	toolRenderers?: ToolRendererResolver[];
+	wrapBaseToolDefinition?: (definition: ToolDefinition) => ToolDefinition;
 	markdownTransformer?: MarkdownTransformerRegistration;
 	markdownRenderDecorator?: MarkdownRenderDecoratorFactory;
 	entryRenderers?: Map<string, EntryRenderer>;

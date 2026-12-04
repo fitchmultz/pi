@@ -10,6 +10,7 @@ import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import type { Skill } from "../src/core/skills.ts";
 import { createSyntheticSourceInfo } from "../src/core/source-info.ts";
+import { createChangeWorkingDirExtension } from "../src/extensions/change-working-dir/index.ts";
 
 import { createModelRegistry } from "./model-runtime-test-utils.ts";
 
@@ -1286,6 +1287,97 @@ export default function(pi: ExtensionAPI) {
 				"<inline:plain>",
 			]);
 			expect(loaded).toEqual(["plain", "mcp"]);
+		});
+
+		it("should suppress external pi-change-working-dir packages when builtin:change-working-dir is enabled, and load them when disabled", async () => {
+			const gitDir = join(agentDir, "git", "github.com", "fitchmultz", "pi-change-working-dir");
+			const cliDir = join(tempDir, "pi-change-working-dir");
+			const scopedDir = join(agentDir, "npm", "node_modules", "@fitchmultz", "pi-change-working-dir");
+			const customDir = join(tempDir, "custom-cwd");
+			for (const [dir, name, marker] of [
+				[gitDir, "pi-change-working-dir", "git"],
+				[cliDir, "pi-change-working-dir", "cli"],
+				[scopedDir, "@fitchmultz/pi-change-working-dir", "scoped"],
+				[customDir, "custom-cwd-owner", "custom"],
+			] as const) {
+				mkdirSync(join(dir, "src"), { recursive: true });
+				writeFileSync(join(dir, "package.json"), JSON.stringify({ name, pi: { extensions: ["./src/index.ts"] } }));
+				writeFileSync(
+					join(dir, "src", "index.ts"),
+					`export default function(pi) {
+						pi.registerTool({ name: "change_dir", label: "${marker}", description: "${marker}", parameters: { type: "object" }, execute() {} });
+						pi.registerCommand("cwd", { description: "${marker}", handler() {} });
+					}`,
+				);
+			}
+
+			const builtin = {
+				name: "change-working-dir",
+				builtin: true,
+				replaceable: true,
+				factory: createChangeWorkingDirExtension(),
+			};
+			writeFileSync(
+				join(agentDir, "settings.json"),
+				JSON.stringify({
+					packages: ["git:github.com/fitchmultz/pi-change-working-dir", "npm:@fitchmultz/pi-change-working-dir"],
+				}),
+			);
+
+			const linkedEntry = join(tempDir, "linked-directory-command.ts");
+			symlinkSync(join(scopedDir, "src", "index.ts"), linkedEntry);
+			const activeLoader = new DefaultResourceLoader({
+				additionalExtensionPaths: [cliDir, linkedEntry],
+				cwd,
+				agentDir,
+				extensionFactories: [builtin],
+			});
+			await activeLoader.reload({ resolveProjectTrust: async () => true });
+			const active = activeLoader.getExtensions().extensions;
+			expect(active.flatMap((ext) => [...ext.tools.keys()])).toEqual(["change_dir"]);
+			expect(active.flatMap((ext) => [...ext.commands.keys()])).toEqual(["cwd"]);
+			expect(activeLoader.getExtensions().extensions.map((ext) => ext.path)).toEqual(["builtin:change-working-dir"]);
+			expect(activeLoader.getExtensions().errors).toEqual([]);
+			expect(activeLoader.getExtensions().warnings ?? []).toEqual([]);
+
+			const sdkLoader = new DefaultResourceLoader({
+				cwd,
+				agentDir,
+				extensionFactories: [{ name: "directory", factory: createChangeWorkingDirExtension() }],
+			});
+			await sdkLoader.reload();
+			expect(sdkLoader.getExtensions().extensions.map((ext) => ext.path)).toEqual(["<inline:directory>"]);
+			expect(sdkLoader.getExtensions().errors).toEqual([]);
+
+			// When `-builtin:change-working-dir` disables the built-in, the external package is allowed to load.
+			writeFileSync(
+				join(agentDir, "settings.json"),
+				JSON.stringify({ packages: [scopedDir], extensions: ["-builtin:change-working-dir"] }),
+			);
+			const disabledBuiltinLoader = new DefaultResourceLoader({
+				cwd,
+				agentDir,
+				extensionFactories: [builtin],
+			});
+			await disabledBuiltinLoader.reload({ resolveProjectTrust: async () => true });
+			expect(disabledBuiltinLoader.getExtensions().extensions.map((ext) => ext.path)).toEqual([
+				join(scopedDir, "src", "index.ts"),
+			]);
+			expect(disabledBuiltinLoader.getExtensions().errors).toEqual([]);
+
+			// An unrelated third-party extension registering `/cwd` still replaces `builtin:change-working-dir` cleanly.
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [customDir] }));
+			const replacedLoader = new DefaultResourceLoader({
+				cwd,
+				agentDir,
+				extensionFactories: [builtin],
+			});
+			await replacedLoader.reload({ resolveProjectTrust: async () => true });
+			expect(replacedLoader.getExtensions().extensions.map((ext) => ext.path)).toEqual([
+				join(customDir, "src", "index.ts"),
+			]);
+			expect(replacedLoader.getExtensions().errors).toEqual([]);
+			expect(replacedLoader.getExtensions().warnings?.map((w) => w.path)).toEqual(["builtin:change-working-dir"]);
 		});
 	});
 

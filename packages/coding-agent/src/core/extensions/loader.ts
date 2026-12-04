@@ -1185,6 +1185,17 @@ function createExtension(extensionPath: string, resolvedPath: string): Extension
 	};
 }
 
+// Factories and loaders can come from different compiled package entrypoints.
+const baseToolWrapperKey = Symbol.for("@earendil-works/pi-coding-agent.toolExecutionWrappers");
+type WrapperRegistration = { [baseToolWrapperKey]?: Extension["wrapBaseToolDefinition"] };
+
+export function registerBaseToolWrapper(
+	pi: ExtensionAPI & WrapperRegistration,
+	wrap: (definition: ToolDefinition) => ToolDefinition,
+): void {
+	pi[baseToolWrapperKey] = wrap;
+}
+
 async function initializeExtension(
 	factory: ExtensionFactory,
 	extensionPath: string,
@@ -1197,6 +1208,11 @@ async function initializeExtension(
 	const load = createExtensionAPI(extension, runtime, cwd, eventBus);
 	try {
 		await factory(load.api);
+		const api: ExtensionAPI & WrapperRegistration = load.api;
+		const baseToolWrapper = api[baseToolWrapperKey];
+		if (baseToolWrapper) {
+			extension.wrapBaseToolDefinition = baseToolWrapper;
+		}
 		load.commit();
 	} catch (error) {
 		load.discard();
