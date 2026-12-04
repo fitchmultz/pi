@@ -38,6 +38,8 @@ SDK hosts with extra memory-owned state bind one `WorkingSessionHost` using `ses
 
 Capture, restore and `writeWorkingSession` use the same strict v1 codec. File reads, writes, journal comparison and completion digests process bounded chunks, so aggregate history can exceed Node's string limit without changing the format or dropping entries. The synchronous APIs still retain the complete state as objects in memory. Undefined object properties are omitted, but non-finite numbers, functions, symbols, getters, class instances, sparse arrays and cycles are rejected rather than silently dropped or coerced. Failed capture releases admission; an invalid write leaves the existing artifact unchanged.
 
+Same-host restarts (`session.acquireWorkingSession({ entries: "journal" })`) flush `sessionFile` and record `journal: { bytes, crc32, entryCount, entryIdsSha256 }` without writing duplicate inline `entries` into the state file; ephemeral in-memory sessions continue to carry inline `entries`. Default `acquireWorkingSession()` calls always capture portable inline `entries`.
+
 ## Extension persistence and readiness
 
 ```typescript
@@ -56,6 +58,7 @@ Unresolved settings load or write failures refuse acquisition even after their d
 ## Restore
 
 `pi --working-session /private/session/state.json` validates the artifact and matching journal before session, resource, model or extension-start construction. A malformed artifact is refused with the path of the first field that failed, for example `Invalid native working session at entries[12].message.content[0].type`. A different or newer journal is refused without repair or overwrite. Missing journals are materialized from the exact saved entries.
+Journal-backed artifacts (`journal: { bytes, crc32, entryCount, entryIdsSha256 }`) require `sessionFile` to exist and match the recorded byte length, CRC-32, entry count, entry-ID digest, header, entry schema, and `leafId`, loading historical images lazily from `sessionFile` and verifying descriptor identity when opening the restored manager.
 
 `DefaultResourceLoader` supports complete persistence. Custom SDK loaders need not implement `getWorkingSessionResources()` for ordinary session creation, prompting or reload. Complete capture and explicit restore require that method and a loader that honors `reload({ workingSession })` under the saved settings. Unsupported persistence fails clearly; Pi never substitutes an empty resource manifest.
 

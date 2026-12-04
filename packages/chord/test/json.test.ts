@@ -111,4 +111,19 @@ describe("copyJson", () => {
 			expect(() => copyJson(invalid, { omitUndefinedProperties: true })).toThrow(/strict JSON/);
 		}
 	});
+
+	test("handles deeply nested JSON without overflowing the call stack", () => {
+		let deep: unknown = "leaf";
+		for (let i = 0; i < 5000; i++) deep = [deep];
+		expect(isJsonValue(deep)).toBe(true);
+		const copied = copyJson(deep);
+		expect(isJsonValue(copied)).toBe(true);
+
+		const cyclicTail: { next?: unknown } = {};
+		let deepCyclic: unknown = cyclicTail;
+		for (let i = 0; i < 5000; i++) deepCyclic = { next: deepCyclic };
+		cyclicTail.next = deepCyclic;
+		expect(isJsonValue(deepCyclic)).toBe(false);
+		expect(() => copyJson(deepCyclic)).toThrow(/cycles/);
+	});
 });

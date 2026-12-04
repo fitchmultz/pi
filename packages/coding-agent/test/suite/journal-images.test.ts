@@ -14,9 +14,15 @@ import { isJsonValue } from "@earendil-works/chord/json";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { exportSessionToHtml } from "../../src/core/export-html/index.ts";
+import { createAgentSession } from "../../src/core/sdk.ts";
 import { exportSessionToJsonl } from "../../src/core/session-export.ts";
 import { loadEntriesFromFile, type ReadonlySessionManager, SessionManager } from "../../src/core/session-manager.ts";
-import { openWorkingSession, readWorkingSession, writeWorkingSession } from "../../src/core/working-session.ts";
+import {
+	openWorkingSession,
+	readWorkingSession,
+	resolveWorkingSession,
+	writeWorkingSession,
+} from "../../src/core/working-session.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { createHarness } from "./harness.ts";
 
@@ -451,4 +457,137 @@ it("supports Official-Pi-safe getBranch(fromId, { images: 'defer' }) for active 
 		{ id: rootId, message: { content: [rootImg] } },
 		{ id: sideId, message: { content: [sideImg] } },
 	]);
+});
+
+it("splices unescaped base64 image spans before JSON.parse while leaving non-image data fields intact", () => {
+	const largeImageA = { type: "image" as const, mimeType: "image/png", data: "QUJD".repeat(120) };
+	const largeImageB = { type: "image" as const, mimeType: "image/jpeg", data: "/9j/".repeat(140) };
+	const customPayload = "X".repeat(512);
+	const argPayload = "Y".repeat(512);
+	const detailPayload = "Z".repeat(512);
+
+	const writer = SessionManager.create(dir, dir);
+	const customId = writer.appendCustomEntry("opaque", { data: customPayload });
+	const imgOnlyId = writer.appendMessage({
+		role: "user",
+		timestamp: 1,
+		content: [
+			{ type: "text", text: `literal {"type":"image","data":"${"Q".repeat(400)}"}` },
+			largeImageA,
+			largeImageB,
+		],
+	});
+	const mixedToolId = writer.appendMessage({
+		role: "toolResult",
+		toolCallId: "call-mixed",
+		toolName: "read",
+		isError: false,
+		timestamp: 2,
+		details: { data: detailPayload },
+		content: [{ type: "text", text: "ok" }, largeImageA],
+	});
+	const assistantId = writer.appendMessage({
+		role: "assistant",
+		timestamp: 3,
+		api: "openai-responses",
+		provider: "openai",
+		model: "gpt-6",
+		stopReason: "toolUse",
+		usage: {
+			input: 1,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 2,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		content: [{ type: "toolCall", id: "tc-1", name: "write", arguments: { data: argPayload } }],
+	});
+	const path = writer.getSessionFile()!;
+
+	const reopened = SessionManager.open(path);
+	const deferred = reopened.getEntries({ images: "defer" });
+	expect(deferred.find((e) => e.id === customId)).toMatchObject({ data: { data: customPayload } });
+	expect(deferred.find((e) => e.id === assistantId)).toMatchObject({
+		message: { content: [{ type: "toolCall", arguments: { data: argPayload } }] },
+	});
+	expect(deferred.find((e) => e.id === mixedToolId)).toMatchObject({
+		message: { details: { data: detailPayload }, content: [{ type: "text", text: "ok" }, { data: "" }] },
+	});
+	expect(deferred.find((e) => e.id === imgOnlyId)).toMatchObject({
+		message: {
+			content: [
+				{ type: "text", text: `literal {"type":"image","data":"${"Q".repeat(400)}"}` },
+				{ data: "" },
+				{ data: "" },
+			],
+		},
+	});
+
+	expect(reopened.getEntries()).toEqual(writer.getEntries());
+	expect(reopened.getBranch()).toEqual(writer.getBranch());
+
+	const raw = readFileSync(path, "utf8");
+	writeFileSync(path, raw.replace(largeImageB.data, "WFlab".padEnd(largeImageB.data.length, "A")));
+	const tampered = SessionManager.open(path);
+	tampered.getEntries({ images: "defer" });
+	writeFileSync(path, raw);
+	expect(() => tampered.getEntry(imgOnlyId)).toThrow("Session journal changed");
+});
+
+it("preserves deeply nested valid records across deferred read, entry materialization, and journal-backed working sessions", async () => {
+	const writer = SessionManager.create(dir, dir);
+	writer.flushWorkingSession();
+	const path = writer.getSessionFile()!;
+	const nestedJson = `${"[".repeat(5000)}"leaf"${"]".repeat(5000)}`;
+	const imageData = "QUJD".repeat(100);
+	const deepWithImage = `{"type":"message","id":"row","parentId":null,"timestamp":"2026-01-01T00:00:00.000Z","message":{"role":"toolResult","toolCallId":"call-deep","toolName":"read","isError":false,"timestamp":1,"details":${nestedJson},"content":[{"type":"image","mimeType":"image/png","data":"${imageData}"}]}}\n`;
+	const deepPlain = `{"type":"custom","id":"plain","parentId":"row","timestamp":"2026-01-01T00:00:01.000Z","customType":"deep","data":${nestedJson}}\n`;
+	writeFileSync(path, `${readFileSync(path, "utf8")}${deepWithImage}${deepPlain}`);
+
+	const reopened = SessionManager.open(path);
+	expect(reopened.getEntries({ images: "defer" }).map((e) => e.id)).toEqual(["row", "plain"]);
+	const materialized = reopened.getEntry("row");
+	expect(
+		materialized?.type === "message" && materialized.message.role === "toolResult" && materialized.message.content[0],
+	).toEqual({
+		type: "image",
+		mimeType: "image/png",
+		data: imageData,
+	});
+
+	const h = await createHarness({ sessionManager: reopened });
+	try {
+		const hold = await h.session.acquireWorkingSession({ entries: "journal" });
+		const artifact = join(dir, "deep-working-session.json");
+		try {
+			writeWorkingSession(artifact, hold.state);
+		} finally {
+			await hold.release();
+		}
+		const verified = resolveWorkingSession(artifact)!;
+		expect(verified.entries.map((e) => e.id)).toEqual(["row", "plain"]);
+		const { session: restored } = await createAgentSession({
+			workingSession: artifact,
+			modelRuntime: h.session.modelRuntime,
+			resourceLoader: h.session.resourceLoader,
+		});
+		try {
+			const restoredRow = restored.sessionManager.getEntry("row");
+			expect(
+				restoredRow?.type === "message" &&
+					restoredRow.message.role === "toolResult" &&
+					restoredRow.message.content[0],
+			).toEqual({
+				type: "image",
+				mimeType: "image/png",
+				data: imageData,
+			});
+			expect(restored.sessionManager.getEntry("plain")?.id).toBe("plain");
+		} finally {
+			restored.dispose();
+		}
+	} finally {
+		h.cleanup();
+	}
 });

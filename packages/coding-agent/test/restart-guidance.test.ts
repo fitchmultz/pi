@@ -33,6 +33,7 @@ import {
 	MANAGED_WORKER_ENV,
 	RESTART_HANDOFF_ENV,
 	RESTART_SOCKET_ENV,
+	requestRestart,
 } from "../src/cli/restart-protocol.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import type { BackgroundWork } from "../src/core/background-work.ts";
@@ -248,8 +249,15 @@ describe("actual managed restart guidance", () => {
 		"captures restart privately without changing a group-writable journal directory",
 		async () => {
 			const f = await managedFixture();
+			const historicalImage = { type: "image" as const, mimeType: "image/png", data: "QUJD".repeat(4096) };
+			f.h.sessionManager.appendMessage({
+				role: "user",
+				timestamp: 1,
+				content: [{ type: "text", text: "historical image" }, historicalImage],
+			});
 			f.faux.setResponses([f.response()]);
 			await f.h.session.prompt("save the native journal");
+			const getEntriesSpy = vi.spyOn(f.h.sessionManager, "getEntries");
 			const journalDir = f.h.sessionManager.getSessionDir();
 			chmodSync(journalDir, 0o775);
 			f.managed.bindInput(() => ({ busy: false, pendingInput: false }));
@@ -280,12 +288,128 @@ describe("actual managed restart guidance", () => {
 				expect(dirname(session.workingSession)).not.toBe(journalDir);
 				expect(statSync(dirname(session.workingSession)).mode & 0o777).toBe(0o700);
 				expect(statSync(session.workingSession).mode & 0o777).toBe(0o600);
-				expect(JSON.parse(readFileSync(session.workingSession, "utf8")).header.id).toBe(f.h.session.sessionId);
+				const raw = JSON.parse(readFileSync(session.workingSession, "utf8")) as Record<string, unknown>;
+				expect(raw.header).toMatchObject({ id: f.h.session.sessionId });
+				expect(Object.hasOwn(raw, "entries")).toBe(false);
+				expect(raw.journal).toEqual({
+					bytes: statSync(f.h.session.sessionFile!).size,
+					crc32: expect.any(Number),
+					entryCount: f.h.sessionManager.getEntries({ images: "defer" }).length,
+					entryIdsSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+				});
+				// Managed restart capture never calls getEntries() without { images: "defer" }.
+				expect(getEntriesSpy.mock.calls.every(([opts]) => opts?.images === "defer")).toBe(true);
 				expect(statSync(journalDir).mode & 0o777).toBe(0o775);
 				expect(existsSync(f.h.session.sessionFile!)).toBe(true);
 				rmSync(dirname(session.workingSession), { recursive: true });
 			} finally {
+				getEntriesSpy.mockRestore();
 				writeSpy.mockRestore();
+			}
+		},
+	);
+	it(
+		"falls back to inline entries when restarting into an older runtime without journal attestation",
+		{ timeout: 20_000 },
+		async () => {
+			const f = await managedFixture();
+			const legacyRuntime = mkdtempSync(join(tmpdir(), "pi-restart-legacy-runtime-"));
+			try {
+				mkdirSync(join(legacyRuntime, "dist", "bundle"), { recursive: true });
+				mkdirSync(join(legacyRuntime, "dist", "core"), { recursive: true });
+				writeFileSync(join(legacyRuntime, "dist", "bundle", "cli-worker.js"), "export {};\n");
+				writeFileSync(
+					join(legacyRuntime, "dist", "core", "working-session.js"),
+					"export function openWorkingSession() {}\n",
+				);
+				f.faux.setResponses([f.response()]);
+				await f.h.session.prompt("save the native journal");
+				f.managed.bindInput(() => ({ busy: false, pendingInput: false }));
+				f.managed.start();
+				await requestRestart(process.env[RESTART_SOCKET_ENV]!, {
+					runtime: legacyRuntime,
+					sessionId: f.h.session.sessionId,
+				});
+				await vi.waitFor(() => expect(f.shutdownRequested()).toBe(true));
+				expect(f.managed.beginShutdown("extension")).toBe(true);
+				const writeSpy = vi.spyOn(process, "send");
+				try {
+					expect(await f.managed.captureFinal(f.h.session)).toBe(true);
+					await f.h.session.extensionRunner.emitMessageEnd({
+						type: "message_end",
+						message: fauxAssistantMessage("", { stopReason: "aborted" }),
+					});
+					await f.managed.completeShutdown();
+					const message = writeSpy.mock.calls
+						.map(([msg]) => msg)
+						.find((msg) => typeof msg === "object" && msg !== null && "type" in msg && msg.type === "pi:restart");
+					if (!message || typeof message !== "object" || !("session" in message))
+						throw new Error("Missing restart handoff");
+					const session = message.session as { workingSession: string };
+					const raw = JSON.parse(readFileSync(session.workingSession, "utf8")) as Record<string, unknown>;
+					expect(Object.hasOwn(raw, "journal")).toBe(false);
+					expect(Array.isArray(raw.entries)).toBe(true);
+					rmSync(dirname(session.workingSession), { recursive: true });
+				} finally {
+					writeSpy.mockRestore();
+				}
+			} finally {
+				rmSync(legacyRuntime, { recursive: true, force: true });
+			}
+		},
+	);
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"falls back to inline entries when a legacy worker module is absent or unreadable",
+		{ timeout: 20_000 },
+		async () => {
+			const f = await managedFixture();
+			const legacyRuntime = mkdtempSync(join(tmpdir(), "pi-restart-unreadable-runtime-"));
+			try {
+				mkdirSync(join(legacyRuntime, "dist", "bundle", "chunks"), { recursive: true });
+				mkdirSync(join(legacyRuntime, "dist", "core"), { recursive: true });
+				writeFileSync(join(legacyRuntime, "dist", "bundle", "cli-worker.js"), "export {};\n");
+				writeFileSync(join(legacyRuntime, "dist", "bundle", "cli-runtime.js"), "export {};\n");
+				writeFileSync(
+					join(legacyRuntime, "dist", "bundle", "chunks", "chunk-old.js"),
+					"export function openWorkingSession() {}\n",
+				);
+				const workingSessionModule = join(legacyRuntime, "dist", "core", "working-session.js");
+				writeFileSync(workingSessionModule, "export function attestWorkingSessionJournal() {}\n");
+				chmodSync(workingSessionModule, 0o000);
+				f.faux.setResponses([f.response()]);
+				await f.h.session.prompt("save the native journal");
+				f.managed.bindInput(() => ({ busy: false, pendingInput: false }));
+				f.managed.start();
+				await requestRestart(process.env[RESTART_SOCKET_ENV]!, {
+					runtime: legacyRuntime,
+					sessionId: f.h.session.sessionId,
+				});
+				await vi.waitFor(() => expect(f.shutdownRequested()).toBe(true));
+				expect(f.managed.beginShutdown("extension")).toBe(true);
+				const writeSpy = vi.spyOn(process, "send");
+				try {
+					expect(await f.managed.captureFinal(f.h.session)).toBe(true);
+					await f.h.session.extensionRunner.emitMessageEnd({
+						type: "message_end",
+						message: fauxAssistantMessage("", { stopReason: "aborted" }),
+					});
+					await f.managed.completeShutdown();
+					const message = writeSpy.mock.calls
+						.map(([msg]) => msg)
+						.find((msg) => typeof msg === "object" && msg !== null && "type" in msg && msg.type === "pi:restart");
+					if (!message || typeof message !== "object" || !("session" in message))
+						throw new Error("Missing restart handoff");
+					const session = message.session as { workingSession: string };
+					const raw = JSON.parse(readFileSync(session.workingSession, "utf8")) as Record<string, unknown>;
+					expect(Object.hasOwn(raw, "journal")).toBe(false);
+					expect(Array.isArray(raw.entries)).toBe(true);
+					rmSync(dirname(session.workingSession), { recursive: true });
+				} finally {
+					chmodSync(workingSessionModule, 0o600);
+					writeSpy.mockRestore();
+				}
+			} finally {
+				rmSync(legacyRuntime, { recursive: true, force: true });
 			}
 		},
 	);

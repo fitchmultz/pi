@@ -7,16 +7,19 @@ import {
 	createReadStream,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { crc32 } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { superviseCli } from "../../src/cli/launcher.ts";
 import { createAgentSession } from "../../src/core/sdk.ts";
 import { type SessionEntry, SessionManager } from "../../src/core/session-manager.ts";
 import {
+	openAdmittedWorkingSession,
 	openWorkingSession,
 	parseWorkingSession,
 	readWorkingSession,
@@ -352,4 +355,183 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 			h.cleanup();
 		}
 	}, 120000);
+
+	it("writes compact journal-backed snapshots without duplicating image bytes and verifies journal integrity on restore", async () => {
+		const ephemeral = await createHarness();
+		try {
+			ephemeral.sessionManager.appendMessage({ role: "user", timestamp: 1, content: "ephemeral" });
+			const ephemeralHold = await ephemeral.session.acquireWorkingSession({ entries: "journal" });
+			try {
+				expect(ephemeralHold.state.journal).toBeUndefined();
+				expect(ephemeralHold.state.entries).toHaveLength(1);
+			} finally {
+				await ephemeralHold.release();
+			}
+		} finally {
+			ephemeral.cleanup();
+		}
+
+		const probe = await createHarness();
+		const root = realpathSync(probe.tempDir);
+		const persistedManager = SessionManager.create(root, root);
+		const h = await createHarness({ sessionManager: persistedManager });
+		try {
+			const imageA = { type: "image" as const, mimeType: "image/png", data: "QUJD".repeat(8192) };
+			const imageB = { type: "image" as const, mimeType: "image/jpeg", data: "/9j/".repeat(8192) };
+			const oldId = h.sessionManager.appendMessage({
+				role: "user",
+				timestamp: 1,
+				content: [{ type: "text", text: "first screenshot" }, imageA],
+			});
+			const abandonedId = h.sessionManager.appendMessage({
+				role: "user",
+				timestamp: 2,
+				content: [{ type: "text", text: "abandoned screenshot" }, imageB],
+			});
+			h.sessionManager.branch(oldId);
+			const keptId = h.sessionManager.appendMessage({ role: "user", timestamp: 3, content: "kept leaf" });
+			h.sessionManager.appendCompaction("compacted older screenshot", keptId, 100);
+			h.session.refreshContext();
+			const steering = { role: "user" as const, content: "queued steering", timestamp: 4 };
+			h.session.agent.steer(steering);
+
+			const hold = await h.session.acquireWorkingSession({ entries: "journal" });
+			const artifact = join(root, "journal-working-session.json");
+			try {
+				expect(hold.state.journal).toEqual({
+					bytes: statSync(h.session.sessionFile!).size,
+					crc32: expect.any(Number),
+					entryCount: 4,
+					entryIdsSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+				});
+				expect(hold.state.entries).toEqual([]);
+				writeWorkingSession(artifact, hold.state);
+				hold.assertHeld();
+			} finally {
+				await hold.release();
+			}
+
+			const rawArtifact = JSON.parse(readFileSync(artifact, "utf8")) as Record<string, unknown>;
+			expect(Object.hasOwn(rawArtifact, "entries")).toBe(false);
+			expect(rawArtifact.journal).toEqual(hold.state.journal);
+			expect(statSync(artifact).size).toBeLessThan(16 * 1024);
+
+			const admitted = resolveWorkingSession(artifact)!;
+			expect(admitted.entries.find((e) => e.id === oldId)).toMatchObject({
+				message: { content: [{ type: "text", text: "first screenshot" }, { data: "" }] },
+			});
+
+			const { session } = await createAgentSession({
+				workingSession: artifact,
+				modelRuntime: h.session.modelRuntime,
+				resourceLoader: h.session.resourceLoader,
+			});
+			try {
+				expect(session.sessionManager.getEntries({ images: "defer" }).find((e) => e.id === oldId)).toMatchObject({
+					message: { content: [{ type: "text" }, { data: "" }] },
+				});
+				expect(session.sessionManager.getEntry(oldId)).toEqual(h.sessionManager.getEntry(oldId));
+				expect(session.sessionManager.getEntry(abandonedId)).toEqual(h.sessionManager.getEntry(abandonedId));
+				expect(session.sessionManager.getLeafId()).toBe(h.sessionManager.getLeafId());
+				expect(session.agent.getQueuedMessages().steering).toEqual([steering]);
+			} finally {
+				session.dispose();
+			}
+
+			// Reject wire artifacts carrying both `journal` and `entries`.
+			const invalidBoth = join(root, "invalid-both.json");
+			writeFileSync(invalidBoth, JSON.stringify({ ...rawArtifact, entries: [] }), { mode: 0o600 });
+			expect(() => readWorkingSession(invalidBoth)).toThrow("Invalid native working session at entries");
+
+			// Reject journal modifications after capture.
+			const sessionFile = h.session.sessionFile!;
+			const originalJournal = readFileSync(sessionFile, "utf8");
+			writeFileSync(sessionFile, originalJournal.replace(imageA.data, "WFla".repeat(8192)));
+			expect(() => resolveWorkingSession(artifact)).toThrow("differs");
+			expect(() => openWorkingSession(admitted)).toThrow("differs");
+			writeFileSync(sessionFile, originalJournal);
+			const verified = resolveWorkingSession(artifact)!;
+			expect(verified.leafId).toBe(h.sessionManager.getLeafId());
+
+			// Reject external in-place modifications to record data, record ID, or image bytes before capture.
+			const customId = h.sessionManager.appendCustomEntry("capture-check", { flag: "original" });
+			const beforeMutations = readFileSync(sessionFile, "utf8");
+			writeFileSync(sessionFile, beforeMutations.replace('"flag":"original"', '"flag":"tampered"'));
+			await expect(h.session.acquireWorkingSession({ entries: "journal" })).rejects.toThrow("differs");
+			writeFileSync(sessionFile, beforeMutations.replace(`"id":"${customId}"`, '"id":"renamed1"'));
+			await expect(h.session.acquireWorkingSession({ entries: "journal" })).rejects.toThrow("differs");
+			writeFileSync(sessionFile, beforeMutations.replace(imageA.data, "WFla".repeat(8192)));
+			await expect(h.session.acquireWorkingSession({ entries: "journal" })).rejects.toThrow("differs");
+			writeFileSync(sessionFile, beforeMutations);
+
+			// Treat vertical tab and form feed blank lines consistently across capture and restore.
+			writeFileSync(sessionFile, `${beforeMutations}\v\n\f\n`);
+			const blankHold = await h.session.acquireWorkingSession({ entries: "journal" });
+			const blankArtifact = join(root, "blank-whitespace.json");
+			try {
+				writeWorkingSession(blankArtifact, blankHold.state);
+			} finally {
+				await blankHold.release();
+			}
+			expect(readWorkingSession(blankArtifact).entries.map((e) => e.id)).toEqual(
+				h.sessionManager.getEntries({ images: "defer" }).map((e) => e.id),
+			);
+			writeFileSync(sessionFile, beforeMutations);
+
+			// Reject concurrent external appends made before journal-backed capture.
+			appendFileSync(
+				sessionFile,
+				`${JSON.stringify({ type: "custom", id: "elsewhere", parentId: oldId, timestamp: "2026-01-01T00:00:00Z", customType: "ext" })}\n`,
+			);
+			await expect(h.session.acquireWorkingSession({ entries: "journal" })).rejects.toThrow("differs");
+			writeFileSync(sessionFile, beforeMutations);
+
+			// Reject non-record JSON lines (null, false, 0, "") even when checksum matches.
+			const cleanHold = await h.session.acquireWorkingSession({ entries: "journal" });
+			const cleanArtifact = join(root, "clean-for-scalar-test.json");
+			try {
+				writeWorkingSession(cleanArtifact, cleanHold.state);
+			} finally {
+				await cleanHold.release();
+			}
+			for (const scalar of ["null", "false", "0", '""']) {
+				const forgedJournal = `${beforeMutations}${scalar}\n`;
+				writeFileSync(sessionFile, forgedJournal);
+				const forgedArtifact = join(root, "forged.json");
+				const raw = JSON.parse(readFileSync(cleanArtifact, "utf8")) as { journal: Record<string, unknown> };
+				raw.journal = {
+					...raw.journal,
+					bytes: Buffer.byteLength(forgedJournal),
+					crc32: crc32(Buffer.from(forgedJournal)),
+				};
+				writeFileSync(forgedArtifact, JSON.stringify(raw), { mode: 0o600 });
+				expect(() => readWorkingSession(forgedArtifact)).toThrow("Invalid native working session at entries");
+			}
+			writeFileSync(sessionFile, beforeMutations);
+
+			// Reject an equal-size atomic journal replacement between resolveWorkingSession() and openAdmittedWorkingSession().
+			const replacementPath = join(root, "equal-size-replacement.jsonl");
+			writeFileSync(replacementPath, Buffer.alloc(Buffer.byteLength(originalJournal), 0x20));
+			renameSync(replacementPath, sessionFile);
+			expect(() => openAdmittedWorkingSession(verified)).toThrow("differs");
+			writeFileSync(sessionFile, beforeMutations);
+
+			// Reject an unrelated file that appears at an absent inline snapshot journal path between admission and open.
+			const inlineHold = await h.session.acquireWorkingSession();
+			const absentJournalPath = join(root, "absent-at-resolve.jsonl");
+			const inlineArtifact = join(root, "inline-absent-journal.json");
+			try {
+				writeWorkingSession(inlineArtifact, { ...inlineHold.state, sessionFile: absentJournalPath });
+			} finally {
+				await inlineHold.release();
+			}
+			const admittedAbsent = resolveWorkingSession(inlineArtifact)!;
+			writeFileSync(absentJournalPath, "unrelated README contents\n");
+			expect(() => openAdmittedWorkingSession(admittedAbsent)).toThrow("differs");
+			expect(readFileSync(absentJournalPath, "utf8")).toBe("unrelated README contents\n");
+		} finally {
+			h.cleanup();
+			probe.cleanup();
+		}
+	});
 });

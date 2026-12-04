@@ -453,6 +453,7 @@ export {
 	type VirtualModelStateData,
 } from "./core/virtual-models.ts";
 export {
+	attestWorkingSessionJournal,
 	openWorkingSession,
 	parseWorkingSession,
 	readWorkingSession,
@@ -460,6 +461,7 @@ export {
 	type WorkingSessionBoundary,
 	type WorkingSessionHold,
 	type WorkingSessionHost,
+	type WorkingSessionJournal,
 	type WorkingSessionLaunch,
 	type WorkingSessionReadiness,
 	type WorkingSessionSaveEvent,
