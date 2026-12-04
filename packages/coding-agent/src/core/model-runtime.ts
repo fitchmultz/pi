@@ -124,6 +124,7 @@ import {
 
 interface PreparedStreamContext {
 	context: TranscriptContext;
+	canonicalContext?: TranscriptContext;
 	prepareFullContext?: () => Promise<TranscriptContext>;
 }
 
@@ -1087,10 +1088,17 @@ export class ModelRuntime implements Models {
 		const dispatchPrepared = (
 			request: PreparedRequest<Model<Api>, TOptions>,
 			prep: PreparedStreamContext | undefined,
-		): PreparedRequest<Model<Api>, TOptions> =>
-			prep?.prepareFullContext
-				? { ...request, options: { ...request.options, prepareFullContext: prep.prepareFullContext } }
-				: request;
+		): PreparedRequest<Model<Api>, TOptions> => {
+			if (!prep?.prepareFullContext && !prep?.canonicalContext) return request;
+			return {
+				...request,
+				options: {
+					...request.options,
+					...(prep.prepareFullContext ? { prepareFullContext: prep.prepareFullContext } : {}),
+					...(prep.canonicalContext ? { canonicalContext: prep.canonicalContext } : {}),
+				},
+			};
+		};
 		if (!this.canObserveCommandAuth(model.provider, options?.apiKey)) {
 			return dispatch(dispatchPrepared(prepared, contextPrep), undefined, contextPrep?.context);
 		}
@@ -1201,12 +1209,19 @@ export class ModelRuntime implements Models {
 					);
 					return fullContextPromise;
 				};
-				return { context: deltaContext, prepareFullContext };
+				return { context: deltaContext, canonicalContext: summaryTranscript, prepareFullContext };
 			}
 		}
 
+		const fittedContext = await fitContextImagesToRequestLimit(
+			model,
+			summaryTranscript,
+			this.requestImageFitCache,
+			signal,
+		);
 		return {
-			context: await fitContextImagesToRequestLimit(model, summaryTranscript, this.requestImageFitCache, signal),
+			context: fittedContext,
+			...(deltaEligible && fittedContext !== summaryTranscript ? { canonicalContext: summaryTranscript } : {}),
 		};
 	}
 

@@ -303,6 +303,12 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	 * the entire conversation instead of continuing from a server-side thread anchor.
 	 */
 	prepareFullContext?: () => Promise<TranscriptContext>;
+	/**
+	 * Optional unfitted canonical transcript corresponding to `context` when wire-level image
+	 * budgeting transformed images before dispatch. Adapters that persist continuation prefix
+	 * anchors hash this transcript so later turns with the original session history still match.
+	 */
+	canonicalContext?: TranscriptContext;
 }
 
 export type ProviderStreamOptions = StreamOptions & Record<string, unknown>;

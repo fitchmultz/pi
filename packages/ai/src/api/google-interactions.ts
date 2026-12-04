@@ -95,6 +95,7 @@ function streamInteractions(
 		const request = createInteractionClient(model, options);
 		let activeContext = context;
 		let fullContextResolved = false;
+		let stateRelaxed = false;
 		const initialPayloadMaxOutput = options?.maxTokens ?? model.maxTokens;
 		const buildCanonicalState = (sourceContext: TranscriptContext, relaxed = false) => {
 			const strict = prepareTranscript(model, sourceContext, options, relaxed);
@@ -121,6 +122,20 @@ function streamInteractions(
 		};
 
 		let state = buildCanonicalState(activeContext);
+		let cachedCanonicalSteps: { relaxed: boolean; steps: InteractionStep[] } | undefined;
+		const getCanonicalSteps = (): InteractionStep[] => {
+			const canonicalContext = options?.canonicalContext;
+			if (!canonicalContext || canonicalContext === activeContext) {
+				return state.steps;
+			}
+			if (cachedCanonicalSteps?.relaxed !== stateRelaxed) {
+				cachedCanonicalSteps = {
+					relaxed: stateRelaxed,
+					steps: prepareTranscript(model, canonicalContext, options, stateRelaxed).steps,
+				};
+			}
+			return cachedCanonicalSteps.steps.length === state.steps.length ? cachedCanonicalSteps.steps : state.steps;
+		};
 		const ensureFullContext = async (relaxed = false): Promise<void> => {
 			let rebuilt = false;
 			if (!fullContextResolved && options?.prepareFullContext) {
@@ -131,8 +146,10 @@ function streamInteractions(
 					rebuilt = true;
 				}
 			}
-			if (rebuilt || relaxed) {
-				state = buildCanonicalState(activeContext, relaxed);
+			const nextRelaxed = stateRelaxed || relaxed;
+			if (rebuilt || nextRelaxed !== stateRelaxed) {
+				stateRelaxed = nextRelaxed;
+				state = buildCanonicalState(activeContext, stateRelaxed);
 			}
 		};
 
@@ -147,7 +164,7 @@ function streamInteractions(
 		let previousId: string | undefined;
 		if (canTrack && owner !== undefined) {
 			if (entry?.kind === "anchor") {
-				delta = await getDelta(entry, state.original, state.steps, owner);
+				delta = await getDelta(entry, state.original, state.steps, getCanonicalSteps(), owner);
 				if (delta) previousId = entry.id;
 			}
 			if (
@@ -155,7 +172,7 @@ function streamInteractions(
 				state.strict.threadAnchor &&
 				!(entry?.kind === "rejected" && entry.id === state.strict.threadAnchor.id)
 			) {
-				delta = await getDelta(state.strict.threadAnchor, state.original, state.steps, owner);
+				delta = await getDelta(state.strict.threadAnchor, state.original, state.steps, getCanonicalSteps(), owner);
 				if (delta) previousId = state.strict.threadAnchor.id;
 			}
 		}
@@ -216,7 +233,8 @@ function streamInteractions(
 					payload.previous_interaction_id === previousId &&
 					payload.model === state.original.model &&
 					payload.system_instruction === state.original.system_instruction &&
-					valuesEqual(payload.tools, state.original.tools);
+					valuesEqual(payload.tools, state.original.tools) &&
+					(!hasPayloadHook || preservesDeltaInput(payload.input, delta!));
 				if (!preservesChaining) {
 					return { payload, chained: false, usesProjectedInput: false, preferred: false };
 				}
@@ -349,7 +367,7 @@ function streamInteractions(
 				sessionId !== undefined &&
 				owner !== undefined;
 			if (canPersistAnchor && finalId && (finalStatus === "completed" || finalStatus === "requires_action")) {
-				const prefix = state.steps.concat(nativeSteps);
+				const prefix = getCanonicalSteps().concat(nativeSteps);
 				const prefixHash = await hashPrefix(wire.chained ? state.original : finalPayload, prefix, owner);
 				setThreadEntry(key, { kind: "anchor", sessionId, id: finalId, prefixCount: prefix.length, prefixHash });
 				thread = { prefixCount: prefix.length, prefixHash };
@@ -1021,11 +1039,12 @@ function setThreadEntry(key: string, entry: ThreadEntry): void {
 async function getDelta(
 	entry: GoogleInteractionsThreadAnchor,
 	payload: Request,
-	steps: InteractionStep[],
+	wireSteps: InteractionStep[],
+	canonicalSteps: InteractionStep[],
 	owner: string,
 ): Promise<InteractionStep[] | undefined> {
-	if (steps.length <= entry.prefixCount) return undefined;
-	const delta = steps.slice(entry.prefixCount);
+	if (wireSteps.length <= entry.prefixCount || canonicalSteps.length !== wireSteps.length) return undefined;
+	const delta = wireSteps.slice(entry.prefixCount);
 	let index = 0;
 	if (delta[index]?.type === "system_input") {
 		if (delta[++index]?.type !== "user_input") return undefined;
@@ -1041,7 +1060,7 @@ async function getDelta(
 		}
 	}
 	for (; index < delta.length; index++) if (delta[index]?.type !== "user_input") return undefined;
-	return (await hashPrefix(payload, steps.slice(0, entry.prefixCount), owner)) === entry.prefixHash
+	return (await hashPrefix(payload, canonicalSteps.slice(0, entry.prefixCount), owner)) === entry.prefixHash
 		? delta
 		: undefined;
 }
@@ -1105,4 +1124,66 @@ function valuesEqual(left: unknown, right: unknown): boolean {
 		if (rightRecord[key] !== undefined) definedRightCount++;
 	}
 	return definedLeftCount === definedRightCount;
+}
+
+function preservesDeltaInput(payloadInput: unknown, delta: readonly InteractionStep[]): boolean {
+	if (Object.is(payloadInput, delta)) return true;
+	if (!Array.isArray(payloadInput) || payloadInput.length !== delta.length) return false;
+	for (let i = 0; i < delta.length; i++) {
+		if (!preservesDeltaStep(payloadInput[i], delta[i]!)) return false;
+	}
+	return true;
+}
+
+function preservesDeltaStep(candidate: unknown, expected: InteractionStep): boolean {
+	if (valuesEqual(candidate, expected)) return true;
+	if (
+		expected.type !== "function_result" ||
+		candidate === null ||
+		typeof candidate !== "object" ||
+		Array.isArray(candidate)
+	) {
+		return false;
+	}
+	const candidateRecord = candidate as Record<string, unknown>;
+	const expectedRecord = expected as unknown as Record<string, unknown>;
+	let definedExpectedCount = 0;
+	for (const key of Object.keys(expectedRecord)) {
+		if (key === "result") continue;
+		const value = expectedRecord[key];
+		if (value === undefined) continue;
+		definedExpectedCount++;
+		if (!Object.hasOwn(candidateRecord, key) || !valuesEqual(value, candidateRecord[key])) return false;
+	}
+	let definedCandidateCount = 0;
+	for (const key of Object.keys(candidateRecord)) {
+		if (key === "result") continue;
+		if (candidateRecord[key] !== undefined) definedCandidateCount++;
+	}
+	if (definedExpectedCount !== definedCandidateCount) return false;
+	return preservesFunctionResultValue(candidateRecord.result, expected.result);
+}
+
+function preservesFunctionResultValue(
+	candidate: unknown,
+	expected: Interactions.FunctionResultStep["result"],
+): boolean {
+	if (valuesEqual(candidate, expected)) return true;
+	if (!Array.isArray(candidate)) return false;
+	const expectedItems = Array.isArray(expected)
+		? expected
+		: typeof expected === "string"
+			? expected.length > 0
+				? [{ type: "text", text: expected }]
+				: []
+			: undefined;
+	if (!expectedItems || candidate.length < expectedItems.length) return false;
+	for (let i = 0; i < expectedItems.length; i++) {
+		if (!valuesEqual(candidate[i], expectedItems[i])) return false;
+	}
+	for (let i = expectedItems.length; i < candidate.length; i++) {
+		const item = candidate[i];
+		if (item === null || typeof item !== "object" || Array.isArray(item)) return false;
+	}
+	return true;
 }

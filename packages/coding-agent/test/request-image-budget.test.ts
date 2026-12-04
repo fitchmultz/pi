@@ -1036,7 +1036,11 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 		// Single delta image fits (1.6x), two images inside the same delta exceed maxRequestBytes.
 		const maxRequestBytes = Math.floor(imgA.length * 1.6);
 		const { runtime, model } = await createInteractionsRuntime(maxRequestBytes);
-		const { bodies, fetch } = createStubFetch(sseToolCall("turn-1", "call_1", "read"), sseText("turn-2", "budgeted"));
+		const { bodies, fetch } = createStubFetch(
+			sseToolCall("turn-1", "call_1", "read"),
+			sseText("turn-2", "budgeted"),
+			sseText("turn-3", "continued"),
+		);
 		const opts = { fetch, sessionId: "delta-sess-2", maxRetries: 0 };
 
 		const u1: UserMessage = {
@@ -1069,6 +1073,92 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 		expect(bodies[1]!.input?.[0]?.result?.find((p) => p.type === "image")?.data?.length).toBeLessThan(imgB.length);
 		expect(bodies[1]!.input?.[1]?.content?.find((p) => p.type === "image")?.data).toBe(imgC);
 		expect(Buffer.byteLength(JSON.stringify(bodies[1]), "utf8")).toBeLessThanOrEqual(maxRequestBytes);
+
+		// Turn 3 text follow-up still chains off turn-2 even though Turn 2 resized imgB on the wire,
+		// because Turn 2 recorded its prefixHash against the canonical (unfitted) session transcript.
+		const u3: UserMessage = { role: "user", content: "follow-up after fitted delta", timestamp: 4 };
+		const turn3 = await runtime.completeSimple(
+			model,
+			{ systemPrompt: "sys", tools: [readTool], messages: [u1, turn1, tr1, u2, turn2, u3] },
+			opts,
+		);
+		expect(turn3.responseId).toBe("turn-3");
+		expect(bodies[2]!.previous_interaction_id).toBe("turn-2");
+		expect(bodies[2]!.input).toEqual([
+			{ type: "user_input", content: [{ type: "text", text: "follow-up after fitted delta" }] },
+		]);
+	});
+
+	it("preserves previous_interaction_id across Turn 2 and Turn 3 after Turn 1 resizes an oversized image, and invalidates when the prefix image is edited", async () => {
+		// Two images in Turn 1 exceed maxRequestBytes, forcing Turn 1 to shrink imgA before sending.
+		const maxRequestBytes = Math.floor(imgA.length * 1.6);
+		const { runtime, model } = await createInteractionsRuntime(maxRequestBytes);
+		const { bodies, fetch } = createStubFetch(
+			sseText("turn-1", "saw both"),
+			sseText("turn-2", "still chained"),
+			sseText("turn-3", "chained again"),
+			sseText("turn-4-edited", "replayed"),
+		);
+		const opts = { fetch, sessionId: "turn1-fitted-chain", maxRetries: 0 };
+
+		const u1: UserMessage = {
+			role: "user",
+			content: [{ type: "text", text: "compare both" }, imagePart(imgA), imagePart(imgB)],
+			timestamp: 1,
+		};
+		const turn1 = await runtime.completeSimple(
+			model,
+			{ systemPrompt: "sys", tools: [readTool], messages: [u1] },
+			opts,
+		);
+		expect(turn1.responseId).toBe("turn-1");
+		expect(bodies[0]!.previous_interaction_id).toBeUndefined();
+		// Turn 1 shrunk its first image on the wire while keeping saved u1 untouched.
+		expect(bodies[0]!.input?.[0]?.content?.[1]?.data?.length).toBeLessThan(imgA.length);
+		expect((u1.content[1] as ImageContent).data).toBe(imgA);
+
+		// Turn 2 (text): chains off turn-1 using the canonical prefixHash instead of falling back to full replay.
+		const u2: UserMessage = { role: "user", content: "what was on the left?", timestamp: 2 };
+		const turn2 = await runtime.completeSimple(
+			model,
+			{ systemPrompt: "sys", tools: [readTool], messages: [u1, turn1, u2] },
+			opts,
+		);
+		expect(turn2.responseId).toBe("turn-2");
+		expect(bodies[1]!.previous_interaction_id).toBe("turn-1");
+		expect(bodies[1]!.input).toEqual([
+			{ type: "user_input", content: [{ type: "text", text: "what was on the left?" }] },
+		]);
+
+		// Turn 3 (text): continues chaining off turn-2.
+		const u3: UserMessage = { role: "user", content: "and on the right?", timestamp: 3 };
+		const turn3 = await runtime.completeSimple(
+			model,
+			{ systemPrompt: "sys", tools: [readTool], messages: [u1, turn1, u2, turn2, u3] },
+			opts,
+		);
+		expect(turn3.responseId).toBe("turn-3");
+		expect(bodies[2]!.previous_interaction_id).toBe("turn-2");
+		expect(bodies[2]!.input).toEqual([
+			{ type: "user_input", content: [{ type: "text", text: "and on the right?" }] },
+		]);
+
+		// Editing Turn 1's prefix image invalidates the canonical prefixHash and triggers a clean fitted full replay.
+		const editedU1: UserMessage = {
+			role: "user",
+			content: [{ type: "text", text: "compare both" }, imagePart(imgC), imagePart(imgB)],
+			timestamp: 1,
+		};
+		const turn4 = await runtime.completeSimple(
+			model,
+			{ systemPrompt: "sys", tools: [readTool], messages: [editedU1, turn1, u2] },
+			opts,
+		);
+		expect(turn4.responseId).toBe("turn-4-edited");
+		expect(bodies[3]!.previous_interaction_id).toBeUndefined();
+		expect(bodies[3]!.input).toHaveLength(3);
+		expect(bodies[3]!.input?.[0]?.content?.[1]?.data?.length).toBeLessThan(imgC.length);
+		expect(Buffer.byteLength(JSON.stringify(bodies[3]), "utf8")).toBeLessThanOrEqual(maxRequestBytes);
 	});
 
 	it("refits full history when previous_interaction_id is rejected (404), when tools/system change, or when onPayload forces full replay", async () => {
@@ -1086,6 +1176,7 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 				sseToolCall("turn-1", "call_1", "read"),
 				Response.json({ error: { message: "Not found", code: "not_found" } }, { status: 404 }),
 				sseText("turn-2-replayed", "ok"),
+				sseText("turn-3-after-replay", "chained"),
 			);
 			const opts = { fetch, sessionId: "fallback-404", maxRetries: 0 };
 			const turn1 = await runtime.completeSimple(
@@ -1093,9 +1184,10 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 				{ systemPrompt: "sys", tools: [readTool], messages: [u1] },
 				opts,
 			);
+			const tr1 = toolResultWithImage("call_1", imgB);
 			const turn2 = await runtime.completeSimple(
 				model,
-				{ systemPrompt: "sys", tools: [readTool], messages: [u1, turn1, toolResultWithImage("call_1", imgB)] },
+				{ systemPrompt: "sys", tools: [readTool], messages: [u1, turn1, tr1] },
 				opts,
 			);
 			expect(turn2.responseId).toBe("turn-2-replayed");
@@ -1108,6 +1200,19 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 			);
 			expect(bodies[2]!.input?.[2]?.result?.find((p) => p.type === "image")?.data).toBe(imgB);
 			expect(Buffer.byteLength(JSON.stringify(bodies[2]), "utf8")).toBeLessThanOrEqual(maxRequestBytes);
+
+			// Turn 3 chains off the full-replayed Turn 2 anchor even though Turn 2's full replay refitted imgA.
+			const u3: UserMessage = { role: "user", content: "continue after replay", timestamp: 4 };
+			const turn3 = await runtime.completeSimple(
+				model,
+				{ systemPrompt: "sys", tools: [readTool], messages: [u1, turn1, tr1, turn2, u3] },
+				opts,
+			);
+			expect(turn3.responseId).toBe("turn-3-after-replay");
+			expect(bodies[3]!.previous_interaction_id).toBe("turn-2-replayed");
+			expect(bodies[3]!.input).toEqual([
+				{ type: "user_input", content: [{ type: "text", text: "continue after replay" }] },
+			]);
 		}
 
 		// (2) System prompt / tool change invalidates prefixHash (delta === undefined), triggering full-history refit before sending.

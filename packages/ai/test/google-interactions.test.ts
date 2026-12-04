@@ -1205,6 +1205,10 @@ describe("Google Interactions onPayload chaining and fallback", () => {
 		const turn2History = [initial, turn1, watchVideoResult()];
 		const turn2 = await send(fetch, turn2History, { onPayload }, [watchVideoTool]).result();
 		expect(turn2.responseId).toBe("turn-2");
+		expect(turn2.googleInteractionsReplay?.thread).toEqual({
+			prefixCount: 4,
+			prefixHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+		});
 		expect(bodies[1].previous_interaction_id).toBe("turn-1");
 		expect(bodies[1].input).toEqual([
 			{
@@ -1319,6 +1323,132 @@ describe("Google Interactions onPayload chaining and fallback", () => {
 		});
 		expect(bodies[2].previous_interaction_id).toBe("turn-2");
 		expect(bodies[2].input).toEqual([{ type: "user_input", content: [{ type: "text", text: "follow-up" }] }]);
+	});
+
+	it("preserves chaining when onPayload normalizes an empty string function_result to an augmented media array", async () => {
+		const { fetch, bodies } = stub(
+			toolAnswer("turn-1", "watch_video", { path: "clip.mp4" }),
+			answer("turn-2", "Saw empty-text video."),
+			answer("turn-3", "Chained after empty-text video."),
+		);
+		const emptyResult: ToolResultMessage = {
+			role: "toolResult",
+			toolCallId: "call-1",
+			toolName: "watch_video",
+			isError: false,
+			timestamp: 2,
+			content: [],
+		};
+		const attachToEmpty = (payload: unknown): CreateBody => {
+			const req = payload as CreateBody;
+			if (!Array.isArray(req.input)) return req;
+			return {
+				...req,
+				input: req.input.map((step) =>
+					step.type === "function_result" && step.name === "watch_video" && step.result === ""
+						? { ...step, result: [{ type: "video", mime_type: "video/mp4", data: "dmlkZW8=" }] }
+						: step,
+				) as InteractionStep[],
+			};
+		};
+
+		const turn1 = await send(fetch, [initial], { onPayload: attachToEmpty }, [watchVideoTool]).result();
+		const turn2History = [initial, turn1, emptyResult];
+		const turn2 = await send(fetch, turn2History, { onPayload: attachToEmpty }, [watchVideoTool]).result();
+		const turn3 = await send(fetch, [...turn2History, turn2, next], { onPayload: attachToEmpty }, [
+			watchVideoTool,
+		]).result();
+
+		expect(turn2.googleInteractionsReplay?.thread).toBeDefined();
+		expect(turn3.responseId).toBe("turn-3");
+		expect(bodies[1].previous_interaction_id).toBe("turn-1");
+		expect(bodies[2].previous_interaction_id).toBe("turn-2");
+	});
+
+	it.each([
+		{
+			name: "drops a delta step",
+			mutate: (req: CreateBody) => ({ ...req, input: (req.input ?? []).slice(0, -1) }),
+		},
+		{
+			name: "deletes input",
+			mutate: (req: CreateBody) => {
+				const copy = { ...req };
+				delete copy.input;
+				return copy;
+			},
+		},
+		{
+			name: "reorders delta steps",
+			mutate: (req: CreateBody) => ({ ...req, input: [...(req.input ?? [])].reverse() }),
+		},
+		{
+			name: "replaces a user_input text step",
+			mutate: (req: CreateBody) => ({
+				...req,
+				input: (req.input ?? []).map((step) =>
+					step.type === "user_input"
+						? { type: "user_input" as const, content: [{ type: "text" as const, text: "rewritten" }] }
+						: step,
+				),
+			}),
+		},
+		{
+			name: "rewrites function_result text instead of appending",
+			mutate: (req: CreateBody) => ({
+				...req,
+				input: (req.input ?? []).map((step) =>
+					step.type === "function_result"
+						? { ...step, result: [{ type: "text" as const, text: "replaced summary" }] }
+						: step,
+				),
+			}),
+		},
+	])("falls back without persisting a canonical anchor when onPayload $name on a chained turn", async ({ mutate }) => {
+		const { fetch, bodies } = stub(
+			toolAnswer("turn-1", "watch_video", { path: "clip.mp4" }),
+			answer("turn-2-rewritten"),
+			answer("turn-3-fresh"),
+		);
+		const turn1 = await send(fetch, [initial], undefined, [watchVideoTool]).result();
+		let refitCalls = 0;
+		const turn2History = [initial, turn1, watchVideoResult(), next];
+		const seenInputs: number[] = [];
+
+		const turn2 = await send(
+			fetch,
+			turn2History,
+			{
+				prepareFullContext: async () => {
+					refitCalls++;
+					return normalizeContext({
+						systemPrompt: "initial system instruction",
+						tools: [watchVideoTool],
+						messages: turn2History,
+					});
+				},
+				onPayload: (payload) => {
+					const req = payload as CreateBody;
+					seenInputs.push(req.input?.length ?? 0);
+					return mutate(req);
+				},
+			},
+			[watchVideoTool],
+		).result();
+
+		expect(turn2.responseId).toBe("turn-2-rewritten");
+		expect(refitCalls).toBe(1);
+		expect(seenInputs).toEqual([2, 4]);
+		expect(bodies[1].previous_interaction_id).toBeUndefined();
+		// No canonical anchor was persisted for the hook-rewritten turn.
+		expect(turn2.googleInteractionsReplay?.thread).toBeUndefined();
+
+		// Turn 3 must not chain off the unanchored turn-2-rewritten interaction.
+		const turn3 = await send(fetch, [...turn2History, turn2, prompt("after rewrite")], undefined, [
+			watchVideoTool,
+		]).result();
+		expect(turn3.responseId).toBe("turn-3-fresh");
+		expect(bodies[2].previous_interaction_id).toBeUndefined();
 	});
 
 	it.each([
