@@ -1,5 +1,6 @@
 import type { Interactions } from "@google/genai";
 import { afterEach, describe, expect, it } from "vitest";
+import { GEMINI_4_NEON_ID } from "../src/api/google-catalog.ts";
 import { fetchDeferred, type GoogleInteractionsOptions, stream, streamSimple } from "../src/api/google-interactions.ts";
 import { type InteractionStep, resolveGoogleInteractionsThreadAnchor } from "../src/api/google-interactions-steps.ts";
 import { getEffectiveCacheRetention } from "../src/cache-warming.ts";
@@ -609,7 +610,8 @@ describe("Google Interactions request projection", () => {
 					arguments: { region: "west" },
 					thoughtSignature: "Y2FsbA==",
 				},
-				{ type: "text", text: "" },
+				{ type: "text", text: "", textSignature: "ZW1wdHlUZXh0" },
+				{ type: "text", text: "Checking.", textSignature: "dGV4dFNpZw==" },
 			],
 		};
 		const result = await send(fetch, [initial, prior, toolResult()]).result();
@@ -625,9 +627,16 @@ describe("Google Interactions request projection", () => {
 						},
 						{ type: "thought", signature: "Y2FsbA==" },
 						call,
+						{ type: "thought", signature: "ZW1wdHlUZXh0" },
+						{ type: "thought", signature: "dGV4dFNpZw==" },
+						{ type: "model_output", content: [{ type: "text", text: "Checking." }] },
 					]
-				: [{ ...call, signature: "skip_thought_signature_validator" }],
+				: [
+						{ ...call, signature: "skip_thought_signature_validator" },
+						{ type: "model_output", content: [{ type: "text", text: "Checking." }] },
+					],
 		);
+		expect(GEMINI_4_NEON_ID).toBe("gemini-4-neon");
 	});
 
 	it.each([

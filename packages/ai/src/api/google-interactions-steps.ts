@@ -388,6 +388,14 @@ function projectSteps(
 				let signedThought = false;
 				for (const block of message.content) {
 					if (block.type === "text") {
+						const signature =
+							canReplaySignature && isValidThoughtSignature(block.textSignature)
+								? block.textSignature
+								: undefined;
+						if (signature) {
+							steps.push({ type: "thought", signature });
+							signedThought = true;
+						}
 						// GenerateContent can end a tool call with an empty text part. Interactions rejects it.
 						const text = sanitizeSurrogates(block.text);
 						if (!text) continue;

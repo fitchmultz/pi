@@ -11,6 +11,7 @@ export {
 
 const CANONICAL_GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 const LEGACY_GOOGLE_MAX_REQUEST_BYTES = 20 * 1024 * 1024;
+export const GEMINI_4_NEON_ID = "gemini-4-neon";
 
 /**
  * Gemini Developer API inline request payload limit (100 MiB).
@@ -64,7 +65,6 @@ export function normalizeGoogleModel(model: AnyModel, options?: { preserveApi?: 
 	const currentCompat = model.compat as GoogleCompat | undefined;
 	const compat =
 		!options?.preserveApi &&
-		api === "google-interactions" &&
 		isGemini4OrLater &&
 		(currentCompat?.supportsMidConvoSystemMessages === undefined ||
 			currentCompat?.supportsMidConvoToolChanges === undefined)
