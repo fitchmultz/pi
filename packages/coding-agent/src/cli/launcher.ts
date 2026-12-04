@@ -38,7 +38,6 @@ interface Launch {
 // Cap each worker's V8 nursery semi-space at 8 MiB (16 MiB total nursery) unless the caller configured it.
 // Node's default on >=16 GiB 64-bit hosts grows to 64 MiB x 2 = 128 MiB during session JSONL parsing and keeps it resident.
 const DEFAULT_WORKER_MAX_SEMI_SPACE_SIZE_MIB = 8;
-const DEFAULT_STARTUP_TIMEOUT_MS = 180_000;
 
 /**
  * Split `NODE_OPTIONS` as Node splits it: on spaces outside double quotes, with backslash escapes inside double quotes.
@@ -283,14 +282,13 @@ export async function superviseCli(
 				},
 			});
 			const current = child;
-			const startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
 			let attempt: LaunchAttempt = {
 				kind: "starting",
 				deadline: handoff
 					? setTimeout(() => {
 							attempt = { kind: "timedOut", kill: setTimeout(() => current.kill("SIGKILL"), 2000) };
 							current.kill("SIGTERM");
-						}, startupTimeoutMs)
+						}, options.startupTimeoutMs ?? 60_000)
 					: undefined,
 			};
 			current.on("message", (value: unknown) => {
@@ -410,7 +408,7 @@ export async function superviseCli(
 			if (attempt.kind !== "ready" && fallback && handoff && !exitIntent) {
 				const failure =
 					attempt.kind === "timedOut"
-						? `Updated Pi did not become ready within ${startupTimeoutMs / 1000} seconds.`
+						? `Updated Pi did not become ready within ${(options.startupTimeoutMs ?? 60_000) / 1000} seconds.`
 						: "Updated Pi exited before becoming ready.";
 				console.error(`${failure} Returning to the previous launch configuration once.`);
 				launch = fallback;

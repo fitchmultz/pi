@@ -14,15 +14,9 @@ import { isJsonValue } from "@earendil-works/chord/json";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { exportSessionToHtml } from "../../src/core/export-html/index.ts";
-import { createAgentSession } from "../../src/core/sdk.ts";
 import { exportSessionToJsonl } from "../../src/core/session-export.ts";
 import { loadEntriesFromFile, type ReadonlySessionManager, SessionManager } from "../../src/core/session-manager.ts";
-import {
-	openWorkingSession,
-	readWorkingSession,
-	resolveWorkingSession,
-	writeWorkingSession,
-} from "../../src/core/working-session.ts";
+import { openWorkingSession, readWorkingSession, writeWorkingSession } from "../../src/core/working-session.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { createHarness } from "./harness.ts";
 
@@ -533,61 +527,4 @@ it("splices unescaped base64 image spans before JSON.parse while leaving non-ima
 	tampered.getEntries({ images: "defer" });
 	writeFileSync(path, raw);
 	expect(() => tampered.getEntry(imgOnlyId)).toThrow("Session journal changed");
-});
-
-it("preserves deeply nested valid records across deferred read, entry materialization, and journal-backed working sessions", async () => {
-	const writer = SessionManager.create(dir, dir);
-	writer.flushWorkingSession();
-	const path = writer.getSessionFile()!;
-	const nestedJson = `${"[".repeat(5000)}"leaf"${"]".repeat(5000)}`;
-	const imageData = "QUJD".repeat(100);
-	const deepWithImage = `{"type":"message","id":"row","parentId":null,"timestamp":"2026-01-01T00:00:00.000Z","message":{"role":"toolResult","toolCallId":"call-deep","toolName":"read","isError":false,"timestamp":1,"details":${nestedJson},"content":[{"type":"image","mimeType":"image/png","data":"${imageData}"}]}}\n`;
-	const deepPlain = `{"type":"custom","id":"plain","parentId":"row","timestamp":"2026-01-01T00:00:01.000Z","customType":"deep","data":${nestedJson}}\n`;
-	writeFileSync(path, `${readFileSync(path, "utf8")}${deepWithImage}${deepPlain}`);
-
-	const reopened = SessionManager.open(path);
-	expect(reopened.getEntries({ images: "defer" }).map((e) => e.id)).toEqual(["row", "plain"]);
-	const materialized = reopened.getEntry("row");
-	expect(
-		materialized?.type === "message" && materialized.message.role === "toolResult" && materialized.message.content[0],
-	).toEqual({
-		type: "image",
-		mimeType: "image/png",
-		data: imageData,
-	});
-
-	const h = await createHarness({ sessionManager: reopened });
-	try {
-		const hold = await h.session.acquireWorkingSession({ entries: "journal" });
-		const artifact = join(dir, "deep-working-session.json");
-		try {
-			writeWorkingSession(artifact, hold.state);
-		} finally {
-			await hold.release();
-		}
-		const verified = resolveWorkingSession(artifact)!;
-		expect(verified.entries.map((e) => e.id)).toEqual(["row", "plain"]);
-		const { session: restored } = await createAgentSession({
-			workingSession: artifact,
-			modelRuntime: h.session.modelRuntime,
-			resourceLoader: h.session.resourceLoader,
-		});
-		try {
-			const restoredRow = restored.sessionManager.getEntry("row");
-			expect(
-				restoredRow?.type === "message" &&
-					restoredRow.message.role === "toolResult" &&
-					restoredRow.message.content[0],
-			).toEqual({
-				type: "image",
-				mimeType: "image/png",
-				data: imageData,
-			});
-			expect(restored.sessionManager.getEntry("plain")?.id).toBe("plain");
-		} finally {
-			restored.dispose();
-		}
-	} finally {
-		h.cleanup();
-	}
 });

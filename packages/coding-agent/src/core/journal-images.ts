@@ -432,15 +432,7 @@ function materializeWithHandle(entry: SessionEntry, record: ImageRecord, handle:
 	const { journal, spans } = record;
 	const changed = () => new Error(`Session journal changed; cannot read historical image: ${journal.path}`);
 	if (handle.dev !== journal.dev || handle.ino !== journal.ino) throw changed();
-	let copy: SessionEntry;
-	try {
-		copy = structuredClone(entry);
-	} catch (error) {
-		if (!(error instanceof RangeError)) throw error;
-		const cloned = cloneEntryContent(entry, (part) => ({ ...part }));
-		if (!cloned) throw error;
-		copy = cloned;
-	}
+	const copy = structuredClone(entry);
 	const blocks = imageBlocks(copy);
 	for (const [index, span] of spans.entries()) {
 		if (BigInt(span.offset + span.length) > handle.size) throw changed();
