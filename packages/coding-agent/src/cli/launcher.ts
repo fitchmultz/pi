@@ -1,9 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, realpathSync, rmdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { enableCompileCache, getCompileCacheDir, constants as moduleConstants } from "node:module";
 import { constants } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { readJsonFileSync } from "../utils/streaming-file.ts";
 import { takeAgentDirArg } from "./agent-dir-arg.ts";
@@ -150,6 +151,13 @@ export function getCliWorkerPath(launcherPath: string): string {
 	return join(
 		dirname(launcherPath),
 		basename(launcherPath) === "cli.js" ? "cli-worker.js" : `cli${extname(launcherPath)}`,
+	);
+}
+
+export function getCliRuntimePath(launcherPath: string): string {
+	return join(
+		dirname(launcherPath),
+		basename(launcherPath) === "cli.js" ? "cli-runtime.js" : `cli${extname(launcherPath)}`,
 	);
 }
 
@@ -452,7 +460,119 @@ export async function superviseCli(
 	}
 }
 
-export async function runCliLauncher(cliArgs: string[], launcherPath: string): Promise<number> {
+const IN_PROCESS_SUBCOMMANDS = new Set(["auth", "install", "remove", "uninstall", "update", "list", "config", "mcp"]);
+
+function hasArgBeforeSeparator(args: readonly string[], flag: string): boolean {
+	for (const arg of args) {
+		if (arg === "--") return false;
+		if (arg === flag || arg.startsWith(`${flag}=`)) return true;
+	}
+	return false;
+}
+
+function findPackageJsonPath(startDir: string): string | undefined {
+	let dir = startDir;
+	while (dir !== dirname(dir)) {
+		const candidate = join(dir, "package.json");
+		if (existsSync(candidate)) {
+			const parent = dirname(dir);
+			// build:binary places Bun metadata inside dist/; keep resolving to the package root.
+			if (basename(dir) === "dist" && existsSync(join(parent, "package.json"))) {
+				return join(parent, "package.json");
+			}
+			return candidate;
+		}
+		dir = dirname(dir);
+	}
+	return undefined;
+}
+
+function readVersionFromPackageJson(packageJsonPath: string): string | undefined {
+	try {
+		const parsed = JSON.parse(readFileSync(packageJsonPath, "utf8").replace(/^\uFEFF/, "")) as { version?: unknown };
+		return typeof parsed.version === "string" && parsed.version.length > 0 ? parsed.version : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function readLauncherVersion(invocationPath: string): string {
+	const envDir = process.env.PI_PACKAGE_DIR;
+	if (envDir) {
+		const envVersion = readVersionFromPackageJson(join(envDir, "package.json"));
+		if (envVersion) return envVersion;
+	}
+	const startDirs: string[] = [];
+	try {
+		startDirs.push(dirname(realpathSync(invocationPath)));
+	} catch {
+		startDirs.push(dirname(invocationPath));
+	}
+	startDirs.push(dirname(fileURLToPath(import.meta.url)));
+	for (const startDir of startDirs) {
+		const packageJsonPath = findPackageJsonPath(startDir);
+		if (!packageJsonPath) continue;
+		const version = readVersionFromPackageJson(packageJsonPath);
+		if (version) return version;
+	}
+	return "0.0.0";
+}
+
+function isPureVersionArgs(args: readonly string[]): boolean {
+	return args.length > 0 && args.every((arg) => arg === "--version" || arg === "-v");
+}
+
+function getDirectCliAction(cliArgs: string[]): "none" | "version" | "run-cli" {
+	if (process.env.PI_WORKING_SESSION_EXIT_PATH || process.env.PI_WORKING_SESSION_SOCKET) {
+		return "none";
+	}
+	const agentDirArg = takeAgentDirArg(cliArgs);
+	if (agentDirArg.kind === "error") {
+		return "none";
+	}
+	const { args } = agentDirArg;
+	if (hasArgBeforeSeparator(args, "--working-session") || hasArgBeforeSeparator(args, "--export")) {
+		return "none";
+	}
+	if (args.length > 0 && IN_PROCESS_SUBCOMMANDS.has(args[0]!)) {
+		return "run-cli";
+	}
+	const parsed = parseArgs(args);
+	if (parsed.diagnostics.length > 0) {
+		return "none";
+	}
+	if (
+		parsed.mode !== undefined ||
+		parsed.print ||
+		parsed.workingSession !== undefined ||
+		parsed.export !== undefined
+	) {
+		return "none";
+	}
+	if (isPureVersionArgs(args)) {
+		return "version";
+	}
+	if (parsed.buildInfo || parsed.help || parsed.listModels !== undefined) {
+		return "run-cli";
+	}
+	return "none";
+}
+
+async function runCliInProcess(resolvedLauncherPath: string, cliArgs: string[]): Promise<number> {
+	enableCompileCache();
+	const runtimePath = getCliRuntimePath(resolvedLauncherPath);
+	const runtimeModule = (await import(pathToFileURL(runtimePath).href)) as {
+		runCli: (args: string[]) => Promise<number>;
+	};
+	const code = await runtimeModule.runCli(cliArgs);
+	return Number(process.exitCode ?? code);
+}
+
+export async function runCliLauncher(
+	cliArgs: string[],
+	launcherPath: string,
+	options: { onSupervise?: () => void } = {},
+): Promise<number> {
 	const agentDirArg = takeAgentDirArg(cliArgs, "restart");
 	if (agentDirArg.kind === "ok" && agentDirArg.args[0] === "restart") {
 		const { args } = agentDirArg;
@@ -480,5 +600,15 @@ Exit codes: 0 = queued (or help); 1 = invalid options, unavailable session, or r
 		return 0;
 	}
 	const invocationPath = resolve(launcherPath);
-	return superviseCli(getCliWorkerPath(realpathSync(invocationPath)), cliArgs, { invocationPath });
+	const action = getDirectCliAction(cliArgs);
+	if (action === "version") {
+		console.log(readLauncherVersion(invocationPath));
+		return 0;
+	}
+	const resolvedLauncherPath = realpathSync(invocationPath);
+	if (action === "run-cli") {
+		return runCliInProcess(resolvedLauncherPath, cliArgs);
+	}
+	options.onSupervise?.();
+	return superviseCli(getCliWorkerPath(resolvedLauncherPath), cliArgs, { invocationPath });
 }

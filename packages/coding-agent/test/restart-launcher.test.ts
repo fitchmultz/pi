@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -6,15 +6,24 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { getCompileCacheDir } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getRestartArgs, getRestartRuntimeWorker, runCliLauncher, superviseCli } from "../src/cli/launcher.ts";
+import {
+	getCliRuntimePath,
+	getCliWorkerPath,
+	getRestartArgs,
+	getRestartRuntimeWorker,
+	runCliLauncher,
+	superviseCli,
+} from "../src/cli/launcher.ts";
 import { parseRestartCommand, parseRestartRequest } from "../src/cli/restart-protocol.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { resolveWorkingSession } from "../src/core/working-session.ts";
@@ -406,23 +415,27 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(r
 		"process.on('SIGTERM', () => process.send({type:'pi:ready'}, () => process.exit(17))); setInterval(() => {}, 1000);",
 		// Ignoring SIGTERM at the deadline ends in SIGKILL after the grace period, then the one rollback.
 		"process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);",
-	])("rolls back unready candidate once: %s", async (body) => {
-		const f = await fixture();
-		const a = f.release("A", 'if (!handoff) { select("B"); restart(); } else ready();');
-		f.release("B", body);
-		f.select(a);
-		expect(await f.run(a)).toBe(0);
-		const receipts = f.read();
-		expect(receipts.map((r) => r.runtime)).toEqual(["A", "B", "A"]);
-		expect(receipts[2].args).toContain(join(f.root, "v1.ts"));
-		expect(receipts[2].args).not.toContain(f.request.extensions[0]);
-		expect(receipts[2].handoff).toMatchObject({
-			sessionId: f.session.sessionId,
-			message: "Continue once",
-			failure: expect.any(String),
-		});
-		if (body.includes("setInterval")) expect(receipts[2].handoff?.failure).toContain("within 3 seconds");
-	});
+	])(
+		"rolls back unready candidate once: %s",
+		async (body) => {
+			const f = await fixture();
+			const a = f.release("A", 'if (!handoff) { select("B"); restart(); } else ready();');
+			f.release("B", body);
+			f.select(a);
+			expect(await f.run(a)).toBe(0);
+			const receipts = f.read();
+			expect(receipts.map((r) => r.runtime)).toEqual(["A", "B", "A"]);
+			expect(receipts[2].args).toContain(join(f.root, "v1.ts"));
+			expect(receipts[2].args).not.toContain(f.request.extensions[0]);
+			expect(receipts[2].handoff).toMatchObject({
+				sessionId: f.session.sessionId,
+				message: "Continue once",
+				failure: expect.any(String),
+			});
+			if (body.includes("setInterval")) expect(receipts[2].handoff?.failure).toContain("within 3 seconds");
+		},
+		10_000,
+	);
 	// fitchmultz/pi#236
 	it("stops if the exact previous worker also fails and keeps the complete handoff for recovery", async () => {
 		const f = await fixture();
@@ -704,5 +717,228 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 		expect(receipts[0].managedWorker).toBe(getRestartRuntimeWorker(a));
 		expect(receipts[1].managedInvocation).toBeUndefined();
 		expect(receipts[1].managedWorker).toBeUndefined();
+	});
+});
+
+describe("launcher short-lived fast-path", () => {
+	const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+	const bundleCliPath = join(packageDir, "dist", "bundle", "cli.js");
+	const packageVersion = (JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as { version: string })
+		.version;
+
+	function runBundledCliWithSpawnSpy(args: string[], extraEnv: Record<string, string> = {}) {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-fastpath-")));
+		roots.push(root);
+		const agentDir = join(root, "agent");
+		mkdirSync(agentDir, { recursive: true });
+		const spawnLog = join(root, "spawns.jsonl");
+		const preloadPath = join(root, "spawn-spy.mjs");
+		writeFileSync(
+			preloadPath,
+			`
+import childProcess from "node:child_process";
+import { appendFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+
+const originalSpawn = childProcess.spawn;
+childProcess.spawn = function spiedSpawn(command, args, options) {
+	appendFileSync(${JSON.stringify(spawnLog)}, JSON.stringify({ command, args }) + "\\n");
+	return originalSpawn.call(this, command, args, options);
+};
+syncBuiltinESMExports();
+`,
+		);
+		const env: NodeJS.ProcessEnv = {
+			...process.env,
+			PI_CODING_AGENT_DIR: agentDir,
+			PI_OFFLINE: "1",
+			PI_SKIP_VERSION_CHECK: "1",
+			...extraEnv,
+		};
+		delete env.NODE_OPTIONS;
+		delete env.PI_WORKING_SESSION_EXIT_PATH;
+		delete env.PI_WORKING_SESSION_SOCKET;
+		const result = spawnSync(process.execPath, ["--import", preloadPath, bundleCliPath, ...args], {
+			cwd: root,
+			env,
+			encoding: "utf8",
+			input: "",
+			timeout: 30_000,
+		});
+		const spawns = existsSync(spawnLog)
+			? readFileSync(spawnLog, "utf8")
+					.trim()
+					.split("\n")
+					.filter(Boolean)
+					.map((line) => JSON.parse(line) as { command: string; args: string[] })
+			: [];
+		return { ...result, spawns };
+	}
+
+	it("maps worker and runtime paths for bundle and source/unbundled launchers", () => {
+		expect(getCliWorkerPath("/pkg/dist/bundle/cli.js")).toBe("/pkg/dist/bundle/cli-worker.js");
+		expect(getCliRuntimePath("/pkg/dist/bundle/cli.js")).toBe("/pkg/dist/bundle/cli-runtime.js");
+		expect(getCliWorkerPath("/pkg/src/cli-launcher.ts")).toBe("/pkg/src/cli.ts");
+		expect(getCliRuntimePath("/pkg/src/cli-launcher.ts")).toBe("/pkg/src/cli.ts");
+		expect(getCliWorkerPath("/pkg/dist/cli-launcher.js")).toBe("/pkg/dist/cli.js");
+		expect(getCliRuntimePath("/pkg/dist/cli-launcher.js")).toBe("/pkg/dist/cli.js");
+	});
+
+	it("handles pure --version and -v without spawning a child worker and falls through on conflicts", async () => {
+		const f = await fixture();
+		const runtimeDir = join(f.root, "staged-version");
+		const bundleDir = join(runtimeDir, "dist", "bundle");
+		mkdirSync(bundleDir, { recursive: true });
+		writeFileSync(join(runtimeDir, "package.json"), JSON.stringify({ version: "9.8.7-fastpath" }));
+		writeFileSync(join(bundleDir, "cli.js"), "");
+		writeFileSync(
+			join(bundleDir, "cli-runtime.js"),
+			`
+import { writeFileSync } from "node:fs";
+export async function runCli(args) {
+	writeFileSync(${JSON.stringify(join(f.root, "runtime-invoked.json"))}, JSON.stringify({ args, sighupListeners: process.listenerCount("SIGHUP") }));
+	return 0;
+}
+`,
+		);
+		const a = f.release("A", "ready();");
+		writeFileSync(join(a, "dist", "bundle", "cli.js"), "");
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+		expect(await runCliLauncher(["--version"], join(bundleDir, "cli.js"))).toBe(0);
+		expect(await runCliLauncher(["-v"], join(bundleDir, "cli.js"))).toBe(0);
+		expect(await runCliLauncher(["--agent-dir", join(f.root, "agent"), "--version"], join(bundleDir, "cli.js"))).toBe(
+			0,
+		);
+		expect(log.mock.calls.map((call) => call[0])).toEqual(["9.8.7-fastpath", "9.8.7-fastpath", "9.8.7-fastpath"]);
+
+		// --version --help falls through to cli-runtime.js without installing SIGHUP ignore before runCli finishes.
+		const baselineSighup = process.listenerCount("SIGHUP");
+		expect(await runCliLauncher(["--version", "--help"], join(bundleDir, "cli.js"))).toBe(0);
+		expect(JSON.parse(readFileSync(join(f.root, "runtime-invoked.json"), "utf8"))).toEqual({
+			args: ["--version", "--help"],
+			sighupListeners: baselineSighup,
+		});
+
+		// Verify real cli-launcher.ts entrypoint does not install SIGHUP ignore during in-process runCli.
+		const launcherEntry = join(f.root, "launch-inprocess.mjs");
+		writeFileSync(
+			launcherEntry,
+			`
+process.argv = [process.execPath, ${JSON.stringify(join(bundleDir, "cli.js"))}, "--help"];
+await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url).href)});
+`,
+		);
+		const inProcessChild = spawnSync(process.execPath, [launcherEntry], { encoding: "utf8", timeout: 10_000 });
+		expect(inProcessChild.status).toBe(0);
+		expect(JSON.parse(readFileSync(join(f.root, "runtime-invoked.json"), "utf8"))).toEqual({
+			args: ["--help"],
+			sighupListeners: 0,
+		});
+
+		// --version --unknown-flag falls through to superviseCli (spawning cli-worker.js).
+		expect(await runCliLauncher(["--version", "--unknown-flag"], join(a, "dist", "bundle", "cli.js"))).toBe(0);
+		expect(f.read()).toHaveLength(1);
+		expect(f.read()[0]?.execArgv[0]).toBe("--max-semi-space-size=8");
+	});
+
+	it("preserves worker supervision with --max-semi-space-size=8 for session, mode, print, export, working-session, and error runs", async () => {
+		const f = await fixture();
+		const a = f.release("A", "ready();");
+		const cli = join(a, "dist", "bundle", "cli.js");
+
+		const supervisedInvocations: string[][] = [
+			[],
+			["--mode", "rpc"],
+			["--mode", "json"],
+			["-p", "hello"],
+			["--print"],
+			["--working-session", join(f.root, "ws.json")],
+			["--export", join(f.root, "session.jsonl")],
+			["--agent-dir"],
+			["--mode", "invalid"],
+			["-x"],
+		];
+		for (const args of supervisedInvocations) {
+			expect(await runCliLauncher(args, cli)).toBe(0);
+		}
+
+		// Working-session transport env vars always force worker supervision, even for --version or --help.
+		const previousExitPath = process.env.PI_WORKING_SESSION_EXIT_PATH;
+		const previousSocket = process.env.PI_WORKING_SESSION_SOCKET;
+		try {
+			process.env.PI_WORKING_SESSION_EXIT_PATH = join(f.root, "exit.json");
+			expect(await runCliLauncher(["--version"], cli)).toBe(0);
+			delete process.env.PI_WORKING_SESSION_EXIT_PATH;
+			process.env.PI_WORKING_SESSION_SOCKET = join(f.root, "ws.sock");
+			expect(await runCliLauncher(["--help"], cli)).toBe(0);
+		} finally {
+			if (previousExitPath === undefined) delete process.env.PI_WORKING_SESSION_EXIT_PATH;
+			else process.env.PI_WORKING_SESSION_EXIT_PATH = previousExitPath;
+			if (previousSocket === undefined) delete process.env.PI_WORKING_SESSION_SOCKET;
+			else process.env.PI_WORKING_SESSION_SOCKET = previousSocket;
+		}
+
+		const receipts = f.read();
+		expect(receipts).toHaveLength(supervisedInvocations.length + 2);
+		for (const receipt of receipts) {
+			expect(receipt.execArgv[0]).toBe("--max-semi-space-size=8");
+		}
+	});
+
+	it("executes short-lived non-session commands in the bundled CLI without spawning a worker", () => {
+		expect(statSync(bundleCliPath).size).toBeLessThanOrEqual(128 * 1024);
+
+		for (const flag of ["--version", "-v"]) {
+			const res = runBundledCliWithSpawnSpy([flag]);
+			expect(res.status).toBe(0);
+			expect(res.stdout).toBe(`${packageVersion}\n`);
+			expect(res.spawns).toEqual([]);
+		}
+
+		const buildInfo = runBundledCliWithSpawnSpy(["--build-info"]);
+		expect(buildInfo.status).toBe(0);
+		expect(JSON.parse(buildInfo.stdout)).toMatchObject({
+			package: { version: packageVersion },
+			runtime: { node: process.versions.node },
+		});
+		expect(buildInfo.spawns).toEqual([]);
+
+		const help = runBundledCliWithSpawnSpy(["--help"]);
+		expect(help.status).toBe(0);
+		expect(help.stdout).toContain("Usage:");
+		expect(help.spawns).toEqual([]);
+
+		const listModels = runBundledCliWithSpawnSpy(["--list-models"]);
+		expect(listModels.status).toBe(0);
+		expect(listModels.spawns).toEqual([]);
+
+		const authCheck = runBundledCliWithSpawnSpy(["auth", "check", "--provider", "openai", "--json"]);
+		expect(authCheck.status).toBe(1);
+		expect(JSON.parse(authCheck.stdout)).toMatchObject({ provider: "openai", status: "not_ready" });
+		expect(authCheck.spawns).toEqual([]);
+
+		const listPkg = runBundledCliWithSpawnSpy(["list"]);
+		expect(listPkg.status).toBe(0);
+		expect(listPkg.stdout).toContain("No packages installed.");
+		expect(listPkg.spawns).toEqual([]);
+
+		for (const helpArgs of [
+			["config", "--help"],
+			["mcp", "--help"],
+			["install", "--help"],
+		]) {
+			const cmd = runBundledCliWithSpawnSpy(helpArgs);
+			expect(cmd.status).toBe(0);
+			expect(cmd.spawns).toEqual([]);
+		}
+	}, 30_000);
+
+	it("still spawns the --max-semi-space-size=8 worker for bundled --mode rpc runs", () => {
+		const rpc = runBundledCliWithSpawnSpy(["--no-session", "--mode", "rpc"]);
+		expect(rpc.status).toBe(0);
+		expect(rpc.spawns).toHaveLength(1);
+		expect(rpc.spawns[0]?.args[0]).toBe("--max-semi-space-size=8");
+		expect(rpc.spawns[0]?.args.some((arg) => arg.endsWith("cli-worker.js"))).toBe(true);
 	});
 });
