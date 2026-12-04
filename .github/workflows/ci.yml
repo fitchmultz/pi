@@ -107,7 +107,7 @@ jobs:
 
       - name: Configure Linux backup DNS resolvers
         if: matrix.name != 'durable' && matrix.name != 'chord'
-        uses: fitchmultz/.github/.github/actions/setup-linux-dns@main
+        uses: fitchmultz/.github/.github/actions/setup-linux-dns@508d2e23c75cab8fdd28bc62fc7fed2a9a0d1cca # main
 
       # fd and ripgrep are used by coding-agent tools tests and tui autocomplete tests.
       - name: Install system dependencies
