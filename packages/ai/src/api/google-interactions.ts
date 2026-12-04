@@ -891,7 +891,7 @@ function throwFailedInteraction(
 ): never {
 	const error = interaction?.errors?.[0];
 	output.rawStopReason = error?.code || status;
-	throw new Error(error?.message || fallbackMessage);
+	throw new Error(error?.message || (error?.code ? `Google Interactions error: ${error.code}` : fallbackMessage));
 }
 
 function buildUsage(
