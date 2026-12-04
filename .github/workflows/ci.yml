@@ -74,18 +74,15 @@ jobs:
 
   # Tests are split across parallel jobs so the slowest suites do not run back to back.
   test:
-    name: test (${{ matrix.name }})
+    name: test (${{ matrix.name }} / Node ${{ matrix.node }})
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: coding-agent
-          - name: durable
-          - name: chord
-          - name: other
+        name: [coding-agent, durable, chord, other]
+        node: ["24", "26"]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,12 +90,13 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22.23.5"
+          node-version: ${{ matrix.node }}
+          check-latest: true
           cache: npm
 
       - name: Configure Linux backup DNS resolvers
         if: matrix.name != 'durable' && matrix.name != 'chord'
-        uses: fitchmultz/.github/.github/actions/setup-linux-dns@508d2e23c75cab8fdd28bc62fc7fed2a9a0d1cca # main
+        uses: fitchmultz/.github/.github/actions/setup-linux-dns@main
 
       # fd and ripgrep are used by coding-agent tools tests and tui autocomplete tests.
       - name: Install system dependencies
@@ -121,19 +119,19 @@ jobs:
 
       # Fork: guard request-time extension dependency resolution in the standalone CLI.
       - name: Setup Bun
-        if: matrix.name == 'coding-agent'
+        if: matrix.name == 'coding-agent' && matrix.node == '26'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
 
       - name: Build standalone CLI
-        if: matrix.name == 'coding-agent'
+        if: matrix.name == 'coding-agent' && matrix.node == '26'
         run: |
           ./scripts/build-binaries.sh --skip-install --skip-build --no-archive \
             --platform linux-x64 --out "$RUNNER_TEMP/pi-compiled"
 
       - name: Compiled extension packages
-        if: matrix.name == 'coding-agent'
+        if: matrix.name == 'coding-agent' && matrix.node == '26'
         env:
           PI_TEST_COMPILED_CLI: ${{ runner.temp }}/pi-compiled/linux-x64/pi
         run: |
@@ -177,7 +175,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22.23.5"
+          node-version: "26"
+          check-latest: true
           cache: npm
 
       - name: Install tmux
@@ -219,7 +218,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22.23.5"
+          node-version: "26"
+          check-latest: true
           cache: npm
 
       - name: Install dependencies
