@@ -66,6 +66,7 @@ import {
 	getModelType,
 	imageErrorResult,
 	isModelType,
+	supportsGoogleInteractionsMidConvoToolChanges,
 } from "./utils/model-operations.ts";
 import { normalizeContext } from "./utils/transcript.ts";
 
@@ -1364,6 +1365,9 @@ export function getMidConvoToolSupport(
 	compatOverride?: MidConvoToolSupportCompat,
 ): MidConvoToolSupport {
 	if (!model || !isModelType(model, "chat")) return "none";
+	if (hasApi(model, "google-interactions")) {
+		return supportsGoogleInteractionsMidConvoToolChanges(model, compatOverride) ? "changes" : "none";
+	}
 	if (hasApi(model, "anthropic-messages")) {
 		const flag = (key: "supportsMidConvoSystemMessages" | "supportsMidConvoToolChanges") =>
 			(compatOverride?.[key] ?? model.compat?.[key]) === true;

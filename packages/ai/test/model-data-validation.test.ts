@@ -629,6 +629,9 @@ describe("generated model data validation", () => {
 			inputLimits: { maxRequestBytes: 100 * 1024 * 1024 },
 			promptCache: { short: 75 },
 		});
+		expect(hydrated["google-generative-ai"]?.["chat:gemini-4-neon"]).not.toHaveProperty(
+			"compat.supportsMidConvoToolChanges",
+		);
 		expect(hydrated["google-generative-ai"]?.["chat:gemini-4-hydrogen"]).toMatchObject({
 			promptCache: {},
 		});

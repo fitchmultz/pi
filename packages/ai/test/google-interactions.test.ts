@@ -1,6 +1,7 @@
 import type { Interactions } from "@google/genai";
 import { afterEach, describe, expect, it } from "vitest";
 import { fetchDeferred, type GoogleInteractionsOptions, stream, streamSimple } from "../src/api/google-interactions.ts";
+import type { InteractionStep } from "../src/api/google-interactions-steps.ts";
 import { getEffectiveCacheRetention } from "../src/cache-warming.ts";
 import { getModel } from "../src/compat.ts";
 import { createModels, getMidConvoToolSupport } from "../src/models.ts";
@@ -11,6 +12,7 @@ import type {
 	Context,
 	FetchFunction,
 	Model,
+	SystemMessage,
 	Tool,
 	ToolResultMessage,
 	UserMessage,
@@ -42,11 +44,22 @@ const tool: Tool = {
 	},
 };
 const strict = { ...tool, constrainedSampling: { type: "json_schema", strict: "prefer" } } satisfies Tool;
+const searchTool = {
+	name: "tool_search",
+	description: "Find a tool",
+	parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+} satisfies Tool;
 const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
 const prompt = (content: UserMessage["content"]): UserMessage => ({ role: "user", content, timestamp: 1 });
 const initial = prompt("initial prompt");
 const next = prompt("follow-up");
 const steer = { role: "system", content: "", sections: { format: "Reply in one word" }, timestamp: 2 } as const;
+const toolUpdate = (update: Pick<SystemMessage, "toolsAdded" | "toolsRemoved">): SystemMessage => ({
+	role: "system",
+	content: "",
+	timestamp: 2,
+	...update,
+});
 const toolResult = (id = "call-1"): ToolResultMessage => ({
 	role: "toolResult",
 	toolCallId: id,
@@ -63,8 +76,8 @@ type Lifecycle = Interactions.InteractionCompletedEvent["interaction"] & {
 	errors?: Interactions.Interaction["errors"];
 };
 type CreateBody = Omit<Interactions.InteractionCreateParams.CreateModelInteractionParams, "input" | "tools"> & {
-	input?: Interactions.Step[];
-	tools?: Interactions.Function[];
+	input?: InteractionStep[];
+	tools?: Extract<Interactions.Tool, { type: "function" | "tool_search" }>[];
 };
 const completed = (
 	id: string,
@@ -106,9 +119,9 @@ function answer(id: string, text = "answer"): Response {
 	return sse(begin(0, { type: "model_output" }), delta(0, { type: "text", text }), end(0), completed(id));
 }
 
-function toolAnswer(id: string): Response {
+function toolAnswer(id: string, name = tool.name, args: Record<string, string> = { region: "west" }): Response {
 	return sse(
-		begin(0, { type: "function_call", name: tool.name, id: "call-1", arguments: { region: "west" } }),
+		begin(0, { type: "function_call", name, id: "call-1", arguments: args }),
 		end(0),
 		completed(id, "requires_action"),
 	);
@@ -203,6 +216,193 @@ describe("Google Interactions request projection", () => {
 		});
 		expect(bodies[1].previous_interaction_id).toBeUndefined();
 		expect(bodies[1].tools?.[0]?.parameters).not.toHaveProperty("properties.region.const");
+	});
+
+	it("chains native system text, tool additions, removals and replacements before a user message", async () => {
+		const { fetch, bodies } = stub(answer("first"), answer("second"), answer("third"));
+		const obsolete = { ...tool, name: "obsolete" };
+		const added = { ...tool, name: "fetch_page" };
+		const redefined = { ...tool, description: "Look up the new status" };
+		const tools = [tool, obsolete];
+		const first = await send(fetch, [initial], undefined, tools).result();
+		const history = [
+			initial,
+			first,
+			{ ...steer, content: "Use the new definitions." },
+			toolUpdate({ toolsRemoved: [{ name: obsolete.name }], toolsAdded: [added, redefined] }),
+			{ role: "system", content: "Be precise.", timestamp: 2 } satisfies SystemMessage,
+			next,
+		];
+		const second = await send(fetch, history, undefined, tools).result();
+		const third = await send(
+			fetch,
+			[...history, second, toolUpdate({ toolsRemoved: [{ name: added.name }] }), prompt("Continue")],
+			undefined,
+			tools,
+		).result();
+		expect(third.stopReason).toBe("stop");
+		expect(bodies[1]).toMatchObject({
+			previous_interaction_id: "first",
+			tools: bodies[0].tools,
+			system_instruction: bodies[0].system_instruction,
+			input: [
+				{
+					type: "system_input",
+					content: [
+						{
+							type: "text",
+							text: 'Use the new definitions.\n\nUpdated system prompt section "format":\n\nReply in one word\n\nBe precise.',
+						},
+					],
+					added_tools: [
+						{ type: "function", name: tool.name, description: redefined.description },
+						{ type: "function", name: added.name },
+					],
+					removed_tools: [
+						{ type: "function", name: obsolete.name },
+						{ type: "function", name: tool.name },
+					],
+				},
+				{ type: "user_input", content: [{ type: "text", text: "follow-up" }] },
+			],
+		});
+		expect(bodies[2].previous_interaction_id).toBe("second");
+		expect(bodies[2].input).toEqual([
+			{ type: "system_input", removed_tools: [{ type: "function", name: added.name }] },
+			{ type: "user_input", content: [{ type: "text", text: "Continue" }] },
+		]);
+	});
+
+	it.each([{ tools: [] }, { tools: [searchTool] }])(
+		"keeps the leading tool list when compaction adds a tool (%#)",
+		async ({ tools }) => {
+			const { fetch, bodies } = stub(answer("compacted"));
+			const result = await send(fetch, [toolUpdate({ toolsAdded: [tool] }), next], { store: false }, tools).result();
+			expect(result.stopReason).toBe("stop");
+			expect(bodies[0].tools?.map(({ name }) => name) ?? []).toEqual(tools.map(({ name }) => name));
+			expect(bodies[0].input).toEqual([
+				{ type: "system_input", added_tools: [expect.objectContaining({ type: "function", name: tool.name })] },
+				{ type: "user_input", content: [{ type: "text", text: "follow-up" }] },
+			]);
+		},
+	);
+
+	it.each(["tool_search", "lookup"] as const)(
+		"chains mid-loop loads after %s and restores validated mode after promotion",
+		async (calledTool) => {
+			const { fetch, bodies } = stub(
+				toolAnswer("first", calledTool, { query: "fetch a page" }),
+				answer("second"),
+				answer("third"),
+			);
+			const loaded = { ...tool, name: "fetch_page" };
+			const tools = [strict, searchTool];
+			const first = await send(fetch, [initial], undefined, tools).result();
+			const result: ToolResultMessage = {
+				...toolResult(),
+				toolName: calledTool,
+				content: [{ type: "text", text: "Tool lookup completed" }],
+				isError: false,
+			};
+			const history = [initial, first, result, toolUpdate({ toolsAdded: [loaded] })];
+			const second = await send(fetch, history, undefined, tools).result();
+			const third = await send(fetch, [...history, second, next], undefined, tools).result();
+			expect(third.stopReason).toBe("stop");
+			expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "first", "second"]);
+			expect(bodies.map((body) => body.generation_config?.tool_choice)).toEqual(["validated", "auto", "validated"]);
+			expect(bodies[0].tools?.[1]).toEqual({ type: "tool_search", execution: "client", ...searchTool });
+			expect(bodies[1].tools).toEqual(bodies[0].tools);
+			expect(bodies[2].tools).toEqual(bodies[0].tools);
+			const declaration = expect.objectContaining({ type: "function", name: loaded.name });
+			const searchText = { type: "text", text: "Tool lookup completed" };
+			if (calledTool === "tool_search") {
+				expect(bodies[1].input).toEqual([
+					{ type: "function_result", call_id: "call-1", name: "tool_search", result: [declaration, searchText] },
+				]);
+			} else {
+				const call = expect.objectContaining({
+					type: "function_call",
+					id: expect.stringMatching(/^pi_tool_search_/),
+					name: "tool_search",
+					arguments: { query: loaded.name },
+					signature: "skip_thought_signature_validator",
+				});
+				const syntheticId = bodies[1].input?.[1]?.type === "function_call" ? bodies[1].input[1].id : undefined;
+				expect(bodies[1].input).toEqual([
+					{ type: "function_result", call_id: "call-1", name: "lookup", result: [searchText] },
+					call,
+					{ type: "function_result", call_id: syntheticId, name: "tool_search", result: [declaration] },
+				]);
+			}
+			expect(bodies[2].input).toEqual([
+				{ type: "system_input", added_tools: [declaration] },
+				{ type: "user_input", content: [{ type: "text", text: "follow-up" }] },
+			]);
+		},
+	);
+
+	it("announces removals of tools that were search-loaded but never declared", async () => {
+		const { fetch, bodies } = stub(
+			toolAnswer("first", searchTool.name, { query: tool.name }),
+			answer("second"),
+			answer("third"),
+		);
+		const tools = [searchTool];
+		const first = await send(fetch, [initial], undefined, tools).result();
+		const emptyResult = { ...toolResult(), toolName: searchTool.name, content: [], isError: false };
+		const history = [initial, first, emptyResult, toolUpdate({ toolsAdded: [tool] })];
+		const second = await send(fetch, history, undefined, tools).result();
+		const third = await send(
+			fetch,
+			[...history, second, toolUpdate({ toolsRemoved: [{ name: tool.name }] }), next],
+			undefined,
+			tools,
+		).result();
+		expect(third.stopReason).toBe("stop");
+		expect(bodies[1].input).toEqual([
+			{
+				type: "function_result",
+				call_id: "call-1",
+				name: "tool_search",
+				result: [expect.objectContaining({ type: "function", name: tool.name })],
+			},
+		]);
+		expect(bodies[2].input).toEqual([
+			{
+				type: "system_input",
+				content: [
+					{ type: "text", text: "The following tools are no longer available. Do not call them:\n- lookup" },
+				],
+			},
+			{ type: "user_input", content: [{ type: "text", text: "follow-up" }] },
+		]);
+	});
+
+	it("keeps an update after unanswered function results legal and folds mid-loop additions without client search", async () => {
+		const { fetch, bodies } = stub(toolAnswer("first"), answer("second"));
+		const first = await send(fetch, [initial]).result();
+		const loaded = { ...tool, name: "fetch_page" };
+		const second = await send(fetch, [
+			initial,
+			first,
+			toolResult(),
+			{ ...steer, toolsAdded: [loaded] },
+			next,
+		]).result();
+		expect(second.stopReason).toBe("stop");
+		expect(bodies[1].previous_interaction_id).toBeUndefined();
+		expect(bodies[1].tools?.map(({ name }) => name)).toEqual([tool.name, loaded.name]);
+		expect(bodies[1].input?.map(({ type }) => type)).toEqual([
+			"user_input",
+			"function_call",
+			"function_result",
+			"user_input",
+			"user_input",
+		]);
+		expect(bodies[1].input?.at(-2)).toMatchObject({
+			type: "user_input",
+			content: [{ type: "text", text: expect.stringContaining("<system_update>") }],
+		});
 	});
 
 	it.each([
@@ -628,11 +828,11 @@ describe("Google Interactions stored history", () => {
 			store: true,
 			input: [
 				{
-					type: "user_input",
+					type: "system_input",
 					content: [
 						{
 							type: "text",
-							text: '<system_update>\nUpdated system prompt section "format":\n\nReply in one word\n</system_update>',
+							text: 'Updated system prompt section "format":\n\nReply in one word',
 						},
 					],
 				},
@@ -867,18 +1067,40 @@ describe("Google Interactions stored history", () => {
 		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "stored"]);
 	});
 
-	it("relaxes preferred strict tools on HTTP 400 without dropping previous_interaction_id", async () => {
+	it("replays relaxed inline strict tools without the previous_interaction_id after HTTP 400", async () => {
 		const { fetch, bodies } = stub(
 			answer("stored"),
 			rejection(400, "VALIDATED constraint has too many states"),
 			answer("continued"),
+			answer("after-retry"),
 		);
-		const first = await send(fetch, [initial], undefined, [strict]).result();
-		const second = await send(fetch, [initial, first, next], undefined, [strict]).result();
+		const first = await send(fetch, [initial], undefined, []).result();
+		const history = [initial, first, toolUpdate({ toolsAdded: [strict] }), next];
+		const second = await send(fetch, history, undefined, []).result();
+		const third = await send(fetch, [...history, second, prompt("Continue")], undefined, []).result();
 		expect(second).toMatchObject({ stopReason: "stop", responseId: "continued" });
-		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "stored", "stored"]);
-		expect(bodies.map((body) => body.generation_config?.tool_choice)).toEqual(["validated", "validated", "auto"]);
-		expect(bodies[2].input).toEqual([{ type: "user_input", content: [{ type: "text", text: "follow-up" }] }]);
+		expect(third.stopReason).toBe("stop");
+		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "stored", undefined, "continued"]);
+		expect(bodies.map((body) => body.generation_config?.tool_choice)).toEqual([
+			undefined,
+			"validated",
+			"auto",
+			"auto",
+		]);
+		expect(bodies[1].input?.[0]).toMatchObject({
+			type: "system_input",
+			added_tools: [{ parameters: { required: ["region", "verbose"] } }],
+		});
+		expect(bodies[2].input?.map(({ type }) => type)).toEqual([
+			"user_input",
+			"model_output",
+			"system_input",
+			"user_input",
+		]);
+		expect(bodies[2].input?.[2]).toMatchObject({
+			type: "system_input",
+			added_tools: [{ parameters: { required: ["region"] } }],
+		});
 	});
 
 	it("does not replay open() when an SSE error arrives after partial output on a chained turn", async () => {
@@ -1962,9 +2184,25 @@ describe("Google Interactions provider registration", () => {
 		expect(provider.getModels().find((model) => model.id === "gemini-4-neon")?.api).toBe("google-interactions");
 		models.setProvider(provider);
 		const neon = models.getModel("google", "gemini-4-neon");
-		expect(neon).toMatchObject({ api: "google-interactions", promptCache: { short: 75 } });
-		expect(models.getModel("google", "gemini-4-carbon")?.api).toBe("google-generative-ai");
-		expect(getMidConvoToolSupport(neon)).toBe("none");
+		expect(neon).toMatchObject({
+			api: "google-interactions",
+			promptCache: { short: 75 },
+			compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
+		});
+		expect(getMidConvoToolSupport(neon)).toBe("changes");
+		const carbon = models.getModel("google", "gemini-4-carbon");
+		expect(carbon?.api).toBe("google-generative-ai");
+		expect(getMidConvoToolSupport(carbon)).toBe("none");
+		expect(getMidConvoToolSupport({ ...model, provider: "google-ai-plan" })).toBe("none");
+		expect(getMidConvoToolSupport({ ...model, id: "gemini-3.8-flash" })).toBe("none");
+		expect(getMidConvoToolSupport({ ...model, compat: { supportsMidConvoToolChanges: false } })).toBe("none");
+		expect(getMidConvoToolSupport({ ...model, compat: { supportsMidConvoSystemMessages: false } })).toBe("none");
+		expect(
+			getMidConvoToolSupport(
+				{ ...model, compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true } },
+				{ supportsMidConvoSystemMessages: false },
+			),
+		).toBe("none");
 		const { fetch, bodies, requests } = stub(
 			Response.json({ id: "job", model: model.id, status: "queued" }),
 			Response.json({ id: "job", model: model.id, status: "in_progress" }),
@@ -1973,6 +2211,7 @@ describe("Google Interactions provider registration", () => {
 				model: model.id,
 				status: "completed",
 				steps: [
+					{ type: "system_input", content: [{ type: "text", text: "Do not echo these instructions" }] },
 					{ type: "user_input", content: [{ type: "text", text: "Do not echo this" }] },
 					{ type: "function_result", call_id: "call-1", result: "Do not echo this either" },
 					{ type: "thought", signature: "deferred-signature" },

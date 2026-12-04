@@ -1,24 +1,57 @@
 import type { Interactions } from "@google/genai";
-import type { AssistantMessage, ImageContent, Model, TextContent, ToolCall, TranscriptContext } from "../types.ts";
+import type {
+	AssistantMessage,
+	ImageContent,
+	Model,
+	TextContent,
+	Tool,
+	ToolCall,
+	TranscriptContext,
+} from "../types.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
-import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
+import { getSystemMessageText, renderSystemMessageUpdate, renderToolRemovalNotice } from "../utils/text.ts";
 import {
+	declarationsEqual,
 	getCurrentTools,
+	getDeclaredTools,
 	getInitialSystemMessage,
+	getToolStateChanges,
 	resolveTranscript,
 	withoutInitialSystemMessage,
 } from "../utils/transcript.ts";
 import {
+	supportsGoogleInteractionsMidConvoSystemMessages,
+	supportsGoogleInteractionsMidConvoToolChanges,
+} from "./google-catalog.ts";
+import {
 	isValidThoughtSignature,
 	needsGoogleThoughtSignatureSkip,
+	rewriteConstAsEnum,
 	SKIP_THOUGHT_SIGNATURE_VALIDATOR,
 } from "./google-shared.ts";
+import { type PlanStrictToolsOptions, planStrictTools } from "./strict-tool-limits.ts";
 import { canReplayGoogleThoughtSignature, transformMessages } from "./transform-messages.ts";
 
+// @google/genai 3.6.1 lacks the 3.7.0 SystemInputStep type and is pinned while npm's minimum release age applies.
+interface SystemInputStep {
+	type: "system_input";
+	content?: Interactions.TextContent[];
+	added_tools?: Interactions.Function[];
+	removed_tools?: { type: "function"; name: string }[];
+}
+
+export type InteractionStep = Interactions.Step | SystemInputStep;
+
 type ModelStep = Exclude<Interactions.Step, { type: "user_input" | "function_result" }>;
+type ProjectedFunctionResult = Interactions.FunctionResultStep & {
+	result: (Interactions.TextContent | Interactions.ImageContent | Interactions.Function)[] | string;
+};
+
+const TOOL_SEARCH_NAME = "tool_search";
+const SYNTHETIC_TOOL_SEARCH_ID_PREFIX = "pi_tool_search_";
 
 export interface GoogleInteractionsThreadAnchor {
 	prefixCount: number;
@@ -55,7 +88,7 @@ function toContentBlocks(
 function projectToolResult(
 	content: readonly (TextContent | ImageContent)[],
 	plan: boolean,
-): Interactions.FunctionResultStep["result"] {
+): ProjectedFunctionResult["result"] {
 	const blocks = toContentBlocks(content);
 	if (!plan) return blocks.length > 0 ? blocks : "";
 	const texts: string[] = [];
@@ -81,10 +114,144 @@ export function replayMetadata(
 }
 
 /** Project the request transcript using the system and step formats of the destination route. */
-export function projectTranscript(model: Model<"google-interactions">, context: TranscriptContext) {
+export function projectTranscript(
+	model: Model<"google-interactions">,
+	context: TranscriptContext,
+	strictOptions: PlanStrictToolsOptions,
+) {
+	const midConvoSystem = supportsGoogleInteractionsMidConvoSystemMessages(model);
+	const midConvoTools = supportsGoogleInteractionsMidConvoToolChanges(model);
+	const project = (inlineTools: boolean) =>
+		projectSteps(model, context, strictOptions, { midConvoSystem, inlineTools });
+	const projected = project(midConvoTools);
+	return projected.needsFoldedTools ? project(false) : projected;
+}
+
+function projectSteps(
+	model: Model<"google-interactions">,
+	context: TranscriptContext,
+	strictOptions: PlanStrictToolsOptions,
+	{ midConvoSystem, inlineTools }: { midConvoSystem: boolean; inlineTools: boolean },
+) {
 	const plan = model.provider === "google-ai-plan";
-	const transcript = resolveTranscript(context, !plan);
-	const steps: Interactions.Step[] = [];
+	// Compaction leaves a leading tool update after the initial system message. Keep it inline.
+	const transcript = inlineTools ? context : resolveTranscript(context, midConvoSystem);
+	const initial = getInitialSystemMessage(
+		inlineTools && !midConvoSystem ? resolveTranscript(context, false).messages : transcript.messages,
+	);
+	const requestTools = getCurrentTools(inlineTools ? transcript.messages.slice(0, 1) : transcript.messages);
+	const strict = planStrictTools(inlineTools ? getDeclaredTools(transcript.messages) : requestTools, strictOptions);
+	const declareFunction = (tool: Tool): Interactions.Function => {
+		const schema = strict.admit(tool);
+		return {
+			type: "function",
+			name: tool.name,
+			description: tool.description,
+			parameters: rewriteConstAsEnum(schema ?? tool.parameters),
+		};
+	};
+	const clientSearch = inlineTools && requestTools.some((tool) => tool.name === TOOL_SEARCH_NAME);
+	const tools = requestTools.map((tool): Interactions.Tool => {
+		const declaration = declareFunction(tool);
+		if (clientSearch && tool.name === TOOL_SEARCH_NAME) {
+			return { ...declaration, type: "tool_search", execution: "client", name: tool.name };
+		}
+		return declaration;
+	});
+	// Only function declarations count towards Google's declaredTools. Search-loaded tools
+	// are callable immediately but do not join that set until a later system_input.
+	const declaredTools = new Map(
+		requestTools.filter((tool) => !clientSearch || tool.name !== TOOL_SEARCH_NAME).map((tool) => [tool.name, tool]),
+	);
+	const searchLoadedTools = new Map<string, Tool>();
+	const desiredTools = new Map(requestTools.map((tool) => [tool.name, tool]));
+	let previousTools = requestTools;
+	let toolStateDirty = false;
+	let hasDeferredToolChanges = false;
+	let needsFoldedTools = false;
+	const steps: InteractionStep[] = [];
+	const pendingText: string[] = [];
+	let lastToolResult: ProjectedFunctionResult | undefined;
+	let searchResult: ProjectedFunctionResult | undefined;
+
+	const flushUpdates = (beforeCleanUser: boolean): void => {
+		let added: Interactions.Function[] = [];
+		let removed: SystemInputStep["removed_tools"];
+		if (toolStateDirty || (beforeCleanUser && hasDeferredToolChanges)) {
+			toolStateDirty = false;
+			hasDeferredToolChanges = !beforeCleanUser;
+			const visibleTools = beforeCleanUser ? declaredTools : new Map([...declaredTools, ...searchLoadedTools]);
+			const desired = [...desiredTools.values()].filter((tool) => !clientSearch || tool.name !== TOOL_SEARCH_NAME);
+			const changes = getToolStateChanges([...visibleTools.values()], desired);
+			const addedNames = new Set(changes.toolsAdded.map((tool) => tool.name));
+			const additions = desired.filter((tool) => addedNames.has(tool.name));
+			if (beforeCleanUser) {
+				removed = changes.toolsRemoved.map(({ name }) => ({ type: "function", name }));
+				for (const name of addedNames) {
+					// The API removes first, so a same-name pair replaces the old definition.
+					if (declaredTools.has(name)) removed.push({ type: "function", name });
+				}
+				for (const { name } of removed) declaredTools.delete(name);
+				added = additions.map((tool) => {
+					declaredTools.set(tool.name, tool);
+					return declareFunction(tool);
+				});
+			} else if (additions.length > 0) {
+				if (clientSearch && lastToolResult) {
+					const declarations = additions.map((tool) => {
+						searchLoadedTools.set(tool.name, tool);
+						return declareFunction(tool);
+					});
+					if (searchResult) {
+						const result = searchResult.result;
+						const existing =
+							typeof result === "string" ? (result ? [{ type: "text" as const, text: result }] : []) : result;
+						searchResult.result = [...declarations, ...existing];
+					} else {
+						const id = `${SYNTHETIC_TOOL_SEARCH_ID_PREFIX}${shortHash(lastToolResult.call_id)}_${steps.length}`;
+						const call = {
+							type: "function_call" as const,
+							id,
+							name: TOOL_SEARCH_NAME,
+							arguments: { query: [...addedNames].join(" ") },
+							signature: SKIP_THOUGHT_SIGNATURE_VALIDATOR,
+						};
+						steps.push(call, {
+							type: "function_result",
+							call_id: id,
+							name: TOOL_SEARCH_NAME,
+							result: declarations,
+						});
+					}
+				} else {
+					needsFoldedTools = true;
+				}
+			}
+			const removedWithoutWireChange = previousTools
+				.filter((tool) => !desiredTools.has(tool.name) && !removed?.some(({ name }) => name === tool.name))
+				.map((tool) => tool.name);
+			if (removedWithoutWireChange.length > 0) pendingText.push(renderToolRemovalNotice(removedWithoutWireChange));
+			for (const name of removedWithoutWireChange) searchLoadedTools.delete(name);
+			if (beforeCleanUser) searchLoadedTools.clear();
+			previousTools = [...desiredTools.values()];
+		}
+		const text = pendingText.join("\n\n");
+		pendingText.length = 0;
+		if (beforeCleanUser && (added.length > 0 || removed?.length || (midConvoSystem && text))) {
+			steps.push({
+				type: "system_input",
+				...(text && { content: [{ type: "text", text }] }),
+				...(added.length > 0 && { added_tools: added }),
+				...(removed?.length && { removed_tools: removed }),
+			});
+		} else if (text) {
+			steps.push({
+				type: "user_input",
+				content: [{ type: "text", text: `<system_update>\n${text}\n</system_update>` }],
+			});
+		}
+	};
+
 	const conversation = withoutInitialSystemMessage(transcript.messages).map((message) => {
 		if (message.role !== "assistant" || !message.googleInteractionsReplay) return message;
 		const { googleInteractionsReplay, ...portable } = message;
@@ -117,12 +284,14 @@ export function projectTranscript(model: Model<"google-interactions">, context: 
 	for (const message of messages) {
 		switch (message.role) {
 			case "system": {
-				const text = sanitizeSurrogates(renderSystemMessageUpdate(message));
-				if (text) {
-					steps.push({
-						type: "user_input",
-						content: [{ type: "text", text: `<system_update>\n${text}\n</system_update>` }],
-					});
+				if (inlineTools && (message.toolsRemoved?.length || message.toolsAdded?.length)) {
+					toolStateDirty = true;
+					for (const { name } of message.toolsRemoved ?? []) desiredTools.delete(name);
+					for (const tool of message.toolsAdded ?? []) desiredTools.set(tool.name, tool);
+				}
+				if (midConvoSystem) {
+					const text = sanitizeSurrogates(renderSystemMessageUpdate(message));
+					if (text) pendingText.push(text);
 				}
 				break;
 			}
@@ -132,19 +301,28 @@ export function projectTranscript(model: Model<"google-interactions">, context: 
 						? [{ type: "text" as const, text: message.content }]
 						: message.content,
 				);
-				if (content.length > 0) steps.push({ type: "user_input", content });
+				if (content.length > 0) {
+					const previous = steps.at(-1);
+					flushUpdates(previous === undefined || isModelStep(previous));
+					steps.push({ type: "user_input", content });
+					lastToolResult = searchResult = undefined;
+				}
 				break;
 			}
 			case "toolResult":
-				steps.push({
+				lastToolResult = {
 					type: "function_result",
 					call_id: message.toolCallId,
 					name: message.toolName,
 					result: projectToolResult(message.content, plan),
 					...(message.isError ? { is_error: true } : {}),
-				});
+				};
+				steps.push(lastToolResult);
+				if (message.toolName === TOOL_SEARCH_NAME) searchResult = lastToolResult;
 				break;
 			case "assistant": {
+				flushUpdates(false);
+				lastToolResult = searchResult = undefined;
 				lastAssistant = message;
 				const replay = message.googleInteractionsReplay;
 				// The quota route must group text and mark unsigned calls even when replaying its own output.
@@ -208,7 +386,7 @@ export function projectTranscript(model: Model<"google-interactions">, context: 
 			}
 		}
 	}
-	const initial = getInitialSystemMessage(transcript.messages);
+	flushUpdates(false);
 	const thread = lastAssistant?.googleInteractionsReplay?.thread;
 	const threadAnchor: PersistedThreadCandidate | undefined =
 		!plan &&
@@ -220,13 +398,25 @@ export function projectTranscript(model: Model<"google-interactions">, context: 
 	return {
 		steps,
 		instruction: initial ? sanitizeSurrogates(getSystemMessageText(initial)) : "",
-		tools: getCurrentTools(transcript.messages),
+		tools: tools.length > 0 ? tools : undefined,
+		hasTools: desiredTools.size > 0,
+		usesStrict: [...desiredTools.values()].some((tool) => strict.admit(tool) !== undefined),
+		hasPreferred: strict.hasPreferredStrictTools,
+		hasUnpromotedSearchTools: [...searchLoadedTools.values()].some((tool) => {
+			const declared = declaredTools.get(tool.name);
+			return declared !== tool && (declared === undefined || !declarationsEqual(declared, tool));
+		}),
+		needsFoldedTools,
 		threadAnchor,
 	};
 }
 
-function isModelStep(step: Interactions.Step): step is ModelStep {
-	return step.type !== "user_input" && step.type !== "function_result";
+export function isModelStep(step: InteractionStep): step is ModelStep {
+	return step.type !== "user_input" && step.type !== "function_result" && step.type !== "system_input";
+}
+
+export function isSyntheticToolSearchCall(step: Interactions.FunctionCallStep): boolean {
+	return step.name === TOOL_SEARCH_NAME && step.id.startsWith(SYNTHETIC_TOOL_SEARCH_ID_PREFIX);
 }
 
 type OpenBlock =
@@ -251,7 +441,7 @@ export class InteractionSteps {
 		this.output = output;
 	}
 
-	start(index: number, step: Interactions.Step): void {
+	start(index: number, step: InteractionStep): void {
 		if (!isModelStep(step)) return;
 		const entry: OpenStep = { step, blocks: [] };
 		this.steps.set(index, entry);
@@ -371,7 +561,7 @@ export class InteractionSteps {
 		entry.blocks.length = 0;
 	}
 
-	finish(completeSteps?: Interactions.Step[]): ModelStep[] {
+	finish(completeSteps?: InteractionStep[]): ModelStep[] {
 		const finalSteps = completeSteps?.filter(isModelStep);
 		if (this.steps.size === 0 && finalSteps) {
 			for (const [index, step] of finalSteps.entries()) this.start(index, step);

@@ -2,10 +2,12 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import {
+	type Api,
 	type CacheRetention,
 	fauxAssistantMessage,
 	fauxToolCall,
 	getCurrentSystemMessage,
+	getMidConvoToolSupport,
 	getPromptCacheTtlMs,
 	hasApi,
 	InMemoryModelsStore,
@@ -14,6 +16,7 @@ import {
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { streamSimple as anthropicStream } from "@earendil-works/pi-ai/api/anthropic-messages";
+import { streamSimple as generateContentStream } from "@earendil-works/pi-ai/api/google-generative-ai";
 import { streamSimple as googleStream } from "@earendil-works/pi-ai/api/google-interactions";
 import { streamSimple as codexStream } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { streamSimple as completionsStream } from "@earendil-works/pi-ai/api/openai-completions";
@@ -33,7 +36,7 @@ import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../src/utils/ansi.ts";
 import { claudeSonnet45 } from "../fixtures/models.ts";
 import { createTestResourceLoader } from "../utilities.ts";
-import { createHarness } from "./harness.ts";
+import { createHarness, type Harness } from "./harness.ts";
 
 interface Payload {
 	input?: unknown[];
@@ -204,6 +207,7 @@ interface AnthropicCapture {
 async function runSessionWithLoadsAndCompactions(
 	capture: (context: TranscriptContext, request: number) => Promise<void>,
 	afterCompaction: (activeToolNames: string[]) => void,
+	model?: Model<Api>,
 ): Promise<void> {
 	const deferred = (name: string, description: string) => ({
 		name,
@@ -234,6 +238,7 @@ async function runSessionWithLoadsAndCompactions(
 	});
 	try {
 		await h.session.bindExtensions({});
+		if (model) await setModelWithFauxResponses(h, model);
 		let request = 0;
 		const respond = (message: ReturnType<typeof fauxAssistantMessage>) => async (context: TranscriptContext) => {
 			await capture(context, request++);
@@ -888,23 +893,7 @@ it.each([
 
 it("keeps Gemini 4 Interactions system instruction and steps stable across mid-session system updates", async () => {
 	const model = getBuiltinModel("google", "gemini-4-neon");
-	if (!hasApi(model, "google-interactions")) throw new Error("Expected the built-in Neon model to use Interactions");
-	interface GoogleCapture {
-		input?: unknown[];
-		system_instruction?: string;
-		tools?: unknown[];
-	}
 	const captures: GoogleCapture[] = [];
-	const capture = async (context: TranscriptContext) => {
-		const result = await googleStream(model, context, {
-			apiKey: "offline-key",
-			onPayload(value: unknown) {
-				captures.push(JSON.parse(JSON.stringify(value)) as GoogleCapture);
-				throw new Error("offline payload captured");
-			},
-		}).result();
-		expect(result.errorMessage).toContain("offline payload captured");
-	};
 	let currentCwd = "/tmp/initial-cwd";
 	const h = await createHarness({
 		initialActiveToolNames: ["tool_search"],
@@ -919,113 +908,188 @@ it("keeps Gemini 4 Interactions system instruction and steps stable across mid-s
 	});
 	try {
 		await h.session.bindExtensions({});
-		h.setResponses([
-			async (context) => {
-				await capture(context);
-				return fauxAssistantMessage("turn 1 done");
-			},
-			async (context) => {
-				await capture(context);
-				return fauxAssistantMessage("turn 2 done");
-			},
-			async (context) => {
-				await capture(context);
-				return fauxAssistantMessage("turn 3 done");
-			},
-		]);
+		h.setResponses(
+			["turn 1 done", "turn 2 done", "turn 3 done"].map((text) => async (context: TranscriptContext) => {
+				captures.push(await captureGoogleRequest(model, context));
+				return fauxAssistantMessage(text);
+			}),
+		);
 		await h.session.prompt("First turn");
 		// Changing cwd mid-session emits a system prompt section diff (e.g. change_dir).
 		currentCwd = "/tmp/updated-cwd";
 		await h.session.prompt("Second turn after system update");
 		await h.session.prompt("Third turn steady state");
 
-		expect(captures).toHaveLength(3);
-		const [first, second, third] = captures;
-		expect(second.system_instruction).toBe(first.system_instruction);
-		expect(third.system_instruction).toBe(first.system_instruction);
-		expect(JSON.stringify(second.tools)).toBe(JSON.stringify(first.tools));
-		expect(JSON.stringify(third.tools)).toBe(JSON.stringify(first.tools));
-		expect(JSON.stringify(second.input?.slice(0, first.input?.length ?? 0))).toBe(JSON.stringify(first.input));
-		expect(JSON.stringify(third.input?.slice(0, second.input?.length ?? 0))).toBe(JSON.stringify(second.input));
-		expect(JSON.stringify(second.input?.at(-2))).toContain("<system_update>");
-		expect(JSON.stringify(second.input?.at(-2))).toContain("/tmp/updated-cwd");
+		expectStableGooglePrefix(captures);
+		expect(captures[1].input?.at(-2)).toEqual({
+			type: "system_input",
+			content: [{ type: "text", text: expect.stringContaining("/tmp/updated-cwd") }],
+		});
 	} finally {
 		h.cleanup();
 	}
 });
 
-it("keeps Gemini 4 tools and prefix stable across tool_search when codemode is active", async () => {
+it.each([
+	{ id: "gemini-4-neon", toolSupport: "changes" },
+	{ id: "gemini-4-carbon", toolSupport: "none" },
+] as const)(
+	"keeps $id tools and prefix stable across tool_search when codemode is active",
+	async ({ id, toolSupport }) => {
+		const model = getBuiltinModel("google", id);
+		expect(getMidConvoToolSupport(model)).toBe(toolSupport);
+		const captures: GoogleCapture[] = [];
+		const h = await createHarness({
+			settings: { cacheWarming: "off" },
+			initialActiveToolNames: ["codemode", "tool_search"],
+			extensionFactories: [
+				createCodemodeExtension(),
+				createToolSearchExtension(),
+				(pi) => {
+					pi.registerTool({
+						name: "linear_get_issue",
+						label: "linear_get_issue",
+						description: "Fetch a Linear issue by ID.",
+						exposure: "deferred",
+						parameters: Type.Object({ id: Type.String() }),
+						execute: async (_id, { id }) => ({ content: [{ type: "text", text: `issue:${id}` }], details: {} }),
+					});
+				},
+			],
+		});
+		try {
+			await h.session.bindExtensions({});
+			await setModelWithFauxResponses(h, model);
+			h.setResponses([
+				async (context) => {
+					captures.push(await captureGoogleRequest(model, context));
+					return fauxAssistantMessage(fauxToolCall("tool_search", { query: "linear issue" }), {
+						stopReason: "toolUse",
+					});
+				},
+				async (context) => {
+					captures.push(await captureGoogleRequest(model, context));
+					return fauxAssistantMessage(
+						toolSupport === "changes"
+							? fauxToolCall("linear_get_issue", { id: "LIN-1" })
+							: fauxToolCall("codemode", { code: 'return await tools.linear_get_issue({ id: "LIN-1" });' }),
+						{ stopReason: "toolUse" },
+					);
+				},
+				async (context) => {
+					captures.push(await captureGoogleRequest(model, context));
+					return fauxAssistantMessage("done");
+				},
+			]);
+			await h.session.prompt("Look up LIN-1");
+
+			expectStableGooglePrefix(captures);
+			const [first, second, third] = captures;
+			expect(JSON.stringify(first.tools)).not.toContain('"linear_get_issue"');
+			if (toolSupport === "changes") {
+				expect(first.tools).toContainEqual(expect.objectContaining({ type: "tool_search", execution: "client" }));
+				expect(second.input?.at(-1)).toMatchObject({
+					type: "function_result",
+					name: "tool_search",
+					result: [
+						expect.objectContaining({ type: "function", name: "linear_get_issue" }),
+						expect.objectContaining({ type: "text" }),
+					],
+				});
+				expect(h.session.getActiveToolNames()).toEqual(["codemode", "tool_search", "linear_get_issue"]);
+			} else {
+				expect(JSON.stringify(second.input?.at(-1))).toContain("declare const tools: { linear_get_issue(");
+				expect(h.session.getActiveToolNames()).toEqual(["codemode", "tool_search"]);
+			}
+			expect(JSON.stringify(third.input?.at(-1))).toContain("issue:LIN-1");
+		} finally {
+			h.cleanup();
+		}
+	},
+);
+
+it("keeps the Gemini 4 Neon tool list across compactions and replays the active tools in the first system input", async () => {
 	const model = getBuiltinModel("google", "gemini-4-neon");
-	if (!hasApi(model, "google-interactions")) throw new Error("Expected the built-in Neon model to use Interactions");
-	interface GoogleCapture {
-		input?: unknown[];
-		system_instruction?: string;
-		tools?: unknown[];
-	}
 	const captures: GoogleCapture[] = [];
-	const capture = async (context: TranscriptContext) => {
-		const result = await googleStream(model, context, {
-			apiKey: "offline-key",
-			onPayload(value: unknown) {
-				captures.push(JSON.parse(JSON.stringify(value)) as GoogleCapture);
-				throw new Error("offline payload captured");
+	const activeAfterCompaction: string[][] = [];
+	await runSessionWithLoadsAndCompactions(
+		async (context) => {
+			captures.push(await captureGoogleRequest(model, context));
+		},
+		(names) => activeAfterCompaction.push(names),
+		model,
+	);
+	expect(activeAfterCompaction[0]).toContain("browse");
+	expect(activeAfterCompaction[1]).toEqual(expect.arrayContaining(["browse", "fetch_page"]));
+	const [first, , , afterFirst, , , afterSecond] = captures;
+	expect(first.tools).toEqual([expect.objectContaining({ name: "tool_search", type: "tool_search" })]);
+	for (const capture of captures) expect(capture.tools).toEqual(first.tools);
+	for (const [capture, names] of [
+		[afterFirst, ["browse"]],
+		[afterSecond, ["browse", "fetch_page"]],
+	] as const) {
+		expect(capture.input?.slice(0, 2)).toEqual([
+			{
+				type: "system_input",
+				added_tools: names.map((name) => expect.objectContaining({ type: "function", name })),
 			},
-		}).result();
-		expect(result.errorMessage).toContain("offline payload captured");
-	};
-	const h = await createHarness({
-		initialActiveToolNames: ["codemode", "tool_search"],
-		extensionFactories: [
-			createCodemodeExtension(),
-			createToolSearchExtension(),
-			(pi) => {
-				pi.registerTool({
-					name: "linear_get_issue",
-					label: "linear_get_issue",
-					description: "Fetch a Linear issue by ID.",
-					exposure: "deferred",
-					parameters: Type.Object({ id: Type.String() }),
-					execute: async (_id, { id }) => ({ content: [{ type: "text", text: `issue:${id}` }], details: {} }),
-				});
-			},
-		],
-	});
-	try {
-		await h.session.bindExtensions({});
-		h.setResponses([
-			async (context) => {
-				await capture(context);
-				return fauxAssistantMessage(fauxToolCall("tool_search", { query: "linear issue" }), {
-					stopReason: "toolUse",
-				});
-			},
-			async (context) => {
-				await capture(context);
-				return fauxAssistantMessage(
-					fauxToolCall("codemode", { code: 'return await tools.linear_get_issue({ id: "LIN-1" });' }),
-					{ stopReason: "toolUse" },
-				);
-			},
-			async (context) => {
-				await capture(context);
-				return fauxAssistantMessage("done");
-			},
+			expect.objectContaining({ type: "user_input" }),
 		]);
-		await h.session.prompt("Look up LIN-1");
-
-		expect(captures).toHaveLength(3);
-		const [first, second, third] = captures;
-		expect(second.system_instruction).toBe(first.system_instruction);
-		expect(third.system_instruction).toBe(first.system_instruction);
-		expect(JSON.stringify(second.tools)).toBe(JSON.stringify(first.tools));
-		expect(JSON.stringify(third.tools)).toBe(JSON.stringify(first.tools));
-		expect(JSON.stringify(first.tools)).not.toContain('"linear_get_issue"');
-		expect(JSON.stringify(second.input?.slice(0, first.input?.length ?? 0))).toBe(JSON.stringify(first.input));
-		expect(JSON.stringify(third.input?.slice(0, second.input?.length ?? 0))).toBe(JSON.stringify(second.input));
-		expect(JSON.stringify(second.input?.at(-1))).toContain("declare const tools: { linear_get_issue(");
-		expect(JSON.stringify(third.input?.at(-1))).toContain("issue:LIN-1");
-		expect(h.session.getActiveToolNames()).toEqual(["codemode", "tool_search"]);
-	} finally {
-		h.cleanup();
 	}
 });
+
+interface GoogleCapture {
+	input: unknown[];
+	instruction?: unknown;
+	tools?: unknown[];
+}
+
+async function captureGoogleRequest(model: Model<Api>, context: TranscriptContext): Promise<GoogleCapture> {
+	let capture: GoogleCapture | undefined;
+	const options = {
+		apiKey: "offline-key",
+		onPayload(value: unknown) {
+			const body = structuredClone(value) as {
+				input?: unknown[];
+				tools?: unknown[];
+				system_instruction?: string;
+				contents?: unknown[];
+				config?: { tools?: unknown[]; systemInstruction?: unknown };
+			};
+			const input = body.input ?? body.contents;
+			if (!input) throw new Error("Expected a Google conversation");
+			capture = {
+				input,
+				tools: body.tools ?? body.config?.tools,
+				instruction: body.system_instruction ?? body.config?.systemInstruction,
+			};
+			throw new Error("offline payload captured");
+		},
+	};
+	const stream = hasApi(model, "google-interactions")
+		? googleStream(model, context, options)
+		: hasApi(model, "google-generative-ai")
+			? generateContentStream(model, context, options)
+			: undefined;
+	expect((await stream?.result())?.errorMessage).toContain("offline payload captured");
+	if (!capture) throw new Error("No Google payload was captured");
+	return capture;
+}
+
+function expectStableGooglePrefix(captures: GoogleCapture[]): void {
+	expect(captures).toHaveLength(3);
+	const [first, second, third] = captures;
+	expect(second.instruction).toEqual(first.instruction);
+	expect(third.instruction).toEqual(first.instruction);
+	expect(second.tools).toEqual(first.tools);
+	expect(third.tools).toEqual(first.tools);
+	expect(second.input.slice(0, first.input.length)).toEqual(first.input);
+	expect(third.input.slice(0, second.input.length)).toEqual(second.input);
+}
+
+async function setModelWithFauxResponses(h: Harness, model: Model<Api>): Promise<void> {
+	const fauxDispatch = h.session.agent.streamFunction;
+	h.session.agent.streamFunction = (_model, context, options) => fauxDispatch(h.getModel(), context, options);
+	await h.authStorage.modify(model.provider, async () => ({ type: "api_key", key: "offline-key" }));
+	await h.session.setModel(model);
+}
