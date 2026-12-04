@@ -1,4 +1,13 @@
-import { mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	truncateSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isJsonValue } from "@earendil-works/chord/json";
@@ -6,7 +15,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { exportSessionToHtml } from "../../src/core/export-html/index.ts";
 import { exportSessionToJsonl } from "../../src/core/session-export.ts";
-import { loadEntriesFromFile, SessionManager } from "../../src/core/session-manager.ts";
+import { loadEntriesFromFile, type ReadonlySessionManager, SessionManager } from "../../src/core/session-manager.ts";
 import { openWorkingSession, readWorkingSession, writeWorkingSession } from "../../src/core/working-session.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { createHarness } from "./harness.ts";
@@ -32,14 +41,20 @@ function journal() {
 	const kept = writer.appendMessage({ role: "user", timestamp: 2, content: [{ ...first, data: "YWJj" }] });
 	writer.appendCompaction("older conversation", kept, 123);
 	const path = writer.getSessionFile()!;
+	const expected = {
+		oldEntry: writer.getEntry(old),
+		branch: writer.getBranch(),
+		entries: writer.getEntries(),
+		tree: writer.getTree(),
+	};
 	// The first data string uses an escaped slash; the second follows multi-byte text.
 	const original = readFileSync(path, "utf8").replaceAll("/9j/QUJD", "\\/9j\\/QUJD");
 	writeFileSync(path, original);
-	return { path, original, old, anchor, writer, first, second };
+	return { path, original, old, anchor, expected, first, second };
 }
 
 it("keeps inactive image bytes on disk and restores plain JSON for context, tree, exports, working-session save and fork", async () => {
-	const { path, original, old, anchor, writer, first, second } = journal();
+	const { path, original, old, anchor, expected, first, second } = journal();
 	const manager = SessionManager.open(path);
 	const h = await createHarness({ sessionManager: manager });
 	try {
@@ -52,14 +67,14 @@ it("keeps inactive image bytes on disk and restores plain JSON for context, tree
 		expect(manager.getBranch({ images: "defer" }).find((entry) => entry.id === old)).toMatchObject({
 			message: { content: [{ type: "text" }, { data: "" }, { data: "" }] },
 		});
-		expect(manager.getEntry(old)).toEqual(writer.getEntry(old));
-		expect(manager.getBranch()).toEqual(writer.getBranch());
-		expect(manager.getEntries()).toEqual(writer.getEntries());
-		expect(manager.getTree()).toEqual(writer.getTree());
+		expect(manager.getEntry(old)).toEqual(expected.oldEntry);
+		expect(manager.getBranch()).toEqual(expected.branch);
+		expect(manager.getEntries()).toEqual(expected.entries);
+		expect(manager.getTree()).toEqual(expected.tree);
 		expect(isJsonValue(manager.getEntries())).toBe(true);
 		expect(isJsonValue(manager.getTree(), { omitUndefinedProperties: true })).toBe(true);
 		const exported = exportSessionToJsonl(manager, join(dir, "export.jsonl"));
-		expect(loadEntriesFromFile(exported).slice(1)).toEqual(writer.getBranch());
+		expect(loadEntriesFromFile(exported).slice(1)).toEqual(expected.branch);
 		initTheme("dark");
 		const html = await exportSessionToHtml(manager, undefined, join(dir, "export.html"));
 		const images = /<script id="session-images" type="application\/json">(.*?)<\/script>/s.exec(
@@ -77,9 +92,9 @@ it("keeps inactive image bytes on disk and restores plain JSON for context, tree
 			const artifact = join(dir, "working-session.json");
 			writeWorkingSession(artifact, hold.state);
 			const saved = readWorkingSession(artifact);
-			expect(saved.entries).toEqual(writer.getEntries());
+			expect(saved.entries).toEqual(expected.entries);
 			const restored = openWorkingSession(saved);
-			expect(restored.getEntries()).toEqual(writer.getEntries());
+			expect(restored.getEntries()).toEqual(expected.entries);
 			expect(restored.getBranch({ images: "defer" })[0]).toEqual(manager.getBranch({ images: "defer" })[0]);
 		} finally {
 			await hold.release();
@@ -93,7 +108,7 @@ it("keeps inactive image bytes on disk and restores plain JSON for context, tree
 			}),
 		);
 		const fork = manager.createBranchedSession(anchor)!;
-		expect(SessionManager.open(fork).getEntry(old)).toEqual(writer.getEntry(old));
+		expect(SessionManager.open(fork).getEntry(old)).toEqual(expected.oldEntry);
 		expect(readFileSync(path, "utf8")).toBe(original);
 	} finally {
 		h.cleanup();
@@ -150,6 +165,7 @@ it("handles mixed JSON-escaped and plain duplicate image payloads without throwi
 	writer.appendMessage({ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 2 } as never);
 	writer.appendCompaction("summary", id, 1);
 	const path = writer.getSessionFile()!;
+	const expected = writer.getEntry(id);
 	const original = readFileSync(path, "utf8");
 
 	// Escape only the first occurrence's slashes (`\/`), leaving the second plain.
@@ -159,7 +175,7 @@ it("handles mixed JSON-escaped and plain duplicate image payloads without throwi
 
 	const manager = SessionManager.open(path);
 	const entry = manager.getEntry(id);
-	expect(entry).toEqual(writer.getEntry(id));
+	expect(entry).toEqual(expected);
 });
 
 it("AgentSession boundary preview keeps compaction-inactive images deferred while hydrating active context", async () => {
@@ -223,4 +239,216 @@ it("AgentSession boundary preview keeps compaction-inactive images deferred whil
 	} finally {
 		harness.cleanup();
 	}
+});
+
+it("defers live-appended images across initial persist, incremental appends, and in-memory isolation", () => {
+	const setupImage = { type: "image" as const, mimeType: "image/png", data: "c2V0dXA=" };
+	const firstImage = { type: "image" as const, mimeType: "image/jpeg", data: "/9j/bGl2ZTE=" };
+	const secondImage = { type: "image" as const, mimeType: "image/webp", data: "dG9vbHJlcw==" };
+	const editedImage = { type: "image" as const, mimeType: "image/png", data: "ZWRpdGVk" };
+
+	const manager = SessionManager.create(dir, dir);
+	const setupId = manager.appendCustomMessageEntry("setup-note", [{ type: "text", text: "界🙂" }, setupImage], true);
+	// Warm activeBranch before the journal file is created so initial persist must invalidate cached entries.
+	expect(manager.getBranch()).toHaveLength(1);
+
+	const firstMsg = {
+		role: "user" as const,
+		timestamp: 1,
+		content: [{ type: "text" as const, text: "界🙂" }, firstImage],
+	};
+	const firstId = manager.appendMessage(firstMsg);
+	const toolResultMsg = {
+		role: "toolResult" as const,
+		toolCallId: "call-1",
+		toolName: "read",
+		isError: false,
+		timestamp: 2,
+		content: [{ type: "text" as const, text: "ok" }, secondImage],
+	};
+	const secondId = manager.appendMessage(toolResultMsg);
+	const editId = manager.appendContextEdit(firstId, { content: [{ type: "text", text: "edited" }, editedImage] });
+
+	// Caller-owned objects stay untouched.
+	expect(firstImage.data).toBe("/9j/bGl2ZTE=");
+	expect(secondImage.data).toBe("dG9vbHJlcw==");
+	expect(editedImage.data).toBe("ZWRpdGVk");
+
+	const deferredEntries = manager.getEntries({ images: "defer" });
+	expect(deferredEntries.find((entry) => entry.id === setupId)).toMatchObject({
+		content: [{ type: "text", text: "界🙂" }, { data: "" }],
+	});
+	expect(deferredEntries.find((entry) => entry.id === firstId)).toMatchObject({
+		message: { content: [{ type: "text", text: "界🙂" }, { data: "" }] },
+	});
+	expect(deferredEntries.find((entry) => entry.id === secondId)).toMatchObject({
+		message: { content: [{ type: "text", text: "ok" }, { data: "" }] },
+	});
+	expect(deferredEntries.find((entry) => entry.id === editId)).toMatchObject({
+		replacement: { content: [{ type: "text", text: "edited" }, { data: "" }] },
+	});
+	expect(manager.getBranch(undefined, { images: "defer" })).toEqual(deferredEntries);
+
+	expect(manager.getEntry(setupId)).toMatchObject({
+		content: [{ type: "text", text: "界🙂" }, setupImage],
+	});
+	expect(manager.getEntry(firstId)).toMatchObject({ message: firstMsg });
+	expect(manager.getEntry(secondId)).toMatchObject({ message: toolResultMsg });
+	expect(manager.getEntry(editId)).toMatchObject({
+		replacement: { content: [{ type: "text", text: "edited" }, editedImage] },
+	});
+	expect(manager.getEntries()).toHaveLength(4);
+	expect(manager.getBranch()).toEqual(manager.getEntries());
+	expect(manager.buildSessionContext().messages).toMatchObject([
+		{ role: "custom", content: [{ type: "text", text: "界🙂" }, setupImage] },
+		{ role: "user", content: [{ type: "text", text: "edited" }, editedImage] },
+		{ role: "toolResult", content: [{ type: "text", text: "ok" }, secondImage] },
+	]);
+	expect(isJsonValue(manager.getEntries(), { omitUndefinedProperties: true })).toBe(true);
+
+	// In-memory managers keep payloads intact even when defer is requested.
+	const memory = SessionManager.inMemory(dir);
+	memory.appendMessage(firstMsg);
+	expect(memory.getEntries({ images: "defer" })[0]).toMatchObject({ message: firstMsg });
+	expect(memory.getBranch(undefined, { images: "defer" })[0]).toMatchObject({ message: firstMsg });
+});
+
+it("keeps live-appended images deferred with exact byte recovery across separator-check appends and rewrites", () => {
+	const existingImage = { type: "image" as const, mimeType: "image/png", data: "ZXhpc3Rpbmc=" };
+	const appendedImage = { type: "image" as const, mimeType: "image/png", data: "YXBwZW5kZWQ=" };
+	const branchedImage = { type: "image" as const, mimeType: "image/png", data: "YnJhbmNoZWQ=" };
+
+	const seed = SessionManager.create(dir, dir);
+	const existingId = seed.appendMessage({
+		role: "user",
+		timestamp: 1,
+		content: [{ type: "text", text: "seed" }, existingImage],
+	});
+	const path = seed.getSessionFile()!;
+	// Strip the trailing newline so the next append hits checkSeparator: true.
+	const withoutNewline = readFileSync(path, "utf8").replace(/\n$/, "");
+	writeFileSync(path, withoutNewline);
+
+	const reopened = SessionManager.open(path, dir);
+	const appendedId = reopened.appendMessage({
+		role: "user",
+		timestamp: 2,
+		content: [{ type: "text", text: "界🙂" }, appendedImage],
+	});
+
+	expect(reopened.getBranch(undefined, { images: "defer" })).toMatchObject([
+		{ id: existingId, message: { content: [{ type: "text" }, { data: "" }] } },
+		{ id: appendedId, message: { content: [{ type: "text" }, { data: "" }] } },
+	]);
+	expect(reopened.getEntry(appendedId)).toMatchObject({
+		message: { content: [{ type: "text", text: "界🙂" }, appendedImage] },
+	});
+
+	// Rewrite via createBranchedSession() into a new file and verify offsets/inode are rebound.
+	const leafId = reopened.appendMessage({
+		role: "user",
+		timestamp: 3,
+		content: [{ type: "text", text: "leaf" }, branchedImage],
+	});
+	const branchedPath = reopened.createBranchedSession(leafId)!;
+	expect(reopened.getEntries({ images: "defer" })).toMatchObject([
+		{ id: existingId, message: { content: [{ type: "text" }, { data: "" }] } },
+		{ id: appendedId, message: { content: [{ type: "text" }, { data: "" }] } },
+		{ id: leafId, message: { content: [{ type: "text" }, { data: "" }] } },
+	]);
+	expect(SessionManager.open(branchedPath).buildSessionContext().messages).toMatchObject([
+		{ content: [{ type: "text", text: "seed" }, existingImage] },
+		{ content: [{ type: "text", text: "界🙂" }, appendedImage] },
+		{ content: [{ type: "text", text: "leaf" }, branchedImage] },
+	]);
+	expect(reopened.getEntry(leafId)).toMatchObject({
+		message: { content: [{ type: "text", text: "leaf" }, branchedImage] },
+	});
+
+	// Tampering with the rewritten file must be detected against the rebound inode/spans.
+	const rewritten = readFileSync(branchedPath, "utf8");
+	writeFileSync(branchedPath, rewritten.replace(appendedImage.data, "VEVTVElORzEy"));
+	expect(() => reopened.getEntry(appendedId)).toThrow("Session journal changed");
+});
+
+const canDenyWrites = process.platform !== "win32" && process.getuid?.() !== 0;
+
+it.runIf(canDenyWrites)("rebinds deferred live images when _rewriteFile() recovers from a failed append", () => {
+	const firstImage = { type: "image" as const, mimeType: "image/png", data: "Zmlyc3Q=" };
+	const failedImage = { type: "image" as const, mimeType: "image/png", data: "ZmFpbGVk" };
+	const recoveredImage = { type: "image" as const, mimeType: "image/png", data: "cmVjb3ZlcmVk" };
+
+	const manager = SessionManager.create(dir, dir);
+	const firstId = manager.appendMessage({ role: "user", timestamp: 1, content: [firstImage] });
+	const path = manager.getSessionFile()!;
+
+	chmodSync(path, 0o400);
+	expect(() => manager.appendMessage({ role: "user", timestamp: 2, content: [failedImage] })).toThrow();
+	const failedId = manager.getLeafId()!;
+
+	chmodSync(path, 0o600);
+	const recoveredId = manager.appendMessage({ role: "user", timestamp: 3, content: [recoveredImage] });
+
+	expect(manager.getEntries({ images: "defer" })).toMatchObject([
+		{ id: firstId, message: { content: [{ data: "" }] } },
+		{ id: failedId, message: { content: [{ data: "" }] } },
+		{ id: recoveredId, message: { content: [{ data: "" }] } },
+	]);
+	expect(SessionManager.open(path).buildSessionContext().messages).toMatchObject([
+		{ content: [firstImage] },
+		{ content: [failedImage] },
+		{ content: [recoveredImage] },
+	]);
+	expect(manager.getEntry(firstId)).toMatchObject({ message: { content: [firstImage] } });
+	expect(manager.getEntry(failedId)).toMatchObject({ message: { content: [failedImage] } });
+
+	writeFileSync(path, readFileSync(path, "utf8").replace(recoveredImage.data, "QUJDREVGR0hJ"));
+	expect(() => manager.getEntry(recoveredId)).toThrow("Session journal changed");
+});
+
+it("supports Official-Pi-safe getBranch(fromId, { images: 'defer' }) for active leaf and non-leaf branches", () => {
+	const rootImg = { type: "image" as const, mimeType: "image/png", data: "cm9vdA==" };
+	const sideImg = { type: "image" as const, mimeType: "image/png", data: "c2lkZQ==" };
+	const mainImg = { type: "image" as const, mimeType: "image/png", data: "bWFpbg==" };
+
+	const manager = SessionManager.create(dir, dir);
+	const rootId = manager.appendMessage({ role: "user", timestamp: 1, content: [rootImg] });
+	const sideId = manager.appendMessage({ role: "user", timestamp: 2, content: [sideImg] });
+	manager.branch(rootId);
+	const mainId = manager.appendMessage({ role: "user", timestamp: 3, content: [mainImg] });
+
+	const readonly: ReadonlySessionManager = manager;
+
+	// Active leaf via undefined + options, explicit leafId + options, and legacy 1-arg options.
+	expect(readonly.getBranch(undefined, { images: "defer" })).toMatchObject([
+		{ id: rootId, message: { content: [{ data: "" }] } },
+		{ id: mainId, message: { content: [{ data: "" }] } },
+	]);
+	expect(readonly.getBranch(mainId, { images: "defer" })).toMatchObject([
+		{ id: rootId, message: { content: [{ data: "" }] } },
+		{ id: mainId, message: { content: [{ data: "" }] } },
+	]);
+	expect(readonly.getBranch({ images: "defer" })).toMatchObject([
+		{ id: rootId, message: { content: [{ data: "" }] } },
+		{ id: mainId, message: { content: [{ data: "" }] } },
+	]);
+
+	// Non-leaf branch path with deferred images.
+	expect(readonly.getBranch(sideId, { images: "defer" })).toMatchObject([
+		{ id: rootId, message: { content: [{ data: "" }] } },
+		{ id: sideId, message: { content: [{ data: "" }] } },
+	]);
+
+	// Unknown fromId with defer options returns empty.
+	expect(readonly.getBranch("missing-id", { images: "defer" })).toEqual([]);
+
+	// Default calls without defer still return complete payloads.
+	expect(readonly.getBranch()).toMatchObject([
+		{ id: rootId, message: { content: [rootImg] } },
+		{ id: mainId, message: { content: [mainImg] } },
+	]);
+	expect(readonly.getBranch(sideId)).toMatchObject([
+		{ id: rootId, message: { content: [rootImg] } },
+		{ id: sideId, message: { content: [sideImg] } },
+	]);
 });

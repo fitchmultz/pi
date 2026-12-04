@@ -19,7 +19,6 @@ import {
 } from "@earendil-works/pi-ai";
 import { randomUUID } from "crypto";
 import {
-	appendFileSync,
 	closeSync,
 	existsSync,
 	fstatSync,
@@ -2457,22 +2456,44 @@ export class SessionManager {
 		);
 	}
 
+	private _applyDeferredEntries(entries: FileEntry[]): void {
+		let changed = false;
+		for (let i = 0; i < entries.length; i++) {
+			const deferred = entries[i]!;
+			if (deferred !== this.fileEntries[i]) {
+				this.fileEntries[i] = deferred;
+				if (deferred.type !== "session") this.byId.set(deferred.id, deferred);
+				changed = true;
+			}
+		}
+		if (changed) this.activeBranch = undefined;
+	}
+
 	_persist(entry: SessionEntry): void {
 		if (!this.persist || !this.sessionFile) return;
 
 		if (this.journal.status === "deferred") {
 			if (!this._hasConversation()) return;
 			mkdirSync(dirname(this.sessionFile), { recursive: true });
-			const fd = openSync(this.sessionFile, "wx");
+			const path = this.sessionFile;
+			const entries: FileEntry[] = [];
+			const fd = openSync(path, "wx");
 			// Creating the file made it this session's journal: a failed write below is repaired, not created again.
 			this.journal = { status: "owned", writtenEntryCount: 0 };
 			try {
+				const { dev, ino } = fstatSync(fd, { bigint: true });
+				const journal = { path, dev, ino };
+				let offset = 0;
 				for (const e of this.fileEntries) {
-					writeFileSync(fd, `${JSON.stringify(e)}\n`);
+					const bytes = Buffer.from(`${JSON.stringify(e)}\n`);
+					writeFileSync(fd, bytes);
+					entries.push(e.type === "session" ? e : deferJournalImages(e, bytes, offset, journal));
+					offset += bytes.length;
 				}
 			} finally {
 				closeSync(fd);
 			}
+			this._applyDeferredEntries(entries);
 			this.journal = { status: "owned", writtenEntryCount: this.fileEntries.length };
 		} else {
 			this._writeUnwritten(this.sessionFile, this.journal.writtenEntryCount, entry);
@@ -2485,17 +2506,38 @@ export class SessionManager {
 		if (unwritten.length === 0) return;
 		if (unwritten[0] === appended) {
 			const line = `${JSON.stringify(appended)}\n`;
-			if (this.journal.status === "owned" && this.journal.checkSeparator) {
-				const fd = openSync(sessionFile, "a+");
-				try {
-					const { size } = fstatSync(fd);
+			const checkSeparator = this.journal.status === "owned" && this.journal.checkSeparator;
+			let offset = 0;
+			let dev = 0n;
+			let ino = 0n;
+			let payload: Buffer;
+			let needsSeparator = false;
+			const fd = openSync(sessionFile, checkSeparator ? "a+" : "a");
+			try {
+				const stats = fstatSync(fd, { bigint: true });
+				dev = stats.dev;
+				ino = stats.ino;
+				offset = Number(stats.size);
+				if (checkSeparator && offset > 0) {
 					const last = Buffer.allocUnsafe(1);
-					const needsSeparator = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
-					writeFileSync(fd, needsSeparator ? `\n${line}` : line);
-				} finally {
-					closeSync(fd);
+					needsSeparator = readSync(fd, last, 0, 1, offset - 1) === 1 && last[0] !== 10;
 				}
-			} else appendFileSync(sessionFile, line);
+				payload = Buffer.from(needsSeparator ? `\n${line}` : line);
+				writeFileSync(fd, payload);
+			} finally {
+				closeSync(fd);
+			}
+			const bytes = needsSeparator ? payload.subarray(1) : payload;
+			const deferred = deferJournalImages(appended, bytes, needsSeparator ? offset + 1 : offset, {
+				path: sessionFile,
+				dev,
+				ino,
+			});
+			if (deferred !== appended) {
+				this.fileEntries[writtenEntryCount] = deferred;
+				this.byId.set(deferred.id, deferred);
+				this.activeBranch = undefined;
+			}
 		} else {
 			// A failed write may have left nothing, complete records or a partial line; memory is authoritative.
 			this._rewriteFile();
@@ -2860,10 +2902,17 @@ export class SessionManager {
 	 * Includes all entry types. Metadata scans can defer disk-backed image strings.
 	 * Use buildSessionContext() to get the resolved messages for the LLM.
 	 */
-	getBranch(fromId?: string | { images: "defer" }): SessionEntry[] {
-		if (typeof fromId === "object") return this._getActiveBranch().path.slice();
-		if (fromId === undefined || fromId === this.leafId)
-			return this._getActiveBranch().path.map(materializeJournalEntry);
+	getBranch(fromId?: string, options?: { images: "defer" }): SessionEntry[];
+	getBranch(options?: { images: "defer" }): SessionEntry[];
+	getBranch(fromIdOrOptions?: string | { images: "defer" }, options?: { images: "defer" }): SessionEntry[] {
+		const defer =
+			(fromIdOrOptions !== null && typeof fromIdOrOptions === "object" && fromIdOrOptions.images === "defer") ||
+			options?.images === "defer";
+		const fromId = typeof fromIdOrOptions === "string" ? fromIdOrOptions : undefined;
+		if (fromId === undefined || fromId === this.leafId) {
+			const path = this._getActiveBranch().path;
+			return defer ? path.slice() : path.map(materializeJournalEntry);
+		}
 		const path: SessionEntry[] = [];
 		let current = fromId ? this.byId.get(fromId) : undefined;
 		while (current) {
@@ -2871,7 +2920,7 @@ export class SessionManager {
 			current = current.parentId ? this.byId.get(current.parentId) : undefined;
 		}
 		path.reverse();
-		return path.map(materializeJournalEntry);
+		return defer ? path : path.map(materializeJournalEntry);
 	}
 
 	/**
