@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -25,14 +25,12 @@ async function main() {
 	if (process.argv.length > 3 || process.argv[2]?.startsWith("-")) throw new Error(usage);
 	const cli = resolve(process.argv[2] ?? "packages/coding-agent/dist/bundle/cli.js");
 	const root = await realpath(await mkdtemp(join(tmpdir(), "pi-background-bundle-")));
-	const childTmp = join(root, "tmp");
 	const release = join(root, "release");
 	const marker = "BUNDLED_BACKGROUND_WORKER_SURVIVED";
 	const command = `${quote(process.execPath)} -e ${quote(`const fs = require('node:fs'); const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(release)})) { console.log(${JSON.stringify(marker)}); clearInterval(timer); } }, 20);`)}`;
 	let child;
 	let job;
 	try {
-		await mkdir(childTmp, { recursive: true });
 		const extension = join(root, "faux.mjs");
 		await writeFile(extension, `
 import { registerFauxProvider, getApiProvider, fauxAssistantMessage, fauxToolCall } from ${JSON.stringify(new URL("../packages/ai/dist/compat.js", import.meta.url).href)};
@@ -51,23 +49,11 @@ export default function (pi) {
   });
 }
 `);
-		const childEnv = {
-			...process.env,
-			HOME: root,
-			TMPDIR: childTmp,
-			TMP: childTmp,
-			TEMP: childTmp,
-			PI_CODING_AGENT_DIR: root,
-			PI_PACKAGE_DIR: resolve(dirname(cli), "../.."),
-			PI_OFFLINE: "1",
-		};
-		delete childEnv.BASH_ENV;
-		delete childEnv.ENV;
 		child = spawn(process.execPath, [cli, "--provider", "background-smoke", "--model", "background-smoke",
 			"--mode", "json", "--tools", "background_command", "--no-session", "--offline", "--no-context-files",
 			"--no-skills", "--no-prompt-templates", "--no-themes", "--no-extensions", "-e", "builtin:background-command", "-e", extension, "Start the held job"], {
 			cwd: root,
-			env: childEnv,
+			env: { ...process.env, HOME: root, PI_CODING_AGENT_DIR: root, PI_PACKAGE_DIR: resolve(dirname(cli), "../.."), PI_OFFLINE: "1" },
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		let stdout = "";
