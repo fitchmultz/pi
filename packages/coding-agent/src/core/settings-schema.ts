@@ -400,7 +400,7 @@ export const SettingsSchema = Type.Object(
 		skillExposure: Type.Optional(
 			Type.Record(Type.String(), SkillExposureSchema, {
 				description:
-					'Visibility of discovered skills in the system prompt. "direct" lists the skill in <available_skills> (overriding frontmatter disable-model-invocation: true); "manual" omits it from the system prompt while keeping /skill:<name> expansion and autocomplete. Keys are skill names or patterns where * matches any characters; an exact name wins over patterns, and among patterns the first match wins.',
+					'Visibility of discovered skills in the system prompt. "direct" lists the skill in <available_skills> (overriding frontmatter disable-model-invocation: true); "manual" omits it from the system prompt while keeping /skill:<name> expansion and autocomplete. Keys are skill names, mcp:<name> entries for MCP skills (source "mcp"), or * patterns (including mcp:<pattern>); exact entries (mcp:<name> then <name>) win over patterns, and among patterns the first match wins.',
 			}),
 		),
 		doubleEscapeAction: Type.Optional(

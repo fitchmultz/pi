@@ -16,7 +16,7 @@ export type { McpOAuthConfig } from "./mcp-config-schema.ts";
  * Regular expression for a tool name pattern where `*` matches any characters, as `toolExposure`,
  * `--tools`, and `--exclude-tools` accept them.
  */
-function toolPatternRegExp(pattern: string): RegExp {
+export function toolPatternRegExp(pattern: string): RegExp {
 	const source = pattern
 		.split("*")
 		.map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))

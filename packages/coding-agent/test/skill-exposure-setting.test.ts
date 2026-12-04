@@ -131,6 +131,24 @@ describe("skillExposure setting", () => {
 			expect(validator.Check({ skillExposure: { release: "manual", "ops-*": "direct" } })).toBe(true);
 			expect(validator.Check({ skillExposure: { release: "deferred" } })).toBe(false);
 		});
+
+		it("matches mcp:<name> and mcp:<pattern> entries only for source === mcp with exact-then-pattern precedence", () => {
+			const manager = SettingsManager.inMemory({
+				skillExposure: {
+					"mcp:*": "manual",
+					"mcp:wrangler": "direct",
+					"durable-objects": "direct",
+					"local-*": "direct",
+				},
+			});
+
+			expect(manager.getSkillExposure("wrangler", "mcp")).toBe("direct");
+			expect(manager.getSkillExposure("durable-objects", "mcp")).toBe("direct");
+			expect(manager.getSkillExposure("workers-ai", "mcp")).toBe("manual");
+			expect(manager.getSkillExposure("workers-ai", "user")).toBeUndefined();
+			expect(manager.getSkillExposure("local-deploy", "mcp")).toBe("manual");
+			expect(manager.getSkillExposure("local-deploy", "user")).toBe("direct");
+		});
 	});
 
 	describe("AgentSession integration", () => {
@@ -228,6 +246,55 @@ describe("skillExposure setting", () => {
 			await initial.reload();
 			expect(initial.systemPrompt).not.toContain("alpha");
 			expect(initial.systemPrompt).toContain("- beta (");
+		});
+
+		it("filters dynamic MCP skills discovered under <agentDir>/mcp-skills via mcp:* and mcp:<name>", async () => {
+			const userSkillsRoot = join(agentDir, "skills");
+			const mcpBundleRoot = join(agentDir, "mcp-skills", "rt-1", "cloudflare");
+			writeSkill(userSkillsRoot, "local-ops", "Local ops runbook.");
+			const wranglerPath = writeSkill(mcpBundleRoot, "wrangler", "Wrangler CLI guide.");
+			const durableObjectsPath = writeSkill(mcpBundleRoot, "durable-objects", "Durable Objects guide.");
+
+			writeGlobal({
+				skillExposure: {
+					"mcp:*": "manual",
+					"mcp:wrangler": "direct",
+				},
+			});
+
+			const settingsManager = SettingsManager.create(tempDir, agentDir);
+			const resourceLoader = new DefaultResourceLoader({
+				cwd: tempDir,
+				agentDir,
+				settingsManager,
+				extensionFactories: [
+					(pi) => {
+						pi.on("resources_discover", () => ({
+							skillPaths: [wranglerPath, durableObjectsPath],
+						}));
+					},
+				],
+			});
+			await resourceLoader.reload();
+			const { session } = await createAgentSession({
+				cwd: tempDir,
+				agentDir,
+				model: getModel("anthropic", "claude-haiku-5-5"),
+				settingsManager,
+				sessionManager: SessionManager.inMemory(tempDir),
+				resourceLoader,
+			});
+			sessions.push(session);
+			await session.bindExtensions({});
+
+			expect(session.systemPrompt).toContain("local-ops");
+			expect(session.systemPrompt).toContain("wrangler");
+			expect(session.systemPrompt).not.toContain("durable-objects");
+
+			const loadedSkills = session.resourceLoader.getSkills().skills;
+			expect(loadedSkills.find((s) => s.name === "wrangler")?.sourceInfo.source).toBe("mcp");
+			expect(loadedSkills.find((s) => s.name === "durable-objects")?.sourceInfo.source).toBe("mcp");
+			expect(loadedSkills.find((s) => s.name === "durable-objects")?.disableModelInvocation).toBe(false);
 		});
 	});
 });

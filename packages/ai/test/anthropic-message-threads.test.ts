@@ -25,6 +25,7 @@ interface WireBody {
 	output_config?: unknown;
 	tool_choice?: unknown;
 	fallbacks?: unknown;
+	speed?: string;
 	thread?: { type: string; previous_message_id?: string };
 }
 
@@ -592,5 +593,25 @@ describe("Anthropic message threads", () => {
 		expect(warm.body.messages).toEqual(real.body.messages);
 		expect(warm.betas).toEqual(real.betas);
 		expect(next.body.thread).toEqual({ type: "continue", previous_message_id: "msg_1" });
+	});
+
+	it("starts a fresh message thread when speed changes even if betas stay identical, then continues at the same speed", async () => {
+		const h = harness();
+		const fixedBetas = { "anthropic-beta": `${THREADS_BETA},fast-mode-2026-02-01` };
+		const addFast = (payload: unknown) => ({ ...(payload as Record<string, unknown>), speed: "fast" });
+		const messages = [user("first")];
+
+		await say(h, messages, { options: { headers: fixedBetas } });
+		messages.push(user("second"));
+		await say(h, messages, { options: { headers: fixedBetas, onPayload: addFast } });
+		messages.push(user("third"));
+		await say(h, messages, { options: { headers: fixedBetas, onPayload: addFast } });
+
+		expect(h.requests).toHaveLength(3);
+		expect(h.requests[0].betas).toEqual(h.requests[1].betas);
+		expect(h.requests[0].body.thread).toEqual({ type: "create" });
+		expect(h.requests[1].body.thread).toEqual({ type: "create" });
+		expect(h.requests[1].body.speed).toBe("fast");
+		expect(h.requests[2].body.thread).toEqual({ type: "continue", previous_message_id: "msg_2" });
 	});
 });

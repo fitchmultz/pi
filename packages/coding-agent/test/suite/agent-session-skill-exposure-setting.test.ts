@@ -104,4 +104,46 @@ describe("skillExposure setting in agent session", () => {
 		expect(sentSystemPrompt).toContain(`- incident-ops (${forcedDirect.filePath}): Description for incident-ops.`);
 		expect(sentSystemPrompt).not.toContain("secret-ops");
 	});
+
+	it("filters source: mcp skills via mcp:* while keeping /skill:<name> expansion and non-MCP skills intact", async () => {
+		const mcpManual = {
+			...createSkillFixture("durable-objects", "Use SQLite-backed Durable Objects."),
+			sourceInfo: createSyntheticSourceInfo("/tmp/mcp-skills/durable-objects/SKILL.md", { source: "mcp" }),
+		};
+		const mcpDirect = {
+			...createSkillFixture("wrangler", "Run wrangler deploy."),
+			sourceInfo: createSyntheticSourceInfo("/tmp/mcp-skills/wrangler/SKILL.md", { source: "mcp" }),
+		};
+		const localSkill = createSkillFixture("code-review", "Review code.");
+		const resourceLoader = {
+			...createTestResourceLoader(),
+			getSkills: () => ({ skills: [mcpManual, mcpDirect, localSkill], diagnostics: [] }),
+		};
+
+		const harness = await createHarness({
+			resourceLoader,
+			settings: { skillExposure: { "mcp:*": "manual", "mcp:wrangler": "direct" } },
+		});
+		harnesses.push(harness);
+
+		let sentSystemPrompt = "";
+		let expandedUserPrompt = "";
+		harness.setResponses([
+			(context) => {
+				sentSystemPrompt = getCurrentSystemPrompt(context.messages) ?? "";
+				const user = context.messages.find((message) => message.role === "user");
+				expandedUserPrompt = user ? getMessageText(user) : "";
+				return fauxAssistantMessage("ok");
+			},
+		]);
+
+		await harness.session.prompt("/skill:durable-objects migrate state");
+
+		expect(sentSystemPrompt).not.toContain("durable-objects");
+		expect(sentSystemPrompt).toContain("wrangler");
+		expect(sentSystemPrompt).toContain("code-review");
+		expect(expandedUserPrompt).toContain(`<skill name="durable-objects" location="${mcpManual.filePath}">`);
+		expect(expandedUserPrompt).toContain("Use SQLite-backed Durable Objects.");
+		expect(expandedUserPrompt).toContain("migrate state");
+	});
 });

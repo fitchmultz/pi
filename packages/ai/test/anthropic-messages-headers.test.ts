@@ -144,4 +144,40 @@ describe("Anthropic Messages headers with the real SDK", () => {
 		expect(requests).toHaveLength(1);
 		expect(requests[0].headers.get("anthropic-version")).toBeNull();
 	});
+
+	it("appends fast-mode-2026-02-01 to anthropic-beta when onPayload sets speed: fast unless anthropic-beta is null", async () => {
+		const requests: Request[] = [];
+		const addFast = (payload: unknown) => ({ ...(payload as Record<string, unknown>), speed: "fast" });
+
+		await streamAnthropic(anthropicModel, context, {
+			apiKey: "sk-ant-oat-test-token",
+			onPayload: addFast,
+			fetch: createRecordingFetch(requests),
+		}).result();
+
+		await streamAnthropic(anthropicModel, context, {
+			apiKey: "resolved-key",
+			headers: { "anthropic-beta": "custom-beta-1,fast-mode-2026-02-01" },
+			onPayload: addFast,
+			fetch: createRecordingFetch(requests),
+		}).result();
+
+		await streamAnthropic(anthropicModel, context, {
+			apiKey: "resolved-key",
+			headers: { "Anthropic-Beta": null },
+			onPayload: addFast,
+			fetch: createRecordingFetch(requests),
+		}).result();
+
+		expect(requests).toHaveLength(3);
+		const oauthBetas = requests[0].headers.get("anthropic-beta")?.split(",") ?? [];
+		expect(oauthBetas).toContain("oauth-2025-04-20");
+		expect(oauthBetas).toContain("fast-mode-2026-02-01");
+
+		const dedupedBetas = requests[1].headers.get("anthropic-beta")?.split(",") ?? [];
+		expect(dedupedBetas.filter((beta) => beta === "fast-mode-2026-02-01")).toHaveLength(1);
+		expect(dedupedBetas).toContain("custom-beta-1");
+
+		expect(requests[2].headers.get("anthropic-beta")).toBeNull();
+	});
 });

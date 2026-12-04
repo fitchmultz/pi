@@ -250,13 +250,15 @@ The built-in extensions are named `builtin:background-command`, `builtin:mcp`, `
 {
   "skillExposure": {
     "release": "manual",
+    "mcp:*": "manual",
+    "mcp:wrangler": "direct",
     "internal-*": "manual",
     "internal-deploy": "direct"
   }
 }
 ```
 
-Keys are skill names or patterns where `*` matches any characters. An exact name wins over patterns; among patterns, the first match wins. Project entries replace user entries with the same key, and project patterns match before user patterns. Skills without a matching entry keep their frontmatter `disable-model-invocation` setting.
+Keys are skill names, `mcp:<name>` entries for dynamic MCP skills (`source: "mcp"`, including skills materialized under `<agentDir>/mcp-skills`), or patterns where `*` matches any characters (including `mcp:<pattern>`). Exact entries (`mcp:<name>` then `<name>`) win over patterns; among patterns, the first match wins. Project entries replace user entries with the same key, and project patterns match before user patterns. Skills without a matching entry keep their frontmatter `disable-model-invocation` setting.
 
 | Value | Behavior |
 |---|---|

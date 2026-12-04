@@ -12,7 +12,7 @@ import { sleepSync } from "../utils/sleep-sync.ts";
 import { stripBom } from "../utils/text.ts";
 import type { ToolExposure } from "./extensions/types.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
-import { findToolEntry } from "./mcp-servers.ts";
+import { findToolEntry, toolPatternRegExp } from "./mcp-servers.ts";
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
 import type {
 	CacheWarmingMode,
@@ -139,6 +139,7 @@ export function getToolExposureSetting(toolExposure: unknown, toolName: string):
 }
 
 const SKILL_EXPOSURES: readonly string[] = ["direct", "manual"] satisfies SkillExposure[];
+const MCP_SKILL_EXPOSURE_PREFIX = "mcp:";
 
 function isSkillExposure(value: unknown): value is SkillExposure {
 	return typeof value === "string" && SKILL_EXPOSURES.includes(value);
@@ -146,14 +147,43 @@ function isSkillExposure(value: unknown): value is SkillExposure {
 
 /**
  * The exposure a `skillExposure` setting gives a skill, or undefined when no entry gives it one.
- * The skill's entry is the one with its exact name, else the first matching pattern.
+ * Exact entries (`mcp:<name>` for `source === "mcp"`, then `<name>`) win over `*` patterns, and
+ * among patterns (`mcp:<pattern>` for `source === "mcp"` and `<pattern>`) the first match wins.
  */
-export function getSkillExposureSetting(skillExposure: unknown, skillName: string): SkillExposure | undefined {
+export function getSkillExposureSetting(
+	skillExposure: unknown,
+	skillName: string,
+	source?: string,
+): SkillExposure | undefined {
 	// Settings files are not validated: another shape has no entries, and an entry with another
 	// value gives no exposure.
 	if (!isMergeableObject(skillExposure)) return undefined;
-	const exposure = findToolEntry(skillExposure, skillName);
-	return isSkillExposure(exposure) ? exposure : undefined;
+	const isMcp = source === "mcp";
+	if (isMcp) {
+		const scopedName = `${MCP_SKILL_EXPOSURE_PREFIX}${skillName}`;
+		if (Object.hasOwn(skillExposure, scopedName)) {
+			const exposure = skillExposure[scopedName];
+			return isSkillExposure(exposure) ? exposure : undefined;
+		}
+	}
+	if (Object.hasOwn(skillExposure, skillName)) {
+		const exposure = skillExposure[skillName];
+		return isSkillExposure(exposure) ? exposure : undefined;
+	}
+	for (const [pattern, exposure] of Object.entries(skillExposure)) {
+		if (pattern.startsWith(MCP_SKILL_EXPOSURE_PREFIX)) {
+			if (!isMcp) continue;
+			const mcpPattern = pattern.slice(MCP_SKILL_EXPOSURE_PREFIX.length);
+			if (mcpPattern.includes("*") && toolPatternRegExp(mcpPattern).test(skillName)) {
+				return isSkillExposure(exposure) ? exposure : undefined;
+			}
+			continue;
+		}
+		if (pattern.includes("*") && toolPatternRegExp(pattern).test(skillName)) {
+			return isSkillExposure(exposure) ? exposure : undefined;
+		}
+	}
+	return undefined;
 }
 
 /**
@@ -1598,8 +1628,8 @@ export class SettingsManager {
 	}
 
 	/** The exposure the `skillExposure` setting gives a skill, or undefined when no entry gives it one. */
-	getSkillExposure(skillName: string): SkillExposure | undefined {
-		return getSkillExposureSetting(this.settings.skillExposure, skillName);
+	getSkillExposure(skillName: string, source?: string): SkillExposure | undefined {
+		return getSkillExposureSetting(this.settings.skillExposure, skillName, source);
 	}
 
 	setEnabledModels(patterns: string[] | undefined): void {

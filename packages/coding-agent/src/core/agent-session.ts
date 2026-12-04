@@ -2703,7 +2703,7 @@ export class AgentSession {
 		const loaderAppendSystemPrompt = this._resourceLoader.getAppendSystemPrompt();
 		const appendSystemPrompt = loaderAppendSystemPrompt.length > 0 ? loaderAppendSystemPrompt.join("\n\n") : "";
 		const loadedSkills = this._resourceLoader.getSkills().skills.map((skill) => {
-			const exposure = this.settingsManager.getSkillExposure(skill.name);
+			const exposure = this.settingsManager.getSkillExposure(skill.name, skill.sourceInfo.source);
 			if (exposure === undefined) return skill;
 			return { ...skill, disableModelInvocation: exposure === "manual" };
 		});

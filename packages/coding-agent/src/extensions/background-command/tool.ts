@@ -224,9 +224,14 @@ export function createBackgroundCommandTool(
 	};
 }
 
+const DIRECTORY_OWNER_PACKAGE_NAMES: ReadonlySet<string> = new Set([
+	"pi-change-working-dir",
+	"@fitchmultz/pi-change-working-dir",
+]);
+
 function isDirectoryOwner(source: SourceInfo): boolean {
 	if (
-		/^(?:npm:pi-change-working-dir|git:github\.com\/fitchmultz\/pi-change-working-dir(?:\.git)?)(?:@.+)?$/.test(
+		/^(?:npm:(?:@fitchmultz\/)?pi-change-working-dir|git:github\.com\/fitchmultz\/pi-change-working-dir(?:\.git)?)(?:@.+)?$/.test(
 			source.source,
 		)
 	)
@@ -234,7 +239,14 @@ function isDirectoryOwner(source: SourceInfo): boolean {
 	return [source.baseDir, isAbsolute(source.path) ? dirname(source.path) : undefined].some((directory) => {
 		if (!directory || !isAbsolute(directory)) return false;
 		try {
-			return JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).name === "pi-change-working-dir";
+			const parsed: unknown = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
+			return (
+				typeof parsed === "object" &&
+				parsed !== null &&
+				"name" in parsed &&
+				typeof parsed.name === "string" &&
+				DIRECTORY_OWNER_PACKAGE_NAMES.has(parsed.name)
+			);
 		} catch {
 			return false;
 		}
