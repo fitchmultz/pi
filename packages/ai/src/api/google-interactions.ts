@@ -194,13 +194,13 @@ function streamInteractions(
 				...state.original,
 				...(useDelta
 					? {
-							input: hasPayloadHook ? cloneJsonContainers(delta!) : delta,
+							input: hasPayloadHook ? structuredClone(delta!) : delta,
 							previous_interaction_id: previousId,
 						}
 					: hasPayloadHook && state.original.input
-						? { input: cloneJsonContainers(state.original.input) }
+						? { input: structuredClone(state.original.input) }
 						: {}),
-				...(hasPayloadHook && state.original.tools ? { tools: cloneJsonContainers(state.original.tools) } : {}),
+				...(hasPayloadHook && state.original.tools ? { tools: structuredClone(state.original.tools) } : {}),
 				...(state.original.generation_config
 					? {
 							generation_config: {
@@ -1082,20 +1082,6 @@ function isRejectedPreviousId(error: unknown): boolean {
 	if (norm.status === 404) return true;
 	if (norm.status !== 400) return false;
 	return REJECTED_PREVIOUS_INTERACTION_400_PATTERN.test(`${norm.message}\n${norm.body ?? ""}`);
-}
-
-function cloneJsonContainers<T>(value: T): T {
-	if (Array.isArray(value)) {
-		return value.map((item) => cloneJsonContainers(item)) as unknown as T;
-	}
-	if (value !== null && typeof value === "object") {
-		const copy: Record<string, unknown> = {};
-		for (const [key, entry] of Object.entries(value)) {
-			copy[key] = cloneJsonContainers(entry);
-		}
-		return copy as T;
-	}
-	return value;
 }
 
 function valuesEqual(left: unknown, right: unknown): boolean {
