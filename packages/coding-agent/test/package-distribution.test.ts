@@ -350,11 +350,14 @@ describe("package distribution entrypoints", () => {
 			shimIsolationScript,
 			[
 				'import assert from "node:assert/strict";',
+				'import { readFileSync } from "node:fs";',
+				'import { registerHooks } from "node:module";',
+				"const loadedUrls = [];",
+				"registerHooks({ load(url, ctx, nextLoad) { loadedUrls.push(url); return nextLoad(url, ctx); } });",
 				`const mod = await import(${JSON.stringify(openaiShimUrl)});`,
 				'assert.equal(mod.openaiProvider().id, "openai");',
-				`assert.equal(process.moduleLoadList.some((m) => m.includes("pi-ai-providers-all")), false);`,
-				`assert.equal(process.moduleLoadList.some((m) => m.includes("models.generated")), false);`,
-				`import { readFileSync } from "node:fs";`,
+				'assert.equal(loadedUrls.some((u) => u.includes("pi-ai-providers-all")), false);',
+				'assert.equal(loadedUrls.some((u) => u.includes("models.generated")), false);',
 				`assert.equal(readFileSync(${JSON.stringify(providersAllShimPath)}, "utf8").includes("builtinProviders"), true);`,
 			].join("\n"),
 		);
@@ -416,7 +419,10 @@ describe("package distribution entrypoints", () => {
 			[
 				'import assert from "node:assert/strict";',
 				'import { existsSync } from "node:fs";',
+				'import { registerHooks } from "node:module";',
 				'import { join } from "node:path";',
+				"const shims = new Set();",
+				'registerHooks({ load(url, ctx, nextLoad) { if (url.includes("/bundle/virtual/")) shims.add(url.split("/").pop()); return nextLoad(url, ctx); } });',
 				'const sdk = await import("@earendil-works/pi-coding-agent/sdk");',
 				`const loaded = await sdk.discoverAndLoadExtensions([${JSON.stringify(nativeTsExtPath)}], ${JSON.stringify(hostDir)}, ${JSON.stringify(agentDir)});`,
 				"assert.deepEqual(loaded.errors, []);",
@@ -437,7 +443,8 @@ describe("package distribution entrypoints", () => {
 				'assert.equal(probe.preferValue, "from-js");',
 				// Native TS path must not have created jiti cache or loaded pi-ai-providers-all virtual shim
 				`assert.equal(existsSync(join(${JSON.stringify(xdgCache)}, "pi", "jiti")), false);`,
-				'assert.equal(process.moduleLoadList.some((m) => m.includes("pi-ai-providers-all")), false);',
+				'assert.equal(shims.has("pi-ai-providers-openai.js"), true);',
+				'assert.equal(shims.has("pi-ai-providers-all.js"), false);',
 			].join("\n"),
 		);
 		execFileSync(process.execPath, [nativeOnlyScript], {
@@ -449,6 +456,20 @@ describe("package distribution entrypoints", () => {
 
 		// 3. Filtered fallback (TS enum -> jiti, runtime throw -> NOT re-run in jiti),
 		//    preserve pi-virtual: mode after jiti init, /reload cache-busting, & deterministic order
+		const linkFallbackPath = join(extDir, "link-fallback.ts");
+		writeFileSync(
+			join(extDir, "parameter-property.ts"),
+			"export class Command { constructor(readonly name: string) {} }\n",
+		);
+		writeFileSync(
+			linkFallbackPath,
+			[
+				'import { SessionManager } from "@earendil-works/pi-coding-agent";',
+				'import { Type } from "typebox";',
+				'import { Command } from "./parameter-property.ts";',
+				'export default function () { globalThis.linkProbe = [SessionManager, Type.String().type, new Command("ok").name]; }',
+			].join("\n"),
+		);
 		const enumExtPath = join(extDir, "enum-fallback.ts");
 		writeFileSync(
 			enumExtPath,
@@ -569,7 +590,15 @@ describe("package distribution entrypoints", () => {
 			[
 				'import assert from "node:assert/strict";',
 				'import { writeFileSync } from "node:fs";',
+				'import { registerHooks } from "node:module";',
+				"const shims = new Set();",
+				'registerHooks({ load(url, ctx, nextLoad) { if (url.includes("/bundle/virtual/")) shims.add(url.split("/").pop()); return nextLoad(url, ctx); } });',
 				'const sdk = await import("@earendil-works/pi-coding-agent/sdk");',
+				`const linked = await sdk.discoverAndLoadExtensions([${JSON.stringify(linkFallbackPath)}], ${JSON.stringify(hostDir)}, ${JSON.stringify(agentDir)});`,
+				"assert.deepEqual(linked.errors, []);",
+				'assert.deepEqual(globalThis.linkProbe, [sdk.SessionManager, "string", "ok"]);',
+				'assert.ok(shims.has("coding-agent.js") && shims.has("typebox.js"));',
+				'assert.equal(shims.has("pi-ai-providers-all.js"), false);',
 				`const ordered = await sdk.discoverAndLoadExtensions([${JSON.stringify(enumExtPath)}, ${JSON.stringify(runtimeBoomExtPath)}, ${JSON.stringify(fastExtPath)}, ${JSON.stringify(dirAndNmDepExtPath)}], ${JSON.stringify(hostDir)}, ${JSON.stringify(agentDir)});`,
 				"assert.equal(ordered.extensions.length, 3);",
 				"assert.equal(ordered.errors.length, 1);",
@@ -582,7 +611,7 @@ describe("package distribution entrypoints", () => {
 				"assert.equal(globalThis.__piEnumProbe.AgentSession, sdk.AgentSession);",
 				'assert.equal(globalThis.__piEnumProbe.mode, "fast");',
 				'assert.equal(globalThis.__piEnumProbe.openaiId, "openai");',
-				// Initializing jiti fallback must not overwrite bundle-virtual hook mode
+				// Native imports still see the host's virtual modules after Jiti initializes.
 				'assert.match(import.meta.resolve("@earendil-works/pi-coding-agent/sdk"), /^pi-virtual:/);',
 				// Managed npm TypeScript extension package under <agentDir>/npm/node_modules/<pkg>/src/index.ts
 				"const npmLoader = new sdk.DefaultResourceLoader({",

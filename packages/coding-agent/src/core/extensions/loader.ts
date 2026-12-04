@@ -77,7 +77,6 @@ function getVirtualModules(): Promise<Record<string, unknown>> {
 }
 
 type NodeExtensionHookMode =
-	| { kind: "bundle-virtual"; entries: Record<string, string> }
 	| { kind: "virtual"; modules: Record<string, unknown> }
 	| { kind: "virtual-fallback"; modules: Record<string, unknown> }
 	| { kind: "alias"; aliases: Record<string, string> };
@@ -253,19 +252,6 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 					return reloadedUrl === resolved.url ? resolved : { ...resolved, url: reloadedUrl };
 				}
 			}
-			if (current.kind === "bundle-virtual") {
-				if (Object.hasOwn(current.entries, specifier)) {
-					// An SDK consumer resolving from another Pi install wants that install's exports.
-					if (isAlternatePiPackageParent(context.parentURL)) {
-						return nextResolve(specifier, context);
-					}
-					return {
-						url: `${VIRTUAL_MODULE_URL_PREFIX}${encodeURIComponent(specifier)}`,
-						shortCircuit: true,
-					};
-				}
-				return nextResolve(specifier, context);
-			}
 			if (current.kind === "virtual") {
 				if (Object.hasOwn(current.modules, specifier)) {
 					// An SDK consumer resolving from another Pi install wants that install's exports.
@@ -329,25 +315,6 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 			}
 			const current = getExtensionHookState().mode;
 			const specifier = decodeURIComponent(url.slice(VIRTUAL_MODULE_URL_PREFIX.length));
-			if (current?.kind === "bundle-virtual") {
-				if (!Object.hasOwn(current.entries, specifier)) {
-					return nextLoad(url, context);
-				}
-				const bundleVirtualPath = current.entries[specifier];
-				if (context.conditions?.includes("require")) {
-					return {
-						format: "commonjs",
-						shortCircuit: true,
-						source: `module.exports = require(${JSON.stringify(bundleVirtualPath)});`,
-					};
-				}
-				const bundleVirtualUrl = pathToFileURL(bundleVirtualPath).href;
-				return {
-					format: "module",
-					shortCircuit: true,
-					source: `import * as __piMod from ${JSON.stringify(bundleVirtualUrl)};\nexport * from ${JSON.stringify(bundleVirtualUrl)};\nconst __piDefault = "default" in __piMod ? __piMod.default : __piMod;\nexport default __piDefault;\n`,
-				};
-			}
 			if (current?.kind !== "virtual" && current?.kind !== "virtual-fallback") {
 				return nextLoad(url, context);
 			}
@@ -379,10 +346,10 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 let cachedJitiLoader: { cacheDir: string; instance: ReturnType<typeof createJiti> } | undefined;
 let cachedJitiLoaderPromise: { cacheDir: string; promise: Promise<ReturnType<typeof createJiti>> } | undefined;
 
-let _bundleVirtualMap: Record<string, string> | null = null;
+let bundleVirtualModules: Record<string, unknown> | undefined;
 
-function getBundleVirtualMap(): Record<string, string> {
-	if (_bundleVirtualMap) return _bundleVirtualMap;
+function getBundleVirtualModules(): Record<string, unknown> {
+	if (bundleVirtualModules) return bundleVirtualModules;
 
 	const selfDir = path.dirname(fileURLToPath(import.meta.url));
 	const bundleDir = path.basename(selfDir) === "chunks" ? path.dirname(selfDir) : selfDir;
@@ -400,7 +367,7 @@ function getBundleVirtualMap(): Record<string, string> {
 	const typeboxCompileShim = path.join(virtualDir, "typebox-compile.js");
 	const typeboxValueShim = path.join(virtualDir, "typebox-value.js");
 
-	_bundleVirtualMap = {
+	const entries = {
 		typebox: typeboxShim,
 		"typebox/compile": typeboxCompileShim,
 		"typebox/value": typeboxValueShim,
@@ -428,20 +395,20 @@ function getBundleVirtualMap(): Record<string, string> {
 		"@mariozechner/pi-coding-agent": codingAgentShim,
 	};
 
-	return _bundleVirtualMap;
-}
-
-function createBundleVirtualModules(): Record<string, unknown> {
 	const modules: Record<string, unknown> = {};
-	for (const [specifier, shimPath] of Object.entries(getBundleVirtualMap())) {
+	for (const [specifier, shimPath] of Object.entries(entries)) {
 		Object.defineProperty(modules, specifier, {
 			enumerable: true,
 			configurable: true,
 			get() {
-				return require(shimPath);
+				// Both Node and Jiti must finish loading this shim before either links its exports.
+				const loaded = require(shimPath);
+				Object.defineProperty(modules, specifier, { value: loaded, enumerable: true, configurable: true });
+				return loaded;
 			},
 		});
 	}
+	bundleVirtualModules = modules;
 	return modules;
 }
 
@@ -1065,16 +1032,12 @@ async function getJitiLoader(): Promise<ReturnType<typeof createJiti>> {
 
 	const promise = (async () => {
 		const createJitiImpl = await getCreateJiti();
-		// Bundled Node keeps its lazy bundle-virtual hooks intact and exposes lazy
-		// virtual getters to jiti. Compiled Bun/SEA binaries use embedded modules.
+		// Bundled Node shares lazy shim getters with Jiti. Compiled Bun/SEA binaries use embedded modules.
 		// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
 		// Node builds use dist aliases and do not need the bundled virtual modules.
 		let resolutionOptions: Record<string, unknown>;
-		if (isBundledNode) {
-			ensureNodeExtensionHooks({ kind: "bundle-virtual", entries: getBundleVirtualMap() });
-			resolutionOptions = { virtualModules: createBundleVirtualModules(), tryNative: false };
-		} else if (usesEmbeddedModules) {
-			const virtualModules = await getVirtualModules();
+		if (usesEmbeddedModules) {
+			const virtualModules = isBundledNode ? getBundleVirtualModules() : await getVirtualModules();
 			ensureNodeExtensionHooks({ kind: "virtual", modules: virtualModules });
 			resolutionOptions = { virtualModules, tryNative: false };
 		} else if (isTypeScriptSourceRuntime) {
@@ -1129,7 +1092,7 @@ async function loadExtensionModule(
 	const importFactory = async (): Promise<ExtensionFactory | undefined> => {
 		if (canAttemptNativeExtensionImport(canonicalPath)) {
 			if (isBundledNode) {
-				ensureNodeExtensionHooks({ kind: "bundle-virtual", entries: getBundleVirtualMap() });
+				ensureNodeExtensionHooks({ kind: "virtual", modules: getBundleVirtualModules() });
 			} else {
 				ensureNodeExtensionHooks({ kind: "alias", aliases: getAliases() });
 			}
