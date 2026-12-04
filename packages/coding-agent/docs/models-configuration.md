@@ -245,8 +245,8 @@ Also applies to `google-interactions` and `google-vertex`.
 |---|---|---|---|
 | `supportsStrictMode` | boolean |  | Whether the model enforces strict tools through Gemini's VALIDATED function-calling mode. Default: true for model IDs containing gemini-3 or a later version, such as gemini-3-pro or vendor-gemini-4-argon, false otherwise. Set true for Gemini 3+ models served under IDs without the version. |
 | `supportsTemperature` | boolean |  | Whether the model accepts the temperature request field. Gemini 4 and Gemini 3.6+ deprecate custom sampling parameters. Default: false for Gemini 4 and Gemini 3.6+ model IDs, true otherwise. |
-| `supportsMidConvoSystemMessages` | boolean |  | Whether mid-conversation system updates stay inline instead of changing the top-level system instruction. Uses `system_input` on Interactions and inline contents updates on GenerateContent and Vertex. Default: true for Gemini 4 and later model IDs except `google-ai-plan`, false otherwise. |
-| `supportsMidConvoToolChanges` | boolean |  | Whether `google-interactions` sends mid-conversation tool additions, removals, and redefinitions using `system_input`. Default: true for Gemini 4 and later on `google-interactions` except `google-ai-plan`, false otherwise. |
+| `supportsMidConvoSystemMessages` | boolean |  | Whether mid-conversation system updates stay inline instead of changing the top-level system instruction. Uses system_input on google-interactions and inline contents updates on Google Generative AI and Vertex. Default: true for Gemini 4 and later model IDs except google-ai-plan, false otherwise. |
+| `supportsMidConvoToolChanges` | boolean |  | Whether google-interactions sends mid-conversation tool additions, removals, and redefinitions using system_input added_tools and removed_tools. Default: true for Gemini 4 and later on google-interactions except google-ai-plan, false otherwise. |
 
 ### `typesafe-system-one`
 
