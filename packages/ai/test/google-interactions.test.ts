@@ -1,7 +1,7 @@
 import type { Interactions } from "@google/genai";
 import { afterEach, describe, expect, it } from "vitest";
 import { fetchDeferred, type GoogleInteractionsOptions, stream, streamSimple } from "../src/api/google-interactions.ts";
-import type { InteractionStep } from "../src/api/google-interactions-steps.ts";
+import { type InteractionStep, resolveGoogleInteractionsThreadAnchor } from "../src/api/google-interactions-steps.ts";
 import { getEffectiveCacheRetention } from "../src/cache-warming.ts";
 import { getModel } from "../src/compat.ts";
 import { createModels, getMidConvoToolSupport } from "../src/models.ts";
@@ -15,6 +15,7 @@ import type {
 	SystemMessage,
 	Tool,
 	ToolResultMessage,
+	TranscriptContext,
 	UserMessage,
 } from "../src/types.ts";
 import { isRecoverableLength } from "../src/utils/overflow.ts";
@@ -1145,6 +1146,408 @@ describe("Google Interactions stored history", () => {
 		expect(bodies[1].previous_interaction_id).toBeUndefined();
 		expect(bodies[2].previous_interaction_id).toBe("real");
 		expect(getEffectiveCacheRetention(model, { cacheRetention: "long" })).toBe("short");
+	});
+});
+
+describe("Google Interactions onPayload chaining and fallback", () => {
+	const watchVideoTool: Tool = {
+		name: "watch_video",
+		description: "Watch a video",
+		parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+	};
+	const watchVideoResult = (id = "call-1"): ToolResultMessage => ({
+		role: "toolResult",
+		toolCallId: id,
+		toolName: "watch_video",
+		isError: false,
+		timestamp: 2,
+		content: [{ type: "text", text: "Video summary" }],
+	});
+	const attachVideo = (payload: unknown): CreateBody => {
+		const req = payload as CreateBody;
+		if (!Array.isArray(req.input)) return req;
+		let changed = false;
+		const nextInput = req.input.map((step) => {
+			if (step.type !== "function_result" || step.name !== "watch_video" || !Array.isArray(step.result)) {
+				return step;
+			}
+			changed = true;
+			return {
+				...step,
+				result: [...step.result, { type: "video", mime_type: "video/mp4", data: "dmlkZW8=" }],
+			};
+		});
+		return changed ? ({ ...req, input: nextInput as InteractionStep[] } as CreateBody) : req;
+	};
+
+	it("chains previous_interaction_id through onPayload delta augmentation and re-attaches on 404/400 full fallback", async () => {
+		const { fetch, bodies } = stub(
+			toolAnswer("turn-1", "watch_video", { path: "clip.mp4" }),
+			answer("turn-2", "I see the clip."),
+			answer("turn-3", "A bird appeared at 0:05."),
+			rejection(400, "Previous Interaction ID not found"),
+			answer("turn-4-replayed", "Recovered with full video."),
+		);
+		const observedPayloads: Array<{ previousId?: string; stepTypes: string[] }> = [];
+		const onPayload = (payload: unknown) => {
+			const req = payload as CreateBody;
+			observedPayloads.push({
+				previousId: req.previous_interaction_id,
+				stepTypes: (req.input ?? []).map((step) => step.type),
+			});
+			return attachVideo(payload);
+		};
+
+		const turn1 = await send(fetch, [initial], { onPayload }, [watchVideoTool]).result();
+		expect(turn1.stopReason).toBe("toolUse");
+
+		// Turn 2: onPayload sees ONLY Turn 2's function_result + previous_interaction_id, attaches video, and chains.
+		const turn2History = [initial, turn1, watchVideoResult()];
+		const turn2 = await send(fetch, turn2History, { onPayload }, [watchVideoTool]).result();
+		expect(turn2.responseId).toBe("turn-2");
+		expect(bodies[1].previous_interaction_id).toBe("turn-1");
+		expect(bodies[1].input).toEqual([
+			{
+				type: "function_result",
+				call_id: "call-1",
+				name: "watch_video",
+				result: [
+					{ type: "text", text: "Video summary" },
+					{ type: "video", mime_type: "video/mp4", data: "dmlkZW8=" },
+				],
+			},
+		]);
+
+		// Turn 3: canonical prefixHash matches, so onPayload receives ONLY Turn 3's user_input (0 video bytes!).
+		const turn3History = [...turn2History, turn2, next];
+		const turn3 = await send(fetch, turn3History, { onPayload }, [watchVideoTool]).result();
+		expect(turn3.responseId).toBe("turn-3");
+		expect(bodies[2].previous_interaction_id).toBe("turn-2");
+		expect(bodies[2].input).toEqual([{ type: "user_input", content: [{ type: "text", text: "follow-up" }] }]);
+
+		// Turn 4: server rejects turn-3 ID; open() calls prepareFullContext, rebuilds full steps, and calls onPayload with full steps.
+		let fullRefitCalls = 0;
+		const turn4History = [...turn3History, turn3, prompt("What happened next?")];
+		const turn4 = await send(
+			fetch,
+			turn4History,
+			{
+				onPayload,
+				prepareFullContext: async () => {
+					fullRefitCalls++;
+					return normalizeContext({
+						systemPrompt: "initial system instruction",
+						tools: [watchVideoTool],
+						messages: turn4History,
+					});
+				},
+			},
+			[watchVideoTool],
+		).result();
+		expect(turn4.responseId).toBe("turn-4-replayed");
+		expect(fullRefitCalls).toBe(1);
+		expect(bodies[3].previous_interaction_id).toBe("turn-3");
+		expect(bodies[4].previous_interaction_id).toBeUndefined();
+		expect(bodies[4].input?.map((step) => step.type)).toEqual([
+			"user_input",
+			"function_call",
+			"function_result",
+			"model_output",
+			"user_input",
+			"model_output",
+			"user_input",
+		]);
+		expect(bodies[4].input?.[2]).toMatchObject({
+			type: "function_result",
+			name: "watch_video",
+			result: [
+				{ type: "text", text: "Video summary" },
+				{ type: "video", mime_type: "video/mp4", data: "dmlkZW8=" },
+			],
+		});
+		expect(observedPayloads).toEqual([
+			{ previousId: undefined, stepTypes: ["user_input"] },
+			{ previousId: "turn-1", stepTypes: ["function_result"] },
+			{ previousId: "turn-2", stepTypes: ["user_input"] },
+			{ previousId: "turn-3", stepTypes: ["user_input"] },
+			{
+				previousId: undefined,
+				stepTypes: [
+					"user_input",
+					"function_call",
+					"function_result",
+					"model_output",
+					"user_input",
+					"model_output",
+					"user_input",
+				],
+			},
+		]);
+	});
+
+	it("keeps canonical prefixHash intact when onPayload mutates delta steps in place and returns undefined", async () => {
+		const { fetch, bodies } = stub(
+			toolAnswer("turn-1", "watch_video", { path: "clip.mp4" }),
+			answer("turn-2", "Saw it."),
+			answer("turn-3", "Follow-up ok."),
+		);
+		const inPlaceHook = (payload: unknown): undefined => {
+			const req = payload as { input?: Array<{ type: string; name?: string; result?: unknown[] }> };
+			for (const step of req.input ?? []) {
+				if (step.type === "function_result" && step.name === "watch_video" && Array.isArray(step.result)) {
+					step.result.push({ type: "video", mime_type: "video/mp4", data: "bXV0YXRlZA==" });
+				}
+			}
+			return undefined;
+		};
+
+		const turn1 = await send(fetch, [initial], { onPayload: inPlaceHook }, [watchVideoTool]).result();
+		const turn2History = [initial, turn1, watchVideoResult()];
+		const turn2 = await send(fetch, turn2History, { onPayload: inPlaceHook }, [watchVideoTool]).result();
+		const turn3 = await send(fetch, [...turn2History, turn2, next], { onPayload: inPlaceHook }, [
+			watchVideoTool,
+		]).result();
+
+		expect(turn3.responseId).toBe("turn-3");
+		expect(bodies[1].previous_interaction_id).toBe("turn-1");
+		expect(bodies[1].input?.[0]).toMatchObject({
+			type: "function_result",
+			result: [
+				{ type: "text", text: "Video summary" },
+				{ type: "video", mime_type: "video/mp4", data: "bXV0YXRlZA==" },
+			],
+		});
+		expect(bodies[2].previous_interaction_id).toBe("turn-2");
+		expect(bodies[2].input).toEqual([{ type: "user_input", content: [{ type: "text", text: "follow-up" }] }]);
+	});
+
+	it.each([
+		{
+			name: "sets store: false",
+			mutate: (req: CreateBody) => ({ ...req, store: false }),
+			assertBody: (body: CreateBody) => expect(body.store).toBe(false),
+		},
+		{
+			name: "deletes previous_interaction_id",
+			mutate: (req: CreateBody) => {
+				const copy = { ...req };
+				delete copy.previous_interaction_id;
+				return copy;
+			},
+			assertBody: (body: CreateBody) => expect(body.store).toBe(true),
+		},
+		{
+			name: "alters previous_interaction_id",
+			mutate: (req: CreateBody) => ({ ...req, previous_interaction_id: "other-id" }),
+			assertBody: (body: CreateBody) => expect(body.previous_interaction_id).toBeUndefined(),
+		},
+		{
+			name: "changes model",
+			mutate: (req: CreateBody) => ({ ...req, model: "gemini-4-carbon" }),
+			assertBody: (body: CreateBody) => expect(body.model).toBe("gemini-4-carbon"),
+		},
+		{
+			name: "changes system_instruction",
+			mutate: (req: CreateBody) => ({ ...req, system_instruction: "Overridden instruction" }),
+			assertBody: (body: CreateBody) => expect(body.system_instruction).toBe("Overridden instruction"),
+		},
+		{
+			name: "changes tools",
+			mutate: (req: CreateBody) => ({
+				...req,
+				tools: [{ type: "function" as const, name: "other", description: "Other", parameters: { type: "object" } }],
+			}),
+			assertBody: (body: CreateBody) => expect(body.tools?.[0]?.name).toBe("other"),
+		},
+	])("falls back cleanly to an unchained full request when onPayload $name", async ({ mutate, assertBody }) => {
+		const { fetch, bodies } = stub(answer("turn-1"), answer("turn-2-full"));
+		const turn1 = await send(fetch, [initial]).result();
+		let refitCalls = 0;
+		const refittedContext = normalizeContext({
+			systemPrompt: "initial system instruction",
+			tools: [tool],
+			messages: [prompt("refitted initial"), turn1, next],
+		}) as TranscriptContext;
+
+		const seenInputs: number[] = [];
+		const turn2 = await send(fetch, [initial, turn1, next], {
+			prepareFullContext: async () => {
+				refitCalls++;
+				return refittedContext;
+			},
+			onPayload: (payload) => {
+				const req = payload as CreateBody;
+				seenInputs.push(req.input?.length ?? 0);
+				return mutate(req);
+			},
+		}).result();
+
+		expect(turn2.responseId).toBe("turn-2-full");
+		expect(refitCalls).toBe(1);
+		expect(seenInputs).toEqual([1, 3]);
+		expect(bodies).toHaveLength(2);
+		expect(bodies[1].previous_interaction_id).toBeUndefined();
+		expect(bodies[1].input?.[0]).toEqual({
+			type: "user_input",
+			content: [{ type: "text", text: "refitted initial" }],
+		});
+		expect(bodies[1].input).toHaveLength(3);
+		assertBody(bodies[1]);
+	});
+
+	it("preserves chaining when onPayload adjusts service_tier and generation_config without altering identity or model/system/tools", async () => {
+		const { fetch, bodies } = stub(answer("turn-1"), answer("turn-2"));
+		const turn1 = await send(fetch, [initial]).result();
+		let refitCalls = 0;
+		const turn2 = await send(fetch, [initial, turn1, next], {
+			prepareFullContext: async () => {
+				refitCalls++;
+				return normalizeContext({ messages: [initial, turn1, next] });
+			},
+			onPayload: (payload) => {
+				const req = payload as CreateBody;
+				return {
+					...req,
+					service_tier: "priority",
+					generation_config: { ...req.generation_config, max_output_tokens: 12_345 },
+				};
+			},
+		}).result();
+
+		expect(turn2.responseId).toBe("turn-2");
+		expect(refitCalls).toBe(0);
+		expect(bodies[1]).toMatchObject({
+			previous_interaction_id: "turn-1",
+			service_tier: "priority",
+			generation_config: { max_output_tokens: 12_345 },
+			input: [{ type: "user_input", content: [{ type: "text", text: "follow-up" }] }],
+		});
+	});
+
+	it("runs prepareFullContext before onPayload when delta is already unavailable and on strict-tool rejection", async () => {
+		const { fetch, bodies } = stub(
+			answer("turn-1"),
+			answer("turn-2-sys-changed"),
+			answer("turn-3-strict"),
+			rejection(400, "VALIDATED constraint has too many states"),
+			answer("turn-4-relaxed"),
+		);
+		const turn1 = await send(fetch, [initial], undefined, [tool]).result();
+
+		// System prompt changed -> delta is undefined -> prepareFullContext runs BEFORE onPayload sees the full payload.
+		let sysRefitCalls = 0;
+		let seenFirstPromptText: string | undefined;
+		const turn2 = await stream(
+			model,
+			normalizeContext({ systemPrompt: "changed system prompt", tools: [tool], messages: [initial, turn1, next] }),
+			{
+				apiKey: "offline-key",
+				fetch,
+				sessionId: "session",
+				maxRetries: 0,
+				prepareFullContext: async () => {
+					sysRefitCalls++;
+					return normalizeContext({
+						systemPrompt: "changed system prompt",
+						tools: [tool],
+						messages: [prompt("refitted for changed prompt"), turn1, next],
+					});
+				},
+				onPayload: (payload) => {
+					const req = payload as CreateBody;
+					const firstStep = req.input?.[0];
+					if (firstStep?.type === "user_input") {
+						seenFirstPromptText = firstStep.content?.[0]?.type === "text" ? firstStep.content[0].text : undefined;
+					}
+					return undefined;
+				},
+			},
+		).result();
+		expect(turn2.responseId).toBe("turn-2-sys-changed");
+		expect(sysRefitCalls).toBe(1);
+		expect(seenFirstPromptText).toBe("refitted for changed prompt");
+		expect(bodies[1].previous_interaction_id).toBeUndefined();
+
+		// Strict tool rejection while chained: calls prepareFullContext and re-invokes onPayload on the relaxed full request.
+		const strictFirst = await send(fetch, [initial], undefined, []).result();
+		let strictRefitCalls = 0;
+		const strictHookCalls: Array<{ previousId?: string; toolChoice?: string; steps: number }> = [];
+		const strictHistory = [initial, strictFirst, toolUpdate({ toolsAdded: [strict] }), next];
+		const strictTurn = await send(
+			fetch,
+			strictHistory,
+			{
+				prepareFullContext: async () => {
+					strictRefitCalls++;
+					return normalizeContext({
+						systemPrompt: "initial system instruction",
+						tools: [],
+						messages: [
+							prompt("refitted strict history"),
+							strictFirst,
+							toolUpdate({ toolsAdded: [strict] }),
+							next,
+						],
+					});
+				},
+				onPayload: (payload) => {
+					const req = payload as CreateBody;
+					strictHookCalls.push({
+						previousId: req.previous_interaction_id,
+						toolChoice: req.generation_config?.tool_choice as string | undefined,
+						steps: req.input?.length ?? 0,
+					});
+					return undefined;
+				},
+			},
+			[],
+		).result();
+		expect(strictTurn.responseId).toBe("turn-4-relaxed");
+		expect(strictRefitCalls).toBe(1);
+		expect(strictHookCalls).toEqual([
+			{ previousId: "turn-3-strict", toolChoice: "validated", steps: 2 },
+			{ previousId: undefined, toolChoice: "auto", steps: 4 },
+		]);
+		expect(bodies[4].input?.[0]).toEqual({
+			type: "user_input",
+			content: [{ type: "text", text: "refitted strict history" }],
+		});
+	});
+
+	it("resolves live thread anchors identically to step projection across aborted, incomplete, edited, and cross-model turns", async () => {
+		const { fetch } = stub(answer("turn-1"));
+		const turn1 = await send(fetch, [initial]).result();
+		const baseMessages = normalizeContext({
+			systemPrompt: "initial system instruction",
+			tools: [tool],
+			messages: [initial, turn1, next],
+		}).messages;
+
+		expect(resolveGoogleInteractionsThreadAnchor(model, baseMessages)).toEqual({
+			messageIndex: 2,
+			anchor: {
+				id: "turn-1",
+				prefixCount: turn1.googleInteractionsReplay!.thread!.prefixCount,
+				prefixHash: turn1.googleInteractionsReplay!.thread!.prefixHash,
+			},
+		});
+
+		// Trailing aborted/error assistant messages are skipped just like transformMessages().
+		const aborted: AssistantMessage = { ...turn1, stopReason: "aborted", responseId: "aborted-id" };
+		expect(
+			resolveGoogleInteractionsThreadAnchor(model, [...baseMessages.slice(0, 3), aborted, next])?.anchor.id,
+		).toBe("turn-1");
+
+		// Incomplete, edited, cross-model, or google-ai-plan messages yield undefined.
+		const incomplete: AssistantMessage = { ...turn1, stopReason: "length", rawStopReason: "incomplete" };
+		expect(resolveGoogleInteractionsThreadAnchor(model, [initial, incomplete, next])).toBeUndefined();
+		const edited: AssistantMessage = { ...turn1, content: [{ type: "text", text: "edited" }] };
+		expect(resolveGoogleInteractionsThreadAnchor(model, [initial, edited, next])).toBeUndefined();
+		const otherModel: AssistantMessage = { ...turn1, model: "gemini-4-carbon" };
+		expect(resolveGoogleInteractionsThreadAnchor(model, [initial, otherModel, next])).toBeUndefined();
+		expect(
+			resolveGoogleInteractionsThreadAnchor({ ...model, provider: "google-ai-plan" }, baseMessages),
+		).toBeUndefined();
 	});
 });
 

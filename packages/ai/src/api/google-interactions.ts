@@ -93,114 +93,201 @@ function streamInteractions(
 		}
 
 		const request = createInteractionClient(model, options);
-		const strict = prepareTranscript(model, context, options);
-		const { instruction, threadAnchor } = strict;
-		let steps = strict.steps;
+		let activeContext = context;
+		let fullContextResolved = false;
 		const initialPayloadMaxOutput = options?.maxTokens ?? model.maxTokens;
-		const original: Request = {
-			model: model.id,
-			input: steps,
-			system_instruction: instruction,
-			tools: strict.tools,
-			generation_config: {
-				max_output_tokens: initialPayloadMaxOutput,
-				...(supportsGoogleTemperature(model) ? { temperature: options?.temperature } : {}),
-				thinking_level: options?.thinkingLevel,
-				thinking_summaries: options?.thinkingSummaries,
-				tool_choice: strict.choice,
-				...(needsGoogleNeonStopSequence(model) ? { stop_sequences: ["\nuser\n"] } : {}),
-			},
-			service_tier: options?.serviceTier ?? "standard",
-			store: options?.store,
-			background: options?.background ?? false,
-			stream: !options?.background,
+		const buildCanonicalState = (sourceContext: TranscriptContext, relaxed = false) => {
+			const strict = prepareTranscript(model, sourceContext, options, relaxed);
+			const steps = strict.steps;
+			const original: Request = {
+				model: model.id,
+				input: steps,
+				system_instruction: strict.instruction,
+				tools: strict.tools,
+				generation_config: {
+					max_output_tokens: initialPayloadMaxOutput,
+					...(supportsGoogleTemperature(model) ? { temperature: options?.temperature } : {}),
+					thinking_level: options?.thinkingLevel,
+					thinking_summaries: options?.thinkingSummaries,
+					tool_choice: strict.choice,
+					...(needsGoogleNeonStopSequence(model) ? { stop_sequences: ["\nuser\n"] } : {}),
+				},
+				service_tier: options?.serviceTier ?? "standard",
+				store: options?.store,
+				background: options?.background ?? false,
+				stream: !options?.background,
+			};
+			return { strict, steps, original };
 		};
-		const replacement = await options?.onPayload?.(original, model);
-		const payload = { ...((replacement ?? original) as Request) };
-		// Pi owns history and hop selection, even when a payload hook changes request settings.
-		delete payload.previous_interaction_id;
-		delete payload.continuation_token;
-		if (options?.cacheWarm) {
-			payload.store = false;
-			payload.background = false;
-			payload.generation_config = { ...payload.generation_config, max_output_tokens: 1 };
-			if (payload.service_tier === "priority") payload.service_tier = "standard";
-		}
-		if (payload.background && payload.store === false) {
-			throw new Error(
-				"Google Interactions background execution requires store: true; remove store: false or disable background execution.",
-			);
-		}
-		payload.store ??= true;
-		const payloadMaxOutput = payload.generation_config?.max_output_tokens;
-		const hookChangedMaxOutput = payloadMaxOutput !== initialPayloadMaxOutput;
-		let currentMaxOutput =
-			typeof payloadMaxOutput === "number" && Number.isFinite(payloadMaxOutput) && payloadMaxOutput > 0
-				? payloadMaxOutput
-				: undefined;
-		const explicitMaxOutput = hookChangedMaxOutput ? currentMaxOutput : callerExplicitMaxOutput;
 
-		// If an extension rewrote the input in a different format we cannot prove it is the
-		// projected conversation; issue the payload without using or replacing a stored prefix.
-		const usesProjectedInput = payload.input === steps || JSON.stringify(payload.input) === JSON.stringify(steps);
+		let state = buildCanonicalState(activeContext);
+		const ensureFullContext = async (relaxed = false): Promise<void> => {
+			let rebuilt = false;
+			if (!fullContextResolved && options?.prepareFullContext) {
+				fullContextResolved = true;
+				const fullContext = await options.prepareFullContext();
+				if (fullContext !== activeContext) {
+					activeContext = fullContext;
+					rebuilt = true;
+				}
+			}
+			if (rebuilt || relaxed) {
+				state = buildCanonicalState(activeContext, relaxed);
+			}
+		};
+
+		const effectiveStore = options?.cacheWarm ? false : (options?.store ?? true);
 		const canTrack =
-			payload.store &&
-			!options?.disableContinuation &&
-			!options?.cacheWarm &&
-			options?.sessionId !== undefined &&
-			usesProjectedInput;
+			effectiveStore && !options?.disableContinuation && !options?.cacheWarm && options?.sessionId !== undefined;
 		const sessionId = canTrack ? options?.sessionId : undefined;
 		const owner = sessionId !== undefined ? await request.threadOwner() : undefined;
 		const key = owner === undefined ? undefined : JSON.stringify([sessionId, owner]);
 		const entry = key === undefined ? undefined : threadState.get(key);
-		let delta =
-			entry?.kind === "anchor" && owner !== undefined ? await getDelta(entry, payload, steps, owner) : undefined;
-		let previousId = delta && entry?.kind === "anchor" ? entry.id : undefined;
-		if (
-			!previousId &&
-			owner !== undefined &&
-			threadAnchor &&
-			!(entry?.kind === "rejected" && entry.id === threadAnchor.id)
-		) {
-			delta = await getDelta(threadAnchor, payload, steps, owner);
-			if (delta) previousId = threadAnchor.id;
+		let delta: InteractionStep[] | undefined;
+		let previousId: string | undefined;
+		if (canTrack && owner !== undefined) {
+			if (entry?.kind === "anchor") {
+				delta = await getDelta(entry, state.original, state.steps, owner);
+				if (delta) previousId = entry.id;
+			}
+			if (
+				!previousId &&
+				state.strict.threadAnchor &&
+				!(entry?.kind === "rejected" && entry.id === state.strict.threadAnchor.id)
+			) {
+				delta = await getDelta(state.strict.threadAnchor, state.original, state.steps, owner);
+				if (delta) previousId = state.strict.threadAnchor.id;
+			}
 		}
-		let preferred =
-			!options?.cacheWarm &&
-			strict.hasPreferred &&
-			usesProjectedInput &&
-			payload.tools === strict.tools &&
-			payload.generation_config?.tool_choice === "validated";
+
+		if (!previousId) {
+			await ensureFullContext(false);
+		}
+
+		interface WireRequest {
+			payload: Request;
+			chained: boolean;
+			usesProjectedInput: boolean;
+			preferred: boolean;
+		}
+
+		const buildWireRequest = async (useDelta: boolean): Promise<WireRequest> => {
+			const hasPayloadHook = options?.onPayload !== undefined;
+			const candidate: Request = {
+				...state.original,
+				...(useDelta
+					? {
+							input: hasPayloadHook ? cloneJsonContainers(delta!) : delta,
+							previous_interaction_id: previousId,
+						}
+					: hasPayloadHook && state.original.input
+						? { input: cloneJsonContainers(state.original.input) }
+						: {}),
+				...(hasPayloadHook && state.original.tools ? { tools: cloneJsonContainers(state.original.tools) } : {}),
+				...(state.original.generation_config
+					? {
+							generation_config: {
+								...state.original.generation_config,
+								...(state.original.generation_config.stop_sequences
+									? { stop_sequences: [...state.original.generation_config.stop_sequences] }
+									: {}),
+							},
+						}
+					: {}),
+			};
+			const replacement = await options?.onPayload?.(candidate, model);
+			const payload = { ...((replacement ?? candidate) as Request) };
+			if (options?.cacheWarm) {
+				payload.store = false;
+				payload.background = false;
+				payload.generation_config = { ...payload.generation_config, max_output_tokens: 1 };
+				if (payload.service_tier === "priority") payload.service_tier = "standard";
+			}
+			if (payload.background && payload.store === false) {
+				throw new Error(
+					"Google Interactions background execution requires store: true; remove store: false or disable background execution.",
+				);
+			}
+			payload.store ??= true;
+
+			if (useDelta) {
+				const preservesChaining =
+					payload.store &&
+					payload.previous_interaction_id === previousId &&
+					payload.model === state.original.model &&
+					payload.system_instruction === state.original.system_instruction &&
+					valuesEqual(payload.tools, state.original.tools);
+				if (!preservesChaining) {
+					return { payload, chained: false, usesProjectedInput: false, preferred: false };
+				}
+				return {
+					payload,
+					chained: true,
+					usesProjectedInput: true,
+					preferred:
+						!options?.cacheWarm &&
+						state.strict.hasPreferred &&
+						valuesEqual(payload.tools, state.original.tools) &&
+						payload.generation_config?.tool_choice === "validated",
+				};
+			}
+
+			// Pi owns history and hop selection, even when a payload hook changes request settings.
+			delete payload.previous_interaction_id;
+			delete payload.continuation_token;
+			// If an extension rewrote the input in a different format we cannot prove it is the
+			// projected conversation; issue the payload without using or replacing a stored prefix.
+			const usesProjectedInput = hasPayloadHook
+				? valuesEqual(payload.input, state.steps)
+				: payload.input === state.steps;
+			return {
+				payload,
+				chained: false,
+				usesProjectedInput,
+				preferred:
+					!options?.cacheWarm &&
+					state.strict.hasPreferred &&
+					usesProjectedInput &&
+					valuesEqual(payload.tools, state.original.tools) &&
+					payload.generation_config?.tool_choice === "validated",
+			};
+		};
+
+		let wire = await buildWireRequest(Boolean(previousId && delta));
+		if (previousId && delta && !wire.chained) {
+			previousId = undefined;
+			delta = undefined;
+			await ensureFullContext(false);
+			wire = await buildWireRequest(false);
+		}
 
 		async function open<T>(send: (params: Request) => Promise<T>): Promise<T> {
 			for (;;) {
 				try {
-					return await send(
-						previousId ? { ...payload, input: delta, previous_interaction_id: previousId } : payload,
-					);
+					return await send(wire.payload);
 				} catch (error) {
 					if (previousId && isRejectedPreviousId(error)) {
 						if (key !== undefined && sessionId !== undefined) {
 							setThreadEntry(key, { kind: "rejected", sessionId, id: previousId });
 						}
 						previousId = undefined;
+						delta = undefined;
+						await ensureFullContext(false);
+						wire = await buildWireRequest(false);
 						continue;
 					}
-					if (!preferred || !isGoogleStrictToolRejectionError(error)) throw error;
-					preferred = false;
+					if (!wire.preferred || !isGoogleStrictToolRejectionError(error)) throw error;
 					strictToolSessions.markExceeded(options?.sessionId);
 					// Relaxed declarations can change both the entire input and the top-level tools.
 					previousId = undefined;
-					const fallback = prepareTranscript(model, context, options, true);
-					steps = fallback.steps;
-					payload.input = steps;
-					payload.tools = fallback.tools;
-					payload.generation_config = { ...payload.generation_config, tool_choice: fallback.choice };
+					delta = undefined;
+					await ensureFullContext(true);
+					wire = await buildWireRequest(false);
 				}
 			}
 		}
 
-		if (payload.background) {
+		if (wire.payload.background) {
 			const interaction = await open((params) =>
 				request.send((client, opts) => client.interactions.create({ ...sdkRequest(params), stream: false }, opts)),
 			);
@@ -230,6 +317,14 @@ function streamInteractions(
 				client.interactions.create({ ...sdkRequest(params), stream: true, automatic_continuation: false }, opts),
 			);
 		let source = await open(sendHop);
+		const finalPayload = wire.payload;
+		const payloadMaxOutput = finalPayload.generation_config?.max_output_tokens;
+		const hookChangedMaxOutput = payloadMaxOutput !== initialPayloadMaxOutput;
+		let currentMaxOutput =
+			typeof payloadMaxOutput === "number" && Number.isFinite(payloadMaxOutput) && payloadMaxOutput > 0
+				? payloadMaxOutput
+				: undefined;
+		const explicitMaxOutput = hookChangedMaxOutput ? currentMaxOutput : callerExplicitMaxOutput;
 		const nativeSteps: GoogleInteractionsReplay["steps"] = [];
 		const seenTokens = new Set<string>();
 		let hopBaseUsage: Usage | undefined;
@@ -245,15 +340,17 @@ function streamInteractions(
 			output.stopReason = finalReason;
 			output.responseId = finalId;
 			let thread: GoogleInteractionsThreadAnchor | undefined;
-			if (
+			const canPersistAnchor =
+				finalPayload.store &&
+				!options?.disableContinuation &&
+				!options?.cacheWarm &&
+				wire.usesProjectedInput &&
 				key !== undefined &&
 				sessionId !== undefined &&
-				owner !== undefined &&
-				finalId &&
-				(finalStatus === "completed" || finalStatus === "requires_action")
-			) {
-				const prefix = steps.concat(nativeSteps);
-				const prefixHash = await hashPrefix(payload, prefix, owner);
+				owner !== undefined;
+			if (canPersistAnchor && finalId && (finalStatus === "completed" || finalStatus === "requires_action")) {
+				const prefix = state.steps.concat(nativeSteps);
+				const prefixHash = await hashPrefix(wire.chained ? state.original : finalPayload, prefix, owner);
 				setThreadEntry(key, { kind: "anchor", sessionId, id: finalId, prefixCount: prefix.length, prefixHash });
 				thread = { prefixCount: prefix.length, prefixHash };
 			}
@@ -305,7 +402,7 @@ function streamInteractions(
 			if (
 				!token ||
 				seenTokens.has(token) ||
-				(payload.store && !id) ||
+				(finalPayload.store && !id) ||
 				hop >= MAX_FOREGROUND_HOPS ||
 				options?.disableContinuation ||
 				options?.cacheWarm
@@ -337,7 +434,7 @@ function streamInteractions(
 			seenTokens.add(token);
 			if (usage) hopBaseUsage = output.usage;
 			if (nextMaxOutput !== undefined) currentMaxOutput = nextMaxOutput;
-			const { input, ...settings } = payload;
+			const { input, ...settings } = finalPayload;
 			const generationConfig =
 				currentMaxOutput !== undefined && currentMaxOutput !== settings.generation_config?.max_output_tokens
 					? { ...settings.generation_config, max_output_tokens: currentMaxOutput }
@@ -347,7 +444,7 @@ function streamInteractions(
 					? settings
 					: { ...settings, generation_config: generationConfig };
 			const nextParams: Request =
-				payload.store && id
+				finalPayload.store && id
 					? { ...nextSettings, continuation_token: token, previous_interaction_id: id }
 					: { ...nextSettings, input, continuation_token: token };
 			if (isIncompleteRecovery) {
@@ -966,4 +1063,46 @@ function isRejectedPreviousId(error: unknown): boolean {
 	if (norm.status === 404) return true;
 	if (norm.status !== 400) return false;
 	return REJECTED_PREVIOUS_INTERACTION_400_PATTERN.test(`${norm.message}\n${norm.body ?? ""}`);
+}
+
+function cloneJsonContainers<T>(value: T): T {
+	if (Array.isArray(value)) {
+		return value.map((item) => cloneJsonContainers(item)) as unknown as T;
+	}
+	if (value !== null && typeof value === "object") {
+		const copy: Record<string, unknown> = {};
+		for (const [key, entry] of Object.entries(value)) {
+			copy[key] = cloneJsonContainers(entry);
+		}
+		return copy as T;
+	}
+	return value;
+}
+
+function valuesEqual(left: unknown, right: unknown): boolean {
+	if (Object.is(left, right)) return true;
+	if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
+		return false;
+	}
+	if (Array.isArray(left) || Array.isArray(right)) {
+		if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+		for (let i = 0; i < left.length; i++) {
+			if (!valuesEqual(left[i], right[i])) return false;
+		}
+		return true;
+	}
+	const leftRecord = left as Record<string, unknown>;
+	const rightRecord = right as Record<string, unknown>;
+	let definedLeftCount = 0;
+	for (const key of Object.keys(leftRecord)) {
+		const value = leftRecord[key];
+		if (value === undefined) continue;
+		definedLeftCount++;
+		if (!Object.hasOwn(rightRecord, key) || !valuesEqual(value, rightRecord[key])) return false;
+	}
+	let definedRightCount = 0;
+	for (const key of Object.keys(rightRecord)) {
+		if (rightRecord[key] !== undefined) definedRightCount++;
+	}
+	return definedLeftCount === definedRightCount;
 }
