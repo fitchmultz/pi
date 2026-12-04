@@ -39,7 +39,7 @@ import type { PromptTemplate } from "./prompt-templates.ts";
 import { loadPromptTemplates } from "./prompt-templates.ts";
 import { SettingsManager } from "./settings-manager.ts";
 import type { Skill } from "./skills.ts";
-import { loadSkills } from "./skills.ts";
+import { isMcpSkillsPath, loadSkills } from "./skills.ts";
 import {
 	BUILTIN_PATH_PREFIX,
 	createSourceInfo,
@@ -542,7 +542,10 @@ export class DefaultResourceLoader implements ResourceLoader {
 		const themePaths = this.normalizeExtensionPaths(paths.themePaths ?? []);
 
 		for (const entry of skillPaths) {
-			this.extensionSkillSourceInfos.set(entry.path, createSourceInfo(entry.path, entry.metadata));
+			const metadata = isMcpSkillsPath(this.agentDir, entry.path)
+				? { ...entry.metadata, source: "mcp" }
+				: entry.metadata;
+			this.extensionSkillSourceInfos.set(entry.path, createSourceInfo(entry.path, metadata));
 		}
 		for (const entry of promptPaths) {
 			this.extensionPromptSourceInfos.set(entry.path, createSourceInfo(entry.path, entry.metadata));
@@ -1120,6 +1123,16 @@ export class DefaultResourceLoader implements ResourceLoader {
 			join(this.cwd, CONFIG_DIR_NAME, "themes"),
 			join(this.cwd, CONFIG_DIR_NAME, "extensions"),
 		];
+
+		if (isMcpSkillsPath(this.agentDir, normalizedPath)) {
+			return {
+				path: filePath,
+				source: "mcp",
+				scope: "temporary",
+				origin: "top-level",
+				baseDir: join(this.agentDir, "mcp-skills"),
+			};
+		}
 
 		for (const root of agentRoots) {
 			if (this.isUnderPath(normalizedPath, root)) {

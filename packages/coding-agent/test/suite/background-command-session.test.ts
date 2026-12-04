@@ -803,19 +803,18 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(listBackgroundCommands(backgroundCommandDirectory(h.sessionManager))).toEqual([]);
 	});
 	it.each([
-		{ route: "tool", identifiable: true },
-		{ route: "command", identifiable: true },
-		{ route: "tool", identifiable: false },
-		{ route: "command", identifiable: false },
+		{ route: "tool", packageName: "pi-change-working-dir", identifiable: true },
+		{ route: "command", packageName: "pi-change-working-dir", identifiable: true },
+		{ route: "tool", packageName: "@fitchmultz/pi-change-working-dir", identifiable: true },
+		{ route: "command", packageName: "@fitchmultz/pi-change-working-dir", identifiable: true },
+		{ route: "tool", packageName: "unrelated-extension", identifiable: false },
+		{ route: "command", packageName: "unrelated-extension", identifiable: false },
 	])(
-		"checks silent directory-owner provenance via $route (identifiable=$identifiable)",
-		async ({ route, identifiable }) => {
+		"checks silent directory-owner provenance via $route ($packageName, identifiable=$identifiable)",
+		async ({ route, packageName, identifiable }) => {
 			const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-cwd-owner-")));
 			roots.push(root);
-			writeFileSync(
-				join(root, "package.json"),
-				JSON.stringify({ name: identifiable ? "pi-change-working-dir" : "unrelated-extension" }),
-			);
+			writeFileSync(join(root, "package.json"), JSON.stringify({ name: packageName }));
 			const owner: ExtensionFactory = (pi) => {
 				if (route === "tool") {
 					pi.registerTool({

@@ -3,7 +3,7 @@ import ignore from "ignore";
 import { basename, dirname, join, relative, resolve } from "path";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { parseFrontmatter } from "../utils/frontmatter.ts";
-import { isPathWithin, resolvePath } from "../utils/paths.ts";
+import { canonicalizePath, isPathWithin, resolvePath } from "../utils/paths.ts";
 import type { ResourceDiagnostic } from "./diagnostics.ts";
 import { addIgnoreRules, type IgnoreMatcher, toPosixPath } from "./resource-ignore.ts";
 import { createSyntheticSourceInfo, getResourcePathKey, type SourceInfo } from "./source-info.ts";
@@ -406,6 +406,14 @@ export function formatSkillsForPrompt(skills: Skill[], fileReadTool: "read" | "b
 	return lines.join("\n");
 }
 
+export function isMcpSkillsPath(agentDir: string, targetPath: string): boolean {
+	const mcpSkillsDir = join(agentDir, "mcp-skills");
+	return (
+		isPathWithin(mcpSkillsDir, targetPath) ||
+		isPathWithin(canonicalizePath(mcpSkillsDir), canonicalizePath(targetPath))
+	);
+}
+
 export interface LoadSkillsOptions {
 	/** Working directory for project-local skills. */
 	cwd: string;
@@ -472,7 +480,8 @@ export function loadSkills(options: LoadSkillsOptions): LoadSkillsResult {
 	const userSkillsDir = join(resolvedAgentDir, "skills");
 	const projectSkillsDir = resolve(resolvedCwd, CONFIG_DIR_NAME, "skills");
 
-	const getSource = (resolvedPath: string): "user" | "project" | "path" => {
+	const getSource = (resolvedPath: string): "user" | "project" | "mcp" | "path" => {
+		if (isMcpSkillsPath(resolvedAgentDir, resolvedPath)) return "mcp";
 		if (!includeDefaults) {
 			if (isPathWithin(userSkillsDir, resolvedPath)) return "user";
 			if (isPathWithin(projectSkillsDir, resolvedPath)) return "project";

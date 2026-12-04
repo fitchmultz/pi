@@ -228,6 +228,7 @@ const THINKING_BINDING_CONTROLS_BETA = "thinking-binding-controls-2026-08-01";
 const INLINE_TOOLS_BETA = "inline-tools-2026-09-15";
 const MESSAGE_THREADS_BETA = "message-threads-2026-08-12";
 const COMPACTION_BETA = "compact-2026-09-04";
+const FAST_MODE_BETA = "fast-mode-2026-02-01";
 
 /**
  * Stable deferred tool declared whenever native tool changes are in use. Anthropic adds
@@ -350,7 +351,7 @@ function hashThreadPrefix(
 	params: MessageCreateParamsStreaming,
 	messages: readonly unknown[],
 ): string {
-	const { system, tools, thinking, output_config, tool_choice, betas, fallbacks } = params;
+	const { system, tools, thinking, output_config, tool_choice, betas, fallbacks, speed } = params;
 	const settings = JSON.stringify([
 		model.provider,
 		model.baseUrl,
@@ -362,6 +363,7 @@ function hashThreadPrefix(
 		tool_choice,
 		betas,
 		fallbacks,
+		speed,
 	]);
 	const conversation = JSON.stringify(messages, (key, value: unknown) => {
 		// Cache markers don't change what a message means, but they move: pi puts one on the newest
@@ -875,6 +877,12 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				const nextParams = await options?.onPayload?.(params, model);
 				if (nextParams !== undefined) {
 					params = { ...(nextParams as MessageCreateParamsStreaming), stream: true };
+				}
+				if (params.speed === "fast" && getConfiguredAnthropicBetaHeader(model, options) !== null) {
+					const betas = params.betas ?? [];
+					if (!betas.includes(FAST_MODE_BETA)) {
+						params = { ...params, betas: [...betas, FAST_MODE_BETA] };
+					}
 				}
 				// Anthropic rejects `thread` on a summary request and on a request that carries a summary block.
 				const prepared =
@@ -1423,18 +1431,26 @@ interface BetaFeatureFlags {
 	summary: boolean;
 }
 
-function getBetaFeatures(
+function getConfiguredAnthropicBetaHeader(
 	model: Model<"anthropic-messages">,
-	context: TranscriptContext,
 	options: AnthropicOptions | undefined,
-	{ isOAuthToken, thinkingEnabled, nativeToolChanges, messageThreads, summary }: BetaFeatureFlags,
-): NonNullable<MessageCreateParamsStreaming["betas"]> {
+): string | null | undefined {
 	let configuredFeatures: string | null | undefined;
 	for (const headers of [model.headers, options?.headers]) {
 		for (const [name, value] of Object.entries(headers ?? {})) {
 			if (name.toLowerCase() === "anthropic-beta") configuredFeatures = value;
 		}
 	}
+	return configuredFeatures;
+}
+
+function getBetaFeatures(
+	model: Model<"anthropic-messages">,
+	context: TranscriptContext,
+	options: AnthropicOptions | undefined,
+	{ isOAuthToken, thinkingEnabled, nativeToolChanges, messageThreads, summary }: BetaFeatureFlags,
+): NonNullable<MessageCreateParamsStreaming["betas"]> {
+	const configuredFeatures = getConfiguredAnthropicBetaHeader(model, options);
 	if (configuredFeatures === null) return [];
 	if (configuredFeatures !== undefined) {
 		return [
