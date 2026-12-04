@@ -1,7 +1,10 @@
 import type { Interactions } from "@google/genai";
+import { hasApi } from "../models.ts";
 import type {
+	Api,
 	AssistantMessage,
 	ImageContent,
+	Message,
 	Model,
 	TextContent,
 	Tool,
@@ -62,12 +65,67 @@ export interface PersistedThreadCandidate extends GoogleInteractionsThreadAnchor
 	id: string;
 }
 
+export interface GoogleInteractionsResolvedAnchor {
+	messageIndex: number;
+	anchor: PersistedThreadCandidate;
+}
+
 export interface GoogleInteractionsReplay {
 	/** Verify Pi has not edited the portable content before reusing signed steps. */
 	contentHash: string;
 	steps: ModelStep[];
 	/** Prefix anchor persisted on completed turns so restarted/resumed sessions can continue via previous_interaction_id. */
 	thread?: GoogleInteractionsThreadAnchor;
+}
+
+function hasValidReplayMetadata(model: Model<"google-interactions">, message: AssistantMessage): boolean {
+	const replay = message.googleInteractionsReplay;
+	return Boolean(
+		replay &&
+			message.api === model.api &&
+			message.provider === model.provider &&
+			message.model === model.id &&
+			replay.contentHash === shortHash(JSON.stringify(message.content)),
+	);
+}
+
+function isEligibleThreadAnchor(model: Model<"google-interactions">, message: AssistantMessage): boolean {
+	if (model.provider === "google-ai-plan") return false;
+	if (message.stopReason === "error" || message.stopReason === "aborted") return false;
+	if (message.api !== model.api || message.provider !== model.provider || message.model !== model.id) return false;
+	if (!message.responseId || !message.googleInteractionsReplay?.thread) return false;
+	return message.rawStopReason === "completed" || message.rawStopReason === "requires_action";
+}
+
+/**
+ * Find the latest live Google Interactions thread anchor in `messages`, using the same
+ * eligibility and provenance checks enforced during step projection.
+ */
+export function resolveGoogleInteractionsThreadAnchor(
+	model: Model<Api>,
+	messages: readonly Message[],
+): GoogleInteractionsResolvedAnchor | undefined {
+	if (!hasApi(model, "google-interactions") || model.provider === "google-ai-plan") return undefined;
+	for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
+		const message = messages[messageIndex]!;
+		if (message.role !== "assistant") continue;
+		// Match transformMessages(): errored and aborted attempts are skipped, while any later
+		// non-errored assistant message supersedes earlier Google Interactions anchors.
+		if (message.stopReason === "error" || message.stopReason === "aborted") continue;
+		if (!isEligibleThreadAnchor(model, message) || !hasValidReplayMetadata(model, message)) {
+			return undefined;
+		}
+		const thread = message.googleInteractionsReplay!.thread!;
+		return {
+			messageIndex,
+			anchor: {
+				id: message.responseId!,
+				prefixCount: thread.prefixCount,
+				prefixHash: thread.prefixHash,
+			},
+		};
+	}
+	return undefined;
 }
 
 function toContentBlocks(
@@ -254,16 +312,11 @@ function projectSteps(
 
 	const conversation = withoutInitialSystemMessage(transcript.messages).map((message) => {
 		if (message.role !== "assistant" || !message.googleInteractionsReplay) return message;
-		const { googleInteractionsReplay, ...portable } = message;
 		// Compare before transformMessages normalizes portable blocks for the destination API.
-		if (
-			message.api === model.api &&
-			message.provider === model.provider &&
-			message.model === model.id &&
-			googleInteractionsReplay.contentHash === shortHash(JSON.stringify(message.content))
-		) {
+		if (hasValidReplayMetadata(model, message)) {
 			return message;
 		}
+		const { googleInteractionsReplay: _replay, ...portable } = message;
 		// Signatures from native steps also appear on the portable blocks. Once the native
 		// replay fails its provenance or edit check, do not replay those copies either.
 		return {
@@ -387,14 +440,13 @@ function projectSteps(
 		}
 	}
 	flushUpdates(false);
-	const thread = lastAssistant?.googleInteractionsReplay?.thread;
-	const threadAnchor: PersistedThreadCandidate | undefined =
-		!plan &&
-		lastAssistant?.responseId &&
-		thread &&
-		(lastAssistant.rawStopReason === "completed" || lastAssistant.rawStopReason === "requires_action")
-			? { id: lastAssistant.responseId, prefixCount: thread.prefixCount, prefixHash: thread.prefixHash }
+	const thread =
+		lastAssistant && isEligibleThreadAnchor(model, lastAssistant)
+			? lastAssistant.googleInteractionsReplay!.thread
 			: undefined;
+	const threadAnchor: PersistedThreadCandidate | undefined = thread
+		? { id: lastAssistant!.responseId!, prefixCount: thread.prefixCount, prefixHash: thread.prefixHash }
+		: undefined;
 	return {
 		steps,
 		instruction: initial ? sanitizeSurrogates(getSystemMessageText(initial)) : "",

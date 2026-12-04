@@ -82,6 +82,8 @@ export function buildBaseOptions(
 		maxRetryDelayMs: options?.maxRetryDelayMs,
 		metadata: options?.metadata,
 		env: options?.env,
+		...(options?.prepareFullContext ? { prepareFullContext: options.prepareFullContext } : {}),
+		...(options?.canonicalContext ? { canonicalContext: options.canonicalContext } : {}),
 	};
 }
 

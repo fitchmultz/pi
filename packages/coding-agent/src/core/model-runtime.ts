@@ -23,12 +23,16 @@ import {
 	type CredentialInfo,
 	type CredentialStore,
 	clampThinkingLevel,
+	countLeadingSystemMessages,
 	createModels,
 	type DeferredCancelOptions,
 	type DeferredFetchOptions,
 	type DeferredHandle,
 	type FetchFunction,
+	type GoogleInteractionsOptions,
+	getCurrentSystemMessage,
 	getOpenCodeSessionHeaders,
+	hasApi,
 	type ImageApi,
 	type ImageModel,
 	type ImagesContext,
@@ -63,6 +67,7 @@ import {
 	type StreamOptions,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
+import { resolveGoogleInteractionsThreadAnchor } from "@earendil-works/pi-ai/api/google-interactions-steps";
 import * as builtinProviderCatalog from "@earendil-works/pi-ai/providers/all";
 import { personalizeOpenRouterCatalog } from "@earendil-works/pi-ai/providers/openrouter";
 import {
@@ -72,6 +77,7 @@ import {
 	assertImageModel,
 	classifierErrorResult,
 	imageErrorResult,
+	supportsGoogleInteractionsMidConvoSystemMessages,
 } from "@earendil-works/pi-ai/utils/model-operations";
 import { getAgentDir } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
@@ -103,6 +109,7 @@ import {
 	createRequestImageFitCache,
 	fitClassifierImagesForModel,
 	fitContextImagesToRequestLimit,
+	resolveEffectiveImageRequestLimits,
 } from "./request-image-budget.ts";
 import { RuntimeCredentials } from "./runtime-credentials.ts";
 import {
@@ -114,6 +121,23 @@ import {
 	type VirtualModelDefinition,
 	withVirtualModels,
 } from "./virtual-models.ts";
+
+interface PreparedStreamContext {
+	context: TranscriptContext;
+	canonicalContext?: TranscriptContext;
+	prepareFullContext?: () => Promise<TranscriptContext>;
+}
+
+function hasImageContent(messages: readonly Message[]): boolean {
+	for (const message of messages) {
+		if ((message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)) {
+			for (const part of message.content) {
+				if (part.type === "image") return true;
+			}
+		}
+	}
+	return false;
+}
 
 interface RegisteredVirtualModel {
 	model: Model<Api>;
@@ -1053,13 +1077,30 @@ export class ModelRuntime implements Models {
 			model: Model<Api>,
 			options: Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<Model<Api>>,
 		) => void,
-		prepareContext?: (model: Model<Api>, signal?: AbortSignal) => Promise<TranscriptContext>,
+		prepareContext?: (
+			model: Model<Api>,
+			options: Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<Model<Api>>,
+		) => Promise<PreparedStreamContext>,
 	): Promise<AsyncIterable<AssistantMessageEvent>> {
 		const prepared = await this.prepareRequest(model, options);
-		let preparedContext = prepareContext ? await prepareContext(prepared.model, prepared.options.signal) : undefined;
+		let contextPrep = prepareContext ? await prepareContext(prepared.model, prepared.options) : undefined;
 		onPrepared?.(prepared.model, prepared.options);
+		const dispatchPrepared = (
+			request: PreparedRequest<Model<Api>, TOptions>,
+			prep: PreparedStreamContext | undefined,
+		): PreparedRequest<Model<Api>, TOptions> => {
+			if (!prep?.prepareFullContext && !prep?.canonicalContext) return request;
+			return {
+				...request,
+				options: {
+					...request.options,
+					...(prep.prepareFullContext ? { prepareFullContext: prep.prepareFullContext } : {}),
+					...(prep.canonicalContext ? { canonicalContext: prep.canonicalContext } : {}),
+				},
+			};
+		};
 		if (!this.canObserveCommandAuth(model.provider, options?.apiKey)) {
-			return dispatch(prepared, undefined, preparedContext);
+			return dispatch(dispatchPrepared(prepared, contextPrep), undefined, contextPrep?.context);
 		}
 		let observedStatus: number | undefined;
 		const onStatus = (status: number): void => {
@@ -1070,18 +1111,18 @@ export class ModelRuntime implements Models {
 		let iterator: AsyncIterator<AssistantMessageEvent>;
 		let first: IteratorResult<AssistantMessageEvent>;
 		try {
-			firstStream = statusObserverStorage.run(onStatus, () => dispatch(prepared, onStatus, preparedContext));
+			firstStream = statusObserverStorage.run(onStatus, () =>
+				dispatch(dispatchPrepared(prepared, contextPrep), onStatus, contextPrep?.context),
+			);
 			iterator = firstStream[Symbol.asyncIterator]();
 			first = await iterator.next();
 		} catch (error) {
 			if (!options?.signal?.aborted && isAuthStatus(observedStatus)) {
 				const refreshed = await this.prepareRefreshedCommandRequest(model, options, prepared);
 				if (refreshed) {
-					preparedContext = prepareContext
-						? await prepareContext(refreshed.model, refreshed.options.signal)
-						: undefined;
+					contextPrep = prepareContext ? await prepareContext(refreshed.model, refreshed.options) : undefined;
 					onPrepared?.(refreshed.model, refreshed.options);
-					return dispatch(refreshed, () => {}, preparedContext);
+					return dispatch(dispatchPrepared(refreshed, contextPrep), () => {}, contextPrep?.context);
 				}
 			}
 			throw error;
@@ -1098,11 +1139,9 @@ export class ModelRuntime implements Models {
 			while (!(await iterator.next()).done) {}
 			const refreshed = await this.prepareRefreshedCommandRequest(model, options, prepared);
 			if (refreshed) {
-				preparedContext = prepareContext
-					? await prepareContext(refreshed.model, refreshed.options.signal)
-					: undefined;
+				contextPrep = prepareContext ? await prepareContext(refreshed.model, refreshed.options) : undefined;
 				onPrepared?.(refreshed.model, refreshed.options);
-				return dispatch(refreshed, () => {}, preparedContext);
+				return dispatch(dispatchPrepared(refreshed, contextPrep), () => {}, contextPrep?.context);
 			}
 		}
 
@@ -1112,14 +1151,78 @@ export class ModelRuntime implements Models {
 	private async prepareStreamContext(
 		model: Model<Api>,
 		transcript: TranscriptContext,
-		signal?: AbortSignal,
-	): Promise<TranscriptContext> {
-		return fitContextImagesToRequestLimit(
+		options?: StreamOptions,
+	): Promise<PreparedStreamContext> {
+		const summaryTranscript = resolveProviderSummary(model, transcript);
+		const signal = options?.signal;
+		const interactionsOptions = options as (StreamOptions & GoogleInteractionsOptions) | undefined;
+		const deltaEligible =
+			hasApi(model, "google-interactions") &&
+			model.provider !== "google-ai-plan" &&
+			interactionsOptions?.store !== false &&
+			!options?.disableContinuation &&
+			!options?.cacheWarm &&
+			options?.sessionId !== undefined;
+
+		if (
+			deltaEligible &&
+			resolveEffectiveImageRequestLimits(model) !== undefined &&
+			hasImageContent(summaryTranscript.messages)
+		) {
+			const anchor = resolveGoogleInteractionsThreadAnchor(model, summaryTranscript.messages);
+			if (anchor && anchor.messageIndex < summaryTranscript.messages.length - 1) {
+				const prefix = summaryTranscript.messages.slice(0, anchor.messageIndex + 1);
+				const suffix = summaryTranscript.messages.slice(anchor.messageIndex + 1);
+				const midConvoSystem = supportsGoogleInteractionsMidConvoSystemMessages(model);
+				const leadingSystem = midConvoSystem
+					? getCurrentSystemMessage(prefix.slice(0, countLeadingSystemMessages(prefix)))
+					: getCurrentSystemMessage(prefix);
+				const deltaInputContext = (
+					leadingSystem
+						? { ...summaryTranscript, messages: [leadingSystem, ...suffix] }
+						: { ...summaryTranscript, messages: suffix }
+				) as TranscriptContext;
+				const deltaFitted = await fitContextImagesToRequestLimit(
+					model,
+					deltaInputContext,
+					this.requestImageFitCache,
+					signal,
+				);
+				const deltaContext =
+					deltaFitted === deltaInputContext
+						? summaryTranscript
+						: ({
+								...summaryTranscript,
+								messages: [
+									...prefix,
+									...(leadingSystem ? deltaFitted.messages.slice(1) : deltaFitted.messages),
+								],
+							} as TranscriptContext);
+
+				let fullContextPromise: Promise<TranscriptContext> | undefined;
+				const prepareFullContext = (): Promise<TranscriptContext> => {
+					fullContextPromise ??= fitContextImagesToRequestLimit(
+						model,
+						summaryTranscript,
+						this.requestImageFitCache,
+						signal,
+					);
+					return fullContextPromise;
+				};
+				return { context: deltaContext, canonicalContext: summaryTranscript, prepareFullContext };
+			}
+		}
+
+		const fittedContext = await fitContextImagesToRequestLimit(
 			model,
-			resolveProviderSummary(model, transcript),
+			summaryTranscript,
 			this.requestImageFitCache,
 			signal,
 		);
+		return {
+			context: fittedContext,
+			...(deltaEligible && fittedContext !== summaryTranscript ? { canonicalContext: summaryTranscript } : {}),
+		};
 	}
 
 	stream<TApi extends Api>(
@@ -1144,7 +1247,8 @@ export class ModelRuntime implements Models {
 								: prepared.options) as ApiStreamOptions<TApi>,
 						),
 					undefined,
-					(preparedModel, signal) => this.prepareStreamContext(preparedModel, transcript, signal),
+					(preparedModel, preparedOptions) =>
+						this.prepareStreamContext(preparedModel, transcript, preparedOptions),
 				);
 			},
 			undefined,
@@ -1214,7 +1318,8 @@ export class ModelRuntime implements Models {
 								: prepared.options) as SimpleStreamOptions,
 						),
 					onPrepared,
-					(preparedModel, signal) => this.prepareStreamContext(preparedModel, transcript, signal),
+					(preparedModel, preparedOptions) =>
+						this.prepareStreamContext(preparedModel, transcript, preparedOptions),
 				);
 			},
 			undefined,

@@ -298,6 +298,17 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	 * For example, Anthropic uses `user_id` for abuse tracking and rate limiting.
 	 */
 	metadata?: Record<string, unknown>;
+	/**
+	 * Optional lazy fallback to refit the full transcript when a delta-budgeted request must replay
+	 * the entire conversation instead of continuing from a server-side thread anchor.
+	 */
+	prepareFullContext?: () => Promise<TranscriptContext>;
+	/**
+	 * Optional unfitted canonical transcript corresponding to `context` when wire-level image
+	 * budgeting transformed images before dispatch. Adapters that persist continuation prefix
+	 * anchors hash this transcript so later turns with the original session history still match.
+	 */
+	canonicalContext?: TranscriptContext;
 }
 
 export type ProviderStreamOptions = StreamOptions & Record<string, unknown>;
