@@ -128,6 +128,9 @@ it.each(["replace", "rewrite", "truncate"])("refuses wrong bytes after %s; metad
 		truncateSync(path, original.indexOf("eHl6"));
 	}
 	expect(manager.getEntries({ images: "defer" }).map((entry) => entry.id)).toContain(old);
+	expect(manager.getEntry(old, { images: "defer" })).toMatchObject({
+		message: { content: [{ type: "text" }, { data: "" }, { data: "" }] },
+	});
 	expect(() => manager.getEntry(old)).toThrow("Session journal changed");
 });
 

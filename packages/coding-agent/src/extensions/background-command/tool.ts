@@ -1,11 +1,9 @@
-import { readFileSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { statSync } from "node:fs";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "../../core/extensions/types.ts";
-import { parseExecutionCwdReply } from "../../core/session-cwd.ts";
-import type { SourceInfo } from "../../core/source-info.ts";
+import { isExternalChangeWorkingDirSourceInfo, parseExecutionCwdReply } from "../../core/session-cwd.ts";
 import { formatExpandKeyHint, formatExpandMoreHint } from "../../core/tools/render-utils.ts";
 import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
 import { resolvePath } from "../../utils/paths.ts";
@@ -101,10 +99,18 @@ export function createBackgroundCommandTool(
 					if (request.result !== undefined) {
 						baseCwd = parseExecutionCwdReply(request.result);
 					} else if (
-						pi.getAllTools().some((tool) => tool.name === "change_dir" && isDirectoryOwner(tool.sourceInfo)) ||
+						pi
+							.getAllTools()
+							.some(
+								(tool) => tool.name === "change_dir" && isExternalChangeWorkingDirSourceInfo(tool.sourceInfo),
+							) ||
 						pi
 							.getCommands()
-							.some((command) => /^cwd(?::\d+)?$/.test(command.name) && isDirectoryOwner(command.sourceInfo))
+							.some(
+								(command) =>
+									/^cwd(?::\d+)?$/.test(command.name) &&
+									isExternalChangeWorkingDirSourceInfo(command.sourceInfo),
+							)
 					) {
 						throw new Error(
 							"Update pi-change-working-dir and restart Pi before starting background commands; the loaded owner cannot resolve its execution directory.",
@@ -222,33 +228,4 @@ export function createBackgroundCommandTool(
 			);
 		},
 	};
-}
-
-const DIRECTORY_OWNER_PACKAGE_NAMES: ReadonlySet<string> = new Set([
-	"pi-change-working-dir",
-	"@fitchmultz/pi-change-working-dir",
-]);
-
-function isDirectoryOwner(source: SourceInfo): boolean {
-	if (
-		/^(?:npm:(?:@fitchmultz\/)?pi-change-working-dir|git:github\.com\/fitchmultz\/pi-change-working-dir(?:\.git)?)(?:@.+)?$/.test(
-			source.source,
-		)
-	)
-		return true;
-	return [source.baseDir, isAbsolute(source.path) ? dirname(source.path) : undefined].some((directory) => {
-		if (!directory || !isAbsolute(directory)) return false;
-		try {
-			const parsed: unknown = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
-			return (
-				typeof parsed === "object" &&
-				parsed !== null &&
-				"name" in parsed &&
-				typeof parsed.name === "string" &&
-				DIRECTORY_OWNER_PACKAGE_NAMES.has(parsed.name)
-			);
-		} catch {
-			return false;
-		}
-	});
 }

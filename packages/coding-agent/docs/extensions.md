@@ -1216,7 +1216,7 @@ Current run mode: `"tui"`, `"rpc"`, `"json"`, or `"print"`. Use `ctx.mode === "t
 
 ### ctx.cwd
 
-Current working directory.
+Session working directory (used for project settings, trust, and session storage).
 
 Use `CONFIG_DIR_NAME` instead of hardcoding `.pi` when constructing project-local config paths. Rebranded distributions can use a different config directory name.
 
@@ -1231,6 +1231,10 @@ export default function (pi: ExtensionAPI) {
   });
 }
 ```
+
+### ctx.executionCwd
+
+Use `ctx.executionCwd ?? ctx.cwd` for relative file and shell targets that follow `change_dir` or `/cwd`. Capture it when the operation starts. If the directory disappears, report the error rather than falling back to the project directory. The built-in also answers `pi-change-working-dir:resolve-execution-cwd` and `pi-change-working-dir:set-execution-cwd` for existing extensions.
 
 ### ctx.isProjectTrusted()
 
@@ -1852,11 +1856,12 @@ Each entry has this shape:
     scope: "user" | "project" | "temporary";
     origin: "package" | "top-level";
     baseDir?: string;
+    packageSource?: string;
   };
 }
 ```
 
-Use `sourceInfo` as the canonical provenance field. Do not infer ownership from command names or from ad hoc path parsing.
+Use `sourceInfo` as the canonical provenance field. `packageSource`, when present, identifies the package separately from the reported source, such as `cli`. Do not infer ownership from command names or from ad hoc path parsing.
 
 Built-in interactive commands (like `/model` and `/settings`) are not included here. They are handled only in interactive
 mode and would not execute if sent via `prompt`.

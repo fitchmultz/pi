@@ -26,9 +26,9 @@ import type { ExecOptions } from "../exec.ts";
 import { execCommand } from "../exec.ts";
 import { forgetLoadedSources } from "../loaded-sources.ts";
 import { type McpServerConfig, McpServerRegistry, validateMcpServerConfig } from "../mcp-servers.ts";
-import { readPiManifest } from "../pi-manifest.ts";
+import { getLocalPackageSourceForFile, readPiManifest } from "../pi-manifest.ts";
 import type { ProviderAuthFallback } from "../provider-composer.ts";
-import { createSyntheticSourceInfo, getSyntheticPathSource, isSyntheticPath } from "../source-info.ts";
+import { createSourceInfo, getSyntheticPathSource, isSyntheticPath } from "../source-info.ts";
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
 import type {
@@ -1137,7 +1137,13 @@ function createExtension(extensionPath: string, resolvedPath: string): Extension
 	return {
 		path: extensionPath,
 		resolvedPath,
-		sourceInfo: createSyntheticSourceInfo(extensionPath, { source, baseDir }),
+		sourceInfo: createSourceInfo(extensionPath, {
+			source,
+			scope: "temporary",
+			origin: "top-level",
+			baseDir,
+			packageSource: baseDir ? getLocalPackageSourceForFile(resolvedPath) : undefined,
+		}),
 		handlers: new Map(),
 		tools: new Map(),
 		messageRenderers: new Map(),
@@ -1146,6 +1152,17 @@ function createExtension(extensionPath: string, resolvedPath: string): Extension
 		flags: new Map(),
 		shortcuts: new Map(),
 	};
+}
+
+// Factories and loaders can come from different compiled package entrypoints.
+const baseToolWrapperKey = Symbol.for("@earendil-works/pi-coding-agent.toolExecutionWrappers");
+type WrapperRegistration = { [baseToolWrapperKey]?: Extension["wrapBaseToolDefinition"] };
+
+export function registerBaseToolWrapper(
+	pi: ExtensionAPI & WrapperRegistration,
+	wrap: (definition: ToolDefinition) => ToolDefinition,
+): void {
+	pi[baseToolWrapperKey] = wrap;
 }
 
 async function initializeExtension(
@@ -1160,6 +1177,11 @@ async function initializeExtension(
 	const load = createExtensionAPI(extension, runtime, cwd, eventBus);
 	try {
 		await factory(load.api);
+		const api: ExtensionAPI & WrapperRegistration = load.api;
+		const baseToolWrapper = api[baseToolWrapperKey];
+		if (baseToolWrapper) {
+			extension.wrapBaseToolDefinition = baseToolWrapper;
+		}
 		load.commit();
 	} catch (error) {
 		load.discard();

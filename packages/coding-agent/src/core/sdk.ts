@@ -65,6 +65,7 @@ const BUILTIN_EXTENSION_TOOL_FACTORIES = new Map<string, string>([
 	["codemode", "createCodemodeExtension()"],
 	["tool_search", "createToolSearchExtension()"],
 	["background_command", "createBackgroundCommandExtension()"],
+	["change_dir", "createChangeWorkingDirExtension()"],
 ]);
 
 function getBuiltinExtensionFactoryForTool(name: string): string | undefined {

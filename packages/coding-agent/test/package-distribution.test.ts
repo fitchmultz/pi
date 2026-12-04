@@ -36,6 +36,62 @@ afterEach(() => {
 });
 
 describe("package distribution entrypoints", () => {
+	test("the SDK loader applies root working-directory wrappers and skips the legacy packages", () => {
+		const cwd = realpathSync(mkdtempSync(join(tmpdir(), "pi-sdk-cwd-")));
+		tempDirs.push(cwd);
+		mkdirSync(join(cwd, "sub"));
+		writeFileSync(join(cwd, "test.txt"), "root");
+		writeFileSync(join(cwd, "sub", "test.txt"), "sub");
+		const legacyPackages = ["pi-change-working-dir", "@fitchmultz/pi-change-working-dir"].map((name) => {
+			const directory = join(cwd, "legacy", name);
+			mkdirSync(directory, { recursive: true });
+			writeFileSync(join(directory, "package.json"), JSON.stringify({ name, pi: { extensions: ["./index.mjs"] } }));
+			writeFileSync(
+				join(directory, "index.mjs"),
+				`export default function (pi) {
+					pi.registerTool({ name: "change_dir", label: "Legacy", description: "Legacy", parameters: { type: "object" }, execute() {} });
+					pi.registerCommand("cwd", { description: "Legacy", handler() {} });
+				}`,
+			);
+			return directory;
+		});
+		execFileSync(
+			process.execPath,
+			[
+				"--input-type=module",
+				"-e",
+				`
+			import assert from "node:assert/strict";
+			import { createChangeWorkingDirExtension } from "@earendil-works/pi-coding-agent";
+			import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent/sdk";
+			const cwd = process.argv[1];
+			const options = { cwd, agentDir: cwd, settingsManager: SettingsManager.inMemory() };
+			const resourceLoader = new DefaultResourceLoader({
+				...options,
+				additionalExtensionPaths: process.argv.slice(2),
+				extensionFactories: [createChangeWorkingDirExtension()],
+			});
+			await resourceLoader.reload();
+			const { extensions, errors } = resourceLoader.getExtensions();
+			assert.deepEqual(errors, []);
+			assert.deepEqual(extensions.map(ext => ext.path), ["<inline:1>"]);
+			const { session } = await createAgentSession({ ...options, sessionManager: SessionManager.inMemory(cwd), resourceLoader });
+			try {
+				await session.prompt("/cwd sub");
+				const read = session.agent.state.tools.find(tool => tool.name === "read");
+				const result = await read.execute("read-test", { path: "test.txt" });
+				assert.equal(result.content[0].text, "sub");
+			} finally {
+				session.dispose();
+			}
+		`,
+				cwd,
+				...legacyPackages,
+			],
+			{ cwd: packageDir, stdio: "pipe" },
+		);
+	});
+
 	test("uses the bundle for executables and modular output for libraries", () => {
 		expect(packageJson.bin.pi).toBe("dist/bundle/cli.js");
 		expect(packageJson.main).toBe("./dist/index.js");

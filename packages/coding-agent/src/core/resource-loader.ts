@@ -8,6 +8,7 @@ import type { ResourceDiagnostic } from "./diagnostics.ts";
 
 export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
 
+import { isChangeWorkingDirFactory } from "../extensions/change-working-dir/index.ts";
 import { canonicalizePath, isLocalPath, isPathWithin, pathsEqual, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { createEventBus, type EventBus } from "./event-bus.ts";
@@ -37,6 +38,7 @@ import {
 } from "./package-manager.ts";
 import type { PromptTemplate } from "./prompt-templates.ts";
 import { loadPromptTemplates } from "./prompt-templates.ts";
+import { isExternalChangeWorkingDirSourceInfo } from "./session-cwd.ts";
 import { SettingsManager } from "./settings-manager.ts";
 import type { Skill } from "./skills.ts";
 import { isMcpSkillsPath, loadSkills } from "./skills.ts";
@@ -143,6 +145,23 @@ function mergeExtensionWarnings(
 }
 
 type BuiltinExtension = Exclude<InlineExtension, ExtensionFactory>;
+
+function isInlineChangeWorkingDir(input: InlineExtension): boolean {
+	return isChangeWorkingDirFactory(typeof input === "function" ? input : input.factory);
+}
+
+// Migration bridge for DOT-290 and pi-fitch-kit's retiredPackageSources. Remove once
+// active rollout manifests no longer reference the archived fitchmultz/pi-change-working-dir package.
+function omitStandaloneChangeWorkingDir(paths: string[], resources: ResolvedResource[]): string[] {
+	const standalone = new Set(
+		resources
+			.filter(
+				({ enabled, path, metadata }) => enabled && isExternalChangeWorkingDirSourceInfo({ path, ...metadata }),
+			)
+			.map(({ path }) => getResourcePathKey(path)),
+	);
+	return standalone.size === 0 ? paths : paths.filter((path) => !standalone.has(getResourcePathKey(path)));
+}
 
 /** Built-in extensions supply the code of `builtin:<name>` extension paths (see `InlineExtension`). */
 export function isBuiltinExtension(input: InlineExtension): input is BuiltinExtension {
@@ -666,7 +685,13 @@ export class DefaultResourceLoader implements ResourceLoader {
 		// Add CLI paths metadata
 		for (const r of cliExtensionPaths.extensions) {
 			if (!metadataByPath.has(r.path)) {
-				metadataByPath.set(r.path, { source: "cli", scope: "temporary", origin: "top-level" });
+				const packageSource = r.metadata.packageSource ?? (r.metadata.packageRoot ? r.metadata.source : undefined);
+				metadataByPath.set(r.path, {
+					source: "cli",
+					scope: "temporary",
+					origin: "top-level",
+					...(packageSource ? { packageSource } : {}),
+				});
 			}
 		}
 		for (const r of cliExtensionPaths.skills) {
@@ -680,13 +705,23 @@ export class DefaultResourceLoader implements ResourceLoader {
 		const cliEnabledPrompts = getEnabledPaths(cliExtensionPaths.prompts);
 		const cliEnabledThemes = getEnabledPaths(cliExtensionPaths.themes);
 
-		const extensionPaths = (
+		const rawExtensionPaths = (
 			this.noExtensions ? cliEnabledExtensions : this.mergePaths(cliEnabledExtensions, enabledExtensions)
 		).filter(
 			(path) =>
 				!path.startsWith(BUILTIN_PATH_PREFIX) ||
 				!this.disabledBuiltinExtensions.has(path.slice(BUILTIN_PATH_PREFIX.length)),
 		);
+		const suppressExternalChangeWorkingDir =
+			(this.builtinExtensions.has("change-working-dir") &&
+				rawExtensionPaths.includes(`${BUILTIN_PATH_PREFIX}change-working-dir`)) ||
+			this.extensionFactories.some(isInlineChangeWorkingDir);
+		const extensionPaths = suppressExternalChangeWorkingDir
+			? omitStandaloneChangeWorkingDir(rawExtensionPaths, [
+					...resolvedPaths.extensions,
+					...cliExtensionPaths.extensions,
+				])
+			: rawExtensionPaths;
 
 		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath);
 		const extensionsResult = await this.loadFinalExtensionSet(extensionPaths, preTrustExtensions);
@@ -790,17 +825,19 @@ export class DefaultResourceLoader implements ResourceLoader {
 		});
 		const enabledExtensions = resolvedPaths.extensions.filter((r) => r.enabled).map((r) => r.path);
 		const cliEnabledExtensions = cliExtensionPaths.extensions.filter((r) => r.enabled).map((r) => r.path);
+		const deferExternalChangeWorkingDir =
+			(this.builtinExtensions.has("change-working-dir") &&
+				!this.disabledBuiltinExtensions.has("change-working-dir")) ||
+			(options.includeInlineFactories && this.extensionFactories.some(isInlineChangeWorkingDir));
 		// Built-in extensions wait for the final pass: project settings can disable them, and a loaded
-		// extension cannot be unloaded.
-		const extensionPaths = (
+		// extension cannot be unloaded. External `pi-change-working-dir` waits alongside it so an active
+		// built-in replacement never collides with a preloaded event-bus responder during rollout.
+		const paths = (
 			this.noExtensions ? cliEnabledExtensions : this.mergePaths(cliEnabledExtensions, enabledExtensions)
 		).filter((path) => !path.startsWith(BUILTIN_PATH_PREFIX));
-		const metadataByPath = new Map(
-			[...resolvedPaths.extensions, ...cliExtensionPaths.extensions].map((resource) => [
-				resource.path,
-				resource.metadata,
-			]),
-		);
+		const resources = [...resolvedPaths.extensions, ...cliExtensionPaths.extensions];
+		const extensionPaths = deferExternalChangeWorkingDir ? omitStandaloneChangeWorkingDir(paths, resources) : paths;
+		const metadataByPath = new Map(resources.map(({ path, metadata }) => [path, metadata]));
 		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath);
 		const installWarnings = collectPackageInstallWarnings(
 			resolvedPaths.installFailures,

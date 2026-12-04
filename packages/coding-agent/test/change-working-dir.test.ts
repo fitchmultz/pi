@@ -1,0 +1,544 @@
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+	fauxAssistantMessage,
+	fauxToolCall,
+	getCurrentSystemPrompt,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai";
+import type { ToolResultMessage } from "@earendil-works/pi-ai/compat";
+import { Type } from "typebox";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
+import { createAgentSession } from "../src/core/sdk.ts";
+import { resolveActiveSessionCwd, SessionExecutionCwdError } from "../src/core/session-cwd.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
+import { SettingsManager } from "../src/core/settings-manager.ts";
+import { backgroundCommandDirectory, listBackgroundCommands } from "../src/extensions/background-command/jobs.ts";
+import { builtInExtensions } from "../src/extensions/index.ts";
+import {
+	createBackgroundCommandExtension,
+	createChangeWorkingDirExtension,
+	createCodemodeExtension,
+} from "../src/index.ts";
+import { createHarness, createTestUiContext, getMessageText, getToolResult, type Harness } from "./suite/harness.ts";
+
+describe("builtin:change-working-dir and native session executionCwd", () => {
+	const harnesses: Harness[] = [];
+	const tempDirs: string[] = [];
+
+	afterEach(() => {
+		while (harnesses.length > 0) harnesses.pop()?.cleanup();
+		while (tempDirs.length > 0) {
+			const dir = tempDirs.pop();
+			if (dir) rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	function makeDir(prefix = "pi-cwd-"): string {
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+		tempDirs.push(dir);
+		return dir;
+	}
+
+	// fitchmultz/pi#675: the archived extension can be loaded without a packages setting.
+	it.each(["CLI file", "CLI symlink", "settings file", "auto-discovered folder"])(
+		"keeps the built-in directory owner when loading the archived extension via %s",
+		async (source) => {
+			const root = makeDir();
+			const agentDir = join(root, "agent");
+			const legacyDir = join(
+				source === "auto-discovered folder" ? join(agentDir, "extensions") : root,
+				"pi-change-working-dir",
+			);
+			mkdirSync(legacyDir, { recursive: true });
+			const entry = join(legacyDir, "index.ts");
+			writeFileSync(join(legacyDir, "package.json"), JSON.stringify({ name: "pi-change-working-dir" }));
+			writeFileSync(
+				entry,
+				`export default function (pi) {
+					pi.registerTool({ name: "change_dir", label: "Legacy", description: "Legacy", parameters: { type: "object" }, execute() {} });
+					pi.registerCommand("cwd", { description: "Legacy", handler() {} });
+				}`,
+			);
+			const link = join(root, "linked-owner.ts");
+			if (source === "CLI symlink") symlinkSync(entry, link);
+			const resourceLoader = new DefaultResourceLoader({
+				cwd: root,
+				agentDir,
+				settingsManager: SettingsManager.inMemory(source === "settings file" ? { extensions: [entry] } : {}),
+				additionalExtensionPaths: source === "CLI file" ? [entry] : source === "CLI symlink" ? [link] : [],
+				extensionFactories: builtInExtensions,
+			});
+
+			await resourceLoader.reload();
+
+			const { extensions, errors } = resourceLoader.getExtensions();
+			expect(errors).toEqual([]);
+			expect(
+				extensions.filter((extension) => extension.tools.has("change_dir")).map((extension) => extension.path),
+			).toEqual(["builtin:change-working-dir"]);
+			expect(
+				extensions.filter((extension) => extension.commands.has("cwd")).map((extension) => extension.path),
+			).toEqual(["builtin:change-working-dir"]);
+		},
+	);
+
+	it("loads in builtInExtensions by default, keeps builtin:* tool provenance, and exposes session/ctx.executionCwd", async () => {
+		const root = makeDir();
+		const agentDir = join(root, "agent");
+		const subDir = join(root, "sub");
+		mkdirSync(agentDir, { recursive: true });
+		mkdirSync(subDir, { recursive: true });
+
+		const settingsManager = SettingsManager.inMemory();
+		const resourceLoader = new DefaultResourceLoader({
+			cwd: root,
+			agentDir,
+			settingsManager,
+			extensionFactories: builtInExtensions,
+		});
+		await resourceLoader.reload();
+
+		const fauxHarness = await createHarness({ sessionManager: SessionManager.inMemory(root) });
+		harnesses.push(fauxHarness);
+
+		const { session } = await createAgentSession({
+			cwd: root,
+			agentDir,
+			model: fauxHarness.getModel(),
+			modelRuntime: fauxHarness.session.modelRuntime,
+			settingsManager,
+			sessionManager: SessionManager.inMemory(root),
+			resourceLoader,
+		});
+
+		const statuses = new Map<string, string | undefined>();
+		const notifications: Array<{ message: string; type?: string }> = [];
+		// SDK hosts can run commands and reload without supplying UI bindings.
+		await session.prompt("/cwd sub");
+		expect(session.executionCwd).toBe(subDir);
+		await session.reload();
+		expect(session.executionCwd).toBe(subDir);
+		expect((await session.executeBash("pwd -P")).output.trim()).toBe(subDir);
+		await session.prompt("/cwd -");
+		await session.bindExtensions({
+			uiContext: createTestUiContext({
+				setStatus: (key, text) => {
+					statuses.set(key, text);
+				},
+				notify: (message, type) => {
+					notifications.push({ message, type });
+				},
+			}),
+		});
+
+		try {
+			expect(session.getActiveToolNames()).toContain("change_dir");
+			expect(session.getAllTools().find((tool) => tool.name === "change_dir")?.exposure).toBe("direct");
+			expect(session.cwd).toBe(root);
+			expect(session.executionCwd).toBe(root);
+
+			for (const toolName of ["read", "bash", "edit", "write", "grep", "find", "ls"]) {
+				const tool = session.getAllTools().find((item) => item.name === toolName);
+				expect(tool?.sourceInfo.source).toBe("builtin");
+				expect(tool?.sourceInfo.path).toBe(`builtin:${toolName}`);
+			}
+
+			await session.prompt("/cwd sub");
+			expect(session.cwd).toBe(root);
+			expect(session.executionCwd).toBe(subDir);
+			expect(resolveActiveSessionCwd(session.sessionManager, root, resourceLoader.getEventBus())).toBe(subDir);
+			expect(statuses.get("cwd")).toContain("sub");
+
+			await session.prompt("/cwd");
+			expect(notifications.at(-1)?.message).toContain(`Working directory: ${subDir} (session: ${root})`);
+
+			await session.prompt("/cwd -");
+			expect(session.executionCwd).toBe(root);
+			expect(statuses.get("cwd")).toBeUndefined();
+		} finally {
+			session.dispose();
+		}
+	});
+
+	it("rebinds built-in tools, user_bash, and background_command, runs before policy tool_call hooks, and fails closed on deleted cwd", async () => {
+		const observedReadPaths: string[] = [];
+		const observedCtxExecutionCwds: Array<string | undefined> = [];
+
+		const h = await createHarness({
+			initialActiveToolNames: [
+				"read",
+				"write",
+				"edit",
+				"ls",
+				"find",
+				"grep",
+				"bash",
+				"background_command",
+				"change_dir",
+			],
+			extensionFactories: [
+				(pi) => {
+					pi.on("tool_call", (event, ctx) => {
+						observedCtxExecutionCwds.push(ctx.executionCwd);
+						if (event.toolName === "read") {
+							observedReadPaths.push(String(event.input.path));
+						}
+					});
+				},
+				createBackgroundCommandExtension(),
+				createChangeWorkingDirExtension(),
+			],
+		});
+		harnesses.push(h);
+
+		const root = h.tempDir;
+		const rawWorktree = join(root, "wt");
+		const linked = join(root, "linked-wt");
+		mkdirSync(rawWorktree, { recursive: true });
+		const worktree = realpathSync(rawWorktree);
+		symlinkSync(rawWorktree, linked);
+		writeFileSync(join(root, "seed.txt"), "root-only\n");
+		writeFileSync(join(worktree, "seed.txt"), "wt-seed\n");
+
+		h.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("change_dir", { path: pathToFileURL(linked).href }),
+					fauxToolCall("read", { path: "seed.txt" }),
+					fauxToolCall("write", { path: "nested/created.txt", content: "alpha\n" }),
+					fauxToolCall("edit", {
+						path: "nested/created.txt",
+						edits: [{ oldText: "alpha", newText: "beta" }],
+					}),
+					fauxToolCall("ls", {}),
+					fauxToolCall("find", { pattern: "*.txt" }),
+					fauxToolCall("grep", { pattern: "beta" }),
+					fauxToolCall("bash", { command: "pwd -P" }),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("All tools bound"),
+		]);
+
+		await h.session.prompt("Switch and run tools");
+
+		expect(h.session.cwd).toBe(root);
+		expect(h.session.executionCwd).toBe(worktree);
+		expect(observedReadPaths).toEqual([join(worktree, "seed.txt")]);
+		expect(observedCtxExecutionCwds.slice(1)).toEqual(new Array(7).fill(worktree));
+
+		expect(getMessageText(getToolResult(h, "read"))).toContain("wt-seed");
+		expect(readFileSync(join(worktree, "nested", "created.txt"), "utf8")).toBe("beta\n");
+		expect(getMessageText(getToolResult(h, "ls"))).toContain("seed.txt");
+		expect(getMessageText(getToolResult(h, "find"))).toContain("created.txt");
+		expect(getMessageText(getToolResult(h, "grep"))).toContain("beta");
+		expect(getMessageText(getToolResult(h, "bash")).trim()).toBe(worktree);
+
+		// Interactive user_bash and session.executeBash follow the selected directory.
+		const userBashResult = await h.session.extensionRunner.emitUserBash({
+			type: "user_bash",
+			command: "pwd -P",
+			excludeFromContext: false,
+			cwd: root,
+		});
+		const bashRes = await h.session.executeBash("pwd -P", undefined, { operations: userBashResult?.operations });
+		expect(bashRes.output.trim()).toBe(worktree);
+
+		const directBash = await h.session.executeBash("pwd -P");
+		expect(directBash.output.trim()).toBe(worktree);
+
+		// background_command resolves against the selected directory via the event bus.
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command: "pwd -P" }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("Started job"),
+		]);
+		await h.session.prompt("Run background pwd");
+		const jobs = listBackgroundCommands(backgroundCommandDirectory(h.sessionManager));
+		expect(jobs).toHaveLength(1);
+		expect(jobs[0]?.cwd).toBe(worktree);
+
+		// Deleting the selected directory fails closed on execution while session.executionCwd stays non-throwing.
+		rmSync(worktree, { recursive: true, force: true });
+		expect(h.session.executionCwd).toBe(worktree);
+		expect(() => resolveActiveSessionCwd(h.sessionManager, root, h.session.resourceLoader.getEventBus?.())).toThrow(
+			SessionExecutionCwdError,
+		);
+
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("read", { path: "seed.txt" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("Failed closed"),
+		]);
+		await h.session.prompt("Try reading from deleted directory");
+		const failedRead = getToolResult(h, "read");
+		expect(failedRead.isError).toBe(true);
+		expect(getMessageText(failedRead)).toContain("Working directory unavailable");
+	});
+
+	it.each([
+		{ spelling: "an @ prefix", formatPath: (path: string) => `@${path}` },
+		{ spelling: "non-breaking spaces", formatPath: (path: string) => path.replaceAll(" ", "\u00a0") },
+	])(
+		"normalizes paths using $spelling for all native file tools after switching directories",
+		async ({ formatPath }) => {
+			const h = await createHarness({
+				initialActiveToolNames: ["change_dir", "read", "write", "edit", "ls", "grep", "find"],
+				extensionFactories: [createChangeWorkingDirExtension()],
+			});
+			harnesses.push(h);
+
+			const selected = "selected\u00a0directory";
+			const notes = join(h.tempDir, selected, "my notes");
+			mkdirSync(notes, { recursive: true });
+			writeFileSync(join(notes, "seed file.txt"), "seed content\n");
+			writeFileSync(join(notes, "draft file.txt"), "draft content\n");
+
+			h.setResponses([
+				fauxAssistantMessage(
+					[
+						fauxToolCall("change_dir", { path: selected }),
+						fauxToolCall("read", { path: formatPath("my notes/seed file.txt") }),
+						fauxToolCall("write", { path: formatPath("my notes/created file.txt"), content: "new content\n" }),
+						fauxToolCall("edit", {
+							path: formatPath("my notes/draft file.txt"),
+							edits: [{ oldText: "draft", newText: "edited" }],
+						}),
+						fauxToolCall("ls", { path: formatPath("my notes") }),
+						fauxToolCall("grep", { path: formatPath("my notes"), pattern: "seed content" }),
+						fauxToolCall("find", { path: formatPath("my notes"), pattern: "seed file.txt" }),
+					],
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage("Done"),
+			]);
+			await h.session.prompt("Use the same path spelling in every file tool");
+
+			expect(getMessageText(getToolResult(h, "read"))).toContain("seed content");
+			expect(readFileSync(join(notes, "created file.txt"), "utf8")).toBe("new content\n");
+			expect(readFileSync(join(notes, "draft file.txt"), "utf8")).toBe("edited content\n");
+			expect(getMessageText(getToolResult(h, "ls"))).toContain("seed file.txt");
+			expect(getMessageText(getToolResult(h, "grep"))).toContain("seed file.txt:1: seed content");
+			expect(getMessageText(getToolResult(h, "find"))).toBe("seed file.txt");
+		},
+	);
+
+	it("persists across session_tree using { images: 'defer' } and answers set-execution-cwd on the event bus", async () => {
+		const h = await createHarness({
+			extensionFactories: [createChangeWorkingDirExtension()],
+		});
+		harnesses.push(h);
+
+		const root = h.tempDir;
+		mkdirSync(join(root, "dir-a"), { recursive: true });
+		mkdirSync(join(root, "dir-b"), { recursive: true });
+		const dirA = realpathSync(join(root, "dir-a"));
+		const dirB = realpathSync(join(root, "dir-b"));
+
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("change_dir", { path: "dir-a" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("In dir-a"),
+		]);
+		await h.session.prompt("Switch to A");
+		const leafA = h.sessionManager.getLeafId()!;
+		expect(h.session.executionCwd).toBe(dirA);
+
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("change_dir", { path: "../dir-b" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("In dir-b"),
+		]);
+		await h.session.prompt("Switch to B");
+		expect(h.session.executionCwd).toBe(dirB);
+
+		const getBranchSpy = vi.spyOn(h.sessionManager, "getBranch");
+		const projection = vi.spyOn(h.sessionManager, "buildSessionProjection");
+		h.sessionManager.branch(leafA);
+		await h.session.extensionRunner.emit({
+			type: "session_tree",
+			newLeafId: leafA,
+			oldLeafId: null,
+		});
+		expect(h.session.executionCwd).toBe(dirA);
+
+		expect(projection).not.toHaveBeenCalled();
+		expect(getBranchSpy).toHaveBeenCalled();
+		for (const call of getBranchSpy.mock.calls) {
+			expect(call).toEqual([undefined, { images: "defer" }]);
+		}
+		getBranchSpy.mockRestore();
+
+		// Cooperating extensions can also set the directory via pi-change-working-dir:set-execution-cwd.
+		const eventBus = h.session.resourceLoader.getEventBus?.();
+		const setReq: { sessionManager: SessionManager; path: string; result?: unknown } = {
+			sessionManager: h.sessionManager,
+			path: dirB,
+		};
+		eventBus?.emit("pi-change-working-dir:set-execution-cwd", setReq);
+		expect(h.session.executionCwd).toBe(dirB);
+	});
+
+	it("presents <cwd> updates as system sections on mid-convo-system models and user messages otherwise", async () => {
+		const capturedContexts: TranscriptContext[] = [];
+		const h = await createHarness({
+			models: [{ id: "mid-convo-system-model" }, { id: "collapse-system-model" }],
+			extensionFactories: [createChangeWorkingDirExtension()],
+		});
+		harnesses.push(h);
+
+		const root = h.tempDir;
+		mkdirSync(join(root, "sub"), { recursive: true });
+		const sub = realpathSync(join(root, "sub"));
+		await h.session.setModel({
+			...h.getModel("mid-convo-system-model")!,
+			compat: { supportsMidConvoSystemMessages: true },
+		});
+
+		h.setResponses([
+			(context) => {
+				capturedContexts.push(context);
+				return fauxAssistantMessage(fauxToolCall("change_dir", { path: "sub" }), { stopReason: "toolUse" });
+			},
+			fauxAssistantMessage("switched"),
+		]);
+		await h.session.prompt("go to sub");
+
+		h.setResponses([
+			(context) => {
+				capturedContexts.push(context);
+				return fauxAssistantMessage("observed system update");
+			},
+		]);
+		await h.session.prompt("check system update");
+
+		const systemModeMessages = capturedContexts.at(-1)!.messages;
+		expect(getCurrentSystemPrompt(systemModeMessages)).toContain(`<cwd>\n${sub}\n</cwd>`);
+		expect(systemModeMessages[0]?.role).toBe("system");
+		expect(systemModeMessages[0]).toEqual(capturedContexts[0]?.messages[0]);
+		if (systemModeMessages[0]?.role === "system") {
+			expect(systemModeMessages[0].sections?.cwd).toBe(`<cwd>\n${root}\n</cwd>`);
+		}
+
+		// Switch to a model without mid-conversation system message support: snapshot renders as user-role context,
+		// keeping the leading system prompt pinned to the initial session directory.
+		await h.session.setModel(h.getModel("collapse-system-model")!);
+		h.setResponses([
+			(context) => {
+				capturedContexts.push(context);
+				return fauxAssistantMessage("continued");
+			},
+		]);
+		await h.session.prompt("continue");
+
+		const userModeMessages = capturedContexts.at(-1)!.messages;
+		expect(getCurrentSystemPrompt(userModeMessages)).toContain(`<cwd>\n${root}\n</cwd>`);
+		expect(
+			userModeMessages.some((msg) => msg.role === "user" && getMessageText(msg).includes(`<cwd>\n${sub}\n</cwd>`)),
+		).toBe(true);
+	});
+
+	it("PCD-203: caught tools.change_dir() error inside codemode does not trip the outer batch failure gate, while uncaught top-level change_dir still gates its batch", async () => {
+		const h = await createHarness({
+			initialActiveToolNames: ["read", "codemode", "change_dir"],
+			extensionFactories: [createCodemodeExtension({ models: false }), createChangeWorkingDirExtension()],
+		});
+		harnesses.push(h);
+
+		const root = h.tempDir;
+		mkdirSync(join(root, "valid-sub"), { recursive: true });
+		const validSub = realpathSync(join(root, "valid-sub"));
+		writeFileSync(join(validSub, "sub.txt"), "from-sub\n");
+		h.session.agent.toolExecution = "sequential";
+		const script = [
+			"let caught = false;",
+			"try {",
+			'  await tools.change_dir({ path: "does-not-exist" });',
+			"} catch {",
+			"  caught = true;",
+			"}",
+			'await tools.change_dir({ path: "valid-sub" });',
+			'const text = await tools.read({ path: "sub.txt" });',
+			"return { caught, text: text.trim() };",
+		].join("\n");
+
+		h.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code: script }), fauxToolCall("read", { path: "sub.txt" })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("Codemode recovered cleanly"),
+		]);
+
+		await h.session.prompt("Run codemode recovery");
+
+		const codemodeResult = getToolResult(h, "codemode");
+		expect(codemodeResult.isError).toBe(false);
+		expect(getMessageText(codemodeResult)).toContain('"caught":true');
+		expect(getMessageText(codemodeResult)).toContain("from-sub");
+
+		const siblingReadResult = getToolResult(h, "read");
+		expect(siblingReadResult.isError).toBe(false);
+		expect(getMessageText(siblingReadResult)).toContain("from-sub");
+
+		// 2. Top-level model-issued change_dir failure MUST still block subsequent calls in that batch,
+		// then reset cleanly on the next turn.
+		h.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("change_dir", { path: "missing-top-level" }), fauxToolCall("read", { path: "sub.txt" })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage(fauxToolCall("read", { path: "sub.txt" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("Recovered on next turn"),
+		]);
+
+		await h.session.prompt("Top-level batch gate");
+
+		const readResults = h.session.messages.filter(
+			(msg): msg is ToolResultMessage => msg.role === "toolResult" && msg.toolName === "read",
+		);
+		const gatedRead = readResults.at(-2)!;
+		const nextTurnRead = readResults.at(-1)!;
+		expect(gatedRead.isError).toBe(true);
+		expect(getMessageText(gatedRead)).toContain("Skipped because change_dir failed earlier in this tool batch.");
+		expect(nextTurnRead.isError).toBe(false);
+		expect(getMessageText(nextTurnRead)).toContain("from-sub");
+	});
+
+	it("preserves custom tool overrides without rewriting their arguments", async () => {
+		let seenCustomReadPath = "";
+		const h = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "read",
+						label: "Custom Read",
+						description: "Custom virtual read",
+						parameters: Type.Object({ path: Type.String() }),
+						execute: async (_id, params) => {
+							seenCustomReadPath = params.path;
+							return { content: [{ type: "text", text: `custom:${params.path}` }], details: undefined };
+						},
+					});
+				},
+				createChangeWorkingDirExtension(),
+			],
+		});
+		harnesses.push(h);
+
+		mkdirSync(join(h.tempDir, "sub"), { recursive: true });
+
+		h.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("change_dir", { path: "sub" }), fauxToolCall("read", { path: "virtual/key" })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("Done"),
+		]);
+		await h.session.prompt("Test custom read");
+
+		expect(seenCustomReadPath).toBe("virtual/key");
+		expect(getMessageText(getToolResult(h, "read"))).toBe("custom:virtual/key");
+	});
+});

@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
 import type { EventBus } from "./event-bus.ts";
+import { getPackageIdentity } from "./package-manager.ts";
+import { isSyntheticPath, type SourceInfo } from "./source-info.ts";
 
 export interface SessionCwdIssue {
 	sessionFile?: string;
@@ -102,6 +104,46 @@ export function parseExecutionCwdReply(result: unknown): string {
 		throw new SessionExecutionCwdError(INVALID_EXECUTION_CWD_ERROR);
 	}
 	return result.cwd;
+}
+
+const EXTERNAL_CHANGE_WORKING_DIR_PACKAGE_IDENTITIES: ReadonlySet<string> = new Set([
+	"npm:pi-change-working-dir",
+	"npm:@fitchmultz/pi-change-working-dir",
+	"git:github.com/fitchmultz/pi-change-working-dir",
+]);
+
+export function isExternalChangeWorkingDirSourceInfo(source: SourceInfo): boolean {
+	return (
+		!isSyntheticPath(source.path) &&
+		EXTERNAL_CHANGE_WORKING_DIR_PACKAGE_IDENTITIES.has(getPackageIdentity(source.packageSource ?? source.source))
+	);
+}
+
+/**
+ * Non-throwing lookup of the session's selected execution working directory (for `session.executionCwd`
+ * and `ctx.executionCwd`). Returns the selected absolute directory even if it was deleted on disk;
+ * execution callers that must fail closed on a missing directory use `resolveActiveSessionCwd()`.
+ */
+export function resolveSessionExecutionCwd(
+	sessionManager: SessionCwdSource,
+	fallbackCwd: string,
+	eventBus?: EventBus,
+): string {
+	const resolvedFallback = resolvePath(fallbackCwd);
+	if (!eventBus) return resolvedFallback;
+
+	const request: { sessionManager: SessionCwdSource; allowUnavailable: true; result?: unknown } = {
+		sessionManager,
+		allowUnavailable: true,
+	};
+	eventBus.emit("pi-change-working-dir:resolve-execution-cwd", request);
+	const result = request.result;
+	if (!result || typeof result !== "object" || Array.isArray(result) || !("cwd" in result)) {
+		return resolvedFallback;
+	}
+	return typeof result.cwd === "string" && isAbsolute(result.cwd) && !result.cwd.includes("\0")
+		? result.cwd
+		: resolvedFallback;
 }
 
 /**

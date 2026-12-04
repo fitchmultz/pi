@@ -53,10 +53,16 @@ import {
 } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { isStdoutTakenOver } from "./output-guard.ts";
-import { type PiManifest, readPiManifest } from "./pi-manifest.ts";
+import {
+	getLocalPackageSourceForFile,
+	localPackageSourceFromManifest,
+	type PiManifest,
+	readPackageManifest,
+	readPiManifest,
+} from "./pi-manifest.ts";
 import { addIgnoreRules, type IgnoreMatcher, toPosixPath } from "./resource-ignore.ts";
 import type { PackageSource, SettingsManager } from "./settings-manager.ts";
-import { BUILTIN_PATH_PREFIX, getResourcePathKey } from "./source-info.ts";
+import { BUILTIN_PATH_PREFIX, getResourcePathKey, isSyntheticPath } from "./source-info.ts";
 
 const NETWORK_TIMEOUT_MS = 10000;
 
@@ -104,6 +110,7 @@ export interface PathMetadata {
 	baseDir?: string;
 	changelogPath?: string;
 	packageRoot?: string;
+	packageSource?: string;
 }
 
 export interface ResolvedResource {
@@ -222,6 +229,53 @@ type LocalSource = {
 };
 
 type ParsedSource = NpmSource | GitSource | LocalSource;
+
+export function parsePackageSource(source: string): ParsedSource {
+	if (source.startsWith("npm:")) {
+		const spec = source.slice("npm:".length).trim();
+		const { name, version } = parseNpmSpec(spec);
+		return {
+			type: "npm",
+			spec,
+			name,
+			version,
+			range: getNpmVersionRange(version),
+			pinned: isExactNpmVersion(version),
+		};
+	}
+
+	if (isLocalPath(source)) {
+		return { type: "local", path: source };
+	}
+
+	// Try parsing as git URL
+	const gitParsed = parseGitUrl(source);
+	if (gitParsed) {
+		return gitParsed;
+	}
+
+	return { type: "local", path: source };
+}
+
+function parseNpmSpec(spec: string): { name: string; version?: string } {
+	const match = spec.match(/^(@?[^@]+(?:\/[^@]+)?)(?:@(.+))?$/);
+	if (!match) {
+		return { name: spec };
+	}
+	const name = match[1] ?? spec;
+	const version = match[2];
+	return { name, version };
+}
+
+/** Identify a package without its version or ref. Resolve local paths against their settings scope when provided. */
+export function getPackageIdentity(source: string, resolveLocalPath?: (path: string) => string): string {
+	const parsed = parsePackageSource(source);
+	if (parsed.type === "npm") return `npm:${parsed.name}`;
+	if (parsed.type === "git") return `git:${parsed.host}/${parsed.path}`;
+	const path =
+		resolveLocalPath?.(parsed.path) ?? resolvePath(parsed.path, undefined, { homeDir: getHomeDir(), trim: true });
+	return `local:${getPathComparisonKey(path)}`;
+}
 
 type InstalledSourceScope = Exclude<SourceScope, "temporary">;
 
@@ -950,7 +1004,7 @@ export class DefaultPackageManager implements PackageManager {
 	}
 
 	getInstalledPath(source: string, scope: "user" | "project"): string | undefined {
-		const parsed = this.parseSource(source);
+		const parsed = parsePackageSource(source);
 		if (parsed.type === "npm") {
 			const path = this.getNpmInstallPath(parsed, scope);
 			return existsSync(path) ? path : undefined;
@@ -1118,7 +1172,7 @@ export class DefaultPackageManager implements PackageManager {
 			const configuredNpmNames = new Set<string>();
 
 			for (const pkg of settings.packages ?? []) {
-				const parsed = this.parseSource(this.getPackageSourceString(pkg));
+				const parsed = parsePackageSource(this.getPackageSourceString(pkg));
 				if (parsed.type === "git") {
 					configuredGitPaths.add(getPathComparisonKey(this.getGitInstallPath(parsed, scope)));
 				} else if (parsed.type === "npm") {
@@ -1164,7 +1218,7 @@ export class DefaultPackageManager implements PackageManager {
 				if (!configuredGitPaths.has(getPathComparisonKey(dir))) {
 					const rel = toPosixPath(relative(resolvedRoot, dir));
 					const candidateSource = `git:${rel}`;
-					const parsed = this.parseSource(candidateSource);
+					const parsed = parsePackageSource(candidateSource);
 					const source =
 						parsed.type === "git" && pathsEqual(this.getGitInstallPath(parsed, scope), dir)
 							? candidateSource
@@ -1325,7 +1379,7 @@ export class DefaultPackageManager implements PackageManager {
 	}
 
 	async install(source: string, options?: { local?: boolean }): Promise<void> {
-		const parsed = this.parseSource(source);
+		const parsed = parsePackageSource(source);
 		const scope: SourceScope = options?.local ? "project" : "user";
 		this.assertProjectTrustedForScope(scope);
 		await this.withProgress("install", source, `Installing ${source}...`, async () => {
@@ -1354,7 +1408,7 @@ export class DefaultPackageManager implements PackageManager {
 	}
 
 	async remove(source: string, options?: { local?: boolean }): Promise<void> {
-		const parsed = this.parseSource(source);
+		const parsed = parsePackageSource(source);
 		const scope: SourceScope = options?.local ? "project" : "user";
 		this.assertProjectTrustedForScope(scope);
 		await this.withProgress("remove", source, `Removing ${source}...`, async () => {
@@ -1376,7 +1430,7 @@ export class DefaultPackageManager implements PackageManager {
 	async removeAndPersist(source: string, options?: { local?: boolean }): Promise<boolean> {
 		const scope: "user" | "project" = options?.local ? "project" : "user";
 		this.assertProjectTrustedForScope(scope);
-		const parsed = this.parseSource(source);
+		const parsed = parsePackageSource(source);
 		const configured = this.hasConfiguredPackage(source, scope);
 		const installedOnDisk = this.hasManagedInstalledPackage(parsed, scope);
 		if (!configured && !installedOnDisk) {
@@ -1428,7 +1482,7 @@ export class DefaultPackageManager implements PackageManager {
 		const gitCandidates: GitUpdateTarget[] = [];
 
 		for (const entry of sources) {
-			const parsed = this.parseSource(entry.source);
+			const parsed = parsePackageSource(entry.source);
 			// Pinned npm versions are fixed. Pinned git refs are configured checkout targets,
 			// so include them to reconcile an existing clone when the configured ref changes.
 			if (parsed.type === "npm") {
@@ -1613,7 +1667,7 @@ export class DefaultPackageManager implements PackageManager {
 			)
 			.map((entry) => async (): Promise<PackageUpdate | undefined> => {
 				const source = typeof entry.pkg === "string" ? entry.pkg : entry.pkg.source;
-				const parsed = this.parseSource(source);
+				const parsed = parsePackageSource(source);
 				if (parsed.type === "local" || parsed.pinned) {
 					return undefined;
 				}
@@ -1667,7 +1721,7 @@ export class DefaultPackageManager implements PackageManager {
 			const deltaBase = this.findAutoloadDeltaBase(pkg, scope, sources);
 			const resolvedSource = deltaBase?.source ?? sourceStr;
 			const resolvedScope = deltaBase?.scope ?? scope;
-			const parsed = this.parseSource(resolvedSource);
+			const parsed = parsePackageSource(resolvedSource);
 			const metadata: PathMetadata = { source: sourceStr, scope, origin: "package" };
 
 			if (parsed.type === "local") {
@@ -1784,7 +1838,15 @@ export class DefaultPackageManager implements PackageManager {
 			if (stats.isDirectory()) {
 				metadata.baseDir = resolved;
 				metadata.packageRoot = resolved;
-				const resources = this.collectPackageResources(resolved, accumulator, filter, metadata);
+				const manifest = readPackageManifest(join(resolved, "package.json"));
+				metadata.packageSource = localPackageSourceFromManifest(manifest);
+				const resources = this.collectPackageResources(
+					resolved,
+					accumulator,
+					filter,
+					metadata,
+					manifest?.pi ?? null,
+				);
 				if (!resources) {
 					this.addResource(accumulator.extensions, resolved, metadata, true);
 				}
@@ -1809,29 +1871,6 @@ export class DefaultPackageManager implements PackageManager {
 		return typeof pkg === "string" ? pkg : pkg.source;
 	}
 
-	private getSourceMatchKeyForInput(source: string): string {
-		const parsed = this.parseSource(source);
-		if (parsed.type === "npm") {
-			return `npm:${parsed.name}`;
-		}
-		if (parsed.type === "git") {
-			return `git:${parsed.host}/${parsed.path}`;
-		}
-		return `local:${getPathComparisonKey(this.resolvePath(parsed.path))}`;
-	}
-
-	private getSourceMatchKeyForSettings(source: string, scope: SourceScope): string {
-		const parsed = this.parseSource(source);
-		if (parsed.type === "npm") {
-			return `npm:${parsed.name}`;
-		}
-		if (parsed.type === "git") {
-			return `git:${parsed.host}/${parsed.path}`;
-		}
-		const baseDir = this.getBaseDirForScope(scope);
-		return `local:${getPathComparisonKey(this.resolvePathFromBase(parsed.path, baseDir))}`;
-	}
-
 	private buildNoMatchingPackageMessage(source: string, configuredPackages: PackageSource[]): string {
 		const suggestion = this.findSuggestedConfiguredSource(source, configuredPackages);
 		if (!suggestion) {
@@ -1846,7 +1885,7 @@ export class DefaultPackageManager implements PackageManager {
 
 		for (const pkg of configuredPackages) {
 			const sourceStr = this.getPackageSourceString(pkg);
-			const parsed = this.parseSource(sourceStr);
+			const parsed = parsePackageSource(sourceStr);
 			if (parsed.type === "npm") {
 				if (trimmedSource === parsed.name || trimmedSource === parsed.spec) {
 					suggestions.add(sourceStr);
@@ -1866,13 +1905,13 @@ export class DefaultPackageManager implements PackageManager {
 	}
 
 	private packageSourcesMatch(existing: PackageSource, inputSource: string, scope: SourceScope): boolean {
-		const left = this.getSourceMatchKeyForSettings(this.getPackageSourceString(existing), scope);
-		const right = this.getSourceMatchKeyForInput(inputSource);
-		return left === right;
+		return (
+			this.getPackageIdentity(this.getPackageSourceString(existing), scope) === this.getPackageIdentity(inputSource)
+		);
 	}
 
 	private normalizePackageSourceForSettings(source: string, scope: SourceScope): string {
-		const parsed = this.parseSource(source);
+		const parsed = parsePackageSource(source);
 		if (parsed.type !== "local") {
 			return source;
 		}
@@ -1880,33 +1919,6 @@ export class DefaultPackageManager implements PackageManager {
 		const resolved = this.resolvePath(parsed.path);
 		const rel = relative(baseDir, resolved);
 		return rel || ".";
-	}
-
-	private parseSource(source: string): ParsedSource {
-		if (source.startsWith("npm:")) {
-			const spec = source.slice("npm:".length).trim();
-			const { name, version } = this.parseNpmSpec(spec);
-			return {
-				type: "npm",
-				spec,
-				name,
-				version,
-				range: getNpmVersionRange(version),
-				pinned: isExactNpmVersion(version),
-			};
-		}
-
-		if (isLocalPath(source)) {
-			return { type: "local", path: source };
-		}
-
-		// Try parsing as git URL
-		const gitParsed = parseGitUrl(source);
-		if (gitParsed) {
-			return gitParsed;
-		}
-
-		return { type: "local", path: source };
 	}
 
 	private async installedNpmMatchesConfiguredVersion(source: NpmSource, installedPath: string): Promise<boolean> {
@@ -2117,26 +2129,10 @@ export class DefaultPackageManager implements PackageManager {
 		return results;
 	}
 
-	/**
-	 * Get a unique identity for a package, ignoring version/ref.
-	 * Used to detect when the same package is in both global and project settings.
-	 * For git packages, uses normalized host/path to ensure SSH and HTTPS URLs
-	 * for the same repository are treated as identical.
-	 */
 	private getPackageIdentity(source: string, scope?: SourceScope): string {
-		const parsed = this.parseSource(source);
-		if (parsed.type === "npm") {
-			return `npm:${parsed.name}`;
-		}
-		if (parsed.type === "git") {
-			// Use host/path for identity to normalize SSH and HTTPS
-			return `git:${parsed.host}/${parsed.path}`;
-		}
-		if (scope) {
-			const baseDir = this.getBaseDirForScope(scope);
-			return `local:${getPathComparisonKey(this.resolvePathFromBase(parsed.path, baseDir))}`;
-		}
-		return `local:${getPathComparisonKey(this.resolvePath(parsed.path))}`;
+		return getPackageIdentity(source, (path) =>
+			scope ? this.resolvePathFromBase(path, this.getBaseDirForScope(scope)) : this.resolvePath(path),
+		);
 	}
 
 	/**
@@ -2165,16 +2161,6 @@ export class DefaultPackageManager implements PackageManager {
 			}
 		}
 		return result;
-	}
-
-	private parseNpmSpec(spec: string): { name: string; version?: string } {
-		const match = spec.match(/^(@?[^@]+(?:\/[^@]+)?)(?:@(.+))?$/);
-		if (!match) {
-			return { name: spec };
-		}
-		const name = match[1] ?? spec;
-		const version = match[2];
-		return { name, version };
 	}
 
 	private assertProjectTrustedForScope(scope: SourceScope): void {
@@ -2644,8 +2630,8 @@ export class DefaultPackageManager implements PackageManager {
 		accumulator: ResourceAccumulator,
 		filter: PackageFilter | undefined,
 		metadata: PathMetadata,
+		manifest = readPiManifest(join(packageRoot, "package.json")),
 	): boolean {
-		const manifest = readPiManifest(join(packageRoot, "package.json"));
 		const changelogPath = resolvePackageChangelogPath(packageRoot, manifest);
 		if (changelogPath) {
 			metadata.changelogPath = changelogPath;
@@ -3090,7 +3076,14 @@ export class DefaultPackageManager implements PackageManager {
 		};
 
 		return {
-			extensions: mapToResolved(accumulator.extensions),
+			extensions: mapToResolved(accumulator.extensions).map((resource) => {
+				const { path, metadata } = resource;
+				if (metadata.packageRoot || isSyntheticPath(path)) return resource;
+
+				// File paths and auto-discovered entries have no configured package root.
+				const packageSource = getLocalPackageSourceForFile(path);
+				return packageSource ? { ...resource, metadata: { ...metadata, packageSource } } : resource;
+			}),
 			skills: mapToResolved(accumulator.skills),
 			prompts: mapToResolved(accumulator.prompts),
 			themes: mapToResolved(accumulator.themes),

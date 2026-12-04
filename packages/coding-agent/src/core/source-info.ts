@@ -11,6 +11,8 @@ export interface SourceInfo {
 	origin: SourceOrigin;
 	baseDir?: string;
 	changelogPath?: string;
+	/** Package source when it differs from the resource's reported source. */
+	packageSource?: string;
 }
 
 export interface SourcePackageIdentity {
@@ -55,6 +57,7 @@ export function createSourceInfo(path: string, metadata: PathMetadata): SourceIn
 		origin: metadata.origin,
 		baseDir: metadata.baseDir,
 		...(metadata.changelogPath ? { changelogPath: metadata.changelogPath } : {}),
+		...(metadata.packageSource ? { packageSource: metadata.packageSource } : {}),
 	};
 }
 

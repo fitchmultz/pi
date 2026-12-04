@@ -57,7 +57,7 @@ See [Choose a Model](models.md) for model selection and thinking controls.
 | `codemode.mode` | `"on"` \| `"only"` | `"on"` | How [codemode](codemode.md) lists tools. `on` keeps `direct` tools declared and omits those declarations from its list. `only` lists callable `direct` tools in codemode instead of declaring them to the model. |
 | `codemode.inlineBudget` | number | `3000` | Estimated tokens (characters / 4) the `codemode` tool's description may spend on tool declarations. Tools that do not fit are left out and found with `searchTools()`. `0` lists only namespaces. |
 
-The `builtin:background-command` extension registers `background_command` active by default. Use `"defaultTools": ["-background_command"]` to disable the tool, or `"extensions": ["-builtin:background-command"]` to disable the extension and its completion monitor. A plain `defaultTools` list keeps the tool enabled unless the list also holds `-background_command`. [Background commands](sdk.md#background-commands) use `shellPath` and `shellCommandPrefix` and store artifacts beside the session journal (or in the OS temp directory when in memory).
+The `builtin:background-command` and `builtin:change-working-dir` extensions register `background_command` and `change_dir` active by default. Use `"defaultTools": ["-background_command"]` or `["-change_dir"]` to disable either tool, or `"extensions": ["-builtin:background-command"]` / `["-builtin:change-working-dir"]` to disable the extension (and `/cwd` or completion monitoring). A plain `defaultTools` list keeps those tools enabled unless the list also holds `-background_command` or `-change_dir`. [Background commands](sdk.md#background-commands) use `shellPath` and `shellCommandPrefix` and store artifacts beside the session journal (or in the OS temp directory when in memory).
 
 Available built-in tools are `read`, `bash`, `powershell`, `edit`, `write`, `grep`, `find`, and `ls`. `defaultTools` can also name `codemode` and `tool_search`, which built-in extensions register inactive, and other extension tools registered inactive.
 
@@ -240,7 +240,7 @@ Resource paths in user settings resolve from the agent directory. Paths in proje
 
 Resource arrays support glob exclusions with `!pattern`, exact inclusion with `+path`, and exact exclusion with `-path`. Pi loads resources listed in both user-level and project settings.
 
-The built-in extensions are named `builtin:background-command`, `builtin:mcp`, `builtin:llama.cpp`, `builtin:codemode`, and `builtin:tool-search` in `extensions`. They load by default; `-builtin:mcp` disables one. A `+builtin:<name>` or `-builtin:<name>` entry in project settings overrides the user setting. `pi config` lists them under Built-in. `--no-extensions` disables them too, and `-e builtin:<name>` loads one explicitly.
+The built-in extensions are named `builtin:change-working-dir`, `builtin:background-command`, `builtin:mcp`, `builtin:llama.cpp`, `builtin:codemode`, and `builtin:tool-search` in `extensions`. They load by default; `-builtin:mcp` disables one. A `+builtin:<name>` or `-builtin:<name>` entry in project settings overrides the user setting. `pi config` lists them under Built-in. `--no-extensions` disables them too, and `-e builtin:<name>` loads one explicitly. When `builtin:change-working-dir` is enabled, Pi automatically skips external `pi-change-working-dir` / `@fitchmultz/pi-change-working-dir` packages so neither `change_dir` nor `/cwd` collides during rollout.
 
 ### Skill exposure
 
