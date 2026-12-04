@@ -932,7 +932,8 @@ it("keeps Gemini 4 Interactions system instruction and steps stable across mid-s
 
 it.each([
 	{ id: "gemini-4-neon", toolSupport: "changes" },
-	{ id: "gemini-4-carbon", toolSupport: "none" },
+	{ id: "gemini-4-carbon", toolSupport: "changes" },
+	{ id: "gemini-3.8-flash", toolSupport: "none" },
 ] as const)(
 	"keeps $id tools and prefix stable across tool_search when codemode is active",
 	async ({ id, toolSupport }) => {

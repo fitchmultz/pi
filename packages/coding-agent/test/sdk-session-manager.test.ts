@@ -170,8 +170,12 @@ describe("createAgentSession session manager defaults", () => {
 			expected: { thinking: { display: "omitted" } },
 		},
 		{
-			model: getModel("google", "gemini-4-carbon"),
+			model: getModel("google", "gemini-3.8-flash"),
 			expected: { config: { thinkingConfig: { includeThoughts: false } } },
+		},
+		{
+			model: getModel("google", "gemini-4-carbon"),
+			expected: { generation_config: { thinking_summaries: "none" } },
 		},
 		{
 			model: getModel("google", "gemini-4-neon"),

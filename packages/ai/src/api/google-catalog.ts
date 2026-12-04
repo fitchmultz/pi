@@ -11,7 +11,6 @@ export {
 
 const CANONICAL_GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 const LEGACY_GOOGLE_MAX_REQUEST_BYTES = 20 * 1024 * 1024;
-
 export const GEMINI_4_NEON_ID = "gemini-4-neon";
 
 /**
@@ -58,17 +57,15 @@ export function normalizeGoogleModel(model: AnyModel, options?: { preserveApi?: 
 		currentMaxRequestBytes === LEGACY_GOOGLE_MAX_REQUEST_BYTES
 			? { ...model.inputLimits, maxRequestBytes: GOOGLE_MAX_REQUEST_BYTES }
 			: model.inputLimits;
+	const isGemini4OrLater = isGemini4OrLaterModelId(model.id);
 	const nextPromptCache =
-		isGemini4OrLaterModelId(model.id) && model.promptCache === undefined
-			? { ...GEMINI_4_PROMPT_CACHE }
-			: model.promptCache;
-	const api = !options?.preserveApi && model.id === GEMINI_4_NEON_ID ? "google-interactions" : model.api;
+		isGemini4OrLater && model.promptCache === undefined ? { ...GEMINI_4_PROMPT_CACHE } : model.promptCache;
+	const api = !options?.preserveApi && isGemini4OrLater ? "google-interactions" : model.api;
 	// The API check above narrows to Google, but Model<Api> does not correlate api and compat.
 	const currentCompat = model.compat as GoogleCompat | undefined;
 	const compat =
 		!options?.preserveApi &&
-		api === "google-interactions" &&
-		isGemini4OrLaterModelId(model.id) &&
+		isGemini4OrLater &&
 		(currentCompat?.supportsMidConvoSystemMessages === undefined ||
 			currentCompat?.supportsMidConvoToolChanges === undefined)
 			? { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true, ...currentCompat }

@@ -1,5 +1,6 @@
 import type { Interactions } from "@google/genai";
 import { afterEach, describe, expect, it } from "vitest";
+import { GEMINI_4_NEON_ID } from "../src/api/google-catalog.ts";
 import { fetchDeferred, type GoogleInteractionsOptions, stream, streamSimple } from "../src/api/google-interactions.ts";
 import { type InteractionStep, resolveGoogleInteractionsThreadAnchor } from "../src/api/google-interactions-steps.ts";
 import { getEffectiveCacheRetention } from "../src/cache-warming.ts";
@@ -609,7 +610,8 @@ describe("Google Interactions request projection", () => {
 					arguments: { region: "west" },
 					thoughtSignature: "Y2FsbA==",
 				},
-				{ type: "text", text: "" },
+				{ type: "text", text: "", textSignature: "ZW1wdHlUZXh0" },
+				{ type: "text", text: "Checking.", textSignature: "dGV4dFNpZw==" },
 			],
 		};
 		const result = await send(fetch, [initial, prior, toolResult()]).result();
@@ -625,9 +627,16 @@ describe("Google Interactions request projection", () => {
 						},
 						{ type: "thought", signature: "Y2FsbA==" },
 						call,
+						{ type: "thought", signature: "ZW1wdHlUZXh0" },
+						{ type: "thought", signature: "dGV4dFNpZw==" },
+						{ type: "model_output", content: [{ type: "text", text: "Checking." }] },
 					]
-				: [{ ...call, signature: "skip_thought_signature_validator" }],
+				: [
+						{ ...call, signature: "skip_thought_signature_validator" },
+						{ type: "model_output", content: [{ type: "text", text: "Checking." }] },
+					],
 		);
+		expect(GEMINI_4_NEON_ID).toBe("gemini-4-neon");
 	});
 
 	it.each([
@@ -2713,19 +2722,23 @@ describe("Google Interactions provider registration", () => {
 	it("dispatches background submission, deferred fetch and cancel through the mixed Google provider", async () => {
 		const models = createModels();
 		const provider = googleProvider();
-		expect(getModel("google", "gemini-4-neon").api).toBe("google-interactions");
-		expect(provider.getModels().find((model) => model.id === "gemini-4-neon")?.api).toBe("google-interactions");
+		for (const gemini4Id of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-argon"] as const) {
+			expect(getModel("google", gemini4Id).api).toBe("google-interactions");
+			expect(provider.getModels().find((entry) => entry.id === gemini4Id)?.api).toBe("google-interactions");
+		}
 		models.setProvider(provider);
-		const neon = models.getModel("google", "gemini-4-neon");
-		expect(neon).toMatchObject({
-			api: "google-interactions",
-			promptCache: { short: 75 },
-			compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
-		});
-		expect(getMidConvoToolSupport(neon)).toBe("changes");
-		const carbon = models.getModel("google", "gemini-4-carbon");
-		expect(carbon?.api).toBe("google-generative-ai");
-		expect(getMidConvoToolSupport(carbon)).toBe("none");
+		for (const gemini4Id of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-argon"] as const) {
+			const gemini4 = models.getModel("google", gemini4Id);
+			expect(gemini4).toMatchObject({
+				api: "google-interactions",
+				promptCache: { short: 75 },
+				compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
+			});
+			expect(getMidConvoToolSupport(gemini4)).toBe("changes");
+		}
+		const flash38 = models.getModel("google", "gemini-3.8-flash");
+		expect(flash38?.api).toBe("google-generative-ai");
+		expect(getMidConvoToolSupport(flash38)).toBe("none");
 		expect(getMidConvoToolSupport({ ...model, provider: "google-ai-plan" })).toBe("none");
 		expect(getMidConvoToolSupport({ ...model, id: "gemini-3.8-flash" })).toBe("none");
 		expect(getMidConvoToolSupport({ ...model, compat: { supportsMidConvoToolChanges: false } })).toBe("none");
