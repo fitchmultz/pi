@@ -8,7 +8,7 @@ import type { ResourceDiagnostic } from "./diagnostics.ts";
 
 export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
 
-import changeWorkingDirExtension from "../extensions/change-working-dir/index.ts";
+import { isChangeWorkingDirFactory } from "../extensions/change-working-dir/index.ts";
 import { canonicalizePath, isLocalPath, isPathWithin, pathsEqual, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { createEventBus, type EventBus } from "./event-bus.ts";
@@ -147,7 +147,7 @@ function mergeExtensionWarnings(
 type BuiltinExtension = Exclude<InlineExtension, ExtensionFactory>;
 
 function isInlineChangeWorkingDir(input: InlineExtension): boolean {
-	return (typeof input === "function" ? input : input.factory) === changeWorkingDirExtension;
+	return isChangeWorkingDirFactory(typeof input === "function" ? input : input.factory);
 }
 
 function omitStandaloneChangeWorkingDir(paths: string[], resources: ResolvedResource[]): string[] {

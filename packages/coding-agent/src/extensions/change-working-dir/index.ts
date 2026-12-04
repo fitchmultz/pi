@@ -16,6 +16,8 @@ import { createToolBinder, type ToolBinder, type WrappedDetails } from "./tool-w
 
 const RESOLVE_CWD = "pi-change-working-dir:resolve-execution-cwd";
 const SET_CWD = "pi-change-working-dir:set-execution-cwd";
+// The bundled SDK and package root have separate copies of this module.
+const changeWorkingDirFactoryKey = Symbol.for("@earendil-works/pi-coding-agent.changeWorkingDirFactory");
 
 interface DirectoryRequest {
 	sessionManager: ExtensionContext["sessionManager"];
@@ -208,6 +210,14 @@ function changeWorkingDirExtension(pi: ExtensionAPI): void {
 	registerAdmission({ pi, selection, binder, wrappedTools });
 	registerChangeDir(pi, selection);
 	registerCwdCommand(pi, selection);
+}
+
+Object.defineProperty(changeWorkingDirExtension, changeWorkingDirFactoryKey, { value: true });
+
+export function isChangeWorkingDirFactory(
+	factory: ExtensionFactory & { [changeWorkingDirFactoryKey]?: true },
+): boolean {
+	return factory[changeWorkingDirFactoryKey] === true;
 }
 
 export function createChangeWorkingDirExtension(): ExtensionFactory {

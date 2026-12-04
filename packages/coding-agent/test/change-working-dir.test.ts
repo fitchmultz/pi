@@ -237,6 +237,53 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		expect(getMessageText(failedRead)).toContain("Working directory unavailable");
 	});
 
+	it.each([
+		{ spelling: "an @ prefix", formatPath: (path: string) => `@${path}` },
+		{ spelling: "non-breaking spaces", formatPath: (path: string) => path.replaceAll(" ", "\u00a0") },
+	])(
+		"normalizes paths using $spelling for all native file tools after switching directories",
+		async ({ formatPath }) => {
+			const h = await createHarness({
+				initialActiveToolNames: ["change_dir", "read", "write", "edit", "ls", "grep", "find"],
+				extensionFactories: [createChangeWorkingDirExtension()],
+			});
+			harnesses.push(h);
+
+			const selected = "selected\u00a0directory";
+			const notes = join(h.tempDir, selected, "my notes");
+			mkdirSync(notes, { recursive: true });
+			writeFileSync(join(notes, "seed file.txt"), "seed content\n");
+			writeFileSync(join(notes, "draft file.txt"), "draft content\n");
+
+			h.setResponses([
+				fauxAssistantMessage(
+					[
+						fauxToolCall("change_dir", { path: selected }),
+						fauxToolCall("read", { path: formatPath("my notes/seed file.txt") }),
+						fauxToolCall("write", { path: formatPath("my notes/created file.txt"), content: "new content\n" }),
+						fauxToolCall("edit", {
+							path: formatPath("my notes/draft file.txt"),
+							edits: [{ oldText: "draft", newText: "edited" }],
+						}),
+						fauxToolCall("ls", { path: formatPath("my notes") }),
+						fauxToolCall("grep", { path: formatPath("my notes"), pattern: "seed content" }),
+						fauxToolCall("find", { path: formatPath("my notes"), pattern: "seed file.txt" }),
+					],
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage("Done"),
+			]);
+			await h.session.prompt("Use the same path spelling in every file tool");
+
+			expect(getMessageText(getToolResult(h, "read"))).toContain("seed content");
+			expect(readFileSync(join(notes, "created file.txt"), "utf8")).toBe("new content\n");
+			expect(readFileSync(join(notes, "draft file.txt"), "utf8")).toBe("edited content\n");
+			expect(getMessageText(getToolResult(h, "ls"))).toContain("seed file.txt");
+			expect(getMessageText(getToolResult(h, "grep"))).toContain("seed file.txt:1: seed content");
+			expect(getMessageText(getToolResult(h, "find"))).toBe("seed file.txt");
+		},
+	);
+
 	it("persists across session_tree using { images: 'defer' } and answers set-execution-cwd on the event bus", async () => {
 		const h = await createHarness({
 			extensionFactories: [createChangeWorkingDirExtension()],

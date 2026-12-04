@@ -3,14 +3,13 @@ import { access, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { normalizePath } from "../../utils/paths.ts";
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export const UNICODE_SPACES = /[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g;
-
-export function expandTilde(path: string): string {
+function expandTilde(path: string): string {
 	if (path === "~") {
 		return homedir();
 	}
@@ -65,9 +64,14 @@ export function operationPath(path: string, cwd: string): string {
 	return isAbsolute(expanded) ? expanded : `${cwd}${sep}${expanded}`;
 }
 
+function normalizeToolPath(path: string): string {
+	// Let operationPath expand ~ without collapsing symlink/.. on POSIX.
+	return normalizePath(path, { normalizeUnicodeSpaces: true, stripAtPrefix: true, expandTilde: false });
+}
+
 /** Bind a raw tool path argument to the selected directory; other values pass through. */
 export function bindPath(path: unknown, cwd: string): unknown {
-	return typeof path === "string" && path !== "" ? operationPath(path, cwd) : path;
+	return typeof path === "string" && path !== "" ? operationPath(normalizeToolPath(path), cwd) : path;
 }
 
 /** The canonical target of a path, validated by native traversal before canonicalization. */
@@ -148,8 +152,8 @@ async function readsAnotherFile(missing: string): Promise<boolean> {
 }
 
 export async function readTarget(requested: string, cwd: string): Promise<string> {
-	const path = requested.startsWith("file://") ? fileURLToPath(requested) : requested;
-	const variants = new Set([path, ...readVariants(path.replace(UNICODE_SPACES, " "))]);
+	const path = normalizeToolPath(requested);
+	const variants = new Set(readVariants(path));
 	let failure: unknown;
 	for (const variant of variants) {
 		try {
