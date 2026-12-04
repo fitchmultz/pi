@@ -350,11 +350,14 @@ describe("package distribution entrypoints", () => {
 			shimIsolationScript,
 			[
 				'import assert from "node:assert/strict";',
+				'import { readFileSync } from "node:fs";',
+				'import { registerHooks } from "node:module";',
+				"const loadedUrls = [];",
+				"registerHooks({ load(url, ctx, nextLoad) { loadedUrls.push(url); return nextLoad(url, ctx); } });",
 				`const mod = await import(${JSON.stringify(openaiShimUrl)});`,
 				'assert.equal(mod.openaiProvider().id, "openai");',
-				`assert.equal(process.moduleLoadList.some((m) => m.includes("pi-ai-providers-all")), false);`,
-				`assert.equal(process.moduleLoadList.some((m) => m.includes("models.generated")), false);`,
-				`import { readFileSync } from "node:fs";`,
+				'assert.equal(loadedUrls.some((u) => u.includes("pi-ai-providers-all")), false);',
+				'assert.equal(loadedUrls.some((u) => u.includes("models.generated")), false);',
 				`assert.equal(readFileSync(${JSON.stringify(providersAllShimPath)}, "utf8").includes("builtinProviders"), true);`,
 			].join("\n"),
 		);
@@ -367,12 +370,9 @@ describe("package distribution entrypoints", () => {
 
 		// 2. Native .ts extension using .js -> .ts, .mjs -> .mts, providers/openai, pi-ai StringEnum, typebox default+named
 		writeFileSync(join(extDir, "ts-helper.ts"), 'export const tsHelperValue = "from-ts-helper";\n');
-		writeFileSync(join(extDir, "mts-helper.mts"), "export const mtsHelperUrl = import.meta.url;\n");
+		writeFileSync(join(extDir, "mts-helper.mts"), 'export const mtsHelperValue = "from-mts-helper";\n');
 		writeFileSync(join(extDir, "prefer-js.js"), 'export const preferValue = "from-js";\n');
 		writeFileSync(join(extDir, "prefer-js.ts"), 'export const preferValue = "from-ts";\n');
-		writeFileSync(join(extDir, "extless-helper.ts"), 'export const helper = "from-extless-helper";\n');
-		mkdirSync(join(extDir, "extless-dir"));
-		writeFileSync(join(extDir, "extless-dir", "index.ts"), 'export const dir = "from-extless-dir";\n');
 
 		const nativeTsExtPath = join(extDir, "native-ext.ts");
 		writeFileSync(
@@ -387,10 +387,8 @@ describe("package distribution entrypoints", () => {
 				'import CompileDefault from "typebox/compile";',
 				'import ValueDefault from "typebox/value";',
 				'import { tsHelperValue } from "./ts-helper.js";',
-				'import { mtsHelperUrl } from "./mts-helper.mjs?probe#";',
+				'import { mtsHelperValue } from "./mts-helper.mjs";',
 				'import { preferValue } from "./prefer-js.js";',
-				'import { helper } from "./extless-helper";',
-				'import { dir } from "./extless-dir";',
 				"",
 				"export default function (pi: { registerCommand: (name: string, options: unknown) => void }): void {",
 				"\tconst req = createRequire(import.meta.url);",
@@ -407,9 +405,8 @@ describe("package distribution entrypoints", () => {
 				'\t\thasCompile: typeof CompileDefault === "function",',
 				'\t\thasValue: typeof ValueDefault?.Check === "function",',
 				"\t\ttsHelperValue,",
-				"\t\tmtsHelperUrl,",
+				"\t\tmtsHelperValue,",
 				"\t\tpreferValue,",
-				"\t\thelper, dir,",
 				"\t};",
 				'\tpi.registerCommand("native-ext", { description: "native", handler: async () => {} });',
 				"}",
@@ -422,7 +419,10 @@ describe("package distribution entrypoints", () => {
 			[
 				'import assert from "node:assert/strict";',
 				'import { existsSync } from "node:fs";',
+				'import { registerHooks } from "node:module";',
 				'import { join } from "node:path";',
+				"const shims = new Set();",
+				'registerHooks({ load(url, ctx, nextLoad) { if (url.includes("/bundle/virtual/")) shims.add(url.split("/").pop()); return nextLoad(url, ctx); } });',
 				'const sdk = await import("@earendil-works/pi-coding-agent/sdk");',
 				`const loaded = await sdk.discoverAndLoadExtensions([${JSON.stringify(nativeTsExtPath)}], ${JSON.stringify(hostDir)}, ${JSON.stringify(agentDir)});`,
 				"assert.deepEqual(loaded.errors, []);",
@@ -439,13 +439,12 @@ describe("package distribution entrypoints", () => {
 				"assert.equal(probe.hasCompile, true);",
 				"assert.equal(probe.hasValue, true);",
 				'assert.equal(probe.tsHelperValue, "from-ts-helper");',
-				'assert.ok(probe.mtsHelperUrl.endsWith("/mts-helper.mts?probe#"));',
+				'assert.equal(probe.mtsHelperValue, "from-mts-helper");',
 				'assert.equal(probe.preferValue, "from-js");',
-				'assert.equal(probe.helper, "from-extless-helper");',
-				'assert.equal(probe.dir, "from-extless-dir");',
 				// Native TS path must not have created jiti cache or loaded pi-ai-providers-all virtual shim
 				`assert.equal(existsSync(join(${JSON.stringify(xdgCache)}, "pi", "jiti")), false);`,
-				'assert.equal(process.moduleLoadList.some((m) => m.includes("pi-ai-providers-all")), false);',
+				'assert.equal(shims.has("pi-ai-providers-openai.js"), true);',
+				'assert.equal(shims.has("pi-ai-providers-all.js"), false);',
 			].join("\n"),
 		);
 		execFileSync(process.execPath, [nativeOnlyScript], {
@@ -525,7 +524,6 @@ describe("package distribution entrypoints", () => {
 				'import { directHelperVersion } from "./reload-direct-helper.ts";',
 				"const g = globalThis as Record<string, unknown>;",
 				"g.__piReloadLoads = ((g.__piReloadLoads as number | undefined) ?? 0) + 1;",
-				"g.__piReloadSearch = new URL(import.meta.url).search;",
 				'export default function () { g.__piReloadVersion = ["entry-v1", helperVersion, directHelperVersion].join("|"); }',
 			].join("\n"),
 		);
@@ -642,18 +640,11 @@ describe("package distribution entrypoints", () => {
 				"await loader.reload();",
 				"assert.equal(globalThis.__piReloadLoads, 1);",
 				'assert.equal(globalThis.__piReloadVersion, "entry-v1|helper-v1|direct-v1");',
-				'assert.equal(globalThis.__piReloadSearch, "");',
-				`const discover = () => sdk.discoverAndLoadExtensions([${JSON.stringify(reloadExtPath)}], ${JSON.stringify(hostDir)}, ${JSON.stringify(agentDir)});`,
-				"assert.deepEqual((await discover()).errors, []);",
-				"assert.equal(globalThis.__piReloadLoads, 2);",
 				`writeFileSync(${JSON.stringify(reloadHelperPath)}, 'export const helperVersion = "helper-v2";\\n');`,
 				`writeFileSync(${JSON.stringify(reloadDirectHelperPath)}, 'export const directHelperVersion = "direct-v2";\\n');`,
 				`writeFileSync(${JSON.stringify(reloadExtPath)}, 'import { helperVersion } from "./reload-helper.js";\\nimport { directHelperVersion } from "./reload-direct-helper.ts";\\nconst g = globalThis; g.__piReloadLoads = (g.__piReloadLoads ?? 0) + 1; export default function () { g.__piReloadVersion = ["entry-v2", helperVersion, directHelperVersion].join("|"); }\\n');`,
 				"await loader.reload();",
-				"assert.equal(globalThis.__piReloadLoads, 3);",
-				'assert.equal(globalThis.__piReloadVersion, "entry-v2|helper-v2|direct-v2");',
-				"assert.deepEqual((await discover()).errors, []);",
-				"assert.equal(globalThis.__piReloadLoads, 4);",
+				"assert.equal(globalThis.__piReloadLoads, 2);",
 				'assert.equal(globalThis.__piReloadVersion, "entry-v2|helper-v2|direct-v2");',
 			].join("\n"),
 		);

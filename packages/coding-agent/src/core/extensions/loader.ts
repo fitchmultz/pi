@@ -89,17 +89,7 @@ interface NodeExtensionHookState {
 const VIRTUAL_MODULE_URL_PREFIX = "pi-virtual:";
 const JS_IDENTIFIER_RE = /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u;
 const EXTENSION_HOOK_STATE_KEY = Symbol.for("pi.codingAgent.extensionHookState");
-const EXPLICIT_NON_FALLBACK_EXTENSIONS = new Set([
-	".ts",
-	".mts",
-	".cts",
-	".tsx",
-	".jsx",
-	".cjs",
-	".json",
-	".node",
-	".wasm",
-]);
+const RELATIVE_JS_SPECIFIER_RE = /^([^?#]+)\.(js|mjs)([?#].*)?$/;
 const NATIVE_IMPORT_FALLBACK_CODES = new Set([
 	"ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX",
 	"ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING",
@@ -164,6 +154,10 @@ function resolveRelativeTsFallback(specifier: string, parentURL: string | undefi
 	if (!specifier.startsWith("./") && !specifier.startsWith("../")) {
 		return undefined;
 	}
+	const match = RELATIVE_JS_SPECIFIER_RE.exec(specifier);
+	if (!match) {
+		return undefined;
+	}
 	let parentPath: string;
 	try {
 		parentPath = fileURLToPath(parentURL);
@@ -177,41 +171,17 @@ function resolveRelativeTsFallback(specifier: string, parentURL: string | undefi
 	if (parentPath.split(path.sep).includes("node_modules")) {
 		return undefined;
 	}
-	let url: URL;
-	let exact: string;
-	try {
-		url = new URL(specifier, parentURL);
-		exact = fileURLToPath(url);
-	} catch {
+	const baseDir = path.dirname(parentPath);
+	const jsCandidate = path.resolve(baseDir, `${match[1]}.${match[2]}`);
+	if (fs.statSync(jsCandidate, { throwIfNoEntry: false })?.isFile()) {
 		return undefined;
 	}
-	const ext = path.extname(exact);
-	if (EXPLICIT_NON_FALLBACK_EXTENSIONS.has(ext)) {
+	const tsExt = match[2] === "js" ? ".ts" : ".mts";
+	const tsCandidate = path.resolve(baseDir, `${match[1]}${tsExt}`);
+	if (!fs.statSync(tsCandidate, { throwIfNoEntry: false })?.isFile()) {
 		return undefined;
 	}
-	if (fs.statSync(exact, { throwIfNoEntry: false })?.isFile()) {
-		return undefined;
-	}
-	const candidates =
-		ext === ".js" || ext === ".mjs"
-			? [exact.slice(0, -ext.length) + (ext === ".js" ? ".ts" : ".mts")]
-			: [
-					`${exact}.js`,
-					`${exact}.mjs`,
-					`${exact}.ts`,
-					`${exact}.mts`,
-					path.join(exact, "index.js"),
-					path.join(exact, "index.mjs"),
-					path.join(exact, "index.ts"),
-					path.join(exact, "index.mts"),
-				];
-	for (const candidate of candidates) {
-		if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
-			url.pathname = pathToFileURL(candidate).pathname;
-			return url.href;
-		}
-	}
-	return undefined;
+	return `${pathToFileURL(tsCandidate).href}${match[3] ?? ""}`;
 }
 
 function isAlternatePiPackageParent(parentURL: string | undefined): boolean {
@@ -522,10 +492,6 @@ type HandlerFn = (...args: unknown[]) => Promise<unknown>;
 let extensionCacheCwd: string | undefined;
 let extensionCacheGeneration = 0;
 const extensionCache = new Map<string, ExtensionFactory>();
-let nativeImportNonce = 0;
-// Node retains imported URLs even after Pi clears its factory cache.
-const nativeImportedBaseUrls = new Set<string>();
-const nativeCachedUrlByPath = new Map<string, { generation: number; url: string }>();
 
 interface ExtensionCacheToken {
 	cwd: string;
@@ -534,7 +500,6 @@ interface ExtensionCacheToken {
 
 export function clearExtensionCache(): void {
 	extensionCache.clear();
-	nativeCachedUrlByPath.clear();
 	forgetLoadedSources();
 	extensionCacheCwd = undefined;
 	extensionCacheGeneration++;
@@ -1040,19 +1005,6 @@ function isCurrentCacheToken(cacheToken: ExtensionCacheToken | undefined): cache
 	);
 }
 
-function resolveNativeExtensionImportUrl(canonicalPath: string, cacheToken: ExtensionCacheToken | undefined): string {
-	const baseUrl = pathToFileURL(canonicalPath).href;
-	const current = isCurrentCacheToken(cacheToken);
-	if (current) {
-		const cached = nativeCachedUrlByPath.get(canonicalPath);
-		if (cached?.generation === cacheToken.generation) return cached.url;
-	}
-	const url = nativeImportedBaseUrls.has(baseUrl) ? `${baseUrl}?piReload=${++nativeImportNonce}` : baseUrl;
-	nativeImportedBaseUrls.add(baseUrl);
-	if (current) nativeCachedUrlByPath.set(canonicalPath, { generation: cacheToken.generation, url });
-	return url;
-}
-
 function shouldFallbackToJiti(error: unknown): boolean {
 	if (error instanceof SyntaxError) {
 		return true;
@@ -1144,7 +1096,9 @@ async function loadExtensionModule(
 			} else {
 				ensureNodeExtensionHooks({ kind: "alias", aliases: getAliases() });
 			}
-			const targetUrl = resolveNativeExtensionImportUrl(canonicalPath, cacheToken);
+			const baseUrl = pathToFileURL(canonicalPath).href;
+			const targetUrl =
+				cacheToken && cacheToken.generation > 0 ? `${baseUrl}?piReload=${cacheToken.generation}` : baseUrl;
 			try {
 				const loaded = (await import(targetUrl)) as unknown;
 				const exported =
