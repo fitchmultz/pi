@@ -62,6 +62,9 @@ jobs:
       - name: Public package consumer installs
         run: ./test.sh -- npm run check:package-install
 
+      - name: Background command bundle smoke test
+        run: ./test.sh -- node scripts/smoke-test-background-command-bundle.mjs
+
       # The checkout has no tags; compare released changelog sections against the upstream release tag this fork is synced to.
       - name: Fetch the synced release tag
         run: |

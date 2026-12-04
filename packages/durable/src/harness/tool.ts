@@ -11,7 +11,7 @@ import {
 } from "@earendil-works/chord/output";
 import type { ImageContent, TextContent, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
-import { compile, type Validator } from "@earendil-works/pi-schema";
+import { compile, parseJsonPointer, type Validator } from "@earendil-works/pi-schema";
 import { formats } from "@earendil-works/pi-schema/formats";
 import { defineDocFamily } from "../documents.ts";
 import { AssistantEntry, ToolResultEntry } from "../entries.ts";
@@ -1142,12 +1142,7 @@ function structuredOutputError(tool: ToolRegistration, result: ToolExecutionResu
 	}
 	if (validator.check(value)) return undefined;
 	const [first] = validator.errors(value);
-	const path =
-		first?.path
-			.slice(1)
-			.split("/")
-			.map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"))
-			.join(".") || "root";
+	const path = (first ? parseJsonPointer(first.path).join(".") : "") || "root";
 	return `Tool ${tool.name} returned structuredOutput that does not match its schema: ${path}: ${first?.message ?? "invalid"}`;
 }
 
