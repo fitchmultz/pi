@@ -114,12 +114,12 @@ function canAttemptNativeExtensionImport(canonicalPath: string): boolean {
 	return true;
 }
 
-function getParentReloadGeneration(parentURL: string | undefined): string | undefined {
-	if (!parentURL?.startsWith("file:") || !parentURL.includes("?")) {
+function getReloadGeneration(url: string | undefined): string | undefined {
+	if (!url?.startsWith("file:") || !url.includes("?")) {
 		return undefined;
 	}
 	try {
-		return new URL(parentURL).searchParams.get("piReload") ?? undefined;
+		return new URL(url).searchParams.get("piReload") ?? undefined;
 	} catch {
 		return undefined;
 	}
@@ -181,7 +181,7 @@ function resolveRelativeTsFallback(specifier: string, parentURL: string | undefi
 	if (!fs.statSync(tsCandidate, { throwIfNoEntry: false })?.isFile()) {
 		return undefined;
 	}
-	return `${pathToFileURL(tsCandidate).href}${match[3] ?? ""}`;
+	return `${pathToFileURL(canonicalizePath(tsCandidate)).href}${match[3] ?? ""}`;
 }
 
 function isAlternatePiPackageParent(parentURL: string | undefined): boolean {
@@ -212,6 +212,23 @@ function getExtensionHookState(): NodeExtensionHookState {
 	return proc[EXTENSION_HOOK_STATE_KEY];
 }
 
+// A bare require can resolve to a workspace realpath outside node_modules.
+const linkedRequireEntries = new Set<string>();
+const cjsLoadGenerations = new Map<string, number>();
+
+function evictCommonJsTree(mod: NodeJS.Module, generation: number): void {
+	if ((cjsLoadGenerations.get(mod.filename) ?? -1) >= generation || require.cache[mod.filename] !== mod) return;
+	delete require.cache[mod.filename];
+	for (const child of mod.children) {
+		if (
+			path.isAbsolute(child.filename) &&
+			!child.filename.split(path.sep).includes("node_modules") &&
+			!linkedRequireEntries.has(child.filename)
+		)
+			evictCommonJsTree(child, generation);
+	}
+}
+
 /**
  * Map Pi's host packages in Node's native ESM and CommonJS loaders. Jiti delegates `.mjs` and
  * `"type": "module"` `.js` entrypoints and dynamic `import()` calls to Node's native loader,
@@ -237,8 +254,25 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 			if (!current) {
 				return nextResolve(specifier, context);
 			}
-			if (usesNativeExtensionImport && (specifier.startsWith("./") || specifier.startsWith("../"))) {
-				const reloadGeneration = getParentReloadGeneration(context.parentURL);
+			const hostModules = current.kind === "alias" ? current.aliases : current.modules;
+			if (!Object.hasOwn(hostModules, specifier)) {
+				if (!usesNativeExtensionImport) return nextResolve(specifier, context);
+				if (!(specifier.startsWith("./") || specifier.startsWith("../") || specifier.startsWith("file:"))) {
+					const resolved = nextResolve(specifier, context);
+					if (
+						context.conditions.includes("require") &&
+						!path.isAbsolute(specifier) &&
+						isOutsideNodeModulesFileUrl(resolved.url)
+					) {
+						linkedRequireEntries.add(fileURLToPath(resolved.url));
+					}
+					return resolved;
+				}
+				const parentGeneration = getReloadGeneration(context.parentURL);
+				const reloadGeneration =
+					parentGeneration && isOutsideNodeModulesFileUrl(new URL(specifier, context.parentURL).href)
+						? parentGeneration
+						: undefined;
 				const tsFallbackUrl = resolveRelativeTsFallback(specifier, context.parentURL);
 				if (tsFallbackUrl) {
 					return {
@@ -246,31 +280,19 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 						shortCircuit: true,
 					};
 				}
-				if (reloadGeneration) {
-					const resolved = nextResolve(specifier, context);
-					const reloadedUrl = withReloadGeneration(resolved.url, reloadGeneration);
-					return reloadedUrl === resolved.url ? resolved : { ...resolved, url: reloadedUrl };
-				}
+				const resolved = nextResolve(specifier, context);
+				const reloadedUrl = withReloadGeneration(resolved.url, reloadGeneration);
+				return reloadedUrl === resolved.url ? resolved : { ...resolved, url: reloadedUrl };
 			}
 			if (current.kind === "virtual") {
-				if (Object.hasOwn(current.modules, specifier)) {
-					// An SDK consumer resolving from another Pi install wants that install's exports.
-					if (isAlternatePiPackageParent(context.parentURL)) {
-						return nextResolve(specifier, context);
-					}
-					return {
-						url: `${VIRTUAL_MODULE_URL_PREFIX}${encodeURIComponent(specifier)}`,
-						shortCircuit: true,
-					};
+				// An SDK consumer resolving from another Pi install wants that install's exports.
+				if (isAlternatePiPackageParent(context.parentURL)) {
+					return nextResolve(specifier, context);
 				}
-				return nextResolve(specifier, context);
-			}
-			const isHostModule =
-				current.kind === "virtual-fallback"
-					? Object.hasOwn(current.modules, specifier)
-					: Object.hasOwn(current.aliases, specifier);
-			if (!isHostModule) {
-				return nextResolve(specifier, context);
+				return {
+					url: `${VIRTUAL_MODULE_URL_PREFIX}${encodeURIComponent(specifier)}`,
+					shortCircuit: true,
+				};
 			}
 			try {
 				const resolved = nextResolve(specifier, context);
@@ -311,7 +333,23 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 		},
 		load(url, context, nextLoad) {
 			if (!url.startsWith(VIRTUAL_MODULE_URL_PREFIX)) {
-				return nextLoad(url, context);
+				const loaded = nextLoad(url, context);
+				const generation = getReloadGeneration(url);
+				if (
+					usesNativeExtensionImport &&
+					(generation !== undefined ||
+						(context.conditions?.includes("require") && isOutsideNodeModulesFileUrl(url)))
+				) {
+					// Node keys CommonJS by filename even when the importing ES module uses a fresh URL.
+					const filename = fileURLToPath(url);
+					const cached = require.cache[filename];
+					if (generation !== undefined && cached) evictCommonJsTree(cached, Number(generation));
+					// A sibling may import the module that this extension just required in the same discovery.
+					if (cached || loaded.format === "commonjs" || loaded.format === "commonjs-typescript") {
+						cjsLoadGenerations.set(filename, latestImportGeneration);
+					}
+				}
+				return loaded;
 			}
 			const current = getExtensionHookState().mode;
 			const specifier = decodeURIComponent(url.slice(VIRTUAL_MODULE_URL_PREFIX.length));
@@ -490,7 +528,8 @@ function getAliases(): Record<string, string> {
 type HandlerFn = (...args: unknown[]) => Promise<unknown>;
 
 let extensionCacheCwd: string | undefined;
-let extensionCacheGeneration = 0;
+let latestImportGeneration = -1;
+let extensionCacheGeneration: number | undefined;
 const extensionCache = new Map<string, ExtensionFactory>();
 
 interface ExtensionCacheToken {
@@ -502,7 +541,7 @@ export function clearExtensionCache(): void {
 	extensionCache.clear();
 	forgetLoadedSources();
 	extensionCacheCwd = undefined;
-	extensionCacheGeneration++;
+	extensionCacheGeneration = undefined;
 	cachedJitiLoader = undefined;
 	cachedJitiLoaderPromise = undefined;
 }
@@ -513,6 +552,7 @@ function useExtensionCacheCwd(cwd: string): ExtensionCacheToken {
 		clearExtensionCache();
 	}
 	extensionCacheCwd = resolvedCwd;
+	extensionCacheGeneration ??= ++latestImportGeneration;
 	return { cwd: resolvedCwd, generation: extensionCacheGeneration };
 }
 
@@ -1006,18 +1046,17 @@ function isCurrentCacheToken(cacheToken: ExtensionCacheToken | undefined): cache
 }
 
 function shouldFallbackToJiti(error: unknown): boolean {
-	if (error instanceof SyntaxError) {
-		return true;
+	if (typeof error !== "object" || error === null) return false;
+	if ("code" in error && typeof error.code === "string" && NATIVE_IMPORT_FALLBACK_CODES.has(error.code)) return true;
+	if (!("name" in error && error.name === "SyntaxError" && "stack" in error && typeof error.stack === "string")) {
+		return false;
 	}
-	if (typeof error === "object" && error !== null) {
-		if ("name" in error && (error as { name?: unknown }).name === "SyntaxError") {
-			return true;
-		}
-		if ("code" in error && typeof (error as { code?: unknown }).code === "string") {
-			return NATIVE_IMPORT_FALLBACK_CODES.has((error as { code: string }).code);
-		}
-	}
-	return false;
+	// Retry only errors originating in Node's compiler or linker. Evaluation frames can
+	// appear below either kind of error and disappear entirely after a top-level await.
+	const firstFrame = /^\s+at (.+)$/m.exec(error.stack)?.[1] ?? "";
+	return /^(?:compileSourceTextModule|wrapSafe|\S*instantiate\S*|ModuleJobSync\.runSync) \(node:internal\/modules\//i.test(
+		firstFrame,
+	);
 }
 
 async function getJitiLoader(): Promise<ReturnType<typeof createJiti>> {
@@ -1076,8 +1115,22 @@ export type ImportWrapper = (
 	importFactory: () => Promise<ExtensionFactory | undefined>,
 ) => Promise<ExtensionFactory | undefined>;
 
+function nativeExtensionFactory(exported: unknown, canonicalPath: string): ExtensionFactory | undefined {
+	// Node exposes module.exports as the namespace default. Its "module.exports" marker is absent on Node 22.
+	if (
+		typeof exported === "object" &&
+		exported !== null &&
+		"default" in exported &&
+		require.cache[canonicalPath]?.exports === exported
+	) {
+		exported = exported.default;
+	}
+	return typeof exported === "function" ? (exported as ExtensionFactory) : undefined;
+}
+
 async function loadExtensionModule(
 	extensionPath: string,
+	generation: number,
 	cacheToken?: ExtensionCacheToken,
 	wrapImport?: ImportWrapper,
 ) {
@@ -1097,15 +1150,10 @@ async function loadExtensionModule(
 				ensureNodeExtensionHooks({ kind: "alias", aliases: getAliases() });
 			}
 			const baseUrl = pathToFileURL(canonicalPath).href;
-			const targetUrl =
-				cacheToken && cacheToken.generation > 0 ? `${baseUrl}?piReload=${cacheToken.generation}` : baseUrl;
+			const targetUrl = generation ? `${baseUrl}?piReload=${generation}` : baseUrl;
 			try {
-				const loaded = (await import(targetUrl)) as unknown;
-				const exported =
-					loaded && typeof loaded === "object" && "default" in loaded
-						? (loaded as { default?: unknown }).default
-						: loaded;
-				return typeof exported === "function" ? (exported as ExtensionFactory) : undefined;
+				const loaded = await import(targetUrl);
+				return nativeExtensionFactory(loaded.default, canonicalPath);
 			} catch (error) {
 				if (!shouldFallbackToJiti(error)) {
 					throw error;
@@ -1191,34 +1239,6 @@ async function initializeExtension(
 	return extension;
 }
 
-type PreimportedExtension =
-	| { kind: "ok"; extensionPath: string; resolvedPath: string; factory: ExtensionFactory }
-	| { kind: "error"; extensionPath: string; error: string };
-
-async function preimportExtension(
-	extensionPath: string,
-	cwd: string,
-	cacheToken?: ExtensionCacheToken,
-	wrapImport?: ImportWrapper,
-): Promise<PreimportedExtension> {
-	try {
-		const resolvedPath = resolvePath(extensionPath, cwd, { normalizeUnicodeSpaces: true });
-		const factory = await loadExtensionModule(resolvedPath, cacheToken, wrapImport);
-		time(`${extensionPath} module import`, "extensions");
-		if (!factory) {
-			return {
-				kind: "error",
-				extensionPath,
-				error: `Extension does not export a valid factory function: ${extensionPath}`,
-			};
-		}
-		return { kind: "ok", extensionPath, resolvedPath, factory };
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { kind: "error", extensionPath, error: `Failed to load extension: ${message}` };
-	}
-}
-
 /**
  * Create an Extension from an inline factory function.
  */
@@ -1248,36 +1268,23 @@ async function loadExtensionsInternal(
 	const errors: Array<{ path: string; error: string }> = [];
 	const warnings: Array<{ path: string; warning: string }> = [];
 	const cacheToken = useCache ? useExtensionCacheCwd(cwd) : undefined;
+	const generation = cacheToken?.generation ?? ++latestImportGeneration;
 	const resolvedCwd = cacheToken?.cwd ?? resolvePath(cwd);
 	const resolvedEventBus = eventBus ?? createEventBus();
 	const resolvedRuntime = runtime ?? createExtensionRuntime();
 
-	const settled = await Promise.allSettled(
-		paths.map((extPath) => preimportExtension(extPath, resolvedCwd, cacheToken, wrapImport)),
-	);
-
-	for (let i = 0; i < paths.length; i++) {
-		const extPath = paths[i];
-		const entry = settled[i];
-		if (entry.status === "rejected") {
-			const message = entry.reason instanceof Error ? entry.reason.message : String(entry.reason);
-			errors.push({ path: extPath, error: `Failed to load extension: ${message}` });
-			continue;
-		}
-		if (entry.value.kind === "error") {
-			errors.push({ path: extPath, error: entry.value.error });
-			continue;
-		}
+	for (const extPath of paths) {
 		try {
-			const extension = await initializeExtension(
-				entry.value.factory,
-				entry.value.extensionPath,
-				entry.value.resolvedPath,
-				resolvedCwd,
-				resolvedEventBus,
-				resolvedRuntime,
+			const resolvedPath = resolvePath(extPath, resolvedCwd, { normalizeUnicodeSpaces: true });
+			const factory = await loadExtensionModule(resolvedPath, generation, cacheToken, wrapImport);
+			time(`${extPath} module import`, "extensions");
+			if (!factory) {
+				errors.push({ path: extPath, error: `Extension does not export a valid factory function: ${extPath}` });
+				continue;
+			}
+			extensions.push(
+				await initializeExtension(factory, extPath, resolvedPath, resolvedCwd, resolvedEventBus, resolvedRuntime),
 			);
-			extensions.push(extension);
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
 			errors.push({ path: extPath, error: `Failed to load extension: ${message}` });
