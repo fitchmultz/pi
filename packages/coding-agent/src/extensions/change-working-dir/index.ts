@@ -11,7 +11,7 @@ import type { ExtensionAPI, ExtensionContext, ExtensionFactory, ToolDefinition }
 import { createLocalBashOperations } from "../../core/tools/index.ts";
 import { normalizePath } from "../../utils/paths.ts";
 import { assertAvailable, isRecord } from "./native-paths.ts";
-import { createSelection, type Selection } from "./selection.ts";
+import { createSelection, restoreFromEntry, type Selection } from "./selection.ts";
 import { createToolBinder, type ToolBinder, type WrappedDetails } from "./tool-wrapper.ts";
 
 const RESOLVE_CWD = "pi-change-working-dir:resolve-execution-cwd";
@@ -55,14 +55,23 @@ function registerLifecycle(pi: ExtensionAPI, selection: Selection, binder: ToolB
 function registerChannels(pi: ExtensionAPI, selection: Selection): void {
 	for (const event of [RESOLVE_CWD, SET_CWD]) {
 		pi.events.on(event, (value) => {
+			if (!isRecord(value)) return;
 			const ctx = selection.context();
-			if (!isRecord(value) || !("sessionManager" in value) || ctx === undefined) {
+			if (ctx === undefined) {
+				// SDK hosts can resolve a saved directory before they bind extensions and emit session_start.
+				if (
+					event === RESOLVE_CWD &&
+					typeof value.cwd === "string" &&
+					isRecord(value.sessionManager) &&
+					typeof value.sessionManager.getBranch === "function"
+				) {
+					const request = value as unknown as DirectoryRequest;
+					value.result = { cwd: restoreFromEntry(request.sessionManager, value.cwd).directory ?? value.cwd };
+				}
 				return;
 			}
+			if (value.sessionManager !== ctx.sessionManager) return;
 			const request = value as unknown as DirectoryRequest;
-			if (request.sessionManager !== ctx.sessionManager) {
-				return;
-			}
 			if (event === RESOLVE_CWD && request.allowUnavailable === true) {
 				request.result = { cwd: selection.current(ctx) };
 				return;

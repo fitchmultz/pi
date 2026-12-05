@@ -175,7 +175,7 @@ describe("Native working sessions", () => {
 		expect(h.session.getActiveToolNames()).toEqual(["read", selected]);
 	});
 
-	it("waits only for saved MCP tools; other saved tools stay pending without holding requests", async () => {
+	it("continues with available tools and activates saved tools after they register", async () => {
 		const h = await createHarness();
 		harnesses.push(h);
 		const settingsManager = SettingsManager.inMemory({ cacheWarming: "off" });
@@ -245,25 +245,32 @@ describe("Native working sessions", () => {
 			expect(declared[0]).not.toContain("late");
 			expect(declared[1]).toContain("late");
 			expect(declared[1]).not.toContain("retired");
+			const reconnecting = "mcp__server__reconnecting";
+			const omitted = "mcp__server__omitted";
 			const explicit = await createAgentSession({
 				workingSession: {
 					...hold.state,
 					usesDefaultTools: false,
 					activeTools: ["read", "bash"],
-					pendingTools: ["mcp__server__reconnecting"],
+					pendingTools: [reconnecting, omitted],
 				},
 				modelRuntime: h.session.modelRuntime,
 				settingsManager,
 				resourceLoader: await loader(true),
 			});
 			try {
-				await expect(explicit.session.prompt("before reconnect")).rejects.toThrow(
-					"Saved tools have not registered: mcp__server__reconnecting.",
-				);
-				explicit.session.setActiveToolsByName(["read"]);
-				h.setResponses([respond]);
-				await explicit.session.prompt("after changing tool selection");
-				expect(declared[2]).toEqual(["read"]);
+				const notify = vi.fn();
+				await explicit.session.bindExtensions({ uiContext: createTestUiContext({ notify }) });
+				h.setResponses([respond, respond]);
+				await explicit.session.prompt("before reconnect");
+				expect(declared[2]).toEqual(["read", "bash"]);
+				expect(notify).toHaveBeenCalledWith(expect.stringContaining(`${reconnecting}, ${omitted}`), "warning");
+				// Keep one pending name without changing the currently registered selection.
+				explicit.session.setActiveToolsByName(["read", "bash", reconnecting]);
+				restoredApi?.registerTool(savedTool(reconnecting, "deferred"));
+				restoredApi?.registerTool(savedTool(omitted, "deferred"));
+				await explicit.session.prompt("after reconnect");
+				expect(declared[3]).toEqual(["read", "bash", reconnecting]);
 			} finally {
 				explicit.session.dispose();
 			}

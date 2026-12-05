@@ -190,6 +190,8 @@ function omitReplacedExtensions(
 	return extensions.filter((extension) => {
 		if (!extension.replaceable) return true;
 		const replacement = names(extension)
+			// Duplicate slash commands already get distinct invocation names. /cwd alone doesn't replace change_dir.
+			.filter((name) => extension.path !== `${BUILTIN_PATH_PREFIX}change-working-dir` || name !== "command:cwd")
 			.map((name) => ({ name, extension: taken.get(name) }))
 			.find((value): value is { name: string; extension: Extension } => value.extension !== undefined);
 		if (!replacement) return true;

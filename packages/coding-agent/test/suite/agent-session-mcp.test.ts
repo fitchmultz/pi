@@ -1,5 +1,5 @@
 import { readFileSync, rmSync } from "node:fs";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, getCurrentTools } from "@earendil-works/pi-ai";
 import type { SystemMessage, ToolResultMessage } from "@earendil-works/pi-ai/compat";
 import { createMcpToolName, type JsonRpcRequest, LATEST_PROTOCOL_VERSION } from "@earendil-works/pi-mcp";
 import { createInMemoryTransportPair } from "@earendil-works/pi-mcp/testing";
@@ -913,6 +913,29 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 		expect(getAssistantTexts(harness)).toEqual(["ready"]);
 		// Codemode is activated from the config, before the server connects.
 		expect(declaredToolNames(harness)).toEqual(["codemode"]);
+	});
+
+	it.each([
+		{ server: "healthy", delay: 30, expected: true },
+		{ server: "unresponsive", delay: Number.POSITIVE_INFINITY, expected: false },
+	])("restores a run with a $server MCP server that provides saved deferred tools", async ({ delay, expected }) => {
+		const { harness, notifications } = await setupSlow({ exposure: "deferred" }, delay, expected ? undefined : 20);
+		const hold = await harness.session.acquireWorkingSession();
+		await hold.release();
+		const name = "mcp__slow__search";
+		harness.session.restoreWorkingSession({ ...hold.state, pendingTools: [name] });
+
+		const declared: string[][] = [];
+		harness.setResponses([
+			({ messages }) => {
+				declared.push(getCurrentTools(messages).map((tool) => tool.name));
+				return fauxAssistantMessage("ready");
+			},
+		]);
+		await harness.session.prompt("continue");
+
+		expect(declared[0]?.includes(name)).toBe(expected);
+		expect(notifications.some((message) => message.startsWith("Saved MCP tools unavailable:"))).toBe(!expected);
 	});
 
 	it("keeps the codemode description unchanged when the server connects", async () => {

@@ -158,20 +158,25 @@ describe("reload during an active session operation", () => {
 		expect(h.session.isIdle).toBe(true);
 	});
 
-	it("still reloads and replaces the runner when idle", async () => {
+	// An unbound SDK reload emitted a second start after fitchmultz/pi#675.
+	it("only emits session_start on reload after SDK bindings are set", async () => {
 		const shutdown = vi.fn();
 		const start = vi.fn();
 		const h = await createHarness({
 			extensionFactories: [
 				(pi) => {
 					pi.on("session_shutdown", shutdown);
-					pi.on("session_start", start);
+					pi.on("session_start", (event) => start(event.reason));
 				},
 			],
 		});
 		harness = h;
-		await h.session.bindExtensions({ onError: () => {} });
+		await h.session.reload();
+		expect(start).not.toHaveBeenCalled();
+		await h.session.bindExtensions({});
+		expect(start).toHaveBeenCalledExactlyOnceWith("startup");
 		start.mockClear();
+		shutdown.mockClear();
 		const runner = h.session.extensionRunner;
 		const reload = vi.spyOn(h.session.resourceLoader, "reload");
 
@@ -179,7 +184,7 @@ describe("reload during an active session operation", () => {
 
 		expect(shutdown).toHaveBeenCalledOnce();
 		expect(reload).toHaveBeenCalledOnce();
-		expect(start).toHaveBeenCalledWith(expect.objectContaining({ reason: "reload" }), expect.anything());
+		expect(start).toHaveBeenCalledExactlyOnceWith("reload");
 		expect(h.session.extensionRunner).not.toBe(runner);
 		expect(() => runner.getActiveTools()).toThrow("stale");
 	});

@@ -1371,7 +1371,7 @@ export default function(pi: ExtensionAPI) {
 			]);
 			expect(disabledBuiltinLoader.getExtensions().errors).toEqual([]);
 
-			// An unrelated third-party extension registering `/cwd` still replaces `builtin:change-working-dir` cleanly.
+			// A third-party extension that provides its own change_dir still replaces the built-in.
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [customDir] }));
 			const replacedLoader = new DefaultResourceLoader({
 				cwd,
@@ -1384,6 +1384,27 @@ export default function(pi: ExtensionAPI) {
 			]);
 			expect(replacedLoader.getExtensions().errors).toEqual([]);
 			expect(replacedLoader.getExtensions().warnings?.map((w) => w.path)).toEqual(["builtin:change-working-dir"]);
+
+			// Regression from fitchmultz/pi#675: after migration, a /cwd-only extension must not drop change_dir.
+			const unrelated = join(tempDir, "unrelated-cwd.ts");
+			writeFileSync(
+				unrelated,
+				`export default function(pi) { pi.registerCommand("cwd", { description: "Unrelated", handler() {} }); }`,
+			);
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [scopedDir] }));
+			const commandCollision = new DefaultResourceLoader({
+				additionalExtensionPaths: [unrelated],
+				cwd,
+				agentDir,
+				extensionFactories: [builtin],
+			});
+			await commandCollision.reload({ resolveProjectTrust: async () => true });
+			const collision = commandCollision.getExtensions();
+			expect(collision.extensions.map((ext) => ext.path)).toEqual([unrelated, "builtin:change-working-dir"]);
+			expect(collision.extensions.flatMap((ext) => [...ext.tools.keys()])).toEqual(["change_dir"]);
+			expect(collision.extensions.flatMap((ext) => [...ext.commands.keys()])).toEqual(["cwd", "cwd"]);
+			expect(collision.errors).toEqual([]);
+			expect(collision.warnings ?? []).toEqual([]);
 		});
 	});
 

@@ -327,6 +327,54 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		},
 	);
 
+	// Regression from fitchmultz/pi#675.
+	it("prefers literal scoped and Unicode-space paths for native file tools", async () => {
+		const h = await createHarness({
+			initialActiveToolNames: ["change_dir", "read", "write", "edit", "ls"],
+			extensionFactories: [createChangeWorkingDirExtension()],
+		});
+		harnesses.push(h);
+		const relative = "@fitchmultz/my\u00a0package";
+		const selected = join(h.tempDir, "selected");
+		const literal = join(selected, relative);
+		const folded = join(selected, "@fitchmultz", "my package");
+		const stripped = join(selected, "fitchmultz", "my package");
+		for (const [path, content] of [
+			[literal, "original"],
+			[folded, "folded"],
+			[stripped, "stripped"],
+		]) {
+			mkdirSync(path, { recursive: true });
+			writeFileSync(join(path, "note\u00a0file.txt"), content);
+			writeFileSync(join(path, "note file.txt"), content);
+		}
+		writeFileSync(join(literal, "literal-only.txt"), "");
+
+		h.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("change_dir", { path: "selected" }),
+					fauxToolCall("read", { path: `${relative}/note\u00a0file.txt` }),
+					fauxToolCall("ls", { path: relative }),
+					fauxToolCall("edit", {
+						path: `${relative}/note\u00a0file.txt`,
+						edits: [{ oldText: "original", newText: "edited" }],
+					}),
+					fauxToolCall("write", { path: `${relative}/new.txt`, content: "created" }),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("Done"),
+		]);
+		await h.session.prompt("Work in the scoped package");
+
+		expect(getMessageText(getToolResult(h, "read"))).toBe("original");
+		expect(getMessageText(getToolResult(h, "ls"))).toContain("literal-only.txt");
+		expect(readFileSync(join(literal, "note\u00a0file.txt"), "utf8")).toBe("edited");
+		expect(readFileSync(join(literal, "note file.txt"), "utf8")).toBe("original");
+		expect(readFileSync(join(literal, "new.txt"), "utf8")).toBe("created");
+	});
+
 	it("persists across session_tree using { images: 'defer' } and answers set-execution-cwd on the event bus", async () => {
 		const h = await createHarness({
 			extensionFactories: [createChangeWorkingDirExtension()],

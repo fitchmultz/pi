@@ -16,6 +16,13 @@ interface SessionCwdSource {
 	getSessionFile(): string | undefined;
 }
 
+interface ResolveExecutionCwdRequest {
+	sessionManager: SessionCwdSource;
+	cwd: string;
+	allowUnavailable?: true;
+	result?: unknown;
+}
+
 export function getMissingSessionCwdIssue(
 	sessionManager: SessionCwdSource,
 	fallbackCwd: string,
@@ -132,8 +139,9 @@ export function resolveSessionExecutionCwd(
 	const resolvedFallback = resolvePath(fallbackCwd);
 	if (!eventBus) return resolvedFallback;
 
-	const request: { sessionManager: SessionCwdSource; allowUnavailable: true; result?: unknown } = {
+	const request: ResolveExecutionCwdRequest = {
 		sessionManager,
+		cwd: resolvedFallback,
 		allowUnavailable: true,
 	};
 	eventBus.emit("pi-change-working-dir:resolve-execution-cwd", request);
@@ -160,7 +168,7 @@ export function resolveActiveSessionCwd(
 		return resolvedFallback;
 	}
 
-	const request: { sessionManager: SessionCwdSource; result?: unknown } = { sessionManager };
+	const request: ResolveExecutionCwdRequest = { sessionManager, cwd: resolvedFallback };
 	eventBus.emit("pi-change-working-dir:resolve-execution-cwd", request);
 	if (request.result === undefined) {
 		return resolvedFallback;

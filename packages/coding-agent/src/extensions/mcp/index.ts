@@ -1168,15 +1168,22 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				});
 		});
 
-		// The first prompt waits for servers whose tools are declared to the model, so they are declared
-		// in its first request, but not indefinitely: a slow or hanging server must not hold up the
-		// prompt. Other servers are waited for when a script or search needs them (below).
-		const waitForDirectServers = async (ctx: ExtensionContext) => {
+		// Wait for direct tools on the first prompt and for any tools selected in a restored working
+		// session, so healthy servers can publish them before the request. Use the same bounded wait
+		// for both: a slow or hanging server must not hold up the prompt.
+		const waitForSelectedServers = async (ctx: ExtensionContext) => {
 			if (waitedForStartup) return;
 			waitedForStartup = true;
-			const ready = servers.flatMap((server) =>
-				isEnabled(server) && hasDirectTools(server.entry) && server.ready ? [server.ready] : [],
-			);
+			const savedTools = ctx.getPendingMcpTools?.() ?? [];
+			const savedResources = savedTools.some((tool) => RESOURCE_TOOL_NAMES.has(tool));
+			const ready = servers.flatMap((server) => {
+				if (!server.ready || !isEnabled(server)) return [];
+				const prefix = `${mcpNamespace(server.entry.name)}__`;
+				return savedResources || savedTools.some((name) => name.startsWith(prefix)) || hasDirectTools(server.entry)
+					? [server.ready]
+					: [];
+			});
+			if (savedTools.length > 0 && tokensAtSignIn.size > 0) ready.push(reconnectSignedIn(ctx));
 			if (ready.length === 0) return;
 			let timer: NodeJS.Timeout | undefined;
 			const finished = await Promise.race([
@@ -1194,7 +1201,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		// Every prompt lists the servers in the `mcp_servers` section as they are when it starts. Pi
 		// appends the section to the conversation when it changed, for example after a server connected.
 		pi.on("before_agent_start", async (event, ctx) => {
-			await waitForDirectServers(ctx);
+			await waitForSelectedServers(ctx);
 			const { sections } = event.systemPromptOptions;
 			const section = renderServersSection(servers);
 			if (section) sections[MCP_SERVERS_SECTION] = section;
