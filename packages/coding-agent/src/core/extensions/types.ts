@@ -1946,6 +1946,12 @@ export interface ExtensionAPI {
 	/** Get the names of the active tools, which are the tools declared to the model. */
 	getActiveTools(): string[];
 
+	/**
+	 * Verify this extension's selected MCP tools before Pi applies a saved or branch loadout.
+	 * Register during extension loading.
+	 */
+	registerMcpToolRestoreVerifier?(verify: McpToolRestoreVerifier): void;
+
 	/** Get all configured tools with parameter schema, prompt guidelines, exposure, and source metadata. */
 	getAllTools(): ToolInfo[];
 
@@ -2478,6 +2484,11 @@ export interface ExtensionCommandContextActions {
  */
 export interface ExtensionRuntime extends ExtensionRuntimeState, ExtensionActions {}
 
+export type McpToolRestoreVerifier = (
+	sessionManager: ReadonlySessionManager,
+	selected: readonly string[],
+) => { names: readonly string[]; matchesRegistration: (name: string) => boolean };
+
 /** Loaded extension with all registered items. */
 export interface Extension {
 	path: string;
@@ -2488,6 +2499,7 @@ export interface Extension {
 	sourceInfo: SourceInfo;
 	handlers: Map<string, HandlerFn[]>;
 	tools: Map<string, RegisteredTool>;
+	verifyMcpToolRestore?: McpToolRestoreVerifier;
 	messageRenderers: Map<string, MessageRenderer>;
 	toolRenderers?: ToolRendererResolver[];
 	wrapBaseToolDefinition?: (definition: ToolDefinition) => ToolDefinition;

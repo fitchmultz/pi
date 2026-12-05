@@ -838,6 +838,11 @@ function createExtensionAPI(
 			return runtime.getActiveTools();
 		},
 
+		registerMcpToolRestoreVerifier(verify) {
+			assertActive();
+			extension.verifyMcpToolRestore = verify;
+		},
+
 		getAllTools() {
 			assertActive();
 			return runtime.getAllTools();

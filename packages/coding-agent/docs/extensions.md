@@ -652,6 +652,8 @@ Fired before a run starts, after input handling and expansion. Can inject a mess
 
 On Fitch Pi, `ctx.getPendingMcpTools()` lists selected tools from a restored working session that still need MCP registration. The same accessor is available in `session_start` before an extension publishes its catalog. An MCP extension can reconnect its own servers and register these tools before the run starts. Pi keeps the saved tool selection and checks for remaining unavailable tools after the handlers finish.
 
+MCP extensions can call `pi.registerMcpToolRestoreVerifier?.(verify)` during extension loading. Before applying a saved or branch loadout, Pi gives `verify` the branch's session manager and selected names. Return `{ names, matchesRegistration }` for selected tools whose ownership the extension can verify, including names outside `mcp__`. Pi treats those tools as pending until that extension registers them and `matchesRegistration(name)` verifies the current registration.
+
 ```typescript
 pi.on("before_agent_start", async (event, ctx) => {
   // event.messageType - "user" | "custom"

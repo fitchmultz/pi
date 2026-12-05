@@ -793,6 +793,33 @@ export class ExtensionRunner {
 		return Array.from(toolsByName.values());
 	}
 
+	/** Claims are scoped to their registering extension and only cover selected tools. */
+	getMcpToolRestoreClaims(selected: readonly string[]) {
+		const claims = new Map<
+			string,
+			{ owner: RegisteredTool["sourceInfo"]; matchesRegistration: (name: string) => boolean }
+		>();
+		const names = new Set(selected);
+		for (const extension of this.extensions) {
+			if (!extension.verifyMcpToolRestore) continue;
+			try {
+				const result = extension.verifyMcpToolRestore(this.sessionManager, selected);
+				for (const name of result.names) {
+					if (names.has(name) && !claims.has(name)) {
+						claims.set(name, { owner: extension.sourceInfo, matchesRegistration: result.matchesRegistration });
+					}
+				}
+			} catch (error) {
+				this.emitError({
+					extensionPath: extension.path,
+					event: "verify_mcp_tool_restore",
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
+		}
+		return claims;
+	}
+
 	/** Get a tool definition by name. Returns undefined if not found. */
 	getToolDefinition(toolName: string): RegisteredTool["definition"] | undefined {
 		for (const ext of this.extensions) {

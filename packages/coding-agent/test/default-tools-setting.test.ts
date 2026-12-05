@@ -642,6 +642,79 @@ describe("defaultTools setting", () => {
 			session.dispose();
 		});
 
+		// fitchmultz/pi-mcp-adapter#327
+		it("withholds a mismatched MCP registration before any tree listener can use the saved name", async () => {
+			const name = "lookup";
+			const sessionManager = createRecordedSession(["read", name]);
+			sessionManager.appendCustomEntry("lookup-owner", "original-catalog");
+			const target = sessionManager.appendMessage({ role: "user", content: "recorded catalog", timestamp: 1 });
+			recordLoadoutChange(sessionManager, [], [name]);
+			const settingsManager = SettingsManager.inMemory();
+			const observed: Array<{ active: string[]; callable: boolean; pending: readonly string[] | undefined }> = [];
+			let catalog = "different-catalog";
+			const resourceLoader = new DefaultResourceLoader({
+				cwd: tempDir,
+				agentDir,
+				settingsManager,
+				extensionFactories: [
+					(pi) => {
+						pi.on("session_tree", (_event, ctx) => {
+							observed.push({
+								active: pi.getActiveTools(),
+								callable: session.getCallableToolNames().includes(name),
+								pending: ctx.getPendingMcpTools?.(),
+							});
+						});
+					},
+					(pi) => {
+						const register = () =>
+							pi.registerTool({
+								name,
+								label: name,
+								description: catalog,
+								exposure: "deferred",
+								parameters: Type.Object({}),
+								execute: async () => ({ content: [], details: {} }),
+							});
+						pi.registerMcpToolRestoreVerifier?.((manager, selected) => {
+							const saved = manager
+								.getBranch()
+								.findLast((entry) => entry.type === "custom" && entry.customType === "lookup-owner");
+							const owner = saved?.type === "custom" ? saved.data : undefined;
+							return {
+								names: owner === undefined ? [] : selected.filter((tool) => tool === name),
+								matchesRegistration: () => owner === catalog,
+							};
+						});
+						register();
+						pi.on("session_tree", () => {
+							catalog = "original-catalog";
+							register();
+						});
+					},
+				],
+			});
+			await resourceLoader.reload();
+			const { session } = await createAgentSession({
+				cwd: tempDir,
+				agentDir,
+				model: claudeSonnet45,
+				settingsManager,
+				sessionManager,
+				resourceLoader,
+			});
+			try {
+				await session.bindExtensions({});
+				expect(session.getActiveToolNames()).toEqual(["read"]);
+				await session.navigateTree(target, { summarize: false });
+				expect(observed).toEqual([{ active: ["read"], callable: false, pending: [name] }]);
+				expect(session.getActiveToolNames()).toEqual(["read", name]);
+				expect(session.getToolDefinition(name)?.description).toBe("original-catalog");
+			} finally {
+				session.dispose();
+			}
+		});
+
 		it("uses explicit tool options instead of the recorded loadout", async () => {
 			const allowlisted = await resume(createChangedSession(), { tools: ["read", "write"] });
 			expect(allowlisted.getActiveToolNames()).toEqual(["read", "write"]);

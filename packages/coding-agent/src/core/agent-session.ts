@@ -630,6 +630,8 @@ export class AgentSession {
 	private _pendingToolNames = new Set<string>();
 	/** The restored or reloaded loadout that `_pendingToolNames` belongs to. */
 	private _restoredToolNames = new Set<string>();
+	/** Verified registrations for MCP names in the restored loadout. */
+	private _mcpToolRestoreClaims: ReturnType<ExtensionRunner["getMcpToolRestoreClaims"]> = new Map();
 	private _usesDefaultTools: boolean;
 	private _defaultToolModifiers: string[];
 	/** Original patterns retained for native working-session persistence. */
@@ -973,10 +975,16 @@ export class AgentSession {
 		this._setToolFilters(memory.allowedTools, memory.excludedTools);
 		this._syncToolRegistry();
 		const restoredTools = this._resolveRestoredWorkingSessionTools(memory);
-		this._pendingToolNames = new Set(restoredTools);
 		this._restoredToolNames = new Set(restoredTools);
+		this._setMcpToolRestoreClaims(
+			[...memory.activeTools, ...memory.pendingTools].filter(
+				(name) => this._restoredToolNames.has(name) || this._isExpectedUnregisteredDefaultMcpTool(name),
+			),
+		);
+		for (const name of this._mcpToolRestoreClaims.keys()) this._restoredToolNames.add(name);
+		this._pendingToolNames = new Set(this._restoredToolNames);
 		this.agent.state.tools = [];
-		this._setActiveTools(restoredTools);
+		this._setActiveTools([...this._restoredToolNames]);
 		this._baseSystemPromptOptions = this._restoreWorkingSessionPrompt(memory.prompt);
 		this._runSystemPromptOptions = memory.runPrompt;
 		for (const [name, value] of memory.flags)
@@ -2482,15 +2490,21 @@ export class AgentSession {
 			toolNames.length === 0 ||
 			previous.some((name) => !active.has(name) && this._restoredToolNames.has(name)) ||
 			(previous.length === 0 && [...this._pendingToolNames].some((name) => !toolNames.includes(name)))
-		)
+		) {
 			this._pendingToolNames.clear();
+			this._mcpToolRestoreClaims.clear();
+		}
 	}
 
 	private _setActiveTools(toolNames: string[]): void {
+		for (const name of toolNames) {
+			if (!this._matchesMcpToolRestoreClaim(name)) this._pendingToolNames.add(name);
+		}
 		const tools = this._applyToolLoadout(toolNames);
 		// Registered tools are no longer pending even when policy keeps them out of declarations.
 		for (const name of this._pendingToolNames) {
-			if (this._toolRegistry.has(name)) this._pendingToolNames.delete(name);
+			if (this._toolRegistry.has(name) && this._matchesMcpToolRestoreClaim(name))
+				this._pendingToolNames.delete(name);
 		}
 		this._rebuildSystemPrompt(tools.map((tool) => tool.name));
 	}
@@ -2542,12 +2556,14 @@ export class AgentSession {
 
 	/** Tools callable through `ctx.executeTool()`, subject to caller and exposure policy. */
 	private _getCallableTools(active: ReadonlySet<string> = new Set(this.getActiveToolNames())): AgentTool[] {
-		return [...this._toolRegistry.values()].filter((tool) =>
-			allowsToolCaller(
-				this._toolDefinitions.get(tool.name)?.definition.callers,
-				this._getToolExposure(tool.name),
-				active.has(tool.name),
-			),
+		return [...this._toolRegistry.values()].filter(
+			(tool) =>
+				this._matchesMcpToolRestoreClaim(tool.name) &&
+				allowsToolCaller(
+					this._toolDefinitions.get(tool.name)?.definition.callers,
+					this._getToolExposure(tool.name),
+					active.has(tool.name),
+				),
 		);
 	}
 
@@ -2565,7 +2581,12 @@ export class AgentSession {
 		const kept = this.getActiveToolNames().filter((name) => requested.has(name));
 		const tools = [...new Set([...kept, ...requested])].flatMap((name) => {
 			const tool = this._toolRegistry.get(name);
-			return tool && this._getToolExposure(name) !== "hidden" && this._isActivatable(name) ? [tool] : [];
+			return tool &&
+				this._matchesMcpToolRestoreClaim(name) &&
+				this._getToolExposure(name) !== "hidden" &&
+				this._isActivatable(name)
+				? [tool]
+				: [];
 		});
 		const hooks = tools.flatMap((tool) => {
 			const entry = this._toolDefinitions.get(tool.name);
@@ -2869,6 +2890,7 @@ export class AgentSession {
 		for (const name of pruned) {
 			this._pendingToolNames.delete(name);
 			this._restoredToolNames.delete(name);
+			this._mcpToolRestoreClaims.delete(name);
 		}
 		this._setActiveTools(this.getActiveToolNames().filter((name) => !pruned.has(name)));
 	}
@@ -2913,7 +2935,10 @@ export class AgentSession {
 		this._restoredToolNames.clear();
 		const { currentSystemMessages, mentioned } = this._getBranchToolTranscript();
 		// No recorded loadout: keep the current tools.
-		if (currentSystemMessages.length === 0) return;
+		if (currentSystemMessages.length === 0) {
+			this._setMcpToolRestoreClaims([]);
+			return;
+		}
 		// Extension tools the branch never mentioned were registered after it recorded its loadout, so
 		// they are activated like newly registered tools. Built-in tools follow `defaultTools` instead.
 		const newTools = [...this._toolRegistry.keys()].filter(
@@ -2934,6 +2959,7 @@ export class AgentSession {
 				modifiers,
 			),
 		);
+		this._setMcpToolRestoreClaims([...this._restoredToolNames]);
 		// Ignores names that are not registered.
 		this._setActiveTools(names);
 	}
@@ -2943,7 +2969,27 @@ export class AgentSession {
 	// =========================================================================
 
 	private _pendingSavedMcpTools(): string[] {
-		return this._restoredWorkingSession ? [...this._pendingToolNames].filter((name) => isMcpToolName(name)) : [];
+		return [...this._pendingToolNames].filter(
+			(name) => this._mcpToolRestoreClaims.has(name) || (this._restoredWorkingSession && isMcpToolName(name)),
+		);
+	}
+
+	private _matchesMcpToolRestoreClaim(name: string): boolean {
+		const claim = this._mcpToolRestoreClaims.get(name);
+		return (
+			claim === undefined ||
+			(this._toolDefinitions.get(name)?.sourceInfo === claim.owner &&
+				this._getToolExposure(name) !== "hidden" &&
+				claim.matchesRegistration(name))
+		);
+	}
+
+	private _setMcpToolRestoreClaims(selected: readonly string[]): void {
+		this._mcpToolRestoreClaims = this._extensionRunner.getMcpToolRestoreClaims(
+			selected.filter(
+				(name) => this._isAllowedTool(name) && this.settingsManager.getToolExposure(name) !== "hidden",
+			),
+		);
 	}
 
 	/**
@@ -5335,6 +5381,10 @@ export class AgentSession {
 			? Object.keys(this._baseToolsOverride)
 			: ["read", "bash", "edit", "write"];
 		const baseActiveToolNames = options.activeToolNames ?? defaultActiveToolNames;
+		if (this._mcpToolRestoreClaims.size > 0) {
+			// Reload replaces the extension registrations, including their source identity.
+			this._setMcpToolRestoreClaims([...this._mcpToolRestoreClaims.keys()]);
+		}
 		this._refreshToolRegistry({
 			activeToolNames: baseActiveToolNames,
 			includeAllExtensionTools: options.includeAllExtensionTools,
