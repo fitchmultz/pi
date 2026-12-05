@@ -49,13 +49,14 @@ describe("Native working sessions", () => {
 		while (harnesses.length) harnesses.pop()!.cleanup();
 	});
 
-	const savedTool = (name: string, exposure: ToolExposure) => ({
+	const savedTool = (name: string, exposure: ToolExposure, extra?: { defaultActive?: boolean }) => ({
 		name,
 		label: name,
 		description: name,
 		exposure,
 		parameters: Type.Object({}),
 		execute: async () => ({ content: [], details: {} }),
+		...extra,
 	});
 
 	it.each([
@@ -260,34 +261,143 @@ describe("Native working sessions", () => {
 			defaultTools: ["read"],
 			toolExposure: { mcp__server__selected: "deferred" } as const,
 		},
-		{ name: "former_named_default", defaultTools: ["read"] },
-	])("drops hidden placeholders superseded by the current default policy: %j", async ({ name, ...settings }) => {
-		let api!: ExtensionAPI;
+		{ name: "former_named_default", defaultActive: false, defaultTools: ["read"] },
+	])(
+		"drops hidden placeholders superseded by the current default policy: %j",
+		async ({ name, defaultActive, ...settings }) => {
+			let api!: ExtensionAPI;
+			let context!: ExtensionContext;
+			const h = await createHarness({
+				settings: { defaultTools: ["read", name] },
+				extensionFactories: [
+					(pi) => {
+						api = pi;
+						pi.registerTool(savedTool(name, "direct", { defaultActive }));
+						pi.on("session_start", (_event, ctx) => {
+							context = ctx;
+						});
+					},
+				],
+			});
+			harnesses.push(h);
+			if (defaultActive === false) h.session.setActiveToolsByName(["read", name]);
+			const saved = await h.session.acquireWorkingSession();
+			await saved.release();
+			expect(saved.state.activeTools).toContain(name);
+
+			h.settingsManager.applyOverrides(settings);
+			api.registerTool(savedTool(name, "hidden", { defaultActive }));
+			h.session.restoreWorkingSession(saved.state);
+			await h.session.bindExtensions({});
+			expect(context.getPendingTools?.()).toEqual([]);
+			api.registerTool(savedTool(name, "deferred"));
+			expect(h.session.getActiveToolNames()).not.toContain(name);
+		},
+	);
+
+	it.each(["deferred", "codemode"] as const)(
+		"keeps %s defaults named in defaultTools pending across restore and preserves their deactivation",
+		async (exposure) => {
+			const name = "mcp__server__named_default";
+			const settings = {
+				defaultTools: ["read", name],
+				toolExposure: { [name]: exposure },
+			};
+			const h = await createHarness();
+			harnesses.push(h);
+			const settingsManager = SettingsManager.inMemory({ cacheWarming: "off", ...settings });
+			let api!: ExtensionAPI;
+			let context!: ExtensionContext;
+			const loader = async (registerOnStart: boolean) => {
+				const resourceLoader = new DefaultResourceLoader({
+					cwd: h.tempDir,
+					agentDir: h.tempDir,
+					settingsManager,
+					extensionFactories: [
+						(pi) => {
+							api = pi;
+							if (registerOnStart) pi.registerTool(savedTool(name, exposure));
+							pi.on("session_start", (_event, ctx) => {
+								context = ctx;
+							});
+						},
+					],
+				});
+				await resourceLoader.reload();
+				return resourceLoader;
+			};
+			const initial = await createAgentSession({
+				cwd: h.tempDir,
+				agentDir: h.tempDir,
+				model: h.getModel(),
+				modelRuntime: h.session.modelRuntime,
+				settingsManager,
+				resourceLoader: await loader(true),
+				sessionManager: SessionManager.inMemory(h.tempDir),
+			});
+			try {
+				expect(initial.session.getActiveToolNames()).toContain(name);
+				const activeSave = await initial.session.acquireWorkingSession();
+				await activeSave.release();
+				initial.session.setActiveToolsByName(initial.session.getActiveToolNames().filter((tool) => tool !== name));
+				const deactivatedSave = await initial.session.acquireWorkingSession();
+				await deactivatedSave.release();
+				expect(deactivatedSave.state.deactivatedTools).toEqual([name]);
+
+				const restored = await createAgentSession({
+					workingSession: activeSave.state,
+					modelRuntime: h.session.modelRuntime,
+					settingsManager,
+					resourceLoader: await loader(false),
+				});
+				try {
+					await restored.session.bindExtensions({});
+					expect(context.getPendingTools?.()).toEqual([name]);
+					api.registerTool(savedTool(name, exposure));
+					expect(restored.session.getActiveToolNames()).toContain(name);
+
+					api.registerTool(savedTool(name, "hidden"));
+					restored.session.restoreWorkingSession(deactivatedSave.state);
+					const resaved = await restored.session.acquireWorkingSession();
+					await resaved.release();
+					expect(resaved.state.deactivatedTools).toEqual([name]);
+				} finally {
+					restored.session.dispose();
+				}
+			} finally {
+				initial.session.dispose();
+			}
+		},
+	);
+
+	it("keeps default-on-registration non-MCP tools pending when re-registered hidden on restore", async () => {
+		const name = "saved_plain_default";
+		const initial = await createHarness({
+			extensionFactories: [(pi) => pi.registerTool(savedTool(name, "direct"))],
+		});
+		harnesses.push(initial);
+		expect(initial.session.getActiveToolNames()).toContain(name);
+		const saved = await initial.session.acquireWorkingSession();
+		await saved.release();
+
 		let context!: ExtensionContext;
-		const h = await createHarness({
-			settings: { defaultTools: ["read", name] },
+		const restored = await createHarness({
 			extensionFactories: [
 				(pi) => {
-					api = pi;
-					pi.registerTool(savedTool(name, "direct"));
+					pi.registerTool(savedTool(name, "hidden"));
 					pi.on("session_start", (_event, ctx) => {
 						context = ctx;
 					});
 				},
 			],
 		});
-		harnesses.push(h);
-		const saved = await h.session.acquireWorkingSession();
-		await saved.release();
-		expect(saved.state.activeTools).toContain(name);
-
-		h.settingsManager.applyOverrides(settings);
-		api.registerTool(savedTool(name, "hidden"));
-		h.session.restoreWorkingSession(saved.state);
-		await h.session.bindExtensions({});
-		expect(context.getPendingTools?.()).toEqual([]);
-		api.registerTool(savedTool(name, "deferred"));
-		expect(h.session.getActiveToolNames()).not.toContain(name);
+		harnesses.push(restored);
+		restored.session.restoreWorkingSession(saved.state);
+		await restored.session.bindExtensions({});
+		expect(context.getPendingTools?.()).toEqual([name]);
+		const resaved = await restored.session.acquireWorkingSession();
+		await resaved.release();
+		expect(resaved.state.pendingTools).toEqual([name]);
 	});
 
 	it.each(["hidden", "missing"] as const)(

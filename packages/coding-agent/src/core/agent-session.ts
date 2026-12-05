@@ -1032,12 +1032,13 @@ export class AgentSession {
 		const currentDefaults = this._getDefaultDeclaredToolNames();
 		const deactivated = this._restoredDeactivatedToolNames;
 		const activeDefaults = currentDefaults.filter((name) => !deactivated.has(name));
-		const temporarilyUnavailable = memory.activeTools.filter(
-			(name) =>
-				!deactivated.has(name) &&
-				this._isToolUnavailable(name) &&
-				this._isExpectedUnavailableDefaultTool(name, isMcpToolName(name)),
-		);
+		const temporarilyUnavailable = memory.activeTools.filter((name) => {
+			if (deactivated.has(name) || !this._isToolUnavailable(name)) return false;
+			const definition = this._toolDefinitions.get(name)?.definition;
+			const defaultOnRegistration =
+				isMcpToolName(name) || (definition?.exposure === "hidden" && definition.defaultActive !== false);
+			return this._isExpectedUnavailableDefaultTool(name, defaultOnRegistration);
+		});
 		const targetOrder = [
 			...new Set([...activeDefaults, ...memory.activatedTools, ...memory.pendingTools, ...temporarilyUnavailable]),
 		].filter((name) => this._isAllowedTool(name) && this.settingsManager.getToolExposure(name) !== "hidden");
@@ -1050,9 +1051,9 @@ export class AgentSession {
 	private _isExpectedUnavailableDefaultTool(name: string, defaultOnRegistration: boolean): boolean {
 		if (!this._isAllowedTool(name)) return false;
 		const configuredExposure = this.settingsManager.getToolExposure(name);
-		if (configuredExposure === "hidden" || configuredExposure === "deferred" || configuredExposure === "codemode")
-			return false;
+		if (configuredExposure === "hidden") return false;
 		if (this._getDefaultToolNames().includes(name)) return true;
+		if (configuredExposure === "deferred" || configuredExposure === "codemode") return false;
 		if (!defaultOnRegistration || this._baseToolDefinitions.has(name)) return false;
 		const modifiers = [...this.settingsManager.getDefaultToolModifiers(), ...this._defaultToolModifiers];
 		return applyToolModifiers([name], modifiers).includes(name);
