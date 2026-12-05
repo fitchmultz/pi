@@ -624,10 +624,11 @@ export class AgentSession {
 	private _initialActiveToolNames?: string[];
 	/**
 	 * Tools of the restored or reloaded loadout that are not registered yet, such as tools of MCP
-	 * servers that are still connecting. They are activated when they are registered, and dropped when
-	 * `setActiveToolsByName()` deactivates a tool of that loadout or the next agent run starts.
+	 * servers that are still connecting. They activate on registration unless a selection drops
+	 * them, or a normal resume or reload starts a run. Working-session restores keep them pending.
 	 */
 	private _pendingToolNames = new Set<string>();
+	private _warnedUnavailableSavedMcpTools = false;
 	/** The restored or reloaded loadout that `_pendingToolNames` belongs to. */
 	private _restoredToolNames = new Set<string>();
 	private _usesDefaultTools: boolean;
@@ -646,6 +647,7 @@ export class AgentSession {
 	private _baseToolsOverride?: Record<string, AgentTool>;
 	private _sessionStartEvent: SessionStartEvent;
 	private _runtimeTrigger?: RuntimeRecordData["trigger"];
+	private _extensionsBound = false;
 	private _extensionUIContext?: ExtensionUIContext;
 	private _extensionMode: ExtensionMode = "print";
 	private _managedHost: ManagedHost | undefined;
@@ -960,6 +962,7 @@ export class AgentSession {
 				"Native working-session restore requires a persistence-capable ResourceLoader and launch owner",
 			);
 		this._restoredWorkingSession = true;
+		this._warnedUnavailableSavedMcpTools = false;
 		this.agent.restoreQueuedMessages(memory);
 		this.agent.steeringMode = memory.steeringMode;
 		this.agent.followUpMode = memory.followUpMode;
@@ -2465,25 +2468,32 @@ export class AgentSession {
 	/**
 	 * Set active tools by name.
 	 * Only registered tools that allow the model to call them can be enabled.
+	 * Pending tools omitted from this explicit selection are deselected.
 	 * Also rebuilds the system prompt to reflect the new tool set.
 	 * Changes take effect on the next agent turn.
 	 */
 	setActiveToolsByName(toolNames: string[]): void {
 		this.workingSessionGate.beforeMutation();
-		const previous = this.getActiveToolNames();
+		for (const name of this._pendingToolNames) {
+			if (!toolNames.includes(name)) this._pendingToolNames.delete(name);
+		}
 		this._setActiveTools(toolNames);
-		// A loadout that deactivates a tool of the restored one replaces it, and its pending tools are
-		// dropped. One that only adds tools, like activating tool_search, keeps them, and so does one
-		// that only deactivates tools outside the restored loadout, such as an extension's own tool that
-		// the restore or reload activated as newly registered.
-		// With no registered active tools, compare the requested loadout to the pending names.
-		const active = new Set(this.getActiveToolNames());
+	}
+
+	private _setActiveToolsFromExtension(toolNames: string[]): void {
+		const previous = this.getActiveToolNames();
+		// Extensions often derive this list from pi.getActiveTools(), which omits pending names.
+		// Preserve those names when the extension only adds tools or removes its own new tools.
 		if (
 			toolNames.length === 0 ||
-			previous.some((name) => !active.has(name) && this._restoredToolNames.has(name)) ||
+			previous.some((name) => this._restoredToolNames.has(name) && !toolNames.includes(name)) ||
 			(previous.length === 0 && [...this._pendingToolNames].some((name) => !toolNames.includes(name)))
-		)
-			this._pendingToolNames.clear();
+		) {
+			this.setActiveToolsByName(toolNames);
+			return;
+		}
+		this.workingSessionGate.beforeMutation();
+		this._setActiveTools(toolNames);
 	}
 
 	private _setActiveTools(toolNames: string[]): void {
@@ -2947,19 +2957,6 @@ export class AgentSession {
 	}
 
 	/**
-	 * Refuse a run while a restored working session waits for saved MCP tools, which register when
-	 * their servers reconnect. Other saved tools do not hold a run: an extension can register one at
-	 * any time, and one an update removed never registers. They stay pending (see `_startRun`).
-	 */
-	private _assertRestoredToolsAvailable(): void {
-		const reconnecting = this._pendingSavedMcpTools();
-		if (reconnecting.length)
-			throw new Error(
-				`Saved tools have not registered: ${reconnecting.join(", ")}. Wait for native reconnect or explicitly change the tool selection.`,
-			);
-	}
-
-	/**
 	 * Start a run from a user or custom message. The session counts as busy from here on, so
 	 * messages sent while before_agent_start handlers run are queued into this run instead of
 	 * starting another, and an abort requested meanwhile aborts the run as soon as it exists.
@@ -3068,7 +3065,15 @@ export class AgentSession {
 				timestamp: Date.now(),
 			});
 		}
-		this._assertRestoredToolsAvailable();
+		if (!this._warnedUnavailableSavedMcpTools) {
+			const missingMcpTools = this._pendingSavedMcpTools();
+			if (missingMcpTools.length > 0) {
+				this._warnedUnavailableSavedMcpTools = true;
+				const message = `Saved MCP tools unavailable: ${missingMcpTools.join(", ")}. Continuing with available tools.`;
+				if (this._extensionUIContext) this._extensionUIContext.notify(message, "warning");
+				else console.warn(message);
+			}
+		}
 		// Inject any pending "nextTurn" messages as context alongside the starting message
 		messages.push(...this._pendingNextTurnMessages);
 		this._pendingNextTurnMessages = [];
@@ -4849,6 +4854,7 @@ export class AgentSession {
 			this._extensionErrorListener = bindings.onError;
 		}
 
+		this._extensionsBound = true;
 		this._applyExtensionBindings(this._extensionRunner);
 		await this._recordRuntime(this._runtimeTrigger ?? this._sessionStartEvent.reason);
 		await this._extensionRunner.emit(this._sessionStartEvent);
@@ -5039,7 +5045,7 @@ export class AgentSession {
 				getActiveTools: () => this.getActiveToolNames(),
 				getAllTools: () => this.getAllTools(),
 				getSettings: () => this.settingsManager.getSettings(),
-				setActiveTools: (toolNames) => this.setActiveToolsByName(toolNames),
+				setActiveTools: (toolNames) => this._setActiveToolsFromExtension(toolNames),
 				refreshTools: () => this._refreshToolRegistry(),
 				getCommands,
 				setModel: async (model) => {
@@ -5389,6 +5395,7 @@ export class AgentSession {
 		});
 		await this._modelRuntime.refresh({ allowNetwork: false });
 
+		if (!this._extensionsBound) return;
 		await options?.beforeSessionStart?.();
 		await this._recordRuntime("reload");
 		await this._extensionRunner.emit({ type: "session_start", reason: "reload" });

@@ -6,6 +6,7 @@ import { constants } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
+import { normalizePath } from "../utils/paths.ts";
 import { readJsonFileSync } from "../utils/streaming-file.ts";
 import { takeAgentDirArg } from "./agent-dir-arg.ts";
 import { parseArgs } from "./args.ts";
@@ -499,7 +500,7 @@ function readVersionFromPackageJson(packageJsonPath: string): string | undefined
 function readLauncherVersion(invocationPath: string): string {
 	const envDir = process.env.PI_PACKAGE_DIR;
 	if (envDir) {
-		const envVersion = readVersionFromPackageJson(join(envDir, "package.json"));
+		const envVersion = readVersionFromPackageJson(join(normalizePath(envDir), "package.json"));
 		if (envVersion) return envVersion;
 	}
 	const startDirs: string[] = [];

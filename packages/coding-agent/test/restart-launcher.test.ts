@@ -14,7 +14,7 @@ import {
 import { getCompileCacheDir } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	getCliRuntimePath,
@@ -940,5 +940,22 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 		expect(rpc.spawns).toHaveLength(1);
 		expect(rpc.spawns[0]?.args[0]).toBe("--max-semi-space-size=8");
 		expect(rpc.spawns[0]?.args.some((arg) => arg.endsWith("cli-worker.js"))).toBe(true);
+	});
+
+	// Regression from fitchmultz/pi#670.
+	it("uses the same PI_PACKAGE_DIR override for fast and offline version requests", () => {
+		const home = realpathSync(mkdtempSync(join(tmpdir(), "pi-version-home-")));
+		roots.push(home);
+		const packageOverride = join(home, "package assets");
+		mkdirSync(packageOverride);
+		writeFileSync(join(packageOverride, "package.json"), JSON.stringify({ version: "9.8.7-override" }));
+		for (const override of ["~/package assets", pathToFileURL(packageOverride).href]) {
+			const env = { HOME: home, USERPROFILE: home, PI_PACKAGE_DIR: override };
+			for (const args of [["--version"], ["--version", "--offline"]]) {
+				const result = runBundledCliWithSpawnSpy(args, env);
+				expect(result.status, result.stderr).toBe(0);
+				expect(result.stdout, `${args.join(" ")} with ${override}`).toBe("9.8.7-override\n");
+			}
+		}
 	});
 });

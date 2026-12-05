@@ -1,4 +1,13 @@
-import { accessSync, constants, lstatSync, readlinkSync, realpathSync, type Stats, statSync } from "node:fs";
+import {
+	accessSync,
+	constants,
+	existsSync,
+	lstatSync,
+	readlinkSync,
+	realpathSync,
+	type Stats,
+	statSync,
+} from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -64,14 +73,21 @@ export function operationPath(path: string, cwd: string): string {
 	return isAbsolute(expanded) ? expanded : `${cwd}${sep}${expanded}`;
 }
 
-function normalizeToolPath(path: string): string {
-	// Let operationPath expand ~ without collapsing symlink/.. on POSIX.
-	return normalizePath(path, { normalizeUnicodeSpaces: true, stripAtPrefix: true, expandTilde: false });
+function fallbackToolPath(path: string, cwd: string): string {
+	const [scope] = path.startsWith("@") ? path.split(sep === "\\" ? /[\\/]/ : "/", 1) : [];
+	// A real scope directory still owns the path when the tool is creating a new file beneath it.
+	const stripAtPrefix = scope !== undefined && (scope === path || !existsSync(operationPath(scope, cwd)));
+	return normalizePath(path, { normalizeUnicodeSpaces: true, stripAtPrefix, expandTilde: false });
 }
 
 /** Bind a raw tool path argument to the selected directory; other values pass through. */
 export function bindPath(path: unknown, cwd: string): unknown {
-	return typeof path === "string" && path !== "" ? operationPath(normalizeToolPath(path), cwd) : path;
+	if (typeof path !== "string" || path === "") return path;
+	const literal = operationPath(normalizePath(path, { expandTilde: false }), cwd);
+	const fallback = operationPath(fallbackToolPath(path, cwd), cwd);
+	if (literal === fallback || readLinkInfo(literal)) return literal;
+	// Don't move a new file from a literal directory to a different, normalized directory.
+	return dirname(literal) !== dirname(fallback) && existsSync(dirname(literal)) ? literal : fallback;
 }
 
 /** The canonical target of a path, validated by native traversal before canonicalization. */
@@ -152,8 +168,8 @@ async function readsAnotherFile(missing: string): Promise<boolean> {
 }
 
 export async function readTarget(requested: string, cwd: string): Promise<string> {
-	const path = normalizeToolPath(requested);
-	const variants = new Set(readVariants(path));
+	const literal = normalizePath(requested, { expandTilde: false });
+	const variants = new Set([literal, ...readVariants(fallbackToolPath(requested, cwd))]);
 	let failure: unknown;
 	for (const variant of variants) {
 		try {
@@ -162,7 +178,7 @@ export async function readTarget(requested: string, cwd: string): Promise<string
 			failure ??= error;
 		}
 	}
-	const missing = await missingTarget(operationPath(path, cwd), failure);
+	const missing = await missingTarget(operationPath(literal, cwd), failure);
 	if (missing === undefined || (await readsAnotherFile(missing))) {
 		throw failure instanceof Error ? failure : new Error(`No readable variant of: ${requested}`);
 	}

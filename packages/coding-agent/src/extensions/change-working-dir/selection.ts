@@ -69,8 +69,8 @@ function savedSelection(entry: unknown, data: unknown): SavedSelection {
 	return { valid: true, dir: typeof dir === "string" ? dir : undefined };
 }
 
-function restoreFromEntry(ctx: ExtensionContext): RestoredSelection {
-	const entry = ctx.sessionManager
+export function restoreFromEntry(sessionManager: ExtensionContext["sessionManager"], cwd: string): RestoredSelection {
+	const entry = sessionManager
 		.getBranch(undefined, { images: "defer" })
 		.findLast((item) => item.type === "custom" && item.customType === ENTRY_TYPE);
 	const custom = entry?.type === "custom" ? entry : undefined;
@@ -87,14 +87,14 @@ function restoreFromEntry(ctx: ExtensionContext): RestoredSelection {
 	if (saved.dir === undefined) {
 		return { directory: undefined, saved: undefined, valid: true, notice: undefined };
 	}
-	return availability(ctx, saved.dir);
+	return availability(cwd, saved.dir);
 }
 
-function availability(ctx: ExtensionContext, saved: string): RestoredSelection {
+function availability(cwd: string, saved: string): RestoredSelection {
 	const target = accessibleDirectory(saved);
 	if (target !== undefined && escapeControl(target) === target) {
 		return {
-			directory: target === ctx.cwd ? undefined : target,
+			directory: target === cwd ? undefined : target,
 			saved,
 			valid: true,
 			notice: undefined,
@@ -138,7 +138,7 @@ export function createSelection(pi: ExtensionAPI): Selection {
 	});
 
 	const restore = (ctx: ExtensionContext): void => {
-		const saved = restoreFromEntry(ctx);
+		const saved = restoreFromEntry(ctx.sessionManager, ctx.cwd);
 		state = {
 			...state,
 			directory: saved.directory,

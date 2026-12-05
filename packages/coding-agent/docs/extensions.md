@@ -650,7 +650,7 @@ Fired before a run starts, after input handling and expansion. Can inject a mess
 
 `event.messageType` says what started the run: `"user"` for a prompt or `pi.sendUserMessage()`, with `prompt` and `images`; `"custom"` for `pi.sendMessage(..., { triggerTurn: true })` while idle, with the starting `message` and no `prompt`.
 
-On Fitch Pi, `ctx.getPendingMcpTools()` lists selected tools from a restored working session that still need MCP registration. The same accessor is available in `session_start` before an extension publishes its catalog. An MCP extension can reconnect its own servers and register these tools before the run starts. Pi keeps the saved tool selection and checks for remaining unavailable tools after the handlers finish.
+On Fitch Pi, `ctx.getPendingMcpTools()` lists selected tools from a restored working session that still need MCP registration. The same accessor is available in `session_start` before an extension publishes its catalog. An MCP extension can reconnect its own servers and register these tools before the run starts. If any are still unavailable after the handlers finish, Pi warns and continues with the available tools. The missing tools stay selected and become active if they register later.
 
 ```typescript
 pi.on("before_agent_start", async (event, ctx) => {
@@ -2275,7 +2275,7 @@ Use `promptGuidelines` to add tool-specific bullets to the `<rules>` section of 
 
 **Important:** `promptGuidelines` bullets are appended flat to the `<rules>` section with no tool name prefix or grouping. Each guideline must name the tool it refers to — avoid "Use this tool when..." because the LLM cannot tell which tool "this" means. Write "Use my_tool when..." instead.
 
-Note: Some models include the @ prefix in tool path arguments. Built-in tools strip a leading @ before resolving paths. If your custom tool accepts a path, normalize a leading @ as well.
+Note: Some models include a leading `@` prefix in tool path arguments. Built-in tools resolve literal `@` paths first when the target or its leading `@` scope directory exists, and strip a leading `@` otherwise. If your custom tool accepts a path, follow the same literal-first rule.
 
 If your custom tool mutates files, use `withFileMutationQueue()` so it participates in the same per-file queue as built-in `edit` and `write`. This matters because tool calls run in parallel by default. Without the queue, two tools can read the same old file contents, compute different updates, and then whichever write lands last overwrites the other.
 

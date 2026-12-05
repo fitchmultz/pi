@@ -302,7 +302,7 @@ describe("RPC prompt response semantics", () => {
 	});
 
 	it.each(["input", "before_agent_start", "command"] as const)(
-		"rejects missing saved tools before RPC acknowledgement and preserves context for %s repair",
+		"warns once and admits prompt when saved MCP tools are unavailable, then activates them after %s registration",
 		async (repair) => {
 			const savedTool = {
 				name: "mcp__server__saved",
@@ -349,14 +349,22 @@ describe("RPC prompt response semantics", () => {
 				lineHandler(JSON.stringify({ id: "missing", type: "prompt", message: "unavailable" }));
 				await vi.waitFor(() => {
 					expect(getPromptResponses(rpcIo.outputLines, "missing")).toEqual([
-						expect.objectContaining({ success: false, error: expect.stringContaining("Saved tools") }),
+						expect.objectContaining({ success: true, data: { disposition: "started" } }),
 					]);
 				});
-				expect(runtimeHost.session.hasPendingNextTurnMessages).toBe(true);
-				expect(parseOutputLines(rpcIo.outputLines).filter((event) => event.type === "agent_start")).toEqual([]);
-				const retained = await runtimeHost.session.acquireWorkingSession();
-				expect(retained.state.nextTurn).toEqual(captured.state.nextTurn);
-				await retained.release();
+				await vi.waitFor(() => expect(runtimeHost.session.isIdle).toBe(true));
+				expect(runtimeHost.session.hasPendingNextTurnMessages).toBe(false);
+				expect(
+					parseOutputLines(rpcIo.outputLines).filter(
+						(event) =>
+							event.type === "extension_ui_request" &&
+							event.method === "notify" &&
+							event.notifyType === "warning" &&
+							typeof event.message === "string" &&
+							event.message.includes("mcp__server__saved"),
+					),
+				).toHaveLength(1);
+				expect(runtimeHost.session.getActiveToolNames()).not.toContain("mcp__server__saved");
 				if (repair === "command") {
 					lineHandler(JSON.stringify({ id: "register", type: "prompt", message: "/repair" }));
 					await vi.waitFor(() =>
@@ -372,7 +380,7 @@ describe("RPC prompt response semantics", () => {
 					]),
 				);
 				await vi.waitFor(() => expect(runtimeHost.session.isIdle).toBe(true));
-				expect(runtimeHost.session.hasPendingNextTurnMessages).toBe(false);
+				expect(runtimeHost.session.getActiveToolNames()).toContain("mcp__server__saved");
 				lineHandler(JSON.stringify({ id: "next", type: "prompt", message: "next" }));
 				await vi.waitFor(() => expect(getPromptResponses(rpcIo.outputLines, "next")).toHaveLength(1));
 				await vi.waitFor(() => expect(runtimeHost.session.isIdle).toBe(true));
