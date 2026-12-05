@@ -650,7 +650,7 @@ Fired before a run starts, after input handling and expansion. Can inject a mess
 
 `event.messageType` says what started the run: `"user"` for a prompt or `pi.sendUserMessage()`, with `prompt` and `images`; `"custom"` for `pi.sendMessage(..., { triggerTurn: true })` while idle, with the starting `message` and no `prompt`.
 
-On Fitch Pi, `ctx.getPendingMcpTools()` lists selected tools from a restored working session that still need MCP registration. The same accessor is available in `session_start` before an extension publishes its catalog. An MCP extension can reconnect its own servers and register these tools before the run starts. If any are still unavailable after the handlers finish, Pi warns and continues with the available tools. The missing tools stay selected and become active if they register later.
+On Fitch Pi, use [`ctx.getPendingTools?.()`](#ctxgetpendingtools--ctxgetpendingmcptools) to find tools to register before the run starts. MCP extensions can use `ctx.getPendingMcpTools?.()` to find the MCP tools still needed after a working-session restore.
 
 ```typescript
 pi.on("before_agent_start", async (event, ctx) => {
@@ -1301,6 +1301,12 @@ pi.on("tool_result", async (event, ctx) => {
 ### ctx.isIdle() / ctx.abort() / ctx.hasPendingMessages()
 
 Control flow helpers. `ctx.isIdle()` is false while Pi is processing an agent run, automatic retry, auto-compaction retry, or queued continuation.
+
+### ctx.getPendingTools() / ctx.getPendingMcpTools()
+
+On Fitch Pi, `ctx.getPendingTools?.()` lists selected tool names that are unregistered or were registered by an extension with `hidden` exposure after a resume, reload, working-session restore, or tree navigation. A registered tool hidden only by user settings is not pending. Read the list in `session_start`, `session_tree`, or `before_agent_start`. Register those tools with non-hidden exposure and Pi activates them if the current tool policy allows it.
+
+`ctx.getPendingMcpTools?.()` lists only the pending MCP server and resource tools after a working-session restore. If any are still pending after `before_agent_start`, Pi warns once and continues. A working-session restore keeps unavailable tools pending across runs unless an explicit selection drops them. Other sessions clear the pending list when the next run starts. Use optional chaining so the same code works on official Pi, where these methods may be absent.
 
 ### ctx.shutdown()
 
@@ -2013,7 +2019,7 @@ const shippedTools = all.filter((t) => t.sourceInfo.source === "builtin");
 // Tools from installed or local extensions
 const extensionTools = all.filter((t) => t.sourceInfo.source !== "builtin" && t.sourceInfo.source !== "sdk");
 pi.setActiveTools([...new Set([...active, "my_custom_tool"])]); // Keep current tools and enable my_custom_tool
-pi.setActiveTools(["read", "bash"]); // Only read and bash
+pi.setActiveTools(["read", "bash"]); // Select read and bash among registered tools
 ```
 
 `pi.getAllTools()` returns `name`, `description`, `parameters`, `promptGuidelines`, `exposure`, `sourceInfo`, and, when set, `callers`, `namespace`, `annotations`, and `reachesTools`. `exposure` is the [exposure in effect](#tool-exposure): the `toolExposure` setting's entry for the tool, else the one it registered with.
@@ -2024,6 +2030,8 @@ Typical `sourceInfo` values:
 - extension source metadata for tools registered by extensions
 
 `pi.setActiveTools()` ignores unknown and `hidden` tools. Tools with `codemode` or `deferred` exposure stay callable from codemode scripts whether active or not.
+
+`pi.getActiveTools()` omits pending tools, so adding to its result with `pi.setActiveTools([...pi.getActiveTools(), name])` keeps them. To replace the pending selection, pass an empty list, omit an active tool that was restored, or explicitly include the pending names you want to keep. The SDK's `session.setActiveToolsByName(names)` always drops pending names omitted from `names`.
 
 ### pi.setModel(model)
 
