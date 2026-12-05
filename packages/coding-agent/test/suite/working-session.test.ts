@@ -10,7 +10,12 @@ import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { ENV_AGENT_DIR } from "../../src/config.ts";
 import type { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../../src/core/agent-session-services.ts";
-import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "../../src/core/extensions/types.ts";
+import type {
+	ExtensionAPI,
+	ExtensionContext,
+	ExtensionToolContext,
+	ToolExposure,
+} from "../../src/core/extensions/types.ts";
 import { DefaultResourceLoader, type ResourceLoader } from "../../src/core/resource-loader.ts";
 import { type CreateAgentSessionOptions, createAgentSession } from "../../src/core/sdk.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
@@ -42,6 +47,15 @@ describe("Native working sessions", () => {
 	const harnesses: Harness[] = [];
 	afterEach(() => {
 		while (harnesses.length) harnesses.pop()!.cleanup();
+	});
+
+	const savedTool = (name: string, exposure: ToolExposure) => ({
+		name,
+		label: name,
+		description: name,
+		exposure,
+		parameters: Type.Object({}),
+		execute: async () => ({ content: [], details: {} }),
 	});
 
 	it.each([
@@ -124,29 +138,252 @@ describe("Native working sessions", () => {
 		}
 	});
 
-	it("lets before_agent_start register a saved MCP tool before admitting the restored run", async () => {
-		const selected = "mcp__server__selected";
-		const pendingAfterRecovery: (readonly string[] | undefined)[] = [];
-		const pendingAtStartup: (readonly string[] | undefined)[] = [];
+	it.each([{ allowedToolNames: undefined }, { allowedToolNames: ["read", "mcp__server__*"] }])(
+		"keeps saved tools pending while registered as hidden and restores only those still selected: $allowedToolNames",
+		async ({ allowedToolNames }) => {
+			const selected = "mcp__server__selected";
+			const omitted = "mcp__server__omitted";
+			let api!: ExtensionAPI;
+			let context!: ExtensionContext;
+			const h = await createHarness({
+				allowedToolNames,
+				extensionFactories: [
+					(pi) => {
+						api = pi;
+						pi.registerTool(savedTool(selected, "direct"));
+						pi.registerTool(savedTool(omitted, "direct"));
+						pi.on("session_start", (_event, ctx) => {
+							context = ctx;
+						});
+					},
+				],
+			});
+			harnesses.push(h);
+			const hold = await h.session.acquireWorkingSession();
+			await hold.release();
+			expect(hold.state.activeTools).toEqual(expect.arrayContaining([selected, omitted]));
+
+			api.registerTool(savedTool(selected, "hidden"));
+			api.registerTool(savedTool(omitted, "hidden"));
+			h.session.restoreWorkingSession(hold.state);
+			await h.session.bindExtensions({});
+			expect(h.session.getActiveToolNames()).not.toContain(selected);
+			expect(context.getPendingTools?.()).toEqual([selected, omitted]);
+			expect(context.getPendingMcpTools?.()).toEqual([selected, omitted]);
+			const withdrawn = await h.session.acquireWorkingSession();
+			try {
+				expect(withdrawn.state.pendingTools).toEqual([selected, omitted]);
+			} finally {
+				await withdrawn.release();
+			}
+			h.session.setActiveToolsByName([...h.session.getActiveToolNames(), selected]);
+			expect(context.getPendingTools?.()).toEqual([selected]);
+			api.registerTool(savedTool(selected, "deferred"));
+			api.registerTool(savedTool(omitted, "deferred"));
+			expect(h.session.getActiveToolNames()).toContain(selected);
+			expect(h.session.getActiveToolNames()).not.toContain(omitted);
+			expect(context.getPendingTools?.()).toEqual([]);
+			expect(context.getPendingMcpTools?.()).toEqual([]);
+		},
+	);
+
+	it("does not treat an MCP tool hidden by settings as pending on allowlist restore, reload, or tree navigation", async () => {
+		const h = await createHarness();
+		harnesses.push(h);
+		const name = "mcp__server__selected";
+		const settingsPath = join(h.tempDir, "settings.json");
+		const settingsManager = SettingsManager.create(h.tempDir, h.tempDir);
+		const observe = vi.fn();
+		const notify = vi.fn();
+		const loader = new DefaultResourceLoader({
+			cwd: h.tempDir,
+			agentDir: h.tempDir,
+			settingsManager,
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool(savedTool(name, "direct"));
+					pi.on("before_agent_start", (_event, ctx) => {
+						observe(ctx.getPendingTools?.(), ctx.getPendingMcpTools?.());
+					});
+				},
+			],
+		});
+		await loader.reload();
+		const { session } = await createAgentSession({
+			cwd: h.tempDir,
+			agentDir: h.tempDir,
+			model: h.getModel(),
+			modelRuntime: h.session.modelRuntime,
+			settingsManager,
+			resourceLoader: loader,
+			sessionManager: SessionManager.inMemory(h.tempDir),
+			tools: ["read", name],
+		});
+		try {
+			await session.bindExtensions({ uiContext: createTestUiContext({ notify }) });
+			h.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("done")));
+			await session.prompt("Record the tool on this branch");
+			const toolLeaf = session.sessionManager.getLeafId();
+			if (!toolLeaf) throw new Error("Missing tool branch leaf");
+			const saved = await session.acquireWorkingSession();
+			await saved.release();
+			expect(saved.state.activeTools).toEqual(["read", name]);
+			session.restoreWorkingSession(saved.state);
+
+			const checkHiddenTool = async (step: string) => {
+				expect(session.getAllTools()).toContainEqual(expect.objectContaining({ name, exposure: "hidden" }));
+				expect(session.getActiveToolNames()).toEqual(["read"]);
+				observe.mockClear();
+				notify.mockClear();
+				await session.prompt(step);
+				expect.soft(observe, step).toHaveBeenCalledExactlyOnceWith([], []);
+				expect
+					.soft(notify, step)
+					.not.toHaveBeenCalledWith(expect.stringContaining("Saved MCP tools unavailable"), "warning");
+			};
+			writeFileSync(settingsPath, JSON.stringify({ toolExposure: { [name]: "hidden" } }));
+			await session.reload();
+			await checkHiddenTool("after reload");
+			await session.navigateTree(toolLeaf);
+			await checkHiddenTool("after tree navigation");
+			session.restoreWorkingSession(saved.state);
+			await checkHiddenTool("after explicit allowlist restore");
+		} finally {
+			session.dispose();
+		}
+	});
+
+	it.each([
+		{ name: "mcp__server__selected", defaultTools: ["read", "-mcp__server__selected"] },
+		{
+			name: "mcp__server__selected",
+			defaultTools: ["read"],
+			toolExposure: { mcp__server__selected: "deferred" } as const,
+		},
+		{ name: "former_named_default", defaultTools: ["read"] },
+	])("drops hidden placeholders superseded by the current default policy: %j", async ({ name, ...settings }) => {
+		let api!: ExtensionAPI;
+		let context!: ExtensionContext;
+		const h = await createHarness({
+			settings: { defaultTools: ["read", name] },
+			extensionFactories: [
+				(pi) => {
+					api = pi;
+					pi.registerTool(savedTool(name, "direct"));
+					pi.on("session_start", (_event, ctx) => {
+						context = ctx;
+					});
+				},
+			],
+		});
+		harnesses.push(h);
+		const saved = await h.session.acquireWorkingSession();
+		await saved.release();
+		expect(saved.state.activeTools).toContain(name);
+
+		h.settingsManager.applyOverrides(settings);
+		api.registerTool(savedTool(name, "hidden"));
+		h.session.restoreWorkingSession(saved.state);
+		await h.session.bindExtensions({});
+		expect(context.getPendingTools?.()).toEqual([]);
+		api.registerTool(savedTool(name, "deferred"));
+		expect(h.session.getActiveToolNames()).not.toContain(name);
+	});
+
+	it.each(["hidden", "missing"] as const)(
+		"preserves a saved default deactivation across another save while the tool is %s",
+		async (availability) => {
+			const name = "user_disabled_direct";
+			const initial = await createHarness({
+				extensionFactories: [(pi) => pi.registerTool(savedTool(name, "direct"))],
+			});
+			harnesses.push(initial);
+			expect(initial.session.getActiveToolNames()).toContain(name);
+			initial.session.setActiveToolsByName(initial.session.getActiveToolNames().filter((tool) => tool !== name));
+			const saved = await initial.session.acquireWorkingSession();
+			await saved.release();
+			expect(saved.state.deactivatedTools).toEqual([name]);
+
+			let api!: ExtensionAPI;
+			const interim = await createHarness({
+				extensionFactories: [
+					(pi) => {
+						api = pi;
+						if (availability === "hidden") pi.registerTool(savedTool(name, "hidden"));
+					},
+				],
+			});
+			harnesses.push(interim);
+			interim.session.restoreWorkingSession(saved.state);
+			const secondSave = await interim.session.acquireWorkingSession();
+			await secondSave.release();
+			expect(secondSave.state.deactivatedTools).toEqual([name]);
+			expect(secondSave.state.pendingTools).toEqual([]);
+			api.registerTool(savedTool(name, "direct"));
+			expect(interim.session.getActiveToolNames()).not.toContain(name);
+
+			initial.session.restoreWorkingSession(secondSave.state);
+			expect(initial.session.getActiveToolNames()).not.toContain(name);
+			initial.session.setActiveToolsByName([...initial.session.getActiveToolNames(), name]);
+			const thirdSave = await initial.session.acquireWorkingSession();
+			await thirdSave.release();
+			expect(thirdSave.state.deactivatedTools).toEqual([]);
+		},
+	);
+
+	it.each([
+		{ activeTools: ["read"], selection: ["read", "extra"], kept: ["pending_a", "pending_b"] },
+		{ activeTools: [], selection: ["extra"], kept: ["pending_a", "pending_b"] },
+		{ activeTools: ["read"], selection: ["read", "pending_b"], kept: ["pending_b"] },
+		{ activeTools: ["read"], selection: ["extra"], kept: [] },
+		{ activeTools: ["read"], selection: [], kept: [] },
+	])(
+		"preserves pending tools for incremental extension selections: $activeTools -> $selection",
+		async ({ activeTools, selection, kept }) => {
+			let api!: ExtensionAPI;
+			let context!: ExtensionContext;
+			const h = await createHarness({
+				extensionFactories: [
+					(pi) => {
+						api = pi;
+						pi.registerTool(savedTool("extra", "deferred"));
+						pi.on("session_start", (_event, ctx) => {
+							context = ctx;
+						});
+					},
+				],
+			});
+			harnesses.push(h);
+			h.session.setActiveToolsByName(activeTools);
+			const saved = await h.session.acquireWorkingSession();
+			await saved.release();
+			h.session.restoreWorkingSession({
+				...saved.state,
+				usesDefaultTools: false,
+				pendingTools: ["pending_a", "pending_b"],
+			});
+			await h.session.bindExtensions({});
+			api.setActiveTools(selection);
+			expect(context.getPendingTools?.()).toEqual(kept);
+		},
+	);
+
+	it("lets before_agent_start register saved tools before admitting the restored run", async () => {
+		const mcp = "mcp__server__selected";
+		const ordinary = "saved_tools_noop";
+		const observeStartup = vi.fn();
+		const observeRecovery = vi.fn();
 		const h = await createHarness({
 			extensionFactories: [
 				(pi) => {
 					pi.on("session_start", (_event, ctx) => {
-						pendingAtStartup.push(ctx.getPendingMcpTools?.());
+						observeStartup(ctx.getPendingTools?.(), ctx.getPendingMcpTools?.());
 					});
 					pi.on("before_agent_start", (_event, ctx) => {
-						expect(ctx.getPendingMcpTools?.()).toEqual([selected]);
-						pi.registerTool({
-							name: selected,
-							label: selected,
-							description: selected,
-							exposure: "deferred",
-							parameters: Type.Object({}),
-							execute: async () => ({ content: [], details: {} }),
-						});
-					});
-					pi.on("before_agent_start", (_event, ctx) => {
-						pendingAfterRecovery.push(ctx.getPendingMcpTools?.());
+						for (const name of ctx.getPendingTools?.() ?? []) {
+							pi.registerTool(savedTool(name, "deferred"));
+						}
+						observeRecovery(ctx.getPendingTools?.(), ctx.getPendingMcpTools?.());
 					});
 				},
 			],
@@ -158,10 +395,10 @@ describe("Native working sessions", () => {
 		h.session.restoreWorkingSession({
 			...hold.state,
 			usesDefaultTools: false,
-			pendingTools: [selected, "ordinary_tool"],
+			pendingTools: [mcp, ordinary],
 		});
 		await h.session.bindExtensions({});
-		expect(pendingAtStartup.at(-1)).toEqual([selected]);
+		expect(observeStartup).toHaveBeenCalledExactlyOnceWith([mcp, ordinary], [mcp]);
 		const declared: string[][] = [];
 		h.setResponses([
 			({ messages }) => {
@@ -170,22 +407,82 @@ describe("Native working sessions", () => {
 			},
 		]);
 		await h.session.prompt("Continue");
-		expect(declared).toEqual([["read", selected]]);
-		expect(pendingAfterRecovery).toEqual([[]]);
-		expect(h.session.getActiveToolNames()).toEqual(["read", selected]);
+		expect(declared).toEqual([["read", mcp, ordinary]]);
+		expect(observeRecovery).toHaveBeenCalledExactlyOnceWith([], []);
+	});
+
+	it("exposes missing and hidden branch tools during tree navigation and before the next run", async () => {
+		const missing = "branch_noop";
+		const hidden = "mcp__branch__withdrawn";
+		const initial = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool(savedTool(missing, "deferred"));
+					pi.registerTool(savedTool(hidden, "deferred"));
+				},
+			],
+		});
+		harnesses.push(initial);
+		initial.setResponses([
+			fauxAssistantMessage("shared"),
+			fauxAssistantMessage("with tools"),
+			fauxAssistantMessage("without tools"),
+		]);
+		await initial.session.prompt("Shared history");
+		const sharedLeaf = initial.sessionManager.getLeafId();
+		if (!sharedLeaf) throw new Error("Missing shared branch leaf");
+		initial.session.setActiveToolsByName([...initial.session.getActiveToolNames(), missing, hidden]);
+		await initial.session.prompt("Branch with tools");
+		const toolLeaf = initial.sessionManager.getLeafId();
+		if (!toolLeaf) throw new Error("Missing tool branch leaf");
+		await initial.session.navigateTree(sharedLeaf);
+		await initial.session.prompt("Sibling branch");
+
+		const observeTree = vi.fn();
+		const observeStart = vi.fn();
+		const observeRecovery = vi.fn();
+		const h = await createHarness({
+			sessionManager: initial.sessionManager,
+			settings: { toolExposure: { [hidden]: "deferred" } },
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool(savedTool(hidden, "hidden"));
+					pi.on("session_tree", (_event, ctx) => {
+						observeTree(ctx.getPendingTools?.(), ctx.getPendingMcpTools?.(), pi.getActiveTools());
+					});
+					pi.on("before_agent_start", (_event, ctx) => {
+						observeStart(ctx.getPendingTools?.(), pi.getActiveTools());
+						pi.registerTool(savedTool(missing, "deferred"));
+						pi.registerTool(savedTool(hidden, "direct"));
+						observeRecovery(ctx.getPendingTools?.());
+					});
+				},
+			],
+		});
+		harnesses.push(h);
+		await h.session.bindExtensions({});
+		const baseTools = h.session.getActiveToolNames();
+		await h.session.navigateTree(toolLeaf);
+		expect(observeTree).toHaveBeenCalledExactlyOnceWith([missing, hidden], [], baseTools);
+		const declared = vi.fn();
+		h.setResponses([
+			({ messages }) => {
+				declared(getCurrentTools(messages).map(({ name }) => name));
+				return fauxAssistantMessage("continued");
+			},
+		]);
+		await h.session.prompt("Continue with tools");
+		expect(observeStart).toHaveBeenCalledExactlyOnceWith([missing, hidden], baseTools);
+		expect(observeRecovery).toHaveBeenCalledExactlyOnceWith([]);
+		expect(declared).toHaveBeenCalledExactlyOnceWith([...baseTools, missing, hidden]);
 	});
 
 	it("continues with available tools and activates saved tools after they register", async () => {
 		const h = await createHarness();
 		harnesses.push(h);
-		const settingsManager = SettingsManager.inMemory({ cacheWarming: "off" });
-		const savedTool = (name: string, exposure: "direct" | "deferred") => ({
-			name,
-			label: name,
-			description: name,
-			exposure,
-			parameters: Type.Object({}),
-			execute: async () => ({ content: [], details: {} }),
+		const settingsManager = SettingsManager.inMemory({
+			cacheWarming: "off",
+			defaultTools: ["read", "bash", "edit", "write", "late_default"],
 		});
 		let restoredApi: ExtensionAPI | undefined;
 		const loader = async (restored: boolean) => {
@@ -203,6 +500,7 @@ describe("Native working sessions", () => {
 						: (pi) => {
 								pi.registerTool(savedTool("retired", "direct"));
 								pi.registerTool(savedTool("late", "deferred"));
+								pi.registerTool(savedTool("late_default", "deferred"));
 							},
 				],
 			});
@@ -224,7 +522,8 @@ describe("Native working sessions", () => {
 		const hold = await initial.session.acquireWorkingSession();
 		await hold.release();
 		initial.session.dispose();
-		expect(hold.state.activeTools).toEqual(expect.arrayContaining(["retired", "late"]));
+		expect(hold.state.activeTools).toEqual(expect.arrayContaining(["retired", "late", "late_default"]));
+		expect(hold.state.activatedTools).toEqual(["late"]);
 		const { session } = await createAgentSession({
 			workingSession: hold.state,
 			modelRuntime: h.session.modelRuntime,
@@ -240,10 +539,13 @@ describe("Native working sessions", () => {
 			h.setResponses([respond, respond]);
 			await session.prompt("continue after restart");
 			restoredApi?.registerTool(savedTool("late", "deferred"));
+			restoredApi?.registerTool(savedTool("late_default", "deferred"));
 			await session.prompt("after the late registration");
 			expect(declared[0]).not.toContain("retired");
 			expect(declared[0]).not.toContain("late");
+			expect(declared[0]).not.toContain("late_default");
 			expect(declared[1]).toContain("late");
+			expect(declared[1]).toContain("late_default");
 			expect(declared[1]).not.toContain("retired");
 			const reconnecting = "mcp__server__reconnecting";
 			const omitted = "mcp__server__omitted";

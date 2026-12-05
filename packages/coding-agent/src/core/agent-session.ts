@@ -623,11 +623,11 @@ export class AgentSession {
 	private _extensionRunnerRef?: { current?: ExtensionRunner };
 	private _initialActiveToolNames?: string[];
 	/**
-	 * Tools of the restored or reloaded loadout that are not registered yet, such as tools of MCP
-	 * servers that are still connecting. They activate on registration unless a selection drops
-	 * them, or a normal resume or reload starts a run. Working-session restores keep them pending.
+	 * Tools of the restored or reloaded loadout that are unregistered or hidden. They activate
+	 * when available unless a selection drops them or a run starts outside a working-session restore.
 	 */
 	private _pendingToolNames = new Set<string>();
+	private _restoredDeactivatedToolNames = new Set<string>();
 	private _warnedUnavailableSavedMcpTools = false;
 	/** The restored or reloaded loadout that `_pendingToolNames` belongs to. */
 	private _restoredToolNames = new Set<string>();
@@ -897,7 +897,7 @@ export class AgentSession {
 					thinkingLevel,
 				})),
 				activeTools,
-				pendingTools: [...this._pendingToolNames],
+				pendingTools: this._pendingTools(),
 				activatedTools: defaultToolDeltas?.activatedTools,
 				deactivatedTools: defaultToolDeltas?.deactivatedTools,
 				allowedTools: this._allowedToolNames ? [...this._allowedToolNames] : undefined,
@@ -975,6 +975,9 @@ export class AgentSession {
 		this._defaultToolModifiers = memory.defaultToolModifiers ?? [];
 		this._setToolFilters(memory.allowedTools, memory.excludedTools);
 		this._syncToolRegistry();
+		this._restoredDeactivatedToolNames = new Set(
+			this._usesDefaultTools && !this._allowedTools ? memory.deactivatedTools : undefined,
+		);
 		const restoredTools = this._resolveRestoredWorkingSessionTools(memory);
 		this._pendingToolNames = new Set(restoredTools);
 		this._restoredToolNames = new Set(restoredTools);
@@ -996,17 +999,25 @@ export class AgentSession {
 		const defaults = this._getDefaultDeclaredToolNames();
 		const defaultSet = new Set(defaults);
 		const activeSet = new Set(activeTools);
+		const deactivatedTools = new Set(defaults.filter((name) => !activeSet.has(name)));
+		for (const name of this._restoredDeactivatedToolNames) {
+			// A temporary absence from the registry does not undo a saved deactivation.
+			if (this._isToolUnavailable(name) && this._isExpectedUnavailableDefaultTool(name, true)) {
+				deactivatedTools.add(name);
+			}
+		}
 		return {
 			activatedTools: activeTools.filter((name) => !defaultSet.has(name)),
-			deactivatedTools: defaults.filter((name) => !activeSet.has(name)),
+			deactivatedTools: [...deactivatedTools],
 		};
 	}
 
 	/**
 	 * Resolve the tool loadout to restore from a saved working session.
 	 * Explicit allowlists (`!usesDefaultTools` or `allowedTools`) restore their saved list verbatim.
-	 * Default-tool sessions compute `(currentDefaults \ deactivatedTools) ∪ activatedTools ∪ pendingTools`,
-	 * preserving saved `activeTools` order for surviving tools and appending newly entering tools.
+	 * Default-tool sessions reconcile current defaults with saved activations, deactivations,
+	 * and pending tools. Temporarily unavailable defaults stay selected for recovery.
+	 * Surviving tools keep their saved order; newly entering tools are appended.
 	 */
 	private _resolveRestoredWorkingSessionTools(memory: ReturnType<typeof copyWorkingSessionMemory>): string[] {
 		if (
@@ -1019,35 +1030,30 @@ export class AgentSession {
 			return [...memory.activeTools, ...memory.pendingTools];
 		}
 		const currentDefaults = this._getDefaultDeclaredToolNames();
-		const deactivated = new Set(memory.deactivatedTools);
+		const deactivated = this._restoredDeactivatedToolNames;
 		const activeDefaults = currentDefaults.filter((name) => !deactivated.has(name));
-		const stillExpectedUnregisteredMcp = memory.activeTools.filter(
+		const temporarilyUnavailable = memory.activeTools.filter(
 			(name) =>
-				!this._toolRegistry.has(name) &&
-				isMcpToolName(name) &&
 				!deactivated.has(name) &&
-				this._isExpectedUnregisteredDefaultMcpTool(name),
+				this._isToolUnavailable(name) &&
+				this._isExpectedUnavailableDefaultTool(name, isMcpToolName(name)),
 		);
 		const targetOrder = [
-			...new Set([
-				...activeDefaults,
-				...memory.activatedTools,
-				...memory.pendingTools,
-				...stillExpectedUnregisteredMcp,
-			]),
+			...new Set([...activeDefaults, ...memory.activatedTools, ...memory.pendingTools, ...temporarilyUnavailable]),
 		].filter((name) => this._isAllowedTool(name) && this.settingsManager.getToolExposure(name) !== "hidden");
 		const targetSet = new Set(targetOrder);
 		const preserved = memory.activeTools.filter((name) => targetSet.has(name));
 		return [...new Set([...preserved, ...targetOrder])];
 	}
 
-	/** Whether an unregistered saved MCP tool is still expected to declare by default on reconnect. */
-	private _isExpectedUnregisteredDefaultMcpTool(name: string): boolean {
+	/** Whether current policy still expects an unavailable tool to be active by default. */
+	private _isExpectedUnavailableDefaultTool(name: string, defaultOnRegistration: boolean): boolean {
 		if (!this._isAllowedTool(name)) return false;
 		const configuredExposure = this.settingsManager.getToolExposure(name);
-		if (configuredExposure === "hidden") return false;
+		if (configuredExposure === "hidden" || configuredExposure === "deferred" || configuredExposure === "codemode")
+			return false;
 		if (this._getDefaultToolNames().includes(name)) return true;
-		if (configuredExposure === "deferred" || configuredExposure === "codemode") return false;
+		if (!defaultOnRegistration || this._baseToolDefinitions.has(name)) return false;
 		const modifiers = [...this.settingsManager.getDefaultToolModifiers(), ...this._defaultToolModifiers];
 		return applyToolModifiers([name], modifiers).includes(name);
 	}
@@ -2481,13 +2487,12 @@ export class AgentSession {
 	}
 
 	private _setActiveToolsFromExtension(toolNames: string[]): void {
-		const previous = this.getActiveToolNames();
 		// Extensions often derive this list from pi.getActiveTools(), which omits pending names.
-		// Preserve those names when the extension only adds tools or removes its own new tools.
+		// Including a pending name explicitly means the caller chose which pending tools to keep.
 		if (
 			toolNames.length === 0 ||
-			previous.some((name) => this._restoredToolNames.has(name) && !toolNames.includes(name)) ||
-			(previous.length === 0 && [...this._pendingToolNames].some((name) => !toolNames.includes(name)))
+			toolNames.some((name) => this._pendingToolNames.has(name)) ||
+			this.getActiveToolNames().some((name) => this._restoredToolNames.has(name) && !toolNames.includes(name))
 		) {
 			this.setActiveToolsByName(toolNames);
 			return;
@@ -2498,11 +2503,16 @@ export class AgentSession {
 
 	private _setActiveTools(toolNames: string[]): void {
 		const tools = this._applyToolLoadout(toolNames);
-		// Registered tools are no longer pending even when policy keeps them out of declarations.
 		for (const name of this._pendingToolNames) {
-			if (this._toolRegistry.has(name)) this._pendingToolNames.delete(name);
+			if (!this._isToolUnavailable(name)) this._pendingToolNames.delete(name);
 		}
+		for (const { name } of tools) this._restoredDeactivatedToolNames.delete(name);
 		this._rebuildSystemPrompt(tools.map((tool) => tool.name));
+	}
+
+	/** A hidden registration withdraws the tool; exposure settings do not undo registration. */
+	private _isToolUnavailable(name: string): boolean {
+		return !this._toolRegistry.has(name) || this._toolDefinitions.get(name)?.definition.exposure === "hidden";
 	}
 
 	private _setToolFilters(allowed?: string[], excluded?: string[]): void {
@@ -2935,8 +2945,8 @@ export class AgentSession {
 			[...getCurrentTools(currentSystemMessages).map((tool) => tool.name), ...newTools],
 			modifiers,
 		);
-		// Recorded tools that are not registered yet, such as MCP tools of servers still connecting, are
-		// activated when they register. Excluded tools never register, so they are not kept pending.
+		// Recorded tools that are unregistered or hidden can activate once available.
+		// Excluded tools never register, so they are not kept pending.
 		this._pendingToolNames = new Set(names.filter((name) => this._isAllowedTool(name)));
 		this._restoredToolNames = new Set(
 			applyToolModifiers(
@@ -2944,8 +2954,11 @@ export class AgentSession {
 				modifiers,
 			),
 		);
-		// Ignores names that are not registered.
 		this._setActiveTools(names);
+	}
+
+	private _pendingTools(): string[] {
+		return [...this._pendingToolNames];
 	}
 
 	// =========================================================================
@@ -5059,6 +5072,7 @@ export class AgentSession {
 			{
 				getModel: () => this.model,
 				getScopedModels: () => this._scopedModels,
+				getPendingTools: () => this._pendingTools(),
 				getPendingMcpTools: () => this._pendingSavedMcpTools(),
 				isIdle: () => this.isIdle,
 				isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
@@ -5209,20 +5223,19 @@ export class AgentSession {
 					nextActiveToolNames.push(toolName);
 				}
 			}
-		} else if (options?.includeAllExtensionTools) {
-			for (const tool of wrappedExtensionTools) {
-				if (!previousActivatedOnRegistration.has(tool.name) && this._isActivatedOnRegistration(tool.name)) {
-					nextActiveToolNames.push(tool.name);
-				}
-			}
-		} else if (!options?.activeToolNames) {
-			for (const toolName of this._toolRegistry.keys()) {
-				if (!previousActivatedOnRegistration.has(toolName) && this._isActivatedOnRegistration(toolName)) {
-					nextActiveToolNames.push(toolName);
+		} else if (options?.includeAllExtensionTools || !options?.activeToolNames) {
+			const candidates = options?.includeAllExtensionTools ? wrappedExtensionTools : this._toolRegistry.values();
+			for (const { name } of candidates) {
+				if (
+					!previousActivatedOnRegistration.has(name) &&
+					!this._restoredDeactivatedToolNames.has(name) &&
+					this._isActivatedOnRegistration(name)
+				) {
+					nextActiveToolNames.push(name);
 				}
 			}
 		}
-		// Pending tools that are registered now become active.
+		// Retry pending tools against the refreshed registrations and exposure.
 		nextActiveToolNames.push(...this._pendingToolNames);
 
 		this._setActiveTools([...new Set(nextActiveToolNames)]);

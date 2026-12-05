@@ -414,7 +414,9 @@ export interface ExtensionContext {
 	abort(): void;
 	/** Whether there are queued messages waiting */
 	hasPendingMessages(): boolean;
-	/** Selected tools from a restored working session that still need MCP registration. */
+	/** Selected tools from a restored or reloaded loadout that are unregistered or hidden. */
+	getPendingTools?(): readonly string[];
+	/** The pending MCP tools after a working-session restore. Empty for other sessions. */
 	getPendingMcpTools?(): readonly string[];
 	/** Gracefully shutdown pi and exit. Available in all contexts. */
 	shutdown(): void;
@@ -2417,6 +2419,7 @@ export interface ExtensionActions {
 export interface ExtensionContextActions {
 	getModel: () => Model<any> | undefined;
 	getScopedModels: () => readonly ScopedModel[];
+	getPendingTools?: () => readonly string[];
 	getPendingMcpTools?: () => readonly string[];
 	isIdle: () => boolean;
 	isProjectTrusted: () => boolean;

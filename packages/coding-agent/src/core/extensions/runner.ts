@@ -467,6 +467,7 @@ export class ExtensionRunner {
 	private errorListeners: Set<ExtensionErrorListener> = new Set();
 	private getModel: () => Model<any> | undefined = () => undefined;
 	private getScopedModels: () => readonly ScopedModel[] = () => [];
+	private getPendingTools: () => readonly string[] = () => [];
 	private getPendingMcpTools: () => readonly string[] = () => [];
 	private isIdleFn: () => boolean = () => true;
 	private isProjectTrustedFn: () => boolean = () => true;
@@ -561,6 +562,7 @@ export class ExtensionRunner {
 		// Context actions (required)
 		this.getModel = contextActions.getModel;
 		this.getScopedModels = contextActions.getScopedModels;
+		this.getPendingTools = contextActions.getPendingTools ?? (() => []);
 		this.getPendingMcpTools = contextActions.getPendingMcpTools ?? (() => []);
 		this.isIdleFn = contextActions.isIdle;
 		this.isProjectTrustedFn = contextActions.isProjectTrusted;
@@ -1300,6 +1302,10 @@ export class ExtensionRunner {
 			hasPendingMessages: () => {
 				runner.assertActive();
 				return runner.hasPendingMessagesFn();
+			},
+			getPendingTools: () => {
+				runner.assertActive();
+				return runner.getPendingTools();
 			},
 			getPendingMcpTools: () => {
 				runner.assertActive();
