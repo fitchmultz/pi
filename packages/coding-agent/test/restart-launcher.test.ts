@@ -12,6 +12,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { getCompileCacheDir } from "node:module";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -784,6 +785,21 @@ syncBuiltinESMExports();
 		expect(getCliRuntimePath("/pkg/dist/cli-launcher.js")).toBe("/pkg/dist/cli.js");
 	});
 
+	// #670: the direct launcher honors the worker's home-relative package override.
+	it("reads --version from a home-relative PI_PACKAGE_DIR", () => {
+		const home = mkdtempSync(join(tmpdir(), "pi-version-home-"));
+		roots.push(home);
+		mkdirSync(join(home, "staged"));
+		writeFileSync(join(home, "staged", "package.json"), '{"version":"9.8.7-staged"}');
+		const result = runBundledCliWithSpawnSpy(["--version"], {
+			HOME: home,
+			USERPROFILE: home,
+			PI_PACKAGE_DIR: "~/staged",
+		});
+		expect(result.status).toBe(0);
+		expect(result.stdout).toBe("9.8.7-staged\n");
+	});
+
 	it("handles pure --version and -v without spawning a child worker and falls through on conflicts", async () => {
 		const f = await fixture();
 		const runtimeDir = join(f.root, "staged-version");
@@ -796,7 +812,9 @@ syncBuiltinESMExports();
 			`
 import { writeFileSync } from "node:fs";
 export async function runCli(args) {
-	writeFileSync(${JSON.stringify(join(f.root, "runtime-invoked.json"))}, JSON.stringify({ args, sighupListeners: process.listenerCount("SIGHUP") }));
+	writeFileSync(${JSON.stringify(join(f.root, "runtime-invoked.json"))}, JSON.stringify({
+		args, sighupListeners: process.listenerCount("SIGHUP"),
+	}));
 	return 0;
 }
 `,
@@ -840,6 +858,28 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 		expect(await runCliLauncher(["--version", "--unknown-flag"], join(a, "dist", "bundle", "cli.js"))).toBe(0);
 		expect(f.read()).toHaveLength(1);
 		expect(f.read()[0]?.execArgv[0]).toBe("--max-semi-space-size=8");
+	});
+
+	it("keeps the restart socket available to concurrent commands and preserves socket rotation", async () => {
+		const root = mkdtempSync(join(tmpdir(), "pi-socket-"));
+		roots.push(root);
+		const launcher = join(root, "cli.js");
+		writeFileSync(launcher, "");
+		writeFileSync(join(root, "cli-runtime.js"), "export async function runCli() { return 0; }");
+		const socket = process.platform === "win32" ? `\\\\.\\pipe\\pi-test-${process.pid}` : join(root, "pi.sock");
+		const server = createServer((client) => client.once("data", () => client.end('{"ok":true,"message":"queued"}')));
+		await new Promise<void>((resolve, reject) => server.once("error", reject).listen(socket, resolve));
+		vi.stubEnv("PI_RESTART_SOCKET", socket);
+		try {
+			const metadata = runCliLauncher(["--help"], launcher);
+			const restart = runCliLauncher(["restart"], launcher);
+			process.env.PI_RESTART_SOCKET = "rotated.sock";
+			expect(await Promise.all([metadata, restart])).toEqual([0, 0]);
+			expect(process.env.PI_RESTART_SOCKET).toBe("rotated.sock");
+		} finally {
+			vi.unstubAllEnvs();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
 	});
 
 	it("preserves worker supervision with --max-semi-space-size=8 for session, mode, print, export, working-session, and error runs", async () => {
@@ -896,7 +936,7 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 			expect(res.spawns).toEqual([]);
 		}
 
-		const buildInfo = runBundledCliWithSpawnSpy(["--build-info"]);
+		const buildInfo = runBundledCliWithSpawnSpy(["--build-info"], { PI_RESTART_HANDOFF: "outer session" });
 		expect(buildInfo.status).toBe(0);
 		expect(JSON.parse(buildInfo.stdout)).toMatchObject({
 			package: { version: packageVersion },

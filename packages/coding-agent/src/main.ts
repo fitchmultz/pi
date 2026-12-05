@@ -667,9 +667,8 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		}
 	}
 	const savedManager = saved && openAdmittedWorkingSession(saved, getAgentDir());
-	const handoff = process.env[RESTART_HANDOFF_ENV]
-		? parseRestartHandoff(process.env[RESTART_HANDOFF_ENV]!)
-		: undefined;
+	const handoff =
+		saved && process.env[RESTART_HANDOFF_ENV] ? parseRestartHandoff(process.env[RESTART_HANDOFF_ENV]!) : undefined;
 	if (saved?.launch) {
 		const launch = saved.launch;
 		if (handoff?.extensions) launch.extensions = handoff.extensions;

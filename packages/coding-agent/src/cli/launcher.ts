@@ -6,6 +6,7 @@ import { constants } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
+import { normalizePath } from "../utils/paths.ts";
 import { readJsonFileSync } from "../utils/streaming-file.ts";
 import { takeAgentDirArg } from "./agent-dir-arg.ts";
 import { parseArgs } from "./args.ts";
@@ -204,6 +205,15 @@ export function getRestartArgs(cliArgs: string[], extensions?: string[]): string
 	return result;
 }
 
+const RESTART_ENV_KEYS = [
+	RESTART_SOCKET_ENV,
+	RESTART_HANDOFF_ENV,
+	MANAGED_CLI_ENV,
+	MANAGED_INVOCATION_ENV,
+	MANAGED_PROTOCOL_ENV,
+	MANAGED_WORKER_ENV,
+];
+
 /** Only this parent replaces workers. Exits and signals do not implicitly request a restart. */
 export async function superviseCli(
 	worker: string,
@@ -223,12 +233,7 @@ export async function superviseCli(
 		assertPrivateFilePath(exitPath);
 		rmSync(exitPath, { force: true });
 	}
-	delete env[RESTART_SOCKET_ENV];
-	delete env[RESTART_HANDOFF_ENV];
-	delete env[MANAGED_CLI_ENV];
-	delete env[MANAGED_INVOCATION_ENV];
-	delete env[MANAGED_PROTOCOL_ENV];
-	delete env[MANAGED_WORKER_ENV];
+	for (const key of RESTART_ENV_KEYS) delete env[key];
 	const workerCompileCacheDir = getWorkerCompileCacheDir(env);
 	if (workerCompileCacheDir) {
 		for (const key of Object.keys(env)) {
@@ -499,7 +504,7 @@ function readVersionFromPackageJson(packageJsonPath: string): string | undefined
 function readLauncherVersion(invocationPath: string): string {
 	const envDir = process.env.PI_PACKAGE_DIR;
 	if (envDir) {
-		const envVersion = readVersionFromPackageJson(join(envDir, "package.json"));
+		const envVersion = readVersionFromPackageJson(join(normalizePath(envDir), "package.json"));
 		if (envVersion) return envVersion;
 	}
 	const startDirs: string[] = [];
