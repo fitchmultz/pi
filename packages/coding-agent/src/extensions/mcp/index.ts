@@ -85,9 +85,10 @@ export interface McpExtensionOptions {
 	 */
 	updateConfig?: (entry: McpServerEntry, patch: McpServerConfigPatch) => void;
 	/**
-	 * How long the first prompt waits for servers with `direct` tools that are still connecting at
-	 * startup, in milliseconds. Their tools become available when they connect. Other servers are
-	 * waited for when a script or search needs them. Default: 10000.
+	 * How long the first prompt waits for servers with `direct` tools — or, in a restored working
+	 * session, servers with pending saved selected tools — that are still connecting at startup, in
+	 * milliseconds. Their tools become available when they connect. Other servers are waited for when
+	 * a script or search needs them. Default: 10000.
 	 */
 	startupWaitMs?: number;
 }

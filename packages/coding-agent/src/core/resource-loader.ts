@@ -190,11 +190,22 @@ function omitReplacedExtensions(
 	return extensions.filter((extension) => {
 		if (!extension.replaceable) return true;
 		const replacement = names(extension)
-			// Duplicate slash commands already get distinct invocation names. /cwd alone doesn't replace change_dir.
+			// /cwd alone doesn't replace change_dir; if only /cwd collides, omit built-in /cwd below.
 			.filter((name) => extension.path !== `${BUILTIN_PATH_PREFIX}change-working-dir` || name !== "command:cwd")
 			.map((name) => ({ name, extension: taken.get(name) }))
 			.find((value): value is { name: string; extension: Extension } => value.extension !== undefined);
-		if (!replacement) return true;
+		if (!replacement) {
+			if (extension.path === `${BUILTIN_PATH_PREFIX}change-working-dir`) {
+				const cwdOwner = taken.get("command:cwd");
+				if (cwdOwner && extension.commands.delete("cwd")) {
+					warnings?.push({
+						path: extension.path,
+						warning: `Extension ${cwdOwner.path} registers command \`/cwd\`, so built-in extension \`change-working-dir\` kept \`change_dir\` and omitted its \`/cwd\` command.`,
+					});
+				}
+			}
+			return true;
+		}
 		if (extension.path.startsWith(BUILTIN_PATH_PREFIX)) {
 			const builtinName = extension.path.slice(BUILTIN_PATH_PREFIX.length);
 			const [kind, rawName] = replacement.name.split(":", 2);

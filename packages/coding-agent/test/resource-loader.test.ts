@@ -1402,9 +1402,23 @@ export default function(pi: ExtensionAPI) {
 			const collision = commandCollision.getExtensions();
 			expect(collision.extensions.map((ext) => ext.path)).toEqual([unrelated, "builtin:change-working-dir"]);
 			expect(collision.extensions.flatMap((ext) => [...ext.tools.keys()])).toEqual(["change_dir"]);
-			expect(collision.extensions.flatMap((ext) => [...ext.commands.keys()])).toEqual(["cwd", "cwd"]);
+			expect(collision.extensions.flatMap((ext) => [...ext.commands.keys()])).toEqual(["cwd"]);
 			expect(collision.errors).toEqual([]);
-			expect(collision.warnings ?? []).toEqual([]);
+			expect(collision.warnings).toEqual([
+				{
+					path: "builtin:change-working-dir",
+					warning: expect.stringContaining("omitted its `/cwd` command"),
+				},
+			]);
+			const authStorage = AuthStorage.inMemory();
+			const runner = new ExtensionRunner(
+				collision.extensions,
+				collision.runtime,
+				cwd,
+				SessionManager.inMemory(cwd),
+				await createModelRegistry(authStorage),
+			);
+			expect(runner.getCommand("cwd")?.description).toBe("Unrelated");
 		});
 	});
 
