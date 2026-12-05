@@ -124,6 +124,57 @@ describe("Native working sessions", () => {
 		}
 	});
 
+	it("lets before_agent_start register a saved MCP tool before admitting the restored run", async () => {
+		const selected = "mcp__server__selected";
+		const pendingAfterRecovery: (readonly string[] | undefined)[] = [];
+		const pendingAtStartup: (readonly string[] | undefined)[] = [];
+		const h = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_start", (_event, ctx) => {
+						pendingAtStartup.push(ctx.getPendingMcpTools?.());
+					});
+					pi.on("before_agent_start", (_event, ctx) => {
+						expect(ctx.getPendingMcpTools?.()).toEqual([selected]);
+						pi.registerTool({
+							name: selected,
+							label: selected,
+							description: selected,
+							exposure: "deferred",
+							parameters: Type.Object({}),
+							execute: async () => ({ content: [], details: {} }),
+						});
+					});
+					pi.on("before_agent_start", (_event, ctx) => {
+						pendingAfterRecovery.push(ctx.getPendingMcpTools?.());
+					});
+				},
+			],
+		});
+		harnesses.push(h);
+		h.session.setActiveToolsByName(["read"]);
+		const hold = await h.session.acquireWorkingSession();
+		await hold.release();
+		h.session.restoreWorkingSession({
+			...hold.state,
+			usesDefaultTools: false,
+			pendingTools: [selected, "ordinary_tool"],
+		});
+		await h.session.bindExtensions({});
+		expect(pendingAtStartup.at(-1)).toEqual([selected]);
+		const declared: string[][] = [];
+		h.setResponses([
+			({ messages }) => {
+				declared.push(getCurrentTools(messages).map(({ name }) => name));
+				return fauxAssistantMessage("continued");
+			},
+		]);
+		await h.session.prompt("Continue");
+		expect(declared).toEqual([["read", selected]]);
+		expect(pendingAfterRecovery).toEqual([[]]);
+		expect(h.session.getActiveToolNames()).toEqual(["read", selected]);
+	});
+
 	it("waits only for saved MCP tools; other saved tools stay pending without holding requests", async () => {
 		const h = await createHarness();
 		harnesses.push(h);

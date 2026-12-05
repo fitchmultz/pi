@@ -650,6 +650,8 @@ Fired before a run starts, after input handling and expansion. Can inject a mess
 
 `event.messageType` says what started the run: `"user"` for a prompt or `pi.sendUserMessage()`, with `prompt` and `images`; `"custom"` for `pi.sendMessage(..., { triggerTurn: true })` while idle, with the starting `message` and no `prompt`.
 
+On Fitch Pi, `ctx.getPendingMcpTools()` lists selected tools from a restored working session that still need MCP registration. The same accessor is available in `session_start` before an extension publishes its catalog. An MCP extension can reconnect its own servers and register these tools before the run starts. Pi keeps the saved tool selection and checks for remaining unavailable tools after the handlers finish.
+
 ```typescript
 pi.on("before_agent_start", async (event, ctx) => {
   // event.messageType - "user" | "custom"
