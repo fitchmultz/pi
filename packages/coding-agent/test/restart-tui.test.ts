@@ -740,6 +740,7 @@ export default function(pi) {
 		expect(continuations.map((r) => r.text)).toEqual([
 			expect.stringContaining("did not become ready within 8 seconds"),
 		]);
+		expect(continuations[0].text).toContain("Last startup step: starting extensions and discovering resources.");
 		expect(continuations[0].text).toContain("Continue after rollback");
 	});
 

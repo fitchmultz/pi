@@ -58,6 +58,7 @@ import {
 } from "@earendil-works/pi-tui";
 import chalk from "chalk";
 import { spawn } from "child_process";
+import type { RestartStartupStage } from "../../cli/restart-protocol.ts";
 import {
 	APP_NAME,
 	APP_TITLE,
@@ -653,6 +654,7 @@ function formatLoginProviderCompletionDescription(provider: LoginProviderComplet
 export interface InteractiveModeOptions {
 	/** Managed Node CLI lifecycle only; absent for SDK hosts and standalone binaries. */
 	managedRestart?: ManagedRestart;
+	restartStartup?: (stage: RestartStartupStage) => void;
 	/** Providers that were migrated to auth.json (shows warning) */
 	migratedProviders?: string[];
 	/** Diagnostics collected before the interactive TUI was initialized. */
@@ -1453,6 +1455,7 @@ export class InteractiveMode {
 		// Ensure fd and rg are available after mounting the TUI (downloads if missing, adds to PATH via getBinDir)
 		// so slow downloads do not make startup appear frozen.
 		// Both are needed: fd for autocomplete, rg for grep tool and bash commands.
+		this.options.restartStartup?.("checking for fd and rg");
 		const [fdPath] = await Promise.all([
 			ensureTool("fd", (status) => this.showManagedToolStatus(status)),
 			ensureTool("rg", (status) => this.showManagedToolStatus(status)),
@@ -1465,9 +1468,11 @@ export class InteractiveMode {
 		this.ui.requestRender();
 
 		// Initialize extensions first so resources are shown before messages
+		this.options.restartStartup?.("starting extensions and discovering resources");
 		await this.rebindCurrentSession();
 
 		// Render initial messages AFTER showing loaded resources
+		this.options.restartStartup?.("rendering the transcript");
 		this.renderInitialMessages();
 
 		// Set up theme file watcher

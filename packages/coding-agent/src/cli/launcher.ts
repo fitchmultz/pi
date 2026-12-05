@@ -22,8 +22,10 @@ import {
 	parseRestartRequest,
 	RESTART_HANDOFF_ENV,
 	RESTART_SOCKET_ENV,
+	RESTART_STARTUP_STAGES,
 	type RestartHandoff,
 	type RestartLauncherMessage,
+	type RestartStartupStage,
 	type RestartWorkerMessage,
 	requestRestart,
 	WORKING_SESSION_LAUNCH_ENV,
@@ -264,6 +266,7 @@ export async function superviseCli(
 			let exitIntent = false;
 			const workerId = randomUUID();
 			let completed: CompletedWorkingSession | undefined;
+			let startupStage: RestartStartupStage | undefined;
 			const workerExecArgv = getWorkerExecArgv(options.execArgv ?? process.execArgv, readEnv(env, "NODE_OPTIONS"));
 			child = spawn(process.execPath, [...workerExecArgv, launch.worker, ...launch.args], {
 				stdio: ["inherit", "inherit", "inherit", "ipc"],
@@ -312,6 +315,8 @@ export async function superviseCli(
 					const accepted: RestartLauncherMessage = { type: "pi:accepted" };
 					// A worker that is already exiting may have closed its channel; readiness stands either way.
 					if (current.connected) current.send(accepted, () => {});
+				} else if (value.type === "pi:startup" && attempt.kind === "starting" && handoff && "stage" in value) {
+					startupStage = RESTART_STARTUP_STAGES.find((stage) => stage === value.stage) ?? startupStage;
 				} else if (value.type === "pi:completed" && exitPath && "completed" in value) {
 					const receipt = value.completed;
 					if (
@@ -406,18 +411,21 @@ export async function superviseCli(
 				}
 				continue;
 			}
-			if (attempt.kind !== "ready" && fallback && handoff && !exitIntent) {
-				const failure =
+			if (attempt.kind !== "ready" && handoff && !exitIntent) {
+				const outcome =
 					attempt.kind === "timedOut"
-						? `Updated Pi did not become ready within ${(options.startupTimeoutMs ?? 60_000) / 1000} seconds.`
-						: "Updated Pi exited before becoming ready.";
-				console.error(`${failure} Returning to the previous launch configuration once.`);
-				launch = fallback;
-				fallback = undefined;
-				handoff = { ...handoff, failure, extensions: undefined };
-				continue;
-			}
-			if (attempt.kind !== "ready" && restartArtifacts.size > 0 && !exitIntent) {
+						? `did not become ready within ${(options.startupTimeoutMs ?? 60_000) / 1000} seconds`
+						: "exited before becoming ready";
+				const detail = startupStage ? ` Last startup step: ${startupStage}.` : "";
+				if (fallback) {
+					const failure = `Updated Pi ${outcome}.${detail}`;
+					console.error(`${failure} Returning to the previous launch configuration once.`);
+					launch = fallback;
+					fallback = undefined;
+					handoff = { ...handoff, failure, extensions: undefined };
+					continue;
+				}
+				console.error(`Previous Pi ${outcome}.${detail}`);
 				// No worker consumed the handoff and no recovery remains; keep it for explicit recovery.
 				for (const path of restartArtifacts) {
 					if (!existsSync(path)) continue;

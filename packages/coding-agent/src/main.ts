@@ -35,7 +35,7 @@ import { processFileArguments } from "./cli/file-processor.ts";
 import { buildInitialMessage } from "./cli/initial-message.ts";
 import { listModels } from "./cli/list-models.ts";
 import { createProjectTrustContext } from "./cli/project-trust.ts";
-import { parseRestartHandoff, RESTART_HANDOFF_ENV } from "./cli/restart-protocol.ts";
+import { parseRestartHandoff, RESTART_HANDOFF_ENV, reportRestartStartup } from "./cli/restart-protocol.ts";
 import { selectSession } from "./cli/session-picker.ts";
 import { shouldRunFirstTimeSetup, showFirstTimeSetup, showStartupSelector } from "./cli/startup-ui.ts";
 import { consumeWorkingSessionEnvironment, startWorkingSessionControl } from "./cli/working-session-control.ts";
@@ -640,6 +640,8 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	const programResumeToken = takeProgramResumeToken();
 	// Validate the cut and journal before migrations, setup, resources or model selection.
 	const parsed = parseArgs(args);
+	const restartStartup = parsed.workingSession && process.env[RESTART_HANDOFF_ENV] ? reportRestartStartup : undefined;
+	restartStartup?.("reading the saved session");
 	let saved = resolveWorkingSession(parsed.workingSession ? resolvePath(parsed.workingSession) : undefined);
 	if (saved && !saved.launch)
 		throw new Error(
@@ -669,6 +671,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	const savedManager = saved && openAdmittedWorkingSession(saved, getAgentDir());
 	const handoff =
 		saved && process.env[RESTART_HANDOFF_ENV] ? parseRestartHandoff(process.env[RESTART_HANDOFF_ENV]!) : undefined;
+	restartStartup?.("loading settings and extensions");
 	if (saved?.launch) {
 		const launch = saved.launch;
 		if (handoff?.extensions) launch.extensions = handoff.extensions;
@@ -1199,8 +1202,10 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		await runRpcMode(runtime);
 	} else if (appMode === "interactive") {
 		announcePackageInstalls = false;
+		restartStartup?.("starting the terminal");
 		const interactiveMode = new InteractiveMode(runtime, {
 			managedRestart,
+			restartStartup,
 			migratedProviders,
 			startupDiagnostics,
 			// A fallback to another model is already in startupDiagnostics.

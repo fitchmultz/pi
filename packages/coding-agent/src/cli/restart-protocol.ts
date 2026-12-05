@@ -13,6 +13,24 @@ export const MANAGED_PROTOCOL_VERSION = "1";
 export const MANAGED_INVOCATION_ENV = "PI_MANAGED_INVOCATION";
 export const MANAGED_WORKER_ENV = "PI_MANAGED_WORKER";
 
+export const RESTART_STARTUP_STAGES = [
+	"reading the saved session",
+	"loading settings and extensions",
+	"starting the terminal",
+	"checking for fd and rg",
+	"starting extensions and discovering resources",
+	"rendering the transcript",
+] as const;
+
+export type RestartStartupStage = (typeof RESTART_STARTUP_STAGES)[number];
+
+/** Advisory only: neither delivery nor acknowledgment controls startup. */
+export function reportRestartStartup(stage: RestartStartupStage): void {
+	if (!process.send || !process.connected) return;
+	const message: RestartWorkerMessage = { type: "pi:startup", stage };
+	process.send(message, () => {});
+}
+
 /** Headless modes become ready only after their native owner and extensions bind. */
 export async function notifyCliReady(): Promise<void> {
 	if (process.env[MANAGED_CLI_ENV] !== "1" || !process.send || !process.connected) return;
@@ -51,6 +69,7 @@ export interface RestartHandoff extends RestartSession {
 
 export type RestartWorkerMessage =
 	| { type: "pi:ready" }
+	| { type: "pi:startup"; stage: RestartStartupStage }
 	// The user chose to exit: an unready replacement's exit is final, not a failed start, even past its deadline.
 	| { type: "pi:exit" }
 	| { type: "pi:completed"; completed: CompletedWorkingSession }

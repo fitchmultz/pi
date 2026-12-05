@@ -444,13 +444,21 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(r
 		const artifact = join(directory, "working-session.json");
 		writeFileSync(artifact, f.state, { mode: 0o600 });
 		f.session.workingSession = artifact;
-		const a = f.release("A", 'if (!handoff) { select("B"); restart(); } else process.exit(23);');
-		f.release("B", "process.exit(17);");
+		const a = f.release(
+			"A",
+			`if (!handoff) { select("B"); restart(); }
+else process.send({type: "pi:startup", stage: "reading the saved session"}, () => process.exit(23));`,
+		);
+		f.release("B", `process.send({type: "pi:startup", stage: "starting the terminal"}, () => process.exit(17));`);
 		f.select(a);
 		const stderr = captureStderr();
 		expect(await f.run(a)).toBe(23);
 		expect(f.read().map((r) => r.runtime)).toEqual(["A", "B", "A"]);
 		expect(readFileSync(artifact, "utf8")).toBe(f.state);
+		expect(stderr()).toContain("Updated Pi exited before becoming ready. Last startup step: starting the terminal.");
+		expect(stderr()).toContain(
+			"Previous Pi exited before becoming ready. Last startup step: reading the saved session.",
+		);
 		expect(stderr()).toContain(`${RETAINED}\n${artifact}\n`);
 		expect(stderr()).toContain(`pi --working-session "${artifact}"`);
 		expect(resolveWorkingSession(artifact)?.header.id).toBe(f.session.sessionId);
