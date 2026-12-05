@@ -414,6 +414,8 @@ export interface ExtensionContext {
 	abort(): void;
 	/** Whether there are queued messages waiting */
 	hasPendingMessages(): boolean;
+	/** Selected tools from a restored working session that still need MCP registration. */
+	getPendingMcpTools?(): readonly string[];
 	/** Gracefully shutdown pi and exit. Available in all contexts. */
 	shutdown(): void;
 	/** Get current context usage for the active model. */
@@ -1042,8 +1044,6 @@ export interface ProviderStreamEvent {
 
 interface BeforeAgentStartEventBase {
 	type: "before_agent_start";
-	/** Selected tools from a restored working session that still need MCP registration. */
-	readonly pendingMcpTools?: readonly string[];
 	/** The current system prompt, rendered from systemPromptOptions and earlier handler changes. */
 	readonly systemPrompt: string;
 	/** Mutable prompt sections. Later handlers observe mutations made by earlier handlers. */
@@ -2417,6 +2417,7 @@ export interface ExtensionActions {
 export interface ExtensionContextActions {
 	getModel: () => Model<any> | undefined;
 	getScopedModels: () => readonly ScopedModel[];
+	getPendingMcpTools?: () => readonly string[];
 	isIdle: () => boolean;
 	isProjectTrusted: () => boolean;
 	getSignal: () => AbortSignal | undefined;

@@ -467,6 +467,7 @@ export class ExtensionRunner {
 	private errorListeners: Set<ExtensionErrorListener> = new Set();
 	private getModel: () => Model<any> | undefined = () => undefined;
 	private getScopedModels: () => readonly ScopedModel[] = () => [];
+	private getPendingMcpTools: () => readonly string[] = () => [];
 	private isIdleFn: () => boolean = () => true;
 	private isProjectTrustedFn: () => boolean = () => true;
 	private getSignalFn: () => AbortSignal | undefined = () => undefined;
@@ -560,6 +561,7 @@ export class ExtensionRunner {
 		// Context actions (required)
 		this.getModel = contextActions.getModel;
 		this.getScopedModels = contextActions.getScopedModels;
+		this.getPendingMcpTools = contextActions.getPendingMcpTools ?? (() => []);
 		this.isIdleFn = contextActions.isIdle;
 		this.isProjectTrustedFn = contextActions.isProjectTrusted;
 		this.getSignalFn = contextActions.getSignal;
@@ -1299,6 +1301,10 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return runner.hasPendingMessagesFn();
 			},
+			getPendingMcpTools: () => {
+				runner.assertActive();
+				return runner.getPendingMcpTools();
+			},
 			shutdown: () => {
 				runner.assertActive();
 				runner.shutdownHandler();
@@ -1827,7 +1833,6 @@ export class ExtensionRunner {
 	async emitBeforeAgentStart(
 		trigger: BeforeAgentStartTrigger,
 		systemPromptOptions: BuildSystemPromptOptions,
-		getPendingMcpTools?: () => readonly string[],
 	): Promise<BeforeAgentStartCombinedResult> {
 		const currentOptions = normalizeBuildSystemPromptOptions(systemPromptOptions);
 		const renderCurrentSystemPrompt = (): string => buildSystemPrompt(currentOptions);
@@ -1847,9 +1852,6 @@ export class ExtensionRunner {
 					const event: BeforeAgentStartEvent = {
 						...trigger,
 						type: "before_agent_start",
-						get pendingMcpTools() {
-							return getPendingMcpTools?.() ?? [];
-						},
 						get systemPrompt() {
 							return renderCurrentSystemPrompt();
 						},

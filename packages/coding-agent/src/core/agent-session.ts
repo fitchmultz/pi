@@ -3041,9 +3041,7 @@ export class AgentSession {
 		const baseOptions = this._currentBaseSystemPromptOptions();
 		const selectedToolsBefore = baseOptions.selectedTools;
 		const modelIdBefore = baseOptions.modelId;
-		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, baseOptions, () =>
-			this._pendingSavedMcpTools(),
-		);
+		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, baseOptions);
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
 		// which updates the live loadout instead. An explicit edit wins; otherwise the live
 		// loadout is authoritative, so a setActiveTools() call is not undone here.
@@ -5055,6 +5053,7 @@ export class AgentSession {
 			{
 				getModel: () => this.model,
 				getScopedModels: () => this._scopedModels,
+				getPendingMcpTools: () => this._pendingSavedMcpTools(),
 				isIdle: () => this.isIdle,
 				isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
 				getSignal: () => this.agent.signal ?? this._agentRunAbortController?.signal,

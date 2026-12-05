@@ -127,11 +127,15 @@ describe("Native working sessions", () => {
 	it("lets before_agent_start register a saved MCP tool before admitting the restored run", async () => {
 		const selected = "mcp__server__selected";
 		const pendingAfterRecovery: (readonly string[] | undefined)[] = [];
+		const pendingAtStartup: (readonly string[] | undefined)[] = [];
 		const h = await createHarness({
 			extensionFactories: [
 				(pi) => {
-					pi.on("before_agent_start", (event) => {
-						expect(event.pendingMcpTools).toEqual([selected]);
+					pi.on("session_start", (_event, ctx) => {
+						pendingAtStartup.push(ctx.getPendingMcpTools?.());
+					});
+					pi.on("before_agent_start", (_event, ctx) => {
+						expect(ctx.getPendingMcpTools?.()).toEqual([selected]);
 						pi.registerTool({
 							name: selected,
 							label: selected,
@@ -141,8 +145,8 @@ describe("Native working sessions", () => {
 							execute: async () => ({ content: [], details: {} }),
 						});
 					});
-					pi.on("before_agent_start", (event) => {
-						pendingAfterRecovery.push(event.pendingMcpTools);
+					pi.on("before_agent_start", (_event, ctx) => {
+						pendingAfterRecovery.push(ctx.getPendingMcpTools?.());
 					});
 				},
 			],
@@ -156,6 +160,8 @@ describe("Native working sessions", () => {
 			usesDefaultTools: false,
 			pendingTools: [selected, "ordinary_tool"],
 		});
+		await h.session.bindExtensions({});
+		expect(pendingAtStartup.at(-1)).toEqual([selected]);
 		const declared: string[][] = [];
 		h.setResponses([
 			({ messages }) => {
