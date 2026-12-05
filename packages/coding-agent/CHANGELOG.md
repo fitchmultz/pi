@@ -239,6 +239,7 @@
 - Bundled hosts resolving modules from another Pi installation now use that installation's exports. Ordinary extensions still share the running host's SDK.
 - `tool_search` now returns inline declarations for tools registered with `callers: ["tools"]` and default exposure when `codemode` is active.
 - Idle background commands now release the delivery lock and recovery timer when their completion notice is recorded before the session journal exists.
+- Managed restart failures report the last startup step reached by the replacement and, if it also fails, the previous worker.
 
 ### Removed
 
