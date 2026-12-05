@@ -178,6 +178,7 @@ describe("Native working sessions", () => {
 	it("waits only for saved MCP tools; other saved tools stay pending without holding requests", async () => {
 		const h = await createHarness();
 		harnesses.push(h);
+		const claimedName = "lookup";
 		const settingsManager = SettingsManager.inMemory({ cacheWarming: "off" });
 		const savedTool = (name: string, exposure: "direct" | "deferred") => ({
 			name,
@@ -199,6 +200,10 @@ describe("Native working sessions", () => {
 					restored
 						? (pi) => {
 								restoredApi = pi;
+								pi.registerMcpToolRestoreVerifier?.((_manager, selected) => ({
+									names: selected.filter((name) => name === claimedName),
+									matchesRegistration: () => false,
+								}));
 							}
 						: (pi) => {
 								pi.registerTool(savedTool("retired", "direct"));
@@ -250,7 +255,7 @@ describe("Native working sessions", () => {
 					...hold.state,
 					usesDefaultTools: false,
 					activeTools: ["read", "bash"],
-					pendingTools: ["mcp__server__reconnecting"],
+					pendingTools: ["mcp__server__reconnecting", claimedName],
 				},
 				modelRuntime: h.session.modelRuntime,
 				settingsManager,
@@ -258,7 +263,7 @@ describe("Native working sessions", () => {
 			});
 			try {
 				await expect(explicit.session.prompt("before reconnect")).rejects.toThrow(
-					"Saved tools have not registered: mcp__server__reconnecting.",
+					"Saved tools have not registered: mcp__server__reconnecting, lookup.",
 				);
 				explicit.session.setActiveToolsByName(["read"]);
 				h.setResponses([respond]);

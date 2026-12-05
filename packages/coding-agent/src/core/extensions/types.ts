@@ -414,7 +414,7 @@ export interface ExtensionContext {
 	abort(): void;
 	/** Whether there are queued messages waiting */
 	hasPendingMessages(): boolean;
-	/** Selected tools from a restored working session that still need MCP registration. */
+	/** Selected tools still waiting for a matching MCP registration. */
 	getPendingMcpTools?(): readonly string[];
 	/** Gracefully shutdown pi and exit. Available in all contexts. */
 	shutdown(): void;

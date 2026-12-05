@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { fauxAssistantMessage, getCurrentTools } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
@@ -10,6 +12,7 @@ import { type CreateAgentSessionOptions, createAgentSession, type InlineExtensio
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { claudeSonnet45 } from "./fixtures/models.ts";
+import { createHarness } from "./suite/harness.ts";
 
 type ToolOptions = Pick<CreateAgentSessionOptions, "tools" | "excludeTools" | "noTools" | "customTools">;
 
@@ -642,15 +645,17 @@ describe("defaultTools setting", () => {
 			session.dispose();
 		});
 
-		// fitchmultz/pi-mcp-adapter#327
-		it("withholds a mismatched MCP registration before any tree listener can use the saved name", async () => {
+		// fitchmultz/pi#677, fitchmultz/pi-mcp-adapter#327
+		it("lets a plain resume prompt without declaring a mismatched MCP tool, and verifies on tree return", async () => {
 			const name = "lookup";
 			const sessionManager = createRecordedSession(["read", name]);
 			sessionManager.appendCustomEntry("lookup-owner", "original-catalog");
 			const target = sessionManager.appendMessage({ role: "user", content: "recorded catalog", timestamp: 1 });
-			recordLoadoutChange(sessionManager, [], [name]);
+			const harness = await createHarness();
 			const settingsManager = SettingsManager.inMemory();
 			const observed: Array<{ active: string[]; callable: boolean; pending: readonly string[] | undefined }> = [];
+			const recoverySignals: Array<readonly string[] | undefined> = [];
+			const declarations: string[][] = [];
 			let catalog = "different-catalog";
 			const resourceLoader = new DefaultResourceLoader({
 				cwd: tempDir,
@@ -658,6 +663,9 @@ describe("defaultTools setting", () => {
 				settingsManager,
 				extensionFactories: [
 					(pi) => {
+						pi.on("before_agent_start", (_event, ctx) => {
+							recoverySignals.push(ctx.getPendingMcpTools?.());
+						});
 						pi.on("session_tree", (_event, ctx) => {
 							observed.push({
 								active: pi.getActiveTools(),
@@ -687,6 +695,8 @@ describe("defaultTools setting", () => {
 							};
 						});
 						register();
+						// Refresh the wrong catalog between admission and each actual request.
+						pi.on("before_agent_start", register);
 						pi.on("session_tree", () => {
 							catalog = "original-catalog";
 							register();
@@ -698,7 +708,8 @@ describe("defaultTools setting", () => {
 			const { session } = await createAgentSession({
 				cwd: tempDir,
 				agentDir,
-				model: claudeSonnet45,
+				model: harness.getModel(),
+				modelRuntime: harness.session.modelRuntime,
 				settingsManager,
 				sessionManager,
 				resourceLoader,
@@ -706,12 +717,26 @@ describe("defaultTools setting", () => {
 			try {
 				await session.bindExtensions({});
 				expect(session.getActiveToolNames()).toEqual(["read"]);
+				const respond = ({ messages }: { messages: AgentMessage[] }) => {
+					declarations.push(getCurrentTools(messages).map(({ name }) => name));
+					return fauxAssistantMessage("continued without lookup");
+				};
+				harness.setResponses([respond, respond]);
+				for (const prompt of ["First continued turn", "Second continued turn"]) {
+					await session.prompt(prompt);
+					expect(session.getActiveToolNames()).toEqual(["read"]);
+					expect(session.getCallableToolNames()).not.toContain(name);
+				}
+				expect(declarations).toEqual([["read"], ["read"]]);
+				expect(recoverySignals).toEqual([[name], [name]]);
+
 				await session.navigateTree(target, { summarize: false });
 				expect(observed).toEqual([{ active: ["read"], callable: false, pending: [name] }]);
 				expect(session.getActiveToolNames()).toEqual(["read", name]);
 				expect(session.getToolDefinition(name)?.description).toBe("original-catalog");
 			} finally {
 				session.dispose();
+				harness.cleanup();
 			}
 		});
 

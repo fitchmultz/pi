@@ -623,9 +623,9 @@ export class AgentSession {
 	private _extensionRunnerRef?: { current?: ExtensionRunner };
 	private _initialActiveToolNames?: string[];
 	/**
-	 * Tools of the restored or reloaded loadout that are not registered yet, such as tools of MCP
-	 * servers that are still connecting. They are activated when they are registered, and dropped when
-	 * `setActiveToolsByName()` deactivates a tool of that loadout or the next agent run starts.
+	 * Tools of the restored or reloaded loadout without a matching registration. They activate on
+	 * registration and are dropped when `setActiveToolsByName()` replaces the restored loadout.
+	 * Ordinary runs also drop pending names without an MCP restore claim.
 	 */
 	private _pendingToolNames = new Set<string>();
 	/** The restored or reloaded loadout that `_pendingToolNames` belongs to. */
@@ -2998,6 +2998,7 @@ export class AgentSession {
 	 * any time, and one an update removed never registers. They stay pending (see `_startRun`).
 	 */
 	private _assertRestoredToolsAvailable(): void {
+		if (!this._restoredWorkingSession) return;
 		const reconnecting = this._pendingSavedMcpTools();
 		if (reconnecting.length)
 			throw new Error(
@@ -3043,10 +3044,11 @@ export class AgentSession {
 		// Compaction before the prompt may have scheduled a retry; the new prompt replaces it.
 		this._failedResponse = undefined;
 		this._recordSelection();
-		// The run records the loadout in the transcript; restored tools that did not register by now
-		// are dropped, so a tool that never registers does not stay pending. A restored working session
-		// keeps its saved tools pending instead, so one an extension registers after this run returns.
-		if (!this._restoredWorkingSession) this._pendingToolNames.clear();
+		// Ordinary runs drop unclaimed names, but keep verified MCP selections visible to recovery
+		// hooks on later turns. The restore claims still keep mismatched registrations unavailable.
+		if (!this._restoredWorkingSession && this._pendingToolNames.size > 0) {
+			this._pendingToolNames = new Set(this._pendingSavedMcpTools());
+		}
 		try {
 			await this.agent.prompt(messages);
 			while (!this._agentRunAbortRequested) {
