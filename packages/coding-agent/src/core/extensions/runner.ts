@@ -1827,6 +1827,7 @@ export class ExtensionRunner {
 	async emitBeforeAgentStart(
 		trigger: BeforeAgentStartTrigger,
 		systemPromptOptions: BuildSystemPromptOptions,
+		getPendingMcpTools?: () => readonly string[],
 	): Promise<BeforeAgentStartCombinedResult> {
 		const currentOptions = normalizeBuildSystemPromptOptions(systemPromptOptions);
 		const renderCurrentSystemPrompt = (): string => buildSystemPrompt(currentOptions);
@@ -1846,6 +1847,9 @@ export class ExtensionRunner {
 					const event: BeforeAgentStartEvent = {
 						...trigger,
 						type: "before_agent_start",
+						get pendingMcpTools() {
+							return getPendingMcpTools?.() ?? [];
+						},
 						get systemPrompt() {
 							return renderCurrentSystemPrompt();
 						},

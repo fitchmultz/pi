@@ -2942,14 +2942,17 @@ export class AgentSession {
 	// Prompting
 	// =========================================================================
 
+	private _pendingSavedMcpTools(): string[] {
+		return this._restoredWorkingSession ? [...this._pendingToolNames].filter((name) => isMcpToolName(name)) : [];
+	}
+
 	/**
 	 * Refuse a run while a restored working session waits for saved MCP tools, which register when
 	 * their servers reconnect. Other saved tools do not hold a run: an extension can register one at
 	 * any time, and one an update removed never registers. They stay pending (see `_startRun`).
 	 */
 	private _assertRestoredToolsAvailable(): void {
-		if (!this._restoredWorkingSession) return;
-		const reconnecting = [...this._pendingToolNames].filter((name) => isMcpToolName(name));
+		const reconnecting = this._pendingSavedMcpTools();
 		if (reconnecting.length)
 			throw new Error(
 				`Saved tools have not registered: ${reconnecting.join(", ")}. Wait for native reconnect or explicitly change the tool selection.`,
@@ -3038,7 +3041,9 @@ export class AgentSession {
 		const baseOptions = this._currentBaseSystemPromptOptions();
 		const selectedToolsBefore = baseOptions.selectedTools;
 		const modelIdBefore = baseOptions.modelId;
-		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, baseOptions);
+		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, baseOptions, () =>
+			this._pendingSavedMcpTools(),
+		);
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
 		// which updates the live loadout instead. An explicit edit wins; otherwise the live
 		// loadout is authoritative, so a setActiveTools() call is not undone here.

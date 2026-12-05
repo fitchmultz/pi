@@ -1042,6 +1042,8 @@ export interface ProviderStreamEvent {
 
 interface BeforeAgentStartEventBase {
 	type: "before_agent_start";
+	/** Selected tools from a restored working session that still need MCP registration. */
+	readonly pendingMcpTools?: readonly string[];
 	/** The current system prompt, rendered from systemPromptOptions and earlier handler changes. */
 	readonly systemPrompt: string;
 	/** Mutable prompt sections. Later handlers observe mutations made by earlier handlers. */
