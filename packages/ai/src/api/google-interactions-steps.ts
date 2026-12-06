@@ -32,7 +32,7 @@ import {
 import {
 	isValidThoughtSignature,
 	needsGoogleThoughtSignatureSkip,
-	projectGoogleToolSchema,
+	projectGoogleToolParameters,
 	SKIP_THOUGHT_SIGNATURE_VALIDATOR,
 } from "./google-shared.ts";
 import { type PlanStrictToolsOptions, planStrictTools } from "./strict-tool-limits.ts";
@@ -200,12 +200,11 @@ function projectSteps(
 	const requestTools = getCurrentTools(inlineTools ? transcript.messages.slice(0, 1) : transcript.messages);
 	const strict = planStrictTools(inlineTools ? getDeclaredTools(transcript.messages) : requestTools, strictOptions);
 	const declareFunction = (tool: Tool): Interactions.Function => {
-		const schema = strict.admit(tool);
 		return {
 			type: "function",
 			name: tool.name,
 			description: tool.description,
-			parameters: projectGoogleToolSchema(schema ?? tool.parameters),
+			parameters: projectGoogleToolParameters(tool, strict.admit(tool)),
 		};
 	};
 	const clientSearch = inlineTools && requestTools.some((tool) => tool.name === TOOL_SEARCH_NAME);

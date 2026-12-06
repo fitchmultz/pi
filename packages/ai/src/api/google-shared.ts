@@ -46,7 +46,7 @@ import {
 	resolveTranscript,
 	withoutInitialSystemMessage,
 } from "../utils/transcript.ts";
-import { resolveStrictJsonSchema } from "./constrained-sampling.ts";
+import { requiresJsonSchemaStrictSampling, resolveStrictJsonSchema } from "./constrained-sampling.ts";
 import { getGeminiVersion, isGemini4OrLaterModelId } from "./google-catalog.ts";
 import {
 	createGoogleFetch,
@@ -1179,7 +1179,7 @@ const JSON_SCHEMA_SUBSCHEMAS = new Set([
 
 /** Rewrite JSON Schema `const` to single-value `enum` (preserved public export). */
 export function rewriteConstAsEnum(schema: unknown, isNameMap = false): unknown {
-	return transformGoogleToolSchema(schema, isNameMap, false);
+	return transformGoogleToolSchema(schema, isNameMap, "keep");
 }
 
 /**
@@ -1188,29 +1188,47 @@ export function rewriteConstAsEnum(schema: unknown, isNameMap = false): unknown 
  * even a non-strict one, can make Gemini silently drop `VALIDATED` for the whole request.
  */
 export function projectGoogleToolSchema(schema: unknown, isNameMap = false): unknown {
-	return transformGoogleToolSchema(schema, isNameMap, true);
+	return transformGoogleToolSchema(schema, isNameMap, "strip");
 }
 
-function transformGoogleToolSchema(schema: unknown, isNameMap: boolean, stripArrayBounds: boolean): unknown {
-	if (Array.isArray(schema)) return schema.map((item) => transformGoogleToolSchema(item, false, stripArrayBounds));
+/** Project an admitted tool without relaxing bounds it requires Google to enforce. */
+export function projectGoogleToolParameters(tool: Tool, strictSchema: Tool["parameters"] | undefined): unknown {
+	const parameters = strictSchema ?? tool.parameters;
+	return requiresJsonSchemaStrictSampling(tool)
+		? transformGoogleToolSchema(parameters, false, { toolName: tool.name })
+		: projectGoogleToolSchema(parameters);
+}
+
+function transformGoogleToolSchema(
+	schema: unknown,
+	isNameMap: boolean,
+	arrayBounds: "keep" | "strip" | { toolName: string },
+): unknown {
+	if (Array.isArray(schema)) return schema.map((item) => transformGoogleToolSchema(item, false, arrayBounds));
 	if (typeof schema !== "object" || schema === null) return schema;
 
-	// fromEntries preserves names such as __proto__ as own properties.
-	const result: Record<string, unknown> = Object.fromEntries(
-		Object.entries(schema).map(([key, value]) => {
-			if (isNameMap || JSON_SCHEMA_SUBSCHEMAS.has(key))
-				return [key, transformGoogleToolSchema(value, false, stripArrayBounds)];
-			if (JSON_SCHEMA_NAME_MAPS.has(key)) return [key, transformGoogleToolSchema(value, true, stripArrayBounds)];
-			return [key, value];
-		}),
-	);
-	if (isNameMap) return result;
-
-	if (stripArrayBounds) {
-		delete result.maxItems;
-		if (typeof result.minItems === "number" && result.minItems > 1) delete result.minItems;
+	const entries: [string, unknown][] = [];
+	for (const [key, value] of Object.entries(schema)) {
+		if (isNameMap || JSON_SCHEMA_SUBSCHEMAS.has(key)) {
+			entries.push([key, transformGoogleToolSchema(value, false, arrayBounds)]);
+		} else if (JSON_SCHEMA_NAME_MAPS.has(key)) {
+			entries.push([key, transformGoogleToolSchema(value, true, arrayBounds)]);
+		} else if (
+			arrayBounds !== "keep" &&
+			(key === "maxItems" || (key === "minItems" && typeof value === "number" && value > 1))
+		) {
+			if (arrayBounds !== "strip") {
+				throw new Error(
+					`Tool "${arrayBounds.toolName}" requires JSON-schema constrained sampling, but Google cannot reliably enforce ${key} in tool schemas.`,
+				);
+			}
+		} else {
+			entries.push([key, value]);
+		}
 	}
-	if (result.enum === undefined) {
+	// fromEntries preserves names such as __proto__ as own properties.
+	const result = Object.fromEntries(entries);
+	if (!isNameMap && result.enum === undefined) {
 		const value = result.const;
 		if (typeof value === "string" || typeof value === "number") {
 			delete result.const;
@@ -1238,15 +1256,15 @@ export function convertTools(
 	return [
 		{
 			functionDeclarations: tools.map((tool) => {
-				const parameters =
-					(strictPlan ? strictPlan.admit(tool) : resolveStrictJsonSchema(tool, supportsStrictMode)) ??
-					tool.parameters;
+				const strictSchema = strictPlan
+					? strictPlan.admit(tool)
+					: resolveStrictJsonSchema(tool, supportsStrictMode);
 				return {
 					name: tool.name,
 					description: tool.description,
 					...(useParameters
-						? { parameters: sanitizeForOpenApi(parameters) }
-						: { parametersJsonSchema: projectGoogleToolSchema(parameters) }),
+						? { parameters: sanitizeForOpenApi(strictSchema ?? tool.parameters) }
+						: { parametersJsonSchema: projectGoogleToolParameters(tool, strictSchema) }),
 				};
 			}),
 		},

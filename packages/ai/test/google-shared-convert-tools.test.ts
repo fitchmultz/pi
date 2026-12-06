@@ -1,6 +1,7 @@
 import type { GenerateContentParameters } from "@google/genai";
 import { describe, expect, it } from "vitest";
 import { streamSimple as streamSimpleGoogle } from "../src/api/google-generative-ai.ts";
+import { streamSimple as streamSimpleInteractions } from "../src/api/google-interactions.ts";
 import { projectTranscript } from "../src/api/google-interactions-steps.ts";
 import {
 	convertTools,
@@ -277,7 +278,7 @@ describe("google-shared convertTools", () => {
 				{
 					...makeTool(files),
 					name: "replace_text",
-					constrainedSampling: { type: "json_schema", strict: "require" },
+					constrainedSampling: { type: "json_schema", strict: "prefer" },
 				},
 				{ ...makeTool(search), name: "agent_browser_web_search" },
 			] satisfies Tool[];
@@ -311,6 +312,62 @@ describe("google-shared convertTools", () => {
 			expect(tools.map((tool) => tool.parameters)).toEqual(original);
 		},
 	);
+
+	describe.each(["GenerateContent", "Interactions"])("%s strict bounds admission", (api) => {
+		it.each([
+			{ strict: "require", bounds: { maxItems: 64 }, rejected: "maxItems" },
+			{ strict: "require", bounds: { minItems: 2 }, rejected: "minItems" },
+			{ strict: "require", bounds: { minItems: 1 }, rejected: undefined },
+			{ strict: "prefer", bounds: { maxItems: 64, minItems: 2 }, rejected: undefined },
+		] as const)(
+			"handles strict: $strict with $bounds before sending the request",
+			async ({ strict, bounds, rejected }) => {
+				const tool = makeTool({
+					type: "object",
+					properties: {
+						items: {
+							type: "array",
+							items: { type: "array", items: { type: "string" }, ...bounds },
+						},
+						maxItems: { type: "integer" },
+						minItems: { type: "integer" },
+					},
+					required: ["items", "maxItems", "minItems"],
+				});
+				tool.constrainedSampling = { type: "json_schema", strict };
+				const context = normalizeContext({
+					tools: [tool],
+					messages: [{ role: "user", content: "Hi", timestamp: 0 }],
+				});
+				const model = googleModel("gemini-4-hydrogen");
+				let payload: unknown;
+				const options = {
+					apiKey: "test",
+					onPayload(request: unknown) {
+						payload = request;
+						throw new Error("payload captured");
+					},
+				};
+				const stream =
+					api === "Interactions"
+						? streamSimpleInteractions({ ...model, api: "google-interactions" }, context, options)
+						: streamSimpleGoogle(model, context, options);
+				const result = await stream.result();
+				if (rejected) {
+					expect(payload).toBeUndefined();
+					expect(result.errorMessage).toContain('Tool "test_tool" requires JSON-schema constrained sampling');
+					expect(result.errorMessage).toContain(rejected);
+				} else {
+					expect(result.errorMessage).toBe("payload captured");
+					expect(payload).toMatchObject(
+						api === "Interactions"
+							? { generation_config: { tool_choice: "validated" } }
+							: { config: { toolConfig: { functionCallingConfig: { mode: "VALIDATED" } } } },
+					);
+				}
+			},
+		);
+	});
 
 	// #12321
 	it("detects prefixed Gemini 3+ IDs and lets compat.supportsStrictMode override the detection", () => {
