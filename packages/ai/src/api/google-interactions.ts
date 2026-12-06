@@ -97,6 +97,13 @@ function streamInteractions(
 		const buildCanonicalState = (sourceContext: TranscriptContext, relaxed = false) => {
 			const strict = prepareTranscript(model, sourceContext, options, relaxed);
 			const steps = strict.steps;
+			// Google Interactions rejects generation_config.stream_function_call_arguments on v1 endpoints.
+			const streamToolArgs =
+				!options?.background &&
+				strict.hasTools &&
+				strict.choice !== "none" &&
+				Boolean(model.baseUrl) &&
+				/\/v1(?:beta|alpha)(?:\/|$)/i.test(model.baseUrl);
 			const original: Request = {
 				model: model.id,
 				input: steps,
@@ -108,12 +115,7 @@ function streamInteractions(
 					thinking_level: options?.thinkingLevel,
 					thinking_summaries: options?.thinkingSummaries,
 					tool_choice: strict.choice,
-					...(!options?.background &&
-					strict.hasTools &&
-					strict.choice !== "none" &&
-					supportsStreamFunctionCallArguments(model)
-						? { stream_function_call_arguments: true }
-						: {}),
+					...(streamToolArgs ? { stream_function_call_arguments: true } : {}),
 					...(needsGoogleNeonStopSequence(model) ? { stop_sequences: ["\nuser\n"] } : {}),
 				},
 				service_tier: options?.serviceTier ?? "standard",
@@ -852,11 +854,6 @@ function createInteractionClient(model: InteractionModel, options?: ProviderRequ
 }
 
 const strictToolSessions = createStrictToolLimitSessionTracker();
-
-function supportsStreamFunctionCallArguments(model: InteractionModel): boolean {
-	// Google Interactions rejects generation_config.stream_function_call_arguments on v1 endpoints.
-	return Boolean(model.baseUrl) && /\/v1(?:beta|alpha)(?:\/|$)/i.test(model.baseUrl);
-}
 
 function prepareTranscript(
 	model: InteractionModel,
