@@ -53,18 +53,9 @@ export const generateImages: ImagesFunction<ImagesOptions> = async (
 			throw new Error(`No API key for provider: ${model.provider}`);
 		}
 		let lastFailedHeaders: Headers | undefined;
-		let candidateFinishMessage: string | undefined;
-		const googleFetch = createGoogleFetch(
-			"Google",
-			model,
-			options,
-			(headers) => {
-				lastFailedHeaders = headers;
-			},
-			(message) => {
-				candidateFinishMessage = message;
-			},
-		);
+		const googleFetch = createGoogleFetch("Google", model, options, (headers) => {
+			lastFailedHeaders = headers;
+		});
 		const client = createGoogleClient(model, apiKey, options?.headers, options?.identity, googleFetch);
 
 		let params = buildParams(model, context, options);
@@ -76,7 +67,6 @@ export const generateImages: ImagesFunction<ImagesOptions> = async (
 		const response = await retryGoogleRequest(
 			() => {
 				lastFailedHeaders = undefined;
-				candidateFinishMessage = undefined;
 				return client.models.generateContent(params);
 			},
 			model,
@@ -107,7 +97,7 @@ export const generateImages: ImagesFunction<ImagesOptions> = async (
 		const candidate = response.candidates?.[0];
 		const finishReason = candidate?.finishReason;
 		if (finishReason && finishReason !== FinishReason.STOP && finishReason !== FinishReason.MAX_TOKENS) {
-			throw new Error(formatGoogleStopError(finishReason, candidate.finishMessage ?? candidateFinishMessage));
+			throw new Error(formatGoogleStopError(finishReason, candidate.finishMessage));
 		}
 
 		for (const part of candidate?.content?.parts ?? []) {

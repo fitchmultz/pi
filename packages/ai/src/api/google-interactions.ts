@@ -27,7 +27,6 @@ import { classifyGoogleInteractionsError } from "./google-interactions-errors.ts
 import {
 	type GoogleInteractionsReplay,
 	type GoogleInteractionsThreadAnchor,
-	type InteractionStep,
 	InteractionSteps,
 	isModelStep,
 	isSyntheticToolSearchCall,
@@ -49,10 +48,7 @@ import { createStrictToolLimitSessionTracker } from "./strict-tool-limits.ts";
 export type { GoogleInteractionsReplay } from "./google-interactions-steps.ts";
 
 type InteractionModel = Model<"google-interactions">;
-type SdkRequest = Interactions.InteractionCreateParams.CreateModelInteractionParams;
-type Request = Omit<SdkRequest, "input"> & {
-	input?: Exclude<SdkRequest["input"], Interactions.Step[]> | InteractionStep[];
-};
+type Request = Interactions.InteractionCreateParams.CreateModelInteractionParams;
 type Lifecycle = Interactions.InteractionCompletedEvent["interaction"] & {
 	// Streaming interaction.completed payloads can include errors as on full Interactions.Interaction,
 	// though @google/genai's partial InteractionSseEventInteraction type omits the field.
@@ -112,6 +108,12 @@ function streamInteractions(
 					thinking_level: options?.thinkingLevel,
 					thinking_summaries: options?.thinkingSummaries,
 					tool_choice: strict.choice,
+					...(!options?.background &&
+					strict.hasTools &&
+					strict.choice !== "none" &&
+					supportsStreamFunctionCallArguments(model)
+						? { stream_function_call_arguments: true }
+						: {}),
 					...(needsGoogleNeonStopSequence(model) ? { stop_sequences: ["\nuser\n"] } : {}),
 				},
 				service_tier: options?.serviceTier ?? "standard",
@@ -123,8 +125,8 @@ function streamInteractions(
 		};
 
 		let state = buildCanonicalState(activeContext);
-		let cachedCanonicalSteps: { relaxed: boolean; steps: InteractionStep[] } | undefined;
-		const getCanonicalSteps = (): InteractionStep[] => {
+		let cachedCanonicalSteps: { relaxed: boolean; steps: Interactions.Step[] } | undefined;
+		const getCanonicalSteps = (): Interactions.Step[] => {
 			const canonicalContext = options?.canonicalContext;
 			if (!canonicalContext || canonicalContext === activeContext) {
 				return state.steps;
@@ -161,7 +163,7 @@ function streamInteractions(
 		const owner = sessionId !== undefined ? await request.threadOwner() : undefined;
 		const key = owner === undefined ? undefined : JSON.stringify([sessionId, owner]);
 		const entry = key === undefined ? undefined : threadState.get(key);
-		let delta: InteractionStep[] | undefined;
+		let delta: Interactions.Step[] | undefined;
 		let previousId: string | undefined;
 		if (canTrack && owner !== undefined) {
 			if (entry?.kind === "anchor") {
@@ -218,13 +220,22 @@ function streamInteractions(
 			if (options?.cacheWarm) {
 				payload.store = false;
 				payload.background = false;
-				payload.generation_config = { ...payload.generation_config, max_output_tokens: 1 };
+				if (payload.generation_config) {
+					const { stream_function_call_arguments: _, ...restConfig } = payload.generation_config;
+					payload.generation_config = { ...restConfig, max_output_tokens: 1 };
+				} else {
+					payload.generation_config = { max_output_tokens: 1 };
+				}
 				if (payload.service_tier === "priority") payload.service_tier = "standard";
 			}
 			if (payload.background && payload.store === false) {
 				throw new Error(
 					"Google Interactions background execution requires store: true; remove store: false or disable background execution.",
 				);
+			}
+			if (payload.background && payload.generation_config?.stream_function_call_arguments !== undefined) {
+				const { stream_function_call_arguments: _, ...restConfig } = payload.generation_config;
+				payload.generation_config = restConfig;
 			}
 			payload.store ??= true;
 
@@ -309,7 +320,7 @@ function streamInteractions(
 
 		if (wire.payload.background) {
 			const interaction = await open((params) =>
-				request.send((client, opts) => client.interactions.create({ ...sdkRequest(params), stream: false }, opts)),
+				request.send((client, opts) => client.interactions.create({ ...params, stream: false }, opts)),
 			);
 			output.responseId = interaction.id;
 			output.responseModel = interaction.model;
@@ -334,7 +345,7 @@ function streamInteractions(
 		// Pi's shared rate-limit retry policy. Open each hop through request.send.
 		const sendHop = (params: Request) =>
 			request.send((client, opts) =>
-				client.interactions.create({ ...sdkRequest(params), stream: true, automatic_continuation: false }, opts),
+				client.interactions.create({ ...params, stream: true, automatic_continuation: false }, opts),
 			);
 		let source = await open(sendHop);
 		const finalPayload = wire.payload;
@@ -842,9 +853,9 @@ function createInteractionClient(model: InteractionModel, options?: ProviderRequ
 
 const strictToolSessions = createStrictToolLimitSessionTracker();
 
-function sdkRequest(params: Request): SdkRequest {
-	// The 3.6.1 SDK forwards input verbatim; its Step type does not yet include system_input.
-	return params as SdkRequest;
+function supportsStreamFunctionCallArguments(model: InteractionModel): boolean {
+	// Google Interactions rejects generation_config.stream_function_call_arguments on v1 endpoints.
+	return Boolean(model.baseUrl) && /\/v1(?:beta|alpha)(?:\/|$)/i.test(model.baseUrl);
 }
 
 function prepareTranscript(
@@ -1043,10 +1054,10 @@ function setThreadEntry(key: string, entry: ThreadEntry): void {
 async function getDelta(
 	entry: GoogleInteractionsThreadAnchor,
 	payload: Request,
-	wireSteps: InteractionStep[],
-	canonicalSteps: InteractionStep[],
+	wireSteps: Interactions.Step[],
+	canonicalSteps: Interactions.Step[],
 	owner: string,
-): Promise<InteractionStep[] | undefined> {
+): Promise<Interactions.Step[] | undefined> {
 	if (wireSteps.length <= entry.prefixCount || canonicalSteps.length !== wireSteps.length) return undefined;
 	const delta = wireSteps.slice(entry.prefixCount);
 	let index = 0;
@@ -1069,7 +1080,7 @@ async function getDelta(
 		: undefined;
 }
 
-function hashPrefix(payload: Request, steps: InteractionStep[], owner: string): Promise<string> {
+function hashPrefix(payload: Request, steps: Interactions.Step[], owner: string): Promise<string> {
 	return hashJson([owner, payload.model, payload.system_instruction, payload.tools, steps]);
 }
 
@@ -1116,7 +1127,7 @@ function valuesEqual(left: unknown, right: unknown): boolean {
 	return definedLeftCount === definedRightCount;
 }
 
-function preservesDeltaInput(payloadInput: unknown, delta: readonly InteractionStep[]): boolean {
+function preservesDeltaInput(payloadInput: unknown, delta: readonly Interactions.Step[]): boolean {
 	if (Object.is(payloadInput, delta)) return true;
 	if (!Array.isArray(payloadInput) || payloadInput.length !== delta.length) return false;
 	for (let i = 0; i < delta.length; i++) {
@@ -1125,7 +1136,7 @@ function preservesDeltaInput(payloadInput: unknown, delta: readonly InteractionS
 	return true;
 }
 
-function preservesDeltaStep(candidate: unknown, expected: InteractionStep): boolean {
+function preservesDeltaStep(candidate: unknown, expected: Interactions.Step): boolean {
 	if (valuesEqual(candidate, expected)) return true;
 	if (
 		expected.type !== "function_result" ||
