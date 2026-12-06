@@ -682,8 +682,18 @@ describe("Google Interactions request projection", () => {
 			answer("second"),
 			answer("third"),
 		);
-		expect((await send(fetch, [initial], undefined, [strict]).result()).stopReason).toBe("stop");
-		expect((await send(fetch, [initial], undefined, [strict]).result()).stopReason).toBe("stop");
+		const first = await send(fetch, [initial], undefined, [strict]).result();
+		expect(first.stopReason).toBe("stop");
+		expect(first.diagnostics).toMatchObject([
+			{
+				type: "google_strict_tools_fallback",
+				error: { message: expect.stringContaining("VALIDATED constraint has too many states") },
+				details: { reason: "strict_tool_schema_rejected" },
+			},
+		]);
+		const second = await send(fetch, [initial], undefined, [strict]).result();
+		expect(second.stopReason).toBe("stop");
+		expect(second.diagnostics).toBeUndefined();
 		cleanupSessionResources("session");
 		expect((await send(fetch, [initial], undefined, [strict]).result()).stopReason).toBe("stop");
 		expect(bodies.map((body) => body.generation_config?.tool_choice)).toEqual([

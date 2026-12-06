@@ -322,6 +322,42 @@ describe("Google AI Ultra plan requests", () => {
 		expect(sent).toBe(false);
 	});
 
+	it("records a diagnostic when a rejected preferred schema is retried without strict sampling", async () => {
+		const choices: unknown[] = [];
+		const fetch: FetchFunction = async (_url, init) => {
+			const body = JSON.parse(String(init?.body));
+			choices.push(body.generation_config?.tool_choice);
+			return choices.length === 1
+				? Response.json(
+						{ error: { code: 400, message: "VALIDATED constraint has too many states" } },
+						{ status: 400 },
+					)
+				: sseResponse([completed]);
+		};
+		const toolContext = normalizeContext({
+			tools: [
+				{
+					name: "read_file",
+					description: "Read a file",
+					parameters: Type.Object({ path: Type.String() }),
+					constrainedSampling: { type: "json_schema", strict: "prefer" },
+				},
+			],
+			messages: [{ role: "user", content: "Hi", timestamp: 0 }],
+		});
+
+		const result = await streamSimple(model, toolContext, { headers, fetch, maxRetries: 0 }).result();
+		expect(result.stopReason).toBe("stop");
+		expect(choices).toEqual(["validated", undefined]);
+		expect(result.diagnostics).toMatchObject([
+			{
+				type: "google_strict_tools_fallback",
+				error: { message: expect.stringContaining("VALIDATED constraint has too many states") },
+				details: { reason: "strict_tool_schema_rejected" },
+			},
+		]);
+	});
+
 	it.each([null, "Basic abc", "Bearer"])("rejects merged Authorization %j before making the request", async (auth) => {
 		let sent = false;
 		const result = await stream({ ...model, headers }, context, {

@@ -591,6 +591,8 @@ const bookMeetingTool: Tool = {
 
 Tools can opt in to provider-side constrained sampling. For JSON-schema tools, `strict: 'prefer'` uses provider-side strict schema enforcement when supported and otherwise falls back to normal tool calling. `strict: 'require'` fails the request when the active provider/model cannot honor it. Set `constrainedSampling: false` to explicitly opt out; it behaves the same as omitting the field.
 
+For Google tool JSON Schemas, `maxItems` and `minItems` greater than one can exhaust Gemini's shared schema budget. Pi omits those bounds from preferred and non-strict declarations to preserve constrained sampling for the request. A tool with `strict: 'require'` and either bound is rejected before sending the request. The original tool schema remains unchanged.
+
 ```typescript
 const strictTool: Tool = {
   name: 'edit_file',

@@ -46,7 +46,7 @@ import {
 	resolveTranscript,
 	withoutInitialSystemMessage,
 } from "../utils/transcript.ts";
-import { resolveStrictJsonSchema } from "./constrained-sampling.ts";
+import { requiresJsonSchemaStrictSampling, resolveStrictJsonSchema } from "./constrained-sampling.ts";
 import { getGeminiVersion, isGemini4OrLaterModelId } from "./google-catalog.ts";
 import {
 	createGoogleFetch,
@@ -103,6 +103,15 @@ export function isGoogleStrictToolRejectionError(error: unknown): boolean {
 		return false;
 	}
 	return GOOGLE_STRICT_TOOL_ERROR_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+export function appendGoogleStrictToolFallbackDiagnostic(output: AssistantMessage, error: unknown): void {
+	appendAssistantMessageDiagnostic(output, {
+		type: "google_strict_tools_fallback",
+		timestamp: Date.now(),
+		error: { message: error instanceof Error ? error.message : String(error) },
+		details: { reason: "strict_tool_schema_rejected" },
+	});
 }
 
 export function streamGoogle(
@@ -193,12 +202,7 @@ export function streamGoogle(
 					}
 					disablePreferredStrictTools = true;
 					googleStrictToolLimitSessions.markExceeded(options?.sessionId);
-					appendAssistantMessageDiagnostic(output, {
-						type: "google_strict_tools_fallback",
-						timestamp: Date.now(),
-						error: { message: error instanceof Error ? error.message : String(error) },
-						details: { reason: "strict_tool_schema_rejected" },
-					});
+					appendGoogleStrictToolFallbackDiagnostic(output, error);
 				}
 			}
 
@@ -1173,23 +1177,58 @@ const JSON_SCHEMA_SUBSCHEMAS = new Set([
 	"contentSchema",
 ]);
 
-/**
- * Rewrite string and number `const` values to single-value `enum`s.
- * Gemini ignores `const` in `parametersJsonSchema` but honors `enum`.
- */
+/** Rewrite JSON Schema `const` to single-value `enum` (preserved public export). */
 export function rewriteConstAsEnum(schema: unknown, isNameMap = false): unknown {
-	if (Array.isArray(schema)) return schema.map((item) => rewriteConstAsEnum(item));
+	return transformGoogleToolSchema(schema, isNameMap, "keep");
+}
+
+/**
+ * Project Gemini's JSON Schema without changing host-side validation.
+ * Gemini honors `enum` but ignores `const`. Counted array bounds on any declaration,
+ * even a non-strict one, can make Gemini silently drop `VALIDATED` for the whole request.
+ */
+export function projectGoogleToolSchema(schema: unknown, isNameMap = false): unknown {
+	return transformGoogleToolSchema(schema, isNameMap, "strip");
+}
+
+/** Project an admitted tool without relaxing bounds it requires Google to enforce. */
+export function projectGoogleToolParameters(tool: Tool, strictSchema: Tool["parameters"] | undefined): unknown {
+	const parameters = strictSchema ?? tool.parameters;
+	return requiresJsonSchemaStrictSampling(tool)
+		? transformGoogleToolSchema(parameters, false, { toolName: tool.name })
+		: projectGoogleToolSchema(parameters);
+}
+
+function transformGoogleToolSchema(
+	schema: unknown,
+	isNameMap: boolean,
+	arrayBounds: "keep" | "strip" | { toolName: string },
+): unknown {
+	if (Array.isArray(schema)) return schema.map((item) => transformGoogleToolSchema(item, false, arrayBounds));
 	if (typeof schema !== "object" || schema === null) return schema;
 
+	const entries: [string, unknown][] = [];
+	for (const [key, value] of Object.entries(schema)) {
+		if (isNameMap || JSON_SCHEMA_SUBSCHEMAS.has(key)) {
+			entries.push([key, transformGoogleToolSchema(value, false, arrayBounds)]);
+		} else if (JSON_SCHEMA_NAME_MAPS.has(key)) {
+			entries.push([key, transformGoogleToolSchema(value, true, arrayBounds)]);
+		} else if (
+			arrayBounds !== "keep" &&
+			(key === "maxItems" || (key === "minItems" && typeof value === "number" && value > 1))
+		) {
+			if (arrayBounds !== "strip") {
+				throw new Error(
+					`Tool "${arrayBounds.toolName}" requires JSON-schema constrained sampling, but Google cannot reliably enforce ${key} in tool schemas.`,
+				);
+			}
+		} else {
+			entries.push([key, value]);
+		}
+	}
 	// fromEntries preserves names such as __proto__ as own properties.
-	const result: Record<string, unknown> = Object.fromEntries(
-		Object.entries(schema).map(([key, value]) => {
-			if (isNameMap || JSON_SCHEMA_SUBSCHEMAS.has(key)) return [key, rewriteConstAsEnum(value)];
-			if (JSON_SCHEMA_NAME_MAPS.has(key)) return [key, rewriteConstAsEnum(value, true)];
-			return [key, value];
-		}),
-	);
-	if (!isNameMap && "const" in result && result.enum === undefined) {
+	const result = Object.fromEntries(entries);
+	if (!isNameMap && result.enum === undefined) {
 		const value = result.const;
 		if (typeof value === "string" || typeof value === "number") {
 			delete result.const;
@@ -1202,10 +1241,9 @@ export function rewriteConstAsEnum(schema: unknown, isNameMap = false): unknown 
 /**
  * Convert tools to Gemini function declarations format.
  *
- * By default uses `parametersJsonSchema` which supports full JSON Schema (including
- * anyOf, oneOf, etc.). Gemini ignores `const` there, so string and number `const`
- * values are sent as single-value `enum`s. Set `useParameters` to true to use the legacy `parameters`
- * field instead (OpenAPI 3.03 Schema). This is needed for Cloud Code Assist with Claude
+ * By default sends the projected JSON Schema in `parametersJsonSchema`.
+ * Set `useParameters` to true to use the legacy OpenAPI 3.0 schema `parameters`
+ * field instead. This is needed for Cloud Code Assist with Claude
  * models, where the API translates `parameters` into Anthropic's `input_schema`.
  */
 export function convertTools(
@@ -1218,15 +1256,15 @@ export function convertTools(
 	return [
 		{
 			functionDeclarations: tools.map((tool) => {
-				const parameters =
-					(strictPlan ? strictPlan.admit(tool) : resolveStrictJsonSchema(tool, supportsStrictMode)) ??
-					tool.parameters;
+				const strictSchema = strictPlan
+					? strictPlan.admit(tool)
+					: resolveStrictJsonSchema(tool, supportsStrictMode);
 				return {
 					name: tool.name,
 					description: tool.description,
 					...(useParameters
-						? { parameters: sanitizeForOpenApi(parameters) }
-						: { parametersJsonSchema: rewriteConstAsEnum(parameters) }),
+						? { parameters: sanitizeForOpenApi(strictSchema ?? tool.parameters) }
+						: { parametersJsonSchema: projectGoogleToolParameters(tool, strictSchema) }),
 				};
 			}),
 		},
