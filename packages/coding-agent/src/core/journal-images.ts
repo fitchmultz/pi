@@ -285,7 +285,7 @@ function readBlob({ store, blobRef, sha256 }: BlobSource, sessionRoot?: string):
 }
 
 function copyBlob(source: BlobSource, blobDir: string, missing: MissingBlobPolicy = "reject"): void {
-	const bytes = readBlob(source, missing === "preserve" ? dirname(blobDir) : undefined);
+	const bytes = readBlob(source);
 	if (bytes) writeBlob(blobDir, source.blobRef, source.sha256, bytes);
 	else if (missing === "reject") {
 		throw new Error(`Cannot copy session image: missing blob ${source.blobRef} from ${source.store.dir}`);

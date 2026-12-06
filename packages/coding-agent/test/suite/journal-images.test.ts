@@ -299,6 +299,25 @@ it("copies a nested custom journal's blobs when forking into its parent custom r
 	});
 });
 
+it("copies an ancestor archive blob when forking into a nested child destination root", () => {
+	const archive = join(dir, "archive-parent");
+	const team = join(archive, "team");
+	const path = join(team, "runs", "job.jsonl");
+	const writer = SessionManager.open(path, archive, dir);
+	const id = writer.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+	const archiveBlob = join(archive, "blobs", blobRef);
+	const teamBlob = join(team, "blobs", blobRef);
+	expect(readFileSync(archiveBlob)).toEqual(largeBytes);
+	expect(existsSync(teamBlob)).toBe(false);
+
+	const fork = SessionManager.forkFrom(path, dir, team);
+	expect(readFileSync(teamBlob)).toEqual(largeBytes);
+	rmSync(archiveBlob);
+	expect(SessionManager.open(fork.getSessionFile()!, team).getEntry(id)).toMatchObject({
+		message: { content: [largeImage] },
+	});
+});
+
 it("finds a nested custom journal's ancestor blob store for both full and branch-only forks", () => {
 	const source = join(dir, "old");
 	const path = join(source, "runs", "job.jsonl");
