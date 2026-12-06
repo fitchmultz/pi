@@ -1,0 +1,198 @@
+import type { JsonObject, JsonValue, SystemMessage } from "@earendil-works/pi-ai";
+import type { CompactionEntry, FileEntry } from "./session-manager.ts";
+
+/** Reference fields belong to the journal, not the public CompactionEntry. */
+type StoredCompaction = CompactionEntry & {
+	systemMessageRef?: unknown;
+	systemMessageTimestamp?: unknown;
+};
+
+/** Encode entries in file order. Only entries already present in this file can be reference sources. */
+export class JournalEntryEncoder {
+	private readonly sources = new Map<string, string>();
+
+	/** Seed from the loaded journal before any of its entries can be mutated by a caller. */
+	constructor(entries: readonly FileEntry[] = []) {
+		for (const entry of entries) this.remember(entry);
+	}
+
+	private remember(entry: FileEntry): void {
+		const message = getSystemMessage(entry);
+		if (!message) return;
+		const key = systemMessageKey(message);
+		if (!this.sources.has(key)) this.sources.set(key, entry.id);
+	}
+
+	serialize(entry: FileEntry): string {
+		if (entry.type === "compaction") {
+			const { systemMessage, ...rest } = entry;
+			if (systemMessage && Number.isFinite(systemMessage.timestamp)) {
+				const sourceId = this.sources.get(systemMessageKey(systemMessage));
+				if (sourceId !== undefined) {
+					return JSON.stringify({
+						...rest,
+						systemMessageRef: sourceId,
+						systemMessageTimestamp:
+							systemMessage.timestamp === Date.parse(entry.timestamp) ? undefined : systemMessage.timestamp,
+					});
+				}
+			}
+		}
+		const serialized = JSON.stringify(withoutRedundantTruncationContent(entry));
+		// Index the representation actually written, never a reference to a live message.
+		if (getSystemMessage(entry)) this.remember(JSON.parse(serialized) as FileEntry);
+		return serialized;
+	}
+}
+
+/** Hydrate parsed records in file order, without exposing storage-only fields. */
+export class JournalEntryDecoder {
+	private readonly sources = new Map<string, SystemMessage>();
+
+	hydrate(entry: FileEntry): FileEntry {
+		if (entry?.type === "compaction") {
+			const stored: StoredCompaction = entry;
+			const { systemMessageRef, systemMessageTimestamp } = stored;
+			delete stored.systemMessageRef;
+			delete stored.systemMessageTimestamp;
+			if (typeof systemMessageRef === "string" && !entry.systemMessage) {
+				const source = this.sources.get(systemMessageRef);
+				const timestamp =
+					systemMessageTimestamp === undefined ? Date.parse(entry.timestamp) : systemMessageTimestamp;
+				if (source && typeof timestamp === "number" && Number.isFinite(timestamp)) {
+					entry.systemMessage = { ...structuredClone(source), timestamp };
+				}
+			}
+		}
+		const message = getSystemMessage(entry);
+		if (message) this.sources.set(entry.id, message);
+		return entry;
+	}
+}
+
+/** Parse JSONL records, skipping malformed lines and resolving earlier system messages. */
+export function parseSessionEntries(content: string): FileEntry[] {
+	const entries: FileEntry[] = [];
+	const decoder = new JournalEntryDecoder();
+	for (const line of content.split("\n")) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		try {
+			entries.push(decoder.hydrate(JSON.parse(trimmed) as FileEntry));
+		} catch {
+			// Skip malformed lines.
+		}
+	}
+	return entries;
+}
+
+/** Compare a decoded journal entry against its live form when attesting a working session. */
+export function sameJournalEntryJson(actual: FileEntry, expected: FileEntry): boolean {
+	if (
+		actual?.type === "compaction" &&
+		expected.type === "compaction" &&
+		actual.systemMessage &&
+		expected.systemMessage
+	) {
+		// Hydration can move the systemMessage and its timestamp keys. Nested prompt and tool ordering matters.
+		return (
+			actual.systemMessage.timestamp === expected.systemMessage.timestamp &&
+			sameJournalJson(actual.systemMessage, expected.systemMessage, "timestamp") &&
+			sameJournalJson(actual, expected, "systemMessage")
+		);
+	}
+	if (sameJournalJson(actual, expected)) return true;
+	const compacted = withoutRedundantTruncationContent(expected);
+	return compacted !== expected && sameJournalJson(actual, compacted);
+}
+
+function systemMessageKey(message: SystemMessage): string {
+	return JSON.stringify({ ...message, timestamp: undefined });
+}
+
+function getSystemMessage(entry: FileEntry): SystemMessage | undefined {
+	const message =
+		entry?.type === "message" ? entry.message : entry?.type === "compaction" ? entry.systemMessage : undefined;
+	// Journal loading tolerates legacy or malformed records, but don't use them as reference sources.
+	return message?.role === "system" && (typeof message.content === "string" || Array.isArray(message.content))
+		? message
+		: undefined;
+}
+
+function withoutRedundantTruncationContent(entry: FileEntry): FileEntry {
+	if (entry?.type !== "message" || entry.message?.role !== "toolResult") return entry;
+	const { content, details } = entry.message;
+	if (!isJsonObject(details)) return entry;
+	const { truncation } = details;
+	if (!isJsonObject(truncation) || typeof truncation.content !== "string") return entry;
+	const truncatedText = truncation.content;
+	if (
+		!Array.isArray(content) ||
+		!content.some(
+			(block) => block?.type === "text" && typeof block.text === "string" && block.text.includes(truncatedText),
+		)
+	) {
+		return entry;
+	}
+	const { content: _content, ...metadata } = truncation;
+	return { ...entry, message: { ...entry.message, details: { ...details, truncation: metadata } } };
+}
+
+function isJsonObject(value: JsonValue | undefined): value is JsonObject {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Compare parsed journal JSON in serialization order without re-encoding its strings. */
+export function sameJournalJson(actual: unknown, expected: unknown, skipRootKey?: string): boolean {
+	const stack: Array<{
+		actual: Record<string, unknown>;
+		expected: Record<string, unknown>;
+		keys: Iterator<string | number>;
+	}> = [];
+	while (true) {
+		// JSON.stringify normalizes overflowing parsed numbers and signed zero.
+		if (typeof actual === "number" && !Number.isFinite(actual)) actual = null;
+		if (typeof expected === "number" && !Number.isFinite(expected)) expected = null;
+		if (actual !== expected) {
+			if (actual === null || expected === null || typeof actual !== "object" || typeof expected !== "object")
+				return false;
+			if (Array.isArray(actual) !== Array.isArray(expected)) return false;
+			let keys: Iterator<string | number>;
+			if (Array.isArray(actual)) {
+				if (actual.length !== (expected as unknown[]).length) return false;
+				keys = actual.keys();
+			} else {
+				const actualKeys = Object.keys(actual);
+				const expectedKeys = Object.keys(expected);
+				const expectedRecord = expected as Record<string, unknown>;
+				const skipKey = stack.length === 0 ? skipRootKey : undefined;
+				let ai = 0;
+				for (const key of expectedKeys) {
+					if (key === skipKey || expectedRecord[key] === undefined) continue;
+					if (skipKey !== undefined && actualKeys[ai] === skipKey) ai++;
+					if (actualKeys[ai++] !== key) return false;
+				}
+				if (skipKey !== undefined && actualKeys[ai] === skipKey) ai++;
+				if (ai !== actualKeys.length) return false;
+				keys = skipKey === undefined ? actualKeys.values() : actualKeys.filter((key) => key !== skipKey).values();
+			}
+			stack.push({
+				actual: actual as Record<string, unknown>,
+				expected: expected as Record<string, unknown>,
+				keys,
+			});
+		}
+		while (true) {
+			const frame = stack.at(-1);
+			if (!frame) return true;
+			const key = frame.keys.next();
+			if (key.done) {
+				stack.pop();
+				continue;
+			}
+			actual = frame.actual[key.value];
+			expected = frame.expected[key.value];
+			break;
+		}
+	}
+}

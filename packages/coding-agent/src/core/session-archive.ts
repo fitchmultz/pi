@@ -1,6 +1,7 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
 import { gunzipSync, gzipSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { resolvePath } from "../utils/paths.ts";
+import { parseSessionEntries } from "./journal-entries.ts";
 import type { FileEntry, SessionEntry, SessionHeader } from "./session-manager.ts";
 
 export type ExportFormat = "html" | "json" | "jsonl";
@@ -140,16 +141,7 @@ export function parseExportedSessionFile(filePath: string): FileEntry[] {
 		}
 	}
 
-	const entries: FileEntry[] = [];
-	for (const line of text.split("\n")) {
-		const lineTrimmed = line.trim();
-		if (!lineTrimmed) continue;
-		try {
-			entries.push(JSON.parse(lineTrimmed) as FileEntry);
-		} catch {
-			// Skip malformed lines to match loadEntriesFromFile().
-		}
-	}
+	const entries = parseSessionEntries(text);
 	if (entries.length === 0) return [];
 	const header = entries[0];
 	if (header?.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {

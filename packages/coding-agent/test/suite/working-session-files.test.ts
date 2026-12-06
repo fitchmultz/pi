@@ -378,6 +378,7 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 		try {
 			const imageA = { type: "image" as const, mimeType: "image/png", data: "QUJD".repeat(8192) };
 			const imageB = { type: "image" as const, mimeType: "image/jpeg", data: "/9j/".repeat(8192) };
+			const systemId = h.sessionManager.appendMessage({ role: "system", timestamp: 0, content: "Instructions" });
 			const oldId = h.sessionManager.appendMessage({
 				role: "user",
 				timestamp: 1,
@@ -389,8 +390,17 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 				content: [{ type: "text", text: "abandoned screenshot" }, imageB],
 			});
 			h.sessionManager.branch(oldId);
+			const toolId = h.sessionManager.appendMessage({
+				role: "toolResult",
+				toolName: "extension_tool",
+				toolCallId: "tool-1",
+				content: [{ type: "text", text: "Truncated tool output" }],
+				details: { truncation: { content: "Truncated tool output", truncated: true } },
+				isError: false,
+				timestamp: 3,
+			});
 			const keptId = h.sessionManager.appendMessage({ role: "user", timestamp: 3, content: "kept leaf" });
-			h.sessionManager.appendCompaction("compacted older screenshot", keptId, 100);
+			const compactionId = h.sessionManager.appendCompaction("compacted older screenshot", keptId, 100);
 			h.session.refreshContext();
 			const steering = { role: "user" as const, content: "queued steering", timestamp: 4 };
 			h.session.agent.steer(steering);
@@ -401,7 +411,7 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 				expect(hold.state.journal).toEqual({
 					bytes: statSync(h.session.sessionFile!).size,
 					crc32: expect.any(Number),
-					entryCount: 4,
+					entryCount: 6,
 					entryIdsSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
 				});
 				expect(hold.state.entries).toEqual([]);
@@ -417,9 +427,23 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 			expect(statSync(artifact).size).toBeLessThan(16 * 1024);
 
 			const admitted = resolveWorkingSession(artifact)!;
+			expect(readFileSync(h.session.sessionFile!, "utf8")).toContain(`"systemMessageRef":"${systemId}"`);
 			expect(admitted.entries.find((e) => e.id === oldId)).toMatchObject({
 				message: { content: [{ type: "text", text: "first screenshot" }, { data: "" }] },
 			});
+			expect(admitted.entries.find((e) => e.id === toolId)).toMatchObject({
+				message: {
+					content: [{ type: "text", text: "Truncated tool output" }],
+					details: { truncation: { truncated: true } },
+				},
+			});
+			expect(admitted.entries.find((e) => e.id === toolId)).not.toHaveProperty("message.details.truncation.content");
+			expect(admitted.entries.find((e) => e.id === compactionId)).toEqual(h.sessionManager.getEntry(compactionId));
+
+			// An explicit inline snapshot can still compare and restore against the compact on-disk journal.
+			const inline = openWorkingSession({ ...admitted, entries: h.sessionManager.getEntries(), journal: undefined });
+			expect(inline.getEntry(compactionId)).toEqual(h.sessionManager.getEntry(compactionId));
+			expect(inline.getEntry(toolId)).toEqual(h.sessionManager.getEntry(toolId));
 
 			const { session } = await createAgentSession({
 				workingSession: artifact,
@@ -432,6 +456,7 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 				});
 				expect(session.sessionManager.getEntry(oldId)).toEqual(h.sessionManager.getEntry(oldId));
 				expect(session.sessionManager.getEntry(abandonedId)).toEqual(h.sessionManager.getEntry(abandonedId));
+				expect(session.sessionManager.getEntry(compactionId)).toEqual(h.sessionManager.getEntry(compactionId));
 				expect(session.sessionManager.getLeafId()).toBe(h.sessionManager.getLeafId());
 				expect(session.agent.getQueuedMessages().steering).toEqual([steering]);
 			} finally {

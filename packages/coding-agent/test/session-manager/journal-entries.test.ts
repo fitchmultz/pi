@@ -1,0 +1,235 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
+import type { SystemMessage } from "@earendil-works/pi-ai";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { exportFromFile } from "../../src/core/export-html/index.ts";
+import {
+	type CompactionEntry,
+	loadEntriesFromFile,
+	parseSessionEntries,
+	SessionManager,
+} from "../../src/core/session-manager.ts";
+import { createReadTool } from "../../src/core/tools/read.ts";
+import { attestWorkingSessionJournal } from "../../src/core/working-session.ts";
+
+const lead: SystemMessage = {
+	role: "system",
+	content: "Initial instructions",
+	sections: { rules: "Follow the rules.", context: "Use the current project." },
+	toolsAdded: [{ name: "read", description: "Read a file", parameters: { type: "object", properties: {} } }],
+	timestamp: 17,
+};
+
+function compaction(manager: SessionManager, id: string): CompactionEntry {
+	const entry = manager.getEntry(id);
+	if (entry?.type !== "compaction") throw new Error(`Expected compaction ${id}`);
+	return entry;
+}
+
+function rawEntry(journal: string, id: string): unknown {
+	return journal
+		.trimEnd()
+		.split("\n")
+		.map((line) => JSON.parse(line))
+		.find((entry) => entry.id === id);
+}
+
+describe("SessionManager journal encoding", () => {
+	let dir: string;
+	let manager: SessionManager;
+	let file: string;
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "pi-journal-entries-"));
+		manager = SessionManager.create(dir, dir);
+		file = manager.getSessionFile()!;
+	});
+
+	afterEach(() => {
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("persists actual read output once, without changing the live tool result or its metadata", async () => {
+		const path = join(dir, "large.txt");
+		writeFileSync(path, "a line of input\n".repeat(3000));
+		const { content, details } = await createReadTool(dir).execute("call-1", { path });
+		const { content: truncatedContent, ...metadata } = details!.truncation!;
+		expect(truncatedContent).toContain("a line of input");
+
+		manager.appendMessage({ role: "user", content: "Read the file", timestamp: 1 });
+		const id = manager.appendMessage({
+			role: "toolResult",
+			toolName: "read",
+			toolCallId: "call-1",
+			content,
+			details,
+			isError: false,
+			timestamp: 2,
+		});
+
+		const live = manager.getEntry(id);
+		expect(live).toMatchObject({ message: { details: { truncation: { content: truncatedContent } } } });
+		expect(details!.truncation!.content).toBe(truncatedContent);
+		const saved = { message: { content, details: { truncation: metadata } } };
+		const journal = readFileSync(file, "utf8");
+		expect(rawEntry(journal, id)).toMatchObject(saved);
+		expect(rawEntry(journal, id)).not.toHaveProperty("message.details.truncation.content");
+		expect(SessionManager.open(file).getEntry(id)).toMatchObject(saved);
+		attestWorkingSessionJournal(file, manager.getHeader()!, manager.getEntries());
+	});
+
+	it("preserves extension truncation text that is absent from the displayed result", () => {
+		manager.appendMessage({ role: "user", content: "Run the extension tool", timestamp: 1 });
+		const details = { truncation: { content: "original preview", truncated: true } };
+		const id = manager.appendMessage({
+			role: "toolResult",
+			toolName: "extension_tool",
+			toolCallId: "extension-call",
+			content: [{ type: "text", text: "See preview" }],
+			details,
+			isError: false,
+			timestamp: 2,
+		});
+
+		const journal = readFileSync(file, "utf8");
+		expect(rawEntry(journal, id)).toHaveProperty("message.details", details);
+		expect(SessionManager.open(file).getEntry(id)).toHaveProperty("message.details", details);
+		attestWorkingSessionJournal(file, manager.getHeader()!, manager.getEntries());
+		writeFileSync(file, journal.replace('"content":"original preview",', ""));
+		expect(() => attestWorkingSessionJournal(file, manager.getHeader()!, manager.getEntries())).toThrow("differs");
+	});
+
+	it.each(["live", "reopened"] as const)(
+		"does not reference a system message that changed in memory after it was saved (%s journal)",
+		(mode) => {
+			const initial: SystemMessage = {
+				role: "system",
+				content: "Initial instructions",
+				sections: { rules: "Old rules." },
+				timestamp: 17,
+			};
+			const source = manager.appendMessage(initial);
+			manager.appendMessage({ role: "user", content: "Start", timestamp: 1 });
+			if (mode === "reopened") manager = SessionManager.open(file);
+			const earlier = manager.getEntry(source);
+			if (earlier?.type !== "message" || earlier.message.role !== "system")
+				throw new Error("Expected system message");
+			earlier.message.sections!.rules = "New rules.";
+
+			const changed = manager.appendCompaction("changed", null, 100);
+			const repeated = manager.appendCompaction("unchanged since last compaction", null, 100);
+			const journal = readFileSync(file, "utf8");
+			expect(rawEntry(journal, source)).toHaveProperty("message.sections.rules", "Old rules.");
+			expect(rawEntry(journal, changed)).toHaveProperty("systemMessage.sections.rules", "New rules.");
+			expect(rawEntry(journal, repeated)).toHaveProperty("systemMessageRef", changed);
+			const reopened = SessionManager.open(file);
+			expect(compaction(reopened, repeated).systemMessage?.sections?.rules).toBe("New rules.");
+			const reloadedSource = reopened.getEntry(changed);
+			if (reloadedSource?.type !== "compaction" || !reloadedSource.systemMessage?.sections) {
+				throw new Error("Expected compaction systemMessage");
+			}
+			reloadedSource.systemMessage.sections.rules = "Mutated after reload.";
+			expect(compaction(reopened, repeated).systemMessage?.sections?.rules).toBe("New rules.");
+		},
+	);
+
+	it("uses earlier system messages and compactions as sources and treats section order as prompt state", () => {
+		const leadingId = manager.appendMessage(lead);
+		manager.appendMessage({ role: "user", content: "Start", timestamp: 1 });
+		const standard = manager.appendCompaction("first", null, 100);
+		const changed = { context: lead.sections!.context, rules: lead.sections!.rules };
+		// Removing both names and adding them again moves them to a different position in the prompt.
+		manager.appendMessage({ role: "system", content: "", sections: { rules: null, context: null }, timestamp: 2 });
+		manager.appendMessage({ role: "system", content: "", sections: changed, timestamp: 3 });
+		const changedId = manager.appendCompaction("changed", null, 100);
+
+		const resumed = SessionManager.open(file);
+		const repeated = resumed.appendCompaction("same as changed", null, 100);
+		const journal = readFileSync(file, "utf8");
+		expect(rawEntry(journal, standard)).toHaveProperty("systemMessageRef", leadingId);
+		expect(rawEntry(journal, standard)).not.toHaveProperty("systemMessageTimestamp");
+		expect(compaction(manager, standard).systemMessage?.timestamp).toBe(
+			Date.parse(compaction(manager, standard).timestamp),
+		);
+		expect(rawEntry(journal, changedId)).not.toHaveProperty("systemMessageRef");
+		expect(Object.keys(compaction(resumed, changedId).systemMessage!.sections!)).toEqual(["context", "rules"]);
+		expect(rawEntry(journal, repeated)).toHaveProperty("systemMessageRef", changedId);
+		expect(rawEntry(journal, repeated)).not.toHaveProperty("systemMessage");
+
+		const reopened = SessionManager.open(file);
+		expect(reopened.getEntries()).toEqual(resumed.getEntries());
+		expect(reopened.getBranch()).toEqual(resumed.getBranch());
+		expect(reopened.buildContextEntries()).toEqual(resumed.buildContextEntries());
+		expect(parseSessionEntries(journal)).toEqual(loadEntriesFromFile(file));
+	});
+
+	it("retains the exact original system timestamp for a provider summary block", () => {
+		const leadingId = manager.appendMessage(lead);
+		manager.appendMessage({ role: "user", content: "Earlier message", timestamp: 1 });
+		const kept = manager.appendMessage({ role: "user", content: "Kept message", timestamp: 2 });
+		const id = manager.appendCompaction("signed summary", kept, 100, undefined, undefined, undefined, {
+			provider: "anthropic",
+			api: "anthropic-messages",
+			model: "claude-test",
+			seconds: 1,
+			block: { type: "compaction", content: "Earlier message" },
+		});
+		const journal = readFileSync(file, "utf8");
+		expect(rawEntry(journal, id)).toMatchObject({ systemMessageRef: leadingId, systemMessageTimestamp: 17 });
+
+		const reopened = SessionManager.open(file);
+		expect(compaction(reopened, id).systemMessage).toEqual(lead);
+		expect(reopened.buildSessionContext().messages).toEqual(manager.buildSessionContext().messages);
+		expect(reopened.buildSessionContext().messages[0]).toHaveProperty("providerSummary.block");
+		attestWorkingSessionJournal(file, manager.getHeader()!, manager.getEntries());
+	});
+
+	it("rewrites branch copies without references to another file and exports hydrated HTML", async () => {
+		manager.appendMessage(lead);
+		const root = manager.appendMessage({ role: "user", content: "Start", timestamp: 1 });
+		const update: SystemMessage = { role: "system", content: "A prompt update", timestamp: 2 };
+		manager.appendMessage(update);
+		const source = manager.appendCompaction("first branch", null, 100);
+		manager.branch(root);
+		manager.appendMessage(update);
+		const id = manager.appendCompaction("second branch", null, 100);
+		const expected = compaction(manager, id).systemMessage;
+		const journal = readFileSync(file, "utf8");
+		expect(rawEntry(journal, id)).toHaveProperty("systemMessageRef", source);
+
+		const compressed = join(dir, "archive.jsonl.gz");
+		writeFileSync(compressed, gzipSync(journal));
+		const forked = SessionManager.forkFrom(compressed, dir, dir);
+		expect(compaction(SessionManager.open(forked.getSessionFile()!), id).systemMessage).toEqual(expected);
+		const branch = SessionManager.open(file, dir).createBranchedSession(id)!;
+		const branchJournal = readFileSync(branch, "utf8");
+		expect(rawEntry(branchJournal, source)).toBeUndefined();
+		expect(rawEntry(branchJournal, id)).toHaveProperty("systemMessage", expected);
+		expect(compaction(SessionManager.open(branch), id).systemMessage).toEqual(expected);
+
+		const output = await exportFromFile(compressed, join(dir, "out.html"));
+		const html = readFileSync(output, "utf8");
+		const embedded = html.match(
+			/<script id="session-data" type="application\/json"( data-encoding="gzip")?>([^<]+)<\/script>/,
+		)!;
+		const data = JSON.parse(embedded[1] ? gunzipSync(Buffer.from(embedded[2], "base64")).toString() : embedded[2]);
+		expect(data.entries).toContainEqual(expect.objectContaining({ id, systemMessage: expected }));
+	});
+
+	it("keeps summaries readable when a journal has an orphaned reference", () => {
+		manager.appendMessage({ role: "user", content: "Start", timestamp: 1 });
+		const id = manager.appendCompaction("still readable", null, 100);
+		const journal = readFileSync(file, "utf8");
+		const broken = journal.replace(
+			'"summary":"still readable"',
+			'"summary":"still readable","systemMessageRef":"absent"',
+		);
+		writeFileSync(file, broken);
+		const restored = compaction(SessionManager.open(file), id);
+		expect(restored.summary).toBe("still readable");
+		expect(restored.systemMessage).toBeUndefined();
+		expect(restored).not.toHaveProperty("systemMessageRef");
+	});
+});
