@@ -34,6 +34,12 @@ import type {
 import { buildCatalog, type ProviderCatalog } from "./build.ts";
 import { PROVIDERS } from "./providers/index.ts";
 import { loadCatalogSources } from "./sources/index.ts";
+import {
+	CATALOG_SOURCES_SNAPSHOT_PATH,
+	readCatalogSourcesSnapshot,
+	trackCatalogSourceReads,
+	writeCatalogSourcesSnapshot,
+} from "./sources/snapshot.ts";
 
 /** A catalog entry with its model type spelled out. */
 type CatalogEntry = AnyModel & { type: ModelType };
@@ -46,6 +52,9 @@ interface GeneratorOptions {
 	jsonOnly: boolean;
 	jsonOutputDir: string | undefined;
 	pretty: boolean;
+	fromSnapshot: boolean;
+	saveSnapshot: boolean;
+	snapshotPath: string;
 }
 
 function readGeneratorOptions(args: string[]): GeneratorOptions {
@@ -54,6 +63,9 @@ function readGeneratorOptions(args: string[]): GeneratorOptions {
 	let jsonOnly = false;
 	let jsonOutputDir: string | undefined;
 	let pretty = false;
+	let fromSnapshot = false;
+	let saveSnapshot = false;
+	let snapshotPath = CATALOG_SOURCES_SNAPSHOT_PATH;
 
 	for (let index = 0; index < args.length; index++) {
 		const arg = args[index];
@@ -73,6 +85,20 @@ function readGeneratorOptions(args: string[]): GeneratorOptions {
 			pretty = true;
 			continue;
 		}
+		if (arg === "--from-snapshot") {
+			fromSnapshot = true;
+			continue;
+		}
+		if (arg === "--save-snapshot") {
+			saveSnapshot = true;
+			continue;
+		}
+		if (arg === "--snapshot-file") {
+			const value = args[++index];
+			if (!value) throw new Error("--snapshot-file requires a path");
+			snapshotPath = resolve(value);
+			continue;
+		}
 		if (arg === "--json-output") {
 			const value = args[++index];
 			if (!value) throw new Error("--json-output requires a directory");
@@ -85,7 +111,8 @@ function readGeneratorOptions(args: string[]): GeneratorOptions {
 	if (jsonOnly && !jsonOutputDir) throw new Error("--json-only requires --json-output");
 	if (dataOnly && (jsonOnly || jsonOutputDir))
 		throw new Error("--data-only cannot be combined with JSON catalog output");
-	return { strict, dataOnly, jsonOnly, jsonOutputDir, pretty };
+	if (fromSnapshot && saveSnapshot) throw new Error("--from-snapshot cannot be combined with --save-snapshot");
+	return { strict, dataOnly, jsonOnly, jsonOutputDir, pretty, fromSnapshot, saveSnapshot, snapshotPath };
 }
 
 /** Key models by id, keeping the first entry per id, sorted by id. */
@@ -96,7 +123,23 @@ function sortedById<T extends { id: string }>(models: readonly T[]): [string, T]
 }
 
 async function generateModels(generatorOptions: GeneratorOptions): Promise<void> {
-	const sources = await loadCatalogSources(generatorOptions.strict);
+	let generatedAt = new Date().toISOString();
+	let trimSnapshotSources: (() => ReturnType<typeof trackCatalogSourceReads>["trackedSources"]) | undefined;
+	let sources: Awaited<ReturnType<typeof loadCatalogSources>>;
+	if (generatorOptions.fromSnapshot) {
+		const loaded = readCatalogSourcesSnapshot(generatorOptions.snapshotPath);
+		sources = loaded.sources;
+		generatedAt = loaded.capturedAt;
+	} else {
+		const liveSources = await loadCatalogSources(generatorOptions.strict);
+		if (generatorOptions.saveSnapshot) {
+			const tracked = trackCatalogSourceReads(liveSources);
+			sources = tracked.trackedSources;
+			trimSnapshotSources = tracked.trimSources;
+		} else {
+			sources = liveSources;
+		}
+	}
 	const catalogs = buildCatalog(PROVIDERS, sources, generatorOptions.strict);
 	// Providers without any models are left out, as if they did not exist.
 	const providers: Record<string, ProviderCatalog> = Object.fromEntries(
@@ -140,8 +183,6 @@ async function generateModels(generatorOptions: GeneratorOptions): Promise<void>
 		generatedDataProviders[providerId] = groups;
 		modelDataStructure[providerId] = structure;
 	}
-
-	const generatedAt = new Date().toISOString();
 
 	if (!generatorOptions.jsonOnly) {
 		// Stage and validate all provider values before replacing the current generated data.
@@ -289,6 +330,15 @@ async function generateModels(generatorOptions: GeneratorOptions): Promise<void>
 			writeJson(join(providerOutputDir, `${providerId}.all.json`), jsonAllProviders[providerId]);
 		}
 		console.log(`Generated JSON model catalog under ${generatorOptions.jsonOutputDir}`);
+	}
+
+	if (trimSnapshotSources) {
+		const snapshotBytes = writeCatalogSourcesSnapshot(
+			trimSnapshotSources(),
+			generatedAt,
+			generatorOptions.snapshotPath,
+		);
+		console.log(`Saved catalog sources snapshot to ${generatorOptions.snapshotPath} (${snapshotBytes} bytes)`);
 	}
 
 	// Print statistics

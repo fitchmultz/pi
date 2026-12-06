@@ -1,0 +1,105 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildCatalog } from "../catalog/build.ts";
+import { PROVIDERS } from "../catalog/providers/index.ts";
+import type { CatalogSources } from "../catalog/sources/index.ts";
+import {
+	CATALOG_SOURCES_SNAPSHOT_PATH,
+	deserializeCatalogSourcesSnapshot,
+	readCatalogSourcesSnapshot,
+	trackCatalogSourceReads,
+	writeCatalogSourcesSnapshot,
+} from "../catalog/sources/snapshot.ts";
+import { readModelDataProviderIds } from "../scripts/model-data.ts";
+
+const temporaryRoots: string[] = [];
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+	for (const root of temporaryRoots.splice(0)) rmSync(root, { force: true, recursive: true });
+});
+
+function createMinimalSources(modelsDev: CatalogSources["modelsDev"]): CatalogSources {
+	return {
+		modelsDev,
+		modelsDevDecisions: {},
+		openRouter: { chat: [], images: [], classifiers: [] },
+		aiGateway: { chat: [], classifiers: [] },
+		nvidiaModelIds: new Map([
+			["meta/llama-3.1-8b-instruct", "meta/llama-3.1-8b-instruct"],
+			["z-ai/glm-5", "z-ai/glm_5"],
+		]),
+		radius: { chat: [], images: [], classifiers: [] },
+	};
+}
+
+describe("catalog sources snapshot", () => {
+	it("builds every registered provider offline from the committed snapshot without fetch", () => {
+		vi.stubGlobal("fetch", () => {
+			throw new Error("Unexpected network fetch while building from catalog snapshot");
+		});
+
+		const { capturedAt, sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
+		expect(Date.parse(capturedAt)).not.toBeNaN();
+
+		const catalogs = buildCatalog(PROVIDERS, sources, true);
+		const registeredProviderIds = PROVIDERS.map((provider) => provider.id).sort();
+		for (const providerId of registeredProviderIds) {
+			const catalog = catalogs[providerId];
+			expect(catalog, `Missing registered provider ${providerId} from snapshot build`).toBeDefined();
+			expect(catalog.chat.length + catalog.image.length + catalog.classifier.length).toBeGreaterThan(0);
+		}
+		const generatedProviderIds = [...readModelDataProviderIds(join(import.meta.dirname, ".."))].sort();
+		expect(generatedProviderIds).toEqual(registeredProviderIds);
+	});
+
+	it("tracks accessed models.dev keys and trims unreferenced providers", () => {
+		const sources = createMinimalSources({
+			usedA: { models: {} },
+			unusedB: { models: {} },
+			usedC: { models: {} },
+		});
+
+		const { trackedSources, trimSources } = trackCatalogSourceReads(sources);
+		expect(trackedSources.modelsDev.usedA).toBeDefined();
+		expect("usedC" in trackedSources.modelsDev).toBe(true);
+
+		const trimmed = trimSources();
+		expect(Object.keys(trimmed.modelsDev)).toEqual(["usedA", "usedC"]);
+	});
+
+	it("keeps all models.dev keys if code enumerates keys", () => {
+		const sources = createMinimalSources({
+			alpha: { models: {} },
+			beta: { models: {} },
+		});
+
+		const { trackedSources, trimSources } = trackCatalogSourceReads(sources);
+		expect(Object.keys(trackedSources.modelsDev)).toEqual(["alpha", "beta"]);
+		expect(Object.keys(trimSources().modelsDev)).toEqual(["alpha", "beta"]);
+	});
+
+	it("round-trips brotli-compressed snapshots including nvidiaModelIds Map entries", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-catalog-snapshot-"));
+		temporaryRoots.push(dir);
+		const snapshotPath = join(dir, "sources.snapshot.json.br");
+		const original = createMinimalSources({ openai: { models: {} } });
+
+		const bytes = writeCatalogSourcesSnapshot(original, "2026-12-06T21:00:00.000Z", snapshotPath);
+		expect(bytes).toBeGreaterThan(0);
+
+		const loaded = readCatalogSourcesSnapshot(snapshotPath);
+		expect(loaded.capturedAt).toBe("2026-12-06T21:00:00.000Z");
+		expect(loaded.sources.modelsDev).toEqual(original.modelsDev);
+		expect([...loaded.sources.nvidiaModelIds.entries()]).toEqual([
+			["meta/llama-3.1-8b-instruct", "meta/llama-3.1-8b-instruct"],
+			["z-ai/glm-5", "z-ai/glm_5"],
+		]);
+	});
+
+	it("rejects snapshots with an unsupported schema version", () => {
+		expect(() => deserializeCatalogSourcesSnapshot({ schemaVersion: 999 })).toThrow(/schemaVersion/i);
+	});
+});

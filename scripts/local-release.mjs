@@ -82,8 +82,13 @@ const repoRoot = process.cwd();
 const rootPackageJson = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
 if (rootPackageJson.name !== "pi-monorepo") throw new Error("Run this script from the repository root");
 
+if (!options.skipCheck || !options.skipTest) {
+	execNpmSync(["run", "build"], { cwd: repoRoot, stdio: "inherit" });
+	if (!options.skipCheck) execNpmSync(["run", "check"], { cwd: repoRoot, stdio: "inherit" });
+	if (!options.skipTest) execFileSync("bash", ["./test.sh"], { cwd: repoRoot, stdio: "inherit" });
+}
+
 execNpmSync(["run", "generate:models"], { cwd: repoRoot, stdio: "inherit" });
-if (!options.skipCheck) execNpmSync(["run", "check"], { cwd: repoRoot, stdio: "inherit" });
 
 const artifactSet = produceArtifactSet({
 	build: true,
@@ -96,8 +101,6 @@ const outDir = artifactSet.artifactDirectory;
 const binaryDirectory = join(outDir, "bun");
 const nodeInstallDirectory = join(outDir, "node");
 const bunInstallDirectory = join(outDir, "bun-install");
-
-if (!options.skipTest) execFileSync("bash", ["./test.sh"], { cwd: repoRoot, stdio: "inherit" });
 
 let binaryPlatform;
 if (!options.skipInstall) {
