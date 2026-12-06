@@ -11,6 +11,7 @@ import { ENV_AGENT_DIR } from "../config.ts";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { jsonChunks, readJsonFileSync } from "../utils/streaming-file.ts";
+import { JournalEntryDecoder, sameJournalEntryJson, sameJournalJson } from "./journal-entries.ts";
 import {
 	deferJournalImages,
 	hasDeferredJournalImages,
@@ -486,23 +487,23 @@ function sameJournalEntry(actual: FileEntry, expected: SessionEntry): boolean {
 	const actualDeferred = hasDeferredJournalImages(actual);
 	const expectedDeferred = hasDeferredJournalImages(expected);
 	if (actualDeferred && expectedDeferred) {
-		return sameJournalJson(actual, expected) && sameDeferredJournalImages(actual, expected);
+		return sameJournalEntryJson(actual, expected) && sameDeferredJournalImages(actual, expected);
 	}
 	if (actualDeferred) {
 		try {
-			return sameJournalJson(materializeJournalEntry(actual), expected);
+			return sameJournalEntryJson(materializeJournalEntry(actual), expected);
 		} catch {
 			return false;
 		}
 	}
 	if (expectedDeferred) {
 		try {
-			return sameJournalJson(actual, materializeJournalEntry(expected));
+			return sameJournalEntryJson(actual, materializeJournalEntry(expected));
 		} catch {
 			return false;
 		}
 	}
-	return sameJournalJson(actual, expected);
+	return sameJournalEntryJson(actual, expected);
 }
 
 /**
@@ -518,6 +519,7 @@ export function attestWorkingSessionJournal(
 		throw new Error("Native working session journal differs from saved state; refusing to overwrite it");
 	};
 	const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+	const entriesDecoder = new JournalEntryDecoder();
 	const idsHash = createHash("sha256");
 	let sum = 0;
 	let bytes = 0;
@@ -552,7 +554,7 @@ export function attestWorkingSessionJournal(
 			if (parsed === undefined) return;
 			if (index >= entries.length) failJournal();
 			const expected = entries[index]!;
-			if (!sameJournalEntry(parsed, expected)) failJournal();
+			if (!sameJournalEntry(entriesDecoder.hydrate(parsed), expected)) failJournal();
 			idsHash.update(`${expected.id}\n`);
 			index++;
 		},
@@ -680,67 +682,6 @@ export function writeWorkingSession(path: string, state: WorkingSession): void {
 	});
 }
 
-/** Compare parsed journal JSON in serialization order without re-encoding its strings. */
-function sameJournalJson(actual: unknown, expected: unknown): boolean {
-	const stack: Array<{
-		actual: Record<string, unknown>;
-		expected: Record<string, unknown>;
-		keys: Iterator<string | number>;
-	}> = [];
-	while (true) {
-		// JSON.stringify normalizes overflowing parsed numbers and signed zero.
-		if (typeof actual === "number" && !Number.isFinite(actual)) actual = null;
-		if (typeof expected === "number" && !Number.isFinite(expected)) expected = null;
-		if (actual !== expected) {
-			if (actual === null || expected === null || typeof actual !== "object" || typeof expected !== "object")
-				return false;
-			if (Array.isArray(actual) !== Array.isArray(expected)) return false;
-			let keys: Iterator<string | number>;
-			if (Array.isArray(actual)) {
-				if (actual.length !== (expected as unknown[]).length) return false;
-				keys = actual.keys();
-			} else {
-				const actualKeys = Object.keys(actual);
-				const expectedKeys = Object.keys(expected);
-				const expectedRecord = expected as Record<string, unknown>;
-				if (actualKeys.length === expectedKeys.length) {
-					for (let i = 0; i < actualKeys.length; i++) {
-						const key = actualKeys[i]!;
-						if (key !== expectedKeys[i] || expectedRecord[key] === undefined) return false;
-					}
-				} else {
-					let ai = 0;
-					for (let ei = 0; ei < expectedKeys.length; ei++) {
-						const key = expectedKeys[ei]!;
-						if (expectedRecord[key] === undefined) continue;
-						if (ai >= actualKeys.length || actualKeys[ai] !== key) return false;
-						ai++;
-					}
-					if (ai !== actualKeys.length) return false;
-				}
-				keys = actualKeys.values();
-			}
-			stack.push({
-				actual: actual as Record<string, unknown>,
-				expected: expected as Record<string, unknown>,
-				keys,
-			});
-		}
-		while (true) {
-			const frame = stack.at(-1);
-			if (!frame) return true;
-			const key = frame.keys.next();
-			if (key.done) {
-				stack.pop();
-				continue;
-			}
-			actual = frame.actual[key.value];
-			expected = frame.expected[key.value];
-			break;
-		}
-	}
-}
-
 const journalPreviews = new WeakMap<SessionEntry, SessionEntry>();
 
 function normalizeJournalNumbersInPlace(value: unknown): void {
@@ -783,6 +724,7 @@ function hydrateJournalWorkingSession(state: WorkingSession): void {
 		throw new Error("Native working session journal is missing; refusing to restore incomplete state");
 	}
 	const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+	const entriesDecoder = new JournalEntryDecoder();
 	const idsHash = createHash("sha256");
 	let sum = 0;
 	let totalBytes = 0;
@@ -801,8 +743,9 @@ function hydrateJournalWorkingSession(state: WorkingSession): void {
 				sawHeader = true;
 				return;
 			}
-			const parsed = parseDeferredJournalLine(bytes, offset, journal, (slice) => decoder.decode(slice));
-			if (parsed === undefined) return;
+			const entry = parseDeferredJournalLine(bytes, offset, journal, (slice) => decoder.decode(slice));
+			if (entry === undefined) return;
+			const parsed = entriesDecoder.hydrate(entry);
 			if (parsed && typeof parsed === "object" && parsed.type === "session") {
 				fail(`entries[${entries.length}].type`);
 			}
@@ -841,12 +784,14 @@ function assertWorkingSessionJournal(state: WorkingSession): void {
 		};
 		let index = 0;
 		const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+		const entriesDecoder = new JournalEntryDecoder();
 		const descriptor = visitJournalLines(state.sessionFile, (bytes, offset, journal) => {
 			const line = decoder.decode(bytes);
 			if (!line.trim()) return;
 			if (index > state.entries.length) failJournal();
 			const expected = index === 0 ? state.header : state.entries[index - 1];
-			if (!sameJournalJson(JSON.parse(offset === 0 ? line.replace(/^\uFEFF/, "") : line), expected)) failJournal();
+			const parsed = JSON.parse(offset === 0 ? line.replace(/^\uFEFF/, "") : line) as FileEntry;
+			if (!sameJournalEntryJson(entriesDecoder.hydrate(parsed), expected)) failJournal();
 			if (expected.type !== "session") {
 				const preview = deferJournalImages(expected, bytes, offset, journal);
 				if (preview !== expected) journalPreviews.set(expected, preview);
