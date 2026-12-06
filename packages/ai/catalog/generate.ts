@@ -141,6 +141,19 @@ async function generateModels(generatorOptions: GeneratorOptions): Promise<void>
 		}
 	}
 	const catalogs = buildCatalog(PROVIDERS, sources, generatorOptions.strict);
+	if (generatorOptions.fromSnapshot) {
+		const emptyProviderIds = PROVIDERS.map((provider) => provider.id)
+			.filter((providerId) => {
+				const catalog = catalogs[providerId];
+				return !catalog || catalog.chat.length + catalog.image.length + catalog.classifier.length === 0;
+			})
+			.sort();
+		if (emptyProviderIds.length > 0) {
+			throw new Error(
+				`Catalog snapshot produced no models for registered provider(s): ${emptyProviderIds.join(", ")}. Run \`npm run update:catalog-snapshot\` to capture new upstream source keys.`,
+			);
+		}
+	}
 	// Providers without any models are left out, as if they did not exist.
 	const providers: Record<string, ProviderCatalog> = Object.fromEntries(
 		Object.entries(catalogs).filter(

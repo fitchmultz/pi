@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -101,5 +102,39 @@ describe("catalog sources snapshot", () => {
 
 	it("rejects snapshots with an unsupported schema version", () => {
 		expect(() => deserializeCatalogSourcesSnapshot({ schemaVersion: 999 })).toThrow(/schemaVersion/i);
+	});
+
+	it("fails closed in --from-snapshot mode when a registered provider has no snapshot models", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-catalog-snapshot-missing-"));
+		temporaryRoots.push(dir);
+		const snapshotPath = join(dir, "missing-groq.snapshot.json.br");
+		const jsonOut = join(dir, "out");
+		const loaded = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
+		const modelsDevWithoutGroq = { ...loaded.sources.modelsDev };
+		delete modelsDevWithoutGroq.groq;
+		writeCatalogSourcesSnapshot(
+			{ ...loaded.sources, modelsDev: modelsDevWithoutGroq },
+			loaded.capturedAt,
+			snapshotPath,
+		);
+
+		const result = spawnSync(
+			process.execPath,
+			[
+				join(import.meta.dirname, "..", "catalog", "generate.ts"),
+				"--strict",
+				"--from-snapshot",
+				"--snapshot-file",
+				snapshotPath,
+				"--json-only",
+				"--json-output",
+				jsonOut,
+			],
+			{ encoding: "utf8" },
+		);
+
+		expect(result.status).not.toBe(0);
+		expect(result.stderr).toContain("Catalog snapshot produced no models for registered provider(s): groq.");
+		expect(result.stderr).toContain("npm run update:catalog-snapshot");
 	});
 });

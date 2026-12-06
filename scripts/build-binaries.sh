@@ -108,8 +108,8 @@ if [[ "$SKIP_BUILD" == "false" ]]; then
         echo "==> Building all packages with bundled model data..."
         npm run build:offline
     else
-        echo "==> Refreshing live model data and building all packages..."
-        npm run hydrate:model-data
+        echo "==> Generating live model catalog and building all packages..."
+        npm run generate:models
         npm run build:offline
     fi
 else
