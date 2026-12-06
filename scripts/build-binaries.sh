@@ -108,8 +108,9 @@ if [[ "$SKIP_BUILD" == "false" ]]; then
         echo "==> Building all packages with bundled model data..."
         npm run build:offline
     else
-        echo "==> Building all packages..."
-        npm run build
+        echo "==> Generating live model catalog and building all packages..."
+        npm run generate:models
+        npm run build:offline
     fi
 else
     echo "==> Skipping package build (--skip-build)"
