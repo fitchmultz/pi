@@ -356,6 +356,11 @@ describe("Google Interactions request projection", () => {
 			expect(bodies[0].tools?.[1]).toEqual({ type: "tool_search", execution: "client", ...searchTool });
 			expect(bodies[1].tools).toEqual(bodies[0].tools);
 			expect(bodies[2].tools).toEqual(bodies[0].tools);
+			expect(bodies.map((body) => body.generation_config?.stream_function_call_arguments)).toEqual([
+				undefined,
+				undefined,
+				undefined,
+			]);
 			const declaration = expect.objectContaining({ type: "function", name: loaded.name });
 			const searchText = { type: "text", text: "Tool lookup completed" };
 			if (calledTool === "tool_search") {
@@ -1548,6 +1553,17 @@ describe("Google Interactions onPayload chaining and fallback", () => {
 				tools: [{ type: "function" as const, name: "other", description: "Other", parameters: { type: "object" } }],
 			}),
 			assertBody: (body: CreateBody) => expect(body.tools?.[0]?.name).toBe("other"),
+		},
+		{
+			name: "adds native tool search",
+			mutate: (req: CreateBody): CreateBody => ({
+				...req,
+				tools: [...(req.tools ?? []), { type: "tool_search", execution: "client", ...searchTool }],
+			}),
+			assertBody: (body: CreateBody) => {
+				expect(body.tools?.at(-1)?.type).toBe("tool_search");
+				expect(body.generation_config?.stream_function_call_arguments).toBeUndefined();
+			},
 		},
 	])("falls back cleanly to an unchained full request when onPayload $name", async ({ mutate, assertBody }) => {
 		const { fetch, bodies } = stub(answer("turn-1"), answer("turn-2-full"));

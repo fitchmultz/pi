@@ -222,12 +222,7 @@ function streamInteractions(
 			if (options?.cacheWarm) {
 				payload.store = false;
 				payload.background = false;
-				if (payload.generation_config) {
-					const { stream_function_call_arguments: _, ...restConfig } = payload.generation_config;
-					payload.generation_config = { ...restConfig, max_output_tokens: 1 };
-				} else {
-					payload.generation_config = { max_output_tokens: 1 };
-				}
+				payload.generation_config = { ...payload.generation_config, max_output_tokens: 1 };
 				if (payload.service_tier === "priority") payload.service_tier = "standard";
 			}
 			if (payload.background && payload.store === false) {
@@ -235,7 +230,12 @@ function streamInteractions(
 					"Google Interactions background execution requires store: true; remove store: false or disable background execution.",
 				);
 			}
-			if (payload.background && payload.generation_config?.stream_function_call_arguments !== undefined) {
+			// Google rejects argument streaming with any non-function tool. Check the final tool list
+			// after onPayload so hooks cannot accidentally send an incompatible request.
+			if (
+				payload.generation_config?.stream_function_call_arguments !== undefined &&
+				(payload.background || options?.cacheWarm || payload.tools?.some((tool) => tool.type !== "function"))
+			) {
 				const { stream_function_call_arguments: _, ...restConfig } = payload.generation_config;
 				payload.generation_config = restConfig;
 			}
