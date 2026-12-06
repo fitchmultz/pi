@@ -339,8 +339,11 @@ export async function exportSessionToHtml(
  * standalone without AgentState).
  * Used by CLI for exporting arbitrary session files.
  */
-export async function exportFromFile(inputPath: string, options?: ExportOptions | string): Promise<string> {
-	const opts: ExportOptions = typeof options === "string" ? { outputPath: options } : options || {};
+export async function exportFromFile(
+	inputPath: string,
+	options?: (ExportOptions & { sessionDir?: string }) | string,
+): Promise<string> {
+	const opts = typeof options === "string" ? { outputPath: options } : options || {};
 	const baseDir = opts.cwd ?? process.cwd();
 	const resolvedInputPath = resolvePath(inputPath, baseDir);
 
@@ -357,7 +360,7 @@ export async function exportFromFile(inputPath: string, options?: ExportOptions 
 		}
 		sm = SessionManager.inMemory(header.cwd || process.cwd(), undefined, parsed);
 	} else {
-		sm = SessionManager.open(resolvedInputPath);
+		sm = SessionManager.open(resolvedInputPath, opts.sessionDir);
 	}
 
 	const inputBasename = basename(parseExportTarget(resolvedInputPath).basePath);

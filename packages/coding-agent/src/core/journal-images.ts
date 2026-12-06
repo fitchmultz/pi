@@ -1,13 +1,45 @@
-import { randomBytes } from "node:crypto";
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { hash, randomBytes, randomUUID } from "node:crypto";
+import {
+	closeSync,
+	constants,
+	fstatSync,
+	fsyncSync,
+	lstatSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	readSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { crc32 } from "node:zlib";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import { getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
+import { isPathWithin, pathsEqual, resolvePath } from "../utils/paths.ts";
 import type { FileEntry, SessionEntry } from "./session-manager.ts";
 
-export type Journal = { path: string; dev: bigint; ino: bigint };
+type BlobStore = { kind: "agent" | "external"; dir: string };
+export type Journal = { path: string; dev: bigint; ino: bigint; blobStore: BlobStore };
 type Span = { offset: number; length: number; crc: number; encoding: "base64-text" | "json" };
-type ImageRecord = { journal: Journal; spans: Span[]; hydrated?: WeakRef<SessionEntry> };
+type BlobSource = { kind: "blob"; store: BlobStore; blobRef: string; sha256: string };
+type ImageSource = ({ kind: "span"; journal: Journal } & Span) | BlobSource;
+type ImageRecord = { sources: (ImageSource | undefined)[]; hydrated?: WeakRef<SessionEntry> };
+type JournalImage = { type: "image"; mimeType: string; data?: string; blobRef?: unknown };
 type OpenJournal = { fd: number; dev: bigint; ino: bigint; size: bigint };
+
+export const EXTERNAL_BLOB_THRESHOLD_BYTES = 32 * 1024;
+const BLOB_REF = /^[a-f0-9]{64}\.[a-z0-9]{1,8}$/;
+const BLOB_EXTENSIONS = new Map([
+	["image/png", "png"],
+	["image/jpeg", "jpg"],
+	["image/webp", "webp"],
+	["image/gif", "gif"],
+	["image/bmp", "bmp"],
+]);
 
 // Neither the manager nor a metadata-only transcript reader owns the hydrated image strings.
 const records = new WeakMap<SessionEntry, ImageRecord>();
@@ -20,43 +52,79 @@ const MIN_PREPARSE_IMAGE_BYTES = 256;
 // Signed 32-bit mask for `0x80808080`: detects high-bit bytes (`>= 0x80`) and underflow from `< 0x20`.
 const SWAR_NON_PRINTABLE_MASK = -2139062144;
 
-/** Return whether an entry carries disk-backed deferred image spans. */
+/** Resolve the image store using the same storage roots as session discovery. */
+export function resolveBlobDir(sessionFile: string, agentDir?: string, customSessionDir?: string): string {
+	return resolveJournalBlobStore(sessionFile, agentDir, customSessionDir).dir;
+}
+
+/** Locate the write directory and determine whether reads can search for an external journal's source. */
+export function resolveJournalBlobStore(sessionFile: string, agentDir?: string, customSessionDir?: string): BlobStore {
+	const file = realPathAllowMissing(resolvePath(sessionFile));
+	const sessionsDir = realPathAllowMissing(resolvePath(getSessionsDir(agentDir ?? getDefaultAgentDir())));
+	if (isPathWithin(sessionsDir, file)) return { kind: "agent", dir: join(sessionsDir, "blobs") };
+	if (customSessionDir) {
+		const customDir = realPathAllowMissing(resolvePath(customSessionDir));
+		if (isPathWithin(customDir, file)) return { kind: "external", dir: join(customDir, "blobs") };
+	}
+	return { kind: "external", dir: join(dirname(file), "blobs") };
+}
+
+function realPathAllowMissing(path: string): string {
+	try {
+		return realpathSync(path);
+	} catch (error) {
+		const parent = dirname(path);
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === path) throw error;
+		// A new journal or an as-yet uncreated subdirectory can still sit under an alias.
+		return join(realPathAllowMissing(parent), basename(path));
+	}
+}
+
+/** Return whether an entry carries disk-backed deferred images. */
 export function hasDeferredJournalImages(entry: FileEntry): boolean {
 	return Boolean(entry && typeof entry === "object" && entry.type !== "session" && records.has(entry));
 }
 
-/** Verify two deferred entries reference identical byte spans on the same journal inode. */
+/** Retain image sources when structural branch normalization changes only entry metadata. */
+export function retainDeferredJournalImages(entry: SessionEntry, copy: SessionEntry): void {
+	const record = records.get(entry);
+	if (record) records.set(copy, { sources: record.sources });
+}
+
+/** Verify two deferred entries reference the same blobs or byte spans. */
 export function sameDeferredJournalImages(actual: SessionEntry, expected: SessionEntry): boolean {
 	const actualRec = records.get(actual);
 	const expectedRec = records.get(expected);
-	if (!actualRec || !expectedRec) return false;
-	if (
-		actualRec.journal.dev !== expectedRec.journal.dev ||
-		actualRec.journal.ino !== expectedRec.journal.ino ||
-		actualRec.spans.length !== expectedRec.spans.length
-	) {
-		return false;
-	}
-	for (let i = 0; i < actualRec.spans.length; i++) {
-		const a = actualRec.spans[i]!;
-		const b = expectedRec.spans[i]!;
-		if (a.offset !== b.offset || a.length !== b.length || a.crc !== b.crc || a.encoding !== b.encoding) {
-			return false;
+	if (!actualRec || !expectedRec || actualRec.sources.length !== expectedRec.sources.length) return false;
+	return actualRec.sources.every((a, index) => {
+		const b = expectedRec.sources[index];
+		if (!a || !b) return a === b;
+		if (a.kind === "blob") {
+			return b.kind === "blob" && a.blobRef === b.blobRef && pathsEqual(a.store.dir, b.store.dir);
 		}
-	}
-	return true;
+		return (
+			b.kind === "span" &&
+			a.journal.dev === b.journal.dev &&
+			a.journal.ino === b.journal.ino &&
+			a.offset === b.offset &&
+			a.length === b.length &&
+			a.crc === b.crc &&
+			a.encoding === b.encoding
+		);
+	});
 }
 
 /** Visit complete physical JSONL records, with offsets in bytes on the descriptor actually read. */
 export function visitJournalLines(
 	path: string,
+	blobStore: BlobStore,
 	visit: (bytes: Buffer, offset: number, journal: Journal) => void,
 	onChunk?: (chunk: Buffer) => void,
 ): Journal & { size: bigint } {
 	const fd = openSync(path, "r");
 	try {
 		const { dev, ino } = fstatSync(fd, { bigint: true });
-		const journal = { path, dev, ino };
+		const journal = { path, blobStore, dev, ino };
 		const buffer = Buffer.allocUnsafe(1024 * 1024);
 		let pending = Buffer.alloc(0);
 		let used = 0;
@@ -96,7 +164,7 @@ export function visitJournalLines(
 	}
 }
 
-function imageBlocks(entry: FileEntry): ImageContent[] {
+function imageBlocks(entry: FileEntry): JournalImage[] {
 	const content =
 		entry.type === "custom_message"
 			? entry.content
@@ -109,9 +177,179 @@ function imageBlocks(entry: FileEntry): ImageContent[] {
 					? entry.message.content
 					: undefined;
 	// Journal records are not schema-validated. Leave unknown block shapes alone.
-	return Array.isArray(content)
-		? content.filter((part): part is ImageContent => part?.type === "image" && typeof part.data === "string")
-		: [];
+	// On disk the image has blobRef instead of data. The reference is validated before use.
+	return Array.isArray(content) ? content.filter((part) => part?.type === "image") : [];
+}
+
+function blobSource(block: JournalImage, store: BlobStore): BlobSource | undefined {
+	const { blobRef } = block;
+	if (blobRef === undefined) return undefined;
+	if (typeof blobRef !== "string" || !BLOB_REF.test(blobRef) || typeof block.mimeType !== "string") {
+		throw new Error("Invalid session image blobRef");
+	}
+	return { kind: "blob", store, blobRef, sha256: blobRef.slice(0, 64) };
+}
+
+class BlobIntegrityError extends Error {
+	constructor(path: string, reason: string) {
+		super(`Session image blob integrity check failed (${reason}): ${path}`);
+	}
+}
+
+function hasBlobDirectory(blobDir: string): boolean {
+	const info = lstatSync(blobDir, { throwIfNoEntry: false });
+	if (!info) return false;
+	if (info.isSymbolicLink()) throw new BlobIntegrityError(blobDir, "blob directory is a symlink");
+	if (!info.isDirectory()) throw new BlobIntegrityError(blobDir, "blob directory is not a directory");
+	return true;
+}
+
+function writeBlob(blobDir: string, blobRef: string, sha256: string, bytes: Buffer): void {
+	const path = join(blobDir, blobRef);
+	if (hasBlobDirectory(blobDir)) {
+		try {
+			if (readVerifiedBlobFile(path, sha256, bytes.byteLength)) return;
+		} catch (error) {
+			// Replace an invalid file or link with the verified incoming bytes, without following the link.
+			if (!(error instanceof BlobIntegrityError)) throw error;
+		}
+	} else {
+		mkdirSync(blobDir, { recursive: true, mode: 0o700 });
+	}
+	if (!hasBlobDirectory(blobDir)) throw new BlobIntegrityError(blobDir, "blob directory disappeared");
+	const temp = join(blobDir, `.${sha256}.${randomUUID()}.tmp`);
+	const fd = openSync(temp, "wx", 0o600);
+	try {
+		try {
+			writeFileSync(fd, bytes);
+			fsyncSync(fd);
+		} finally {
+			closeSync(fd);
+		}
+		if (!hasBlobDirectory(blobDir)) throw new BlobIntegrityError(blobDir, "blob directory disappeared");
+		renameSync(temp, path);
+	} finally {
+		rmSync(temp, { force: true });
+	}
+}
+
+function readVerifiedBlobFile(path: string, sha256: string, expectedSize?: number): Buffer | undefined {
+	const entry = lstatSync(path, { throwIfNoEntry: false });
+	if (!entry) return undefined;
+	if (entry.isSymbolicLink()) throw new BlobIntegrityError(path, "blob file is a symlink");
+	if (!entry.isFile()) throw new BlobIntegrityError(path, "blob file is not a regular file");
+	if (expectedSize !== undefined && entry.size !== expectedSize) return undefined;
+	let fd: number;
+	try {
+		// Do not follow a link swapped in after lstat or block on a swapped-in FIFO.
+		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") return undefined;
+		if (code === "ELOOP") throw new BlobIntegrityError(path, "blob file is a symlink");
+		throw error;
+	}
+	try {
+		const stat = fstatSync(fd);
+		if (!stat.isFile()) throw new BlobIntegrityError(path, "blob file is not a regular file");
+		if (expectedSize !== undefined && stat.size !== expectedSize) return undefined;
+		const bytes = readFileSync(fd);
+		if (hash("sha256", bytes, "hex") !== sha256) throw new BlobIntegrityError(path, "SHA-256 mismatch");
+		return bytes;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function readBlob({ store, blobRef, sha256 }: BlobSource): Buffer | undefined {
+	if (hasBlobDirectory(store.dir)) {
+		const bytes = readVerifiedBlobFile(join(store.dir, blobRef), sha256);
+		if (bytes) return bytes;
+	}
+	if (store.kind === "agent") return undefined;
+
+	// Match the session finder's external-journal search boundary: the home directory
+	// if it is an ancestor, otherwise stop before the filesystem root.
+	const home = realPathAllowMissing(resolvePath(homedir()));
+	let directory = dirname(store.dir);
+	while (!pathsEqual(directory, home)) {
+		const parent = dirname(directory);
+		if (parent === dirname(parent)) break;
+		directory = parent;
+		const blobDir = join(directory, "blobs");
+		if (!hasBlobDirectory(blobDir)) continue;
+		const bytes = readVerifiedBlobFile(join(blobDir, blobRef), sha256);
+		if (bytes) return bytes;
+	}
+	return undefined;
+}
+
+function copyBlob(source: BlobSource, blobDir: string): void {
+	const bytes = readBlob(source);
+	if (!bytes) throw new Error(`Cannot copy session image: missing blob ${source.blobRef} from ${source.store.dir}`);
+	writeBlob(blobDir, source.blobRef, source.sha256, bytes);
+}
+
+/** Copy the image blobs referenced by a copied journal before admitting that journal in its new root. */
+export function copyJournalImageBlobs(path: string, sourceStore: BlobStore, targetBlobDir: string): void {
+	if (pathsEqual(sourceStore.dir, targetBlobDir)) return;
+	const copied = new Set<string>();
+	visitJournalLines(path, sourceStore, (bytes, offset, journal) => {
+		let entry: FileEntry | undefined;
+		try {
+			entry = parseDeferredJournalLine(bytes, offset, journal, (line) => line.toString("utf8"));
+		} catch (error) {
+			if (error instanceof SyntaxError) return;
+			throw error;
+		}
+		if (!entry || entry.type === "session") return;
+		for (const source of records.get(entry)?.sources ?? []) {
+			if (source?.kind !== "blob" || copied.has(source.blobRef)) continue;
+			copyBlob(source, targetBlobDir);
+			copied.add(source.blobRef);
+		}
+	});
+}
+
+/** Build the wire representation without mutating an entry or hydrating same-store blob references. */
+export function prepareJournalEntry(entry: SessionEntry, blobDir: string): SessionEntry;
+export function prepareJournalEntry(entry: FileEntry, blobDir: string): FileEntry;
+export function prepareJournalEntry(entry: FileEntry, blobDir: string): FileEntry {
+	if (entry.type === "session") return entry;
+	const blocks = imageBlocks(entry);
+	if (!blocks.length) return entry;
+	const sources = records.get(entry)?.sources;
+	const parts = new Map<object, JournalImage>();
+	let handle: OpenJournal | undefined;
+	try {
+		for (const [index, block] of blocks.entries()) {
+			const source = sources?.[index];
+			if (source?.kind === "blob") {
+				if (!pathsEqual(source.store.dir, blobDir)) copyBlob(source, blobDir);
+				parts.set(block, { type: "image", mimeType: block.mimeType, blobRef: source.blobRef });
+				continue;
+			}
+			let data = block.data;
+			if (source?.kind === "span") {
+				handle ??= openJournal(source.journal);
+				data = readSpan(source, handle);
+			}
+			if (data !== undefined && data.length > EXTERNAL_BLOB_THRESHOLD_BYTES && typeof block.mimeType === "string") {
+				const bytes = Buffer.from(data, "base64");
+				if (bytes.byteLength > EXTERNAL_BLOB_THRESHOLD_BYTES && bytes.toString("base64") === data) {
+					const sha256 = hash("sha256", bytes, "hex");
+					const blobRef = `${sha256}.${BLOB_EXTENSIONS.get(block.mimeType) ?? "bin"}`;
+					writeBlob(blobDir, blobRef, sha256, bytes);
+					parts.set(block, { type: "image", mimeType: block.mimeType, blobRef });
+					continue;
+				}
+			}
+			if (source?.kind === "span") parts.set(block, { ...block, data });
+		}
+	} finally {
+		if (handle) closeSync(handle.fd);
+	}
+	return parts.size ? cloneEntryContent(entry, (part) => parts.get(part) ?? part) : entry;
 }
 
 function isJsonWhitespace(byte: number): boolean {
@@ -278,7 +516,7 @@ export function parseDeferredJournalLine(
 					const blocks = imageBlocks(parsed);
 					if (
 						blocks.length === candidates.length &&
-						blocks.every((block, idx) => block.data === candidates[idx]!.token)
+						blocks.every((block, idx) => block.blobRef === undefined && block.data === candidates[idx]!.token)
 					) {
 						const spans: Span[] = new Array(candidates.length);
 						for (let idx = 0; idx < candidates.length; idx++) {
@@ -291,7 +529,7 @@ export function parseDeferredJournalLine(
 								crc: crc32(bytes.subarray(valueStart, valueEnd)),
 							};
 						}
-						records.set(parsed, { journal, spans });
+						records.set(parsed, { sources: spans.map((span) => ({ kind: "span", journal, ...span })) });
 						return parsed;
 					}
 				}
@@ -311,10 +549,71 @@ export function parseDeferredJournalLine(
 export function deferJournalImages(entry: SessionEntry, bytes: Buffer, offset: number, journal: Journal): SessionEntry {
 	const blocks = imageBlocks(entry);
 	if (!blocks.length) return entry;
+	const blobs = blocks.map((block) => blobSource(block, journal.blobStore));
+	const inline = blocks.flatMap((block, index) =>
+		!blobs[index] && typeof block.data === "string" ? [block.data] : [],
+	);
+	const spans = findInlineSpans(inline, bytes, offset);
+	let spanIndex = 0;
+	const sources = blocks.map((block, index): ImageSource | undefined => {
+		const blob = blobs[index];
+		if (blob) return blob;
+		const span = typeof block.data === "string" ? spans?.[spanIndex++] : undefined;
+		return span ? { kind: "span", journal, ...span } : undefined;
+	});
+	try {
+		return withDeferredImages(entry, blocks, sources);
+	} catch {
+		// A live SDK entry may have non-cloneable properties outside its images. Preserve the
+		// existing inline fallback, but bind external refs to the JSON that was actually written.
+		if (!blobs.some(Boolean)) return entry;
+		return deferJournalImages(JSON.parse(bytes.toString("utf8")) as SessionEntry, bytes, offset, journal);
+	}
+}
+
+/** Normalize blob references when inline image strings have already been parsed and should stay in memory. */
+export function deferJournalBlobs(entry: SessionEntry, store: BlobStore): SessionEntry {
+	const blocks = imageBlocks(entry);
+	return withDeferredImages(
+		entry,
+		blocks,
+		blocks.map((block) => blobSource(block, store)),
+	);
+}
+
+/** After attestation, keep the saved entry's metadata while deferring its verified journal images. */
+export function deferAttestedJournalImages(entry: SessionEntry, verified: SessionEntry): SessionEntry {
+	const record = records.get(verified);
+	if (!record) return entry;
+	const blocks = imageBlocks(entry);
+	// A saved inline snapshot may already show a missing image as text.
+	return blocks.length === record.sources.length ? withDeferredImages(entry, blocks, record.sources) : verified;
+}
+
+function withDeferredImages(
+	entry: SessionEntry,
+	blocks: JournalImage[],
+	sources: (ImageSource | undefined)[],
+): SessionEntry {
+	if (!sources.some(Boolean)) return entry;
+	const previews = new Map<object, ImageContent>();
+	for (const [index, block] of blocks.entries()) {
+		const source = sources[index];
+		if (source?.kind === "blob") previews.set(block, { type: "image", mimeType: block.mimeType, data: "" });
+		else if (source?.kind === "span") previews.set(block, { ...block, data: "" });
+	}
+	const preview = cloneEntryContent(entry, (part) => previews.get(part) ?? part);
+	// Other parsed strings (including IDs and text) may be V8 slices of the entire image-bearing line.
+	const detached = structuredClone(preview);
+	records.set(detached, { sources });
+	return detached;
+}
+
+function findInlineSpans(inline: string[], bytes: Buffer, offset: number): Span[] | undefined {
 	let cursor = 0;
 	const fastSpans: Span[] = [];
 	let useParsedFallback = false;
-	for (const { data } of blocks) {
+	for (const data of inline) {
 		if (/^[a-zA-Z0-9+/=]+$/.test(data)) {
 			let matched = false;
 			let search = cursor;
@@ -359,7 +658,7 @@ export function deferJournalImages(entry: SessionEntry, bytes: Buffer, offset: n
 		const resolved: Span[] = [];
 		let pos = 0;
 		let srcIdx = 0;
-		for (const { data } of blocks) {
+		for (const data of inline) {
 			let literal: Buffer | undefined;
 			for (let i = srcIdx; i < parsedDataSources.length; i++) {
 				if (parsedDataSources[i]!.value === data) {
@@ -387,23 +686,12 @@ export function deferJournalImages(entry: SessionEntry, bytes: Buffer, offset: n
 		}
 		if (spans !== undefined) spans = resolved;
 	}
-	// Span location is best-effort: keep any exotic valid JSON entry in memory rather than failing open().
-	if (!spans) return entry;
-	// Other parsed strings (including IDs and text) may be V8 slices of the entire image-bearing line.
-	const images = new Set<object>(blocks);
-	const preview = cloneEntryContent(entry, (part) => (images.has(part) ? { ...part, data: "" } : part));
-	if (!preview) return entry;
-	try {
-		const detached = structuredClone(preview);
-		records.set(detached, { journal, spans });
-		return detached;
-	} catch {
-		return entry;
-	}
+	// Span location is best-effort: keep any exotic valid inline data in memory rather than failing open().
+	return spans;
 }
 
-function cloneEntryContent(entry: SessionEntry, mapPart: (part: object) => unknown): SessionEntry | undefined {
-	// Clearing data changes neither an image block's type nor the enclosing array's type.
+function cloneEntryContent(entry: SessionEntry, mapPart: (part: object) => unknown): SessionEntry {
+	// All image-bearing content arrays admit text and images. Only the wire projection omits image.data.
 	const mapParts = <T extends unknown[]>(parts: T): T =>
 		parts.map((part) => (part && typeof part === "object" ? mapPart(part) : part)) as T;
 	switch (entry.type) {
@@ -413,85 +701,98 @@ function cloneEntryContent(entry: SessionEntry, mapPart: (part: object) => unkno
 				(message.role !== "user" && message.role !== "toolResult" && message.role !== "custom") ||
 				!Array.isArray(message.content)
 			)
-				return undefined;
-			// Only image.data changes; each message retains its role-specific content types.
+				return entry;
 			return { ...entry, message: { ...message, content: mapParts(message.content) } as typeof message };
 		}
 		case "custom_message":
-			if (!Array.isArray(entry.content)) return undefined;
+			if (!Array.isArray(entry.content)) return entry;
 			return { ...entry, content: mapParts(entry.content) };
 		case "context_edit":
-			if (!Array.isArray(entry.replacement?.content)) return undefined;
+			if (!Array.isArray(entry.replacement?.content)) return entry;
 			return { ...entry, replacement: { ...entry.replacement, content: mapParts(entry.replacement.content) } };
 		default:
-			return undefined;
+			return entry;
 	}
 }
 
-function materializeWithHandle(entry: SessionEntry, record: ImageRecord, handle: OpenJournal): SessionEntry {
-	const { journal, spans } = record;
+function readSpan(span: Extract<ImageSource, { kind: "span" }>, handle: OpenJournal): string {
+	const { journal } = span;
 	const changed = () => new Error(`Session journal changed; cannot read historical image: ${journal.path}`);
-	if (handle.dev !== journal.dev || handle.ino !== journal.ino) throw changed();
-	const copy = structuredClone(entry);
-	const blocks = imageBlocks(copy);
-	for (const [index, span] of spans.entries()) {
-		if (BigInt(span.offset + span.length) > handle.size) throw changed();
-		const bytes = Buffer.allocUnsafe(span.length);
-		for (let pos = 0; pos < span.length; ) {
-			const read = readSync(handle.fd, bytes, pos, span.length - pos, span.offset + pos);
-			if (!read) throw changed();
-			pos += read;
-		}
-		// dev/ino and size alone cannot distinguish same-length in-place rewrites.
-		if (crc32(bytes) !== span.crc) throw changed();
-		blocks[index]!.data =
-			span.encoding === "base64-text" ? bytes.toString("latin1") : JSON.parse(bytes.toString("utf8"));
-		hydratedOwners.set(blocks[index]!, copy);
+	if (handle.dev !== journal.dev || handle.ino !== journal.ino || BigInt(span.offset + span.length) > handle.size) {
+		throw changed();
 	}
-	record.hydrated = new WeakRef(copy);
-	return copy;
+	const bytes = Buffer.allocUnsafe(span.length);
+	for (let pos = 0; pos < span.length; ) {
+		const read = readSync(handle.fd, bytes, pos, span.length - pos, span.offset + pos);
+		if (!read) throw changed();
+		pos += read;
+	}
+	// dev/ino and size alone cannot distinguish same-length in-place rewrites.
+	if (crc32(bytes) !== span.crc) throw changed();
+	return span.encoding === "base64-text" ? bytes.toString("latin1") : JSON.parse(bytes.toString("utf8"));
+}
+
+function openJournal(journal: Journal): OpenJournal {
+	const fd = openSync(journal.path, "r");
+	try {
+		const { dev, ino, size } = fstatSync(fd, { bigint: true });
+		return { fd, dev, ino, size };
+	} catch (error) {
+		closeSync(fd);
+		throw error;
+	}
 }
 
 /** Return ordinary, complete JSON. A consumer holding a hydrated entry sees stable object identity. */
 export function materializeJournalEntry(entry: SessionEntry): SessionEntry {
-	const record = records.get(entry);
-	if (!record) return entry;
-	const cached = record.hydrated?.deref();
-	if (cached) return cached;
-	const fd = openSync(record.journal.path, "r");
-	try {
-		const { dev, ino, size } = fstatSync(fd, { bigint: true });
-		return materializeWithHandle(entry, record, { fd, dev, ino, size });
-	} finally {
-		closeSync(fd);
-	}
+	if (!records.has(entry)) return entry;
+	return materializeJournalEntries([entry])[0]!;
 }
 
 /** Materialize a batch of entries while reusing at most one open descriptor per backing journal file. */
 export function materializeJournalEntries(entries: readonly SessionEntry[]): SessionEntry[] {
-	if (!entries.some((entry) => records.has(entry))) return entries.slice();
 	const handles = new Map<string, OpenJournal>();
 	try {
-		return entries.map((entry) => {
-			const record = records.get(entry);
-			if (!record) return entry;
-			const cached = record.hydrated?.deref();
-			if (cached) return cached;
-			let handle = handles.get(record.journal.path);
-			if (!handle) {
-				const fd = openSync(record.journal.path, "r");
-				try {
-					const { dev, ino, size } = fstatSync(fd, { bigint: true });
-					handle = { fd, dev, ino, size };
-					handles.set(record.journal.path, handle);
-				} catch (error) {
-					closeSync(fd);
-					throw error;
-				}
-			}
-			return materializeWithHandle(entry, record, handle);
-		});
+		return entries.map((entry) => materializeEntry(entry, handles));
 	} finally {
 		for (const handle of handles.values()) closeSync(handle.fd);
 	}
+}
+
+function materializeEntry(entry: SessionEntry, handles: Map<string, OpenJournal>): SessionEntry {
+	const record = records.get(entry);
+	if (!record) return entry;
+	const cached = record.hydrated?.deref();
+	if (cached) return cached;
+	const copy = structuredClone(entry);
+	const missing = new Map<object, string>();
+	const blocks = imageBlocks(copy);
+	for (const [index, source] of record.sources.entries()) {
+		if (!source) continue;
+		const block = blocks[index]!;
+		if (source.kind === "span") {
+			let handle = handles.get(source.journal.path);
+			if (!handle) {
+				handle = openJournal(source.journal);
+				handles.set(source.journal.path, handle);
+			}
+			block.data = readSpan(source, handle);
+		} else {
+			const bytes = readBlob(source);
+			if (bytes) block.data = bytes.toString("base64");
+			else missing.set(block, `[Image unavailable: missing blob ${source.blobRef}]`);
+		}
+	}
+	// A sync can supply a missing blob after the journal has already been opened.
+	if (missing.size) {
+		return cloneEntryContent(copy, (part) => {
+			const text = missing.get(part);
+			return text === undefined ? part : { type: "text", text };
+		});
+	}
+	for (const block of blocks) {
+		if (typeof block.data === "string") hydratedOwners.set(block as ImageContent, copy);
+	}
+	record.hydrated = new WeakRef(copy);
+	return copy;
 }

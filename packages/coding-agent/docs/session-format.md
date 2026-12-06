@@ -13,6 +13,24 @@ For programmatic creation, persistence, and tree navigation, see the [`SessionMa
 
 By default, `<session-id>` is a UUID. Callers can supply a custom ID through the SDK or `--session-id`. For `<path>`, Pi removes the leading path separator and replaces `/`, `\\`, and `:` with `-`.
 
+### Image blobs
+
+Fitch Pi stores images larger than 32 KiB of decoded bytes as binary files when their base64 is canonical. Images at or below 32 KiB, non-canonical base64, and unchanged records in existing journals stay inline. The journal uses `blobRef` instead of `data` for an external image:
+
+```json
+{"type":"image","mimeType":"image/png","blobRef":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png"}
+```
+
+The filename combines the SHA-256 of the raw image bytes and an extension: `png`, `jpg`, `webp`, `gif`, `bmp`, or `bin` for other MIME types. Identical images with the same extension share one file in the same `blobs/` directory.
+
+- Sessions under the agent's `sessions/` directory share `sessions/blobs/`, including sessions in `agent-runs/`. `--agent-dir` and `PI_CODING_AGENT_DIR` select the agent directory.
+- For a configured custom session directory outside that root, sessions within it share the custom directory's `blobs/`.
+- An explicitly opened file outside either root writes to `blobs/` next to the file. Reads check there first, then look in ancestor `blobs/` directories up to the home directory or before the filesystem root. This lets Pi read or import a nested journal from another custom session directory.
+
+Pi uses the journal's real path to choose its blob store. Reads reject symlinked blob files and directories and verify image checksums before returning ordinary image blocks with base64 `data`. A write of the original image replaces a corrupt blob or a blob-file symlink without following it. If a blob is missing, the transcript shows an `[Image unavailable: missing blob …]` text block. Metadata reads do not open blob files. Rewrites and forks within the same store preserve the reference even when the blob is missing; copying a journal across stores requires the referenced blobs.
+
+Back up a raw journal with its referenced blobs. To share a standalone file, use `/export`: JSON and JSONL exports inline the available images, and HTML embeds them. Deleting a journal leaves its blobs in place because other sessions can still reference them.
+
 ## Deleting Sessions
 
 Sessions can be removed by deleting their `.jsonl` files under `~/.pi/agent/sessions/`.

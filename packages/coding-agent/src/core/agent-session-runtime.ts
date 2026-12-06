@@ -11,6 +11,7 @@ import type {
 	ShutdownDisposition,
 } from "./extensions/index.ts";
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
+import { copyJournalImageBlobs, resolveBlobDir, resolveJournalBlobStore } from "./journal-images.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
 import { assertSessionCwdExists, resolveSessionInputPath } from "./session-cwd.ts";
 import { isCompressedOrJsonSessionFile, parseExportedSessionFile, parseExportTarget } from "./session-export.ts";
@@ -363,7 +364,7 @@ export class AgentSessionRuntime {
 		let targetLeafId: string | null;
 		let selectedText: string | undefined;
 
-		const selectedEntry = this.session.sessionManager.getEntry(entryId);
+		const selectedEntry = this.session.sessionManager.getEntry(entryId, { images: "defer" });
 		if (!selectedEntry) {
 			throw new Error("Invalid entry ID for forking");
 		}
@@ -467,6 +468,8 @@ export class AgentSessionRuntime {
 		}
 
 		const sessionDir = this.session.sessionManager.getSessionDir();
+		const customSessionDir = this.session.sessionManager.getCustomSessionDir();
+		const { agentDir } = this.services;
 		const needsNormalize = isCompressedOrJsonSessionFile(resolvedPath);
 		const targetBase = needsNormalize
 			? `${basename(parseExportTarget(resolvedPath).basePath)}.jsonl`
@@ -499,15 +502,20 @@ export class AgentSessionRuntime {
 				writeFileSync(destinationPath, jsonl, { flag: "wx", mode: 0o600 });
 			} else {
 				copyFileSync(resolvedPath, destinationPath, constants.COPYFILE_EXCL);
+				try {
+					copyJournalImageBlobs(
+						destinationPath,
+						resolveJournalBlobStore(resolvedPath, agentDir),
+						resolveBlobDir(destinationPath, agentDir, customSessionDir),
+					);
+				} catch (error) {
+					rmSync(destinationPath, { force: true });
+					throw error;
+				}
 			}
 		}
 
-		const sessionManager = SessionManager.open(
-			destinationPath,
-			this.session.sessionManager.getCustomSessionDir(),
-			cwdOverride,
-			{ agentDir: this.services.agentDir },
-		);
+		const sessionManager = SessionManager.open(destinationPath, customSessionDir, cwdOverride, { agentDir });
 		try {
 			assertSessionCwdExists(sessionManager, this.cwd);
 		} catch (error) {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -54,7 +55,13 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 		launchDir: string,
 		sessionCwd: string,
 		agentDir: string,
-		extensionFactory?: ExtensionFactory,
+		{
+			extensionFactory,
+			sessionDir = join(agentDir, "sessions"),
+		}: {
+			extensionFactory?: ExtensionFactory;
+			sessionDir?: string;
+		} = {},
 	) {
 		const faux = registerFauxProvider({
 			models: [{ id: "faux-1", reasoning: false }],
@@ -104,7 +111,7 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 			{
 				cwd: sessionCwd,
 				agentDir,
-				sessionManager: SessionManager.create(sessionCwd, join(agentDir, "sessions")),
+				sessionManager: SessionManager.create(sessionCwd, sessionDir),
 			},
 		);
 
@@ -195,6 +202,58 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 		const fallbackCwdHtml = await exportFromFile("launch.jsonl", "launch-out.html");
 		expect(fallbackCwdHtml).toBe(join(launchDir, "launch-out.html"));
 		expect(existsSync(join(launchDir, "launch-out.html"))).toBe(true);
+	});
+
+	it("copies blobs from a nested custom journal's ancestor store before switching runtime", async () => {
+		const root = createTempRoot("pi-import-blobs-");
+		const agentDir = join(root, "agent");
+		const sourceDir = join(root, "source");
+		const bytes = Buffer.alloc(33 * 1024, 0xa3);
+		const image = { type: "image" as const, mimeType: "image/webp", data: bytes.toString("base64") };
+		const ref = `${createHash("sha256").update(bytes).digest("hex")}.webp`;
+		const sourceFile = join(sourceDir, "runs", "job.jsonl");
+		const source = SessionManager.open(sourceFile, sourceDir, root);
+		const imageId = source.appendMessage({ role: "user", timestamp: 1, content: [image] });
+		const { runtime } = await createRuntimeInDirs(root, root, agentDir);
+
+		expect(await runtime.importFromJsonl(sourceFile)).toEqual({ cancelled: false });
+		const imported = runtime.session.sessionManager;
+		expect(imported.getSessionId()).toBe(source.getSessionId());
+		expect(readFileSync(imported.getSessionFile()!, "utf8")).toContain(`"blobRef":"${ref}"`);
+		expect(readFileSync(join(agentDir, "sessions", "blobs", ref))).toEqual(bytes);
+		rmSync(join(sourceDir, "blobs", ref));
+		expect(
+			SessionManager.open(imported.getSessionFile()!, undefined, root, { agentDir }).getEntry(imageId),
+		).toMatchObject({
+			message: { content: [image] },
+		});
+	});
+
+	it("copies a nested custom journal's blobs when importing into its parent custom root", async () => {
+		const root = createTempRoot("pi-import-parent-blobs-");
+		const agentDir = join(root, "agent");
+		const archive = join(root, "archive");
+		const team = join(archive, "team");
+		const path = join(team, "run.jsonl");
+		const bytes = Buffer.alloc(33 * 1024, 0xa3);
+		const image = { type: "image" as const, mimeType: "image/webp", data: bytes.toString("base64") };
+		const ref = `${createHash("sha256").update(bytes).digest("hex")}.webp`;
+		const source = SessionManager.open(path, team, root);
+		const imageId = source.appendMessage({ role: "user", timestamp: 1, content: [image] });
+		const sourceBlob = join(team, "blobs", ref);
+		const targetBlob = join(archive, "blobs", ref);
+		expect(readFileSync(sourceBlob)).toEqual(bytes);
+		expect(existsSync(targetBlob)).toBe(false);
+		const { runtime } = await createRuntimeInDirs(root, root, agentDir, { sessionDir: archive });
+
+		expect(await runtime.importFromJsonl(path)).toEqual({ cancelled: false });
+		const imported = runtime.session.sessionManager.getSessionFile()!;
+		expect(imported).toBe(join(archive, "run.jsonl"));
+		expect(readFileSync(targetBlob)).toEqual(bytes);
+		rmSync(sourceBlob);
+		expect(SessionManager.open(imported, archive).getEntry(imageId)).toMatchObject({
+			message: { content: [image] },
+		});
 	});
 
 	it("resolves relative and ~/ paths in importFromJsonl against session cwd instead of process.cwd()", async () => {
@@ -365,7 +424,9 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 		ownerError = undefined;
 
 		// Also verify runtime importFromJsonl + exportToHtml after change_dir
-		const { runtime, faux } = await createRuntimeInDirs(launchDir, launchDir, agentDir, createChangeDirExtension());
+		const { runtime, faux } = await createRuntimeInDirs(launchDir, launchDir, agentDir, {
+			extensionFactory: createChangeDirExtension(),
+		});
 		runtime.setRebindSession(async (session) => {
 			await session.bindExtensions({ mode: "rpc" });
 		});
