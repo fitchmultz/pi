@@ -47,6 +47,7 @@ import {
 	materializeJournalEntry,
 	parseDeferredJournalLine,
 	prepareJournalEntry,
+	resolveBlobDir,
 	resolveJournalBlobStore,
 	retainDeferredJournalImages,
 	visitJournalLines,
@@ -3459,12 +3460,18 @@ export class SessionManager {
 			let chunk = "";
 			const { dev, ino } = fstatSync(fd, { bigint: true });
 			const blobStore = resolveJournalBlobStore(newSessionFile, options?.agentDir, sessionDir);
+			// Look for available blobs nearest the source first. Only then assume a containing
+			// custom directory is the shared store for missing blobs.
+			const missing =
+				sessionDir && pathsEqual(resolveBlobDir(resolvedSourcePath, options?.agentDir, sessionDir), blobStore.dir)
+					? "preserve"
+					: "reject";
 			const journal = { path: newSessionFile, blobStore, dev, ino };
 			const encoder = new JournalEntryEncoder();
 			const decoder = new JournalEntryDecoder();
 			let offset = 0;
 			for (const [index, stored] of forkEntries.entries()) {
-				const serialized = encoder.serialize(prepareJournalEntry(stored, blobStore.dir));
+				const serialized = encoder.serialize(prepareJournalEntry(stored, blobStore.dir, missing));
 				const entry = decoder.hydrate(JSON.parse(serialized) as FileEntry);
 				const line = `${serialized}\n`;
 				const bytes = Buffer.from(line);

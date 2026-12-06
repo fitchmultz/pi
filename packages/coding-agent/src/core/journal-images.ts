@@ -30,6 +30,7 @@ type ImageSource = ({ kind: "span"; journal: Journal } & Span) | BlobSource;
 type ImageRecord = { sources: (ImageSource | undefined)[]; hydrated?: WeakRef<SessionEntry> };
 type JournalImage = { type: "image"; mimeType: string; data?: string; blobRef?: unknown };
 type OpenJournal = { fd: number; dev: bigint; ino: bigint; size: bigint };
+type MissingBlobPolicy = "reject" | "preserve";
 
 export const EXTERNAL_BLOB_THRESHOLD_BYTES = 32 * 1024;
 const BLOB_REF = /^[a-f0-9]{64}\.[a-z0-9]{1,8}$/;
@@ -261,20 +262,19 @@ function readVerifiedBlobFile(path: string, sha256: string, expectedSize?: numbe
 	}
 }
 
-function readBlob({ store, blobRef, sha256 }: BlobSource): Buffer | undefined {
+function readBlob({ store, blobRef, sha256 }: BlobSource, sessionRoot?: string): Buffer | undefined {
 	if (hasBlobDirectory(store.dir)) {
 		const bytes = readVerifiedBlobFile(join(store.dir, blobRef), sha256);
 		if (bytes) return bytes;
 	}
 	if (store.kind === "agent") return undefined;
 
-	// Match the session finder's external-journal search boundary: the home directory
-	// if it is an ancestor, otherwise stop before the filesystem root.
-	const home = realPathAllowMissing(resolvePath(homedir()));
+	// Match the session finder's boundary: the known session root, otherwise home or the filesystem root.
+	const boundary = sessionRoot ?? realPathAllowMissing(resolvePath(homedir()));
 	let directory = dirname(store.dir);
-	while (!pathsEqual(directory, home)) {
+	while (!pathsEqual(directory, boundary)) {
 		const parent = dirname(directory);
-		if (parent === dirname(parent)) break;
+		if (parent === directory || (!sessionRoot && parent === dirname(parent))) break;
 		directory = parent;
 		const blobDir = join(directory, "blobs");
 		if (!hasBlobDirectory(blobDir)) continue;
@@ -284,10 +284,12 @@ function readBlob({ store, blobRef, sha256 }: BlobSource): Buffer | undefined {
 	return undefined;
 }
 
-function copyBlob(source: BlobSource, blobDir: string): void {
-	const bytes = readBlob(source);
-	if (!bytes) throw new Error(`Cannot copy session image: missing blob ${source.blobRef} from ${source.store.dir}`);
-	writeBlob(blobDir, source.blobRef, source.sha256, bytes);
+function copyBlob(source: BlobSource, blobDir: string, missing: MissingBlobPolicy = "reject"): void {
+	const bytes = readBlob(source, missing === "preserve" ? dirname(blobDir) : undefined);
+	if (bytes) writeBlob(blobDir, source.blobRef, source.sha256, bytes);
+	else if (missing === "reject") {
+		throw new Error(`Cannot copy session image: missing blob ${source.blobRef} from ${source.store.dir}`);
+	}
 }
 
 /** Copy the image blobs referenced by a copied journal before admitting that journal in its new root. */
@@ -312,9 +314,9 @@ export function copyJournalImageBlobs(path: string, sourceStore: BlobStore, targ
 }
 
 /** Build the wire representation without mutating an entry or hydrating same-store blob references. */
-export function prepareJournalEntry(entry: SessionEntry, blobDir: string): SessionEntry;
-export function prepareJournalEntry(entry: FileEntry, blobDir: string): FileEntry;
-export function prepareJournalEntry(entry: FileEntry, blobDir: string): FileEntry {
+export function prepareJournalEntry(entry: SessionEntry, blobDir: string, missing?: MissingBlobPolicy): SessionEntry;
+export function prepareJournalEntry(entry: FileEntry, blobDir: string, missing?: MissingBlobPolicy): FileEntry;
+export function prepareJournalEntry(entry: FileEntry, blobDir: string, missing?: MissingBlobPolicy): FileEntry {
 	if (entry.type === "session") return entry;
 	const blocks = imageBlocks(entry);
 	if (!blocks.length) return entry;
@@ -325,7 +327,7 @@ export function prepareJournalEntry(entry: FileEntry, blobDir: string): FileEntr
 		for (const [index, block] of blocks.entries()) {
 			const source = sources?.[index];
 			if (source?.kind === "blob") {
-				if (!pathsEqual(source.store.dir, blobDir)) copyBlob(source, blobDir);
+				if (!pathsEqual(source.store.dir, blobDir)) copyBlob(source, blobDir, missing);
 				parts.set(block, { type: "image", mimeType: block.mimeType, blobRef: source.blobRef });
 				continue;
 			}

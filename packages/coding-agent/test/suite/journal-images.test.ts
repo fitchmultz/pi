@@ -258,6 +258,27 @@ it("projects a missing blob as text, preserves same-store refs, and rejects cros
 	expect(reopened.getEntry(id)).toMatchObject({ message: { content: [largeImage] } });
 });
 
+it("preserves a missing blob reference when forking a nested journal within its custom store", () => {
+	const custom = join(dir, "custom");
+	const path = join(custom, "team", "run.jsonl");
+	const writer = SessionManager.open(path, custom, dir);
+	const id = writer.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+	const blob = join(custom, "blobs", blobRef);
+	rmSync(blob);
+
+	const fork = SessionManager.forkFrom(path, dir, custom);
+	const forkPath = fork.getSessionFile()!;
+	expect(JSON.parse(readFileSync(forkPath, "utf8").split("\n")[1]!).message.content).toEqual([storedImage]);
+	expect(fork.getEntry(id)).toMatchObject({
+		message: { content: [{ type: "text", text: `[Image unavailable: missing blob ${blobRef}]` }] },
+	});
+
+	writeFileSync(blob, largeBytes);
+	expect(SessionManager.open(forkPath, custom).getEntry(id)).toMatchObject({
+		message: { content: [largeImage] },
+	});
+});
+
 it("copies a nested custom journal's blobs when forking into its parent custom root", () => {
 	const archive = join(dir, "archive");
 	const team = join(archive, "team");
