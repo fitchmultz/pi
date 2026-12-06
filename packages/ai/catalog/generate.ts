@@ -141,7 +141,7 @@ async function generateModels(generatorOptions: GeneratorOptions): Promise<void>
 		}
 	}
 	const catalogs = buildCatalog(PROVIDERS, sources, generatorOptions.strict);
-	if (generatorOptions.fromSnapshot) {
+	if (generatorOptions.fromSnapshot || generatorOptions.saveSnapshot) {
 		const emptyProviderIds = PROVIDERS.map((provider) => provider.id)
 			.filter((providerId) => {
 				const catalog = catalogs[providerId];
@@ -150,7 +150,9 @@ async function generateModels(generatorOptions: GeneratorOptions): Promise<void>
 			.sort();
 		if (emptyProviderIds.length > 0) {
 			throw new Error(
-				`Catalog snapshot produced no models for registered provider(s): ${emptyProviderIds.join(", ")}. Run \`npm run update:catalog-snapshot\` to capture new upstream source keys.`,
+				generatorOptions.saveSnapshot
+					? `Refusing to save catalog snapshot: upstream sources produced no models for registered provider(s): ${emptyProviderIds.join(", ")}.`
+					: `Catalog snapshot produced no models for registered provider(s): ${emptyProviderIds.join(", ")}. Run \`npm run update:catalog-snapshot\` to capture new upstream source keys.`,
 			);
 		}
 	}
