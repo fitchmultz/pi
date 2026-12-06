@@ -1,21 +1,37 @@
+import { createHash } from "node:crypto";
 import {
 	chmodSync,
+	copyFileSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	renameSync,
 	rmSync,
+	statSync,
+	symlinkSync,
 	truncateSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { isJsonValue } from "@earendil-works/chord/json";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { exportSessionToHtml } from "../../src/core/export-html/index.ts";
+import { exportFromFile, exportSessionToHtml } from "../../src/core/export-html/index.ts";
+import { resolveBlobDir } from "../../src/core/journal-images.ts";
 import { exportSessionToJsonl } from "../../src/core/session-export.ts";
-import { loadEntriesFromFile, type ReadonlySessionManager, SessionManager } from "../../src/core/session-manager.ts";
+import {
+	listAllSessionSummaries,
+	listAllSessions,
+	loadEntriesFromFile,
+	type ReadonlySessionManager,
+	SessionManager,
+} from "../../src/core/session-manager.ts";
 import { openWorkingSession, readWorkingSession, writeWorkingSession } from "../../src/core/working-session.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { createHarness } from "./harness.ts";
@@ -26,6 +42,302 @@ beforeEach(() => {
 });
 afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
+});
+
+const largeBytes = Buffer.alloc(32 * 1024 + 1, 0xab);
+const largeImage = Object.freeze({
+	type: "image" as const,
+	mimeType: "image/jpeg",
+	data: largeBytes.toString("base64"),
+});
+const blobRef = `${createHash("sha256").update(largeBytes).digest("hex")}.jpg`;
+const storedImage = { type: "image", mimeType: "image/jpeg", blobRef };
+
+it("writes exact bytes once across images, entries, and sessions, while keeping small and noncanonical data inline", () => {
+	const fullThreshold = { ...largeImage, data: largeBytes.subarray(1).toString("base64") };
+	const noncanonical = { ...largeImage, data: `${largeImage.data}\n` };
+	const message = {
+		role: "user" as const,
+		timestamp: 1,
+		content: [largeImage, fullThreshold, noncanonical, largeImage],
+	};
+	const manager = SessionManager.create(dir, dir);
+	const first = manager.appendMessage(message);
+	const path = manager.getSessionFile()!;
+	const blobDir = join(dir, "blobs");
+	const blob = join(blobDir, blobRef);
+	expect(readFileSync(blob)).toEqual(largeBytes);
+	const firstInode = statSync(blob).ino;
+	if (process.platform !== "win32") {
+		expect(statSync(blob).mode & 0o777).toBe(0o600);
+		expect(statSync(blobDir).mode & 0o777).toBe(0o700);
+	}
+	const edit = manager.appendContextEdit(first, { content: [largeImage] });
+	const other = SessionManager.create(dir, dir);
+	other.appendMessage(message);
+	expect(readdirSync(blobDir)).toEqual([blobRef]);
+	expect(statSync(blob).ino).toBe(firstInode);
+
+	const [header, persisted, persistedEdit] = readFileSync(path, "utf8")
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	expect(header.type).toBe("session");
+	expect(persisted.message.content).toEqual([storedImage, fullThreshold, noncanonical, storedImage]);
+	expect(persistedEdit.replacement.content).toEqual([storedImage]);
+	const reopened = SessionManager.open(path);
+	expect(reopened.getEntry(first, { images: "defer" })).toMatchObject({
+		message: { content: message.content.map(({ data: _data, ...block }) => ({ ...block, data: "" })) },
+	});
+	expect(reopened.getEntry(first)).toMatchObject({ message });
+	expect(reopened.getEntry(edit)).toMatchObject({ replacement: { content: [largeImage] } });
+	expect(loadEntriesFromFile(path)[1]).toMatchObject({ message });
+	expect(message.content[0]).toEqual({ type: "image", mimeType: "image/jpeg", data: largeBytes.toString("base64") });
+});
+
+it("rejects a traversal blobRef before it can be used as a file path", () => {
+	const manager = SessionManager.create(dir, dir);
+	manager.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+	const path = manager.getSessionFile()!;
+	writeFileSync(path, readFileSync(path, "utf8").replace(blobRef, `../${blobRef}`));
+	expect(() => SessionManager.open(path)).toThrow("Invalid session image blobRef");
+	expect(() => loadEntriesFromFile(path)).toThrow("Invalid session image blobRef");
+});
+
+it("shares the agent store across project and agent-run journals, and isolates custom and arbitrary sessions", async () => {
+	const agentDir = join(dir, "agent");
+	const shared = join(agentDir, "sessions", "blobs");
+	const runPath = join(agentDir, "sessions", "agent-runs", "owner", "run", "chat.jsonl");
+	const custom = join(dir, "custom");
+	const customPath = join(custom, "nested", "chat.jsonl");
+	const isolatedPath = join(dir, "custom-other", "chat.jsonl");
+	const project = SessionManager.create(dir, undefined, { agentDir });
+	project.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+	for (const path of [runPath, customPath, isolatedPath]) {
+		mkdirSync(dirname(path), { recursive: true });
+		const writer = SessionManager.open(path, custom, dir, { agentDir });
+		const id = writer.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+		expect(SessionManager.open(path, custom, dir, { agentDir }).getEntry(id)).toMatchObject({
+			message: { content: [largeImage] },
+		});
+	}
+	expect(resolveBlobDir(runPath, agentDir, custom)).toBe(shared);
+	expect(resolveBlobDir(customPath, agentDir, custom)).toBe(join(custom, "blobs"));
+	expect(resolveBlobDir(isolatedPath, agentDir, custom)).toBe(join(dirname(isolatedPath), "blobs"));
+	expect(readdirSync(shared)).toEqual([blobRef]);
+	expect(readdirSync(join(custom, "blobs"))).toEqual([blobRef]);
+	expect(readdirSync(join(dirname(isolatedPath), "blobs"))).toEqual([blobRef]);
+	expect(existsSync(join(dirname(runPath), "blobs"))).toBe(false);
+	expect(existsSync(join(dirname(customPath), "blobs"))).toBe(false);
+
+	copyFileSync(project.getSessionFile()!, join(shared, "decoy.jsonl"));
+	for (const list of [listAllSessions, listAllSessionSummaries]) {
+		expect((await list(undefined, { agentDir })).map(({ path }) => path)).toEqual([project.getSessionFile()]);
+	}
+	expect(existsSync(join(shared, ".session-index.json"))).toBe(false);
+
+	initTheme("dark");
+	const output = await exportFromFile(customPath, { outputPath: join(dir, "custom.html"), sessionDir: custom });
+	const html = readFileSync(output, "utf8");
+	const images = /<script id="session-images" type="application\/json">(.*?)<\/script>/s.exec(html);
+	expect(Object.values(JSON.parse(images![1]!))).toEqual([{ mimeType: largeImage.mimeType, data: largeImage.data }]);
+});
+
+it("throws on corruption only when image bytes are needed", () => {
+	const manager = SessionManager.create(dir, dir);
+	const id = manager.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+	const path = manager.getSessionFile()!;
+	writeFileSync(join(dir, "blobs", blobRef), Buffer.alloc(largeBytes.length));
+	const reopened = SessionManager.open(path);
+	expect(reopened.getEntry(id, { images: "defer" })).toMatchObject({ message: { content: [{ data: "" }] } });
+	expect(() => reopened.getEntry(id)).toThrow(
+		`integrity check failed (SHA-256 mismatch): ${join(dir, "blobs", blobRef)}`,
+	);
+	expect(() => loadEntriesFromFile(path)).toThrow("integrity check failed");
+});
+
+it("heals a same-size corrupt blob when appending the original image again", () => {
+	const writer = SessionManager.create(dir, dir);
+	const message = { role: "user" as const, timestamp: 1, content: [largeImage] };
+	const first = writer.appendMessage(message);
+	const blob = join(dir, "blobs", blobRef);
+	const corrupt = Buffer.from(largeBytes);
+	corrupt[0] = 0;
+	writeFileSync(blob, corrupt);
+
+	writer.appendMessage(message);
+	expect(readFileSync(blob)).toEqual(largeBytes);
+	expect(SessionManager.open(writer.getSessionFile()!).getEntry(first)).toMatchObject({ message });
+});
+
+it.skipIf(process.platform === "win32")("rejects a blob file symlink on read and replaces the link on write", () => {
+	const writer = SessionManager.create(dir, dir);
+	const message = { role: "user" as const, timestamp: 1, content: [largeImage] };
+	const id = writer.appendMessage(message);
+	const path = writer.getSessionFile()!;
+	const blob = join(dir, "blobs", blobRef);
+	const target = join(dir, "other-file");
+	renameSync(blob, target);
+	symlinkSync(target, blob);
+
+	expect(() => SessionManager.open(path).getEntry(id)).toThrow(/blob integrity.*symlink/i);
+	writer.appendMessage(message);
+	expect(lstatSync(blob).isFile()).toBe(true);
+	expect(readFileSync(blob)).toEqual(largeBytes);
+	expect(readFileSync(target)).toEqual(largeBytes);
+});
+
+it.skipIf(process.platform === "win32")("rejects a symlinked blobs directory on both read and write", () => {
+	const writer = SessionManager.create(dir, dir);
+	const message = { role: "user" as const, timestamp: 1, content: [largeImage] };
+	const id = writer.appendMessage(message);
+	const path = writer.getSessionFile()!;
+	const store = join(dir, "blobs");
+	const target = join(dir, "other-dir");
+	renameSync(store, target);
+	symlinkSync(target, store, "dir");
+
+	expect(() => SessionManager.open(path).getEntry(id)).toThrow(/blob integrity.*symlink/i);
+	const other = { ...largeImage, data: Buffer.alloc(largeBytes.length, 0xdd).toString("base64") };
+	expect(() => writer.appendMessage({ ...message, content: [other] })).toThrow(/blob integrity.*symlink/i);
+	expect(readdirSync(target)).toEqual([blobRef]);
+});
+
+it.skipIf(process.platform === "win32")(
+	"uses the same blob store through a symlinked project directory and its real path",
+	() => {
+		const agentDir = join(dir, "agent");
+		const sessions = join(agentDir, "sessions");
+		const project = join(dir, "external-project");
+		const alias = join(sessions, "--project-alias--");
+		mkdirSync(sessions, { recursive: true });
+		mkdirSync(project);
+		symlinkSync(project, alias, "dir");
+		const aliasPath = join(alias, "new-run", "chat.jsonl");
+		const realPath = join(project, "new-run", "chat.jsonl");
+		// Neither the journal nor its immediate parent exists yet.
+		expect(resolveBlobDir(aliasPath, agentDir)).toBe(resolveBlobDir(realPath, agentDir));
+
+		const writer = SessionManager.open(aliasPath, undefined, dir, { agentDir });
+		const id = writer.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+		expect(SessionManager.open(realPath, undefined, dir, { agentDir }).getEntry(id)).toMatchObject({
+			message: { content: [largeImage] },
+		});
+	},
+);
+
+it("projects a missing blob as text, preserves same-store refs, and rejects cross-store copies", async () => {
+	const manager = SessionManager.create(dir, dir);
+	const id = manager.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+	const path = manager.getSessionFile()!;
+	rmSync(join(dir, "blobs", blobRef));
+	const reopened = SessionManager.open(path, dir);
+	const placeholder = { type: "text", text: `[Image unavailable: missing blob ${blobRef}]` };
+	expect(reopened.getEntry(id, { images: "defer" })).toMatchObject({ message: { content: [{ data: "" }] } });
+	expect(reopened.buildSessionContext().messages).toMatchObject([{ content: [placeholder] }]);
+	expect(loadEntriesFromFile(path)[1]).toMatchObject({ message: { content: [placeholder] } });
+
+	initTheme("dark");
+	const html = readFileSync(await exportFromFile(path, join(dir, "missing.html")), "utf8");
+	const data = /<script id="session-data" type="application\/json"( data-encoding="gzip")?>([^<]+)<\/script>/.exec(
+		html,
+	);
+	const encoded = Buffer.from(data![2]!, "base64");
+	const session = JSON.parse((data![1] ? gunzipSync(encoded) : encoded).toString("utf8"));
+	expect(session.entries).toMatchObject([{ message: { content: [placeholder] } }]);
+
+	const branch = reopened.createBranchedSession(id)!;
+	const fork = SessionManager.forkFrom(path, dir, dir).getSessionFile()!;
+	for (const file of [branch, fork]) {
+		expect(JSON.parse(readFileSync(file, "utf8").split("\n")[1]!).message.content).toEqual([storedImage]);
+	}
+	const target = join(dir, "external");
+	expect(() => SessionManager.forkFrom(path, dir, target)).toThrow(`missing blob ${blobRef}`);
+	expect(readdirSync(target)).toEqual([]);
+	writeFileSync(join(dir, "blobs", blobRef), largeBytes);
+	expect(reopened.getEntry(id)).toMatchObject({ message: { content: [largeImage] } });
+});
+
+it("preserves a missing blob reference when forking a nested journal within its custom store", () => {
+	const custom = join(dir, "custom");
+	const path = join(custom, "team", "run.jsonl");
+	const writer = SessionManager.open(path, custom, dir);
+	const id = writer.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+	const blob = join(custom, "blobs", blobRef);
+	rmSync(blob);
+
+	const fork = SessionManager.forkFrom(path, dir, custom);
+	const forkPath = fork.getSessionFile()!;
+	expect(JSON.parse(readFileSync(forkPath, "utf8").split("\n")[1]!).message.content).toEqual([storedImage]);
+	expect(fork.getEntry(id)).toMatchObject({
+		message: { content: [{ type: "text", text: `[Image unavailable: missing blob ${blobRef}]` }] },
+	});
+
+	writeFileSync(blob, largeBytes);
+	expect(SessionManager.open(forkPath, custom).getEntry(id)).toMatchObject({
+		message: { content: [largeImage] },
+	});
+});
+
+it("copies a nested custom journal's blobs when forking into its parent custom root", () => {
+	const archive = join(dir, "archive");
+	const team = join(archive, "team");
+	const path = join(team, "run.jsonl");
+	const writer = SessionManager.open(path, team, dir);
+	const id = writer.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+	const sourceBlob = join(team, "blobs", blobRef);
+	const targetBlob = join(archive, "blobs", blobRef);
+	expect(readFileSync(sourceBlob)).toEqual(largeBytes);
+	expect(existsSync(targetBlob)).toBe(false);
+
+	const fork = SessionManager.forkFrom(path, dir, archive);
+	expect(dirname(fork.getSessionFile()!)).toBe(archive);
+	expect(readFileSync(targetBlob)).toEqual(largeBytes);
+	rmSync(sourceBlob);
+	expect(SessionManager.open(fork.getSessionFile()!, archive).getEntry(id)).toMatchObject({
+		message: { content: [largeImage] },
+	});
+});
+
+it("copies an ancestor archive blob when forking into a nested child destination root", () => {
+	const archive = join(dir, "archive-parent");
+	const team = join(archive, "team");
+	const path = join(team, "runs", "job.jsonl");
+	const writer = SessionManager.open(path, archive, dir);
+	const id = writer.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+	const archiveBlob = join(archive, "blobs", blobRef);
+	const teamBlob = join(team, "blobs", blobRef);
+	expect(readFileSync(archiveBlob)).toEqual(largeBytes);
+	expect(existsSync(teamBlob)).toBe(false);
+
+	const fork = SessionManager.forkFrom(path, dir, team);
+	expect(readFileSync(teamBlob)).toEqual(largeBytes);
+	rmSync(archiveBlob);
+	expect(SessionManager.open(fork.getSessionFile()!, team).getEntry(id)).toMatchObject({
+		message: { content: [largeImage] },
+	});
+});
+
+it("finds a nested custom journal's ancestor blob store for both full and branch-only forks", () => {
+	const source = join(dir, "old");
+	const path = join(source, "runs", "job.jsonl");
+	const manager = SessionManager.open(path, source, dir);
+	const id = manager.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+	expect(resolveBlobDir(path)).toBe(join(source, "runs", "blobs"));
+	expect(loadEntriesFromFile(path)[1]).toMatchObject({ message: { content: [largeImage] } });
+
+	const target = join(dir, "fork");
+	mkdirSync(join(target, "blobs"), { recursive: true });
+	writeFileSync(join(target, "blobs", blobRef), Buffer.alloc(largeBytes.length));
+	const fork = SessionManager.forkFrom(path, dir, target);
+	expect(readFileSync(join(target, "blobs", blobRef))).toEqual(largeBytes);
+	const branchTarget = join(dir, "branch");
+	const branch = SessionManager.open(path, branchTarget);
+	const branchPath = branch.createBranchedSession(id)!;
+	expect(readFileSync(join(branchTarget, "blobs", blobRef))).toEqual(largeBytes);
+	rmSync(join(source, "blobs", blobRef));
+	expect(fork.getEntry(id)).toMatchObject({ message: { content: [largeImage] } });
+	expect(SessionManager.open(branchPath).getEntry(id)).toMatchObject({ message: { content: [largeImage] } });
 });
 
 function journal() {
@@ -382,8 +694,10 @@ it.runIf(canDenyWrites)("rebinds deferred live images when _rewriteFile() recove
 	const recoveredImage = { type: "image" as const, mimeType: "image/png", data: "cmVjb3ZlcmVk" };
 
 	const manager = SessionManager.create(dir, dir);
-	const firstId = manager.appendMessage({ role: "user", timestamp: 1, content: [firstImage] });
+	const firstId = manager.appendMessage({ role: "user", timestamp: 1, content: [firstImage, largeImage] });
 	const path = manager.getSessionFile()!;
+	rmSync(join(dir, "blobs", blobRef));
+	const missing = { type: "text", text: `[Image unavailable: missing blob ${blobRef}]` };
 
 	chmodSync(path, 0o400);
 	expect(() => manager.appendMessage({ role: "user", timestamp: 2, content: [failedImage] })).toThrow();
@@ -393,16 +707,17 @@ it.runIf(canDenyWrites)("rebinds deferred live images when _rewriteFile() recove
 	const recoveredId = manager.appendMessage({ role: "user", timestamp: 3, content: [recoveredImage] });
 
 	expect(manager.getEntries({ images: "defer" })).toMatchObject([
-		{ id: firstId, message: { content: [{ data: "" }] } },
+		{ id: firstId, message: { content: [{ data: "" }, { data: "" }] } },
 		{ id: failedId, message: { content: [{ data: "" }] } },
 		{ id: recoveredId, message: { content: [{ data: "" }] } },
 	]);
 	expect(SessionManager.open(path).buildSessionContext().messages).toMatchObject([
-		{ content: [firstImage] },
+		{ content: [firstImage, missing] },
 		{ content: [failedImage] },
 		{ content: [recoveredImage] },
 	]);
-	expect(manager.getEntry(firstId)).toMatchObject({ message: { content: [firstImage] } });
+	expect(manager.getEntry(firstId)).toMatchObject({ message: { content: [firstImage, missing] } });
+	expect(readFileSync(path, "utf8")).toContain(`"blobRef":"${blobRef}"`);
 	expect(manager.getEntry(failedId)).toMatchObject({ message: { content: [failedImage] } });
 
 	writeFileSync(path, readFileSync(path, "utf8").replace(recoveredImage.data, "QUJDREVGR0hJ"));

@@ -41,10 +41,15 @@ import { atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { normalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
 import { JournalEntryDecoder, JournalEntryEncoder } from "./journal-entries.ts";
 import {
+	deferJournalBlobs,
 	deferJournalImages,
 	materializeJournalEntries,
 	materializeJournalEntry,
 	parseDeferredJournalLine,
+	prepareJournalEntry,
+	resolveBlobDir,
+	resolveJournalBlobStore,
+	retainDeferredJournalImages,
 	visitJournalLines,
 } from "./journal-images.ts";
 import {
@@ -1124,17 +1129,23 @@ function parseSessionEntryLine(line: string): FileEntry | null {
 }
 
 /** Exported for testing */
-export function loadEntriesFromFile(filePath: string): FileEntry[] {
-	return readJournalEntries(filePath);
+export function loadEntriesFromFile(filePath: string, agentDir?: string, customSessionDir?: string): FileEntry[] {
+	return readJournalEntries(filePath, undefined, agentDir, customSessionDir);
 }
 
-function readJournalEntries(filePath: string, images?: "defer"): FileEntry[] {
-	const resolvedFilePath = normalizePath(filePath);
+function readJournalEntries(
+	filePath: string,
+	images?: "defer",
+	agentDir?: string,
+	customSessionDir?: string,
+): FileEntry[] {
+	const resolvedFilePath = resolvePath(filePath);
 	if (!existsSync(resolvedFilePath)) return [];
 
 	const entries: FileEntry[] = [];
 	const decoder = new JournalEntryDecoder();
-	visitJournalLines(resolvedFilePath, (bytes, offset, journal) => {
+	const blobStore = resolveJournalBlobStore(resolvedFilePath, agentDir, customSessionDir);
+	visitJournalLines(resolvedFilePath, blobStore, (bytes, offset, journal) => {
 		const header = entries[0];
 		// Migrations operate on complete records before atomically publishing the upgraded journal.
 		if (images && header?.type === "session" && header.version === CURRENT_SESSION_VERSION) {
@@ -1148,7 +1159,14 @@ function readJournalEntries(filePath: string, images?: "defer"): FileEntry[] {
 			return;
 		}
 		const entry = parseSessionEntryLine(bytes.toString("utf8"));
-		if (entry) entries.push(decoder.hydrate(entry));
+		if (entry) {
+			const decoded = decoder.hydrate(entry);
+			if (decoded.type === "session") entries.push(decoded);
+			else {
+				const deferred = deferJournalBlobs(decoded, blobStore);
+				entries.push(images ? deferred : materializeJournalEntry(deferred));
+			}
+		}
 	});
 
 	// Reading the records does not repair a missing final newline.
@@ -1994,7 +2012,7 @@ export async function listAllSessions(
 		if (!existsSync(sessionsDir)) return [];
 		const entries = await readdir(sessionsDir, { withFileTypes: true });
 		const dirs = entries
-			.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+			.filter((entry) => entry.name !== "blobs" && (entry.isDirectory() || entry.isSymbolicLink()))
 			.map((entry) => join(sessionsDir, entry.name));
 
 		const dirFiles = await mapWithConcurrency(
@@ -2087,7 +2105,7 @@ export async function listAllSessionSummaries(
 		if (!existsSync(sessionsDir)) return [];
 		const entries = await readdir(sessionsDir, { withFileTypes: true });
 		const dirs = entries
-			.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+			.filter((entry) => entry.name !== "blobs" && (entry.isDirectory() || entry.isSymbolicLink()))
 			.map((entry) => join(sessionsDir, entry.name));
 
 		const dirStates = new Map<string, DirectoryIndexState>();
@@ -2280,7 +2298,8 @@ export class SessionManager {
 		// Switch only after the file validates, so a rejected file never receives the current session's entries.
 		const explicitPath = resolvePath(sessionFile);
 		if (existsSync(explicitPath)) {
-			const entries = preloadedFileEntries ?? readJournalEntries(explicitPath, "defer");
+			const entries =
+				preloadedFileEntries ?? readJournalEntries(explicitPath, "defer", this.agentDir, this.customSessionDir);
 
 			// If file was empty, initialize it with a valid session header. If it was
 			// non-empty but did not parse as a pi session, fail without modifying it.
@@ -2392,7 +2411,7 @@ export class SessionManager {
 		const path = this.sessionFile;
 		const encoder = new JournalEntryEncoder();
 		atomicWriteFileSync(path, (fd) => {
-			entries = this._writeEntriesToFd(fd, path, encoder, true);
+			entries = this._writeEntriesToFd(fd, path, encoder);
 		});
 		const leaf = this.leafId;
 		this.fileEntries = entries;
@@ -2401,18 +2420,14 @@ export class SessionManager {
 		this.journal = { status: "owned", writtenEntryCount: entries.length, encoder };
 	}
 
-	private _writeEntriesToFd(
-		fd: number,
-		path: string,
-		encoder: JournalEntryEncoder,
-		materialize: boolean,
-	): FileEntry[] {
+	private _writeEntriesToFd(fd: number, path: string, encoder: JournalEntryEncoder): FileEntry[] {
 		const { dev, ino } = fstatSync(fd, { bigint: true });
-		const journal = { path, dev, ino };
+		const blobStore = resolveJournalBlobStore(path, this.agentDir, this.customSessionDir);
+		const journal = { path, blobStore, dev, ino };
 		const entries: FileEntry[] = [];
 		let offset = 0;
 		for (const stored of this.fileEntries) {
-			const entry = materialize && stored.type !== "session" ? materializeJournalEntry(stored) : stored;
+			const entry = prepareJournalEntry(stored, blobStore.dir);
 			const bytes = Buffer.from(`${encoder.serialize(entry)}\n`);
 			writeFileSync(fd, bytes);
 			entries.push(entry.type === "session" ? entry : deferJournalImages(entry, bytes, offset, journal));
@@ -2499,7 +2514,7 @@ export class SessionManager {
 			// Creating the file made it this session's journal: a failed write below is repaired, not created again.
 			this.journal = { status: "owned", writtenEntryCount: 0, encoder };
 			try {
-				entries = this._writeEntriesToFd(fd, path, encoder, false);
+				entries = this._writeEntriesToFd(fd, path, encoder);
 			} finally {
 				closeSync(fd);
 			}
@@ -2519,7 +2534,9 @@ export class SessionManager {
 		const unwritten = this.fileEntries.slice(writtenEntryCount);
 		if (unwritten.length === 0) return;
 		if (unwritten[0] === appended) {
-			const line = `${encoder.serialize(appended)}\n`;
+			const blobStore = resolveJournalBlobStore(sessionFile, this.agentDir, this.customSessionDir);
+			const stored = prepareJournalEntry(appended, blobStore.dir);
+			const line = `${encoder.serialize(stored)}\n`;
 			let offset = 0;
 			let dev = 0n;
 			let ino = 0n;
@@ -2541,8 +2558,9 @@ export class SessionManager {
 				closeSync(fd);
 			}
 			const bytes = needsSeparator ? payload.subarray(1) : payload;
-			const deferred = deferJournalImages(appended, bytes, needsSeparator ? offset + 1 : offset, {
+			const deferred = deferJournalImages(stored, bytes, needsSeparator ? offset + 1 : offset, {
 				path: sessionFile,
+				blobStore,
 				dev,
 				ino,
 			});
@@ -2961,7 +2979,7 @@ export class SessionManager {
 				replacementByLabelId.set(labelId, entry.id);
 			}
 			pendingLabelIds.length = 0;
-			pathWithoutLabels.push(
+			const normalized: SessionEntry =
 				entry.type === "compaction"
 					? {
 							...entry,
@@ -2971,8 +2989,9 @@ export class SessionManager {
 									? entry.id
 									: (replacementByLabelId.get(entry.firstKeptEntryId) ?? entry.firstKeptEntryId),
 						}
-					: { ...entry, parentId: pathParentId },
-			);
+					: { ...entry, parentId: pathParentId };
+			retainDeferredJournalImages(entry, normalized);
+			pathWithoutLabels.push(normalized);
 			pathParentId = entry.id;
 		}
 
@@ -3170,7 +3189,7 @@ export class SessionManager {
 		this.beforeMutation?.();
 		const previousSessionFile = this.sessionFile;
 		const cacheSessionId = this.getCacheSessionId();
-		const path = this.getBranch(leafId);
+		const path = this.getBranch(leafId, { images: "defer" });
 		if (path.length === 0) {
 			throw new Error(`Entry ${leafId} not found`);
 		}
@@ -3272,7 +3291,7 @@ export class SessionManager {
 			let entries: FileEntry[];
 			const encoder = new JournalEntryEncoder();
 			try {
-				entries = this._writeEntriesToFd(fd, this.sessionFile, encoder, true);
+				entries = this._writeEntriesToFd(fd, this.sessionFile, encoder);
 				fsyncSync(fd);
 			} catch (error) {
 				closeSync(fd);
@@ -3337,7 +3356,7 @@ export class SessionManager {
 				if (!(error instanceof SessionHeaderScanLimitError)) throw error;
 				// The bounded scan is only a discovery optimization. A full load remains
 				// authoritative for legacy files with very large headers or prefixes.
-				preloadedFileEntries = readJournalEntries(resolvedPath, "defer");
+				preloadedFileEntries = readJournalEntries(resolvedPath, "defer", options?.agentDir, sessionDir);
 				const firstEntry = preloadedFileEntries[0];
 				header = firstEntry?.type === "session" ? firstEntry : null;
 			}
@@ -3397,7 +3416,7 @@ export class SessionManager {
 		const sourceEntries =
 			existsSync(resolvedSourcePath) && isCompressedOrJsonSessionFile(resolvedSourcePath)
 				? parseExportedSessionFile(resolvedSourcePath)
-				: readJournalEntries(resolvedSourcePath, "defer");
+				: readJournalEntries(resolvedSourcePath, "defer", options?.agentDir);
 		if (sourceEntries.length === 0) {
 			throw new Error(`Cannot fork: source session file is empty or invalid: ${resolvedSourcePath}`);
 		}
@@ -3436,15 +3455,23 @@ export class SessionManager {
 		};
 		const forkEntries: FileEntry[] = [newHeader, ...sourceEntries.filter((entry) => entry.type !== "session")];
 		const fd = openSync(newSessionFile, "wx", 0o600);
+		let complete = false;
 		try {
 			let chunk = "";
 			const { dev, ino } = fstatSync(fd, { bigint: true });
-			const journal = { path: newSessionFile, dev, ino };
+			const blobStore = resolveJournalBlobStore(newSessionFile, options?.agentDir, sessionDir);
+			// Look for available blobs nearest the source first. Only then assume a containing
+			// custom directory is the shared store for missing blobs.
+			const missing =
+				sessionDir && pathsEqual(resolveBlobDir(resolvedSourcePath, options?.agentDir, sessionDir), blobStore.dir)
+					? "preserve"
+					: "reject";
+			const journal = { path: newSessionFile, blobStore, dev, ino };
 			const encoder = new JournalEntryEncoder();
 			const decoder = new JournalEntryDecoder();
 			let offset = 0;
 			for (const [index, stored] of forkEntries.entries()) {
-				const serialized = encoder.serialize(stored.type === "session" ? stored : materializeJournalEntry(stored));
+				const serialized = encoder.serialize(prepareJournalEntry(stored, blobStore.dir, missing));
 				const entry = decoder.hydrate(JSON.parse(serialized) as FileEntry);
 				const line = `${serialized}\n`;
 				const bytes = Buffer.from(line);
@@ -3461,8 +3488,10 @@ export class SessionManager {
 				}
 			}
 			if (chunk) writeFileSync(fd, chunk);
+			complete = true;
 		} finally {
 			closeSync(fd);
+			if (!complete) unlinkSync(newSessionFile);
 		}
 
 		return new SessionManager(

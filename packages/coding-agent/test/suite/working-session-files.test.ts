@@ -377,7 +377,9 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 		const h = await createHarness({ sessionManager: persistedManager });
 		try {
 			const imageA = { type: "image" as const, mimeType: "image/png", data: "QUJD".repeat(8192) };
-			const imageB = { type: "image" as const, mimeType: "image/jpeg", data: "/9j/".repeat(8192) };
+			const imageB = { type: "image" as const, mimeType: "image/jpeg", data: "/9j/".repeat(12000) };
+			const blobRef = `${createHash("sha256").update(Buffer.from(imageB.data, "base64")).digest("hex")}.jpg`;
+			const blobPath = join(root, "blobs", blobRef);
 			const systemId = h.sessionManager.appendMessage({ role: "system", timestamp: 0, content: "Instructions" });
 			const oldId = h.sessionManager.appendMessage({
 				role: "user",
@@ -405,6 +407,8 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 			const steering = { role: "user" as const, content: "queued steering", timestamp: 4 };
 			h.session.agent.steer(steering);
 
+			// A managed handoff attests the reference, even when the abandoned branch's blob is temporarily missing.
+			renameSync(blobPath, `${blobPath}.parked`);
 			const hold = await h.session.acquireWorkingSession({ entries: "journal" });
 			const artifact = join(root, "journal-working-session.json");
 			try {
@@ -428,6 +432,16 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 
 			const admitted = resolveWorkingSession(artifact)!;
 			expect(readFileSync(h.session.sessionFile!, "utf8")).toContain(`"systemMessageRef":"${systemId}"`);
+			expect(readFileSync(h.session.sessionFile!, "utf8")).toContain(`"blobRef":"${blobRef}"`);
+			expect(admitted.entries.find((e) => e.id === abandonedId)).toMatchObject({
+				message: {
+					content: [
+						{ type: "text", text: "abandoned screenshot" },
+						{ type: "image", data: "" },
+					],
+				},
+			});
+			renameSync(`${blobPath}.parked`, blobPath);
 			expect(admitted.entries.find((e) => e.id === oldId)).toMatchObject({
 				message: { content: [{ type: "text", text: "first screenshot" }, { data: "" }] },
 			});
@@ -486,6 +500,8 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 			writeFileSync(sessionFile, beforeMutations.replace(`"id":"${customId}"`, '"id":"renamed1"'));
 			await expect(h.session.acquireWorkingSession({ entries: "journal" })).rejects.toThrow("differs");
 			writeFileSync(sessionFile, beforeMutations.replace(imageA.data, "WFla".repeat(8192)));
+			await expect(h.session.acquireWorkingSession({ entries: "journal" })).rejects.toThrow("differs");
+			writeFileSync(sessionFile, beforeMutations.replace(blobRef, `${"a".repeat(64)}.jpg`));
 			await expect(h.session.acquireWorkingSession({ entries: "journal" })).rejects.toThrow("differs");
 			writeFileSync(sessionFile, beforeMutations);
 

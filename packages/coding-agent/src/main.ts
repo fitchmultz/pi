@@ -787,7 +787,11 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		try {
 			const outputPath = parsed.messages.length > 0 ? parsed.messages[0] : undefined;
 			const maxSizeBytes = parsed.maxSize !== undefined ? parseByteSize(parsed.maxSize) : undefined;
-			result = await exportFromFile(parsed.export, { outputPath, maxSizeBytes });
+			result = await exportFromFile(parsed.export, {
+				outputPath,
+				maxSizeBytes,
+				sessionDir: parsed.sessionDir ?? process.env[ENV_SESSION_DIR],
+			});
 		} catch (error: unknown) {
 			const message = error instanceof Error ? error.message : "Failed to export session";
 			console.error(chalk.red(`Error: ${message}`));

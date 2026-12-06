@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { isDeepStrictEqual, types } from "node:util";
 import { crc32 } from "node:zlib";
 import { copyJson, isJsonValue } from "@earendil-works/chord/json";
@@ -13,10 +13,11 @@ import { resolvePath } from "../utils/paths.ts";
 import { jsonChunks, readJsonFileSync } from "../utils/streaming-file.ts";
 import { JournalEntryDecoder, sameJournalEntryJson, sameJournalJson } from "./journal-entries.ts";
 import {
-	deferJournalImages,
+	deferAttestedJournalImages,
 	hasDeferredJournalImages,
 	materializeJournalEntry,
 	parseDeferredJournalLine,
+	resolveJournalBlobStore,
 	sameDeferredJournalImages,
 	visitJournalLines,
 } from "./journal-images.ts";
@@ -514,6 +515,7 @@ export function attestWorkingSessionJournal(
 	path: string,
 	header: SessionHeader,
 	entries: readonly SessionEntry[],
+	blobStore = resolveJournalBlobStore(path),
 ): WorkingSessionJournal {
 	const failJournal = (): never => {
 		throw new Error("Native working session journal differs from saved state; refusing to overwrite it");
@@ -527,6 +529,7 @@ export function attestWorkingSessionJournal(
 	let index = 0;
 	visitJournalLines(
 		path,
+		blobStore,
 		(lineBytes, offset, journal) => {
 			if (!sawHeader) {
 				const raw = decoder.decode(lineBytes);
@@ -684,6 +687,14 @@ export function writeWorkingSession(path: string, state: WorkingSession): void {
 
 const journalPreviews = new WeakMap<SessionEntry, SessionEntry>();
 
+function resolveWorkingSessionBlobStore(state: WorkingSession, sessionFile: string) {
+	// SDK snapshots may not carry CLI launch settings. Their default session directory
+	// still identifies the agent directory, even when the journal is in agent-runs/.
+	const defaultDir = state.usesDefaultSessionDir === true;
+	const agentDir = state.launch?.agentDir ?? (defaultDir ? dirname(dirname(state.sessionDir)) : undefined);
+	return resolveJournalBlobStore(sessionFile, agentDir, defaultDir ? undefined : state.sessionDir);
+}
+
 function normalizeJournalNumbersInPlace(value: unknown): void {
 	const stack: unknown[] = [value];
 	while (stack.length > 0) {
@@ -733,6 +744,7 @@ function hydrateJournalWorkingSession(state: WorkingSession): void {
 	const entries: SessionEntry[] = [];
 	const descriptor = visitJournalLines(
 		state.sessionFile,
+		resolveWorkingSessionBlobStore(state, state.sessionFile),
 		(bytes, offset, journal) => {
 			if (!sawHeader) {
 				const raw = decoder.decode(bytes);
@@ -785,19 +797,29 @@ function assertWorkingSessionJournal(state: WorkingSession): void {
 		let index = 0;
 		const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 		const entriesDecoder = new JournalEntryDecoder();
-		const descriptor = visitJournalLines(state.sessionFile, (bytes, offset, journal) => {
-			const line = decoder.decode(bytes);
-			if (!line.trim()) return;
-			if (index > state.entries.length) failJournal();
-			const expected = index === 0 ? state.header : state.entries[index - 1];
-			const parsed = JSON.parse(offset === 0 ? line.replace(/^\uFEFF/, "") : line) as FileEntry;
-			if (!sameJournalEntryJson(entriesDecoder.hydrate(parsed), expected)) failJournal();
-			if (expected.type !== "session") {
-				const preview = deferJournalImages(expected, bytes, offset, journal);
-				if (preview !== expected) journalPreviews.set(expected, preview);
-			}
-			index++;
-		});
+		const descriptor = visitJournalLines(
+			state.sessionFile,
+			resolveWorkingSessionBlobStore(state, state.sessionFile),
+			(bytes, offset, journal) => {
+				if (index === 0) {
+					const line = decoder.decode(bytes);
+					if (!line.trim()) return;
+					const header: unknown = JSON.parse(offset === 0 ? line.replace(/^\uFEFF/, "") : line);
+					if (!sameJournalJson(header, state.header)) failJournal();
+				} else {
+					const entry = parseDeferredJournalLine(bytes, offset, journal, (slice) => decoder.decode(slice));
+					if (entry === undefined) return;
+					const expected = state.entries[index - 1];
+					const parsed = entriesDecoder.hydrate(entry);
+					if (!expected || !sameJournalEntry(parsed, expected)) failJournal();
+					if (parsed.type !== "session") {
+						const preview = deferAttestedJournalImages(expected, parsed);
+						if (preview !== expected) journalPreviews.set(expected, preview);
+					}
+				}
+				index++;
+			},
+		);
 		if (index !== state.entries.length + 1) failJournal();
 		verifiedJournalFiles.set(state, { dev: descriptor.dev, ino: descriptor.ino, size: descriptor.size });
 	}

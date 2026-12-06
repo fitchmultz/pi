@@ -131,6 +131,7 @@ import {
 	wrapRegisteredTools,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
+import { resolveJournalBlobStore } from "./journal-images.ts";
 import { findStaleSources, type StaleSource } from "./loaded-sources.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./messages.ts";
@@ -873,6 +874,11 @@ export class AgentSession {
 							this.sessionFile,
 							header,
 							this.sessionManager.getEntries({ images: "defer" }),
+							resolveJournalBlobStore(
+								this.sessionFile,
+								this.sessionManager.getAgentDir(),
+								this.sessionManager.getCustomSessionDir(),
+							),
 						)
 					: undefined;
 			const state = copyWorkingSession({
