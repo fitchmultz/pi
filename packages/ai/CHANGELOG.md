@@ -36,6 +36,7 @@
 
 ### Fixed
 
+- Fixed Gemini Interactions rejecting requests with native tool search. Pi keeps the tools and omits argument streaming when the request includes a non-function tool.
 - Appended `fast-mode-2026-02-01` to `anthropic-beta` (`params.betas`) in `anthropic-messages` when post-`onPayload` `params.speed === "fast"` (unless `"anthropic-beta": null` explicitly removes beta headers) and included `speed` in `hashThreadPrefix` so message threads reset cleanly when toggling fast mode.
 - Fixed `compat` `stream()` / `streamSimple()` dropping `ANTHROPIC_AUTH_TOKEN` (including when `"<authenticated>"` is passed), disabled budget-based Claude thinking in `anthropic-messages` and `bedrock-converse-stream` when `maxTokens <= 1024` while clamping `budget_tokens` into `[1024, maxTokens - 1]` above `1024`, merged `model.headers` and preserved partial `output.content` and `output.usage` on mid-stream errors/aborts in `pi-messages`, and switched `google-interactions` `InteractionSteps` to `ToolCallArgumentsStream` so partial `ToolCall.arguments` remains a plain object during deltas.
 - Fixed `mistral-conversations` prepending `"{}"` to streamed tool-call argument buffers when Mistral's opening `tool_calls` chunk sends an empty `arguments: {}` object placeholder, assigned sequential `index` values across parallel assistant `tool_calls` on replay, and derived deterministic exact 9-character `[0-9a-z]{9}` IDs when normalizing foreign tool-call IDs.
