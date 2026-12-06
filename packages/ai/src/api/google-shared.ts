@@ -105,6 +105,15 @@ export function isGoogleStrictToolRejectionError(error: unknown): boolean {
 	return GOOGLE_STRICT_TOOL_ERROR_PATTERNS.some((pattern) => pattern.test(message));
 }
 
+export function appendGoogleStrictToolFallbackDiagnostic(output: AssistantMessage, error: unknown): void {
+	appendAssistantMessageDiagnostic(output, {
+		type: "google_strict_tools_fallback",
+		timestamp: Date.now(),
+		error: { message: error instanceof Error ? error.message : String(error) },
+		details: { reason: "strict_tool_schema_rejected" },
+	});
+}
+
 export function streamGoogle(
 	api: GoogleApiType,
 	model: Model<GoogleApiType>,
@@ -193,12 +202,7 @@ export function streamGoogle(
 					}
 					disablePreferredStrictTools = true;
 					googleStrictToolLimitSessions.markExceeded(options?.sessionId);
-					appendAssistantMessageDiagnostic(output, {
-						type: "google_strict_tools_fallback",
-						timestamp: Date.now(),
-						error: { message: error instanceof Error ? error.message : String(error) },
-						details: { reason: "strict_tool_schema_rejected" },
-					});
+					appendGoogleStrictToolFallbackDiagnostic(output, error);
 				}
 			}
 
@@ -1173,23 +1177,40 @@ const JSON_SCHEMA_SUBSCHEMAS = new Set([
 	"contentSchema",
 ]);
 
-/**
- * Rewrite string and number `const` values to single-value `enum`s.
- * Gemini ignores `const` in `parametersJsonSchema` but honors `enum`.
- */
+/** Rewrite JSON Schema `const` to single-value `enum` (preserved public export). */
 export function rewriteConstAsEnum(schema: unknown, isNameMap = false): unknown {
-	if (Array.isArray(schema)) return schema.map((item) => rewriteConstAsEnum(item));
+	return transformGoogleToolSchema(schema, isNameMap, false);
+}
+
+/**
+ * Project Gemini's JSON Schema without changing host-side validation.
+ * Gemini honors `enum` but ignores `const`. Counted array bounds on any declaration,
+ * even a non-strict one, can make Gemini silently drop `VALIDATED` for the whole request.
+ */
+export function projectGoogleToolSchema(schema: unknown, isNameMap = false): unknown {
+	return transformGoogleToolSchema(schema, isNameMap, true);
+}
+
+function transformGoogleToolSchema(schema: unknown, isNameMap: boolean, stripArrayBounds: boolean): unknown {
+	if (Array.isArray(schema)) return schema.map((item) => transformGoogleToolSchema(item, false, stripArrayBounds));
 	if (typeof schema !== "object" || schema === null) return schema;
 
 	// fromEntries preserves names such as __proto__ as own properties.
 	const result: Record<string, unknown> = Object.fromEntries(
 		Object.entries(schema).map(([key, value]) => {
-			if (isNameMap || JSON_SCHEMA_SUBSCHEMAS.has(key)) return [key, rewriteConstAsEnum(value)];
-			if (JSON_SCHEMA_NAME_MAPS.has(key)) return [key, rewriteConstAsEnum(value, true)];
+			if (isNameMap || JSON_SCHEMA_SUBSCHEMAS.has(key))
+				return [key, transformGoogleToolSchema(value, false, stripArrayBounds)];
+			if (JSON_SCHEMA_NAME_MAPS.has(key)) return [key, transformGoogleToolSchema(value, true, stripArrayBounds)];
 			return [key, value];
 		}),
 	);
-	if (!isNameMap && "const" in result && result.enum === undefined) {
+	if (isNameMap) return result;
+
+	if (stripArrayBounds) {
+		delete result.maxItems;
+		if (typeof result.minItems === "number" && result.minItems > 1) delete result.minItems;
+	}
+	if (result.enum === undefined) {
 		const value = result.const;
 		if (typeof value === "string" || typeof value === "number") {
 			delete result.const;
@@ -1202,10 +1223,9 @@ export function rewriteConstAsEnum(schema: unknown, isNameMap = false): unknown 
 /**
  * Convert tools to Gemini function declarations format.
  *
- * By default uses `parametersJsonSchema` which supports full JSON Schema (including
- * anyOf, oneOf, etc.). Gemini ignores `const` there, so string and number `const`
- * values are sent as single-value `enum`s. Set `useParameters` to true to use the legacy `parameters`
- * field instead (OpenAPI 3.03 Schema). This is needed for Cloud Code Assist with Claude
+ * By default sends the projected JSON Schema in `parametersJsonSchema`.
+ * Set `useParameters` to true to use the legacy OpenAPI 3.0 schema `parameters`
+ * field instead. This is needed for Cloud Code Assist with Claude
  * models, where the API translates `parameters` into Anthropic's `input_schema`.
  */
 export function convertTools(
@@ -1226,7 +1246,7 @@ export function convertTools(
 					description: tool.description,
 					...(useParameters
 						? { parameters: sanitizeForOpenApi(parameters) }
-						: { parametersJsonSchema: rewriteConstAsEnum(parameters) }),
+						: { parametersJsonSchema: projectGoogleToolSchema(parameters) }),
 				};
 			}),
 		},

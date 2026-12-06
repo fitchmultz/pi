@@ -35,6 +35,7 @@ import {
 	replayMetadata,
 } from "./google-interactions-steps.ts";
 import {
+	appendGoogleStrictToolFallbackDiagnostic,
 	applyGoogleServiceTierPricing,
 	isGoogleStrictToolRejectionError,
 	needsGoogleNeonStopSequence,
@@ -85,7 +86,7 @@ function streamInteractions(
 ): AssistantMessageEventStream {
 	return runStream(model, options?.signal, async (events, output) => {
 		if (model.provider === "google-ai-plan") {
-			const source = await openPlanStream(model, context, options);
+			const source = await openPlanStream(model, context, output, options);
 			const { reason, steps } = await readInteraction(source, model, events, output, options);
 			output.stopReason = reason;
 			output.googleInteractionsReplay = replayMetadata(output, steps);
@@ -296,6 +297,7 @@ function streamInteractions(
 					}
 					if (!wire.preferred || !isGoogleStrictToolRejectionError(error)) throw error;
 					strictToolSessions.markExceeded(options?.sessionId);
+					appendGoogleStrictToolFallbackDiagnostic(output, error);
 					// Relaxed declarations can change both the entire input and the top-level tools.
 					previousId = undefined;
 					delta = undefined;
@@ -512,6 +514,7 @@ export const streamSimple: StreamFunction<"google-interactions", SimpleStreamOpt
 async function openPlanStream(
 	model: InteractionModel,
 	context: TranscriptContext,
+	output: AssistantMessage,
 	options?: GoogleInteractionsOptions,
 ): Promise<AsyncIterable<SseEvent>> {
 	const headers = new Headers(
@@ -587,6 +590,7 @@ async function openPlanStream(
 			if (!preferred || !isGoogleStrictToolRejectionError(error)) throw error;
 			preferred = false;
 			strictToolSessions.markExceeded(options?.sessionId);
+			appendGoogleStrictToolFallbackDiagnostic(output, error);
 			const fallback = prepareTranscript(model, context, options, true);
 			payload.input = fallback.steps;
 			payload.tools = fallback.tools;

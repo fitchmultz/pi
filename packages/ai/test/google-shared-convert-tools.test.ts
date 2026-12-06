@@ -1,6 +1,7 @@
 import type { GenerateContentParameters } from "@google/genai";
 import { describe, expect, it } from "vitest";
 import { streamSimple as streamSimpleGoogle } from "../src/api/google-generative-ai.ts";
+import { projectTranscript } from "../src/api/google-interactions-steps.ts";
 import {
 	convertTools,
 	resolveGoogleFunctionCallingMode,
@@ -246,6 +247,71 @@ describe("google-shared convertTools", () => {
 		);
 	});
 
+	it.each(["GenerateContent", "Interactions"])(
+		"omits counted array bounds from all %s declarations without changing host schemas",
+		(api) => {
+			const files = {
+				type: "object",
+				properties: {
+					files: {
+						type: "array",
+						maxItems: 64,
+						minItems: 1,
+						items: {
+							type: "array",
+							maxItems: 100,
+							minItems: 2,
+							items: { type: "string" },
+						},
+					},
+					maxItems: { type: "integer" },
+					minItems: { type: "integer" },
+				},
+				required: ["files", "maxItems", "minItems"],
+			};
+			const search = {
+				type: "object",
+				properties: { includeDomains: { type: "array", maxItems: 1200, items: { type: "string" } } },
+			};
+			const tools = [
+				{
+					...makeTool(files),
+					name: "replace_text",
+					constrainedSampling: { type: "json_schema", strict: "require" },
+				},
+				{ ...makeTool(search), name: "agent_browser_web_search" },
+			] satisfies Tool[];
+			const original = structuredClone(tools.map((tool) => tool.parameters));
+			const model = { ...googleModel("gemini-4-hydrogen"), api: "google-interactions" } as const;
+			const projected =
+				api === "Interactions"
+					? projectTranscript(
+							model,
+							normalizeContext({ tools, messages: [{ role: "user", content: "Hi", timestamp: 0 }] }),
+							{ supportsStrictMode: true, disablePreferred: false, applyClaudeLimits: false },
+						).tools?.map((declaration) => (declaration.type === "function" ? declaration.parameters : undefined))
+					: convertTools(tools)?.[0]?.functionDeclarations.map((declaration) => declaration.parametersJsonSchema);
+
+			expect(projected).toEqual([
+				{
+					type: "object",
+					properties: {
+						files: { type: "array", minItems: 1, items: { type: "array", items: { type: "string" } } },
+						maxItems: { type: "integer" },
+						minItems: { type: "integer" },
+					},
+					required: ["files", "maxItems", "minItems"],
+					additionalProperties: false,
+				},
+				{
+					type: "object",
+					properties: { includeDomains: { type: "array", items: { type: "string" } } },
+				},
+			]);
+			expect(tools.map((tool) => tool.parameters)).toEqual(original);
+		},
+	);
+
 	// #12321
 	it("detects prefixed Gemini 3+ IDs and lets compat.supportsStrictMode override the detection", () => {
 		expect(supportsGoogleStrictToolSampling(googleModel("randomprefix-gemini-4-argon"))).toBe(true);
@@ -277,7 +343,7 @@ describe("google-shared convertTools", () => {
 // Regression coverage for #11308.
 describe("google-shared convertTools const handling", () => {
 	it.each(["default", "examples", "enum", "const", "x-custom"])("preserves literal data under %s", (key) => {
-		const literal = { const: "literal-data", properties: { nested: { const: 1 } } };
+		const literal = { const: "literal-data", minItems: 2, maxItems: 1200, properties: { nested: { const: 1 } } };
 		const parameters = {
 			type: "object",
 			properties: { value: { type: "object", [key]: key === "enum" || key === "examples" ? [literal] : literal } },

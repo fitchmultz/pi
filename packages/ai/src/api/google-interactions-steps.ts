@@ -32,7 +32,7 @@ import {
 import {
 	isValidThoughtSignature,
 	needsGoogleThoughtSignatureSkip,
-	rewriteConstAsEnum,
+	projectGoogleToolSchema,
 	SKIP_THOUGHT_SIGNATURE_VALIDATOR,
 } from "./google-shared.ts";
 import { type PlanStrictToolsOptions, planStrictTools } from "./strict-tool-limits.ts";
@@ -205,7 +205,7 @@ function projectSteps(
 			type: "function",
 			name: tool.name,
 			description: tool.description,
-			parameters: rewriteConstAsEnum(schema ?? tool.parameters),
+			parameters: projectGoogleToolSchema(schema ?? tool.parameters),
 		};
 	};
 	const clientSearch = inlineTools && requestTools.some((tool) => tool.name === TOOL_SEARCH_NAME);
