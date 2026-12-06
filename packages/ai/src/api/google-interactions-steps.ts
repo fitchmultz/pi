@@ -38,17 +38,7 @@ import {
 import { type PlanStrictToolsOptions, planStrictTools } from "./strict-tool-limits.ts";
 import { canReplayGoogleThoughtSignature, transformMessages } from "./transform-messages.ts";
 
-// @google/genai 3.6.1 lacks the 3.7.0 SystemInputStep type and is pinned while npm's minimum release age applies.
-interface SystemInputStep {
-	type: "system_input";
-	content?: Interactions.TextContent[];
-	added_tools?: Interactions.Function[];
-	removed_tools?: { type: "function"; name: string }[];
-}
-
-export type InteractionStep = Interactions.Step | SystemInputStep;
-
-type ModelStep = Exclude<Interactions.Step, { type: "user_input" | "function_result" }>;
+type ModelStep = Exclude<Interactions.Step, { type: "user_input" | "function_result" | "system_input" }>;
 type ProjectedFunctionResult = Interactions.FunctionResultStep & {
 	result: (Interactions.TextContent | Interactions.ImageContent | Interactions.Function)[] | string;
 };
@@ -226,14 +216,14 @@ function projectSteps(
 	let toolStateDirty = false;
 	let hasDeferredToolChanges = false;
 	let needsFoldedTools = false;
-	const steps: InteractionStep[] = [];
+	const steps: Interactions.Step[] = [];
 	const pendingText: string[] = [];
 	let lastToolResult: ProjectedFunctionResult | undefined;
 	let searchResult: ProjectedFunctionResult | undefined;
 
 	const flushUpdates = (beforeCleanUser: boolean): void => {
 		let added: Interactions.Function[] = [];
-		let removed: SystemInputStep["removed_tools"];
+		let removed: { type: "function"; name: string }[] | undefined;
 		if (toolStateDirty || (beforeCleanUser && hasDeferredToolChanges)) {
 			toolStateDirty = false;
 			hasDeferredToolChanges = !beforeCleanUser;
@@ -470,7 +460,7 @@ function projectSteps(
 	};
 }
 
-export function isModelStep(step: InteractionStep): step is ModelStep {
+export function isModelStep(step: Interactions.Step): step is ModelStep {
 	return step.type !== "user_input" && step.type !== "function_result" && step.type !== "system_input";
 }
 
@@ -500,7 +490,7 @@ export class InteractionSteps {
 		this.output = output;
 	}
 
-	start(index: number, step: InteractionStep): void {
+	start(index: number, step: Interactions.Step): void {
 		if (!isModelStep(step)) return;
 		const entry: OpenStep = { step, blocks: [] };
 		this.steps.set(index, entry);
@@ -620,7 +610,7 @@ export class InteractionSteps {
 		entry.blocks.length = 0;
 	}
 
-	finish(completeSteps?: InteractionStep[]): ModelStep[] {
+	finish(completeSteps?: Interactions.Step[]): ModelStep[] {
 		const finalSteps = completeSteps?.filter(isModelStep);
 		if (this.steps.size === 0 && finalSteps) {
 			for (const [index, step] of finalSteps.entries()) this.start(index, step);

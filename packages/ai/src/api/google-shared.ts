@@ -147,17 +147,9 @@ export function streamGoogle(
 			let lastFailedHeaders: Headers | undefined;
 			let lastFinishMessage: string | undefined;
 			const providerLabel = api === "google-vertex" ? "Google Vertex" : "Google";
-			const googleFetch = createGoogleFetch(
-				providerLabel,
-				model,
-				options,
-				(headers) => {
-					lastFailedHeaders = headers;
-				},
-				(message) => {
-					lastFinishMessage = message;
-				},
-			);
+			const googleFetch = createGoogleFetch(providerLabel, model, options, (headers) => {
+				lastFailedHeaders = headers;
+			});
 			// createGoogleFetch already reports every HTTP response with its real headers to options.onResponse.
 			const retryOptions = {
 				maxRetries: options?.maxRetries,
@@ -577,7 +569,7 @@ function buildHopUsage(
 	};
 	calculateCost(model, usage);
 	if (api === "google-generative-ai") {
-		// @google/genai 3.6.1 retains this wire field on GenerateContentResponseUsageMetadata but omits it from its type.
+		// @google/genai 3.7.0 retains this wire field on GenerateContentResponseUsageMetadata but omits it from its type.
 		const serviceTier = "serviceTier" in usageMetadata ? usageMetadata.serviceTier : undefined;
 		applyGoogleServiceTierPricing(model, usage, serviceTier);
 	}

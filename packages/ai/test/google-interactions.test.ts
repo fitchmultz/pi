@@ -2,7 +2,7 @@ import type { Interactions } from "@google/genai";
 import { afterEach, describe, expect, it } from "vitest";
 import { GEMINI_4_NEON_ID } from "../src/api/google-catalog.ts";
 import { fetchDeferred, type GoogleInteractionsOptions, stream, streamSimple } from "../src/api/google-interactions.ts";
-import { type InteractionStep, resolveGoogleInteractionsThreadAnchor } from "../src/api/google-interactions-steps.ts";
+import { resolveGoogleInteractionsThreadAnchor } from "../src/api/google-interactions-steps.ts";
 import { getEffectiveCacheRetention } from "../src/cache-warming.ts";
 import { getModel } from "../src/compat.ts";
 import { createModels, getMidConvoToolSupport } from "../src/models.ts";
@@ -78,7 +78,7 @@ type Lifecycle = Interactions.InteractionCompletedEvent["interaction"] & {
 	errors?: Interactions.Interaction["errors"];
 };
 type CreateBody = Omit<Interactions.InteractionCreateParams.CreateModelInteractionParams, "input" | "tools"> & {
-	input?: InteractionStep[];
+	input?: Interactions.Step[];
 	tools?: Extract<Interactions.Tool, { type: "function" | "tool_search" }>[];
 };
 const completed = (
@@ -170,6 +170,47 @@ describe("Google Interactions request projection", () => {
 		expect((await send(fetch, [initial], { toolChoice: "auto" }, []).result()).stopReason).toBe("stop");
 		expect(bodies[0]).not.toHaveProperty("tools");
 		expect(bodies[0].generation_config).not.toHaveProperty("tool_choice");
+		expect(bodies[0].generation_config).not.toHaveProperty("stream_function_call_arguments");
+	});
+
+	it("enables stream_function_call_arguments on streaming v1beta tool turns and omits it when incompatible", async () => {
+		const { fetch, bodies } = stub(
+			answer("streaming-tools"),
+			answer("tool-choice-none"),
+			Response.json({ id: "bg-1", model: model.id, status: "queued" }),
+			Response.json({ id: "bg-hook", model: model.id, status: "queued" }),
+			answer("warm"),
+			answer("v1-endpoint"),
+		);
+
+		expect((await send(fetch, [initial]).result()).stopReason).toBe("stop");
+		expect((await send(fetch, [initial], { toolChoice: "none" }).result()).stopReason).toBe("stop");
+		expect((await send(fetch, [initial], { background: true }).result()).stopReason).toBe("deferred");
+		expect(
+			(
+				await send(fetch, [initial], {
+					onPayload: (payload) => ({ ...(payload as object), background: true }),
+				}).result()
+			).stopReason,
+		).toBe("deferred");
+		expect((await send(fetch, [initial], { cacheWarm: true }).result()).stopReason).toBe("stop");
+		const v1Model = { ...model, baseUrl: "https://generativelanguage.googleapis.com/v1" };
+		expect(
+			(
+				await stream(v1Model, normalizeContext({ tools: [tool], messages: [initial] }), {
+					apiKey: "offline-key",
+					fetch,
+					maxRetries: 0,
+				}).result()
+			).stopReason,
+		).toBe("stop");
+
+		expect(bodies[0].generation_config?.stream_function_call_arguments).toBe(true);
+		expect(bodies[1].generation_config?.stream_function_call_arguments).toBeUndefined();
+		expect(bodies[2].generation_config?.stream_function_call_arguments).toBeUndefined();
+		expect(bodies[3].generation_config?.stream_function_call_arguments).toBeUndefined();
+		expect(bodies[4].generation_config?.stream_function_call_arguments).toBeUndefined();
+		expect(bodies[5].generation_config?.stream_function_call_arguments).toBeUndefined();
 	});
 
 	it("applies the Neon stop sequence to vendor-prefixed model IDs", async () => {
@@ -1196,7 +1237,7 @@ describe("Google Interactions onPayload chaining and fallback", () => {
 				result: [...step.result, { type: "video", mime_type: "video/mp4", data: "dmlkZW8=" }],
 			};
 		});
-		return changed ? ({ ...req, input: nextInput as InteractionStep[] } as CreateBody) : req;
+		return changed ? ({ ...req, input: nextInput as Interactions.Step[] } as CreateBody) : req;
 	};
 
 	it("chains previous_interaction_id through onPayload delta augmentation and re-attaches on 404/400 full fallback", async () => {
@@ -1367,7 +1408,7 @@ describe("Google Interactions onPayload chaining and fallback", () => {
 					step.type === "function_result" && step.name === "watch_video" && step.result === ""
 						? { ...step, result: [{ type: "video", mime_type: "video/mp4", data: "dmlkZW8=" }] }
 						: step,
-				) as InteractionStep[],
+				) as Interactions.Step[],
 			};
 		};
 

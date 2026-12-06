@@ -86,7 +86,7 @@
 		"@aws-sdk/credential-provider-node": "3.972.98",
 		"@earendil-works/pi-schema": "1.8.0",
 		"@earendil-works/pi-telemetry": "1.8.0",
-		"@google/genai": "3.6.1",
+		"@google/genai": "3.7.0",
 		"@smithy/node-http-handler": "4.14.2",
 		"http-proxy-agent": "9.1.0",
 		"https-proxy-agent": "9.1.0",

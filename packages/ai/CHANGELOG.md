@@ -28,6 +28,7 @@
 
 ### Changed
 
+- Upgraded `@google/genai` from `3.6.1` to `3.7.0`, enabled `generation_config.stream_function_call_arguments: true` on streaming `v1beta`/`v1alpha` `google-interactions` tool turns (omitting it on `v1`, `background`, `cacheWarm`, `toolChoice: "none"`, and toolless turns), and removed the local `SystemInputStep` type shim and MLDev `candidate.finishMessage` wire-tapping workaround now provided natively by the SDK.
 - Reused the shared cancellation-aware sleep helper for retry backoff, preserving aborted results, callback ordering and completed-listener cleanup.
 - Added lossless gzip request-body compression for direct Anthropic Messages, with a runtime guard and explicit encoding opt-out. Restricted existing Codex SSE zstd to its canonical endpoint rather than arbitrary custom URLs. See [support boundaries and measurement](../../docs/compression.md).
 - Reduced repeated work in streaming JSON repair, transcript comparisons, model overlay reads and Codex event queues. See [performance results and reproduction](../../docs/performance.md) for measured workloads and limits.
