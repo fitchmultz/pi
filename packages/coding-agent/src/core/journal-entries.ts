@@ -9,29 +9,35 @@ type StoredCompaction = CompactionEntry & {
 
 /** Encode entries in file order. Only entries already present in this file can be reference sources. */
 export class JournalEntryEncoder {
-	private readonly sources = new Map<string, string>();
+	private readonly sources = new Map<string | undefined, { id: string; message: SystemMessage }[]>();
 
 	/** Seed from the loaded journal before any of its entries can be mutated by a caller. */
 	constructor(entries: readonly FileEntry[] = []) {
-		for (const entry of entries) this.remember(entry);
+		for (const entry of entries) this.remember(entry, true);
 	}
 
-	private remember(entry: FileEntry): void {
+	private remember(entry: FileEntry, clone: boolean): void {
 		const message = getSystemMessage(entry);
 		if (!message) return;
-		const key = systemMessageKey(message);
-		if (!this.sources.has(key)) this.sources.set(key, entry.id);
+		const snapshot = clone ? structuredClone(message) : message;
+		const key = typeof snapshot.content === "string" ? snapshot.content : undefined;
+		const candidates = this.sources.get(key);
+		if (candidates) candidates.push({ id: entry.id, message: snapshot });
+		else this.sources.set(key, [{ id: entry.id, message: snapshot }]);
 	}
 
 	serialize(entry: FileEntry): string {
 		if (entry.type === "compaction") {
 			const { systemMessage, ...rest } = entry;
 			if (systemMessage && Number.isFinite(systemMessage.timestamp)) {
-				const sourceId = this.sources.get(systemMessageKey(systemMessage));
-				if (sourceId !== undefined) {
+				const key = typeof systemMessage.content === "string" ? systemMessage.content : undefined;
+				const source = this.sources
+					.get(key)
+					?.find(({ message }) => sameJournalJson(message, systemMessage, "timestamp"));
+				if (source) {
 					return JSON.stringify({
 						...rest,
-						systemMessageRef: sourceId,
+						systemMessageRef: source.id,
 						systemMessageTimestamp:
 							systemMessage.timestamp === Date.parse(entry.timestamp) ? undefined : systemMessage.timestamp,
 					});
@@ -39,8 +45,8 @@ export class JournalEntryEncoder {
 			}
 		}
 		const serialized = JSON.stringify(withoutRedundantTruncationContent(entry));
-		// Index the representation actually written, never a reference to a live message.
-		if (getSystemMessage(entry)) this.remember(JSON.parse(serialized) as FileEntry);
+		// Retain an immutable snapshot of what was written, never the caller's live message object.
+		if (getSystemMessage(entry)) this.remember(JSON.parse(serialized) as FileEntry, false);
 		return serialized;
 	}
 }
@@ -104,10 +110,6 @@ export function sameJournalEntryJson(actual: FileEntry, expected: FileEntry): bo
 	if (sameJournalJson(actual, expected)) return true;
 	const compacted = withoutRedundantTruncationContent(expected);
 	return compacted !== expected && sameJournalJson(actual, compacted);
-}
-
-function systemMessageKey(message: SystemMessage): string {
-	return JSON.stringify({ ...message, timestamp: undefined });
 }
 
 function getSystemMessage(entry: FileEntry): SystemMessage | undefined {
