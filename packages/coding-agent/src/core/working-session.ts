@@ -812,7 +812,7 @@ function assertWorkingSessionJournal(state: WorkingSession): void {
 					const expected = state.entries[index - 1];
 					const parsed = entriesDecoder.hydrate(entry);
 					if (!expected || !sameJournalEntry(parsed, expected)) failJournal();
-					if (parsed.type !== "session" && expected) {
+					if (parsed.type !== "session") {
 						const preview = deferAttestedJournalImages(expected, parsed);
 						if (preview !== expected) journalPreviews.set(expected, preview);
 					}
