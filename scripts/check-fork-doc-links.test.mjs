@@ -50,7 +50,7 @@ function validateDocLinks(cwd, files) {
 	);
 }
 
-test("HTML anchor integration exposes explicit IDs without shifting duplicate heading slugs", (t) => {
+test("HTML anchor integration exposes explicit IDs without matching data-id or shifting duplicate heading slugs", (t) => {
 	const temp = mkdtempSync(path.join(tmpdir(), "pi-doc-links-"));
 	t.after(() => rmSync(temp, { recursive: true, force: true }));
 	writeFileSync(
@@ -59,8 +59,10 @@ test("HTML anchor integration exposes explicit IDs without shifting duplicate he
 			"# Target",
 			"",
 			'<a id="custom"></a>',
+			'<a name="legacy"></a>',
 			'<a id="example-1"></a>',
-			"<!-- <a id=\"commented\"></a> -->",
+			'<a data-id="ghost" data-name="phantom"></a>',
+			'<!-- <a id="commented"></a> -->',
 			"",
 			"## Example",
 			"",
@@ -70,7 +72,7 @@ test("HTML anchor integration exposes explicit IDs without shifting duplicate he
 	);
 	writeFileSync(
 		path.join(temp, "valid.md"),
-		"See [custom](target.md#custom), [first](target.md#example), and [second](target.md#example-1).\n",
+		"See [custom](target.md#custom), [legacy](target.md#legacy), [first](target.md#example), and [second](target.md#example-1).\n",
 	);
 	assert.doesNotThrow(() => validateDocLinks(temp, ["valid.md"]));
 
@@ -79,6 +81,9 @@ test("HTML anchor integration exposes explicit IDs without shifting duplicate he
 
 	writeFileSync(path.join(temp, "invalid-comment.md"), "See [comment](target.md#commented).\n");
 	assert.throws(() => validateDocLinks(temp, ["invalid-comment.md"]), /missing-heading-in-file/);
+
+	writeFileSync(path.join(temp, "invalid-data-id.md"), "See [ghost](target.md#ghost).\n");
+	assert.throws(() => validateDocLinks(temp, ["invalid-data-id.md"]), /missing-heading-in-file/);
 });
 
 test("fork-owned documentation links and anchors resolve cleanly", () => {

@@ -1,18 +1,29 @@
-function extractHtmlIds(rawHtml) {
-	const withoutComments = rawHtml.replace(/<!--[\s\S]*?-->/g, "");
-	const ids = [];
-	for (const [, tag, attrs] of withoutComments.matchAll(/<([a-zA-Z][\w:-]*)\b([^>]*)>/g)) {
-		for (const match of attrs.matchAll(/\bid\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>"']+))/gi)) {
-			const id = (match[1] ?? match[2] ?? match[3] ?? "").trim().toLowerCase();
-			if (id) ids.push(id);
+import { fromHtml } from "hast-util-from-html";
+
+function collectHastIds(node, ids) {
+	if (!node || typeof node !== "object") return;
+	if (node.type === "element") {
+		const id = node.properties?.id;
+		if (typeof id === "string" && id.trim() !== "") {
+			ids.push(id.trim().toLowerCase());
 		}
-		if (tag.toLowerCase() === "a") {
-			for (const match of attrs.matchAll(/\bname\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>"']+))/gi)) {
-				const name = (match[1] ?? match[2] ?? match[3] ?? "").trim().toLowerCase();
-				if (name) ids.push(name);
+		if (node.tagName === "a") {
+			const name = node.properties?.name;
+			if (typeof name === "string" && name.trim() !== "") {
+				ids.push(name.trim().toLowerCase());
 			}
 		}
 	}
+	if (Array.isArray(node.children)) {
+		for (const child of node.children) {
+			collectHastIds(child, ids);
+		}
+	}
+}
+
+function extractHtmlIds(rawHtml) {
+	const ids = [];
+	collectHastIds(fromHtml(rawHtml, { fragment: true }), ids);
 	return ids;
 }
 
