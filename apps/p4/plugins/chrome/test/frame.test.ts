@@ -4,13 +4,17 @@
 // the install's default app is held from the page's start, whatever the address (the page's holds across navigations:
 // `workspace-switcher.test.ts`, `hold-boundary.test.ts`). The page's view host is bound to the chrome's own pages too:
 // a page-level open pending on `/me` is dropped at Back, and its refusal shows there until the next move; one owner
-// binds it, so another reader of the page, mounted or gone, changes nothing. Skipped without `P4_BROWSER_TESTS=1` and
-// `CHROMIUM_BIN`.
+// binds it, so another reader of the page, mounted or gone, changes nothing. In an app (ERNDL-1209) the bar, the
+// desktop's and the phone's, keeps to the titlebar area: at its top, its height but at least a touch target's, its
+// content inside it and centred in it, marked for dragging; a whole-page view's area starts at the area's top; in a
+// browser the bar is full width at its own height. The main area's scrolling (ERNDL-1186): `frame-scroll*.test.ts`.
+// Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
-import { BROWSER_SKIP, DESKTOP, type OpenedPage, openPage, PHONE } from "@earendil-works/p4/v1/testing";
+import { BROWSER_SKIP, DESKTOP, ids, type OpenedPage, openPage, PHONE, SHOTS } from "@earendil-works/p4/v1/testing";
 import { eventually } from "../../../test/until.ts";
 import {
 	gatedFrames,
@@ -22,11 +26,12 @@ import {
 	sentHolds,
 } from "../../things/test/page-world.ts";
 import { at, chromePage, pathTo } from "./chrome-page.ts";
+import { setTitlebarArea, titlebarAreas, token } from "./titlebar-area.ts";
 
 describe("the frame", { skip: BROWSER_SKIP }, () => {
 	it("shows the bar around the page's view", async () => {
 		await chromePage("anna", async (page, { pi, A, C }) => {
-			await page.open(`/w/${pi}/${A}/${C}?app=test-app.app`);
+			await page.open(`/w/${pi}/${A}/${C}?app=p4-test-app.app`);
 			await page.browser.wait(`document.querySelector("[data-top-bar]") !== null`);
 			await page.browser.wait(`document.querySelector("[data-app] [data-items]") !== null`);
 			assert.equal(await page.browser.evaluate(`document.querySelector("[data-frame]").dataset.frame`), "app");
@@ -46,9 +51,9 @@ describe("the frame", { skip: BROWSER_SKIP }, () => {
 	it("holds the install's default app from the page's start, whatever the address", async () => {
 		await chromePage("anna", async (page, { pi, A }) => {
 			await recordFrames(page);
-			await page.open(`/w/${pi}/${A}?view=test-app.wide`);
+			await page.open(`/w/${pi}/${A}?view=p4-test-app.wide`);
 			await page.browser.wait(`document.querySelector("[data-wide]") !== null`);
-			const holds = (await sentHolds(page)).filter(({ contract }) => contract === "things.default-app");
+			const holds = (await sentHolds(page)).filter(({ contract }) => contract === "p4.things.default-app");
 			assert.equal(holds.length, 1);
 		});
 	});
@@ -57,7 +62,9 @@ describe("the frame", { skip: BROWSER_SKIP }, () => {
 		const page = await openPage(
 			{
 				plugins: [],
-				as: { kind: "person", id: "anna", name: "anna" },
+				// No app registered: the built-in global apps, Super Admin and Home, left out.
+				leaveOut: ["admin", "home"],
+				as: { kind: "person", person: ids.person("anna"), name: "anna" },
 				viewport: DESKTOP,
 			},
 			context,
@@ -93,7 +100,7 @@ describe("the frame", { skip: BROWSER_SKIP }, () => {
 							bar: bar === null ? null : getComputedStyle(bar).paddingInlineStart,
 						};
 					})()`;
-					await page.open(`/w/${pi}/${A}?view=test-app.wide`);
+					await page.open(`/w/${pi}/${A}?view=p4-test-app.wide`);
 					await page.browser.wait(`document.querySelector("[data-wide]") !== null`);
 					const main = await page.browser.evaluate<{ inline: string; end: string; block: string; bar: string }>(
 						padding,
@@ -102,10 +109,88 @@ describe("the frame", { skip: BROWSER_SKIP }, () => {
 					assert.equal(main.end, main.bar, JSON.stringify(main));
 					assert.notEqual(main.inline, "0px", JSON.stringify(main));
 					assert.notEqual(main.block, "0px", JSON.stringify(main));
-					await page.open(`/w/${pi}/${A}?view=test-app.whole`);
+					await page.open(`/w/${pi}/${A}?view=p4-test-app.whole`);
 					await page.browser.wait(`document.querySelector("[data-whole]") !== null`);
 					const whole = await page.browser.evaluate<{ inline: string; block: string }>(padding);
 					assert.deepEqual([whole.inline, whole.block], ["0px", "0px"]);
+				},
+				{ viewport },
+			);
+		});
+	}
+});
+
+describe("the frame in an app's window (ERNDL-1209)", { skip: BROWSER_SKIP }, () => {
+	for (const [size, viewport] of [
+		["desktop", DESKTOP],
+		["phone", PHONE],
+	] as const) {
+		it(`keeps its bar in the titlebar area, and in a browser full width at its own height (${size})`, async () => {
+			await chromePage(
+				"anna",
+				async (page, { pi, A }) => {
+					const { browser } = page;
+					const width = viewport.width;
+					await page.open(`/w/${pi}/${A}?view=p4-test-app.wide`);
+					await browser.wait(`document.querySelector("[data-top-bar] [data-account-menu]") !== null`);
+					const middle = async (selector: string) => {
+						const box = await browser.box(selector);
+						return box.y + box.height / 2;
+					};
+					const end = async (selector: string) => {
+						const box = await browser.box(selector);
+						return box.x + box.width;
+					};
+					// A touch target's height: 44 px, the phone bar's 48 px buttons (Elanor's x-large size) keep it at 48.
+					const least = viewport.phone ? await token(browser, "--semantic-dimension-size-x-large") : 44;
+					const padding = await token(browser, "--semantic-dimension-space-padding-x-large");
+					// A browser: no area. The top navigation's own height, full width, the bar's own padding at both edges.
+					const own = await browser.box("[data-top-bar]");
+					assert.deepEqual(
+						[own.y, own.width, own.height],
+						[0, width, await token(browser, "--semantic-dimension-size-top-navigation")],
+					);
+					assert.equal((await browser.box("[data-wordmark]")).x, padding);
+					assert.equal(await end("[data-top-bar] [data-account-menu]"), width - padding);
+					assert.equal(
+						await browser.evaluate(
+							`getComputedStyle(document.querySelector("[data-top-bar]"))
+								.getPropertyValue("--app-region").trim()`,
+						),
+						"drag",
+						"the window drags from the bar's empty parts",
+					);
+					for (const area of titlebarAreas(width)) {
+						const where = `area ${JSON.stringify(area)}`;
+						await setTitlebarArea(browser, area);
+						// At the area's top, the area's height but at least the least height; the main area below it.
+						const bar = await browser.box("[data-top-bar]");
+						assert.deepEqual([bar.y, bar.height], [area.y, Math.max(area.height, least)], where);
+						assert.equal((await browser.box("[data-frame] > main")).y, bar.y + bar.height, where);
+						// The content inside the area: the bar's own padding only where the area reaches the window's edge.
+						assert.equal((await browser.box("[data-wordmark]")).x, Math.max(padding, area.x), where);
+						assert.equal(
+							await end("[data-top-bar] [data-account-menu]"),
+							Math.min(width - padding, area.x + area.width),
+							where,
+						);
+						// The content in the bar's middle, which is the area's row where the area is high enough.
+						for (const selector of ["[data-wordmark]", "[data-top-bar] [data-account-menu]"]) {
+							const off = Math.abs((await middle(selector)) - (bar.y + bar.height / 2));
+							assert.ok(off <= 2, `${where}: ${selector}`);
+						}
+					}
+					await setTitlebarArea(browser, titlebarAreas(width)[0]);
+					await browser.screenshot(join(SHOTS, `40-titlebar-area-${size}.png`));
+					await setTitlebarArea(browser, undefined);
+					assert.deepEqual(await browser.box("[data-top-bar]"), own);
+					// A whole-page view's area starts at the area's top.
+					await page.open(`/w/${pi}/${A}?view=p4-test-app.whole`);
+					await browser.wait(`document.querySelector("[data-whole]") !== null`);
+					for (const area of titlebarAreas(width)) {
+						await setTitlebarArea(browser, area);
+						assert.equal((await browser.box('[data-frame][data-area="page"] > main')).y, area.y);
+					}
 				},
 				{ viewport },
 			);
@@ -133,7 +218,7 @@ describe("the page's view host on the chrome's own pages", { skip: BROWSER_SKIP 
 				await page.browser.click("[data-account-menu]");
 				await page.browser.click("[data-account-me]");
 				await page.browser.wait(ME);
-				await gateFrames(page, "things.locate");
+				await gateFrames(page, "p4.things.locate");
 				await open(page, N);
 				await gatedFrames(page);
 				const [pending] = await heldFrames(page);
@@ -196,12 +281,12 @@ describe("the page's view host and the page's readers", { skip: BROWSER_SKIP }, 
 		await chromePage(
 			"anna",
 			async (page, { pi, A, C, secret }) => {
-				await page.open(pathTo([pi, A, C], "?app=test-app.app"));
+				await page.open(pathTo([pi, A, C], "?app=p4-test-app.app"));
 				await page.browser.wait(`document.documentElement.dataset.pageReader === "app"`);
 				await opening(page, secret);
 				await page.browser.wait(NOT_AVAILABLE);
 				await page.browser.wait(`document.documentElement.dataset.pageReader === "denied"`);
-				await page.open(pathTo([pi, A, C], "?app=test-app.app"));
+				await page.open(pathTo([pi, A, C], "?app=p4-test-app.app"));
 				await page.browser.wait(`document.documentElement.dataset.pageReader === "app"`);
 				await page.browser.evaluate(`window.dispatchEvent(new Event("page-reader.hide"))`);
 				await page.browser.wait(`document.documentElement.dataset.pageReader === undefined`);

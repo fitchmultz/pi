@@ -68,6 +68,7 @@ import {
 	type TranscriptContext,
 	withoutInitialSystemMessage,
 } from "../utils/transcript.ts";
+import { isTransportFetch } from "../utils/transport-fetch.ts";
 import {
 	adjustMaxTokensForThinking,
 	buildBaseOptions,
@@ -281,6 +282,10 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 		let responseRequestId: string | undefined;
 
 		try {
+			// The AWS SDK sends through its own request handler and has no fetch hook.
+			if (options.fetch && options.fetch !== globalThis.fetch && !isTransportFetch(options.fetch)) {
+				throw new Error("Custom fetch is not supported by the Amazon Bedrock adapter");
+			}
 			const client = new BedrockRuntimeClient(config);
 			let observedRawResponse = false;
 			if (options.onResponse) {
@@ -311,7 +316,8 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 					system: buildSystemPrompt(initialSystemPrompt, model, cacheRetention, options.env),
 					inferenceConfig: {
 						...(inferenceMaxTokens !== undefined && { maxTokens: inferenceMaxTokens }),
-						...(options.temperature !== undefined && { temperature: options.temperature }),
+						...(options.temperature !== undefined &&
+							model.compat?.supportsTemperature !== false && { temperature: options.temperature }),
 					},
 					toolConfig: tools.toolConfig,
 					additionalModelRequestFields: buildAdditionalModelRequestFields(model, options, inferenceMaxTokens),

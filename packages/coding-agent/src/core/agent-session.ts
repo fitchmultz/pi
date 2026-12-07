@@ -67,6 +67,7 @@ import {
 	resetApiProviders,
 	streamSimple,
 } from "@earendil-works/pi-ai/compat";
+import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { setTimeout as sleep } from "timers/promises";
 import type { ToolSearchToolDetails } from "../extensions/tool-search/tool.ts";
 import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
@@ -673,6 +674,7 @@ export class AgentSession {
 	private _disposed = false;
 	/** Registered tools whose caller policy excludes model declarations. */
 	private _modelExcludedDeclarations: readonly string[] = [];
+	private _nonDeclarableMcpTools = new Set<string>();
 	/** Declarations to remove from requests, including those hidden by `prepareLoadout`. */
 	private _hiddenDeclarations: ReadonlySet<string> = new Set();
 	private _toolDefinitions: Map<string, ToolDefinitionEntry> = new Map();
@@ -2450,13 +2452,14 @@ export class AgentSession {
 	}
 
 	/**
-	 * Get all configured tools with name, description, parameter schema, prompt guidelines, and source metadata.
+	 * Get all configured tools with name, description, parameter and output schemas, prompt guidelines, and source metadata.
 	 */
 	getAllTools(): ToolInfo[] {
 		return Array.from(this._toolDefinitions.values()).map(({ definition, sourceInfo }) => ({
 			name: definition.name,
 			description: definition.description,
 			parameters: definition.parameters,
+			outputSchema: definition.outputSchema,
 			promptGuidelines: definition.promptGuidelines,
 			exposure: this._getToolExposure(definition.name),
 			...(definition.callers ? { callers: [...definition.callers] } : {}),
@@ -2549,15 +2552,21 @@ export class AgentSession {
 
 	/**
 	 * The exposure in effect: the `toolExposure` setting's, else the one the tool registered with.
-	 * A tool registered `hidden` stays hidden, since that is how an extension withdraws a tool.
+	 * A tool registered `hidden` stays hidden. Settings cannot move a non-declarable MCP schema
+	 * into a model exposure; scripts must still be able to call it.
 	 */
 	private _getToolExposure(name: string): ToolExposure {
 		const registered = this._toolDefinitions.get(name)?.definition.exposure ?? "direct";
-		return registered === "hidden" ? registered : (this.settingsManager.getToolExposure(name) ?? registered);
+		if (registered === "hidden") return registered;
+		const exposure = this.settingsManager.getToolExposure(name) ?? registered;
+		return this._nonDeclarableMcpTools.has(name) && exposure === "direct" ? "codemode" : exposure;
 	}
 
 	private _supportsModelCaller(name: string): boolean {
-		return allowsModelCaller(this._toolDefinitions.get(name)?.definition.callers);
+		return (
+			!this._nonDeclarableMcpTools.has(name) &&
+			allowsModelCaller(this._toolDefinitions.get(name)?.definition.callers)
+		);
 	}
 
 	/** Tools callable through `ctx.executeTool()`, subject to caller and exposure policy. */
@@ -2759,6 +2768,7 @@ export class AgentSession {
 		options.selectedTools = this._applyToolLoadout(options.selectedTools).map((tool) => tool.name);
 		// The tool list and rules must match the declarations the request carries.
 		options.hiddenTools = [...this._hiddenDeclarations];
+		this._baseSystemPromptOptions.hiddenTools = [...this._hiddenDeclarations];
 		const sections = diffSystemPromptSections(
 			getCurrentSystemMessage(messages)?.sections ?? {},
 			buildSystemPromptSections(options),
@@ -5160,6 +5170,13 @@ export class AgentSession {
 			});
 		}
 		this._toolDefinitions = definitionRegistry;
+		this._nonDeclarableMcpTools = new Set(
+			[...definitionRegistry.values()].flatMap(({ definition }) =>
+				isMcpToolName(definition.name) && !isMcpInputSchemaDeclarable(definition.parameters)
+					? [definition.name]
+					: [],
+			),
+		);
 		this._modelExcludedDeclarations = [...definitionRegistry.keys()].filter(
 			(name) => !this._supportsModelCaller(name),
 		);

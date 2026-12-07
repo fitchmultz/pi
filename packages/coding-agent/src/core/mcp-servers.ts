@@ -63,12 +63,11 @@ export function isMcpToolName(name: string): boolean {
 export const MCP_EXPOSURES = ["codemode", "deferred", "direct", "hidden"] as const;
 
 /**
- * - `codemode`: tools are callable from codemode scripts but neither declared to the model nor
- *   listed in the codemode description, which lists only the server's namespace. Scripts find them
- *   with `searchTools()`. `codemode-deferred` is accepted as an alias.
- * - `deferred`: not declared upfront; `tool_search` loads good matches for direct calls, or returns
- *   inline `codemode` declarations without mutating active tools when `codemode` is active on a
- *   model without cache-preserving mid-conversation tool additions. Does not need codemode.
+ * - `codemode`: tools are callable from codemode scripts but not declared to the model; the
+ *   `codemode` section lists the server's namespace. Scripts find the tools with `api()`.
+ *   `codemode-deferred` is accepted as an alias.
+ * - `deferred`: not declared upfront; `tool_search` loads good matches for direct calls, or
+ *   returns inline declarations if codemode is active on a model without cache-preserving tool additions.
  * - `direct`: tools are declared to the model like any other tool (and callable from codemode).
  * - `hidden`: tools are registered but unreachable.
  */

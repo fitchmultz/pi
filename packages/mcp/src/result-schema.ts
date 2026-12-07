@@ -11,6 +11,8 @@ const DEFAULT_ROOT_BASE = "https://json-schema.invalid/root.json";
  * read most. Rendered into every MCP tool's declaration.
  */
 const CONTENT_BLOCK_SCHEMA = {
+	// Code mode's `api()` declares a titled type once per answer instead of repeating it in every signature.
+	title: "McpContent",
 	type: "object",
 	properties: {
 		type: { enum: ["text", "image", "audio", "resource_link", "resource"] },

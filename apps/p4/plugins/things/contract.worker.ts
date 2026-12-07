@@ -1,14 +1,25 @@
 // The things plugin's contract for worker facets (target §6): what a session's agent gets from the things it holds. A
 // kind's harness part (`thingHarness`, `thing-harness.ts`) is called with every held thing of its kind (`HeldThing`)
 // and the session (`HarnessSession`), and answers what it gives the agent (`HarnessPart`): its code-mode namespace,
-// tools (`HarnessTool`, made with `defineTool`), prompt sections, tasks, a one-time effect, how it follows live state, an
-// execution environment, model providers, and when it is complete. Types and `defineTool` only beside the re-exports:
-// the holding (ERNDL-1250) publishes the held things to the harness, which builds the session and calls the parts
-// (ERNDL-1265) and installs their tools (code mode: ERNDL-1252); the session's `makes` and `make` (`AgentMake` over
-// `makeAsAgent`, `held-make.ts`) come with the holding, `request` with step 5.
+// tools (`HarnessTool`, made with `defineTool`), prompt sections, Durable hooks, tasks, a one-time effect, how it
+// follows live state, an execution environment, model providers, and when it is complete. Types and `defineTool` only
+// beside the re-exports: the holding (ERNDL-1250) publishes the held things to the harness, which builds the session
+// and calls the parts (ERNDL-1265) and installs their tools (code mode: ERNDL-1252); the session's `makes` and `make`
+// (`AgentMake` over `makeAsAgent`, `held-make.ts`) come with the holding, `request` with step 5.
 // `/v1/worker` re-exports it.
 
-import type { Context, Contract, JsonValue, ParamsOf, Reference } from "@earendil-works/p4/v1";
+import type {
+	Context,
+	Contract,
+	FolderPath,
+	JsonValue,
+	KindName,
+	ParamsOf,
+	Reference,
+	SessionId,
+	ThingId,
+	WorkspaceId,
+} from "@earendil-works/p4/v1";
 import type {
 	Agent,
 	ConversationId,
@@ -21,12 +32,13 @@ import type { Harness, Submission, SubmissionId, ToolRegistration } from "@earen
 import type { MakeFields } from "./held-make.ts";
 import type { ThingInterface } from "./interface.ts";
 import type { InterfaceRef } from "./interface-ref.ts";
-import type { AnyKind, ThingKind } from "./kind.ts";
+import type { AnyKind, IdOf, IdOfEither, ThingKind } from "./kind.ts";
 
 export { makeAsAgent } from "./held-make.ts";
 export {
 	type InterfaceHarness,
 	InterfaceHarnessParts,
+	interfaceSlot,
 	type KindPart,
 	type ThingHarness,
 	ThingHarnessParts,
@@ -40,11 +52,11 @@ export {
  * granted when the list was published.
  */
 export type HeldThing<K extends AnyKind = AnyKind> = {
-	readonly thing: string;
-	readonly workspace: string;
+	readonly thing: IdOfEither<K>;
+	readonly workspace: WorkspaceId;
 	readonly depth: number;
-	readonly kind: string;
-	readonly implements: string;
+	readonly kind: KindName;
+	readonly implements: KindName;
 	readonly ref: Reference<K["contract"]>;
 	/**
 	 * The grant as the published list has it: what decides which tools to offer reads this, never `ref.granted` (the
@@ -57,12 +69,13 @@ export type HeldThing<K extends AnyKind = AnyKind> = {
  * One thing the agent holds as interface `I` (an interface-wide part's, `thingHarness(self, I, part)`): as `HeldThing`,
  * its reference typed by the interface.
  */
-export type InterfaceHeld<I extends ThingInterface = ThingInterface> = Omit<HeldThing, "ref"> & {
+export type InterfaceHeld<I extends ThingInterface = ThingInterface> = Omit<HeldThing, "thing" | "ref"> & {
+	readonly thing: IdOf<I>;
 	readonly ref: InterfaceRef<I>;
 };
 
 /** What an agent's make answers (`makeAsAgent`, `AgentMake`): the new thing's id and its held thing. */
-export type AgentMade<K extends AnyKind> = { readonly thing: string; readonly held: HeldThing<K> };
+export type AgentMade<K extends AnyKind> = { readonly thing: IdOfEither<K>; readonly held: HeldThing<K> };
 
 /**
  * An agent's make, its input typed by the kind: the type of `HarnessSession.make`, which the holding (ERNDL-1250) adds
@@ -75,7 +88,7 @@ export type AgentMake = <C extends Contract, I, F>(
 ) => Promise<AgentMade<ThingKind<C, I, F>>>;
 
 /** Where a conversation works: a machine (its thing's id) and a folder on it. */
-export type HarnessLocation = { readonly machine: string; readonly folder: string };
+export type HarnessLocation = { readonly machine: ThingId; readonly folder: FolderPath };
 
 /**
  * What a kind's part has of the session, built once per session outside any tool call (a tool's `ToolExecutionApi` is
@@ -87,8 +100,8 @@ export type HarnessLocation = { readonly machine: string; readonly folder: strin
  * works.
  */
 export type HarnessSession = {
-	readonly session: string;
-	readonly workspace: string;
+	readonly session: SessionId;
+	readonly workspace: WorkspaceId;
 	things<K extends AnyKind>(Kind: K): readonly HeldThing<K>[];
 	hold<C extends Contract>(Type: C, params: ParamsOf<C>, context: Context): Reference<C>;
 	location(conversation: ConversationId, context: Context): Promise<HarnessLocation | undefined>;
@@ -136,6 +149,11 @@ export type HarnessPart = {
 	readonly tools?: readonly HarnessTool[];
 	/** Prompt sections, rendered at each request. */
 	readonly prompt?: PromptSection | readonly PromptSection[];
+	/**
+	 * Durable hooks (`hook(ToolTask, { beforeTool })`, ...), in the kind's extension only while a thing of the kind is
+	 * held: a part called with none installs none (target §12).
+	 */
+	readonly hooks?: Extension["hooks"];
 	/** Durable task definitions, always installed (stored work survives a withhold). */
 	readonly tasks?: Extension["tasks"];
 	/** Runs once after install, before work resumes and before the part's new tasks are installed. */

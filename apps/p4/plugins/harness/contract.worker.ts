@@ -5,7 +5,7 @@
 // an optional dependency is a registry its dependent owns). `SessionHarness`: the open harness, for the transcript and
 // the reporter. `/v1/worker` re-exports it.
 
-import { type Context, defineRegistry, type NativeWatchable, type TableItem } from "@earendil-works/p4/v1";
+import type { Context, EpochMs, NativeWatchable, TableItem, WorkspaceId } from "@earendil-works/p4/v1";
 import type { HeldThing } from "@earendil-works/p4/v1/worker";
 import type {
 	CompactionSettings,
@@ -14,7 +14,8 @@ import type {
 	Harness,
 	SubmissionId,
 } from "@earendil-works/pi-durable";
-import type { ConversationKey, Location, ModelChoice } from "./contract.ts";
+import type { ConversationKey, InputAuthor, Location, ModelChoice } from "./contract.ts";
+import { harnessPlugin } from "./plugin.ts";
 
 /**
  * Extensions installed in every conversation of the session, before work resumes: one contribution per facet, an array.
@@ -24,8 +25,8 @@ import type { ConversationKey, Location, ModelChoice } from "./contract.ts";
  * a tool made without `defineTool` is outside its type check, and one behind code mode without an output schema
  * resolves in a script as its text (Durable's rule for any schema-less tool).
  */
-export const HarnessPlugins = defineRegistry<readonly Extension[], ReadonlyMap<string, TableItem<Extension>>>(
-	"harness.plugins",
+export const HarnessPlugins = harnessPlugin.registry<readonly Extension[], ReadonlyMap<string, TableItem<Extension>>>(
+	"plugins",
 	{ version: 1 },
 );
 
@@ -37,14 +38,14 @@ export type RunSettings = Omit<DurableSettings, "extensions">;
  * by plugin name that sets it; another that sets it too is reported and that field of it left out. An object field
  * (`stream`, `retry`, `compaction`) is one field, not merged across plugins. No contribution: Durable's defaults.
  */
-export const HarnessSettings = defineRegistry<RunSettings, RunSettings>("harness.settings", { version: 1 });
+export const HarnessSettings = harnessPlugin.registry<RunSettings, RunSettings>("settings", { version: 1 });
 
-/** One value of the holding: the workspace its things are held in, and the held things by kind name. */
+/** One value of the holding: the workspace its things are held in, and the held things by slot. */
 export type Holding = {
-	readonly workspace: string;
+	readonly workspace: WorkspaceId;
 	/**
-	 * By kind name, each kind's things nearest last (by depth, then id); a kind whose list didn't change keeps its
-	 * array.
+	 * By slot (a kind's name for its part, `interfaceSlot` for an interface-wide part), each slot's things nearest last
+	 * (by depth, then id); a slot whose list didn't change keeps its array.
 	 */
 	readonly things: ReadonlyMap<string, readonly HeldThing[]>;
 };
@@ -53,7 +54,7 @@ export type Holding = {
  * What the session's agent holds: `undefined` while the holding is not ready yet; `null` when no plugin contributes one
  * (no holding on this worker: the agent holds nothing, no part is called and nothing a part gave stays).
  */
-export const HeldThings = defineRegistry<Holding | undefined, Holding | undefined | null>("harness.held", {
+export const HeldThings = harnessPlugin.registry<Holding | undefined, Holding | undefined | null>("held", {
 	version: 1,
 });
 
@@ -65,9 +66,13 @@ export const HeldThings = defineRegistry<Holding | undefined, Holding | undefine
  * none of its own, a fork or subagent keeping the one it inherited); `location: null`: it works nowhere; `archived`:
  * an archived subagent, which the subagents plugin stops; the harness ignores it. A conversation with its own entry
  * follows it: change its model or compaction through the row, as the harness overwrites a change made in Durable
- * directly when it walks the entry next. An unchanged entry keeps its objects.
+ * directly when it walks the entry next. An unchanged entry keeps its objects. `ended`: the session's work ended (it
+ * was archived or removed: the server no longer lets its worker in), so the harness freezes it: it closes Durable
+ * (stopped tasks written back as pending, queued inputs kept) and stops the worker; a worker started after a restore
+ * resumes where it was.
  */
 export type SessionSettings = {
+	readonly ended: boolean;
 	readonly model: ModelChoice | null;
 	readonly location: Location | null;
 	readonly conversations: ReadonlyMap<
@@ -85,41 +90,38 @@ export type SessionSettings = {
  * The session's settings: `undefined` while the sessions plugin has none yet; `null` when nothing contributes them (no
  * session on this worker: no model is chosen, no conversation works anywhere).
  */
-export const SessionSettings = defineRegistry<SessionSettings | undefined, SessionSettings | undefined | null>(
-	"harness.session-settings",
+export const SessionSettings = harnessPlugin.registry<SessionSettings | undefined, SessionSettings | undefined | null>(
+	"session-settings",
 	{ version: 1 },
 );
 
-/**
- * One publication of the earliest sleep's deadline: each change of `at` (a clear included) is a new object, and an
- * acknowledgement names that object, never an equal value published before or after it, nor another harness's (a
- * reload's).
- */
-export type Deadline = { readonly at: number | undefined };
+/** The earliest sleep's deadline (`undefined`: no sleep armed), published anew at each change of `wakeAt`. */
+export type Deadline = { readonly wakeAt: EpochMs | undefined };
 
 /** The session's open harness, for the transcript and the reporter. */
 export type OpenHarness = {
 	/** Durable's harness, for following conversations and the task graph. */
 	readonly durable: Harness;
-	/** The earliest sleep's deadline (Durable's `wake().at`), live: the reporter sends each publication's `at`. */
-	readonly deadline: NativeWatchable<Deadline>;
 	/**
-	 * The server applied the report carrying publication `deadline` (the object the reporter read from this harness's
-	 * `deadline`): counted only while it is this harness's current publication, so the worker may stop when idle. A
-	 * reply for an older publication, or for another harness's, counts for nothing; any later publication with a deadline
-	 * keeps the worker busy until that one is acknowledged, so an idle stop never strands a sleep.
+	 * Whether this harness began closing its Durable (the session's work ended: archived or removed), for good: a read of
+	 * its Durable refused from then on is the close's expected outcome, no failure.
 	 */
-	acknowledged(deadline: Deadline): void;
+	readonly closing: boolean;
+	/** The earliest sleep's deadline (Durable's `wake().at`), live: the reporter sends each change. */
+	readonly deadline: NativeWatchable<Deadline>;
+	/** Where conversation `conversation` works now: its own location, else its owner's, else the session's. */
+	location(conversation: ConversationKey, context: Context): Promise<Location | undefined>;
 	/**
 	 * The one way to start work: waits until what the agent holds is applied, its parts are ready and their effects ran
-	 * (each at most the harness's ready bound), then submits `text` to `conversation` (the main one when `undefined`).
+	 * (each at most the harness's ready bound), then submits `text` by `author` to `conversation` (the main one when
+	 * `undefined`), placed as an input entry with the sender block first (`inputDraft`).
 	 */
 	submit(
 		conversation: ConversationKey | undefined,
-		input: { readonly text: string; readonly requestId: string },
+		input: { readonly text: string; readonly requestId: string; readonly author: InputAuthor },
 		context: Context,
 	): Promise<SubmissionId>;
 };
 
 /** The open harness (see `OpenHarness`); `undefined` until it is open. */
-export const SessionHarness = defineRegistry<OpenHarness, OpenHarness | undefined>("harness.session", { version: 1 });
+export const SessionHarness = harnessPlugin.registry<OpenHarness, OpenHarness | undefined>("session", { version: 1 });

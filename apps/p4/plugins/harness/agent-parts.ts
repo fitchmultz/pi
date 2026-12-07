@@ -3,10 +3,12 @@
 // (`HeldThings`), the kinds' parts on this worker (`ThingHarnessParts`), the interface-wide parts
 // (`InterfaceHarnessParts`) and the always-installed extensions (`HarnessPlugins`). At open the harness's own
 // extensions and the always-installed ones are installed (code mode, the `HarnessPlugins` ones, image fitting); each
-// kind's part is called with every held thing of its kind (also none), each plugin's interface-wide part with every
-// held thing implementing its interface whatever its kind (also none), and each part's extension is installed under
-// its kind's name (an interface part's under `<interface>@<plugin>`) (`installs.ts`: one owner per name, departures before arrivals,
-// never reordered), its tools behind code mode unless direct (`installed-tool.ts`). A part is another plugin's code:
+// kind's part is called with every held thing of its kind (also none), each plugin's interface-wide part with the
+// things the holding lists at its slot (`<interface>@<plugin>`: those implementing its interface, whatever their kind,
+// at the binding selected for the part; also none), and each part's extension is installed under its kind's name or
+// its slot (`installs.ts`: one owner per name, departures before arrivals, never reordered but image fitting kept
+// last), its tools behind code mode unless direct (`installed-tool.ts`), its hooks only while one of its things is
+// held. A part is another plugin's code:
 // every call into it is guarded per kind. An effect runs once per kind and part function, after the extension that
 // holds the part's new tasks back is installed; once it ran, those tasks are installed. Providers of the installed
 // kinds compose into a new `Models` when they change.
@@ -23,6 +25,7 @@ import {
 	type HeldThing,
 	type Holding,
 	type InterfaceHarness,
+	interfaceSlot,
 	type KindPart,
 	type Models,
 	type PromptSection,
@@ -31,7 +34,7 @@ import {
 	type ThingHarness,
 } from "@earendil-works/p4/v1/worker";
 import { installedTool } from "./installed-tool.ts";
-import { Installs } from "./installs.ts";
+import { Installs, type Own } from "./installs.ts";
 import { Completion } from "./waits.ts";
 
 /** The kinds' parts by kind name (the composed `ThingHarnessParts`). */
@@ -42,9 +45,6 @@ export type InterfaceParts = ReadonlyMap<string, readonly TableItem<InterfaceHar
 
 /** The always-installed extensions by name (the composed `HarnessPlugins`). */
 export type Plugins = ReadonlyMap<string, TableItem<Extension>>;
-
-/** The harness's own extensions: `before` the always-installed ones (code mode), `after` them (image fitting). */
-export type Own = { readonly before: readonly Extension[]; readonly after: readonly Extension[] };
 
 /** What one kind gives now, and what it was given from (its held things and its part). */
 type Given = {
@@ -145,7 +145,7 @@ export class AgentParts {
 		this.#effects = effects;
 		this.#composed = composed;
 		this.#context = context;
-		this.#installs = new Installs(registry, [...own.before, ...own.after], (source, name, why, error) =>
+		this.#installs = new Installs(registry, own, (source, name, why, error) =>
 			this.#report(source === "kind" ? name : `${source} ${name}`, why, error),
 		);
 		this.#installs.change("own", new Map(own.before.map((extension) => [extension.name, extension])));
@@ -284,7 +284,7 @@ export class AgentParts {
 		this.#stale = new Map();
 		const before = this.#given;
 		const next = new Map<string, Given>();
-		const wanted = inputs === undefined ? new Map<string, Wanted>() : wantedOf(inputs, before);
+		const wanted = inputs === undefined ? new Map<string, Wanted>() : wantedOf(inputs);
 		for (const kind of [...before.keys(), ...wanted.keys()]) {
 			const entry = wanted.get(kind);
 			if (entry === undefined || next.has(kind)) continue;
@@ -345,11 +345,16 @@ export class AgentParts {
 		const waits = result.effect !== undefined && (effect?.part !== part || !effect.ran);
 		const installed = new Set(this.#installs.installed("kind", kind)?.tasks?.map((task) => task.definition.name));
 		const tasks = waits ? result.tasks?.filter((task) => installed.has(task.definition.name)) : result.tasks;
+		// A kind's hooks apply only while one of its things is held (target §12): called with none, it installs none.
+		const hooks = things.length > 0 ? result.hooks : undefined;
 		given.extension =
-			old?.extension !== undefined && sameResult(old.result, result) && sameList(old.extension.tasks, tasks)
+			old?.extension !== undefined &&
+			sameResult(old.result, result) &&
+			sameList(old.extension.tasks, tasks) &&
+			sameList(old.extension.hooks, hooks)
 				? old.extension
-				: extensionOf(kind, result, tasks);
-		if (tasks !== result.tasks) given.full = extensionOf(kind, result, result.tasks);
+				: extensionOf(kind, result, tasks, hooks);
+		if (tasks !== result.tasks) given.full = extensionOf(kind, result, result.tasks, hooks);
 		if (waits && effect?.part !== part) this.#starting.add(given);
 		return given;
 	}
@@ -502,49 +507,43 @@ export class AgentParts {
 
 /**
  * What each part is to be given, by the name its extension is installed under: each kind's part its kind's held things;
- * each plugin's interface-wide part (`<interface>@<plugin>`) the held things implementing its interface, of every kind,
- * the farthest first, then by thing id (the holding's order within a kind), the array it was given last while the same
- * things are (so an unchanged set gives nothing again). Each thing is held at its kind's current binding, the one the
- * holding holds; a part built against an older copy of the interface gets the binding selected for it with
- * ERNDL-1250's holding.
+ * each plugin's interface-wide part the things the holding lists at its slot (`interfaceSlot`, `<interface>@<plugin>`):
+ * the things implementing its interface, of every kind, nearest last, each held at the binding the holding selected for
+ * that part's interface version (a part built against an older copy of the interface gets its own). The holding keeps
+ * a slot's array while its things stay the same, so an unchanged list gives nothing again.
  */
-function wantedOf({ holding, parts, interfaces }: Inputs, before: ReadonlyMap<string, Given>): Map<string, Wanted> {
+function wantedOf({ holding, parts, interfaces }: Inputs): Map<string, Wanted> {
 	const wanted = new Map<string, Wanted>();
 	for (const [kind, { value }] of parts)
 		if (value.part !== undefined) wanted.set(kind, { part: value.part, things: holding.things.get(kind) ?? NOTHING });
 	for (const [name, entries] of interfaces) {
-		const things = implementing(holding, name);
 		for (const { value, plugin } of entries) {
-			const key = `${name}@${plugin}`;
-			const old = before.get(key)?.things;
-			// An interface part is given its things as interface references: the same objects (one binding per thing here).
+			const slot = interfaceSlot(name, plugin);
+			// The holding lists at an interface part's slot only things held at a binding of that interface's version.
 			const part = value.part as unknown as KindPart;
-			wanted.set(key, { part, things: old !== undefined && sameList(old, things) ? old : things });
+			wanted.set(slot, { part, things: holding.things.get(slot) ?? NOTHING });
 		}
 	}
 	return wanted;
 }
 
-/** The held things implementing interface `name`, of every kind: the farthest first, then by thing id. */
-function implementing(holding: Holding, name: string): readonly HeldThing[] {
-	const found: HeldThing[] = [];
-	for (const things of holding.things.values())
-		for (const held of things) if (held.implements === name) found.push(held);
-	if (found.length === 0) return NOTHING;
-	return found.sort((a, b) => b.depth - a.depth || (a.thing < b.thing ? -1 : a.thing > b.thing ? 1 : 0));
-}
-
 /**
- * `kind`'s extension from its part's `result`, with `tasks`: named after the kind, also when it gives nothing; its
- * tools as the harness installs them (`installedTool`: behind code mode unless `direct`).
+ * `kind`'s extension from its part's `result`, with `tasks` and `hooks`: named after the kind, also when it gives
+ * nothing; its tools as the harness installs them (`installedTool`: behind code mode unless `direct`).
  */
-export function extensionOf(kind: string, result: HarnessPart, tasks: HarnessPart["tasks"]): Extension {
+export function extensionOf(
+	kind: string,
+	result: HarnessPart,
+	tasks: HarnessPart["tasks"],
+	hooks: HarnessPart["hooks"],
+): Extension {
 	const sections = sectionsOf(result.prompt);
 	return {
 		name: kind,
 		...(result.namespace === undefined ? {} : { namespace: result.namespace }),
 		...(result.tools === undefined ? {} : { tools: result.tools.map(installedTool) }),
 		...(sections === undefined ? {} : { sections }),
+		...(hooks === undefined ? {} : { hooks }),
 		...(tasks === undefined ? {} : { tasks }),
 	};
 }

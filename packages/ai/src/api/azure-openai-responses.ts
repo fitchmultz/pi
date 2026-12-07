@@ -26,6 +26,7 @@ import {
 	resolveOpenAIConfigurationUpdateEffort,
 	resolveOpenAIResponsesContext,
 } from "./openai-responses-shared.ts";
+import { sendsTemperature } from "./openai-temperature.ts";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
 
 // OpenAI Responses rejects max_output_tokens below 16: https://github.com/earendil-works/pi/issues/6265
@@ -251,10 +252,6 @@ function buildParams(
 		params.max_output_tokens = Math.max(options.maxTokens, OPENAI_RESPONSES_MIN_OUTPUT_TOKENS);
 	}
 
-	if (options?.temperature !== undefined && (model.compat?.supportsTemperature ?? true)) {
-		params.temperature = options?.temperature;
-	}
-
 	if (requestTools.length > 0) params.tools = requestTools;
 	if (options?.toolChoice !== undefined) {
 		params.tool_choice = options.toolChoice;
@@ -281,10 +278,23 @@ function buildParams(
 		}
 	}
 
-	// Last so model and request sampling parameters override named request fields.
+	// Apply model and request sampling parameters before gating named temperature so raw
+	// reasoning overrides decide effort while explicit raw temperature still takes precedence.
 	const samplingParams = resolveSamplingParams(model, reasoningEffort ?? "off", options?.samplingParams);
 	if (samplingParams) {
 		Object.assign(params, samplingParams);
+	}
+
+	// A configuration_update item, when sent, sets the effort of this reply.
+	if (
+		options?.temperature !== undefined &&
+		!(samplingParams && Object.hasOwn(samplingParams, "temperature")) &&
+		sendsTemperature(
+			model.compat?.supportsTemperature ?? true,
+			configurationUpdateEffort ?? params.reasoning?.effort ?? undefined,
+		)
+	) {
+		params.temperature = options.temperature;
 	}
 
 	return params;

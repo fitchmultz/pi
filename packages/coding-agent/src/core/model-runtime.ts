@@ -284,11 +284,12 @@ function withStatusObserver<
 		fetch?: ProviderRequestOptions<TModel>["fetch"];
 		onResponse?: ProviderRequestOptions<TModel>["onResponse"];
 	},
->(_model: TModel, options: TOptions, onStatus: (status: number) => void): TOptions {
+>(model: TModel, options: TOptions, onStatus: (status: number) => void): TOptions {
 	const callerOnResponse = options.onResponse;
 	return {
 		...options,
-		fetch: getObservedFetch(options.fetch),
+		// Bedrock observes status through AWS SDK middleware, not fetch.
+		...(model.api === "bedrock-converse-stream" ? {} : { fetch: getObservedFetch(options.fetch) }),
 		onResponse: async (response: ProviderResponse, responseModel: TModel) => {
 			onStatus(response.status);
 			await callerOnResponse?.(response, responseModel);

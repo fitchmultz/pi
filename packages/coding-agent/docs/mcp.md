@@ -100,7 +100,7 @@ Run `pi mcp list` to connect to every enabled server and print its state, tools,
 
 Pi reports configuration errors, failed connections, and required sign-ins once after startup. Server logging notifications are appended to `~/.pi/agent/mcp.log` as `<time> [<server>] <level> <logger>: <message>`. The file moves to `mcp.log.1` after it grows past 5 MB.
 
-Pi connects every enabled server in the background when a session starts. A server's tools appear once it connects; the `codemode` description does not list them, so it does not change when servers connect. The first prompt waits up to 10 seconds for servers with `direct` tools (which must be declared in its request) and, in a restored working session, for servers whose saved selected tools are still pending registration. Other servers are waited for when they are needed: a codemode script waits for the servers it names (`mcp__<server>`) and, when it calls `searchTools()` or reads `ALL_TOOLS`, for all of them; `tool_search` and the resource tools also wait for all of them. HTTP network errors and transient statuses (408, 429, and 5xx) are retried twice. A dropped connection is shown as disconnected and reconnects on the next call. When a server announces a changed tool list, new tools are added and withdrawn tools become unreachable.
+Pi connects every enabled server in the background when a session starts. A server's tools appear once it connects; the `codemode` tool's description does not change when servers connect. The first prompt waits up to 10 seconds for servers with `direct` tools (which must be declared in its request) and, in a restored working session, for servers whose saved selected tools are still pending registration. Other servers are waited for when they are needed: a codemode script waits for the servers it names (`mcp__<server>`) and, when it calls `api()`, `searchTools()`, or `tools.tool_search()`, or reads `ALL_TOOLS`, for all of them; `tool_search` and the resource tools also wait for all of them. HTTP network errors and transient statuses (408, 429, and 5xx) are retried twice. A dropped connection is shown as disconnected and reconnects on the next call. When a server announces a changed tool list, new tools are added and withdrawn tools become unreachable.
 
 Stopping a stdio server closes its stdin, sends SIGTERM, then sends SIGKILL to its process group. This also stops servers launched through wrappers such as `npx` or `uvx`.
 
@@ -221,16 +221,16 @@ Each server tool is registered as `mcp__<server>__<tool>`. The server's `exposur
 
 | Exposure | Behavior | Typical use |
 |---|---|---|
-| `codemode` (default) | Callable from [`codemode`](cli.md#tools) scripts, but neither declared to the model nor listed in the codemode description. Scripts find tools with `searchTools()`, `describeTool()`, or `ALL_TOOLS`. | General MCP servers, especially when scripts should combine or filter calls. |
+| `codemode` (default) | Callable from [`codemode`](cli.md#tools) scripts, but not declared to the model. Scripts find tools with `api()`. | General MCP servers, especially when scripts should combine or filter calls. |
 | `deferred` | Not declared upfront; [`tool_search`](cli.md#tool-search) loads good matches for the next model call, or returns inline `codemode` declarations without mutating top-level tools when `codemode` is active on a model without cache-preserving mid-conversation tool additions. | Large servers whose tools should be discovered on demand via `tool_search` (and called directly when the model supports cache-preserving tool additions or `codemode` is inactive). |
 | `direct` | Declared to the model like a built-in tool and also callable from codemode. | Small, frequently used tool sets. |
 | `hidden` | Registered but unreachable. | Servers or tools that should remain unavailable. |
 
 `codemode-deferred` is accepted as an alias for `codemode`.
 
-Servers with `codemode` or `deferred` tools are listed in the `mcp_servers` section of the system prompt, with how their tools are reached and one line from the configured `description` or, once connected, from the server instructions. Pi updates the section when a prompt starts, after waiting for servers with `direct` tools. When it changed, for example because a server connected and its summary became available, Pi appends the new section to the conversation instead of changing tool declarations, so earlier messages stay cached. `describeNamespace()` and the `namespace` option of `searchTools()` accept `mcp__dev-radius`, `mcp__dev_radius`, `dev-radius`, or `dev_radius`.
+Servers with `codemode` or `deferred` tools are listed in the `mcp_servers` section of the system prompt, with how their tools are reached and one line from the configured `description` or, once connected, from the server instructions. Pi updates the section when a prompt starts, after waiting for servers with `direct` tools. When it changed, for example because a server connected and its summary became available, Pi appends the new section to the conversation instead of changing tool declarations, so earlier messages stay cached. While `codemode` is active, a connected server is listed in the `codemode` section instead, as a namespace with the same summary (see [Find tools](codemode.md#find-tools)). `api()`, `describeNamespace()`, and the `namespace` option of `searchTools()` accept `mcp__dev-radius`, `mcp__dev_radius`, `dev-radius`, or `dev_radius`.
 
-Pi activates `codemode` when a server with `codemode` exposure connects. It activates `tool_search` for a server with `deferred` exposure. To make the model see a tool without searching, give it `direct` exposure with `toolExposure`.
+Pi activates `codemode` when a server with `codemode` exposure connects. It activates `tool_search` for a server with `deferred` exposure. To make the model see a tool without searching, give it `direct` exposure with `toolExposure`. A `direct` tool with a parameter name some providers reject (anything outside letters, digits, `_`, `.`, and `-`, such as `$vectorSearch`) is reached from codemode instead, since declaring it would fail every request; Pi says so with the other problems that need attention.
 
 `toolExposure` overrides the server exposure for individual tools. Keys are exact server tool names or patterns where `*` matches any characters. Exact names win over patterns; among patterns, the first match wins. A server with `hidden` exposure can expose only selected tools:
 
@@ -250,7 +250,7 @@ Pi activates `codemode` when a server with `codemode` exposure connects. It acti
 }
 ```
 
-The [`toolExposure` setting](settings.md#tool-exposure) in `settings.json` uses the same rule with the registered names (`mcp__<server>__<tool>`), and its entry wins over the exposure the server entry gives a tool. It also accepts `model-only` and distinguishes `codemode` (listed in the codemode description) from `deferred` (not listed). A tool the server entry hides stays hidden. Automatic activation of `codemode` and `tool_search`, the first-prompt wait, the `mcp_servers` section, `pi mcp list` and `/mcp` follow the server entry.
+The [`toolExposure` setting](settings.md#tool-exposure) in `settings.json` uses the same rule with the registered names (`mcp__<server>__<tool>`), and its entry wins over the exposure the server entry gives a tool. It also accepts `model-only` and distinguishes `codemode` from `deferred`, which contributes only its namespace to the `codemode` prompt section. A tool the server entry hides stays hidden. An MCP tool whose parameter names providers reject cannot be declared by this setting, explicit activation, or session restore. When Codemode is active and scripts can call the tool, `tool_search` can return its inline declaration. Automatic activation of `codemode` and `tool_search`, the first-prompt wait, `pi mcp list` and `/mcp` follow the server entry.
 
 `pi mcp list` marks tools whose exposure differs from their server. The Tools view in `/mcp` also shows the effective exposure.
 
@@ -274,7 +274,7 @@ When the saved text is one JSON document, `read` can select from it before pagin
 
 Use the actual path and payload shape, and continue with the same `json` options and the returned offset. See [JSON selection with read](sdk.md#json-selection-with-read).
 
-Codemode scripts receive the complete MCP `CallToolResult`, including `content`, `structuredContent`, and `isError`. A result with `isError` resolves inside scripts but is reported as an error for direct calls. `image(result.content[0])` forwards an image block. Server instructions are not part of any tool description; scripts read them with `describeNamespace("mcp__<server>")`, which also returns the server's tool names.
+Codemode scripts receive the complete MCP `CallToolResult`, including `content`, `structuredContent`, and `isError`. A result with `isError` resolves inside scripts but is reported as an error for direct calls. `image(result.content[0])` forwards an image block. Server instructions are not part of any tool description; `api("<server>")` shows them with the server's tools when they are short, and `describeNamespace("mcp__<server>")` returns them whole with the server's tool names.
 
 ## Use resources
 

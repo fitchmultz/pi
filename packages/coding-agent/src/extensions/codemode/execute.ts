@@ -23,10 +23,12 @@ import {
 	type CodemodeSourceOptions,
 	type CodemodeTool,
 	loadQuickJSWasm,
+	MAX_STORE_TOTAL_CHARS,
 	parseCodemodeSource,
 	renderToolSample,
 	toCodemodeIdentifier,
 } from "@earendil-works/pi-codemode";
+import { DISCOVERY_GLOBALS, type DiscoveryCatalog, discover } from "@earendil-works/pi-codemode/discovery";
 import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
 import type { ExtensionToolContext, ToolNamespace } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
@@ -341,8 +343,7 @@ function isStoreEntryData(data: unknown): data is CodemodeStoreEntryData {
 	);
 }
 
-/** Values of `load()`: the `codemode-store` entries on the branch, applied from the root. */
-export function readCodemodeStore(branch: readonly SessionEntry[]): Record<string, unknown> {
+function readCodemodeStoreMap(branch: readonly SessionEntry[]): Map<string, unknown> {
 	const store = new Map<string, unknown>();
 	for (const entry of branch) {
 		if (entry.type !== "custom" || entry.customType !== CODEMODE_STORE_ENTRY_TYPE || !isStoreEntryData(entry.data)) {
@@ -351,7 +352,25 @@ export function readCodemodeStore(branch: readonly SessionEntry[]): Record<strin
 		for (const key of entry.data.delete) store.delete(key);
 		for (const [key, value] of Object.entries(entry.data.set)) store.set(key, value);
 	}
-	return Object.fromEntries(store);
+	return store;
+}
+
+/** Values of `load()`: the `codemode-store` entries on the branch, applied from the root. */
+export function readCodemodeStore(branch: readonly SessionEntry[]): Record<string, unknown> {
+	return Object.fromEntries(readCodemodeStoreMap(branch));
+}
+
+/** Total JSON character count of the branch store after applying `writes`. */
+function mergedStoreChars(branch: readonly SessionEntry[], writes: CodemodeStoreEntryData): number {
+	const merged = readCodemodeStoreMap(branch);
+	for (const key of writes.delete) merged.delete(key);
+	for (const [key, value] of Object.entries(writes.set)) merged.set(key, value);
+	let total = 0;
+	for (const [key, value] of merged) {
+		const json = JSON.stringify(value);
+		if (json !== undefined) total += key.length + json.length;
+	}
+	return total;
 }
 
 /** Default token budget for script output. */
@@ -560,7 +579,21 @@ export async function executeCodemode(
 	if (sourceOptions.background) return startBackgroundCodemode(toolCallId, code, sourceOptions, ctx, options);
 	const run = startScript(toolCallId, code, sourceOptions, signal, onUpdate, ctx, options);
 	const result = await run.finished;
-	run.commit();
+	try {
+		run.commit();
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		const content = result.content.map((item, index) =>
+			index === 0 && item.type === "text"
+				? { ...item, text: item.text.replace(/^Script completed\n/, "Script failed\n") }
+				: item,
+		);
+		return {
+			...result,
+			content: [...content, { type: "text", text: `Script error:\n${message}` }],
+			isError: true,
+		};
+	}
 	return result;
 }
 
@@ -705,9 +738,9 @@ function startScript(
 
 		let sandbox: CodemodeSandbox | undefined;
 		try {
-			const { searchTool, globals } = createDiscovery(callable, samples, options);
-			if (searchTool) sandboxTools.unshift(searchTool);
 			const sessionTools = ctx ? options.getSessionTools?.() : undefined;
+			const { searchTool, globals } = createDiscovery(callable, samples, options, sessionTools?.all);
+			if (searchTool) sandboxTools.unshift(searchTool);
 			let nonCallable: CodemodeNonCallableTool[] | undefined;
 			if (sessionTools) {
 				const callableNames = new Set(sandboxTools.map((tool) => tool.name));
@@ -799,15 +832,19 @@ function startScript(
 		if (!result?.ok) return;
 		const { set, delete: deleted } = result.storeWrites;
 		if (Object.keys(set).length === 0 && deleted.length === 0) return;
+		if (ctx) {
+			const total = mergedStoreChars(ctx.sessionManager.getBranch({ images: "defer" }), result.storeWrites);
+			if (total > MAX_STORE_TOTAL_CHARS) {
+				throw new RangeError(
+					`store is full: stored values would exceed ${MAX_STORE_TOTAL_CHARS} characters of JSON (${total}). Delete keys with store(key, undefined).`,
+				);
+			}
+		}
 		options.appendEntry?.(CODEMODE_STORE_ENTRY_TYPE, { set, delete: deleted });
 	};
 	return { finished, commit };
 }
 
-/**
- * Whether `query` names the namespace: its name or one of its aliases, as written or as the same
- * script identifier (`dev-radius` and `dev_radius` are both `dev_radius`).
- */
 function isNamespaceName(namespace: ToolNamespace, query: string): boolean {
 	const queryId = toCodemodeIdentifier(query);
 	return [namespace.name, ...(namespace.aliases ?? [])].some(
@@ -816,31 +853,62 @@ function isNamespaceName(namespace: ToolNamespace, query: string): boolean {
 }
 
 /**
- * Discover the script's nested tools without loading tools into the model's next request.
+ * Discover nested tools without loading them into the model's next request.
+ * The catalog is built on first use, so scripts that do not use discovery do not pay for it.
  */
 function createDiscovery(
-	tools: readonly AgentTool<any>[],
+	tools: readonly AgentTool[],
 	samples: ReadonlyMap<string, string>,
 	options: CodemodeToolOptions,
+	allSessionTools?: readonly { name: string; namespace?: ToolNamespace }[],
 ): { searchTool: CodemodeTool | undefined; globals: CodemodeTool[] } {
+	let namespaceIndex: Map<string, ToolNamespace> | undefined;
+	const namespaceOf = (name: string): ToolNamespace | undefined => {
+		if (!allSessionTools) return options.getToolNamespace?.(name);
+		if (!namespaceIndex) {
+			namespaceIndex = new Map();
+			for (const tool of allSessionTools) {
+				if (tool.namespace) namespaceIndex.set(tool.name, tool.namespace);
+			}
+		}
+		return namespaceIndex.get(name);
+	};
+	let catalog: DiscoveryCatalog | undefined;
+	const getCatalog = (): DiscoveryCatalog => {
+		if (catalog) return catalog;
+		const guidelines = options.getToolGuidelines?.();
+		const namespaces = new Map<string, ToolNamespace>();
+		const catalogTools = tools.map((tool) => {
+			const namespace = namespaceOf(tool.name);
+			if (namespace && !namespaces.has(namespace.name)) namespaces.set(namespace.name, namespace);
+			return { ...toCodemodeDeclaration(tool, guidelines?.get(tool.name)), namespace: namespace?.name };
+		});
+		catalog = { tools: catalogTools, namespaces: [...namespaces.values()] };
+		return catalog;
+	};
 	const ranker = new Bm25Ranker();
-	const entry = (name: string) => ({ name: toCodemodeIdentifier(name), description: samples.get(name) ?? "" });
-	const search = (caller: string, query: unknown, searchOptions: ScriptValue) => {
+	const search = (caller: string, query: unknown, searchOptions: unknown) => {
 		if (typeof query !== "string") throw new Error(`${caller} expects a query string`);
-		const limit = searchOptions?.limit ?? DEFAULT_TOOL_SEARCH_LIMIT;
+		const args = searchOptions as ScriptValue;
+		const limit = args?.limit ?? DEFAULT_TOOL_SEARCH_LIMIT;
 		if (typeof limit !== "number" || !Number.isInteger(limit) || limit <= 0) {
 			throw new Error(`${caller} limit must be a positive integer`);
 		}
-		const namespace = searchOptions?.namespace;
+		const namespace = args?.namespace;
 		if (namespace !== undefined && namespace !== null && typeof namespace !== "string") {
 			throw new Error(`${caller} namespace must be a string`);
 		}
 		const documents = tools.flatMap((tool) => {
-			const toolNamespace = options.getToolNamespace?.(tool.name);
+			const toolNamespace = namespaceOf(tool.name);
 			if (namespace && (!toolNamespace || !isNamespaceName(toolNamespace, namespace))) return [];
-			return [createToolSearchDocument(tool, toolNamespace)];
+			const document = createToolSearchDocument(tool, toolNamespace);
+			// A scoped search should not rank every tool for words in the shared namespace description.
+			return [namespace ? { ...document, namespaceText: undefined } : document];
 		});
-		return ranker.rank(query, documents, limit).map((match) => entry(match.name));
+		return ranker.rank(query, documents, limit).map(({ name }) => ({
+			name: toCodemodeIdentifier(name),
+			description: samples.get(name) ?? "",
+		}));
 	};
 	const searchTool: CodemodeTool | undefined = tools.some(
 		(tool) => toCodemodeIdentifier(tool.name) === TOOL_SEARCH_TOOL_NAME,
@@ -855,52 +923,16 @@ function createDiscovery(
 					return search("tools.tool_search()", args?.query, args);
 				},
 			};
-	const globals: CodemodeTool[] = [
-		{
-			name: "searchTools",
-			spread: true,
-			execute: (args) => {
-				const [query, searchOptions] = args as [unknown, ScriptValue];
-				return search("searchTools()", query, searchOptions);
-			},
+	const globals: CodemodeTool[] = DISCOVERY_GLOBALS.map((name) => ({
+		name,
+		spread: true,
+		execute: (args) => {
+			const parameters = args as unknown[];
+			if (name === "searchTools") return search("searchTools()", parameters[0], parameters[1]);
+			if (name === "describeTool" && searchTool && parameters[0] === searchTool.name) return searchTool.description;
+			return discover(getCatalog(), name, parameters);
 		},
-		{
-			name: "describeTool",
-			spread: true,
-			execute: (args) => {
-				const [name] = args as unknown[];
-				if (typeof name !== "string") throw new Error("describeTool() expects a tool name");
-				if (name === searchTool?.name) return searchTool.description;
-				const tool = tools.find(
-					(candidate) => candidate.name === name || toCodemodeIdentifier(candidate.name) === name,
-				);
-				return tool ? samples.get(tool.name) : undefined;
-			},
-		},
-		{
-			name: "describeNamespace",
-			spread: true,
-			execute: (args) => {
-				const [name] = args as unknown[];
-				if (typeof name !== "string") throw new Error("describeNamespace() expects a namespace name");
-				let namespace: ToolNamespace | undefined;
-				const names: string[] = [];
-				for (const tool of tools) {
-					const toolNamespace = options.getToolNamespace?.(tool.name);
-					if (!toolNamespace || !isNamespaceName(toolNamespace, name)) continue;
-					namespace ??= toolNamespace;
-					names.push(toCodemodeIdentifier(tool.name));
-				}
-				if (!namespace) return undefined;
-				return {
-					name: namespace.name,
-					...(namespace.description ? { description: namespace.description } : {}),
-					...(namespace.instructions ? { instructions: namespace.instructions } : {}),
-					tools: names,
-				};
-			},
-		},
-	];
+	}));
 	return { searchTool, globals };
 }
 

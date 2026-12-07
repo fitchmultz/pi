@@ -1,6 +1,7 @@
 // What a session's agent gets from what it holds (`agent-parts.ts`, `installs.ts`; target §6): the harness's own
 // extensions and the always-installed ones first (their tools installed as a part's, one object per contribution, let
-// go with it), then each kind's extension under the kind's name, called also with nothing held; a kind given again
+// go with it), then each kind's extension under the kind's name, called also with nothing held, and image fitting moved
+// back to the end after each append; a kind's hooks only while one of its things is held; a kind given again
 // replaced in place, keeping its position; nothing installed again for unchanged inputs; one owner per name; departures
 // before arrivals; a refused install and a throwing part leave the kind out, reported, and a blocked one gets in once
 // its blocker leaves; every call into a part guarded per kind; effects run once per kind and part, after the install
@@ -9,13 +10,8 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
-import {
-	BACKGROUND_CONTEXT as context,
-	defineThing,
-	type TableItem,
-	untilAborted,
-	withCancel,
-} from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, plugin, type TableItem, untilAborted, withCancel } from "@earendil-works/p4/v1";
+import { ids } from "@earendil-works/p4/v1/testing";
 import {
 	createModels,
 	createRegistry,
@@ -28,19 +24,25 @@ import {
 	type HarnessSession,
 	type HeldThing,
 	type Holding,
+	hook,
 	type InterfaceHarness,
+	interfaceSlot,
 	type KindPart,
 	type Registry,
+	ToolTask,
 } from "@earendil-works/p4/v1/worker";
 import { Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 import { collected } from "../../../test/until.ts";
-import { AgentParts, type InterfaceParts, type Own, type Parts, type Plugins } from "../agent-parts.ts";
+import { AgentParts, type InterfaceParts, type Parts, type Plugins } from "../agent-parts.ts";
 import { effectsOf } from "../effects.ts";
+import type { Own } from "../installs.ts";
+
+const testNames = plugin("test");
 
 const SESSION: HarnessSession = {
-	session: "s1",
-	workspace: "s1",
+	session: ids.session("s1"),
+	workspace: ids.workspace("s1"),
 	things: () => [],
 	hold: () => {
 		throw new Error("no session-scoped object here");
@@ -77,12 +79,22 @@ const CHOSEN = Symbol("the settings");
 /** No interface-wide parts. */
 const NO_INTERFACES: InterfaceParts = new Map();
 
-/** The parts table with `parts` by kind name, each from plugin `test`. */
+/**
+ * The parts table with `parts` by kind name (`test.a`, or a bare `a`: the harness reads no kind's info), each from
+ * plugin `test`.
+ */
 const partsOf = (parts: Record<string, KindPart>): Parts =>
 	new Map(
 		Object.entries(parts).map(([kind, part]) => [
 			kind,
-			{ value: { kind, info: defineThing(kind, { version: 1, ticks: {} }).info, part }, plugin: "test" },
+			{
+				value: {
+					kind: ids.kind(kind),
+					info: testNames.thing(kind.replace(/^test\./, ""), { version: 1, ticks: {} }).info,
+					part,
+				},
+				plugin: "test",
+			},
 		]),
 	);
 
@@ -92,7 +104,7 @@ const pluginsOf = (...extensions: Extension[]): Plugins =>
 
 /** A holding of `things` by kind. */
 const holdingOf = (things: Record<string, readonly HeldThing[]>): Holding => ({
-	workspace: "s1",
+	workspace: ids.workspace("s1"),
 	things: new Map(Object.entries(things)),
 });
 
@@ -256,13 +268,104 @@ describe("the kinds' extensions", () => {
 		assert.ok(errors.some((line) => String(line).includes("broken part")));
 	});
 
-	it("installs code mode's slot, the always-installed ones, image fitting, then the kinds", () => {
+	it("installs code mode's slot, the always-installed ones, the kinds, and image fitting last", () => {
+		const fit = defineExtension({ name: "fit-images" });
 		const parts = agentParts(
-			{ before: [defineExtension({ name: "codemode" })], after: [defineExtension({ name: "fit-images" })] },
+			{ before: [defineExtension({ name: "codemode" })], after: [fit] },
 			pluginsOf(defineExtension({ name: "dispatcher" })),
 		);
+		assert.deepEqual(names(), ["codemode", "dispatcher", "fit-images"]);
+		assert.equal(publications, 3, "one publication per extension at open");
 		parts.apply(holdingOf({}), partsOf({ a: () => ({}) }), NO_INTERFACES);
-		assert.deepEqual(names(), ["codemode", "dispatcher", "fit-images", "a"]);
+		assert.deepEqual(names(), ["codemode", "dispatcher", "a", "fit-images"], "fit-images moved behind the kind");
+		// An always-installed extension contributed later appends, and image fitting moves back behind it.
+		parts.plugins(pluginsOf(defineExtension({ name: "dispatcher" }), defineExtension({ name: "late" })));
+		assert.deepEqual(names(), ["codemode", "dispatcher", "a", "late", "fit-images"]);
+		assert.equal(registry.snapshot().extension("fit-images"), fit);
+	});
+
+	it("moves image fitting only when a name is appended: a kind replaced in place moves nothing", () => {
+		const parts = agentParts({ after: [defineExtension({ name: "fit-images" })] });
+		const table = partsOf({ a: (things) => ({ tools: things.map(({ thing }) => tool(`a_${thing}`)) }) });
+		parts.apply(holdingOf({}), table, NO_INTERFACES);
+		publications = 0;
+		parts.apply(holdingOf({ a: [held("x")] }), table, NO_INTERFACES);
+		assert.equal(publications, 1, "one publication for a replacement");
+		assert.deepEqual(names(), ["a", "fit-images"]);
+	});
+});
+
+describe("a kind's hooks", () => {
+	const guard = hook(ToolTask, { beforeTool: () => ({ block: "guarded" }) });
+	const GUARD = [guard];
+
+	it("installs a kind's hooks only while one of its things is held; letting the last go removes them", () => {
+		const parts = agentParts();
+		const table = partsOf({ a: () => ({ hooks: GUARD }) });
+		parts.apply(holdingOf({}), table, NO_INTERFACES);
+		assert.deepEqual(registry.snapshot().extension("a")?.hooks, undefined, "no hooks with nothing held");
+		parts.apply(holdingOf({ a: [held("x")] }), table, NO_INTERFACES);
+		assert.deepEqual(registry.snapshot().extension("a")?.hooks, GUARD, "the hooks while held");
+		parts.apply(holdingOf({ a: [] }), table, NO_INTERFACES);
+		assert.deepEqual(registry.snapshot().extension("a")?.hooks, undefined, "no hooks once let go");
+	});
+
+	it("installs nothing again for the same hook objects; new hooks replace in place, keeping the place", () => {
+		const parts = agentParts();
+		const table = partsOf({ a: () => ({ hooks: GUARD }), b: () => ({}) });
+		parts.apply(holdingOf({ a: [held("x")] }), table, NO_INTERFACES);
+		const installed = registry.snapshot().extension("a");
+		publications = 0;
+		parts.apply(holdingOf({ a: [held("x"), held("y")] }), table, NO_INTERFACES);
+		assert.equal(publications, 0, "the same hooks reinstall nothing");
+		assert.equal(registry.snapshot().extension("a"), installed);
+		// A reload: a new part function with new hook objects.
+		const other = [hook(ToolTask, { beforeTool: () => undefined })];
+		parts.apply(
+			holdingOf({ a: [held("x")] }),
+			partsOf({ a: () => ({ hooks: other }), b: () => ({}) }),
+			NO_INTERFACES,
+		);
+		assert.equal(publications, 1);
+		assert.deepEqual(registry.snapshot().extension("a")?.hooks, other, "the new hooks replace the old");
+		assert.deepEqual(names(), ["a", "b"]);
+	});
+
+	it("gives an interface-wide part's hooks only while one of its things is held", () => {
+		const parts = agentParts();
+		const interfaces: InterfaceParts = new Map([
+			[
+				"test.machine",
+				[
+					{
+						value: {
+							interface: { name: ids.kind("test.machine"), version: 1, fingerprint: "f" },
+							part: () => ({ hooks: GUARD }),
+						},
+						plugin: "p",
+					},
+				],
+			],
+		]);
+		const box = { thing: "x", kind: "test.box", implements: "test.machine", depth: 0 } as unknown as HeldThing;
+		parts.apply(holdingOf({}), new Map(), interfaces);
+		assert.deepEqual(registry.snapshot().extension("test.machine@p")?.hooks, undefined, "none with nothing held");
+		// The holding lists the part's things at its slot.
+		parts.apply(holdingOf({ [interfaceSlot("test.machine", "p")]: [box] }), new Map(), interfaces);
+		assert.deepEqual(registry.snapshot().extension("test.machine@p")?.hooks, GUARD, "the hooks while held");
+	});
+
+	it("keeps the hooks while an effect holds the new tasks back, and once every task is installed", async () => {
+		const parts = agentParts();
+		const ran = Promise.withResolvers<void>();
+		const table = partsOf({ a: () => ({ hooks: GUARD, tasks: [task("test.new")], effect: () => ran.promise }) });
+		parts.apply(holdingOf({ a: [held("x")] }), table, NO_INTERFACES);
+		assert.deepEqual(registry.snapshot().extension("a")?.tasks, []);
+		assert.deepEqual(registry.snapshot().extension("a")?.hooks, GUARD, "the hooks while the effect runs");
+		ran.resolve();
+		await parts.ready(context, () => CHOSEN);
+		assert.equal(registry.snapshot().extension("a")?.tasks?.length, 1);
+		assert.deepEqual(registry.snapshot().extension("a")?.hooks, GUARD, "the hooks once every task is installed");
 	});
 });
 
@@ -439,7 +542,7 @@ describe("providers, environments, readiness", () => {
 			}),
 			NO_INTERFACES,
 		);
-		assert.deepEqual(await parts.env({ machine: "m", folder: "/w" }, context), { cwd: "/b" });
+		assert.deepEqual(await parts.env({ machine: ids.thing("m"), folder: ids.folder("/w") }, context), { cwd: "/b" });
 		assert.ok(errors.some((line) => String(line).includes("env broke")));
 	});
 
@@ -448,7 +551,7 @@ describe("providers, environments, readiness", () => {
 		// Opus's repro E: the kind's name is an always-installed extension's.
 		const losing = agentParts({}, pluginsOf(defineExtension({ name: "test.machine" })));
 		losing.apply(holdingOf({}), partsOf({ "test.machine": () => ({ env: env("/losing") }) }), NO_INTERFACES);
-		assert.equal(await losing.env({ machine: "m", folder: "/w" }, context), undefined);
+		assert.equal(await losing.env({ machine: ids.thing("m"), folder: ids.folder("/w") }, context), undefined);
 		// Opus's repro F: Durable refuses the kind's extension (its task is an always-installed one's).
 		registry = createRegistry();
 		const refused = agentParts({}, pluginsOf(defineExtension({ name: "p", tasks: [task("test.t")] })));
@@ -458,7 +561,7 @@ describe("providers, environments, readiness", () => {
 			NO_INTERFACES,
 		);
 		assert.equal(registry.snapshot().extension("k"), undefined);
-		assert.equal(await refused.env({ machine: "m", folder: "/w" }, context), undefined);
+		assert.equal(await refused.env({ machine: ids.thing("m"), folder: ids.folder("/w") }, context), undefined);
 		// Astra's: a losing kind ahead of an installed one leaves the environment to the installed one.
 		registry = createRegistry();
 		const both = agentParts({}, pluginsOf(defineExtension({ name: "k" })));
@@ -467,7 +570,9 @@ describe("providers, environments, readiness", () => {
 			partsOf({ k: () => ({ env: env("/losing") }), ok: () => ({ env: env("/present") }) }),
 			NO_INTERFACES,
 		);
-		assert.deepEqual(await both.env({ machine: "m", folder: "/w" }, context), { cwd: "/present" });
+		assert.deepEqual(await both.env({ machine: ids.thing("m"), folder: ids.folder("/w") }, context), {
+			cwd: "/present",
+		});
 	});
 
 	it("reports a part whose ready fails and still waits for the others; a cancelled context rejects", async () => {
@@ -638,7 +743,7 @@ describe("providers, environments, readiness", () => {
 			partsOf({ first, second: () => ({ env: () => void old++ as never }), third }),
 			NO_INTERFACES,
 		);
-		const resolving = parts.env({ machine: "m", folder: "/" }, context);
+		const resolving = parts.env({ machine: ids.thing("m"), folder: ids.folder("/") }, context);
 		parts.apply(
 			holdingOf({}),
 			partsOf({ first, second: () => ({ env: () => ({ cwd: "new" }) as never }), third }),
@@ -664,7 +769,7 @@ describe("providers, environments, readiness", () => {
 			});
 			const next = () => ({ env: () => ({ cwd: "next" }) as never });
 			parts.apply(holdingOf({}), partsOf({ a: slow, b: next }), NO_INTERFACES);
-			const resolving = parts.env({ machine: "m", folder: "/" }, context);
+			const resolving = parts.env({ machine: ids.thing("m"), folder: ids.folder("/") }, context);
 			parts.apply(
 				holdingOf({}),
 				partsOf({ a: () => ({ env: () => ({ cwd: "new" }) as never }), b: next }),
@@ -705,7 +810,7 @@ describe("providers, environments, readiness", () => {
 			}),
 			NO_INTERFACES,
 		);
-		assert.deepEqual(await parts.env({ machine: "m", folder: "/w" }, context), { cwd: "/w" });
+		assert.deepEqual(await parts.env({ machine: ids.thing("m"), folder: ids.folder("/w") }, context), { cwd: "/w" });
 		let done = false;
 		const waiting = parts
 			.ready(context, () => CHOSEN)
@@ -1095,7 +1200,7 @@ describe("interface-wide parts", () => {
 				name,
 				Object.entries(byPlugin).map(([plugin, part]) => ({
 					value: {
-						interface: { name, version: 1, fingerprint: "f" },
+						interface: { name: ids.kind(name), version: 1, fingerprint: "f" },
 						part: part as unknown as InterfaceHarness["part"],
 					},
 					plugin,
@@ -1103,21 +1208,25 @@ describe("interface-wide parts", () => {
 			]),
 		);
 
-	it("gives each plugin's part every held thing implementing its interface, of every kind, the farthest first", () => {
+	it("gives each plugin's part the things the holding lists at its slot, not a kind's list", () => {
 		const parts = agentParts();
 		const seen: string[][] = [];
 		const watching = (things: readonly HeldThing[]) => {
 			seen.push(things.map(({ thing }) => thing));
 			return { namespace: { name: "models", description: "Models." } };
 		};
+		const slot = interfaceSlot("test.provider", "test-models");
 		parts.apply(
 			holdingOf({
-				"test.anthropic": [
+				// The kinds' lists (their own parts' things) and the slot's: the things implementing the interface, of
+				// every kind, at the binding the holding selected for this part, nearest last.
+				"test.anthropic": [implementing("b", "test.anthropic", "test.provider", 1)],
+				"test.box": [implementing("x", "test.box", "test.machine")],
+				[slot]: [
+					implementing("a", "test.openai", "test.provider", 1),
 					implementing("b", "test.anthropic", "test.provider", 1),
 					implementing("c", "test.anthropic", "test.provider"),
 				],
-				"test.openai": [implementing("a", "test.openai", "test.provider", 1)],
-				"test.box": [implementing("x", "test.box", "test.machine")],
 			}),
 			new Map(),
 			interfacesOf({ "test.provider": { "test-models": watching } }),
@@ -1138,7 +1247,7 @@ describe("interface-wide parts", () => {
 		assert.deepEqual(names(), ["test.provider@one", "test.provider@two"]);
 	});
 
-	it("calls the part again only when its things change, not when another kind's do", () => {
+	it("calls the part again only when its slot's list changes, not when a kind's does", () => {
 		const parts = agentParts();
 		let calls = 0;
 		const table = interfacesOf({
@@ -1149,18 +1258,14 @@ describe("interface-wide parts", () => {
 				},
 			},
 		});
-		const anthropic = [implementing("a", "test.anthropic", "test.provider")];
-		parts.apply(holdingOf({ "test.anthropic": anthropic }), new Map(), table);
-		parts.apply(
-			holdingOf({ "test.anthropic": anthropic, "test.box": [implementing("x", "test.box", "")] }),
-			new Map(),
-			table,
-		);
-		// A new array of the same things gives nothing again.
-		parts.apply(holdingOf({ "test.anthropic": [...anthropic] }), new Map(), table);
+		const slot = interfaceSlot("test.provider", "p");
+		// The holding keeps a slot's array while its things stay the same.
+		const listed = [implementing("a", "test.anthropic", "test.provider")];
+		parts.apply(holdingOf({ [slot]: listed }), new Map(), table);
+		parts.apply(holdingOf({ [slot]: listed, "test.box": [implementing("x", "test.box", "")] }), new Map(), table);
 		assert.equal(calls, 1);
 		parts.apply(
-			holdingOf({ "test.anthropic": [...anthropic, implementing("b", "test.anthropic", "test.provider")] }),
+			holdingOf({ [slot]: [...listed, implementing("b", "test.anthropic", "test.provider")] }),
 			new Map(),
 			table,
 		);

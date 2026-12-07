@@ -39,6 +39,12 @@ import { ownedSlice } from "@earendil-works/chord/delta";
 import { copyJson, type JsonValue } from "@earendil-works/chord/json";
 import type { TextContent } from "@earendil-works/pi-ai";
 import { toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
+import {
+	DISCOVERY_GLOBALS,
+	type DiscoveryCatalog,
+	type DiscoveryGlobal,
+	discover,
+} from "@earendil-works/pi-codemode/discovery";
 import type {
 	CodemodeHostCall,
 	CodemodeNonCallableTool,
@@ -63,15 +69,14 @@ import type {
 	ToolExecutionResult,
 	ToolRegistration,
 } from "../harness/types.ts";
-import { rankDocuments } from "../search.ts";
-import { DEFAULT_TOOL_SEARCH_LIMIT, TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool-search.ts";
+import { TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool-search.ts";
 import type { JsonObject } from "../types.ts";
 import {
 	codemodeDescription,
 	codemodeSection,
 	DEFAULT_CODEMODE_INLINE_BUDGET,
-	declaredNamespaces,
-	namespacesOf,
+	discoveryCatalog,
+	isSearchIdentifier,
 	sampleOf,
 } from "./describe.ts";
 import {
@@ -89,7 +94,7 @@ import { DEFAULT_MAX_OUTPUT_TOKENS, formatResult, type OutputFile } from "./outp
  * Version of everything in this module that turns stored results into what a script sees: result mapping, globals,
  * start data. Bump it when that changes, so a call started before an upgrade is not replayed by different code.
  */
-export const CODEMODE_MODULE_VERSION = 3;
+export const CODEMODE_MODULE_VERSION = 4;
 
 export const CODEMODE_TOOL_NAME = "codemode";
 
@@ -113,11 +118,6 @@ type Start = {
 	tools: DeclaredTool[];
 	/** Known but unavailable sandbox tools; a replay gives the same error even if the agent's tools changed. */
 	nonCallable?: Pick<CodemodeNonCallableTool, "name" | "reason">[];
-	/**
-	 * The namespaces the selected extensions declare (`Extension.namespace`), with their tools, as `describeNamespace()`
-	 * and `searchTools()` see them; a namespace without tools yet is listed too.
-	 */
-	namespaces: { name: string; description?: string; instructions?: string; tools: string[] }[];
 	globals: { name: string; spread: boolean }[];
 	/** `max_output_tokens` of the script's options line, or the default. */
 	maxOutputTokens: number;
@@ -231,7 +231,7 @@ export type CodemodeToolInput = Static<typeof codemodeSchema>;
 export type CodemodeToolOptions = {
 	/** Runs the scripts: `CodemodeSandbox` on Node, `RemoteCodemodeSandbox` on Cloudflare. */
 	readonly sandbox: CodemodeSandboxBase;
-	/** Estimated tokens the tool declarations in the `codemode` section may use. Default 3000. */
+	/** Estimated tokens the tool declarations in the `codemode` section may use. Default 0: namespaces and names only. */
 	readonly inlineBudget?: number;
 	/** Give scripts `models.*`: the model catalog, classifiers, and image generation. Default true. */
 	readonly models?: boolean;
@@ -242,8 +242,6 @@ export type CodemodeToolOptions = {
 /** Outputs bounded by the script's own token budget; the Harness's limits only stop a runaway. */
 const OUTPUT_LIMITS = { maxBytes: 4 * 1024 * 1024, maxLines: 100_000 } as const;
 
-/** Globals for finding tools, answered from the start data, so a replay sees what the first run saw. */
-const DISCOVERY_GLOBALS = ["searchTools", "describeTool", "describeNamespace"] as const;
 const SEARCH_GLOBAL = `tools.${TOOL_SEARCH_TOOL_NAME}`;
 const SEARCH_TOOL = {
 	name: TOOL_SEARCH_TOOL_NAME,
@@ -251,6 +249,19 @@ const SEARCH_TOOL = {
 	description:
 		"`await tools.tool_search({ query, limit?, namespace? })` finds callable tools without loading them. Returns `{ name, description }[]`.",
 };
+
+/** Adapt the nested tool call to the shared search global without changing its journal identity. */
+function searchFromScript(catalog: DiscoveryCatalog, input: unknown): unknown {
+	if (typeof input !== "object" || input === null || Array.isArray(input)) {
+		throw new Error("tools.tool_search() expects an object with a query string");
+	}
+	const { query, limit, namespace } = input as Record<string, unknown>;
+	try {
+		return discover(catalog, "searchTools", [query, { limit, namespace }]);
+	} catch (error) {
+		throw new Error(errorMessage(error).replace(/^searchTools\(\)/, "tools.tool_search()"));
+	}
+}
 
 /** The code mode tool. Scripts call the conversation's callable tools as `tools.<name>(args)`. */
 export function createCodemodeTool(options: CodemodeToolOptions): ToolRegistration<typeof codemodeSchema> {
@@ -275,19 +286,25 @@ export function createCodemodeExtension(options: CodemodeToolOptions): Extension
 		name: "codemode",
 		tools: [createCodemodeTool(options), ...(options.models === false ? [] : createModelTools())],
 		sections: [
-			section("codemode", (input) =>
-				codemodeSection(
-					// Deferred tools are found with `searchTools()`, as the coding agent leaves them out too.
-					input.agent.callable.filter(
-						(tool) =>
-							!isSearchIdentifier(tool.name) &&
-							!tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) &&
-							tool.deferred !== true,
-					),
+			section("codemode", (input) => {
+				// Deferred tools are found with `api()`, also once `tool_search` offered them, so loading one leaves the
+				// section as it was; the tools the model is offered it knows already, but for what they resolve to in scripts.
+				const callable = input.agent.callable.filter(
+					(tool) =>
+						!isSearchIdentifier(tool.name) &&
+						!tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) &&
+						tool.deferred !== true,
+				);
+				const offered = callable.filter((tool) =>
+					input.agent.tools.some((candidate) => candidate.name === tool.name),
+				);
+				return codemodeSection(
+					callable.filter((tool) => !offered.includes(tool)),
 					input.agent.extensions,
 					options.inlineBudget ?? DEFAULT_CODEMODE_INLINE_BUDGET,
-				),
-			),
+					offered,
+				);
+			}),
 		],
 	});
 }
@@ -340,10 +357,6 @@ function isText(item: unknown): item is TextContent {
 
 function errorResult(message: string): ToolExecutionResult {
 	return { output: [{ type: "text", text: message }], isError: true };
-}
-
-function isSearchIdentifier(name: string): boolean {
-	return toCodemodeIdentifier(name) === TOOL_SEARCH_TOOL_NAME;
 }
 
 /** Explain only tools known to this agent, using its resolved registration before extension defaults. */
@@ -450,15 +463,6 @@ class CodemodeCall {
 			...models.map((name) => ({ name, spread: true })),
 			...(this.options.globals ?? []).map((global) => ({ name: global.name, spread: global.spread === true })),
 		];
-		const toolNamespaces = namespacesOf(agent.extensions);
-		const namespaces: Start["namespaces"] = declaredNamespaces(agent.extensions).map((namespace) => ({
-			name: namespace.name,
-			description: namespace.description,
-			...(namespace.instructions === undefined ? {} : { instructions: namespace.instructions }),
-			tools: tools
-				.filter((tool) => tool.hidden !== true && toolNamespaces.get(tool.name)?.name === namespace.name)
-				.map((tool) => tool.name),
-		}));
 		const now = api.now();
 		const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
 		type Found =
@@ -480,7 +484,6 @@ class CodemodeCall {
 					...(timeout === undefined ? {} : { deadline: now + timeout }),
 					tools,
 					...(nonCallable.length === 0 ? {} : { nonCallable }),
-					namespaces,
 					globals,
 					maxOutputTokens: sourceOptions.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
 					store: copyJson(store.values as JsonValue) as Record<string, JsonValue>,
@@ -973,12 +976,22 @@ class CodemodeCall {
 			discovery || catalog ? undefined : this.options.globals?.find((candidate) => candidate.name === call.name);
 		if (!discovery && !catalog && global === undefined) return { ok: false, message: `Unknown global ${call.name}` };
 		try {
-			// `undefined` stays undefined: the journal omits the value, and a replay resolves with undefined again.
-			const value = discovery
-				? this.discover(call)
-				: catalog
-					? await catalogCall(call.name, call.args, this.api.models, this.context)
-					: await global!.execute(call.args, this.api, this.context);
+			if (discovery) {
+				const args = Array.isArray(call.args) ? call.args : [];
+				if (call.name === "describeTool" && args[0] === SEARCH_TOOL.name) {
+					return { ok: true, value: SEARCH_TOOL.description };
+				}
+				// Answer from the current tools; the journal gives the same answer on replay.
+				const tools = discoveryCatalog(await this.api.agent(this.context));
+				const value =
+					call.name === SEARCH_GLOBAL
+						? searchFromScript(tools, call.args)
+						: discover(tools, call.name as DiscoveryGlobal, args);
+				return { ok: true, value };
+			}
+			const value = catalog
+				? await catalogCall(call.name, call.args, this.api.models, this.context)
+				: await global!.execute(call.args, this.api, this.context);
 			return { ok: true, value };
 		} catch (error) {
 			if (this.context.abortSignal?.aborted) throw error;
@@ -996,65 +1009,6 @@ class CodemodeCall {
 	private releaseModelSlot(): void {
 		this.modelCalls--;
 		this.modelWaiters.shift()?.();
-	}
-
-	/** Script discovery calls: answered from the start data without changing what the model can call. */
-	private discover(call: CodemodeHostCall): JsonValue | undefined {
-		const args = Array.isArray(call.args) ? call.args : [];
-		const { namespaces } = this.start;
-		const tools = this.start.tools.filter((tool) => tool.hidden !== true);
-		const namespaceOfTool = (name: string) => namespaces.find((namespace) => namespace.tools.includes(name));
-		const matchesNamespace = (namespace: Start["namespaces"][number], query: string) =>
-			namespace.name === query || toCodemodeIdentifier(namespace.name) === toCodemodeIdentifier(query);
-		if (call.name === "describeTool") {
-			const [name] = args;
-			if (typeof name !== "string") throw new Error("describeTool() expects a tool name");
-			if (name === SEARCH_TOOL.name) return SEARCH_TOOL.description;
-			return tools.find((tool) => tool.name === name || tool.jsName === name)?.description;
-		}
-		if (call.name === "describeNamespace") {
-			const [name] = args;
-			if (typeof name !== "string") throw new Error("describeNamespace() expects a namespace name");
-			const namespace = namespaces.find((candidate) => matchesNamespace(candidate, name));
-			if (namespace === undefined) return undefined;
-			return {
-				name: namespace.name,
-				...(namespace.description === undefined ? {} : { description: namespace.description }),
-				...(namespace.instructions === undefined ? {} : { instructions: namespace.instructions }),
-				tools: namespace.tools.map((tool) => toCodemodeIdentifier(tool)),
-			};
-		}
-		let [query, options] = args as [unknown, { limit?: unknown; namespace?: unknown } | undefined];
-		if (call.name === SEARCH_GLOBAL) {
-			if (typeof call.args !== "object" || call.args === null || Array.isArray(call.args)) {
-				throw new Error("tools.tool_search() expects an object with a query string");
-			}
-			// The sandbox sent a JSON object; its fields are validated below, as for searchTools().
-			const input = call.args as Record<string, unknown>;
-			query = input.query;
-			options = input;
-		}
-		if (typeof query !== "string") throw new Error(`${call.name}() expects a query string`);
-		const limit = options?.limit ?? DEFAULT_TOOL_SEARCH_LIMIT;
-		if (typeof limit !== "number" || !Number.isInteger(limit) || limit <= 0) {
-			throw new Error(`${call.name}() limit must be a positive integer`);
-		}
-		const namespace = options?.namespace;
-		if (namespace !== undefined && namespace !== null && typeof namespace !== "string") {
-			throw new Error(`${call.name}() namespace must be a string`);
-		}
-		const documents = tools.flatMap((tool) => {
-			const own = namespaceOfTool(tool.name);
-			if (typeof namespace === "string" && (own === undefined || !matchesNamespace(own, namespace))) return [];
-			const namespaceText =
-				own === undefined ? "" : [own.name, own.description ?? "", own.instructions ?? ""].join(" ");
-			// `description` is the tool's sample: its description and declaration, with the parameters' names and descriptions.
-			return [{ name: tool.name, text: tool.description, namespaceText }];
-		});
-		return rankDocuments(query, documents, limit).map((name) => {
-			const tool = tools.find((candidate) => candidate.name === name)!;
-			return { name: tool.jsName, description: tool.description };
-		});
 	}
 
 	/**

@@ -1,6 +1,6 @@
 /**
- * Tool discovery: a BM25 ranker over tool metadata, shared by `searchTools()` in codemode scripts and
- * the optional `tool_search` tool.
+ * Tool discovery: the optional `tool_search` tool, ranking with pi-codemode's BM25 ranker, as
+ * `searchTools()` in codemode scripts does.
  *
  * `tool_search` searches tools with `codemode` or `deferred` exposure and script-only tools
  * reachable through active `codemode`. Normally it loads good matches into the active tool set for
@@ -17,6 +17,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { getMidConvoToolSupport } from "@earendil-works/pi-ai";
 import type { CodemodeJsonSchema } from "@earendil-works/pi-codemode";
 import { renderToolSample, resolveSchemaRef, toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
+import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { type Static, Type } from "typebox";
 import type {
 	ExtensionAPI,
@@ -447,17 +448,23 @@ function searchAndLoad(
 ): ToolSearchOutcome {
 	const activeNames = tools.getActiveTools();
 	const isActive = (tool: ToolInfo) => activeNames.includes(tool.name);
-	const supportsModel = (tool: ToolInfo) => allowsModelCaller(tool.callers, tool.exposure);
 	const callableByName = activeNames.includes(CODEMODE_TOOL_NAME)
 		? new Map((ctx?.tools ?? []).map((callable) => [callable.name, callable]))
 		: undefined;
 	const preferInlineCodemode =
 		callableByName !== undefined && ctx?.model !== undefined && getMidConvoToolSupport(ctx.model) === "none";
+	const all = tools.getAllTools();
+	const modelAllowed = new Set(
+		all
+			.filter(
+				(tool) => allowsModelCaller(tool.callers, tool.exposure) && isMcpInputSchemaDeclarable(tool.parameters),
+			)
+			.map((tool) => tool.name),
+	);
 	const isSearchable = (tool: ToolInfo) =>
-		supportsModel(tool)
+		modelAllowed.has(tool.name)
 			? tool.exposure === "codemode" || tool.exposure === "deferred"
 			: callableByName?.has(tool.name) === true;
-	const all = tools.getAllTools();
 	const searchable = all.filter(isSearchable);
 	const others = all.filter((tool) => !isSearchable(tool));
 	const documents = searchable.map((tool) => createToolSearchDocument(tool, tool.namespace));
@@ -477,11 +484,11 @@ function searchAndLoad(
 		if (isActive(tool)) {
 			passed.push(tool.name);
 		} else {
-			const modelAllowed = supportsModel(tool);
-			const callable = !modelAllowed || preferInlineCodemode ? callableByName?.get(tool.name) : undefined;
+			const canDeclare = modelAllowed.has(tool.name);
+			const callable = !canDeclare || preferInlineCodemode ? callableByName?.get(tool.name) : undefined;
 			if (callable) {
 				inline.push({ info: tool, callable });
-			} else if (modelAllowed) {
+			} else if (canDeclare) {
 				loaded.push(tool);
 			}
 			active.push(...passed);
