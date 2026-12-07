@@ -441,9 +441,10 @@ export interface BackgroundToolResult<TDetails = unknown> extends AgentToolResul
 	/**
 	 * Runs once at delivery, after any working-session hold is released and before the usage entry
 	 * and completion message. Use it for store writes, which must not happen while the session is
-	 * reserved for saving.
+	 * reserved for saving. May return a replacement result (for example, a failed completion when a
+	 * store write exceeds branch quota).
 	 */
-	commit?: () => void;
+	commit?: (() => AgentToolResult<TDetails> | undefined) | (() => void);
 }
 
 /** Details of the completion message a background tool run delivers. */

@@ -1236,4 +1236,44 @@ describe("codemode background runs", () => {
 		expect(maxRunning).toBe(1);
 		expect(completionText(completion)).toMatch(/Output:\na,b$/);
 	});
+
+	it("delivers a failed completion and keeps usage when a background store commit exceeds branch quota", async () => {
+		const first = createGatedTool("first", usage(10, 0.1));
+		const second = createGatedTool("second", usage(20, 0.2));
+		const harness = await setup([first.tool, second.tool]);
+		const makeScript = (toolName: string, prefix: string) =>
+			`${BACKGROUND}await tools.${toolName}({});\nfor (let i = 0; i < 3; i++) store("${prefix}_" + i, "x".repeat(200_000));\nreturn "${prefix}";`;
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("codemode", { code: makeScript("first", "bg_a") }, { id: "bg-a" }),
+					fauxToolCall("codemode", { code: makeScript("second", "bg_b") }, { id: "bg-b" }),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("foreground done"),
+			fauxAssistantMessage("after first"),
+			fauxAssistantMessage("after second"),
+		]);
+		await harness.session.prompt("launch two background store scripts");
+		await first.started;
+		await second.started;
+
+		first.release();
+		await vi.waitFor(() => expect(completions(harness)).toHaveLength(1));
+		expect(completions(harness)[0]!.details?.isError).toBe(false);
+		expect(storeEntries(harness)).toHaveLength(1);
+
+		second.release();
+		await vi.waitFor(() => expect(completions(harness)).toHaveLength(2));
+		const failed = completions(harness)[1]!;
+		expect(failed.details?.runId).toBe("bg-b");
+		expect(failed.details?.isError).toBe(true);
+		expect(failed.content[0]).toEqual({ type: "text", text: "Background run bg-b failed.\n" });
+		expect(completionText(failed)).toContain("Script failed");
+		expect(completionText(failed)).toContain("store is full");
+		expect(storeEntries(harness)).toHaveLength(1);
+		expect(usageEntries(harness)).toHaveLength(2);
+		expect(harness.session.getSessionStats().cost).toBeCloseTo(0.3, 6);
+	});
 });

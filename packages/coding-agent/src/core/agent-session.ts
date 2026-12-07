@@ -1544,7 +1544,13 @@ export class AgentSession {
 		const state = run.state;
 		try {
 			if (state.due === "commit") {
-				if (!this._disposed && !run.controller.signal.aborted) state.result.commit?.();
+				if (!this._disposed && !run.controller.signal.aborted) {
+					const updated = state.result.commit?.();
+					if (updated) {
+						const content = await this._normalizeImages(updated.content);
+						state.result = { ...state.result, ...updated, content };
+					}
+				}
 				state.due = "usage";
 			}
 			if (state.due === "usage") this._recordBackgroundRunUsage(run, state);

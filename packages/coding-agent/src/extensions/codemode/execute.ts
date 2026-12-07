@@ -563,6 +563,22 @@ function toScriptValue(tool: AgentTool<any>, outcome: AgentToolCallOutcome): unk
 	return text;
 }
 
+function formatCommitFailure(
+	result: AgentToolResult<CodemodeToolDetails>,
+	message: string,
+): AgentToolResult<CodemodeToolDetails> {
+	const content = result.content.map((item, index) =>
+		index === 0 && item.type === "text"
+			? { ...item, text: item.text.replace(/^Script completed\n/, "Script failed\n") }
+			: item,
+	);
+	return {
+		...result,
+		content: [...content, { type: "text", text: `Script error:\n${message}` }],
+		isError: true,
+	};
+}
+
 /**
  * Run one script. Without a session context (a plain Agent or a direct call) there are no session
  * tools to call, `store()` starts empty, and writes are dropped.
@@ -579,22 +595,8 @@ export async function executeCodemode(
 	if (sourceOptions.background) return startBackgroundCodemode(toolCallId, code, sourceOptions, ctx, options);
 	const run = startScript(toolCallId, code, sourceOptions, signal, onUpdate, ctx, options);
 	const result = await run.finished;
-	try {
-		run.commit();
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		const content = result.content.map((item, index) =>
-			index === 0 && item.type === "text"
-				? { ...item, text: item.text.replace(/^Script completed\n/, "Script failed\n") }
-				: item,
-		);
-		return {
-			...result,
-			content: [...content, { type: "text", text: `Script error:\n${message}` }],
-			isError: true,
-		};
-	}
-	return result;
+	const quotaError = run.commit();
+	return quotaError ? formatCommitFailure(result, quotaError) : result;
 }
 
 function startBackgroundCodemode(
@@ -620,7 +622,13 @@ function startBackgroundCodemode(
 		// No onUpdate: this call already returned, and the completion message carries the record.
 		const run = startScript(toolCallId, code, sourceOptions, runSignal, undefined, ctx, options);
 		const result = await run.finished;
-		return { ...result, commit: run.commit };
+		return {
+			...result,
+			commit: () => {
+				const quotaError = run.commit();
+				return quotaError ? formatCommitFailure(result, quotaError) : undefined;
+			},
+		};
 	});
 	return {
 		content: [
@@ -637,7 +645,8 @@ function startBackgroundCodemode(
 interface ScriptRun {
 	/** The formatted result, without the script's store writes applied. */
 	finished: Promise<AgentToolResult<CodemodeToolDetails>>;
-	commit: () => void;
+	/** Apply store writes; returns an error message without writing if the merged branch exceeds quota. */
+	commit: () => string | undefined;
 }
 
 function startScript(
@@ -828,19 +837,18 @@ function startScript(
 		};
 	})();
 	// Store writes wait for a safe session write boundary; a failed script never writes.
-	const commit = () => {
-		if (!result?.ok) return;
+	const commit = (): string | undefined => {
+		if (!result?.ok) return undefined;
 		const { set, delete: deleted } = result.storeWrites;
-		if (Object.keys(set).length === 0 && deleted.length === 0) return;
+		if (Object.keys(set).length === 0 && deleted.length === 0) return undefined;
 		if (ctx) {
 			const total = mergedStoreChars(ctx.sessionManager.getBranch({ images: "defer" }), result.storeWrites);
 			if (total > MAX_STORE_TOTAL_CHARS) {
-				throw new RangeError(
-					`store is full: stored values would exceed ${MAX_STORE_TOTAL_CHARS} characters of JSON (${total}). Delete keys with store(key, undefined).`,
-				);
+				return `store is full: stored values would exceed ${MAX_STORE_TOTAL_CHARS} characters of JSON (${total}). Delete keys with store(key, undefined).`;
 			}
 		}
 		options.appendEntry?.(CODEMODE_STORE_ENTRY_TYPE, { set, delete: deleted });
+		return undefined;
 	};
 	return { finished, commit };
 }
