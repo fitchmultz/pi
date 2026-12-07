@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, stat, truncate, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -81,15 +81,26 @@ for (let n = 0; n < 256; n++) {
 }
 
 let testCacheDir: string;
+const createdTempDirs: string[] = [];
+
+async function makeTempCacheHome(prefix: string): Promise<string> {
+	const dir = await mkdtemp(join(tmpdir(), prefix));
+	createdTempDirs.push(dir);
+	return dir;
+}
 
 beforeEach(async () => {
-	testCacheDir = join(tmpdir(), `pi-display-cache-test-${process.pid}-${Date.now()}`);
-	await mkdir(testCacheDir, { recursive: true });
+	testCacheDir = await makeTempCacheHome("pi-display-cache-test-");
 	vi.stubEnv("XDG_CACHE_HOME", testCacheDir);
 });
 
-afterEach(() => {
+afterEach(async () => {
+	await flushDisplayImageCacheWrites();
 	vi.unstubAllEnvs();
+	while (createdTempDirs.length > 0) {
+		const dir = createdTempDirs.pop()!;
+		await rm(dir, { recursive: true, force: true });
+	}
 });
 
 function cacheDir(): string {
@@ -179,8 +190,7 @@ describe("readDisplayPngCache / writeDisplayPngCache", () => {
 
 	it("recovers from FS errors (parent path is a regular file)", async () => {
 		// Use a separate XDG_CACHE_HOME where "pi" is a regular file, not a directory.
-		const blockedCacheDir = join(tmpdir(), `pi-display-cache-blocked-${process.pid}-${Date.now()}`);
-		await mkdir(blockedCacheDir, { recursive: true });
+		const blockedCacheDir = await makeTempCacheHome("pi-display-cache-blocked-");
 		await writeFile(join(blockedCacheDir, "pi"), "blocker");
 		vi.stubEnv("XDG_CACHE_HOME", blockedCacheDir);
 
@@ -235,8 +245,7 @@ describe("pruning", () => {
 	it("evicts oldest .png when exceeding DISPLAY_CACHE_MAX_FILES", async () => {
 		// Use a fresh XDG_CACHE_HOME so module-level prune counters from earlier tests
 		// do not affect the trigger threshold.
-		const freshCacheHome = join(tmpdir(), `pi-display-cache-maxfiles-${process.pid}-${Date.now()}`);
-		await mkdir(freshCacheHome, { recursive: true });
+		const freshCacheHome = await makeTempCacheHome("pi-display-cache-maxfiles-");
 		vi.stubEnv("XDG_CACHE_HOME", freshCacheHome);
 		const dir = join(freshCacheHome, "pi", "display-images");
 		await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -270,8 +279,7 @@ describe("pruning", () => {
 	});
 
 	it("evicts oldest .png when exceeding DISPLAY_CACHE_MAX_BYTES", async () => {
-		const freshCacheHome = join(tmpdir(), `pi-display-cache-maxbytes-${process.pid}-${Date.now()}`);
-		await mkdir(freshCacheHome, { recursive: true });
+		const freshCacheHome = await makeTempCacheHome("pi-display-cache-maxbytes-");
 		vi.stubEnv("XDG_CACHE_HOME", freshCacheHome);
 		const dir = join(freshCacheHome, "pi", "display-images");
 		await mkdir(dir, { recursive: true, mode: 0o700 });
