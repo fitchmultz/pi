@@ -209,6 +209,7 @@ test("schedules from the prepared dispatch rather than the response or replay op
 
 test("never arms cache warming for Google implicit-cache models even when promptCache is configured", async (t) => {
 	const gemini = { ...getBuiltinModel("google", "gemini-4-neon"), promptCache: { short: 75 } };
+	assert.equal(getPromptCacheTtlMs(gemini, { cacheRetention: "short" }), 75_000);
 	const { state, start, advance } = setup(t, "idle", gemini);
 	start(300_000);
 	assert.equal(state.alive, 0);

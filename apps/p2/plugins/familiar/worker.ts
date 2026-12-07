@@ -7,6 +7,7 @@ import {
 	type AssistantMessage,
 	CACHE_WARMING_MAX_IDLE_AGE_MS,
 	getPromptCacheTtlMs,
+	isCacheWarmingReplayable,
 	type Model,
 } from "@earendil-works/pi-ai";
 import {
@@ -82,7 +83,10 @@ export default defineFacet((host) => {
 			const ttl = getPromptCacheTtlMs(model, { cacheRetention: stream?.cacheRetention });
 			if (ttl === undefined) return answeredAt;
 			const warming =
-				(settings.settings.value.cacheWarming ?? "idle") === "idle" ? CACHE_WARMING_MAX_IDLE_AGE_MS : 0;
+				(settings.settings.value.cacheWarming ?? "idle") === "idle" &&
+				isCacheWarmingReplayable(model, { cacheRetention: stream?.cacheRetention })
+					? CACHE_WARMING_MAX_IDLE_AGE_MS
+					: 0;
 			return coldAt(answeredAt, ttl, warming);
 		};
 

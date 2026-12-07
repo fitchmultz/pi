@@ -3,6 +3,7 @@ import {
 	GOOGLE_IMPLICIT_CACHE_UNCACHED_TAIL_TOKENS,
 	getEffectiveCacheRetention,
 	getPromptCacheTtlMs,
+	isCacheWarmingReplayable,
 	usesGoogleImplicitCache,
 } from "../src/cache-warming.ts";
 import { getBuiltinModel } from "../src/providers/all.ts";
@@ -12,15 +13,17 @@ const neon = getBuiltinModel("google", "gemini-4-neon");
 
 describe("Google implicit cache policy", () => {
 	it.each(["google-generative-ai", "google-vertex", "google-interactions"] as const)(
-		"maps long retention to short and disables cache warming for %s even when promptCache is configured",
+		"maps long retention to short, preserves configured lifetimes, and disables replay warming for %s",
 		(api) => {
-			const model: Model<Api> = { ...neon, api, promptCache: { short: 75, long: 300 } };
+			const builtin: Model<Api> = { ...neon, api };
+			const configured: Model<Api> = { ...neon, api, promptCache: { short: 75 } };
 			expect(usesGoogleImplicitCache(api)).toBe(true);
-			expect(getEffectiveCacheRetention(model, { cacheRetention: "long" })).toBe("short");
-			expect(getEffectiveCacheRetention(model, { cacheRetention: "none" })).toBe("none");
-			expect(getPromptCacheTtlMs(model, undefined)).toBeUndefined();
-			expect(getPromptCacheTtlMs(model, { cacheRetention: "short" })).toBeUndefined();
-			expect(getPromptCacheTtlMs(model, { cacheRetention: "long" })).toBeUndefined();
+			expect(getEffectiveCacheRetention(configured, { cacheRetention: "long" })).toBe("short");
+			expect(getEffectiveCacheRetention(configured, { cacheRetention: "none" })).toBe("none");
+			expect(getPromptCacheTtlMs(builtin, undefined)).toBeUndefined();
+			expect(getPromptCacheTtlMs(configured, { cacheRetention: "long" })).toBe(75_000);
+			expect(isCacheWarmingReplayable(builtin, undefined)).toBe(false);
+			expect(isCacheWarmingReplayable(configured, { cacheRetention: "short" })).toBe(false);
 		},
 	);
 

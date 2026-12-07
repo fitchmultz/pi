@@ -1087,16 +1087,16 @@ describe("cache warming", () => {
 		}
 	});
 
-	it("treats Google implicit-cache models as ineligible for cache warming even when promptCache is configured", () => {
+	it("treats Google implicit-cache models as ineligible for replay warming while preserving configured TTL lookup", () => {
 		const builtinNeon = getBuiltinModel("google", "gemini-4-neon");
 		expect(builtinNeon.promptCache).toBeUndefined();
 		expect(getPromptCacheTtlMs(builtinNeon, { cacheRetention: "short" })).toBeUndefined();
-		expect(getPromptCacheTtlMs(neon, { cacheRetention: "short" })).toBeUndefined();
-		expect(getPromptCacheTtlMs(neon, { cacheRetention: "long" })).toBeUndefined();
+		expect(getPromptCacheTtlMs(neon, { cacheRetention: "long" })).toBe(75_000);
+		expect(isCacheWarmingReplayable(neon, { cacheRetention: "short" })).toBe(false);
 		const { warmer } = fakeRuntime();
 		const google = request(neon);
 		warmer.start(google, current, google);
-		expect(warmer.status).toEqual({ state: "inactive", reason: "cache lifetime unavailable" });
+		expect(warmer.status).toEqual({ state: "inactive", reason: "request cannot be replayed safely" });
 	});
 
 	it("uses OpenAI 30m/12h promptCache lifetimes and 2.5x 12h write pricing for GPT-6.2 warming", () => {

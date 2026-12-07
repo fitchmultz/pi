@@ -95,10 +95,9 @@ export function getEffectiveCacheRetention(
 
 /**
  * Lifetime of the prompt cache entry a request writes, from the model's `promptCache` tier for the retention the
- * request used. Undefined when the model uses Google implicit caching, has no lifetime for that tier, or caching is off.
+ * request used. Undefined when the model has no lifetime for that tier or caching is off.
  */
 export function getPromptCacheTtlMs(model: Model<Api>, options: SimpleStreamOptions | undefined): number | undefined {
-	if (usesGoogleImplicitCache(model.api)) return undefined;
 	const retention = getEffectiveCacheRetention(model, options);
 	if (retention === "none") return undefined;
 	const seconds = model.promptCache?.[retention];
@@ -106,11 +105,13 @@ export function getPromptCacheTtlMs(model: Model<Api>, options: SimpleStreamOpti
 }
 
 /**
- * Whether replaying the request with a one-token output cap leaves its cache entry untouched. Anthropic's budget-based
- * thinking (Claude models without adaptive thinking) derives `budget_tokens` from `max_tokens`; the replay would get a
- * different budget, which Anthropic keys the message cache on, and the model could still think for thousands of tokens.
+ * Whether replaying the request with a one-token output cap can safely refresh its cache entry. Google implicit caches
+ * are opportunistic and not refreshed via periodic keep-alive replays. Anthropic's budget-based thinking (Claude models
+ * without adaptive thinking) derives `budget_tokens` from `max_tokens`; the replay would get a different budget, which
+ * Anthropic keys the message cache on, and the model could still think for thousands of tokens.
  */
 export function isCacheWarmingReplayable(model: Model<Api>, options: SimpleStreamOptions | undefined): boolean {
+	if (usesGoogleImplicitCache(model.api)) return false;
 	if (!options?.reasoning || !hasApi(model, "anthropic-messages")) return true;
 	return model.compat?.forceAdaptiveThinking === true;
 }

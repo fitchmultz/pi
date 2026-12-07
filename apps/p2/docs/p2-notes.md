@@ -1847,7 +1847,7 @@ call, hold, method, relay and activation; nothing is measured or walked for it. 
   input price and a summary (never cached) costs it all at full price, so only the regular cutoff applies; once cold
   the next turn rewrites the cache at full price anyway, so it compacts first. Cold: the last answer's time plus the
   model's cache lifetime (`getPromptCacheTtlMs`, `cacheRetention`) plus its idle warming window (30 minutes with
-  `cacheWarming: "idle"`); at once for a model without a
+  `cacheWarming: "idle"` when `isCacheWarmingReplayable` holds); at once for a model without a
   prompt cache. It compacts when the last answer after the context's head reported at least 150k tokens, or the
   regular cutoff (window − `reserveTokens`) when lower, compaction is enabled, and the conversation is idle:
   from a timer set after each answer (only while the

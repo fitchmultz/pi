@@ -25,6 +25,7 @@ import type { CacheWarmingMode } from "./settings-manager.ts";
 export type { CacheWarmingAction, CacheWarmingDecision };
 
 function getCacheWarmingTiming(model: Model<Api>, options: SimpleStreamOptions | undefined, previousTtlMs?: number) {
+	if (!isCacheWarmingReplayable(model, options)) return undefined;
 	const requestedTtlMs = getPromptCacheTtlMs(model, options);
 	if (requestedTtlMs === undefined) return undefined;
 	const ttlMs = Math.min(requestedTtlMs, previousTtlMs ?? requestedTtlMs);

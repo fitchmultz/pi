@@ -144,7 +144,7 @@ For Anthropic Messages, `compat.supportsLongCacheRetention: false` makes a reque
 
 Canonical Cloudflare AI Gateway Opus 5.5 and Fable 5.2 default to five-minute `short` and one-hour `long` lifetimes when the catalog omits `promptCache`. Explicit empty or partial catalog metadata is preserved: an omitted tier remains unknown and is not warmed. Catalog entries with a non-canonical `baseUrl` do not receive these defaults.
 
-Google Gemini implicit caching (`google-generative-ai`, `google-vertex`, and `google-interactions`) is not warmed by `promptCache`; Gemini 4 implicit caches persist in durable SSD storage without keep-alive requests.
+Google Gemini implicit caching (`google-generative-ai`, `google-vertex`, and `google-interactions`) is excluded from periodic replay cache warming (`isCacheWarmingReplayable()` returns `false`); Gemini 4 implicit caches persist in durable SSD storage without keep-alive requests.
 
 A provider-level `baseUrl` override in `models.json` or an extension is applied after catalog normalization and retains the model's metadata, including these lifetimes. To replace the lifetimes, redefine the model under `models` with its complete metadata, including `input`, `reasoning`, `thinkingLevelMap`, `cost`, limits and `compat`; `promptCache: {}` leaves both tiers unknown and disables warming for that model. An empty `promptCache` in `modelOverrides` does not remove inherited tiers.
 

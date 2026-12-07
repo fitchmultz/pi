@@ -137,14 +137,16 @@ export class ConversationWarmers {
 						this.stop(conversationId);
 						signal.throwIfAborted();
 					}
-					timing = cacheTiming(
-						{
-							retention: getEffectiveCacheRetention(preparedModel, preparedOptions),
-							ttlMs: getPromptCacheTtlMs(preparedModel, preparedOptions),
-							dispatchedAt,
-						},
-						run.timing.ttlMs,
-					);
+					timing = isCacheWarmingReplayable(preparedModel, preparedOptions)
+						? cacheTiming(
+								{
+									retention: getEffectiveCacheRetention(preparedModel, preparedOptions),
+									ttlMs: getPromptCacheTtlMs(preparedModel, preparedOptions),
+									dispatchedAt,
+								},
+								run.timing.ttlMs,
+							)
+						: undefined;
 				})
 				.result();
 			if (this.#runs.get(conversationId) !== run) return;
