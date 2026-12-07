@@ -82,6 +82,18 @@ export function withCompat() {
 		message: /Suppression comment has no effect/g,
 		errors: 1,
 	},
+	{
+		name: "rejects direct __dirname and import.meta.dirname in coding-agent sources outside config.ts",
+		path: "packages/coding-agent/src/core/tools/asset-probe.ts",
+		content: `export const a = __dirname;\nexport const b = import.meta.dirname;\n`,
+		message: /Resolve coding-agent package assets through helpers in src\/config\.ts/g,
+		errors: 2,
+	},
+	{
+		name: "allows __dirname in coding-agent src/config.ts and packages outside coding-agent",
+		path: "packages/coding-agent/src/config.ts",
+		content: `export const ownerDir = __dirname;\n`,
+	},
 ];
 
 for (const engine of ["native", "wasm"]) {

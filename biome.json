@@ -46,6 +46,14 @@
 		{
 			"includes": ["packages/ai/test/openai-completions-tool-choice.test.ts"],
 			"plugins": ["./scripts/biome/stable-payload-fixtures.grit"]
+		},
+		{
+			"includes": [
+				"packages/coding-agent/src/**/*.ts",
+				"!packages/coding-agent/src/config.ts",
+				"!packages/coding-agent/src/core/extensions/loader.ts"
+			],
+			"plugins": ["./scripts/biome/coding-agent-asset-paths.grit"]
 		}
 	]
 }
