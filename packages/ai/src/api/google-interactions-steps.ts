@@ -244,7 +244,7 @@ function projectSteps(
 					return declareFunction(tool);
 				});
 			} else if (additions.length > 0) {
-				if (clientSearch && lastToolResult) {
+				if (clientSearch && (searchResult || lastToolResult)) {
 					const declarations = additions.map((tool) => {
 						searchLoadedTools.set(tool.name, tool);
 						return declareFunction(tool);
@@ -254,7 +254,10 @@ function projectSteps(
 						const existing =
 							typeof result === "string" ? (result ? [{ type: "text" as const, text: result }] : []) : result;
 						searchResult.result = [...declarations, ...existing];
-					} else {
+						// Consume the search result once declarations are attached so later updates
+						// across a failed turn or steer cannot inject conflicting definitions into it.
+						searchResult = undefined;
+					} else if (lastToolResult) {
 						const id = `${SYNTHETIC_TOOL_SEARCH_ID_PREFIX}${shortHash(lastToolResult.call_id)}_${steps.length}`;
 						const call = {
 							type: "function_call" as const,
@@ -277,7 +280,10 @@ function projectSteps(
 			const removedWithoutWireChange = previousTools
 				.filter((tool) => !desiredTools.has(tool.name) && !removed?.some(({ name }) => name === tool.name))
 				.map((tool) => tool.name);
-			if (removedWithoutWireChange.length > 0) pendingText.push(renderToolRemovalNotice(removedWithoutWireChange));
+			if (removedWithoutWireChange.length > 0) {
+				pendingText.push(renderToolRemovalNotice(removedWithoutWireChange));
+				searchResult = undefined;
+			}
 			for (const name of removedWithoutWireChange) searchLoadedTools.delete(name);
 			if (beforeCleanUser) searchLoadedTools.clear();
 			previousTools = [...desiredTools.values()];
@@ -347,7 +353,9 @@ function projectSteps(
 					const previous = steps.at(-1);
 					flushUpdates(previous === undefined || isModelStep(previous));
 					steps.push({ type: "user_input", content });
-					lastToolResult = searchResult = undefined;
+					// Clear lastToolResult so the synthetic search branch never appends calls after
+					// user_input, while keeping a genuine searchResult attachable until the next assistant.
+					lastToolResult = undefined;
 				}
 				break;
 			}
@@ -360,7 +368,7 @@ function projectSteps(
 					...(message.isError ? { is_error: true } : {}),
 				};
 				steps.push(lastToolResult);
-				if (message.toolName === TOOL_SEARCH_NAME) searchResult = lastToolResult;
+				if (message.toolName === TOOL_SEARCH_NAME && !message.isError) searchResult = lastToolResult;
 				break;
 			case "assistant": {
 				flushUpdates(false);

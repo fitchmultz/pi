@@ -37,6 +37,7 @@
 
 ### Fixed
 
+- Fixed Google Interactions dropping continuation anchors after full replays whose `onPayload` hook appends admitted media (such as native video attachments) to a `function_result` (while full replays still refuse anchors when a hook appends non-media notices such as budget omissions), and retained successful client `tool_search` results across intervening user-shaped messages (such as extension metadata) until consumed so mid-loop tool loads stay chained without folding top-level tools.
 - Fixed `openai-codex-responses` sending `temperature`, which the ChatGPT Codex backend rejects at every reasoning effort ([#11063](https://github.com/earendil-works/pi/issues/11063))
 - Fixed Azure and Cloudflare AI Gateway OpenAI GPT-5.1 through GPT-6 models that support reasoning effort `none` sending no effort with thinking off. They now send `none`, as on direct OpenAI, so temperature is supported with thinking off.
 - Amazon Bedrock rejects custom `fetch` overrides because its AWS SDK transport uses a separate HTTP handler. Pi does not inject its own fetch wrappers for Bedrock requests.
