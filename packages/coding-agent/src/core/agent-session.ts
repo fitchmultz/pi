@@ -314,10 +314,7 @@ export interface AgentSessionConfig {
 	/** Canonical model/auth runtime used by coding-agent internals. */
 	modelRuntime: ModelRuntime;
 	/** Keeps the prompt cache entry of the last session request warm. */
-	cacheWarmer?: Pick<
-		CacheWarmer,
-		"cancel" | "status" | "onResponseCompleted" | "onAgentSettled" | "onModeChanged" | "onWarmed"
-	>;
+	cacheWarmer?: Pick<CacheWarmer, "cancel" | "status" | "onAgentSettled" | "onModeChanged" | "onWarmed">;
 	/** Initial active built-in tool names. Default: [read, bash, edit, write] */
 	initialActiveToolNames?: string[];
 	/**
@@ -2072,10 +2069,6 @@ export class AgentSession {
 			if (event.message.role === "assistant") {
 				const assistantMsg = event.message as AssistantMessage;
 				this._lastAssistantMessage = assistantMsg;
-				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "aborted") {
-					// An already-due Google replay must journal usage after the response it warms.
-					this._cacheWarmer?.onResponseCompleted();
-				}
 				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
 					this._overflowRecoveryAttempted = false;
 				}

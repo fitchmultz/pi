@@ -4,28 +4,22 @@
 import {
 	type AssistantMessage,
 	CACHE_WARMING_MAX_AGE_MS,
+	CACHE_WARMING_MAX_IDLE_AGE_MS,
 	type CacheRetention,
 	type CacheWarmingPhase,
 	evaluateCacheWarming,
 	getCacheWarmingDelayMs,
-	getCacheWarmingDispatchWindow,
-	getCacheWarmingMaxIdleAgeMs,
 	getCacheWarmingRequestOptions,
 	getEffectiveCacheRetention,
 	getPromptCacheTtlMs,
 	isCacheWarmingReplayable,
 	type Models,
-	shouldStopAfterColdCacheWarm,
-	usesGoogleImplicitCache,
 } from "@earendil-works/pi-ai";
-import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import type { ModelRequest } from "@p2/app/v1/worker";
 
 /** The `cacheWarming` setting: "idle" also warms after a run settled, "streaming" only while it runs. */
 export type CacheWarmingMode = "off" | "streaming" | "idle";
-
-/** The Durable generation that produced a Google response. */
-export type ReplayGeneration = { taskId: TaskId; next: "tool-round" | "answer" };
 
 /** What the warmers read and do outside themselves; the worker facet binds it to the Harness and the settings. */
 export type WarmerHost = {
@@ -34,11 +28,7 @@ export type WarmerHost = {
 	 * "streaming" while the conversation's run is under way, "idle" after it, or `undefined` when warming the
 	 * conversation is pointless: its next request will not start with `request`, or nobody is expected to continue it.
 	 */
-	phase(
-		conversationId: ConversationId,
-		request: ModelRequest,
-		generation?: ReplayGeneration,
-	): Promise<CacheWarmingPhase | undefined>;
+	phase(conversationId: ConversationId, request: ModelRequest): Promise<CacheWarmingPhase | undefined>;
 	/** Adds a refresh's spend to the conversation's usage. */
 	record(conversationId: ConversationId, message: AssistantMessage): Promise<void>;
 	/** Counts the conversations being warmed; a count keeps the worker process alive. */
@@ -48,7 +38,6 @@ export type WarmerHost = {
 type Run = {
 	readonly request: ModelRequest;
 	readonly models: Models;
-	readonly generation?: ReplayGeneration;
 	/** Prompt size of the request, as the provider reported it. */
 	readonly promptTokens: number;
 	timing: CacheTiming;
@@ -78,15 +67,9 @@ export class ConversationWarmers {
 
 	/**
 	 * Warm the cache entry `request` wrote, replacing the conversation's run: `message` is its response, `models` sends
-	 * the refreshes. For Google, `generation` ties the replay to the active run that produced the response.
+	 * the refreshes.
 	 */
-	start(
-		conversationId: ConversationId,
-		message: AssistantMessage,
-		request: ModelRequest,
-		models: Models,
-		generation?: ReplayGeneration,
-	): void {
+	start(conversationId: ConversationId, message: AssistantMessage, request: ModelRequest, models: Models): void {
 		this.stop(conversationId);
 		// A failed or aborted response ended its run.
 		if (message.stopReason === "error" || message.stopReason === "aborted") return;
@@ -99,7 +82,6 @@ export class ConversationWarmers {
 		const run: Run = {
 			request,
 			models,
-			generation,
 			promptTokens: input + cacheRead + cacheWrite,
 			timing,
 			startedAt,
@@ -137,9 +119,8 @@ export class ConversationWarmers {
 	}
 
 	async #refresh(conversationId: ConversationId, run: Run): Promise<void> {
-		let refreshed: { timing: CacheTiming | undefined; cold: boolean } | undefined;
+		let refreshed: { timing: CacheTiming | undefined } | undefined;
 		const { model, messages, options } = run.request;
-		const google = usesGoogleImplicitCache(model.api);
 		try {
 			if (!(await this.#canWarm(conversationId, run)) || dispatchWindowClosed(run, Date.now())) {
 				if (this.#runs.get(conversationId) === run) this.stop(conversationId);
@@ -148,45 +129,29 @@ export class ConversationWarmers {
 			const signal = run.controller.signal;
 			const replayOptions = getCacheWarmingRequestOptions(options, signal);
 			let timing: CacheTiming | undefined;
-			if (google) {
-				// Recheck phase at the provider's last async hook, after auth and payload preparation.
-				replayOptions.onPayload = async (payload, preparedModel) => {
-					const replacement = await options.onPayload?.(payload, preparedModel);
-					const canWarm = await this.#canWarm(conversationId, run);
-					const dispatchedAt = Date.now();
-					signal.throwIfAborted();
-					if (!canWarm || dispatchWindowClosed(run, dispatchedAt)) {
-						this.stop(conversationId);
-						signal.throwIfAborted();
-					}
-					if (timing) timing = { ...timing, anchorAt: dispatchedAt };
-					return replacement;
-				};
-			}
 			const message = await run.models
 				.streamSimple(model, { messages: [...messages] }, replayOptions, (preparedModel, preparedOptions) => {
 					signal.throwIfAborted();
 					const dispatchedAt = Date.now();
-					if (dispatchWindowClosed(run, dispatchedAt) || (google && this.#host.mode() === "off")) {
+					if (dispatchWindowClosed(run, dispatchedAt)) {
 						this.stop(conversationId);
 						signal.throwIfAborted();
 					}
-					timing = cacheTiming(
-						{
-							retention: getEffectiveCacheRetention(preparedModel, preparedOptions),
-							ttlMs: getPromptCacheTtlMs(preparedModel, preparedOptions),
-							dispatchedAt,
-						},
-						run.timing.ttlMs,
-					);
+					timing = isCacheWarmingReplayable(preparedModel, preparedOptions)
+						? cacheTiming(
+								{
+									retention: getEffectiveCacheRetention(preparedModel, preparedOptions),
+									ttlMs: getPromptCacheTtlMs(preparedModel, preparedOptions),
+									dispatchedAt,
+								},
+								run.timing.ttlMs,
+							)
+						: undefined;
 				})
 				.result();
 			if (this.#runs.get(conversationId) !== run) return;
 			if (message.stopReason !== "error" && message.stopReason !== "aborted") {
-				refreshed = {
-					timing,
-					cold: shouldStopAfterColdCacheWarm(model, run.promptTokens, message.usage),
-				};
+				refreshed = { timing };
 				await this.#host.record(conversationId, message);
 			}
 		} catch (error) {
@@ -195,15 +160,12 @@ export class ConversationWarmers {
 		}
 		if (this.#runs.get(conversationId) !== run) return;
 		if (refreshed !== undefined) {
-			if (refreshed.cold || refreshed.timing === undefined) {
+			if (refreshed.timing === undefined) {
 				this.stop(conversationId);
 				return;
 			}
 			run.timing = refreshed.timing;
 			this.#arm(conversationId, run, run.timing.anchorAt + run.timing.delayMs);
-		} else if (google) {
-			// A failed Google replay did not reset the cache clock.
-			this.stop(conversationId);
 		} else {
 			this.#arm(conversationId, run, Date.now() + run.timing.delayMs);
 		}
@@ -211,23 +173,18 @@ export class ConversationWarmers {
 
 	async #canWarm(conversationId: ConversationId, run: Run): Promise<boolean> {
 		if (this.#host.mode() === "off") return false;
-		const phase = await this.#host.phase(conversationId, run.request, run.generation);
+		const phase = await this.#host.phase(conversationId, run.request);
 		const mode = this.#host.mode();
 		if (phase === undefined || mode === "off" || (phase === "idle" && mode === "streaming")) return false;
 		const { model } = run.request;
-		const maxAge = phase === "idle" ? getCacheWarmingMaxIdleAgeMs(model) : CACHE_WARMING_MAX_AGE_MS;
-		if (maxAge <= 0 || Date.now() > run.startedAt + maxAge || this.#runs.get(conversationId) !== run) return false;
+		const maxAge = phase === "idle" ? CACHE_WARMING_MAX_IDLE_AGE_MS : CACHE_WARMING_MAX_AGE_MS;
+		if (Date.now() > run.startedAt + maxAge || this.#runs.get(conversationId) !== run) return false;
 		return evaluateCacheWarming(model, run.promptTokens, phase, run.timing.retention).action === "warm";
 	}
 }
 
 function dispatchWindowClosed(run: Run, at: number): boolean {
-	const { anchorAt, ttlMs, delayMs } = run.timing;
-	return (
-		at >= anchorAt + ttlMs ||
-		(usesGoogleImplicitCache(run.request.model.api) &&
-			at > getCacheWarmingDispatchWindow(anchorAt, ttlMs, delayMs).deadlineAt)
-	);
+	return at >= run.timing.anchorAt + run.timing.ttlMs;
 }
 
 /** Timing for the entry a request refreshed; a cache hit cannot be assumed to upgrade its existing lifetime. */

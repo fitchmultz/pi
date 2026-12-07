@@ -1847,7 +1847,7 @@ call, hold, method, relay and activation; nothing is measured or walked for it. 
   input price and a summary (never cached) costs it all at full price, so only the regular cutoff applies; once cold
   the next turn rewrites the cache at full price anyway, so it compacts first. Cold: the last answer's time plus the
   model's cache lifetime (`getPromptCacheTtlMs`, `cacheRetention`) plus its idle warming window (30 minutes with
-  `cacheWarming: "idle"`, except for Google implicit caches, which do not warm while idle); at once for a model without a
+  `cacheWarming: "idle"` when `isCacheWarmingReplayable` holds); at once for a model without a
   prompt cache. It compacts when the last answer after the context's head reported at least 150k tokens, or the
   regular cutoff (window − `reserveTokens`) when lower, compaction is enabled, and the conversation is idle:
   from a timer set after each answer (only while the
@@ -1942,9 +1942,7 @@ call, hold, method, relay and activation; nothing is measured or walked for it. 
   (`WeakMap`); `HarnessParts.requestOf(message)` takes it once as a read-only `ModelRequest` (Durable's frozen entry
   messages; never mutate, copy or freeze it). Replays use `streamSimple` directly, skipping Durable's
   `beforeProviderRequest` hook. Each refresh checks that the model and context prefix still match. A generation in
-  flight blocks a replay, except when the finished Google response belongs to that generation and is entering its tool
-  round. Google implicit caches warm only while the run is active; Pi rechecks at payload send, and measures each
-  replay window from the preceding request's dispatch. Other providers can also warm between runs in top-level conversations.
+  flight blocks a replay; eligible models can also warm between runs in top-level conversations.
   Usage goes to `pi.usage`. Timers live in the plugin's native (a reload ends them); liveness kind `cacheWarming`.
   Setting `cacheWarming` (`"idle"`, `"streaming"`, `"off"`). Tests: `cache-warming.test.ts`,
   `harness-requests.test.ts` (pins that the hook's message is the object `result()` resolved with).
