@@ -79,6 +79,9 @@
 	},
 	"version": "0.0.3",
 	"overrides": {
-		"protobufjs": "7.6.6"
+		"glob": "14.0.7",
+		"minimatch": "11.0.10",
+		"protobufjs": "7.6.6",
+		"ws": "8.23.1"
 	}
 }
