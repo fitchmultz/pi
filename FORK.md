@@ -1,6 +1,6 @@
 # fitchmultz/pi — personal Pi fork
 
-Personal fork of [earendil-works/pi](https://github.com/earendil-works/pi), synchronized through official Pi `v1.8.0` (`867444aa64f64a5dd69efe74a620530fa5fd37ea`). Everything not listed below follows upstream behavior and public APIs; integration history lives in `git log` and package `CHANGELOG.md` files.
+Personal fork of [earendil-works/pi](https://github.com/earendil-works/pi), synchronized through upstream `main` (`ba1fcafef360976d642c266f287b426cd83726a1`, post-`v1.8.0`). Everything not listed below follows upstream behavior and public APIs; integration history lives in `git log` and package `CHANGELOG.md` files.
 
 Supported and tested desktop platforms are **Apple Silicon macOS** and **Linux (`x64`/`arm64`)**, plus **Android/Termux** device support. Windows and Intel macOS are not supported or tested.
 
@@ -18,7 +18,7 @@ Default source paths below are relative to `packages/coding-agent/src/` unless a
 | Background work report (`AgentSession.getBackgroundWork()`, `background_work` event, `survivesRestart`) | `core/{background-work,agent-session}.ts`, `extensions/background-command/` | [SDK](packages/coding-agent/docs/sdk.md#background-work) |
 | `read` JSON/JSONC selection, multi-page continuation offsets (up to 5 pages), and graceful past-EOF tail note | `core/tools/{read,read-json}.ts` | [SDK](packages/coding-agent/docs/sdk.md#json-selection-with-read), [Codemode](packages/coding-agent/docs/codemode.md#call-tools) |
 | Missing-path hint (`read`, `grep`, `ls`, `find` report nearest existing parent + 12 closest entries) | `core/tools/missing-path.ts` | [Extensions](packages/coding-agent/docs/extensions.md#remote-execution) |
-| Codemode `show(...calls)`, 1 MiB unpaged nested `read`, `tools.tool_search()` alias, 6000-token output cap + omitted-middle file | `packages/codemode/src/runtime/prelude-source.ts`, `extensions/codemode/` | [Codemode](packages/coding-agent/docs/codemode.md#show-several-results) |
+| Codemode `show(...calls)`, 1 MiB unpaged nested `read`, `tools.tool_search()` alias, 6000-token output cap + omitted-middle file, and exact unavailable-tool diagnostics alongside upstream `api()` / `<codemode>` discovery | `packages/codemode/src/runtime/prelude-source.ts`, `extensions/codemode/` | [Codemode](packages/coding-agent/docs/codemode.md#show-several-results) |
 | Release-independent `<docs>` path (`getStablePackageDir()`, `models.docs()`) and static `<host>` prompt section | `config.ts`, `core/system-prompt.ts`, `extensions/codemode/` | [Codemode](packages/coding-agent/docs/codemode.md#models) |
 | Compact activity view (`/compact-view`, `/cv`, `"hybrid"`) and shared `SummaryMessageComponent` | `modes/interactive/{interactive-mode,components/activity}.ts` | [Settings](packages/coding-agent/docs/settings.md#compact-view) |
 | Immutable fork installer/updater (`pi update --fork`, `--build-info`, `<selector>.lock`, catalog-loss guard) and in-app `[Unreleased]` fork changelog | `utils/{fork-update,fork-release-store,changelog}.ts`, `scripts/install-fork.mjs` | [Install and activate](#install-and-activate), [Quickstart](packages/coding-agent/docs/quickstart.md#fork-installation) |

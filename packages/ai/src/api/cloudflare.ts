@@ -2,9 +2,9 @@ import type { AnthropicMessagesCompat, AnyModel, Api, Model } from "../types.ts"
 import { isModelType } from "../utils/model-operations.ts";
 import { ANTHROPIC_IMAGE_INPUT_LIMITS, anthropicMaxImagesPerRequest } from "./anthropic-catalog.ts";
 import {
-	GPT_6_NO_NONE_EFFORT_MODEL_IDS,
 	OPENAI_EXPLICIT_PROMPT_CACHE_TTL,
 	OPENAI_RESPONSES_INPUT_LIMITS,
+	openAiTemperatureSupport,
 } from "./openai-catalog.ts";
 
 /** Workers AI direct endpoint. */
@@ -163,18 +163,21 @@ export function normalizeCloudflareModel<TModel extends AnyModel>(model: TModel)
 	if (!isModelType(model, "chat") || model.provider !== "cloudflare-ai-gateway") return model;
 	const inputLimits = normalizeCloudflareInputLimits(model);
 	const inputLimitsChanged = inputLimits !== model.inputLimits;
-	if (
-		model.api === "openai-responses" &&
-		CLOUDFLARE_AI_GATEWAY_OPENAI_URL_PATTERN.test(model.baseUrl) &&
-		OPENAI_MID_CONVO_MODEL_IDS.has(model.id)
-	) {
+	if (model.api === "openai-responses" && CLOUDFLARE_AI_GATEWAY_OPENAI_URL_PATTERN.test(model.baseUrl)) {
+		const compat = model.compat as Model<"openai-responses">["compat"];
+		const temperatureSupport =
+			compat?.supportsTemperature === undefined ? openAiTemperatureSupport(model) : undefined;
+		const supportsMidConvo = OPENAI_MID_CONVO_MODEL_IDS.has(model.id);
+		if (!supportsMidConvo && temperatureSupport === undefined) {
+			return inputLimitsChanged ? { ...model, inputLimits } : model;
+		}
 		const supportsToolFeatures = OPENAI_ADDITIONAL_TOOLS_MODEL_IDS.has(model.id);
 		return {
 			...model,
 			...(inputLimitsChanged ? { inputLimits } : {}),
 			...(supportsToolFeatures ? { promptCache: model.promptCache ?? { ...OPENAI_EXPLICIT_PROMPT_CACHE_TTL } } : {}),
 			compat: {
-				supportsMidConvoSystemMessages: true,
+				...(supportsMidConvo ? { supportsMidConvoSystemMessages: true } : {}),
 				...(supportsToolFeatures
 					? {
 							supportsAdditionalTools: true,
@@ -183,8 +186,8 @@ export function normalizeCloudflareModel<TModel extends AnyModel>(model: TModel)
 						}
 					: {}),
 				...(OPENAI_MID_CONVO_EFFORT_MODEL_IDS.has(model.id) ? { supportsMidConvoEffort: true } : {}),
-				...(GPT_6_NO_NONE_EFFORT_MODEL_IDS.has(model.id) ? { supportsTemperature: false } : {}),
-				...model.compat,
+				...compat,
+				...(temperatureSupport !== undefined ? { supportsTemperature: temperatureSupport } : {}),
 			},
 		};
 	}

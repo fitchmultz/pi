@@ -1,11 +1,10 @@
-import type { AnyModel } from "../types.ts";
+import type { AnyModel, Api, Model } from "../types.ts";
 import { isModelType } from "../utils/model-operations.ts";
 
 /**
- * GPT-6 models that reject `reasoning.effort: "none"`, so `off` thinking is unavailable and
- * `temperature` is unsupported on OpenAI Responses endpoints.
+ * GPT-6 models that reject `reasoning.effort: "none"`, so `off` thinking is unavailable.
  *
- * Kept in a leaf module without runtime dependencies so catalog pin refresh can import it before
+ * This module has no external runtime dependencies, so catalog pin refresh can import it before
  * workspace dependencies are installed.
  */
 export const GPT_6_NO_NONE_EFFORT_MODEL_IDS: ReadonlySet<string> = new Set([
@@ -14,6 +13,24 @@ export const GPT_6_NO_NONE_EFFORT_MODEL_IDS: ReadonlySet<string> = new Set([
 	"gpt-6.2-astra",
 	"gpt-6.2-sol",
 ]);
+
+export function stripOpenAiPrefix(modelId: string): string {
+	return modelId.replace(/^(?:openai\/|(?:[a-z]+\.)?openai\.)/, "");
+}
+
+/** Default temperature support for OpenAI reasoning models, including IDs with provider prefixes. */
+export function openAiTemperatureSupport(
+	model: Pick<Model<Api>, "id" | "reasoning">,
+): "effort-none" | false | undefined {
+	// Non-reasoning models like gpt-5-chat send no effort. Leave their temperature support to the source.
+	if (!model.reasoning) return undefined;
+	const id = stripOpenAiPrefix(model.id);
+	// The first GPT-5 models and o-series never accept temperature. Later models accept it
+	// only with effort none, so models without a none effort still omit it.
+	if (/^gpt-5(?:-|$)|^o[134](?:-|$)/.test(id)) return false;
+	if (/^gpt-(?:5\.|6(?:[.-]|$))/.test(id)) return "effort-none";
+	return undefined;
+}
 
 /**
  * Default OpenAI prompt-cache lifetimes (30m short, 12h long) and Responses request-image limits.

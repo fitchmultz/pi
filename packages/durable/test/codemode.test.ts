@@ -1288,7 +1288,7 @@ describe("durable code mode output and tool search", () => {
 		);
 	});
 
-	it("finds tools with searchTools(), describeTool(), and describeNamespace(), and lists them in ALL_TOOLS", async () => {
+	it("finds tools with api(), searchTools(), describeTool(), and describeNamespace(), and lists them in ALL_TOOLS", async () => {
 		const chat = codemodeChat();
 		addTool(
 			chat.setup.registry,
@@ -1329,6 +1329,7 @@ describe("durable code mode output and tool search", () => {
 				namespace: await describeNamespace("github"),
 				empty: await describeNamespace("linear"),
 				all: ALL_TOOLS.map((tool) => tool.name).includes("list_issues"),
+				api: await api("GitHub", { query: "issues" }),
 			};`,
 			chat,
 		);
@@ -1348,6 +1349,10 @@ describe("durable code mode output and tool search", () => {
 			},
 			empty: { name: "linear", description: "Linear: sign in first.", tools: [] },
 			all: true,
+			api: [
+				"// github\n// Pass the repository as owner/name.\n// list_issues\ntools.list_issues(args: { text?: string; id?: number }): Promise<string>;",
+				'// best matches for "issues"\n// list_issues\ntools.list_issues(args: { text?: string; id?: number }): Promise<string>;',
+			].join("\n\n"),
 		});
 	});
 });

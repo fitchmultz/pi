@@ -1,16 +1,19 @@
-// The person page (target §10, §21): the things plugin's view of persons, `things.person`, on a person's address
-// (`/w/<path>/p/<person>`) and in a host's tab. Its header is the person's row as Who is here shows it from the
-// workspace (`Locate`'s `people` row, the hold the page host reads too): their name, where they come from, the group
-// they are here through (a member of a group present here, for a reader who may see its members), "Hidden here" for a
-// Manage people holder, "You" on their own page. Then, for themself and the owners, `PersonDetails`; on their own page
-// a way to their sign-ins (`/me`). A person `Locate` denies never reaches this view: its host shows "Not available".
+// The person page (target §10, §21): the things plugin's view of persons, `p4.things.person`, on a
+// person's address (`/w/<path>/p/<person>`) and in a host's tab. Its header is the person's row as Who is here shows it
+// from the workspace (`Locate`'s `people` row, the hold the page host reads too): their name, where they come from, the
+// group they are here through (a member of a group present here, for a reader who may see its members), "Owner" for an
+// owner (everyone who sees the row sees it), "Hidden here" for a Manage people holder, "You" on their own page. Then,
+// for themself and the owners, `PersonDetails`; on their own page a way to their sign-ins (`/me`). A person `Locate`
+// denies never reaches this view: its host shows "Not available".
 
 import { ButtonLink, Chip, Heading, PageHeader } from "@earendil-works/elanor-react";
+import type { GroupId, WorkspaceId } from "@earendil-works/p4/v1";
 import {
 	FromLabel,
 	followLink,
 	PersonDetails,
 	type PersonViewProps,
+	useLinkHref,
 	useLocate,
 	useMe,
 	useMessages,
@@ -23,9 +26,10 @@ export function PersonView({ workspace, person }: PersonViewProps) {
 	const { t } = useMessages(page);
 	const located = useLocate({ workspace, person });
 	const me = useMe();
+	const href = useLinkHref();
 	if (located.kind !== "ready" || located.placement !== "people") return null;
 	const { row, through } = located;
-	const own = me?.kind === "person" && me.id === person;
+	const own = me?.kind === "person" && me.person === person;
 	return (
 		<div className={styles.page} data-things-person={person}>
 			<PageHeader.Root>
@@ -33,6 +37,7 @@ export function PersonView({ workspace, person }: PersonViewProps) {
 					<span className={styles.title}>
 						{row.name}
 						{own ? <Mark marker="you" text={t("you")} /> : null}
+						{row.owner ? <Mark marker="owner" text={t("owner")} /> : null}
 						{row.hidden ? <Mark marker="hidden" text={t("hiddenHere")} /> : null}
 					</span>
 				</Heading>
@@ -51,7 +56,7 @@ export function PersonView({ workspace, person }: PersonViewProps) {
 					<ButtonLink
 						data-things-person-account=""
 						hierarchy="secondary"
-						href="/me"
+						href={href("/me")}
 						// A plain pick through the page's history; Ctrl, Cmd, Shift, Alt or the middle button the browser's.
 						onClick={(event) => followLink(event, "/me")}
 					>
@@ -64,7 +69,7 @@ export function PersonView({ workspace, person }: PersonViewProps) {
 }
 
 /** The group a person is present through, named from its row here (the reader sees it: they may see its members). */
-function Through({ group, workspace }: { readonly group: string; readonly workspace: string }) {
+function Through({ group, workspace }: { readonly group: GroupId; readonly workspace: WorkspaceId }) {
 	const { t } = useMessages(page);
 	const located = useLocate({ workspace, group });
 	if (located.kind !== "ready" || located.placement !== "people") return null;

@@ -2,9 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added `isMcpInputSchemaDeclarable(schema)`: whether every property name of a tool's input schema is one LLM tool APIs accept (Anthropic rejects a whole request over `$vectorSearch` or `StartTime<`)
+
 ### Changed
 
 - Every `McpClient.close()` call, including one from an `onClose` listener, now settles when the transport has finished closing, and rejects if closing it failed. Before, only the first call waited for the transport.
+- `createMcpResultSchema()` titles the content block schema `McpContent`, so code mode's `api()` declares it once per answer
+- `mcpServerSummary()` skips heading lines that end in a colon ("Azure MCP server usage rules:")
 
 ### Fixed
 

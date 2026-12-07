@@ -4,6 +4,7 @@
 
 ### Changed
 
+- `pi-env agent` reaches Radius with the hybrid post-quantum key exchange X25519MLKEM768 (rustls with aws-lc-rs), so recorded traffic stays safe if X25519 or P-256 is broken; a gateway without it falls back to a classical key exchange.
 - Reduced daemon frame/scanner allocations, bounded client read-ahead and sorted directory listings with precomputed keys.
 
 ### Fixed

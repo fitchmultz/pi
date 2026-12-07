@@ -23,11 +23,6 @@ import { getDeclaredTools } from "../utils/transcript.ts";
 import { isTransportFetch } from "../utils/transport-fetch.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
-
-function isCallerCustomFetch(fetchFn: unknown): boolean {
-	return fetchFn !== undefined && !isTransportFetch(fetchFn);
-}
-
 import {
 	applyOpenAISessionAffinityHeaders,
 	clampOpenAIPromptCacheKey,
@@ -53,7 +48,12 @@ import {
 	streamOpenAIResponsesWebSocket,
 	toOpenAIResponsesApiError,
 } from "./openai-responses-websocket.ts";
+import { sendsTemperature } from "./openai-temperature.ts";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
+
+function isCallerCustomFetch(fetchFn: unknown): boolean {
+	return fetchFn !== undefined && !isTransportFetch(fetchFn);
+}
 
 // OpenAI Responses rejects max_output_tokens below 16: https://github.com/earendil-works/pi/issues/6265
 const OPENAI_RESPONSES_MIN_OUTPUT_TOKENS = 16;
@@ -436,10 +436,6 @@ function buildParams(
 		params.max_output_tokens = Math.max(options.maxTokens, OPENAI_RESPONSES_MIN_OUTPUT_TOKENS);
 	}
 
-	if (options?.temperature !== undefined && compat.supportsTemperature && !omitUnsupportedFields) {
-		params.temperature = options?.temperature;
-	}
-
 	if (options?.serviceTier !== undefined) {
 		params.service_tier = options.serviceTier;
 	}
@@ -472,10 +468,22 @@ function buildParams(
 		if (model.provider === "xai") params.include = ["reasoning.encrypted_content"];
 	}
 
-	// Last so model and request sampling parameters override named request fields.
+	// Apply model and request sampling parameters before gating named temperature so raw
+	// reasoning overrides decide effort while explicit raw temperature still takes precedence.
 	const samplingParams = resolveSamplingParams(model, reasoningEffort ?? "off", options?.samplingParams);
 	if (samplingParams) {
 		Object.assign(params, samplingParams);
+	}
+
+	// After reasoning: the final effort decides whether GPT-5.1+ and GPT-6 accept temperature.
+	// A configuration_update item, when sent, sets the effort of this reply.
+	if (
+		options?.temperature !== undefined &&
+		!(samplingParams && Object.hasOwn(samplingParams, "temperature")) &&
+		!omitUnsupportedFields &&
+		sendsTemperature(compat.supportsTemperature, configurationUpdateEffort ?? params.reasoning?.effort ?? undefined)
+	) {
+		params.temperature = options.temperature;
 	}
 
 	return params;

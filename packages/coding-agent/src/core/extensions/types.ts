@@ -441,9 +441,10 @@ export interface BackgroundToolResult<TDetails = unknown> extends AgentToolResul
 	/**
 	 * Runs once at delivery, after any working-session hold is released and before the usage entry
 	 * and completion message. Use it for store writes, which must not happen while the session is
-	 * reserved for saving.
+	 * reserved for saving. May return a replacement result (for example, a failed completion when a
+	 * store write exceeds branch quota).
 	 */
-	commit?: () => void;
+	commit?: (() => AgentToolResult<TDetails> | undefined) | (() => void);
 }
 
 /** Details of the completion message a background tool run delivers. */
@@ -636,14 +637,14 @@ export interface ToolNamespace {
 	name: string;
 	/**
 	 * Other names that refer to the namespace where tools look it up by name (codemode's
-	 * `describeNamespace()` and the `namespace` option of `searchTools()`), for example `docs`.
+	 * `api()`, `describeNamespace()` and the `namespace` option of `searchTools()`), for example `docs`.
 	 */
 	aliases?: readonly string[];
 	/** Short summary shown once with the group in model-facing tool listings. */
 	description?: string;
 	/**
 	 * Longer usage guidance, such as MCP server instructions. Not part of tool listings; tools that
-	 * describe the namespace on request (codemode's `describeNamespace()`) return it.
+	 * describe the namespace on request (codemode's `api()` when short, `describeNamespace()`) return it.
 	 */
 	instructions?: string;
 }
@@ -2319,7 +2320,7 @@ export type GetActiveToolsHandler = () => string[];
 /** Tool metadata, including its effective exposure and any explicit callers. */
 export type ToolInfo = Pick<
 	ToolDefinition,
-	"name" | "description" | "parameters" | "promptGuidelines" | "reachesTools" | "callers"
+	"name" | "description" | "parameters" | "outputSchema" | "promptGuidelines" | "reachesTools" | "callers"
 > & {
 	exposure: ToolExposure;
 	namespace?: ToolNamespace;

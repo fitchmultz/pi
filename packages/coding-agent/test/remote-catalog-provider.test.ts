@@ -138,6 +138,7 @@ describe("remote catalog provider", () => {
 			api: "google-generative-ai",
 			provider: "google",
 			baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+			compat: undefined,
 			maxTokens: 65536,
 			inputLimits: { maxRequestBytes: 100 * 1024 * 1024 },
 		};

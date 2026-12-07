@@ -1113,6 +1113,19 @@
           "type": "boolean",
           "description": "Whether the provider supports long prompt cache retention. Defaults are API-specific or auto-detected."
         },
+        "supportsTemperature": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "const": "effort-none"
+            }
+          ],
+          "description": "Whether the model accepts the temperature request field. When false, temperature is omitted. \"effort-none\" sends it only when the request sends reasoning effort none on the openai-completions, openai-responses, and azure-openai-responses APIs, and acts as false on other APIs.",
+          "default": true
+        },
         "vllmPriority": {
           "type": "number",
           "description": "vLLM scheduler priority sent as the top-level priority request field. Lower values are handled earlier and the server default is 0. Only meaningful with --scheduling-policy priority. Off by default and not set on the generated catalog."
@@ -1141,10 +1154,6 @@
           "type": "boolean",
           "description": "Whether the provider accepts max_output_tokens. Some Codex-protocol gateways reject it.",
           "default": true
-        },
-        "supportsTemperature": {
-          "type": "boolean",
-          "description": "Whether the model accepts the temperature request field. Defaults are API-specific."
         },
         "supportsEagerToolInputStreaming": {
           "type": "boolean",

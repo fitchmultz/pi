@@ -6,7 +6,7 @@ import {
 	normalizeCloudflareModel,
 } from "../src/api/cloudflare.ts";
 import { getBuiltinModels } from "../src/providers/all.ts";
-import type { AnthropicMessagesCompat, OpenAIResponsesCompat } from "../src/types.ts";
+import type { AnthropicMessagesCompat, Model, OpenAIResponsesCompat } from "../src/types.ts";
 
 function positional(model: { compat?: unknown }) {
 	const compat = model.compat as OpenAIResponsesCompat | undefined;
@@ -33,7 +33,7 @@ describe("Cloudflare OpenAI positional defaults", () => {
 			id: model.id,
 			...positional(normalizeCloudflareModel({ ...model, compat: undefined })),
 		}));
-		expect(actual).toEqual(routed.map((model) => ({ id: model.id, ...(direct.get(model.id) ?? positional({})) })));
+		expect(actual).toEqual(routed.map((model) => ({ id: model.id, ...(direct.get(model.id) ?? positional(model)) })));
 		expect(actual.some((model) => model.additionalTools)).toBe(true);
 		expect(actual.some((model) => model.effort)).toBe(true);
 		const imageModels = routed.filter((model) => model.input.includes("image"));
@@ -64,7 +64,7 @@ describe("Cloudflare OpenAI positional defaults", () => {
 			supportsToolSearch: true,
 			supportsExplicitPromptCacheMode: true,
 			supportsMidConvoEffort: true,
-			supportsTemperature: false,
+			supportsTemperature: "effort-none",
 		});
 		const concrete = normalizeCloudflareModel({
 			...astra,
@@ -77,7 +77,7 @@ describe("Cloudflare OpenAI positional defaults", () => {
 			supportsToolSearch: true,
 			supportsExplicitPromptCacheMode: true,
 			supportsMidConvoEffort: true,
-			supportsTemperature: false,
+			supportsTemperature: "effort-none",
 		});
 		const custom = { ...astra, baseUrl: "https://proxy.invalid/openai", compat: { supportsStrictMode: true } };
 		expect(normalizeCloudflareModel(custom)).toBe(custom);
@@ -99,6 +99,40 @@ describe("Cloudflare OpenAI positional defaults", () => {
 			maxRequestBytes: 16 * 1024 * 1024,
 			images: { maxPerRequest: 1500 },
 		});
+	});
+	it.each([
+		["gpt-5", false],
+		["gpt-5-mini", false],
+		["o3", false],
+		["gpt-5.2", "effort-none"],
+		["gpt-4o", undefined],
+	] as const)("matches direct OpenAI temperature support for %s without positional features", (id, expected) => {
+		const direct = getBuiltinModels("openai").find((model) => model.id === id);
+		if (!direct || direct.api !== "openai-responses") throw new Error(`Missing OpenAI Responses model: ${id}`);
+		const gateway = normalizeCloudflareModel<Model<"openai-responses">>({
+			...direct,
+			provider: "cloudflare-ai-gateway",
+			baseUrl: CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL,
+			compat: undefined,
+		});
+		expect(direct.compat?.supportsTemperature).toBe(expected);
+		expect(gateway.compat?.supportsTemperature).toBe(expected);
+		expect(gateway.compat?.supportsMidConvoSystemMessages).toBeUndefined();
+
+		const overridden = normalizeCloudflareModel({ ...gateway, compat: { supportsTemperature: true } });
+		expect(overridden.compat?.supportsTemperature).toBe(true);
+	});
+
+	it("leaves the temperature default alone for non-reasoning GPT-5 chat models", () => {
+		const base = routed.find((model) => model.id === "gpt-6-astra");
+		if (!base) throw new Error("Missing Cloudflare gpt-6-astra");
+		const gateway = normalizeCloudflareModel({
+			...base,
+			id: "gpt-5-chat",
+			reasoning: false,
+			compat: undefined,
+		});
+		expect(gateway.compat).toBeUndefined();
 	});
 });
 

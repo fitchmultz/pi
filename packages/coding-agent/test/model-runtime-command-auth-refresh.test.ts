@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -188,6 +189,61 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 			expect(fixture.readCount()).toBeGreaterThan(countAfterStartup);
 		} finally {
 			session.dispose();
+		}
+	});
+
+	it("sends the Bedrock command credential through the AWS SDK and rejects caller fetch overrides", async () => {
+		const fixture = createCommandFixture("bedrock-token");
+		writeFileSync(
+			fixture.authPath,
+			JSON.stringify({
+				"amazon-bedrock": {
+					type: "api_key",
+					key: fixture.command,
+					env: { AWS_BEDROCK_FORCE_HTTP1: "1", AWS_BEDROCK_SKIP_AUTH: "0", AWS_REGION: "us-east-1" },
+				},
+			}),
+		);
+		const runtime = await ModelRuntime.create({
+			credentials: AuthStorage.create(fixture.authPath),
+			modelsStore: new InMemoryModelsStore(),
+			modelsPath: null,
+			allowModelNetwork: false,
+		});
+		const builtin = runtime.getModels("amazon-bedrock").find((entry) => entry.api === "bedrock-converse-stream");
+		if (!builtin) throw new Error("Missing Bedrock model");
+		const authorizations: Array<string | undefined> = [];
+		const server = createServer((req, res) => {
+			authorizations.push(req.headers.authorization);
+			res.writeHead(200, { "content-type": "application/vnd.amazon.eventstream" });
+			res.end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		try {
+			const address = server.address();
+			if (!address || typeof address === "string") throw new Error("Expected TCP test server address");
+			const model = { ...builtin, baseUrl: `http://127.0.0.1:${address.port}` };
+			const context = { messages: [{ role: "user" as const, content: "ping", timestamp: Date.now() }] };
+			const statuses: number[] = [];
+			await runtime
+				.streamSimple(model, context, {
+					onResponse: ({ status }) => {
+						statuses.push(status);
+					},
+				})
+				.result();
+			// An empty response stream still proves the credential and status crossed the real HTTP boundary.
+			expect(statuses).toEqual([200]);
+			expect(authorizations).toEqual(["Bearer bedrock-token"]);
+
+			const fetch = vi.fn<FetchFunction>();
+			const rejected = await runtime.streamSimple(model, context, { fetch }).result();
+			expect(rejected.stopReason).toBe("error");
+			expect(rejected.errorMessage).toContain("Custom fetch is not supported by the Amazon Bedrock adapter");
+			expect(fetch).not.toHaveBeenCalled();
+			expect(authorizations).toHaveLength(1);
+		} finally {
+			await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
 		}
 	});
 

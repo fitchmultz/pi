@@ -101,7 +101,6 @@ interface RequestBody {
 	tools?: OpenAITool[];
 	tool_choice?: OpenAICodexResponsesOptions["toolChoice"];
 	parallel_tool_calls?: boolean;
-	temperature?: number;
 	reasoning?: { effort?: string; summary?: string };
 	service_tier?: ResponseCreateParamsStreaming["service_tier"];
 	text?: { verbosity?: string };
@@ -668,10 +667,6 @@ function buildRequestBody(
 		body.max_output_tokens = Math.max(options.maxTokens, MIN_OUTPUT_TOKENS);
 	}
 
-	if (options?.temperature !== undefined && (model.compat?.supportsTemperature ?? true)) {
-		body.temperature = options.temperature;
-	}
-
 	if (options?.serviceTier !== undefined) {
 		body.service_tier = options.serviceTier;
 	}
@@ -697,6 +692,8 @@ function buildRequestBody(
 	const samplingParams = resolveSamplingParams(model, samplingThinkingLevel, options?.samplingParams);
 	if (samplingParams) {
 		Object.assign(body, samplingParams);
+		// The ChatGPT Codex backend rejects temperature even with effort none (#11063).
+		delete body.temperature;
 	}
 
 	return body;

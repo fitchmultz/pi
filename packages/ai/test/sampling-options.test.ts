@@ -132,14 +132,44 @@ describe("sampling params", () => {
 		},
 	);
 
-	it("overrides default Codex text verbosity from model samplingParams", async () => {
+	it("drops Codex temperature while preserving other raw sampling overrides", async () => {
 		const payload = await captureSimplePayload(
-			makeModel("openai-codex-responses", { text: { verbosity: "medium" } }, { reasoning: true }),
-			{ reasoning: "medium" },
+			makeModel(
+				"openai-codex-responses",
+				{ temperature: 1, top_p: 0.95, text: { verbosity: "medium" } },
+				{ reasoning: true, samplingParamsByThinkingLevel: { low: { temperature: 0.6, top_k: 64 } } },
+			),
+			{ reasoning: "low", temperature: 0.4, samplingParams: { temperature: 0.5, top_p: 0.5 } },
 		);
 
+		expect(payload).not.toHaveProperty("temperature");
+		expect(payload.top_p).toBe(0.5);
+		expect(payload.top_k).toBe(64);
 		expect(payload.text).toEqual({ verbosity: "medium" });
 	});
+
+	it.each(["openai-responses", "azure-openai-responses"] as const)(
+		"gates named temperature against raw reasoning overrides while keeping explicit raw temperature for %s",
+		async (api) => {
+			const model = {
+				...makeModel(api, undefined, { reasoning: true, thinkingLevelMap: { off: "none" } }),
+				compat: { supportsTemperature: "effort-none" as const },
+			};
+			const suppressed = await captureSimplePayload(model, {
+				temperature: 0.4,
+				samplingParams: { reasoning: { effort: "high" } },
+			});
+			expect(suppressed).not.toHaveProperty("temperature");
+			expect(suppressed.reasoning).toEqual({ effort: "high" });
+
+			const explicitRaw = await captureSimplePayload(model, {
+				temperature: 0.4,
+				samplingParams: { reasoning: { effort: "high" }, temperature: 0.9 },
+			});
+			expect(explicitRaw.temperature).toBe(0.9);
+			expect(explicitRaw.reasoning).toEqual({ effort: "high" });
+		},
+	);
 
 	it("passes request sampling params through streamSimple", async () => {
 		const payload = await captureSimplePayload(makeModel("openai-completions"), {
@@ -191,7 +221,7 @@ describe("sampling params", () => {
 		expect(payload.top_p).toBe(0.5);
 	});
 
-	it.each(["openai-completions", "openai-responses", "openai-codex-responses", "azure-openai-responses"] as const)(
+	it.each(["openai-completions", "openai-responses", "azure-openai-responses"] as const)(
 		"applies thinking-level params between model and request params for %s",
 		async (api) => {
 			const payload = await capturePayload(

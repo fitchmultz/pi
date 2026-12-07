@@ -55,7 +55,8 @@ Calls a script makes share one nested-call queue with other scripts. A tool that
 | `show(...calls)` | Print the result of each tool call under a label of the call, and print a failed call's error in its place. See [Show several results](#show-several-results). |
 | `exit()` | End the script successfully. |
 | `store(key, value)` / `load(key)` | Keep small JSON values across `codemode` calls. See [Store values](#store-values). |
-| `ALL_TOOLS` | Every callable tool as `{ name, description }`, including tools the description does not list. |
+| `api(...args)` | Look up tool APIs. See [Find tools](#find-tools). |
+| `ALL_TOOLS` | Every callable tool as `{ name, description }`, including tools the prompt does not list. |
 | `searchTools(query, { limit?, namespace? })` | Rank callable tools by relevance (BM25, default limit 8). A `+word` in the query keeps only tools whose name or namespace name contains the word. Resolves to `{ name, description }[]`. |
 | `describeTool(name)` | Resolves to a tool's description and TypeScript declaration, or `undefined`. |
 | `describeNamespace(name)` | Resolves to `{ name, description?, instructions?, tools }` for a namespace such as an MCP server, or `undefined`. |
@@ -63,7 +64,7 @@ Calls a script makes share one nested-call queue with other scripts. A tool that
 
 ## Call tools
 
-Every callable tool is a method of `tools`, named by its identifier: characters that are not valid in a JavaScript identifier become `_`, so the MCP tool `mcp__dev-radius__search` is `tools.mcp__dev_radius__search`. Each method takes one object with the tool's arguments. A tool with an explicit [`callers`](extensions.md#tool-exposure) list must include `"tools"` to be callable. Tools with `model-only` or `hidden` exposure are always excluded. Without a caller list, scripts can call active `direct` tools and registered `codemode` or `deferred` tools.
+Every callable tool is a method of `tools`, named by its identifier: characters that are not valid in a JavaScript identifier become `_`, so the MCP tool `mcp__dev-radius__search` is `tools.mcp__dev_radius__search`. A name that differs from exactly one tool's only in case and punctuation calls that tool (`tools.Bash` is `tools.bash`), since models trained on other harnesses write such names. Each method takes one object with the tool's arguments. A tool with an explicit [`callers`](extensions.md#tool-exposure) list must include `"tools"` to be callable. Tools with `model-only` or `hidden` exposure are always excluded. Without a caller list, scripts can call active `direct` tools and registered `codemode` or `deferred` tools.
 
 `await searchTools(query, { limit, namespace })` returns ranked `{ name, description }` matches for tools the script can call. It does not load tools into the model's next request. Unless a callable tool is named `tool_search`, `await tools.tool_search({ query, limit?, namespace? })` is an alias for that lookup. See [Tool search](cli.md#tool-search) for what the standalone `tool_search` tool does.
 
@@ -131,9 +132,21 @@ For a longer file, `await show(tools.read({ path }))` prints the same page and c
 
 Reuse instructions and reference documents whose full text remains in context. After a change or compaction, read the missing material again. Full output remains available for inspection; these practices do not change tool limits or hide errors.
 
-The `codemode` description lists tools with their TypeScript declarations, grouped by namespace (for example one MCP server). Tools with `deferred` exposure, which includes MCP tools with the default `codemode` exposure, are not listed, so the description stays the same while MCP servers connect. Listed declarations share a budget of 3000 estimated tokens (`codemode.inlineBudget` in [settings](settings.md#tools)). Scripts find the other tools with `searchTools()`, `describeTool()`, `describeNamespace()`, or by filtering `ALL_TOOLS`.
+## Find tools
 
-While `codemode` is active, `codemode.mode` in [settings](settings.md#tools) decides how callable tools are presented. With `on` (default), declared tools that scripts can call get a note in their description. The `codemode` list omits `direct` tools the model already has. With `only`, callable `direct` tools are listed by `codemode` instead of being declared to the model. Tool declarations in the `codemode` description, `describeTool()`, and `ALL_TOOLS` carry the tools' prompt guidelines, since the system prompt rules only cover declared tools.
+The `codemode` tool's description stays the same. While the tool is active, the `codemode` section of the system prompt names the tools scripts can call and lists their namespaces (for example one MCP server) one line each. Tools with `deferred` exposure, which includes MCP tools with the default `codemode` exposure, are not named, but their namespaces are listed; MCP servers that have not connected yet are listed in the `mcp_servers` section. Pi updates the section when a prompt starts and appends it to the conversation when it changed. Declarations are listed only within `codemode.inlineBudget` in [settings](settings.md#tools) (estimated tokens, default 0), except for the tools `only` mode hides from the model.
+
+Scripts look up APIs with `await api(...)`, which answers in compact TypeScript. Each argument is one of:
+
+- a namespace, in any spelling (`mcp__github`, `github`, `GitHub`): its tools' signatures, or the names of its tools when they would take more than about 6,000 characters;
+- a tool by name (`mcp__github__get_me`, `github.get_me`, or `get_me` for up to five tools of that name): its whole description and signature;
+- `{ query, namespace?, limit? }`: the best matches (default 6), the first two as signatures and the rest one line each; within a namespace small enough to show whole, the namespace;
+- `{ namespace }`: the namespace;
+- any other string: a search for it.
+
+Signatures show the first sentence of a description, marked `…` when there is more (search hits show up to 600 characters whole), and parameter notes up to 120 characters; outputs in lists are shown two levels deep. Ask for everything at once: `return await api("github", { query: "latest release" })`. `searchTools()`, `describeTool()`, `describeNamespace()`, and `ALL_TOOLS` answer as before.
+
+While `codemode` is active, `codemode.mode` in [settings](settings.md#tools) decides how the other tools are presented. With `on` (default) declared tools stay declared, and the descriptions of those that resolve to a value say how scripts call them and what the call resolves to; tools that resolve to their text say nothing, as text is the default. With `only`, active callable `direct` tools are hidden from the model and listed in the `codemode` section instead, so the model calls them through scripts. Tool declarations in the `codemode` section, `api()`, `describeTool()`, and `ALL_TOOLS` carry the tools' prompt guidelines, since the system prompt rules only cover declared tools.
 
 ## Store values
 
