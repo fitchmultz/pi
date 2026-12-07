@@ -37,6 +37,7 @@ function collectAnchors(filePath, cache) {
 	const cached = cache.get(filePath);
 	if (cached) return cached;
 	const anchors = new Set();
+	const counts = new Map();
 	let fenced = false;
 	for (const line of readFileSync(filePath, "utf8").split("\n")) {
 		if (/^\s*(```|~~~)/.test(line)) {
@@ -45,7 +46,18 @@ function collectAnchors(filePath, cache) {
 		}
 		if (fenced) continue;
 		const heading = /^#{1,6}\s+(.+)$/.exec(line);
-		if (heading) anchors.add(gfmSlug(heading[1]));
+		if (heading) {
+			const base = gfmSlug(heading[1]);
+			if (base) {
+				let slug = base;
+				while (anchors.has(slug)) {
+					const next = (counts.get(base) ?? 0) + 1;
+					counts.set(base, next);
+					slug = `${base}-${next}`;
+				}
+				anchors.add(slug);
+			}
+		}
 		for (const [, id] of line.matchAll(/<a\s+id=["']([^"']+)["']\s*>/g)) {
 			anchors.add(id);
 		}
@@ -99,24 +111,36 @@ test("validateMarkdownLinks accepts valid GFM/HTML anchors and reports missing f
 	mkdirSync(path.join(temp, "docs"), { recursive: true });
 	writeFileSync(
 		path.join(temp, "docs/target.md"),
-		'# Target Guide\n\n<a id="explicit-id"></a>\n\n## Sub `Section` / Two\n',
+		[
+			"# Target Guide",
+			"",
+			'<a id="explicit-id"></a>',
+			"",
+			"## Sub `Section` / Two",
+			"## Example",
+			"## Example",
+			"## Example",
+			"",
+		].join("\n"),
 	);
 	writeFileSync(
 		path.join(temp, "README.md"),
 		[
 			"# Root",
 			"See [ok](docs/target.md#sub-section--two) and [id](docs/target.md#explicit-id).",
+			"Duplicates [first](docs/target.md#example), [second](docs/target.md#example-1), and [third](docs/target.md#example-2).",
 			"Ignore `[fake](docs/missing.md)` inside inline code and fenced blocks:",
 			"```md",
 			"[fenced](docs/missing.md)",
 			"```",
-			"Broken [anchor](docs/target.md#gone) and [file](docs/nope.md).",
+			"Broken [anchor](docs/target.md#gone), [dup](docs/target.md#example-99), and [file](docs/nope.md).",
 		].join("\n"),
 	);
 	const errors = validateMarkdownLinks(temp, ["README.md"]);
 	assert.deepEqual(errors, [
-		"README.md:7: missing anchor #gone in docs/target.md",
-		"README.md:7: broken relative path docs/nope.md",
+		"README.md:8: missing anchor #gone in docs/target.md",
+		"README.md:8: missing anchor #example-99 in docs/target.md",
+		"README.md:8: broken relative path docs/nope.md",
 	]);
 });
 
