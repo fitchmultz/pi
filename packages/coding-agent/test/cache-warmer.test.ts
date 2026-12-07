@@ -7,7 +7,6 @@ import {
 	type AssistantMessageEventStream,
 	createAssistantMessageEventStream,
 	evaluateCacheWarming,
-	type FetchFunction,
 	getCacheWarmingDelayMs,
 	getPromptCacheTtlMs,
 	isCacheWarmingReplayable,
@@ -683,245 +682,6 @@ describe("cache warming", () => {
 		]).toEqual([false, true, true, true]);
 	});
 
-	it.each([
-		{ stopReason: "stop", responseMs: 35_000, cacheRead: 0 },
-		{ stopReason: "stop", responseMs: 35_000, cacheRead: 17_823 },
-		{ stopReason: "stop", responseMs: 35_000, cacheRead: 327_633 },
-		{ stopReason: "stop", responseMs: 35_000, cacheRead: 327_633, warmPayloadMs: 3_000 },
-		{ stopReason: "stop", responseMs: 35_000, cacheRead: 327_633, warmPayloadMs: 12_000 },
-		{ stopReason: "stop", responseMs: 67_000, cacheRead: 327_633 },
-		{ stopReason: "stop", responseMs: 72_000, cacheRead: 0 },
-		{ stopReason: "error", responseMs: 90_000, cacheRead: 0 },
-		{ stopReason: "aborted", responseMs: 90_000, cacheRead: 0 },
-	])(
-		"waits for a $responseMs ms Gemini response ($stopReason, $cacheRead replay cache-read tokens, payload delay $warmPayloadMs)",
-		async ({ stopReason, responseMs, cacheRead, warmPayloadMs }) => {
-			const model = neon;
-			const credentials = AuthStorage.inMemory();
-			await credentials.modify(model.provider, async () => ({ type: "api_key", key: "offline-key" }));
-			const modelRuntime = await ModelRuntime.create({ credentials, modelsPath: null, allowModelNetwork: false });
-			const settingsManager = SettingsManager.inMemory({
-				cacheWarming: "idle",
-				httpIdleTimeoutMs: 0,
-				compaction: { enabled: false },
-				retry: { enabled: false },
-			});
-			const firstDelta = Promise.withResolvers<void>();
-			const firstResponse = Promise.withResolvers<void>();
-			const reachedSettle = Promise.withResolvers<void>();
-			const beforeSettle = Promise.withResolvers<void>();
-			const reachedMessageEnd = Promise.withResolvers<void>();
-			const finishMessageEnd = Promise.withResolvers<void>();
-			const reachedWarmPayload = Promise.withResolvers<void>();
-			const finishWarmPayload = Promise.withResolvers<void>();
-			const holdMessageEnd = responseMs === 67_000;
-			let payloads = 0;
-			const resourceLoader = new DefaultResourceLoader({
-				cwd: process.cwd(),
-				agentDir: tmpdir(),
-				settingsManager,
-				noExtensions: true,
-				noSkills: true,
-				noPromptTemplates: true,
-				noThemes: true,
-				noContextFiles: true,
-				extensionFactories: [
-					(pi) => {
-						pi.on("before_provider_request", async () => {
-							if (++payloads === 2 && warmPayloadMs) {
-								reachedWarmPayload.resolve();
-								await finishWarmPayload.promise;
-							}
-						});
-						pi.on("message_end", (event) => {
-							if (holdMessageEnd && event.message.role === "assistant") {
-								reachedMessageEnd.resolve();
-								return finishMessageEnd.promise;
-							}
-						});
-						pi.on("agent_before_settle", () => {
-							reachedSettle.resolve();
-							return beforeSettle.promise;
-						});
-					},
-				],
-			});
-			await resourceLoader.reload();
-			const sessionManager = SessionManager.inMemory();
-			const fetch = vi.fn<FetchFunction>();
-			fetch.mockImplementation(async () => {
-				const isFirst = fetch.mock.calls.length === 1;
-				const frame = (event: object) => `data: ${JSON.stringify(event)}\n\n`;
-				const start = frame({ event_type: "step.start", index: 0, step: { type: "model_output" } });
-				const delta = frame({ event_type: "step.delta", index: 0, delta: { type: "text", text: "OK" } });
-				const complete = {
-					event_type: "interaction.completed",
-					interaction: {
-						id: isFirst ? "first" : "warm",
-						status: "completed",
-						usage: {
-							total_input_tokens: 329_682,
-							total_cached_tokens: isFirst ? 327_633 : cacheRead,
-							total_output_tokens: 1,
-							total_tokens: 329_683,
-						},
-					},
-				};
-				const finish = frame({ event_type: "step.stop", index: 0 }) + frame(complete);
-				const headers = { "content-type": "text/event-stream" };
-				if (!isFirst) return new Response(start + delta + finish, { headers });
-				const encode = new TextEncoder();
-				return new Response(
-					new ReadableStream({
-						async start(controller) {
-							controller.enqueue(encode.encode(start + delta));
-							await firstResponse.promise;
-							if (stopReason === "stop") {
-								controller.enqueue(encode.encode(finish));
-							}
-							controller.close();
-						},
-					}),
-					{ headers },
-				);
-			});
-			vi.stubGlobal("fetch", fetch);
-			vi.useFakeTimers();
-			const { session } = await createAgentSession({
-				model,
-				modelRuntime,
-				settingsManager,
-				sessionManager,
-				resourceLoader,
-			});
-			await session.bindExtensions({});
-			session.subscribe((event) => {
-				if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
-					firstDelta.resolve();
-				}
-			});
-			const prompt = session.prompt("Keep this Gemini prompt warm.");
-			try {
-				await firstDelta.promise;
-				const startedAt = Date.now();
-				await vi.advanceTimersByTimeAsync(responseMs);
-				expect(fetch).toHaveBeenCalledTimes(1);
-				expect(session.cacheWarmingStatus).toEqual({ state: "inactive", reason: "waiting for response" });
-
-				if (stopReason !== "stop") {
-					beforeSettle.resolve();
-					const abort = stopReason === "aborted" ? session.abort() : undefined;
-					firstResponse.resolve();
-					await abort;
-					await prompt;
-					expect(session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason });
-					expect(session.cacheWarmingStatus).toEqual({ state: "inactive", reason: "request did not complete" });
-					await vi.advanceTimersByTimeAsync(65_000);
-					expect(fetch).toHaveBeenCalledTimes(1);
-					return;
-				}
-
-				firstResponse.resolve();
-				if (holdMessageEnd) {
-					await reachedMessageEnd.promise;
-					await vi.advanceTimersByTimeAsync(1_000);
-					expect(fetch).toHaveBeenCalledTimes(1);
-					finishMessageEnd.resolve();
-				}
-				await reachedSettle.promise;
-				if (responseMs === 72_000) {
-					expect(session.cacheWarmingStatus).toEqual({
-						state: "inactive",
-						reason: "cache refresh deadline missed",
-					});
-					await vi.advanceTimersByTimeAsync(65_000);
-					expect(fetch).toHaveBeenCalledTimes(1);
-					return;
-				}
-				const nextWarmAt = Math.max(Date.now(), startedAt + 65_000);
-				expect(session.cacheWarmingStatus?.nextWarmAt).toBe(nextWarmAt);
-				// Responses that land in the late margin warm immediately, without moving the deadline.
-				const waitMs = nextWarmAt - Date.now();
-				if (waitMs > 0) await vi.advanceTimersByTimeAsync(waitMs - 1);
-				expect(fetch).toHaveBeenCalledTimes(1);
-				await vi.advanceTimersByTimeAsync(waitMs > 0 ? 1 : 0);
-
-				const usageEntries = () => sessionManager.getEntries().filter((entry) => entry.type === "usage");
-				if (warmPayloadMs) {
-					await reachedWarmPayload.promise;
-					await vi.advanceTimersByTimeAsync(warmPayloadMs);
-					finishWarmPayload.resolve();
-					await vi.advanceTimersByTimeAsync(0);
-					if (warmPayloadMs === 12_000) {
-						expect(fetch).toHaveBeenCalledTimes(1);
-						expect(usageEntries()).toHaveLength(0);
-						expect(session.cacheWarmingStatus).toEqual({
-							state: "inactive",
-							reason: "cache refresh deadline missed",
-						});
-						return;
-					}
-					expect(session.cacheWarmingStatus?.nextWarmAt).toBe(startedAt + 68_000 + 65_000);
-				}
-				const missed = cacheRead !== 327_633;
-				expect(usageEntries()).toMatchObject([
-					{ kind: "cache_warm", durationMs: warmPayloadMs ?? 0, usage: { input: 329_682 - cacheRead, cacheRead } },
-				]);
-				expect(usageEntries()[0]?.cacheWarmMissed).toBe(missed ? true : undefined);
-				expect(
-					sessionManager
-						.getBranch()
-						.slice(-2)
-						.map((entry) =>
-							entry.type === "message" ? entry.message.role : entry.type === "usage" ? entry.kind : entry.type,
-						),
-				).toEqual(["assistant", "cache_warm"]);
-				beforeSettle.resolve();
-				await prompt;
-				expect(session.cacheWarmingStatus?.reason).toBe(missed ? "cache warm missed" : "agent run settled");
-				expect(vi.getTimerCount()).toBe(0);
-				await vi.advanceTimersByTimeAsync(600_000);
-				expect(fetch).toHaveBeenCalledTimes(2);
-				expect(usageEntries()).toHaveLength(1);
-			} finally {
-				firstResponse.resolve();
-				finishMessageEnd.resolve();
-				finishWarmPayload.resolve();
-				beforeSettle.resolve();
-				await prompt;
-				session.dispose();
-			}
-		},
-	);
-
-	it("anchors the next Google replay to the last dispatch and stops after a failed warm", async () => {
-		vi.useFakeTimers();
-		vi.setSystemTime(0);
-		const firstWarm = Promise.withResolvers<AssistantMessage>();
-		let attempts = 0;
-		const { warmer, calls, warmedEntries } = fakeRuntime({
-			result: (model) => (attempts++ === 0 ? firstWarm.promise : Promise.resolve(response(model, "error"))),
-		});
-		const google = request(neon);
-		warmer.start(google, current, google);
-		await vi.advanceTimersByTimeAsync(10_000);
-		warmer.onResponseCompleted();
-		await vi.advanceTimersByTimeAsync(55_000);
-		expect(calls).toHaveLength(1);
-		await vi.advanceTimersByTimeAsync(40_000);
-		firstWarm.resolve({
-			...response(neon),
-			usage: { ...warmUsage, input: 2_050, cacheRead: 97_950 },
-		});
-		await vi.advanceTimersByTimeAsync(0);
-		expect(warmedEntries[0]?.durationMs).toBe(40_000);
-		expect(warmer.status.nextWarmAt).toBe(130_000);
-		await vi.advanceTimersByTimeAsync(25_000);
-		expect(calls).toHaveLength(2);
-		expect(warmer.status).toMatchObject({ state: "inactive", reason: "cache warm failed" });
-		expect(vi.getTimerCount()).toBe(0);
-	});
-
 	it("re-evaluates an in-flight streaming decision once the run goes idle", async () => {
 		vi.useFakeTimers();
 		const streamingDecision = Promise.withResolvers<CacheWarmingAction>();
@@ -940,24 +700,6 @@ describe("cache warming", () => {
 			[0.15, "stop"],
 		]);
 		expect(calls).toHaveLength(0);
-	});
-
-	it("stops an in-flight Google streaming decision immediately on settle", async () => {
-		vi.useFakeTimers();
-		const streamingDecision = Promise.withResolvers<CacheWarmingAction>();
-		const { warmer, calls, events } = fakeRuntime({ decide: () => streamingDecision.promise });
-		const google = request(neon);
-		warmer.start(google, current, google);
-		warmer.onResponseCompleted();
-		await vi.advanceTimersByTimeAsync(65_000);
-		expect(events).toHaveLength(1);
-		warmer.onAgentSettled();
-		expect(warmer.status).toEqual({ state: "inactive", reason: "agent run settled" });
-		streamingDecision.resolve("warm");
-		await vi.advanceTimersByTimeAsync(65_000);
-		expect(calls).toHaveLength(0);
-		expect(events).toHaveLength(1);
-		expect(vi.getTimerCount()).toBe(0);
 	});
 
 	it.each([
@@ -1345,12 +1087,16 @@ describe("cache warming", () => {
 		}
 	});
 
-	it("leaves built-in Gemini 4 promptCache unset while mapping explicit short overrides across long retention", () => {
+	it("treats Google implicit-cache models as ineligible for cache warming even when promptCache is configured", () => {
 		const builtinNeon = getBuiltinModel("google", "gemini-4-neon");
 		expect(builtinNeon.promptCache).toBeUndefined();
 		expect(getPromptCacheTtlMs(builtinNeon, { cacheRetention: "short" })).toBeUndefined();
-		expect(getPromptCacheTtlMs(neon, { cacheRetention: "long" })).toBe(75_000);
-		expect(getCacheWarmingDelayMs(75_000)).toBe(65_000);
+		expect(getPromptCacheTtlMs(neon, { cacheRetention: "short" })).toBeUndefined();
+		expect(getPromptCacheTtlMs(neon, { cacheRetention: "long" })).toBeUndefined();
+		const { warmer } = fakeRuntime();
+		const google = request(neon);
+		warmer.start(google, current, google);
+		expect(warmer.status).toEqual({ state: "inactive", reason: "cache lifetime unavailable" });
 	});
 
 	it("uses OpenAI 30m/12h promptCache lifetimes and 2.5x 12h write pricing for GPT-6.2 warming", () => {

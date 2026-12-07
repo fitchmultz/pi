@@ -567,8 +567,7 @@ export class SettingsSelectorComponent extends ListContainer {
 			{
 				id: "cache-warming-mode",
 				label: "Cache warming",
-				description:
-					"streaming warms while the agent runs; idle also warms between runs, except for Google implicit caches",
+				description: "streaming warms while the agent runs; idle also warms between runs",
 				currentValue: config.cacheWarmingMode,
 				values: [...CACHE_WARMING_MODES],
 			},

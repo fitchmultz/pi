@@ -1,6 +1,7 @@
 import {
 	type Api,
 	CACHE_WARMING_MAX_AGE_MS,
+	CACHE_WARMING_MAX_IDLE_AGE_MS,
 	CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS,
 	type CacheRetention,
 	type CacheWarmingAction,
@@ -9,7 +10,6 @@ import {
 	evaluateCacheWarming,
 	getCacheWarmingDelayMs,
 	getCacheWarmingDispatchWindow,
-	getCacheWarmingMaxIdleAgeMs,
 	getCacheWarmingRequestOptions,
 	getEffectiveCacheRetention,
 	getPromptCacheTtlMs,
@@ -17,8 +17,6 @@ import {
 	type Model,
 	type ModelsSimpleStreamOptions,
 	type SimpleStreamOptions,
-	shouldStopAfterColdCacheWarm,
-	usesGoogleImplicitCache,
 } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "./model-runtime.ts";
 import type { SessionEntry, SessionManager, UsageEntry } from "./session-manager.ts";
@@ -90,7 +88,6 @@ interface ScheduledRefresh {
 }
 
 type RefreshCycle =
-	| { kind: "awaiting-response" }
 	| ScheduledRefresh
 	| { kind: "deciding"; nextWarmAt: number }
 	| { kind: "refreshing"; nextWarmAt: number; extensionOverride: boolean };
@@ -103,21 +100,18 @@ interface ActiveRun extends CacheWarmRequest {
 	ttlMs: number;
 	delayMs: number;
 	startedAt: number;
-	/** Dispatch time of the last request that wrote or refreshed Google's cache. */
-	anchorAt: number;
 	controller: AbortController;
 	phase: "streaming" | "idle";
 	cycle: RefreshCycle;
 }
 
-function getSafetyLimit(run: Pick<ActiveRun, "model" | "phase" | "startedAt">) {
+function getSafetyLimit(run: Pick<ActiveRun, "phase" | "startedAt">) {
 	if (run.phase === "streaming") {
 		return { deadline: run.startedAt + CACHE_WARMING_MAX_AGE_MS, reason: "one-hour safety limit reached" };
 	}
-	const maxIdleAgeMs = getCacheWarmingMaxIdleAgeMs(run.model);
 	return {
-		deadline: run.startedAt + maxIdleAgeMs,
-		reason: maxIdleAgeMs <= 0 ? "agent run settled" : `${maxIdleAgeMs / 60_000}-minute idle safety limit reached`,
+		deadline: run.startedAt + CACHE_WARMING_MAX_IDLE_AGE_MS,
+		reason: `${CACHE_WARMING_MAX_IDLE_AGE_MS / 60_000}-minute idle safety limit reached`,
 	};
 }
 
@@ -156,7 +150,6 @@ export class CacheWarmer {
 		if (!run) return this.inactive;
 		if (!run.isCurrent()) return { state: "inactive", reason: "conversation context changed" };
 		const { cycle } = run;
-		if (cycle.kind === "awaiting-response") return { state: "inactive", reason: "waiting for response" };
 		const decision = this.evaluate(run);
 		if (!decision.economicsAvailable && cycle.kind === "scheduled") {
 			return { state: "inactive", reason: "cache economics unavailable" };
@@ -198,29 +191,16 @@ export class CacheWarmer {
 			);
 			return;
 		}
-		const startedAt = Date.now();
 		const run: Omit<ActiveRun, "cycle"> = {
 			...request,
 			isCurrent,
 			...timing,
-			startedAt,
-			anchorAt: startedAt,
+			startedAt: Date.now(),
 			controller: new AbortController(),
 			phase: "streaming",
 		};
-		// The latest Google request's cache usage is not known until its response finishes.
-		const cycle: RefreshCycle | undefined = usesGoogleImplicitCache(prepared.model.api)
-			? { kind: "awaiting-response" }
-			: this.schedule(run);
+		const cycle = this.schedule(run);
 		if (cycle) this.run = { ...run, cycle };
-	}
-
-	/** Arm Google's refresh once the response's usage is in the journal. */
-	onResponseCompleted(): void {
-		const run = this.run;
-		if (!run || run.cycle.kind !== "awaiting-response" || !this.validateRun(run)) return;
-		const next = this.schedule(run);
-		if (next) run.cycle = next;
 	}
 
 	onAgentSettled(): void {
@@ -230,16 +210,7 @@ export class CacheWarmer {
 			this.stop("agent run settled");
 			return;
 		}
-		if (run.cycle.kind === "awaiting-response") {
-			this.stop("request did not complete");
-			return;
-		}
 		run.phase = "idle";
-		const modeStopReason = this.getModeStopReason(run);
-		if (modeStopReason) {
-			this.stop(modeStopReason);
-			return;
-		}
 		const { deadline, reason } = getSafetyLimit(run);
 		if (run.cycle.nextWarmAt > deadline || Date.now() >= deadline) {
 			this.stop(reason);
@@ -273,8 +244,7 @@ export class CacheWarmer {
 
 	private schedule(run: Omit<ActiveRun, "cycle">): ScheduledRefresh | undefined {
 		const now = Date.now();
-		const anchorAt = usesGoogleImplicitCache(run.model.api) ? run.anchorAt : now;
-		const { dueAt, deadlineAt: refreshDeadlineAt } = getCacheWarmingDispatchWindow(anchorAt, run.ttlMs, run.delayMs);
+		const { dueAt, deadlineAt: refreshDeadlineAt } = getCacheWarmingDispatchWindow(now, run.ttlMs, run.delayMs);
 		const nextWarmAt = Math.max(now, dueAt);
 		if (nextWarmAt > refreshDeadlineAt) {
 			this.stop("cache refresh deadline missed");
@@ -339,19 +309,8 @@ export class CacheWarmer {
 
 		run.cycle = { kind: "refreshing", nextWarmAt, extensionOverride };
 		const signal = run.controller.signal;
-		const google = usesGoogleImplicitCache(run.model.api);
 		const replayOptions = getCacheWarmingRequestOptions(run.options, signal);
 		let warmDispatchedAt = Date.now();
-		if (google) {
-			replayOptions.onPayload = async (payload, model) => {
-				const replacement = await run.options.onPayload?.(payload, model);
-				// A payload hook can consume the rest of Google's short refresh window.
-				if (!this.validateRun(run) || this.refreshDeadlineMissed(refreshDeadlineAt)) signal.throwIfAborted();
-				warmDispatchedAt = Date.now();
-				return replacement;
-			};
-		}
-		let refreshed = false;
 		try {
 			const message = await this.models
 				.streamSimple(run.model, run.context, replayOptions, (model, options) => {
@@ -371,9 +330,6 @@ export class CacheWarmer {
 				.result();
 			if (!this.validateRun(run)) return;
 			if (message.stopReason !== "error" && message.stopReason !== "aborted") {
-				refreshed = true;
-				run.anchorAt = warmDispatchedAt;
-				const missed = shouldStopAfterColdCacheWarm(run.model, promptTokens, message.usage);
 				const entry = this.sessionManager.appendUsage(
 					"cache_warm",
 					message.provider,
@@ -382,24 +338,17 @@ export class CacheWarmer {
 					extensionOverride ? "extension override" : undefined,
 					{
 						cacheIdentity: message.cacheIdentity,
-						cacheWarmMissed: missed || undefined,
 						durationMs: message.durationMs ?? Math.max(0, Date.now() - warmDispatchedAt),
 						thinkingLevel: message.thinkingLevel ?? run.options.reasoning ?? "off",
 						providerThinkingLevel: message.providerThinkingLevel,
 					},
 				);
-				if (missed) this.stop("cache warm missed");
 				this.onWarmed?.(entry);
 			}
 		} catch {
 			// Cache warming is best-effort and must not affect the active agent run.
 		}
 		if (this.run !== run) return;
-		// A failed Google replay did not reset the cache clock.
-		if (!refreshed && google) {
-			this.stop("cache warm failed");
-			return;
-		}
 		const next = this.schedule(run);
 		if (next) run.cycle = next;
 	}
@@ -421,8 +370,7 @@ export class CacheWarmer {
 	private getModeStopReason(run: ActiveRun): string | undefined {
 		const mode = this.getMode();
 		if (mode === "off") return "cache warming disabled";
-		if (run.phase === "idle" && (mode === "streaming" || getCacheWarmingMaxIdleAgeMs(run.model) <= 0))
-			return "agent run settled";
+		if (run.phase === "idle" && mode === "streaming") return "agent run settled";
 		return undefined;
 	}
 
