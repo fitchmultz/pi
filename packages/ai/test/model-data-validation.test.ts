@@ -599,7 +599,7 @@ describe("generated model data validation", () => {
 				google: [
 					{ ...baseGoogle, id: "gemini-4-carbon", maxTokens: 32768 },
 					{ ...baseGoogle, id: "gemini-4-argon", maxTokens: 32768 },
-					{ ...baseGoogle, id: "gemini-4-neon", maxTokens: 65536 },
+					{ ...baseGoogle, id: "gemini-4-neon", maxTokens: 65536, promptCache: { short: 75 } },
 					{ ...baseGoogle, id: "gemini-4-hydrogen", maxTokens: 65536, promptCache: {} },
 					{ ...baseGoogle, id: "gemini-3.8-flash", maxTokens: 65536 },
 				],
@@ -615,13 +615,19 @@ describe("generated model data validation", () => {
 		expect(hydrated["google-generative-ai"]?.["chat:gemini-4-carbon"]).toMatchObject({
 			maxTokens: 65536,
 			inputLimits: { maxRequestBytes: 100 * 1024 * 1024 },
-			promptCache: { short: 75 },
 		});
+		expect(
+			(hydrated["google-generative-ai"]?.["chat:gemini-4-carbon"] as Record<string, unknown> | undefined)
+				?.promptCache,
+		).toBeUndefined();
 		expect(hydrated["google-generative-ai"]?.["chat:gemini-4-argon"]).toMatchObject({
 			maxTokens: 65536,
 			inputLimits: { maxRequestBytes: 100 * 1024 * 1024 },
-			promptCache: { short: 75 },
 		});
+		expect(
+			(hydrated["google-generative-ai"]?.["chat:gemini-4-argon"] as Record<string, unknown> | undefined)
+				?.promptCache,
+		).toBeUndefined();
 		expect(hydrated["google-interactions"]).toBeUndefined();
 		expect(hydrated["google-generative-ai"]?.["chat:gemini-4-neon"]).toMatchObject({
 			api: "google-generative-ai",
