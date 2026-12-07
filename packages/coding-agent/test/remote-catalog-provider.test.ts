@@ -163,19 +163,22 @@ describe("remote catalog provider", () => {
 		await refreshProvider(restored, store, { allowNetwork: false });
 		for (const candidate of [provider, restored]) {
 			const models = candidate.getModels();
-			expect(models.find((model) => model.id === "gemini-4-carbon")).toMatchObject({
+			const carbon = models.find((model) => model.id === "gemini-4-carbon");
+			expect(carbon).toMatchObject({
 				name: "Published Gemini 4 Carbon",
 				api: "google-interactions",
 				maxTokens: 65536,
 				inputLimits: { maxRequestBytes: 100 * 1024 * 1024 },
-				promptCache: { short: 75 },
 				compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
 			});
-			expect(models.find((model) => model.id === "gemini-4-neon")).toMatchObject({
+			expect(carbon?.promptCache).toBeUndefined();
+			const neon = models.find((model) => model.id === "gemini-4-neon");
+			expect(neon).toMatchObject({
 				name: "Published Gemini 4 Neon",
 				api: "google-interactions",
 				compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
 			});
+			expect(neon?.promptCache).toBeUndefined();
 			expect(models.find((model) => model.id === "gemini-3.8-flash")).toMatchObject({
 				name: "Published Gemini 3.8 Flash",
 				api: "google-generative-ai",

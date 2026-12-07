@@ -71,7 +71,7 @@ const MODEL: Model<"pi-messages"> = {
 	maxTokens: 128_000,
 	promptCache: { short: 300, long: 3600 },
 };
-const GEMINI = getBuiltinModel("google", "gemini-4-neon");
+const GEMINI = { ...getBuiltinModel("google", "gemini-4-neon"), promptCache: { short: 75 } };
 const CONVERSATION = 1 as ConversationId;
 const REQUEST = {
 	model: MODEL,

@@ -54,7 +54,7 @@ const openaiModel: Model<Api> = {
 	promptCache: { short: 300, long: 86_400 },
 };
 const unknownModel: Model<Api> = { ...adaptiveModel, promptCache: undefined };
-const neon = getBuiltinModel("google", "gemini-4-neon");
+const neon: Model<Api> = { ...getBuiltinModel("google", "gemini-4-neon"), promptCache: { short: 75 } };
 
 const warmUsage: Usage = {
 	input: 0,
@@ -1345,8 +1345,10 @@ describe("cache warming", () => {
 		}
 	});
 
-	it("uses the catalog's 75-second warming budget for Gemini 4", () => {
-		expect(neon.promptCache).toEqual({ short: 75 });
+	it("leaves built-in Gemini 4 promptCache unset while mapping explicit short overrides across long retention", () => {
+		const builtinNeon = getBuiltinModel("google", "gemini-4-neon");
+		expect(builtinNeon.promptCache).toBeUndefined();
+		expect(getPromptCacheTtlMs(builtinNeon, { cacheRetention: "short" })).toBeUndefined();
 		expect(getPromptCacheTtlMs(neon, { cacheRetention: "long" })).toBe(75_000);
 		expect(getCacheWarmingDelayMs(75_000)).toBe(65_000);
 	});

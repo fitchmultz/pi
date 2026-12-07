@@ -1,5 +1,5 @@
 import type { GoogleCompat } from "../providers/compat-schema.ts";
-import type { AnyModel, ModelPromptCache } from "../types.ts";
+import type { AnyModel } from "../types.ts";
 import { isGemini4OrLaterModelId, isModelType } from "../utils/model-operations.ts";
 
 export {
@@ -18,12 +18,6 @@ export const GEMINI_4_NEON_ID = "gemini-4-neon";
  * Raised from 20 MB on 2026-01-08: https://aistudio.google.com/docs/changelog
  */
 export const GOOGLE_MAX_REQUEST_BYTES = 100 * 1024 * 1024;
-
-/**
- * Warming budget in seconds for Gemini 4's implicit prefix cache, not a provider guarantee.
- * On Cloudflare AI Gateway, Neon hit on four 60s replays but missed on the first 90s replay.
- */
-export const GEMINI_4_PROMPT_CACHE: Readonly<ModelPromptCache> = { short: 75 };
 
 /**
  * Gemini 4 Carbon and Argon support 65,536 output tokens on streaming requests,
@@ -58,8 +52,6 @@ export function normalizeGoogleModel(model: AnyModel, options?: { preserveApi?: 
 			? { ...model.inputLimits, maxRequestBytes: GOOGLE_MAX_REQUEST_BYTES }
 			: model.inputLimits;
 	const isGemini4OrLater = isGemini4OrLaterModelId(model.id);
-	const nextPromptCache =
-		isGemini4OrLater && model.promptCache === undefined ? { ...GEMINI_4_PROMPT_CACHE } : model.promptCache;
 	const api = !options?.preserveApi && isGemini4OrLater ? "google-interactions" : model.api;
 	// The API check above narrows to Google, but Model<Api> does not correlate api and compat.
 	const currentCompat = model.compat as GoogleCompat | undefined;
@@ -75,8 +67,7 @@ export function normalizeGoogleModel(model: AnyModel, options?: { preserveApi?: 
 		api === model.api &&
 		compat === model.compat &&
 		nextMaxTokens === model.maxTokens &&
-		nextInputLimits === model.inputLimits &&
-		nextPromptCache === model.promptCache
+		nextInputLimits === model.inputLimits
 	) {
 		return model;
 	}
@@ -86,6 +77,5 @@ export function normalizeGoogleModel(model: AnyModel, options?: { preserveApi?: 
 		...(compat !== undefined ? { compat } : {}),
 		maxTokens: nextMaxTokens,
 		...(nextInputLimits ? { inputLimits: nextInputLimits } : {}),
-		...(nextPromptCache !== undefined ? { promptCache: nextPromptCache } : {}),
 	};
 }

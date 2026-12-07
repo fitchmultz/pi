@@ -2856,9 +2856,9 @@ describe("Google Interactions provider registration", () => {
 			const gemini4 = models.getModel("google", gemini4Id);
 			expect(gemini4).toMatchObject({
 				api: "google-interactions",
-				promptCache: { short: 75 },
 				compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
 			});
+			expect(gemini4?.promptCache).toBeUndefined();
 			expect(getMidConvoToolSupport(gemini4)).toBe("changes");
 		}
 		const flash38 = models.getModel("google", "gemini-3.8-flash");
