@@ -108,7 +108,7 @@ Each `modelOverrides` key is the ID of a built-in or extension model. Unknown ID
 
 ## Classifier overrides
 
-`models` and `modelOverrides` change chat models only. Each `classifierOverrides` key is the ID of one of the provider's [classifier models](models.md#use-classifier-models), such as `gemini-decision-1` on `google`, and unknown IDs are ignored. Its `headers` are sent with that classifier model's requests only, in addition to the provider's `headers`, and replace a provider header of the same name. A chat model with the same ID does not receive them.
+`models` and `modelOverrides` change chat models only. Each `classifierOverrides` key is the ID of one of the provider's [classifier models](models.md#use-decision-models), such as `gemini-decision-1` on `google`, and unknown IDs are ignored. Its `headers` are sent with that classifier model's requests only, in addition to the provider's `headers`, and replace a provider header of the same name. A chat model with the same ID does not receive them.
 
 | Field | Type | Default | Description |
 |---|---|---|---|

@@ -54,7 +54,7 @@ Print, JSON, RPC and SDK sessions show no status. An SDK host can ask its sessio
 
 ### Restart automatically
 
-With [`restartWhenStale`](settings.md#updates-telemetry-and-warnings) set to `true`, a managed interactive session does the `/restart` itself. The setting is off by default.
+With [`restartWhenStale`](settings.md#updates-and-warnings) set to `true`, a managed interactive session does the `/restart` itself. The setting is off by default.
 
 ```json
 {

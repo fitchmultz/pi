@@ -1,0 +1,13 @@
+language js
+
+// Package assets in coding-agent must resolve through src/config.ts helpers so source checkouts,
+// npm installations, and standalone binaries work identically.
+or {
+	`__dirname`,
+	`import.meta.dirname`
+} as $dir where {
+	register_diagnostic(
+		span = $dir,
+		message = "Resolve coding-agent package assets through helpers in src/config.ts instead of __dirname or import.meta.dirname."
+	)
+}
