@@ -125,10 +125,9 @@ describe("toolExposure setting", () => {
 
 			expect(getMessageText(getToolResult(harness, "codemode"))).toContain("Weather for Oslo: sunny");
 			expect(requests.map((request) => request.tools)).toEqual([["codemode"], ["codemode"]]);
-			// Codemode lists `codemode` tools in its description and leaves `deferred` tools out.
-			const description = harness.session.agent.state.tools.find((tool) => tool.name === "codemode")?.description;
-			if (exposure === "codemode") expect(description).toContain("lookup_weather");
-			else expect(description).not.toContain("lookup_weather");
+			// Codemode lists `codemode` tools in its prompt section and leaves `deferred` tools out.
+			if (exposure === "codemode") expect(requests[0].systemPrompt).toContain("lookup_weather");
+			else expect(requests[0].systemPrompt).not.toContain("lookup_weather");
 		}
 	});
 
