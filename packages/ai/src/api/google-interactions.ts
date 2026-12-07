@@ -248,7 +248,7 @@ function streamInteractions(
 					payload.model === state.original.model &&
 					payload.system_instruction === state.original.system_instruction &&
 					valuesEqual(payload.tools, state.original.tools) &&
-					(!hasPayloadHook || preservesDeltaInput(payload.input, delta!));
+					(!hasPayloadHook || preservesProjectedInput(payload.input, delta!, isNonArrayObject));
 				if (!preservesChaining) {
 					return { payload, chained: false, usesProjectedInput: false, preferred: false };
 				}
@@ -267,10 +267,11 @@ function streamInteractions(
 			// Pi owns history and hop selection, even when a payload hook changes request settings.
 			delete payload.previous_interaction_id;
 			delete payload.continuation_token;
-			// If an extension rewrote the input in a different format we cannot prove it is the
-			// projected conversation; issue the payload without using or replacing a stored prefix.
+			// If an extension rewrote the input beyond appending admitted media to a function_result,
+			// we cannot prove it is the projected conversation; issue the payload without using or
+			// replacing a stored prefix (and avoid locking in an anchor when media was omitted).
 			const usesProjectedInput = hasPayloadHook
-				? valuesEqual(payload.input, state.steps)
+				? preservesProjectedInput(payload.input, state.steps, isAdmittedFunctionResultMedia)
 				: payload.input === state.steps;
 			return {
 				payload,
@@ -1124,26 +1125,42 @@ function valuesEqual(left: unknown, right: unknown): boolean {
 	return definedLeftCount === definedRightCount;
 }
 
-function preservesDeltaInput(payloadInput: unknown, delta: readonly Interactions.Step[]): boolean {
-	if (Object.is(payloadInput, delta)) return true;
-	if (!Array.isArray(payloadInput) || payloadInput.length !== delta.length) return false;
-	for (let i = 0; i < delta.length; i++) {
-		if (!preservesDeltaStep(payloadInput[i], delta[i]!)) return false;
+const ADMITTED_FUNCTION_RESULT_MEDIA_TYPES = new Set(["audio", "document", "image", "video"]);
+
+function isNonArrayObject(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isAdmittedFunctionResultMedia(value: unknown): boolean {
+	if (!isNonArrayObject(value)) return false;
+	if (typeof value.type !== "string" || !ADMITTED_FUNCTION_RESULT_MEDIA_TYPES.has(value.type)) return false;
+	const hasData = typeof value.data === "string" && value.data.length > 0;
+	const hasUri = typeof value.uri === "string" && value.uri.length > 0;
+	return hasData || hasUri;
+}
+
+function preservesProjectedInput(
+	payloadInput: unknown,
+	expectedSteps: readonly Interactions.Step[],
+	allowAppendedItem: (item: unknown) => boolean,
+): boolean {
+	if (Object.is(payloadInput, expectedSteps)) return true;
+	if (!Array.isArray(payloadInput) || payloadInput.length !== expectedSteps.length) return false;
+	for (let i = 0; i < expectedSteps.length; i++) {
+		if (!preservesProjectedStep(payloadInput[i], expectedSteps[i]!, allowAppendedItem)) return false;
 	}
 	return true;
 }
 
-function preservesDeltaStep(candidate: unknown, expected: Interactions.Step): boolean {
+function preservesProjectedStep(
+	candidate: unknown,
+	expected: Interactions.Step,
+	allowAppendedItem: (item: unknown) => boolean,
+): boolean {
 	if (valuesEqual(candidate, expected)) return true;
-	if (
-		expected.type !== "function_result" ||
-		candidate === null ||
-		typeof candidate !== "object" ||
-		Array.isArray(candidate)
-	) {
+	if (expected.type !== "function_result" || !isNonArrayObject(candidate)) {
 		return false;
 	}
-	const candidateRecord = candidate as Record<string, unknown>;
 	const expectedRecord = expected as unknown as Record<string, unknown>;
 	let definedExpectedCount = 0;
 	for (const key of Object.keys(expectedRecord)) {
@@ -1151,20 +1168,21 @@ function preservesDeltaStep(candidate: unknown, expected: Interactions.Step): bo
 		const value = expectedRecord[key];
 		if (value === undefined) continue;
 		definedExpectedCount++;
-		if (!Object.hasOwn(candidateRecord, key) || !valuesEqual(value, candidateRecord[key])) return false;
+		if (!Object.hasOwn(candidate, key) || !valuesEqual(value, candidate[key])) return false;
 	}
 	let definedCandidateCount = 0;
-	for (const key of Object.keys(candidateRecord)) {
+	for (const key of Object.keys(candidate)) {
 		if (key === "result") continue;
-		if (candidateRecord[key] !== undefined) definedCandidateCount++;
+		if (candidate[key] !== undefined) definedCandidateCount++;
 	}
 	if (definedExpectedCount !== definedCandidateCount) return false;
-	return preservesFunctionResultValue(candidateRecord.result, expected.result);
+	return preservesFunctionResultValue(candidate.result, expected.result, allowAppendedItem);
 }
 
 function preservesFunctionResultValue(
 	candidate: unknown,
 	expected: Interactions.FunctionResultStep["result"],
+	allowAppendedItem: (item: unknown) => boolean,
 ): boolean {
 	if (valuesEqual(candidate, expected)) return true;
 	if (!Array.isArray(candidate)) return false;
@@ -1180,8 +1198,7 @@ function preservesFunctionResultValue(
 		if (!valuesEqual(candidate[i], expectedItems[i])) return false;
 	}
 	for (let i = expectedItems.length; i < candidate.length; i++) {
-		const item = candidate[i];
-		if (item === null || typeof item !== "object" || Array.isArray(item)) return false;
+		if (!allowAppendedItem(candidate[i])) return false;
 	}
 	return true;
 }

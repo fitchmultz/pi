@@ -426,6 +426,168 @@ describe("Google Interactions request projection", () => {
 		]);
 	});
 
+	it("retains client tool_search attachment across intervening user messages without folding top-level tools", async () => {
+		const { fetch, bodies } = stub(
+			sse(
+				begin(0, {
+					type: "function_call",
+					id: "call-search",
+					name: searchTool.name,
+					arguments: { query: "fetch" },
+				}),
+				end(0),
+				begin(1, { type: "function_call", id: "call-name", name: "name_session", arguments: { name: "audit" } }),
+				end(1),
+				completed("first", "requires_action"),
+			),
+			answer("second"),
+			answer("third"),
+		);
+		const nameTool: Tool = { ...tool, name: "name_session" };
+		const loaded = { ...tool, name: "fetch_page" };
+		const tools = [strict, searchTool, nameTool];
+		const first = await send(fetch, [initial], undefined, tools).result();
+		const searchRes: ToolResultMessage = {
+			...toolResult(),
+			toolCallId: "call-search",
+			toolName: searchTool.name,
+			content: [{ type: "text", text: "Loaded fetch_page" }],
+			isError: false,
+		};
+		const nameRes: ToolResultMessage = {
+			...toolResult(),
+			toolCallId: "call-name",
+			toolName: nameTool.name,
+			content: [{ type: "text", text: "Named session audit" }],
+			isError: false,
+		};
+		const sessionMetadata = prompt('Session display-name metadata: {"currentName":"audit"}');
+		const history = [initial, first, searchRes, nameRes, sessionMetadata, { ...steer, toolsAdded: [loaded] }];
+		const second = await send(fetch, history, undefined, tools).result();
+		const third = await send(fetch, [...history, second, next], undefined, tools).result();
+		expect(second.stopReason).toBe("stop");
+		expect(third.stopReason).toBe("stop");
+		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "first", "second"]);
+		expect(bodies[0].tools?.[1]).toEqual({ type: "tool_search", execution: "client", ...searchTool });
+		expect(bodies[1].tools).toEqual(bodies[0].tools);
+		expect(bodies[2].tools).toEqual(bodies[0].tools);
+		expect(bodies.map((body) => body.generation_config?.tool_choice)).toEqual(["validated", "auto", "validated"]);
+		const declaration = expect.objectContaining({ type: "function", name: loaded.name });
+		expect(bodies[1].input).toEqual([
+			{
+				type: "function_result",
+				call_id: "call-search",
+				name: searchTool.name,
+				result: [declaration, { type: "text", text: "Loaded fetch_page" }],
+			},
+			{
+				type: "function_result",
+				call_id: "call-name",
+				name: nameTool.name,
+				result: [{ type: "text", text: "Named session audit" }],
+			},
+			{
+				type: "user_input",
+				content: [{ type: "text", text: 'Session display-name metadata: {"currentName":"audit"}' }],
+			},
+			{
+				type: "user_input",
+				content: [{ type: "text", text: expect.stringContaining("<system_update>") }],
+			},
+		]);
+		expect(bodies[2].input).toEqual([
+			{ type: "system_input", added_tools: [declaration] },
+			{ type: "user_input", content: [{ type: "text", text: "follow-up" }] },
+		]);
+	});
+
+	it("folds tools instead of mutating a consumed search result twice when a later steer redefines a tool", async () => {
+		const { fetch, bodies } = stub(toolAnswer("first", searchTool.name, { query: "status" }), answer("second"));
+		const statusV1: Tool = { ...tool, name: "status", description: "Status v1" };
+		const statusV2: Tool = { ...tool, name: "status", description: "Status v2" };
+		const tools = [tool, searchTool];
+		const first = await send(fetch, [initial], undefined, tools).result();
+		const searchRes: ToolResultMessage = {
+			...toolResult(),
+			toolName: searchTool.name,
+			content: [{ type: "text", text: "Loaded status" }],
+			isError: false,
+		};
+		const failedAttempt: AssistantMessage = {
+			...first,
+			content: [],
+			stopReason: "error",
+			errorMessage: "transient failure",
+			googleInteractionsReplay: undefined,
+		};
+		const history = [
+			initial,
+			first,
+			searchRes,
+			prompt('Session display-name metadata: {"currentName":"audit"}'),
+			toolUpdate({ toolsAdded: [statusV1] }),
+			failedAttempt,
+			prompt("retry with updated status tool"),
+			toolUpdate({ toolsAdded: [statusV2] }),
+		];
+		const second = await send(fetch, history, undefined, tools).result();
+		expect(second.stopReason).toBe("stop");
+		expect(bodies[1].previous_interaction_id).toBeUndefined();
+		const statusDecls = (bodies[1].tools ?? []).filter((t) => t.name === "status");
+		expect(statusDecls).toHaveLength(1);
+		expect(statusDecls[0]?.description).toBe("Status v2");
+		expect(bodies[1].input?.[2]).toEqual({
+			type: "function_result",
+			call_id: "call-1",
+			name: searchTool.name,
+			result: [{ type: "text", text: "Loaded status" }],
+		});
+	});
+
+	it("does not attach tool declarations to an errored or interrupted tool_search result across a user message", async () => {
+		const { fetch, bodies } = stub(toolAnswer("first", searchTool.name, { query: "fetch" }), answer("second"));
+		const loaded = { ...tool, name: "fetch_page" };
+		const tools = [tool, searchTool];
+		const first = await send(fetch, [initial], undefined, tools).result();
+		// No toolResult recorded before the next user message -> transformMessages synthesizes isError: true "No result provided".
+		const history = [initial, first, prompt("continue after abort"), toolUpdate({ toolsAdded: [loaded] })];
+		const second = await send(fetch, history, undefined, tools).result();
+		expect(second.stopReason).toBe("stop");
+		expect(bodies[1].previous_interaction_id).toBeUndefined();
+		expect(bodies[1].tools?.map(({ name }) => name)).toEqual([tool.name, searchTool.name, loaded.name]);
+		expect(bodies[1].input?.[2]).toEqual({
+			type: "function_result",
+			call_id: "call-1",
+			name: searchTool.name,
+			result: [{ type: "text", text: "No result provided" }],
+			is_error: true,
+		});
+	});
+
+	it("still folds tools when a user message follows a non-search tool result before a mid-loop tool addition", async () => {
+		const { fetch, bodies } = stub(toolAnswer("first", tool.name, { query: "status" }), answer("second"));
+		const loaded = { ...tool, name: "fetch_page" };
+		const tools = [tool, searchTool];
+		const first = await send(fetch, [initial], undefined, tools).result();
+		const history = [
+			initial,
+			first,
+			toolResult(),
+			prompt('Session display-name metadata: {"currentName":"audit"}'),
+			toolUpdate({ toolsAdded: [loaded] }),
+		];
+		const second = await send(fetch, history, undefined, tools).result();
+		expect(second.stopReason).toBe("stop");
+		expect(bodies[1].previous_interaction_id).toBeUndefined();
+		expect(bodies[1].tools?.map(({ name }) => name)).toEqual([tool.name, searchTool.name, loaded.name]);
+		expect(bodies[1].input?.map(({ type }) => type)).toEqual([
+			"user_input",
+			"function_call",
+			"function_result",
+			"user_input",
+		]);
+	});
+
 	it("keeps an update after unanswered function results legal and folds mid-loop additions without client search", async () => {
 		const { fetch, bodies } = stub(toolAnswer("first"), answer("second"));
 		const first = await send(fetch, [initial]).result();
@@ -1245,13 +1407,14 @@ describe("Google Interactions onPayload chaining and fallback", () => {
 		return changed ? ({ ...req, input: nextInput as Interactions.Step[] } as CreateBody) : req;
 	};
 
-	it("chains previous_interaction_id through onPayload delta augmentation and re-attaches on 404/400 full fallback", async () => {
+	it("chains previous_interaction_id through onPayload delta augmentation and re-chains after a 404/400 full fallback with attached media", async () => {
 		const { fetch, bodies } = stub(
 			toolAnswer("turn-1", "watch_video", { path: "clip.mp4" }),
 			answer("turn-2", "I see the clip."),
 			answer("turn-3", "A bird appeared at 0:05."),
 			rejection(400, "Previous Interaction ID not found"),
 			answer("turn-4-replayed", "Recovered with full video."),
+			answer("turn-5-rechained", "Still chained after recovery."),
 		);
 		const observedPayloads: Array<{ previousId?: string; stepTypes: string[] }> = [];
 		const onPayload = (payload: unknown) => {
@@ -1314,6 +1477,10 @@ describe("Google Interactions onPayload chaining and fallback", () => {
 			[watchVideoTool],
 		).result();
 		expect(turn4.responseId).toBe("turn-4-replayed");
+		expect(turn4.googleInteractionsReplay?.thread).toEqual({
+			prefixCount: 8,
+			prefixHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+		});
 		expect(fullRefitCalls).toBe(1);
 		expect(bodies[3].previous_interaction_id).toBe("turn-3");
 		expect(bodies[4].previous_interaction_id).toBeUndefined();
@@ -1334,6 +1501,14 @@ describe("Google Interactions onPayload chaining and fallback", () => {
 				{ type: "video", mime_type: "video/mp4", data: "dmlkZW8=" },
 			],
 		});
+
+		// Turn 5: Turn 4 persisted a canonical anchor after attaching admitted media, so Turn 5 re-chains without re-sending the video.
+		const turn5History = [...turn4History, turn4, prompt("Still chained?")];
+		const turn5 = await send(fetch, turn5History, { onPayload }, [watchVideoTool]).result();
+		expect(turn5.responseId).toBe("turn-5-rechained");
+		expect(bodies[5].previous_interaction_id).toBe("turn-4-replayed");
+		expect(bodies[5].input).toEqual([{ type: "user_input", content: [{ type: "text", text: "Still chained?" }] }]);
+
 		expect(observedPayloads).toEqual([
 			{ previousId: undefined, stepTypes: ["user_input"] },
 			{ previousId: "turn-1", stepTypes: ["function_result"] },
@@ -1351,6 +1526,71 @@ describe("Google Interactions onPayload chaining and fallback", () => {
 					"user_input",
 				],
 			},
+			{ previousId: "turn-4-replayed", stepTypes: ["user_input"] },
+		]);
+	});
+
+	it("does not persist a continuation anchor when a full replay appends a budget-omission notice instead of media", async () => {
+		const { fetch, bodies } = stub(
+			toolAnswer("turn-1", "watch_video", { path: "clip.mp4" }),
+			answer("turn-2-omitted", "Continued without video."),
+			answer("turn-3-reattached", "Saw video once it fit again."),
+			answer("turn-4-chained", "Chained after video fit."),
+		);
+		const attachOmission = (payload: unknown): CreateBody => {
+			const req = payload as CreateBody;
+			if (!Array.isArray(req.input)) return req;
+			return {
+				...req,
+				input: req.input.map((step) =>
+					step.type === "function_result" && step.name === "watch_video" && Array.isArray(step.result)
+						? {
+								...step,
+								result: [...step.result, { type: "text", text: "[Video attachment omitted due to budget]" }],
+							}
+						: step,
+				) as Interactions.Step[],
+			};
+		};
+
+		// Turn 1 has no usable continuation anchor (e.g., came from another model before a switch), forcing a full replay on Turn 2.
+		const turn1 = await send(fetch, [initial], { disableContinuation: true }, [watchVideoTool]).result();
+		const turn2History = [initial, turn1, watchVideoResult()];
+		const turn2 = await send(fetch, turn2History, { sessionId: "omission-replay", onPayload: attachOmission }, [
+			watchVideoTool,
+		]).result();
+		expect(turn2.responseId).toBe("turn-2-omitted");
+		expect(turn2.googleInteractionsReplay?.thread).toBeUndefined();
+		expect(bodies[1].previous_interaction_id).toBeUndefined();
+
+		// Turn 3 must NOT chain onto turn-2-omitted; once the video fits again on a full replay, it persists an anchor.
+		const turn3History = [...turn2History, turn2, next];
+		const turn3 = await send(fetch, turn3History, { sessionId: "omission-replay", onPayload: attachVideo }, [
+			watchVideoTool,
+		]).result();
+		expect(turn3.responseId).toBe("turn-3-reattached");
+		expect(turn3.googleInteractionsReplay?.thread).toBeDefined();
+		expect(bodies[2].previous_interaction_id).toBeUndefined();
+		expect(bodies[2].input?.[2]).toMatchObject({
+			type: "function_result",
+			name: "watch_video",
+			result: [
+				{ type: "text", text: "Video summary" },
+				{ type: "video", mime_type: "video/mp4", data: "dmlkZW8=" },
+			],
+		});
+
+		// Turn 4 chains cleanly onto turn-3-reattached without re-sending the video.
+		const turn4 = await send(
+			fetch,
+			[...turn3History, turn3, prompt("Follow-up after reattach")],
+			{ sessionId: "omission-replay", onPayload: attachVideo },
+			[watchVideoTool],
+		).result();
+		expect(turn4.responseId).toBe("turn-4-chained");
+		expect(bodies[3].previous_interaction_id).toBe("turn-3-reattached");
+		expect(bodies[3].input).toEqual([
+			{ type: "user_input", content: [{ type: "text", text: "Follow-up after reattach" }] },
 		]);
 	});
 
