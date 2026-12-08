@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'push' && format('push-{0}', github.sha) || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   scope:
@@ -240,3 +240,47 @@ jobs:
       # regressions against packages/coding-agent/test/mcp-conformance/baseline.json.
       - name: MCP client conformance
         run: npm run test:mcp-conformance
+
+  ci-gate:
+    name: ci-gate
+    needs: [scope, build-check, test, macos-restart-background, mcp-conformance]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify required CI scope results
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          DOCS_ONLY: ${{ needs.scope.outputs.docs-only }}
+          MACOS_REQUIRED: ${{ needs.scope.outputs.macos-required }}
+          BUILD_CHECK_RESULT: ${{ needs.build-check.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          MACOS_RESULT: ${{ needs.macos-restart-background.result }}
+          MCP_RESULT: ${{ needs.mcp-conformance.result }}
+        run: |
+          set -euo pipefail
+          require_ok() {
+            local name="$1" result="$2" allow_skip="$3"
+            if [ "$result" = "success" ]; then
+              return 0
+            fi
+            if [ "$allow_skip" = "true" ] && [ "$result" = "skipped" ]; then
+              return 0
+            fi
+            echo "::error::Required CI job '$name' had result '$result' (allow_skip=$allow_skip)"
+            exit 1
+          }
+          require_ok "scope" "$SCOPE_RESULT" "false"
+          require_ok "build-check" "$BUILD_CHECK_RESULT" "false"
+          if [ "$DOCS_ONLY" = "true" ]; then
+            require_ok "test" "$TEST_RESULT" "true"
+            require_ok "mcp-conformance" "$MCP_RESULT" "true"
+          else
+            require_ok "test" "$TEST_RESULT" "false"
+            require_ok "mcp-conformance" "$MCP_RESULT" "false"
+          fi
+          if [ "$MACOS_REQUIRED" = "false" ]; then
+            require_ok "macos-restart-background" "$MACOS_RESULT" "true"
+          else
+            require_ok "macos-restart-background" "$MACOS_RESULT" "false"
+          fi
