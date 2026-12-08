@@ -89,6 +89,7 @@ import {
 	estimateProjectedContextTokens,
 	estimateTokens,
 	generateBranchSummary,
+	isCutPointMessage,
 	prepareCompaction,
 	shouldCompact,
 } from "./compaction/index.ts";
@@ -100,6 +101,7 @@ import {
 	type BackgroundToolMessageDetails,
 	type BackgroundToolResult,
 	type BoundaryContextPreview,
+	type CompactBoundary,
 	type ContextUsage,
 	type ExecuteToolOptions,
 	type ExtensionCommandContextActions,
@@ -148,6 +150,8 @@ import { resolveActiveSessionCwd, resolveSessionExecutionCwd } from "./session-c
 import { exportSessionToDataFile, exportSessionToJsonl, parseExportTarget } from "./session-export.ts";
 import {
 	type BranchSummaryEntry,
+	buildSessionProjection,
+	type CompactionEntry,
 	type CompactionProviderSummary,
 	type ContextEditEntry,
 	getLatestCompactionEntry,
@@ -416,6 +420,11 @@ export interface SessionStats {
 	contextUsage?: ContextUsage;
 }
 
+interface ManualCompactionState {
+	fromExtension: boolean;
+	cancelledByExtension: boolean;
+}
+
 interface ToolDefinitionEntry {
 	definition: ToolDefinition;
 	sourceInfo: SourceInfo;
@@ -583,6 +592,7 @@ export class AgentSession {
 
 	// Compaction state
 	private _compactionAbortController: AbortController | undefined = undefined;
+	private _isNotifyingCompactionEnd = false;
 	private _autoCompactionAbortController: AbortController | undefined = undefined;
 	/** Set while a provider summary block is requested. Aborting it leaves the compaction itself in place. */
 	private _providerSummaryAbortController: AbortController | undefined = undefined;
@@ -4237,14 +4247,7 @@ export class AgentSession {
 
 	private async _compact(customInstructions?: string): Promise<CompactionResult> {
 		await this.abort();
-		const compactionAbortGeneration = this._sessionAbortGeneration;
-		this._compactionAbortController = new AbortController();
-		this._emit({ type: "compaction_start", reason: "manual" });
-		let fromExtension = false;
-		let cancelledByExtension = false;
-		let heldPromptFlush: AbortController | undefined;
-
-		try {
+		return this._runManualCompaction({ fromExtension: false, cancelledByExtension: false }, async (state, signal) => {
 			const model = this.model;
 			if (!model) {
 				throw new Error(formatNoModelSelectedMessage());
@@ -4273,17 +4276,17 @@ export class AgentSession {
 					customInstructions,
 					reason: "manual",
 					willRetry: false,
-					signal: this._compactionAbortController.signal,
+					signal,
 				})) as SessionBeforeCompactResult | undefined;
 
 				if (result?.cancel) {
-					cancelledByExtension = true;
+					state.cancelledByExtension = true;
 					throw new Error("Compaction cancelled");
 				}
 
 				if (result?.compaction) {
 					extensionCompaction = result.compaction;
-					fromExtension = true;
+					state.fromExtension = true;
 				}
 			}
 
@@ -4302,13 +4305,7 @@ export class AgentSession {
 				details = extensionCompaction.details;
 			} else {
 				// Shared default summary generator, also used by automatic compaction.
-				const result = await this._runDefaultCompaction(
-					preparation,
-					model,
-					customInstructions,
-					this._compactionAbortController.signal,
-					"manual",
-				);
+				const result = await this._runDefaultCompaction(preparation, model, customInstructions, signal, "manual");
 				summary = result.summary;
 				firstKeptEntryId = result.firstKeptEntryId;
 				tokensBefore = result.tokensBefore;
@@ -4316,90 +4313,183 @@ export class AgentSession {
 				details = result.details;
 			}
 
-			if (this._compactionAbortController.signal.aborted) {
+			if (signal.aborted) {
 				throw new Error("Compaction cancelled");
 			}
 
 			const providerSummary = extensionCompaction?.providerSummary
 				? await this._requestProviderSummary(extensionCompaction.providerSummary, firstKeptEntryId, "manual")
 				: undefined;
-			if (this._compactionAbortController.signal.aborted) {
+			if (signal.aborted) {
 				throw new Error("Compaction cancelled");
 			}
 			// The block request is part of what the compaction cost, in the entry and in the result.
 			usage = withProviderSummaryUsage(usage, providerSummary);
-			const pruned = this._findIdleSearchLoadedTools(firstKeptEntryId);
-			const compactionId = this.sessionManager.appendCompaction(
-				summary,
-				firstKeptEntryId,
-				tokensBefore,
-				details,
-				fromExtension,
-				usage,
+			return this._saveManualCompaction(
+				{ summary, firstKeptEntryId, tokensBefore, usage, details },
+				state.fromExtension,
 				providerSummary,
-				pruned,
 			);
-			this._refreshFinalizedContext();
-			this._deactivatePrunedTools(pruned);
-			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
+		});
+	}
 
-			// Get the saved compaction entry for the extension event
-			const savedEntry = this.sessionManager.getEntry(compactionId);
-			const savedCompactionEntry = savedEntry?.type === "compaction" ? savedEntry : undefined;
+	/** Save a supplied context boundary in an idle session without aborting work or calling a model. */
+	async compactBoundary(boundary: CompactBoundary): Promise<CompactionResult> {
+		return this.workingSessionGate.run(() => this._compactBoundary(boundary));
+	}
 
-			if (this._extensionRunner && savedCompactionEntry) {
-				await this._extensionRunner.emit({
-					type: "session_compact",
-					compactionEntry: savedCompactionEntry,
-					fromExtension,
-					reason: "manual",
-					willRetry: false,
-				});
+	private async _compactBoundary(boundary: CompactBoundary): Promise<CompactionResult> {
+		if (this.isStreaming || this._promptPreflightCount > 0 || this.isSettling) {
+			throw new Error("Wait for the current turn to finish before resetting context.");
+		}
+		if (this.isCompacting || this._compactionFlushAbortController !== undefined || this._isNotifyingCompactionEnd) {
+			throw new Error("Wait for the current compaction or tree navigation to finish before resetting context.");
+		}
+		// Trust boundary: JS extensions and SDK callers can pass malformed boundary objects.
+		if (typeof boundary !== "object" || boundary === null) {
+			throw new Error("Compaction boundary must be an object.");
+		}
+		const { summary, firstKeptEntryId, details } = boundary;
+		if (typeof summary !== "string") {
+			throw new Error("Compaction boundary summary must be a string.");
+		}
+		if (firstKeptEntryId !== null && typeof firstKeptEntryId !== "string") {
+			throw new Error("Compaction boundary firstKeptEntryId must be a string or null.");
+		}
+		const pathEntries = this.sessionManager.getBranch({ images: "defer" });
+		if (firstKeptEntryId !== null) {
+			if (!pathEntries.some((entry) => entry.id === firstKeptEntryId)) {
+				throw new Error(`Entry ${firstKeptEntryId} is not on the current branch`);
 			}
-
-			const compactionResult: CompactionResult = {
+			const previewId = "\0compact-boundary-preview";
+			const previewCompaction: CompactionEntry = {
+				type: "compaction",
+				id: previewId,
+				parentId: pathEntries[pathEntries.length - 1]?.id ?? null,
+				timestamp: "",
 				summary,
 				firstKeptEntryId,
-				tokensBefore,
-				estimatedTokensAfter,
-				usage,
-				details,
+				tokensBefore: 0,
 			};
+			const preview = buildSessionProjection([...pathEntries, previewCompaction], previewId);
+			const compactionIndex = preview.entries.findIndex((entry) => entry.sourceEntry.id === previewId);
+			const firstRetained = preview.entries
+				.slice(compactionIndex + 1)
+				.flatMap((entry) => entry.messages)
+				.find((message) => message.role !== "system");
+			if (firstRetained && !isCutPointMessage(firstRetained)) {
+				throw new Error(
+					`Entry ${firstKeptEntryId} cannot start a retained tail with a ${firstRetained.role} message`,
+				);
+			}
+		}
+		this.workingSessionGate.beforeMutation();
+		return this._runManualCompaction({ fromExtension: true, cancelledByExtension: false }, (_state, signal) => {
+			if (signal.aborted) {
+				throw new Error("Compaction cancelled");
+			}
+			const tokensBefore = estimateProjectedContextTokens(
+				this.sessionManager.buildSessionProjection(),
+				pathEntries,
+			).tokens;
+			return this._saveManualCompaction({ summary, firstKeptEntryId, tokensBefore, details }, true);
+		});
+	}
+
+	private async _saveManualCompaction(
+		result: Omit<CompactionResult, "firstKeptEntryId"> & { firstKeptEntryId: string | null },
+		fromExtension: boolean,
+		providerSummary?: CompactionProviderSummary,
+	): Promise<CompactionResult> {
+		const pruned = this._findIdleSearchLoadedTools(result.firstKeptEntryId);
+		const compactionId = this.sessionManager.appendCompaction(
+			result.summary,
+			result.firstKeptEntryId,
+			result.tokensBefore,
+			result.details,
+			fromExtension,
+			result.usage,
+			providerSummary,
+			pruned,
+		);
+		this._refreshFinalizedContext();
+		this._deactivatePrunedTools(pruned);
+		const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
+		const savedEntry = this.sessionManager.getEntry(compactionId);
+		const savedCompactionEntry = savedEntry?.type === "compaction" ? savedEntry : undefined;
+		if (savedCompactionEntry) {
+			await this._extensionRunner.emit({
+				type: "session_compact",
+				compactionEntry: savedCompactionEntry,
+				fromExtension,
+				reason: "manual",
+				willRetry: false,
+			});
+		}
+		return {
+			...result,
+			firstKeptEntryId: savedCompactionEntry?.firstKeptEntryId ?? compactionId,
+			estimatedTokensAfter,
+		};
+	}
+
+	private async _runManualCompaction(
+		state: ManualCompactionState,
+		save: (state: ManualCompactionState, signal: AbortSignal) => Promise<CompactionResult>,
+	): Promise<CompactionResult> {
+		const compactionAbortGeneration = this._sessionAbortGeneration;
+		const controller = new AbortController();
+		this._compactionAbortController = controller;
+		let heldPromptFlush: AbortController | undefined;
+		try {
+			this._emit({ type: "compaction_start", reason: "manual" });
+			const compactionResult = await save(state, controller.signal);
 			heldPromptFlush = this._reserveCompactionPromptFlush(compactionAbortGeneration);
 			// compaction_end listeners may submit queued prompts, so expose idle state before notifying them.
 			this._clearManualCompactionState();
-			this._emit({
-				type: "compaction_end",
-				reason: "manual",
-				result: compactionResult,
-				aborted: false,
-				willRetry: false,
-			});
+			this._isNotifyingCompactionEnd = true;
+			try {
+				this._emit({
+					type: "compaction_end",
+					reason: "manual",
+					result: compactionResult,
+					aborted: false,
+					willRetry: false,
+				});
+			} finally {
+				this._isNotifyingCompactionEnd = false;
+			}
 			return compactionResult;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			const aborted = this._compactionAbortController?.signal.aborted === true || cancelledByExtension;
+			const aborted = controller.signal.aborted || state.cancelledByExtension;
 			const errorMessage = aborted ? undefined : `Compaction failed: ${message}`;
 			if (!heldPromptFlush) heldPromptFlush = this._reserveCompactionPromptFlush(compactionAbortGeneration);
 			this._clearManualCompactionState();
-			this._emit({
-				type: "compaction_end",
-				reason: "manual",
-				result: undefined,
-				aborted,
-				willRetry: false,
-				errorMessage,
-			});
+			this._isNotifyingCompactionEnd = true;
+			try {
+				this._emit({
+					type: "compaction_end",
+					reason: "manual",
+					result: undefined,
+					aborted,
+					willRetry: false,
+					errorMessage,
+				});
+			} finally {
+				this._isNotifyingCompactionEnd = false;
+			}
 			await this._emitSessionCompactFailed({
 				reason: "manual",
 				errorMessage,
 				aborted,
 				willRetry: false,
-				fromExtension,
+				fromExtension: state.fromExtension,
 			});
 			throw error;
 		} finally {
-			this._clearManualCompactionState();
+			// An end listener may already have started another direct compaction.
+			if (this._compactionAbortController === controller) this._clearManualCompactionState();
 			this._releaseCompactionPromptFlush(heldPromptFlush, compactionAbortGeneration);
 		}
 	}
@@ -5108,7 +5198,13 @@ export class AgentSession {
 				compact: (options) => {
 					void (async () => {
 						try {
-							const result = await this.compact(options?.customInstructions);
+							if (options?.boundary !== undefined && options.customInstructions !== undefined) {
+								throw new Error("Compaction options cannot include both boundary and customInstructions.");
+							}
+							const result =
+								options?.boundary !== undefined
+									? await this.compactBoundary(options.boundary)
+									: await this.compact(options?.customInstructions);
 							options?.onComplete?.(result);
 						} catch (error) {
 							const err = error instanceof Error ? error : new Error(String(error));

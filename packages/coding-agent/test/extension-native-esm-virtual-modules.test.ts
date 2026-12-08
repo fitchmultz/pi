@@ -307,4 +307,18 @@ describe("extension native ESM and CJS host module fallback", () => {
 		expect(existsSync(jitiCacheDir)).toBe(true);
 		expect(readdirSync(jitiCacheDir).length).toBeGreaterThan(0);
 	});
+
+	it("exposes the boundary compaction capability to source and bundled SDK extensions", async () => {
+		const root = createTempDir("pi-ext-compact-boundary-");
+		const extensionPath = join(root, "extension.ts");
+		writeFileSync(
+			extensionPath,
+			`import * as codingAgent from "@earendil-works/pi-coding-agent";
+			export default () => {
+				if (Reflect.get(codingAgent, "supportsCompactBoundary") !== true) throw Error("Missing boundary compaction");
+			};`,
+		);
+		expect((await loadExtensions([extensionPath], root)).errors).toEqual([]);
+		runBundledSdk(root, `assert.deepEqual((await load("extension.ts")).errors, []);`);
+	});
 });

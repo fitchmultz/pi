@@ -1353,6 +1353,12 @@ ctx.compact({
 });
 ```
 
+Pass `boundary: { summary, firstKeptEntryId, details? }` instead of `customInstructions` to save a summary you already have. Use an entry ID on the current branch whose retained tail starts at a valid cut point (not an orphaned `toolResult`), or `null` to start a new context window with the supplied summary and no preceding entries. The journal keeps its history; like other session entries, a brand-new persisted session creates its journal file once the first user or assistant message is appended. On success, `result.firstKeptEntryId` is always a string: for `null`, it is the new compaction entry's ID.
+
+A direct boundary requires an idle session. It reports a busy turn, compaction, or tree navigation through `onError` without interrupting it. It does not stop background work, call a model, or run `session_before_compact`. A model need not be selected.
+
+Extensions that also support Pi versions without this feature can import `* as codingAgent` from `@earendil-works/pi-coding-agent` and check `Reflect.get(codingAgent, "supportsCompactBoundary") === true` before using `boundary`. SDK hosts can await `session.compactBoundary(boundary)` directly.
+
 ### ctx.getSystemPrompt()
 
 Returns Pi's current system prompt string.

@@ -13,6 +13,7 @@
 
 ### Added
 
+- Added `ctx.compact({ boundary })` and `AgentSession.compactBoundary()` for saving a supplied context summary in an idle session without calling a model or interrupting background work. Extensions can detect support with `supportsCompactBoundary`.
 - Added `change_dir` and `/cwd` to switch the working directory for file and shell tools on the current session branch. Project settings and session storage stay in place. The CLI loads `builtin:change-working-dir` by default. SDK hosts can load `createChangeWorkingDirExtension()` and read `session.executionCwd`. Both skip the standalone `pi-change-working-dir` package when the built-in extension is active. A failed top-level `change_dir` skips later calls in the same batch; a codemode script can catch a failed change and continue.
 - Added the `@earendil-works/pi-coding-agent/sdk` package export backed by the pre-bundled `dist/bundle/index.js` entrypoint for standalone Node hosts and subagent runners, reducing startup latency and memory footprint while sharing host module identities with extensions via `VIRTUAL_MODULES`.
 - Added a persistent bounded disk cache for Photon display PNG conversion when `sharp` is unavailable or cannot decode an image (e.g. Android/Termux), keyed by content hash and exact target dimensions for reuse across restarts. The cache uses private atomic writes, oldest-first pruning, and limits of 256 files, 128 MiB, and 24 hours. The `sharp` path keeps exact dimensions without disk I/O.

@@ -344,11 +344,26 @@ export interface ContextUsage {
 	percent: number | null;
 }
 
-export interface CompactOptions {
-	customInstructions?: string;
-	onComplete?: (result: CompactionResult) => void;
-	onError?: (error: Error) => void;
+export interface CompactBoundary {
+	summary: string;
+	/** Null creates a self-retaining compaction that keeps no preceding entries. */
+	firstKeptEntryId: string | null;
+	details?: unknown;
 }
+
+export type CompactOptions =
+	| {
+			customInstructions?: string;
+			boundary?: never;
+			onComplete?: (result: CompactionResult) => void;
+			onError?: (error: Error) => void;
+	  }
+	| {
+			boundary: CompactBoundary;
+			customInstructions?: never;
+			onComplete?: (result: CompactionResult) => void;
+			onError?: (error: Error) => void;
+	  };
 
 /**
  * Context passed to extension event handlers.

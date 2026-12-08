@@ -354,7 +354,7 @@ export function estimateTokens(message: AgentMessage): number {
 	return 0;
 }
 
-function isCutPointMessage(message: AgentMessage): boolean {
+export function isCutPointMessage(message: AgentMessage): boolean {
 	switch (message.role) {
 		case "user":
 		case "assistant":
