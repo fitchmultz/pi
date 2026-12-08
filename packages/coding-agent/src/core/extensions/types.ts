@@ -351,19 +351,19 @@ export interface CompactBoundary {
 	details?: unknown;
 }
 
-export type CompactOptions =
-	| {
-			customInstructions?: string;
-			boundary?: never;
-			onComplete?: (result: CompactionResult) => void;
-			onError?: (error: Error) => void;
-	  }
-	| {
-			boundary: CompactBoundary;
-			customInstructions?: never;
-			onComplete?: (result: CompactionResult) => void;
-			onError?: (error: Error) => void;
-	  };
+export interface CompactOptions {
+	customInstructions?: string;
+	boundary?: never;
+	onComplete?: (result: CompactionResult) => void;
+	onError?: (error: Error) => void;
+}
+
+export interface CompactBoundaryOptions {
+	boundary: CompactBoundary;
+	customInstructions?: never;
+	onComplete?: (result: CompactionResult) => void;
+	onError?: (error: Error) => void;
+}
 
 /**
  * Context passed to extension event handlers.
@@ -438,7 +438,7 @@ export interface ExtensionContext {
 	/** Get current context usage for the active model. */
 	getContextUsage(): ContextUsage | undefined;
 	/** Trigger compaction without awaiting completion. */
-	compact(options?: CompactOptions): void;
+	compact(options?: CompactOptions | CompactBoundaryOptions): void;
 	/** Get the current effective system prompt. */
 	getSystemPrompt(): string;
 }
@@ -2444,7 +2444,7 @@ export interface ExtensionContextActions {
 	hasPendingMessages: () => boolean;
 	shutdown: () => void;
 	getContextUsage: () => ContextUsage | undefined;
-	compact: (options?: CompactOptions) => void;
+	compact: (options?: CompactOptions | CompactBoundaryOptions) => void;
 	getSystemPrompt: () => string;
 	getExecutionCwd?: () => string;
 	getSystemPromptOptions?: () => BuildSystemPromptOptions;

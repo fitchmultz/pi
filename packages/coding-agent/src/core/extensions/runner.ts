@@ -44,6 +44,7 @@ import type {
 	BoundaryResult,
 	CacheWarmingDecisionEvent,
 	CacheWarmingDecisionEventResult,
+	CompactBoundaryOptions,
 	CompactOptions,
 	ContextEvent,
 	ContextEventResult,
@@ -476,7 +477,7 @@ export class ExtensionRunner {
 	private abortFn: () => void = () => {};
 	private hasPendingMessagesFn: () => boolean = () => false;
 	private getContextUsageFn: () => ContextUsage | undefined = () => undefined;
-	private compactFn: (options?: CompactOptions) => void = () => {};
+	private compactFn: (options?: CompactOptions | CompactBoundaryOptions) => void = () => {};
 	private getSystemPromptFn: () => string = () => "";
 	private getExecutionCwdFn: () => string = () => this.cwd;
 	private getSystemPromptOptionsFn: () => BuildSystemPromptOptions = () =>

@@ -2,7 +2,14 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import * as codingAgent from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CompactBoundary, CompactionResult, ExtensionContext, SessionCompactEvent } from "../../src/index.ts";
+import type {
+	CompactBoundary,
+	CompactBoundaryOptions,
+	CompactionResult,
+	CompactOptions,
+	ExtensionContext,
+	SessionCompactEvent,
+} from "../../src/index.ts";
 import { createToolSearchExtension } from "../../src/index.ts";
 import { createHarness, getMessageText, type Harness, type HarnessOptions } from "./harness.ts";
 
@@ -326,5 +333,29 @@ describe("direct compaction boundaries", () => {
 		expect(await reentrant.promise).toMatchObject({
 			message: expect.stringContaining("current compaction or tree navigation"),
 		});
+	});
+
+	it("preserves CompactOptions as an extendable interface alongside CompactBoundaryOptions", () => {
+		interface LoggedCompactOptions extends CompactOptions {
+			requestId: string;
+		}
+		const standard: LoggedCompactOptions = {
+			customInstructions: "focus on open work",
+			requestId: "req-1",
+		};
+		const direct: CompactBoundaryOptions = {
+			boundary: { summary: "Direct checkpoint.", firstKeptEntryId: null },
+		};
+		const accept = (_options?: CompactOptions | CompactBoundaryOptions) => {};
+		accept(standard);
+		accept(direct);
+		// @ts-expect-error customInstructions and boundary are mutually exclusive
+		const _both: CompactOptions | CompactBoundaryOptions = {
+			customInstructions: "focus",
+			boundary: { summary: "Direct checkpoint.", firstKeptEntryId: null },
+		};
+		expect(codingAgent.supportsCompactBoundary).toBe(true);
+		expect(standard.requestId).toBe("req-1");
+		expect(direct.boundary.firstKeptEntryId).toBeNull();
 	});
 });

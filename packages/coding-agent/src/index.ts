@@ -84,6 +84,7 @@ export type {
 	CacheWarmingDecisionEvent,
 	CacheWarmingDecisionEventResult,
 	CompactBoundary,
+	CompactBoundaryOptions,
 	CompactionEntryDraft,
 	CompactOptions,
 	ContextEditEntryDraft,
