@@ -346,15 +346,14 @@ describe("direct compaction boundaries", () => {
 		const direct: CompactBoundaryOptions = {
 			boundary: { summary: "Direct checkpoint.", firstKeptEntryId: null },
 		};
-		const accept = (_options?: CompactOptions | CompactBoundaryOptions) => {};
-		accept(standard);
-		accept(direct);
-		// @ts-expect-error customInstructions and boundary are mutually exclusive
-		const _both: CompactOptions | CompactBoundaryOptions = {
-			customInstructions: "focus",
-			boundary: { summary: "Direct checkpoint.", firstKeptEntryId: null },
+		const check = (ctx: ExtensionContext) => {
+			ctx.compact(standard);
+			ctx.compact(direct);
+			// @ts-expect-error customInstructions and boundary are mutually exclusive on ExtensionContext.compact
+			ctx.compact({ customInstructions: "focus", boundary });
 		};
 		expect(codingAgent.supportsCompactBoundary).toBe(true);
+		expect(typeof check).toBe("function");
 		expect(standard.requestId).toBe("req-1");
 		expect(direct.boundary.firstKeptEntryId).toBeNull();
 	});
