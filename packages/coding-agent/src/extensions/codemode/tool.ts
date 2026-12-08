@@ -135,7 +135,7 @@ export const codemodeToolSystemPromptContribution = {
 	snippet: "Run JavaScript that calls other tools",
 	guidelines: [
 		"Batch independent calls in one response using tools declared for direct calls, or use codemode (show). Use codemode to chain calls, loop, or filter large output. Keep dependent calls and shared-state mutations ordered.",
-		"Emit only what the next decision needs: print look-ups with show(...calls) and other long text with text(value), not whole allSettled receipts or JSON-wrapped files and logs.",
+		"Emit only what the next decision needs: filter, slice, or aggregate read/bash outputs inside codemode instead of dumping whole files or logs back to the model; print small look-ups with show(...calls) and concise slices with text(value), not whole allSettled receipts or JSON-wrapped dumps.",
 	],
 } as const;
 
