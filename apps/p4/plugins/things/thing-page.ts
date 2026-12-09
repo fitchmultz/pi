@@ -6,20 +6,19 @@
 // `pi.things.pages` (the collector, target §19); the first by plugin name wins a kind, a second is
 // reported. Tokens, data and hooks: the base bundle carries this file through `/v1/web`.
 
-import {
-	type Contract,
-	type FacetSelf,
-	type KindName,
-	type MessageData,
-	type ParamsOf,
-	PI_WORKSPACE,
-	type PluginName,
-	type Reference,
-	type RefState,
-	type TableItem,
-	type ThingId,
-	type ViewId,
-	type WorkspaceId,
+import type {
+	Contract,
+	FacetSelf,
+	KindName,
+	MessageData,
+	ParamsOf,
+	PluginName,
+	Reference,
+	RefState,
+	TableItem,
+	ThingId,
+	ViewId,
+	WorkspaceId,
 } from "@earendil-works/p4/v1";
 import {
 	type Follow,
@@ -246,21 +245,20 @@ export function useThing<K extends AnyKind>(
 }
 
 /**
- * Workspace `workspace`, Pi when left out: the page's one reference (`useHeld`) while it is mounted (anyone present
- * there is let in; inert on a path to where they are present), following what `follow` names (`children`) from its
- * hold.
+ * Workspace `workspace` (`PI_WORKSPACE`: Pi, resolved on the server, so a reader's tree starts without naming its id):
+ * the page's one reference (`useHeld`) while it is mounted (anyone present there is let in; inert on a path to where
+ * they are present), following what `follow` names (`children`) from its hold.
  */
 export function useWorkspace(
-	workspace?: WorkspaceId,
+	workspace: WorkspaceId,
 	options: FollowOptions<typeof Workspace> = {},
 ): ThingHold<typeof Workspace> {
-	// No id: Pi, resolved on the server (`""`), so a reader's tree starts without naming it.
-	return thingHoldOf(useThingHold(Workspace, { workspace: workspace ?? PI_WORKSPACE }, options));
+	return thingHoldOf(useThingHold(Workspace, { workspace }, options));
 }
 
 /**
  * Workspace `workspace` as `useWorkspace` holds it, or nothing (loading for good) without an id: for a place that may
- * not exist (a row's place above, a parent), where `useWorkspace` would hold Pi.
+ * not exist (a row's place above, a parent).
  */
 export function useWorkspaceIf(workspace: WorkspaceId | null | undefined): ThingHold<typeof Workspace> {
 	return thingHoldOf(
@@ -418,11 +416,6 @@ export type WorkspacePageParts<W extends WorkspaceKind, Rs extends readonly unkn
 	readonly Icon: ComponentType;
 	readonly Make?: ComponentType<MakeProps<InputOf<W>>>;
 	/**
-	 * Its make names the workspace later (a session: its first message, target §9 "A session's name"): the make step
-	 * asks no name and makes with the kind's title, a stand-in.
-	 */
-	readonly namedLater?: true;
-	/**
 	 * The line a fixed thing's Settings shows under its name, saying why it can't be removed, moved or linked elsewhere
 	 * ("Part of this session: ..."; target §8, "Things a workspace is made with"); the things layer's generic line when
 	 * left out.
@@ -443,7 +436,6 @@ export type WorkspacePage = {
 	readonly title: MessageData;
 	readonly Icon: ComponentType;
 	readonly Make?: ComponentType<MakeProps<unknown>>;
-	readonly namedLater?: true;
 	readonly fixedLine?: MessageData;
 	readonly views: readonly OwnView[];
 };
@@ -463,7 +455,7 @@ export function workspacePage<W extends WorkspaceKind, const Rs extends readonly
 	Kind: W,
 	parts: WorkspacePageParts<W, Rs>,
 ): void {
-	const { title, Icon, Make, namedLater, fixedLine } = parts;
+	const { title, Icon, Make, fixedLine } = parts;
 	const given = (parts.views ?? []) as readonly WorkspaceKindView<unknown>[];
 	checkViews(Kind.name, "workspacePage", Kind.info.views ?? [], given);
 	const views = given.map(ownView);
@@ -473,7 +465,6 @@ export function workspacePage<W extends WorkspaceKind, const Rs extends readonly
 		title,
 		Icon,
 		...(Make === undefined ? {} : { Make: Make as ComponentType<MakeProps<unknown>> }),
-		...(namedLater === undefined ? {} : { namedLater }),
 		...(fixedLine === undefined ? {} : { fixedLine }),
 		views,
 	};

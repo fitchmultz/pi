@@ -607,11 +607,11 @@ const GoogleCompatProperties = {
 	}),
 	supportsMidConvoSystemMessages: optionalCompatBoolean({
 		description:
-			"Whether mid-conversation system updates stay inline instead of changing the top-level system instruction. Uses system_input on google-interactions and inline contents updates on Google Generative AI and Vertex. Default: true for Gemini 4 and later model IDs except google-ai-plan, false otherwise.",
+			"Whether mid-conversation system updates stay inline instead of changing the top-level system instruction. Uses system_input on google-interactions and inline contents updates on Google Generative AI and Vertex. Default: true for Gemini 4 and later model IDs except google-ai-ultra, false otherwise.",
 	}),
 	supportsMidConvoToolChanges: optionalCompatBoolean({
 		description:
-			"Whether google-interactions sends mid-conversation tool additions, removals, and redefinitions using system_input added_tools and removed_tools. Default: true for Gemini 4 and later on google-interactions except google-ai-plan, false otherwise.",
+			"Whether google-interactions sends mid-conversation tool additions, removals, and redefinitions using system_input added_tools and removed_tools. Default: true for Gemini 4 and later on google-interactions except google-ai-ultra, false otherwise.",
 	}),
 };
 
@@ -660,7 +660,7 @@ const ProviderCompatPropertyOverrides = {
 	}),
 	supportsMidConvoToolChanges: optionalCompatBoolean({
 		description:
-			"Whether mid-conversation tool changes are sent inside the conversation instead of mutating the top-level tools field. Used by anthropic-messages and openai-completions with supportsMidConvoSystemMessages, and by google-interactions with system_input added_tools and removed_tools. Defaults to true for Gemini 4 and later on google-interactions except google-ai-plan, false otherwise.",
+			"Whether mid-conversation tool changes are sent inside the conversation instead of mutating the top-level tools field. Used by anthropic-messages and openai-completions with supportsMidConvoSystemMessages, and by google-interactions with system_input added_tools and removed_tools. Defaults to true for Gemini 4 and later on google-interactions except google-ai-ultra, false otherwise.",
 	}),
 	supportsLongCacheRetention: optionalCompatBoolean({
 		description:

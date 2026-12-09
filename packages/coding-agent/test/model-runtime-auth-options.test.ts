@@ -87,9 +87,9 @@ describe("ModelRuntime auth options", () => {
 		expect((await runtime.getAuth("anthropic"))?.auth.apiKey).toBe("stored-key");
 	});
 
-	it("sends a stored Google AI plan OAuth credential as a Bearer token on the quota route", async () => {
+	it("sends a stored Google AI Ultra plan OAuth credential as a Bearer token on the quota route", async () => {
 		const credentials = AuthStorage.inMemory({
-			"google-ai-plan": {
+			"google-ai-ultra": {
 				type: "oauth",
 				access: "plan-access",
 				refresh: "plan-refresh",
@@ -97,7 +97,7 @@ describe("ModelRuntime auth options", () => {
 			},
 		});
 		const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
-		const provider = runtime.getProvider("google-ai-plan")!;
+		const provider = runtime.getProvider("google-ai-ultra")!;
 		expect(provider.getModels()).toHaveLength(4);
 		expect(provider.auth.oauth?.isSubscription).toBe(true);
 		expect(provider.auth.apiKey).toBeUndefined();

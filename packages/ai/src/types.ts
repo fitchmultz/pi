@@ -98,7 +98,7 @@ export type KnownProvider =
 	| "ant-ling"
 	| "anthropic"
 	| "google"
-	| "google-ai-plan"
+	| "google-ai-ultra"
 	| "google-vertex"
 	| "openai"
 	| "azure"

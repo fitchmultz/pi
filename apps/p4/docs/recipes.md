@@ -744,7 +744,7 @@ See: target [§18](target-api.md#18-reusing-built-ins) ("A component's token is 
 ### I want a settings screen per level in my app
 
 An app shows one settings screen per level in its own piece of the address (Back returns, a link names it): for each
-`override` kind, the thing that applies, read-only from above, with Override here and Hide here, by the things
+`override` kind, the thing that applies, read-only from above, with Override here and Disable here, by the things
 layer's one rule set (`overrideStateOf`, `onePerPlaceStateOf`, `/v1/web`). Simplest is the built-in face: the hub app
 shows `Settings` under `~settings`; an app that declares that piece (`appView`'s `settings`, as the coding app does)
 gets every Settings face opened while it draws in its own main area instead of the base's full page.
@@ -779,7 +779,7 @@ A place's settings are its Settings face (the coding app's ⚙, a rail row's Set
 and those coming down from above, each opening its own face with its kind's Settings part. There is no section
 registry: a setting is a thing. Declare a thing kind with a Settings part, and it shows there like any other: under
 Here once made at the place (+ New here, the add sheet), under From <place> where one comes down from above; an
-`override` kind shows only the one in effect, with Override here and Hide here on one from above.
+`override` kind shows only the one in effect, with Override here and Disable here on one from above.
 
 ```tsx
 // rc-team/web.tsx
@@ -1393,7 +1393,8 @@ import { Things } from "@earendil-works/p4/v1/server";
 ```
 
 - Archived is unreadable until restored: every hold at or below it is denied, a new one refused as for a workspace
-  that doesn't exist, and only the parent's Archived fold lists it (`useArchived(parent)` on the page).
+  that doesn't exist, and only the archive lists of the workspaces above it list it (`useArchived(workspace)` on the
+  page: every archived workspace below that a restore brings back, newest first, each with its `parent`).
 - No confirm: Restore undoes it. `removeWorkspace({ workspace })` removes it for good, and that is the one to confirm.
 - An archive is refused while a make in the subtree hasn't run its `made` ("still being set up").
 
@@ -1482,8 +1483,8 @@ See: target [§14](target-api.md#14-lists-finding-things).
 A workspace's hold has its level: `useWorkspace(workspace)`'s `children`, the workspaces right below that the reader is
 present in or on their way through (inert: a level that opens nothing), whole and live; name it in the hold's follow set
 (`{ follow: ["children"] }`, [`page.md`](page.md)).
-`useWorkspace()` holds Pi, whose children are the reader's topmost places. Archived ones are their own list, the fold:
-`useArchived(workspace)`.
+`useWorkspace(PI_WORKSPACE)` holds Pi, whose children are the reader's topmost places. Archived ones are their own list, every
+one below that a restore brings back: `useArchived(workspace)`.
 
 ```tsx
 // rc-team/overview.tsx
@@ -2771,7 +2772,8 @@ afterEach(() => t?.close(context));
 ```
 
 - Load `TEST_MODEL_PROVIDER` among `plugins` for `testModelProvider`; each request takes the script's next answer (the
-  last repeats).
+  last repeats): a text (also one starting `call `), or a tool call made by `callAnswer(tool, args)` (`callAnswer(
+  "codemode", { code })`: a script).
 - A server per case, in `beforeEach` ([`testing.md`](testing.md) "The rules").
 - `person(t, { name, in: [workspace], role? }, context)` gives the person `role` (Editor by default) in each workspace
   of `in`, as the owner would by hand; without `in` they have no role anywhere until someone gives them one

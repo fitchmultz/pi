@@ -109,10 +109,12 @@ function sourcesOf(
 
 /** The store's read of an archived list at its turn, over the probe's tables and `world`'s rules (as the store's). */
 function readArchived(self: StoreSelf<P4Principal>, t: Tables, world: () => World): WorldSources["archived"] {
-	return (source, started) =>
+	return (source, read) =>
 		self.tx(async (tx) => {
-			started();
-			return archivedRows(tx, t, world().listReads(), source);
+			read.started();
+			const found = await archivedRows(tx, t, world().listReads(), source);
+			read.depends(found.depends);
+			return found.rows;
 		}, context);
 }
 
@@ -352,7 +354,7 @@ export async function probe(t: TestContext, with_: ProbeKinds = probeKinds(), no
 		const after = await self.tx(
 			(tx) =>
 				archived
-					? archives.archive(tx, { parent, workspace }, undefined, () => {}, changes)
+					? archives.archive(tx, { parent, workspace }, undefined, () => {})
 					: archives.restore(tx, { parent, workspace }, undefined, () => {}, changes),
 			context,
 		);

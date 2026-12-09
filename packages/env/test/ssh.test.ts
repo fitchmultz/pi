@@ -356,12 +356,16 @@ describe.skipIf(sshd === undefined)("SSH bootstrap", () => {
 	}, 60_000);
 
 	it("runs over the application's master connection (controlPath), needing no credentials of its own", async () => {
-		const controlPath = join(root, "m.sock");
+		// ssh binds `<path>.<16 random characters>` first; under a deep TMPDIR (test.sh's on macOS) that passes the
+		// 104-byte socket path limit and the master never listens, so the socket gets a short directory of its own.
+		const socketDir = mkdtempSync("/tmp/pi-env-");
+		const controlPath = join(socketDir, "m.sock");
 		const master = spawn("ssh", ["-M", "-N", ...sshArguments({ ...target, controlPath })], { stdio: "ignore" });
 		try {
 			for (let attempt = 0; attempt < 200 && !existsSync(controlPath); attempt++) {
 				await new Promise((resolve) => setTimeout(resolve, 20));
 			}
+			expect(existsSync(controlPath), "the master connection's socket").toBe(true);
 			// No key of its own: only the master's session can sign this connection in.
 			const muxed = { ...target, identityFile: join(root, "no-such-key"), controlPath };
 			const { connection } = await connectSsh({ ...muxed, binary: daemon });
@@ -371,6 +375,7 @@ describe.skipIf(sshd === undefined)("SSH bootstrap", () => {
 			await expect(connectSsh({ ...muxed, binary: daemon })).rejects.toThrow();
 		} finally {
 			master.kill();
+			rmSync(socketDir, { recursive: true, force: true });
 		}
 	}, 60_000);
 
@@ -396,6 +401,36 @@ describe.skipIf(sshd === undefined)("SSH bootstrap", () => {
 			agent.kill();
 		}
 	}, 60_000);
+});
+
+describe("closing an SSH connection while it starts", () => {
+	it.skipIf(process.platform === "win32")("stops the detection's ssh and resolves once it exited", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-env-ssh-stop-"));
+		const ready = join(dir, "ready");
+		const exited = join(dir, "exited");
+		// An ssh that never answers and takes a moment to exit when stopped.
+		const ssh = join(dir, "ssh");
+		writeFileSync(
+			ssh,
+			`#!/bin/sh\ntrap 'sleep 0.3; touch ${exited}; kill $!; exit 143' TERM\nsleep 30 &\ntouch ${ready}\nwait\n`,
+			{ mode: 0o755 },
+		);
+		try {
+			const { connection } = sshConnection({
+				host: "example.invalid",
+				knownHostsFile: join(dir, "known_hosts"),
+				hostKeyAlias: "pi-env-stop",
+				ssh,
+			});
+			const starting = connection.info().catch((error: unknown) => error);
+			while (!existsSync(ready)) await new Promise((resolve) => setTimeout(resolve, 10));
+			await connection.close();
+			expect(existsSync(exited)).toBe(true);
+			expect((await starting) as Error).toMatchObject({ message: "Connection closed" });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("sshArguments", () => {
@@ -488,4 +523,37 @@ describe("sshArguments", () => {
 			sshArguments({ host: "box", knownHostsFile: "/k", hostKeyAlias: "a", identityAgent: '/a"b' }),
 		).toThrow();
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"escalates to SIGKILL when a configured ssh wrapper ignores SIGTERM",
+		async () => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-env-ssh-sigkill-"));
+			try {
+				const wrapper = join(dir, "stubborn-ssh.sh");
+				const readyFile = join(dir, "ready");
+				writeFileSync(wrapper, `#!/bin/sh\ntrap '' TERM\necho ready > "${readyFile}"\nexec sleep 60\n`, {
+					mode: 0o755,
+				});
+				const controller = new AbortController();
+				const probe = detectPlatform(
+					{
+						host: "box",
+						knownHostsFile: join(dir, "known_hosts"),
+						hostKeyAlias: "pi-env-box",
+						ssh: wrapper,
+					},
+					controller.signal,
+				);
+				while (!existsSync(readyFile)) {
+					await new Promise((resolve) => setTimeout(resolve, 20));
+				}
+				const abortedAt = Date.now();
+				controller.abort();
+				await expect(probe).rejects.toThrow("ssh box was stopped");
+				expect(Date.now() - abortedAt).toBeLessThan(10_000);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
 });

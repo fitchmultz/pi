@@ -80,7 +80,7 @@ function hasValidReplayMetadata(model: Model<"google-interactions">, message: As
 }
 
 function isEligibleThreadAnchor(model: Model<"google-interactions">, message: AssistantMessage): boolean {
-	if (model.provider === "google-ai-plan") return false;
+	if (model.provider === "google-ai-ultra") return false;
 	if (message.stopReason === "error" || message.stopReason === "aborted") return false;
 	if (message.api !== model.api || message.provider !== model.provider || message.model !== model.id) return false;
 	if (!message.responseId || !message.googleInteractionsReplay?.thread) return false;
@@ -95,7 +95,7 @@ export function resolveGoogleInteractionsThreadAnchor(
 	model: Model<Api>,
 	messages: readonly Message[],
 ): GoogleInteractionsResolvedAnchor | undefined {
-	if (!hasApi(model, "google-interactions") || model.provider === "google-ai-plan") return undefined;
+	if (!hasApi(model, "google-interactions") || model.provider === "google-ai-ultra") return undefined;
 	for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
 		const message = messages[messageIndex]!;
 		if (message.role !== "assistant") continue;
@@ -181,7 +181,7 @@ function projectSteps(
 	strictOptions: PlanStrictToolsOptions,
 	{ midConvoSystem, inlineTools }: { midConvoSystem: boolean; inlineTools: boolean },
 ) {
-	const plan = model.provider === "google-ai-plan";
+	const plan = model.provider === "google-ai-ultra";
 	// Compaction leaves a leading tool update after the initial system message. Keep it inline.
 	const transcript = inlineTools ? context : resolveTranscript(context, midConvoSystem);
 	const initial = getInitialSystemMessage(

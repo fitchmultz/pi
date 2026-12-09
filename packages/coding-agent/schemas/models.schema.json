@@ -1055,7 +1055,7 @@
         },
         "supportsMidConvoToolChanges": {
           "type": "boolean",
-          "description": "Whether mid-conversation tool changes are sent inside the conversation instead of mutating the top-level tools field. Used by anthropic-messages and openai-completions with supportsMidConvoSystemMessages, and by google-interactions with system_input added_tools and removed_tools. Defaults to true for Gemini 4 and later on google-interactions except google-ai-plan, false otherwise."
+          "description": "Whether mid-conversation tool changes are sent inside the conversation instead of mutating the top-level tools field. Used by anthropic-messages and openai-completions with supportsMidConvoSystemMessages, and by google-interactions with system_input added_tools and removed_tools. Defaults to true for Gemini 4 and later on google-interactions except google-ai-ultra, false otherwise."
         },
         "supportsPromptProgress": {
           "type": "boolean",

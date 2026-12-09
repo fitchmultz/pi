@@ -5,7 +5,7 @@
 // many entries, oldest first, also when it was committed before the worker started (a crash before the naming); a
 // reload of the harness while it waits fails nothing; a session named at its make is never renamed. In a browser
 // (skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`): the coding start screen's first message names the session
-// it makes (the add sheet's session form: `session-make.test.ts`).
+// it makes.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -34,7 +34,7 @@ import {
 	SETTINGS,
 } from "../../harness/test/world.ts";
 import { serveAgentConversation } from "../agent-conversation.ts";
-import { NAME_MAX, nameFrom, serveNaming } from "../naming.ts";
+import { FIRST_MESSAGE_NAME_MAX, nameFrom, serveNaming } from "../naming.ts";
 import { type SessionsServer, sessionsServer } from "./sessions.ts";
 
 /** The sessions plugin's worker facet as far as this file tests it: the naming, and the follow it shares. */
@@ -205,11 +205,14 @@ describe("the name a said text gives", () => {
 	});
 
 	it("keeps its first 100 characters, never half a surrogate pair", () => {
-		assert.equal(nameFrom("x".repeat(150)), "x".repeat(NAME_MAX), "its first 100 characters");
+		assert.equal(nameFrom("x".repeat(150)), "x".repeat(FIRST_MESSAGE_NAME_MAX), "its first 100 characters");
 		// A pair across the cut: the whole pair goes.
-		const cut = nameFrom(`${"x".repeat(NAME_MAX - 1)}😀 more`);
-		assert.equal(cut, "x".repeat(NAME_MAX - 1), "no half a pair left at the cut");
-		assert.equal(nameFrom(`${"x".repeat(NAME_MAX - 2)}😀 more`), `${"x".repeat(NAME_MAX - 2)}😀`);
+		const cut = nameFrom(`${"x".repeat(FIRST_MESSAGE_NAME_MAX - 1)}😀 more`);
+		assert.equal(cut, "x".repeat(FIRST_MESSAGE_NAME_MAX - 1), "no half a pair left at the cut");
+		assert.equal(
+			nameFrom(`${"x".repeat(FIRST_MESSAGE_NAME_MAX - 2)}😀 more`),
+			`${"x".repeat(FIRST_MESSAGE_NAME_MAX - 2)}😀`,
+		);
 	});
 });
 

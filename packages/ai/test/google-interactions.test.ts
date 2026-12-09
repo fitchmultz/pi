@@ -1984,7 +1984,7 @@ describe("Google Interactions onPayload chaining and fallback", () => {
 			resolveGoogleInteractionsThreadAnchor(model, [...baseMessages.slice(0, 3), aborted, next])?.anchor.id,
 		).toBe("turn-1");
 
-		// Incomplete, edited, cross-model, or google-ai-plan messages yield undefined.
+		// Incomplete, edited, cross-model, or google-ai-ultra messages yield undefined.
 		const incomplete: AssistantMessage = { ...turn1, stopReason: "length", rawStopReason: "incomplete" };
 		expect(resolveGoogleInteractionsThreadAnchor(model, [initial, incomplete, next])).toBeUndefined();
 		const edited: AssistantMessage = { ...turn1, content: [{ type: "text", text: "edited" }] };
@@ -1992,7 +1992,7 @@ describe("Google Interactions onPayload chaining and fallback", () => {
 		const otherModel: AssistantMessage = { ...turn1, model: "gemini-4-carbon" };
 		expect(resolveGoogleInteractionsThreadAnchor(model, [initial, otherModel, next])).toBeUndefined();
 		expect(
-			resolveGoogleInteractionsThreadAnchor({ ...model, provider: "google-ai-plan" }, baseMessages),
+			resolveGoogleInteractionsThreadAnchor({ ...model, provider: "google-ai-ultra" }, baseMessages),
 		).toBeUndefined();
 	});
 });
@@ -3104,7 +3104,7 @@ describe("Google Interactions provider registration", () => {
 		const flash38 = models.getModel("google", "gemini-3.8-flash");
 		expect(flash38?.api).toBe("google-generative-ai");
 		expect(getMidConvoToolSupport(flash38)).toBe("none");
-		expect(getMidConvoToolSupport({ ...model, provider: "google-ai-plan" })).toBe("none");
+		expect(getMidConvoToolSupport({ ...model, provider: "google-ai-ultra" })).toBe("none");
 		expect(getMidConvoToolSupport({ ...model, id: "gemini-3.8-flash" })).toBe("none");
 		expect(getMidConvoToolSupport({ ...model, compat: { supportsMidConvoToolChanges: false } })).toBe("none");
 		expect(getMidConvoToolSupport({ ...model, compat: { supportsMidConvoSystemMessages: false } })).toBe("none");

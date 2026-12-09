@@ -2,8 +2,8 @@
 // value no other archive has (`ArchiveClock`), on every live row of its subtree: the lines, the things living there and
 // their places, the role rows at its workspaces and on its things, the switches there; the role rows naming its
 // sessions' agents elsewhere; the marks on all of these. The store's caches keep only live rows (`caches.ts`), so the commit takes them out of the World:
-// the subtree is no workspace of anyone's until it is restored (nothing holds it, nothing lists it but its parent's
-// archive, read on disk). A restore is one commit too, through the nearest live workspace above: exactly what that
+// the subtree is no workspace of anyone's until it is restored (nothing holds it, nothing lists it but the archive lists
+// at and above its parent, read on disk). A restore is one commit too, through the nearest live workspace above: exactly what that
 // archive took (a row archived before by another archive keeps its own value), and each archived workspace between
 // with every row at it (its line, things, role rows, switches, marks; not its other children), since a live row's
 // ancestors are live. A role row sits at a workspace or on a thing (which lives in one workspace, archived with it). A
@@ -11,8 +11,8 @@
 // agent sits at a place too: an archive of either takes it while it is live, and an archived one keeps the stamp it
 // has), and a restore is one
 // computation over that rule: a row of an archive it involves comes back iff every workspace it names is live after it,
-// else it takes the stamp of one it names that stays archived. Each tells the archived folds it changes after its commit
-// (`Changes.archivedUnder`): the caches tell nothing of archived rows.
+// else it takes the stamp of one it names that stays archived. A restore tells the archive lists it changes after its
+// commit (`Changes.archivedUnder`): the caches tell nothing of archived rows (an archive's lines leaving them do).
 //
 // Every read is in the write's own transaction, before its writes: the transaction holds the store's line from its
 // start through its commit, so the caches (what an archive takes is live: their rows) and its SQL (what a restore
@@ -134,19 +134,18 @@ export class ArchiveWrites {
 
 	/**
 	 * Archives workspace `workspace`, right below `parent`, with everything live in its subtree, under `permission` (none:
-	 * server code): one value for every row it takes. One archived already changes nothing.
+	 * server code): one value for every row it takes. One archived already changes nothing. Its lines leave the caches in
+	 * its commit, which asks the archive lists at, above and below them (`list-watches.ts`).
 	 */
 	async archive(
 		tx: Tx,
 		args: ArchiveArgs,
 		permission: Permission | undefined,
 		check: CheckIn,
-		changes: Pick<Changes, "archivedUnder">,
 	): Promise<ArchivedAfter> {
 		const found = await this.#archiving(tx, args.workspace);
 		check({ permission, structure: (asks) => archiveRefusal(asks.reads, args, found) });
 		if (found.kind !== "archive") return ARCHIVED;
-		changes.archivedUnder.add(args.parent);
 		const value = await this.#nextValue(tx);
 		const t = this.#t;
 		const set = { archivedAt: value };
@@ -174,8 +173,8 @@ export class ArchiveWrites {
 		const found = await this.#restoring(tx, args);
 		check({ permission, structure: (asks) => restoreRefusal(asks.reads, args, found) });
 		if (found.kind !== "restore") return LIVE;
-		// The first workspace coming back leaves the parent's archived children; those between were archived, so no fold
-		// below them is open.
+		// The first workspace coming back changes the archive lists at and above the parent; those between were archived, so
+		// no list at them is open.
 		changes.archivedUnder.add(args.parent);
 		this.#writeRestore(tx, await this.#restorePlan(tx, found));
 		return LIVE;
@@ -243,17 +242,17 @@ export class ArchiveWrites {
 		const closing = new Set<WorkspaceId>();
 		const returns = ({ key, role }: PlacedRow, place: WorkspaceId) => {
 			const session: WorkspaceId = sessionOfAgent(key);
-			if (role !== "none" && place !== session) closing.add(session);
+			if (closesSession(role, place, session)) closing.add(session);
 		};
 		const agents = agentKeysOf(coming);
 		for await (const row of agentRowsIn(tx, t, values, places)) {
 			const session = sessionOfAgent(row.key);
 			if (!liveAfter(session)) stays.push({ at: row.at, key: row.key, holder: session });
-			else returns(row, await this.#placeOf(tx, row.at));
+			else returns(row, await placeOf(tx, t, row.at));
 		}
 		for await (const row of rowsNaming(tx, t, values, agents)) {
 			if (back.has(row.at as WorkspaceId)) continue;
-			const holder = await this.#placeOf(tx, row.at);
+			const holder = await placeOf(tx, t, row.at);
 			const live = liveAfter(holder);
 			stays.push({ at: row.at, key: row.key, holder: live ? NO_HOLDER : holder });
 			if (live) returns(row, holder);
@@ -348,11 +347,6 @@ export class ArchiveWrites {
 		return { kind: "restore", pathText: line.pathText, value: line.archivedAt, between };
 	}
 
-	/** Where a role row at `at` sits for a restore: the workspace itself, or a thing's place (on disk: archived too). */
-	async #placeOf(tx: Tx, at: ThingOrWorkspaceId): Promise<WorkspaceId> {
-		return (await tx.get(this.#t.places, { thing: asThing(at) }))?.workspace ?? asWorkspace(at);
-	}
-
 	/**
 	 * The next archive's value: the clock's time, or one past the last value when the clock went back (one row,
 	 * `ArchiveClock`), written in the archive's commit.
@@ -409,8 +403,22 @@ export function restoreRefusal(c: Reads, { parent, workspace }: ArchiveArgs, fou
 }
 
 /** The keys of the agents of sessions `workspaces` (what role rows naming them carry), built once per archive or restore. */
-function agentKeysOf(workspaces: readonly WorkspaceId[]): readonly PartyKey[] {
+export function agentKeysOf(workspaces: readonly WorkspaceId[]): readonly PartyKey[] {
 	return workspaces.map((workspace) => partyKey({ kind: "agent", session: sessionOf(workspace) }));
+}
+
+/** Where a role row at `at` sits for a restore: the workspace itself, or a thing's place (on disk: archived too). */
+export async function placeOf(tx: Tx, t: Tables, at: ThingOrWorkspaceId): Promise<WorkspaceId> {
+	return (await tx.get(t.places, { thing: asThing(at) }))?.workspace ?? asWorkspace(at);
+}
+
+/**
+ * Whether a role row naming session `session`'s agents, coming back live at `place` with `role`, makes the session
+ * Private (target §11: a put of an agents' row outside their session closes it): a role other than none, at a place
+ * other than the session. The restore's rule, and the archive list's when it judges what a restore would give.
+ */
+export function closesSession(role: Role, place: WorkspaceId, session: WorkspaceId): boolean {
+	return role !== "none" && place !== session;
 }
 
 /** A role row as a restore reads it: where it sits (a workspace or a thing) and its party's key. */
@@ -457,7 +465,7 @@ function moveRoles(tx: Tx, t: Tables, which: RoleMove, to: EpochMs): void {
 }
 
 /** The session an agent's party key names. */
-function sessionOfAgent(key: PartyKey): SessionId {
+export function sessionOfAgent(key: PartyKey): SessionId {
 	// The id `partyKey` wrote after `agent/`.
 	return key.slice(AGENT_KEY_PREFIX.length) as SessionId;
 }

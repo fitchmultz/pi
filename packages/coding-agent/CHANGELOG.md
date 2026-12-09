@@ -53,10 +53,7 @@
 - Added `classifierOverrides` to `models.json` providers. It sends request headers with one classifier model only, for example Cloudflare AI Gateway's `cf-aig-max-attempts: 1` with `google`'s `gemini-decision-1`, while Google's chat models keep the gateway's retries. Provider `headers` reach every model, and `models` and `modelOverrides` change chat models only. A chat model with the same ID, such as `openai`'s `gpt-6-luna`, does not receive the headers. See [Classifier overrides](docs/models-configuration.md#classifier-overrides).
 - Added `ToolDefinition.callers` to distinguish tools the model can call from tools that scripts and other tools can call. Tool search respects those routes, and codemode explains failures to call known model-only or inactive tools. See [Tool exposure](docs/extensions.md#tool-exposure).
 - Added `pi.registerMarkdownRenderDecorator()` to style assistant replies during the cached Markdown render, without reparsing terminal styling. See [Markdown render decorators](docs/extensions.md#piregistermarkdownrenderdecoratorcreatedecorator).
-- `pi.getAllTools()` reports each tool's `outputSchema`
-- Codemode scripts can call `api(...)`: a namespace's signatures (an index of its tools when large), tools by name in any spelling (`github`, `mcp__github__get_me`, `github.get_me`), or a search (`{ query, namespace? }`), as compact TypeScript
 - `models.json` `compat.supportsTemperature` accepts `"effort-none"`, which sends `temperature` only when the request's reasoning effort is `none` on `openai-completions`, `openai-responses`, and `azure-openai-responses`, and means `false` on other APIs. See [models-configuration.md](docs/models-configuration.md)
-- `/model` and `/scoped-models` show a model's `label` and match it in search, and rank search matches by the model's `rank` among similar matches; `--list-models` sorts by rank within a provider, and a fuzzy `--model` pattern picks the lowest rank first. Extension providers can set both fields. See [custom-provider.md](docs/custom-provider.md#supply-and-refresh-models) ([#12926](https://github.com/earendil-works/pi/pull/12926))
 
 ### Changed
 
@@ -110,9 +107,6 @@
 - Managed restarts no longer print the fullscreen transcript to shell scrollback before reopening it. Normal quits still follow `fullscreenExitOutput`.
 - Stale-extension checks reuse Git's answer for an unchanged package checkout instead of starting Git on every check. This includes linked worktrees and reftable checkouts.
 - The `codemode` description is fixed across sessions, and tells the model to look up APIs with `api()` before first use. The tools scripts can call move to a `codemode` system prompt section, which names them and lists their namespaces one line each, including the namespaces of deferred tools; connected MCP servers with script-callable tools listed in that section appear there with their summary instead of in `mcp_servers`. `codemode.inlineBudget` defaults to 0 (was 3000); tools that `"mode": "only"` hides from the model are still listed with their declarations and guidelines. See [Find tools](docs/codemode.md#find-tools)
-- With `codemode.mode` `on`, only declared tools that resolve to a value end their description with what a script call resolves to; tools that resolve to their text (`edit`, `write`, `grep`, ...) no longer say "resolves to a string" (about 13 tokens per tool)
-- Codemode scripts that write a tool's name in another case or punctuation (`tools.Bash`, `tools.MCP__Docs__search`) call the one tool it names, and wait for its MCP server like the exact name, instead of failing with "Did you mean"
-- `/model` and `/llama` label llama.cpp models `preset`, `models-dir`, or `hf cache`, and list loaded models first, then presets and `--models-dir` models, other downloads, the downloads a preset loads (`same repo as <preset>`), and its draft models (`draft for <preset>`). Before, `/model` listed the router's order and `/llama` sorted loaded models first, then by ID; a fuzzy `--model qwen3.8` could pick a preset's draft model. See [llama-cpp.md](docs/llama-cpp.md#manage-models) ([#12926](https://github.com/earendil-works/pi/pull/12926))
 
 ### Fixed
 
@@ -247,15 +241,45 @@
 - `tool_search` now returns inline declarations for tools registered with `callers: ["tools"]` and default exposure when `codemode` is active.
 - Idle background commands now release the delivery lock and recovery timer when their completion notice is recorded before the session journal exists.
 - Managed restart failures report the last startup step reached by the replacement and, if it also fails, the previous worker.
-- Fixed codemode's `searchTools(query, { namespace })` ranking by the namespace's own description and instructions, which every tool in it shares, so a word of the namespace matched all its tools
 - Fixed every request failing when an MCP tool with `direct` exposure has a parameter name providers reject (`$vectorSearch`); such a tool is reached from codemode instead, including when settings, explicit activation, or a restored session request a direct declaration
-- Fixed the llama.cpp model list staying empty when the server is configured only through `LLAMA_BASE_URL` (and `LLAMA_API_KEY`): the catalog refresh at startup and after `/login` read only a stored `/login` credential, so models appeared only after `/llama` and were gone again after a restart ([#12096](https://github.com/earendil-works/pi/issues/12096))
-- Fixed the exported `ProviderModelConfig` types missing `samplingParamsByThinkingLevel` and a classifier model's `compat`, which `pi.registerProvider()` already applied; extensions and the provider runtime now share one definition
 
 ### Removed
 
 - Removed the `discover_tools` builtin, its `instructionGroupsExtension` export and the `pi.refreshTools()` extension method. Extensions keep optional tools out of the prompt with `exposure: "deferred"`, and `tool_search` loads them on demand. On resume, a tool that discovery hid before it was ever declared comes back like a newly registered tool.
 - Removed the fork's temporary passive cache tracing: `PI_CACHE_TRACE_DIR` and `PI_CACHE_TRACE_SESSION_ID` no longer record anything, SDK sessions no longer attach trace provenance to requests, and `scripts/cache-trace-report.mjs` and the cache-tracing guide are gone. Cache warming and cache statistics are unchanged.
+
+## [1.9.0] - 2026-12-09
+
+### New Features
+
+- **Google AI Ultra plan sign-in**: `/login google-ai-ultra` gives Gemini 4 Hydrogen, Neon, Carbon and Gemini 3.5 Flash-Lite on the plan's monthly allowance. See [Google AI Ultra plan](docs/subscriptions.md#google-ai-ultra-plan).
+- **Codemode `api()` lookup and a shorter description**: scripts look up namespaces and tools with `api()`, and the tools scripts can call, MCP servers included, are listed in a `codemode` system prompt section. See [Find tools](docs/codemode.md#find-tools).
+- **Ranked and labelled models**: `/model` shows labels such as `preset`, `hf cache` and `draft for <preset>`, and lists llama.cpp's loaded models and presets above cache copies and draft models. See [Manage models](docs/llama-cpp.md#manage-models) and [custom providers](docs/custom-provider.md#supply-and-refresh-models).
+
+### Added
+
+- Added Google AI Ultra plan sign-in: `/login google-ai-ultra` gives Gemini 4 Hydrogen, Neon, Carbon and Gemini 3.5 Flash-Lite on the plan's monthly allowance. See [subscriptions.md](docs/subscriptions.md#google-ai-ultra-plan) ([#12614](https://github.com/earendil-works/pi/pull/12614))
+- `pi.getAllTools()` reports each tool's `outputSchema`
+- Codemode scripts can call `api(...)`: a namespace's signatures (an index of its tools when large), tools by name in any spelling (`github`, `mcp__github__get_me`, `github.get_me`), or a search (`{ query, namespace? }`), as compact TypeScript
+- `/model` and `/scoped-models` show a model's `label` and match it in search, and rank search matches by the model's `rank` among similar matches; `--list-models` sorts by rank within a provider, and a fuzzy `--model` pattern picks the lowest rank first. Extension providers can set both fields. See [custom-provider.md](docs/custom-provider.md#supply-and-refresh-models) ([#12926](https://github.com/earendil-works/pi/pull/12926))
+
+### Changed
+
+- The `codemode` description is about a third as long, the same in every session, and tells the model to look up APIs with `api()` before first use. The tools scripts can call move to a `codemode` system prompt section, which names them and lists their namespaces one line each, including the namespaces of deferred tools; connected MCP servers are listed there with their summary instead of in `mcp_servers`. `codemode.inlineBudget` defaults to 0 (was 3000); tools that `"mode": "only"` hides from the model are still listed with their declarations and guidelines. See [Find tools](docs/codemode.md#find-tools)
+- With `codemode.mode` `on`, only declared tools that resolve to a value end their description with what a script call resolves to; tools that resolve to their text (`edit`, `write`, `grep`, ...) no longer say "resolves to a string" (about 13 tokens per tool)
+- Codemode scripts that write a tool's name in another case or punctuation (`tools.Bash`, `tools.MCP__Docs__search`) call the one tool it names, and wait for its MCP server like the exact name, instead of failing with "Did you mean"
+- `/model` and `/llama` label llama.cpp models `preset`, `models-dir`, or `hf cache`, and list loaded models first, then presets and `--models-dir` models, other downloads, the downloads a preset loads (`same repo as <preset>`), and its draft models (`draft for <preset>`). Before, `/model` listed the router's order and `/llama` sorted loaded models first, then by ID; a fuzzy `--model qwen3.8` could pick a preset's draft model. See [llama-cpp.md](docs/llama-cpp.md#manage-models) ([#12926](https://github.com/earendil-works/pi/pull/12926))
+
+### Fixed
+
+- Fixed codemode's `searchTools(query, { namespace })` ranking by the namespace's own description and instructions, which every tool in it shares, so a word of the namespace matched all its tools
+- Fixed every request failing when an MCP tool with `direct` exposure has a parameter name providers reject (`$vectorSearch`); such a tool is reached from codemode instead, and `/mcp` problems say so
+- Fixed the llama.cpp model list staying empty when the server is configured only through `LLAMA_BASE_URL` (and `LLAMA_API_KEY`): the catalog refresh at startup and after `/login` read only a stored `/login` credential, so models appeared only after `/llama` and were gone again after a restart ([#12096](https://github.com/earendil-works/pi/issues/12096))
+- Fixed the exported `ProviderModelConfig` types missing `samplingParamsByThinkingLevel` and a classifier model's `compat`, which `pi.registerProvider()` already applied; extensions and the provider runtime now share one definition
+- Fixed an invalid `keybindings.json` (for example a trailing comma) being ignored without a message; interactive mode now warns at startup and after `/reload`, and falls back to the default keybindings ([#12735](https://github.com/earendil-works/pi/issues/12735))
+- Fixed `pi update` installing a separate project copy of a project package entry with `autoload: false` that only filters a global package, and the update check reporting updates for that unused copy ([#12714](https://github.com/earendil-works/pi/issues/12714))
+- Fixed a stdio MCP server's wrapper or helper processes outliving a server that exited on its own
+- Fixed the MCP OAuth callback server throwing on a request target that is not a URL; it answers 400
 
 ## [1.8.0] - 2026-12-03
 

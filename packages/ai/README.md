@@ -1753,7 +1753,7 @@ getCurrentTools(messages);        // []
 
 A custom `Provider` or `ProviderStreams` implementation reads the prompt and tools the same way from `context.messages`; `context.systemPrompt` and `context.tools` do not exist at that layer.
 
-Models that accept system messages mid-conversation (`supportsMidConvoSystemMessages` in the model's compat settings, set by the generated catalog for verified models) receive each later system message in place, so the cached prefix stays intact; section changes are framed by name for the model. Every other model receives `collapseSystemMessages(transcript)`: the replayed prompt and current tools as the leading system message, with later system messages dropped. Anthropic models that also set `supportsMidConvoToolChanges` send tool changes as native blocks (`inline-tools-2026-09-15` beta): the top-level tool list holds the initial tools plus a stable deferred placeholder and never changes, later tools are defined by value in `tool_addition` blocks (a new definition under an existing name replaces the old one), and removals are `tool_removal` references, so tool changes do not invalidate the prompt cache. That needs at least one initial tool; otherwise the current tool list is sent at the top level with the system text only. OpenAI Responses models with `supportsAdditionalTools` declare every tool in `additional_tools` items, like Codex: the initial tools in one at the head of the input and later additions and redefinitions at their message, with no top-level tool list. A later item replaces same-name definitions from earlier items but cannot replace a top-level tool or remove any tool, so removals are announced as text, later updates restate the tools that are still unavailable, and calls to removed tools fail at execution. OpenAI Responses models with only `supportsToolSearch`, and Kimi models with `supportsMidConvoToolAdditions`, anchor new tools at their message; a removal or a redeclared name moves the tool state up to that point into the top-level list once. Gemini 4+ on `google-interactions` keeps the initial instruction and tools at the top level and sends native `system_input` updates before clean user turns. Client `tool_search` loads tools during function-result turns; they move into `system_input.added_tools` at the next clean user turn. Until then the adapter avoids `VALIDATED` mode, which cannot call search-loaded tools. The `google-ai-plan` route disables native updates by default. Other APIs send the current tool list at the top level.
+Models that accept system messages mid-conversation (`supportsMidConvoSystemMessages` in the model's compat settings, set by the generated catalog for verified models) receive each later system message in place, so the cached prefix stays intact; section changes are framed by name for the model. Every other model receives `collapseSystemMessages(transcript)`: the replayed prompt and current tools as the leading system message, with later system messages dropped. Anthropic models that also set `supportsMidConvoToolChanges` send tool changes as native blocks (`inline-tools-2026-09-15` beta): the top-level tool list holds the initial tools plus a stable deferred placeholder and never changes, later tools are defined by value in `tool_addition` blocks (a new definition under an existing name replaces the old one), and removals are `tool_removal` references, so tool changes do not invalidate the prompt cache. That needs at least one initial tool; otherwise the current tool list is sent at the top level with the system text only. OpenAI Responses models with `supportsAdditionalTools` declare every tool in `additional_tools` items, like Codex: the initial tools in one at the head of the input and later additions and redefinitions at their message, with no top-level tool list. A later item replaces same-name definitions from earlier items but cannot replace a top-level tool or remove any tool, so removals are announced as text, later updates restate the tools that are still unavailable, and calls to removed tools fail at execution. OpenAI Responses models with only `supportsToolSearch`, and Kimi models with `supportsMidConvoToolAdditions`, anchor new tools at their message; a removal or a redeclared name moves the tool state up to that point into the top-level list once. Gemini 4+ on `google-interactions` keeps the initial instruction and tools at the top level and sends native `system_input` updates before clean user turns. Client `tool_search` loads tools during function-result turns; they move into `system_input.added_tools` at the next clean user turn. Until then the adapter avoids `VALIDATED` mode, which cannot call search-loaded tools. The `google-ai-ultra` route disables native updates by default. Other APIs send the current tool list at the top level.
 
 ## Context Serialization
 
@@ -1912,7 +1912,7 @@ Several providers support OAuth authentication instead of static API keys:
 - **OpenAI Codex** (ChatGPT Plus/Pro subscription, access to GPT-5.x Codex models)
 - **GitHub Copilot** (Copilot subscription)
 - **OpenRouter** (OAuth PKCE that mints a user-controlled API key)
-- **Google AI Ultra plan** (requires your app's own Google OAuth client)
+- **Google AI Ultra plan** (needs your app's own Google client, see below)
 
 Each of these providers carries an `OAuthAuth` on `provider.auth.oauth` with three operations: `login(interaction)` uses the provider-neutral `AuthInteraction.prompt()`/`notify()` protocol and returns a credential, `refresh(credential, signal)` refreshes expiring credentials when applicable, and `toAuth(credential)` derives request auth (GitHub Copilot's per-account base URL comes from here). Provider login interactions and refresh calls always carry a concrete abort signal. Refresh is automatic: `models.getAuth(providerId)` and request paths refresh expired tokens under a credential-store lock, so concurrent requests and processes cannot double-refresh. OpenRouter's OAuth flow instead returns a permanent API key, so its refresh operation is a no-op.
 
@@ -1952,17 +1952,17 @@ await models.logout('anthropic');
 
 ### Google AI Ultra plan
 
-Pi AI ships no Google OAuth client, so `builtinProviders()` does not include `google-ai-plan`.
+Pi AI ships no Google OAuth client, so `builtinProviders()` does not include `google-ai-ultra`.
 Register a Desktop app OAuth client for your app and have Google approve it for plan access.
 Set your app's [`User-Agent` identity](#client-identity) and register the provider:
 
 ```typescript
-import { googleAiPlanProvider } from '@earendil-works/pi-ai/providers/google-ai-plan';
+import { googleAiUltraProvider } from '@earendil-works/pi-ai/providers/google-ai-ultra';
 
-models.setProvider(googleAiPlanProvider({ clientId: '<your client id>', clientSecret: '<your client secret>' }));
+models.setProvider(googleAiUltraProvider({ clientId: '<your client id>', clientSecret: '<your client secret>' }));
 ```
 
-`google-ai-plan` streams via the Interactions API using the signed-in account's quota. Each
+`google-ai-ultra` streams via the Interactions API using the signed-in account's quota. Each
 request sends the full transcript with `store: false`. The separate `google` provider uses
 the Gemini API key route.
 
