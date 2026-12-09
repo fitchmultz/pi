@@ -817,7 +817,8 @@ export function usesDefaultAgentDir(agentDir: string = getAgentDir()): boolean {
 	return pathsEqual(expandTildePath(agentDir), getHomeAgentDir());
 }
 
-function getHomeAgentDir(): string {
+/** The per-user default agent directory, independent of `--agent-dir`. */
+export function getHomeAgentDir(): string {
 	return join(homedir(), CONFIG_DIR_NAME, "agent");
 }
 

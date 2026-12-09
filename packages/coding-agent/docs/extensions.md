@@ -887,6 +887,8 @@ Rules: keep a system message at index 0 (providers read the prompt and initial t
 
 Fired after the outgoing HTTP headers are assembled. Use it to add, override, or remove request headers.
 
+In provider hooks, `ctx.model` describes the routed request rather than the session's selection. For example, its `api` reflects `/google-api` without changing the selected model.
+
 Handlers mutate `event.headers` in place. Set a key to a string to add or override it, or to `null` to delete it.
 
 ```typescript

@@ -2809,6 +2809,7 @@ export class InteractiveMode {
 			managedHost: this.options?.managedRestart?.host,
 			hasUI: true,
 			cwd: this.sessionManager.getCwd(),
+			agentDir: this.session.agentDir,
 			executionCwd: this.session.executionCwd,
 			sessionManager: this.sessionManager,
 			modelRegistry: extensionRunner.getModelRegistry(),

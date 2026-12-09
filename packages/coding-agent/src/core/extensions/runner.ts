@@ -5,6 +5,7 @@
 import { performance } from "node:perf_hooks";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import {
+	type Api,
 	getCurrentSystemMessage,
 	getProviderSummaryStandIn,
 	type ImageContent,
@@ -462,6 +463,7 @@ export class ExtensionRunner {
 	private mode: ExtensionMode = "print";
 	private managedHost: ManagedHost | undefined;
 	private cwd: string;
+	private readonly agentDir: string;
 	private sessionManager: SessionManager;
 	private modelRegistry: ModelRegistry;
 	private errorListeners: Set<ExtensionErrorListener> = new Set();
@@ -509,6 +511,7 @@ export class ExtensionRunner {
 		cwd: string,
 		sessionManager: SessionManager,
 		modelRegistry: ModelRegistry,
+		agentDir = sessionManager.getAgentDir(),
 	) {
 		this.extensions = extensions;
 		this.runtime = runtime;
@@ -518,6 +521,7 @@ export class ExtensionRunner {
 		};
 		this.uiContext = noOpUIContext;
 		this.cwd = cwd;
+		this.agentDir = agentDir;
 		this.sessionManager = sessionManager;
 		this.modelRegistry = modelRegistry;
 	}
@@ -1234,7 +1238,7 @@ export class ExtensionRunner {
 	 * Context values are resolved at call time, so changes via bindCore/bindUI are reflected.
 	 * `signal` overrides `ctx.signal` for work that belongs to a call other than the current run.
 	 */
-	createContext(signal?: AbortSignal): ExtensionContext {
+	createContext(signal?: AbortSignal, requestModel?: Model<Api>): ExtensionContext {
 		const runner = this;
 		const getModel = this.getModel;
 		const getScopedModels = this.getScopedModels;
@@ -1259,6 +1263,10 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return runner.cwd;
 			},
+			get agentDir() {
+				runner.assertActive();
+				return runner.agentDir;
+			},
 			get executionCwd() {
 				runner.assertActive();
 				return runner.getExecutionCwdFn();
@@ -1273,7 +1281,7 @@ export class ExtensionRunner {
 			},
 			get model() {
 				runner.assertActive();
-				return getModel();
+				return requestModel ?? getModel();
 			},
 			get scopedModels() {
 				runner.assertActive();
@@ -1495,8 +1503,11 @@ export class ExtensionRunner {
 		);
 	}
 
-	async emit<TEvent extends RunnerEmitEvent>(event: TEvent): Promise<RunnerEmitResult<TEvent>> {
-		const ctx = this.createContext();
+	async emit<TEvent extends RunnerEmitEvent>(
+		event: TEvent,
+		requestModel?: Model<Api>,
+	): Promise<RunnerEmitResult<TEvent>> {
+		const ctx = this.createContext(undefined, requestModel);
 		let result: SessionBeforeEventResult | undefined;
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
@@ -1777,8 +1788,8 @@ export class ExtensionRunner {
 		return currentMessages;
 	}
 
-	async emitBeforeProviderRequest(payload: unknown): Promise<unknown> {
-		const ctx = this.createContext();
+	async emitBeforeProviderRequest(payload: unknown, requestModel?: Model<Api>): Promise<unknown> {
+		const ctx = this.createContext(undefined, requestModel);
 		let currentPayload = payload;
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_provider_request")) {
@@ -1808,8 +1819,8 @@ export class ExtensionRunner {
 		return currentPayload;
 	}
 
-	async emitBeforeProviderHeaders(headers: ProviderHeaders): Promise<ProviderHeaders> {
-		const ctx = this.createContext();
+	async emitBeforeProviderHeaders(headers: ProviderHeaders, requestModel?: Model<Api>): Promise<ProviderHeaders> {
+		const ctx = this.createContext(undefined, requestModel);
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_provider_headers")) {
 			for (const handler of handlers) {

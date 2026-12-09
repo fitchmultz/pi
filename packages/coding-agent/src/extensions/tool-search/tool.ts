@@ -27,6 +27,7 @@ import type {
 	ToolInfo,
 	ToolNamespace,
 } from "../../core/extensions/types.ts";
+import { resolveRequestModel } from "../../core/google-api.ts";
 import { allowsModelCaller } from "../../core/tool-callers.ts";
 
 export const TOOL_SEARCH_TOOL_NAME = "tool_search";
@@ -335,19 +336,20 @@ interface ToolSearchOutcome {
  * are not searched: without them, the name of a tool that was declared from the start would be read as
  * a description, and every tool that mentions its words would be loaded.
  */
-function searchAndLoad(
+async function searchAndLoad(
 	tools: NonNullable<ToolSearchToolOptions["tools"]>,
 	query: string,
 	limit: number,
 	ctx?: ExtensionToolContext,
-): ToolSearchOutcome {
+): Promise<ToolSearchOutcome> {
+	const requestModel = ctx?.model && (await resolveRequestModel(ctx.model, ctx.agentDir, ctx.signal));
 	const activeNames = tools.getActiveTools();
 	const isActive = (tool: ToolInfo) => activeNames.includes(tool.name);
 	const callableByName = activeNames.includes(CODEMODE_TOOL_NAME)
 		? new Map((ctx?.tools ?? []).map((callable) => [callable.name, callable]))
 		: undefined;
 	const preferInlineCodemode =
-		callableByName !== undefined && ctx?.model !== undefined && getMidConvoToolSupport(ctx.model) === "none";
+		callableByName !== undefined && requestModel !== undefined && getMidConvoToolSupport(requestModel) === "none";
 	const all = tools.getAllTools();
 	const modelAllowed = new Set(
 		all
@@ -507,7 +509,7 @@ export function createToolSearchToolDefinition(
 			if (!Number.isInteger(max) || max <= 0) throw new Error("limit must be a positive integer");
 			if (!options.tools)
 				return { content: [{ type: "text", text: "No matching tools found." }], details: { loaded: [] } };
-			const outcome = searchAndLoad(options.tools, query, max, ctx);
+			const outcome = await searchAndLoad(options.tools, query, max, ctx);
 			const unavailable = [...outcome.notOffered, ...outcome.unknown];
 			return {
 				content: [{ type: "text", text: describeOutcome(outcome) }],

@@ -1,9 +1,13 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { ToolResultMessage } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ExtensionAPI, ToolDefinition } from "../../src/core/extensions/types.ts";
+import { SessionManager } from "../../src/core/session-manager.ts";
 import { wrapToolDefinition } from "../../src/core/tools/tool-definition-wrapper.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
 import { createCodemodeToolDefinition } from "../../src/extensions/codemode/tool.ts";
@@ -376,6 +380,47 @@ describe("tool_search", () => {
 		expect(searchText).toContain("top-level tool declarations were not modified");
 		expect(getMessageText(results[1])).toContain("metrics_query");
 		expect(harness.session.getActiveToolNames()).toEqual(["codemode", "tool_search", "board_status"]);
+	});
+
+	it("plans discovery for the effective Google API without replacing the selected model", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "pi-search-google-api-"));
+		try {
+			const harness = await createHarness({
+				provider: "google",
+				models: [{ id: "gemini-4-carbon" }],
+				sessionManager: SessionManager.inMemory(agentDir, { agentDir }),
+				initialActiveToolNames: ["codemode", "tool_search"],
+				extensionFactories: [createCodemodeExtension(), createToolSearchExtension(), searchCatalogExtension],
+			});
+			harnesses.push(harness);
+			const faux = harness.getModel();
+			harness.session.agent.state.model = { ...faux, api: "google-interactions" };
+			const declarations: string[][] = [];
+			harness.session.agent.streamFunction = (_model, context, options) => {
+				declarations.push(getCurrentTools(context.messages).map(({ name }) => name));
+				return harness.session.modelRuntime.streamSimple(faux, context, options);
+			};
+			await harness.session.bindExtensions({});
+			const search = async (api: string) => {
+				writeFileSync(join(agentDir, "google-api.json"), JSON.stringify({ api }));
+				harness.setResponses([
+					fauxAssistantMessage([fauxToolCall("tool_search", { query: "metrics_query" })], {
+						stopReason: "toolUse",
+					}),
+					fauxAssistantMessage("done"),
+				]);
+				await harness.session.prompt("Find metrics_query");
+				return harness.session.messages.findLast((message) => message.role === "toolResult")?.details;
+			};
+			expect(await search("generate-content")).toEqual({ loaded: [], inline: ["metrics_query"] });
+			expect(declarations[1]).toEqual(declarations[0]);
+			expect(declarations[1]).not.toContain("metrics_query");
+			expect(await search("interactions")).toEqual({ loaded: ["metrics_query"] });
+			expect(declarations[3]).toContain("metrics_query");
+			expect(harness.session.model?.api).toBe("google-interactions");
+		} finally {
+			rmSync(agentDir, { recursive: true, force: true });
+		}
 	});
 
 	it.each([false, true])("respects deferred callers in tool_search with codemode active: %s", async (codemode) => {

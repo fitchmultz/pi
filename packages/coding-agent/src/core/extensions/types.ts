@@ -388,13 +388,15 @@ export interface ExtensionContext {
 	hasUI: boolean;
 	/** Current working directory */
 	cwd: string;
+	/** Agent directory of this session's runtime, including on restore. */
+	agentDir: string;
 	/** Active execution working directory for this session branch (defaults to `cwd`). */
 	executionCwd?: string;
 	/** Session manager (read-only) */
 	sessionManager: ReadonlySessionManager;
 	/** Model registry for API key resolution */
 	modelRegistry: ModelRegistry;
-	/** Current model (may be undefined) */
+	/** Selected model (may be undefined), or the model used for the request in provider hooks. */
 	model: Model<any> | undefined;
 	/** Models scoped to this session (resolved from `--models` /
 	 *  `enabledModels` settings against the available catalogue). Same set

@@ -194,6 +194,8 @@ Each boundary can be supplied explicitly:
 
 SDK `customTools` use the same [`ToolDefinition.callers`](extensions.md#tool-exposure) policy as extension tools. For example, `callers: ["tools"]` lets a tool run from `ctx.executeTool()` without declaring it to the model, even if the `tools` selection names it. `session.getAllTools()` reports `callers` when set. Settings can change the tool's `exposure` without granting it new callers.
 
+Before planning tool declarations from a selected model, use `await resolveRequestModel(model, services.agentDir, signal)`. This reads the current [Google API selection](models-configuration.md#switch-the-google-api-during-an-outage) without changing the selected model. Use the returned model for capability checks and pass the original model to session creation. In an extension, `ctx.agentDir` is the runtime directory to use.
+
 Use `DefaultResourceLoader` when you want standard discovery with selected overrides. Supply a custom `ResourceLoader` when the host owns resource storage and discovery completely. Its optional `getWorkingSessionResources()` enables complete persistence by returning the current explicit extension, skill, prompt and theme paths, discovery switches and prompt inputs; `reload({ workingSession })` must restore those selections before discovery under the saved settings.
 
 <a id="settings-overrides"></a>

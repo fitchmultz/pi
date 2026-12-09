@@ -304,6 +304,8 @@ function withoutDeletedHeaders(headers: ProviderHeaders | undefined): Record<str
 export interface AgentSessionConfig {
 	agent: Agent;
 	sessionManager: SessionManager;
+	/** Agent directory used by this runtime, if different from the journal manager's directory. */
+	agentDir?: string;
 	settingsManager: SettingsManager;
 	cwd: string;
 	/** Models to cycle through with Ctrl+P (from --models flag) */
@@ -657,6 +659,7 @@ export class AgentSession {
 	private _extensionErrorUnsubscriber?: () => void;
 
 	private _modelRuntime: ModelRuntime;
+	private readonly _agentDir: string;
 	private _cacheWarmer: AgentSessionConfig["cacheWarmer"];
 
 	// Tool registry for extension getTools/setTools
@@ -689,6 +692,7 @@ export class AgentSession {
 	constructor(config: AgentSessionConfig) {
 		this.agent = config.agent;
 		this.sessionManager = config.sessionManager;
+		this._agentDir = config.agentDir ?? config.sessionManager.getAgentDir();
 		this.settingsManager = config.settingsManager;
 		this._scopedModels = config.scopedModels ?? [];
 		this._resourceLoader = config.resourceLoader;
@@ -3856,6 +3860,10 @@ export class AgentSession {
 		return this._cwd;
 	}
 
+	get agentDir(): string {
+		return this._agentDir;
+	}
+
 	/** Active execution working directory for this session branch (defaults to `cwd`). */
 	get executionCwd(): string {
 		return resolveSessionExecutionCwd(this.sessionManager, this._cwd, this._resourceLoader.getEventBus?.());
@@ -5366,6 +5374,7 @@ export class AgentSession {
 			this._cwd,
 			this.sessionManager,
 			new ModelRegistry(this._modelRuntime),
+			this._agentDir,
 		);
 		if (this._extensionRunnerRef) {
 			this._extensionRunnerRef.current = this._extensionRunner;
