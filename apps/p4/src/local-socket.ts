@@ -10,7 +10,7 @@
 // holder's file cannot both win, and there is no moment without a socket at the path. A release removes the file only
 // while it is still its own (same inode). On Linux and Android the guard is an abstract socket, which any local user
 // can hold: the wait for it has a deadline and says so, never takes the socket (the file stays in the private
-// directory). Elsewhere it is a file in the temporary directory (ERNDL-1059). A taker killed between its listen and its
+// directory). Elsewhere it is a flock in a per-user directory (ERNDL-1059). A taker killed between its listen and its
 // rename leaves its temporary file (a dot-file with a random name) in the data directory: inert (nobody listens on
 // it, nobody takes it, it grants nothing) and left there, never swept by name: another starter's live temporary file
 // looks the same.
@@ -53,6 +53,8 @@ export type ServerStatus =
 			readonly version: string;
 			/** When it listened. */
 			readonly startedAt: EpochMs;
+			/** What an apply in flight waits on, and since when; `null` with none. */
+			readonly applying: { readonly on: string; readonly since: EpochMs } | null;
 	  };
 
 /** What the server answers a `command`, or a request it does not know. */
@@ -240,7 +242,7 @@ async function placed(
 	const temporary = join(dirname(path), `.${randomBytes(9).toString("base64url")}`);
 	await listen(server, temporary);
 	try {
-		// A crash while it is held leaves the guard free (the kernel owns it on Linux and Android) and at most the
+		// A crash while it is held leaves the guard free (the kernel owns it) and at most the
 		// temporary file, which nobody takes (left there: see the header).
 		const guard = await guardOf(path, context);
 		try {
@@ -396,4 +398,17 @@ function isPids(value: unknown): value is readonly number[] {
 /** Whether `value` can be another process's pid: an integer above 1 (never 0, -1 or init, which `kill` reads apart). */
 function isPid(value: unknown): value is number {
 	return Number.isInteger(value) && (value as number) > 1;
+}
+
+/**
+ * Why an apply on `dataDir` gave no answer within `waited` ms (the command's line), from the server's `status` (if it
+ * answered one): what the apply in flight waits on, since when.
+ */
+export function applyNotDone(dataDir: string, waited: number, status: ServerStatus | NoAnswer | undefined): string {
+	const waiting = status?.kind === "running" ? status.applying : null;
+	const what =
+		waiting === null
+			? "the server does not say what it waits on"
+			: `it waits on ${waiting.on} since ${new Date(waiting.since).toISOString()}`;
+	return `p4: the apply on ${dataDir} did not finish within ${waited / 60_000} min; ${what}`;
 }

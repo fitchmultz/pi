@@ -1,7 +1,7 @@
 // The mutation check (testing.md rule 12; `test/mutate.ts`) for the prompt plugin's rules: the instructions kind's
 // declaration, its server (the store, the first text, the value gone with the thing), its harness part's prompt
 // section, its Settings form, and the starter instructions the coding plugin makes with a Coding and a project; the
-// AGENTS.md files kind's declaration, its server (Pi's one thing, the switches), its make step, and its harness part's
+// AGENTS.md files kind's declaration, its server (Pi's one thing, the switches), its make form, and its harness part's
 // section (which files, by which switch, in which order, read how).
 // Run by hand (through `heavy.sh test`; the page rule with `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`), not by `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/prompt/test/mutations.ts [--rule=<rule>...]
@@ -17,7 +17,7 @@ const WEB = [`${P}/test/web.test.ts`];
 const FILES_SERVER = [`${P}/test/agents-files-server.test.ts`];
 const FILES = [`${P}/test/project-context.test.ts`];
 
-/** The start of the instructions kind's Edit tick (the AGENTS.md files kind's reads the same past it). */
+/** The start of the instructions kind's Edit tick. */
 const INSTRUCTIONS_EDIT = 'a text they can\'t see.\n\t\tedit: { label: messages.message("tickEdit"), ';
 
 /** The start of the AGENTS.md files kind's Edit tick. */
@@ -34,28 +34,37 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "-   text: 'Use pnpm.'",
 	},
 	{
-		rule: "agents can never be given Edit",
+		rule: "a Viewer reads instructions",
 		file: `${P}/contract.ts`,
-		find: `${INSTRUCTIONS_EDIT}for: "people", gives: ["read", "set"]`,
-		replace: `${INSTRUCTIONS_EDIT}gives: ["read", "set"]`,
-		tests: SERVER,
-		fails: "Missing expected rejection",
-	},
-	{
-		rule: "Edit gives Read",
-		file: `${P}/contract.ts`,
-		find: `${INSTRUCTIONS_EDIT}for: "people", gives: ["read", "set"]`,
-		replace: `${INSTRUCTIONS_EDIT}for: "people", gives: ["set"]`,
-		tests: SERVER,
-		fails: "Edit gives Read",
-	},
-	{
-		rule: "by default the session's agent can read instructions",
-		file: `${P}/contract.ts`,
-		find: `${INSTRUCTIONS_EDIT}for: "people", gives: ["read", "set"] },\n\t},\n\tdefaultTicks: { everyone: ["read"], agents: ["read"] },`,
-		replace: `${INSTRUCTIONS_EDIT}for: "people", gives: ["read", "set"] },\n\t},\n\tdefaultTicks: { everyone: ["read"] },`,
+		find: 'read: { label: messages.message("tickRead"), gives: ["text"], atLeast: viewer },',
+		replace: 'read: { label: messages.message("tickRead"), gives: ["text"], atLeast: editor },',
 		tests: SERVER,
 		fails: "things: nothing given here",
+	},
+	{
+		rule: "Edit is a person's at Editor, not at Participant",
+		file: `${P}/contract.ts`,
+		find: `${INSTRUCTIONS_EDIT}gives: ["read", "set"], atLeast: { people: editor, agents: admin } },`,
+		replace: `${INSTRUCTIONS_EDIT}gives: ["read", "set"], atLeast: { people: "participant", agents: admin } },`,
+		tests: SERVER,
+		fails: "a Participant reads only",
+	},
+	{
+		rule: "an agent at Viewer reads instructions",
+		file: `${P}/contract.ts`,
+		find: 'read: { label: messages.message("tickRead"), gives: ["text"], atLeast: viewer },',
+		replace:
+			'read: { label: messages.message("tickRead"), gives: ["text"], atLeast: { people: viewer, agents: "participant" } },',
+		tests: SERVER,
+		fails: "things: nothing given here",
+	},
+	{
+		rule: "a session's own agents (Editors of it) don't edit instructions: agents only at Admin",
+		file: `${P}/contract.ts`,
+		find: `${INSTRUCTIONS_EDIT}gives: ["read", "set"], atLeast: { people: editor, agents: admin } },`,
+		replace: `${INSTRUCTIONS_EDIT}gives: ["read", "set"], atLeast: editor },`,
+		tests: SERVER,
+		fails: "own agents read only",
 	},
 	{
 		rule: "a thing starts with the text given when made",
@@ -98,22 +107,6 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: 'name="Empty">',
 	},
 	{
-		rule: "no prompt section when the session has no instructions",
-		file: `${P}/worker.ts`,
-		find: "things.length === 0 ? {} : { prompt: instructionsSection(things) },",
-		replace: "({ prompt: instructionsSection(things) }),",
-		tests: WORKER,
-		fails: "key: 'workspace_instructions'",
-	},
-	{
-		rule: "with every text empty the section renders nothing",
-		file: `${P}/worker.ts`,
-		find: "return texts.length === 0 ? undefined : [PREFACE, ...texts].join",
-		replace: "return [PREFACE, ...texts].join",
-		tests: WORKER,
-		fails: "+ 'Project specific instructions:'",
-	},
-	{
 		rule: "a thing's name is escaped in its tag",
 		file: `${P}/worker.ts`,
 		find: `.replaceAll('"', "&quot;")`,
@@ -129,34 +122,28 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: E2E,
 		fails: 'did not match the regular expression /<instructions id="coding-rules"',
 	},
-	{
-		rule: "a draft stays with its own thing when another thing's Settings opens in place",
-		file: `${P}/instructions-settings.tsx`,
-		find: "<InstructionsForm key={thing} set=",
-		replace: "<InstructionsForm set=",
-		tests: WEB,
-		fails: "Project rules show their own text, not the draft",
-	},
+	// No rule for the editor keyed by its thing: every way to another thing's Settings face changes the history entry,
+	// which closes the editor's sheet first (web.test.ts' "keeps Anna's draft to its own thing" pins the outcome).
 	{
 		rule: "a project comes with Project rules",
 		file: `${C}/project.ts`,
 		find: '\t\t\t\t\t{ kind: InstructionsKind, name: "Project rules", input: {}, fixed: false },\n',
 		replace: "",
 		tests: [`${C}/test/project.test.ts`],
-		fails: "expected: [ [ 'Project rules', 0, 1 ] ]",
+		fails: "a new project comes with Project rules",
 	},
 	{
-		rule: "only people make AGENTS.md files",
+		rule: "a session's own agents (Editors of it) don't make AGENTS.md files: agents only at Admin",
 		file: `${P}/contract.ts`,
-		find: 'promptPlugin.thing("agents-files", {\n\tversion: 1,\n\tmakers: "people",',
-		replace: 'promptPlugin.thing("agents-files", {\n\tversion: 1,\n\tmakers: "anyone",',
+		find: "make: { atLeast: { people: editor, agents: admin } },\n\toverride: true,\n\tstate: SWITCHES,",
+		replace: "make: { atLeast: editor },\n\toverride: true,\n\tstate: SWITCHES,",
 		tests: FILES_SERVER,
-		fails: "only people make AGENTS.md files",
+		fails: "own agents make AGENTS.md files only at Admin",
 	},
 	{
 		rule: "Pi has one AGENTS.md files thing",
 		file: `${P}/contract.ts`,
-		find: '\tone: { name: "AGENTS.md files", input: {} },\n',
+		find: '\tseed: { name: "AGENTS.md files", input: {} },\n',
 		replace: "",
 		tests: FILES_SERVER,
 		fails: "eventually: [] did not pass",
@@ -164,34 +151,42 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a nearer AGENTS.md files thing replaces Pi's",
 		file: `${P}/contract.ts`,
-		find: '\tstacking: "nearest",\n\tone: { name: "AGENTS.md files"',
-		replace: '\tone: { name: "AGENTS.md files"',
-		tests: FILES_SERVER,
-		fails: "Pi's still given below a nearer one",
+		find: "\toverride: true,\n\tstate: SWITCHES,",
+		replace: "\tstate: SWITCHES,",
+		tests: WEB,
+		fails: "an Override here starts from the switches above",
 	},
 	{
-		rule: "agents can never be given Edit on AGENTS.md files",
-		file: `${P}/contract.ts`,
-		find: `${FILES_EDIT}for: "people", gives: ["read", "set"]`,
-		replace: `${FILES_EDIT}gives: ["read", "set"]`,
-		tests: FILES_SERVER,
-		fails: "agents can never be given Edit on AGENTS.md files",
+		rule: "the nearest AGENTS.md files thing held gives the section",
+		file: "plugins/prompt/worker.ts",
+		find: "projectContextSections(things.at(-1),",
+		replace: "projectContextSections(things.at(0),",
+		tests: FILES,
+		fails: "the nearer one's switches alone",
 	},
 	{
-		rule: "Edit gives Read on AGENTS.md files",
+		rule: "a Viewer reads AGENTS.md files",
 		file: `${P}/contract.ts`,
-		find: `${FILES_EDIT}for: "people", gives: ["read", "set"]`,
-		replace: `${FILES_EDIT}for: "people", gives: ["set"]`,
+		find: 'gives: ["serverGlobal", "machineGlobal", "workingFolder"],\n\t\t\tatLeast: viewer,',
+		replace: 'gives: ["serverGlobal", "machineGlobal", "workingFolder"],\n\t\t\tatLeast: editor,',
 		tests: FILES_SERVER,
-		fails: "Edit gives Read on AGENTS.md files",
+		fails: "Read is a Viewer's",
 	},
 	{
-		rule: "by default the session's agent can read AGENTS.md files",
+		rule: "a session's own agents (Editors of it) don't change the switches: agents only at Admin",
 		file: `${P}/contract.ts`,
-		find: `${FILES_EDIT}for: "people", gives: ["read", "set"] },\n\t},\n\tdefaultTicks: { everyone: ["read"], agents: ["read"] },`,
-		replace: `${FILES_EDIT}for: "people", gives: ["read", "set"] },\n\t},\n\tdefaultTicks: { everyone: ["read"] },`,
+		find: `${FILES_EDIT}gives: ["read", "set"], atLeast: { people: editor, agents: admin } },`,
+		replace: `${FILES_EDIT}gives: ["read", "set"], atLeast: editor },`,
 		tests: FILES_SERVER,
-		fails: "by default the session's agent can read AGENTS.md files",
+		fails: "own agents read only",
+	},
+	{
+		rule: "Edit on AGENTS.md files is a person's at Editor, not at Participant",
+		file: `${P}/contract.ts`,
+		find: `${FILES_EDIT}gives: ["read", "set"], atLeast: { people: editor, agents: admin } },`,
+		replace: `${FILES_EDIT}gives: ["read", "set"], atLeast: { people: "participant", agents: admin } },`,
+		tests: FILES_SERVER,
+		fails: "a Participant reads the switches only",
 	},
 	{
 		rule: "an AGENTS.md files thing starts with the switches given when made",
@@ -309,10 +304,11 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the AGENTS.md files reach the request in their own prompt section",
 		file: `${P}/project-context.ts`,
-		find: 'key: "project_context",',
-		replace: 'key: "workspace_instructions",',
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text searched for, a template literal there.
+		find: "key: `project_context_${index}`,",
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text put in its place, a template literal there.
+		replace: "key: `workspace_instructions_${index}`,",
 		tests: E2E,
-		fails: "-   'project_context'",
 	},
 	{
 		rule: "a folder's AGENTS.override.md comes in place of its AGENTS.md",
@@ -381,19 +377,69 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a request with nothing changed sends no section again",
 		file: `${P}/project-context.ts`,
-		find: 'return files.length === 0 ? undefined : [HEADING, ...files.map(tagged)].join("\\n\\n");',
-		replace:
-			'return files.length === 0 ? undefined : [HEADING, ...files.map(tagged), String(Math.random())].join("\\n\\n");',
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text searched for, a template literal there.
+		find: "return file === undefined ? NONE : `${HEADING}\\n\\n${file}`;",
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text put in its place, a template literal there.
+		replace: "return file === undefined ? NONE : `${HEADING}\\n\\n${file}${Math.random()}`;",
 		tests: E2E,
 		fails: "no new system message while the files stay as they are",
 	},
 	{
-		rule: "an Override here starts from the switches above",
+		rule: "an AGENTS.md files make form starts from the one it overrides",
 		file: `${P}/agents-files-form.tsx`,
-		find: "const shown = chosen ?? above.switches ?? ALL_ON;",
-		replace: "const shown = chosen ?? ALL_ON;",
+		find: "<FromThing {...props} thing={overrides} />",
+		replace: "<MakeForm {...props} start={ALL_ON} />",
 		tests: WEB,
 		fails: "an Override here starts from the switches above",
+	},
+	{
+		rule: "ERNDL-1417: a load reads nothing while nothing changed",
+		file: "plugins/prompt/loads.ts",
+		find: "if (watching && !this.#dirty && last !== undefined && sameSwitches(last.switches, switches)) return last.files;",
+		replace: "",
+		tests: ["plugins/prompt/test/loads.test.ts"],
+		fails: "no file read on the second request",
+	},
+	{
+		rule: "ERNDL-1592: a request without an environment gets no folder's file",
+		file: "plugins/prompt/loads.ts",
+		find: "if (env !== undefined) return this.#filesThrough(switches, env, context);",
+		replace:
+			"if (env !== undefined || this.#binding !== undefined) return this.#filesThrough(switches, env ?? this.#binding!.env, context);",
+		tests: ["plugins/prompt/test/loads.test.ts"],
+		fails: "no environment: not the folder's file",
+	},
+	{
+		rule: "ERNDL-1592: a load lets the folder's watchers go when a request has no environment",
+		file: "plugins/prompt/loads.ts",
+		find: "await Promise.all(binding.into.watchers.splice(0).map((watcher) => watcher.stop(BACKGROUND_CONTEXT)));",
+		replace: "",
+		tests: ["plugins/prompt/test/loads.test.ts"],
+		fails: "the folder's watcher stopped",
+	},
+	{
+		rule: "ERNDL-1417: closing the loads stops their watchers",
+		file: "plugins/prompt/loads.ts",
+		find: "await Promise.all(loads.map((load) => load.close()));",
+		replace: "",
+		tests: ["plugins/prompt/test/loads.test.ts"],
+		fails: "no watcher left",
+	},
+	{
+		rule: "ERNDL-1417: the AGENTS.md sections stay where no file applies",
+		file: "plugins/prompt/project-context.ts",
+		find: "if (index === 0) return file === undefined ? NONE :",
+		replace: "if (index === 0) return file === undefined ? undefined :",
+		tests: ["plugins/prompt/test/e2e.test.ts"],
+		fails: "no section removed",
+	},
+	{
+		rule: "ERNDL-1417: the instructions section stays with none",
+		file: "plugins/prompt/worker.ts",
+		find: "texts.length === 0 ? NO_INSTRUCTIONS :",
+		replace: "texts.length === 0 ? undefined :",
+		tests: ["plugins/prompt/test/worker.test.ts"],
+		fails: "No project specific instructions here.",
 	},
 ];
 

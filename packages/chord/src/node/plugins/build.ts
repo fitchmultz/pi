@@ -16,7 +16,7 @@ import type { BuildFailure, Plugin as EsbuildPlugin, Loader, Message, OnLoadResu
 import type { Context } from "../../context/index.ts";
 import { esbuildBuild } from "../esbuild.ts";
 import { SCOPED_CSS, scopeCssModule } from "./css-modules.ts";
-import { type Plugin, type PluginPackage, packageAbove } from "./discover.ts";
+import { inside, type Plugin, type PluginPackage, packageAbove } from "./discover.ts";
 import { PLUGINS_SPECIFIER, packageName } from "./evaluate.ts";
 import { inlineSourceMap } from "./stack.ts";
 
@@ -384,9 +384,12 @@ class ImportRules {
 						return { contents: this.#scoped.get(args.path) ?? "", loader: "css", resolveDir: dirname(args.path) };
 					}
 					if (args.namespace !== "file") return undefined;
+					if (this.#place(args.path).kind === "package") return undefined;
 					const asset = args.pluginData === ASSET;
-					const loader = asset ? "file" : LOADERS[extname(args.path)];
-					if (loader === undefined || this.#place(args.path).kind === "package") return undefined;
+					// A source file of an extension `LOADERS` doesn't name (`.txt`) takes esbuild's own loader for it, read
+					// here all the same: every file the build reads is an input (handed to esbuild unread, an edit of it
+					// went unseen by the sweep when its event was lost).
+					const loader = asset ? "file" : (LOADERS[extname(args.path)] ?? "default");
 					const contents = await readFile(args.path);
 					this.#inputs.set(args.path, createHash("sha256").update(contents).digest("hex"));
 					if (!asset && args.path.endsWith(".module.css")) return this.#cssModule(args.path, contents);
@@ -689,7 +692,7 @@ class ImportRules {
 /** `found` as an owner: its file, dependencies and `node_modules` directories, its directory's up to its top's. */
 function ownerOf(found: PluginPackage): Owner {
 	const modules = [join(found.dir, "node_modules")];
-	for (let at = found.dir; at !== found.top && inside(found.top, at); ) {
+	for (let at = found.dir; inside(found.top, at); ) {
 		at = dirname(at);
 		modules.push(join(at, "node_modules"));
 	}
@@ -703,12 +706,6 @@ function ownerOf(found: PluginPackage): Owner {
 /** The error of a bare import resolving outside the `node_modules` its `package.json` installs to (`at`: where). */
 function outsideModules(specifier: string, at: string): string {
 	return `"${specifier}": resolves outside the node_modules its package.json installs to (${at})`;
-}
-
-/** Whether `path` lies inside directory `dir` (both absolute). */
-export function inside(dir: string, path: string): boolean {
-	const rest = relative(dir, path);
-	return rest !== "" && !rest.startsWith("..") && !isAbsolute(rest);
 }
 
 /** One build error as `file:line:column: text`, its file relative to the plugin, with the hint where it applies. */

@@ -1,7 +1,7 @@
 // The local runner: each session's worker as a process on this machine (`worker-process.ts`), one operation at a time
 // per session (a start waits for the previous worker's exit). A crash fails the session until `retry` or a rollout; a
 // stop suspends it until `retry` (a rollout, a stop and the runner's close recover the route, never lift a stop; the
-// base holds every restart against the session's start the route has not settled, D196, D219). A rollout reaches every
+// base holds every restart against the session's start the route has not settled). A rollout reaches every
 // running or starting worker, a start that has not forked yet included. `close` refuses new starts, forks nothing for a
 // start under way, stops every worker at once, not after what its session queued (a start queued behind a worker that
 // no longer answers would wait for its exit forever), and recovers every session it retires for the next runner.
@@ -18,14 +18,7 @@ import {
 	Session,
 	type SessionId,
 } from "@earendil-works/p4/v1";
-import {
-	clearStaleLock,
-	type PluginScript,
-	type RolloutHost,
-	type StartedWorker,
-	type WorkerRunner,
-	type WorkerState,
-} from "@earendil-works/p4/v1/server";
+import type { PluginScript, RolloutHost, StartedWorker, WorkerRunner, WorkerState } from "@earendil-works/p4/v1/server";
 import { type RunnerRuntime, WorkerProcess } from "./worker-process.ts";
 
 /**
@@ -199,9 +192,6 @@ export class LocalRunner implements WorkerRunner {
 		const runtime = this.#runtime();
 		const dir = this.#dirOf(session);
 		const lock = `p4-session:${dir}`;
-		// Where the lock is a file (macOS, the BSDs), one a killed worker left fails closed: the runner, the one starter of
-		// a session's workers, one start at a time, clears it.
-		await clearStaleLock(lock, context);
 		const scripts = await runtime.workerScripts(context);
 		// After the last wait, in the step that forks: a close that started meanwhile found no worker to stop.
 		if (this.#closing) throw closed();

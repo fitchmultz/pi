@@ -1,9 +1,9 @@
 // The things layer's lists on the page (target §14, §18): one hook per list object of `lists.ts`, `useSelection` for a
 // registered Selection (one generic hook, `SelectionList`), and `useLocate`. A workspace's children are its hold's
 // (`useWorkspace(id).ref.children`). Each holds its object through `useHeld` (the page's one reference per params) and
-// answers loading, failed (the hold itself refused), denied (not present there; for the pickers, neither Manage people
-// nor Manage ticks), or ready with its rows: a whole list (`WholeHold`: things, the management listing, people, the
-// people and groups picker, the linkable list) with every row, one object for every component and screen asking it; a
+// answers loading, failed (the hold itself refused), denied (not present there; for the pickers, no Share there), or
+// ready with its rows: a whole list (`WholeHold`: things, the management listing, people, the people and groups
+// picker) with every row, one object for every component and screen asking it; a
 // paged one (`PagedHold`: the agents picker's read-now pages; a Selection and the archived fold, one object per screen,
 // `useScreenId` or the `screen` a page-wide caller names) with the rows loaded so far, whether more follow and `more`
 // (a window told with no row while more follow asks its next page itself). The page sorts and filters whole lists
@@ -14,6 +14,7 @@ import {
 	BACKGROUND_CONTEXT,
 	type Context,
 	type GroupId,
+	type KindName,
 	type ParamsOf,
 	type PersonId,
 	reportError,
@@ -29,18 +30,25 @@ import type { AnyKind } from "./kind.ts";
 import {
 	type AgentsAfter,
 	AgentsPicker,
+	AllGroups,
+	AllInviteLinks,
+	AllPeople,
 	ArchivedList,
 	type ArchivedRow,
-	type DescendantRow,
-	DescendantsList,
-	LinkableList,
+	InviteLinks,
+	type LinkRow,
 	type ManagedRow,
 	ManagedThingsList,
-	type PartyRow,
-	PeopleList,
 	PickerList,
 	type PickerRow,
+	type PiGroupRow,
+	type PiLinkRow,
+	type PiPersonRow,
+	type RolePlaceRow,
+	RolePlaces,
 	SelectionList,
+	ShareList,
+	type ShareRow,
 	type ThingListRow,
 	ThingsList,
 } from "./lists.ts";
@@ -82,7 +90,7 @@ export type ListFrom = "here" | "above";
 
 /**
  * Which screen a paged list belongs to (its list object's `screen`): the history entry's by default (`useScreenId`); a
- * page-wide caller names a fixed one (`"p4.page"`), so its list is the page's and one hold serves it across
+ * page-wide caller names a fixed one (`"pi.page"`), so its list is the page's and one hold serves it across
  * navigations.
  */
 export type ListScreen = { readonly screen?: string };
@@ -104,8 +112,8 @@ export function useThings(
 }
 
 /**
- * The management listing of `workspace` (`ManagedThingsList`), whole: bare rows too for a Hide, Link or Manage ticks
- * holder there; anyone else present gets `useThings`' rows.
+ * The management listing of `workspace` (`ManagedThingsList`), whole: bare rows too for a Move, Hide or Share holder
+ * there; anyone else present gets `useThings`' rows.
  */
 export function useManagedThings(
 	workspace: WorkspaceId,
@@ -118,38 +126,54 @@ export function useManagedThings(
 	});
 }
 
-/** Things the caller may link into `workspace` (`LinkableList`), whole: the page filters them by words. */
-export function useLinkable(
-	workspace: WorkspaceId,
-	filter: { readonly kind?: ListKind } = {},
-): WholeHold<ThingListRow> {
-	return useWhole<ThingListRow, typeof LinkableList>(LinkableList, { workspace, kind: filter.kind?.name ?? NO_KIND });
+/**
+ * The parties with a role at `workspace`, and on `thing` there when given (`ShareList`, target §11, §14): the people
+ * list and Share's, whole.
+ */
+export function usePeople(workspace: WorkspaceId, options: { readonly thing?: ThingId } = {}): WholeHold<ShareRow> {
+	return useWhole<ShareRow, typeof ShareList>(ShareList, { workspace, thing: options.thing ?? ("" as ThingId) });
 }
 
-/** The parties present in `workspace`, under the people rules (`PeopleList`), whole. */
-export function usePeople(workspace: WorkspaceId): WholeHold<PartyRow> {
-	return useWhole<PartyRow, typeof PeopleList>(PeopleList, { workspace });
+/** Every open invite link in the Pi (`AllInviteLinks`), whole, for its owners: This Pi's All invite links. */
+export function useAllInviteLinks(): WholeHold<PiLinkRow> {
+	return useWhole<PiLinkRow, typeof AllInviteLinks>(AllInviteLinks, {});
+}
+
+/** Every person in the Pi (`AllPeople`), whole, for its owners: This Pi's All people. */
+export function useAllPeople(): WholeHold<PiPersonRow> {
+	return useWhole<PiPersonRow, typeof AllPeople>(AllPeople, {});
+}
+
+/** Every group in the Pi (`AllGroups`), whole, for its owners: This Pi's All groups. */
+export function useAllGroups(): WholeHold<PiGroupRow> {
+	return useWhole<PiGroupRow, typeof AllGroups>(AllGroups, {});
+}
+
+/** The open invite links of `workspace` (`InviteLinks`), whole, for its Admins: Share's links list. */
+export function useInviteLinks(workspace: WorkspaceId): WholeHold<LinkRow> {
+	return useWhole<LinkRow, typeof InviteLinks>(InviteLinks, { workspace });
 }
 
 /**
- * The live workspaces below `workspace`, at any depth outside sessions' leaves, of `kinds`, the caller is present in
- * (`DescendantsList`), whole, by key (a page sorts them by name).
+ * The live workspaces at or below `under` where the caller has a role (`RolePlaces`), of `kinds` (none: any), and with
+ * `makes` only where they may make that kind (its make rule over their role there, inherited or their own), whole, by
+ * key (a page sorts them by path): the start screen's Where, the places a session can be made in.
  */
-export function useDescendants(
-	workspace: WorkspaceId,
-	filter: { readonly kinds: readonly Pick<WorkspaceKind, "name">[] },
-): WholeHold<DescendantRow> {
+export function useRolePlaces(
+	under: WorkspaceId,
+	filter: { readonly kinds?: readonly Pick<WorkspaceKind, "name">[]; readonly makes?: { readonly name: KindName } },
+): WholeHold<RolePlaceRow> {
 	// One text for the set, joined by `,` (no kind's name holds one), made again only when the set changes (a source's
 	// identity, never a comparison).
 	const kinds = useMemo(
 		() =>
-			filter.kinds
+			(filter.kinds ?? [])
 				.map(({ name }) => name)
 				.sort()
 				.join(","),
 		[filter.kinds],
 	);
-	return useWhole<DescendantRow, typeof DescendantsList>(DescendantsList, { workspace, kinds });
+	return useWhole<RolePlaceRow, typeof RolePlaces>(RolePlaces, { under, kinds, makes: filter.makes?.name ?? "" });
 }
 
 /**
@@ -250,10 +274,13 @@ const LIST = { follow: ["list"] } as const;
 type WholeContract =
 	| typeof ThingsList
 	| typeof ManagedThingsList
-	| typeof LinkableList
-	| typeof DescendantsList
-	| typeof PeopleList
-	| typeof PickerList;
+	| typeof ShareList
+	| typeof InviteLinks
+	| typeof AllInviteLinks
+	| typeof AllGroups
+	| typeof AllPeople
+	| typeof PickerList
+	| typeof RolePlaces;
 
 /** `Type(params)` held as a whole list of `R`, its own row (see `WholeHold`). */
 function useWhole<R, C extends WholeContract = WholeContract>(Type: C, params: ParamsOf<C>): WholeHold<R> {

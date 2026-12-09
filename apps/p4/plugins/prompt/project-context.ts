@@ -1,24 +1,34 @@
-// The AGENTS.md files kind's prompt section, `project_context`: `AGENTS.md` files read at each request, so an edited
-// file reaches the next request. The nearest AGENTS.md files thing the agent holds decides which, by its switches, in
-// this order: the server's global file (`serverGlobal`: `~/.pi/p4/AGENTS.override.md` else `~/.pi/p4/AGENTS.md` on the
-// machine the server and this worker run on, read here directly); the hands' global file (`machineGlobal`: the same
-// path through the request's environment, `~` that machine's home, resolved by the environment), only when the hands
-// are another machine (their files another namespace than the server's): on This device it is the server's file, which
-// `serverGlobal` alone decides; then from `/` down to the working folder (`workingFolder`), in each folder
-// `AGENTS.override.md` else `AGENTS.md`, through the request's environment. A name that can't be read as a text file
-// (missing, a folder, unreadable) gives way to the next; a file whose text is empty gives its folder nothing; a
-// byte-order mark is dropped; a folder reached twice on one machine (the same real path: the working folder at or below
-// `~/.pi/p4`, or linked to it) is read once, where it came first. The text is pi's own `project_context`: a heading
-// line, then each file tagged with its path, globals first, nearest last, no size limit. No environment, only the
-// server's file; no file, no section. A thing that goes away keeps its last switches here until the harness gives the
-// part again without it (a reference keeps its last state, plugins.md §7).
+// The AGENTS.md files kind's prompt sections, `project_context_<n>`: one per `AGENTS.md` file, in file order, as the
+// worker's loads keep them per location (`loads.ts`: watched, read once and again after a change), so an edited file
+// reaches the next request and re-sends only its own section. The nearest AGENTS.md files thing the agent holds
+// decides which files, by its switches, in this order: the server's global file (`serverGlobal`:
+// `~/.pi/p4/AGENTS.override.md` else `~/.pi/p4/AGENTS.md` on the machine the server and this worker run on, read here
+// directly); the hands' global file (`machineGlobal`: the same path through the request's environment, `~` that
+// machine's home, resolved by the environment), only when the hands are another machine (their files another
+// namespace than the server's): on This device it is the server's file, which `serverGlobal` alone decides; then from
+// `/` down to the working folder (`workingFolder`), in each folder `AGENTS.override.md` else `AGENTS.md`, through the
+// request's environment. A name that can't be read as a text file (missing, a folder, unreadable) gives way to the
+// next; a file whose text is empty gives its folder nothing; a byte-order mark is dropped; a folder reached twice on
+// one machine (the same real path: the working folder at or below `~/.pi/p4`, or linked to it) is read once, where it
+// came first. The text is pi's own `project_context`, split by file: the first section a heading line, then its file
+// tagged with its path, each later one its file tagged (`tag: false`: the files' own tags), globals first, nearest
+// last, no size limit. The sections stay present: as many as the most files the worker has seen in one place
+// (`AgentsLoads.count`), a place with fewer files rendering the first as a one-line "none" and the rest empty, so a
+// move to a folder without AGENTS.md and back patches them instead of removing and re-adding them (Durable re-sends
+// the whole prompt for a section that comes back out of order). No environment, only the server's file. A thing that
+// goes away keeps its last switches here until the harness gives the part again without it (a reference keeps its last
+// state, plugins.md §7).
 
 import { type Context, withTicks } from "@earendil-works/p4/v1";
 import type { ExecutionEnv, HeldThing, PromptSection } from "@earendil-works/p4/v1/worker";
 import type { AgentsFilesKind, AgentsFilesSwitches } from "./contract.ts";
+import type { AgentsLoads } from "./loads.ts";
 
 /** An AGENTS.md files thing the agent holds. */
 type Held = HeldThing<typeof AgentsFilesKind>;
+
+/** A file or folder an environment watches (Durable's `WatchTarget`). */
+export type WatchTarget = Parameters<ExecutionEnv["watch"]>[0][number];
 
 /** One file the section shows: its full path as the folder it was found in names it, and its text. */
 type AgentsFile = { readonly path: string; readonly text: string };
@@ -27,24 +37,77 @@ type AgentsFile = { readonly path: string; readonly text: string };
 type Folder = { readonly fs: ExecutionEnv; readonly path: string };
 
 /**
- * The section of `nearest`, the nearest AGENTS.md files thing the agent holds; `server` reads the server's machine (the
- * machine this worker runs on).
+ * The sections of `nearest`, the nearest AGENTS.md files thing the agent holds (`undefined`: none held): `count` of
+ * them, as `loads` keep the files of the request's conversation's location (by `nearest`'s switches now).
  */
-export function projectContextSection(nearest: Held, server: ExecutionEnv): PromptSection {
-	return {
-		key: "project_context",
-		render: async ({ env }, context) => {
-			const read = withTicks(nearest.ref, "read");
-			if (read === undefined) return undefined;
-			const switches: AgentsFilesSwitches = {
-				serverGlobal: read.serverGlobal.value,
-				machineGlobal: read.machineGlobal.value,
-				workingFolder: read.workingFolder.value,
-			};
-			const files = await agentsFiles(switches, server, env, context);
-			return files.length === 0 ? undefined : [HEADING, ...files.map(tagged)].join("\n\n");
+export function projectContextSections(
+	nearest: Held | undefined,
+	loads: AgentsLoads,
+	count: number,
+): readonly PromptSection[] {
+	return Array.from({ length: count }, (_, index) => ({
+		key: `project_context_${index}`,
+		tag: false,
+		render: async ({ env, conversationId }, context) => {
+			const read = nearest === undefined ? undefined : withTicks(nearest.ref, "read");
+			const files =
+				read === undefined
+					? NO_FILES
+					: await loads.files(
+							conversationId,
+							env,
+							{
+								serverGlobal: read.serverGlobal.value,
+								machineGlobal: read.machineGlobal.value,
+								workingFolder: read.workingFolder.value,
+							},
+							context,
+						);
+			const file = files[index];
+			if (index === 0) return file === undefined ? NONE : `${HEADING}\n\n${file}`;
+			return file ?? "";
 		},
-	};
+	}));
+}
+
+/** No file. */
+const NO_FILES: readonly string[] = [];
+
+/** The first section's text where no file applies: one line, so the section stays (see the file's head). */
+const NONE = "No AGENTS.md files apply here.";
+
+/**
+ * The files `switches` ask for, read now on the server's machine (`server`) and through `env`, each tagged with its
+ * path as its section shows it, in order.
+ */
+export async function projectContextFiles(
+	switches: AgentsFilesSwitches,
+	server: ExecutionEnv,
+	env: ExecutionEnv | undefined,
+	context: Context,
+): Promise<readonly string[]> {
+	return (await agentsFiles(switches, server, env, context)).map(tagged);
+}
+
+/**
+ * What to watch for the files a read could take on `fs` (`server`: the global ones only; else also every folder from
+ * `/` down to the working folder): each folder's `AGENTS.override.md` and `AGENTS.md`, missing ones too (creating one
+ * is a change).
+ */
+export async function watchTargets(
+	fs: ExecutionEnv,
+	working: boolean,
+	context: Context,
+): Promise<readonly WatchTarget[]> {
+	const folders = [...(await resolved(fs, GLOBAL_FOLDER, context)), ...(working ? await walk(fs, context) : [])];
+	const targets: WatchTarget[] = [];
+	for (const { path: folder } of folders) {
+		for (const name of NAMES) {
+			const path = await fs.joinPath([folder, name], context);
+			if (path.ok) targets.push({ path: path.value });
+		}
+	}
+	return targets;
 }
 
 /** The global file's folder on the machine, before `~` is resolved. */

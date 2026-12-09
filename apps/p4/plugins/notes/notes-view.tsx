@@ -9,6 +9,7 @@ import { type EpochMs, type SessionId, withTicks } from "@earendil-works/p4/v1";
 import {
 	DeleteIcon,
 	EditIcon,
+	ErrorLine,
 	type ThingViewProps,
 	useAction,
 	useAgentName,
@@ -21,7 +22,7 @@ import { messages } from "./messages.ts";
 import styles from "./notes.module.css";
 
 /** The notebook: its notes for a reader, with an add box and each note's Edit and Delete for a writer. */
-export function NotesView({ ref }: ThingViewProps<typeof NotesKind>) {
+export function NotesScreen({ ref }: ThingViewProps<typeof NotesKind>) {
 	// `read` is `undefined` without Read, `write` without Write (`withTicks` answers so, and while the hold fails). A
 	// caller let in holds a tick and Write gives Read, so a drawn view has `read`: the list needs no branch of its own.
 	const read = withTicks(ref, "read");
@@ -61,11 +62,7 @@ export function NotesView({ ref }: ThingViewProps<typeof NotesKind>) {
 					{t("more")}
 				</Button>
 			)}
-			{action.error && (
-				<Text className={styles.error} role="alert">
-					{action.error}
-				</Text>
-			)}
+			<ErrorLine text={action.error} />
 		</section>
 	);
 }

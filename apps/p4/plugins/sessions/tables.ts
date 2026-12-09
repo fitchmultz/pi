@@ -1,21 +1,26 @@
 // The agent thing's tables (target §9, "Agents, ids and data"): one row per agent thing (the session's desired model
 // and location, the report fence, the observed run and times, the next wake), one row per conversation with a choice of
-// its own, and one row per conversation the worker reported. Keyed by the agent thing, as every kind's data (target
+// its own, and one row per conversation the worker reported: keyed by the agent thing, as every kind's data (target
 // §4), the session an indexed column: the worker, the runner, the start pass and the sweep name sessions. The things a
 // stored choice names (a location's machine, a model's provider) are columns of their own too, indexed with the
-// session, so a move's report counts the choices naming a thing without reading every row (`references.ts`). SQL only,
-// nothing cached. Version 2 of each names the agent thing `agentThing` and its times `<event>At`, and stores a busy
-// run's start as `startedAt` (version 1 is each one's history base).
+// session, so a move's report counts the choices naming a thing without reading every row (`references.ts`). Those
+// three name the agent thing `agentThing` and its times `<event>At`, and store a busy run's start as `startedAt`;
+// `Agents` version 2 adds the session's stand-in name (`standIn`), which its first message replaces. And each person's
+// recent folders, per machine (`Recent`, the picker's Recent), keyed by person, machine and folder. SQL only, nothing
+// cached.
 
 import {
 	type ColumnsOf,
 	type ConversationKey,
 	EpochMs,
+	evolveTable,
+	type FolderPath,
 	int,
 	json,
 	lit,
 	type MachineId,
 	obj,
+	PersonId,
 	type ProviderId,
 	type RowOf,
 	type Schema,
@@ -41,14 +46,15 @@ export const NO_PROVIDER = "" as ProviderId;
 const CONVERSATION = str<ConversationKey>();
 
 /**
- * Every agent thing: its session, when it was made; desired: the model and location new top-level conversations get,
- * and the things they name (`machine`, `provider`: `NO_MACHINE`, `NO_PROVIDER` for none; indexes `by_machine`,
- * `by_provider`); the fence: the incarnation of the worker whose report was applied last (`""` before the first) and
- * that report's `seq`; observed: the main conversation's run, the conversations with work in the foreground (`busy`),
- * the newest message's and answer's times over the top-level conversations, and the next wake (`NO_TIME`: none);
- * `pending`, the start pass's index column: 1 while `busy > 0` or a wake is set, else 0.
+ * Every agent thing, as version 1 stored it (the history's base; `Agents` is the current version): its session, when
+ * it was made; desired: the model and location new top-level conversations get, and the things they name (`machine`,
+ * `provider`: `NO_MACHINE`, `NO_PROVIDER` for none; indexes `by_machine`, `by_provider`); the fence: the incarnation of
+ * the worker whose report was applied last (`""` before the first) and that report's `seq`; observed: the main
+ * conversation's run, the conversations with work in the foreground (`busy`), the newest message's and answer's times
+ * over the top-level conversations, and the next wake (`NO_TIME`: none); `pending`, the start pass's index column: 1
+ * while `busy > 0` or a wake is set, else 0.
  */
-export const Agents = sessionsPlugin.table("agents", {
+export const AgentsV1 = sessionsPlugin.table("agents", {
 	version: 1,
 	columns: {
 		agentThing: AgentThingId,
@@ -75,6 +81,13 @@ export const Agents = sessionsPlugin.table("agents", {
 		by_provider: ["provider", "session", "agentThing"],
 	},
 });
+
+/**
+ * Every agent thing (see `AgentsV1`), version 2: with its session's stand-in name (`standIn`: the make's name when its
+ * maker chose none, until the session's first message names it; `""`: none, so the rows version 1 stored, whose names
+ * nobody marked a stand-in, are never renamed).
+ */
+export const Agents = evolveTable(AgentsV1, (t) => t.add("standIn", str({ default: "" })));
 
 /** An agent thing's row as stored (see `Agents`). */
 export type AgentLine = RowOf<ColumnsOf<typeof Agents>>;
@@ -133,6 +146,21 @@ export const Conversations = sessionsPlugin.table("conversations", {
 	key: ["agentThing", "conversation"],
 	indexes: { by_activity: ["agentThing", "lastActivityAt", "conversation"] },
 });
+
+/**
+ * A person's recent folders (the picker's Recent): one row per person, machine and folder a session they made or moved
+ * worked in, with when (`usedAt`); index `by_used`, a person's folders on a machine newest first. At most
+ * `RECENT_FOLDERS` per person and machine: each write past them removes the oldest.
+ */
+export const Recent = sessionsPlugin.table("recent", {
+	version: 1,
+	columns: { person: PersonId, machine: str<MachineId>(), folder: str<FolderPath>(), usedAt: EpochMs },
+	key: ["person", "machine", "folder"],
+	indexes: { by_used: ["person", "machine", "usedAt", "folder"] },
+});
+
+/** How many recent folders a person keeps per machine: what the picker's Recent shows (p2's five). */
+export const RECENT_FOLDERS = 5;
 
 /** The thing a location names: its machine (`NO_MACHINE`: none), its row's `machine` column. */
 export function machineOf(location: Static<typeof LocationOrNull>): MachineId {

@@ -1,10 +1,10 @@
 // `MoveDialog` (`move-dialog.tsx`; target §8 "Moving a workspace"), in a browser on the move probe, over the real
-// things store: the destination picked level by level (Up, Into, a level itself), the moved workspace never a
-// destination nor entered; opened on the destination given, at its level; where it is now, a leaf and a kind its
-// `madeIn` doesn't name never a destination (a leaf held for nothing); the report read for the destination (nothing
-// lost, a thing that stops coming named); the kinds' options as checkboxes on at first as they say, run after the
-// move; Move commits through the parent's `Workspace` and the sheet closes; Back closes the sheet first. Desktop and
-// phone. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// things store, on rows: the destination picked level by level (Up, a workspace holding others gone into, "Move to" the
+// level itself), the moved workspace never a destination nor entered; opened on the destination given, at its level,
+// chosen; where it is now and a leaf never a destination (a leaf held for nothing); the report read for the destination
+// (nothing lost, a thing that stops coming named); the kinds' options as checkboxes on at first as they say, run after
+// the move; Move commits through the parent's `Workspace` and the sheet closes; Back closes the sheet first. Desktop
+// and phone. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -30,7 +30,7 @@ describe("MoveDialog", { skip: BROWSER_SKIP }, () => {
 	for (const viewport of [DESKTOP, PHONE]) {
 		it(`picks a destination level by level, reads the report, moves (${viewport.phone ? "phone" : "desktop"})`, async () => {
 			const w = await pageWorld({
-				role: "owner",
+				as: "owner",
 				plugins: PLUGINS,
 				viewport,
 				colorScheme: viewport.phone ? "dark" : "light",
@@ -51,8 +51,10 @@ describe("MoveDialog", { skip: BROWSER_SKIP }, () => {
 				);
 				assert.ok(await w.gone(`[data-things-move-into="${moved}"]`));
 				await w.page.browser.click("[data-things-move-up]");
-				await w.shows(`[data-things-move-destination="${b}"]`);
-				await w.page.browser.click(`[data-things-move-destination="${b}"]`);
+				// B holds workspaces: gone into, then its "Move to B" chosen.
+				await w.page.browser.click(`[data-things-move-into="${b}"]`);
+				await w.page.browser.wait(`document.querySelector('[data-things-move-here="${b}"]')?.disabled === false`);
+				await w.page.browser.click(`[data-things-move-here="${b}"]`);
 				// A's things stop coming: named (the owner is let in on them).
 				await w.page.browser.wait(
 					`document.querySelector("[data-things-move-lost]")?.textContent.includes("Notes of A") === true`,
@@ -69,7 +71,7 @@ describe("MoveDialog", { skip: BROWSER_SKIP }, () => {
 	}
 
 	it("says when nothing is lost, offers the kinds' options on at first, runs them after the move", async () => {
-		const w = await pageWorld({ role: "owner", plugins: PLUGINS });
+		const w = await pageWorld({ as: "owner", plugins: PLUGINS });
 		try {
 			const a = await w.workspace("A", w.team);
 			const b = await w.workspace("B", ids.workspace(a));
@@ -91,7 +93,7 @@ describe("MoveDialog", { skip: BROWSER_SKIP }, () => {
 
 	// Opus, ERNDL-1343 round 1: the report's lines as the dialog draws them (plan test 10).
 	it("draws the report: what stops coming, who loses it, the stored choices in the reader's language, archived left out", async () => {
-		const w = await pageWorld({ role: "owner", plugins: PLUGINS });
+		const w = await pageWorld({ as: "owner", plugins: PLUGINS });
 		try {
 			const a = await w.workspace("A", w.team);
 			const b = await w.workspace("B", w.team);
@@ -123,7 +125,7 @@ describe("MoveDialog", { skip: BROWSER_SKIP }, () => {
 
 	// Opus, ERNDL-1343 round 1 recheck: the destination given and the destination rule, each pinned.
 	it("opens on the destination given, two levels away: its level drawn, its Move here chosen", async () => {
-		const w = await pageWorld({ role: "owner", plugins: PLUGINS });
+		const w = await pageWorld({ as: "owner", plugins: PLUGINS });
 		try {
 			const a = await w.workspace("A", w.team);
 			const b = await w.workspace("B", w.team);
@@ -131,17 +133,17 @@ describe("MoveDialog", { skip: BROWSER_SKIP }, () => {
 			const moved = await w.workspace("W", ids.workspace(a));
 			await w.probe("dialog", { w: a, ws: moved, to: c });
 			await w.shows("[data-things-move-here]");
-			const here = await w.page.browser.evaluate<{ level: string; hierarchy: string }>(
-				`(({ dataset }) => ({ level: dataset.thingsMoveHere, hierarchy: dataset.hierarchy }))(document.querySelector("[data-things-move-here]"))`,
+			const here = await w.page.browser.evaluate<{ level: string; current: boolean }>(
+				`(({ dataset }) => ({ level: dataset.thingsMoveHere, current: dataset.current !== undefined }))(document.querySelector("[data-things-move-here]"))`,
 			);
-			assert.deepEqual(here, { level: c, hierarchy: "primary" }, "opened on the destination's level, chosen");
+			assert.deepEqual(here, { level: c, current: true }, "opened on the destination's level, chosen");
 		} finally {
 			await w.close();
 		}
 	});
 
-	it("never offers where the workspace is now: its parent's Move here and row disabled", async () => {
-		const w = await pageWorld({ role: "owner", plugins: PLUGINS });
+	it("never offers where the workspace is now: its parent's Move here disabled", async () => {
+		const w = await pageWorld({ as: "owner", plugins: PLUGINS });
 		try {
 			const a = await w.workspace("A", w.team);
 			const b = await w.workspace("B", w.team);
@@ -150,66 +152,40 @@ describe("MoveDialog", { skip: BROWSER_SKIP }, () => {
 			await w.shows(`[data-things-move-here="${a}"]`);
 			assert.equal(await disabled(w, `[data-things-move-here="${a}"]`), true, "its parent's Move here is disabled");
 			await w.page.browser.click("[data-things-move-up]");
-			// B enabled once its Link is read; A, drawn in the same pass, is decided without a hold.
-			await w.page.browser.wait(
-				`document.querySelector('[data-things-move-destination="${b}"]')?.disabled === false`,
-			);
-			assert.equal(await disabled(w, `[data-things-move-destination="${a}"]`), true, "its parent's row is disabled");
-		} finally {
-			await w.close();
-		}
-	});
-
-	it("offers only the kinds the moved kind's madeIn names", async () => {
-		const w = await pageWorld({ role: "owner", plugins: PLUGINS });
-		try {
-			const a = await w.workspace("A", w.team);
-			const b = await w.workspace("B", w.team);
-			const room = await w.workspace("Room", w.team, ids.kind("p4-test-move-probe.room"));
-			const desk = await w.workspace("Desk", ids.workspace(a), ids.kind("p4-test-move-probe.desk"));
-			await w.probe("dialog", { w: a, ws: desk, kind: ids.kind("p4-test-move-probe.desk") });
-			await w.shows("[data-things-move-up]");
-			await w.page.browser.click("[data-things-move-up]");
-			await w.page.browser.wait(
-				`document.querySelector('[data-things-move-destination="${b}"]')?.disabled === false`,
-			);
-			assert.equal(
-				await disabled(w, `[data-things-move-destination="${room}"]`),
-				true,
-				"a kind the desk's madeIn doesn't name is disabled",
-			);
+			// B's Move to B enabled once its Move is read.
+			await w.page.browser.click(`[data-things-move-into="${b}"]`);
+			await w.page.browser.wait(`document.querySelector('[data-things-move-here="${b}"]')?.disabled === false`);
 		} finally {
 			await w.close();
 		}
 	});
 
 	// Astra, ERNDL-1343 round 1: one hold per leaf to draw it disabled.
-	it("holds no Workspace for a leaf of a level: a leaf is disabled whatever its Link", async () => {
-		const w = await pageWorld({ role: "owner", plugins: PLUGINS });
+	it("holds no Workspace for a leaf of a level: a leaf is disabled whatever its Move", async () => {
+		const w = await pageWorld({ as: "owner", plugins: PLUGINS });
 		try {
 			const moved = await w.workspace("move", w.team),
 				box = await w.workspace("box", w.team),
 				leaves: string[] = [];
 			for (let i = 0; i < 8; i++)
-				leaves.push(await w.workspace(`leaf${i}`, w.team, ids.kind("p4.sessions.session")));
+				leaves.push(await w.workspace(`leaf${i}`, w.team, ids.kind("pi.sessions.session")));
 			await w.recordFrames();
 			await w.probe("dialog", { ws: moved });
-			// The container's hold, sent in the same pass as any leaf's would be: then the leaves have none.
-			const holds = await eventually(
-				() => w.holds(),
-				(sent) => sent.some(({ contract, params }) => contract === "p4.things.workspace" && params.includes(box)),
-			);
+			// The level drawn whole: the container a way in (no hold either), every leaf drawn disabled.
+			await w.shows(`[data-things-move-into="${box}"]`);
+			for (const leaf of leaves) await w.shows(`[data-things-move-destination="${leaf}"][disabled]`);
+			const holds = await w.holds();
 			const leafHolds = holds.filter(
-				({ contract, params }) => contract === "p4.things.workspace" && leaves.some((id) => params.includes(id)),
+				({ contract, params }) => contract === "pi.things.workspace" && leaves.some((id) => params.includes(id)),
 			);
-			assert.equal(leafHolds.length, 0, "a leaf is disabled whatever its Link: no hold to decide");
+			assert.equal(leafHolds.length, 0, "a leaf is disabled whatever its Move: no hold to decide");
 		} finally {
 			await w.close();
 		}
 	});
 
 	it("is closed by Back first, and moves nothing", async () => {
-		const w = await pageWorld({ role: "owner", plugins: PLUGINS });
+		const w = await pageWorld({ as: "owner", plugins: PLUGINS });
 		try {
 			const a = await w.workspace("A", w.team);
 			const moved = await w.workspace("W", ids.workspace(a));

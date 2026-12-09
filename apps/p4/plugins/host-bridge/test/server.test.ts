@@ -1,9 +1,6 @@
-// The host bridge plugin's server facet (`server.ts`): it contributes the signed-out page's script (`signed-out.ts`,
-// built into `signed-out-script.ts`) to the base's `SignedOutPageScripts`. On p4's server: the page's HTML carries it, run
-// only while the page holds no sign-in. In Chromium (only when asked: `P4_BROWSER_TESTS=1` with `CHROMIUM_BIN`), in an
-// app naming `signIn`: a page opened with no sign-in says `hello`, `signedOut` and `ready` through that script; a page
-// whose sign-in is revoked while it is shown loads again and says the same; a page holding a sign-in runs no
-// signed-out script, and its bridge, the plugin's, says no `signedOut`.
+// The host bridge's server facet (`server.ts`): the signed-out page's script in every page's HTML, ahead of the page's
+// own; in Chromium (only when asked: `P4_BROWSER_TESTS=1` with `CHROMIUM_BIN`), in an app naming `signIn`, it speaks
+// for a page with no sign-in, also one whose sign-in is revoked while shown, and never for a page holding one.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -19,7 +16,7 @@ import {
 	testPlugin,
 	testServer,
 } from "@earendil-works/p4/v1/testing";
-import { SIGNED_OUT_SCRIPT } from "../signed-out-script.ts";
+import { SIGNED_OUT_SCRIPT } from "../signed-out.generated.ts";
 import { appBrowser } from "./fixture-pages.ts";
 
 /** The plugin's folder. */
@@ -128,9 +125,18 @@ describe("the signed-out page's script in an app", { skip: BROWSER_SKIP }, () =>
 	});
 
 	it("does not run in a page holding a sign-in: the plugin's bridge speaks, and says no signedOut", async () => {
+		// A sign-in of the sign-in plugin's, as a page signs in (a test server's own token is none the page accepts).
 		const anna = await person(t, { name: "Anna" }, context);
+		const { token } = await t.host.root(
+			async (ctx) =>
+				(await ctx.get(SignIns, {})).issue(
+					{ person: anna.person, name: "Anna", provider: "test", subject: "anna", label: "app", kind: "browser" },
+					ctx,
+				),
+			context,
+		);
 		await browser.call("Page.addScriptToEvaluateOnNewDocument", {
-			source: `localStorage.setItem(${JSON.stringify(SIGN_IN_STORAGE)}, ${JSON.stringify(t.token(anna))})`,
+			source: `localStorage.setItem(${JSON.stringify(SIGN_IN_STORAGE)}, ${JSON.stringify(token)})`,
 		});
 		await browser.open(`http://127.0.0.1:${t.port}/?capabilities=signIn`);
 		await browser.wait(`window.__sent.some((m) => m.kind === "ready")`);

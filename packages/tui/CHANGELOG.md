@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added an optional `getPenalty` to `fuzzyFilter`, added to each match score to demote items among similar matches without hiding them ([#12926](https://github.com/earendil-works/pi/pull/12926))
 - Added viewport-gated lazy image encoding for `TuiAltScreen`. Offscreen `Image` components inside `ScrollView` defer async PNG/Sixel encoding and `.kimg` disk persistence until a post-layout activation walk reaches them. Visible images encode first, preload-buffer images second, and images beyond both ranges do nothing until scrolled into view. New `CHILD_LAYOUT` symbol protocol on `Container`, `Box`, and `MouseRegion` enables efficient subtree skipping during the walk.
 - Added private asynchronous `.kimg` (`PMKI`) caching of Kitty Unicode placeholder PNGs and virtual grid dimensions under `$XDG_CACHE_HOME/pi/kitty-images/` (bounded to 24 hours, 128 files, and 128 MiB) for late-attaching clients such as PocketMux, plus PocketMux Kitty placeholder detection (`POCKETMUX=1` / `TERM_PROGRAM=PocketMux`).
 - Added asynchronous Kitty PNG and Sixel encoder hooks. `Image` reserves its display height while a shared encoding job runs and reuses completed results across renders.
@@ -49,7 +50,6 @@
 - Fixed unused wheel input reaching the primary scroll view when a nested `ScrollView` has `overscroll: "contain"`.
 - Wheel input anywhere over the editor now scrolls open autocomplete or, when the draft overflows, scrolls the editor without moving the caret.
 - Wheel input anywhere over the settings list now scrolls settings without scrolling the background transcript.
-
 ## [1.8.0] - 2026-12-03
 
 ### Changed

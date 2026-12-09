@@ -22,7 +22,7 @@ import { type Attempt, type AttemptId, BUILT_IN_MODEL_PROVIDERS, flowOf } from "
 import { own } from "./own-ids.ts";
 import { type ProvidersServer, providersServer } from "./server-world.ts";
 
-const Anthropic = BUILT_IN_MODEL_PROVIDERS.find(({ name }) => name === "p4.providers.anthropic")!;
+const Anthropic = BUILT_IN_MODEL_PROVIDERS.find(({ name }) => name === "pi.providers.anthropic")!;
 
 /** An OAuth provider whose login shows the provider's address and a device code, then asks for a pasted code. */
 const OAUTH: Provider = {
@@ -200,5 +200,41 @@ describe("signing in", () => {
 		} finally {
 			finish.resolve();
 		}
+	});
+
+	it("ends a failed flow's attempt with the flow's own words, else that the sign-in failed", async () => {
+		const failing = defineFacet((_host, self) =>
+			self.contribute(CredentialFlows, [
+				{
+					flow: own.flow("test.failing"),
+					methods: ["worded", "mute"].map((method) => ({
+						method,
+						label: { namespace: "test", key: method, params: [] },
+					})),
+					run: async (interaction, { method }) => {
+						const code = await interaction.prompt({ type: "manual_code", message: "Paste the code" });
+						throw new Error(method === "worded" ? ` That code was wrong: ${code}. ` : "");
+					},
+				},
+			]),
+		);
+		s = await providersServer([], [{ name: "test-failing", facet: failing }]);
+		const ann = await s.person("Ann");
+		await s.signInAs(ann, async (sign, ctx) => {
+			for (const [method, message] of [
+				["worded", { key: "failedWith", params: ["That code was wrong: 42."] }],
+				["mute", { key: "failed", params: [] }],
+			] as const) {
+				const attempt = await sign.start({ flow: own.flow("test.failing"), method }, ctx);
+				const asked = await until(sign.attempt, (value) => at(value, attempt, "working"), within(method, context));
+				await sign.answer(
+					{ prompt: asked?.status === "working" ? asked.prompt!.prompt : own.prompt(""), value: "42" },
+					ctx,
+				);
+				const ended = await until(sign.attempt, (value) => at(value, attempt, "ended"), within("its end", context));
+				const shown = ended?.status === "ended" ? ended.message : undefined;
+				assert.deepEqual([shown?.key, shown?.params], [message.key, message.params], method);
+			}
+		});
 	});
 });

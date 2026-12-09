@@ -3,13 +3,13 @@
 // one with `kinds` only on those kinds; a guest whose path runs through inert ancestors never holds them (no frame the
 // page sends names them); an app installed and removed while it draws re-decides the address live, in place; a guest
 // taken out of the focus is denied, live; a target denied to the reader is denied in its Settings face as in its view
-// (both deep links); `HostedView` in the tabs host never applies an app (a tab on an app's root kind shows its view)
-// and shows "Not available", naming nothing, for a target not let in, a view that never nests and a view not
-// registered; closing a tab replaces the history entry; on a phone a chip switch pushes and a swipe acts on the
+// (both deep links); `HostedView` in the tabs host never applies an app (a tab on a place opening with an app shows its
+// view) and shows "Not available", naming nothing, for a target not let in, a view that never nests and a view not
+// registered; closing a tab goes back onto the entry under it; on a phone a chip switch pushes and a swipe acts on the
 // innermost grid only; sheets through the page host (the open sheets one entry: an inner close closes only it, Back
 // both; a pick takes their entry; a reload and Forward never reopening one); person, group and thing targets render
-// from `Locate`'s row (the World), a revoke turning them "Not available" live, a bare row giving a Manage ticks holder
-// its Settings face and others nothing. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// from `Locate`'s row (the World), a revoke while shown taking the page up to their place, a bare row giving a Manage
+// ticks holder its Settings face and others nothing. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { rm, writeFile } from "node:fs/promises";
@@ -40,7 +40,7 @@ async function applied(page: OpenedPage, edit: () => Promise<void>): Promise<voi
 	assert.equal(result.stopped, undefined);
 }
 
-/** A user plugin's app anchored to `p4-test-app.other` (it draws a marker of its own). */
+/** A user plugin's app (it draws a marker of its own), which the case's O opens with. */
 const OTHER_APP = `import {
 	defineFacet,
 } from "@earendil-works/p4/v1";
@@ -53,7 +53,6 @@ export default defineFacet((_host, self) => {
 		app: "later.app",
 		title: { namespace: "test-app", key: "other", params: [] },
 		Icon: () => null,
-		root: { name: "p4-test-app.other" },
 		View: () => createElement("p", { "data-later-app": "" }),
 	});
 });
@@ -70,7 +69,7 @@ import {
 } from "@earendil-works/p4/v1/server";
 
 const laterPlugin = plugin("later");
-const Later = laterPlugin.workspace("kind", { leaf: false, makers: "people", input: obj({}) });
+const Later = laterPlugin.workspace("kind", { leaf: false, make: { atLeast: "editor", for: "people" }, input: obj({}) });
 export default defineFacet((host) => {
 	workspaceServer(host, Later, {});
 });
@@ -135,17 +134,24 @@ WebSocket.prototype.send = function (data) {
 
 	it("an app installed and removed while it draws re-decides the address live, in place", async () => {
 		const file = (page: OpenedPage) => join(page.server.userRoot, "other-app.web.ts");
-		await paging("lea", async (page, { pi, A, O }) => {
+		await paging("lea", async (page, { pi, A, O }, writes) => {
+			// O opens with an app no plugin registers yet: passed over, A's app draws.
+			await writes.store((store, ctx) =>
+				store.setOpensWith(
+					{ workspace: ids.workspace(O), opensWith: { kind: "app", app: ids.view("later.app") } },
+					ctx,
+				),
+			);
 			await page.open(pathTo([pi, A, O]));
 			await at(page, pathTo([pi, A, O], "?app=p4-test-app.app"));
 			await applied(page, () => writeFile(file(page), OTHER_APP));
-			// The deeper root's app is the nearest now, for an address naming none.
+			// O's own app is registered now: the deepest Opens with, for an address naming none.
 			await page.open(pathTo([pi, A, O]));
 			await at(page, pathTo([pi, A, O], "?app=later.app"));
 			await shows(page, "[data-later-app]");
 			const before = (await page.browser.history()).urls.length;
 			await applied(page, () => rm(file(page)));
-			// Its `?app=` names no app now: passed over, the nearest left draws, written in place.
+			// Its `?app=` and O's Opens with name no app now: passed over, A's app draws, written in place.
 			await at(page, pathTo([pi, A, O], "?app=p4-test-app.app"));
 			assert.equal((await page.browser.history()).urls.length, before, "in place");
 		});
@@ -156,7 +162,7 @@ WebSocket.prototype.send = function (data) {
 			const { pi, A, C } = tree;
 			await page.open(pathTo([pi, A, C], "?app=p4-test-app.app"));
 			await shows(page, `[data-items="${C}"]`);
-			await writes.takeOut(personOf(tree, "kim"), C);
+			await writes.role(personOf(tree, "kim"), undefined, { workspace: C });
 			await page.browser.wait(NOT_AVAILABLE);
 		});
 	});
@@ -194,7 +200,7 @@ describe("HostedView in the tabs host", { skip: BROWSER_SKIP }, () => {
 				assert.equal(await page.browser.evaluate(`document.querySelector("[data-wide]") === null`), true, key);
 			}
 			assert.equal(await page.browser.evaluate(`document.body.textContent.includes("Secret")`), false);
-			// The same view nests where it may; a tab on an app's root kind shows its view, no app.
+			// The same view nests where it may; a tab on a place opening with an app shows its view, no app.
 			await tab(page, tabsAt, `${C}~p4-test-app.wide`);
 			await shows(page, `[data-wide="${C}"]`);
 			await tab(page, tabsAt, `${A}~p4-test-app.wide`);
@@ -203,7 +209,7 @@ describe("HostedView in the tabs host", { skip: BROWSER_SKIP }, () => {
 		});
 	});
 
-	it("closing a tab replaces its history entry: Back goes to the entry before it", async () => {
+	it("closing a tab goes back onto the entry under it, which shows the rest: Back goes to the one before", async () => {
 		await paging("anna", async (page, { pi, A, C, O }) => {
 			const tabsAt = [pi, A];
 			await page.open(pathTo(tabsAt, "?view=p4-test-app.tabs"));
@@ -212,17 +218,11 @@ describe("HostedView in the tabs host", { skip: BROWSER_SKIP }, () => {
 			await shows(page, `[data-wide="${C}"]`);
 			await tab(page, tabsAt, `${O}~p4-test-app.wide`);
 			await shows(page, `[data-wide="${O}"]`);
-			const before = (await page.browser.history()).urls;
+			const before = (await page.browser.history()).index;
 			await page.browser.click(`[data-pane-close="${O}"]`);
+			// The entry under O's shows C's tab alone: the close is a step back onto it, no new entry.
 			await at(page, pathTo(tabsAt, `/-/${C}~p4-test-app.wide?view=p4-test-app.tabs`));
-			const after = (await page.browser.history()).urls;
-			assert.equal(after.length, before.length);
-			assert.equal(
-				after.some((url) => url.includes(O)),
-				false,
-			);
-			await page.browser.back();
-			await at(page, pathTo(tabsAt, `/-/${C}~p4-test-app.wide?view=p4-test-app.tabs`));
+			assert.equal((await page.browser.history()).index, before - 1);
 			await page.browser.back();
 			await at(page, pathTo(tabsAt, "?view=p4-test-app.tabs"));
 		});
@@ -308,45 +308,48 @@ describe("sheets through the page host", { skip: BROWSER_SKIP }, () => {
 });
 
 describe("person, group and thing targets", { skip: BROWSER_SKIP }, () => {
-	it("a person and a group render from Locate's row, with their view written in; taken out, they are unavailable live", async () => {
+	it("a person and a group render from Locate's row, with their view written in; their row unset, the page goes up", async () => {
 		await paging("anna", async (page, { pi, A }, writes) => {
 			const pat = await writes.person("Pat");
 			// A's kind roots the test app: `?view=` asks for no app; one not registered is the order's.
 			await page.open(pathTo([pi, A], `/p/${pat}?view=gone.view`));
-			await at(page, pathTo([pi, A], `/p/${pat}?view=p4.things.person`));
+			await at(page, pathTo([pi, A], `/p/${pat}?view=pi.things.person`));
 			await shows(page, `[data-things-person="${pat}"]`);
-			await writes.takeOut({ kind: "person", person: ids.person(pat) }, ids.workspace(A));
-			await page.browser.wait(NOT_AVAILABLE);
+			// Gone while shown: the page goes up to the place it was shown at, in the app A opens with.
+			await writes.role({ kind: "person", person: ids.person(pat) }, undefined, { workspace: ids.workspace(A) });
+			await at(page, pathTo([pi, A], "?app=p4-test-app.app"));
 			const ops = await writes.group("Ops");
 			await page.open(pathTo([pi, A], `/g/${ops}?view=gone.view`));
-			await at(page, pathTo([pi, A], `/g/${ops}?view=p4.things.group`));
+			await at(page, pathTo([pi, A], `/g/${ops}?view=pi.things.group`));
 			await shows(page, `[data-things-group="${ops}"]`);
-			await writes.takeOut({ kind: "group", group: ids.group(ops) }, ids.workspace(A));
-			await page.browser.wait(NOT_AVAILABLE);
+			await writes.role({ kind: "group", group: ids.group(ops) }, undefined, { workspace: ids.workspace(A) });
+			await at(page, pathTo([pi, A], "?app=p4-test-app.app"));
 		});
 	});
 
-	it("a thing renders from Locate's row (hidden for a Hide holder too); a bare row gives only a Manage ticks holder its Settings", async () => {
-		await paging("anna", async (page, { A, pi }, writes) => {
-			// Plans of Pi, hidden in A, where Anna holds Hide: located `hidden`, let in as if it were shown.
+	it("a thing renders from Locate's row (hidden for a Hide holder too); a bare row opens its Settings; neither: denied", async () => {
+		await paging("anna", async (page, tree, writes) => {
+			const { A, pi } = tree;
+			const anna = personOf(tree, "anna");
+			// Plans of Pi, hidden in A, where Anna (an Editor) holds Hide: located `hidden`, let in as if it were shown.
 			const plans = await writes.thing("Plans", { workspace: pi });
-			await writes.tick(ids.thing(A), "hide");
 			await writes.hide({ kind: "thing", thing: ids.thing(plans) });
 			await page.open(pathTo([pi, A], `/t/${plans}?view=gone.view`));
-			await at(page, pathTo([pi, A], `/t/${plans}?view=p4.notes.notes`));
-			// Hide withheld from her: the hidden row is gone, and with it the thing, live.
-			await writes.tick(ids.thing(A), "hide", { gives: false });
+			await at(page, pathTo([pi, A], `/t/${plans}?view=pi.notes.notes`));
+			// A Participant: no Hide; the hidden row is gone, and with it the thing, live: the page goes up to A.
+			await writes.role(anna, "participant", { workspace: ids.workspace(A) });
+			await at(page, pathTo([pi, A], "?app=p4-test-app.app"));
+			// A thing of A Anna isn't let in on (her own None row on it), which she may not move: denied, its Settings
+			// face as a deep link alike (Astra).
+			const ledger = await writes.thing("Ledger");
+			await writes.role(anna, "none", { workspace: ids.workspace(A), thing: ids.thing(ledger) });
+			await page.open(pathTo([pi, A], `/t/${ledger}?view=pi.notes.notes`));
 			await page.browser.wait(NOT_AVAILABLE);
-			// A thing of A only the owner is let in on; Link gives Anna its bare row: no view, no Settings.
-			const ledger = await writes.thing("Ledger", { without: { everyone: "all" } });
-			await writes.tick(ids.thing(A), "link");
-			await page.open(pathTo([pi, A], `/t/${ledger}?view=p4.notes.notes`));
-			await page.browser.wait(NOT_AVAILABLE);
-			// The bare row's Settings face as a deep link: denied alike (Astra).
 			await page.open(pathTo([pi, A], `/t/${ledger}/settings`));
 			await denied(page);
-			await writes.tick(ids.thing(A), "manageTicks");
-			await page.open(pathTo([pi, A], `/t/${ledger}?view=p4.notes.notes`));
+			// An Editor again: Move gives her its bare row, which opens its Settings.
+			await writes.role(anna, "editor", { workspace: ids.workspace(A) });
+			await page.open(pathTo([pi, A], `/t/${ledger}?view=pi.notes.notes`));
 			await at(page, pathTo([pi, A], `/t/${ledger}/settings`));
 			await shows(page, `[data-frame="target"]`);
 		});

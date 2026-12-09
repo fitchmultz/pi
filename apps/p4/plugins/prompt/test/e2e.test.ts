@@ -4,20 +4,31 @@
 // text changed between two requests sends that section again at the second; a thing the holding no longer lists is gone
 // from the next request. AGENTS.md files, on This device in a temporary folder with a home of its own there (the
 // environments plugin's worker facet gives the environment; the worker's machine, the server's, is the same one): the
-// global file first and once, the working folder's last (folders above the test's folder may add theirs between), reach
-// the request in their own section, before the instructions' (registration order until ERNDL-1532 decides it); a
-// request with nothing changed sends no system message; a file edited between two requests sends that section again at
-// the second; the thing no longer held, the next request drops the section. The held things are the fixture's, their
-// references stand-ins with a live state, Read, a name and (instructions) a text the test sets; their depths count from
-// the session, as the holding's do (Coding 2, the project 1).
+// global file first and once, the working folder's last (folders above the test's folder may add theirs between),
+// reach the request in their own sections, one per file, before the instructions' (registration order until ERNDL-1532
+// decides it); a request with nothing changed sends no system message; a file edited sends only that file's section
+// again, at the first request after the load's watcher reported it (`loads.ts`); the thing no longer held, the next
+// request patches the first section to say no file applies (the sections stay, ERNDL-1417). The held things are the
+// fixture's, their references stand-ins with a live state, Read, a name and (instructions) a text the test sets; their
+// depths count from the session, as the holding's do (Coding 2, the project 1). Through a real session (`testHarness`,
+// the sessions plugin's holding): Pi's AGENTS.md files hidden in the session, the first section says no file applies
+// (none from above applies there, things-decisions 235); shown again, the global file is back.
 
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, MachineV1, ThisDevice } from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
+import { after, afterEach, before, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { BACKGROUND_CONTEXT as context, MachineV1, ThingsList, ThisDevice } from "@earendil-works/p4/v1";
+import {
+	ids,
+	TEST_MODEL_PROVIDER,
+	type TestHarness,
+	type TestServer,
+	testHarness,
+	testServer,
+} from "@earendil-works/p4/v1/testing";
 import {
 	fauxAssistantMessage,
 	type HeldThing,
@@ -25,6 +36,7 @@ import {
 	type OpenHarness,
 	ROOT_CONVERSATION_ID,
 } from "@earendil-works/p4/v1/worker";
+import { eventually } from "../../../test/until.ts";
 import environmentsWorker from "../../environments/worker.ts";
 import {
 	FAUX,
@@ -36,6 +48,7 @@ import {
 	SENDER,
 	SETTINGS,
 } from "../../harness/test/world.ts";
+import { ThingsStore } from "../../things/contract.server.ts";
 import { AgentsFilesKind, InstructionsKind } from "../contract.ts";
 import promptWorker from "../worker.ts";
 
@@ -87,7 +100,7 @@ const DEVICE_HELD = {
 } as unknown as HeldThing;
 
 /** The machine part's slot: where the sessions plugin's holding lists the machines for the environments plugin's part. */
-const MACHINES_SLOT = interfaceSlot(MachineV1.name, "p4.environments");
+const MACHINES_SLOT = interfaceSlot(MachineV1.name, "pi.environments");
 
 let world: HarnessWorld | undefined;
 /** The AGENTS.md files case's folder: the machine's home and the working folder are in it. */
@@ -124,7 +137,7 @@ describe("instructions in the harness", () => {
 		const project: Value = { text: { value: "Use pnpm." } };
 		world = await harnessWorld(context, {
 			settings: SETTINGS,
-			facets: [{ name: "p4.prompt", facet: promptWorker }],
+			facets: [{ name: "pi.prompt", facet: promptWorker }],
 		});
 		world.hold(
 			holdingOf({
@@ -152,8 +165,8 @@ describe("instructions in the harness", () => {
 		assert.deepEqual(Object.keys(all[1]!), ["workspace_instructions"]);
 		assert.match(all[1]!.workspace_instructions ?? "", /Run the tests first\.[\s\S]*Use pnpm, never npm\./);
 
-		// The project's rules go (deleted, unlinked, Read withheld): the holding publishes without them, the part is
-		// given again, and the next request has Coding's alone.
+		// The project's rules go (deleted, moved out of reach, or the agents taken out): the holding publishes without
+		// them, the part is given again, and the next request has Coding's alone.
 		world.hold(
 			holdingOf({
 				[ModelProviderKind.name]: [PROVIDER],
@@ -170,7 +183,7 @@ describe("instructions in the harness", () => {
 
 describe("AGENTS.md files in the harness", () => {
 	// Before the instructions' only by registration order in the plugin until ERNDL-1532 decides the sections' order.
-	it("reach the request in their own section before the instructions', read again at each request", async () => {
+	it("reach the request in their own section before the instructions', read again after an edit", async () => {
 		folder = await realpath(await mkdtemp(join(tmpdir(), "p4-prompt-e2e-")));
 		home = process.env.HOME;
 		// This device's environment resolves `~` with Node's `homedir()`, which reads `HOME`.
@@ -183,8 +196,8 @@ describe("AGENTS.md files in the harness", () => {
 		world = await harnessWorld(context, {
 			settings: { ...SETTINGS, location: { machine: DEVICE, folder: ids.folder(work) } },
 			facets: [
-				{ name: "p4.environments", facet: environmentsWorker },
-				{ name: "p4.prompt", facet: promptWorker },
+				{ name: "pi.environments", facet: environmentsWorker },
+				{ name: "pi.prompt", facet: promptWorker },
 			],
 		});
 		const holding = (agentsFiles: readonly HeldThing[]) =>
@@ -202,39 +215,164 @@ describe("AGENTS.md files in the harness", () => {
 		await ask(harness, "unchanged");
 		const [first, ...more] = await systemSections(harness);
 		assert.equal(more.length, 0, "no new system message while the files stay as they are");
-		assert.deepEqual(
-			Object.keys(first ?? {}).filter((key) =>
-				["senders", "project_context", "workspace_instructions"].includes(key),
-			),
-			["senders", "project_context", "workspace_instructions"],
+		const keys = Object.keys(first ?? {}).filter(
+			(key) => key === "senders" || key.startsWith("project_context_") || key === "workspace_instructions",
 		);
+		// One section per file, in file order (ERNDL-1417).
+		const files = keys.filter((key) => key.startsWith("project_context_"));
+		assert.deepEqual(keys, [
+			"senders",
+			...files.map((_, index) => `project_context_${index}`),
+			"workspace_instructions",
+		]);
 		// The walk goes up to `/` on This device: files in the folders above the test's folder may come between.
-		const section = first!.project_context ?? "";
+		const section = files.map((key) => first![key]).join("\n\n");
 		const globalFile = `<project_instructions path="${join(folder, "home/.pi/p4/AGENTS.md")}">\nAnswer briefly.\n</project_instructions>`;
 		assert.ok(
-			section.startsWith(`<project_context>\nProject-specific instructions and guidelines:\n\n${globalFile}\n\n`),
+			section.startsWith(`Project-specific instructions and guidelines:\n\n${globalFile}\n\n`),
 			"the global file first, once",
 		);
-		assert.ok(
-			section.endsWith(
-				`<project_instructions path="${join(work, "AGENTS.md")}">\nUse npm.\n</project_instructions>\n</project_context>`,
-			),
-			"the working folder's file last",
-		);
+		const workFile = `<project_instructions path="${join(work, "AGENTS.md")}">\nUse npm.\n</project_instructions>`;
+		assert.ok(section.endsWith(workFile), "the working folder's file last");
 		assert.equal(section.split(globalFile).length, 2, "the global file once");
 
 		await writeFile(join(work, "AGENTS.md"), "Use pnpm.");
-		await ask(harness, "two");
-		const all = await systemSections(harness);
+		// The load reads again at the first request after its watcher reported the edit (within about two seconds).
+		let tries = 0;
+		const all = await eventually(
+			async () => {
+				// Each try its own request (a request id is sent once).
+				await ask(harness, `two-${++tries}`);
+				return systemSections(harness);
+			},
+			(sections) => sections.length > 1,
+		);
 		assert.equal(all.length, 2, "a second system message for the changed file");
-		assert.deepEqual(Object.keys(all[1]!), ["project_context"]);
-		assert.match(all[1]!.project_context ?? "", /\nUse pnpm\.\n/);
+		assert.deepEqual(Object.keys(all[1]!), [files.at(-1)], "one file's section patched, the others not sent again");
+		assert.match(all[1]![files.at(-1)!] ?? "", /\nUse pnpm\.\n/);
 
-		// The thing goes (removed, hidden, Read withheld): the holding publishes without it, and the section goes.
+		// The thing goes (removed, hidden, Read withheld): the sections stay, the first saying no file applies.
 		world.hold(holding([]));
 		await ask(harness, "three");
 		const last = (await systemSections(harness)).at(-1)!;
-		assert.deepEqual(Object.entries(last), [["project_context", null]]);
+		assert.equal(last.project_context_0, "No AGENTS.md files apply here.");
+		assert.ok(
+			Object.values(last).every((text) => text !== null),
+			"patched, never removed",
+		);
 		assert.deepEqual(world.errors, []);
+	});
+
+	// kv-audit F2: a section that comes back out of order made Durable re-send the whole prompt.
+	it("a move to a folder without AGENTS.md and back patches the sections, never removes and re-adds them all", async () => {
+		folder = await realpath(await mkdtemp(join(tmpdir(), "p4-prompt-e2e-")));
+		home = process.env.HOME;
+		process.env.HOME = join(folder, "home");
+		const work = join(folder, "work");
+		const bare = join(folder, "bare");
+		await mkdir(join(folder, "home"), { recursive: true });
+		await mkdir(work);
+		await mkdir(bare);
+		await writeFile(join(work, "AGENTS.md"), "Use npm.");
+		const at = (path: string) => ({ ...SETTINGS, location: { machine: DEVICE, folder: ids.folder(path) } });
+		world = await harnessWorld(context, {
+			settings: at(work),
+			facets: [
+				{ name: "pi.environments", facet: environmentsWorker },
+				{ name: "pi.prompt", facet: promptWorker },
+			],
+		});
+		world.hold(
+			holdingOf({
+				[ModelProviderKind.name]: [PROVIDER],
+				[ThisDevice.name]: [DEVICE_HELD],
+				[MACHINES_SLOT]: [DEVICE_HELD],
+				[AgentsFilesKind.name]: [AGENTS_FILES],
+				[InstructionsKind.name]: [held("project-rules", 1, { text: { value: "Write tests." } })],
+			}),
+		);
+		const harness = await world.harness(context);
+		await ask(harness, "in work");
+		// Each move applies from the next run: every ask is one.
+		world.settle(at(bare));
+		await ask(harness, "in bare");
+		world.settle(at(work));
+		await ask(harness, "back in work");
+		const [first, ...later] = await systemSections(harness);
+		assert.ok(first?.senders !== undefined);
+		assert.ok(later.length >= 2, "a patch for each move");
+		for (const patch of later) {
+			assert.ok(!("senders" in patch), "a patch, never the whole prompt again");
+			assert.ok(
+				Object.values(patch).every((text) => text !== null),
+				"no section removed",
+			);
+		}
+		assert.match(String(later.at(-1)!.project_context_0), /Use npm\./, "back with its file");
+		assert.deepEqual(world.errors, []);
+	});
+});
+
+/** The prompt plugin's folder: its worker facet is the session's. */
+const PROMPT = fileURLToPath(new URL("../", import.meta.url));
+
+// Mario, 2026-12-08 (things-decisions 235): hiding the AGENTS.md files from above means none are read there.
+describe("AGENTS.md files hidden in a session", () => {
+	let t: TestServer | undefined;
+	let h: TestHarness | undefined;
+	let homeFolder: string | undefined;
+	let homeBefore: string | undefined;
+
+	before(async () => {
+		homeFolder = await realpath(await mkdtemp(join(tmpdir(), "p4-prompt-hidden-")));
+		homeBefore = process.env.HOME;
+		// The server's machine's global file, read with Node's `homedir()`, which reads `HOME`.
+		process.env.HOME = homeFolder;
+		await mkdir(join(homeFolder, ".pi/p4"), { recursive: true });
+		await writeFile(join(homeFolder, ".pi/p4/AGENTS.md"), "Answer briefly.");
+		t = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
+		h = await testHarness(t, { plugins: [PROMPT] }, context);
+	});
+
+	after(async () => {
+		try {
+			await h?.close(context);
+			await t?.close(context);
+		} finally {
+			if (homeBefore === undefined) delete process.env.HOME;
+			else process.env.HOME = homeBefore;
+			if (homeFolder !== undefined) await rm(homeFolder, { recursive: true, force: true });
+		}
+	});
+
+	/** The first AGENTS.md section of the next request, once `done` takes it (each try its own request). */
+	const firstSection = (done: (text: string) => boolean) => {
+		let tries = 0;
+		return eventually(async () => {
+			h!.respond([fauxAssistantMessage("ok")]);
+			assert.equal((await h!.ask(`try ${++tries}`, context)).status, "done");
+			return h!.sections().get("project_context_0") ?? "";
+		}, done);
+	};
+
+	it("says no file applies while Pi's are hidden in the session, and reads the global file once shown again", async () => {
+		const store = await t!.host.get(ThingsStore, {}, context);
+		const pis = await t!.host.root(async (ctx) => {
+			const pi = (await store.workspaces.one.page({ workspace: h!.workspace }, 1, ctx)).items[0]!.parent;
+			const things = await ctx.get(ThingsList, { workspace: pi, kind: AgentsFilesKind.name, from: "here" });
+			// The list is sent only while followed: one look, then let go.
+			const listed = await things.list.watch(ctx);
+			const [row] = listed.value.rows;
+			await listed.stop();
+			return row!.thing;
+		}, context);
+		const switched = (shown: boolean) =>
+			store.setSwitch({ workspace: h!.workspace, item: { kind: "thing", thing: pis }, shown }, context);
+		await firstSection((text) => text.includes("Answer briefly."));
+		await switched(false);
+		assert.match(await firstSection((text) => !text.includes("Answer briefly.")), /No AGENTS\.md files apply here\./);
+		await switched(true);
+		await firstSection((text) => text.includes("Answer briefly."));
+		assert.deepEqual(h!.errors, []);
 	});
 });

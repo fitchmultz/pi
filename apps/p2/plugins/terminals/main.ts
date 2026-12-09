@@ -73,7 +73,7 @@ const log = (message: string) => console.error(`${new Date().toISOString()} ${me
 
 const addressForLock = await terminalHostAddress(directory);
 try {
-	await takeProcessLock(`p2:terminals:${addressForLock}`);
+	await takeProcessLock(`p2:terminals:${addressForLock}`, 1000);
 } catch {
 	// Another host serves this data directory.
 	process.exit(0);

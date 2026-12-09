@@ -10,7 +10,9 @@
 // of its AGENTS.md, the global one's too; a file edited between two requests read again; an empty file, a folder with a
 // file's name and a file that can't be read left out; an empty AGENTS.override.md silencing its folder; a byte-order
 // mark dropped; a folder reached twice (the working folder in the global folder, or linked to it) read once; a relative
-// working folder; a request stopped while reading gives no section; no file or nothing held, no section.
+// working folder; a request stopped while reading gives no section; no file or nothing held, no section; with a
+// nearer one held below Pi's, the nearer one's switches alone. One section per file (`project_context_<n>`), as many as
+// the most files seen; none held or none found, the first says so in one line (ERNDL-1417).
 
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -25,6 +27,7 @@ import {
 	type WorkspaceId,
 	withAbortSignal,
 } from "@earendil-works/p4/v1";
+import { OneThing } from "@earendil-works/p4/v1/server";
 import { ids } from "@earendil-works/p4/v1/testing";
 import {
 	type ExecutionEnv,
@@ -54,7 +57,7 @@ let folder: string;
 let home: string | undefined;
 
 beforeEach(async () => {
-	n = await kindServer({ name: "p4.prompt", root: ROOT, server: promptServer }, AgentsFilesKind, context);
+	n = await kindServer({ name: "pi.prompt", root: ROOT, server: promptServer }, AgentsFilesKind, context);
 	s1 = await n.workspace(S1);
 	folder = await realpath(await mkdtemp(join(tmpdir(), "p4-agents-files-")));
 	home = process.env.HOME;
@@ -119,22 +122,32 @@ const expected = (...files: string[]) => [HEADING, ...files].join("\n\n");
 const sections = (part: HarnessPart): readonly PromptSection[] =>
 	part.prompt === undefined ? [] : Array.isArray(part.prompt) ? part.prompt : [part.prompt as PromptSection];
 
-/** What `part`'s one section renders for a request with `env` under `ctx` (it reads no other field of Durable's input). */
-function rendered(part: HarnessPart, env: ExecutionEnv | undefined, ctx: Context = context) {
+/**
+ * What `part`'s sections render together for a request with `env` under `ctx` (they read no other field of Durable's
+ * input): each `project_context_<n>`, in order, their texts joined as the one section's text was (the heading, then
+ * the files); `undefined` where the first says no file applies.
+ */
+async function rendered(part: HarnessPart, env: ExecutionEnv | undefined, ctx: Context = context) {
 	const all = sections(part);
 	assert.deepEqual(
 		all.map(({ key }) => key),
-		["project_context"],
+		all.map((_, index) => `project_context_${index}`),
 	);
-	return Promise.resolve(all[0]!.render({ env } as never, ctx));
+	const texts = await Promise.all(all.map((section) => section.render({ env } as never, ctx)));
+	if (texts[0] === NONE) return undefined;
+	return texts.filter((text) => text !== "").join("\n\n");
 }
 
+/** What the first section says where no file applies. */
+const NONE = "No AGENTS.md files apply here.";
+
 /**
- * What the section renders for a request with `env`, s1's agent holding a new AGENTS.md files thing there with
- * `switches` (the others on).
+ * What the sections render for a request with `env`, s1's agent holding a new AGENTS.md files thing there with
+ * `switches` (the others on): given twice, as the harness gives the part again once the files outnumber its sections.
  */
 async function renderedIn(env: ExecutionEnv | undefined, switches: Partial<AgentsFilesSwitches> = {}) {
 	const thing = await n.thingIn(s1, "AGENTS.md files", switches);
+	await n.giving({ session: S1, workspace: s1 }, [thing], async (part) => rendered(part, env));
 	return n.giving({ session: S1, workspace: s1 }, [thing], async (part) => rendered(part, env));
 }
 
@@ -221,6 +234,23 @@ describe("the AGENTS.md files kind's harness part", () => {
 		assert.equal(await renderedIn(await envIn("work"), { machineGlobal: false }), expected(GLOBAL()));
 	});
 
+	it("reads by the nearest one held: a nearer one replaces Pi's", async () => {
+		await write({ "home/.pi/p4/AGENTS.md": "Answer briefly.", "work/AGENTS.md": "Use pnpm." });
+		const env = await envIn("work");
+		const one = await n.host.get(OneThing, { kind: AgentsFilesKind.name }, context);
+		const pi = ids.thing(await until(one.thing, (id) => id !== "", within("Pi's", context)), AgentsFilesKind);
+		// The nearer one reads the working folder's file alone, Pi's the global one.
+		const own = await n.thingIn(s1, "Own", { serverGlobal: false, machineGlobal: false });
+		// The agents hold both, nearest last: the section is the nearer one's alone.
+		await n.giving({ session: S1, workspace: s1 }, [pi, own], async (part) =>
+			assert.equal(
+				await rendered(part, env),
+				expected(shown("work/AGENTS.md", "Use pnpm.")),
+				"the nearer one's switches alone",
+			),
+		);
+	});
+
 	it("leaves out the working folder's files with their switch off", async () => {
 		await write({ "home/.pi/p4/AGENTS.md": "Answer briefly.", "work/AGENTS.md": "Use pnpm." });
 		assert.equal(
@@ -240,7 +270,6 @@ describe("the AGENTS.md files kind's harness part", () => {
 		const env = await envIn("work");
 		const ann = await n.person("Ann", s1);
 		const thing = await n.thingIn(s1, "AGENTS.md files");
-		await n.tick(s1, thing, { kind: "person", person: ann.person }, "edit", true);
 		await n.giving({ session: S1, workspace: s1 }, [thing], async (part, ctx, held) => {
 			await n.holding(ann, s1, thing, (anns, annCtx) => anns.set!({ workingFolder: false }, annCtx));
 			await until(held[0]!.ref.workingFolder!, (on) => !on, within("the agent's switch", ctx));
@@ -386,9 +415,10 @@ describe("the AGENTS.md files kind's harness part", () => {
 		});
 	});
 
-	it("has no section when the session holds no AGENTS.md files thing", async () => {
+	it("says no file applies when the session holds no AGENTS.md files thing: the sections stay", async () => {
 		await n.giving({ session: S1, workspace: s1 }, [] as AgentsFilesId[], async (part) => {
-			assert.deepEqual([part.tools, part.namespace, sections(part)], [undefined, undefined, []]);
+			assert.deepEqual([part.tools, part.description], [undefined, undefined]);
+			assert.equal(await rendered(part, undefined), undefined, "the first section's one line");
 		});
 	});
 });
