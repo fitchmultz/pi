@@ -29,6 +29,7 @@ export { readStoredCredential } from "./core/auth-storage.ts";
 export type { BackgroundWork, BackgroundWorkEvent, BackgroundWorkEventResult } from "./core/background-work.ts";
 export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";
 // Compaction
+export const supportsCompactBoundary = true;
 export {
 	type BranchPreparation,
 	type BranchSummaryResult,
@@ -82,6 +83,8 @@ export type {
 	BuildSystemPromptOptions,
 	CacheWarmingDecisionEvent,
 	CacheWarmingDecisionEventResult,
+	CompactBoundary,
+	CompactBoundaryOptions,
 	CompactionEntryDraft,
 	CompactOptions,
 	ContextEditEntryDraft,

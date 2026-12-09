@@ -343,8 +343,23 @@ export interface ContextUsage {
 	percent: number | null;
 }
 
+export interface CompactBoundary {
+	summary: string;
+	/** Null creates a self-retaining compaction that keeps no preceding entries. */
+	firstKeptEntryId: string | null;
+	details?: unknown;
+}
+
 export interface CompactOptions {
 	customInstructions?: string;
+	boundary?: never;
+	onComplete?: (result: CompactionResult) => void;
+	onError?: (error: Error) => void;
+}
+
+export interface CompactBoundaryOptions {
+	boundary: CompactBoundary;
+	customInstructions?: never;
 	onComplete?: (result: CompactionResult) => void;
 	onError?: (error: Error) => void;
 }
@@ -422,7 +437,7 @@ export interface ExtensionContext {
 	/** Get current context usage for the active model. */
 	getContextUsage(): ContextUsage | undefined;
 	/** Trigger compaction without awaiting completion. */
-	compact(options?: CompactOptions): void;
+	compact(options?: CompactOptions | CompactBoundaryOptions): void;
 	/** Get the current effective system prompt. */
 	getSystemPrompt(): string;
 }
@@ -2380,7 +2395,7 @@ export interface ExtensionContextActions {
 	hasPendingMessages: () => boolean;
 	shutdown: () => void;
 	getContextUsage: () => ContextUsage | undefined;
-	compact: (options?: CompactOptions) => void;
+	compact: (options?: CompactOptions | CompactBoundaryOptions) => void;
 	getSystemPrompt: () => string;
 	getExecutionCwd?: () => string;
 	getSystemPromptOptions?: () => BuildSystemPromptOptions;
