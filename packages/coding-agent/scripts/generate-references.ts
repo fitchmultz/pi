@@ -103,6 +103,15 @@ const referenceArtifacts: readonly ReferenceArtifact[] = [
 				].join("\n\n"),
 			},
 			{
+				heading: "### Switch the Google API during an outage",
+				intro: [
+					"Run `/google-api generate-content` in an idle Pi session if Interactions is stalled. `/google-api interactions` switches back, and `/google-api status` shows the current selection. With neither selected, Pi uses each model's configured API.",
+					"The selection applies to the next Pi conversation request on this machine, including requests from active sessions and subagents. It applies to Google Gemini 4 and later chat models and models already configured for Interactions. The model, thinking level, gateway, credentials, and service tier stay the same. Pi does not interrupt or replay an in-flight request or switch APIs automatically. Use Esc to cancel a stuck request before resubmitting it.",
+					"Changing APIs can start with a cold cache. Interactions does not continue from a GenerateContent response; once an Interactions request succeeds, subsequent turns and session resume can continue from its new handle.",
+					'To test Interactions while the rest of the device stays on GenerateContent, launch a canary with `--agent-dir` pointing at a temporary directory. Give it the same provider configuration and credentials (symlinks are sufficient), and write `{"api":"interactions"}` to its own `google-api.json`. Use `--fork` with the full path to a representative session journal to test a realistic conversation without touching the original. Check that streamed output and a tool call complete, then check cache usage on consecutive turns before switching the device back. The device setting lives in `google-api.json` in the home Pi agent directory and is not synced between machines.',
+				].join("\n\n"),
+			},
+			{
 				heading: "Compatibility",
 				intro: "`compat` describes verified differences from an API's standard request and response behavior. Model values override provider values per field. The fields that apply depend on the model's `api`.",
 			},

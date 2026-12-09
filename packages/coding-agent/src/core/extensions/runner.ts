@@ -463,6 +463,7 @@ export class ExtensionRunner {
 	private mode: ExtensionMode = "print";
 	private managedHost: ManagedHost | undefined;
 	private cwd: string;
+	private readonly agentDir: string;
 	private sessionManager: SessionManager;
 	private modelRegistry: ModelRegistry;
 	private errorListeners: Set<ExtensionErrorListener> = new Set();
@@ -510,6 +511,7 @@ export class ExtensionRunner {
 		cwd: string,
 		sessionManager: SessionManager,
 		modelRegistry: ModelRegistry,
+		agentDir = sessionManager.getAgentDir(),
 	) {
 		this.extensions = extensions;
 		this.runtime = runtime;
@@ -519,6 +521,7 @@ export class ExtensionRunner {
 		};
 		this.uiContext = noOpUIContext;
 		this.cwd = cwd;
+		this.agentDir = agentDir;
 		this.sessionManager = sessionManager;
 		this.modelRegistry = modelRegistry;
 	}
@@ -1259,6 +1262,10 @@ export class ExtensionRunner {
 			get cwd() {
 				runner.assertActive();
 				return runner.cwd;
+			},
+			get agentDir() {
+				runner.assertActive();
+				return runner.agentDir;
 			},
 			get executionCwd() {
 				runner.assertActive();

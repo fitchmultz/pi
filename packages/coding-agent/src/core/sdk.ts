@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Agent, type AgentMessage, setDefaultStreamFn, type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, type Message, type Model, streamSimple } from "@earendil-works/pi-ai/compat";
+import { isModelType } from "@earendil-works/pi-ai/utils/model-operations";
 import { getAgentDir } from "../config.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { AgentSession, markRuntimeStreamFunction } from "./agent-session.ts";
@@ -13,7 +14,7 @@ import { getClientIdentity } from "./client-identity.ts";
 import { DEFAULT_THINKING_LEVEL } from "./defaults.ts";
 import type { ExtensionRunner, LoadExtensionsResult, SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
 import { applyProviderRegistrations } from "./extensions/provider-registrations.ts";
-import { resolveGoogleApiModel } from "./google-api.ts";
+import { resolveRequestModel } from "./google-api.ts";
 import { getSessionHttpFetch } from "./http-dispatcher.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import { convertToLlm } from "./messages.ts";
@@ -596,9 +597,12 @@ export async function createAgentSessionWithDiagnostics(
 			maxRetryDelayMs: options.maxRetryDelayMs ?? providerRetrySettings.maxRetryDelayMs,
 			// Replaces the agent loop's default identity.
 			identity: getClientIdentity(),
-			transformHeaders: async (headers) =>
+			transformHeaders: async (headers, preparedModel) =>
 				headerRunner?.hasHandlers("before_provider_headers")
-					? headerRunner.emitBeforeProviderHeaders(headers, model)
+					? headerRunner.emitBeforeProviderHeaders(
+							headers,
+							isModelType(preparedModel, "chat") ? preparedModel : undefined,
+						)
 					: headers,
 		};
 	};
@@ -655,7 +659,7 @@ export async function createAgentSessionWithDiagnostics(
 		},
 		convertToLlm: convertToLlmWithBlockImages,
 		streamFn: async (model, context, options) => {
-			const requestModel = await resolveGoogleApiModel(model, agentDir, options?.signal);
+			const requestModel = await resolveRequestModel(model, agentDir, options?.signal);
 			const requestOptions = buildRequestOptions(requestModel, options);
 			// Compaction and summaries use their own routing ids; only session requests
 			// replace the cache entry, so warming restarts from them. Keep warming while
@@ -715,6 +719,7 @@ export async function createAgentSessionWithDiagnostics(
 	const session = new AgentSession({
 		agent,
 		sessionManager,
+		agentDir,
 		settingsManager,
 		cwd,
 		scopedModels,

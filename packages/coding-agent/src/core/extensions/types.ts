@@ -388,6 +388,8 @@ export interface ExtensionContext {
 	hasUI: boolean;
 	/** Current working directory */
 	cwd: string;
+	/** Agent directory of this session's runtime, including on restore. */
+	agentDir: string;
 	/** Active execution working directory for this session branch (defaults to `cwd`). */
 	executionCwd?: string;
 	/** Session manager (read-only) */

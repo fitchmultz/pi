@@ -355,16 +355,30 @@ describe("createAgentSession stream options", () => {
 		expect(typeof openaiSseOptions?.fetch).toBe("function");
 	});
 
-	it("preserves OpenAI WebSocket auto transport when a virtual model routes to openai/openai-responses", async () => {
+	it("preserves WebSocket auto transport and gives the header hook the final physical model and auth URL", async () => {
 		const settingsManager = SettingsManager.inMemory({ httpIdleTimeoutMs: 1_200_000 });
-		const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager });
+		const resourceLoader = new DefaultResourceLoader({
+			cwd,
+			agentDir,
+			settingsManager,
+			extensionFactories: [
+				(pi) => {
+					pi.on("before_provider_headers", ({ headers }, ctx) => {
+						if (!ctx.model) throw new Error("Missing request model");
+						headers["x-hook-model"] = `${ctx.model.provider}/${ctx.model.id}`;
+						headers["x-hook-endpoint"] = ctx.model.baseUrl;
+					});
+				},
+			],
+		});
 		await resourceLoader.reload();
 
 		const authStorage = AuthStorage.create(join(agentDir, "auth.json"));
-		await authStorage.modify("openai", async () => ({ type: "api_key", key: "test-api-key" }));
 		const modelRegistry = await createModelRegistry(authStorage, join(agentDir, "models.json"));
 		const physicalOpenAI = createModel("openai-responses", "openai");
+		const gateway = "https://account.test/v1";
 		let capturedOptions: SimpleStreamOptions | undefined;
+		let capturedEndpoint: string | undefined;
 
 		modelRegistry.registerProvider("openai", {
 			api: "openai-responses",
@@ -380,7 +394,8 @@ describe("createAgentSession stream options", () => {
 					maxTokens: physicalOpenAI.maxTokens,
 				},
 			],
-			streamSimple: (_model, _context, providerOptions) => {
+			streamSimple: (requestModel, _context, providerOptions) => {
+				capturedEndpoint = requestModel.baseUrl;
 				capturedOptions = providerOptions;
 				return createDoneStream("openai-responses");
 			},
@@ -394,6 +409,11 @@ describe("createAgentSession stream options", () => {
 
 		const virtualModel = modelRegistry.find("virtual-test", "auto-openai")!;
 		const modelRuntime = getModelRuntime(modelRegistry);
+		modelRuntime.registerProviderAuthFallback("openai", {
+			check: async () => ({ type: "api_key", source: "selected account" }),
+			resolve: async () => ({ auth: { apiKey: "test-api-key", baseUrl: gateway }, source: "selected account" }),
+		});
+		await modelRuntime.refresh({ allowNetwork: false });
 		const sessionManager = SessionManager.inMemory(cwd);
 		const { session } = await createAgentSession({
 			cwd,
@@ -406,14 +426,20 @@ describe("createAgentSession stream options", () => {
 		});
 
 		try {
+			await session.bindExtensions({});
 			const stream = await session.agent.streamFunction(
 				virtualModel,
 				normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] }),
 				{},
 			);
 			const result = await stream.result();
-			expect(result.stopReason).toBe("stop");
+			expect(result.stopReason, result.errorMessage).toBe("stop");
 			expect(isSessionTransportFetch(capturedOptions?.fetch)).toBe(true);
+			expect(capturedEndpoint).toBe(gateway);
+			expect(capturedOptions?.headers).toMatchObject({
+				"x-hook-model": `openai/${physicalOpenAI.id}`,
+				"x-hook-endpoint": gateway,
+			});
 		} finally {
 			session.dispose();
 		}

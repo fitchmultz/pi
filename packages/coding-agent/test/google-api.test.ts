@@ -6,7 +6,13 @@ import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { describe, expect, it } from "vitest";
 import { CONFIG_DIR_NAME } from "../src/config.ts";
+import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
+import { createAgentSession } from "../src/core/sdk.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
+import { SettingsManager } from "../src/core/settings-manager.ts";
+import googleApiExtension from "../src/extensions/google-api/index.ts";
 import { RpcClient } from "../src/modes/rpc/rpc-client.ts";
+import { createTestUiContext } from "./suite/harness.ts";
 
 const cliPath = join(import.meta.dirname, "../src/cli.ts");
 const sourceResolverUrl = new URL("../src/experimental/source-resolver.ts", import.meta.url).href;
@@ -15,6 +21,42 @@ const generate = `/v1beta/models/${modelId}:streamGenerateContent?alt=sse`;
 const interactions = "/v1beta/interactions";
 
 describe("Google API selection", () => {
+	it("reports the runtime agent directory rather than the process or journal directory", async () => {
+		const cwd = mkdtempSync(join(tmpdir(), "pi-google-api-status-"));
+		try {
+			const agentDir = join(cwd, "canary");
+			mkdirSync(agentDir);
+			writeFileSync(join(agentDir, "google-api.json"), '{"api":"interactions"}\n');
+			const settingsManager = SettingsManager.inMemory();
+			const resourceLoader = new DefaultResourceLoader({
+				cwd,
+				agentDir,
+				settingsManager,
+				extensionFactories: [googleApiExtension],
+			});
+			await resourceLoader.reload();
+			const { session } = await createAgentSession({
+				cwd,
+				agentDir,
+				resourceLoader,
+				settingsManager,
+				sessionManager: SessionManager.inMemory(cwd, { agentDir: cwd }),
+			});
+			try {
+				const notes: string[] = [];
+				await session.bindExtensions({
+					uiContext: createTestUiContext({ notify: (message) => notes.push(message) }),
+				});
+				await session.prompt("/google-api status");
+				expect(notes).toContain("Google API for eligible requests: interactions (agent directory).");
+			} finally {
+				session.dispose();
+			}
+		} finally {
+			rmSync(cwd, { recursive: true, force: true });
+		}
+	});
+
 	it("changes native requests in already-running main and delegated processes, without changing their selected models", async () => {
 		const requests: Array<{ url: string | undefined; body: unknown; headers: IncomingHttpHeaders }> = [];
 		const server = createServer(async (req, res) => {

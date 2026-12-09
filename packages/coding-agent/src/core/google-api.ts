@@ -50,7 +50,7 @@ export function setGoogleApi(api: GoogleApi): void {
 }
 
 /** Route eligible Google conversation requests without mutating their saved model. */
-export async function resolveGoogleApiModel(
+export async function resolveRequestModel(
 	model: Model<Api>,
 	agentDir: string,
 	signal?: AbortSignal,
