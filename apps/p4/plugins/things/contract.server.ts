@@ -747,7 +747,7 @@ export const PiWorkspace = thingsPlugin.local("pi-workspace", { version: 1, para
 
 /**
  * The id an object held for `workspace` (`Workspace`, `SelectionList`) is about: itself, or Pi's for `PI_WORKSPACE`
- * (`useWorkspace()`).
+ * (`useWorkspace(PI_WORKSPACE)`).
  */
 export function heldIdOf(workspace: WorkspaceId, self: Pick<AdmitSelf, "get">): Watchable<WorkspaceId> {
 	return workspace === PI_WORKSPACE ? self.get(PiWorkspace, {}).pi : constant(workspace);
@@ -892,7 +892,10 @@ export type AccessHandle = {
 		observer: FollowObserver<unknown>,
 		context: Context,
 	): Promise<FollowAttachment<LineInfo | null> | undefined>;
-	/** Attaches to an archived fold (`ArchivedList`), read from the store, its rows by name; `undefined` once ended. */
+	/**
+	 * Attaches to an archive list (`ArchivedList`), read from the store, the newest archived first; `undefined` once
+	 * ended.
+	 */
 	archived(
 		source: ArchivedSource,
 		observer: FollowObserver<unknown>,

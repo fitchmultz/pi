@@ -81,7 +81,7 @@ function streamInteractions(
 	callerExplicitMaxOutput: number | undefined,
 ): AssistantMessageEventStream {
 	return runStream(model, options?.signal, async (events, output) => {
-		if (model.provider === "google-ai-plan") {
+		if (model.provider === "google-ai-ultra") {
 			const source = await openPlanStream(model, context, output, options);
 			const { reason, steps } = await readInteraction(source, model, events, output, options);
 			output.stopReason = reason;
@@ -525,6 +525,22 @@ export const streamSimple: StreamFunction<"google-interactions", SimpleStreamOpt
 	);
 };
 
+/**
+ * HTTP failure that `retryProviderRequest` may retry, deciding by `status` and `headers`. Final failures are thrown
+ * as plain errors. No `body` field, so `normalizeProviderError` keeps the readable message.
+ */
+class GoogleInteractionsResponseError extends Error {
+	readonly status: number;
+	readonly headers: Headers;
+
+	constructor(status: number, headers: Headers, message: string) {
+		super(message);
+		this.name = "GoogleInteractionsResponseError";
+		this.status = status;
+		this.headers = headers;
+	}
+}
+
 async function openPlanStream(
 	model: InteractionModel,
 	context: TranscriptContext,
@@ -589,8 +605,9 @@ async function openPlanStream(
 						body: await response.text(),
 						modelId: model.id,
 					});
-					if (error.final) throw Object.assign(new Error(error.message), { status });
-					throw Object.assign(new Error(error.message), { status, headers: responseHeaders });
+					throw error.final
+						? new Error(error.message)
+						: new GoogleInteractionsResponseError(status, responseHeaders, error.message);
 				},
 				{
 					maxRetries: options?.maxRetries,
@@ -649,7 +666,7 @@ async function readInteraction(
 	onModelStepStart?: () => void,
 ) {
 	const steps = new InteractionSteps(events, output);
-	const plan = model.provider === "google-ai-plan";
+	const plan = model.provider === "google-ai-ultra";
 	let completed = false;
 	let interaction: Lifecycle | undefined;
 	let usage: Interactions.Usage | undefined;
@@ -763,7 +780,7 @@ export async function cancelDeferred(
 function checkHandle(model: Model<Api>, handle: DeferredHandle): asserts model is InteractionModel {
 	if (
 		!hasApi(model, "google-interactions") ||
-		model.provider === "google-ai-plan" ||
+		model.provider === "google-ai-ultra" ||
 		handle.api !== model.api ||
 		handle.provider !== model.provider ||
 		handle.modelId !== model.id

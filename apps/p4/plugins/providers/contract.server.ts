@@ -5,7 +5,7 @@
 // registry), one model provider's
 // account models (`ModelProviderAccount`), and the one computation of which model providers reach a session's agent or
 // a new session's agents (`SessionModelSet`, `NewSessionModelSet`). Server code of this plugin only (the flows registry is the extension
-// point MCP and Radius sign-ins add flows to later).
+// point other plugins add flows to: the MCP server's).
 
 import {
 	type AuthEvent,
@@ -32,6 +32,7 @@ import {
 	type Static,
 	str,
 	type TableItem,
+	ThingId,
 	union,
 	unknown,
 	WorkspaceId,
@@ -152,15 +153,18 @@ export type CredentialInteraction = {
 export type CredentialMethod = { readonly method: string; readonly label: MessageData };
 
 /**
- * A sign-in flow: its name (a model provider kind's flow is named as the kind), how it signs in, and running it, which
- * answers the credential (JSON, held on the server until a make or a sign-in again adopts it).
+ * A sign-in flow: its name (a kind's flow is named as the kind, `flowOf`), how it signs in, and running it by `method`
+ * (for `thing`, when the flow signs in for one: an MCP server; else `null`), which answers the credential (JSON, held
+ * on the server until a make or a sign-in again adopts it). A person's page starts only a sign-in for no thing; one for
+ * a thing is started by its kind's server code (`CredentialSignIns.start`), behind the thing's own tick, so a flow
+ * checks no person. An attempt makes nothing: whoever adopts it checks the person may (a make's Make, a tick).
  */
 export type CredentialFlow = {
 	readonly flow: FlowName;
 	readonly methods: readonly CredentialMethod[];
 	run(
 		interaction: CredentialInteraction,
-		options: { readonly method: string },
+		options: { readonly method: string; readonly thing: ThingId | null },
 		ctx: Ctx<P4Principal>,
 	): Promise<JsonValue>;
 };
@@ -169,33 +173,42 @@ export type CredentialFlow = {
 export const CredentialFlows = providersPlugin.registry<
 	readonly CredentialFlow[],
 	ReadonlyMap<FlowName, TableItem<CredentialFlow>>
->("credential-flows", { version: 1 });
+>("credential-flows", {
+	// 2: `run` gets the attempt's `thing`.
+	version: 2,
+});
 
-/** A finished sign-in, adopted: its flow and its credential. */
-export const Adopted = obj({ flow: FlowName, credential: unknown() });
+/** A finished sign-in, adopted: its flow, the thing it signed in for (`null`: none), and its credential. */
+export const Adopted = obj({ flow: FlowName, thing: union([ThingId, nul()]), credential: unknown() });
 
 /**
  * Person `person`'s sign-ins (`person`: their id), in memory: the one running (`attempt`) and the credentials of
- * finished ones, each waiting for a while for the make or sign-in again that adopts it. Server code of this plugin
- * only: `CredentialSignIn` forwards a person's page to their own object.
+ * finished ones, each waiting for a while for the make or sign-in again that adopts it. Server code only, with the
+ * caller's own person (`/v1/server`): `CredentialSignIn` forwards a person's page to their own object; a kind starts
+ * and adopts a sign-in for its thing behind the thing's tick.
  */
 export const CredentialSignIns = providersPlugin.local("credential-sign-ins", {
-	version: 1,
+	// 2: a sign-in for a thing (`start`'s `thing`, an attempt's).
+	version: 2,
 	params: { person: PersonId },
 	members: {
 		/** The person's current sign-in: running, finished (its credential waiting), or ended; `null`: none. */
 		attempt: union([Attempt, nul()]),
-		/** Starts a sign-in of `flow` by `method`, ending the unfinished one; answers its id. */
-		start: method(obj({ flow: FlowName, method: str() }), AttemptId),
+		/**
+		 * Starts a sign-in of `flow` by `method` (for `thing`, when the flow signs in for one: its kind's server code, after
+		 * its tick), ending the unfinished one; answers its id.
+		 */
+		start: method(obj({ flow: FlowName, method: str(), thing: opt(ThingId) }), AttemptId),
 		/** Answers the running sign-in's question `prompt`. */
 		answer: method(obj({ prompt: PromptId, value: str({ max: 100_000 }) })),
 		/** Ends sign-in `attempt` (a finished one's credential is dropped). */
 		cancel: method(obj({ attempt: AttemptId })),
 		/**
 		 * Takes finished sign-in `attempt`'s credential, once (for the thing that will keep it): refused for an attempt
-		 * this person has not finished, used or let run out.
+		 * this person has not finished, used or let run out, and (left in place) for one of another flow than `flow` or
+		 * for another thing than `thing` when given (`null`: for none).
 		 */
-		adopt: method(obj({ attempt: AttemptId }), Adopted),
+		adopt: method(obj({ attempt: AttemptId, flow: opt(FlowName), thing: opt(union([ThingId, nul()])) }), Adopted),
 		/** Holds `credential` of `flow` as a finished sign-in of this person, for server code's own make; its id. */
 		hold: method(obj({ flow: FlowName, credential: unknown() }), AttemptId),
 	},

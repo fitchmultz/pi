@@ -2,20 +2,30 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Every `McpClient.close()` call, including one from an `onClose` listener, now settles when the transport has finished closing, and rejects if closing it failed. Before, only the first call waited for the transport.
+
+### Fixed
+
+- Fixed `createMcpResultSchema()` hoisting root `$id` and preserving nested subschema `$id` resource boundaries when relocating `$ref`/`$dynamicRef`, form-urlencoded `client_id` and `client_secret` in `client_secret_basic` per RFC 6749 §2.3.1, and validated `registration_endpoint` through `secureEndpoint()` in `registerClient()`.
+- Fixed `McpClient.connect()` reporting success after the connection closed during initialization. It now rejects with `McpConnectionClosedError`, keeps the client closed, and notifies close listeners only once.
+
+## [1.9.0] - 2026-12-09
+
 ### Added
 
 - Added `isMcpInputSchemaDeclarable(schema)`: whether every property name of a tool's input schema is one LLM tool APIs accept (Anthropic rejects a whole request over `$vectorSearch` or `StartTime<`)
 
 ### Changed
 
-- Every `McpClient.close()` call, including one from an `onClose` listener, now settles when the transport has finished closing, and rejects if closing it failed. Before, only the first call waited for the transport.
 - `createMcpResultSchema()` titles the content block schema `McpContent`, so code mode's `api()` declares it once per answer
 - `mcpServerSummary()` skips heading lines that end in a colon ("Azure MCP server usage rules:")
 
 ### Fixed
 
-- Fixed `createMcpResultSchema()` hoisting root `$id` and preserving nested subschema `$id` resource boundaries when relocating `$ref`/`$dynamicRef`, form-urlencoded `client_id` and `client_secret` in `client_secret_basic` per RFC 6749 §2.3.1, and validated `registration_endpoint` through `secureEndpoint()` in `registerClient()`.
-- Fixed `McpClient.connect()` reporting success after the connection closed during initialization. It now rejects with `McpConnectionClosedError`, keeps the client closed, and notifies close listeners only once.
+- `StdioTransport` terminates the process group of a server that exited on its own, so a wrapper's server or a helper with pipes of its own no longer outlives it
+- `OAuthCallbackServer` answers 400 to a request target that is no URL instead of throwing out of its request handler
 
 ## [1.8.0] - 2026-12-03
 

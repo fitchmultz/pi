@@ -10,18 +10,11 @@
 
 - Host Session, Harness and Conversation commits accept `{ admission: true }` as a third argument to check the assembled batch, including document revisions, before committing. A confirmed refusal throws `StorageCapacityError` without failing the Session; the callback is not replayed. Use only before external effects.
 - In code mode, `show(tools.read(...))` prints continuation notices while `await tools.read(...)` still returns the file text. `tools.tool_search({ query, limit?, namespace? })` finds callable tools without loading them for the model. Scripts now get distinct errors for model-only and inactive tools, including after a restart.
-- Code mode scripts can call `api(...)`: a namespace's signatures (an index of its tools when large), tools by name in any spelling (`github`, `mcp__github__get_me`, `github.get_me`), or a search (`{ query, namespace? }`), as compact TypeScript. Discovery globals are answered by pi-codemode's `discover()`, and the copy of the coding agent's ranker is gone
-- `discoveryCatalog(agent)` from `@earendil-works/pi-durable/codemode`: what `api()` answers from for an agent, so a subagent tool can start a child with the APIs its task needs (`discover(discoveryCatalog(parent), "api", namespaces)`, example 21)
 
 ### Changed
 
 - Reduced historical-read work, skipped redundant SQLite writes and avoided repeated copying of partial lines.
 - Code mode now shows 6000 estimated output tokens by default and saves the omitted middle as well as the full output. Read `details.omittedOutputPath` to recover just the missing text. Code mode journal version 4 adds the `api()` global and removes the saved namespace list. Scripts started under older journal versions cannot resume.
-- `pi.` names are reserved for pi core (the Harness's built-ins and the pi app built on Durable) by convention only: an input entry's kind may start with `pi.`, and a hook is refused only the built-in tasks (`pi.generation`, `pi.tool`, `pi.compaction`) instead of every `pi.` task name
-- `docs["pi.live"].generation.retry` and a compaction status's `retry` carry `from`, when the backoff was scheduled, beside `at`, when it is due, so a client that joins during a backoff can show how much of it has passed ([ERNDL-1581](https://linear.app/earendil/issue/ERNDL-1581)). `pi.live` is version 4: a backoff stored by an earlier version gets `from` set to its `at`
-- The `codemode` section starts with what the tools the model is offered resolve to in scripts when that is not their text (`` `tools.bash()` to `{ output, exitCode, ... }` ``), which their declarations do not say; without it, models guessed the shape and spent a script finding out
-- Code mode scripts that write a tool's name in another case or punctuation (`tools.Bash`) call the one tool it names
-- The `codemode` section lists each namespace in one line and names the other tools scripts can call, leaving out the tools the model is offered; `inlineBudget` defaults to 0, so tool declarations come from `api()` instead of the prompt. The `codemode` tool's description is about a third as long and tells the model to look up APIs with `api()` before first use. Description and section are pi-codemode's, shared with the coding agent
 - Only the prompt sections and tools that changed are sent, in one `pi.system` entry, as the coding agent does (tools through pi-ai's `getToolStateChanges()`): a changed section or tool keeps its place, while new sections, sections back after a removal and new tools come after the others. Before, when the result would differ from the extensions' order (a section new before a shown one, a tool installed live and then a restart), preparation removed every section or tool and sent the whole prompt or tool set again (thousands of tokens kept in context, and a full prompt cache miss on providers without mid-conversation system messages). The same sections and tools in another order now send nothing. Between compactions the model may see them in the order they appeared; a compaction's baseline lists them in the extensions' order again ([ERNDL-1609](https://linear.app/earendil/issue/ERNDL-1609))
 
 ### Fixed
@@ -30,6 +23,25 @@
 - An aborted or timed-out `NodeExecutionEnv.exec()` shell command on macOS no longer lets a waiting shell go on to its later steps after the current step is killed. A step that the shell was starting when the kill landed, which that kill can miss, is now killed as soon as `NodeExecutionEnv` sees the shell exit; the same applies when `cleanup()` kills the command.
 - SQLite refuses oversized input and write admissions without failing the Session. An already queued input or write whose encoded entry cannot fit settles `unanswered` with `input_too_large` (without advancing head or resetting an active `postTools` run), preserving the current answer and allowing valid queued items to continue. Idle `Conversation.submit()` checks admission once per commit. Actual commit and uncertain storage failures remain fatal.
 - Fixed a native `NodeExecutionEnv.watch` that falls back to polling while it starts, because the system is out of watches or file descriptors, scanning twice per poll interval and keeping a poll timer for one interval after `stop()`.
+
+## [1.9.0] - 2026-12-09
+
+### Added
+
+- Code mode scripts can call `api(...)`: a namespace's signatures (an index of its tools when large), tools by name in any spelling (`github`, `mcp__github__get_me`, `github.get_me`), or a search (`{ query, namespace? }`), as compact TypeScript. Discovery globals are answered by pi-codemode's `discover()`, and the copy of the coding agent's ranker is gone
+- `discoveryCatalog(agent)` from `@earendil-works/pi-durable/codemode`: what `api()` answers from for an agent, so a subagent tool can start a child with the APIs its task needs (`discover(discoveryCatalog(parent), "api", namespaces)`, example 21)
+
+### Changed
+
+- `pi.` names are reserved for pi core (the Harness's built-ins and the pi app built on Durable) by convention only: an input entry's kind may start with `pi.`, and a hook is refused only the built-in tasks (`pi.generation`, `pi.tool`, `pi.compaction`) instead of every `pi.` task name
+- `docs["pi.live"].generation.retry` and a compaction status's `retry` carry `from`, when the backoff was scheduled, beside `at`, when it is due, so a client that joins during a backoff can show how much of it has passed ([ERNDL-1581](https://linear.app/earendil/issue/ERNDL-1581)). `pi.live` is version 4: a backoff stored by an earlier version gets `from` set to its `at`
+- The `codemode` section starts with what the tools the model is offered resolve to in scripts when that is not their text (`` `tools.bash()` to `{ output, exitCode, ... }` ``), which their declarations do not say; without it, models guessed the shape and spent a script finding out
+- Code mode scripts that write a tool's name in another case or punctuation (`tools.Bash`) call the one tool it names
+- The `codemode` section lists each namespace in one line and names the other tools scripts can call, leaving out the tools the model is offered; `inlineBudget` defaults to 0, so tool declarations come from `api()` instead of the prompt. The `codemode` tool's description is about a third as long and tells the model to look up APIs with `api()` before first use. Description and section are pi-codemode's, shared with the coding agent
+- Only the prompt sections and tools that changed are sent, in one `pi.system` entry, as the coding agent does (tools through pi-ai's `getToolStateChanges()`): a changed section keeps its place, while new sections, sections back after a removal and new or changed tools come after the others. Before, when the result would differ from the extensions' order (a section new before a shown one, a tool installed live and then a restart), preparation removed every section or tool and sent the whole prompt or tool set again (thousands of tokens kept in context, and a full prompt cache miss on providers without mid-conversation system messages). The same sections and tools in another order now send nothing. Between compactions the model may see them in the order they appeared; a compaction's baseline lists them in the extensions' order again ([ERNDL-1609](https://linear.app/earendil/issue/ERNDL-1609))
+
+### Fixed
+
 - Fixed `searchTools(query, { namespace })` in code mode scripts ranking by the namespace's own description and instructions, which every tool in it shares, so a word of the namespace matched all its tools
 
 ## [1.8.0] - 2026-12-03

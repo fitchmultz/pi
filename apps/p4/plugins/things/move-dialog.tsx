@@ -16,6 +16,7 @@ import {
 	BACKGROUND_CONTEXT,
 	type KindName,
 	type P4Principal,
+	PI_WORKSPACE,
 	type WorkspaceId,
 	withAbortSignal,
 	withTicks,
@@ -37,6 +38,7 @@ import {
 	useHost,
 	useKindIcon,
 	useMessages,
+	useNames,
 	useNarrowViewport,
 	useRegistry,
 	useWatch,
@@ -218,7 +220,9 @@ function Level({
 }) {
 	const { t } = useMessages(page);
 	const icon = useKindIcon();
-	const held = useWorkspace(at, LEVEL);
+	const names = useNames();
+	// No level yet: Pi's.
+	const held = useWorkspace(at ?? PI_WORKSPACE, LEVEL);
 	const ref = held.kind === "ready" ? held.ref : undefined;
 	const info = useWatch(ref?.info);
 	const children = useWatch(ref?.children);
@@ -242,7 +246,7 @@ function Level({
 				disabled={!allows(kinds, moved, here)}
 				end={to === info.workspace ? <CheckIcon /> : undefined}
 				Icon={icon(info.kind)}
-				name={t("moveHere", info.name)}
+				name={t("moveHere", names.place(info.kind, info.name))}
 				onChoose={() => onChoose(info.workspace)}
 			/>
 			{rows.map((row) => (

@@ -40,13 +40,13 @@ const MODELS: { id: string; name: string; thinkingLevelMap: ThinkingLevelMap }[]
 ];
 
 /** The authored Google AI Ultra plan catalog, which has no network source. */
-export function googleAiPlanModels(): Model<"google-interactions">[] {
+export function googleAiUltraModels(): Model<"google-interactions">[] {
 	return MODELS.map(({ id, name, thinkingLevelMap }) => {
 		const model: Model<"google-interactions"> = {
 			id,
 			name,
 			api: "google-interactions",
-			provider: "google-ai-plan",
+			provider: "google-ai-ultra",
 			baseUrl: "https://generativelanguage.googleapis.com/v1beta",
 			reasoning: true,
 			thinkingLevelMap,
@@ -62,4 +62,4 @@ export function googleAiPlanModels(): Model<"google-interactions">[] {
 	});
 }
 
-export default defineProvider({ id: "google-ai-plan", models: googleAiPlanModels });
+export default defineProvider({ id: "google-ai-ultra", models: googleAiUltraModels });

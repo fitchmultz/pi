@@ -21,10 +21,10 @@ Run `/logout` and select a provider to remove its stored credential. This does n
 
 ### Google AI Ultra plan
 
-Run `/login google-ai-plan` and sign in with a Google account that has an eligible Google AI Ultra
+Run `/login google-ai-ultra` and sign in with a Google account that has an eligible Google AI Ultra
 plan. If the browser is on another machine, paste the final redirect URL when Pi prompts you.
 
-Select `google-ai-plan/gemini-4-hydrogen` with `/model`, or choose another model in the plan's
+Select `google-ai-ultra/gemini-4-hydrogen` with `/model`, or choose another model in the plan's
 catalog. These requests use your plan quota. If you want to use a Gemini API key instead, select
 the separate `google` provider.
 

@@ -16,7 +16,7 @@ import { generatePKCE } from "./pkce.ts";
  * An app's own Google `Desktop app` OAuth client, approved by Google for the AI Ultra plan. Google approves each
  * app's client separately and does not allow one app to use another's, so pi-ai ships none.
  */
-export interface GoogleAiPlanClient {
+export interface GoogleAiUltraClient {
 	clientId: string;
 	clientSecret: string;
 }
@@ -29,6 +29,7 @@ const CALLBACK_PATH = "/oauth2callback";
 // Long enough to finish a plan upgrade checkout in the browser.
 const CALLBACK_TIMEOUT_MS = 10 * 60 * 1000;
 const SIGN_IN_AGAIN = "Your Google AI Ultra plan sign-in is no longer valid. Run /login to sign in again.";
+const UNPAID_SERVICES_TERMS_URL = "https://ai.google.dev/gemini-api/terms#unpaid-services";
 
 /**
  * P-256 private key as stored in the credential. The DPoP header gets only the public fields `kty`, `crv`, `x`, `y`;
@@ -43,7 +44,7 @@ interface EcPrivateJwk {
 }
 
 /** The OAuth credential with the fields this flow stores next to `access`, `refresh` and `expires`. */
-type GoogleAiPlanCredential = OAuthCredential & {
+type GoogleAiUltraCredential = OAuthCredential & {
 	dpopKey: EcPrivateJwk;
 	/** Latest `DPoP-Nonce` from a refresh response; saves a `use_dpop_nonce` round trip. */
 	dpopNonce?: string;
@@ -97,7 +98,7 @@ async function createDpopProof(
 }
 
 async function postToken(
-	client: GoogleAiPlanClient,
+	client: GoogleAiUltraClient,
 	params: Record<string, string>,
 	dpop: string,
 	signal: AbortSignal,
@@ -147,7 +148,7 @@ function checkIdToken(idToken: string | undefined, nonce: string, clientId: stri
 	}
 }
 
-async function login(client: GoogleAiPlanClient, interaction: ProviderAuthInteraction): Promise<OAuthCredential> {
+async function login(client: GoogleAiUltraClient, interaction: ProviderAuthInteraction): Promise<OAuthCredential> {
 	const { verifier, challenge } = await generatePKCE();
 	const state = randomToken(32);
 	const nonce = randomToken(32);
@@ -157,7 +158,7 @@ async function login(client: GoogleAiPlanClient, interaction: ProviderAuthIntera
 
 	// Loopback only, on a free port: Desktop app clients accept any port, and 0.0.0.0 is not allowed.
 	const callback = await startOAuthCallbackServer({
-		providerName: "Google",
+		providerName: "Google AI Ultra plan",
 		host: "127.0.0.1",
 		port: 0,
 		path: CALLBACK_PATH,
@@ -180,6 +181,14 @@ async function login(client: GoogleAiPlanClient, interaction: ProviderAuthIntera
 			nonce,
 		});
 		interaction.notify({ type: "auth_url", url: `${AUTHORIZE_URL}?${params.toString()}` });
+		// Google's branding rules ask for this notice at sign-in. It comes after the link because clients may clear
+		// earlier output when they show the link.
+		interaction.notify({
+			type: "info",
+			message:
+				"Requests on the Google AI Ultra plan follow Google's Unpaid Services terms: Google may log and review prompts and responses.",
+			links: [{ label: "Unpaid Services terms", url: UNPAID_SERVICES_TERMS_URL }],
+		});
 
 		const result = await waitForCallbackOrManualInput(interaction, callback, {
 			message:
@@ -205,7 +214,7 @@ async function login(client: GoogleAiPlanClient, interaction: ProviderAuthIntera
 
 /** Exchange the authorization code for tokens, check the result, and build the credential. */
 async function finishSignIn(
-	client: GoogleAiPlanClient,
+	client: GoogleAiUltraClient,
 	code: string,
 	session: { verifier: string; nonce: string; dpopKey: EcPrivateJwk; redirectUri: string },
 	interaction: ProviderAuthInteraction,
@@ -232,7 +241,7 @@ async function finishSignIn(
 		throw new Error("Google did not grant access to the Google AI Ultra plan. Try signing in again.");
 	}
 	checkIdToken(body.id_token, session.nonce, client.clientId);
-	const credential: GoogleAiPlanCredential = {
+	const credential: GoogleAiUltraCredential = {
 		type: "oauth",
 		access: body.access_token,
 		refresh: body.refresh_token,
@@ -243,7 +252,7 @@ async function finishSignIn(
 }
 
 async function refresh(
-	client: GoogleAiPlanClient,
+	client: GoogleAiUltraClient,
 	credential: OAuthCredential,
 	signal: AbortSignal,
 ): Promise<OAuthCredential> {
@@ -286,7 +295,7 @@ function readDpopKey(credential: OAuthCredential): EcPrivateJwk {
 }
 
 async function postRefresh(
-	client: GoogleAiPlanClient,
+	client: GoogleAiUltraClient,
 	refreshToken: string,
 	dpopKey: EcPrivateJwk,
 	claims: { nonce?: string; iat?: number },
@@ -305,11 +314,12 @@ function accessExpiry(body: TokenResponse): number {
 }
 
 /** The Google AI Ultra plan sign-in for the app's own Google client. */
-export function createGoogleAiPlanOAuth(client: GoogleAiPlanClient): OAuthAuth {
+export function createGoogleAiUltraOAuth(client: GoogleAiUltraClient): OAuthAuth {
 	return {
 		name: "Google AI Ultra plan",
 		isSubscription: true,
 		loginLabel: "Sign in with Google (AI Ultra)",
+		signedInLabel: "Google AI Ultra plan connected",
 		login: (interaction) => login(client, interaction),
 		refresh: (credential, signal) => refresh(client, credential, signal),
 		async toAuth(credential) {

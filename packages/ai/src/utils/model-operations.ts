@@ -48,7 +48,7 @@ export function supportsGoogleInteractionsMidConvoSystemMessages(
 	return (
 		compatOverride?.supportsMidConvoSystemMessages ??
 		model.compat?.supportsMidConvoSystemMessages ??
-		(model.provider !== "google-ai-plan" && isGemini4OrLaterModelId(model.id))
+		(model.provider !== "google-ai-ultra" && isGemini4OrLaterModelId(model.id))
 	);
 }
 
@@ -61,7 +61,7 @@ export function supportsGoogleInteractionsMidConvoToolChanges(
 	return (
 		compatOverride?.supportsMidConvoToolChanges ??
 		model.compat?.supportsMidConvoToolChanges ??
-		(model.provider !== "google-ai-plan" && isGemini4OrLaterModelId(model.id))
+		(model.provider !== "google-ai-ultra" && isGemini4OrLaterModelId(model.id))
 	);
 }
 

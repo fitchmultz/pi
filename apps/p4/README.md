@@ -84,17 +84,20 @@ first apply; a release records none, its code changes by an upgrade).
   `prompt` (instructions: a text people write that reaches the agents' prompt; AGENTS.md files: `AGENTS.md` files from
   the server's and the session's machine in the agents' prompt, by three switches, one seeded in Pi);
   `environments` (the machine interface, This device, the machine rule, the keeper of machine connections); `ssh` (the
-  SSH host machine kind: its connections, keys, the owners' ssh aliases); `radius`
+  SSH host machine kind: its connections, keys, the owners' ssh aliases); `mcp` (the MCP server kind: a Model Context
+  Protocol server Pi's server connects to over HTTP or as a program on This device, its status and tools, an HTTP
+  server's OAuth sign-in kept in Secrets, its tools in the agents' code mode); `radius`
   (the Pi's one Radius sign-in on the Radius thing in Pi, `RadiusAccess`; the Radius machines, synced from the owner's
   machines at Radius; the Radius model provider, one kept in Pi while signed in unless switched off); `providers`
   (the model provider interface and its kinds); `login-import` (the owner's model logins found on the server's machine,
   taken over as sign-ins); `secrets` (encrypted values, startup recovery and the fixed file key
   custodian); `backup` (backup targets, uploads, restore);
   `layout` (the pane grid); `preferences` (versioned personal values and contributed editors); `chrome` (the page's
-  frame, the app switcher and the app tiles, `/me` and personal appearance); `home` (the home app: a
+  frame, the app switcher and the app tiles, `/me`, personal appearance and language); `home` (the home app: a
   fresh Pi's home, the app tiles and the first-start cards); `host-bridge` (the page's side of the channel to the desktop
   apps and the Radius shell, the script a page with no sign-in runs to tell its host, `signed-out.ts`, and the fixture
-  every host's tests load, `spec/fixture/`); `coding` (the coding app and its workspace kinds).
+  every host's tests load, `spec/fixture/`); `coding` (the coding app and its workspace kinds);
+  `translations-de` (German catalogs for the built-in plugins).
 - `test/`: tests of the base and of the whole (the topology of hosts in one process, end to end against real
   processes, the command, the release, an apply after an edit of a copy's base), their harness (`topology.ts`,
   `support.ts`, `until.ts`, `copied.ts`, `mutate.ts`: the mutation check's runner) and the tests' plugins (`test/plugins/`); a plugin's own tests sit in its
@@ -104,6 +107,10 @@ first apply; a release records none, its code changes by an upgrade).
   `backup.ts`), their result format and readings (`bench/support/`),
   their plugins (`bench/plugins/`) and `npm run bench:compare`, the A/B of a base ref against this checkout
   (`bench/compare/`); their tests in `bench/test/` (`npm run test:bench`).
+
+German is offered automatically in the language preference by the built-in `translations-de` plugin. Its web facet
+contributes catalogs for other plugins to `Translations`, leaving their English catalogs untouched.
+`npm run check:translations` lists untranslated German keys in the built-in catalogs.
 
 From this directory, with Node 26.3.1 or newer: `npm run check`, `npm test`, `npm run bench:compare`
 (`docs/testing.md`); `node --conditions=source --disable-warning=ExperimentalWarning src/bin.ts

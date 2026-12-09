@@ -69,7 +69,7 @@ pi
 
 For a built-in AI provider, run `/login` inside Pi to connect a subscription or API key. Then give Pi a task.
 
-With an eligible Google AI Ultra plan, run `/login google-ai-plan` in Fitch Pi to use your plan quota.
+With an eligible Google AI Ultra plan, run `/login google-ai-ultra` in Fitch Pi to use your plan quota.
 See [Google AI Ultra plan sign-in](packages/coding-agent/docs/providers.md#google-ai-ultra-plan).
 
 See the [documentation](https://pi.dev/docs/latest) for full setup and usage instructions, or [visit pi.dev](https://pi.dev) for demos.
@@ -221,6 +221,10 @@ I regularly publish my own `pi-mono` work sessions here:
 ## License
 
 MIT
+
+### Forks and the Google AI Ultra plan sign-in
+
+pi's Google AI Ultra plan sign-in uses a Google OAuth client that Google approved for pi only (`PI_GOOGLE_AI_ULTRA_CLIENT` in [`packages/coding-agent/src/core/client-identity.ts`](packages/coding-agent/src/core/client-identity.ts)). Forks and other apps built on pi's packages must register their own Google OAuth client and replace pi's. `@earendil-works/pi-ai` ships no client; see "OAuth Providers" in [`packages/ai/README.md`](packages/ai/README.md#oauth-providers).
 
 <p align="center">
   <a href="https://pi.dev">pi.dev</a> domain graciously donated by

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyImageResizeDefaults } from "../catalog/build.ts";
-import { googleAiPlanModels } from "../catalog/providers/google-ai-plan.ts";
+import { googleAiUltraModels } from "../catalog/providers/google-ai-ultra.ts";
 import { normalizeCloudflareModel, withCloudflareGatewayDecisionsModels } from "../src/api/cloudflare.ts";
 import { normalizeGoogleModel } from "../src/api/google-catalog.ts";
 import { withGoogleDecisionsModels } from "../src/api/google-decisions-catalog.ts";
@@ -81,10 +81,10 @@ export function hydrateModelCatalog(
 	const structure: ModelDataStructure = {};
 	const openaiEntries = Array.isArray(catalog.openai) ? catalog.openai.filter(isCatalogEntry) : [];
 	for (const provider of readModelDataProviderIds(packageRoot)) {
-		// The pinned offline snapshot predates plan support. A supplied entry still takes precedence.
+		// Older offline catalogs predate Ultra support. A supplied entry still takes precedence.
 		const models =
-			provider === "google-ai-plan" && catalog[provider] === undefined
-				? googleAiPlanModels().map((model) => {
+			provider === "google-ai-ultra" && catalog[provider] === undefined
+				? googleAiUltraModels().map((model) => {
 						applyImageResizeDefaults(model);
 						return { ...model, type: "chat" };
 					})

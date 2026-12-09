@@ -4,13 +4,13 @@ import { stream, streamSimple } from "../src/api/google-interactions.ts";
 import { getPromptCacheTtlMs } from "../src/cache-warming.ts";
 import { builtinProviders } from "../src/providers/all.ts";
 import { googleProvider } from "../src/providers/google.ts";
-import { GOOGLE_AI_PLAN_MODELS } from "../src/providers/google-ai-plan.models.ts";
-import { googleAiPlanProvider } from "../src/providers/google-ai-plan.ts";
+import { GOOGLE_AI_ULTRA_MODELS } from "../src/providers/google-ai-ultra.models.ts";
+import { googleAiUltraProvider } from "../src/providers/google-ai-ultra.ts";
 import type { Context, FetchFunction, Model } from "../src/types.ts";
 import { isRetryableAssistantError } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
-const model = GOOGLE_AI_PLAN_MODELS["gemini-4-hydrogen"];
+const model = GOOGLE_AI_ULTRA_MODELS["gemini-4-hydrogen"];
 const context = normalizeContext({ messages: [{ role: "user", content: "Hi", timestamp: 0 }] });
 const headers = { Authorization: "Bearer token" };
 const encoder = new TextEncoder();
@@ -368,12 +368,12 @@ describe("Google AI Ultra plan requests", () => {
 				return sseResponse([completed]);
 			},
 		}).result();
-		expect(result.errorMessage).toContain("No Bearer credentials for provider: google-ai-plan");
+		expect(result.errorMessage).toContain("No Bearer credentials for provider: google-ai-ultra");
 		expect(sent).toBe(false);
 	});
 
 	it("requires an app OAuth client and exposes no deferred operations or cache-warming TTL", () => {
-		const provider = googleAiPlanProvider({ clientId: "app-client", clientSecret: "app-secret" });
+		const provider = googleAiUltraProvider({ clientId: "app-client", clientSecret: "app-secret" });
 		expect(builtinProviders().map(({ id }) => id)).not.toContain(provider.id);
 		expect(provider.fetchDeferred).toBeUndefined();
 		expect(provider.cancelDeferred).toBeUndefined();
@@ -447,7 +447,7 @@ describe("Google AI Ultra plan request timeout", () => {
 });
 
 describe("Google AI Ultra plan replay", () => {
-	const planNeon = GOOGLE_AI_PLAN_MODELS["gemini-4-neon"];
+	const planNeon = GOOGLE_AI_ULTRA_MODELS["gemini-4-neon"];
 	const googleNeon = googleProvider()
 		.getModels()
 		.find((model) => model.id === planNeon.id) as Model<"google-interactions">;

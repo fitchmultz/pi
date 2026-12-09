@@ -413,7 +413,7 @@ const APPS: readonly Mutation[] = [
 		tests: [`${T}/test/page-view.test.ts`],
 	},
 	{
-		rule: "ERNDL-1504 opening a thing from What is here is one history step (in a browser)",
+		rule: "ERNDL-1504 opening a thing from a place's Settings is one history step (in a browser)",
 		file: `${T}/view-host.ts`,
 		find: "if (at !== -1) {\n\t\t\tnavigate(addressOf(",
 		// Astra, ERNDL-1504 round 1: an extra entry before the step passed the bare-entry and one-Back checks.
@@ -978,7 +978,7 @@ const RESHAPED: Mutation[] = [
 		tests: [WORKSPACE_OBJECT],
 	},
 	{
-		rule: "target §14: the archived fold admits a caller inert in its workspace",
+		rule: "target §14: the archive list admits a caller inert in its workspace",
 		file: `${T}/list-objects.ts`,
 		find: "answers[workspace] !== undefined || inert ? PRESENT : DENIED,",
 		replace: "answers[workspace] !== undefined ? PRESENT : DENIED,",
@@ -2128,7 +2128,7 @@ const SHARE: readonly Mutation[] = [
 		find: "return <>{row.from === null ? role : `",
 		replace: "return <>{true ? role : `",
 		tests: [`${T}/test/share-menu.test.ts`],
-		fails: "Editor · from Pi",
+		fails: "Editor · from Global",
 	},
 	{
 		rule: "ERNDL-1503 step 3: the invite sheet keeps the agents' machines from the first answer",
@@ -2543,6 +2543,14 @@ const RENAME: readonly Mutation[] = [
 /** The agents' `remove`: never their own session's path, the Move tick, only a reachable thing living there. */
 /** Owners see and remove every person (ERNDL-1607): All people, its acts, Revoke's removal of a link's people. */
 const PEOPLE: readonly Mutation[] = [
+	{
+		rule: "a revoke's cleanup counts only a live place's role, as the links' preview does",
+		file: `${T}/cleanup.ts`,
+		find: "and(inArray(r.partyKey, parties), eq(r.archivedAt, NOT_ARCHIVED))",
+		replace: "inArray(r.partyKey, parties)",
+		tests: [`${T}/test/pi-lists.test.ts`],
+		fails: "the revoke does what it said",
+	},
 	{
 		rule: "ERNDL-1607 All people leaves out a role on a place no longer live",
 		file: `${T}/all-people.ts`,
@@ -4000,10 +4008,10 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${T}/test/workspace-object.test.ts`],
 	},
 	{
-		rule: "a restore asks its parent's archived folds after its commit (round 8)",
+		rule: "a restore asks the archive lists at and above its parent after its commit",
 		file: `${T}/archive.ts`,
-		find: "\t\t// below them is open.\n\t\tchanges.archivedUnder.add(args.parent);\n",
-		replace: "\t\t// below them is open.\n",
+		find: "\t\t// no list at them is open.\n\t\tchanges.archivedUnder.add(args.parent);\n",
+		replace: "\t\t// no list at them is open.\n",
 		tests: [`${T}/test/archived-lists.test.ts`],
 	},
 	{
@@ -4036,14 +4044,14 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${T}/test/archive.test.ts`],
 	},
 	{
-		rule: "an open archived fold reads once while a read asked waits for its turn",
+		rule: "an open archive list reads once while a read asked waits for its turn",
 		file: `${T}/world.ts`,
 		find: "\t\tif (list.queued) return;\n",
 		replace: "",
 		tests: [`${T}/test/archived-lists.test.ts`],
 	},
 	{
-		rule: "a read of an archived fold that got its turn takes what is asked from then on",
+		rule: "a read of an archive list that got its turn takes what is asked from then on",
 		file: `${T}/world.ts`,
 		find: "\t\tlist.queued = false;\n\t}\n",
 		replace: "\t}\n",
@@ -4086,14 +4094,7 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${T}/test/world-views.test.ts`],
 	},
 	{
-		rule: "an archive asks its parent's archived folds after its commit (round 8)",
-		file: `${T}/archive.ts`,
-		find: '\t\tif (found.kind !== "archive") return ARCHIVED;\n\t\tchanges.archivedUnder.add(args.parent);\n',
-		replace: '\t\tif (found.kind !== "archive") return ARCHIVED;\n',
-		tests: [`${T}/test/archived-lists.test.ts`],
-	},
-	{
-		rule: "the removal of an archived workspace asks its parent's archived folds (round 8)",
+		rule: "the removal of an archived workspace asks the archive lists at and above its parent",
 		file: `${T}/tree.ts`,
 		find: "\t\tif (line.archivedAt !== NOT_ARCHIVED) changes.archivedUnder.add(line.parent);\n",
 		replace: "",
@@ -4101,10 +4102,89 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 
 	{
-		rule: "a commit asks an archived children fold only for presence at or above it (round 8)",
+		rule: "target §14: a commit asks an archive list for its reader's role rows only at, above or below it",
 		file: `${T}/list-watches.ts`,
-		find: "if (reaches(changes.presence, above(workspace))) for (const watch of watches) asked.add(watch);",
-		replace: "for (const watch of watches) asked.add(watch);",
+		find: "for (const watch of filed) if (path === undefined || related(watch.workspace, path)) asked.add(watch);",
+		replace: "for (const watch of filed) asked.add(watch);",
+		tests: [`${T}/test/archived-lists.test.ts`],
+	},
+	{
+		rule: "target §14: an archive list is asked for a line moved or gone at, above or below it",
+		file: `${T}/list-watches.ts`,
+		find: "if (related(workspace, was) || (is !== undefined && related(workspace, is)))",
+		replace: "if (false)",
+		tests: [`${T}/test/archived-lists.test.ts`],
+	},
+	{
+		rule: "target §14: a restore or the removal of an archived workspace asks the archive lists above its parent too",
+		file: `${T}/list-watches.ts`,
+		find: "for (const workspace of above(changed))",
+		replace: "for (const workspace of [changed])",
+		tests: [`${T}/test/archived-lists.test.ts`],
+	},
+	{
+		rule: "target §14: an archive list's read seeks past an archived workspace's subtree",
+		file: `${T}/archived-lists.ts`,
+		find: "from = past(path.slice(0, dead + 1));",
+		replace: "from = line.pathText;",
+		tests: [`${T}/test/archived-lists.test.ts`],
+	},
+	{
+		rule: "target §14: an archive list's seek is one range, from where the last ended to the subtree's end",
+		file: `${T}/archived-lists.ts`,
+		find: "and(eq(w.archived, true), gte(w.pathText, from), lt(w.pathText, end))",
+		replace: "and(eq(w.archived, true), gte(w.pathText, under), lt(w.pathText, end), gte(w.pathText, from))",
+		tests: [`${T}/test/archived-lists.test.ts`],
+		fails: "empty second seek cost",
+	},
+	{
+		rule: "target §14: an archive list reads the reader's role rows at its rows whole, in one statement",
+		file: `${T}/archived-lists.ts`,
+		find: "tx.page(t.roles, held, ids.length * parties.length)",
+		replace: "tx.page(t.roles, held, ids.length)",
+		tests: [`${T}/test/archived-lists.test.ts`],
+	},
+	{
+		rule: "target §14: an archive list judges a row Private as its restore would make it",
+		file: `${T}/archived-lists.ts`,
+		find: "private: line.private || closed.has(line.workspace)",
+		replace: "private: line.private",
+		tests: [`${T}/test/archived-lists.test.ts`],
+		fails: "no row to someone denied at the restored session",
+	},
+	{
+		rule: "target §8: an unset leaves a role row an archive holds out",
+		file: `${T}/role-rows.ts`,
+		find: "if ((await tx.get(this.#t.roles, key))?.archivedAt === NOT_ARCHIVED) tx.delete(this.#t.roles, key);",
+		replace: "tx.delete(this.#t.roles, key);",
+		tests: [`${T}/test/archived-lists.test.ts`],
+	},
+	{
+		rule: "target §14: an archive list isn't asked for a rename or the facts where its rows' agents' rows sit",
+		file: `${T}/list-watches.ts`,
+		find: "\t\t\tif (before !== undefined && after !== undefined && !moved(before, after)) continue;\n",
+		replace: "",
+		tests: [`${T}/test/archived-lists.test.ts`],
+	},
+	{
+		rule: "target §14: an archive list is asked for a change where its rows' agents' rows sit",
+		file: `${T}/list-watches.ts`,
+		find: "\t\t\tfor (const watch of this.#archivedByDepend.get((after ?? before)!.workspace) ?? []) asked.add(watch);\n",
+		replace: "",
+		tests: [`${T}/test/archived-lists.test.ts`],
+	},
+	{
+		rule: "target §14: an archive list shows a row to a reader inert at its parent",
+		file: `${T}/archived-lists.ts`,
+		find: "onPath(parent) || reads.rules.presentAt(parent, who)",
+		replace: "reads.rules.presentAt(parent, who)",
+		tests: [`${T}/test/archived-lists.test.ts`],
+	},
+	{
+		rule: "target §14: an archive list shows a row only to a reader present or inert at its parent",
+		file: `${T}/archived-lists.ts`,
+		find: "onPath(parent) || reads.rules.presentAt(parent, who)",
+		replace: "true",
 		tests: [`${T}/test/archived-lists.test.ts`],
 	},
 	{
@@ -4218,29 +4298,29 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "target §14: the paths to presence are refiled by their person's groups",
 		file: `${T}/list-watches.ts`,
-		find: "watch.parties = partiesOf(person);",
+		find: "\twatch.parties = parties;\n",
 		replace: "",
 		tests: [WORKSPACE_OBJECT],
 	},
 	{
-		rule: "target §14: an archived children list is asked for its person's groups",
+		rule: "target §14: an archive list is asked for its person's groups",
 		file: `${T}/list-watches.ts`,
-		find: "for (const watch of this.#childrenOf.get(person) ?? []) asked.add(watch);",
-		replace: "",
+		find: "\t\t\t\trefile(this.#archivedByParty, watch, partiesOf(person));\n\t\t\t\tasked.add(watch);\n",
+		replace: "\t\t\t\trefile(this.#archivedByParty, watch, partiesOf(person));\n",
 		tests: [`${T}/test/archived-lists.test.ts`],
 	},
 	{
 		rule: "target §8: the paths to presence are asked for a line moved, gone or made private",
 		file: `${T}/list-watches.ts`,
-		find: "\t\t\tfor (const watch of this.#paths) asked.add(watch);\n",
+		find: "\t\tif (lines.length > 0) for (const watch of this.#paths) asked.add(watch);\n",
 		replace: "",
 		tests: [WORKSPACE_OBJECT],
 	},
 
 	{
-		rule: "target §14: an archived children list is asked for what decides access at or above it",
+		rule: "target §14: an archive list is asked for its reader's role rows at, above or below it",
 		file: `${T}/list-watches.ts`,
-		find: "if (reaches(changes.presence, above(workspace))) for (const watch of watches) asked.add(watch);",
+		find: "\t\t\tfor (const watch of filed) if (path === undefined || related(watch.workspace, path)) asked.add(watch);\n",
 		replace: "",
 		tests: [`${T}/test/archived-lists.test.ts`],
 	},
