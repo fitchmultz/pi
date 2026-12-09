@@ -523,4 +523,37 @@ describe("sshArguments", () => {
 			sshArguments({ host: "box", knownHostsFile: "/k", hostKeyAlias: "a", identityAgent: '/a"b' }),
 		).toThrow();
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"escalates to SIGKILL when a configured ssh wrapper ignores SIGTERM",
+		async () => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-env-ssh-sigkill-"));
+			try {
+				const wrapper = join(dir, "stubborn-ssh.sh");
+				const readyFile = join(dir, "ready");
+				writeFileSync(wrapper, `#!/bin/sh\ntrap '' TERM\necho ready > "${readyFile}"\nexec sleep 60\n`, {
+					mode: 0o755,
+				});
+				const controller = new AbortController();
+				const probe = detectPlatform(
+					{
+						host: "box",
+						knownHostsFile: join(dir, "known_hosts"),
+						hostKeyAlias: "pi-env-box",
+						ssh: wrapper,
+					},
+					controller.signal,
+				);
+				while (!existsSync(readyFile)) {
+					await new Promise((resolve) => setTimeout(resolve, 20));
+				}
+				const abortedAt = Date.now();
+				controller.abort();
+				await expect(probe).rejects.toThrow("ssh box was stopped");
+				expect(Date.now() - abortedAt).toBeLessThan(10_000);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
 });

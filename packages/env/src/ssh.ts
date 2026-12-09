@@ -159,6 +159,8 @@ export function sshArguments(
 /** How long a detection, check or upload over `ssh` may take before it is abandoned. */
 const SSH_TIMEOUT_MS = 60_000;
 const UPLOAD_TIMEOUT_MS = 300_000;
+/** How long a stopped `ssh` gets to exit on `SIGTERM` before `SIGKILL` ends it. */
+const SSH_KILL_GRACE_MS = 2_000;
 
 /**
  * Run one remote command over `ssh`, optionally feeding stdin; resolves with stdout, rejects on failure. Its timeout
@@ -177,9 +179,15 @@ function runSsh(
 		const timeoutMs = options.timeoutMs ?? SSH_TIMEOUT_MS;
 		// Why ssh was stopped, told once it exited.
 		let failure: ((diagnostics: string) => Error) | undefined;
+		let killTimer: ReturnType<typeof setTimeout> | undefined;
 		const stop = (why: (diagnostics: string) => Error) => {
-			failure ??= why;
+			if (failure !== undefined) return;
+			failure = why;
 			child.kill();
+			killTimer = setTimeout(() => {
+				child.kill("SIGKILL");
+			}, SSH_KILL_GRACE_MS);
+			killTimer.unref();
 		};
 		const timer = setTimeout(
 			() =>
@@ -204,11 +212,13 @@ function runSsh(
 			// A program that never started tells no `close`; a started one's `close` comes after.
 			if (child.pid !== undefined) return;
 			clearTimeout(timer);
+			clearTimeout(killTimer);
 			signal?.removeEventListener("abort", onAbort);
 			reject(new SshError(error.message, null, ""));
 		});
 		child.on("close", (code) => {
 			clearTimeout(timer);
+			clearTimeout(killTimer);
 			signal?.removeEventListener("abort", onAbort);
 			const output = Buffer.concat(stdout).toString("utf8");
 			const diagnostics = Buffer.concat(stderr).toString("utf8");
