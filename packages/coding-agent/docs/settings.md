@@ -240,7 +240,7 @@ Resource paths in user settings resolve from the agent directory. Paths in proje
 
 Resource arrays support glob exclusions with `!pattern`, exact inclusion with `+path`, and exact exclusion with `-path`. Pi loads resources listed in both user-level and project settings.
 
-The built-in extensions are named `builtin:change-working-dir`, `builtin:background-command`, `builtin:mcp`, `builtin:llama.cpp`, `builtin:codemode`, and `builtin:tool-search` in `extensions`. They load by default; `-builtin:mcp` disables one. A `+builtin:<name>` or `-builtin:<name>` entry in project settings overrides the user setting. `pi config` lists them under Built-in. `--no-extensions` disables them too, and `-e builtin:<name>` loads one explicitly. When `builtin:change-working-dir` is enabled, Pi automatically skips external `pi-change-working-dir` / `@fitchmultz/pi-change-working-dir` packages so neither `change_dir` nor `/cwd` collides during rollout.
+The built-in extensions are named `builtin:change-working-dir`, `builtin:background-command`, `builtin:mcp`, `builtin:llama.cpp`, `builtin:codemode`, `builtin:tool-search`, and `builtin:google-api` in `extensions`. They load by default; `-builtin:mcp` disables one. A `+builtin:<name>` or `-builtin:<name>` entry in project settings overrides the user setting. `pi config` lists them under Built-in. `--no-extensions` disables them too, and `-e builtin:<name>` loads one explicitly. When `builtin:change-working-dir` is enabled, Pi automatically skips external `pi-change-working-dir` / `@fitchmultz/pi-change-working-dir` packages so neither `change_dir` nor `/cwd` collides during rollout.
 
 ### Skill exposure
 

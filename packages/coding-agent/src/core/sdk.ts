@@ -13,6 +13,7 @@ import { getClientIdentity } from "./client-identity.ts";
 import { DEFAULT_THINKING_LEVEL } from "./defaults.ts";
 import type { ExtensionRunner, LoadExtensionsResult, SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
 import { applyProviderRegistrations } from "./extensions/provider-registrations.ts";
+import { resolveGoogleApiModel } from "./google-api.ts";
 import { getSessionHttpFetch } from "./http-dispatcher.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import { convertToLlm } from "./messages.ts";
@@ -597,7 +598,7 @@ export async function createAgentSessionWithDiagnostics(
 			identity: getClientIdentity(),
 			transformHeaders: async (headers) =>
 				headerRunner?.hasHandlers("before_provider_headers")
-					? headerRunner.emitBeforeProviderHeaders(headers)
+					? headerRunner.emitBeforeProviderHeaders(headers, model)
 					: headers,
 		};
 	};
@@ -616,19 +617,15 @@ export async function createAgentSessionWithDiagnostics(
 			);
 		};
 	};
-	const transformProviderPayload = async (payload: unknown) => {
+	const transformProviderPayload: NonNullable<ModelsSimpleStreamOptions["onPayload"]> = async (payload, model) => {
 		const runner = extensionRunnerRef.current;
 		if (!runner?.hasHandlers("before_provider_request")) return payload;
-		return runner.emitBeforeProviderRequest(payload);
+		return runner.emitBeforeProviderRequest(payload, model);
 	};
-	const handleProviderResponse: NonNullable<ModelsSimpleStreamOptions["onResponse"]> = async (response) => {
+	const handleProviderResponse: NonNullable<ModelsSimpleStreamOptions["onResponse"]> = async (response, model) => {
 		const runner = extensionRunnerRef.current;
 		if (!runner?.hasHandlers("after_provider_response")) return;
-		await runner.emit({
-			type: "after_provider_response",
-			status: response.status,
-			headers: response.headers,
-		});
+		await runner.emit({ type: "after_provider_response", status: response.status, headers: response.headers }, model);
 	};
 	const handleProviderStreamEvent: NonNullable<ModelsSimpleStreamOptions["onProviderStreamEvent"]> = async (
 		data,
@@ -640,13 +637,10 @@ export async function createAgentSessionWithDiagnostics(
 		}
 		const runner = extensionRunnerRef.current;
 		if (!runner?.hasHandlers("provider_stream_event")) return;
-		await runner.emit({
-			data,
-			type: "provider_stream_event",
-			provider: model.provider,
-			api: model.api,
-			model: model.id,
-		});
+		await runner.emit(
+			{ data, type: "provider_stream_event", provider: model.provider, api: model.api, model: model.id },
+			model,
+		);
 	};
 
 	// A fork sends the id of the session its conversation was copied from (see SessionHeader).
@@ -661,7 +655,8 @@ export async function createAgentSessionWithDiagnostics(
 		},
 		convertToLlm: convertToLlmWithBlockImages,
 		streamFn: async (model, context, options) => {
-			const requestOptions = buildRequestOptions(model, options);
+			const requestModel = await resolveGoogleApiModel(model, agentDir, options?.signal);
+			const requestOptions = buildRequestOptions(requestModel, options);
 			// Compaction and summaries use their own routing ids; only session requests
 			// replace the cache entry, so warming restarts from them. Keep warming while
 			// the current transcript still extends the request's prefix. Agent state may
@@ -671,15 +666,20 @@ export async function createAgentSessionWithDiagnostics(
 			if (options?.sessionId === cacheSessionId && !options.providerSummary) {
 				const isCurrent = cacheContextIsCurrent(model);
 				cacheWarmer.cancel();
-				return modelRuntime.streamSimple(model, context, requestOptions, (preparedModel, preparedOptions) => {
-					if (requestOptions.signal?.aborted) return;
-					cacheWarmer.start({ model, context, options: requestOptions }, isCurrent, {
-						model: preparedModel,
-						options: preparedOptions,
-					});
-				});
+				return modelRuntime.streamSimple(
+					requestModel,
+					context,
+					requestOptions,
+					(preparedModel, preparedOptions) => {
+						if (requestOptions.signal?.aborted) return;
+						cacheWarmer.start({ model: requestModel, context, options: requestOptions }, isCurrent, {
+							model: preparedModel,
+							options: preparedOptions,
+						});
+					},
+				);
 			}
-			return modelRuntime.streamSimple(model, context, requestOptions);
+			return modelRuntime.streamSimple(requestModel, context, requestOptions);
 		},
 		onPayload: transformProviderPayload,
 		onResponse: handleProviderResponse,
