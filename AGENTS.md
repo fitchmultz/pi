@@ -17,15 +17,10 @@ Unsolicited reports to `earendil-works/pi` are paused to protect maintainer time
 
 ## Conversational Style
 
-- Keep answers short and concise
-- No emojis in commits, issues, PR comments, or code
-- No fluff or cheerful filler text (e.g., "Thanks @user" not "Thanks so much @user!")
-- Technical prose only, be direct
-- Use concise, clear, simple language. Define unavoidable jargon before using it.
-- Explain non-trivial designs and problems as: problem, concrete example or short trace, then solution. State why the solution is necessary and distinguish it from optional complexity.
-- Prefer concrete behavior and small illustrations over abstract summaries, dense terminology, or unexplained lists of changes.
-- When the user asks a question, answer it first before making edits or running implementation commands.
-- When responding to user feedback or an analysis, explicitly say whether you agree or disagree before saying what you changed.
+- Default to terse, direct replies (1–3 short sentences, or 3–6 bullets under ~100 words in plain `Now -> After` terms); put tables, traces, schemas, and logs in repo files, PR bodies, or notes rather than chat.
+- No emojis, fluff, restated asks, agreement preambles, or cheerful filler text in chat, commits, issues, PR comments, or code ("Thanks @user" not "Thanks so much @user!").
+- Use clear, plain language; define unavoidable jargon and omit internal plumbing unless needed to act.
+- When the user asks a read-only question, answer it directly without making unrequested edits.
 
 ## Execution and Authorization
 
@@ -132,4 +127,4 @@ User instructions and standing authorization govern authorized work without reco
 
 ### Standing Fork Delivery Authorization
 
-Owner-authorized work in `fitchmultz/pi` covers model-data refreshes, builds, checks, PRs, review fixes/rebuttals, merge, fast-forwarding canonical `main`, rolling out via [FORK.md](FORK.md#install-and-activate) (never rebuilding/restarting runtime for guidance-only edits, and letting `restartWhenStale: true` cut over idle sessions without disturbing busy ones), and removing clean task worktrees. Public npm publishing, paid provider probes, credential mutations, destructive user-data actions, and scope expansions require explicit authorization.
+Owner-authorized work in `fitchmultz/pi` covers model-data refreshes, builds, checks, PRs, review fixes/rebuttals, merge, fast-forwarding canonical `main`, rolling out via [FORK.md](FORK.md#install-and-activate) (never rebuilding/restarting runtime for guidance-only edits, and letting `restartWhenStale: true` cut over idle sessions without disturbing busy ones), and removing clean task worktrees. Bounded paid provider test/verification calls are pre-authorized; public npm publishing, credential mutations, destructive user-data actions, and scope expansions require explicit authorization.
