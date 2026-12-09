@@ -37,9 +37,14 @@ function parseLsRemoteCommit(output: string, ref: string): string {
 
 /** Bootstrap a pinned fork checkout; the fork installer owns validation and atomic selection. */
 export async function runForkUpdate(options: ForkUpdateOptions = {}): Promise<void> {
-	const termux = process.platform === "android";
-	if (!["darwin", "linux", "android"].includes(process.platform) || !["arm64", "x64"].includes(process.arch)) {
-		throw new Error("pi update --fork supports macOS, Linux and Termux on arm64/x64 only; Windows is not supported.");
+	const { platform, arch } = process;
+	const termux = platform === "android";
+	const supported =
+		platform === "darwin"
+			? arch === "arm64"
+			: (platform === "linux" || termux) && (arch === "arm64" || arch === "x64");
+	if (!supported) {
+		throw new Error("pi update --fork supports Apple Silicon macOS and Linux/Termux on arm64 or x64 only.");
 	}
 	if (isBunRuntime || !satisfies(process.versions.node, "^22.23.5 || ^24.22.3 || >=26.13.1")) {
 		throw new Error(

@@ -1,10 +1,9 @@
 /**
  * The ranker behind tool discovery: Okapi BM25 over a tool's name, its description and parameters, and its
- * namespace's text, with Unicode word segmentation. Internal to pi-codemode; hosts search through `searchCatalog()`.
+ * namespace's text, with Unicode word segmentation. Hosts can use `searchCatalog()` or share its text helpers.
  */
 
 import { resolveSchemaRef } from "./declarations.ts";
-import type { CodemodeTool } from "./types.ts";
 
 /** A tool as the ranker sees it: its name, its text, and the text of its namespace. */
 export type SearchDocument = {
@@ -188,7 +187,7 @@ function isExactNameQuery(query: string, name: string): boolean {
  * Search text of a tool: its description and its parameters' names and descriptions, following local `$ref`s. The
  * ranker reads the name from the document's `name`.
  */
-export function toolSearchText(tool: Pick<CodemodeTool, "description" | "inputSchema">): string {
+export function toolSearchText(tool: { readonly description?: string; readonly inputSchema?: unknown }): string {
 	const parts = [tool.description ?? ""];
 	schemaText(tool.inputSchema, tool.inputSchema, parts, new Set([tool.inputSchema]));
 	return parts.filter((part) => part.trim() !== "").join(" ");

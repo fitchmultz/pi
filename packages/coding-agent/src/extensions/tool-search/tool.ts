@@ -1,6 +1,6 @@
 /**
- * Tool discovery: the optional `tool_search` tool, ranking with pi-codemode's BM25 ranker, as
- * `searchTools()` in codemode scripts does.
+ * Tool discovery: the optional `tool_search` tool, using its own BM25 ranking rules and
+ * pi-codemode's shared tokenization and schema search text.
  *
  * `tool_search` searches tools with `codemode` or `deferred` exposure and script-only tools
  * reachable through active `codemode`. Normally it loads good matches into the active tool set for
@@ -16,7 +16,8 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { getMidConvoToolSupport } from "@earendil-works/pi-ai";
 import type { CodemodeJsonSchema } from "@earendil-works/pi-codemode";
-import { renderToolSample, resolveSchemaRef, toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
+import { renderToolSample, toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
+import { tokenize, toolSearchText } from "@earendil-works/pi-codemode/discovery";
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { type Static, Type } from "typebox";
 import type {
@@ -57,105 +58,6 @@ export interface ToolSearchMatch {
 	strong: boolean;
 }
 
-/** Ranks tools for a query. BM25 today; a hybrid ranker with embeddings can replace it. */
-export interface ToolRanker {
-	/**
-	 * `otherNames` are tools that the query may name but that are not ranked, such as the tools that
-	 * `tool_search` does not load. A query that only names tools has no good match that it does not
-	 * name, whether the tools it names are ranked or not.
-	 */
-	rank(
-		query: string,
-		documents: readonly ToolSearchDocument[],
-		limit: number,
-		otherNames?: readonly string[],
-	): ToolSearchMatch[];
-}
-
-const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
-
-const STOP_WORDS: ReadonlySet<string> = new Set([
-	"a",
-	"an",
-	"and",
-	"are",
-	"as",
-	"at",
-	"be",
-	"by",
-	"for",
-	"from",
-	"in",
-	"is",
-	"it",
-	"of",
-	"on",
-	"or",
-	"that",
-	"the",
-	"this",
-	"to",
-	"with",
-]);
-
-/** Naive singular form, so `issues` matches `issue` and `searches` matches `search`. */
-function stem(term: string): string {
-	if (term.length > 4 && term.endsWith("ies")) return `${term.slice(0, -3)}y`;
-	if (term.length > 4 && /(ches|shes|sses|xes|zes)$/.test(term)) return term.slice(0, -2);
-	if (term.length > 3 && term.endsWith("s") && !term.endsWith("ss")) return term.slice(0, -1);
-	return term;
-}
-
-/** Unicode word segmentation with identifier boundaries and English stop words/singular forms. */
-export function tokenize(text: string): string[] {
-	const normalized = text
-		.normalize("NFC")
-		.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-		.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-		.toLowerCase()
-		.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ");
-	// The segmenter costs about 15 times a split. Plain ASCII splits into the same words at spaces, so only other
-	// text, such as Chinese written without spaces, goes through it.
-	const words = /^[a-z0-9 ]*$/.test(normalized)
-		? normalized.split(" ")
-		: Array.from(wordSegmenter.segment(normalized), (segment) => (segment.isWordLike ? segment.segment : ""));
-	return words
-		.filter((word) => word.length > 0 && !STOP_WORDS.has(word))
-		.map((word) => (/^[a-z0-9]+$/.test(word) ? stem(word) : word));
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
- * Schema descriptions and property names, recursively, following local `$ref`s into `root`. `seen` holds the
- * subschemas already reached through a reference, so recursive and shared definitions are read once, and
- * definitions no property references are not read.
- */
-function schemaText(schema: unknown, root: unknown, parts: string[], seen: Set<unknown>): void {
-	if (!isObject(schema)) return;
-	if (typeof schema.$ref === "string") {
-		const target = resolveSchemaRef(schema.$ref, root);
-		if (isObject(target) && !seen.has(target)) {
-			seen.add(target);
-			schemaText(target, root, parts, seen);
-		}
-	}
-	if (typeof schema.description === "string") parts.push(schema.description);
-	if (isObject(schema.properties)) {
-		for (const [name, property] of Object.entries(schema.properties)) {
-			parts.push(name);
-			schemaText(property, root, parts, seen);
-		}
-	}
-	schemaText(schema.items, root, parts, seen);
-	for (const key of ["anyOf", "oneOf", "allOf"]) {
-		const variants = schema[key];
-		if (Array.isArray(variants)) for (const variant of variants) schemaText(variant, root, parts, seen);
-	}
-}
-
 /**
  * Search text of a tool: the description and the schema descriptions and property names, and
  * separately the namespace name, description, and instructions. The ranker reads the name from `name`.
@@ -164,14 +66,12 @@ export function createToolSearchDocument(
 	tool: Pick<ToolInfo, "name" | "description" | "parameters">,
 	namespace?: ToolNamespace,
 ): ToolSearchDocument {
-	const parts = [tool.description];
-	schemaText(tool.parameters, tool.parameters, parts, new Set([tool.parameters]));
 	const namespaceText = namespace
 		? [namespace.name, namespace.description ?? "", namespace.instructions ?? ""].join(" ")
 		: "";
 	return {
 		name: tool.name,
-		text: parts.filter((part) => part.trim()).join(" "),
+		text: toolSearchText({ description: tool.description, inputSchema: tool.parameters }),
 		namespaceName: namespace?.name,
 		namespaceText,
 	};
@@ -274,6 +174,8 @@ const NAME_WEIGHT = 3;
  * are shared by every tool of the server, so they help find the server but not the tool in it.
  */
 const NAMESPACE_WEIGHT = 0.5;
+const BM25_K1 = 1.2;
+const BM25_B = 0.75;
 
 /**
  * Okapi BM25 over the description, with the name and the namespace as separate fields:
@@ -295,19 +197,12 @@ const NAMESPACE_WEIGHT = 0.5;
  * The description alone is length-normalized, so a long name or long namespace instructions do
  * not lower a tool's score. Ties keep document order.
  */
-export class Bm25Ranker implements ToolRanker {
-	private readonly k1: number;
-	private readonly b: number;
-
-	constructor(options: { k1?: number; b?: number } = {}) {
-		this.k1 = options.k1 ?? 1.2;
-		this.b = options.b ?? 0.75;
-	}
-
+export class Bm25Ranker {
 	rank(
 		query: string,
 		documents: readonly ToolSearchDocument[],
 		limit: number,
+		// Tools that the query may name but that are not ranked.
 		otherNames: readonly string[] = [],
 	): ToolSearchMatch[] {
 		const queryTerms = new Set(tokenize(query));
@@ -339,7 +234,7 @@ export class Bm25Ranker implements ToolRanker {
 		for (const document of indexed) {
 			const inName = (term: string) => document.nameTerms.has(term) || document.namespaceNameTerms.has(term);
 			if (!required.every((word) => word.terms.every(inName))) continue;
-			const norm = this.k1 * (1 - this.b + (this.b * document.textLength) / averageLength);
+			const norm = BM25_K1 * (1 - BM25_B + (BM25_B * document.textLength) / averageLength);
 			let score = 0;
 			let covered = 0;
 			let own = 0;
@@ -349,7 +244,7 @@ export class Bm25Ranker implements ToolRanker {
 				const weight =
 					(document.nameTerms.has(term) ? NAME_WEIGHT : 0) +
 					(document.namespaceTerms.has(term) ? NAMESPACE_WEIGHT : 0) +
-					(count * (this.k1 + 1)) / (count + norm);
+					(count * (BM25_K1 + 1)) / (count + norm);
 				if (weight > 0) covered++;
 				if (count > 0 || inName(term)) own++;
 				if (inName(term)) inNames++;

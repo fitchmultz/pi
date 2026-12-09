@@ -149,7 +149,7 @@ export const CODEMODE_DOCS_PATH = join(getDocsPath(), "codemode.md");
 /** The fixed part of the description; the details live in {@link CODEMODE_DOCS_PATH}. */
 function describeScripts(models: boolean): string {
 	return [
-		CODEMODE_DESCRIPTION.replace('"max_output_tokens": 10000', '"max_output_tokens": 6000'),
+		CODEMODE_DESCRIPTION,
 		"- Print independent look-ups with `await show(tools.read({ path }), tools.grep({ pattern }))`. It prints each result or error and returns the `Promise.allSettled` results. Keep ordered and state-changing calls out of it.",
 		"- An unpaged `tools.read({ path })` can resolve to up to 1 MiB; `show()` prints the short page and continuation notice.",
 		'- Use `// @options: {"background": true}` to return a receipt and receive the result later as a message. Output defaults to 6000 tokens.',

@@ -152,7 +152,7 @@ test("skips macos-restart-background when changes stay in isolated packages, doc
 	for (const path of [
 		"FORK.md",
 		"README.md",
-		"docs/upstream-sync-1.5.2.md",
+		"docs/performance.md",
 		".pi/skills/github-work.md",
 		".github/workflows/env.yml",
 		"packages/ai/src/api/anthropic-messages.ts",

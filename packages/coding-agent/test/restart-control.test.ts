@@ -17,9 +17,8 @@ describe("restart control socket paths", () => {
 		expect(getRestartSocketFallback(`${directory}a`, platform, execPath)).toBe(fallback);
 	});
 
-	it("counts UTF-8 bytes, not characters, and leaves named pipes alone", () => {
+	it("counts UTF-8 bytes, not characters", () => {
 		const directory = `/${"é".repeat(53)}`;
 		expect(getRestartSocketFallback(directory, "linux")).toBe("/tmp");
-		expect(getRestartSocketFallback(directory, "win32")).toBeUndefined();
 	});
 });

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -87,7 +86,7 @@ export function getRestartSocketFallback(
 	execPath = process.execPath,
 ): string | undefined {
 	const maxBytes = platform === "linux" || platform === "android" ? 107 : 103;
-	if (platform === "win32" || Buffer.byteLength(join(directory, "s")) <= maxBytes) return undefined;
+	if (Buffer.byteLength(join(directory, "s")) <= maxBytes) return undefined;
 	if (platform === "android") {
 		const prefix = process.env.PREFIX || posix.resolve(posix.dirname(execPath), "..");
 		return posix.join(prefix, "tmp");
@@ -409,8 +408,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 					rmSync(directory, { recursive: true, force: true });
 					directory = mkdtempSync(join(shortTmp, "pi-restart-"));
 				}
-				socketPath =
-					process.platform === "win32" ? `\\\\.\\pipe\\pi-restart-${randomUUID()}` : join(directory, "s");
+				socketPath = join(directory, "s");
 				server = createServer((socket) => {
 					sockets.add(socket);
 					socket.on("close", () => sockets.delete(socket));

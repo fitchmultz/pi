@@ -83,7 +83,6 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 		const childPids = join(root, "children.pid");
 		const ready = join(root, "ready");
 		const continued = join(root, "continued");
-		const windows = process.platform === "win32";
 		// Wait on the newest descendant to expose child-first process-group signal delivery.
 		const children = 64;
 		const nested = [
@@ -94,17 +93,12 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 			`printf 'should not run\\n'; printf 'nested\\n' >> ${quote(continued)}`,
 		].join("; ");
 		const job = await start(
-			windows
-				? `printf 'before stop\\n'; sleep 600 & child=$!; printf '%s' "$child" > ${quote(childPids)}; wait "$child"; printf 'should not run\\n'`
-				: `printf 'before stop\\n'; printf '%s\\n' "$$" > ${quote(childPids)}; "$BASH" -c ${quote(nested)}; printf 'should not run\\n'; printf 'outer\\n' >> ${quote(continued)}`,
-			kind === "timeout" ? { timeout: windows ? 0.5 : 2 } : {},
+			`printf 'before stop\\n'; printf '%s\\n' "$$" > ${quote(childPids)}; "$BASH" -c ${quote(nested)}; printf 'should not run\\n'; printf 'outer\\n' >> ${quote(continued)}`,
+			kind === "timeout" ? { timeout: 2 } : {},
 		);
 		// Starting the children takes 0.07 s on an idle machine and up to 7 s on a starved one, where the
 		// job's timeout can end it first. The children it did start must still be gone.
-		await until(
-			() =>
-				existsSync(windows ? childPids : ready) || backgroundCommandFinished(readBackgroundCommand(jobs, job.id)),
-		);
+		await until(() => existsSync(ready) || backgroundCommandFinished(readBackgroundCommand(jobs, job.id)));
 		if (kind === "cancel") {
 			// A real state-file event resolves the request even when its deadline timer cannot run.
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -119,22 +113,20 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 		expect(done.status).toBe(kind === "cancel" ? "cancelled" : "timed_out");
 		expect(backgroundCommandOutputTail(done)).toContain("before stop");
 		const pids = readFileSync(childPids, "utf8").trim().split("\n").map(Number);
-		if (!windows) {
-			if (existsSync(ready)) expect(pids).toHaveLength(children + 2);
-			pids.push(job.pid!);
-		}
+		if (existsSync(ready)) expect(pids).toHaveLength(children + 2);
+		pids.push(job.pid!);
 		await until(() =>
 			pids.every((pid) => {
 				try {
 					process.kill(pid, 0);
 					return false;
 				} catch (error) {
-					if (!windows && (error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+					if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
 					return true;
 				}
 			}),
 		);
-		if (!windows) expect(existsSync(continued)).toBe(false);
+		expect(existsSync(continued)).toBe(false);
 		expect(backgroundCommandOutputTail(done)).not.toContain("should not run");
 	});
 	it("rejects invalid timeouts without launching", async () => {

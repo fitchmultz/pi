@@ -18,13 +18,6 @@ Lazy empty-draft boundary previews and incremental active-branch/context retenti
 
 `local-shell.ts` pauses child pipe reads while `1 MiB` of spill-file bytes is pending write completion (`BashOperations.onData` promise), bounding the spill queue to `1,024 KiB` (vs `1.4–8.5 MiB` unbounded) while keeping 64 MiB throughput within `+1.3%` (tool) / `+2.7%` (executor) of unbounded and `-3.6%` / `-8.2%` faster than per-64 KiB-chunk waiting (`2.8 s` vs `22.4 s` under the 20 ms delayed-sink control).
 
-### Removed results
-
-Results for code retired to upstream, deleted, or uncalled by production were removed here and from [`performance-results.json`](performance-results.json):
-
-- **Replaced by upstream:** streaming text `read` (`32 MiB`), `grep` with context, Markdown block reuse (fork retains only the unchanged-block transformer skip), MCP stdio framing & bounded HTTP `503`, Durable retained contexts, Telemetry reference adapter, SQLite batched document-delta commits, and `createProvider` publish-time model catalog merging (`10,000` models).
-- **Deleted or uncalled APIs:** uncalled `parseStreamingJson`, Chord v1 frame/publication benchmarks, AI frame-reduction helpers, and custom `CodexWebSocketSession` `50,000`-heartbeat queue (replaced by OpenAI SDK `ResponsesWSBase.stream()`).
-
 ## How to measure
 
 Prepare separate isolated worktrees (`BEFORE` and `AFTER`) with unlinked `node_modules` and identical offline hydrated model catalogs (`CATALOG`):
