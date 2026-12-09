@@ -25,8 +25,8 @@ const APP = fileURLToPath(new URL("..", import.meta.url));
 /** Of a base's files, p4's own, relative to `apps/p4`, sorted. */
 function ownFiles(inputs: ReadonlyMap<string, string>): string[] {
 	return [...inputs.keys()]
+		.filter((path) => !relative(APP, path).startsWith(".."))
 		.map((path) => relative(APP, path))
-		.filter((rel) => !rel.startsWith("..") && !rel.startsWith("node_modules/"))
 		.sort();
 }
 

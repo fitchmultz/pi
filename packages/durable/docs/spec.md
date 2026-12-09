@@ -4922,14 +4922,13 @@ Head rebaselining takes precedence over the minimal patch.
 Tool changes ride on the section patch's entry, or on one entry of their own
 when sections are unchanged. They are pi-ai's `getToolStateChanges()` between
 the offered tools and the desired ones, as the coding agent declares them:
-declarations are compared with `declarationsEqual()` and written with
-`toToolDeclaration()`, so application metadata never enters the transcript; a
-new declaration is added, a gone one removed, and a changed one removed and
-re-added in the same message. Order is not compared either: replay keeps the
-offered tools in place and appends additions (a changed declaration moves to
-the end), so the same tools in another order send nothing, and the offered
-order may differ from the agent's until the next baseline. A head rebaseline
-adds every desired tool.
+declarations are compared with `toToolDeclaration()`, so application metadata
+never enters the transcript; a new declaration is added, a gone one removed,
+and a changed one replaced in place with an addition and no removal. Order is
+not compared either: replay keeps offered tools in place (including changed
+declarations) and appends new additions, so the same tools in another order
+send nothing, and the offered order may differ from the agent's until the next
+baseline. A head rebaseline adds every desired tool.
 
 The rendered strings stored in historical `SystemMessage.sections` remain
 authoritative even if the current renderer changes. Pi-ai decides whether to

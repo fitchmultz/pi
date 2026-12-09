@@ -61,11 +61,11 @@ type SystemDraft = TypedEntryDraft<never>;
  * - A head marker with no later `pi.system` entry in context: a complete baseline in the desired order that omits every
  *   retained earlier `pi.system` entry, written even when it restates the replayed values.
  * - Otherwise the minimal section patch (changed values, new sections, `null` removals) with the minimal tool changes
- *   (pi-ai's `getToolStateChanges`, as the coding agent declares them: new and changed declarations added, gone and
- *   changed ones removed). A section keeps the place the model has it in, also when its value changes; a new one or one
- *   that comes back appends. A tool keeps its place unless its declaration changed: new and changed ones append. So
- *   the shown order may differ from the desired one until the next baseline (restating everything to restore the order
- *   would re-send the whole prompt or tool set for no change in meaning).
+ *   (pi-ai's `getToolStateChanges`, as the coding agent declares them: new and changed declarations added, gone ones
+ *   removed). A section keeps the place the model has it in, also when its value changes; a new one or one that comes
+ *   back appends. A tool keeps its place when its declaration changes (replaced in place without a removal); a new one
+ *   or one that comes back appends. So the shown order may differ from the desired one until the next baseline
+ *   (restating everything to restore the order would re-send the whole prompt or tool set for no change in meaning).
  */
 export function planSystemEntry(
 	view: ContextView,
