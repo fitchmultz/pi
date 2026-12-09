@@ -47,10 +47,10 @@ export type GroupViewProps<R = undefined> = {
  * One view as a plugin registers it, of props `P` and piece `R`: its id (`<plugin>.<short>`, dot-separated kebab-case
  * parts, at most 256 characters: `VIEW_ID_PATTERN`; unique among one target's views), its title in the View menu, its
  * component, the shape of its piece (none: no segments), where it sits (`main`, the default, or `page`, the whole
- * page) and whether it may run inside another view (`nests: false`: never, as Super Admin).
+ * page) and whether it may run inside another view (`nests: false`: never).
  */
 export type ViewOf<P, R> = {
-	readonly view: string;
+	readonly view: ViewId;
 	readonly title: MessageData;
 	readonly View: ComponentType<P>;
 	readonly route?: RouteShape<R>;
@@ -142,8 +142,7 @@ export function hostedEntry<P extends { readonly route: ViewRoute<R> }, R>(
 	view: ViewOf<P, R>,
 ): HostedEntry<WithRoute<P>> {
 	return {
-		// A view's id is made here, as it registers.
-		view: view.view as ViewId,
+		view: view.view,
 		title: view.title,
 		// The host parses the piece with this entry's own shape, so the view only ever gets values of `R`.
 		View: view.View as unknown as ComponentType<WithRoute<P>>,

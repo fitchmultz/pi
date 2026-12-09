@@ -1,6 +1,6 @@
-// The owner's live view of plugins and Apply (`p4.control.plugins`, target §21): what every plugin is,
+// The owner's live view of plugins and Apply (`pi.control.plugins`, target §21): what every plugin is,
 // what is changed, what fails now on each host that runs, the last apply as the base recorded it (history), and
-// `apply()`. Data only, promised through `/v1`: the chrome's Plugins chip and Super Admin's Plugins tab hold it, and
+// `apply()`. Data only, promised through `/v1`: the chrome's Plugins chip and Plugins page hold it, and
 // read a plugin's state with `failingPlugins` and `pluginState`, so the one rule (failed wins over changed; a failure
 // counts only while it is a running host's current one) is written once.
 
@@ -8,6 +8,7 @@ import {
 	arr,
 	bool,
 	EpochMs,
+	evolve,
 	int,
 	lit,
 	method,
@@ -120,12 +121,10 @@ export const PluginMarks = obj({ dirty: arr(PluginPath), install: arr(PluginPath
 export type PluginMarks = Static<typeof PluginMarks>;
 
 /**
- * The owner's live view of plugins, for the owner only (the things plugin's `admitOwner`): `plugins` and `problems`
- * are followed only while watched (a holder showing only a status never gets them); `failures` is each running host's
- * current failures, `lastApply` the last apply as recorded (history: a host it names may have restarted since);
- * `apply()` runs the base's one apply path and answers its record's number, the record itself arriving as `lastApply`.
+ * `pi.control.plugins` version 1: the live view and `apply()`, before Restart (see `ControlPlugins`); what a page from
+ * before the restart holds. Not in `/v1`.
  */
-export const ControlPlugins = controlPlugin.remote("plugins", {
+export const ControlPluginsV1 = controlPlugin.remote("plugins", {
 	version: 1,
 	params: {},
 	hostAddress: () => Server(),
@@ -145,7 +144,20 @@ export const ControlPlugins = controlPlugin.remote("plugins", {
 });
 
 /**
- * The plugins failing now on some host that runs (`p4.control.plugins`' `failures`); the last apply is
+ * The owner's live view of plugins, for the owner only (the things plugin's `admitOwner`): `plugins` and `problems`
+ * are followed only while watched (a holder showing only a status never gets them); `failures` is each running host's
+ * current failures, `lastApply` the last apply as recorded (history: a host it names may have restarted since);
+ * `apply()` runs the base's one apply path and answers its record's number, the record itself arriving as `lastApply`.
+ * Version 2 adds `supervised` (whether a supervisor runs the server, `ServerRuntime.supervised`) and `restart()`,
+ * which restarts a supervised server once it answered (refused `unavailable` on a server no supervisor would start
+ * again); the server serves version 1 too, so a page still open from before a restart binds until it reloads.
+ */
+export const ControlPlugins = evolve(ControlPluginsV1, (e) =>
+	e.addState("supervised", bool()).addMethod("restart", obj({}), obj({})),
+);
+
+/**
+ * The plugins failing now on some host that runs (`pi.control.plugins`' `failures`); the last apply is
  * not read.
  */
 export function failingPlugins(failures: readonly HostFailures[]): ReadonlySet<PluginPath> {

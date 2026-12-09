@@ -1,15 +1,16 @@
 // What the tests of the whole share besides `/v1/testing`'s `testServer`: the probe's directory (a plugin under test
 // that drives a session's worker), the agents probe's (the route's `SessionAccess` as a test sets it, in the sessions
-// plugin's place), a test person and letting a principal in on a session (`letIn`), a single-file worker plugin
-// serving one value (`constantPlugin`), a single-file server plugin contributing a script of a page with no sign-in
-// (`scriptPlugin`) and the page's HTML (`pageHtml`), a server starting in the test's process with the server's own
-// facets (`starting`) and a facet holding its start (`held`), and for launched processes (the command's and the
-// release's tests, the bench) a foreground `p4 server` (`launch`), a process's children (`childrenOf`), whether a
-// process lives (`alive`) and when it started (`startOf`, to kill only that one).
+// plugin's place), the built-ins a page with no built-in app leaves out (`WITHOUT_APPS`), a test person and letting a
+// principal in on a session (`letIn`), a single-file worker plugin serving one value (`constantPlugin`), a single-file
+// server plugin contributing a script of a page with no sign-in (`scriptPlugin`) and the page's HTML (`pageHtml`), a
+// server starting in the test's process with the server's own facets (`starting`) and a facet holding its start
+// (`held`), and for launched processes (the command's and the release's tests, the bench) a foreground `p4 server`
+// (`launch`), a process's children (`childrenOf`), whether a process lives (`alive`) and when it started (`startOf`, to
+// kill only that one).
 
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -46,6 +47,28 @@ export const AGENTS_PROBE = fileURLToPath(new URL("./plugins/agents-probe/", imp
  * the coding plugin, which builds on it (its project kind reads the sessions plugin's nearest defaults).
  */
 export const WITHOUT_SESSIONS = ["sessions", "coding"] as const;
+
+/**
+ * What a page with no built-in app leaves out: Home and the coding app (global apps: home draws the first in plugin
+ * order where no default is set); with the coding app the plugins contributing to its registries (a contribution to a
+ * registry no plugin serves is reported on the page), the plugins that read the environments plugin's machine
+ * connections on the server (the backup, Files, the login import: an object of theirs held waits for that registry and
+ * is reported once it waited long), and the SSH hosts and Radius machines, which contribute to its machine registries.
+ */
+export const WITHOUT_APPS = [
+	"home",
+	"coding",
+	"sessions",
+	"tools",
+	"providers",
+	"environments",
+	"ssh",
+	"prompt",
+	"backup",
+	"files",
+	"login-import",
+	"radius",
+] as const;
 
 /** A person the tests sign in as. */
 export const ANN: P4Principal = { kind: "person", person: ids.person("ann"), name: "Ann" };
@@ -96,6 +119,8 @@ export type Launched = {
 	readonly pid: number;
 	readonly port: number;
 	readonly dataDir: string;
+	/** The environment it was launched with: a restart of it passes the same (its `HOME`). */
+	readonly env: NodeJS.ProcessEnv;
 	/** Its exit code once it exited (`null` when a signal ended it). */
 	readonly exited: Promise<number | null>;
 	/** Sends it `signal` unless it exited: never to another process that has its pid by now. */
@@ -104,14 +129,25 @@ export type Launched = {
 };
 
 /**
+ * This process's environment with `HOME` a new folder of case `t`'s own (removed after it), for a launched `p4`: its
+ * This device's home (`os.homedir()` reads `HOME`). One per case: a restart in the case passes the same.
+ */
+export async function homeEnv(t: { after(fn: () => Promise<void>): void }): Promise<NodeJS.ProcessEnv> {
+	const home = await realpath(await mkdtemp(join(tmpdir(), "p4-home-")));
+	t.after(() => rm(home, { recursive: true, force: true }));
+	return { ...process.env, HOME: home };
+}
+
+/**
  * Launches `p4 server` on `dataDir` on a free port, `command` being Node's arguments that run `p4` (a checkout's
- * `COMMAND`, or an installed release's `p4.js`), with `env` (this process's by default); resolves once it printed its
- * port. `stderr` gets its standard error (this process's by default).
+ * `COMMAND`, or an installed release's `p4.js`), with `env` (`homeEnv`'s: its `HOME` the case's own, so the server's
+ * This device never works in the real home); resolves once it printed its port. `stderr` gets its standard error (this
+ * process's by default).
  */
 export async function launch(
 	command: readonly string[],
 	dataDir: string,
-	env: NodeJS.ProcessEnv = process.env,
+	env: NodeJS.ProcessEnv,
 	options: { readonly stderr?: (text: string) => void } = {},
 ): Promise<Launched> {
 	const child = spawn(process.execPath, [...command, "server", "--dir", dataDir, "--port", "0"], {
@@ -135,6 +171,7 @@ export async function launch(
 		pid: child.pid!,
 		port,
 		dataDir,
+		env,
 		exited,
 		kill: (signal) => void child.kill(signal),
 		stop: () => stop(child),
@@ -231,7 +268,7 @@ export type Facets = readonly { name: string; facet: ReturnType<typeof defineFac
 /**
  * A server starting on a new data directory with the built-in plugins (`builtIn`: p4's own, or a copy a case edits),
  * `facets`, and the data directory's user root (`plugins`, not required) holding `plugins`' files, listening on `port`
- * (0: a free one); what its `onStop` and `onError` heard.
+ * (0: a free one), This device's home a folder of the case's own; what its `onStop` and `onError` heard.
  */
 export async function starting(
 	t: TestContext,
@@ -241,6 +278,8 @@ export async function starting(
 	port = 0,
 ) {
 	const dataDir = await mkdtemp(join(tmpdir(), "p4-server-"));
+	// This device's home, a folder of the case's own: nothing the server does reaches the real home.
+	const home = await realpath(await mkdtemp(join(tmpdir(), "p4-server-home-")));
 	const root = join(dataDir, "plugins");
 	await mkdir(root, { recursive: true });
 	for (const [file, source] of Object.entries(plugins)) await writeFile(join(root, file), source);
@@ -249,6 +288,7 @@ export async function starting(
 	const started = startServer(
 		{
 			dataDir,
+			home,
 			roots: [
 				{ path: builtIn, required: true },
 				{ path: root, required: false },
@@ -259,6 +299,7 @@ export async function starting(
 			worker: WORKER,
 			facets,
 			onStop: (end) => void ends.push(end),
+			supervised: false,
 			onError: (error) => void errors.push(error),
 		},
 		context,
@@ -266,8 +307,9 @@ export async function starting(
 	t.after(async () => {
 		await (await started.catch(() => undefined))?.close(context);
 		await rm(dataDir, { recursive: true, force: true });
+		await rm(home, { recursive: true, force: true });
 	});
-	return { started, dataDir, ends, errors };
+	return { started, dataDir, home, ends, errors };
 }
 
 /** A core facet whose open holds until `gate` resolves (`entered` once it holds): the start waits on it. */

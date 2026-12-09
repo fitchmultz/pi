@@ -15,6 +15,8 @@ const DAY_IN_YEAR: Intl.DateTimeFormatOptions = { day: "numeric", month: "short"
 /** The transcript plugin's texts, by key. */
 export const messages = transcriptPlugin.messages({
 	en: {
+		// The plugin's title (its `pluginTitle`: the Plugins page, the add sheet's rows).
+		plugin: "Transcript",
 		sessionView: "Conversation",
 		denied: "You can't read this conversation.",
 		missing: "This conversation isn't here.",
@@ -35,6 +37,7 @@ export const messages = transcriptPlugin.messages({
 		stopped: "Stopped",
 		answerFailed: "The answer failed",
 		runFailed: "The run ended without an answer",
+		pickModel: "Pick a model",
 		used: (count: number) => (count === 1 ? "Used a tool" : `Used ${count} tools`),
 		failures: (count: number) => (count === 1 ? "1 failed" : `${count} failed`),
 		/** A summary's parts joined: "Ran 4 commands, edited 2 files". */
@@ -60,12 +63,14 @@ export const messages = transcriptPlugin.messages({
 		close: "Close",
 		draftNotSaved: "This draft can't be saved on this device: the browser's storage is full or turned off.",
 		suggestions: "Suggestions",
-		peopleAndAgents: "People and agents",
-		nobodyFound: "Nobody found",
-		person: "person",
-		agent: "agent",
-		mentionedPerson: (name: string) => `${name} · person`,
-		mentionedAgent: (name: string) => `${name} · agent`,
+		nothingFound: "Nothing found",
+		searching: "Searching…",
+		more: "More",
+		mentioned: (label: string, what: string) => `${label} · ${what}`,
+		mentionOpens: (label: string, what: string) => `@${label}, ${what}`,
+		mentionOpensWarned: (label: string, what: string, warning: string) => `@${label}, ${what}: ${warning}`,
+		unavailable: "Pi can't read this",
+		notRead: "Pi couldn't read this",
 		pasted: "Pasted",
 		pastedText: "pasted text",
 		lines: (count: number) => `${count} lines`,

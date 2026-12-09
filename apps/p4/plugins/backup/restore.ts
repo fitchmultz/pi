@@ -31,6 +31,7 @@ import {
 } from "@earendil-works/p4/v1/server";
 import type { BackupTargetId } from "./contract.ts";
 import { backupPlugin } from "./plugin.ts";
+import { DELETED } from "./targets.ts";
 import { bookmarksOf } from "./uploader.ts";
 
 /**
@@ -123,7 +124,8 @@ async function storesAt(remote: SessionSyncStore, context: Context): Promise<Sto
 	let cursor: string | undefined;
 	for (;;) {
 		const changes = await remote.sessions(cursor, context);
-		for (const { id, head } of changes.sessions) stores.set(id, head);
+		// A session its target could not delete is marked deleted in its description: gone, as if deleted.
+		for (const { id, head, meta } of changes.sessions) if (meta?.deleted !== DELETED.deleted) stores.set(id, head);
 		if (!changes.more) return stores;
 		cursor = changes.cursor;
 	}
@@ -201,7 +203,7 @@ async function pull(
 
 /**
  * The backup target's id in the restored server store: the one row of the backup plugin's
- * `p4.backup.target` (its plain column `target`); `undefined` when the target was cleared after the
+ * `pi.backup.target` (its plain column `target`); `undefined` when the target was cleared after the
  * last upload, or when the store has no such table (one this Pi's backup did not make: its server store goes up only
  * once a target was chosen, which writes the table). Read in SQL by Chord's naming of a plugin's tables (`<object
  * type>:<table>`), on the closed file, before any host opens it.

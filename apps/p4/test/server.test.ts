@@ -50,7 +50,7 @@ async function hostWith(t: TestContext, plugins: Readonly<Record<string, ReturnT
 	// The base's facet reads nothing of the runtime here.
 	const core = serverCoreFacet({} as ServerRuntime);
 	const facets = Object.entries(plugins).map(([name, facet]) => ({ name, facet }));
-	await host.load([{ name: "p4.server", facet: core }, ...facets], context);
+	await host.load([{ name: "pi.server", facet: core }, ...facets], context);
 	return { host, errors };
 }
 
@@ -256,7 +256,7 @@ describe("the server", () => {
 		assert.equal(await answerOf(serverSocket(dataDir), { kind: "status" }), undefined);
 	});
 
-	// D11: the owner's stop and apply are the control plugin's commands over the socket, no longer HTTP routes. (The
+	// The owner's stop and apply are the control plugin's commands over the socket, no longer HTTP routes. (The
 	// command `stop` is the command's test: `test/command.test.ts`.)
 	it("applies on the control plugin's command `apply`, answering each step and its lines; the old routes are gone", async (t) => {
 		const { running, dataDir } = await server(t);
@@ -495,7 +495,7 @@ const slowBridge = defineFacet((_host, self) =>
 	})),
 );
 
-describe("a restart the runner asks while the route has not settled the session's start (D196, D198, D219)", () => {
+describe("a restart the runner asks while the route has not settled the session's start", () => {
 	// Opus, ERNDL-1295 review round 2: the stop queued behind a start under way killed the worker whose link the route
 	// had taken after a retry; the wrap's route end closed 30 ms later, the recover asked meanwhile found the address
 	// linked, and the holder stayed failed.
@@ -830,7 +830,7 @@ describe("the runner the server uses", () => {
 });
 
 describe("the apply", () => {
-	// D136 amendment: an apply first waits for the bases' records (the first one starts them); its caller leaving ends
+	// An apply first waits for the bases' records (the first one starts them); its caller leaving ends
 	// that wait, and the next apply records and answers.
 	it("waits for the bases' records first, a wait its caller's context ends; the next apply answers", async (t) => {
 		const running = await testServer({}, context);

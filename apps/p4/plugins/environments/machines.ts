@@ -1,10 +1,11 @@
 // `Machines { workspace }` on the server (target §14): the machine picker's projection. One derive over what the
-// workspace gives the caller and what it gives the Agents party (`givesTo`, the World's per-(workspace, caller)
-// answers, shared with every admission there): every thing the caller is let in on there whose kind implements
-// `p4.environments.machine` (an uninstalled kind implements nothing, so its things drop out), with the
+// workspace gives the caller and what it gives a new session's own agents (`NEW_AGENTS`) (`givesTo`, the World's
+// per-(workspace, caller) answers, shared with every admission there): every thing the caller is let in on there whose
+// kind implements `pi.environments.machine` (an uninstalled kind implements nothing, so its things drop out), with the
 // machine rule's answer for the caller and whether the agents may work there. Whole (a workspace has a few machines),
-// in id order: `useMachines` sorts by name. No query of its own: a pass per change of either answer map (Chord diffs
-// the derive's value, so a change no row shows, a tick on a notebook, sends nothing).
+// in id order: `useMachines` sorts by name; each with its status as the keeper last saw it (a new value at each
+// change). No query of its own: a pass per change of either answer map (Chord diffs the derive's value, so a change no
+// row shows, a tick on a notebook, sends nothing).
 
 import {
 	type Admission,
@@ -18,8 +19,8 @@ import {
 	type Watchable,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { AGENTS_CALLER, callerOfPrincipal, givesTo } from "@earendil-works/p4/v1/server";
-import { type MachineAnswer, machineAvailable } from "./contract.server.ts";
+import { callerOfPrincipal, givesTo, NEW_AGENTS } from "@earendil-works/p4/v1/server";
+import { type MachineAnswer, MachineConnections, machineAvailable } from "./contract.server.ts";
 import { Machines, MachineV1 } from "./contract.ts";
 import { messages } from "./messages.ts";
 
@@ -30,9 +31,10 @@ export function serveMachines(host: FacetHost<P4Principal>): void {
 		({ workspace }, principal, _admitted, self) => {
 			const caller = callerOfPrincipal(principal);
 			const mine = givesTo(self, workspace, caller);
-			const agents = givesTo(self, workspace, AGENTS_CALLER);
+			const agents = givesTo(self, workspace, NEW_AGENTS);
+			const keep = self.registry(MachineConnections);
 			return {
-				machines: self.derive([mine, agents], ([mine, agents]) =>
+				machines: self.derive([mine, agents, keep], ([mine, agents, keep]) =>
 					Object.entries(mine)
 						.flatMap(([thing, answer]) => {
 							// The answers are keyed by thing id: `Object.entries` gives the key as text.
@@ -40,7 +42,8 @@ export function serveMachines(host: FacetHost<P4Principal>): void {
 							const machine = idOf(MachineV1, { thing: thing as ThingId, kind, implements: face });
 							if (machine === undefined) return [];
 							const usable = machineAvailable(caller, answer);
-							return [{ machine, name: answer.name, usable, agentsWork: worksThere(agents[machine]) }];
+							const agentsWork = worksThere(agents[machine]);
+							return [{ machine, name: answer.name, usable, agentsWork, status: keep.status(machine) }];
 						})
 						.sort((a, b) => (a.machine < b.machine ? -1 : a.machine > b.machine ? 1 : 0)),
 				),
@@ -50,7 +53,7 @@ export function serveMachines(host: FacetHost<P4Principal>): void {
 	);
 }
 
-/** Whether the Agents party's answer on a machine gives Work. */
+/** Whether a new session's own agents' answer on a machine gives Work. */
 function worksThere(answer: MachineAnswer): boolean {
 	return answer?.ticks.includes("work") === true;
 }

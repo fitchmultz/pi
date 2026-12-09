@@ -12,8 +12,8 @@ import { fileURLToPath } from "node:url";
 const PLUGINS = fileURLToPath(new URL("../../", import.meta.url));
 const HARNESS = join(PLUGINS, "harness");
 
-/** What the core may import: the API, Durable's types, and its own files. */
-const ALLOWED = /^(@earendil-works\/p4\/v1(\/worker)?|@earendil-works\/pi-durable|\.\/[a-z-]+(\.worker)?\.ts)$/;
+/** What the core may import: the API, Durable's types (its environment's too), and its own files. */
+const ALLOWED = /^(@earendil-works\/p4\/v1(\/worker)?|@earendil-works\/pi-durable(\/env)?|\.\/[a-z-]+(\.worker)?\.ts)$/;
 
 /** The source files of `dir` (its `test/` folder left out), with their text. */
 async function sources(dir: string): Promise<{ path: string; text: string }[]> {
@@ -43,7 +43,7 @@ describe("the harness core", () => {
 			for (const [, short] of text.matchAll(/\b\w+Plugin\.(?:thing|interface|workspace)(?:<[^>]*>)?\(\s*"([^"]+)"/g))
 				kinds.add(`${pkg}.${short}`);
 		}
-		assert.ok(kinds.has("p4.notes.notes"), "the scan finds the plugins' kinds");
+		assert.ok(kinds.has("pi.notes.notes"), "the scan finds the plugins' kinds");
 		for (const { path, text } of await sources(HARNESS)) {
 			for (const kind of kinds) assert.ok(!text.includes(`"${kind}"`), `${path} names the kind ${kind}`);
 			for (const [, from] of text.matchAll(/^import[^;]*?from "([^"]+)";/gms)) {

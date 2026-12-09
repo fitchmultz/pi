@@ -1,17 +1,22 @@
 // The things components' probe page (`plugins/things/test/*-view tests`): the page's one slot showing one component as
-// written, chosen by the address's `?probe=` (`settings`, `settings-thing`, `what`, `who`, `add`, `add-and-open` (its
-// `onAdded` navigating to the thing made), `manage-what`, `manage-share`, `two-dialogs` (What is here's Manage and Add,
-// each behind its own button), `who-may-cards` (Who may of `t` with `layout="cards"`, in a slot 300 px wide), `from`
-// (of `?from=`, a workspace's id, none for here), `button`, `person` and `group` (the person or group views of `p` or
-// `g` hosted, by the view order as a host's tab shows them; `openTarget` from inside shows that target there instead,
-// as a host's tabs do), `person-details` (of `p`)) on workspace `w` (thing `t`, `of=notes` where it narrows); a
-// dialog's close and add are shown (`[data-closed]`, `[data-added]`); `window.titleReads` counts the host's reads of
-// the plugins' titles registry (one per subscriber: what a list of people reads it with). Test code: plain elements
-// around the components.
+// written, chosen by the address's `?probe=` (`settings`, `settings-thing`, `settings-part-read-only` (thing `t`'s
+// Settings part shown read-only, as a level's screen shows a thing from above), `share`, `add` (AddThing open, narrowed
+// by `of`), `add-closed` and `add-opens` (AddThing behind its button, `[data-open-dialog="add"]`, the second with
+// `opens`), `add-override` (AddThing opened on the make form of `?kind=`, overriding thing `t`: Override here),
+// `add-and-open` (its `onAdded` navigating to the thing made), `add-start` (on the make form of `?start=`, overriding
+// `?overrides=`), `manage-share`, `two-dialogs` (Share's Manage and Add, each behind its own button), `share-thing`,
+// `from` (of `?from=`, a workspace's id, none for here), `person` and `group` (the person or group views of `p` or `g`
+// hosted, by the view order as a host's tab shows them; `openTarget` from inside shows that target there instead, as a
+// host's tabs do), `person-details` (of `p`)) on workspace `w` (thing `t`, `of=notes` or `of=providers` where it
+// narrows); a dialog's close and add are shown (`[data-closed]`, `[data-added]`); `window.titleReads` counts the host's
+// reads of the plugins' titles registry (one per subscriber: what a list of people reads it with). Test code: plain
+// elements around the components.
 
 import {
 	defineFacet,
 	type GroupId,
+	type KindName,
+	ModelProviderV1,
 	NotesKind,
 	type PersonId,
 	type ThingId,
@@ -28,20 +33,24 @@ import {
 	PageRoot,
 	PersonDetails,
 	Settings,
-	SettingsButton,
-	ShareAndTicks,
+	Share,
 	type Target,
+	ThingPart,
 	useHost,
 	useRoute,
 	ViewHostProvider,
-	WhatIsHere,
-	WhoIsHere,
 } from "@earendil-works/p4/v1/web";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 export default defineFacet((_host, self) => {
 	self.contribute(PageRoot, ThingsProbe);
 });
+
+/** What `?of=` narrows a component to: notes, or the model providers' interface. */
+const OF: Readonly<Record<string, typeof NotesKind | typeof ModelProviderV1>> = {
+	notes: NotesKind,
+	providers: ModelProviderV1,
+};
 
 /** The page's window with the probe's counter of reads of the plugins' titles. */
 type Counted = Window & { titleReads?: number };
@@ -54,11 +63,20 @@ function ThingsProbe() {
 	// The address is where the probe's ids come from: made here, once.
 	const w = (query.get("w") ?? "") as WorkspaceId;
 	const t = (query.get("t") ?? "") as ThingId;
-	const of = query.get("of") === "notes" ? NotesKind : undefined;
+	const of = OF[query.get("of") ?? ""];
 	const party = { p: (query.get("p") ?? "") as PersonId, g: (query.get("g") ?? "") as GroupId };
 	const from = query.get("from");
+	const kind = query.get("start");
+	const overrides = query.get("overrides");
+	const start =
+		kind === null
+			? undefined
+			: overrides === null
+				? { kind: kind as KindName }
+				: { kind: kind as KindName, overrides: overrides as ThingId };
 	return (
-		<main data-things-probe={route.kind}>
+		// Scrolls within the viewport (the page's root doesn't): a long component's last rows reachable, as in a pane.
+		<main data-things-probe={route.kind} style={{ blockSize: "100dvh", overflow: "auto" }}>
 			<Probe
 				of={of}
 				party={party}
@@ -66,6 +84,7 @@ function ThingsProbe() {
 				t={t}
 				w={w}
 				from={from === null ? null : (from as WorkspaceId)}
+				start={start}
 			/>
 		</main>
 	);
@@ -78,7 +97,7 @@ function countTitleReads(host: ReturnType<typeof useHost>): void {
 	counted.titleReads = 0;
 	const read = host.registry.bind(host);
 	host.registry = ((registry, ctx) => {
-		if (registry.name === "p4.things.plugin-titles") counted.titleReads = (counted.titleReads ?? 0) + 1;
+		if (registry.name === "pi.things.plugin-titles") counted.titleReads = (counted.titleReads ?? 0) + 1;
 		return read(registry, ctx);
 	}) as typeof host.registry;
 }
@@ -90,24 +109,26 @@ function Probe({
 	t,
 	of,
 	from,
+	start,
 	party,
 }: {
 	readonly probe: string;
 	readonly w: WorkspaceId;
 	readonly t: ThingId;
 	readonly party: { readonly p: PersonId; readonly g: GroupId };
-	readonly of: typeof NotesKind | undefined;
+	readonly of: typeof NotesKind | typeof ModelProviderV1 | undefined;
 	readonly from: WorkspaceId | null;
+	readonly start: { readonly kind: KindName; readonly overrides?: ThingId } | undefined;
 }) {
 	switch (probe) {
 		case "settings":
 			return <Settings target={{ kind: "workspace", workspace: w }} />;
 		case "settings-thing":
 			return <Settings target={{ kind: "thing", workspace: w, thing: t }} />;
-		case "what":
-			return <WhatIsHere kind={of} workspace={w} />;
-		case "who":
-			return <WhoIsHere workspace={w} />;
+		case "settings-part-read-only":
+			return <ThingPart part="Settings" readOnly thing={t} workspace={w} />;
+		case "share":
+			return <Share workspace={w} />;
 		case "add-and-open":
 			return (
 				<Dialog
@@ -138,16 +159,65 @@ function Probe({
 					)}
 				/>
 			);
-		case "manage-what":
-			return <Dialog render={(close) => <ManageDialog onClose={close} part="what" workspace={w} />} />;
+		case "add-closed":
+			return (
+				<Dialog
+					closed
+					name="add"
+					render={(close, added) => (
+						<AddThing
+							onAdded={(made) => added(made.kind === "thing" ? made.thing : made.workspace)}
+							onClose={close}
+							workspace={w}
+						/>
+					)}
+				/>
+			);
+		case "add-opens":
+			return (
+				<Dialog
+					closed
+					name="add"
+					render={(close, added) => (
+						<AddThing
+							onAdded={(made) => added(made.kind === "thing" ? made.thing : made.workspace)}
+							onClose={close}
+							opens
+							workspace={w}
+						/>
+					)}
+				/>
+			);
+		case "add-override":
+			return (
+				<Dialog
+					render={(close, added) => (
+						<AddThing
+							onAdded={(made) => added(made.kind === "thing" ? made.thing : made.workspace)}
+							onClose={close}
+							start={{ kind: new URLSearchParams(location.search).get("kind") as KindName, overrides: t }}
+							workspace={w}
+						/>
+					)}
+				/>
+			);
+		case "add-start":
+			return (
+				<Dialog
+					render={(close, added) => (
+						<AddThing
+							onAdded={(made) => added(made.kind === "thing" ? made.thing : made.workspace)}
+							onClose={close}
+							start={start}
+							workspace={w}
+						/>
+					)}
+				/>
+			);
 		case "two-dialogs":
 			return (
 				<>
-					<Dialog
-						closed
-						name="manage"
-						render={(close) => <ManageDialog onClose={close} part="what" workspace={w} />}
-					/>
+					<Dialog closed name="manage" render={(close) => <ManageDialog onClose={close} workspace={w} />} />
 					<Dialog
 						closed
 						name="add"
@@ -162,17 +232,16 @@ function Probe({
 				</>
 			);
 		case "manage-share":
-			return <Dialog render={(close) => <ManageDialog onClose={close} part="share" thing={t} workspace={w} />} />;
-		case "who-may-cards":
+			// No `t`: the workspace's own Share.
 			return (
-				<div style={{ width: 300 }}>
-					<ShareAndTicks layout="cards" thing={t} workspace={w} />
-				</div>
+				<Dialog
+					render={(close) => <ManageDialog onClose={close} workspace={w} {...(t === "" ? {} : { thing: t })} />}
+				/>
 			);
+		case "share-thing":
+			return <Share thing={t} workspace={w} />;
 		case "from":
 			return <FromLabel from={from} />;
-		case "button":
-			return <SettingsButton workspace={w} />;
 		case "person":
 			return <Tab target={{ kind: "person", workspace: w, person: party.p }} />;
 		case "group":
@@ -189,7 +258,7 @@ function Tab({ target }: { readonly target: Target }) {
 	const [shown, setShown] = useState<Target>(target);
 	const host = useMemo(() => ({ openTarget: (next: Target) => setShown(next) }), []);
 	const view = (
-		shown.kind === "person" ? "p4.things.person" : shown.kind === "group" ? "p4.things.group" : ""
+		shown.kind === "person" ? "pi.things.person" : shown.kind === "group" ? "pi.things.group" : ""
 	) as ViewId;
 	return (
 		<ViewHostProvider value={host}>

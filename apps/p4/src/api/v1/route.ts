@@ -1,13 +1,13 @@
 // The page's address (target §21, "The address"): the base owns the front, `/`, `/me`,
 // `/w/<id>/<id>/…[/t/<thing> | /p/<person> | /g/<group>][/settings]` (the full path of workspace ids from Pi down to
 // the target's workspace; a Settings face only for a workspace or a thing), `?app=` and `?view=` (which app or view
-// draws the main area); everything after a `-` segment is the piece of what draws it (at home too: `/-/<piece>`). A
-// view or an app never writes the address: its host hands it a `ViewRoute` over its piece and receives each change
-// (`OnPiece`), and it declares its piece's shape (`RouteShape`). Here: the address as a `Route`, the one formatter
-// (`targetPath`, `homePath`), the history steps hosts make (`navigate`, `redirect`, through the page's history owner,
-// `page-history.ts`; `followLink`, a link's plain pick as a `navigate`, any other click the browser's), the page's
-// start of its history (`startPageHistory`: one owner per page) and the screen's id (`useScreenId`: the history entry's
-// key). Browser only, but `routeOf` and the formatters are pure.
+// draws the main area); everything after
+// a `-` segment is the piece of what draws it (at home too: `/-/<piece>`). A view or an app never writes the address:
+// its host hands it a `ViewRoute` over its piece and receives each change (`OnPiece`), and it declares its piece's
+// shape (`RouteShape`). Here: the address as a `Route`, the one formatter (`targetPath`, `homePath`), the history steps
+// hosts make (`navigate`, `redirect`, through the page's history owner, `page-history.ts`; a link's plain click is a
+// `navigate` too, `follow-links.ts`), the page's start of its history (`startPageHistory`: one owner per page) and the
+// screen's id (`useScreenId`: the history entry's key). Browser only, but `routeOf` and the formatters are pure.
 
 import { useMemo, useSyncExternalStore } from "react";
 import type { GroupId, PersonId, ThingId, ViewId, WorkspaceId } from "./ids.ts";
@@ -27,14 +27,18 @@ export type Target =
 	| { readonly kind: "group"; readonly workspace: WorkspaceId; readonly group: GroupId };
 
 /**
- * How a target shows: its Settings face (`/settings`: the base's, no app draws it), or what the address names to draw
- * the main area: an app (`?app=`), a view (`?view=`: no app), or nothing yet (the page host resolves it, in place).
+ * How a target shows: its Settings face (`/settings`: the base's, where no app draws it), or what the address names to
+ * draw the main area: an app (`?app=`: the one the path's Opens with gives, a move from an app, or the switcher's view
+ * of this place in another app), a view (`?view=`: no app), or nothing yet (the page host resolves it, in place).
  */
 export type Face =
 	| { readonly kind: "settings" }
 	| { readonly kind: "app"; readonly app: ViewId }
 	| { readonly kind: "view"; readonly view: ViewId }
 	| { readonly kind: "none" };
+
+/** How the address names an app: `?app=` (see `Face`). */
+export type AppChoice = Extract<Face, { readonly kind: "app" }>;
 
 /**
  * Where the page is: home (`/`, the app `?app=` names, `undefined` while it names none, and the app's piece), the
@@ -44,7 +48,7 @@ export type Face =
  * or `?view=`), which the page host replaces away.
  */
 export type Route =
-	| { readonly kind: "home"; readonly app: ViewId | undefined; readonly piece: readonly string[] }
+	| { readonly kind: "home"; readonly app: AppChoice | undefined; readonly piece: readonly string[] }
 	| { readonly kind: "me" }
 	| {
 			readonly kind: "target";
@@ -103,7 +107,8 @@ export function routeOf(at: string): Route {
 	// Whether the address names a choice is read off the query as it is; only the id is minted from a valid value.
 	const asked = { app: url.searchParams.get("app"), view: url.searchParams.get("view") };
 	if (asked.app !== null && asked.view !== null) return UNKNOWN;
-	const app = choiceOf(asked.app);
+	const appId = choiceOf(asked.app);
+	const app: AppChoice | undefined = appId === undefined ? undefined : { kind: "app", app: appId };
 	const view = choiceOf(asked.view);
 	const [first, ...after] = segments;
 	if (first === "me") return segments.length === 1 ? ME : UNKNOWN;
@@ -131,7 +136,7 @@ export function routeOf(at: string): Route {
 	const face: Face = settings
 		? SETTINGS
 		: app !== undefined
-			? { kind: "app", app }
+			? app
 			: view !== undefined
 				? { kind: "view", view }
 				: NONE;
@@ -154,10 +159,10 @@ export function targetPath(
 	return withChoice(pathOf(segments), face);
 }
 
-/** The address of home drawn by app `app` (none: the page host resolves it) with that app's `piece`. */
-export function homePath(piece: readonly string[], app?: ViewId): string {
+/** The address of home drawn by the app `app` names (none: the page host resolves it) with that app's `piece`. */
+export function homePath(piece: readonly string[], app?: AppChoice): string {
 	const path = piece.length === 0 ? "/" : pathOf([PIECE, ...piece]);
-	return withChoice(path, app === undefined ? NONE : { kind: "app", app });
+	return withChoice(path, app ?? NONE);
 }
 
 /**
@@ -166,27 +171,6 @@ export function homePath(piece: readonly string[], app?: ViewId): string {
  */
 export function navigate(path: string): void {
 	historyOf(window).push(path, () => ({ [ENTRY]: crypto.randomUUID() }));
-}
-
-/** A link's click, as React or the DOM gives it: which button, which modifier keys, and its default to prevent. */
-export type LinkClick = {
-	readonly button: number;
-	readonly ctrlKey: boolean;
-	readonly metaKey: boolean;
-	readonly shiftKey: boolean;
-	readonly altKey: boolean;
-	preventDefault(): void;
-};
-
-/**
- * Follows a click on a link to `path` (its `href`) on the page: a plain pick (the primary button, no modifier key) is a
- * `navigate`, the browser's own following prevented; any other click (Ctrl or Cmd for a new tab, Shift for a window,
- * Alt for a download, the middle button) stays the browser's, the page left as it is.
- */
-export function followLink(event: LinkClick, path: string): void {
-	if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-	event.preventDefault();
-	navigate(path);
 }
 
 /**
@@ -253,9 +237,9 @@ function segmentsOf(pathname: string): string[] | undefined {
 }
 
 /**
- * A query's `?app=` or `?view=` value as an id, made here: `undefined` when absent or no id's characters (`VIEW_ID`),
- * so a malformed one names nothing, as a missing app or view does, and the formatter, which writes ids as they are,
- * writes the address back unchanged.
+ * A query's `?app=` or `?view=` value as an id, made here: `undefined` when absent or no id's characters
+ * (`VIEW_ID`), so a malformed one names nothing, as a missing app or view does, and the formatter, which writes ids as
+ * they are, writes the address back unchanged.
  */
 function choiceOf(value: string | null): ViewId | undefined {
 	return value !== null && VIEW_ID.test(value) ? (value as ViewId) : undefined;
