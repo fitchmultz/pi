@@ -1240,6 +1240,10 @@ export default function (pi: ExtensionAPI) {
 
 Use `ctx.executionCwd ?? ctx.cwd` for relative file and shell targets that follow `change_dir` or `/cwd`. Capture it when the operation starts. If the directory disappears, report the error rather than falling back to the project directory. The built-in also answers `pi-change-working-dir:resolve-execution-cwd` and `pi-change-working-dir:set-execution-cwd` for existing extensions.
 
+### ctx.agentDir
+
+The agent directory of the running session, including when a working session is restored. Pi supplies it; custom hosts may omit it. Use `ctx.agentDir ?? getAgentDir()` when the process's configured agent directory is an appropriate fallback.
+
 ### ctx.isProjectTrusted()
 
 Returns whether project-local trust is active for the current session context. This includes temporary trust decisions and CLI trust overrides, not just saved decisions in the global trust store.

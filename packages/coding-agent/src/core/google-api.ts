@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { isGemini4OrLaterModelId } from "@earendil-works/pi-ai/utils/model-operations";
-import { getHomeAgentDir } from "../config.ts";
+import { getAgentDir, getHomeAgentDir } from "../config.ts";
 import { atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { pathsEqual } from "../utils/paths.ts";
 
@@ -30,7 +30,7 @@ async function readGoogleApi(path: string, signal?: AbortSignal): Promise<Google
 
 /** A separately configured agent directory can pin a canary; otherwise read the device selection. */
 export async function getGoogleApi(
-	agentDir: string,
+	agentDir: string = getAgentDir(),
 	signal?: AbortSignal,
 ): Promise<{ api: GoogleApi; source: "agent directory" | "device" } | undefined> {
 	const globalDir = getHomeAgentDir();
@@ -52,7 +52,7 @@ export function setGoogleApi(api: GoogleApi): void {
 /** Route eligible Google conversation requests without mutating their saved model. */
 export async function resolveRequestModel(
 	model: Model<Api>,
-	agentDir: string,
+	agentDir?: string,
 	signal?: AbortSignal,
 ): Promise<Model<Api>> {
 	if (

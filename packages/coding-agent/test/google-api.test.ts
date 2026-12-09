@@ -4,8 +4,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CONFIG_DIR_NAME } from "../src/config.ts";
+import { getGoogleApi } from "../src/core/google-api.ts";
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
@@ -21,6 +22,18 @@ const generate = `/v1beta/models/${modelId}:streamGenerateContent?alt=sse`;
 const interactions = "/v1beta/interactions";
 
 describe("Google API selection", () => {
+	it("uses the process agent directory when a custom host omits the session directory", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "pi-google-api-host-"));
+		try {
+			vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+			writeFileSync(join(agentDir, "google-api.json"), '{"api":"generate-content"}\n');
+			await expect(getGoogleApi()).resolves.toEqual({ api: "generate-content", source: "agent directory" });
+		} finally {
+			vi.unstubAllEnvs();
+			rmSync(agentDir, { recursive: true, force: true });
+		}
+	});
+
 	it("reports the runtime agent directory rather than the process or journal directory", async () => {
 		const cwd = mkdtempSync(join(tmpdir(), "pi-google-api-status-"));
 		try {
