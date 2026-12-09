@@ -239,8 +239,7 @@ export async function superviseCli(
 		}
 		env.NODE_COMPILE_CACHE = workerCompileCacheDir;
 	}
-	const signals: NodeJS.Signals[] =
-		process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"];
+	const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 	const removers = signals.map((signal) => {
 		const handler = () => {
 			stopping = signal;

@@ -37,8 +37,9 @@ interface InstallerInvocation {
 	env: NodeJS.ProcessEnv;
 }
 
-describe.skipIf(process.platform === "win32").each(platforms)("fork update bootstrap on %s", (platform) => {
+describe.each(platforms)("fork update bootstrap on %s", (platform) => {
 	const originalPlatform = process.platform;
+	const originalArch = process.arch;
 	let root: string;
 	let selector: string;
 	let bin: string;
@@ -63,6 +64,7 @@ describe.skipIf(process.platform === "win32").each(platforms)("fork update boots
 
 	beforeEach(() => {
 		Object.defineProperty(process, "platform", { value: platform, configurable: true });
+		if (platform === "darwin") Object.defineProperty(process, "arch", { value: "arm64", configurable: true });
 		originalExitCode = process.exitCode;
 		process.exitCode = undefined;
 		root = mkdtempSync(join(tmpdir(), "pi-fork-bootstrap-test-"));
@@ -237,6 +239,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 
 	afterEach(() => {
 		Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+		Object.defineProperty(process, "arch", { value: originalArch, configurable: true });
 		vi.restoreAllMocks();
 		vi.unstubAllEnvs();
 		vi.unstubAllGlobals();
@@ -312,10 +315,10 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 	});
 
 	it.each([
-		{ field: "node", override: { node: "24.22.0" } },
-		{ field: "platform", override: { platform: platform === "linux" ? "darwin" : "linux" } },
-		{ field: "arch", override: { arch: process.arch === "arm64" ? "x64" : "arm64" } },
-	])("rebuilds on matching commit when installed $field differs from active runtime", async ({ override }) => {
+		{ field: "node", getOverride: () => ({ node: "24.22.0" }) },
+		{ field: "platform", getOverride: () => ({ platform: platform === "linux" ? "darwin" : "linux" }) },
+		{ field: "arch", getOverride: () => ({ arch: process.arch === "arm64" ? "x64" : "arm64" }) },
+	])("rebuilds on matching commit when installed $field differs from active runtime", async ({ getOverride }) => {
 		vi.spyOn(config, "getForkRelease").mockReturnValue({
 			commit: expectedCommit,
 			catalogSha256: "catalog",
@@ -326,7 +329,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 			arch: process.arch,
 			validated: true,
 			ownerSelector: selector,
-			...override,
+			...getOverride(),
 		});
 
 		await handlePackageCommand(["update", "--fork"]);
@@ -876,6 +879,9 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 	it("documents the limited support in help without downloads", async () => {
 		await handlePackageCommand(["update", "--fork", "--help"]);
 		expect(console.log).toHaveBeenCalledWith(expect.stringContaining("ordinary npm directories"));
+		expect(console.log).toHaveBeenCalledWith(
+			expect.stringContaining("Apple Silicon macOS and Linux/Termux on arm64 or x64"),
+		);
 		expect(childProcess.spawnProcess).not.toHaveBeenCalled();
 	});
 
@@ -922,15 +928,21 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 	});
 });
 
-it("rejects Windows before invoking any subprocess", async () => {
-	const platform = process.platform;
+it.each([
+	["win32", "arm64"],
+	["darwin", "x64"],
+] as const)("rejects %s/%s before invoking any subprocess", async (platform, arch) => {
+	const originalPlatform = process.platform;
+	const originalArch = process.arch;
 	const spy = vi.spyOn(childProcess, "spawnProcessSync");
 	try {
-		Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-		await expect(runForkUpdate()).rejects.toThrow("Windows is not supported");
+		Object.defineProperty(process, "platform", { value: platform, configurable: true });
+		Object.defineProperty(process, "arch", { value: arch, configurable: true });
+		await expect(runForkUpdate()).rejects.toThrow(/pi update --fork supports/);
 		expect(spy).not.toHaveBeenCalled();
 	} finally {
-		Object.defineProperty(process, "platform", { value: platform, configurable: true });
+		Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+		Object.defineProperty(process, "arch", { value: originalArch, configurable: true });
 		spy.mockRestore();
 	}
 });

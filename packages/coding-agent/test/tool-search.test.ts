@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { createToolDefinitionFromAgentTool } from "../src/core/tools/tool-definition-wrapper.ts";
 import { createCodemodeExtension } from "../src/extensions/codemode/index.ts";
 import { createToolSearchExtension } from "../src/extensions/tool-search/index.ts";
-import { Bm25Ranker, createToolSearchDocument, tokenize } from "../src/extensions/tool-search/tool.ts";
+import { Bm25Ranker, createToolSearchDocument } from "../src/extensions/tool-search/tool.ts";
 import { createHarness, getToolResult } from "./suite/harness.ts";
 
 function tool(name: string, description: string, properties: Record<string, unknown> = {}): AgentTool {
@@ -17,47 +17,6 @@ function tool(name: string, description: string, properties: Record<string, unkn
 		execute: async () => ({ content: [], details: undefined }),
 	};
 }
-
-describe("tokenize", () => {
-	it("splits camelCase and snake_case, drops stop words, and folds plurals", () => {
-		expect(tokenize("listIssues for the GitHub_repo")).toEqual(["list", "issue", "git", "hub", "repo"]);
-		expect(tokenize("searches queries HTTPServer")).toEqual(["search", "query", "http", "server"]);
-		expect(tokenize("repo.issues/search:queries")).toEqual(["repo", "issue", "search", "query"]);
-	});
-
-	it.each([
-		["搜索仓库问题", ["搜索", "仓库", "问题"]],
-		["文書を検索", ["文書", "を", "検索"]],
-		["문서 검색", ["문서", "검색"]],
-		["ค้นหาเอกสาร", ["ค้นหา", "เอกสาร"]],
-		["Поиск документов", ["поиск", "документов"]],
-		["البحث عن الملفات", ["البحث", "عن", "الملفات"]],
-		["फ़ाइल खोजें", ["फ़ाइल", "खोजें"]],
-		["Éléments cafés", ["éléments", "cafés"]],
-	])("segments Unicode words in %s", (text, expected) => {
-		expect(tokenize(text)).toEqual(expected);
-	});
-
-	it("preserves non-ASCII words and splits mixed-language identifiers", () => {
-		expect(tokenize("搜索GitHub_repoIssues résumé cafés")).toEqual([
-			"搜索",
-			"git",
-			"hub",
-			"repo",
-			"issue",
-			"résumé",
-			"cafés",
-		]);
-	});
-
-	it("normalizes canonically equivalent Unicode text", () => {
-		expect(tokenize("CAFÉ cafe\u0301")).toEqual(["café", "café"]);
-	});
-
-	it("ignores whitespace, punctuation, and emoji", () => {
-		expect(tokenize(" \t，。!? 😀 ")).toEqual([]);
-	});
-});
 
 describe("Bm25Ranker", () => {
 	const tools = [

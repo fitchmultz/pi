@@ -121,10 +121,7 @@ export async function resolveReadPathAsync(filePath: string, cwd: string): Promi
  * Return true when a glob pattern contains a literal `.git` path segment.
  */
 export function targetsGitPath(pattern: string): boolean {
-	const normalized = (process.platform === "win32" ? pattern.replaceAll("\\", "/") : pattern).replace(
-		/^(!?)(?:\.\/)+/,
-		"$1",
-	);
+	const normalized = pattern.replace(/^(!?)(?:\.\/)+/, "$1");
 	return !normalized.startsWith("!") && /(?:^|\/)\.git(?:\/|$)/.test(normalized);
 }
 
@@ -132,5 +129,5 @@ export function targetsGitPath(pattern: string): boolean {
  * Return true when a path contains a `.git` path segment.
  */
 export function hasGitPathSegment(searchPath: string): boolean {
-	return searchPath.split(/[\\/]/).includes(".git");
+	return searchPath.split("/").includes(".git");
 }

@@ -1764,6 +1764,7 @@ describe("Coding Agent Tools", () => {
 				{ pattern: ".gitconfig" },
 				{ pattern: ".gitkeep" },
 				{ pattern: "foo.git/**" },
+				{ pattern: "*", path: "a\\.git" },
 				{ pattern: "!.git/**" },
 			]) {
 				await tool.execute("test-call-find-custom-git-exclude", input, undefined, undefined, fakeCtx(testDir));

@@ -198,7 +198,6 @@ export async function startBackgroundCommand(
 			detached: true,
 			stdio: ["ignore", log, log, "ipc"],
 			env: context.env,
-			windowsHide: true,
 		});
 		job.pid = child.pid;
 		saveJson(join(directory, "job.json"), record);
@@ -236,7 +235,7 @@ export async function cancelBackgroundCommand(
 	const job = readBackgroundCommand(root, id);
 	if (backgroundCommandFinished(job)) return job;
 	const control = backgroundCommandControlDirectory(join(root, id));
-	// File requests cannot accidentally signal a reused PID, and work after detachment on Windows.
+	// File requests cannot accidentally signal a reused PID.
 	return new Promise((resolve, reject) => {
 		const abort = () => {
 			cleanup();

@@ -170,12 +170,7 @@ export function createGrepToolDefinition(
 						if (ignoreCase) args.push("--ignore-case");
 						if (literal) args.push("--fixed-strings");
 						// rg never matches a leading "./" ("./src/*.ts" finds nothing), so drop it; "!" negates.
-						const normalizedGlob = glob
-							? (process.platform === "win32" ? glob.replaceAll("\\", "/") : glob).replace(
-									/^(!?)(?:\.\/)+/,
-									"$1",
-								)
-							: undefined;
+						const normalizedGlob = glob?.replace(/^(!?)(?:\.\/)+/, "$1");
 						if (normalizedGlob) args.push("--glob", normalizedGlob);
 						// Exclude .git directories and worktree/submodule .git files after any user glob,
 						// because rg gives later --glob flags higher precedence.

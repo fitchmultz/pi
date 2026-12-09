@@ -400,7 +400,7 @@ Update pi, installed packages, or model catalogs.
 
 Options:
   --self                  Update pi only (default when no target is given)
-  --fork                  Install pinned latest fitchmultz/pi main (macOS/Linux/Termux)
+  --fork                  Install pinned latest fitchmultz/pi main (Apple Silicon macOS, Linux, Termux)
   --extensions            Update installed packages only
   --models                Refresh model catalogs only
   --all                   Update pi and installed packages
@@ -424,9 +424,10 @@ PI_SELF_UPDATE_COMMAND or selfUpdateCommand selects a custom updater.
 (or Termux's ~/.local/share/npm-global with ~/.local/bin/pi), patched Node
 22.23.5+ (22.x), 24.22.3+ (24.x), or >=26.13.1 with adjacent npm, Git, bash, tar,
 gzip, tmux, and network access. Update Node first; the updater does not update it.
-Supports macOS/Linux/Termux arm64/x64, not Windows, ordinary npm directories, or other
-install methods. No existing checkout needed. Does not update extensions/settings
-or restart running sessions. Cannot combine with other targets. Skips
+Supports Apple Silicon macOS and Linux/Termux on arm64 or x64 only. Other install
+methods (including ordinary npm directories) are unsupported. No checkout needed.
+Does not update extensions/settings or restart running sessions.
+Cannot combine with other targets. Skips
 rebuilding when the installed release already matches fork main and the active
 Node, platform, and arch unless --force is passed.
 After activation, removes this updater's older releases beyond the newest 5; selected,

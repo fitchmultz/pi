@@ -14,6 +14,8 @@ import { toCodemodeIdentifier } from "./identifier.ts";
 import { rankDocuments, type SearchDocument, toolSearchText } from "./ranking.ts";
 import type { CodemodeTool } from "./types.ts";
 
+export { tokenize, toolSearchText } from "./ranking.ts";
+
 /** A tool in a {@link DiscoveryCatalog}: its declaration and the name of its namespace. */
 export type DiscoveryTool = Pick<CodemodeTool, "name" | "description" | "inputSchema" | "outputSchema"> & {
 	readonly namespace?: string;

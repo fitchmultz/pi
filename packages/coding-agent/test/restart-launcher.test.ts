@@ -222,15 +222,13 @@ ${scenario === "replaced" ? "select('B'); restart();" : `process.exit(${scenario
 		expect(readFileSync(artifact, "utf8")).toBe(f.state);
 	});
 
-	it
-		.skipIf(process.platform === "win32")
-		.each(
-			(["SIGINT", "SIGHUP", "SIGTERM"] as const).flatMap((signal) =>
-				(["group", "pid"] as const)
-					.filter((target) => !(signal === "SIGTERM" && target === "group"))
-					.map((target) => ({ signal, target })),
-			),
-		)(
+	it.each(
+		(["SIGINT", "SIGHUP", "SIGTERM"] as const).flatMap((signal) =>
+			(["group", "pid"] as const)
+				.filter((target) => !(signal === "SIGTERM" && target === "group"))
+				.map((target) => ({ signal, target })),
+		),
+	)(
 		"allows a worker to close gracefully after $target $signal without duplicate delivery",
 		async ({ signal, target }) => {
 			const f = await fixture();
@@ -471,41 +469,38 @@ else process.send({type: "pi:startup", stage: "reading the saved session"}, () =
 		expect(f.read().at(-1)).toMatchObject({ runtime: "repaired", args: ["--working-session", artifact] });
 		expect(readFileSync(artifact, "utf8")).toBe(f.state);
 	});
-	it.skipIf(process.platform === "win32")(
-		"does not keep the handoff when the user stops a failing restart",
-		async () => {
-			const f = await fixture();
-			const directory = mkdtempSync(join(f.root, "pi-restart-state-"));
-			const artifact = join(directory, "working-session.json");
-			writeFileSync(artifact, f.state, { mode: 0o600 });
-			f.session.workingSession = artifact;
-			const a = f.release("A", 'if (!handoff) { select("B"); restart(); } else process.exit(23);');
-			f.release("B", "process.kill(process.ppid, 'SIGTERM'); setInterval(() => {}, 1000);");
-			f.select(a);
-			const parent = join(f.root, "parent.mjs");
-			writeFileSync(
-				parent,
-				`
+	it("does not keep the handoff when the user stops a failing restart", async () => {
+		const f = await fixture();
+		const directory = mkdtempSync(join(f.root, "pi-restart-state-"));
+		const artifact = join(directory, "working-session.json");
+		writeFileSync(artifact, f.state, { mode: 0o600 });
+		f.session.workingSession = artifact;
+		const a = f.release("A", 'if (!handoff) { select("B"); restart(); } else process.exit(23);');
+		f.release("B", "process.kill(process.ppid, 'SIGTERM'); setInterval(() => {}, 1000);");
+		f.select(a);
+		const parent = join(f.root, "parent.mjs");
+		writeFileSync(
+			parent,
+			`
 import { superviseCli } from ${JSON.stringify(new URL("../src/cli/launcher.ts", import.meta.url).href)};
 process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(a))}, [], {invocationPath:${JSON.stringify(f.selector)}, execArgv:[]});
 `,
-			);
-			const child = spawn(process.execPath, [parent], { stdio: ["ignore", "pipe", "pipe"] });
-			let output = "";
-			child.stderr.on("data", (chunk: Buffer) => {
-				output += chunk.toString();
-			});
-			const code = await new Promise<number | null>((resolve, reject) => {
-				child.once("error", reject);
-				child.once("close", resolve);
-			});
-			expect(code).toBe(143);
-			expect(f.read().map((r) => r.runtime)).toEqual(["A", "B"]);
-			expect(existsSync(artifact)).toBe(false);
-			expect(existsSync(directory)).toBe(false);
-			expect(output).not.toContain(RETAINED);
-		},
-	);
+		);
+		const child = spawn(process.execPath, [parent], { stdio: ["ignore", "pipe", "pipe"] });
+		let output = "";
+		child.stderr.on("data", (chunk: Buffer) => {
+			output += chunk.toString();
+		});
+		const code = await new Promise<number | null>((resolve, reject) => {
+			child.once("error", reject);
+			child.once("close", resolve);
+		});
+		expect(code).toBe(143);
+		expect(f.read().map((r) => r.runtime)).toEqual(["A", "B"]);
+		expect(existsSync(artifact)).toBe(false);
+		expect(existsSync(directory)).toBe(false);
+		expect(output).not.toContain(RETAINED);
+	});
 	it("does not roll back or replay after readiness", async () => {
 		const f = await fixture();
 		const a = f.release("A", 'if (!handoff) { select("B"); restart(); } else ready();');
@@ -686,32 +681,27 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 		expect(receipt?.compileCacheDir).toBeTypeOf("string");
 		expect(dirname(receipt!.compileCacheDir!)).toBe(expectedBase);
 	});
-	it.skipIf(process.platform === "win32")(
-		"preserves the committed launcher exit code when terminal hangup delivers SIGHUP during exit teardown",
-		async () => {
-			const f = await fixture();
-			const a = f.release("A", "ready();");
-			const entry = join(f.root, "entry.mjs");
-			writeFileSync(
-				entry,
-				`
+	it("preserves the committed launcher exit code when terminal hangup delivers SIGHUP during exit teardown", async () => {
+		const f = await fixture();
+		const a = f.release("A", "ready();");
+		const entry = join(f.root, "entry.mjs");
+		writeFileSync(
+			entry,
+			`
 process.on("exit", () => {
 	process.kill(process.pid, "SIGHUP");
 });
 process.argv = [process.execPath, ${JSON.stringify(join(a, "dist", "bundle", "cli.js"))}];
 await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url).href)});
 `,
-			);
-			const child = spawn(process.execPath, [entry], { stdio: "ignore" });
-			const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-				(resolve, reject) => {
-					child.once("error", reject);
-					child.once("exit", (code, signal) => resolve({ code, signal }));
-				},
-			);
-			expect(outcome).toEqual({ code: 0, signal: null });
-		},
-	);
+		);
+		const child = spawn(process.execPath, [entry], { stdio: "ignore" });
+		const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+			child.once("error", reject);
+			child.once("exit", (code, signal) => resolve({ code, signal }));
+		});
+		expect(outcome).toEqual({ code: 0, signal: null });
+	});
 
 	it("passes managed invocation and worker env vars on unpinned launches and omits them when pinned via --runtime", async () => {
 		const f = await fixture();
@@ -874,7 +864,7 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 		const launcher = join(root, "cli.js");
 		writeFileSync(launcher, "");
 		writeFileSync(join(root, "cli-runtime.js"), "export async function runCli() { return 0; }");
-		const socket = process.platform === "win32" ? `\\\\.\\pipe\\pi-test-${process.pid}` : join(root, "pi.sock");
+		const socket = join(root, "pi.sock");
 		const server = createServer((client) => client.once("data", () => client.end('{"ok":true,"message":"queued"}')));
 		await new Promise<void>((resolve, reject) => server.once("error", reject).listen(socket, resolve));
 		vi.stubEnv("PI_RESTART_SOCKET", socket);
