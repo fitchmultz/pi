@@ -3,7 +3,7 @@
  * Used by auth-storage.ts and model-registry.ts.
  */
 
-import { exec, execSync, spawn, spawnSync } from "child_process";
+import { execSync, spawn, spawnSync } from "child_process";
 import { getShellConfig, SHELL_COMMAND_ENV_VAR } from "../utils/shell.ts";
 
 // Cache for shell command results (persists for process lifetime)
@@ -209,38 +209,52 @@ function executeCommandUncached(commandConfig: string): string | undefined {
 		: executeWithDefaultShell(command);
 }
 
-function executeWithConfiguredShellAsync(command: string): Promise<{ executed: boolean; value: string | undefined }> {
+const COMMAND_TIMEOUT_MS = 10_000;
+const COMMAND_MAX_STDOUT_BYTES = 1024 * 1024;
+
+function runSpawnedCommandAsync(
+	file: string,
+	args: readonly string[],
+	options: {
+		shell: boolean;
+		env?: NodeJS.ProcessEnv;
+		stdinInput?: string;
+	},
+): Promise<{ executed: boolean; value: string | undefined }> {
 	return new Promise((resolve) => {
 		try {
-			const { shell, args, commandTransport } = getShellConfig();
-			const transport = commandTransport ?? "argv";
-			const commandFromStdin = transport === "stdin";
-			const child = spawn(shell, transport === "argv" ? [...args, command] : args, {
-				env: transport === "env" ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: command } : undefined,
-				stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "ignore"],
-				shell: false,
+			const child = spawn(file, [...args], {
+				env: options.env,
+				stdio: [options.stdinInput !== undefined ? "pipe" : "ignore", "pipe", "ignore"],
+				shell: options.shell,
 				windowsHide: true,
 			});
 			let settled = false;
-			let stdout = "";
+			const chunks: Buffer[] = [];
+			let totalBytes = 0;
 			const finish = (result: { executed: boolean; value: string | undefined }) => {
 				if (settled) return;
 				settled = true;
 				clearTimeout(timer);
 				resolve(result);
 			};
-			const timer = setTimeout(() => {
+			const killAndFail = () => {
 				try {
 					child.kill();
 				} catch {
-					// Best-effort timeout termination.
+					// Best-effort termination.
 				}
 				finish({ executed: true, value: undefined });
-			}, 10000);
+			};
+			const timer = setTimeout(killAndFail, COMMAND_TIMEOUT_MS);
 			timer.unref();
-			child.stdout?.setEncoding("utf-8");
-			child.stdout?.on("data", (chunk: string) => {
-				stdout += chunk;
+			child.stdout?.on("data", (chunk: Buffer) => {
+				totalBytes += chunk.length;
+				if (totalBytes > COMMAND_MAX_STDOUT_BYTES) {
+					killAndFail();
+					return;
+				}
+				chunks.push(chunk);
 			});
 			child.on("error", (error: NodeJS.ErrnoException) => {
 				finish({ executed: error.code !== "ENOENT", value: undefined });
@@ -250,11 +264,12 @@ function executeWithConfiguredShellAsync(command: string): Promise<{ executed: b
 					finish({ executed: true, value: undefined });
 					return;
 				}
-				finish({ executed: true, value: stdout.trim() || undefined });
+				const stdout = Buffer.concat(chunks, totalBytes).toString("utf-8").trim();
+				finish({ executed: true, value: stdout || undefined });
 			});
-			if (commandFromStdin && child.stdin) {
+			if (options.stdinInput !== undefined && child.stdin) {
 				child.stdin.on("error", () => {});
-				child.stdin.end(command);
+				child.stdin.end(options.stdinInput);
 			}
 		} catch {
 			resolve({ executed: false, value: undefined });
@@ -262,28 +277,20 @@ function executeWithConfiguredShellAsync(command: string): Promise<{ executed: b
 	});
 }
 
-function executeWithDefaultShellAsync(command: string): Promise<string | undefined> {
-	return new Promise((resolve) => {
-		try {
-			exec(
-				command,
-				{
-					encoding: "utf-8",
-					timeout: 10000,
-					windowsHide: true,
-				},
-				(error, stdout) => {
-					if (error) {
-						resolve(undefined);
-						return;
-					}
-					resolve((stdout ?? "").trim() || undefined);
-				},
-			);
-		} catch {
-			resolve(undefined);
-		}
+function executeWithConfiguredShellAsync(command: string): Promise<{ executed: boolean; value: string | undefined }> {
+	const { shell, args, commandTransport } = getShellConfig();
+	const transport = commandTransport ?? "argv";
+	const commandFromStdin = transport === "stdin";
+	return runSpawnedCommandAsync(shell, transport === "argv" ? [...args, command] : args, {
+		shell: false,
+		env: transport === "env" ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: command } : undefined,
+		stdinInput: commandFromStdin ? command : undefined,
 	});
+}
+
+async function executeWithDefaultShellAsync(command: string): Promise<string | undefined> {
+	const result = await runSpawnedCommandAsync(command, [], { shell: true });
+	return result.value;
 }
 
 async function executeCommandUncachedAsync(commandConfig: string): Promise<string | undefined> {
