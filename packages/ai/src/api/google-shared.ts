@@ -590,6 +590,7 @@ function buildParams(
 					supportsStrictMode,
 					disablePreferred: disablePreferredStrictTools,
 					applyClaudeLimits: false,
+					preserveOptionalProperties: true,
 				})
 			: undefined;
 	const convertedTools =
@@ -1246,7 +1247,7 @@ export function convertTools(
 			functionDeclarations: tools.map((tool) => {
 				const strictSchema = strictPlan
 					? strictPlan.admit(tool)
-					: resolveStrictJsonSchema(tool, supportsStrictMode);
+					: resolveStrictJsonSchema(tool, supportsStrictMode, undefined, { preserveOptionalProperties: true });
 				return {
 					name: tool.name,
 					description: tool.description,
@@ -1288,7 +1289,11 @@ export function resolveGoogleFunctionCallingMode(
 	strictPlan?: StrictToolPlan,
 ): FunctionCallingConfigMode | undefined {
 	const useStrictMode = tools.some(
-		(tool) => (strictPlan ? strictPlan.admit(tool) : resolveStrictJsonSchema(tool, supportsStrictMode)) !== undefined,
+		(tool) =>
+			(strictPlan
+				? strictPlan.admit(tool)
+				: resolveStrictJsonSchema(tool, supportsStrictMode, undefined, { preserveOptionalProperties: true })) !==
+			undefined,
 	);
 	if (toolChoice === "none" || toolChoice === "any") {
 		return mapToolChoice(toolChoice);

@@ -12,6 +12,16 @@ class UnsupportedStrictJsonSchemaError extends Error {}
 /** Returns true when a provider's strict mode rejects this schema keyword with this value. */
 export type UnsupportedStrictSchemaKeywordCheck = (key: string, value: unknown) => boolean;
 
+export interface StrictJsonSchemaOptions {
+	/**
+	 * Keep optional object properties genuinely optional instead of applying OpenAI's strict
+	 * structured-output lowering (`required = all keys` + `anyOf: [T, { type: "null" }]`).
+	 * Google Gemini's `VALIDATED` mode enforces optional JSON Schema properties natively, while
+	 * forcing mutually-exclusive optional fields into `required` causes schema-mode collisions.
+	 */
+	preserveOptionalProperties?: boolean;
+}
+
 const UNSUPPORTED_STRICT_SCHEMA_KEYS = [
 	"$ref",
 	"$defs",
@@ -53,7 +63,11 @@ function schemaAllowsNull(schema: unknown): boolean {
 	return Array.isArray(schema.anyOf) && schema.anyOf.some((variant) => schemaAllowsNull(variant));
 }
 
-function makeJsonSchemaNodeStrict(schema: unknown, isUnsupportedKeyword?: UnsupportedStrictSchemaKeywordCheck): void {
+function makeJsonSchemaNodeStrict(
+	schema: unknown,
+	isUnsupportedKeyword?: UnsupportedStrictSchemaKeywordCheck,
+	options?: StrictJsonSchemaOptions,
+): void {
 	if (!isJsonSchemaObject(schema)) {
 		throw new UnsupportedStrictJsonSchemaError("boolean schemas are unsupported");
 	}
@@ -83,7 +97,7 @@ function makeJsonSchemaNodeStrict(schema: unknown, isUnsupportedKeyword?: Unsupp
 			if (isStructuredSchema(variant)) {
 				throw new UnsupportedStrictJsonSchemaError("object and array unions are unsupported");
 			}
-			makeJsonSchemaNodeStrict(variant, isUnsupportedKeyword);
+			makeJsonSchemaNodeStrict(variant, isUnsupportedKeyword, options);
 		}
 	}
 
@@ -91,7 +105,7 @@ function makeJsonSchemaNodeStrict(schema: unknown, isUnsupportedKeyword?: Unsupp
 		if (Array.isArray(schema.items)) {
 			throw new UnsupportedStrictJsonSchemaError("tuple schemas are unsupported");
 		}
-		makeJsonSchemaNodeStrict(schema.items, isUnsupportedKeyword);
+		makeJsonSchemaNodeStrict(schema.items, isUnsupportedKeyword, options);
 	}
 
 	const isObjectSchema = schema.type === "object";
@@ -119,12 +133,14 @@ function makeJsonSchemaNodeStrict(schema: unknown, isUnsupportedKeyword?: Unsupp
 		throw new UnsupportedStrictJsonSchemaError("required contains an unknown property");
 	}
 	for (const [key, property] of Object.entries(properties)) {
-		makeJsonSchemaNodeStrict(property, isUnsupportedKeyword);
-		if (!required.has(key) && !schemaAllowsNull(property)) {
+		makeJsonSchemaNodeStrict(property, isUnsupportedKeyword, options);
+		if (!options?.preserveOptionalProperties && !required.has(key) && !schemaAllowsNull(property)) {
 			properties[key] = { anyOf: [property, { type: "null" }] };
 		}
 	}
-	schema.required = propertyNames;
+	if (!options?.preserveOptionalProperties) {
+		schema.required = propertyNames;
+	}
 	schema.additionalProperties = false;
 }
 
@@ -132,12 +148,13 @@ function makeJsonSchemaNodeStrict(schema: unknown, isUnsupportedKeyword?: Unsupp
 export function makeStrictJsonSchema(
 	schema: Tool["parameters"],
 	isUnsupportedKeyword?: UnsupportedStrictSchemaKeywordCheck,
+	options?: StrictJsonSchemaOptions,
 ): Record<string, unknown> {
 	const cloned: unknown = structuredClone(schema);
 	if (!isJsonSchemaObject(cloned)) {
 		throw new UnsupportedStrictJsonSchemaError("root schema must have type object");
 	}
-	makeJsonSchemaNodeStrict(cloned, isUnsupportedKeyword);
+	makeJsonSchemaNodeStrict(cloned, isUnsupportedKeyword, options);
 	if (cloned.type !== "object") {
 		throw new UnsupportedStrictJsonSchemaError("root schema must have type object");
 	}
@@ -259,13 +276,14 @@ export function resolveStrictJsonSchema(
 	tool: Tool,
 	supportsStrictMode: boolean,
 	isUnsupportedKeyword?: UnsupportedStrictSchemaKeywordCheck,
+	options?: StrictJsonSchemaOptions,
 ): Tool["parameters"] | undefined {
 	const config = tool.constrainedSampling;
 	if (!config || config.type !== "json_schema") return undefined;
 
 	if (supportsStrictMode) {
 		try {
-			return makeStrictJsonSchema(tool.parameters, isUnsupportedKeyword) as Tool["parameters"];
+			return makeStrictJsonSchema(tool.parameters, isUnsupportedKeyword, options) as Tool["parameters"];
 		} catch (error) {
 			if (!(error instanceof UnsupportedStrictJsonSchemaError)) throw error;
 			if (config.strict !== "require") return undefined;
@@ -288,8 +306,9 @@ export function resolveJsonSchemaStrictSampling(
 	tool: Tool,
 	supportsStrictMode: boolean,
 	isUnsupportedKeyword?: UnsupportedStrictSchemaKeywordCheck,
+	options?: StrictJsonSchemaOptions,
 ): boolean | undefined {
-	return resolveStrictJsonSchema(tool, supportsStrictMode, isUnsupportedKeyword) ? true : undefined;
+	return resolveStrictJsonSchema(tool, supportsStrictMode, isUnsupportedKeyword, options) ? true : undefined;
 }
 
 export function resolveGrammarConstrainedSampling(

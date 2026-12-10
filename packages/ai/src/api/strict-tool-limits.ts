@@ -33,6 +33,8 @@ export interface PlanStrictToolsOptions {
 	disablePreferred: boolean;
 	/** Apply Claude's 20-tool / 16-union request-wide limits. Defaults to `true`. */
 	applyClaudeLimits?: boolean;
+	/** Keep optional properties optional instead of rewriting them to required nullable unions. */
+	preserveOptionalProperties?: boolean;
 	isUnsupportedKeyword?: UnsupportedStrictSchemaKeywordCheck;
 }
 
@@ -75,7 +77,9 @@ export function planStrictTools(tools: readonly Tool[], options: PlanStrictTools
 			schemas.set(tool, null);
 			return undefined;
 		}
-		const schema = resolveStrictJsonSchema(tool, options.supportsStrictMode, options.isUnsupportedKeyword);
+		const schema = resolveStrictJsonSchema(tool, options.supportsStrictMode, options.isUnsupportedKeyword, {
+			preserveOptionalProperties: options.preserveOptionalProperties,
+		});
 		schemas.set(tool, schema ?? null);
 		return schema;
 	};
