@@ -219,15 +219,17 @@ function runSpawnedCommandAsync(
 		shell: boolean;
 		env?: NodeJS.ProcessEnv;
 		stdinInput?: string;
+		timeoutMs?: number;
 	},
 ): Promise<{ executed: boolean; value: string | undefined }> {
 	return new Promise((resolve) => {
 		try {
+			const timeoutMs = options.timeoutMs ?? COMMAND_TIMEOUT_MS;
 			const child = spawn(file, [...args], {
 				env: options.env,
 				stdio: [options.stdinInput !== undefined ? "pipe" : "ignore", "pipe", "ignore"],
 				shell: options.shell,
-				timeout: COMMAND_TIMEOUT_MS,
+				timeout: timeoutMs,
 				killSignal: "SIGKILL",
 				windowsHide: true,
 			});
@@ -237,8 +239,16 @@ function runSpawnedCommandAsync(
 			const finish = (result: { executed: boolean; value: string | undefined }) => {
 				if (settled) return;
 				settled = true;
+				clearTimeout(deadline);
 				resolve(result);
 			};
+			// Node's spawn({ timeout }) only signals the immediate child until `exit`; it does not
+			// settle `close` if a grandchild inherits stdout and holds the pipe open past the deadline.
+			const deadline = setTimeout(() => {
+				child.stdout?.destroy();
+				finish({ executed: true, value: undefined });
+			}, timeoutMs);
+			deadline.unref();
 			child.stdout?.on("data", (chunk: Buffer) => {
 				totalBytes += chunk.length;
 				if (totalBytes > COMMAND_MAX_STDOUT_BYTES) {
@@ -281,7 +291,10 @@ function runSpawnedCommandAsync(
 	});
 }
 
-function executeWithConfiguredShellAsync(command: string): Promise<{ executed: boolean; value: string | undefined }> {
+function executeWithConfiguredShellAsync(
+	command: string,
+	timeoutMs?: number,
+): Promise<{ executed: boolean; value: string | undefined }> {
 	try {
 		const { shell, args, commandTransport } = getShellConfig();
 		const transport = commandTransport ?? "argv";
@@ -290,24 +303,25 @@ function executeWithConfiguredShellAsync(command: string): Promise<{ executed: b
 			shell: false,
 			env: transport === "env" ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: command } : undefined,
 			stdinInput: commandFromStdin ? command : undefined,
+			timeoutMs,
 		});
 	} catch {
 		return Promise.resolve({ executed: false, value: undefined });
 	}
 }
 
-async function executeWithDefaultShellAsync(command: string): Promise<string | undefined> {
-	const result = await runSpawnedCommandAsync(command, [], { shell: true });
+async function executeWithDefaultShellAsync(command: string, timeoutMs?: number): Promise<string | undefined> {
+	const result = await runSpawnedCommandAsync(command, [], { shell: true, timeoutMs });
 	return result.value;
 }
 
-async function executeCommandUncachedAsync(commandConfig: string): Promise<string | undefined> {
+async function executeCommandUncachedAsync(commandConfig: string, timeoutMs?: number): Promise<string | undefined> {
 	const command = commandConfig.slice(1);
 	if (process.platform === "win32") {
-		const configuredResult = await executeWithConfiguredShellAsync(command);
-		return configuredResult.executed ? configuredResult.value : executeWithDefaultShellAsync(command);
+		const configuredResult = await executeWithConfiguredShellAsync(command, timeoutMs);
+		return configuredResult.executed ? configuredResult.value : executeWithDefaultShellAsync(command, timeoutMs);
 	}
-	return executeWithDefaultShellAsync(command);
+	return executeWithDefaultShellAsync(command, timeoutMs);
 }
 
 function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -329,7 +343,11 @@ function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T
 	});
 }
 
-function executeCommandAsync(commandConfig: string, signal?: AbortSignal): Promise<string | undefined> {
+function executeCommandAsync(
+	commandConfig: string,
+	signal?: AbortSignal,
+	timeoutMs?: number,
+): Promise<string | undefined> {
 	signal?.throwIfAborted();
 	if (commandResultCache.has(commandConfig)) {
 		return Promise.resolve(commandResultCache.get(commandConfig));
@@ -339,7 +357,7 @@ function executeCommandAsync(commandConfig: string, signal?: AbortSignal): Promi
 		return raceWithSignal(existing.promise, signal);
 	}
 	const generation = commandCacheGeneration;
-	const promise = executeCommandUncachedAsync(commandConfig)
+	const promise = executeCommandUncachedAsync(commandConfig, timeoutMs)
 		.then((result) => {
 			// Only cache if the cache was not cleared/invalidated while the command ran.
 			if (generation === commandCacheGeneration) {
@@ -363,12 +381,12 @@ function executeCommandAsync(commandConfig: string, signal?: AbortSignal): Promi
 export async function resolveConfigValueAsync(
 	config: string,
 	env?: Record<string, string>,
-	options?: { signal?: AbortSignal },
+	options?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<string | undefined> {
 	options?.signal?.throwIfAborted();
 	const reference = parseConfigValueReference(config);
 	if (reference.type === "command") {
-		return executeCommandAsync(reference.config, options?.signal);
+		return executeCommandAsync(reference.config, options?.signal, options?.timeoutMs);
 	}
 	return resolveTemplate(reference.parts, env);
 }
