@@ -278,14 +278,18 @@ function runSpawnedCommandAsync(
 }
 
 function executeWithConfiguredShellAsync(command: string): Promise<{ executed: boolean; value: string | undefined }> {
-	const { shell, args, commandTransport } = getShellConfig();
-	const transport = commandTransport ?? "argv";
-	const commandFromStdin = transport === "stdin";
-	return runSpawnedCommandAsync(shell, transport === "argv" ? [...args, command] : args, {
-		shell: false,
-		env: transport === "env" ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: command } : undefined,
-		stdinInput: commandFromStdin ? command : undefined,
-	});
+	try {
+		const { shell, args, commandTransport } = getShellConfig();
+		const transport = commandTransport ?? "argv";
+		const commandFromStdin = transport === "stdin";
+		return runSpawnedCommandAsync(shell, transport === "argv" ? [...args, command] : args, {
+			shell: false,
+			env: transport === "env" ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: command } : undefined,
+			stdinInput: commandFromStdin ? command : undefined,
+		});
+	} catch {
+		return Promise.resolve({ executed: false, value: undefined });
+	}
 }
 
 async function executeWithDefaultShellAsync(command: string): Promise<string | undefined> {
@@ -331,16 +335,19 @@ function executeCommandAsync(commandConfig: string, signal?: AbortSignal): Promi
 		return raceWithSignal(existing.promise, signal);
 	}
 	const generation = commandCacheGeneration;
-	const promise = executeCommandUncachedAsync(commandConfig).then((result) => {
-		if (commandInFlightCache.get(commandConfig)?.promise === promise) {
-			commandInFlightCache.delete(commandConfig);
-		}
-		// Only cache if the cache was not cleared/invalidated while the command ran.
-		if (generation === commandCacheGeneration) {
-			commandResultCache.set(commandConfig, result);
-		}
-		return result;
-	});
+	const promise = executeCommandUncachedAsync(commandConfig)
+		.then((result) => {
+			// Only cache if the cache was not cleared/invalidated while the command ran.
+			if (generation === commandCacheGeneration) {
+				commandResultCache.set(commandConfig, result);
+			}
+			return result;
+		})
+		.finally(() => {
+			if (commandInFlightCache.get(commandConfig)?.promise === promise) {
+				commandInFlightCache.delete(commandConfig);
+			}
+		});
 	commandInFlightCache.set(commandConfig, { generation, promise });
 	return raceWithSignal(promise, signal);
 }
