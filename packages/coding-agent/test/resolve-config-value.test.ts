@@ -169,4 +169,11 @@ describe("resolveConfigValue", () => {
 			if (platformDescriptor) Object.defineProperty(process, "platform", platformDescriptor);
 		}
 	});
+
+	test("resolveConfigValueAsync settles immediately on failure even if a grandchild holds stdout open", async () => {
+		if (process.platform === "win32") return;
+		const start = performance.now();
+		await expect(resolveConfigValueAsync("!(sleep 5 &) && exit 1")).resolves.toBeUndefined();
+		expect(performance.now() - start).toBeLessThan(2000);
+	});
 });
