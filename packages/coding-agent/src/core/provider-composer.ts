@@ -496,7 +496,7 @@ function composeApiKeyAuth(
 	if (!inherited && rawKey === undefined && oauth && !fallback) return undefined;
 	const rawHeaders = configuredHeaders(config, extension);
 	const authHeader = extension?.authHeader ?? config?.authHeader ?? false;
-	const composed: ApiKeyAuth = {
+	return {
 		name: inherited?.name ?? "API key",
 		login:
 			inherited?.login ??
@@ -555,14 +555,6 @@ function composeApiKeyAuth(
 			return { ...result, auth: withConfiguredAuth(result.auth, headers, authHeader) };
 		},
 	};
-	const PRESENCE_CHECK_API_KEY = Symbol.for("@earendil-works/pi-ai.presenceCheckApiKey");
-	if (
-		!inherited ||
-		(inherited as ApiKeyAuth & { [PRESENCE_CHECK_API_KEY]?: boolean })[PRESENCE_CHECK_API_KEY] === true
-	) {
-		Object.defineProperty(composed, PRESENCE_CHECK_API_KEY, { value: true, enumerable: false });
-	}
-	return composed;
 }
 
 function composeOAuthAuth(

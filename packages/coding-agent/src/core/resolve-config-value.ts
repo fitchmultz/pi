@@ -3,11 +3,13 @@
  * Used by auth-storage.ts and model-registry.ts.
  */
 
-import { execSync, spawnSync } from "child_process";
+import { exec, execSync, spawn, spawnSync } from "child_process";
 import { getShellConfig, SHELL_COMMAND_ENV_VAR } from "../utils/shell.ts";
 
 // Cache for shell command results (persists for process lifetime)
 const commandResultCache = new Map<string, string | undefined>();
+const commandInFlightCache = new Map<string, { generation: number; promise: Promise<string | undefined> }>();
+let commandCacheGeneration = 0;
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ENV_VAR_NAME_PREFIX_RE = /^[A-Za-z_][A-Za-z0-9_]*/;
 
@@ -207,6 +209,152 @@ function executeCommandUncached(commandConfig: string): string | undefined {
 		: executeWithDefaultShell(command);
 }
 
+function executeWithConfiguredShellAsync(command: string): Promise<{ executed: boolean; value: string | undefined }> {
+	return new Promise((resolve) => {
+		try {
+			const { shell, args, commandTransport } = getShellConfig();
+			const transport = commandTransport ?? "argv";
+			const commandFromStdin = transport === "stdin";
+			const child = spawn(shell, transport === "argv" ? [...args, command] : args, {
+				env: transport === "env" ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: command } : undefined,
+				stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "ignore"],
+				shell: false,
+				windowsHide: true,
+			});
+			let settled = false;
+			let stdout = "";
+			const finish = (result: { executed: boolean; value: string | undefined }) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				resolve(result);
+			};
+			const timer = setTimeout(() => {
+				try {
+					child.kill();
+				} catch {
+					// Best-effort timeout termination.
+				}
+				finish({ executed: true, value: undefined });
+			}, 10000);
+			timer.unref();
+			child.stdout?.setEncoding("utf-8");
+			child.stdout?.on("data", (chunk: string) => {
+				stdout += chunk;
+			});
+			child.on("error", (error: NodeJS.ErrnoException) => {
+				finish({ executed: error.code !== "ENOENT", value: undefined });
+			});
+			child.on("close", (code) => {
+				if (code !== 0) {
+					finish({ executed: true, value: undefined });
+					return;
+				}
+				finish({ executed: true, value: stdout.trim() || undefined });
+			});
+			if (commandFromStdin && child.stdin) {
+				child.stdin.on("error", () => {});
+				child.stdin.end(command);
+			}
+		} catch {
+			resolve({ executed: false, value: undefined });
+		}
+	});
+}
+
+function executeWithDefaultShellAsync(command: string): Promise<string | undefined> {
+	return new Promise((resolve) => {
+		try {
+			exec(
+				command,
+				{
+					encoding: "utf-8",
+					timeout: 10000,
+					windowsHide: true,
+				},
+				(error, stdout) => {
+					if (error) {
+						resolve(undefined);
+						return;
+					}
+					resolve((stdout ?? "").trim() || undefined);
+				},
+			);
+		} catch {
+			resolve(undefined);
+		}
+	});
+}
+
+async function executeCommandUncachedAsync(commandConfig: string): Promise<string | undefined> {
+	const command = commandConfig.slice(1);
+	if (process.platform === "win32") {
+		const configuredResult = await executeWithConfiguredShellAsync(command);
+		return configuredResult.executed ? configuredResult.value : executeWithDefaultShellAsync(command);
+	}
+	return executeWithDefaultShellAsync(command);
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+	if (!signal) return promise;
+	if (signal.aborted) return Promise.reject(signal.reason);
+	return new Promise<T>((resolve, reject) => {
+		const onAbort = () => reject(signal.reason);
+		signal.addEventListener("abort", onAbort, { once: true });
+		promise.then(
+			(value) => {
+				signal.removeEventListener("abort", onAbort);
+				resolve(value);
+			},
+			(error) => {
+				signal.removeEventListener("abort", onAbort);
+				reject(error);
+			},
+		);
+	});
+}
+
+function executeCommandAsync(commandConfig: string, signal?: AbortSignal): Promise<string | undefined> {
+	signal?.throwIfAborted();
+	if (commandResultCache.has(commandConfig)) {
+		return Promise.resolve(commandResultCache.get(commandConfig));
+	}
+	const existing = commandInFlightCache.get(commandConfig);
+	if (existing && existing.generation === commandCacheGeneration) {
+		return raceWithSignal(existing.promise, signal);
+	}
+	const generation = commandCacheGeneration;
+	const promise = executeCommandUncachedAsync(commandConfig).then((result) => {
+		if (commandInFlightCache.get(commandConfig)?.promise === promise) {
+			commandInFlightCache.delete(commandConfig);
+		}
+		// Only cache if the cache was not cleared/invalidated while the command ran.
+		if (generation === commandCacheGeneration) {
+			commandResultCache.set(commandConfig, result);
+		}
+		return result;
+	});
+	commandInFlightCache.set(commandConfig, { generation, promise });
+	return raceWithSignal(promise, signal);
+}
+
+/**
+ * Async variant of {@link resolveConfigValue} that runs `!command` shell helpers off the main
+ * thread and deduplicates concurrent in-flight runs for the same command.
+ */
+export async function resolveConfigValueAsync(
+	config: string,
+	env?: Record<string, string>,
+	options?: { signal?: AbortSignal },
+): Promise<string | undefined> {
+	options?.signal?.throwIfAborted();
+	const reference = parseConfigValueReference(config);
+	if (reference.type === "command") {
+		return executeCommandAsync(reference.config, options?.signal);
+	}
+	return resolveTemplate(reference.parts, env);
+}
+
 function executeCommand(commandConfig: string): string | undefined {
 	if (commandResultCache.has(commandConfig)) {
 		return commandResultCache.get(commandConfig);
@@ -298,10 +446,14 @@ export function refreshConfigValueCache(config: string): string | undefined {
 
 /** Forget the cached result of one config value, so its next resolution runs the command again. */
 export function clearConfigValueCacheEntry(config: string): void {
+	commandCacheGeneration++;
 	commandResultCache.delete(config);
+	commandInFlightCache.delete(config);
 }
 
 /** Clear the config value command cache. */
 export function clearConfigValueCache(): void {
+	commandCacheGeneration++;
 	commandResultCache.clear();
+	commandInFlightCache.clear();
 }

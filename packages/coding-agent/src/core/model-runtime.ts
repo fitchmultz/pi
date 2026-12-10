@@ -327,9 +327,7 @@ export class ModelRuntime implements Models {
 
 	private readonly models: MutableModels;
 	private readonly credentials: RuntimeCredentials;
-	private readonly modelCredentials: CredentialStore & {
-		readForCheck?: (id: string, options?: AuthOperationOptions) => Promise<Credential | undefined>;
-	};
+	private readonly modelCredentials: CredentialStore;
 	private readonly defaultBuiltins: ReadonlyMap<string, Provider>;
 	private readonly builtins = new Map<string, Provider>();
 	private readonly nativeExtensionProviders = new Map<string, Provider>();
@@ -380,12 +378,6 @@ export class ModelRuntime implements Models {
 				return this.ignoresStoredCredentials(id) && !credentials.hasRuntimeApiKey(id)
 					? Promise.resolve(undefined)
 					: credentials.read(id, options);
-			},
-			readForCheck: (id, options) => {
-				options?.signal?.throwIfAborted();
-				return this.ignoresStoredCredentials(id) && !credentials.hasRuntimeApiKey(id)
-					? Promise.resolve(undefined)
-					: credentials.readForCheck(id, options);
 			},
 			list: (options) => credentials.list(options),
 			modify: (id, fn, options) => credentials.modify(id, fn, options),
@@ -633,9 +625,7 @@ export class ModelRuntime implements Models {
 			const [availability, credential] = await Promise.all([
 				view.getAvailability({ signal }),
 				// Isolated providers must not resolve ignored stored keys, which may run a secret-manager command.
-				this.modelCredentials.readForCheck
-					? this.modelCredentials.readForCheck(providerId, { signal })
-					: this.modelCredentials.read(providerId, { signal }),
+				this.modelCredentials.read(providerId, { signal }),
 			]);
 			signal.throwIfAborted();
 			const error = availability.errors.get(providerId);

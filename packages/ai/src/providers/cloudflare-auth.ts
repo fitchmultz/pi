@@ -1,4 +1,3 @@
-import { markPresenceCheckApiKey } from "../auth/helpers.ts";
 import type { ApiKeyAuth, ApiKeyCredential, AuthContext } from "../auth/types.ts";
 import type { ProviderEnv } from "../types.ts";
 
@@ -53,7 +52,7 @@ async function resolveCloudflareEnv(
 }
 
 export function cloudflareWorkersAIAuth(): ApiKeyAuth {
-	return markPresenceCheckApiKey({
+	return {
 		name: "Cloudflare API key",
 		login: async (interaction) => {
 			const key = await interaction.prompt({ type: "secret", message: "Enter Cloudflare API key" });
@@ -69,11 +68,11 @@ export function cloudflareWorkersAIAuth(): ApiKeyAuth {
 				source: resolved.source,
 			};
 		},
-	});
+	};
 }
 
 export function cloudflareAIGatewayAuth(): ApiKeyAuth {
-	return markPresenceCheckApiKey({
+	return {
 		name: "Cloudflare API key",
 		login: async (interaction) => {
 			const key = await interaction.prompt({ type: "secret", message: "Enter Cloudflare API key" });
@@ -100,5 +99,5 @@ export function cloudflareAIGatewayAuth(): ApiKeyAuth {
 				source: resolved.source,
 			};
 		},
-	});
+	};
 }

@@ -155,14 +155,15 @@ export async function createAgentSessionServices(
 		if (saved.launch.offline) process.env.PI_OFFLINE = "1";
 		else delete process.env.PI_OFFLINE;
 	}
-	const modelRuntime =
-		options.modelRuntime ??
-		(await ModelRuntime.create({
-			authPath: join(agentDir, "auth.json"),
-			modelsPath: join(agentDir, "models.json"),
-			signal: options.modelRuntimeSignal,
-		}));
-	if (saved?.launch?.offline !== undefined) modelRuntime.setOffline(saved.launch.offline);
+	const modelRuntimePromise = options.modelRuntime
+		? Promise.resolve(options.modelRuntime)
+		: ModelRuntime.create({
+				authPath: join(agentDir, "auth.json"),
+				modelsPath: join(agentDir, "models.json"),
+				signal: options.modelRuntimeSignal,
+			});
+	// Prevent an unhandled rejection if settings/resourceLoader throws before Promise.all awaits it.
+	modelRuntimePromise.catch(() => {});
 	const settingsManager =
 		options.settingsManager ?? SettingsManager.create(cwd, agentDir, { projectTrusted: saved?.launch?.trustProject });
 	if (saved?.launch?.trustProject !== undefined) settingsManager.setProjectTrusted(saved.launch.trustProject);
@@ -174,7 +175,8 @@ export async function createAgentSessionServices(
 		agentDir,
 		settingsManager,
 	});
-	await resourceLoader.reload(reloadOptions);
+	const [modelRuntime] = await Promise.all([modelRuntimePromise, resourceLoader.reload(reloadOptions)]);
+	if (saved?.launch?.offline !== undefined) modelRuntime.setOffline(saved.launch.offline);
 
 	const diagnostics: AgentSessionRuntimeDiagnostic[] = [];
 	const extensionsResult = resourceLoader.getExtensions();

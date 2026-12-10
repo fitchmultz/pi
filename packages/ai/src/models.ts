@@ -604,13 +604,10 @@ class ModelsImpl implements MutableModels {
 				const operation = (async () => {
 					let storedCredential: Credential | undefined;
 					let credentialError: unknown;
-					const skipOfflineCredentialRead = provider.refreshModelsAuth === "configured";
-					if (!skipOfflineCredentialRead) {
-						try {
-							storedCredential = await this.readCredential(provider.id, signal);
-						} catch (error) {
-							credentialError = error;
-						}
+					try {
+						storedCredential = await this.readCredential(provider.id, signal);
+					} catch (error) {
+						credentialError = error;
 					}
 
 					// Restore cached provider state before auth resolution or network access.
@@ -618,9 +615,6 @@ class ModelsImpl implements MutableModels {
 					if (credentialError !== undefined) throw credentialError;
 					if (!allowNetwork || signal.aborted) return;
 
-					if (skipOfflineCredentialRead) {
-						storedCredential = await this.readCredentialForProviderCheck(provider, signal);
-					}
 					const network = await this.resolveNetworkRefresh(provider, storedCredential, signal);
 					if (!network) return;
 					await this.runProviderRefreshPhase(
@@ -670,8 +664,7 @@ class ModelsImpl implements MutableModels {
 		if (provider.refreshModelsAuth === "configured") {
 			return (await this.checkProviderAuth(provider, stored, signal)) ? {} : undefined;
 		}
-		const resolvedStored = stored?.type === "api_key" ? await this.readCredential(provider.id, signal) : stored;
-		const credential = await this.resolveRefreshCredential(provider, resolvedStored, signal);
+		const credential = await this.resolveRefreshCredential(provider, stored, signal);
 		return credential ? { credential } : undefined;
 	}
 
@@ -712,33 +705,6 @@ class ModelsImpl implements MutableModels {
 		}
 	}
 
-	private async readCredentialForProviderCheck(
-		provider: Provider,
-		signal: AbortSignal,
-	): Promise<Credential | undefined> {
-		const presenceCheckSymbol = Symbol.for("@earendil-works/pi-ai.presenceCheckApiKey");
-		const apiKey = provider.auth.apiKey as
-			| (typeof provider.auth.apiKey & { [presenceCheckSymbol]?: boolean })
-			| undefined;
-		if (apiKey?.[presenceCheckSymbol] !== true) {
-			return this.readCredential(provider.id, signal);
-		}
-		return this.readCredentialForCheck(provider.id, signal);
-	}
-
-	private async readCredentialForCheck(providerId: string, signal: AbortSignal): Promise<Credential | undefined> {
-		const checkStore = this.credentials as CredentialStore & {
-			readForCheck?: (id: string, options?: AuthOperationOptions) => Promise<Credential | undefined>;
-		};
-		try {
-			return checkStore.readForCheck
-				? await checkStore.readForCheck(providerId, { signal })
-				: await this.credentials.read(providerId, { signal });
-		} catch (error) {
-			throw new ModelsError("auth", `Credential store read failed for ${providerId}`, { cause: error });
-		}
-	}
-
 	private async checkProviderAuth(
 		provider: Provider,
 		credential: Credential | undefined,
@@ -761,13 +727,7 @@ class ModelsImpl implements MutableModels {
 			}
 		}
 
-		const checkCredentials: CredentialStore = {
-			read: (_id, options) => this.readCredentialForProviderCheck(provider, options?.signal ?? signal),
-			list: (options) => this.credentials.list(options),
-			modify: (id, fn, options) => this.credentials.modify(id, fn, options),
-			delete: (id, options) => this.credentials.delete(id, options),
-		};
-		const resolution = await resolveProviderAuth(provider, checkCredentials, this.authContext, { signal });
+		const resolution = await resolveProviderAuth(provider, this.credentials, this.authContext, { signal });
 		return resolution ? { source: resolution.source, type: "api_key" } : undefined;
 	}
 
@@ -777,7 +737,7 @@ class ModelsImpl implements MutableModels {
 			signal.throwIfAborted();
 			const provider = this.providers.get(providerId);
 			if (!provider) return undefined;
-			return this.checkProviderAuth(provider, await this.readCredentialForProviderCheck(provider, signal), signal);
+			return this.checkProviderAuth(provider, await this.readCredential(providerId, signal), signal);
 		})();
 		return raceWithAbortSignal(check, signal);
 	}
@@ -793,7 +753,7 @@ class ModelsImpl implements MutableModels {
 			: this.getProviders();
 		const checks = await Promise.all(
 			providers.map(async (provider) => {
-				const credential = await this.readCredentialForProviderCheck(provider, signal);
+				const credential = await this.readCredential(provider.id, signal);
 				let auth: AuthCheck | undefined;
 				try {
 					auth = await this.checkProviderAuth(provider, credential, signal);

@@ -168,13 +168,9 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 			modelsPath: null,
 			allowModelNetwork: false,
 		});
-		// Startup availability checks must not execute !command helpers before auth is actually requested.
-		expect(fixture.readCount()).toBe(0);
+		const countAfterStartup = fixture.readCount();
 		expect((await runtime.getAuth("anthropic"))?.auth.apiKey).toBe("sk-ant-initial");
-		const countAfterFirstAuth = fixture.readCount();
-		expect(countAfterFirstAuth).toBe(1);
-		expect((await runtime.getAuth("anthropic"))?.auth.apiKey).toBe("sk-ant-initial");
-		expect(fixture.readCount()).toBe(countAfterFirstAuth);
+		expect(fixture.readCount()).toBe(countAfterStartup);
 
 		const { session } = await createAgentSession({
 			cwd: fixture.dir,
@@ -190,7 +186,7 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 			await session.reload();
 
 			expect((await runtime.getAuth("anthropic"))?.auth.apiKey).toBe("sk-ant-rotated");
-			expect(fixture.readCount()).toBeGreaterThan(countAfterFirstAuth);
+			expect(fixture.readCount()).toBeGreaterThan(countAfterStartup);
 		} finally {
 			session.dispose();
 		}

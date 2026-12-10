@@ -19,6 +19,7 @@ import {
 	isCommandConfigValue,
 	refreshConfigValueCache,
 	resolveConfigValue,
+	resolveConfigValueAsync,
 } from "./resolve-config-value.ts";
 
 type AuthStorageData = Record<string, Credential>;
@@ -424,22 +425,9 @@ export class AuthStorage implements CredentialStore {
 		options?.signal?.throwIfAborted();
 		if (credential?.type !== "api_key") return credential;
 		if (credential.key === undefined) return credential;
-		return { ...credential, key: resolveConfigValue(credential.key, credential.env) };
-	}
-
-	/**
-	 * Read a credential for auth-availability checks without executing `!command` helpers.
-	 * Matches `ReadOnlyAuthStorage.read()` and `models.json` command keys so startup scans
-	 * never block on external secret managers before a provider is actually requested.
-	 */
-	async readForCheck(provider: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
-		const credential = (await this.readLatestData(options))[provider];
+		const key = await resolveConfigValueAsync(credential.key, credential.env, { signal: options?.signal });
 		options?.signal?.throwIfAborted();
-		if (!credential) return undefined;
-		if (credential.type !== "api_key" || !credential.key || isCommandConfigValue(credential.key)) {
-			return structuredClone(credential);
-		}
-		return { ...credential, key: resolveConfigValue(credential.key, credential.env) };
+		return { ...credential, key };
 	}
 
 	hasCachedCommandCredential(provider: string): boolean {

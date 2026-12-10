@@ -1,5 +1,5 @@
 import { anthropicMessagesApi } from "../api/anthropic-messages.lazy.ts";
-import { lazyOAuth, markPresenceCheckApiKey } from "../auth/helpers.ts";
+import { lazyOAuth } from "../auth/helpers.ts";
 import { loadAnthropicOAuth } from "../auth/oauth/load.ts";
 import type { ApiKeyAuth } from "../auth/types.ts";
 import {
@@ -17,7 +17,7 @@ import type { ProviderEnv } from "../types.ts";
 import { ANTHROPIC_MODELS } from "./anthropic.models.ts";
 
 function anthropicApiKeyAuth(): ApiKeyAuth {
-	return markPresenceCheckApiKey({
+	return {
 		name: "Anthropic API key",
 		login: async (interaction) => {
 			interaction.signal.throwIfAborted();
@@ -68,7 +68,7 @@ function anthropicApiKeyAuth(): ApiKeyAuth {
 			}
 			return { auth: {}, env: federation, source: "workload identity federation" };
 		},
-	});
+	};
 }
 
 export function anthropicProvider(): Provider<"anthropic-messages"> {

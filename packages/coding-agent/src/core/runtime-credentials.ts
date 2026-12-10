@@ -1,7 +1,6 @@
 import type { AuthOperationOptions, Credential, CredentialInfo, CredentialStore } from "@earendil-works/pi-ai";
 
 type CommandCacheableCredentialStore = CredentialStore & {
-	readForCheck?: (provider: string, options?: AuthOperationOptions) => Promise<Credential | undefined>;
 	hasCachedCommandCredential?: (provider: string) => boolean;
 	refreshCachedCredential?: (provider: string, options?: AuthOperationOptions) => Promise<boolean>;
 };
@@ -33,15 +32,6 @@ export class RuntimeCredentials implements CredentialStore {
 		options?.signal?.throwIfAborted();
 		const override = this.overrides.get(providerId);
 		return override ? { type: "api_key", key: override } : this.store.read(providerId, options);
-	}
-
-	async readForCheck(providerId: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
-		options?.signal?.throwIfAborted();
-		const override = this.overrides.get(providerId);
-		if (override) return { type: "api_key", key: override };
-		return this.store.readForCheck
-			? this.store.readForCheck(providerId, options)
-			: this.store.read(providerId, options);
 	}
 
 	hasCachedCommandCredential(providerId: string): boolean {

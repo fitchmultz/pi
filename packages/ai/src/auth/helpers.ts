@@ -1,24 +1,13 @@
 import type { ApiKeyAuth, OAuthAuth } from "./types.ts";
 
 /**
- * Internal marker on `ApiKeyAuth` implementations whose availability check only tests key presence
- * (never key format/prefix), so startup auth scans can avoid executing `!command` secret helpers.
- */
-export const PRESENCE_CHECK_API_KEY = Symbol.for("@earendil-works/pi-ai.presenceCheckApiKey");
-
-export function markPresenceCheckApiKey<T extends ApiKeyAuth>(auth: T): T {
-	Object.defineProperty(auth, PRESENCE_CHECK_API_KEY, { value: true, enumerable: false });
-	return auth;
-}
-
-/**
  * Standard api-key auth: a stored credential key wins, otherwise the first
  * set env var resolves. Includes a `login` that prompts for the key.
  * Providers with non-standard resolution (provider env, ambient files, IAM)
  * write their own `ApiKeyAuth`.
  */
 export function envApiKeyAuth(name: string, envVars: readonly string[]): ApiKeyAuth {
-	return markPresenceCheckApiKey({
+	return {
 		name,
 		login: async (interaction) => {
 			interaction.signal.throwIfAborted();
@@ -38,7 +27,7 @@ export function envApiKeyAuth(name: string, envVars: readonly string[]): ApiKeyA
 			}
 			return undefined;
 		},
-	});
+	};
 }
 
 /**
