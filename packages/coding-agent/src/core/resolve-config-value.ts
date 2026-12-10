@@ -227,6 +227,8 @@ function runSpawnedCommandAsync(
 				env: options.env,
 				stdio: [options.stdinInput !== undefined ? "pipe" : "ignore", "pipe", "ignore"],
 				shell: options.shell,
+				timeout: COMMAND_TIMEOUT_MS,
+				killSignal: "SIGKILL",
 				windowsHide: true,
 			});
 			let settled = false;
@@ -235,29 +237,39 @@ function runSpawnedCommandAsync(
 			const finish = (result: { executed: boolean; value: string | undefined }) => {
 				if (settled) return;
 				settled = true;
-				clearTimeout(timer);
+				clearTimeout(deadline);
 				resolve(result);
 			};
-			const killAndFail = () => {
-				try {
-					child.kill();
-				} catch {
-					// Best-effort termination.
-				}
+			// Node's spawn({ timeout }) only signals the immediate child until `exit`; it does not
+			// settle `close` if a grandchild inherits stdout and holds the pipe open past the deadline.
+			const deadline = setTimeout(() => {
+				child.stdout?.destroy();
 				finish({ executed: true, value: undefined });
-			};
-			const timer = setTimeout(killAndFail, COMMAND_TIMEOUT_MS);
-			timer.unref();
+			}, COMMAND_TIMEOUT_MS);
+			deadline.unref();
 			child.stdout?.on("data", (chunk: Buffer) => {
 				totalBytes += chunk.length;
 				if (totalBytes > COMMAND_MAX_STDOUT_BYTES) {
-					killAndFail();
+					child.stdout?.destroy();
+					try {
+						child.kill("SIGKILL");
+					} catch {
+						// Best-effort termination.
+					}
+					finish({ executed: true, value: undefined });
 					return;
 				}
 				chunks.push(chunk);
 			});
 			child.on("error", (error: NodeJS.ErrnoException) => {
 				finish({ executed: error.code !== "ENOENT", value: undefined });
+			});
+			child.on("exit", (code) => {
+				if (code !== 0) {
+					// Settle immediately on failure or native timeout without waiting for grandchildren holding stdout open.
+					child.stdout?.destroy();
+					finish({ executed: true, value: undefined });
+				}
 			});
 			child.on("close", (code) => {
 				if (code !== 0) {

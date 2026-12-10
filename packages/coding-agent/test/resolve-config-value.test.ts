@@ -169,4 +169,25 @@ describe("resolveConfigValue", () => {
 			if (platformDescriptor) Object.defineProperty(process, "platform", platformDescriptor);
 		}
 	});
+
+	test("resolveConfigValueAsync settles immediately on failure even if a grandchild holds stdout open", async () => {
+		if (process.platform === "win32") return;
+		const start = performance.now();
+		await expect(resolveConfigValueAsync("!(sleep 5 &) && exit 1")).resolves.toBeUndefined();
+		expect(performance.now() - start).toBeLessThan(2000);
+	});
+
+	test("resolveConfigValueAsync settles at the deadline even if a grandchild holds stdout open after exit 0", async () => {
+		if (process.platform === "win32") return;
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const start = performance.now();
+			const pending = resolveConfigValueAsync("!printf key; sleep 5 &");
+			await vi.advanceTimersByTimeAsync(10_000);
+			await expect(pending).resolves.toBeUndefined();
+			expect(performance.now() - start).toBeLessThan(1500);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

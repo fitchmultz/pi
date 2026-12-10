@@ -830,7 +830,7 @@ export class InteractiveMode {
 	private shutdownRequested = false;
 	private emptySessionResumeHintController: AbortController | undefined = undefined;
 	private unsubscribeHighlightLanguages: (() => void) | undefined = undefined;
-	private packageUpdateCheckTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+	private packageUpdateCheckImmediate: ReturnType<typeof setImmediate> | undefined = undefined;
 
 	/** Reports working, blocked, done, and error states to terminals that support OSC 7501. */
 	private readonly programStatus = new ProgramStatusReporter(
@@ -1542,10 +1542,10 @@ export class InteractiveMode {
 			}
 		});
 
-		// Defer package update checks past the initial interactive input window so git/npm
-		// subprocesses do not contend with early typing and startup rendering.
-		this.packageUpdateCheckTimer = setTimeout(() => {
-			this.packageUpdateCheckTimer = undefined;
+		// Defer package update checks by one event-loop turn so initial startup paint and input
+		// readiness settle before spawning git/npm update subprocesses.
+		this.packageUpdateCheckImmediate = setImmediate(() => {
+			this.packageUpdateCheckImmediate = undefined;
 			if (this.isShuttingDown || !this.isInitialized) return;
 			this.checkForPackageUpdates()
 				.then((updates) => {
@@ -1560,8 +1560,8 @@ export class InteractiveMode {
 						this.updateTerminalTitle();
 					}
 				});
-		}, 3_000);
-		this.packageUpdateCheckTimer.unref();
+		});
+		this.packageUpdateCheckImmediate.unref();
 
 		// Check tmux keyboard setup asynchronously
 		this.checkTmuxKeyboardSetup().then((warning) => {
@@ -1659,47 +1659,13 @@ export class InteractiveMode {
 			return [];
 		}
 
-		const agentDir = getAgentDir();
-		const cwd = this.sessionManager.getCwd();
-		const cacheFile = path.join(agentDir, "package-update-check.json");
-		const CHECK_COOLDOWN_MS = 30 * 60 * 1000;
-		const CACHE_RETENTION_MS = 24 * 60 * 60 * 1000;
-		const now = Date.now();
-		let checks: Record<string, number> = {};
-		try {
-			const parsed = JSON.parse(fs.readFileSync(cacheFile, "utf-8")) as { checks?: unknown };
-			if (parsed && typeof parsed.checks === "object" && parsed.checks !== null) {
-				for (const [dir, ts] of Object.entries(parsed.checks as Record<string, unknown>)) {
-					if (typeof ts === "number" && now - ts < CACHE_RETENTION_MS) {
-						checks[dir] = ts;
-					}
-				}
-			}
-			const lastChecked = checks[cwd];
-			if (typeof lastChecked === "number" && now - lastChecked < CHECK_COOLDOWN_MS) {
-				return [];
-			}
-		} catch {
-			checks = {};
-		}
-
 		try {
 			const packageManager = new DefaultPackageManager({
-				cwd,
-				agentDir,
+				cwd: this.sessionManager.getCwd(),
+				agentDir: getAgentDir(),
 				settingsManager: this.settingsManager,
 			});
 			const updates = await packageManager.checkForAvailableUpdates();
-			// Only record cooldown after the check completes so an early exit still retries next launch.
-			if (!this.isShuttingDown) {
-				try {
-					checks[cwd] = Date.now();
-					fs.mkdirSync(agentDir, { recursive: true });
-					fs.writeFileSync(cacheFile, JSON.stringify({ checks }), "utf-8");
-				} catch {
-					// Best-effort cooldown marker.
-				}
-			}
 			return updates.map((update) => update.displayName);
 		} catch {
 			return [];
@@ -8407,9 +8373,9 @@ export class InteractiveMode {
 
 	async stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): Promise<void> {
 		InteractiveMode.cancelEmptySessionResumeHint(this);
-		if (this.packageUpdateCheckTimer !== undefined) {
-			clearTimeout(this.packageUpdateCheckTimer);
-			this.packageUpdateCheckTimer = undefined;
+		if (this.packageUpdateCheckImmediate !== undefined) {
+			clearImmediate(this.packageUpdateCheckImmediate);
+			this.packageUpdateCheckImmediate = undefined;
 		}
 		this.unsubscribeHighlightLanguages?.();
 		this.unsubscribeHighlightLanguages = undefined;
