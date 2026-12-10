@@ -179,10 +179,15 @@ describe("resolveConfigValue", () => {
 
 	test("resolveConfigValueAsync settles at the deadline even if a grandchild holds stdout open after exit 0", async () => {
 		if (process.platform === "win32") return;
-		const start = performance.now();
-		await expect(
-			resolveConfigValueAsync("!printf key; sleep 5 &", undefined, { timeoutMs: 120 }),
-		).resolves.toBeUndefined();
-		expect(performance.now() - start).toBeLessThan(1500);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const start = performance.now();
+			const pending = resolveConfigValueAsync("!printf key; sleep 5 &");
+			await vi.advanceTimersByTimeAsync(10_000);
+			await expect(pending).resolves.toBeUndefined();
+			expect(performance.now() - start).toBeLessThan(1500);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
