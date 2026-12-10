@@ -228,6 +228,7 @@ function runSpawnedCommandAsync(
 				stdio: [options.stdinInput !== undefined ? "pipe" : "ignore", "pipe", "ignore"],
 				shell: options.shell,
 				timeout: COMMAND_TIMEOUT_MS,
+				killSignal: "SIGKILL",
 				windowsHide: true,
 			});
 			let settled = false;
@@ -241,8 +242,9 @@ function runSpawnedCommandAsync(
 			child.stdout?.on("data", (chunk: Buffer) => {
 				totalBytes += chunk.length;
 				if (totalBytes > COMMAND_MAX_STDOUT_BYTES) {
+					child.stdout?.destroy();
 					try {
-						child.kill();
+						child.kill("SIGKILL");
 					} catch {
 						// Best-effort termination.
 					}
@@ -253,6 +255,13 @@ function runSpawnedCommandAsync(
 			});
 			child.on("error", (error: NodeJS.ErrnoException) => {
 				finish({ executed: error.code !== "ENOENT", value: undefined });
+			});
+			child.on("exit", (code) => {
+				if (code !== 0) {
+					// Settle immediately on failure or native timeout without waiting for grandchildren holding stdout open.
+					child.stdout?.destroy();
+					finish({ executed: true, value: undefined });
+				}
 			});
 			child.on("close", (code) => {
 				if (code !== 0) {
