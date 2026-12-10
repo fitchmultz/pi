@@ -202,4 +202,15 @@ describe("InteractiveThemeController", () => {
 		controller.applyFromSettings();
 		expect(theme.name).toBe("dark");
 	});
+
+	it("does not block waitForTerminalColors for fixed non-system themes", async () => {
+		const { ui, queryTerminalColors } = createUi();
+		// Never resolves: simulates a terminal that does not reply before the color query timeout.
+		queryTerminalColors.mockReturnValue(new Promise(() => {}));
+		const controller = createController(ui, () => SettingsManager.inMemory({ theme: "dark" }));
+		controller.applyFromSettings();
+
+		expect(queryTerminalColors).toHaveBeenCalledOnce();
+		await expect(controller.waitForTerminalColors()).resolves.toBeUndefined();
+	});
 });

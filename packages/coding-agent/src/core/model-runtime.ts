@@ -384,7 +384,6 @@ export class ModelRuntime implements Models {
 			delete: (id, options) => credentials.delete(id, options),
 		};
 		this.models = createModels({ credentials: this.modelCredentials, modelsStore });
-		this.rebuildProviders();
 	}
 
 	static async create(options: CreateModelRuntimeOptions = {}): Promise<ModelRuntime> {

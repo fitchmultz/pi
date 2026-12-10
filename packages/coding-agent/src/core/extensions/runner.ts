@@ -549,10 +549,10 @@ export class ExtensionRunner {
 		this.runtime.getAllTools = actions.getAllTools;
 		this.runtime.getSettings = actions.getSettings;
 		this.runtime.setActiveTools = actions.setActiveTools;
-		this.runtime.refreshTools = () => {
-			actions.refreshTools();
+		this.runtime.refreshTools = (registeredToolName?: string) => {
+			actions.refreshTools(registeredToolName);
 			// Tools can register after `session_start`, as MCP tools do once their server connects.
-			this.checkUnreachableTools();
+			this.checkUnreachableTools(registeredToolName);
 		};
 		this.runtime.getCommands = actions.getCommands;
 		this.runtime.setModel = actions.setModel;
@@ -799,15 +799,20 @@ export class ExtensionRunner {
 		return Array.from(toolsByName.values());
 	}
 
-	/** Get a tool definition by name. Returns undefined if not found. */
-	getToolDefinition(toolName: string): RegisteredTool["definition"] | undefined {
+	/** Get a registered tool (definition + sourceInfo) by name (first registration wins). */
+	getRegisteredTool(toolName: string): RegisteredTool | undefined {
 		for (const ext of this.extensions) {
 			const tool = ext.tools.get(toolName);
 			if (tool) {
-				return tool.definition;
+				return tool;
 			}
 		}
 		return undefined;
+	}
+
+	/** Get a tool definition by name. Returns undefined if not found. */
+	getToolDefinition(toolName: string): RegisteredTool["definition"] | undefined {
+		return this.getRegisteredTool(toolName)?.definition;
 	}
 
 	getFlags(): Map<string, ExtensionFlag> {
@@ -936,9 +941,19 @@ export class ExtensionRunner {
 		this.checkUnreachableTools();
 	}
 
-	private checkUnreachableTools(): void {
+	private checkUnreachableTools(registeredToolName?: string): void {
 		const toolExposure = this.watchedToolExposure;
 		if (toolExposure === undefined) return;
+		if (
+			registeredToolName !== undefined &&
+			registeredToolName !== "codemode" &&
+			registeredToolName !== "tool_search"
+		) {
+			const configured = getToolExposureSetting(toolExposure.setting, registeredToolName);
+			if (configured !== "codemode" && configured !== "deferred") {
+				return;
+			}
+		}
 		const tools = this.runtime.getAllTools();
 		const active = new Set(this.runtime.getActiveTools());
 		// Only a tool of these names that declares `reachesTools` reaches other tools.

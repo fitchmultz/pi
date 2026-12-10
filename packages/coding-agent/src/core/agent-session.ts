@@ -113,6 +113,7 @@ import {
 	type MessageEndEvent,
 	type MessageStartEvent,
 	type MessageUpdateEvent,
+	type RegisteredTool,
 	type ReplacedSessionContext,
 	type SessionBeforeCompactResult,
 	type SessionBeforeTreeResult,
@@ -129,6 +130,7 @@ import {
 	type ToolLoadout,
 	type TreePreparation,
 	type TurnStartEvent,
+	wrapRegisteredTool,
 	wrapRegisteredTools,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
@@ -676,13 +678,16 @@ export class AgentSession {
 	/** Blocks delivery during synchronous disposal callbacks, before every run has been aborted. */
 	private _disposed = false;
 	/** Registered tools whose caller policy excludes model declarations. */
-	private _modelExcludedDeclarations: readonly string[] = [];
+	private _modelExcludedDeclarations = new Set<string>();
 	private _nonDeclarableMcpTools = new Set<string>();
 	/** Declarations to remove from requests, including those hidden by `prepareLoadout`. */
 	private _hiddenDeclarations: ReadonlySet<string> = new Set();
 	private _toolDefinitions: Map<string, ToolDefinitionEntry> = new Map();
 	private _toolPromptSnippets: Map<string, string> = new Map();
 	private _toolPromptGuidelines: Map<string, string[]> = new Map();
+	/** Pending coalesced loadout + prompt refresh after batch inactive tool registrations. */
+	private _toolLoadoutDirty = false;
+	private _toolLoadoutFlushScheduled = false;
 
 	private _baseSystemPromptOptions!: NormalizedBuildSystemPromptOptions;
 	/** Prompt options after before_agent_start mutations for the active run. */
@@ -773,6 +778,7 @@ export class AgentSession {
 			onInvalidate?: (reason: string) => void;
 		} = {},
 	): Promise<WorkingSessionHold> {
+		this._flushToolLoadoutIfDirty();
 		if (this.workingSessionGate.inActivity)
 			throw new Error("Cannot acquire a working session from an active native callback");
 		if (this._workingSessionRequest || this.workingSessionGate.reserved)
@@ -930,7 +936,7 @@ export class AgentSession {
 						? { overrides: this.settingsManager.getOverrides() }
 						: {}),
 				},
-				prompt: this._baseSystemPromptOptions,
+				prompt: this._currentBaseSystemPromptOptions(),
 				runPrompt: this._runSystemPromptOptions,
 				flags: [...this._extensionRunner.getFlagValues()],
 				launch: {
@@ -1075,6 +1081,7 @@ export class AgentSession {
 	private _restoreWorkingSessionPrompt(
 		savedPrompt: NormalizedBuildSystemPromptOptions,
 	): NormalizedBuildSystemPromptOptions {
+		this._flushToolLoadoutIfDirty();
 		const activeNames = this.getActiveToolNames();
 		const hiddenNames = [...this._hiddenDeclarations];
 		const savedHidden = savedPrompt.hiddenTools ?? [];
@@ -1763,6 +1770,7 @@ export class AgentSession {
 				? async (_turn: PrepareNextTurnContext, signal?: AbortSignal) => await this.agent.prepareNextTurn?.(signal)
 				: undefined);
 		this.agent.prepareNextTurnWithContext = async (turn, signal) => {
+			this._flushToolLoadoutIfDirty();
 			const context = await this._compactBeforeNextAssistantResponse(turn.context);
 			const previousSnapshot = await previousPrepareNextTurnWithContext?.({ ...turn, context }, signal);
 			const nextContext = previousSnapshot?.context ?? context;
@@ -2384,6 +2392,7 @@ export class AgentSession {
 
 	/** Full agent state */
 	get state(): AgentState {
+		this._flushToolLoadoutIfDirty();
 		return this.agent.state;
 	}
 
@@ -2433,6 +2442,7 @@ export class AgentSession {
 
 	/** Base prompt options paired with the session's active model ID. */
 	private _currentBaseSystemPromptOptions(): NormalizedBuildSystemPromptOptions {
+		this._flushToolLoadoutIfDirty();
 		this._baseSystemPromptOptions.modelId = this.model?.id;
 		return this._baseSystemPromptOptions;
 	}
@@ -2515,12 +2525,33 @@ export class AgentSession {
 	}
 
 	private _setActiveTools(toolNames: string[]): void {
+		this._toolLoadoutDirty = false;
 		const tools = this._applyToolLoadout(toolNames);
 		for (const name of this._pendingToolNames) {
 			if (!this._isToolUnavailable(name)) this._pendingToolNames.delete(name);
 		}
 		for (const { name } of tools) this._restoredDeactivatedToolNames.delete(name);
 		this._rebuildSystemPrompt(tools.map((tool) => tool.name));
+	}
+
+	private _scheduleDirtyToolLoadoutFlush(): void {
+		this._toolLoadoutDirty = true;
+		if (this._toolLoadoutFlushScheduled) return;
+		this._toolLoadoutFlushScheduled = true;
+		queueMicrotask(() => {
+			this._toolLoadoutFlushScheduled = false;
+			if (this._disposed) {
+				this._toolLoadoutDirty = false;
+				return;
+			}
+			this._flushToolLoadoutIfDirty();
+		});
+	}
+
+	private _flushToolLoadoutIfDirty(): void {
+		if (!this._toolLoadoutDirty) return;
+		this._toolLoadoutDirty = false;
+		this._setActiveTools(this.getActiveToolNames());
 	}
 
 	/** A hidden registration withdraws the tool; exposure settings do not undo registration. */
@@ -2600,6 +2631,7 @@ export class AgentSession {
 	 * ones are appended, so reordering the same names does not change the prompt (#11495).
 	 */
 	private _applyToolLoadout(toolNames: string[]): AgentTool[] {
+		this._toolLoadoutDirty = false;
 		const requested = new Set(toolNames);
 		const kept = this.getActiveToolNames().filter((name) => requested.has(name));
 		const tools = [...new Set([...kept, ...requested])].flatMap((name) => {
@@ -2803,6 +2835,7 @@ export class AgentSession {
 	private _installHiddenDeclarationsProjection(): void {
 		const previousTransformContext = this.agent.transformContext;
 		this.agent.transformContext = async (messages, signal) => {
+			this._flushToolLoadoutIfDirty();
 			const transformed = previousTransformContext ? await previousTransformContext(messages, signal) : messages;
 			const hidden = this._hiddenDeclarations;
 			if (hidden.size === 0) return transformed;
@@ -5083,7 +5116,8 @@ export class AgentSession {
 				getAllTools: () => this.getAllTools(),
 				getSettings: () => this.settingsManager.getSettings(),
 				setActiveTools: (toolNames) => this._setActiveToolsFromExtension(toolNames),
-				refreshTools: () => this._refreshToolRegistry(),
+				refreshTools: (registeredToolName?: string) =>
+					this._refreshToolRegistry(registeredToolName ? { registeredToolName } : undefined),
 				getCommands,
 				setModel: async (model) => {
 					if (!this._modelRuntime.hasConfiguredAuth(model.provider)) return false;
@@ -5191,8 +5225,8 @@ export class AgentSession {
 					: [],
 			),
 		);
-		this._modelExcludedDeclarations = [...definitionRegistry.keys()].filter(
-			(name) => !this._supportsModelCaller(name),
+		this._modelExcludedDeclarations = new Set(
+			[...definitionRegistry.keys()].filter((name) => !this._supportsModelCaller(name)),
 		);
 		this._toolPromptSnippets = new Map(
 			Array.from(definitionRegistry.values())
@@ -5232,7 +5266,93 @@ export class AgentSession {
 		return wrappedExtensionTools;
 	}
 
-	private _refreshToolRegistry(options?: { activeToolNames?: string[]; includeAllExtensionTools?: boolean }): void {
+	/** Incrementally update a single registered tool in O(1) when an extension calls `pi.registerTool()`. */
+	private _syncSingleTool(name: string): boolean {
+		if (!this._isAllowedTool(name)) return false;
+
+		let entry: RegisteredTool | undefined;
+		// Match `_syncToolRegistry()` precedence: sdk customTools > extension tools > base built-ins.
+		for (let i = this._customTools.length - 1; i >= 0; i--) {
+			const definition = this._customTools[i]!;
+			if (definition.name === name) {
+				entry = {
+					definition,
+					sourceInfo: createSyntheticSourceInfo(`<sdk:${definition.name}>`, { source: "sdk" }),
+				};
+				break;
+			}
+		}
+		if (!entry) {
+			entry = this._extensionRunner.getRegisteredTool(name);
+		}
+		if (!entry) {
+			const baseDefinition = this._baseToolDefinitions.get(name);
+			if (baseDefinition) {
+				entry = {
+					definition: baseDefinition,
+					sourceInfo: createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${name}`, { source: "builtin" }),
+				};
+			}
+		}
+		if (!entry) return false;
+
+		const { definition, sourceInfo } = entry;
+		this._toolDefinitions.set(name, { definition, sourceInfo });
+		if (isMcpToolName(name) && !isMcpInputSchemaDeclarable(definition.parameters)) {
+			this._nonDeclarableMcpTools.add(name);
+		} else {
+			this._nonDeclarableMcpTools.delete(name);
+		}
+		if (!this._supportsModelCaller(name)) {
+			this._modelExcludedDeclarations.add(name);
+		} else {
+			this._modelExcludedDeclarations.delete(name);
+		}
+		const snippet = this._normalizePromptSnippet(definition.promptSnippet);
+		if (snippet) this._toolPromptSnippets.set(name, snippet);
+		else this._toolPromptSnippets.delete(name);
+		const guidelines = this._normalizePromptGuidelines(definition.promptGuidelines);
+		if (guidelines.length > 0) this._toolPromptGuidelines.set(name, guidelines);
+		else this._toolPromptGuidelines.delete(name);
+		this._toolRegistry.set(name, wrapRegisteredTool(entry, this._extensionRunner));
+		return true;
+	}
+
+	private _refreshToolRegistry(options?: {
+		activeToolNames?: string[];
+		includeAllExtensionTools?: boolean;
+		registeredToolName?: string;
+	}): void {
+		if (options?.registeredToolName && !options.activeToolNames && !options.includeAllExtensionTools) {
+			const name = options.registeredToolName;
+			const wasActivatedOnRegistration = this._toolRegistry.has(name) && this._isActivatedOnRegistration(name);
+			const wasActive = this.agent.state.tools.some((tool) => tool.name === name);
+			if (!this._syncSingleTool(name)) {
+				return;
+			}
+			const allowedTools = this._allowedTools;
+			const shouldActivate =
+				this._pendingToolNames.has(name) ||
+				(allowedTools
+					? allowedTools(name) && this._isDeclarable(name)
+					: !wasActivatedOnRegistration &&
+						!this._restoredDeactivatedToolNames.has(name) &&
+						this._isActivatedOnRegistration(name));
+			if (!wasActive && !shouldActivate) {
+				// Active tool list is unchanged (e.g., batch codemode/deferred MCP tool registrations).
+				// Coalesce `prepareLoadout` + system prompt rebuild into a single microtask flush.
+				this._scheduleDirtyToolLoadoutFlush();
+				return;
+			}
+			const nextActiveToolNames = this.getActiveToolNames().filter((toolName) => this._isAllowedTool(toolName));
+			if (shouldActivate && !nextActiveToolNames.includes(name)) {
+				nextActiveToolNames.push(name);
+			}
+			nextActiveToolNames.push(...this._pendingToolNames);
+			this._setActiveTools([...new Set(nextActiveToolNames)]);
+			return;
+		}
+
 		// Tools that were already activated on registration. A tool whose exposure changes to
 		// `direct` or `model-only` (for example from `hidden`) is activated like a new tool.
 		const previousActivatedOnRegistration = new Set(

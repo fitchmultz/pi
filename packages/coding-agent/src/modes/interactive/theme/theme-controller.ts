@@ -114,6 +114,11 @@ export class InteractiveThemeController {
 	 * right after the color replies, so this only takes the full timeout when a terminal answers nothing.
 	 */
 	waitForTerminalColors(): Promise<void> {
+		// Fixed non-system themes already have their final RGB/ANSI colors; let the terminal
+		// color query finish in the background without blocking startup paint or input readiness.
+		if (!this.autoSyncEnabled && this.activeThemeName !== SYSTEM_THEME_NAME) {
+			return Promise.resolve();
+		}
 		return this.terminalColorQuery;
 	}
 

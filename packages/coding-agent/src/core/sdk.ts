@@ -325,9 +325,12 @@ export async function createAgentSessionWithDiagnostics(
 
 	const authPath = join(agentDir, "auth.json");
 	const modelsPath = join(agentDir, "models.json");
-	const modelRuntime = options.modelRuntime ?? (await ModelRuntime.create({ authPath, modelsPath }));
+	const modelRuntimePromise = options.modelRuntime
+		? Promise.resolve(options.modelRuntime)
+		: ModelRuntime.create({ authPath, modelsPath });
+	// Prevent an unhandled rejection if settings/session/resource setup throws before Promise.all awaits it.
+	modelRuntimePromise.catch(() => {});
 
-	if (saved?.launch?.offline !== undefined) modelRuntime.setOffline(saved.launch.offline);
 	const settingsManager =
 		options.settingsManager ?? SettingsManager.create(cwd, agentDir, { projectTrusted: saved?.launch?.trustProject });
 	if (saved) {
@@ -352,6 +355,7 @@ export async function createAgentSessionWithDiagnostics(
 				}
 			: { workingSession: saved }
 		: undefined;
+	let resourceReloadPromise: Promise<void> = Promise.resolve();
 	if (!resourceLoader) {
 		resourceLoader = new DefaultResourceLoader({
 			cwd,
@@ -359,11 +363,14 @@ export async function createAgentSessionWithDiagnostics(
 			settingsManager,
 		});
 		getWorkingSessionResources = nativeWorkingSessionResources;
-		await nativeResourceLoaderReload.call(resourceLoader, reloadOptions);
-		time("resourceLoader.reload");
+		resourceReloadPromise = nativeResourceLoaderReload.call(resourceLoader, reloadOptions).then(() => {
+			time("resourceLoader.reload");
+		});
 	} else if (saved && !workingSessionResourcesMatch(saved, options.workingSessionResourcesPrepared)) {
-		await reload!.call(resourceLoader, reloadOptions);
+		resourceReloadPromise = reload!.call(resourceLoader, reloadOptions);
 	}
+	const [modelRuntime] = await Promise.all([modelRuntimePromise, resourceReloadPromise]);
+	if (saved?.launch?.offline !== undefined) modelRuntime.setOffline(saved.launch.offline);
 
 	// Direct SDK hosts need factory registrations before native model selection too.
 	const extensions = resourceLoader.getExtensions();

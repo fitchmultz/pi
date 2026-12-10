@@ -6,6 +6,7 @@ import {
 	clearConfigValueCache,
 	refreshConfigValueCache,
 	resolveConfigValue,
+	resolveConfigValueAsync,
 	resolveConfigValueUncached,
 } from "../src/core/resolve-config-value.ts";
 import * as shellModule from "../src/utils/shell.ts";
@@ -144,5 +145,28 @@ describe("resolveConfigValue", () => {
 
 		expect(resolveConfigValueUncached(`!# ${"a ".repeat(10_000)}\necho value`)).toBe("value");
 		expect(resolveConfigValueUncached("!true\nfalse")).toBeUndefined();
+	});
+
+	test("resolveConfigValueAsync ignores large stderr output when resolving a command credential", async () => {
+		const cmd = `!node -e "process.stderr.write('x'.repeat(2 * 1024 * 1024)); process.stdout.write('secret-key')"`;
+		await expect(resolveConfigValueAsync(cmd)).resolves.toBe("secret-key");
+	});
+
+	test("resolveConfigValueAsync falls back to the default shell when Windows bash discovery throws", async () => {
+		if (process.platform === "win32") return;
+		const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+		const getShellConfigSpy = vi.spyOn(shellModule, "getShellConfig").mockImplementation(() => {
+			// Restore host platform once the win32 branch enters getShellConfig so the fallback
+			// default shell spawns `/bin/sh` instead of `cmd.exe` on POSIX test hosts.
+			if (platformDescriptor) Object.defineProperty(process, "platform", platformDescriptor);
+			throw new Error("No bash shell found");
+		});
+		try {
+			Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+			await expect(resolveConfigValueAsync("!echo fallback-key")).resolves.toBe("fallback-key");
+			expect(getShellConfigSpy).toHaveBeenCalledTimes(1);
+		} finally {
+			if (platformDescriptor) Object.defineProperty(process, "platform", platformDescriptor);
+		}
 	});
 });

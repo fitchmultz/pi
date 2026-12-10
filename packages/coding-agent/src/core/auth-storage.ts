@@ -19,6 +19,7 @@ import {
 	isCommandConfigValue,
 	refreshConfigValueCache,
 	resolveConfigValue,
+	resolveConfigValueAsync,
 } from "./resolve-config-value.ts";
 
 type AuthStorageData = Record<string, Credential>;
@@ -424,7 +425,9 @@ export class AuthStorage implements CredentialStore {
 		options?.signal?.throwIfAborted();
 		if (credential?.type !== "api_key") return credential;
 		if (credential.key === undefined) return credential;
-		return { ...credential, key: resolveConfigValue(credential.key, credential.env) };
+		const key = await resolveConfigValueAsync(credential.key, credential.env, { signal: options?.signal });
+		options?.signal?.throwIfAborted();
+		return { ...credential, key };
 	}
 
 	hasCachedCommandCredential(provider: string): boolean {

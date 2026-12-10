@@ -161,7 +161,7 @@ import { parseGitUrl } from "../../utils/git.ts";
 import { ensureImageEncoders } from "../../utils/image-convert.ts";
 import { getCwdRelativePath, pathsEqual, resolvePath, shortenHomePath } from "../../utils/paths.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
-import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
+import { areAllHighlightLanguagesLoaded, onHighlightLanguagesLoaded } from "../../utils/syntax-highlight.ts";
 import { stripBom } from "../../utils/text.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { checkForNewPiVersion, type LatestPiRelease } from "../../utils/version-check.ts";
@@ -829,6 +829,8 @@ export class InteractiveMode {
 	// Shutdown state
 	private shutdownRequested = false;
 	private emptySessionResumeHintController: AbortController | undefined = undefined;
+	private unsubscribeHighlightLanguages: (() => void) | undefined = undefined;
+	private packageUpdateCheckTimer: ReturnType<typeof setTimeout> | undefined = undefined;
 
 	/** Reports working, blocked, done, and error states to terminals that support OSC 7501. */
 	private readonly programStatus = new ProgramStatusReporter(
@@ -1464,6 +1466,16 @@ export class InteractiveMode {
 		this.setupEditorSubmitHandler();
 		this.ui.requestRender();
 
+		// Subscribe before rebindCurrentSession so any async session_start widget that triggers
+		// on-demand highlight.js grammar loading invalidates and re-renders cleanly.
+		const grammarsLoadedBeforeBind = areAllHighlightLanguagesLoaded();
+		this.unsubscribeHighlightLanguages?.();
+		this.unsubscribeHighlightLanguages = onHighlightLanguagesLoaded(() => {
+			if (!this.isInitialized) return;
+			this.ui.invalidate();
+			this.ui.requestRender();
+		});
+
 		// Initialize extensions first so resources are shown before messages
 		this.options.restartStartup?.("starting extensions and discovering resources");
 		await this.rebindCurrentSession();
@@ -1484,16 +1496,13 @@ export class InteractiveMode {
 			this.ui.requestRender();
 		});
 
-		// Initialize available provider count for footer display
-		await this.updateAvailableProviderCount();
-
-		// Flush the completed startup state before loading the remaining syntax grammars.
-		this.ui.renderNow();
-		void loadAllHighlightLanguages().then(() => {
-			if (!this.isInitialized) return;
+		// If on-demand grammar loading completed during session_start before isInitialized was set, invalidate once.
+		if (!grammarsLoadedBeforeBind && areAllHighlightLanguagesLoaded()) {
 			this.ui.invalidate();
-			this.ui.requestRender();
-		});
+		}
+
+		// Flush the completed startup state immediately; extra syntax grammars load on demand.
+		this.ui.renderNow();
 	}
 
 	/**
@@ -1533,20 +1542,26 @@ export class InteractiveMode {
 			}
 		});
 
-		// Start package update check asynchronously
-		this.checkForPackageUpdates()
-			.then((updates) => {
-				if (updates.length > 0) {
-					this.showPackageUpdateNotification(updates);
-				}
-			})
-			.finally(() => {
-				// On Windows, npm can overwrite the shared console title while checking
-				// extension package versions. Restore Pi's title after the startup check.
-				if (process.platform === "win32" && this.isInitialized) {
-					this.updateTerminalTitle();
-				}
-			});
+		// Defer package update checks past the initial interactive input window so git/npm
+		// subprocesses do not contend with early typing and startup rendering.
+		this.packageUpdateCheckTimer = setTimeout(() => {
+			this.packageUpdateCheckTimer = undefined;
+			if (this.isShuttingDown || !this.isInitialized) return;
+			this.checkForPackageUpdates()
+				.then((updates) => {
+					if (updates.length > 0) {
+						this.showPackageUpdateNotification(updates);
+					}
+				})
+				.finally(() => {
+					// On Windows, npm can overwrite the shared console title while checking
+					// extension package versions. Restore Pi's title after the startup check.
+					if (process.platform === "win32" && this.isInitialized) {
+						this.updateTerminalTitle();
+					}
+				});
+		}, 3_000);
+		this.packageUpdateCheckTimer.unref();
 
 		// Check tmux keyboard setup asynchronously
 		this.checkTmuxKeyboardSetup().then((warning) => {
@@ -1644,13 +1659,47 @@ export class InteractiveMode {
 			return [];
 		}
 
+		const agentDir = getAgentDir();
+		const cwd = this.sessionManager.getCwd();
+		const cacheFile = path.join(agentDir, "package-update-check.json");
+		const CHECK_COOLDOWN_MS = 30 * 60 * 1000;
+		const CACHE_RETENTION_MS = 24 * 60 * 60 * 1000;
+		const now = Date.now();
+		let checks: Record<string, number> = {};
+		try {
+			const parsed = JSON.parse(fs.readFileSync(cacheFile, "utf-8")) as { checks?: unknown };
+			if (parsed && typeof parsed.checks === "object" && parsed.checks !== null) {
+				for (const [dir, ts] of Object.entries(parsed.checks as Record<string, unknown>)) {
+					if (typeof ts === "number" && now - ts < CACHE_RETENTION_MS) {
+						checks[dir] = ts;
+					}
+				}
+			}
+			const lastChecked = checks[cwd];
+			if (typeof lastChecked === "number" && now - lastChecked < CHECK_COOLDOWN_MS) {
+				return [];
+			}
+		} catch {
+			checks = {};
+		}
+
 		try {
 			const packageManager = new DefaultPackageManager({
-				cwd: this.sessionManager.getCwd(),
-				agentDir: getAgentDir(),
+				cwd,
+				agentDir,
 				settingsManager: this.settingsManager,
 			});
 			const updates = await packageManager.checkForAvailableUpdates();
+			// Only record cooldown after the check completes so an early exit still retries next launch.
+			if (!this.isShuttingDown) {
+				try {
+					checks[cwd] = Date.now();
+					fs.mkdirSync(agentDir, { recursive: true });
+					fs.writeFileSync(cacheFile, JSON.stringify({ checks }), "utf-8");
+				} catch {
+					// Best-effort cooldown marker.
+				}
+			}
 			return updates.map((update) => update.displayName);
 		} catch {
 			return [];
@@ -8358,6 +8407,12 @@ export class InteractiveMode {
 
 	async stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): Promise<void> {
 		InteractiveMode.cancelEmptySessionResumeHint(this);
+		if (this.packageUpdateCheckTimer !== undefined) {
+			clearTimeout(this.packageUpdateCheckTimer);
+			this.packageUpdateCheckTimer = undefined;
+		}
+		this.unsubscribeHighlightLanguages?.();
+		this.unsubscribeHighlightLanguages = undefined;
 		this.unsubscribeImageReady?.();
 		this.unsubscribeImageReady = undefined;
 		this.disposeActiveSelector();
