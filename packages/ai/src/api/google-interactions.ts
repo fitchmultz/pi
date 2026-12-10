@@ -884,6 +884,7 @@ function prepareTranscript(
 		supportsStrictMode: supportsGoogleStrictToolSampling(model) && choice !== "none",
 		disablePreferred: relaxed || strictToolSessions.hasExceeded(options?.sessionId),
 		applyClaudeLimits: false,
+		preserveOptionalProperties: true,
 	});
 	return {
 		...projected,

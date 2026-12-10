@@ -912,9 +912,10 @@ describe("Google Interactions request projection", () => {
 		]);
 		expect(bodies[0].tools?.[0]?.parameters).toMatchObject({
 			additionalProperties: false,
-			required: ["region", "verbose"],
+			required: ["region"],
 		});
 		expect(bodies[1].tools?.[0]?.parameters).toMatchObject({ required: ["region"] });
+		expect(bodies[1].tools?.[0]?.parameters).not.toHaveProperty("additionalProperties");
 	});
 
 	it("joins the SDK path to the gateway and preserves credentials, custom headers, removal, and response capture", async () => {
@@ -1317,7 +1318,7 @@ describe("Google Interactions stored history", () => {
 		]);
 		expect(bodies[1].input?.[0]).toMatchObject({
 			type: "system_input",
-			added_tools: [{ parameters: { required: ["region", "verbose"] } }],
+			added_tools: [{ parameters: { additionalProperties: false, required: ["region"] } }],
 		});
 		expect(bodies[2].input?.map(({ type }) => type)).toEqual([
 			"user_input",
@@ -1328,6 +1329,9 @@ describe("Google Interactions stored history", () => {
 		expect(bodies[2].input?.[2]).toMatchObject({
 			type: "system_input",
 			added_tools: [{ parameters: { required: ["region"] } }],
+		});
+		expect(bodies[2].input?.[2]).not.toMatchObject({
+			added_tools: [{ parameters: { additionalProperties: false } }],
 		});
 	});
 

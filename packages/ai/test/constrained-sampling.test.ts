@@ -153,6 +153,23 @@ describe("constrained tool sampling", () => {
 				nullable: { anyOf: [{ type: "string" }, { type: "null" }] },
 			},
 		});
+
+		const googleStrict = makeStrictJsonSchema(parameters, undefined, { preserveOptionalProperties: true });
+		expect(googleStrict).toEqual({
+			type: "object",
+			additionalProperties: false,
+			required: ["path", "metadata"],
+			properties: {
+				path: { type: "string" },
+				offset: { type: "number" },
+				metadata: {
+					type: "object",
+					additionalProperties: false,
+					properties: { enabled: { type: "boolean" } },
+				},
+				nullable: { anyOf: [{ type: "string" }, { type: "null" }] },
+			},
+		});
 	});
 
 	// #12049: OpenAI and Anthropic strict mode accept an enum without a type

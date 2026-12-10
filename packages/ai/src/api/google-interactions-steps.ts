@@ -188,7 +188,10 @@ function projectSteps(
 		inlineTools && !midConvoSystem ? resolveTranscript(context, false).messages : transcript.messages,
 	);
 	const requestTools = getCurrentTools(inlineTools ? transcript.messages.slice(0, 1) : transcript.messages);
-	const strict = planStrictTools(inlineTools ? getDeclaredTools(transcript.messages) : requestTools, strictOptions);
+	const strict = planStrictTools(inlineTools ? getDeclaredTools(transcript.messages) : requestTools, {
+		...strictOptions,
+		preserveOptionalProperties: strictOptions.preserveOptionalProperties ?? true,
+	});
 	const declareFunction = (tool: Tool): Interactions.Function => {
 		return {
 			type: "function",

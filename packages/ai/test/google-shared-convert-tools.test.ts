@@ -249,6 +249,105 @@ describe("google-shared convertTools", () => {
 	});
 
 	it.each(["GenerateContent", "Interactions"])(
+		"preserves optional properties on strict %s tool declarations instead of forcing required nullable unions",
+		(api) => {
+			const parameters = {
+				type: "object",
+				properties: {
+					files: {
+						type: "array",
+						minItems: 1,
+						items: {
+							type: "object",
+							properties: {
+								path: { type: "string", minLength: 1 },
+								edits: {
+									type: "array",
+									minItems: 1,
+									items: {
+										type: "object",
+										properties: {
+											oldText: { type: "string", minLength: 1 },
+											newText: { type: "string" },
+											endText: { type: "string", minLength: 1 },
+											all: { type: "boolean" },
+											insert: { type: "string", enum: ["before", "after"] },
+										},
+										required: ["oldText", "newText"],
+									},
+								},
+							},
+							required: ["path", "edits"],
+						},
+					},
+					preview: { type: "boolean" },
+				},
+				required: ["files"],
+			};
+			const tool: Tool = {
+				...makeTool(parameters),
+				name: "replace_text",
+				constrainedSampling: { type: "json_schema", strict: "prefer" },
+			};
+			const model = { ...googleModel("gemini-4-carbon"), api: "google-interactions" } as const;
+			const projected =
+				api === "Interactions"
+					? projectTranscript(
+							model,
+							normalizeContext({ tools: [tool], messages: [{ role: "user", content: "Hi", timestamp: 0 }] }),
+							{ supportsStrictMode: true, disablePreferred: false, applyClaudeLimits: false },
+						).tools?.[0]
+					: convertTools([tool])?.[0]?.functionDeclarations?.[0];
+
+			const schema =
+				api === "Interactions"
+					? projected && "parameters" in projected
+						? projected.parameters
+						: undefined
+					: projected && "parametersJsonSchema" in projected
+						? projected.parametersJsonSchema
+						: undefined;
+
+			expect(schema).toEqual({
+				type: "object",
+				additionalProperties: false,
+				required: ["files"],
+				properties: {
+					files: {
+						type: "array",
+						minItems: 1,
+						items: {
+							type: "object",
+							additionalProperties: false,
+							required: ["path", "edits"],
+							properties: {
+								path: { type: "string", minLength: 1 },
+								edits: {
+									type: "array",
+									minItems: 1,
+									items: {
+										type: "object",
+										additionalProperties: false,
+										required: ["oldText", "newText"],
+										properties: {
+											oldText: { type: "string", minLength: 1 },
+											newText: { type: "string" },
+											endText: { type: "string", minLength: 1 },
+											all: { type: "boolean" },
+											insert: { type: "string", enum: ["before", "after"] },
+										},
+									},
+								},
+							},
+						},
+					},
+					preview: { type: "boolean" },
+				},
+			});
+		},
+	);
+
+	it.each(["GenerateContent", "Interactions"])(
 		"omits counted array bounds from all %s declarations without changing host schemas",
 		(api) => {
 			const files = {
