@@ -427,6 +427,21 @@ export class AuthStorage implements CredentialStore {
 		return { ...credential, key: resolveConfigValue(credential.key, credential.env) };
 	}
 
+	/**
+	 * Read a credential for auth-availability checks without executing `!command` helpers.
+	 * Matches `ReadOnlyAuthStorage.read()` and `models.json` command keys so startup scans
+	 * never block on external secret managers before a provider is actually requested.
+	 */
+	async readForCheck(provider: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
+		const credential = (await this.readLatestData(options))[provider];
+		options?.signal?.throwIfAborted();
+		if (!credential) return undefined;
+		if (credential.type !== "api_key" || !credential.key || isCommandConfigValue(credential.key)) {
+			return structuredClone(credential);
+		}
+		return { ...credential, key: resolveConfigValue(credential.key, credential.env) };
+	}
+
 	hasCachedCommandCredential(provider: string): boolean {
 		const credential = this.readState.data[provider];
 		return credential?.type === "api_key" && credential.key !== undefined && isCommandConfigValue(credential.key);

@@ -1,7 +1,21 @@
 import { type SpawnSyncReturns, spawnSync } from "child_process";
-import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "fs";
+import {
+	accessSync,
+	chmodSync,
+	closeSync,
+	createWriteStream,
+	existsSync,
+	constants as fsConstants,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	readSync,
+	renameSync,
+	rmSync,
+	statSync,
+} from "fs";
 import { arch, platform } from "os";
-import { join } from "path";
+import { delimiter, join } from "path";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import { getBinDir, VERSION } from "../config.ts";
@@ -56,8 +70,58 @@ const TOOLS: Record<string, ToolConfig> = {
 	},
 };
 
-// Check if a command exists in PATH by trying to run it
+function isDirectNativeExecutable(filePath: string): boolean {
+	try {
+		if (!existsSync(filePath)) return false;
+		if (!statSync(filePath).isFile()) return false;
+		if (platform() !== "win32") {
+			accessSync(filePath, fsConstants.X_OK);
+			// Fall back to spawnSync for shebang scripts so a missing interpreter still fails honestly.
+			const fd = openSync(filePath, "r");
+			try {
+				const magic = Buffer.allocUnsafe(2);
+				const bytesRead = readSync(fd, magic, 0, 2, 0);
+				if (bytesRead === 2 && magic[0] === 0x23 && magic[1] === 0x21) {
+					return false;
+				}
+			} finally {
+				closeSync(fd);
+			}
+		}
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+// Fast PATH scan before falling back to spawning `--version`, avoiding synchronous subprocesses at startup.
+function findExecutableInPath(cmd: string): boolean {
+	const pathEnv = process.env.PATH;
+	if (!pathEnv) return false;
+	const isWin = platform() === "win32";
+	const extensions = isWin
+		? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM")
+				.split(";")
+				.filter(Boolean)
+				.map((ext) => (ext.startsWith(".") ? ext : `.${ext}`))
+		: [""];
+	for (const rawDir of pathEnv.split(delimiter)) {
+		// On POSIX, PATH entries are literal (quotes are part of the directory name); only Windows strips quotes.
+		const dir = isWin ? rawDir.trim().replace(/^"(.*)"$/, "$1") : rawDir;
+		if (!dir) continue;
+		for (const ext of extensions) {
+			const candidate = join(dir, isWin && cmd.toLowerCase().endsWith(ext.toLowerCase()) ? cmd : `${cmd}${ext}`);
+			if (isDirectNativeExecutable(candidate)) return true;
+		}
+	}
+	return false;
+}
+
+// Check if a command exists in PATH without spawning a subprocess when directly resolvable.
 function commandExists(cmd: string): boolean {
+	if (findExecutableInPath(cmd)) {
+		return true;
+	}
 	try {
 		const result = spawnSync(cmd, ["--version"], { stdio: "pipe" });
 		// Check for ENOENT error (command not found)

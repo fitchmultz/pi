@@ -41,6 +41,7 @@ export interface StaleSource extends CodeSource {
 
 /** Identity of each source right before its code was first imported, for as long as the extension cache keeps that code. */
 const loadedSources = new Map<string, SourceIdentity>();
+const pendingIdentities = new Map<string, Promise<SourceIdentity>>();
 let readGitHead = createGitHeadReader();
 
 /** The code source of an extension entry file with `sourceInfo`; without source info no package supplied it. */
@@ -62,7 +63,15 @@ export async function importRemembered<T>(
 	importCode: () => Promise<T | undefined>,
 ): Promise<T | undefined> {
 	if (loadedSources.has(source.path)) return importCode();
-	const identity = await readSourceIdentity(source);
+	let pending = pendingIdentities.get(source.path);
+	if (!pending) {
+		pending = readSourceIdentity(source);
+		pendingIdentities.set(source.path, pending);
+		void pending.finally(() => {
+			if (pendingIdentities.get(source.path) === pending) pendingIdentities.delete(source.path);
+		});
+	}
+	const identity = await pending;
 	const code = await importCode();
 	if (code !== undefined && !loadedSources.has(source.path)) loadedSources.set(source.path, identity);
 	return code;
@@ -71,6 +80,7 @@ export async function importRemembered<T>(
 /** Forget every remembered source. The extension cache was cleared, so the next load imports the code again. */
 export function forgetLoadedSources(): void {
 	loadedSources.clear();
+	pendingIdentities.clear();
 	readGitHead = createGitHeadReader();
 }
 

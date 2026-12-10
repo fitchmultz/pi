@@ -26,7 +26,12 @@ import chalk from "chalk";
 import { getCustomThemesDir, getThemesDir } from "../../../config.ts";
 import type { SourceInfo } from "../../../core/source-info.ts";
 import { closeWatcher, watchWithErrorHandler } from "../../../utils/fs-watch.ts";
-import { getHighlightLanguageCount, highlight, supportsLanguage } from "../../../utils/syntax-highlight.ts";
+import {
+	getHighlightLanguageCount,
+	highlight,
+	requestHighlightLanguagesIfNeeded,
+	supportsLanguage,
+} from "../../../utils/syntax-highlight.ts";
 import { stripBom } from "../../../utils/text.ts";
 import { generateSystemThemeColors, SYSTEM_THEME_NAME, terminalAppearance } from "./system-theme.ts";
 import {
@@ -940,6 +945,11 @@ export function highlightCode(code: string, lang?: string): string[] {
 	// auto-detection is unreliable and can misidentify prose as AppleScript,
 	// LiveCodeServer, etc., coloring random English words as keywords.
 	if (!validLang) {
+		// Load the extended highlight.js grammar pack lazily the first time an uncommon
+		// language is actually rendered, rather than stalling startup after initial paint.
+		if (lang && /^[a-z0-9_+.#-]+$/i.test(lang)) {
+			requestHighlightLanguagesIfNeeded();
+		}
 		return code.split("\n").map((line) => theme.fg("mdCodeBlock", line));
 	}
 	const opts = {
