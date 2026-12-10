@@ -227,6 +227,7 @@ function runSpawnedCommandAsync(
 				env: options.env,
 				stdio: [options.stdinInput !== undefined ? "pipe" : "ignore", "pipe", "ignore"],
 				shell: options.shell,
+				timeout: COMMAND_TIMEOUT_MS,
 				windowsHide: true,
 			});
 			let settled = false;
@@ -235,23 +236,17 @@ function runSpawnedCommandAsync(
 			const finish = (result: { executed: boolean; value: string | undefined }) => {
 				if (settled) return;
 				settled = true;
-				clearTimeout(timer);
 				resolve(result);
 			};
-			const killAndFail = () => {
-				try {
-					child.kill();
-				} catch {
-					// Best-effort termination.
-				}
-				finish({ executed: true, value: undefined });
-			};
-			const timer = setTimeout(killAndFail, COMMAND_TIMEOUT_MS);
-			timer.unref();
 			child.stdout?.on("data", (chunk: Buffer) => {
 				totalBytes += chunk.length;
 				if (totalBytes > COMMAND_MAX_STDOUT_BYTES) {
-					killAndFail();
+					try {
+						child.kill();
+					} catch {
+						// Best-effort termination.
+					}
+					finish({ executed: true, value: undefined });
 					return;
 				}
 				chunks.push(chunk);
