@@ -155,6 +155,7 @@ jobs:
         run: npm run build:daemon --workspace packages/env
 
       - name: Test
+        timeout-minutes: 30
         # GitHub's macos-latest ARM64 runners default Node 26 V8 old space to ~2 GiB, causing
         # export-compact.test.ts (MAX_V8_STRING_LENGTH ~512 MiB) to OOM under Vitest's fork pool.
         run: |
