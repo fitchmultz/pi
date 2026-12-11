@@ -508,7 +508,7 @@ export interface ToolCall {
 	id: string;
 	name: string;
 	arguments: JsonObject;
-	thoughtSignature?: string; // Google-specific: opaque signature for reusing thought context
+	thoughtSignature?: string; // Provider-specific signature or serialized native tool call for replay
 	/** OpenAI Responses namespace for calls to dynamically loaded or namespaced tools. */
 	namespace?: string;
 	/**

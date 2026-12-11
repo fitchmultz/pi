@@ -32,6 +32,7 @@ import type {
 	ThinkingContent,
 	Tool,
 	ToolCall,
+	ToolResultMessage,
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
@@ -40,7 +41,12 @@ import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
-import { getSystemMessageText, renderSystemMessageUpdate, renderToolRemovalNotice } from "../utils/text.ts";
+import {
+	contentText,
+	getSystemMessageText,
+	renderSystemMessageUpdate,
+	renderToolRemovalNotice,
+} from "../utils/text.ts";
 import {
 	getInitialSystemMessage,
 	resolveTranscript,
@@ -110,16 +116,95 @@ function parseTextSignature(
 	return { id: signature };
 }
 
+// These native client tools are not yet in the SDK's Responses item unions.
+export const OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES = ["video_metadata_call", "video_read_call"] as const;
+type VideoCallName = (typeof OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES)[number];
+type VideoCallItem = JsonObject & {
+	type: VideoCallName;
+	id?: string;
+	call_id: string;
+	execution: "client" | "server";
+};
+type VideoCallOutputItem = { execution: "client"; call_id: string; output: string | JsonObject } & (
+	| { type: "video_metadata_call_output" }
+	| { type: "video_read_call_output"; status: "completed" }
+);
+
+function isVideoCallName(name: string): name is VideoCallName {
+	return name === OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES[0] || name === OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES[1];
+}
+
+function isVideoCallItem(item: ResponseOutputItem | VideoCallItem): item is VideoCallItem {
+	return isVideoCallName(item.type);
+}
+
+function videoCallArguments(name: VideoCallName, payload: JsonObject): JsonObject {
+	const { video_id, start_seconds, end_seconds, modalities, frames, compression } = payload;
+	if (name === "video_metadata_call") return { video_id };
+	return {
+		video_id,
+		start_seconds,
+		end_seconds,
+		modalities,
+		...(frames !== undefined ? { frames } : {}),
+		...(compression !== undefined ? { compression } : {}),
+	};
+}
+
+function parseVideoJsonObject(text: string): JsonObject | undefined {
+	try {
+		const value: unknown = JSON.parse(text);
+		return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function replayVideoCall(name: VideoCallName, toolCall: ToolCall, callId: string, itemId?: string): VideoCallItem {
+	const raw = toolCall.thoughtSignature && parseVideoJsonObject(toolCall.thoughtSignature);
+	if (raw && raw.type === name && raw.execution === "client" && raw.call_id === callId && raw.id === itemId) {
+		return raw as VideoCallItem;
+	}
+	return {
+		type: name,
+		...(itemId !== undefined ? { id: itemId } : {}),
+		call_id: callId,
+		execution: "client",
+		...(name === "video_read_call" ? { status: "completed" } : {}),
+		...videoCallArguments(name, toolCall.arguments),
+	};
+}
+
+function convertVideoCallOutput(name: VideoCallName, callId: string, result: ToolResultMessage): VideoCallOutputItem {
+	const text = contentText(result.content);
+	const parsed = result.isError ? undefined : parseVideoJsonObject(text);
+	if (name === "video_metadata_call") {
+		return {
+			type: "video_metadata_call_output",
+			execution: "client",
+			call_id: callId,
+			output: parsed ?? sanitizeSurrogates(text),
+		};
+	}
+	return {
+		type: "video_read_call_output",
+		execution: "client",
+		status: "completed",
+		call_id: callId,
+		output:
+			parsed && (Object.hasOwn(parsed, "frames") || Object.hasOwn(parsed, "audio"))
+				? parsed
+				: sanitizeSurrogates(text),
+	};
+}
+
 type ToolResultOutputContent = Array<ResponseInputText | ResponseInputImage>;
 
 function convertToolResultOutput<TApi extends Api>(
 	model: Model<TApi>,
 	content: readonly (TextContent | ImageContent)[],
 ): string | ToolResultOutputContent {
-	const textResult = content
-		.filter((c): c is TextContent => c.type === "text")
-		.map((c) => c.text)
-		.join("\n");
+	const textResult = contentText(content);
 	const images = content.filter((c): c is ImageContent => c.type === "image");
 	const hasText = textResult.trim().length > 0;
 
@@ -265,7 +350,7 @@ function renderResponsesTranscript<TApi extends Api>(
 		options?.summaryBlock !== undefined && options?.supportsMidConvoSystemMessages
 			? context
 			: resolveTranscript(context, options?.supportsMidConvoSystemMessages);
-	const messages: ResponseInput = [];
+	const messages: (ResponseInputItem | VideoCallItem | VideoCallOutputItem)[] = [];
 
 	const normalizeIdPart = (part: string): string => {
 		const sanitized = part.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -299,7 +384,7 @@ function renderResponsesTranscript<TApi extends Api>(
 	/** Tools announced as removed and not declared again since. */
 	const unavailableTools = new Set<string>();
 	const appendSystemToolAdditions = (message: SystemMessage, seed: string): void => {
-		const tools = message.toolsAdded ?? [];
+		const tools = (message.toolsAdded ?? []).filter((tool) => !isVideoCallName(tool.name));
 		for (const tool of tools) unavailableTools.delete(tool.name);
 		if (tools.length === 0) return;
 		if (toolSupport === "changes") {
@@ -354,6 +439,8 @@ function renderResponsesTranscript<TApi extends Api>(
 	let msgIndex = 0;
 	let sourceIndex = 0;
 	let systemIndex = 0;
+	// Result messages don't record their source model; follow the rendered call, not just the tool name.
+	const pendingVideoCalls = new Map<string, VideoCallName>();
 	for (const msg of transformedMessages) {
 		const isLeadingSystemMessage = sourceIndex++ === 0 && msg.role === "system";
 		if (msg.role === "system") {
@@ -364,7 +451,9 @@ function renderResponsesTranscript<TApi extends Api>(
 			if (anchorsToolChanges) {
 				// A redefinition is a removal plus an addition of the same name; only true removals are announced.
 				const added = new Set((msg.toolsAdded ?? []).map((tool) => tool.name));
-				const removed = (msg.toolsRemoved ?? []).map((tool) => tool.name).filter((name) => !added.has(name));
+				const removed = (msg.toolsRemoved ?? [])
+					.map((tool) => tool.name)
+					.filter((name) => !added.has(name) && !isVideoCallName(name));
 				if (removed.length > 0) parts.push(renderToolRemovalNotice(removed));
 				// Recorded after this message's additions, whose notice precedes this removal notice.
 				for (const name of removed) unavailableTools.add(name);
@@ -403,7 +492,8 @@ function renderResponsesTranscript<TApi extends Api>(
 				});
 			}
 		} else if (msg.role === "assistant") {
-			const output: ResponseInput = [];
+			pendingVideoCalls.clear();
+			const output: (ResponseInputItem | VideoCallItem)[] = [];
 			const assistantMsg = msg as AssistantMessage;
 			const isSameProviderAndApi = assistantMsg.provider === model.provider && assistantMsg.api === model.api;
 			const isSameModel = isSameProviderAndApi && assistantMsg.model === model.id;
@@ -440,6 +530,11 @@ function renderResponsesTranscript<TApi extends Api>(
 				} else if (block.type === "toolCall") {
 					const toolCall = block as ToolCall;
 					const [callId, itemIdRaw] = toolCall.id.split("|");
+					if (isSameModel && isVideoCallName(toolCall.name)) {
+						output.push(replayVideoCall(toolCall.name, toolCall, callId, itemIdRaw));
+						pendingVideoCalls.set(toolCall.id, toolCall.name);
+						continue;
+					}
 					const customInputProperty = options?.grammarToolInputProperties?.get(toolCall.name);
 					let itemId: string | undefined = itemIdRaw;
 
@@ -496,6 +591,13 @@ function renderResponsesTranscript<TApi extends Api>(
 			messages.push(...output);
 		} else if (msg.role === "toolResult") {
 			const [callId] = msg.toolCallId.split("|");
+			const videoCall = pendingVideoCalls.get(msg.toolCallId);
+			if (videoCall !== undefined && videoCall === msg.toolName) {
+				messages.push(convertVideoCallOutput(videoCall, callId, msg));
+				pendingVideoCalls.delete(msg.toolCallId);
+				msgIndex++;
+				continue;
+			}
 			const output = convertToolResultOutput(model, msg.content);
 
 			if (options?.grammarToolInputProperties?.has(msg.toolName)) {
@@ -519,7 +621,8 @@ function renderResponsesTranscript<TApi extends Api>(
 		messages.push({ type: "compaction_trigger" } satisfies ResponseInputItem);
 	}
 
-	return { input: messages, requestTools: transcriptTools.requestTools, requestEffortBaseline };
+	// The HTTP and WebSocket SDK request types omit the native video items, but both serialize them as-is.
+	return { input: messages as ResponseInput, requestTools: transcriptTools.requestTools, requestEffortBaseline };
 }
 
 // =============================================================================
@@ -531,10 +634,12 @@ export function convertResponsesTools(tools: readonly Tool[], options?: ConvertR
 	const supportsStrictMode = options?.supportsStrictMode ?? true;
 	const supportsOpenAIGrammarTools = options?.supportsOpenAIGrammarTools ?? false;
 
-	return tools.map((tool) => {
+	const declarations: OpenAITool[] = [];
+	for (const tool of tools) {
+		if (isVideoCallName(tool.name)) continue;
 		const grammar = resolveGrammarConstrainedSampling(tool, supportsOpenAIGrammarTools);
 		if (grammar) {
-			return {
+			declarations.push({
 				type: "custom",
 				name: tool.name,
 				description: tool.description,
@@ -544,7 +649,8 @@ export function convertResponsesTools(tools: readonly Tool[], options?: ConvertR
 					definition: grammar.definition,
 				},
 				...(options?.toolSearchResult ? { defer_loading: true } : {}),
-			} satisfies OpenAITool;
+			});
+			continue;
 		}
 
 		const constrainedStrict = resolveJsonSchemaStrictSampling(tool, supportsStrictMode);
@@ -561,8 +667,9 @@ export function convertResponsesTools(tools: readonly Tool[], options?: ConvertR
 		if (supportsStrictMode) {
 			functionTool.strict = strict;
 		}
-		return functionTool as OpenAITool;
-	});
+		declarations.push(functionTool as OpenAITool);
+	}
+	return declarations;
 }
 
 // =============================================================================
@@ -571,10 +678,11 @@ export function convertResponsesTools(tools: readonly Tool[], options?: ConvertR
 
 /**
  * Stream state of a tool call, kept in its output slot and never on the content block, so it never reaches partials:
- * the JSON arguments of a function call, or the input of a custom (grammar) tool call.
+ * function calls stream JSON, grammar calls stream text, and native video calls arrive as whole items.
  */
 type ToolCallInput =
 	| { readonly kind: "json"; readonly arguments: ToolCallArgumentsStream }
+	| { readonly kind: "video" }
 	| {
 			readonly kind: "custom";
 			readonly property: string;
@@ -602,7 +710,7 @@ export async function processResponsesStream<TApi extends Api>(
 	// Tool calls whose output_item.done has not arrived yet.
 	const unfinishedToolCalls = new Set<ToolCall>();
 	const reasoningBlocksById = new Map<string, ThinkingContent>();
-	const applyMessagePhaseStopReason = (item: ResponseOutputItem): void => {
+	const applyMessagePhaseStopReason = (item: ResponseOutputItem | VideoCallItem): void => {
 		if (item.type === "message" && item.phase === "final_answer") {
 			output.stopReason = "stop";
 		}
@@ -623,7 +731,28 @@ export async function processResponsesStream<TApi extends Api>(
 			partial: output,
 		});
 	};
-	const createSlot = (outputIndex: number, item: ResponseOutputItem): ResponsesOutputSlot | undefined => {
+	const startToolCall = (outputIndex: number, block: ToolCall, input: ToolCallInput): ToolCallOutputSlot => {
+		output.content.push(block);
+		unfinishedToolCalls.add(block);
+		const slot = { type: "toolCall", block, contentIndex: output.content.length - 1, input } as const;
+		outputSlots.set(outputIndex, slot);
+		stream.push({ type: "toolcall_start", contentIndex: slot.contentIndex, partial: output });
+		return slot;
+	};
+	const finishToolCall = (outputIndex: number, slot: ToolCallOutputSlot): void => {
+		unfinishedToolCalls.delete(slot.block);
+		stream.push({
+			type: "toolcall_end",
+			contentIndex: slot.contentIndex,
+			toolCall: slot.block,
+			partial: output,
+		});
+		outputSlots.delete(outputIndex);
+	};
+	const createSlot = (
+		outputIndex: number,
+		item: ResponseOutputItem | VideoCallItem,
+	): ResponsesOutputSlot | undefined => {
 		if (item.type === "reasoning") {
 			const block: ThinkingContent = { type: "thinking", thinking: "" };
 			output.content.push(block);
@@ -654,17 +783,7 @@ export async function processResponsesStream<TApi extends Api>(
 				arguments: item.arguments ? args.append(item.arguments) : {},
 				...(item.namespace !== undefined ? { namespace: item.namespace } : {}),
 			};
-			output.content.push(block);
-			unfinishedToolCalls.add(block);
-			const slot = {
-				type: "toolCall",
-				block,
-				contentIndex: output.content.length - 1,
-				input: { kind: "json", arguments: args },
-			} satisfies ResponsesOutputSlot;
-			outputSlots.set(outputIndex, slot);
-			stream.push({ type: "toolcall_start", contentIndex: slot.contentIndex, partial: output });
-			return slot;
+			return startToolCall(outputIndex, block, { kind: "json", arguments: args });
 		}
 		if (item.type === "custom_tool_call") {
 			const inputProperty = options?.grammarToolInputProperties?.get(item.name) ?? "input";
@@ -676,21 +795,23 @@ export async function processResponsesStream<TApi extends Api>(
 				arguments: { [inputProperty]: input },
 				...(item.namespace !== undefined ? { namespace: item.namespace } : {}),
 			};
-			output.content.push(block);
-			unfinishedToolCalls.add(block);
-			const slot = {
+			return startToolCall(outputIndex, block, customInput(inputProperty, input));
+		}
+		if (isVideoCallItem(item) && item.execution === "client") {
+			const block: ToolCall = {
 				type: "toolCall",
-				block,
-				contentIndex: output.content.length - 1,
-				input: customInput(inputProperty, input),
-			} satisfies ResponsesOutputSlot;
-			outputSlots.set(outputIndex, slot);
-			stream.push({ type: "toolcall_start", contentIndex: slot.contentIndex, partial: output });
-			return slot;
+				id: item.id === undefined ? item.call_id : `${item.call_id}|${item.id}`,
+				name: item.type,
+				arguments: {},
+			};
+			return startToolCall(outputIndex, block, { kind: "video" });
 		}
 		return undefined;
 	};
-	const getOrCreateSlot = (outputIndex: number, item: ResponseOutputItem): ResponsesOutputSlot | undefined => {
+	const getOrCreateSlot = (
+		outputIndex: number,
+		item: ResponseOutputItem | VideoCallItem,
+	): ResponsesOutputSlot | undefined => {
 		return outputSlots.get(outputIndex) ?? createSlot(outputIndex, item);
 	};
 	// Azure OpenAI can omit reasoning.encrypted_content from response.output_item.done
@@ -787,7 +908,7 @@ export async function processResponsesStream<TApi extends Api>(
 		if (event.type === "response.created") {
 			output.responseId = event.response.id;
 		} else if (event.type === "response.output_item.added") {
-			createSlot(event.output_index, event.item);
+			createSlot(event.output_index, event.item as ResponseOutputItem | VideoCallItem);
 		} else if (event.type === "response.reasoning_summary_text.delta") {
 			const slot = getSlot(event.output_index, "thinking");
 			if (!slot) continue;
@@ -858,7 +979,7 @@ export async function processResponsesStream<TApi extends Api>(
 			if (slot?.input.kind !== "custom") continue;
 			pushToolCallDelta(slot, closeCustomInput(slot.block, slot.input, event.input));
 		} else if (event.type === "response.output_item.done") {
-			const item = event.item;
+			const item = event.item as ResponseOutputItem | VideoCallItem;
 			applyMessagePhaseStopReason(item);
 			const slot = getOrCreateSlot(event.output_index, item);
 
@@ -889,25 +1010,22 @@ export async function processResponsesStream<TApi extends Api>(
 				if (item.arguments) slot.input.arguments.replace(item.arguments);
 				Object.assign(slot.block, slot.input.arguments.finish());
 				if (item.namespace !== undefined) slot.block.namespace = item.namespace;
-				unfinishedToolCalls.delete(slot.block);
-				stream.push({
-					type: "toolcall_end",
-					contentIndex: slot.contentIndex,
-					toolCall: slot.block,
-					partial: output,
-				});
-				outputSlots.delete(event.output_index);
+				finishToolCall(event.output_index, slot);
 			} else if (item.type === "custom_tool_call" && slot?.type === "toolCall" && slot.input.kind === "custom") {
 				pushToolCallDelta(slot, closeCustomInput(slot.block, slot.input, item.input));
 				if (item.namespace !== undefined) slot.block.namespace = item.namespace;
-				unfinishedToolCalls.delete(slot.block);
-				stream.push({
-					type: "toolcall_end",
-					contentIndex: slot.contentIndex,
-					toolCall: slot.block,
-					partial: output,
-				});
-				outputSlots.delete(event.output_index);
+				finishToolCall(event.output_index, slot);
+			} else if (
+				isVideoCallItem(item) &&
+				item.execution === "client" &&
+				slot?.type === "toolCall" &&
+				slot.input.kind === "video"
+			) {
+				slot.block.id = item.id === undefined ? item.call_id : `${item.call_id}|${item.id}`;
+				slot.block.arguments = videoCallArguments(item.type, item);
+				slot.block.thoughtSignature = JSON.stringify(item);
+				pushToolCallDelta(slot, JSON.stringify(slot.block.arguments));
+				finishToolCall(event.output_index, slot);
 			} else if (item.type === "compaction") {
 				recordCompactionBlock(item);
 			}
