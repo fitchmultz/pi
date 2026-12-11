@@ -9,13 +9,14 @@ import type {
 	ToolCall,
 	ToolResultMessage,
 } from "../types.ts";
-import { contentText } from "./text.ts";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
 const ERROR_TOOL_IMAGE_PLACEHOLDER = "(image attached after the tool results)";
+// Astra video_read slices carry compression-tuned multi-frame PNGs that can exceed other providers'
+// image or request limits, and WAV audio has no cross-provider content block.
 const NATIVE_VIDEO_PLACEHOLDER =
-	"[Video slice omitted: native OpenAI video_read output is not supported on this model]";
+	"[Video slice omitted: native video_read media is only replayed to the model that read it]";
 
 /** An error tool result split into a text-only result and the images to send after the tool results. */
 export interface SplitErrorToolResult {
@@ -151,12 +152,17 @@ export function transformMessages<TApi extends Api>(
 		// Pair results by the original ID before normalizing it.
 		if (msg.role === "toolResult") {
 			const toolCallId = toolCallIdMap.get(msg.toolCallId) || msg.toolCallId;
-			if (
-				!msg.isError &&
-				foreignVideoReadCallIds?.has(msg.toolCallId) &&
-				parseVideoReadMedia(contentText(msg.content))
-			) {
-				return { ...msg, toolCallId, content: [{ type: "text" as const, text: NATIVE_VIDEO_PLACEHOLDER }] };
+			if (foreignVideoReadCallIds?.has(msg.toolCallId)) {
+				const content = msg.content.flatMap<TextContent | ImageContent>((block) => {
+					const payload = block.type === "text" ? parseVideoReadMedia(block.text) : undefined;
+					if (!payload) return [block];
+					const { frames: _frames, audio: _audio, ...diagnostics } = payload;
+					const placeholder: TextContent = { type: "text", text: NATIVE_VIDEO_PLACEHOLDER };
+					return Object.keys(diagnostics).length
+						? [{ type: "text", text: JSON.stringify(diagnostics) }, placeholder]
+						: [placeholder];
+				});
+				return { ...msg, toolCallId, content };
 			}
 			return toolCallId === msg.toolCallId ? msg : { ...msg, toolCallId };
 		}

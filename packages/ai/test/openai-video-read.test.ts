@@ -66,10 +66,10 @@ const functionCall = {
 const ordinaryReadCall = { ...functionCall, name: "video_read_call" };
 const metadata = { duration_seconds: 1, width: 768, height: 432, source_fps: 24, has_audio: true };
 const video = {
-	frames: [{ timestamp_seconds: 0, image_url: "data:image/jpeg;base64,aW1hZ2U=" }],
+	frames: [{ timestamp_seconds: 0, image_url: "data:image/png;base64,aW1hZ2U=" }],
 	audio: { start_seconds: 0, audio_url: "data:audio/wav;base64,YXVkaW8=" },
 };
-const omittedVideo = "[Video slice omitted: native OpenAI video_read output is not supported on this model]";
+const omittedVideo = "[Video slice omitted: native video_read media is only replayed to the model that read it]";
 
 function mixedVideoResults() {
 	return [
@@ -293,6 +293,22 @@ describe("OpenAI Responses native video tools", () => {
 		async (target) => {
 			const assistant = await streamCalls([metadataCall, readCall, ordinaryReadCall]).result();
 			const results = mixedVideoResults();
+			const diagnostics = { error: "partial slice", message: "Decoding stopped early" };
+			const diagnosticText = { type: "text", text: "  Returned partial media.\n" } as const;
+			const failed = result("video_read_call", "call_2|vrc_2", JSON.stringify({ ...video, ...diagnostics }), true);
+			failed.content.push(diagnosticText);
+			const [, , replayedError] = transformMessages([assistant, results[0], failed, results[2]], target, (id) =>
+				id.replace("|", "_"),
+			);
+			expect(replayedError).toEqual({
+				...failed,
+				toolCallId: "call_2_vrc_2",
+				content: [
+					{ type: "text", text: JSON.stringify(diagnostics) },
+					{ type: "text", text: omittedVideo },
+					diagnosticText,
+				],
+			});
 			const replayed = transformMessages([assistant, ...results], target, (id) => id.replace("|", "_"));
 			expect(replayed.slice(1)).toEqual([
 				result("video_metadata_call", "call_1_vmc_1", JSON.stringify(metadata)),
@@ -301,7 +317,6 @@ describe("OpenAI Responses native video tools", () => {
 			]);
 			for (const [text, isError] of [
 				["Tool video_read_call not found", true],
-				[JSON.stringify(video), true],
 				["Video unavailable", false],
 			] as const) {
 				const readResult = result("video_read_call", "call_2|vrc_2", text, isError);
