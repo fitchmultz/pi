@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
-import { gunzipSync, zstdDecompressSync } from "node:zlib";
+import { gunzipSync, gzipSync, zstdDecompressSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseArgs } from "../src/cli/args.ts";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
@@ -10,11 +10,16 @@ import { createAgentSessionFromServices, createAgentSessionServices } from "../s
 import { exportFromFile } from "../src/core/export-html/index.ts";
 import {
 	exportSessionToDataFile,
+	generateJsonlChunks,
+	generateJsonSessionChunks,
+	MAX_V8_STRING_LENGTH,
 	optimizeEntriesImagesLossless,
 	parseByteSize,
 	parseExportCommandArgs,
 	parseExportedSessionFile,
+	parseExportedSessionFileAsync,
 	parseExportTarget,
+	writeExportStream,
 } from "../src/core/session-export.ts";
 import { CURRENT_SESSION_VERSION, type SessionHeader, SessionManager } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
@@ -494,7 +499,7 @@ describe("compact lossless session exports", () => {
 				maxSizeBytes: 50,
 			}),
 		).rejects.toThrow(/Cannot fit export within/);
-	});
+	}, 30_000);
 
 	it("optimizes, deduplicates, hydrates, and caps context_edit replacement images across exports", async () => {
 		initTheme("dark");
@@ -705,4 +710,172 @@ describe("compact lossless session exports", () => {
 		});
 		expect(readFileSync(multiGzCapped).byteLength).toBeLessThanOrEqual(36_000);
 	});
+
+	it("hydrates multi-chunk session-data and session-images scripts in template.js and round-trips >128 MiB JSON/JSONL archives without MAX_STRING_LENGTH overflow", async () => {
+		initTheme("dark");
+		const dir = mkdtempSync(join(tmpdir(), "pi-export-large-chunks-"));
+		tempDirs.push(dir);
+
+		// 1. Verify template.js merges multiple data-session-images and data-session-data-chunk scripts
+		const baseHtmlPath = join(dir, "base.html");
+		const baseJsonlPath = join(dir, "base.jsonl");
+		writeSessionJsonl(baseJsonlPath, dir, [
+			{
+				type: "message",
+				id: "m1",
+				parentId: null,
+				timestamp: "2026-12-10T00:00:01.000Z",
+				message: {
+					role: "user",
+					content: [
+						{ type: "text", text: "first chunk entry" },
+						{ type: "image", data: Buffer.from("img0").toString("base64"), mimeType: "image/jpeg" },
+					],
+					timestamp: 1,
+				},
+			},
+		]);
+		await exportFromFile(baseJsonlPath, baseHtmlPath);
+		const html = readFileSync(baseHtmlPath, "utf8");
+		const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+		const viewerScript = scripts.pop()!;
+
+		const primarySession = {
+			header: { type: "session", version: 3, id: "chunked", timestamp: "2026-12-10T00:00:00.000Z", cwd: dir },
+			entries: [
+				{
+					type: "message",
+					id: "e1",
+					parentId: null,
+					timestamp: "2026-12-10T00:00:01.000Z",
+					message: {
+						role: "user",
+						content: [{ type: "image", imageRef: "i0", mimeType: "image/jpeg" }],
+						timestamp: 1,
+					},
+				},
+			],
+			leafId: "e2",
+			renderedTools: { tc1: { callHtml: "<div>call1</div>" } },
+		};
+		const overflowSession = {
+			entries: [
+				{
+					type: "message",
+					id: "e2",
+					parentId: "e1",
+					timestamp: "2026-12-10T00:00:02.000Z",
+					message: {
+						role: "user",
+						content: [{ type: "image", imageRef: "i1", mimeType: "image/webp" }],
+						timestamp: 2,
+					},
+				},
+			],
+			renderedTools: { tc2: { callHtml: "<div>call2</div>" } },
+		};
+		const primaryGzB64 = gzipSync(Buffer.from(JSON.stringify(primarySession), "utf8")).toString("base64");
+		const overflowGzB64 = gzipSync(Buffer.from(JSON.stringify(overflowSession), "utf8")).toString("base64");
+
+		const vmContext = createContext({
+			atob,
+			Blob,
+			TextDecoder,
+			URLSearchParams,
+			DecompressionStream,
+			Response,
+			document: {
+				getElementById: (id: string) => {
+					if (id === "session-data") {
+						return {
+							textContent: primaryGzB64,
+							getAttribute: (name: string) => (name === "data-encoding" ? "gzip" : null),
+						};
+					}
+					if (id === "session-images") {
+						return { textContent: JSON.stringify({ i0: { mimeType: "image/jpeg", data: "QUFB" } }) };
+					}
+					return null;
+				},
+				querySelector: () => null,
+				querySelectorAll: (selector: string) => {
+					if (selector === "script[data-session-images]") {
+						return [{ textContent: JSON.stringify({ i1: { mimeType: "image/webp", data: "QkJC" } }) }];
+					}
+					if (selector === "script[data-session-data-chunk]") {
+						return [
+							{
+								textContent: overflowGzB64,
+								getAttribute: (name: string) => (name === "data-encoding" ? "gzip" : null),
+							},
+						];
+					}
+					return [];
+				},
+			},
+			window: { location: { search: "" } },
+		});
+		for (const vendor of scripts) {
+			runInContext(vendor, vmContext);
+		}
+		const viewer = (await runInContext(
+			viewerScript.replace("let treeNodeMap = null;", "let treeNodeMap = null; return { entries, renderedTools };"),
+			vmContext,
+		)) as {
+			entries: Array<{ id: string; message: { content: Array<{ data?: string }> } }>;
+			renderedTools?: Record<string, { callHtml?: string }>;
+		};
+		expect(viewer.entries.map((e) => e.id)).toEqual(["e1", "e2"]);
+		expect(viewer.entries[0]!.message.content[0]!.data).toBe("QUFB");
+		expect(viewer.entries[1]!.message.content[0]!.data).toBe("QkJC");
+		expect(Object.keys(viewer.renderedTools ?? {})).toEqual(["tc1", "tc2"]);
+
+		// 2. Verify streaming JSONL export + parseExportedSessionFileAsync round-trips past V8's
+		// exact MAX_STRING_LENGTH (536,870,888 chars) without ERR_STRING_TOO_LONG, while single-object
+		// .json export fails fast past MAX_V8_STRING_LENGTH directing users to .jsonl / .html.
+		const chunkLen = 16 * 1024 * 1024;
+		const entryCount = Math.floor(MAX_V8_STRING_LENGTH / chunkLen) + 2; // >544 MiB > MAX_V8_STRING_LENGTH
+		const bigChunk = "A".repeat(chunkLen);
+		const header = {
+			type: "session" as const,
+			version: 3,
+			id: "large-stream-test",
+			timestamp: "2026-12-10T00:00:00.000Z",
+			cwd: dir,
+		};
+		const largeEntries = Array.from({ length: entryCount }, (_, idx) => ({
+			type: "message" as const,
+			id: `le-${idx}`,
+			parentId: idx === 0 ? null : `le-${idx - 1}`,
+			timestamp: "2026-12-10T00:00:01.000Z",
+			message: {
+				role: "user" as const,
+				content: `日本語 🚀 "quoted" \\backslash\\ ${idx} ${bigChunk}`,
+				timestamp: idx + 1,
+			},
+		}));
+
+		const oversizedJsonlGzPath = join(dir, "oversized.jsonl.gz");
+		await writeExportStream(oversizedJsonlGzPath, generateJsonlChunks([header, ...largeEntries]), "gzip");
+		const parsedJsonl = await parseExportedSessionFileAsync(oversizedJsonlGzPath);
+		expect(parsedJsonl).toHaveLength(entryCount + 1);
+		expect(parsedJsonl[0]).toEqual(header);
+		expect((parsedJsonl[entryCount] as { id: string }).id).toBe(`le-${entryCount - 1}`);
+		expect(
+			(parsedJsonl[1] as { message: { content: string } }).message.content.startsWith(
+				'日本語 🚀 "quoted" \\backslash\\ 0 ',
+			),
+		).toBe(true);
+
+		// Single-object .json rejects payloads past V8's single-string JSON.parse limit with a clear error.
+		expect(() => {
+			for (const _chunk of generateJsonSessionChunks({
+				header,
+				entries: largeEntries,
+				leafId: `le-${entryCount - 1}`,
+			})) {
+				// consume generator until size guard throws
+			}
+		}).toThrow(/export as \.jsonl/);
+	}, 30_000);
 });

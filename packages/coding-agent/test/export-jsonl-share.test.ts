@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai/compat";
@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { defineTool } from "../src/core/extensions/types.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
-import { parseExportedSessionFile, serializeSessionBranch } from "../src/core/session-export.ts";
+import { parseExportedSessionFile, serializeSessionBranch, writeExportStream } from "../src/core/session-export.ts";
 import { type CompactionEntry, type LabelEntry, SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { exportSessionForShare } from "../src/modes/interactive/session-share.ts";
@@ -210,6 +210,31 @@ describe("JSONL share export", () => {
 			verifyImported(SessionManager.inMemory(tempDir, undefined, bugEntries));
 		} finally {
 			session.dispose();
+		}
+	});
+
+	it("preserves restrictive destination permissions and existing bytes when streamed overwrite fails", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "pi-export-perm-"));
+		tempDirs.push(tempDir);
+		const target = join(tempDir, "private-export.jsonl");
+		writeFileSync(target, "original-content\n", { mode: 0o600 });
+		if (process.platform !== "win32") {
+			chmodSync(target, 0o600);
+		}
+
+		// A failing chunk generator must leave the destination untouched.
+		async function* failingChunks() {
+			yield "partial";
+			throw new Error("boom");
+		}
+		await expect(writeExportStream(target, failingChunks())).rejects.toThrow("boom");
+		expect(readFileSync(target, "utf8")).toBe("original-content\n");
+
+		// A successful overwrite must preserve the destination's 0600 mode on POSIX.
+		await writeExportStream(target, ["updated-content\n"]);
+		expect(readFileSync(target, "utf8")).toBe("updated-content\n");
+		if (process.platform !== "win32") {
+			expect(statSync(target).mode & 0o777).toBe(0o600);
 		}
 	});
 });

@@ -1857,7 +1857,19 @@ export class ExtensionRunner {
 		systemPromptOptions: BuildSystemPromptOptions,
 	): Promise<BeforeAgentStartCombinedResult> {
 		const currentOptions = normalizeBuildSystemPromptOptions(systemPromptOptions);
-		const renderCurrentSystemPrompt = (): string => buildSystemPrompt(currentOptions);
+		let lastLiveModel = this.getModel();
+		const syncLiveModelIfSwitched = (): void => {
+			const liveModel = this.getModel();
+			if (liveModel === lastLiveModel) return;
+			lastLiveModel = liveModel;
+			currentOptions.model = liveModel
+				? { id: liveModel.id, name: liveModel.name, provider: liveModel.provider }
+				: undefined;
+		};
+		const renderCurrentSystemPrompt = (): string => {
+			syncLiveModelIfSwitched();
+			return buildSystemPrompt(currentOptions);
+		};
 		const ctx = Object.defineProperties(
 			{},
 			Object.getOwnPropertyDescriptors(this.createContext()),
@@ -1871,6 +1883,7 @@ export class ExtensionRunner {
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_agent_start")) {
 			for (const handler of handlers) {
 				try {
+					syncLiveModelIfSwitched();
 					const event: BeforeAgentStartEvent = {
 						...trigger,
 						type: "before_agent_start",
@@ -1901,6 +1914,7 @@ export class ExtensionRunner {
 			}
 		}
 
+		syncLiveModelIfSwitched();
 		return { messages, systemPromptOptions: currentOptions };
 	}
 

@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const childProcessMocks = vi.hoisted(() => ({
 	spawn: vi.fn(),
@@ -26,6 +26,7 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 describe("shareSession", () => {
 	beforeAll(() => initTheme("dark"));
 	beforeEach(() => vi.clearAllMocks());
+	afterEach(() => vi.unstubAllEnvs());
 
 	it("keeps concurrent session exports isolated", async () => {
 		const uploads: string[] = [];

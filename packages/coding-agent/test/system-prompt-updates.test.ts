@@ -472,4 +472,140 @@ describe("system prompt updates", () => {
 			harness.cleanup();
 		}
 	});
+
+	test("refreshes event.systemPrompt after a prior before_agent_start handler switches models", async () => {
+		let switchedToGpt62: Awaited<ReturnType<typeof createHarness>>["session"]["model"];
+		const switchModelExtension: ExtensionFactory = (pi) => {
+			pi.on("before_agent_start", async () => {
+				if (switchedToGpt62) await pi.setModel(switchedToGpt62);
+			});
+		};
+		const forcePromptExtension: ExtensionFactory = (pi) => {
+			pi.on("before_agent_start", async (event) => ({
+				systemPrompt: `${event.systemPrompt}\n\n[forced-tail]`,
+			}));
+		};
+		const harness = await createHarness({
+			models: [
+				{ id: "faux-1", name: "Baseline" },
+				{ id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
+			],
+			extensionFactories: [switchModelExtension, forcePromptExtension],
+		});
+		try {
+			switchedToGpt62 = harness.getModel("gpt-6.2-sol");
+			const requests: TranscriptContext[] = [];
+			harness.setResponses([
+				(providerContext: TranscriptContext) => {
+					requests.push(providerContext);
+					return fauxAssistantMessage("done");
+				},
+			]);
+			await harness.session.prompt("hello");
+			const promptText = getCurrentSystemPrompt(requests[0]?.messages ?? []);
+			expect(promptText).toContain("gpt-6.2-sol");
+			expect(promptText).toContain("<model_guidance>");
+			expect(promptText).toContain("[forced-tail]");
+			expect(promptText).not.toContain("faux-1");
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	test("projects the physical routed model's identity and GPT-6.2 guidance onto virtual-model requests without mutating the saved selection", async () => {
+		const harness = await createHarness({
+			models: [
+				{ id: "faux-1", name: "Baseline" },
+				{ id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
+			],
+		});
+		try {
+			const baseline = harness.getModel("faux-1")!;
+			const gpt62 = harness.getModel("gpt-6.2-sol")!;
+			let routeTarget = gpt62;
+			harness.session.modelRuntime.registerVirtualModel({
+				provider: "router",
+				id: "auto",
+				name: "Auto Router",
+				route: () => ({ model: routeTarget, thinkingLevel: "off" }),
+			});
+			const virtualModel = harness.session.modelRuntime.getModel("router", "auto")!;
+			await harness.session.setModel(virtualModel);
+
+			const requests: TranscriptContext[] = [];
+			harness.setResponses([
+				(providerContext: TranscriptContext) => {
+					requests.push(providerContext);
+					return fauxAssistantMessage("routed turn 1");
+				},
+				(providerContext: TranscriptContext) => {
+					requests.push(providerContext);
+					return fauxAssistantMessage("routed turn 2");
+				},
+			]);
+
+			await harness.session.prompt("first routed turn");
+			const firstPrompt = getCurrentSystemPrompt(requests[0]?.messages ?? []);
+			expect(firstPrompt).toContain("gpt-6.2-sol");
+			expect(firstPrompt).toContain("<model_guidance>");
+			expect(firstPrompt).not.toContain("id: auto, provider: router");
+			expect(harness.session.model?.id).toBe("auto");
+			expect(harness.session.model?.provider).toBe("router");
+
+			routeTarget = baseline;
+			await harness.session.prompt("second routed turn");
+			const secondPrompt = getCurrentSystemPrompt(requests[1]?.messages ?? []);
+			expect(secondPrompt).toContain("faux-1");
+			expect(secondPrompt).not.toContain("<model_guidance>");
+			expect(harness.session.model?.id).toBe("auto");
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	test("applies routed model prompt after pending turn system updates when switching from physical to virtual mid-conversation", async () => {
+		const harness = await createHarness({
+			models: [
+				{ id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
+				{ id: "faux-1", name: "Baseline" },
+			],
+		});
+		try {
+			const gpt62 = harness.getModel("gpt-6.2-sol")!;
+			await harness.session.setModel(gpt62);
+			harness.session.modelRuntime.registerVirtualModel({
+				provider: "router",
+				id: "auto",
+				name: "Auto Router",
+				route: () => ({ model: gpt62, thinkingLevel: "off" }),
+			});
+			const virtualModel = harness.session.modelRuntime.getModel("router", "auto")!;
+
+			const requests: TranscriptContext[] = [];
+			harness.setResponses([
+				(providerContext: TranscriptContext) => {
+					requests.push(providerContext);
+					return fauxAssistantMessage("physical turn 1");
+				},
+				(providerContext: TranscriptContext) => {
+					requests.push(providerContext);
+					return fauxAssistantMessage("virtual turn 2");
+				},
+			]);
+
+			await harness.session.prompt("first physical turn");
+			expect(getCurrentSystemPrompt(requests[0]?.messages ?? [])).toContain("<model_guidance>");
+
+			// Switching from physical gpt-6.2-sol to virtual router/auto records a turn system update that drops
+			// model_guidance for router/auto; the request-only routed patch must apply after it.
+			await harness.session.setModel(virtualModel);
+			await harness.session.prompt("second turn via virtual router");
+			const secondPrompt = getCurrentSystemPrompt(requests[1]?.messages ?? []);
+			expect(secondPrompt).toContain("gpt-6.2-sol");
+			expect(secondPrompt).toContain("<model_guidance>");
+			expect(secondPrompt).not.toContain("id: auto, provider: router");
+		} finally {
+			harness.cleanup();
+		}
+	});
 });

@@ -1045,5 +1045,29 @@ describe("SettingsManager", () => {
 			expect(next.getRetrySettings().maxRetries).toBe(8);
 			expect(next.getShellCommandPrefix()).toBe("kept-override");
 		});
+
+		it("invalidates active working-session reservations on changelog fork commit and radius intro setters", () => {
+			const settings = SettingsManager.create(projectDir, agentDir);
+			let mutations = 0;
+			settings.beforeMutation = () => {
+				mutations += 1;
+			};
+
+			settings.setLastChangelogForkCommit("abc1234");
+			settings.setRadiusIntroShown();
+			expect(mutations).toBe(2);
+		});
+
+		it("keeps global radiusIntroShown true even when project settings declare radiusIntroShown false", async () => {
+			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ radiusIntroShown: false }));
+			const settings = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
+			expect(settings.getRadiusIntroShown()).toBe(false);
+
+			settings.setRadiusIntroShown();
+			await settings.flush();
+
+			const reopened = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
+			expect(reopened.getRadiusIntroShown()).toBe(true);
+		});
 	});
 });

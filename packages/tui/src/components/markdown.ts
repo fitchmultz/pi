@@ -564,51 +564,36 @@ function stripHtmlComments(html: string): string {
 	return html.replace(HTML_COMMENT_REGEX, "");
 }
 
-/** A top-level Markdown block permanently paired with its source offset in `normalizedText`. */
+/** A top-level Markdown block permanently paired with its source offset and render-cache eligibility. */
 interface IndexedMarkdownBlock {
 	readonly token: Token;
 	readonly offset: number;
+	readonly reusable: boolean;
 }
 
 /**
- * Remove block HTML tokens that hold only comments inside nested containers (lists, blockquotes).
+ * Remove block HTML tokens that hold only comments, including inside nested containers (lists, blockquotes).
+ * Works on both bare nested `Token[]` and top-level `IndexedMarkdownBlock[]` via `getToken` so paired offsets
+ * and reuse metadata stay in sync without duplicating the cleanup rules.
  * See https://github.com/earendil-works/pi/issues/11710.
  */
-function removeNestedHtmlCommentBlocks(tokens: Token[]): void {
-	for (let i = tokens.length - 1; i >= 0; i--) {
-		const token = tokens[i];
+function removeHtmlCommentBlocks<T>(items: T[], getToken: (item: T) => Token): void {
+	for (let i = items.length - 1; i >= 0; i--) {
+		const token = getToken(items[i]);
 		if (token.type === "list") {
-			for (const item of token.items) removeNestedHtmlCommentBlocks(item.tokens);
+			for (const item of token.items) removeHtmlCommentBlocks<Token>(item.tokens, (nested) => nested);
 		} else if (token.type === "blockquote") {
-			removeNestedHtmlCommentBlocks(token.tokens ?? []);
+			removeHtmlCommentBlocks<Token>(token.tokens ?? [], (nested) => nested);
 		} else if (token.type === "html" && stripHtmlComments(token.raw).trim() === "") {
-			tokens.splice(i, 1);
-			if (tokens[i]?.type === "space" && (i === 0 || tokens[i - 1]?.type === "space")) {
-				tokens.splice(i, 1);
-			} else if (i === tokens.length && tokens[i - 1]?.type === "space") {
-				tokens.splice(--i, 1);
-			}
-		}
-	}
-}
-
-/**
- * Remove top-level comment-only HTML blocks together with their paired source offsets so tokens
- * and offsets can never drift out of sync or collide across reused duplicate `Token` references.
- */
-function removeTopLevelHtmlCommentBlocks(blocks: IndexedMarkdownBlock[]): void {
-	for (let i = blocks.length - 1; i >= 0; i--) {
-		const { token } = blocks[i];
-		if (token.type === "list") {
-			for (const item of token.items) removeNestedHtmlCommentBlocks(item.tokens);
-		} else if (token.type === "blockquote") {
-			removeNestedHtmlCommentBlocks(token.tokens ?? []);
-		} else if (token.type === "html" && stripHtmlComments(token.raw).trim() === "") {
-			blocks.splice(i, 1);
-			if (blocks[i]?.token.type === "space" && (i === 0 || blocks[i - 1]?.token.type === "space")) {
-				blocks.splice(i, 1);
-			} else if (i === blocks.length && blocks[i - 1]?.token.type === "space") {
-				blocks.splice(--i, 1);
+			items.splice(i, 1);
+			if (
+				i < items.length &&
+				getToken(items[i]).type === "space" &&
+				(i === 0 || getToken(items[i - 1]).type === "space")
+			) {
+				items.splice(i, 1);
+			} else if (i === items.length && i > 0 && getToken(items[i - 1]).type === "space") {
+				items.splice(--i, 1);
 			}
 		}
 	}
@@ -637,6 +622,8 @@ interface LexResult {
 	tokens: TokensList;
 	/** Top-level blocks by source; undefined when the source defines reference links. */
 	reusable: Map<string, Token> | undefined;
+	/** Parallel to `tokens`: true only when lexed with no reference links and clear incoming inline link state. */
+	blockReusable: boolean[];
 }
 
 /**
@@ -645,21 +632,28 @@ interface LexResult {
  * marked lexes in two passes: a block pass over the whole source that finds the blocks and queues their inline text,
  * then an inline pass over the queue, which takes most of the time. While a message streams, only its last block
  * changes, so re-running the block pass keeps every boundary exact (a full lex decides each one) and only the inline
- * pass is skipped for unchanged blocks. A block's inline tokens depend on its source, on reference link
- * definitions anywhere in the text, and on the inline state an earlier block leaves open (an unclosed `<a>` or `<pre>`
- * tag); blocks are reused and recorded only when there are no definitions and that state is clear before and after
- * them. The last block is never reused or recorded: trimPartialClosingFences rewrites it in place. Reused blocks also
- * pass through removeHtmlCommentBlocks again, which changes nothing in a block it already cleaned.
+ * pass is skipped for unchanged blocks. Marked resets `inRawBlock` before every queue entry, so cross-block inline
+ * state is governed by `inLink` plus document-wide reference link definitions; blocks are reused and recorded only
+ * when there are no definitions and `inLink` is clear before (and, for lex reuse, after) them. The last block is never
+ * lex-reused or recorded: trimPartialClosingFences rewrites it in place.
  */
 function lexReusingInline(source: string, previous: ReadonlyMap<string, Token> | undefined): LexResult {
 	const lexer = new Lexer(markdownParser.defaults);
 	const tokens = lexer.tokens;
 	// lex() normalizes line endings before its block pass; blockTokens() does not.
 	lexer.blockTokens(source.replace(/\r\n?/g, "\n"), tokens);
+	// Detach inlineQueue from the lexer immediately so drained entries cannot remain retained via the shared tokenizer.
 	const queue = lexer.inlineQueue;
+	lexer.inlineQueue = [];
+	const lexQueueEntry = (entry: { src: string; tokens: Token[] }): void => {
+		// Mirror marked's Lexer.lex() which resets inRawBlock before every inline queue entry.
+		lexer.state.inRawBlock = false;
+		lexer.inlineTokens(entry.src, entry.tokens);
+	};
+
 	// Map every token array inside each top-level block to its block index so orphaned queue entries
 	// left behind by marked backtracking (e.g. a discarded list item inside a blockquote) are still
-	// lexed in exact FIFO order and never stall or misattribute inline link/raw-block state.
+	// lexed in exact FIFO order and never stall or misattribute inline link state.
 	const blockOfArray = new Map<Token[], number>();
 	for (let i = 0; i < tokens.length; i++) {
 		collectTokenArrays(tokens[i], blockOfArray, i);
@@ -677,18 +671,19 @@ function lexReusingInline(source: string, previous: ReadonlyMap<string, Token> |
 		lastOwner = owner;
 		blockEnd[owner] = q + 1;
 	}
+	const blockReusable = new Array<boolean>(tokens.length).fill(false);
 	if (!monotonic) {
-		for (const entry of queue) lexer.inlineTokens(entry.src, entry.tokens);
-		return { tokens, reusable: undefined };
+		for (const entry of queue) lexQueueEntry(entry);
+		return { tokens, reusable: undefined, blockReusable };
 	}
 
 	const reusable = Object.keys(tokens.links).length === 0 ? new Map<string, Token>() : undefined;
-	const inlineStateClear = () => !lexer.state.inLink && !lexer.state.inRawBlock;
+	const inlineStateClear = () => !lexer.state.inLink;
 	let next = 0;
 	for (let i = 0; i < tokens.length; i++) {
 		// Flush any orphaned queue entries emitted before block `i` so lexer.state matches Lexer.lex().
 		while (next < queue.length && !blockOfArray.has(queue[next].tokens)) {
-			lexer.inlineTokens(queue[next].src, queue[next].tokens);
+			lexQueueEntry(queue[next]);
 			next++;
 		}
 		const end = blockEnd[i] > next ? blockEnd[i] : next;
@@ -701,18 +696,19 @@ function lexReusingInline(source: string, previous: ReadonlyMap<string, Token> |
 		}
 		const isLast = i === tokens.length - 1;
 		const clearBefore = inlineStateClear();
+		blockReusable[i] = Boolean(reusable && pureSpan && clearBefore);
 		const cached = reusable && pureSpan && clearBefore && !isLast ? previous?.get(tokens[i].raw) : undefined;
 		if (cached) {
 			tokens[i] = cached;
 		} else {
-			for (let q = next; q < end; q++) lexer.inlineTokens(queue[q].src, queue[q].tokens);
+			for (let q = next; q < end; q++) lexQueueEntry(queue[q]);
 		}
 		next = end;
 		if (reusable && pureSpan && clearBefore && !isLast && inlineStateClear()) reusable.set(tokens[i].raw, tokens[i]);
 	}
 	// Trailing unowned entries: lex them in exact FIFO order as lex() would.
-	for (; next < queue.length; next++) lexer.inlineTokens(queue[next].src, queue[next].tokens);
-	return { tokens, reusable };
+	for (; next < queue.length; next++) lexQueueEntry(queue[next]);
+	return { tokens, reusable, blockReusable };
 }
 
 /** Record every token array inside top-level block `blockIndex` in `into`. */
@@ -990,12 +986,13 @@ export class Markdown implements Component {
 			trimPartialClosingFences(tokens);
 			const indexed: IndexedMarkdownBlock[] = [];
 			let cursor = 0;
-			for (const token of tokens) {
+			for (let i = 0; i < tokens.length; i++) {
+				const token = tokens[i];
 				const offset = normalizedText.indexOf(token.raw, cursor);
-				indexed.push({ token, offset });
+				indexed.push({ token, offset, reusable: lexed.blockReusable[i] ?? false });
 				if (offset >= 0) cursor = offset + token.raw.length;
 			}
-			removeTopLevelHtmlCommentBlocks(indexed);
+			removeHtmlCommentBlocks(indexed, (block) => block.token);
 			hasReferenceLinks = Object.keys(tokens.links).length > 0;
 			parsedBlocks = indexed;
 			this.cachedBlocks = new WeakRef({ source: normalizedText, blocks: parsedBlocks, hasReferenceLinks });
@@ -1009,7 +1006,7 @@ export class Markdown implements Component {
 		this.blocks = new WeakRef(blocks);
 		const contentLines: string[] = [];
 		for (let i = 0; i < parsedBlocks.length; i++) {
-			const { token, offset: tokenOffset } = parsedBlocks[i];
+			const { token, offset: tokenOffset, reusable: blockReusable } = parsedBlocks[i];
 			const mapped =
 				tokenOffset >= 0
 					? normalizedSource.slice(tokenOffset, tokenOffset + token.raw.length)
@@ -1020,7 +1017,8 @@ export class Markdown implements Component {
 			const original = hasSpans ? this.text.slice(originalStart, originalEnd) : token.raw;
 			const nextTokenType = parsedBlocks[i + 1]?.token.type;
 			const blockKey = `${hasSpans ? originalStart : `unmapped:${i}`}\0${token.raw}\0${original}`;
-			const reused = reuseBlocks && !blocks.has(blockKey) ? previousBlocks?.get(blockKey) : undefined;
+			const canReuseBlock = reuseBlocks && blockReusable;
+			const reused = canReuseBlock && !blocks.has(blockKey) ? previousBlocks?.get(blockKey) : undefined;
 			const block: RenderedBlock = reused ?? { width: -1, nextTokenType, lines: [], highlightedCode: new Map() };
 			if (
 				block.width !== width ||
@@ -1051,7 +1049,7 @@ export class Markdown implements Component {
 				this.blockSource = undefined;
 			}
 			if (block.source) selectionDocument?.sources.push(block.source);
-			if (reuseBlocks) blocks.set(blockKey, block);
+			if (canReuseBlock) blocks.set(blockKey, block);
 			for (const line of block.lines) {
 				contentLines.push(line);
 			}

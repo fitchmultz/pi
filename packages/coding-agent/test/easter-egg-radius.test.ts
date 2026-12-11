@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { playEasterEgg3d } from "../src/modes/interactive/components/easter-egg-3d.ts";
 import {
 	RADIUS_DURATION,
 	RADIUS_FEATURES,
@@ -7,6 +8,7 @@ import {
 	radiusCaptions,
 	radiusFrame,
 } from "../src/modes/interactive/components/easter-egg-radius.ts";
+import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
 const colors: RadiusColors = {
 	coral: [228, 138, 122],
@@ -154,5 +156,45 @@ describe("radiusCaptions", () => {
 		}
 		expect(seen.slice(0, RADIUS_FEATURES.length)).toEqual(RADIUS_FEATURES);
 		expect(seen[RADIUS_FEATURES.length]).toBe(RADIUS_FEATURES[0]);
+	});
+});
+
+describe("playEasterEgg3d radius onShown", () => {
+	it("skips onShown if another overlay opens during color probing, and calls onShown once shown", async () => {
+		initTheme("dark", false);
+		let overlayOpen = false;
+		let shownAnim: { handleInput?: (data: string) => void } | undefined;
+		const showOverlay = vi.fn((component: { handleInput?: (data: string) => void }) => {
+			shownAnim = component;
+			overlayOpen = true;
+			return {
+				hide: () => {
+					overlayOpen = false;
+				},
+			};
+		});
+		const fakeTui = {
+			queryTerminalColors: vi.fn(async () => ({ foreground: undefined, background: undefined })),
+			hasOverlay: () => overlayOpen,
+			showOverlay,
+			requestRender: vi.fn(),
+		} as unknown as Parameters<typeof playEasterEgg3d>[0];
+
+		const skippedOnShown = vi.fn();
+		fakeTui.queryTerminalColors = vi.fn(async () => {
+			overlayOpen = true;
+			return { foreground: undefined, background: undefined };
+		});
+		await playEasterEgg3d(fakeTui, ["line"], { kind: "radius", onLogin: undefined, onShown: skippedOnShown });
+		expect(showOverlay).not.toHaveBeenCalled();
+		expect(skippedOnShown).not.toHaveBeenCalled();
+
+		overlayOpen = false;
+		const shownOnShown = vi.fn();
+		fakeTui.queryTerminalColors = vi.fn(async () => ({ foreground: undefined, background: undefined }));
+		await playEasterEgg3d(fakeTui, ["line"], { kind: "radius", onLogin: undefined, onShown: shownOnShown });
+		expect(showOverlay).toHaveBeenCalledTimes(1);
+		expect(shownOnShown).toHaveBeenCalledTimes(1);
+		shownAnim?.handleInput?.("\x1b");
 	});
 });

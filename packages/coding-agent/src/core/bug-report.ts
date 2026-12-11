@@ -236,7 +236,7 @@ export type BugReportDiagnostics = ReturnType<typeof collectBugReportDiagnostics
 export interface BugReportBundle {
 	metadata: BugReportMetadata;
 	diagnostics: BugReportDiagnostics;
-	sessionJsonl?: string;
+	sessionJsonl?: string | Uint8Array<ArrayBuffer>;
 	summary?: string;
 }
 
@@ -253,7 +253,7 @@ export interface BugReportSessionEntryData {
 interface BugReportFile {
 	name: string;
 	contentType: string;
-	data: string;
+	data: string | Uint8Array<ArrayBuffer>;
 }
 
 /** Files shared by upload and zip export. */

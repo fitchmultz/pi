@@ -1710,8 +1710,78 @@ export class AgentSession {
 				await this._runAutoCompaction("threshold", false);
 				({ previous, context } = await prepare());
 			}
+			context = this._projectRoutedModelPrompt(context, model, route.model);
 			return { ...previous, context, model: route.model, thinkingLevel: route.thinkingLevel };
 		};
+	}
+
+	/**
+	 * Project the physical routed model's identity and model-specific guidance onto a virtual
+	 * request's messages without mutating the saved selection or session journal.
+	 */
+	private _projectRoutedModelPrompt(
+		context: AgentContext,
+		selectedModel: Model<any>,
+		routedModel: Model<any>,
+	): AgentContext {
+		const options = this._runSystemPromptOptions ?? this._currentBaseSystemPromptOptions();
+		if (options.forceSystemPrompt !== undefined) return context;
+		const currentSystem = getCurrentSystemMessage(context.messages);
+		if (!currentSystem?.sections) return context;
+		const selectedSections = buildSystemPromptSections({
+			...options,
+			model: { id: selectedModel.id, name: selectedModel.name, provider: selectedModel.provider },
+		});
+		const routedSections = buildSystemPromptSections({
+			...options,
+			model: { id: routedModel.id, name: routedModel.name, provider: routedModel.provider },
+		});
+		const modelDiff = diffSystemPromptSections(selectedSections, routedSections);
+		if (!modelDiff) return context;
+
+		const hasAssistant = context.messages.some((message) => message.role === "assistant");
+		const messages = context.messages.slice();
+		if (!hasAssistant) {
+			const systemIndex = messages.findLastIndex(
+				(message): message is SystemMessage => message.role === "system" && message.sections !== undefined,
+			);
+			if (systemIndex >= 0) {
+				const existing = messages[systemIndex] as SystemMessage;
+				const merged: Record<string, string | null> = { ...(existing.sections ?? {}) };
+				for (const [key, value] of Object.entries(modelDiff)) {
+					if (value === null) delete merged[key];
+					else merged[key] = value;
+				}
+				messages[systemIndex] = { ...existing, sections: merged };
+				return { ...context, messages };
+			}
+		}
+
+		// Mid-conversation: diff against the current projected sections and insert without rewriting earlier turns.
+		const targetSections: Record<string, string> = {};
+		for (const [key, value] of Object.entries(currentSystem.sections)) {
+			if (value !== null) targetSections[key] = value;
+		}
+		for (const [key, value] of Object.entries(modelDiff)) {
+			if (value === null) delete targetSections[key];
+			else targetSections[key] = value;
+		}
+		const effectiveDiff = diffSystemPromptSections(currentSystem.sections, targetSections);
+		if (!effectiveDiff) return context;
+		const lastNonUserIndex = messages.findLastIndex(
+			(message) => message.role === "assistant" || message.role === "toolResult",
+		);
+		// Insert after any system updates already recorded for the current turn so they cannot overwrite the routed model.
+		const lastSystemIndex = messages.findLastIndex((message) => message.role === "system");
+		const insertAt = Math.max(lastNonUserIndex + 1, lastSystemIndex + 1);
+		const updateMessage: SystemMessage = {
+			role: "system",
+			content: "",
+			sections: effectiveDiff,
+			timestamp: Date.now(),
+		};
+		messages.splice(insertAt, 0, updateMessage);
+		return { ...context, messages };
 	}
 
 	private async _dispatchTurnEndBoundary(
@@ -2448,6 +2518,7 @@ export class AgentSession {
 
 	/** Current effective system prompt, including changes not yet sent to the model. */
 	get systemPrompt(): string {
+		this._flushToolLoadoutIfDirty();
 		return buildSystemPrompt({
 			...(this._runSystemPromptOptions ?? this._currentBaseSystemPromptOptions()),
 			model: this._promptModel(),
@@ -2472,6 +2543,7 @@ export class AgentSession {
 	 * without being active.
 	 */
 	getActiveToolNames(): string[] {
+		this._flushToolLoadoutIfDirty();
 		return this.agent.state.tools.map((t) => t.name);
 	}
 

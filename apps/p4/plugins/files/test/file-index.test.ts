@@ -9,6 +9,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { BACKGROUND_CONTEXT as context, type FolderPath } from "@earendil-works/p4/v1";
 import {
 	Connection,
@@ -188,6 +189,99 @@ describe("a search through the daemon", () => {
 		const seen = counted();
 		await paths(host(seen.env), "a");
 		index.close();
+		await eventually(
+			() => seen.closed,
+			(closed) => closed === 1,
+		);
+	});
+
+	it("closes both walks when openFileSearch synchronously triggers a re-entrant search on another folder", async () => {
+		await files(["a/one.ts", "b/two.ts"]);
+		const local = new LocalExecutionEnv({ cwd: dir, connection });
+		const folderA = join(dir, "a");
+		const folderB = join(dir, "b");
+		let closed = 0;
+		let nestedPromise: Promise<unknown> | undefined;
+		const env = Object.assign(Object.create(local) as ExecutionEnv, {
+			openFileSearch: (...args: Parameters<NonNullable<ExecutionEnv["openFileSearch"]>>) => {
+				if (args[0] === folderA && nestedPromise === undefined) {
+					nestedPromise = index.search(at, folderB, "two", context);
+				}
+				return local.openFileSearch(...args).then((opened) => {
+					if (!opened.ok) return opened;
+					const search = opened.value;
+					return {
+						ok: true as const,
+						value: {
+							query: search.query.bind(search),
+							close: async (c: typeof context) => {
+								closed += 1;
+								await search.close(c);
+							},
+						},
+					};
+				});
+			},
+		});
+		const at = host(env);
+		await index.search(at, folderA, "one", context);
+		await nestedPromise;
+		index.close();
+		await eventually(
+			() => closed,
+			(count) => count === 2,
+		);
+	});
+
+	it("aborts a caller waiting on a pending open without hanging", async () => {
+		const neverResolves = new Promise<never>(() => {});
+		const env = {
+			openFileSearch: () => neverResolves,
+		} as unknown as ExecutionEnv;
+		const controller = new AbortController();
+		const pending = index.search(host(env), dir, "a", { ...context, abortSignal: controller.signal });
+		controller.abort(new Error("cancelled"));
+		await assert.rejects(pending, /cancelled/);
+	});
+
+	it("does not emit an unhandled rejection if a detached walk close rejects", async () => {
+		await files(["a.ts"]);
+		const local = new LocalExecutionEnv({ cwd: dir, connection });
+		const env = Object.assign(Object.create(local) as ExecutionEnv, {
+			openFileSearch: async (...args: Parameters<NonNullable<ExecutionEnv["openFileSearch"]>>) => {
+				const opened = await local.openFileSearch(...args);
+				if (!opened.ok) return opened;
+				const search = opened.value;
+				return {
+					ok: true as const,
+					value: {
+						query: search.query.bind(search),
+						close: async (c: typeof context) => {
+							await search.close(c);
+							throw new Error("simulated close failure");
+						},
+					},
+				};
+			},
+		});
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => unhandled.push(reason);
+		process.on("unhandledRejection", onUnhandled);
+		try {
+			await paths(host(env), "a");
+			index.close();
+			await delay(50);
+			assert.deepEqual(unhandled, []);
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+		}
+	});
+
+	it("retires the previous walk when switching to an environment without daemon search", async () => {
+		await files(["a.ts"]);
+		const seen = counted();
+		await paths(host(seen.env), "a");
+		assert.equal(await index.search(host(new NodeExecutionEnv({ cwd: dir })), dir, "a", context), undefined);
 		await eventually(
 			() => seen.closed,
 			(closed) => closed === 1,

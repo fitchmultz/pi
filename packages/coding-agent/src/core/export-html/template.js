@@ -12,15 +12,31 @@
       }
 
       function loadImageTable(dataEl) {
+        const els = [];
         const imagesEl = document.getElementById('session-images');
-        if (!imagesEl || imagesEl === dataEl || !imagesEl.textContent) return null;
-        const trimmed = imagesEl.textContent.trim();
-        if (!trimmed.startsWith('{')) return null;
-        try {
-          return JSON.parse(trimmed);
-        } catch {
-          return null;
+        if (imagesEl && imagesEl !== dataEl) els.push(imagesEl);
+        if (typeof document.querySelectorAll === 'function') {
+          const extra = document.querySelectorAll('script[data-session-images]');
+          for (let i = 0; i < extra.length; i++) {
+            if (extra[i] && extra[i] !== imagesEl && extra[i] !== dataEl) els.push(extra[i]);
+          }
         }
+        let merged = null;
+        for (let i = 0; i < els.length; i++) {
+          const raw = els[i].textContent;
+          if (!raw) continue;
+          const trimmed = raw.trim();
+          if (!trimmed.startsWith('{')) continue;
+          try {
+            const parsed = JSON.parse(trimmed);
+            if (parsed && typeof parsed === 'object') {
+              merged = merged ? Object.assign(merged, parsed) : parsed;
+            }
+          } catch {
+            // Ignore malformed chunk
+          }
+        }
+        return merged;
       }
 
       function hydrateContentImages(content, imageTable) {
@@ -2094,28 +2110,60 @@
       }
       }
 
+      function decodeScriptJsonAsync(el) {
+        const rawBytes = decodeBase64Bytes(el.textContent);
+        const elEncoding = el.getAttribute ? el.getAttribute('data-encoding') : null;
+        if (elEncoding === 'gzip') {
+          const stream = new Blob([rawBytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+          return new Response(stream).text().then((jsonText) => JSON.parse(jsonText));
+        }
+        return Promise.resolve(JSON.parse(new TextDecoder('utf-8').decode(rawBytes)));
+      }
+
       const dataEl = document.getElementById('session-data');
       const imageTable = loadImageTable(dataEl);
-      const rawBytes = decodeBase64Bytes(dataEl.textContent);
+      const extraDataEls =
+        typeof document.querySelectorAll === 'function'
+          ? Array.from(document.querySelectorAll('script[data-session-data-chunk]'))
+          : [];
       const encoding = dataEl.getAttribute ? dataEl.getAttribute('data-encoding') : null;
-      if (encoding === 'gzip') {
-        if (typeof DecompressionStream === 'undefined') {
+      const needsGzip =
+        encoding === 'gzip' ||
+        extraDataEls.some((el) => (el.getAttribute ? el.getAttribute('data-encoding') : null) === 'gzip');
+
+      if (!needsGzip && extraDataEls.length === 0) {
+        const rawBytes = decodeBase64Bytes(dataEl.textContent);
+        return startViewer(hydrateSessionImages(JSON.parse(new TextDecoder('utf-8').decode(rawBytes)), imageTable));
+      }
+
+      if (needsGzip && typeof DecompressionStream === 'undefined') {
+        const container = document.getElementById('messages');
+        if (container) {
+          container.textContent = 'This session export requires a browser with DecompressionStream support.';
+        }
+        return;
+      }
+
+      return decodeScriptJsonAsync(dataEl)
+        .then(async (session) => {
+          for (let i = 0; i < extraDataEls.length; i++) {
+            const chunk = await decodeScriptJsonAsync(extraDataEls[i]);
+            if (chunk && Array.isArray(chunk.entries)) {
+              if (!Array.isArray(session.entries)) session.entries = [];
+              for (let j = 0; j < chunk.entries.length; j++) {
+                session.entries.push(chunk.entries[j]);
+              }
+            }
+            if (chunk && chunk.renderedTools && typeof chunk.renderedTools === 'object') {
+              session.renderedTools = Object.assign(session.renderedTools || {}, chunk.renderedTools);
+            }
+          }
+          return startViewer(hydrateSessionImages(session, imageTable));
+        })
+        .catch((error) => {
           const container = document.getElementById('messages');
           if (container) {
-            container.textContent = 'This session export requires a browser with DecompressionStream support.';
+            container.textContent = 'Failed to decompress session data: ' + (error?.message || String(error));
           }
-          return;
-        }
-        const stream = new Blob([rawBytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-        return new Response(stream)
-          .text()
-          .then((jsonText) => startViewer(hydrateSessionImages(JSON.parse(jsonText), imageTable)))
-          .catch((error) => {
-            const container = document.getElementById('messages');
-            if (container) {
-              container.textContent = 'Failed to decompress session data: ' + (error?.message || String(error));
-            }
-          });
-      }
-      return startViewer(hydrateSessionImages(JSON.parse(new TextDecoder('utf-8').decode(rawBytes)), imageTable));
+        });
     })();

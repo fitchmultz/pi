@@ -3,6 +3,19 @@
 # Get list of staged files before running check
 STAGED_FILES=$(git diff --cached --name-only)
 
+# Reject partially staged files before formatting/restaging so unstaged hunks are never silently committed.
+PARTIALLY_STAGED=$(printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
+  if [ -n "$file" ] && [ -f "$file" ] && ! git diff --quiet -- "$file"; then
+    printf '%s\n' "$file"
+  fi
+done)
+if [ -n "$PARTIALLY_STAGED" ]; then
+  echo "❌ Refusing to format/restage partially staged files (would stage unstaged hunks):"
+  printf '  %s\n' "$PARTIALLY_STAGED"
+  echo "Stage the remaining changes, stash them, or split the commit before committing."
+  exit 1
+fi
+
 node scripts/check-lockfile-commit.mjs
 if [ $? -ne 0 ]; then
   exit 1

@@ -1,7 +1,32 @@
-import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
-import { gunzipSync, gzipSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { constants as bufferConstants } from "node:buffer";
+import { randomUUID } from "node:crypto";
+import {
+	closeSync,
+	createReadStream,
+	createWriteStream,
+	existsSync,
+	openSync,
+	readFileSync,
+	readSync,
+	writeFileSync,
+} from "node:fs";
+import { chmod, lstat, rename, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { Readable, type Transform, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import {
+	createGunzip,
+	createGzip,
+	createZstdCompress,
+	createZstdDecompress,
+	gunzipSync,
+	gzipSync,
+	zstdCompressSync,
+	zstdDecompressSync,
+} from "node:zlib";
 import { resolvePath } from "../utils/paths.ts";
-import { parseSessionEntries } from "./journal-entries.ts";
+import { JournalEntryDecoder, parseSessionEntries } from "./journal-entries.ts";
 import type { FileEntry, SessionEntry, SessionHeader } from "./session-manager.ts";
 
 export type ExportFormat = "html" | "json" | "jsonl";
@@ -17,6 +42,14 @@ export interface ExportTarget {
 const GZIP_MAGIC_0 = 0x1f;
 const GZIP_MAGIC_1 = 0x8b;
 const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd] as const;
+
+/** Exact V8 single-string length limit exposed by Node's `node:buffer` constants. */
+export const MAX_V8_STRING_LENGTH = bufferConstants.MAX_STRING_LENGTH;
+
+/** Exact base64 output byte length for `byteLength` input bytes without allocating a base64 string. */
+export function base64EncodedByteLength(byteLength: number): number {
+	return Math.ceil(byteLength / 3) * 4;
+}
 
 /** Detect target export format, outer compression, and stripped base path from a file path. */
 export function parseExportTarget(filePath?: string): ExportTarget {
@@ -39,16 +72,25 @@ export function parseExportTarget(filePath?: string): ExportTarget {
 	return { format: "html", compression, basePath: inner };
 }
 
-/** Compress export bytes with Node's native `zlib` when `.gz` or `.zst` was requested. */
-export function compressExportBytes(bytes: Buffer | Uint8Array, compression: ExportCompression): Buffer {
-	const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+function createExportCompressor(compression: ExportCompression): Transform | undefined {
 	switch (compression) {
 		case "none":
-			return buf;
+			return undefined;
 		case "gzip":
-			return gzipSync(buf);
+			return createGzip();
 		case "zstd":
-			return zstdCompressSync(buf);
+			return createZstdCompress();
+	}
+}
+
+function createExportDecompressor(compression: ExportCompression): Transform | undefined {
+	switch (compression) {
+		case "none":
+			return undefined;
+		case "gzip":
+			return createGunzip();
+		case "zstd":
+			return createZstdDecompress();
 	}
 }
 
@@ -71,6 +113,34 @@ function detectCompressionFromBytesOrPath(bytes: Buffer, filePath?: string): Exp
 	return "none";
 }
 
+function detectFileCompression(filePath: string): ExportCompression {
+	if (existsSync(filePath)) {
+		const fd = openSync(filePath, "r");
+		try {
+			const head = Buffer.alloc(4);
+			const bytesRead = readSync(fd, head, 0, 4, 0);
+			const fromMagic = detectCompressionFromBytesOrPath(head.subarray(0, bytesRead));
+			if (fromMagic !== "none") return fromMagic;
+		} finally {
+			closeSync(fd);
+		}
+	}
+	return parseExportTarget(filePath).compression;
+}
+
+/** Compress export bytes with Node's native `zlib` when `.gz` or `.zst` was requested. */
+export function compressExportBytes(bytes: Buffer | Uint8Array, compression: ExportCompression): Buffer {
+	const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	switch (compression) {
+		case "none":
+			return buf;
+		case "gzip":
+			return gzipSync(buf);
+		case "zstd":
+			return zstdCompressSync(buf);
+	}
+}
+
 /** Decompress gzip or zstd bytes detected by magic header or filename suffix. */
 export function decompressExportBytes(bytes: Buffer, filePath?: string): Buffer {
 	switch (detectCompressionFromBytesOrPath(bytes, filePath)) {
@@ -89,37 +159,157 @@ export function isCompressedOrJsonSessionFile(filePath: string): boolean {
 	if (target.compression !== "none" || target.format === "json") {
 		return true;
 	}
-	if (existsSync(filePath)) {
-		const fd = openSync(filePath, "r");
-		try {
-			const head = Buffer.alloc(4);
-			const bytesRead = readSync(fd, head, 0, 4, 0);
-			if (detectCompressionFromBytesOrPath(head.subarray(0, bytesRead)) !== "none") return true;
-		} finally {
-			closeSync(fd);
-		}
+	return detectFileCompression(filePath) !== "none";
+}
+
+/** Yield JSONL lines one record at a time without concatenating the whole session into one string. */
+export function* generateJsonlChunks(items: readonly object[]): Generator<string> {
+	for (const item of items) {
+		yield `${JSON.stringify(item)}\n`;
 	}
-	return false;
 }
 
 /**
- * Parse a `.jsonl`, `.json`, `.jsonl.gz`, `.jsonl.zst`, `.json.gz`, or `.json.zst` session file
- * into validated `FileEntry[]` records (session header followed by entries).
+ * Yield `{ header, entries, leafId }` as a single JSON object with trailing newline.
+ * Rejects exports that would exceed V8's single-string `JSON.parse` ceiling so `.json` files
+ * stay parseable by standard JSON readers (directing oversized sessions to `.jsonl` / `.html`).
  */
-export function parseExportedSessionFile(filePath: string): FileEntry[] {
-	const resolvedPath = resolvePath(filePath);
-	const raw = readFileSync(resolvedPath);
-	const text = decompressExportBytes(raw, resolvedPath).toString("utf8");
+export function* generateJsonSessionChunks(payload: {
+	header: SessionHeader | null;
+	entries: readonly object[];
+	leafId: string | null;
+}): Generator<string> {
+	let totalChars = 0;
+	const emit = (chunk: string): string => {
+		totalChars += chunk.length;
+		if (totalChars > MAX_V8_STRING_LENGTH) {
+			throw new Error(
+				`Session exceeds single-string JSON limit (${MAX_V8_STRING_LENGTH} chars); export as .jsonl, .jsonl.gz, .jsonl.zst, or .html instead.`,
+			);
+		}
+		return chunk;
+	};
+	yield emit(`{"header":${JSON.stringify(payload.header)},"entries":[`);
+	for (let i = 0; i < payload.entries.length; i++) {
+		if (i > 0) yield emit(",");
+		yield emit(JSON.stringify(payload.entries[i]));
+	}
+	yield emit(`],"leafId":${JSON.stringify(payload.leafId)}}\n`);
+}
+
+/** Serialize an array of records as newline-delimited UTF-8 JSONL bytes without building one giant JS string. */
+export function encodeJsonlBytes(items: readonly object[]): Buffer<ArrayBuffer> {
+	const chunks: Buffer[] = [];
+	for (const line of generateJsonlChunks(items)) {
+		chunks.push(Buffer.from(line, "utf8"));
+	}
+	return Buffer.concat(chunks);
+}
+
+/** Write JSONL records synchronously line-by-line (or compressed) without exceeding MAX_STRING_LENGTH. */
+export function writeJsonlEntriesSync(
+	outputPath: string,
+	items: readonly object[],
+	compression: ExportCompression,
+): void {
+	if (compression === "none") {
+		const fd = openSync(outputPath, "w");
+		try {
+			// writeFileSync(fd, ...) loops internally on short writes (unlike raw writeSync).
+			for (const line of generateJsonlChunks(items)) {
+				writeFileSync(fd, line, "utf8");
+			}
+		} finally {
+			closeSync(fd);
+		}
+		return;
+	}
+	writeFileSync(outputPath, compressExportBytes(encodeJsonlBytes(items), compression));
+}
+
+/**
+ * Stream chunks through optional gzip/zstd compression to `outputPath`.
+ * Ordinary overwrites stream to a sibling temp file and rename only after the pipeline
+ * finishes, leaving any existing target file intact if generation or compression fails.
+ */
+export async function writeExportStream(
+	outputPath: string,
+	chunks: Iterable<string | Buffer> | AsyncIterable<string | Buffer>,
+	compression: ExportCompression = "none",
+	options?: { flags?: string; mode?: number },
+): Promise<void> {
+	const writeTo = async (targetPath: string, sinkOptions?: { flags?: string; mode?: number }): Promise<void> => {
+		const source = Readable.from(chunks);
+		const compressor = createExportCompressor(compression);
+		const sink = createWriteStream(targetPath, sinkOptions);
+		if (compressor) {
+			await pipeline(source, compressor, sink);
+		} else {
+			await pipeline(source, sink);
+		}
+	};
+
+	// Exclusive-create callers (e.g. flags: "wx") rely on atomic O_EXCL directly on outputPath.
+	if (options?.flags?.includes("x")) {
+		await writeTo(outputPath, options);
+		return;
+	}
+
+	let existingMode: number | undefined;
+	if (process.platform !== "win32") {
+		try {
+			const existingStat = await lstat(outputPath);
+			if (existingStat.isFile()) {
+				existingMode = existingStat.mode & 0o777;
+			}
+		} catch {
+			// Destination does not exist yet.
+		}
+	}
+
+	const tempPath = join(dirname(outputPath), `.pi-export-${process.pid}-${randomUUID()}.tmp`);
+	try {
+		await writeTo(tempPath, { flags: "wx", mode: options?.mode ?? 0o600 });
+		if (process.platform !== "win32" && options?.mode === undefined && existingMode !== undefined) {
+			await chmod(tempPath, existingMode);
+		}
+		await rename(tempPath, outputPath);
+	} catch (error) {
+		await rm(tempPath, { force: true }).catch(() => {});
+		throw error;
+	}
+}
+
+/** Count exact byte length of streamed export chunks after optional compression without retaining output in memory. */
+export async function countExportStreamBytes(
+	chunks: Iterable<string | Buffer> | AsyncIterable<string | Buffer>,
+	compression: ExportCompression = "none",
+): Promise<number> {
+	let totalBytes = 0;
+	const counter = new Writable({
+		write(chunk: Buffer | string, encoding, callback) {
+			totalBytes += typeof chunk === "string" ? Buffer.byteLength(chunk, encoding) : chunk.byteLength;
+			callback();
+		},
+	});
+	const source = Readable.from(chunks);
+	const compressor = createExportCompressor(compression);
+	if (compressor) {
+		await pipeline(source, compressor, counter);
+	} else {
+		await pipeline(source, counter);
+	}
+	return totalBytes;
+}
+
+function parseJsonSessionText(text: string, resolvedPath: string, isJsonPath: boolean): FileEntry[] {
 	const trimmed = text.trim();
 	if (!trimmed) return [];
 
-	// Check single-object JSON session export (`{ header, entries, leafId? }`) when the file
-	// parses as one JSON document whose root is not a JSONL header line.
-	const isJsonPath = parseExportTarget(resolvedPath).format === "json";
 	let jsonParseFailed = false;
 	if (isJsonPath || (!trimmed.includes("\n") && trimmed.startsWith("{"))) {
 		try {
-			const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+			const parsed = JSON.parse(trimmed) as { header?: unknown; entries?: unknown };
 			if (
 				parsed &&
 				typeof parsed === "object" &&
@@ -132,23 +322,113 @@ export function parseExportedSessionFile(filePath: string): FileEntry[] {
 			) {
 				return [parsed.header as SessionHeader, ...(parsed.entries as SessionEntry[])];
 			}
-			if (parsed && typeof parsed === "object" && parsed.type === "session" && typeof parsed.id === "string") {
-				return [parsed as unknown as SessionHeader];
-			}
 		} catch {
-			// Fall through to line-by-line JSONL parsing so `.json`-named JSONL sessions remain readable.
 			jsonParseFailed = true;
 		}
 	}
 
 	const entries = parseSessionEntries(text);
-	if (entries.length === 0) return [];
-	const header = entries[0];
-	if (header?.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {
+	if (entries.length === 0) {
 		if (isJsonPath && jsonParseFailed) {
 			throw new Error(`Invalid JSON session file: ${resolvedPath}`);
 		}
 		return [];
 	}
+	const header = entries[0];
+	if (header?.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {
+		return [];
+	}
 	return entries;
+}
+
+/**
+ * Stream-parse a `.jsonl`, `.json`, `.jsonl.gz`, `.jsonl.zst`, `.json.gz`, or `.json.zst` session file
+ * into validated `FileEntry[]` records without loading multi-hundred-MiB or >2 GiB JSONL files into one string.
+ */
+export async function parseExportedSessionFileAsync(filePath: string): Promise<FileEntry[]> {
+	const resolvedPath = resolvePath(filePath);
+	const compression = detectFileCompression(resolvedPath);
+	const isJsonPath = parseExportTarget(resolvedPath).format === "json";
+
+	const rawStream = createReadStream(resolvedPath);
+	const decompressor = createExportDecompressor(compression);
+	const input: Readable = decompressor ? rawStream.pipe(decompressor) : rawStream;
+	if (decompressor) {
+		rawStream.on("error", (err) => decompressor.destroy(err));
+	}
+
+	if (isJsonPath) {
+		const decoder = new TextDecoder("utf-8");
+		const parts: string[] = [];
+		let totalChars = 0;
+		const pushText = (piece: string): void => {
+			if (!piece) return;
+			totalChars += piece.length;
+			if (totalChars > MAX_V8_STRING_LENGTH) {
+				rawStream.destroy();
+				decompressor?.destroy();
+				throw new Error(
+					`JSON session file exceeds single-string limit (${MAX_V8_STRING_LENGTH} chars): ${resolvedPath}`,
+				);
+			}
+			parts.push(piece);
+		};
+		for await (const chunk of input) {
+			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+			pushText(decoder.decode(buf, { stream: true }));
+		}
+		pushText(decoder.decode());
+		return parseJsonSessionText(parts.join(""), resolvedPath, true);
+	}
+
+	const entries: FileEntry[] = [];
+	const decoder = new JournalEntryDecoder();
+	const rl = createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
+	try {
+		for await (const rawLine of rl) {
+			const line = rawLine.trim();
+			if (!line) continue;
+			try {
+				entries.push(decoder.hydrate(JSON.parse(line) as FileEntry));
+			} catch {
+				// Skip malformed lines, matching parseSessionEntries.
+			}
+		}
+	} finally {
+		rl.close();
+	}
+
+	if (entries.length === 1) {
+		const single = entries[0] as unknown as { header?: unknown; entries?: unknown };
+		if (
+			single &&
+			typeof single === "object" &&
+			"header" in single &&
+			Array.isArray(single.entries) &&
+			single.header &&
+			typeof single.header === "object" &&
+			(single.header as { type?: unknown }).type === "session" &&
+			typeof (single.header as { id?: unknown }).id === "string"
+		) {
+			return [single.header as SessionHeader, ...(single.entries as SessionEntry[])];
+		}
+	}
+
+	const header = entries[0];
+	if (header?.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {
+		return [];
+	}
+	return entries;
+}
+
+/**
+ * Synchronously parse a `.jsonl`, `.json`, `.jsonl.gz`, `.jsonl.zst`, `.json.gz`, or `.json.zst` session file
+ * into validated `FileEntry[]` records (session header followed by entries).
+ */
+export function parseExportedSessionFile(filePath: string): FileEntry[] {
+	const resolvedPath = resolvePath(filePath);
+	const raw = readFileSync(resolvedPath);
+	const decompressed = decompressExportBytes(raw, resolvedPath);
+	const isJsonPath = parseExportTarget(resolvedPath).format === "json";
+	return parseJsonSessionText(decompressed.toString("utf8"), resolvedPath, isJsonPath);
 }
