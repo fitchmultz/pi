@@ -26,16 +26,22 @@ export class FileIndex {
 	 * where it has none: `searchFiles` answers then.
 	 */
 	async search(at: MachineHost, folder: string, query: string, context: Context): Promise<FilesFound | undefined> {
-		if (at.env.openFileSearch === undefined) return undefined;
+		if (at.env.openFileSearch === undefined) {
+			this.close();
+			return undefined;
+		}
 		let walk = this.#current;
 		if (walk === undefined || walk.env !== at.env || walk.folder !== folder) {
 			this.close();
-			walk = start(at.env, folder);
-			this.#current = walk;
+			walk = publishWalk(at.env, folder, (created) => {
+				this.#current = created;
+				retain(created);
+			});
+		} else {
+			retain(walk);
 		}
-		retain(walk);
 		try {
-			if (await walk.unsupported) return undefined;
+			if (await awaitWithContext(walk.unsupported, context)) return undefined;
 			const fresh = await this.#fromNext(at.env, folder, query, context);
 			if (fresh !== undefined) return answer(fresh, query);
 			// Another query may have promoted a refreshed walk for the same env and folder meanwhile.
@@ -51,7 +57,9 @@ export class FileIndex {
 				walk = promoted;
 			}
 			if (this.#current === walk && this.#next === undefined && stale(walk)) {
-				this.#next = start(at.env, folder);
+				publishWalk(at.env, folder, (created) => {
+					this.#next = created;
+				});
 			}
 			return answer(await this.#walked(walk, query, context), query);
 		} finally {
@@ -101,7 +109,14 @@ export class FileIndex {
 	 * connection lost), ends the walk, so the next search starts anew, and is thrown as the machine's refusal.
 	 */
 	async #asked(walk: Walk, query: string, context: Context): Promise<Found> {
-		const search = await walk.search;
+		let search: Result<FileSearch, FileError>;
+		try {
+			search = await awaitWithContext(walk.search, context);
+		} catch (error) {
+			context.abortSignal?.throwIfAborted();
+			this.#forget(walk);
+			throw error;
+		}
 		if (!search.ok) this.#forget(walk);
 		const result = await must(search).query(query, { limit: ASKED }, context);
 		if (!result.ok) {
@@ -148,22 +163,40 @@ type Walk = {
 const EXCLUDE = ["node_modules"];
 
 /**
- * A walk of `folder` over `env` (one with `openFileSearch`), started now. Opened apart from any caller's
- * cancellation: every later query of this `Files` object shares it.
+ * Publishes a walk of `folder` over `env` before invoking `openFileSearch`, so even a synchronous re-entrant
+ * `search()` or `close()` sees and retires the walk cleanly instead of overwriting and leaking its handle.
  */
-function start(env: ExecutionEnv, folder: string): Walk {
-	// Called only once `FileIndex.search` found the environment searching.
-	const search = env.openFileSearch!(folder, { exclude: EXCLUDE }, BACKGROUND_CONTEXT);
-	return {
+function publishWalk(env: ExecutionEnv, folder: string, publish: (walk: Walk) => void): Walk {
+	let resolveSearch!: (result: Result<FileSearch, FileError>) => void;
+	let rejectSearch!: (error: unknown) => void;
+	const search = new Promise<Result<FileSearch, FileError>>((resolve, reject) => {
+		resolveSearch = resolve;
+		rejectSearch = reject;
+	});
+	// Keep detached/cancelled opens from emitting unhandled rejections.
+	search.catch(() => {});
+	const unsupported = search.then(
+		(opened) => !opened.ok && opened.error.code === "not_supported",
+		() => false,
+	);
+	const walk: Walk = {
 		env,
 		folder,
 		started: Date.now(),
 		search,
-		unsupported: search.then((opened) => !opened.ok && opened.error.code === "not_supported"),
+		unsupported,
 		uses: 0,
 		retired: false,
 		ended: false,
 	};
+	publish(walk);
+	try {
+		// Called only once `FileIndex.search` found the environment searching.
+		env.openFileSearch!(folder, { exclude: EXCLUDE }, BACKGROUND_CONTEXT).then(resolveSearch, rejectSearch);
+	} catch (error) {
+		rejectSearch(error);
+	}
+	return walk;
 }
 
 /** Pins `walk` so its daemon handle stays open while an in-flight search uses it. */
@@ -183,11 +216,14 @@ function retire(walk: Walk): void {
 	if (walk.uses === 0) end(walk);
 }
 
-/** Ends `walk`'s search in the daemon once, once it opened; a search that failed to open has nothing to end. */
+/** Ends `walk`'s search in the daemon once, once it opened; detached close failures are contained. */
 function end(walk: Walk): void {
 	if (walk.ended) return;
 	walk.ended = true;
-	void walk.search.then((opened) => (opened.ok ? opened.value.close(BACKGROUND_CONTEXT) : undefined));
+	void walk.search.then(
+		(opened) => (opened.ok ? opened.value.close(BACKGROUND_CONTEXT).catch(() => {}) : undefined),
+		() => {},
+	);
 }
 
 /** How much older than its walk took a walk may grow before a query starts the next one. */

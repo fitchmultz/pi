@@ -1120,7 +1120,7 @@ class BlockRaster {
 export type EasterEgg3d =
 	| { kind: "pi-logo"; column: number; row: number }
 	| { kind: "armin" }
-	| { kind: "radius"; onLogin: (() => void) | undefined };
+	| { kind: "radius"; onLogin: (() => void) | undefined; onShown?: () => void };
 
 let playing = false;
 
@@ -1155,6 +1155,7 @@ export async function playEasterEgg3d(tui: TUI, screen: readonly string[], egg: 
 		overlay.hide();
 	});
 	const overlay = tui.showOverlay(animation, { anchor: "top-left", width: "100%", maxHeight: "100%" });
+	if (egg.kind === "radius") egg.onShown?.();
 }
 
 export class EasterEgg3dAnimation implements Component {

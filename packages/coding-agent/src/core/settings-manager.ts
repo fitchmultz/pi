@@ -883,16 +883,18 @@ export class SettingsManager {
 	}
 
 	setLastChangelogForkCommit(commit: string): void {
+		this.beforeMutation?.();
 		this.globalSettings.lastChangelogForkCommit = commit;
 		this.markModified("lastChangelogForkCommit");
 		this.save();
 	}
 
 	getRadiusIntroShown(): boolean {
-		return this.settings.radiusIntroShown === true;
+		return this.globalSettings.radiusIntroShown === true || this.settings.radiusIntroShown === true;
 	}
 
 	setRadiusIntroShown(): void {
+		this.beforeMutation?.();
 		this.globalSettings.radiusIntroShown = true;
 		this.markModified("radiusIntroShown");
 		this.save();

@@ -319,6 +319,40 @@ describe("Markdown component", () => {
 			markdown.setText(full);
 			assert.deepStrictEqual(markdown.render(60), new Markdown(full, 1, 0, defaultMarkdownTheme).render(60));
 		});
+
+		it("does not reuse rendered block lines when an equal-length preceding edit opens an inline link", () => {
+			setCapabilities({ images: null, trueColor: false, hyperlinks: false });
+			const before = "start XXXXXXXXXX\n\nwww.example.com";
+			const after = "start <a href=x>\n\nwww.example.com";
+			const markdown = new Markdown(before, 1, 0, defaultMarkdownTheme);
+			const initialLines = markdown.render(60);
+			assert.deepStrictEqual(initialLines, new Markdown(before, 1, 0, defaultMarkdownTheme).render(60));
+			markdown.setText(after);
+			assert.deepStrictEqual(markdown.render(60), new Markdown(after, 1, 0, defaultMarkdownTheme).render(60));
+			// And transitioning back to clean link state renders the autolink again.
+			markdown.setText(before);
+			assert.deepStrictEqual(markdown.render(60), initialLines);
+		});
+
+		it("resets raw-block state per inline queue entry so an unclosed <code> does not force later paragraphs to re-lex", () => {
+			const lexed: string[] = [];
+			const inlineTokens = Lexer.prototype.inlineTokens;
+			Lexer.prototype.inlineTokens = function (this: Lexer, src: string, tokens?: Token[]) {
+				lexed.push(src);
+				return inlineTokens.call(this, src, tokens);
+			};
+			try {
+				const base = "start <code>xx\n\nMiddle **one**.\n\nMiddle **two**.\n\nTail";
+				const markdown = new Markdown(base, 0, 0, defaultMarkdownTheme);
+				markdown.render(80);
+				lexed.length = 0;
+				markdown.setText(`${base}!`);
+				markdown.render(80);
+				assert.deepStrictEqual(lexed, ["Tail!"]);
+			} finally {
+				Lexer.prototype.inlineTokens = inlineTokens;
+			}
+		});
 	});
 
 	describe("Images", () => {
