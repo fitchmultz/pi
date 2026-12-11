@@ -41,7 +41,6 @@ export interface StaleSource extends CodeSource {
 
 /** Identity of each source right before its code was first imported, for as long as the extension cache keeps that code. */
 const loadedSources = new Map<string, SourceIdentity>();
-const pendingIdentities = new Map<string, Promise<SourceIdentity>>();
 let readGitHead = createGitHeadReader();
 
 /** The code source of an extension entry file with `sourceInfo`; without source info no package supplied it. */
@@ -51,25 +50,15 @@ export function getCodeSource(sourceInfo: SourceInfo | undefined, entryPath: str
 		: { kind: "extension", path: entryPath };
 }
 
-function ensurePendingIdentity(source: CodeSource): Promise<SourceIdentity> {
-	let pending = pendingIdentities.get(source.path);
-	if (!pending) {
-		pending = readSourceIdentity(source);
-		pendingIdentities.set(source.path, pending);
-		void pending.finally(() => {
-			if (pendingIdentities.get(source.path) === pending) pendingIdentities.delete(source.path);
-		});
-	}
-	return pending;
-}
-
 /**
- * Start reading identities for `sources` in parallel before sequential imports so Git package
- * checks overlap with each other and with extension evaluation.
+ * Start reading Git HEADs for package `sources` in parallel before sequential imports so
+ * `git rev-parse HEAD` queries overlap with each other and with extension evaluation.
  */
 export function primeLoadedSources(sources: Iterable<CodeSource>): void {
 	for (const source of sources) {
-		if (!loadedSources.has(source.path)) void ensurePendingIdentity(source).catch(() => {});
+		if (source.kind === "package" && !loadedSources.has(source.path) && existsSync(join(source.path, ".git"))) {
+			void readGitHead(source.path).catch(() => {});
+		}
 	}
 }
 
@@ -85,7 +74,7 @@ export async function importRemembered<T>(
 	importCode: () => Promise<T | undefined>,
 ): Promise<T | undefined> {
 	if (loadedSources.has(source.path)) return importCode();
-	const identity = await ensurePendingIdentity(source);
+	const identity = await readSourceIdentity(source);
 	const code = await importCode();
 	if (code !== undefined && !loadedSources.has(source.path)) loadedSources.set(source.path, identity);
 	return code;
@@ -94,7 +83,6 @@ export async function importRemembered<T>(
 /** Forget every remembered source. The extension cache was cleared, so the next load imports the code again. */
 export function forgetLoadedSources(): void {
 	loadedSources.clear();
-	pendingIdentities.clear();
 	readGitHead = createGitHeadReader();
 }
 
