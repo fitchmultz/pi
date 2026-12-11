@@ -681,29 +681,28 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		events.length = 0;
 		await h.session.prompt("/cwd -");
 		expect(events).toEqual([]);
+	});
 
-		// 5. Real DefaultResourceLoader + bindExtensions + reload() exercises session_start restoration
-		// of the saved directory (`dir-b`) and stays silent (no duplicate execution-cwd-changed event).
-		const reloadRoot = makeDir();
-		const reloadAgentDir = join(reloadRoot, "agent");
-		mkdirSync(join(reloadRoot, "dir-b"), { recursive: true });
-		const reloadDirB = realpathSync(join(reloadRoot, "dir-b"));
-		const reloadEvents: Array<{ sessionManager: unknown; cwd: unknown }> = [];
-		const observedStartCwds: Array<string | undefined> = [];
-		const reloadSettings = SettingsManager.inMemory();
-		const reloadLoader = new DefaultResourceLoader({
-			cwd: reloadRoot,
-			agentDir: reloadAgentDir,
-			settingsManager: reloadSettings,
+	async function createSdkCwdObserver(subDirName: string) {
+		const root = makeDir();
+		const agentDir = join(root, "agent");
+		mkdirSync(join(root, subDirName), { recursive: true });
+		const subDir = realpathSync(join(root, subDirName));
+		const events: Array<{ sessionManager: unknown; cwd: unknown }> = [];
+		const startCwds: Array<string | undefined> = [];
+		const settingsManager = SettingsManager.inMemory();
+		const resourceLoader = new DefaultResourceLoader({
+			cwd: root,
+			agentDir,
+			settingsManager,
 			extensionFactories: [
 				createChangeWorkingDirExtension(),
 				(pi) => {
 					pi.on("session_start", (_event, ctx) => {
-						observedStartCwds.push(ctx.executionCwd);
+						startCwds.push(ctx.executionCwd);
 					});
 					pi.events.on("pi-change-working-dir:execution-cwd-changed", (payload) => {
-						const record = payload as { sessionManager: unknown; cwd: unknown };
-						reloadEvents.push(record);
+						events.push(payload as { sessionManager: unknown; cwd: unknown });
 					});
 				},
 			],
@@ -712,84 +711,60 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 			noPromptTemplates: true,
 			noThemes: true,
 		});
-		await reloadLoader.reload();
-		const reloadSessionManager = SessionManager.inMemory(reloadRoot);
-		const { session: reloadSession } = await createAgentSession({
-			cwd: reloadRoot,
-			agentDir: reloadAgentDir,
-			model: h.getModel(),
-			modelRuntime: h.session.modelRuntime,
-			settingsManager: reloadSettings,
-			sessionManager: reloadSessionManager,
-			resourceLoader: reloadLoader,
+		await resourceLoader.reload();
+		const fauxHarness = await createHarness({ sessionManager: SessionManager.inMemory(root) });
+		harnesses.push(fauxHarness);
+		const sessionManager = SessionManager.inMemory(root);
+		const rootAnchorId = sessionManager.appendCustomEntry("anchor", {});
+		const { session } = await createAgentSession({
+			cwd: root,
+			agentDir,
+			model: fauxHarness.getModel(),
+			modelRuntime: fauxHarness.session.modelRuntime,
+			settingsManager,
+			sessionManager,
+			resourceLoader,
 		});
+		return { root, subDir, rootAnchorId, session, sessionManager, events, startCwds };
+	}
+
+	it("keeps reload session_start restoration silent on a bound SDK session", async () => {
+		const { root, subDir, session, sessionManager, events, startCwds } = await createSdkCwdObserver("dir-b");
 		try {
-			await reloadSession.bindExtensions({ uiContext: createTestUiContext() });
-			expect(observedStartCwds).toEqual([reloadRoot]);
-			expect(reloadEvents).toEqual([]);
+			await session.bindExtensions({ uiContext: createTestUiContext() });
+			expect(startCwds).toEqual([root]);
+			expect(events).toEqual([]);
 
-			await reloadSession.prompt("/cwd dir-b");
-			expect(reloadSession.executionCwd).toBe(reloadDirB);
-			expect(reloadEvents).toEqual([{ sessionManager: reloadSessionManager, cwd: reloadDirB }]);
+			await session.prompt("/cwd dir-b");
+			expect(session.executionCwd).toBe(subDir);
+			expect(events).toEqual([{ sessionManager, cwd: subDir }]);
 
-			reloadEvents.length = 0;
-			observedStartCwds.length = 0;
-			await reloadSession.reload();
-			expect(observedStartCwds).toEqual([reloadDirB]);
-			expect(reloadSession.executionCwd).toBe(reloadDirB);
-			expect(reloadEvents).toEqual([]);
+			events.length = 0;
+			startCwds.length = 0;
+			await session.reload();
+			expect(startCwds).toEqual([subDir]);
+			expect(session.executionCwd).toBe(subDir);
+			expect(events).toEqual([]);
 		} finally {
-			reloadSession.dispose();
+			session.dispose();
 		}
+	});
 
-		// 6. Unbound SDK reload followed immediately by navigateTree() to a different-cwd branch notifies once.
-		const unboundRoot = makeDir();
-		const unboundAgentDir = join(unboundRoot, "agent");
-		mkdirSync(join(unboundRoot, "sub"), { recursive: true });
-		const unboundSub = realpathSync(join(unboundRoot, "sub"));
-		const unboundEvents: Array<{ sessionManager: unknown; cwd: unknown }> = [];
-		const unboundSettings = SettingsManager.inMemory();
-		const unboundLoader = new DefaultResourceLoader({
-			cwd: unboundRoot,
-			agentDir: unboundAgentDir,
-			settingsManager: unboundSettings,
-			extensionFactories: [
-				createChangeWorkingDirExtension(),
-				(pi) => {
-					pi.events.on("pi-change-working-dir:execution-cwd-changed", (payload) => {
-						unboundEvents.push(payload as { sessionManager: unknown; cwd: unknown });
-					});
-				},
-			],
-			noExtensions: true,
-			noSkills: true,
-			noPromptTemplates: true,
-			noThemes: true,
-		});
-		await unboundLoader.reload();
-		const unboundSm = SessionManager.inMemory(unboundRoot);
-		const rootAnchorId = unboundSm.appendCustomEntry("anchor", {});
-		const { session: unboundSession } = await createAgentSession({
-			cwd: unboundRoot,
-			agentDir: unboundAgentDir,
-			model: h.getModel(),
-			modelRuntime: h.session.modelRuntime,
-			settingsManager: unboundSettings,
-			sessionManager: unboundSm,
-			resourceLoader: unboundLoader,
-		});
+	it("notifies on the first navigateTree() branch switch after an unbound SDK reload", async () => {
+		const { root, subDir, rootAnchorId, session, sessionManager, events } = await createSdkCwdObserver("sub");
 		try {
-			await unboundSession.prompt("/cwd sub");
-			expect(unboundSession.executionCwd).toBe(unboundSub);
-			unboundEvents.length = 0;
-			await unboundSession.reload();
-			expect(unboundEvents).toEqual([]);
+			await session.prompt("/cwd sub");
+			expect(session.executionCwd).toBe(subDir);
+			events.length = 0;
 
-			await unboundSession.navigateTree(rootAnchorId);
-			expect(unboundSession.executionCwd).toBe(unboundRoot);
-			expect(unboundEvents).toEqual([{ sessionManager: unboundSm, cwd: unboundRoot }]);
+			await session.reload();
+			expect(events).toEqual([]);
+
+			await session.navigateTree(rootAnchorId);
+			expect(session.executionCwd).toBe(root);
+			expect(events).toEqual([{ sessionManager, cwd: root }]);
 		} finally {
-			unboundSession.dispose();
+			session.dispose();
 		}
 	});
 });
