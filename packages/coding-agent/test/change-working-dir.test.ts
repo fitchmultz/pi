@@ -741,5 +741,55 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		} finally {
 			reloadSession.dispose();
 		}
+
+		// 6. Unbound SDK reload followed immediately by navigateTree() to a different-cwd branch notifies once.
+		const unboundRoot = makeDir();
+		const unboundAgentDir = join(unboundRoot, "agent");
+		mkdirSync(join(unboundRoot, "sub"), { recursive: true });
+		const unboundSub = realpathSync(join(unboundRoot, "sub"));
+		const unboundEvents: Array<{ sessionManager: unknown; cwd: unknown }> = [];
+		const unboundSettings = SettingsManager.inMemory();
+		const unboundLoader = new DefaultResourceLoader({
+			cwd: unboundRoot,
+			agentDir: unboundAgentDir,
+			settingsManager: unboundSettings,
+			extensionFactories: [
+				createChangeWorkingDirExtension(),
+				(pi) => {
+					pi.events.on("pi-change-working-dir:execution-cwd-changed", (payload) => {
+						unboundEvents.push(payload as { sessionManager: unknown; cwd: unknown });
+					});
+				},
+			],
+			noExtensions: true,
+			noSkills: true,
+			noPromptTemplates: true,
+			noThemes: true,
+		});
+		await unboundLoader.reload();
+		const unboundSm = SessionManager.inMemory(unboundRoot);
+		const rootAnchorId = unboundSm.appendCustomEntry("anchor", {});
+		const { session: unboundSession } = await createAgentSession({
+			cwd: unboundRoot,
+			agentDir: unboundAgentDir,
+			model: h.getModel(),
+			modelRuntime: h.session.modelRuntime,
+			settingsManager: unboundSettings,
+			sessionManager: unboundSm,
+			resourceLoader: unboundLoader,
+		});
+		try {
+			await unboundSession.prompt("/cwd sub");
+			expect(unboundSession.executionCwd).toBe(unboundSub);
+			unboundEvents.length = 0;
+			await unboundSession.reload();
+			expect(unboundEvents).toEqual([]);
+
+			await unboundSession.navigateTree(rootAnchorId);
+			expect(unboundSession.executionCwd).toBe(unboundRoot);
+			expect(unboundEvents).toEqual([{ sessionManager: unboundSm, cwd: unboundRoot }]);
+		} finally {
+			unboundSession.dispose();
+		}
 	});
 });

@@ -34,10 +34,8 @@ function registerLifecycle(pi: ExtensionAPI, selection: Selection, binder: ToolB
 			selection.restore(ctx);
 		}
 	});
-	pi.on("session_tree", (_event, ctx) => {
-		if (selection.attach(ctx)) {
-			selection.restore(ctx, true);
-		}
+	pi.on("session_tree", (event, ctx) => {
+		selection.restoreTree(ctx, event.oldLeafId);
 	});
 	pi.on("agent_end", () => {
 		binder.dispose();
