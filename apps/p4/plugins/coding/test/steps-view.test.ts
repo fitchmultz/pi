@@ -500,3 +500,53 @@ for (const { name, viewport, phone } of LOOKS) {
 		});
 	});
 }
+
+it("keeps the run highlighted when its selected thought is shown separately", { skip: BROWSER_SKIP }, async () => {
+	const { w } = await areaWorld(DESKTOP);
+	try {
+		const { page } = w;
+		await page.server.host.root(async (ctx) => {
+			const writer = await ctx.get(TranscriptAnswer, { session: w.deployFix });
+			await writer.call({ tool: "read", what: "build.mjs", result: "export default {};" }, ctx);
+			await writer.step({ text: "", thinking: "Run the tests next.", tool: "bash" }, ctx);
+			await writer.answer({ text: "Checked." }, ctx);
+		}, context);
+		const line = `button${LINE}[data-value="done"]`;
+		await page.browser.wait(`document.querySelector(${JSON.stringify(line)}) !== null`);
+		await page.browser.evaluate(`document.querySelector(${JSON.stringify(line)}).focus()`);
+		await page.browser.wait(`document.querySelectorAll("${LINE} [data-semantic]").length > 1`);
+		await arrowUp(page);
+		await page.browser.wait(`document.querySelector("${LINE}").dataset.value !== "done"`);
+		await arrowUp(page);
+		await page.browser.wait(`document.querySelector("${LINE}").dataset.value.startsWith("t:")`);
+		const thought = await front(page);
+		const opened = `[data-transcript-steps] [data-step="${thought}"][data-open]`;
+		await page.browser.enter();
+		await page.browser.wait(`document.querySelector(${JSON.stringify(opened)}) !== null`);
+		assert.deepEqual(
+			(await shownSteps(page)).map((step) => step.tool),
+			["read", "thought", "bash"],
+		);
+		const link = await addressOf(page);
+
+		for (const level of [3, 4] as const) {
+			await pickDetail(page, level);
+			await page.open(link);
+			const lines = level === 3 ? LINE : "[data-transcript-step-row]";
+			await page.browser.wait(
+				`document.querySelector(${JSON.stringify(opened)}) && document.querySelectorAll("${lines}").length === 2`,
+			);
+			await page.browser.wait(`document.querySelector("${lines}").getAttribute("aria-expanded") === "true"`);
+			assert.deepEqual(
+				await page.browser.evaluate(
+					`[...document.querySelectorAll("${lines}")].map((line) => line.getAttribute("aria-expanded"))`,
+				),
+				["true", "false"],
+				`the run's first call line stays pressed at detail ${level}`,
+			);
+		}
+		noErrors(w);
+	} finally {
+		await w.close();
+	}
+});

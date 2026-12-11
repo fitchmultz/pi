@@ -8,7 +8,7 @@
 // transcript's reference, its model the transcript's) and finds the run in the committed rows, built as at detail 2 (at
 // 1 as at 1: a turn's one run), and the streaming answer's steps. It finds the selected step first, else the saved
 // run anchor. It opens at the selected step (a note at detail 1 opens to its text), else at the run's end, and stays
-// at its end as steps come. The transcript highlights the line holding the resolved step (`useShownRun`).
+// at its end as steps come. The transcript highlights the resolved run's line (`useShownRun`).
 
 import { CodeSnippet, CopyButton, Text } from "@earendil-works/elanor-react";
 import { type SessionId, withTicks } from "@earendil-works/p4/v1";
@@ -162,11 +162,16 @@ function Steps({ spot }: { readonly spot: StepsSpot }) {
 	const streaming = live?.steps ?? NO_STREAMING;
 	const selected = target?.kind === "step" ? target.step : live?.selected;
 	const shownStep = selected ?? target?.step ?? live?.anchor;
+	// A separate thought row controls its own disclosure; the resolved run's first call represents it in the transcript.
+	const highlight =
+		detail >= 3 && steps.some((step) => step.kind === "thought" && stepId(step) === shownStep)
+			? steps.find((step) => step.kind === "call")?.call.toolCall
+			: shownStep;
 	const [, setShowing] = useShownRun(session);
 	useEffect(() => {
-		setShowing(shownStep === undefined ? undefined : { conversation: spot.conversation, step: shownStep });
+		setShowing(highlight === undefined ? undefined : { conversation: spot.conversation, step: highlight });
 		return () => setShowing(undefined);
-	}, [setShowing, spot.conversation, shownStep]);
+	}, [setShowing, spot.conversation, highlight]);
 	const [open, setOpen] = useState<readonly string[]>(() => (selected === undefined ? [] : [selected]));
 	// A later press on another step opens that one too.
 	const [pressed, setPressed] = useState(selected);
