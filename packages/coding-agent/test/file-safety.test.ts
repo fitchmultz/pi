@@ -188,9 +188,10 @@ describe("HTML export journal guard", () => {
 			if (alias === "symlink") fs.symlinkSync(path, output);
 			if (alias === "hardlink") fs.linkSync(path, output);
 			const original = fs.readFileSync(path);
-			await expect(exportSessionToHtml(manager, undefined, output)).rejects.toThrow(/session/i);
+			const reason = alias === "symlink" ? /symlink/i : /session/i;
+			await expect(exportSessionToHtml(manager, undefined, output)).rejects.toThrow(reason);
 			expect(fs.readFileSync(path)).toEqual(original);
-			await expect(exportFromFile(path, output)).rejects.toThrow(/session/i);
+			await expect(exportFromFile(path, output)).rejects.toThrow(reason);
 			expect(fs.readFileSync(path)).toEqual(original);
 		},
 	);
