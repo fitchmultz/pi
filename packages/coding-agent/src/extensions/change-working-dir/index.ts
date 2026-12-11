@@ -11,17 +11,9 @@ import type { ExtensionAPI, ExtensionContext, ExtensionFactory, ToolDefinition }
 import { createLocalBashOperations } from "../../core/tools/index.ts";
 import { normalizePath } from "../../utils/paths.ts";
 import { assertAvailable, isRecord } from "./native-paths.ts";
-import {
-	createSelection,
-	EXECUTION_CWD_CHANGED,
-	RESOLVE_CWD,
-	restoreFromEntry,
-	SET_CWD,
-	type Selection,
-} from "./selection.ts";
+import { createSelection, RESOLVE_CWD, restoreFromEntry, SET_CWD, type Selection } from "./selection.ts";
 import { createToolBinder, type ToolBinder, type WrappedDetails } from "./tool-wrapper.ts";
 
-export { EXECUTION_CWD_CHANGED };
 // The bundled SDK and package root have separate copies of this module.
 const changeWorkingDirFactoryKey = Symbol.for("@earendil-works/pi-coding-agent.changeWorkingDirFactory");
 

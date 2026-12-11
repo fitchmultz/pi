@@ -667,5 +667,19 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 			oldLeafId: leafA,
 		});
 		expect(events).toEqual([{ sessionManager: h.sessionManager, cwd: dirA }]);
+
+		// 4. Restoring a branch whose saved directory was deleted falls back to `root`; running
+		// `/cwd -` afterward updates the journal without emitting a duplicate change event.
+		events.length = 0;
+		rmSync(dirA, { recursive: true, force: true });
+		await h.session.extensionRunner.emit({
+			type: "session_tree",
+			newLeafId: leafA,
+			oldLeafId: leafA,
+		});
+		expect(events).toEqual([{ sessionManager: h.sessionManager, cwd: root }]);
+		events.length = 0;
+		await h.session.prompt("/cwd -");
+		expect(events).toEqual([]);
 	});
 });

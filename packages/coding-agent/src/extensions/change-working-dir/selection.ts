@@ -165,10 +165,11 @@ export function createSelection(pi: ExtensionAPI): Selection {
 
 	const change = (path: unknown, ctx: ExtensionContext, clear = false): string => {
 		attach(ctx);
+		const previous = current(ctx);
 		if (typeof path !== "string" || path === "") {
 			throw new Error("Path is required");
 		}
-		const target = admittedTarget(path, current(ctx));
+		const target = admittedTarget(path, previous);
 		const next = applyTarget(state, clear || target === ctx.cwd ? undefined : target);
 		state = next.state;
 		if (next.record) {
@@ -178,7 +179,9 @@ export function createSelection(pi: ExtensionAPI): Selection {
 			} finally {
 				updateStatus(ctx);
 				record(ctx, current(ctx), { kind: "change" });
-				emitChanged(ctx);
+				if (current(ctx) !== previous) {
+					emitChanged(ctx);
+				}
 			}
 		}
 		return current(ctx);
