@@ -20,33 +20,33 @@ export function verifiedRun({ repo, head, base, tree, labels }, get) {
 	if (total_count === 0) return rerun("no successful CI run for the PR head");
 	if (total_count !== 1 || workflow_runs.length !== 1) return rerun("ambiguous PR CI run list");
 	const [run] = workflow_runs;
-	if (!run.id) return rerun("missing PR CI run ID");
+	if (!run.id || !run.run_attempt) return rerun("missing PR CI run ID or attempt");
 	if (run.head_repository?.full_name !== repo || run.head_sha !== pr.head.sha) return rerun("CI head does not match the PR");
 	if (run.path !== ".github/workflows/ci.yml" || run.event !== "pull_request") return rerun("run is not PR CI");
 	if (run.conclusion !== "success") return rerun("PR CI did not pass");
 
-	// head_sha identifies the branch tip, not the checkout. A local workflow_call uses the
-	// caller's commit; Actions retains its merge ref and SHA even after the PR branch is gone.
-	const refs = run.referenced_workflows?.filter(({ path, ref, sha }) =>
-		ref === `refs/pull/${pr.number}/merge` && path === `${repo}/.github/workflows/ci-mcp.yml@${sha}`);
-	if (!refs?.length) return rerun("CI has no matching PR merge reference for ci-mcp.yml");
-	if (refs.length !== 1) return rerun("CI has multiple matching PR merge references");
-	const merge = get(`git/commits/${refs[0].sha}`, "tested merge commit");
-	if (merge.sha !== refs[0].sha || merge.parents.length !== 2) return rerun("CI reference does not identify a two-parent merge");
-	if (merge.tree.sha !== tree) return rerun("pushed tree differs from the tested merge tree");
-	if (merge.parents[0].sha !== base) return rerun("tested merge base differs from the previous main commit");
-	if (merge.parents[1].sha !== pr.head.sha) return rerun("tested merge does not include the PR head as its second parent");
-
 	// PR scope uses a merge-base diff; the push's diff can require additional lanes.
-	const result = get(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`, "PR CI jobs");
+	const { jobs, total_count: count } = get(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`, "PR CI jobs");
+	if (jobs.length !== count) return rerun("incomplete PR CI job list");
 	if (labels.length === 0) return rerun("no matrix lanes selected");
-	for (const name of ["ci-gate", ...labels]) {
-		const matches = result.jobs.filter((job) => job.name === name);
+	for (const name of ["scope", "ci-gate", ...labels]) {
+		const matches = jobs.filter((job) => job.name === name);
 		if (matches.length === 0) return rerun(`missing PR job: ${name}`);
 		if (matches.length !== 1) return rerun(`duplicate PR job: ${name}`);
 		if (matches[0].conclusion !== "success") return rerun(`PR job did not pass: ${name}`);
 	}
-	if (result.jobs.length !== result.total_count) return rerun("incomplete PR CI job list");
+
+	// On pull_request, github.sha is the tested merge commit; run.head_sha is the branch tip.
+	const scope = jobs.find((job) => job.name === "scope");
+	const checkouts = scope.steps?.filter((step) => /^Checkout [0-9a-f]{40}$/.test(step.name));
+	if (checkouts?.length !== 1) return rerun("missing or ambiguous PR checkout step");
+	if (checkouts[0].conclusion !== "success") return rerun("PR checkout did not pass");
+	const sha = checkouts[0].name.slice("Checkout ".length);
+	const merge = get(`git/commits/${sha}`, "tested merge commit");
+	if (merge.sha !== sha || merge.parents.length !== 2) return rerun("PR checkout does not identify a two-parent merge");
+	if (merge.tree.sha !== tree) return rerun("pushed tree differs from the tested merge tree");
+	if (merge.parents[0].sha !== base) return rerun("tested merge base differs from the previous main commit");
+	if (merge.parents[1].sha !== pr.head.sha) return rerun("tested merge does not include the PR head as its second parent");
 	return { kind: "reuse", id: run.id };
 }
 

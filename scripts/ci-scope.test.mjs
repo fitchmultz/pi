@@ -216,31 +216,42 @@ test("PEA-245: only reuse a green same-repo PR matrix for the exact push base, t
 	const local = { full_name: repo };
 	const push = { repo, head, base: f.base, tree: f.git("rev-parse", "HEAD^{tree}"), labels };
 	const pr = {
-		number: 712, merged_at: "2026-12-11T21:28:27Z", merge_commit_sha: head,
+		merged_at: "2026-12-11T21:28:27Z", merge_commit_sha: head,
 		base: { ref: "main", repo: local }, head: { sha: "tip", repo: local },
 	};
 	const run = {
-		id: 42, run_attempt: 1, event: "pull_request", conclusion: "success",
+		id: 42, run_attempt: 2, event: "pull_request", conclusion: "success",
 		path: ".github/workflows/ci.yml", head_sha: "tip", head_repository: local,
-		referenced_workflows: [{ ref: "refs/pull/712/merge", sha: "merge", path: `${repo}/.github/workflows/ci-mcp.yml@merge` }],
 	};
-	const merge = { sha: "merge", parents: [{ sha: f.base }, { sha: "tip" }], tree: { sha: push.tree } };
+	const merge = { sha: "a".repeat(40), parents: [{ sha: f.base }, { sha: "tip" }], tree: { sha: push.tree } };
+	const workflow = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/ci.yml"), "utf8"));
+	const step = workflow.jobs.scope.steps.find(({ uses }) => uses?.startsWith("actions/checkout@"));
+	const checkout = { name: step.name.replace("${{ github.sha }}", merge.sha), conclusion: "success" };
+	const post = { name: `Post ${checkout.name}`, conclusion: "success" };
+	const scope = { name: "scope", conclusion: "success", steps: [checkout, post] };
 	const jobs = ["ci-gate", "test (coding-agent / Node 24)", "test (coding-agent / Node 26)", "test (coding-agent / Node 26, macos)"]
 		.map((name) => ({ name, conclusion: "success" }));
-	const verify = ({ pulls = [pr], runs = [run], commit = merge, lanes = jobs } = {}) => {
+	const verify = ({ pulls = [pr], runs = [run], commit = merge, lanes = jobs, scopes = [scope] } = {}) => {
+		const attempt = [...scopes, ...lanes];
 		const responses = {
 			[`commits/${head}/pulls`]: pulls,
 			"actions/workflows/ci.yml/runs?event=pull_request&status=success&head_sha=tip": { total_count: runs.length, workflow_runs: runs },
-			"git/commits/merge": commit,
-			"actions/runs/42/attempts/1/jobs?per_page=100": { total_count: lanes.length, jobs: lanes },
+			[`git/commits/${merge.sha}`]: commit,
+			"actions/runs/42/attempts/2/jobs?per_page=100": { total_count: attempt.length, jobs: attempt },
 		};
 		return verifiedRun(push, (path) => responses[path]);
 	};
 	assert.deepEqual(verify(), { kind: "reuse", id: 42 });
 	assert.deepEqual(verify({ lanes: [...jobs, { name: "other", conclusion: "success" }] }), { kind: "reuse", id: 42 });
-	assert.deepEqual(verify({ runs: [{ ...run, referenced_workflows: [] }] }), {
-		kind: "rerun", reason: "CI has no matching PR merge reference for ci-mcp.yml",
-	});
+	for (const steps of [
+		undefined, [], [post], [checkout, checkout], [checkout, { ...checkout, name: `Checkout ${head}` }],
+		[{ ...checkout, name: "Checkout" }], [{ ...checkout, name: `Checkout ${merge.sha}0` }],
+		[{ ...checkout, name: `Checkout ${"g".repeat(40)}` }],
+	]) assert.equal(verify({ scopes: [{ ...scope, steps }] }).kind, "rerun");
+	for (const conclusion of ["skipped", "failure"]) {
+		assert.equal(verify({ scopes: [{ ...scope, conclusion }] }).kind, "rerun");
+		assert.equal(verify({ scopes: [{ ...scope, steps: [{ ...checkout, conclusion }, post] }] }).kind, "rerun");
+	}
 	assert.deepEqual(verify({ lanes: jobs.slice(0, 2) }), {
 		kind: "rerun", reason: "missing PR job: test (coding-agent / Node 26)",
 	});
@@ -251,9 +262,11 @@ test("PEA-245: only reuse a green same-repo PR matrix for the exact push base, t
 		{ pulls: [] }, { pulls: [pr, pr] }, { pulls: [{ ...pr, merge_commit_sha: "elsewhere" }] },
 		{ pulls: [{ ...pr, head: { sha: "tip", repo: { full_name: "fork/pi" } } }] },
 		{ runs: [run, run] }, { runs: [{ ...run, conclusion: "failure" }] },
+		{ runs: [{ ...run, id: undefined }] }, { runs: [{ ...run, run_attempt: undefined }] },
 		{ runs: [{ ...run, head_repository: { full_name: "fork/pi" } }] },
 		{ runs: [{ ...run, event: "workflow_dispatch" }] },
-		{ runs: [{ ...run, referenced_workflows: [{ ...run.referenced_workflows[0], ref: "refs/pull/713/merge" }] }] },
+		{ scopes: [] }, { scopes: [scope, scope] },
+		{ commit: { ...merge, sha: head } },
 		{ commit: { ...merge, tree: { sha: "different" } } },
 		{ commit: { ...merge, parents: [{ sha: "stale" }, { sha: "tip" }] } },
 		{ commit: { ...merge, parents: [{ sha: f.base }, { sha: "other" }] } },

@@ -81,7 +81,7 @@ npm run check
 
 Open a PR to `fitchmultz/pi`, pass CI (`scripts/ci-scope.mjs` selects affected suites on Linux and macOS; manual runs cover every suite), merge, fast-forward canonical `main`, roll out per [Install and activate](#install-and-activate), and remove the clean worktree.
 
-On `main`, CI always builds, checks and tests package installs. It reuses matrix jobs only when GitHub identifies a successful same-repository PR run with the same base, merge tree and all required lanes. The [local reusable workflow](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_iduses) records the tested merge commit in `referenced_workflows`; the run's `head_sha` is only the PR branch tip. Missing evidence runs the selected suites again.
+On `main`, CI always builds, checks and tests package installs. It reuses matrix jobs only when a successful same-repository PR run covered the same base, merge tree and all required lanes. The `scope` job records the [tested PR merge commit](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) in its `Checkout <sha>` step name; the run's `head_sha` is only the PR branch tip. Missing or ambiguous evidence runs the selected suites again.
 
 ## Install and activate
 
