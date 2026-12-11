@@ -185,7 +185,7 @@ jobs:
         # GitHub's macos-latest ARM64 runners default Node 26 V8 old space to ~2 GiB, causing
         # export-compact.test.ts (MAX_V8_STRING_LENGTH ~512 MiB) to OOM under Vitest's fork pool.
         run: |
-          if [ "${{ runner.os }}" = "macOS" ]; then
+          if [ "${{ runner.os }}" = "macOS" ] && [ "${{ matrix.name }}" = "coding-agent" ]; then
             ./test.sh -- env NODE_OPTIONS="--max-old-space-size=4096" scripts/test-suite.sh "${{ matrix.name }}"
           else
             ./test.sh -- scripts/test-suite.sh "${{ matrix.name }}"
