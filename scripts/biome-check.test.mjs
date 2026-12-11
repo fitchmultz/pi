@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -96,29 +96,110 @@ export function withCompat() {
 	},
 ];
 
+async function project(t, engine) {
+	const cwd = await mkdtemp(join(tmpdir(), "pi-biome-check-"));
+	t.after(() => rm(cwd, { recursive: true, force: true }));
+	await writeFile(join(cwd, "biome.json"), configuration);
+	await cp(join(root, "scripts/biome"), join(cwd, "scripts/biome"), { recursive: true });
+	const env = { ...process.env };
+	if (engine === "wasm") {
+		const preload = join(cwd, "android.mjs");
+		await writeFile(preload, 'Object.defineProperty(process, "platform", { value: "android" });\n');
+		env.NODE_OPTIONS = `--import=${pathToFileURL(preload).href}`;
+	}
+	const options = { cwd, encoding: "utf8", env };
+	execFileSync("git", ["init", "--quiet"], options);
+	return options;
+}
+
 for (const engine of ["native", "wasm"]) {
 	test(`Biome ${engine} check`, { skip: engine === "native" && !hasNativeBinary }, async (t) => {
+		await t.test("pre-commit fixes only fully staged regular files (PEA-245)", async (t) => {
+			const options = await project(t, engine);
+			const { cwd } = options;
+			const git = (...args) => execFileSync("git", ["--literal-pathspecs", ...args], options);
+			const hook = (env = options.env) => spawnSync("sh", [join(root, ".husky/pre-commit")], { ...options, env });
+			const write = (file, content) => writeFile(join(cwd, file), content);
+			const read = (file) => readFile(join(cwd, file), "utf8");
+			for (const file of ["biome-check.mjs", "check-lockfile-commit.mjs"]) {
+				await symlink(join(root, "scripts", file), join(cwd, "scripts", file));
+			}
+			await mkdir(join(cwd, "apps/p2"), { recursive: true });
+			await write("package.json", JSON.stringify({ scripts: { check: "echo ROOT_CHECK" } }));
+			await write("apps/p2/package.json", JSON.stringify({ scripts: { check: "exit 1" } }));
+			const src = "packages/ai/src";
+			await mkdir(join(cwd, src), { recursive: true });
+			const dirty = `${src}/dirty.ts`;
+			const renamed = `${src}/renamed "π"\nfile.ts`;
+			const removed = `${src}/removed.ts`;
+			const raw = "export   const n=1\n";
+			const formatted = "export const n = 1;\n";
+			await write(`${src}/old.ts`, raw);
+			await write(removed, formatted);
+			await write(dirty, formatted);
+			git("add", `${src}/old.ts`, removed, dirty);
+			git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "base");
+			git("mv", `${src}/old.ts`, renamed);
+			git("rm", removed);
+			await write(removed, raw);
+			await write(dirty, raw);
+			await symlink("dirty.ts", join(cwd, src, "link.ts"));
+			const textLink = `${src}/text-link.ts`;
+			await symlink("dirty.ts", join(cwd, textLink));
+			git("add", `${src}/link.ts`, textLink);
+			await rm(join(cwd, textLink));
+			git("-c", "core.symlinks=false", "checkout", "--", textLink);
+			git("config", "core.symlinks", "false");
+			await write(renamed, "unstaged\n");
+			const partial = hook();
+			assert.notEqual(partial.status, 0);
+			assert.match(partial.stderr + partial.stdout, /partially staged/);
+			assert.equal(await read(renamed), "unstaged\n");
+			assert.equal(git("show", `:${renamed}`), raw);
+
+			await write(renamed, raw);
+			if (engine === "native") {
+				const killed = join(cwd, "killed");
+				await writeFile(killed, "#!/bin/sh\nkill -TERM $$\n", { mode: 0o755 });
+				const interrupted = hook({ ...options.env, BIOME_BINARY: killed });
+				assert.notEqual(interrupted.status, 0, interrupted.stdout + interrupted.stderr);
+				assert.doesNotMatch(interrupted.stdout, /ROOT_CHECK/);
+			}
+			const failed = hook();
+			assert.notEqual(failed.status, 0);
+			assert.equal(await read(renamed), formatted);
+			assert.equal(git("show", `:${renamed}`), raw, "failed checks must not restage fixes");
+			await write(renamed, raw);
+			await write("apps/p2/package.json", JSON.stringify({ scripts: { check: "echo P2_CHECK" } }));
+			const result = hook();
+			assert.equal(result.status, 0, result.stdout + result.stderr);
+			assert.match(result.stdout, /ROOT_CHECK/);
+			assert.match(result.stdout, /P2_CHECK/);
+			assert.equal(await read(renamed), formatted);
+			assert.equal(git("show", `:${renamed}`), formatted);
+			assert.equal(await read(dirty), raw);
+			assert.equal(await read(removed), raw);
+			assert.equal(await read(textLink), "dirty.ts");
+			assert.equal(git("show", `:${textLink}`), "dirty.ts");
+			assert.equal(git("ls-files", removed), "");
+
+			// An empty formatter input must not fall back to checking "." with --write.
+			git("restore", "--staged", "--", renamed, `${src}/old.ts`, `${src}/link.ts`, textLink);
+			const deletion = hook();
+			assert.equal(deletion.status, 0, deletion.stdout + deletion.stderr);
+			assert.match(deletion.stdout, /P2_CHECK/);
+			assert.equal(await read(dirty), raw);
+		});
+
 		for (const fixture of cases) {
 			await t.test(fixture.name, async (t) => {
-				const directory = await mkdtemp(join(tmpdir(), "pi-biome-check-"));
-				t.after(() => rm(directory, { recursive: true, force: true }));
-				await writeFile(join(directory, "biome.json"), configuration);
-				await cp(join(root, "scripts/biome"), join(directory, "scripts/biome"), { recursive: true });
+				const options = await project(t, engine);
 				for (const file of [fixture, ...(fixture.manifest ? [fixture.manifest] : [])]) {
-					const path = join(directory, file.path);
+					const path = join(options.cwd, file.path);
 					await mkdir(dirname(path), { recursive: true });
 					await writeFile(path, file.content);
 				}
-				const git = spawnSync("git", ["init", "--quiet"], { cwd: directory, encoding: "utf8" });
-				assert.equal(git.status, 0, git.stderr);
-
-				const args = [];
-				if (engine === "wasm") {
-					const preload = join(directory, "android.mjs");
-					await writeFile(preload, 'Object.defineProperty(process, "platform", { value: "android" });\n');
-					args.push("--import", pathToFileURL(preload).href);
-				}
-				const result = spawnSync(process.execPath, [...args, script], { cwd: directory, encoding: "utf8" });
+				const result = spawnSync(process.execPath, [script], options);
 				const output = result.stdout + result.stderr;
 				assert.equal(result.status, fixture.errors ? 1 : 0, output);
 				if (fixture.message) assert.equal([...output.matchAll(fixture.message)].length, fixture.errors, output);
