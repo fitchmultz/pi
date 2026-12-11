@@ -338,6 +338,7 @@ describe("JSONL share export", () => {
 			symlinkSync(safe, alias);
 			await expect(
 				exportSessionToDataFile(session, alias, {
+					sourcePath: join(dir, "old-import.json"),
 					createTrailingEntries: () => {
 						rmSync(alias);
 						symlinkSync(journal, alias);

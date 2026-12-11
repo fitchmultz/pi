@@ -509,7 +509,7 @@ export async function exportSessionToDataFile(
 	const filePath = resolvePath(outputPath, options?.cwd ?? sessionManager.getCwd());
 	const target = parseExportTarget(filePath);
 	const formatLabel = target.format === "json" ? "JSON" : "JSONL";
-	const sourcePath = options?.sourcePath ?? sessionManager.getSessionFile();
+	const sourcePath = sessionManager.getSessionFile() ?? options?.sourcePath;
 	assertNotSameFile(sourcePath, filePath, formatLabel);
 
 	const { header, entries, trailing } = buildBranchExportData(sessionManager, options?.createTrailingEntries);
