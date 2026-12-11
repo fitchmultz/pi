@@ -1,22 +1,60 @@
 // Runs `biome check --error-on-warnings` for the biome.json in the current directory.
 // Native Biome has no Android (Termux) binary. There, fall back to Biome's
 // Node WASM bindings, which check one file at a time.
-// Usage: node scripts/biome-check.mjs [--write]
+// Usage: node scripts/biome-check.mjs [--write | --write-staged [patch-file]]
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, matchesGlob, resolve } from "node:path";
 
-const write = process.argv.includes("--write");
+// Biome's --staged parses quoted Git paths incorrectly and follows staged symlinks.
+// Check both modes: core.symlinks=false checks links out as regular files.
+function stagedFiles() {
+	const changed = (...args) =>
+		execFileSync("git", ["diff", "--no-renames", "-z", ...args], { encoding: "utf8" }).split("\0");
+	const staged = changed("--cached", "--raw", "--diff-filter=AMT");
+	const unstaged = new Set(changed("--name-only"));
+	const files = [];
+	for (let i = 0; i < staged.length - 1; i += 2) {
+		const mode = staged[i].split(" ")[1];
+		const path = staged[i + 1];
+		if (unstaged.has(path)) {
+			console.error("Refusing to format partially staged file:", path);
+			process.exit(1);
+		}
+		if ((mode === "100644" || mode === "100755") && lstatSync(path).isFile()) files.push(path);
+	}
+	return files;
+}
+
+const [mode, patch] = process.argv.slice(2);
+const staged = mode === "--write-staged" ? stagedFiles() : undefined;
+if (staged?.length === 0) process.exit(0);
+const write = staged !== undefined || mode === "--write";
+
+// Capture the fixes before the hook runs the checks, not the working tree at the end.
+function saveFixes() {
+	if (!staged || !patch) return;
+	execFileSync("git", [
+		"--literal-pathspecs", "diff", "--binary", "--unified=3", "--no-color", "--no-renames",
+		"--default-prefix", "--no-ext-diff", "--no-textconv",
+		`--output=${patch}`, "--", ...staged,
+	]);
+}
 
 // Same platform table as @biomejs/biome/bin/biome.
 const hasNativeBinary = ["win32", "darwin", "linux"].includes(process.platform) && ["x64", "arm64"].includes(process.arch);
 
 if (hasNativeBinary) {
 	const biomeBin = createRequire(import.meta.url).resolve("@biomejs/biome/bin/biome");
-	const args = ["check", "--error-on-warnings", ...(write ? ["--write"] : []), "."];
-	const result = spawnSync(process.execPath, [biomeBin, ...args], { stdio: "inherit" });
+	const paths = staged ? ["--no-errors-on-unmatched", ...staged.map((path) => `./${path}`)] : ["."];
+	const args = ["check", "--error-on-warnings", ...(write ? ["--write"] : []), ...paths];
+	const result = spawnSync(process.execPath, [biomeBin, ...args], { stdio: ["inherit", "pipe", "inherit"] });
 	if (result.error) throw result.error;
+	// The pinned launcher reports success on signals (biomejs/biome#12251). Even zero files produce a summary.
+	if (result.status === 0 && !result.stdout.length) throw new Error("Biome exited without reporting a result");
+	writeFileSync(1, result.stdout);
+	if (result.status === 0) saveFixes();
 	process.exit(result.status ?? 1);
 }
 
@@ -29,10 +67,8 @@ const configuration = JSON.parse(readFileSync("biome.json", "utf8"));
 const patterns = configuration.files?.includes ?? ["**"];
 const projectFiles = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
 	encoding: "utf8",
-})
-	.split("\0")
-	.filter(Boolean);
-const files = projectFiles.filter((path) => {
+}).split("\0").filter(Boolean);
+const files = (staged ?? projectFiles).filter((path) => {
 	let included = false;
 	for (const pattern of patterns) {
 		if (pattern.startsWith("!")) {
@@ -147,3 +183,4 @@ try {
 }
 console.log(`Biome WASM: checked ${checked} files; ${failures} diagnostics.`);
 if (failures > 0) process.exitCode = 1;
+else saveFixes();
