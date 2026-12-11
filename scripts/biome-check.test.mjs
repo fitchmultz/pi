@@ -132,8 +132,8 @@ for (const engine of ["native", "wasm"]) {
 			const dirty = `${src}/dirty.ts`;
 			const renamed = `${src}/renamed "π"\nfile.ts`;
 			const removed = `${src}/removed.ts`;
-			const raw = "export   const n=1\n";
-			const formatted = "export const n = 1;\n";
+			const raw = "export function value() {\n  return 1\n}\n";
+			const formatted = "export function value() {\n\treturn 1;\n}\n";
 			await write(`${src}/old.ts`, raw);
 			await write(removed, formatted);
 			await write(dirty, formatted);
@@ -170,6 +170,11 @@ for (const engine of ["native", "wasm"]) {
 			assert.equal(await read(renamed), formatted);
 			assert.equal(git("show", `:${renamed}`), raw, "failed checks must not restage fixes");
 			await write(renamed, raw);
+			// User diff preferences must not hide a patch or rewrite the formatter's tabs.
+			git("config", "diff.context", "0");
+			git("config", "color.diff", "always");
+			git("config", "core.whitespace", "tab-in-indent");
+			git("config", "apply.whitespace", "fix");
 			await write("apps/p2/package.json", JSON.stringify({ scripts: { check: 'echo P2_CHECK && echo later >> "$EDIT_FILE"' } }));
 			const result = hook({ ...options.env, EDIT_FILE: join(cwd, renamed) });
 			assert.equal(result.status, 0, result.stdout + result.stderr);

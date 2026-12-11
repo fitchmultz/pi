@@ -36,7 +36,8 @@ const write = staged !== undefined || mode === "--write";
 function saveFixes() {
 	if (!staged || !patch) return;
 	execFileSync("git", [
-		"--literal-pathspecs", "diff", "--binary", "--default-prefix", "--no-ext-diff", "--no-textconv",
+		"--literal-pathspecs", "diff", "--binary", "--unified=3", "--no-color", "--no-renames",
+		"--default-prefix", "--no-ext-diff", "--no-textconv",
 		`--output=${patch}`, "--", ...staged,
 	]);
 }
