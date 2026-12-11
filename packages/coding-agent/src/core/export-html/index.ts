@@ -255,17 +255,16 @@ function* generateSessionImageScriptChunks(assets: readonly ExportImageAsset[]):
 	}
 }
 
+const IMAGES_PLACEHOLDER_SENTINEL = Symbol("export-images");
+
 /**
- * Precompute the invariant HTML template and session-data script chunks once so `--max-size`
- * image-resize probes do not re-read templates or re-compress `sessionData` on every iteration.
+ * Stream HTML document chunks lazily one session-data batch at a time so uncapped exports
+ * never retain all base64-encoded batches in memory simultaneously.
  */
-function prepareHtmlExportTemplate(
+function* generateHtmlDocumentParts(
 	sessionData: SessionData,
 	themeName?: string,
-): {
-	beforeImages: string[];
-	afterImages: string;
-} {
+): Generator<string | typeof IMAGES_PLACEHOLDER_SENTINEL> {
 	const templateDir = getExportTemplateDir();
 	const template = readFileSync(join(templateDir, "template.html"), "utf-8");
 	const templateCss = readFileSync(join(templateDir, "template.css"), "utf-8");
@@ -355,31 +354,60 @@ function prepareHtmlExportTemplate(
 		throw new Error("Export template is missing {{SESSION_DATA}} or {{SESSION_IMAGES}} script markers");
 	}
 
-	const beforeImages: string[] = [shell.slice(0, dataPos)];
-	for (const piece of yieldBase64Chunks(primaryData.payload)) beforeImages.push(piece);
-	beforeImages.push("</script>");
+	yield shell.slice(0, dataPos);
+	yield* yieldBase64Chunks(primaryData.payload);
+	yield "</script>";
 
 	let chunkIndex = 1;
 	while (entryIdx < sessionData.entries.length || rtIdx < renderedEntries.length) {
 		const nextBatch = takeBatch(64);
 		const encoded = encodeSessionBatch(buildOverflowSessionJsonBuffer(nextBatch.entries, nextBatch.renderedTools));
-		beforeImages.push(`\n  <script data-session-data-chunk="${chunkIndex}" type="application/json"${encoded.attrs}>`);
-		for (const piece of yieldBase64Chunks(encoded.payload)) beforeImages.push(piece);
-		beforeImages.push("</script>");
+		yield `\n  <script data-session-data-chunk="${chunkIndex}" type="application/json"${encoded.attrs}>`;
+		yield* yieldBase64Chunks(encoded.payload);
+		yield "</script>";
 		chunkIndex++;
 	}
 
-	beforeImages.push(shell.slice(dataPos + dataMarker.length, imagesPos));
-	return { beforeImages, afterImages: shell.slice(imagesPos + imagesMarker.length) };
+	yield shell.slice(dataPos + dataMarker.length, imagesPos);
+	yield IMAGES_PLACEHOLDER_SENTINEL;
+	yield shell.slice(imagesPos + imagesMarker.length);
 }
 
 function* generateHtmlDocumentChunks(
-	layout: { beforeImages: readonly string[]; afterImages: string },
+	sessionData: SessionData,
 	assets: readonly ExportImageAsset[],
+	themeName?: string,
 ): Generator<string> {
-	yield* layout.beforeImages;
-	yield* generateSessionImageScriptChunks(assets);
-	yield layout.afterImages;
+	for (const part of generateHtmlDocumentParts(sessionData, themeName)) {
+		if (part === IMAGES_PLACEHOLDER_SENTINEL) {
+			yield* generateSessionImageScriptChunks(assets);
+		} else {
+			yield part;
+		}
+	}
+}
+
+/**
+ * Capture the invariant prefix/suffix of an HTML export once for `--max-size` resize probes,
+ * keeping uncapped exports completely lazy/streaming without pinning all encoded batches.
+ */
+function captureHtmlLayoutForResizeProbes(
+	sessionData: SessionData,
+	themeName?: string,
+): { beforeImages: string[]; afterImages: string } {
+	const beforeImages: string[] = [];
+	const afterImages: string[] = [];
+	let seenImages = false;
+	for (const part of generateHtmlDocumentParts(sessionData, themeName)) {
+		if (part === IMAGES_PLACEHOLDER_SENTINEL) {
+			seenImages = true;
+		} else if (seenImages) {
+			afterImages.push(part);
+		} else {
+			beforeImages.push(part);
+		}
+	}
+	return { beforeImages, afterImages: afterImages.join("") };
 }
 
 async function writeHtmlExportFile(
@@ -389,17 +417,27 @@ async function writeHtmlExportFile(
 ): Promise<void> {
 	const target = parseExportTarget(outputPath);
 	const optimized = await optimizeEntriesImagesLossless(sessionData.entries);
-	const layout = prepareHtmlExportTemplate({ ...sessionData, entries: optimized.toRefEntries() }, options.themeName);
-	const createChunks = (): Generator<string> => generateHtmlDocumentChunks(layout, optimized.assets);
+	const refSessionData: SessionData = { ...sessionData, entries: optimized.toRefEntries() };
 
+	let chunks: Iterable<string>;
 	if (options.maxSizeBytes !== undefined) {
+		const layout = captureHtmlLayoutForResizeProbes(refSessionData, options.themeName);
+		const createCachedChunks = function* (): Generator<string> {
+			yield* layout.beforeImages;
+			yield* generateSessionImageScriptChunks(optimized.assets);
+			yield layout.afterImages;
+		};
 		await fitExportAssetsToMaxSize(optimized.assets, options.maxSizeBytes, () =>
-			countExportStreamBytes(createChunks(), target.compression),
+			countExportStreamBytes(createCachedChunks(), target.compression),
 		);
+		chunks = createCachedChunks();
+	} else {
+		chunks = generateHtmlDocumentChunks(refSessionData, optimized.assets, options.themeName);
 	}
+
 	const dir = dirname(outputPath);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-	await writeExportStream(outputPath, createChunks(), target.compression);
+	await writeExportStream(outputPath, chunks, target.compression);
 }
 
 /** Tools rendered directly by the HTML template (not pre-rendered via TUI→ANSI→HTML pipeline) */
