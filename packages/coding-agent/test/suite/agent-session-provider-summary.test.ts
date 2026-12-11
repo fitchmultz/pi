@@ -697,6 +697,7 @@ describe("AgentSession provider summary block", () => {
 				...(reader === "a changed conversation" ? [] : ["toolResult: value of b"]),
 				expect.stringContaining("summary before turn 2"),
 				"assistant: done",
+				...(reader === "another model" ? ["system"] : []),
 				"user: next",
 			]);
 			expect(received[0]).not.toHaveProperty("providerSummary");

@@ -1496,8 +1496,13 @@ export class InteractiveMode {
 
 		// Flush the completed startup state immediately; extra syntax grammars load on demand.
 		this.ui.renderNow();
-		// The Pi to Radius morph plays once. It needs fullscreen mode, so other modes (and managed restarts) leave it for a later start.
-		if (!this.options.restartStartup && !this.settingsManager.getRadiusIntroShown() && this.playRadius()) {
+		// The Pi to Radius morph plays once on normal fullscreen starts; quietStartup and managed restarts leave it for a later start.
+		if (
+			!this.options.restartStartup &&
+			this.shouldShowStartupHeader() &&
+			!this.settingsManager.getRadiusIntroShown() &&
+			this.playRadius()
+		) {
 			this.settingsManager.setRadiusIntroShown();
 		}
 	}

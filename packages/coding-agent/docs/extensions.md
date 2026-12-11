@@ -671,7 +671,7 @@ pi.on("before_agent_start", async (event, ctx) => {
   //   .appendSystemPrompt - text from --append-system-prompt flags
   //   .cwd - working directory
   //   .host - static host environment metadata (platform, release, arch, shell basename, Node version)
-  //   .modelId - active model ID used for model-family prompt guidance
+  //   .model - active model identity ({ id, name, provider }) rendered into <model> (and GPT-6.2 <model_guidance>)
   //   .contextFiles - AGENTS.md files and other loaded context files
   //   .skills - loaded skills
 

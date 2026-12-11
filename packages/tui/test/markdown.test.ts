@@ -309,6 +309,16 @@ describe("Markdown component", () => {
 			]);
 			assert.strictEqual(selected, "Repeated **block**.\n\nMiddle.\n\nRepeated **block**.");
 		});
+
+		it("matches a fresh render when marked leaves an orphaned inline queue entry from a discarded list item", () => {
+			setCapabilities({ images: null, trueColor: false, hyperlinks: false });
+			const prefix = "www.example.com\n\n> - <a href=x>open\nlazy";
+			const full = `${prefix}\n\nwww.example.com\n\nEnd`;
+			const markdown = new Markdown(prefix, 1, 0, defaultMarkdownTheme);
+			markdown.render(60);
+			markdown.setText(full);
+			assert.deepStrictEqual(markdown.render(60), new Markdown(full, 1, 0, defaultMarkdownTheme).render(60));
+		});
 	});
 
 	describe("Images", () => {

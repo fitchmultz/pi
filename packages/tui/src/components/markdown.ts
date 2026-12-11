@@ -656,38 +656,71 @@ function lexReusingInline(source: string, previous: ReadonlyMap<string, Token> |
 	const tokens = lexer.tokens;
 	// lex() normalizes line endings before its block pass; blockTokens() does not.
 	lexer.blockTokens(source.replace(/\r\n?/g, "\n"), tokens);
-	const reusable = Object.keys(tokens.links).length === 0 ? new Map<string, Token>() : undefined;
 	const queue = lexer.inlineQueue;
+	// Map every token array inside each top-level block to its block index so orphaned queue entries
+	// left behind by marked backtracking (e.g. a discarded list item inside a blockquote) are still
+	// lexed in exact FIFO order and never stall or misattribute inline link/raw-block state.
+	const blockOfArray = new Map<Token[], number>();
+	for (let i = 0; i < tokens.length; i++) {
+		collectTokenArrays(tokens[i], blockOfArray, i);
+	}
+	const blockEnd = new Int32Array(tokens.length).fill(-1);
+	let lastOwner = -1;
+	let monotonic = true;
+	for (let q = 0; q < queue.length; q++) {
+		const owner = blockOfArray.get(queue[q].tokens);
+		if (owner === undefined) continue;
+		if (owner < lastOwner) {
+			monotonic = false;
+			break;
+		}
+		lastOwner = owner;
+		blockEnd[owner] = q + 1;
+	}
+	if (!monotonic) {
+		for (const entry of queue) lexer.inlineTokens(entry.src, entry.tokens);
+		return { tokens, reusable: undefined };
+	}
+
+	const reusable = Object.keys(tokens.links).length === 0 ? new Map<string, Token>() : undefined;
 	const inlineStateClear = () => !lexer.state.inLink && !lexer.state.inRawBlock;
 	let next = 0;
 	for (let i = 0; i < tokens.length; i++) {
-		// A block's queue entries are contiguous and fill token arrays inside the block.
-		const arrays = new Set<Token[]>();
-		collectTokenArrays(tokens[i], arrays);
-		let end = next;
-		while (end < queue.length && arrays.has(queue[end].tokens)) end++;
+		// Flush any orphaned queue entries emitted before block `i` so lexer.state matches Lexer.lex().
+		while (next < queue.length && !blockOfArray.has(queue[next].tokens)) {
+			lexer.inlineTokens(queue[next].src, queue[next].tokens);
+			next++;
+		}
+		const end = blockEnd[i] > next ? blockEnd[i] : next;
+		let pureSpan = true;
+		for (let q = next; q < end; q++) {
+			if (blockOfArray.get(queue[q].tokens) !== i) {
+				pureSpan = false;
+				break;
+			}
+		}
 		const isLast = i === tokens.length - 1;
 		const clearBefore = inlineStateClear();
-		const cached = reusable && clearBefore && !isLast ? previous?.get(tokens[i].raw) : undefined;
+		const cached = reusable && pureSpan && clearBefore && !isLast ? previous?.get(tokens[i].raw) : undefined;
 		if (cached) {
 			tokens[i] = cached;
 		} else {
 			for (let q = next; q < end; q++) lexer.inlineTokens(queue[q].src, queue[q].tokens);
 		}
 		next = end;
-		if (reusable && clearBefore && !isLast && inlineStateClear()) reusable.set(tokens[i].raw, tokens[i]);
+		if (reusable && pureSpan && clearBefore && !isLast && inlineStateClear()) reusable.set(tokens[i].raw, tokens[i]);
 	}
-	// Entries in a token shape collectTokenArrays does not know: lex them as lex() would.
+	// Trailing unowned entries: lex them in exact FIFO order as lex() would.
 	for (; next < queue.length; next++) lexer.inlineTokens(queue[next].src, queue[next].tokens);
 	return { tokens, reusable };
 }
 
-/** Add every token array inside block `token` (its children, list items', table cells') to `into`. */
-function collectTokenArrays(token: Token, into: Set<Token[]>): void {
+/** Record every token array inside top-level block `blockIndex` in `into`. */
+function collectTokenArrays(token: Token, into: Map<Token[], number>, blockIndex: number): void {
 	const add = (tokens: Token[] | undefined) => {
 		if (!tokens) return;
-		into.add(tokens);
-		for (const child of tokens) collectTokenArrays(child, into);
+		into.set(tokens, blockIndex);
+		for (const child of tokens) collectTokenArrays(child, into, blockIndex);
 	};
 	switch (token.type) {
 		case "list":
