@@ -617,7 +617,7 @@ export class AgentSession {
 	private _lastActivityOutcome: AgentActivityOutcome = "completed";
 	private _isEmittingAgentSettled = false;
 	private readonly _deferredSettledActions: Array<() => Promise<void>> = [];
-	private _settledActionCount = 0;
+	private readonly _settledBatches = new Set<{ remaining: number }>();
 
 	private _resourceLoader: ResourceLoader;
 	private _customTools: ToolDefinition[];
@@ -2069,9 +2069,12 @@ export class AgentSession {
 
 		const deferred = this._deferredSettledActions.splice(0);
 		if (deferred.length > 0) {
-			this._settledActionCount += deferred.length;
+			const batch = { remaining: deferred.length };
+			this._settledBatches.add(batch);
 			try {
 				for (const action of deferred) {
+					// The action can itself settle a run. Only unstarted siblings are still pending.
+					batch.remaining--;
 					try {
 						await action();
 					} catch (err) {
@@ -2084,7 +2087,7 @@ export class AgentSession {
 					}
 				}
 			} finally {
-				this._settledActionCount -= deferred.length;
+				this._settledBatches.delete(batch);
 				this._resolveIdleWaitIfIdle();
 			}
 			return;
@@ -2518,7 +2521,7 @@ export class AgentSession {
 
 	/** Settled handlers and their deferred prompts may still be awaiting work while isIdle is true. */
 	get isSettling(): boolean {
-		return this._isEmittingAgentSettled || this._deferredSettledActions.length > 0 || this._settledActionCount > 0;
+		return this._isEmittingAgentSettled || this._deferredSettledActions.length > 0 || this._settledBatches.size > 0;
 	}
 
 	/** Base prompt options paired with the session's active model identity. */
@@ -5254,8 +5257,13 @@ export class AgentSession {
 					}
 					void this.abort();
 				},
-				hasPendingMessages: () =>
-					this.pendingMessageCount > 0 || this._deferredSettledActions.length > 0 || this._settledActionCount > 0,
+				hasPendingMessages: () => {
+					if (this.pendingMessageCount > 0 || this._deferredSettledActions.length > 0) return true;
+					for (const batch of this._settledBatches) {
+						if (batch.remaining > 0) return true;
+					}
+					return false;
+				},
 				shutdown: () => {
 					this._extensionShutdownHandler?.();
 				},
