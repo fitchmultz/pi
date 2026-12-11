@@ -6,6 +6,10 @@ import { accessibleDirectory, escapeControl, operationPath, tildify } from "./na
 
 const ENTRY_TYPE = "change-working-dir";
 
+export const RESOLVE_CWD = "pi-change-working-dir:resolve-execution-cwd";
+export const SET_CWD = "pi-change-working-dir:set-execution-cwd";
+export const EXECUTION_CWD_CHANGED = "pi-change-working-dir:execution-cwd-changed";
+
 /** The directory-selection state machine: current directory, journal persistence, and restore. */
 export interface Selection {
 	current: (ctx: ExtensionContext) => string;
@@ -137,7 +141,12 @@ export function createSelection(pi: ExtensionAPI): Selection {
 		return current(ctx);
 	});
 
+	const emitChanged = (ctx: ExtensionContext): void => {
+		pi.events.emit(EXECUTION_CWD_CHANGED, { sessionManager: ctx.sessionManager, cwd: current(ctx) });
+	};
+
 	const restore = (ctx: ExtensionContext): void => {
+		const previous = current(ctx);
 		const saved = restoreFromEntry(ctx.sessionManager, ctx.cwd);
 		state = {
 			...state,
@@ -149,6 +158,9 @@ export function createSelection(pi: ExtensionAPI): Selection {
 		}
 		updateStatus(ctx);
 		record(ctx, current(ctx), { kind: "restore", notice: saved.notice });
+		if (current(ctx) !== previous) {
+			emitChanged(ctx);
+		}
 	};
 
 	const change = (path: unknown, ctx: ExtensionContext, clear = false): string => {
@@ -166,6 +178,7 @@ export function createSelection(pi: ExtensionAPI): Selection {
 			} finally {
 				updateStatus(ctx);
 				record(ctx, current(ctx), { kind: "change" });
+				emitChanged(ctx);
 			}
 		}
 		return current(ctx);

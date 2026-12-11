@@ -589,4 +589,83 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		expect(seenCustomReadPath).toBe("virtual/key");
 		expect(getMessageText(getToolResult(h, "read"))).toBe("custom:virtual/key");
 	});
+
+	it("emits pi-change-working-dir:execution-cwd-changed on /cwd, change_dir, set-execution-cwd, and branch restore without no-op duplicates", async () => {
+		const events: Array<{ sessionManager: SessionManager; cwd: string }> = [];
+		const h = await createHarness({
+			extensionFactories: [
+				createChangeWorkingDirExtension(),
+				(pi) => {
+					pi.events.on("pi-change-working-dir:execution-cwd-changed", (value) => {
+						events.push(value as { sessionManager: SessionManager; cwd: string });
+					});
+				},
+			],
+		});
+		harnesses.push(h);
+
+		const root = h.tempDir;
+		mkdirSync(join(root, "dir-a"), { recursive: true });
+		mkdirSync(join(root, "dir-b"), { recursive: true });
+		const dirA = realpathSync(join(root, "dir-a"));
+		const dirB = realpathSync(join(root, "dir-b"));
+
+		// Fresh session start with no saved directory emits nothing.
+		expect(events).toEqual([]);
+
+		// 1. /cwd <path> and /cwd - while idle (without submitting a model prompt).
+		await h.session.prompt("/cwd dir-a");
+		await h.session.prompt("/cwd dir-a"); // redundant no-op
+		await h.session.prompt("/cwd -");
+		await h.session.prompt("/cwd -"); // redundant no-op
+		expect(events).toEqual([
+			{ sessionManager: h.sessionManager, cwd: dirA },
+			{ sessionManager: h.sessionManager, cwd: root },
+		]);
+
+		// 2. change_dir tool and pi-change-working-dir:set-execution-cwd, skipping redundant no-ops.
+		events.length = 0;
+		h.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("change_dir", { path: "dir-a" }), fauxToolCall("change_dir", { path: dirA })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("In dir-a"),
+		]);
+		await h.session.prompt("Switch to dir-a");
+		const leafA = h.sessionManager.getLeafId()!;
+		expect(events).toEqual([{ sessionManager: h.sessionManager, cwd: dirA }]);
+
+		const eventBus = h.session.resourceLoader.getEventBus?.();
+		events.length = 0;
+		eventBus?.emit("pi-change-working-dir:set-execution-cwd", {
+			sessionManager: h.sessionManager,
+			path: dirA,
+		});
+		eventBus?.emit("pi-change-working-dir:set-execution-cwd", {
+			sessionManager: h.sessionManager,
+			path: dirB,
+		});
+		eventBus?.emit("pi-change-working-dir:set-execution-cwd", {
+			sessionManager: h.sessionManager,
+			path: dirB,
+		});
+		expect(events).toEqual([{ sessionManager: h.sessionManager, cwd: dirB }]);
+
+		// 3. Branch restore (session_tree) to a branch with a different saved directory emits once;
+		// restoring again to the same directory does not emit a duplicate.
+		events.length = 0;
+		h.sessionManager.branch(leafA);
+		await h.session.extensionRunner.emit({
+			type: "session_tree",
+			newLeafId: leafA,
+			oldLeafId: null,
+		});
+		await h.session.extensionRunner.emit({
+			type: "session_tree",
+			newLeafId: leafA,
+			oldLeafId: leafA,
+		});
+		expect(events).toEqual([{ sessionManager: h.sessionManager, cwd: dirA }]);
+	});
 });
