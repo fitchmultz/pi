@@ -1,5 +1,16 @@
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { PassThrough } from "node:stream";
@@ -34,7 +45,6 @@ class MockSpawnedProcess extends EventEmitter {
 interface PackageManagerInternals {
 	runCommand(command: string, args: string[], options?: { cwd?: string }): Promise<void>;
 	getPackageManagerName(): string;
-	getGitDependencyInstallArgs(): string[];
 	runCommandCapture(
 		command: string,
 		args: string[],
@@ -951,12 +961,97 @@ Content`,
 
 			expect(runCommandSpy).toHaveBeenCalledWith(
 				"npm",
-				["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"],
+				["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund", "--no-package-lock"],
 				{
 					cwd: targetDir,
 				},
 			);
 		});
+
+		it.each(["current", "missing", "out-of-sync"])(
+			"keeps a Git checkout clean when the npm lockfile is %s",
+			async (lockfile) => {
+				const source = "git:github.com/user/repo";
+				const repo = join(tempDir, "repo");
+				mkdirSync(repo);
+				const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+				const commit = (message: string) => {
+					git(repo, "add", "--all");
+					git(repo, "-c", "user.name=Pi Test", "-c", "user.email=pi@example.test", "commit", "-qm", message);
+				};
+				git(repo, "init", "-q", "-b", "main");
+				writeFileSync(join(repo, ".gitignore"), "node_modules/\n");
+				const manifest = { name: "repo", version: "1.0.0", dependencies: { dep: "file:./dep" } };
+				writeFileSync(join(repo, "package.json"), JSON.stringify(manifest));
+				mkdirSync(join(repo, "dep"));
+				writeFileSync(join(repo, "dep", "package.json"), JSON.stringify({ name: "dep", version: "1.0.0" }));
+				if (lockfile !== "missing") {
+					const packages =
+						lockfile === "current"
+							? {
+									"": manifest,
+									dep: { version: "1.0.0" },
+									"node_modules/dep": { resolved: "dep", link: true },
+								}
+							: { "": { name: "repo", version: "1.0.0" } };
+					writeFileSync(
+						join(repo, "package-lock.json"),
+						JSON.stringify({ name: "repo", version: "1.0.0", lockfileVersion: 3, requires: true, packages }),
+					);
+				}
+				commit("Initial package");
+
+				packageManager = new DefaultPackageManager({
+					cwd: tempDir,
+					agentDir,
+					settingsManager,
+					commandOutput: "capture",
+				});
+				const internals = packageManager as unknown as PackageManagerInternals;
+				const run = internals.runCommand.bind(internals);
+				const commands = vi
+					.spyOn(internals, "runCommand")
+					.mockImplementation((command, args, options) =>
+						command === "git" && args[0] === "clone"
+							? run(command, ["clone", repo, args[2]!], options)
+							: run(command, args, options),
+					);
+				await packageManager.installAndPersist(source);
+				const checkout = packageManager.getInstalledPath(source, "user")!;
+				const expectClean = () => {
+					expect(existsSync(join(checkout, "node_modules", "dep", "package.json"))).toBe(true);
+					if (lockfile === "missing") {
+						expect(existsSync(join(checkout, "package-lock.json"))).toBe(false);
+					} else {
+						expect(readFileSync(join(checkout, "package-lock.json"))).toEqual(
+							readFileSync(join(repo, "package-lock.json")),
+						);
+					}
+					expect(git(checkout, "status", "--porcelain")).toBe("");
+					const npmArgs = commands.mock.calls.filter(([command]) => command === "npm").map(([, args]) => args);
+					expect(npmArgs.map(([action]) => action)).toEqual(
+						lockfile === "current" ? ["ci"] : lockfile === "missing" ? ["install"] : ["ci", "install"],
+					);
+					if (lockfile !== "current") expect(npmArgs.at(-1)).toContain("--no-package-lock");
+				};
+				expectClean();
+
+				writeFileSync(join(repo, "README.md"), "Updated package\n");
+				commit("Update package");
+				commands.mockClear();
+				await packageManager.update(source);
+				expect(git(checkout, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "HEAD"));
+				expectClean();
+
+				if (lockfile === "current") {
+					writeFileSync(join(checkout, "package-lock.json"), "old Pi modified this lockfile");
+					rmSync(join(checkout, "node_modules"), { recursive: true });
+					commands.mockClear();
+					await packageManager.update(source);
+					expectClean();
+				}
+			},
+		);
 
 		it("should remove a newly created checkout when git clone fails", async () => {
 			const source = "git:github.com/user/repo";
@@ -1021,7 +1116,7 @@ Content`,
 			expect(runCommandSpy).toHaveBeenCalledWith("git", ["clean", "-fdx"], { cwd: targetDir });
 			expect(runCommandSpy).toHaveBeenCalledWith(
 				"npm",
-				["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"],
+				["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund", "--no-package-lock"],
 				{
 					cwd: targetDir,
 				},
@@ -1073,13 +1168,6 @@ Content`,
 
 			const managerWithInternals = packageManager as unknown as PackageManagerInternals;
 			expect(managerWithInternals.getPackageManagerName()).toBe("pnpm");
-			expect(managerWithInternals.getGitDependencyInstallArgs()).toEqual([
-				"install",
-				"--prod",
-				"--config.auto-install-peers=false",
-				"--config.strict-peer-dependencies=false",
-				"--config.strict-dep-builds=false",
-			]);
 		});
 
 		it("should detect pnpm through a corepack wrapper without a separator", async () => {
@@ -1116,12 +1204,13 @@ Content`,
 					"--config.auto-install-peers=false",
 					"--config.strict-peer-dependencies=false",
 					"--config.strict-dep-builds=false",
+					"--no-lockfile",
 				],
 				{ cwd: targetDir },
 			);
 		});
 
-		it("should disable peer installation for git package dependencies with bun", async () => {
+		it.each(["bun.lock", "bun.lockb"])("should fall back without saving if bun rejects %s", async (lockfile) => {
 			settingsManager = SettingsManager.inMemory({
 				npmCommand: ["bun"],
 			});
@@ -1133,21 +1222,22 @@ Content`,
 
 			const source = "git:github.com/user/repo";
 			const targetDir = join(agentDir, "git", "github.com", "user", "repo");
+			const args = ["install", "--omit=dev", "--omit=peer"];
 			const runCommandSpy = vi
-				.spyOn(packageManager as any, "runCommand")
-				.mockImplementation(async (...callArgs: unknown[]) => {
-					const [command, args] = callArgs as [string, string[]];
-					if (command === "git" && args[0] === "clone") {
+				.spyOn(packageManager as unknown as PackageManagerInternals, "runCommand")
+				.mockImplementation(async (command, argv) => {
+					if (command === "git" && argv[0] === "clone") {
 						mkdirSync(targetDir, { recursive: true });
 						writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
+						writeFileSync(join(targetDir, lockfile), "");
 					}
+					if (argv.includes("--frozen-lockfile")) throw new Error("out-of-sync lockfile");
 				});
 
 			await packageManager.install(source);
 
-			expect(runCommandSpy).toHaveBeenCalledWith("bun", ["install", "--omit=dev", "--omit=peer"], {
-				cwd: targetDir,
-			});
+			expect(runCommandSpy).toHaveBeenNthCalledWith(2, "bun", [...args, "--frozen-lockfile"], { cwd: targetDir });
+			expect(runCommandSpy).toHaveBeenNthCalledWith(3, "bun", [...args, "--no-save"], { cwd: targetDir });
 		});
 
 		it("should update git package dependencies without auto-installing peers or auditing", async () => {
@@ -1176,7 +1266,7 @@ Content`,
 
 			expect(runCommandSpy).toHaveBeenCalledWith(
 				"npm",
-				["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"],
+				["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund", "--no-package-lock"],
 				{
 					cwd: targetDir,
 				},
@@ -1202,7 +1292,9 @@ Content`,
 					head: "current-head",
 					fetchArgs,
 				});
-				vi.spyOn(managerWithInternals, "runCommandCapture").mockResolvedValue("current-head");
+				vi.spyOn(managerWithInternals, "runCommandCapture").mockImplementation(async (_command, args) =>
+					args[0] === "status" ? "" : "current-head",
+				);
 				const runCommandSpy = vi.spyOn(managerWithInternals, "runCommand").mockResolvedValue(undefined);
 				const markerPath = join(agentDir, "git", "github.com", "user", ".repo.pi-update-incomplete");
 				if (reason === "incomplete install") {
@@ -1214,7 +1306,7 @@ Content`,
 
 				expect(runCommandSpy).toHaveBeenCalledWith(
 					"npm",
-					["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"],
+					["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund", "--no-package-lock"],
 					{
 						cwd: targetDir,
 					},
@@ -1259,7 +1351,7 @@ Content`,
 
 			expect(runCommandSpy).toHaveBeenCalledWith(
 				"npm",
-				["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"],
+				["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund", "--no-package-lock"],
 				{
 					cwd: targetDir,
 				},
@@ -1280,6 +1372,7 @@ Content`,
 			const targetDir = join(tempDir, ".pi", "git", "github.com", "user", "repo");
 			mkdirSync(targetDir, { recursive: true });
 			writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
+			writeFileSync(join(targetDir, "pnpm-lock.yaml"), "");
 			settingsManager.setProjectPackages([source]);
 
 			vi.spyOn(packageManager as any, "runCommandCapture").mockImplementation(async (...callArgs: unknown[]) => {
@@ -1311,6 +1404,7 @@ Content`,
 					"--config.auto-install-peers=false",
 					"--config.strict-peer-dependencies=false",
 					"--config.strict-dep-builds=false",
+					"--frozen-lockfile",
 				],
 				{ cwd: targetDir },
 			);

@@ -1244,7 +1244,7 @@ describe("Native working sessions", () => {
 				modelRuntime: h.session.modelRuntime,
 			});
 			initial.session.settingsManager.applyOverrides({ shellCommandPrefix: "captured factory input" });
-			const hold = await initial.session.acquireWorkingSession();
+			const hold = await initial.session.acquireWorkingSession({ entries: "inline" });
 			expect(hold.state.launch?.agentDir).toBe(agentDir);
 			await hold.release();
 			initial.session.dispose();
@@ -2847,7 +2847,7 @@ describe("Native working sessions", () => {
 					model: h.getModel(),
 				});
 				try {
-					const hold = await session.acquireWorkingSession();
+					const hold = await session.acquireWorkingSession({ entries: "inline" });
 					await hold.release();
 					const saved = parseWorkingSession(JSON.stringify(hold.state));
 
@@ -2892,7 +2892,7 @@ describe("Native working sessions", () => {
 			manager.appendMessage({ role: "user", content: "original", timestamp: 1 });
 			const h = await createHarness({ sessionManager: manager });
 			harnesses.push(h);
-			const hold = await h.session.acquireWorkingSession();
+			const hold = await h.session.acquireWorkingSession({ entries: "inline" });
 			const saved = hold.state;
 			await hold.release();
 			const missing = join(dir, "invalid-must-not-be-created.jsonl");

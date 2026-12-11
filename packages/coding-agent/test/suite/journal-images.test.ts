@@ -399,7 +399,7 @@ it("keeps inactive image bytes on disk and restores plain JSON for context, tree
 			]),
 		);
 
-		const hold = await h.session.acquireWorkingSession();
+		const hold = await h.session.acquireWorkingSession({ entries: "inline" });
 		try {
 			const artifact = join(dir, "working-session.json");
 			writeWorkingSession(artifact, hold.state);

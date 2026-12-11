@@ -34,7 +34,7 @@ export function consumeWorkingSessionEnvironment(): WorkingSessionTransport {
 	return transport;
 }
 
-/** Local same-user capability transport. The workspace owns freezing, archives and sleep policy. */
+/** Local same-user capability transport. The workspace receives inline history and owns archives and sleep policy. */
 export async function startWorkingSessionControl(
 	runtime: AgentSessionRuntime,
 	onFinalization?: (session: AgentSession) => Promise<boolean>,
@@ -75,7 +75,7 @@ export async function startWorkingSessionControl(
 					session.workingSessionGate.busy
 				)
 					return;
-				const hold = await session.acquireWorkingSession();
+				const hold = await session.acquireWorkingSession({ entries: "inline" });
 				try {
 					if (!hold.sleepReady) return;
 					const statePath = `${exitPath}.state`;
@@ -181,6 +181,7 @@ export async function startWorkingSessionControl(
 						void runtime.session
 							.acquireWorkingSession({
 								boundary: value.boundary,
+								entries: "inline",
 								signal: controller.signal,
 								onInvalidate: (reason) => mark(false, reason),
 							})

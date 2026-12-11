@@ -2212,23 +2212,51 @@ export class DefaultPackageManager implements PackageManager {
 		await this.runCommand(npmCommand.command, [...npmCommand.args, ...args], options);
 	}
 
-	private getGitDependencyInstallArgs(): string[] {
+	private async installGitDependencies(targetDir: string): Promise<void> {
+		const options = { cwd: targetDir };
+		let lockfiles: string[];
+		let lockedArgs: string[];
+		let fallbackArgs: string[];
 		switch (this.getPackageManagerName()) {
-			case "bun":
-				return ["install", "--omit=dev", "--omit=peer"];
-			case "pnpm":
-				return [
+			case "bun": {
+				const args = ["install", "--omit=dev", "--omit=peer"];
+				lockfiles = ["bun.lock", "bun.lockb"];
+				lockedArgs = [...args, "--frozen-lockfile"];
+				fallbackArgs = [...args, "--no-save"];
+				break;
+			}
+			case "pnpm": {
+				const args = [
 					"install",
 					"--prod",
 					"--config.auto-install-peers=false",
 					"--config.strict-peer-dependencies=false",
 					"--config.strict-dep-builds=false",
 				];
-			case "npm":
-				return ["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"];
+				lockfiles = ["pnpm-lock.yaml"];
+				lockedArgs = [...args, "--frozen-lockfile"];
+				fallbackArgs = [...args, "--no-lockfile"];
+				break;
+			}
+			case "npm": {
+				const args = ["--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"];
+				lockfiles = ["package-lock.json"];
+				lockedArgs = ["ci", ...args];
+				fallbackArgs = ["install", ...args, "--no-package-lock"];
+				break;
+			}
 			default:
-				return ["install"];
+				return this.runNpmCommand(["install"], options);
 		}
+		if (lockfiles.some((lockfile) => existsSync(join(targetDir, lockfile)))) {
+			try {
+				await this.runNpmCommand(lockedArgs, options);
+				return;
+			} catch {
+				// A community package can ship an out-of-sync lockfile. Resolve without writing it.
+			}
+		}
+		await this.runNpmCommand(fallbackArgs, options);
 	}
 
 	private runNpmCommandSync(args: string[]): string {
@@ -2312,7 +2340,7 @@ export class DefaultPackageManager implements PackageManager {
 			}
 			const packageJsonPath = join(targetDir, "package.json");
 			if (existsSync(packageJsonPath)) {
-				await this.runNpmCommand(this.getGitDependencyInstallArgs(), { cwd: targetDir });
+				await this.installGitDependencies(targetDir);
 			}
 		} catch (error) {
 			rmSync(targetDir, { recursive: true, force: true });
@@ -2364,7 +2392,7 @@ export class DefaultPackageManager implements PackageManager {
 
 	private async repairMissingGitDependencies(targetDir: string): Promise<void> {
 		if (!this.hasMissingGitDependencies(targetDir)) return;
-		await this.runNpmCommand(this.getGitDependencyInstallArgs(), { cwd: targetDir });
+		await this.installGitDependencies(targetDir);
 	}
 
 	private async cleanAndInstallGitDependencies(targetDir: string, markerPath: string): Promise<void> {
@@ -2388,7 +2416,7 @@ export class DefaultPackageManager implements PackageManager {
 
 		const packageJsonPath = join(targetDir, "package.json");
 		if (existsSync(packageJsonPath)) {
-			await this.runNpmCommand(this.getGitDependencyInstallArgs(), { cwd: targetDir });
+			await this.installGitDependencies(targetDir);
 		}
 		if (cleaned) {
 			rmSync(markerPath, { force: true });
@@ -2413,6 +2441,11 @@ export class DefaultPackageManager implements PackageManager {
 			if (existsSync(markerPath)) {
 				await this.cleanAndInstallGitDependencies(targetDir, markerPath);
 			} else {
+				const status = await this.runCommandCapture("git", ["status", "--porcelain", "--untracked-files=no"], {
+					cwd: targetDir,
+					timeoutMs: NETWORK_TIMEOUT_MS,
+				});
+				if (status) await this.runCommand("git", ["reset", "--hard", "HEAD"], { cwd: targetDir });
 				await this.repairMissingGitDependencies(targetDir);
 			}
 			return;

@@ -204,7 +204,7 @@ for (const [index, entry] of state.entries.entries()) {
 
 			const restored = await createHarness({ sessionManager: fork });
 			try {
-				const hold = await restored.session.acquireWorkingSession();
+				const hold = await restored.session.acquireWorkingSession({ entries: "inline" });
 				try {
 					expect(hold.state.entries[0]).toMatchObject({ type: "custom", data: expected });
 					expect(resolveWorkingSession(hold.state)?.entries[0]).toMatchObject({ type: "custom", data: expected });
@@ -360,7 +360,7 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 		const ephemeral = await createHarness();
 		try {
 			ephemeral.sessionManager.appendMessage({ role: "user", timestamp: 1, content: "ephemeral" });
-			const ephemeralHold = await ephemeral.session.acquireWorkingSession({ entries: "journal" });
+			const ephemeralHold = await ephemeral.session.acquireWorkingSession();
 			try {
 				expect(ephemeralHold.state.journal).toBeUndefined();
 				expect(ephemeralHold.state.entries).toHaveLength(1);
@@ -409,7 +409,7 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 
 			// A managed handoff attests the reference, even when the abandoned branch's blob is temporarily missing.
 			renameSync(blobPath, `${blobPath}.parked`);
-			const hold = await h.session.acquireWorkingSession({ entries: "journal" });
+			const hold = await h.session.acquireWorkingSession();
 			const artifact = join(root, "journal-working-session.json");
 			try {
 				expect(hold.state.journal).toEqual({
@@ -425,9 +425,12 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 				await hold.release();
 			}
 
-			const rawArtifact = JSON.parse(readFileSync(artifact, "utf8")) as Record<string, unknown>;
+			const serialized = readFileSync(artifact, "utf8");
+			const rawArtifact = JSON.parse(serialized) as Record<string, unknown>;
 			expect(Object.hasOwn(rawArtifact, "entries")).toBe(false);
 			expect(rawArtifact.journal).toEqual(hold.state.journal);
+			expect(serialized).not.toContain(imageA.data);
+			expect(serialized).not.toContain(imageB.data);
 			expect(statSync(artifact).size).toBeLessThan(16 * 1024);
 
 			const admitted = resolveWorkingSession(artifact)!;
@@ -455,7 +458,16 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 			expect(admitted.entries.find((e) => e.id === compactionId)).toEqual(h.sessionManager.getEntry(compactionId));
 
 			// An explicit inline snapshot can still compare and restore against the compact on-disk journal.
-			const inline = openWorkingSession({ ...admitted, entries: h.sessionManager.getEntries(), journal: undefined });
+			const portable = await h.session.acquireWorkingSession({ entries: "inline" });
+			try {
+				expect(portable.state.journal).toBeUndefined();
+				expect(portable.state.entries).toEqual(h.sessionManager.getEntries());
+				expect(JSON.stringify(portable.state.entries)).toContain(imageA.data);
+				expect(JSON.stringify(portable.state.entries)).toContain(imageB.data);
+			} finally {
+				await portable.release();
+			}
+			const inline = openWorkingSession(portable.state);
 			expect(inline.getEntry(compactionId)).toEqual(h.sessionManager.getEntry(compactionId));
 			expect(inline.getEntry(toolId)).toEqual(h.sessionManager.getEntry(toolId));
 
@@ -558,7 +570,7 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 			writeFileSync(sessionFile, beforeMutations);
 
 			// Reject an unrelated file that appears at an absent inline snapshot journal path between admission and open.
-			const inlineHold = await h.session.acquireWorkingSession();
+			const inlineHold = await h.session.acquireWorkingSession({ entries: "inline" });
 			const absentJournalPath = join(root, "absent-at-resolve.jsonl");
 			const inlineArtifact = join(root, "inline-absent-journal.json");
 			try {
