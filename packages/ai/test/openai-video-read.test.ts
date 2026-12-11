@@ -329,6 +329,27 @@ describe("OpenAI Responses native video tools", () => {
 		},
 	);
 
+	it("redacts native video JSON split across text blocks when switching models", async () => {
+		const assistant = await streamCalls([readCall]).result();
+		const diagnostics = { message: "Partial slice" };
+		const split = result("video_read_call", "call_2|vrc_2", `{"frames":${JSON.stringify(video.frames)},`);
+		split.content.push(
+			{ type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
+			{ type: "text", text: `"audio":${JSON.stringify(video.audio)},` },
+			{ type: "text", text: `"message":${JSON.stringify(diagnostics.message)}}` },
+		);
+
+		expect(replay(assistant, [split])[1]).toMatchObject({
+			type: "video_read_call_output",
+			output: { ...video, ...diagnostics },
+		});
+		expect(replay(assistant, [split], { ...model, id: "gpt-5.4", input: ["text"] })[1]).toEqual({
+			type: "function_call_output",
+			call_id: "call_2",
+			output: `${JSON.stringify(diagnostics)}\n${omittedVideo}\n(tool image omitted: model does not support images)`,
+		});
+	});
+
 	it("keeps ordinary xAI tool declarations with native video names", () => {
 		const makeTool = (name: string): Tool => ({ name, description: name, parameters: Type.Object({}) });
 		expect(OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES).toEqual(["video_metadata_call", "video_read_call"]);

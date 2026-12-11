@@ -3,12 +3,14 @@ import type {
 	Api,
 	AssistantMessage,
 	ImageContent,
+	JsonObject,
 	Message,
 	Model,
 	TextContent,
 	ToolCall,
 	ToolResultMessage,
 } from "../types.ts";
+import { contentText } from "./text.ts";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
@@ -88,6 +90,33 @@ function downgradeUnsupportedImages<TApi extends Api>(messages: Message[], model
 	});
 }
 
+function omitVideoReadMedia(payload: JsonObject): TextContent[] {
+	const { frames: _frames, audio: _audio, ...diagnostics } = payload;
+	const placeholder: TextContent = { type: "text", text: NATIVE_VIDEO_PLACEHOLDER };
+	return Object.keys(diagnostics).length
+		? [{ type: "text", text: JSON.stringify(diagnostics) }, placeholder]
+		: [placeholder];
+}
+
+function redactForeignVideoRead(content: ToolResultMessage["content"]): ToolResultMessage["content"] {
+	let matchedBlock = false;
+	const redacted = content.flatMap<TextContent | ImageContent>((block) => {
+		const payload = block.type === "text" ? parseVideoReadMedia(block.text) : undefined;
+		if (!payload) return [block];
+		matchedBlock = true;
+		return omitVideoReadMedia(payload);
+	});
+	if (matchedBlock) return redacted;
+
+	// Native Responses replay also accepts a payload spread over several text blocks.
+	const joinedPayload = content.length > 1 ? parseVideoReadMedia(contentText(content)) : undefined;
+	if (!joinedPayload) return content;
+	const firstTextIndex = content.findIndex((block) => block.type === "text");
+	const images: ToolResultMessage["content"] = content.filter((block) => block.type === "image");
+	images.splice(firstTextIndex, 0, ...omitVideoReadMedia(joinedPayload));
+	return images;
+}
+
 const GEMINI_MODEL_VERSION_PATTERN = /gemini(?:-live)?-(\d+)(?:\.(\d+))?/;
 
 function isGemini4TextModelId(modelId: string): boolean {
@@ -140,10 +169,9 @@ export function transformMessages<TApi extends Api>(
 	// Normalize null/undefined content from untyped callers (custom tools, hand-built
 	// histories, old session files) so downstream code can rely on the type contract.
 	const normalizedMessages = messages.map((msg) => (msg.content == null ? { ...msg, content: [] } : msg));
-	const imageAwareMessages = downgradeUnsupportedImages(normalizedMessages, model);
 
-	// First pass: transform messages (unsupported image downgrade, thinking blocks, tool call ID normalization)
-	const transformed = imageAwareMessages.map((msg) => {
+	// First pass: transform thinking blocks, tool call IDs, and foreign native video results.
+	const transformed = normalizedMessages.map((msg) => {
 		// System and user messages pass through unchanged
 		if (msg.role === "system" || msg.role === "user") {
 			return msg;
@@ -153,16 +181,7 @@ export function transformMessages<TApi extends Api>(
 		if (msg.role === "toolResult") {
 			const toolCallId = toolCallIdMap.get(msg.toolCallId) || msg.toolCallId;
 			if (foreignVideoReadCallIds?.has(msg.toolCallId)) {
-				const content = msg.content.flatMap<TextContent | ImageContent>((block) => {
-					const payload = block.type === "text" ? parseVideoReadMedia(block.text) : undefined;
-					if (!payload) return [block];
-					const { frames: _frames, audio: _audio, ...diagnostics } = payload;
-					const placeholder: TextContent = { type: "text", text: NATIVE_VIDEO_PLACEHOLDER };
-					return Object.keys(diagnostics).length
-						? [{ type: "text", text: JSON.stringify(diagnostics) }, placeholder]
-						: [placeholder];
-				});
-				return { ...msg, toolCallId, content };
+				return { ...msg, toolCallId, content: redactForeignVideoRead(msg.content) };
 			}
 			return toolCallId === msg.toolCallId ? msg : { ...msg, toolCallId };
 		}
@@ -236,6 +255,8 @@ export function transformMessages<TApi extends Api>(
 		return msg;
 	});
 
+	// Redact native video before image placeholders can interrupt split JSON.
+	const imageAwareMessages = downgradeUnsupportedImages(transformed, model);
 	// Second pass: insert synthetic empty tool results for orphaned tool calls
 	// This preserves thinking signatures and satisfies API requirements
 	const result: Message[] = [];
@@ -266,8 +287,8 @@ export function transformMessages<TApi extends Api>(
 		heldSystemMessages.length = 0;
 	};
 
-	for (let i = 0; i < transformed.length; i++) {
-		const msg = transformed[i];
+	for (let i = 0; i < imageAwareMessages.length; i++) {
+		const msg = imageAwareMessages[i];
 
 		if (msg.role === "assistant") {
 			// If we have pending orphaned tool calls from a previous assistant, insert synthetic results now
