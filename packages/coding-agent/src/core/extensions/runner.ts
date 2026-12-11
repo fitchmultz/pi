@@ -552,7 +552,7 @@ export class ExtensionRunner {
 		this.runtime.refreshTools = (registeredToolName?: string) => {
 			actions.refreshTools(registeredToolName);
 			// Tools can register after `session_start`, as MCP tools do once their server connects.
-			this.checkUnreachableTools(registeredToolName);
+			this.checkUnreachableTools();
 		};
 		this.runtime.getCommands = actions.getCommands;
 		this.runtime.setModel = actions.setModel;
@@ -941,19 +941,9 @@ export class ExtensionRunner {
 		this.checkUnreachableTools();
 	}
 
-	private checkUnreachableTools(registeredToolName?: string): void {
+	private checkUnreachableTools(): void {
 		const toolExposure = this.watchedToolExposure;
 		if (toolExposure === undefined) return;
-		if (
-			registeredToolName !== undefined &&
-			registeredToolName !== "codemode" &&
-			registeredToolName !== "tool_search"
-		) {
-			const configured = getToolExposureSetting(toolExposure.setting, registeredToolName);
-			if (configured !== "codemode" && configured !== "deferred") {
-				return;
-			}
-		}
 		const tools = this.runtime.getAllTools();
 		const active = new Set(this.runtime.getActiveTools());
 		// Only a tool of these names that declares `reachesTools` reaches other tools.

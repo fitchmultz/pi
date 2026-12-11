@@ -184,40 +184,26 @@ function resolveRelativeTsFallback(specifier: string, parentURL: string | undefi
 	return `${pathToFileURL(canonicalizePath(tsCandidate)).href}${match[3] ?? ""}`;
 }
 
-const alternatePiPackageParentCache = new Map<string, boolean>();
-
 function isAlternatePiPackageParent(parentURL: string | undefined): boolean {
 	if (!parentURL?.startsWith("file:")) {
 		return false;
 	}
-	let parentDir: string;
-	try {
-		parentDir = path.dirname(fileURLToPath(parentURL));
-	} catch {
-		return false;
-	}
-	const cached = alternatePiPackageParentCache.get(parentDir);
-	if (cached !== undefined) {
-		return cached;
-	}
 	const manifest = nodeModule.findPackageJSON("./", parentURL);
 	if (!manifest || path.basename(manifest) !== "package.json") {
-		alternatePiPackageParentCache.set(parentDir, false);
 		return false;
 	}
-	let result = false;
 	try {
-		if (fs.statSync(manifest, { throwIfNoEntry: false })?.isFile()) {
-			const parsed = JSON.parse(fs.readFileSync(manifest, "utf8")) as { name?: unknown };
-			result =
-				parsed?.name === "@earendil-works/pi-coding-agent" &&
-				!pathsEqual(canonicalizePath(path.dirname(manifest)), runtimePackageDir);
+		if (!fs.statSync(manifest, { throwIfNoEntry: false })?.isFile()) {
+			return false;
 		}
+		const parsed = JSON.parse(fs.readFileSync(manifest, "utf8")) as { name?: unknown };
+		return (
+			parsed?.name === "@earendil-works/pi-coding-agent" &&
+			!pathsEqual(canonicalizePath(path.dirname(manifest)), runtimePackageDir)
+		);
 	} catch {
-		result = false;
+		return false;
 	}
-	alternatePiPackageParentCache.set(parentDir, result);
-	return result;
 }
 
 function getExtensionHookState(): NodeExtensionHookState {
@@ -553,7 +539,6 @@ interface ExtensionCacheToken {
 
 export function clearExtensionCache(): void {
 	extensionCache.clear();
-	alternatePiPackageParentCache.clear();
 	forgetLoadedSources();
 	extensionCacheCwd = undefined;
 	extensionCacheGeneration = undefined;

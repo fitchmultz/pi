@@ -152,17 +152,41 @@ export function resolveConfigValue(config: string, env?: Record<string, string>)
 	return resolveTemplate(reference.parts, env);
 }
 
-function executeWithConfiguredShell(command: string): { executed: boolean; value: string | undefined } {
+const COMMAND_TIMEOUT_MS = 10_000;
+const COMMAND_MAX_STDOUT_BYTES = 1024 * 1024;
+
+function resolveConfiguredShellInvocation(command: string):
+	| {
+			shell: string;
+			args: string[];
+			env?: NodeJS.ProcessEnv;
+			stdinInput?: string;
+	  }
+	| undefined {
 	try {
 		const { shell, args, commandTransport } = getShellConfig();
 		const transport = commandTransport ?? "argv";
-		const commandFromStdin = transport === "stdin";
-		const result = spawnSync(shell, transport === "argv" ? [...args, command] : args, {
-			encoding: "utf-8",
+		return {
+			shell,
+			args: transport === "argv" ? [...args, command] : [...args],
 			env: transport === "env" ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: command } : undefined,
-			input: commandFromStdin ? command : undefined,
-			timeout: 10000,
-			stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "ignore"],
+			stdinInput: transport === "stdin" ? command : undefined,
+		};
+	} catch {
+		return undefined;
+	}
+}
+
+function executeWithConfiguredShell(command: string): { executed: boolean; value: string | undefined } {
+	const invocation = resolveConfiguredShellInvocation(command);
+	if (!invocation) return { executed: false, value: undefined };
+	try {
+		const result = spawnSync(invocation.shell, invocation.args, {
+			encoding: "utf-8",
+			env: invocation.env,
+			input: invocation.stdinInput,
+			timeout: COMMAND_TIMEOUT_MS,
+			stdio: [invocation.stdinInput !== undefined ? "pipe" : "ignore", "pipe", "ignore"],
 			shell: false,
 			windowsHide: true,
 		});
@@ -190,7 +214,7 @@ function executeWithDefaultShell(command: string): string | undefined {
 	try {
 		const output = execSync(command, {
 			encoding: "utf-8",
-			timeout: 10000,
+			timeout: COMMAND_TIMEOUT_MS,
 			stdio: ["ignore", "pipe", "ignore"],
 		});
 		return output.trim() || undefined;
@@ -208,9 +232,6 @@ function executeCommandUncached(commandConfig: string): string | undefined {
 			})()
 		: executeWithDefaultShell(command);
 }
-
-const COMMAND_TIMEOUT_MS = 10_000;
-const COMMAND_MAX_STDOUT_BYTES = 1024 * 1024;
 
 function runSpawnedCommandAsync(
 	file: string,
@@ -290,18 +311,13 @@ function runSpawnedCommandAsync(
 }
 
 function executeWithConfiguredShellAsync(command: string): Promise<{ executed: boolean; value: string | undefined }> {
-	try {
-		const { shell, args, commandTransport } = getShellConfig();
-		const transport = commandTransport ?? "argv";
-		const commandFromStdin = transport === "stdin";
-		return runSpawnedCommandAsync(shell, transport === "argv" ? [...args, command] : args, {
-			shell: false,
-			env: transport === "env" ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: command } : undefined,
-			stdinInput: commandFromStdin ? command : undefined,
-		});
-	} catch {
-		return Promise.resolve({ executed: false, value: undefined });
-	}
+	const invocation = resolveConfiguredShellInvocation(command);
+	if (!invocation) return Promise.resolve({ executed: false, value: undefined });
+	return runSpawnedCommandAsync(invocation.shell, invocation.args, {
+		shell: false,
+		env: invocation.env,
+		stdinInput: invocation.stdinInput,
+	});
 }
 
 async function executeWithDefaultShellAsync(command: string): Promise<string | undefined> {

@@ -1,9 +1,7 @@
 import {
 	type AnyModel,
-	type Api,
 	getModelType,
 	isModelType,
-	type Model,
 	type ModelsStoreEntry,
 	type ModelType,
 	type Provider,
@@ -38,14 +36,12 @@ function isSupportedModelType(model: { type?: unknown }): boolean {
 
 function mergeModels(baseline: readonly AnyModel[], dynamic: readonly AnyModel[]): AnyModel[] {
 	const merged = new Map<string, AnyModel>();
-	const add = (model: AnyModel) => {
+	for (const model of [...baseline, ...dynamic]) {
 		const normalized = normalizeZaiModel(
 			normalizeOpenAIModel(normalizeGoogleModel(restoreKimiK3CacheWriteCost(normalizeCloudflareModel(model)))),
 		);
 		merged.set(`${getModelType(normalized)}\0${normalized.id}`, normalized);
-	};
-	for (const model of baseline) add(model);
-	for (const model of dynamic) add(model);
+	}
 	return [...merged.values()];
 }
 
@@ -128,39 +124,11 @@ export function withRemoteCatalog(
 	localGeneratedAt?: number,
 ): Provider {
 	let dynamicModels: readonly AnyModel[] = [];
-	let cachedBaselineChat: readonly AnyModel[] | undefined;
-	let cachedChatDynamic: readonly AnyModel[] | undefined;
-	let cachedChatModels: Model<Api>[] | undefined;
-	let cachedBaselineAll: readonly AnyModel[] | undefined;
-	let cachedAllDynamic: readonly AnyModel[] | undefined;
-	let cachedAllModels: AnyModel[] | undefined;
-
-	const getModels = (): Model<Api>[] => {
-		const baseline = provider.getModels();
-		if (cachedChatModels !== undefined && cachedBaselineChat === baseline && cachedChatDynamic === dynamicModels) {
-			return cachedChatModels;
-		}
-		cachedBaselineChat = baseline;
-		cachedChatDynamic = dynamicModels;
-		cachedChatModels = mergeModels(baseline, dynamicModels).filter((model) => isModelType(model, "chat"));
-		return cachedChatModels;
-	};
-
-	const getAllModels = (): AnyModel[] => {
-		const baseline = provider.getAllModels?.() ?? provider.getModels();
-		if (cachedAllModels !== undefined && cachedBaselineAll === baseline && cachedAllDynamic === dynamicModels) {
-			return cachedAllModels;
-		}
-		cachedBaselineAll = baseline;
-		cachedAllDynamic = dynamicModels;
-		cachedAllModels = mergeModels(baseline, dynamicModels);
-		return cachedAllModels;
-	};
 
 	return {
 		...provider,
-		getModels,
-		getAllModels,
+		getModels: () => mergeModels(provider.getModels(), dynamicModels).filter((model) => isModelType(model, "chat")),
+		getAllModels: () => mergeModels(provider.getAllModels?.() ?? provider.getModels(), dynamicModels),
 		// pi.dev serves the catalog, so a stale provider login must not block or fail its refresh.
 		refreshModelsAuth: "configured",
 		refreshModels: async (context) => {
@@ -263,19 +231,10 @@ export function withPersonalizedCatalog(
 	let personalModels: readonly AnyModel[] = [];
 	const builtinModels = (): readonly AnyModel[] => provider.getAllModels?.() ?? provider.getModels();
 	const getAllModels = (): readonly AnyModel[] => (personalModels.length > 0 ? personalModels : builtinModels());
-	let cachedSource: readonly AnyModel[] | undefined;
-	let cachedChatModels: Model<Api>[] | undefined;
-	const getModels = (): Model<Api>[] => {
-		const source = getAllModels();
-		if (cachedChatModels !== undefined && cachedSource === source) return cachedChatModels;
-		cachedSource = source;
-		cachedChatModels = source.filter((model) => isModelType(model, "chat"));
-		return cachedChatModels;
-	};
 
 	return {
 		...provider,
-		getModels,
+		getModels: () => getAllModels().filter((model) => isModelType(model, "chat")),
 		getAllModels,
 		refreshModels: async (context) => {
 			const restored = migrateOpenRouterChatImageApi(

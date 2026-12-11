@@ -12,23 +12,16 @@ import type { McpHttpServerEntry, McpStdioServerEntry } from "./mcp-config-schem
 
 export type { McpOAuthConfig } from "./mcp-config-schema.ts";
 
-const toolPatternRegExpCache = new Map<string, RegExp>();
-
 /**
  * Regular expression for a tool name pattern where `*` matches any characters, as `toolExposure`,
  * `--tools`, and `--exclude-tools` accept them.
  */
 export function toolPatternRegExp(pattern: string): RegExp {
-	let cached = toolPatternRegExpCache.get(pattern);
-	if (!cached) {
-		const source = pattern
-			.split("*")
-			.map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-			.join(".*");
-		cached = new RegExp(`^${source}$`);
-		toolPatternRegExpCache.set(pattern, cached);
-	}
-	return cached;
+	const source = pattern
+		.split("*")
+		.map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+		.join(".*");
+	return new RegExp(`^${source}$`);
 }
 
 /**
@@ -37,10 +30,8 @@ export function toolPatternRegExp(pattern: string): RegExp {
  */
 export function findToolEntry<T>(entries: Readonly<Record<string, T>>, toolName: string): T | undefined {
 	if (Object.hasOwn(entries, toolName)) return entries[toolName];
-	for (const pattern in entries) {
-		if (Object.hasOwn(entries, pattern) && pattern.includes("*") && toolPatternRegExp(pattern).test(toolName)) {
-			return entries[pattern];
-		}
+	for (const [pattern, value] of Object.entries(entries)) {
+		if (pattern.includes("*") && toolPatternRegExp(pattern).test(toolName)) return value;
 	}
 	return undefined;
 }

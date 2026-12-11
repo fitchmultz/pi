@@ -29,7 +29,7 @@ import { closeWatcher, watchWithErrorHandler } from "../../../utils/fs-watch.ts"
 import {
 	getHighlightLanguageCount,
 	highlight,
-	requestHighlightLanguagesIfNeeded,
+	loadAllHighlightLanguages,
 	supportsLanguage,
 } from "../../../utils/syntax-highlight.ts";
 import { stripBom } from "../../../utils/text.ts";
@@ -948,7 +948,7 @@ export function highlightCode(code: string, lang?: string): string[] {
 		// Load the extended highlight.js grammar pack lazily the first time an uncommon
 		// language is actually rendered, rather than stalling startup after initial paint.
 		if (lang && /^[a-z0-9_+.#-]+$/i.test(lang)) {
-			requestHighlightLanguagesIfNeeded();
+			void loadAllHighlightLanguages();
 		}
 		return code.split("\n").map((line) => theme.fg("mdCodeBlock", line));
 	}
