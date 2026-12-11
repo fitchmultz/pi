@@ -20,7 +20,6 @@ export type { MistralOptions } from "./api/mistral-conversations.ts";
 export type { OpenAICodexResponsesOptions, OpenAICodexWebSocketDebugStats } from "./api/openai-codex-responses.ts";
 export type { OpenAICompletionsOptions } from "./api/openai-completions.ts";
 export type { OpenAIResponsesOptions } from "./api/openai-responses.ts";
-export { OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "./api/openai-responses-shared.ts";
 export type { PiDecisionOptions, PiDecisionRequest, PiDecisionResponse } from "./api/pi-decision.ts";
 export type { PiImageOptions, PiImageRequest, PiImageResponse } from "./api/pi-image.ts";
 export type { PiMessagesEvent, PiMessagesOptions, PiMessagesRewriteImpact } from "./api/pi-messages.ts";
@@ -39,6 +38,7 @@ export type {
 } from "./compat/extension-oauth-types.ts";
 export * from "./models.ts";
 export * from "./models-store.ts";
+export { OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "./openai-responses-video.ts";
 export * from "./provider-summary.ts";
 export * from "./providers/faux.ts";
 export * from "./session-resources.ts";

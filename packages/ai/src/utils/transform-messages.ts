@@ -1,3 +1,4 @@
+import { getRecordedVideoCall } from "../openai-responses-video.ts";
 import type {
 	Api,
 	AssistantMessage,
@@ -12,6 +13,8 @@ import type {
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
 const ERROR_TOOL_IMAGE_PLACEHOLDER = "(image attached after the tool results)";
+const NATIVE_VIDEO_PLACEHOLDER =
+	"[Video slice omitted: native OpenAI video_read output is not supported on this model]";
 
 /** An error tool result split into a text-only result and the images to send after the tool results. */
 export interface SplitErrorToolResult {
@@ -131,6 +134,7 @@ export function transformMessages<TApi extends Api>(
 ): Message[] {
 	// Build a map of original tool call IDs to normalized IDs
 	const toolCallIdMap = new Map<string, string>();
+	let omittedVideoCallIds: Set<string> | undefined;
 	// Normalize null/undefined content from untyped callers (custom tools, hand-built
 	// histories, old session files) so downstream code can rely on the type contract.
 	const normalizedMessages = messages.map((msg) => (msg.content == null ? { ...msg, content: [] } : msg));
@@ -143,13 +147,13 @@ export function transformMessages<TApi extends Api>(
 			return msg;
 		}
 
-		// Handle toolResult messages - normalize toolCallId if we have a mapping
+		// Pair results by the original ID before normalizing it.
 		if (msg.role === "toolResult") {
-			const normalizedId = toolCallIdMap.get(msg.toolCallId);
-			if (normalizedId && normalizedId !== msg.toolCallId) {
-				return { ...msg, toolCallId: normalizedId };
+			const toolCallId = toolCallIdMap.get(msg.toolCallId) || msg.toolCallId;
+			if (omittedVideoCallIds?.has(msg.toolCallId)) {
+				return { ...msg, toolCallId, content: [{ type: "text" as const, text: NATIVE_VIDEO_PLACEHOLDER }] };
 			}
-			return msg;
+			return toolCallId === msg.toolCallId ? msg : { ...msg, toolCallId };
 		}
 
 		// Assistant messages need transformation check
@@ -184,6 +188,15 @@ export function transformMessages<TApi extends Api>(
 				if (block.type === "toolCall") {
 					const toolCall = block as ToolCall;
 					let normalizedToolCall: ToolCall = toolCall;
+
+					// Only the originating model replays the native wire item. Identify it before
+					// dropping the signature so its result does not become base64 prompt text.
+					if (!isSameModel && toolCall.name === "video_read_call" && getRecordedVideoCall(toolCall)) {
+						omittedVideoCallIds ??= new Set();
+						omittedVideoCallIds.add(toolCall.id);
+					} else {
+						omittedVideoCallIds?.delete(toolCall.id);
+					}
 
 					if (!keepReasoning && toolCall.thoughtSignature) {
 						normalizedToolCall = { ...toolCall };

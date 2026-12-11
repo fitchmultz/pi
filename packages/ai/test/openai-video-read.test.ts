@@ -5,12 +5,14 @@ import {
 	convertResponsesMessages,
 	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 	prepareResponsesPrompt,
+	OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES as responsesVideoToolNames,
 } from "../src/api/openai-responses-shared.ts";
+import { transformMessages } from "../src/api/transform-messages.ts";
 import { OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "../src/index.ts";
 import type { AssistantMessage, Model, Tool, ToolResultMessage } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
-const model: Model<"openai-responses"> = {
+const model = {
 	id: "gpt-6.3-astra",
 	name: "GPT-6.3 Astra",
 	api: "openai-responses",
@@ -21,7 +23,7 @@ const model: Model<"openai-responses"> = {
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	contextWindow: 400000,
 	maxTokens: 128000,
-};
+} satisfies Model<"openai-responses">;
 const xaiModel: Model<"openai-responses"> = {
 	...model,
 	provider: "xai",
@@ -61,13 +63,27 @@ const functionCall = {
 	status: "completed",
 	arguments: '{"query":"video"}',
 };
+const ordinaryReadCall = { ...functionCall, name: "video_read_call" };
 const metadata = { duration_seconds: 1, width: 768, height: 432, source_fps: 24, has_audio: true };
 const video = {
 	frames: [{ timestamp_seconds: 0, image_url: "data:image/jpeg;base64,aW1hZ2U=" }],
 	audio: { start_seconds: 0, audio_url: "data:audio/wav;base64,YXVkaW8=" },
 };
+const omittedVideo = "[Video slice omitted: native OpenAI video_read output is not supported on this model]";
 
-function streamCalls(items: readonly object[], added: readonly object[] = items, target = model) {
+function mixedVideoResults() {
+	return [
+		result("video_metadata_call", "call_1|vmc_1", JSON.stringify(metadata)),
+		result("different_result_name", "call_2|vrc_2", JSON.stringify(video)),
+		result("video_read_call", "call_3|fc_3", "ordinary result"),
+	];
+}
+
+function streamCalls(
+	items: readonly object[],
+	added: readonly object[] = items,
+	target: Model<"openai-responses"> = model,
+) {
 	const events = [
 		...added.map((item, output_index) => ({ type: "response.output_item.added", output_index, item })),
 		...items.map((item, output_index) => ({ type: "response.output_item.done", output_index, item })),
@@ -89,7 +105,7 @@ function result(toolName: string, toolCallId: string, text: string, isError = fa
 	return { role: "toolResult", toolName, toolCallId, content: [{ type: "text", text }], isError, timestamp: 2 };
 }
 
-function replay(assistant: AssistantMessage, results: ToolResultMessage[], target = model) {
+function replay(assistant: AssistantMessage, results: ToolResultMessage[], target: Model<"openai-responses"> = model) {
 	return convertResponsesMessages(
 		target,
 		normalizeContext({ messages: [assistant, ...results] }),
@@ -240,15 +256,8 @@ describe("OpenAI Responses native video tools", () => {
 	] satisfies Model<"openai-responses">[])(
 		"normalizes calls and outputs together on foreign replay ($provider/$id)",
 		async (target) => {
-			const output = await streamCalls([metadataCall, readCall]).result();
-			const items = replay(
-				output,
-				[
-					result("video_metadata_call", "call_1|vmc_1", JSON.stringify(metadata)),
-					result("video_read_call", "call_2|vrc_2", JSON.stringify(video)),
-				],
-				target,
-			);
+			const output = await streamCalls([metadataCall, readCall, ordinaryReadCall]).result();
+			const items = replay(output, mixedVideoResults(), target);
 			expect(items).toMatchObject([
 				{
 					type: "function_call",
@@ -262,8 +271,10 @@ describe("OpenAI Responses native video tools", () => {
 					name: "video_read_call",
 					arguments: JSON.stringify(readArguments),
 				},
+				{ type: "function_call", call_id: "call_3", name: "video_read_call", arguments: functionCall.arguments },
 				{ type: "function_call_output", call_id: "call_1", output: JSON.stringify(metadata) },
-				{ type: "function_call_output", call_id: "call_2", output: JSON.stringify(video) },
+				{ type: "function_call_output", call_id: "call_2", output: omittedVideo },
+				{ type: "function_call_output", call_id: "call_3", output: "ordinary result" },
 			]);
 			for (const item of items.slice(0, 2)) {
 				const id = (item as { id?: string }).id;
@@ -273,9 +284,29 @@ describe("OpenAI Responses native video tools", () => {
 		},
 	);
 
+	it.each([
+		{ ...model, api: "anthropic-messages", provider: "anthropic", id: "claude-sonnet-4-6" },
+		{ ...model, api: "google-generative-ai", provider: "google", id: "gemini-4-neon" },
+		{ ...model, api: "google-interactions", provider: "google", id: "gemini-4-neon" },
+	] satisfies Model<"anthropic-messages" | "google-generative-ai" | "google-interactions">[])(
+		"omits only native media when transforming history for $api",
+		async (target) => {
+			const assistant = await streamCalls([metadataCall, readCall, ordinaryReadCall]).result();
+			const results = mixedVideoResults();
+			const replayed = transformMessages([assistant, ...results], target, (id) => id.replace("|", "_"));
+			expect(replayed.slice(1)).toEqual([
+				result("video_metadata_call", "call_1_vmc_1", JSON.stringify(metadata)),
+				result("different_result_name", "call_2_vrc_2", omittedVideo),
+				result("video_read_call", "call_3_fc_3", "ordinary result"),
+			]);
+			expect(replay(assistant, results)[4]).toMatchObject({ type: "video_read_call_output", output: video });
+		},
+	);
+
 	it("keeps ordinary xAI tool declarations with native video names", () => {
 		const makeTool = (name: string): Tool => ({ name, description: name, parameters: Type.Object({}) });
 		expect(OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES).toEqual(["video_metadata_call", "video_read_call"]);
+		expect(responsesVideoToolNames).toBe(OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES);
 		const grammar: Tool = {
 			...makeTool("query"),
 			parameters: Type.Object({ input: Type.String() }),

@@ -17,6 +17,13 @@ import type {
 	ResponseToolSearchOutputItemParam,
 } from "openai/resources/responses/responses.js";
 import { calculateCost } from "../models.ts";
+import {
+	getRecordedVideoCall,
+	isVideoCallName,
+	parseVideoJsonObject,
+	type VideoCallItem,
+	type VideoCallName,
+} from "../openai-responses-video.ts";
 import { wroteProviderSummary } from "../provider-summary.ts";
 import type {
 	Api,
@@ -63,6 +70,8 @@ import {
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
 import { transformMessages } from "./transform-messages.ts";
+
+export { OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "../openai-responses-video.ts";
 
 // =============================================================================
 // Utilities
@@ -116,23 +125,10 @@ function parseTextSignature(
 	return { id: signature };
 }
 
-// These native client tools are not yet in the SDK's Responses item unions.
-export const OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES = ["video_metadata_call", "video_read_call"] as const;
-type VideoCallName = (typeof OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES)[number];
-type VideoCallItem = JsonObject & {
-	type: VideoCallName;
-	id?: string;
-	call_id: string;
-	execution: "client" | "server";
-};
 type VideoCallOutputItem = { execution: "client"; call_id: string; output: string | JsonObject } & (
 	| { type: "video_metadata_call_output" }
 	| { type: "video_read_call_output"; status: "completed" }
 );
-
-function isVideoCallName(name: string): name is VideoCallName {
-	return name === OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES[0] || name === OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES[1];
-}
 
 function isVideoCallItem(item: ResponseOutputItem | VideoCallItem): item is VideoCallItem {
 	return isVideoCallName(item.type);
@@ -149,24 +145,6 @@ function videoCallArguments(name: VideoCallName, payload: JsonObject): JsonObjec
 		...(frames !== undefined ? { frames } : {}),
 		...(compression !== undefined ? { compression } : {}),
 	};
-}
-
-function parseVideoJsonObject(text: string): JsonObject | undefined {
-	try {
-		const value: unknown = JSON.parse(text);
-		return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-function getRecordedVideoCall(toolCall: ToolCall, callId: string, itemId?: string): VideoCallItem | undefined {
-	if (!isVideoCallName(toolCall.name) || !toolCall.thoughtSignature) return undefined;
-	const raw = parseVideoJsonObject(toolCall.thoughtSignature);
-	if (raw?.type === toolCall.name && raw.execution === "client" && raw.call_id === callId && raw.id === itemId) {
-		return raw as VideoCallItem;
-	}
-	return undefined;
 }
 
 function convertVideoCallOutput(name: VideoCallName, callId: string, result: ToolResultMessage): VideoCallOutputItem {
@@ -521,13 +499,13 @@ function renderResponsesTranscript<TApi extends Api>(
 					} satisfies ResponseOutputMessage);
 				} else if (block.type === "toolCall") {
 					const toolCall = block as ToolCall;
-					const [callId, itemIdRaw] = toolCall.id.split("|");
-					const videoCall = isSameModel ? getRecordedVideoCall(toolCall, callId, itemIdRaw) : undefined;
+					const videoCall = isSameModel ? getRecordedVideoCall(toolCall) : undefined;
 					if (videoCall) {
 						output.push(videoCall);
 						pendingVideoCalls.set(toolCall.id, videoCall.type);
 						continue;
 					}
+					const [callId, itemIdRaw] = toolCall.id.split("|");
 					const customInputProperty = options?.grammarToolInputProperties?.get(toolCall.name);
 					let itemId: string | undefined = itemIdRaw;
 
