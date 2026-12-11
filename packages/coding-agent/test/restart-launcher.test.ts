@@ -62,7 +62,7 @@ async function fixture() {
 	const selector = join(root, "pi");
 	const request = { message: "Continue once", extensions: [join(root, "v2.ts")] };
 	const h = await createHarness({ sessionManager: SessionManager.create(root, join(root, "sessions")) });
-	const hold = await h.session.acquireWorkingSession();
+	const hold = await h.session.acquireWorkingSession({ entries: "inline" });
 	const state = JSON.stringify(hold.state);
 	await hold.release();
 	const defaultArtifact = join(root, "restart-state.json");

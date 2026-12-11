@@ -642,7 +642,7 @@ export default function(pi) {
 					expect(runtime.session.sessionManager.usesDefaultSessionDir()).toBe(true);
 					expect(runtime.session.sessionManager.getCustomSessionDir()).toBeUndefined();
 
-					const hold = await runtime.session.acquireWorkingSession();
+					const hold = await runtime.session.acquireWorkingSession({ entries: "inline" });
 					hold.state.model = { provider: "anthropic", id: "claude-haiku-5-5" };
 					hold.state.launch!.offline = true;
 					const statePath = join(h.tempDir, "working-session.json");

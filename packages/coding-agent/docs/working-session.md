@@ -38,7 +38,7 @@ SDK hosts with extra memory-owned state bind one `WorkingSessionHost` using `ses
 
 Capture, restore and `writeWorkingSession` use the same strict v1 codec. File reads, writes, journal comparison and completion digests process bounded chunks, so aggregate history can exceed Node's string limit without changing the format or dropping entries. The synchronous APIs still retain the complete state as objects in memory. Undefined object properties are omitted, but non-finite numbers, functions, symbols, getters, class instances, sparse arrays and cycles are rejected rather than silently dropped or coerced. Failed capture releases admission; an invalid write leaves the existing artifact unchanged.
 
-Same-host restarts (`session.acquireWorkingSession({ entries: "journal" })`) flush `sessionFile` and record `journal: { bytes, crc32, entryCount, entryIdsSha256 }` without writing duplicate inline `entries` into the state file; ephemeral in-memory sessions continue to carry inline `entries`. Default `acquireWorkingSession()` calls always capture portable inline `entries`.
+By default, persisted sessions flush `sessionFile` and record `journal: { bytes, crc32, entryCount, entryIdsSha256 }`. Use `writeWorkingSession` to save the snapshot without duplicating history; restoring it requires the original journal. To capture inline history instead, call `session.acquireWorkingSession({ entries: "inline" })`. In-memory sessions always carry inline `entries`.
 
 ## Extension persistence and readiness
 

@@ -288,6 +288,7 @@ describe("pi.runtime session record", () => {
 		await hold.release();
 		const file = hold.state.sessionFile!;
 		const saved = readFileSync(file, "utf8");
+		const entryCount = readJournal(file).length;
 
 		const { session } = await createAgentSession({
 			workingSession: hold.state,
@@ -302,7 +303,7 @@ describe("pi.runtime session record", () => {
 		expect(() => resolveWorkingSession(hold.state)).not.toThrow();
 
 		await session.prompt("after the restore");
-		const added = readJournal(file).slice(hold.state.entries.length);
+		const added = readJournal(file).slice(entryCount);
 		expect(added.map((entry) => (entry.type === "custom" ? entry.data : entry.type))).toEqual([
 			expect.objectContaining({ trigger: "startup", process: { pid: process.pid, mode: "print" } }),
 			"message",
@@ -320,6 +321,7 @@ describe("pi.runtime session record", () => {
 		await hold.release();
 		const file = hold.state.sessionFile!;
 		const saved = readFileSync(file, "utf8");
+		const entryCount = readJournal(file).length;
 		observedStartReasons.length = 0;
 
 		const { session } = await createAgentSession({
@@ -339,7 +341,7 @@ describe("pi.runtime session record", () => {
 		expect(() => resolveWorkingSession(hold.state)).not.toThrow();
 
 		await session.prompt("after restart");
-		const added = readJournal(file).slice(hold.state.entries.length);
+		const added = readJournal(file).slice(entryCount);
 		expect(added.map((entry) => (entry.type === "custom" ? entry.data : entry.type))).toEqual([
 			expect.objectContaining({
 				trigger: "restart",

@@ -66,12 +66,19 @@ import { BUILTIN_PATH_PREFIX, getResourcePathKey, isSyntheticPath } from "./sour
 
 const NETWORK_TIMEOUT_MS = 10000;
 
-/** End of a captured command's output kept for its error message. */
+/** Head and tail of a captured command's output kept for its error message. */
+const CAPTURED_OUTPUT_HEAD_CHARS = 4000;
 const CAPTURED_OUTPUT_TAIL_CHARS = 8000;
 
 /** Output of git, or of ssh run by git, that failed because it could not ask for credentials. */
 const GIT_PROMPT_FAILURE =
 	/terminal prompts disabled|could not read (Username|Password)|Permission denied \(publickey|Host key verification failed|passphrase/i;
+
+const GIT_PACKAGE_LOCKFILES = ["package-lock.json", "pnpm-lock.yaml", "bun.lock", "bun.lockb"] as const;
+
+/** Output of npm/pnpm/bun when a locked install rejects an out-of-sync lockfile. */
+const LOCKFILE_MISMATCH_ERROR =
+	/`npm ci` can only install packages when your package\.json and package-lock\.json(?: or npm-shrinkwrap\.json)? are in sync|ERR_PNPM_OUTDATED_LOCKFILE|Cannot install with "frozen-lockfile"|lockfile had changes, but lockfile is frozen/i;
 
 const GIT_CREDENTIALS_HINT =
 	"git cannot ask for a password or passphrase while pi runs. Set up a git credential helper or an ssh agent, or install the package once from the shell with `pi install <source>`.";
@@ -2207,28 +2214,60 @@ export class DefaultPackageManager implements PackageManager {
 		return wrappedPackageManagers[0] ?? directCommand;
 	}
 
-	private async runNpmCommand(args: string[], options?: { cwd?: string }): Promise<void> {
+	private async runNpmCommand(args: string[], options?: { cwd?: string; captureOutput?: boolean }): Promise<void> {
 		const npmCommand = this.getNpmCommand();
 		await this.runCommand(npmCommand.command, [...npmCommand.args, ...args], options);
 	}
 
-	private getGitDependencyInstallArgs(): string[] {
+	private async installGitDependencies(targetDir: string): Promise<void> {
+		const options = { cwd: targetDir };
+		let lockfiles: string[];
+		let lockedArgs: string[];
+		let fallbackArgs: string[];
 		switch (this.getPackageManagerName()) {
-			case "bun":
-				return ["install", "--omit=dev", "--omit=peer"];
-			case "pnpm":
-				return [
+			case "bun": {
+				const args = ["install", "--omit=dev", "--omit=peer"];
+				lockfiles = ["bun.lock", "bun.lockb"];
+				lockedArgs = [...args, "--frozen-lockfile"];
+				fallbackArgs = [...args, "--no-save"];
+				break;
+			}
+			case "pnpm": {
+				const args = [
 					"install",
 					"--prod",
 					"--config.auto-install-peers=false",
 					"--config.strict-peer-dependencies=false",
 					"--config.strict-dep-builds=false",
 				];
-			case "npm":
-				return ["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"];
+				lockfiles = ["pnpm-lock.yaml"];
+				lockedArgs = [...args, "--frozen-lockfile"];
+				fallbackArgs = [...args, "--no-lockfile"];
+				break;
+			}
+			case "npm": {
+				const args = ["--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"];
+				lockfiles = ["package-lock.json"];
+				lockedArgs = ["ci", ...args];
+				fallbackArgs = ["install", ...args, "--no-package-lock"];
+				break;
+			}
 			default:
-				return ["install"];
+				return this.runNpmCommand(["install"], options);
 		}
+		if (lockfiles.some((lockfile) => existsSync(join(targetDir, lockfile)))) {
+			try {
+				await this.runNpmCommand(lockedArgs, { cwd: targetDir, captureOutput: true });
+				return;
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				if (!LOCKFILE_MISMATCH_ERROR.test(message)) {
+					throw error;
+				}
+				// A community package can ship an out-of-sync lockfile. Resolve without writing it.
+			}
+		}
+		await this.runNpmCommand(fallbackArgs, options);
 	}
 
 	private runNpmCommandSync(args: string[]): string {
@@ -2312,7 +2351,7 @@ export class DefaultPackageManager implements PackageManager {
 			}
 			const packageJsonPath = join(targetDir, "package.json");
 			if (existsSync(packageJsonPath)) {
-				await this.runNpmCommand(this.getGitDependencyInstallArgs(), { cwd: targetDir });
+				await this.installGitDependencies(targetDir);
 			}
 		} catch (error) {
 			rmSync(targetDir, { recursive: true, force: true });
@@ -2364,7 +2403,7 @@ export class DefaultPackageManager implements PackageManager {
 
 	private async repairMissingGitDependencies(targetDir: string): Promise<void> {
 		if (!this.hasMissingGitDependencies(targetDir)) return;
-		await this.runNpmCommand(this.getGitDependencyInstallArgs(), { cwd: targetDir });
+		await this.installGitDependencies(targetDir);
 	}
 
 	private async cleanAndInstallGitDependencies(targetDir: string, markerPath: string): Promise<void> {
@@ -2388,7 +2427,7 @@ export class DefaultPackageManager implements PackageManager {
 
 		const packageJsonPath = join(targetDir, "package.json");
 		if (existsSync(packageJsonPath)) {
-			await this.runNpmCommand(this.getGitDependencyInstallArgs(), { cwd: targetDir });
+			await this.installGitDependencies(targetDir);
 		}
 		if (cleaned) {
 			rmSync(markerPath, { force: true });
@@ -2413,6 +2452,17 @@ export class DefaultPackageManager implements PackageManager {
 			if (existsSync(markerPath)) {
 				await this.cleanAndInstallGitDependencies(targetDir, markerPath);
 			} else {
+				const dirtyLockfiles = (
+					await this.runCommandCapture("git", ["diff", "--name-only", "--", ...GIT_PACKAGE_LOCKFILES], {
+						cwd: targetDir,
+						timeoutMs: NETWORK_TIMEOUT_MS,
+					})
+				)
+					.split(/\r?\n/)
+					.filter(Boolean);
+				if (dirtyLockfiles.length > 0) {
+					await this.runCommand("git", ["checkout", "--", ...dirtyLockfiles], { cwd: targetDir });
+				}
 				await this.repairMissingGitDependencies(targetDir);
 			}
 			return;
@@ -3160,8 +3210,12 @@ export class DefaultPackageManager implements PackageManager {
 		});
 	}
 
-	private runCommand(command: string, args: string[], options?: { cwd?: string }): Promise<void> {
-		if (this.commandOutput === "capture") {
+	private runCommand(
+		command: string,
+		args: string[],
+		options?: { cwd?: string; captureOutput?: boolean },
+	): Promise<void> {
+		if (this.commandOutput === "capture" || options?.captureOutput) {
 			return this.runCommandCaptured(command, args, options);
 		}
 		return new Promise((resolvePromise, reject) => {
@@ -3187,18 +3241,34 @@ export class DefaultPackageManager implements PackageManager {
 			stdio: ["ignore", "pipe", "pipe"],
 			env: getNonInteractiveGitEnv(getEnv()),
 		});
-		let output = "";
+		let head = "";
+		let tail = "";
+		let totalChars = 0;
 		const append = (chunk: Buffer) => {
-			output = (output + chunk.toString()).slice(-CAPTURED_OUTPUT_TAIL_CHARS);
+			const text = chunk.toString();
+			totalChars += text.length;
+			if (head.length < CAPTURED_OUTPUT_HEAD_CHARS) {
+				head += text.slice(0, CAPTURED_OUTPUT_HEAD_CHARS - head.length);
+			}
+			tail = (tail + text).slice(-CAPTURED_OUTPUT_TAIL_CHARS);
 		};
 		child.stdout.on("data", append);
 		child.stderr.on("data", append);
 		// Waits for the pipes too, but not for a background process an npm script left holding them.
 		const code = await waitForChildProcess(child);
 		if (code === 0) return;
-		const tail = output.trim();
-		const hint = command === "git" && GIT_PROMPT_FAILURE.test(tail) ? `\n${GIT_CREDENTIALS_HINT}` : "";
-		throw new Error(`${command} ${args.join(" ")} failed with code ${code}${tail ? `:\n${tail}` : ""}${hint}`);
+		const overlap = CAPTURED_OUTPUT_HEAD_CHARS + tail.length - totalChars;
+		const captured = (
+			totalChars <= CAPTURED_OUTPUT_TAIL_CHARS
+				? tail
+				: overlap >= 0
+					? `${head}${tail.slice(overlap)}`
+					: `${head}\n... [truncated] ...\n${tail}`
+		).trim();
+		const hint = command === "git" && GIT_PROMPT_FAILURE.test(captured) ? `\n${GIT_CREDENTIALS_HINT}` : "";
+		throw new Error(
+			`${command} ${args.join(" ")} failed with code ${code}${captured ? `:\n${captured}` : ""}${hint}`,
+		);
 	}
 
 	private runCommandSync(command: string, args: string[]): string {

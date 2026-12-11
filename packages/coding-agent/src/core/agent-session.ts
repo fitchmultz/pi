@@ -773,6 +773,7 @@ export class AgentSession {
 	async acquireWorkingSession(
 		options: {
 			boundary?: WorkingSessionBoundary;
+			/** Persisted sessions use their journal by default. Request inline entries for a portable snapshot. */
 			entries?: "inline" | "journal";
 			signal?: AbortSignal;
 			onInvalidate?: (reason: string) => void;
@@ -804,7 +805,7 @@ export class AgentSession {
 			options.signal?.addEventListener("abort", abort, { once: true });
 			this._workingSessionRequest = {
 				boundary: options.boundary ?? "settled",
-				entries: options.entries ?? "inline",
+				entries: options.entries ?? "journal",
 				resolve: (hold) => {
 					hold.signal.addEventListener("abort", () => options.signal?.removeEventListener("abort", abort), {
 						once: true,
