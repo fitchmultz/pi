@@ -277,15 +277,31 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 	});
 
 	it.skipIf(process.platform === "win32")("recovers a killed worker that never wrote final state", async () => {
-		const h = await harness();
-		const root = backgroundCommandDirectory(h.sessionManager);
-		const pidFile = join(h.tempDir, "shell-pid");
-		const command = `printf '%s' "$$" > ${quote(pidFile)}; exec sleep 600`;
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-		const job = await startBackgroundCommand(root, command, { command, cwd: h.tempDir, env: getShellEnv() });
-		await until(() => existsSync(pidFile) && lockfile.checkSync(root, { realpath: false }));
+		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-worker-loss-")));
+		// No journal recovery should still be in flight when the worker is killed.
+		const owner = SessionManager.inMemory(directory);
+		const root = backgroundCommandDirectory(owner);
+		roots.push(directory, root);
+		const pidFile = join(directory, "shell-pid");
+		const command = `printf '%s' "$$" > ${quote(pidFile)}; exec sleep 600`;
+		const job = await startBackgroundCommand(root, command, { command, cwd: directory, env: getShellEnv() });
+		await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").length > 0);
 		const shellPid = Number(readFileSync(pidFile, "utf8"));
+		// Delayed startup events on macOS can wake the monitor after SIGKILL, before the timer fires.
+		const parent = dirname(root);
+		const nativeWatch = fs.watch;
+		const watch = vi.spyOn(fs, "watch").mockImplementation((path, listener) => {
+			if (typeof path === "string" && (path === parent || path === root || path.startsWith(`${root}${sep}`))) {
+				throw Object.assign(new Error("watch limit reached"), { code: "ENOSPC" });
+			}
+			return nativeWatch(path, listener);
+		});
+		syncBuiltinESMExports();
 		try {
+			// Initial inspection sees the running job without needing a watcher event.
+			const h = await harness(owner);
+			await until(() => lockfile.checkSync(root, { realpath: false }));
 			const state = join(backgroundCommandControlDirectory(join(root, job.id)), "state.json");
 			const before = readFileSync(state, "utf8");
 			h.setResponses([fauxAssistantMessage("Worker loss consumed")]);
@@ -296,7 +312,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			await vi.advanceTimersByTimeAsync(5000);
 			await until(() => notices(h).length === 1 && h.session.isIdle);
 			expect(notices(h)).toMatchObject([{ details: { jobs: [{ id: job.id, status: "unknown" }] } }]);
+			expect(readFileSync(state, "utf8")).toBe(before);
 		} finally {
+			watch.mockRestore();
+			syncBuiltinESMExports();
 			process.kill(shellPid, "SIGKILL");
 		}
 	});
