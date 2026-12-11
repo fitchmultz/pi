@@ -93,6 +93,7 @@ test("restricts the matrix only when all changed paths are classified", (t) => {
 		["packages/ai/catalog/providers/openai.ts", ["coding-agent", "other", "durable"]],
 		["packages/codemode/src/runtime/host.ts", ["coding-agent", "other", "durable"]],
 		["packages/chord/src/index.ts", all],
+		["packages/env/docs/platform-paths.json", all],
 		["packages/schema/src/index.ts", all],
 		["packages/coding-agent/package.json", all],
 		["packages/ai/tsconfig.build.json", all],

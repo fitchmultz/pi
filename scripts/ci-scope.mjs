@@ -29,11 +29,11 @@ const isWorkspaceConfig = (path) => /(^|\/)(package(-lock)?\.json|tsconfig[^/]*\
 const isDocsOnlyPath = (path) =>
 	!isWorkspaceConfig(path) &&
 	(ROOT_DOC_FILES.has(path) ||
-		path.startsWith("docs/") ||
+		(path.startsWith("docs/") && path.endsWith(".md")) ||
 		path.startsWith(".pi/notes/") ||
 		/^packages\/(?!coding-agent\/)[^/]+\/README\.md$/.test(path) ||
 		/^packages\/[^/]+\/(CHANGELOG\.md|containerization\.md)$/.test(path) ||
-		/^packages\/(?!coding-agent\/|chord\/)[^/]+\/docs\//.test(path) ||
+		/^packages\/(?!coding-agent\/|chord\/)[^/]+\/docs\/.+\.md$/.test(path) ||
 		/^packages\/[^/]+\/THIRD_PARTY_NOTICES\//.test(path) ||
 		path === "packages/tui/native/darwin/README.md" ||
 		/^packages\/chord\/src\/.+\/README\.md$/.test(path));
