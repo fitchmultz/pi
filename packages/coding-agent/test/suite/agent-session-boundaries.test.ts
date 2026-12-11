@@ -645,6 +645,7 @@ describe("AgentSession actionable boundaries", () => {
 	it("defers runs started by agent_settled handlers until every settled handler completes", async () => {
 		let triggered = false;
 		const lifecycle: string[] = [];
+		const pending: boolean[] = [];
 		const harness = await createHarness({
 			extensionFactories: [
 				(pi) => {
@@ -659,18 +660,26 @@ describe("AgentSession actionable boundaries", () => {
 							{ customType: "settled-trigger", content: "start later", display: false },
 							{ triggerTurn: true },
 						);
+						pi.sendUserMessage("last sibling");
 					});
 					pi.on("agent_settled", (_event, ctx) => {
 						lifecycle.push(`settled-second:${ctx.isIdle()}`);
+						pending.push(ctx.hasPendingMessages());
 					});
 				},
 			],
 		});
 		harnesses.push(harness);
-		harness.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+		harness.setResponses([
+			fauxAssistantMessage("first"),
+			fauxAssistantMessage("second"),
+			fauxAssistantMessage("third"),
+		]);
 
 		await harness.session.prompt("start");
 
+		// PEA-245: the unstarted sibling stays pending even after the first deferred run starts.
+		expect(pending).toEqual([true, true, false]);
 		expect(lifecycle).toEqual([
 			"start",
 			"settled-first:true",
@@ -678,7 +687,42 @@ describe("AgentSession actionable boundaries", () => {
 			"start",
 			"settled-first:true",
 			"settled-second:true",
+			"start",
+			"settled-first:true",
+			"settled-second:true",
 		]);
+	});
+
+	it("allows another recovery after a deferred recovery is itself aborted (PEA-245)", async () => {
+		const settling: boolean[] = [];
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("agent_start", () => {
+						settling.push(harness.session.isSettling);
+					});
+					pi.on("agent_before_settle", (_event, ctx) => {
+						if (settling.length <= 2) ctx.abort();
+					});
+					pi.on("agent_settled", (event, ctx) => {
+						if (!event.aborted || ctx.hasPendingMessages()) return;
+						pi.sendMessage({ customType: "recover", content: "resume", display: false }, { triggerTurn: true });
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage("first"),
+			fauxAssistantMessage("second"),
+			fauxAssistantMessage("recovered"),
+		]);
+
+		await harness.session.prompt("start");
+
+		expect(settling).toEqual([false, true, true]);
+		expect(harness.session.isSettling).toBe(false);
+		expect(harness.session.getLastAssistantText()).toBe("recovered");
 	});
 
 	it("does not let an invalid explicit continuation suppress natural tool continuation", async () => {
