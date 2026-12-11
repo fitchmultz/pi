@@ -43,7 +43,7 @@ class MockSpawnedProcess extends EventEmitter {
 }
 
 interface PackageManagerInternals {
-	runCommand(command: string, args: string[], options?: { cwd?: string }): Promise<void>;
+	runCommand(command: string, args: string[], options?: { cwd?: string; captureOutput?: boolean }): Promise<void>;
 	getPackageManagerName(): string;
 	runCommandCapture(
 		command: string,
@@ -1045,13 +1045,41 @@ Content`,
 
 				if (lockfile === "current") {
 					writeFileSync(join(checkout, "package-lock.json"), "old Pi modified this lockfile");
+					writeFileSync(join(checkout, "README.md"), "local edit\n");
 					rmSync(join(checkout, "node_modules"), { recursive: true });
 					commands.mockClear();
 					await packageManager.update(source);
-					expectClean();
+					expect(readFileSync(join(checkout, "package-lock.json"))).toEqual(
+						readFileSync(join(repo, "package-lock.json")),
+					);
+					expect(readFileSync(join(checkout, "README.md"), "utf8")).toBe("local edit\n");
+					expect(existsSync(join(checkout, "node_modules", "dep", "package.json"))).toBe(true);
 				}
 			},
 		);
+
+		it("propagates non-lockfile failures from locked git installs instead of bypassing the lockfile", async () => {
+			const source = "git:github.com/user/repo";
+			const targetDir = join(agentDir, "git", "github.com", "user", "repo");
+			const runCommandSpy = vi
+				.spyOn(packageManager as unknown as PackageManagerInternals, "runCommand")
+				.mockImplementation(async (command, argv) => {
+					if (command === "git" && argv[0] === "clone") {
+						mkdirSync(targetDir, { recursive: true });
+						writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
+						writeFileSync(join(targetDir, "package-lock.json"), "{}");
+						return;
+					}
+					if (command === "npm" && argv[0] === "ci") {
+						throw new Error("npm ci failed with code 1:\nnpm error code E404\nnpm error 404 Not Found");
+					}
+				});
+
+			await expect(packageManager.install(source)).rejects.toThrow("code E404");
+			const npmCalls = runCommandSpy.mock.calls.filter(([command]) => command === "npm");
+			expect(npmCalls).toHaveLength(1);
+			expect(npmCalls[0]?.[1][0]).toBe("ci");
+		});
 
 		it("should remove a newly created checkout when git clone fails", async () => {
 			const source = "git:github.com/user/repo";
@@ -1231,12 +1259,17 @@ Content`,
 						writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
 						writeFileSync(join(targetDir, lockfile), "");
 					}
-					if (argv.includes("--frozen-lockfile")) throw new Error("out-of-sync lockfile");
+					if (argv.includes("--frozen-lockfile")) {
+						throw new Error("error: lockfile had changes, but lockfile is frozen");
+					}
 				});
 
 			await packageManager.install(source);
 
-			expect(runCommandSpy).toHaveBeenNthCalledWith(2, "bun", [...args, "--frozen-lockfile"], { cwd: targetDir });
+			expect(runCommandSpy).toHaveBeenNthCalledWith(2, "bun", [...args, "--frozen-lockfile"], {
+				cwd: targetDir,
+				captureOutput: true,
+			});
 			expect(runCommandSpy).toHaveBeenNthCalledWith(3, "bun", [...args, "--no-save"], { cwd: targetDir });
 		});
 
@@ -1293,7 +1326,7 @@ Content`,
 					fetchArgs,
 				});
 				vi.spyOn(managerWithInternals, "runCommandCapture").mockImplementation(async (_command, args) =>
-					args[0] === "status" ? "" : "current-head",
+					args[0] === "diff" ? "" : "current-head",
 				);
 				const runCommandSpy = vi.spyOn(managerWithInternals, "runCommand").mockResolvedValue(undefined);
 				const markerPath = join(agentDir, "git", "github.com", "user", ".repo.pi-update-incomplete");
@@ -1406,7 +1439,7 @@ Content`,
 					"--config.strict-dep-builds=false",
 					"--frozen-lockfile",
 				],
-				{ cwd: targetDir },
+				{ cwd: targetDir, captureOutput: true },
 			);
 		});
 

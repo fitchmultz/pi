@@ -73,6 +73,12 @@ const CAPTURED_OUTPUT_TAIL_CHARS = 8000;
 const GIT_PROMPT_FAILURE =
 	/terminal prompts disabled|could not read (Username|Password)|Permission denied \(publickey|Host key verification failed|passphrase/i;
 
+const GIT_PACKAGE_LOCKFILES = ["package-lock.json", "pnpm-lock.yaml", "bun.lock", "bun.lockb"] as const;
+
+/** Output of npm/pnpm/bun when a locked install rejects an out-of-sync lockfile. */
+const LOCKFILE_MISMATCH_ERROR =
+	/`npm ci` can only install packages when your package\.json and package-lock\.json are in sync|ERR_PNPM_OUTDATED_LOCKFILE|Cannot install with "frozen-lockfile"|lockfile had changes, but lockfile is frozen/i;
+
 const GIT_CREDENTIALS_HINT =
 	"git cannot ask for a password or passphrase while pi runs. Set up a git credential helper or an ssh agent, or install the package once from the shell with `pi install <source>`.";
 
@@ -2207,7 +2213,7 @@ export class DefaultPackageManager implements PackageManager {
 		return wrappedPackageManagers[0] ?? directCommand;
 	}
 
-	private async runNpmCommand(args: string[], options?: { cwd?: string }): Promise<void> {
+	private async runNpmCommand(args: string[], options?: { cwd?: string; captureOutput?: boolean }): Promise<void> {
 		const npmCommand = this.getNpmCommand();
 		await this.runCommand(npmCommand.command, [...npmCommand.args, ...args], options);
 	}
@@ -2250,9 +2256,13 @@ export class DefaultPackageManager implements PackageManager {
 		}
 		if (lockfiles.some((lockfile) => existsSync(join(targetDir, lockfile)))) {
 			try {
-				await this.runNpmCommand(lockedArgs, options);
+				await this.runNpmCommand(lockedArgs, { cwd: targetDir, captureOutput: true });
 				return;
-			} catch {
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				if (!LOCKFILE_MISMATCH_ERROR.test(message)) {
+					throw error;
+				}
 				// A community package can ship an out-of-sync lockfile. Resolve without writing it.
 			}
 		}
@@ -2441,11 +2451,17 @@ export class DefaultPackageManager implements PackageManager {
 			if (existsSync(markerPath)) {
 				await this.cleanAndInstallGitDependencies(targetDir, markerPath);
 			} else {
-				const status = await this.runCommandCapture("git", ["status", "--porcelain", "--untracked-files=no"], {
-					cwd: targetDir,
-					timeoutMs: NETWORK_TIMEOUT_MS,
-				});
-				if (status) await this.runCommand("git", ["reset", "--hard", "HEAD"], { cwd: targetDir });
+				const dirtyLockfiles = (
+					await this.runCommandCapture("git", ["diff", "--name-only", "--", ...GIT_PACKAGE_LOCKFILES], {
+						cwd: targetDir,
+						timeoutMs: NETWORK_TIMEOUT_MS,
+					})
+				)
+					.split(/\r?\n/)
+					.filter(Boolean);
+				if (dirtyLockfiles.length > 0) {
+					await this.runCommand("git", ["checkout", "--", ...dirtyLockfiles], { cwd: targetDir });
+				}
 				await this.repairMissingGitDependencies(targetDir);
 			}
 			return;
@@ -3193,8 +3209,12 @@ export class DefaultPackageManager implements PackageManager {
 		});
 	}
 
-	private runCommand(command: string, args: string[], options?: { cwd?: string }): Promise<void> {
-		if (this.commandOutput === "capture") {
+	private runCommand(
+		command: string,
+		args: string[],
+		options?: { cwd?: string; captureOutput?: boolean },
+	): Promise<void> {
+		if (this.commandOutput === "capture" || options?.captureOutput) {
 			return this.runCommandCaptured(command, args, options);
 		}
 		return new Promise((resolvePromise, reject) => {
