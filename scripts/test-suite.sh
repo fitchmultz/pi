@@ -4,16 +4,18 @@ set -euo pipefail
 
 suite="${1:?usage: scripts/test-suite.sh <coding-agent|durable|chord|other>}"
 if [[ "$suite" == coding-agent ]]; then
+	# macOS runs process-heavy tests in their own bounded step on the same runner.
+	filters=(restart background-command bash-abort-process-group 11613-bash-timeout-after-shell-exit)
+	if [[ "${2:-}" == processes ]]; then
+		exec npm run test --workspace packages/coding-agent -- --no-file-parallelism --reporter=verbose --reporter=github-actions "${filters[@]}"
+	fi
 	npm run test:scripts
 	npm run test --workspace packages/evals
-	if [[ "$OSTYPE" == darwin* ]]; then
-		# Keep process-heavy tests isolated without installing and building Pi a second time.
-		filters=(restart background-command bash-abort-process-group 11613-bash-timeout-after-shell-exit)
+	if [[ "${2:-}" == remaining ]]; then
 		exclude=()
 		for filter in "${filters[@]}"; do
 			exclude+=(--exclude "**/*${filter}*")
 		done
-		npm run test --workspace packages/coding-agent -- --no-file-parallelism --reporter=verbose --reporter=github-actions "${filters[@]}"
 		exec npm run test --workspace packages/coding-agent -- "${exclude[@]}"
 	fi
 fi
