@@ -1,4 +1,5 @@
 import { constants as bufferConstants } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import {
 	closeSync,
 	createReadStream,
@@ -9,6 +10,8 @@ import {
 	readSync,
 	writeFileSync,
 } from "node:fs";
+import { rename, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable, type Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -23,7 +26,7 @@ import {
 	zstdDecompressSync,
 } from "node:zlib";
 import { resolvePath } from "../utils/paths.ts";
-import { parseSessionEntries } from "./journal-entries.ts";
+import { JournalEntryDecoder, parseSessionEntries } from "./journal-entries.ts";
 import type { FileEntry, SessionEntry, SessionHeader } from "./session-manager.ts";
 
 export type ExportFormat = "html" | "json" | "jsonl";
@@ -224,20 +227,41 @@ export function writeJsonlEntriesSync(
 	writeFileSync(outputPath, compressExportBytes(encodeJsonlBytes(items), compression));
 }
 
-/** Stream chunks through optional gzip/zstd compression directly to `outputPath`. */
+/**
+ * Stream chunks through optional gzip/zstd compression to `outputPath`.
+ * Ordinary overwrites stream to a sibling temp file and rename only after the pipeline
+ * finishes, leaving any existing target file intact if generation or compression fails.
+ */
 export async function writeExportStream(
 	outputPath: string,
 	chunks: Iterable<string | Buffer> | AsyncIterable<string | Buffer>,
 	compression: ExportCompression = "none",
 	options?: { flags?: string; mode?: number },
 ): Promise<void> {
-	const source = Readable.from(chunks);
-	const compressor = createExportCompressor(compression);
-	const sink = createWriteStream(outputPath, options);
-	if (compressor) {
-		await pipeline(source, compressor, sink);
-	} else {
-		await pipeline(source, sink);
+	const writeTo = async (targetPath: string, sinkOptions?: { flags?: string; mode?: number }): Promise<void> => {
+		const source = Readable.from(chunks);
+		const compressor = createExportCompressor(compression);
+		const sink = createWriteStream(targetPath, sinkOptions);
+		if (compressor) {
+			await pipeline(source, compressor, sink);
+		} else {
+			await pipeline(source, sink);
+		}
+	};
+
+	// Exclusive-create callers (e.g. flags: "wx") rely on atomic O_EXCL directly on outputPath.
+	if (options?.flags?.includes("x")) {
+		await writeTo(outputPath, options);
+		return;
+	}
+
+	const tempPath = join(dirname(outputPath), `.pi-export-${process.pid}-${randomUUID()}.tmp`);
+	try {
+		await writeTo(tempPath, { flags: "wx", mode: options?.mode });
+		await rename(tempPath, outputPath);
+	} catch (error) {
+		await rm(tempPath, { force: true }).catch(() => {});
+		throw error;
 	}
 }
 
@@ -343,13 +367,14 @@ export async function parseExportedSessionFileAsync(filePath: string): Promise<F
 	}
 
 	const entries: FileEntry[] = [];
+	const decoder = new JournalEntryDecoder();
 	const rl = createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
 	try {
 		for await (const rawLine of rl) {
 			const line = rawLine.trim();
 			if (!line) continue;
 			try {
-				entries.push(JSON.parse(line) as FileEntry);
+				entries.push(decoder.hydrate(JSON.parse(line) as FileEntry));
 			} catch {
 				// Skip malformed lines, matching parseSessionEntries.
 			}
