@@ -17,7 +17,12 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { defineTool } from "../src/core/extensions/types.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
-import { parseExportedSessionFile, serializeSessionBranch, writeExportStream } from "../src/core/session-export.ts";
+import {
+	exportSessionToDataFile,
+	parseExportedSessionFile,
+	serializeSessionBranch,
+	writeExportStream,
+} from "../src/core/session-export.ts";
 import { type CompactionEntry, type LabelEntry, SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { exportSessionForShare } from "../src/modes/interactive/session-share.ts";
@@ -315,6 +320,45 @@ describe("JSONL share export", () => {
 			expect(existsSync(join(dir, "missing.jsonl"))).toBe(false);
 			await expect(writeExportStream(dir, ["data"])).rejects.toThrow("not a regular file");
 			await expect(writeExportStream("/dev/null", ["data"])).rejects.toThrow("not a regular file");
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"PEA-245 guards a symlink retargeted during export preparation",
+		async () => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-export-retarget-"));
+			tempDirs.push(dir);
+			const session = SessionManager.create(dir, join(dir, "sessions"));
+			session.appendMessage(userMsg("do not overwrite this journal"));
+			const journal = session.getSessionFile()!;
+			const before = readFileSync(journal);
+			const safe = join(dir, "safe.json");
+			const alias = join(dir, "alias.json");
+			writeFileSync(safe, "safe");
+			symlinkSync(safe, alias);
+			await expect(
+				exportSessionToDataFile(session, alias, {
+					createTrailingEntries: () => {
+						rmSync(alias);
+						symlinkSync(journal, alias);
+						return [];
+					},
+				}),
+			).rejects.toThrow("Cannot export JSON over the session journal");
+			expect(readFileSync(journal)).toEqual(before);
+			expect(readFileSync(safe, "utf8")).toBe("safe");
+			expect(lstatSync(alias).isSymbolicLink()).toBe(true);
+
+			rmSync(alias);
+			symlinkSync(safe, alias);
+			async function* retargetWhileWriting() {
+				rmSync(alias);
+				symlinkSync(journal, alias);
+				yield "complete export";
+			}
+			await writeExportStream(alias, retargetWhileWriting(), "none", { sourcePath: journal, label: "JSON" });
+			expect(readFileSync(journal)).toEqual(before);
+			expect(readFileSync(safe, "utf8")).toBe("complete export");
 		},
 	);
 });

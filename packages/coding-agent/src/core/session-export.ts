@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { parseArgs as parseUtilArgs } from "node:util";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -7,6 +7,7 @@ import { compressImageLosslessly } from "../utils/image-lossless.ts";
 import { type ImageResizeOptions, resizeImage } from "../utils/image-resize.ts";
 import { resolvePath } from "../utils/paths.ts";
 import {
+	assertNotSameFile,
 	base64EncodedByteLength,
 	compressExportBytes,
 	countExportStreamBytes,
@@ -35,6 +36,7 @@ import {
 import { formatSize } from "./tools/truncate.ts";
 
 export {
+	assertNotSameFile,
 	base64EncodedByteLength,
 	compressExportBytes,
 	countExportStreamBytes,
@@ -76,6 +78,8 @@ export interface StructuredExportOptions {
 	cwd?: string;
 	maxSizeBytes?: number;
 	createTrailingEntries?: TrailingEntries;
+	/** Source file to protect when the session was loaded into memory. */
+	sourcePath?: string;
 }
 
 type TrailingEntries = (parentId: string | null, timestamp: string) => readonly object[];
@@ -166,19 +170,6 @@ export function parseExportCommandArgs(text: string): { outputPath?: string; max
 	const outputPath = positionals[0];
 	const maxSizeBytes = values["max-size"] !== undefined ? parseByteSize(values["max-size"]) : undefined;
 	return { outputPath, maxSizeBytes };
-}
-
-/** Throw if `outputPath` points to the same file on disk as `sourcePath`. */
-export function assertNotSameFile(sourcePath: string | undefined, outputPath: string, label: string): void {
-	if (!sourcePath || !existsSync(sourcePath)) return;
-	const input = statSync(sourcePath);
-	const output = statSync(outputPath, { throwIfNoEntry: false });
-	if (
-		resolvePath(sourcePath) === resolvePath(outputPath) ||
-		(output && input.dev === output.dev && input.ino === output.ino)
-	) {
-		throw new Error(`Cannot export ${label} over the session journal`);
-	}
 }
 
 function hashImageKey(mimeType: string, data: string): string {
@@ -518,7 +509,8 @@ export async function exportSessionToDataFile(
 	const filePath = resolvePath(outputPath, options?.cwd ?? sessionManager.getCwd());
 	const target = parseExportTarget(filePath);
 	const formatLabel = target.format === "json" ? "JSON" : "JSONL";
-	assertNotSameFile(sessionManager.getSessionFile(), filePath, formatLabel);
+	const sourcePath = options?.sourcePath ?? sessionManager.getSessionFile();
+	assertNotSameFile(sourcePath, filePath, formatLabel);
 
 	const { header, entries, trailing } = buildBranchExportData(sessionManager, options?.createTrailingEntries);
 	const optimized = await optimizeEntriesImagesLossless(entries);
@@ -541,6 +533,6 @@ export async function exportSessionToDataFile(
 
 	const dir = dirname(filePath);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-	await writeExportStream(filePath, createChunks(), target.compression);
+	await writeExportStream(filePath, createChunks(), target.compression, { sourcePath, label: formatLabel });
 	return filePath;
 }

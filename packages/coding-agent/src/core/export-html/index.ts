@@ -414,6 +414,7 @@ async function writeHtmlExportFile(
 	sessionData: SessionData,
 	outputPath: string,
 	options: ExportOptions,
+	sourcePath: string,
 ): Promise<void> {
 	const target = parseExportTarget(outputPath);
 	const optimized = await optimizeEntriesImagesLossless(sessionData.entries);
@@ -437,7 +438,7 @@ async function writeHtmlExportFile(
 
 	const dir = dirname(outputPath);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-	await writeExportStream(outputPath, chunks, target.compression);
+	await writeExportStream(outputPath, chunks, target.compression, { sourcePath, label: "HTML" });
 }
 
 /** Tools rendered directly by the HTML template (not pre-rendered via TUI→ANSI→HTML pipeline) */
@@ -555,7 +556,7 @@ export async function exportSessionToHtml(
 	const outputPath = resolvePath(opts.outputPath ?? `${APP_NAME}-session-${sessionBasename}.html`, baseDir);
 
 	assertNotSameFile(sessionFile, outputPath, "HTML");
-	await writeHtmlExportFile(sessionData, outputPath, opts);
+	await writeHtmlExportFile(sessionData, outputPath, opts, sessionFile);
 	return outputPath;
 }
 
@@ -594,7 +595,11 @@ export async function exportFromFile(
 	const target = parseExportTarget(outputPath);
 	if (target.format === "json" || target.format === "jsonl") {
 		assertNotSameFile(resolvedInputPath, outputPath, target.format === "json" ? "JSON" : "JSONL");
-		return exportSessionToDataFile(sm, outputPath, { cwd: baseDir, maxSizeBytes: opts.maxSizeBytes });
+		return exportSessionToDataFile(sm, outputPath, {
+			cwd: baseDir,
+			maxSizeBytes: opts.maxSizeBytes,
+			sourcePath: resolvedInputPath,
+		});
 	}
 
 	const sessionData: SessionData = {
@@ -606,6 +611,6 @@ export async function exportFromFile(
 	};
 
 	assertNotSameFile(resolvedInputPath, outputPath, "HTML");
-	await writeHtmlExportFile(sessionData, outputPath, opts);
+	await writeHtmlExportFile(sessionData, outputPath, opts, resolvedInputPath);
 	return outputPath;
 }

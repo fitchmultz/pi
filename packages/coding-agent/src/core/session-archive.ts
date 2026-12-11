@@ -8,10 +8,11 @@ import {
 	openSync,
 	readFileSync,
 	readSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { chmod, link, lstat, realpath, rename, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable, type Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -227,6 +228,19 @@ export function writeJsonlEntriesSync(
 	writeFileSync(outputPath, compressExportBytes(encodeJsonlBytes(items), compression));
 }
 
+/** Throw if `outputPath` points to the same file on disk as `sourcePath`. */
+export function assertNotSameFile(sourcePath: string | undefined, outputPath: string, label: string): void {
+	if (!sourcePath || !existsSync(sourcePath)) return;
+	const input = statSync(sourcePath);
+	const output = statSync(outputPath, { throwIfNoEntry: false });
+	if (
+		resolvePath(sourcePath) === resolvePath(outputPath) ||
+		(output && input.dev === output.dev && input.ino === output.ino)
+	) {
+		throw new Error(`Cannot export ${label} over the session journal`);
+	}
+}
+
 /**
  * Stream chunks through optional gzip/zstd compression to `outputPath`.
  * Stage output in a sibling file before publishing it. Exclusive creation uses a hard link
@@ -237,7 +251,7 @@ export async function writeExportStream(
 	outputPath: string,
 	chunks: Iterable<string | Buffer> | AsyncIterable<string | Buffer>,
 	compression: ExportCompression = "none",
-	options?: { flags?: string; mode?: number },
+	options?: { flags?: string; mode?: number; sourcePath?: string; label?: string },
 ): Promise<void> {
 	const writeTo = async (targetPath: string, sinkOptions?: { flags?: string; mode?: number }): Promise<void> => {
 		const source = Readable.from(chunks);
@@ -259,11 +273,14 @@ export async function writeExportStream(
 			throw error;
 		});
 		if (entry) {
-			destination = entry.isSymbolicLink() ? await realpath(outputPath) : outputPath;
-			const target = entry.isSymbolicLink() ? await lstat(destination) : entry;
+			destination = await realpath(outputPath);
+			const target = await lstat(destination);
 			if (!target.isFile()) throw new Error(`Export destination is not a regular file: ${outputPath}`);
 			existingMode = target.mode & 0o777;
+		} else {
+			destination = join(await realpath(dirname(outputPath)), basename(outputPath));
 		}
+		assertNotSameFile(options?.sourcePath, destination, options?.label ?? "session");
 	}
 
 	const tempPath = join(dirname(destination), `.pi-export-${process.pid}-${randomUUID()}.tmp`);
