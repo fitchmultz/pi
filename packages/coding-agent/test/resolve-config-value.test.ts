@@ -190,4 +190,26 @@ describe("resolveConfigValue", () => {
 			vi.useRealTimers();
 		}
 	});
+
+	test("in-flight resolveConfigValueAsync cannot overwrite a newer refreshConfigValueCache result", async () => {
+		const startedFile = join(tempDir, "started");
+		const releaseFile = join(tempDir, "release");
+		// First invocation (async) signals startup and waits for releaseFile before printing "stale";
+		// subsequent invocation (sync refresh) sees startedFile and prints "rotated" immediately.
+		const script = [
+			"const fs=require('fs');",
+			`const s=${JSON.stringify(startedFile)},r=${JSON.stringify(releaseFile)};`,
+			"if(!fs.existsSync(s)){fs.writeFileSync(s,'1');const t=setInterval(()=>{if(fs.existsSync(r)){clearInterval(t);process.stdout.write('stale');}},10);}",
+			"else{process.stdout.write('rotated');}",
+		].join("");
+		const cmd = `!node -e ${JSON.stringify(script)}`;
+
+		const inFlight = resolveConfigValueAsync(cmd);
+		await vi.waitFor(() => expect(existsSync(startedFile)).toBe(true));
+		expect(refreshConfigValueCache(cmd)).toBe("rotated");
+		writeFileSync(releaseFile, "go", "utf8");
+		await expect(inFlight).resolves.toBe("stale");
+		expect(resolveConfigValue(cmd)).toBe("rotated");
+		await expect(resolveConfigValueAsync(cmd)).resolves.toBe("rotated");
+	});
 });

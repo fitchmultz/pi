@@ -680,7 +680,7 @@ export class AgentSession {
 	private _modelExcludedDeclarations = new Set<string>();
 	private _nonDeclarableMcpTools = new Set<string>();
 	/** Declarations to remove from requests, including those hidden by `prepareLoadout`. */
-	private _hiddenDeclarations: ReadonlySet<string> = new Set();
+	private _hiddenDeclarationsRaw: ReadonlySet<string> = new Set();
 	private _toolDefinitions: Map<string, ToolDefinitionEntry> = new Map();
 	private _toolPromptSnippets: Map<string, string> = new Map();
 	private _toolPromptGuidelines: Map<string, string[]> = new Map();
@@ -1080,9 +1080,8 @@ export class AgentSession {
 	private _restoreWorkingSessionPrompt(
 		savedPrompt: NormalizedBuildSystemPromptOptions,
 	): NormalizedBuildSystemPromptOptions {
-		this._flushToolLoadoutIfDirty();
-		const activeNames = this.getActiveToolNames();
 		const hiddenNames = [...this._hiddenDeclarations];
+		const activeNames = this.getActiveToolNames();
 		const savedHidden = savedPrompt.hiddenTools ?? [];
 		const sameSelected =
 			activeNames.length === savedPrompt.selectedTools.length &&
@@ -1386,7 +1385,7 @@ export class AgentSession {
 				return runToolCall(toolCall, {
 					tools: this._getCallableTools(),
 					assistantMessage,
-					context: { messages: this.agent.state.messages, tools: this.agent.state.tools },
+					context: { messages: this.agent.state.messages, tools: this.state.tools },
 					beforeToolCall: (context, callSignal) => this._beforeToolCall(context, callSignal, parentId),
 					afterToolCall: (context, callSignal) => this._afterToolCall(context, callSignal, parentId),
 					signal,
@@ -1662,7 +1661,7 @@ export class AgentSession {
 					...request.context,
 					messages: projection.messages,
 					// Messages declare the provider-visible loadout; context.tools keeps executable implementations.
-					tools: this.agent.state.tools.slice(),
+					tools: this.state.tools.slice(),
 				};
 				const previous = await previousPrepareRequest?.(
 					{
@@ -1769,17 +1768,17 @@ export class AgentSession {
 				? async (_turn: PrepareNextTurnContext, signal?: AbortSignal) => await this.agent.prepareNextTurn?.(signal)
 				: undefined);
 		this.agent.prepareNextTurnWithContext = async (turn, signal) => {
-			this._flushToolLoadoutIfDirty();
 			const context = await this._compactBeforeNextAssistantResponse(turn.context);
 			const previousSnapshot = await previousPrepareNextTurnWithContext?.({ ...turn, context }, signal);
 			const nextContext = previousSnapshot?.context ?? context;
-			const runOptions = this._runSystemPromptOptions ?? this._baseSystemPromptOptions;
+			const baseOptions = this._currentBaseSystemPromptOptions();
+			const runOptions = this._runSystemPromptOptions ?? baseOptions;
 			const options = normalizeBuildSystemPromptOptions({
 				...runOptions,
 				modelId: this.model?.id,
 				selectedTools: this.getActiveToolNames(),
-				toolSnippets: { ...this._baseSystemPromptOptions.toolSnippets, ...runOptions.toolSnippets },
-				toolGuidelines: { ...this._baseSystemPromptOptions.toolGuidelines, ...runOptions.toolGuidelines },
+				toolSnippets: { ...baseOptions.toolSnippets, ...runOptions.toolSnippets },
+				toolGuidelines: { ...baseOptions.toolGuidelines, ...runOptions.toolGuidelines },
 			});
 			const updateMessage = this._preparePromptAndToolLoadout(options, nextContext.messages);
 			// Keep session.systemPrompt and ctx.getSystemPrompt() in step with what the provider sees.
@@ -1789,7 +1788,7 @@ export class AgentSession {
 				...previousSnapshot,
 				context: {
 					...nextContext,
-					tools: this.agent.state.tools.slice(),
+					tools: this.state.tools.slice(),
 				},
 				messages: updateMessage
 					? [...(previousSnapshot?.messages ?? []), updateMessage]
@@ -2547,6 +2546,12 @@ export class AgentSession {
 		});
 	}
 
+	/** Declarations hidden from requests, always flushed past any pending batch tool registration. */
+	private get _hiddenDeclarations(): ReadonlySet<string> {
+		this._flushToolLoadoutIfDirty();
+		return this._hiddenDeclarationsRaw;
+	}
+
 	private _flushToolLoadoutIfDirty(): void {
 		if (!this._toolLoadoutDirty) return;
 		this._toolLoadoutDirty = false;
@@ -2674,7 +2679,7 @@ export class AgentSession {
 				return description === undefined ? tool : { ...tool, description };
 			});
 		}
-		this._hiddenDeclarations = hidden;
+		this._hiddenDeclarationsRaw = hidden;
 		this.agent.state.tools = declared;
 		return declared;
 	}
@@ -2834,7 +2839,6 @@ export class AgentSession {
 	private _installHiddenDeclarationsProjection(): void {
 		const previousTransformContext = this.agent.transformContext;
 		this.agent.transformContext = async (messages, signal) => {
-			this._flushToolLoadoutIfDirty();
 			const transformed = previousTransformContext ? await previousTransformContext(messages, signal) : messages;
 			const hidden = this._hiddenDeclarations;
 			if (hidden.size === 0) return transformed;
