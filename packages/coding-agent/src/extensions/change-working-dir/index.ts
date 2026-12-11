@@ -11,11 +11,9 @@ import type { ExtensionAPI, ExtensionContext, ExtensionFactory, ToolDefinition }
 import { createLocalBashOperations } from "../../core/tools/index.ts";
 import { normalizePath } from "../../utils/paths.ts";
 import { assertAvailable, isRecord } from "./native-paths.ts";
-import { createSelection, restoreFromEntry, type Selection } from "./selection.ts";
+import { createSelection, RESOLVE_CWD, restoreFromEntry, SET_CWD, type Selection } from "./selection.ts";
 import { createToolBinder, type ToolBinder, type WrappedDetails } from "./tool-wrapper.ts";
 
-const RESOLVE_CWD = "pi-change-working-dir:resolve-execution-cwd";
-const SET_CWD = "pi-change-working-dir:set-execution-cwd";
 // The bundled SDK and package root have separate copies of this module.
 const changeWorkingDirFactoryKey = Symbol.for("@earendil-works/pi-coding-agent.changeWorkingDirFactory");
 
@@ -36,9 +34,8 @@ function registerLifecycle(pi: ExtensionAPI, selection: Selection, binder: ToolB
 			selection.restore(ctx);
 		}
 	});
-	pi.on("session_tree", (_event, ctx) => {
-		selection.attach(ctx);
-		selection.restore(ctx);
+	pi.on("session_tree", (event, ctx) => {
+		selection.restoreTree(ctx, event.oldLeafId);
 	});
 	pi.on("agent_end", () => {
 		binder.dispose();

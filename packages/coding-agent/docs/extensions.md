@@ -1238,7 +1238,7 @@ export default function (pi: ExtensionAPI) {
 
 ### ctx.executionCwd
 
-Use `ctx.executionCwd ?? ctx.cwd` for relative file and shell targets that follow `change_dir` or `/cwd`. Capture it when the operation starts. If the directory disappears, report the error rather than falling back to the project directory. The built-in also answers `pi-change-working-dir:resolve-execution-cwd` and `pi-change-working-dir:set-execution-cwd` for existing extensions.
+Use `ctx.executionCwd ?? ctx.cwd` for relative file and shell targets that follow `change_dir` or `/cwd`. Capture it when the operation starts. If the directory disappears, report the error rather than falling back to the project directory. The built-in also answers `pi-change-working-dir:resolve-execution-cwd` and `pi-change-working-dir:set-execution-cwd` for existing extensions, and notifies subscribers via `pi.events.on("pi-change-working-dir:execution-cwd-changed", ({ sessionManager, cwd }) => ...)` whenever the effective working directory changes (including idle `/cwd` / `/cwd -` commands and `session_tree` branch restores; read the initial directory via `ctx.executionCwd ?? ctx.cwd` on `session_start`).
 
 ### ctx.agentDir
 

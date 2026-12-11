@@ -6,12 +6,18 @@ import { accessibleDirectory, escapeControl, operationPath, tildify } from "./na
 
 const ENTRY_TYPE = "change-working-dir";
 
+export const RESOLVE_CWD = "pi-change-working-dir:resolve-execution-cwd";
+export const SET_CWD = "pi-change-working-dir:set-execution-cwd";
+export const EXECUTION_CWD_CHANGED = "pi-change-working-dir:execution-cwd-changed";
+
 /** The directory-selection state machine: current directory, journal persistence, and restore. */
 export interface Selection {
 	current: (ctx: ExtensionContext) => string;
 	/** Attach to the event's session; true when this session was already attached. */
 	attach: (ctx: ExtensionContext) => boolean;
 	change: (path: unknown, ctx: ExtensionContext, clear?: boolean) => string;
+	/** Attach and restore on `session_tree`, emitting a change event when the effective cwd differs from the prior branch. */
+	restoreTree: (ctx: ExtensionContext, oldLeafId: string | null) => void;
 	restore: (ctx: ExtensionContext) => void;
 	context: () => ExtensionContext | undefined;
 	reset: () => void;
@@ -69,9 +75,13 @@ function savedSelection(entry: unknown, data: unknown): SavedSelection {
 	return { valid: true, dir: typeof dir === "string" ? dir : undefined };
 }
 
-export function restoreFromEntry(sessionManager: ExtensionContext["sessionManager"], cwd: string): RestoredSelection {
+export function restoreFromEntry(
+	sessionManager: ExtensionContext["sessionManager"],
+	cwd: string,
+	leafId?: string,
+): RestoredSelection {
 	const entry = sessionManager
-		.getBranch(undefined, { images: "defer" })
+		.getBranch(leafId, { images: "defer" })
 		.findLast((item) => item.type === "custom" && item.customType === ENTRY_TYPE);
 	const custom = entry?.type === "custom" ? entry : undefined;
 	const data: unknown = custom === undefined ? undefined : custom.data;
@@ -137,6 +147,10 @@ export function createSelection(pi: ExtensionAPI): Selection {
 		return current(ctx);
 	});
 
+	const emitChanged = (ctx: ExtensionContext): void => {
+		pi.events.emit(EXECUTION_CWD_CHANGED, { sessionManager: ctx.sessionManager, cwd: current(ctx) });
+	};
+
 	const restore = (ctx: ExtensionContext): void => {
 		const saved = restoreFromEntry(ctx.sessionManager, ctx.cwd);
 		state = {
@@ -151,12 +165,28 @@ export function createSelection(pi: ExtensionAPI): Selection {
 		record(ctx, current(ctx), { kind: "restore", notice: saved.notice });
 	};
 
+	const restoreTree = (ctx: ExtensionContext, oldLeafId: string | null): void => {
+		const alreadyAttached = state.session?.sessionManager === ctx.sessionManager;
+		const previous = alreadyAttached
+			? current(ctx)
+			: oldLeafId === null
+				? ctx.cwd
+				: (restoreFromEntry(ctx.sessionManager, ctx.cwd, oldLeafId).directory ?? ctx.cwd);
+		if (attach(ctx)) {
+			restore(ctx);
+		}
+		if (current(ctx) !== previous) {
+			emitChanged(ctx);
+		}
+	};
+
 	const change = (path: unknown, ctx: ExtensionContext, clear = false): string => {
 		attach(ctx);
+		const previous = current(ctx);
 		if (typeof path !== "string" || path === "") {
 			throw new Error("Path is required");
 		}
-		const target = admittedTarget(path, current(ctx));
+		const target = admittedTarget(path, previous);
 		const next = applyTarget(state, clear || target === ctx.cwd ? undefined : target);
 		state = next.state;
 		if (next.record) {
@@ -166,6 +196,9 @@ export function createSelection(pi: ExtensionAPI): Selection {
 			} finally {
 				updateStatus(ctx);
 				record(ctx, current(ctx), { kind: "change" });
+				if (current(ctx) !== previous) {
+					emitChanged(ctx);
+				}
 			}
 		}
 		return current(ctx);
@@ -189,6 +222,7 @@ export function createSelection(pi: ExtensionAPI): Selection {
 		attach,
 		change,
 		restore,
+		restoreTree,
 		context: () => state.session,
 		reset,
 	};
