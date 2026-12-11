@@ -10,7 +10,7 @@ import {
 	readSync,
 	writeFileSync,
 } from "node:fs";
-import { rename, rm } from "node:fs/promises";
+import { chmod, lstat, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable, type Transform, Writable } from "node:stream";
@@ -255,9 +255,24 @@ export async function writeExportStream(
 		return;
 	}
 
+	let existingMode: number | undefined;
+	if (process.platform !== "win32") {
+		try {
+			const existingStat = await lstat(outputPath);
+			if (existingStat.isFile()) {
+				existingMode = existingStat.mode & 0o777;
+			}
+		} catch {
+			// Destination does not exist yet.
+		}
+	}
+
 	const tempPath = join(dirname(outputPath), `.pi-export-${process.pid}-${randomUUID()}.tmp`);
 	try {
-		await writeTo(tempPath, { flags: "wx", mode: options?.mode });
+		await writeTo(tempPath, { flags: "wx", mode: options?.mode ?? 0o600 });
+		if (process.platform !== "win32" && options?.mode === undefined && existingMode !== undefined) {
+			await chmod(tempPath, existingMode);
+		}
 		await rename(tempPath, outputPath);
 	} catch (error) {
 		await rm(tempPath, { force: true }).catch(() => {});
