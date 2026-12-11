@@ -351,6 +351,9 @@ export const streamSimple: StreamFunction<"openai-responses", SimpleStreamOption
 		...base,
 		reasoningEffort,
 		...(options?.reasoningSummary !== undefined ? { reasoningSummary: options.reasoningSummary } : {}),
+		...(options?.serviceTier !== undefined
+			? { serviceTier: options.serviceTier as OpenAIResponsesOptions["serviceTier"] }
+			: {}),
 	} satisfies OpenAIResponsesOptions);
 };
 

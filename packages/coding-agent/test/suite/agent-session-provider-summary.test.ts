@@ -581,6 +581,89 @@ describe("AgentSession provider summary block", () => {
 		expect(getCompactions(harness)[0].providerSummary).toMatchObject({ block });
 	});
 
+	it("replays a non-default firstKept serviceTier on providerSummary and omits Standard/default", async () => {
+		const compactOnLastReply = () => (pi: ExtensionAPI) => {
+			pi.on("session_before_compact", (event) => {
+				const lastReply = event.branchEntries.findLast(
+					(entry) => entry.type === "message" && entry.message.role === "assistant",
+				);
+				if (!lastReply) throw new Error("expected an assistant message");
+				return {
+					compaction: {
+						summary: "manual summary",
+						firstKeptEntryId: lastReply.id,
+						tokensBefore: event.preparation.tokensBefore,
+						providerSummary: {},
+					},
+				};
+			});
+		};
+
+		// Steady Priority turn: summary request replays serviceTier: "priority".
+		const priorityHarness = await createHarness({
+			models: [{ id: "faux-1", reasoning: true }],
+			settings: { compaction: { keepRecentTokens: 1 } },
+			extensionFactories: [compactOnLastReply()],
+		});
+		harnesses.push(priorityHarness);
+		const priorityRequests = useSummaryModel(priorityHarness);
+		priorityHarness.setResponses([
+			{ ...fauxAssistantMessage("priority done"), serviceTier: "priority" },
+			blockReply(priorityHarness),
+		]);
+		await priorityHarness.session.prompt("one");
+		await priorityHarness.session.compact();
+		expect(priorityRequests[1]?.options).toMatchObject({ providerSummary: {}, serviceTier: "priority" });
+
+		// Standard ("default") turn: summary request omits serviceTier.
+		const standardHarness = await createHarness({
+			models: [{ id: "faux-1", reasoning: true }],
+			settings: { compaction: { keepRecentTokens: 1 } },
+			extensionFactories: [compactOnLastReply()],
+		});
+		harnesses.push(standardHarness);
+		const standardRequests = useSummaryModel(standardHarness);
+		standardHarness.setResponses([
+			{ ...fauxAssistantMessage("standard done"), serviceTier: "default" },
+			blockReply(standardHarness),
+		]);
+		await standardHarness.session.prompt("one");
+		await standardHarness.session.compact();
+		expect(standardRequests[1]?.options).toMatchObject({ providerSummary: {} });
+		expect(standardRequests[1]?.options?.serviceTier).toBeUndefined();
+
+		// Cross-model switch: do not replay an older model's premium serviceTier onto a different model.
+		const switchedHarness = await createHarness({
+			models: [
+				{ id: "faux-1", reasoning: true },
+				{ id: "faux-2", reasoning: true },
+			],
+			settings: { compaction: { keepRecentTokens: 1 } },
+			extensionFactories: [compactOnLastReply()],
+		});
+		harnesses.push(switchedHarness);
+		const switchedRequests = useSummaryModel(switchedHarness);
+		switchedHarness.setResponses([
+			{ ...fauxAssistantMessage("older model ultrafast"), serviceTier: "ultrafast" },
+			blockReply(switchedHarness),
+		]);
+		await switchedHarness.session.prompt("one");
+		const targetModel = switchedHarness.getModel("faux-2");
+		if (!targetModel) throw new Error("expected faux-2");
+		switchedHarness.session.agent.state.model = {
+			...targetModel,
+			api: "anthropic-messages",
+			compat: {
+				supportsMidConvoEffort: true,
+				supportsMidConvoSystemMessages: true,
+				supportsMidConvoToolChanges: true,
+			},
+		};
+		await switchedHarness.session.compact();
+		expect(switchedRequests[1]?.options).toMatchObject({ providerSummary: {} });
+		expect(switchedRequests[1]?.options?.serviceTier).toBeUndefined();
+	});
+
 	it("asks for the block of a session_before_compact result, and Escape stops only that request", async () => {
 		const harness = await createHarness({
 			tools: [lookup],

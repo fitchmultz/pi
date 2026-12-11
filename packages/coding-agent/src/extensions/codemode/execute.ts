@@ -1122,17 +1122,14 @@ function createDiscovery(
 		if (namespace !== undefined && namespace !== null && typeof namespace !== "string") {
 			throw new Error(`${caller} namespace must be a string`);
 		}
-		const requiredTokens = [...query.matchAll(/(?:^|\s)\+([^\s]+)/g)].map((match) => match[1]!);
-		const waitNames = new Set<string>();
-		for (const pendingNamespace of pending.stillPending()) {
-			if (
-				(namespace && isNamespaceName(pendingNamespace, namespace)) ||
-				requiredTokens.some((token) => isNamespaceName(pendingNamespace, token))
-			) {
-				waitNames.add(pendingNamespace.name);
-			}
+		const pendingNamespaces = pending.stillPending();
+		if (pendingNamespaces.length > 0) {
+			const targets = namespace ? [namespace] : [...query.matchAll(/(?:^|\s)\+([^\s]+)/g)].map((match) => match[1]!);
+			const waitNames = pendingNamespaces
+				.filter((pendingNamespace) => targets.some((target) => isNamespaceName(pendingNamespace, target)))
+				.map((pendingNamespace) => pendingNamespace.name);
+			if (waitNames.length > 0) await pending.waitFor(waitNames, signal);
 		}
-		if (waitNames.size > 0) await pending.waitFor([...waitNames], signal);
 		const { namespaceOf, guidelines } = snapshotMetadata();
 		const searchableTools = allCallable();
 		const documents = searchableTools.flatMap((tool) => {

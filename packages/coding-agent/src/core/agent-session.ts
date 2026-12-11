@@ -2071,7 +2071,18 @@ export class AgentSession {
 		if (deferred.length > 0) {
 			this._settledActionCount += deferred.length;
 			try {
-				for (const action of deferred) await action();
+				for (const action of deferred) {
+					try {
+						await action();
+					} catch (err) {
+						this._extensionRunner.emitError({
+							extensionPath: "<runtime>",
+							event: "agent_settled",
+							error: err instanceof Error ? err.message : String(err),
+							stack: err instanceof Error ? err.stack : undefined,
+						});
+					}
+				}
 			} finally {
 				this._settledActionCount -= deferred.length;
 				this._resolveIdleWaitIfIdle();
@@ -4596,11 +4607,17 @@ export class AgentSession {
 			const agent = this.agent;
 			const messages = agent.transformContext ? await agent.transformContext(summarized, signal) : summarized;
 			const context = normalizeContext({ messages: await agent.convertToLlm(messages) });
-			// The block stands for the request that the first kept reply answered, effort included. The
-			// thinking level may have changed since then.
+			// The block stands for the request that the first kept reply answered, effort and service tier
+			// included. Either may have changed since then; only replay a tier for the same provider/model.
 			const thinkingLevel = firstKept.thinkingLevel ?? agent.state.thinkingLevel;
+			const sameModel = firstKept.provider === model.provider && firstKept.model === model.id;
+			const serviceTier =
+				sameModel && firstKept.serviceTier && firstKept.serviceTier !== "default"
+					? firstKept.serviceTier
+					: undefined;
 			const stream = await agent.streamFunction(model, context, {
 				reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
+				...(serviceTier !== undefined ? { serviceTier } : {}),
 				sessionId: agent.sessionId,
 				onPayload: agent.onPayload,
 				onResponse: agent.onResponse,
@@ -5227,7 +5244,8 @@ export class AgentSession {
 					}
 					void this.abort();
 				},
-				hasPendingMessages: () => this.pendingMessageCount > 0,
+				hasPendingMessages: () =>
+					this.pendingMessageCount > 0 || this._deferredSettledActions.length > 0 || this._settledActionCount > 0,
 				shutdown: () => {
 					this._extensionShutdownHandler?.();
 				},

@@ -250,6 +250,7 @@ describe("Cache Retention (PI_CACHE_RETENTION)", () => {
 			"gpt-6.1-terra",
 			"gpt-6.2-astra",
 			"gpt-6.2-sol",
+			"gpt-6.3-astra",
 		] as const)("sets validated 30m/12h promptCache lifetimes for %s", (modelId) => {
 			expect(getModel("openai", modelId).promptCache).toEqual({ short: 1800, long: 43200 });
 		});

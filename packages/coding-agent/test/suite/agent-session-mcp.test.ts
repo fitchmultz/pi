@@ -1191,6 +1191,62 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 		expect(text.trim().endsWith("true")).toBe(true);
 	});
 
+	it("does not wait on a connecting server outside an explicit namespace scope even when query has +server", async () => {
+		const calls: string[] = [];
+		const servers: McpServerEntry[] = [
+			{ name: "docs", config: { url: "http://unused.invalid" }, source: "test" },
+			{ name: "slow", config: { url: "http://unused.invalid" }, source: "test" },
+		];
+		const harness = await createHarness({
+			initialActiveToolNames: [],
+			extensionFactories: [
+				createCodemodeExtension(),
+				createToolSearchExtension(),
+				createMcpExtension({
+					loadConfig: () => ({ servers, errors: [] }),
+					createTransport: (entry) => {
+						const pair = createFakeServer(calls, {
+							initializeDelayMs: entry.name === "slow" ? Number.POSITIVE_INFINITY : 0,
+						});
+						void pair.server.start();
+						return pair.client;
+					},
+				}),
+			],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({ uiContext: createTestUiContext() });
+		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__docs__search"));
+
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("codemode", {
+						code: [
+							'const docs = await searchTools("search", { namespace: "docs" });',
+							'const scoped = await searchTools("+slow search", { namespace: "docs" });',
+							'const [shown] = await show(tools.tool_search({ query: "+slow search", namespace: "docs" }));',
+							"return { docs: docs.map((hit) => hit.name), scoped, viaTool: shown.value };",
+						].join("\n"),
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+
+		await harness.session.prompt("go");
+
+		const result = toolResult(harness, "codemode");
+		expect(result.isError).toBe(false);
+		const text = getMessageText(result);
+		expect(text).not.toContain("not searched, still connecting");
+		const parsed = JSON.parse(text.split("\n").at(-1) ?? "");
+		expect(parsed.docs).toContain("mcp__docs__search");
+		expect(parsed.scoped).toEqual([]);
+		expect(parsed.viaTool).toEqual([]);
+	});
+
 	it("fails a script's call to a tool the connecting server does not bring", async () => {
 		const { harness, calls } = await setupSlow({}, 30);
 		harness.setResponses([

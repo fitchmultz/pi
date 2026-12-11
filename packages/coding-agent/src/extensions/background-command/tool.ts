@@ -47,7 +47,7 @@ type Details =
 export function createBackgroundCommandTool(
 	pi: ExtensionAPI,
 	storage: (ctx: ExtensionContext) => string,
-	{ hostWaits = false }: { hostWaits?: boolean } = {},
+	{ hostWaits = false, onJobStarted }: { hostWaits?: boolean; onJobStarted?: () => void } = {},
 ): ToolDefinition<typeof schema, Details> {
 	return {
 		name: "background_command",
@@ -151,6 +151,7 @@ export function createBackgroundCommandTool(
 							signal,
 						},
 					);
+					if (!signal?.aborted) onJobStarted?.();
 				} else {
 					if (!params.id) throw new Error(`${params.action} requires id`);
 					job =

@@ -588,6 +588,9 @@ export const streamSimple: StreamFunction<"openai-codex-responses", SimpleStream
 		...base,
 		reasoningEffort,
 		...(options?.reasoningSummary !== undefined ? { reasoningSummary: options.reasoningSummary } : {}),
+		...(options?.serviceTier !== undefined
+			? { serviceTier: options.serviceTier as OpenAICodexResponsesOptions["serviceTier"] }
+			: {}),
 	} satisfies OpenAICodexResponsesOptions);
 };
 

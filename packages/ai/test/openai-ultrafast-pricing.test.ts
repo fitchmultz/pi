@@ -29,6 +29,9 @@ describe.each(["responses", "codex-sse", "codex-websocket"] as const)("Ultrafast
 		["gpt-6.2-astra", "ultrafast", 6, "ultrafast", "2027-03-01T08:00:00Z"],
 		["gpt-6.2-sol", "ultrafast", 6, "ultrafast", "2027-03-01T08:00:00Z"],
 		["gpt-6.2-astra", "default", 1, "ultrafast", "2027-03-01T07:59:59Z"],
+		// GPT-6.3 Astra supports Fast (2x) and does not support Ultrafast.
+		["gpt-6.3-astra", "fast", 2, "fast"],
+		["gpt-6.3-astra", "ultrafast", 1, "ultrafast"],
 		["gpt-6-astra", "fast", 2, "ultrafast"],
 		["gpt-5.5", "fast", 2.5, "ultrafast"],
 		...(transport === "responses"

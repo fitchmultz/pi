@@ -99,25 +99,32 @@ export function readBackgroundCommand(root: string, id: string): BackgroundComma
 	}
 	const job = record.job;
 	const state = join(backgroundCommandControlDirectory(directory), "state.json");
-	if (job && existsSync(state)) Object.assign(job, JSON.parse(readFileSync(state, "utf8")));
-	if (
-		!job ||
-		job.id !== id ||
-		typeof job.command !== "string" ||
-		typeof job.createdAt !== "string" ||
-		typeof job.logFile !== "string" ||
-		!["starting", "running", "succeeded", "failed", "cancelled", "timed_out", "unknown"].includes(job.status)
-	) {
-		throw new Error("Invalid background job record");
-	}
+	const readState = () => {
+		if (job && existsSync(state)) Object.assign(job, JSON.parse(readFileSync(state, "utf8")));
+		if (
+			!job ||
+			job.id !== id ||
+			typeof job.command !== "string" ||
+			typeof job.createdAt !== "string" ||
+			typeof job.logFile !== "string" ||
+			!["starting", "running", "succeeded", "failed", "cancelled", "timed_out", "unknown"].includes(job.status)
+		) {
+			throw new Error("Invalid background job record");
+		}
+	};
+	readState();
 	if (!backgroundCommandFinished(job)) {
 		try {
 			process.kill(job.pid ?? record.launcherPid, 0);
 		} catch (error) {
 			const code = (error as NodeJS.ErrnoException).code;
 			if (code !== "ESRCH" && code !== "EPERM") throw error;
-			job.status = "unknown";
-			job.error = `Background worker ${code === "EPERM" ? "is inaccessible" : "exited"}; command outcome is unknown. The command was not restarted.`;
+			// The worker writes its final state atomically before exiting; re-read once to avoid an ESRCH TOCTOU.
+			readState();
+			if (!backgroundCommandFinished(job)) {
+				job.status = "unknown";
+				job.error = `Background worker ${code === "EPERM" ? "is inaccessible" : "exited"}; command outcome is unknown. The command was not restarted.`;
+			}
 		}
 	}
 	return job;

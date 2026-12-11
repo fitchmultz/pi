@@ -366,6 +366,8 @@ describe("system prompt updates", () => {
 
 	test("applies model_guidance and omits generic conciseness only for GPT-6.2 models", () => {
 		expect(isGpt62Model("gpt-6.2-astra")).toBe(true);
+		expect(isGpt62Model("gpt-6.3-astra")).toBe(true);
+		expect(isGpt62Model("openai/gpt-6.3-astra")).toBe(true);
 		expect(isGpt62Model("gpt-6.2-sol")).toBe(true);
 		expect(isGpt62Model("openai/gpt-6.2-sol")).toBe(true);
 		expect(isGpt62Model("gpt-6.1-sol")).toBe(false);

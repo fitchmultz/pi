@@ -431,6 +431,8 @@ export interface SimpleStreamOptions extends StreamOptions {
 	reasoning?: ThinkingLevel;
 	/** Reasoning summary preference for OpenAI Responses APIs. Pass `null` to omit `reasoning.summary`. */
 	reasoningSummary?: "auto" | "detailed" | "concise" | null;
+	/** Provider service tier preference (e.g. `"priority"`, `"ultrafast"`, `"flex"`, `"default"`). Adapters that do not support it ignore it. */
+	serviceTier?: string;
 	/**
 	 * Thinking text display preference for providers that support omitting visible reasoning while
 	 * keeping replay signatures: `"summarized"` returns thinking text (default), `"omitted"` omits it
@@ -705,6 +707,8 @@ export interface AssistantMessage {
 	providerThinkingLevel?: string;
 	/** Pi thinking level the agent loop requested for this response. Absent outside the agent loop and for legacy responses. */
 	thinkingLevel?: ModelThinkingLevel;
+	/** Effective provider service tier for this response (e.g. `"priority"`, `"ultrafast"`, `"default"`), when resolved. */
+	serviceTier?: string;
 	diagnostics?: AssistantMessageDiagnostic[]; // Redacted provider/runtime diagnostics for failures and recoveries.
 	usage: Usage;
 	stopReason: StopReason;

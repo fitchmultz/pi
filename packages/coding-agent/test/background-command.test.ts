@@ -275,4 +275,80 @@ syncBuiltinESMExports();`,
 		});
 		expect(readFileSync(join(root, "count"), "utf8")).toBe("once\n");
 	});
+
+	it("re-reads state.json on ESRCH instead of falsely marking a cleanly exited job unknown", () => {
+		const id = randomUUID();
+		const dir = join(root, id);
+		const control = join(dir, "control");
+		mkdirSync(control, { recursive: true });
+		const logFile = join(dir, "output.log");
+		writeFileSync(logFile, "");
+		const workerPid = 999_999;
+		writeFileSync(
+			join(dir, "job.json"),
+			JSON.stringify({
+				job: {
+					id,
+					command: "echo ok",
+					cwd: root,
+					createdAt: new Date().toISOString(),
+					logFile,
+					pid: workerPid,
+					status: "starting",
+				},
+				command: "echo ok",
+				launcherPid: process.pid,
+			}),
+		);
+		const statePath = join(control, "state.json");
+		writeFileSync(statePath, JSON.stringify({ pid: workerPid, status: "running" }));
+
+		const killSpy = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
+			if (pid === workerPid && signal === 0) {
+				// Simulate the worker writing final state and exiting between initial read and liveness probe.
+				writeFileSync(
+					statePath,
+					JSON.stringify({
+						pid: workerPid,
+						status: "succeeded",
+						exitCode: 0,
+						finishedAt: new Date().toISOString(),
+					}),
+				);
+				const err = new Error("No such process") as NodeJS.ErrnoException;
+				err.code = "ESRCH";
+				throw err;
+			}
+			return true;
+		}) as typeof process.kill);
+		try {
+			expect(readBackgroundCommand(root, id)).toMatchObject({
+				id,
+				status: "succeeded",
+				exitCode: 0,
+			});
+		} finally {
+			killSpy.mockRestore();
+		}
+
+		// A worker that truly died without writing a terminal state still resolves to "unknown".
+		writeFileSync(statePath, JSON.stringify({ pid: workerPid, status: "running" }));
+		const deadKillSpy = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
+			if (pid === workerPid && signal === 0) {
+				const err = new Error("No such process") as NodeJS.ErrnoException;
+				err.code = "ESRCH";
+				throw err;
+			}
+			return true;
+		}) as typeof process.kill);
+		try {
+			expect(readBackgroundCommand(root, id)).toMatchObject({
+				id,
+				status: "unknown",
+				error: expect.stringContaining("exited"),
+			});
+		} finally {
+			deadKillSpy.mockRestore();
+		}
+	});
 });

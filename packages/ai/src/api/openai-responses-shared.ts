@@ -758,10 +758,13 @@ export async function processResponsesStream<TApi extends Api>(
 			};
 		}
 		calculateCost(model, output.usage);
+		const serviceTier = options?.resolveServiceTier
+			? options.resolveServiceTier(response?.service_tier, options.serviceTier)
+			: (response?.service_tier ?? options?.serviceTier);
+		if (typeof serviceTier === "string" && serviceTier.length > 0) {
+			output.serviceTier = serviceTier;
+		}
 		if (options?.applyServiceTierPricing) {
-			const serviceTier = options.resolveServiceTier
-				? options.resolveServiceTier(response?.service_tier, options.serviceTier)
-				: (response?.service_tier ?? options.serviceTier);
 			options.applyServiceTierPricing(output.usage, serviceTier);
 		}
 		// Map status to stop reason. For incomplete responses, retain the provider's
