@@ -362,6 +362,17 @@ describe("JSONL share export", () => {
 		},
 	);
 
+	it("publishes through a differently cased spelling of the same directory", async ({ skip }) => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-export-case-"));
+		tempDirs.push(dir);
+		const parent = join(dir, "Exports");
+		const alias = join(dir, "exports");
+		mkdirSync(parent);
+		if (!existsSync(alias)) skip("Case-sensitive filesystem");
+		await writeExportStream(join(alias, "session.html"), ["export"]);
+		expect(readFileSync(join(parent, "session.html"), "utf8")).toBe("export");
+	});
+
 	it.skipIf(process.platform === "win32").each(["export", "import"] as const)(
 		"PEA-245 refuses %s when a parent symlink changes during streaming",
 		async (operation) => {

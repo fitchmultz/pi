@@ -297,7 +297,7 @@ export async function writeExportStream(
 		}
 		let currentParent: string;
 		try {
-			currentParent = realpathSync(dirname(outputPath));
+			currentParent = realpathSync.native(dirname(outputPath));
 		} catch (error) {
 			throw new Error(`Output directory changed or is unavailable; retry: ${outputPath}`, { cause: error });
 		}
