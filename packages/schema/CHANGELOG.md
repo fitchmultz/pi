@@ -7,6 +7,8 @@
 - Fixed `$ref` coercion (`dropOptionalNulls` and `coerceTypes`), implicit-object `additionalProperties` conversion, optional `undefined` property annotation parity in `annotateObject`, union discriminator tag checks in `Explainer.unionTag`, and `Uint8Array`/TypedArray byte comparison in `deepEqual`.
 - Fixed `coerce` and `parse` converting an optional `null` inside an `anyOf`/`oneOf` branch into a value (`"null"` for a string) instead of dropping it, without breaking enclosing `oneOf`, `allOf`, or sibling constraints. A schema that accepts the value as it is keeps its nulls, and reusable validators now clear recursion scratch state even if pass 1 throws.
 
+## [1.9.1] - 2026-12-10
+
 ## [1.9.0] - 2026-12-09
 
 ## [1.8.0] - 2026-12-03

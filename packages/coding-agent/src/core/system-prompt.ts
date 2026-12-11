@@ -49,16 +49,26 @@ export interface BuildSystemPromptOptions {
 	appendSystemPrompt?: string;
 	/** Additional XML-wrapped prompt sections keyed by tag name. */
 	sections?: Record<string, string>;
+	/**
+	 * Model the prompt is sent to, rendered as the `model` section. Agent sessions set it from the
+	 * request's model, so it follows model switches.
+	 */
+	model?: SystemPromptModel;
 	/** Working directory. */
 	cwd: string;
 	/** Static host environment metadata for the `<host>` section. Defaults to current process info. */
 	host?: HostEnvironmentInfo;
-	/** Active model ID used for model-family prompt guidance (for example `"gpt-6.2-sol"`). */
-	modelId?: string;
 	/** Pre-loaded context files. */
 	contextFiles?: Array<{ path: string; content: string }>;
 	/** Pre-loaded skills. */
 	skills?: Skill[];
+}
+
+/** Identity of the model a system prompt is sent to. */
+export interface SystemPromptModel {
+	id: string;
+	name: string;
+	provider: string;
 }
 
 export type NormalizedBuildSystemPromptOptions = BuildSystemPromptOptions & {
@@ -162,9 +172,9 @@ export function normalizeBuildSystemPromptOptions(input: BuildSystemPromptOption
 		promptGuidelines: [...(input.promptGuidelines ?? [])],
 		appendSystemPrompt: input.appendSystemPrompt ?? "",
 		sections: { ...(input.sections ?? {}) },
+		model: input.model ? { ...input.model } : undefined,
 		cwd: input.cwd,
 		host: input.host ? { ...input.host } : undefined,
-		...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
 		contextFiles: (input.contextFiles ?? []).map((file) => ({ ...file })),
 		skills: (input.skills ?? []).map((skill) => ({ ...skill })),
 	};
@@ -219,6 +229,11 @@ function buildRules(
 	return rules.map((rule) => `- ${rule}`).join("\n");
 }
 
+function renderModel({ id, name, provider }: SystemPromptModel): string {
+	const details = name === id ? `provider: ${provider}` : `id: ${id}, provider: ${provider}`;
+	return `You are powered by the model ${name} (${details}).`;
+}
+
 /** Build the ordered, independently replaceable sections of the structured system prompt. */
 export function buildSystemPromptSections(input: BuildSystemPromptOptions): SystemPromptSections {
 	const options = normalizeBuildSystemPromptOptions(input);
@@ -231,9 +246,9 @@ export function buildSystemPromptSections(input: BuildSystemPromptOptions): Syst
 		promptGuidelines,
 		appendSystemPrompt,
 		sections: customSections,
+		model,
 		cwd,
 		host,
-		modelId,
 		contextFiles,
 		skills,
 	} = options;
@@ -245,7 +260,7 @@ export function buildSystemPromptSections(input: BuildSystemPromptOptions): Syst
 	}
 
 	const declaredTools = selectedTools.filter((name) => !hiddenTools.includes(name));
-	const gpt62 = isGpt62Model(modelId);
+	const gpt62 = isGpt62Model(model?.id);
 	const promptSections: Record<string, string> = {};
 	if (customPrompt) {
 		promptSections.preamble = customPrompt;
@@ -278,6 +293,8 @@ export function buildSystemPromptSections(input: BuildSystemPromptOptions): Syst
 		const skillsPrompt = formatSkillsForPrompt(skills, skillFileReadTool).trim();
 		if (skillsPrompt) promptSections.skills = skillsPrompt;
 	}
+	// Some models (Qwen4) reason far less on agent turns when the prompt does not name them.
+	if (model) promptSections.model = renderModel(model);
 	promptSections.cwd = cwd.replace(/\\/g, "/");
 	promptSections.host = formatHostSection(host ?? resolveHostEnvironmentInfo());
 	for (const [name, content] of Object.entries(customSections)) {

@@ -66,7 +66,7 @@ Binding for Chord v2 (`packages/chord/src/`) and its tests, when writing and whe
 - Run focused tests through `./test.sh -- <command>` (or `./test.sh` / `npm test` for the full offline suite); never invoke bare `vitest` across all tests (e2e suites activate when auth env vars are set). Specific package runs:
   - Vitest: `node "$(git rev-parse --show-toplevel)/node_modules/vitest/dist/cli.js" --run test/specific.test.ts`
   - `packages/tui` (`node:test`): `node --test test/specific.test.ts`
-- `apps/p2` is checked separately: `cd apps/p2 && npm run check` and `npm test` (Node 26 for TUI, `CHROMIUM_BIN` for browser, `--use-mock-keychain` on macOS).
+- `apps/p2` is checked separately: `cd apps/p2 && npm run check` and `npm test` (Node 26 for TUI, `CHROMIUM_BIN` for browser, `--use-mock-keychain` on macOS). Build the `pi-env` daemon (`npm --prefix packages/env run build:daemon`) before running `p2` or its `@` file completion tests, and after changes to `packages/env/daemon`.
 - Run `npm run build` when tests load `dist/` (full Chord and Durable suites). In `packages/coding-agent/test/suite/`, use `test/suite/harness.ts` + faux provider (no paid APIs). Tag issue regression tests with the issue number, write ad-hoc scripts to `/tmp` (remove when done), and ensure every test fails when the protected behavior breaks.
 
 ## Dependency and Install Security

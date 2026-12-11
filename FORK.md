@@ -1,6 +1,6 @@
 # fitchmultz/pi — personal Pi fork
 
-Personal fork of [earendil-works/pi](https://github.com/earendil-works/pi), synchronized through official upstream release `v1.9.0` (`1a6ac0bd5f435e21e35f1f9314ac24765664820d`). Everything not listed below follows upstream behavior and public APIs; integration history lives in `git log` and package `CHANGELOG.md` files.
+Personal fork of [earendil-works/pi](https://github.com/earendil-works/pi), synchronized through official upstream release `v1.9.1` (`85d8aa1104042064da11f68c1f77cbd931dbb769`). Everything not listed below follows upstream behavior and public APIs; integration history lives in `git log` and package `CHANGELOG.md` files.
 
 Supported and tested desktop platforms are **Apple Silicon macOS** and **Linux (`x64`/`arm64`)**, plus **Android/Termux** device support. Windows and Intel macOS are not supported or tested.
 

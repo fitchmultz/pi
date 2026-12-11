@@ -58,6 +58,37 @@ describe("buildSystemPrompt", () => {
 			expect(customPrompt.startsWith("You are Exact.\n\n<cwd>")).toBe(true);
 		});
 
+		test("names the model before the working directory, also with a custom prompt", () => {
+			const model = { id: "qwen/qwen4-35b-a3b", name: "Qwen4 35B A3B", provider: "openrouter" };
+			const prompt = buildSystemPrompt({ cwd: "/tmp", model, selectedTools: [], contextFiles: [], skills: [] });
+			expect(prompt).toContain(
+				"<model>\nYou are powered by the model Qwen4 35B A3B (id: qwen/qwen4-35b-a3b, provider: openrouter).\n</model>\n\n<cwd>",
+			);
+
+			const custom = buildSystemPrompt({
+				customPrompt: "You are Exact.",
+				cwd: "/tmp",
+				model: { ...model, name: model.id },
+				host: {
+					platform: "linux",
+					release: "6.12.0",
+					arch: "x64",
+					shell: "bash",
+					nodeVersion: "v24.22.3",
+				},
+			});
+			expect(custom).toBe(
+				"You are Exact.\n\n<model>\nYou are powered by the model qwen/qwen4-35b-a3b (provider: openrouter).\n</model>\n\n<cwd>\n/tmp\n</cwd>\n\n<host>\nOS: Linux (linux 6.12.0, x64)\nShell: bash\nNode: v24.22.3\n</host>",
+			);
+			expect(buildSystemPrompt({ cwd: "/tmp" })).not.toContain("<model>");
+			expect(
+				buildSystemPrompt({
+					cwd: "/tmp",
+					model: { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai" },
+				}),
+			).toContain("<model_guidance>");
+		});
+
 		test("preserves an exact forced prompt without sections", () => {
 			expect(buildSystemPrompt({ forceSystemPrompt: "exact", cwd: "/tmp" })).toBe("exact");
 		});

@@ -7,7 +7,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import type { Terminal as XtermTerminalType } from "@xterm/headless";
 import { Chalk } from "chalk";
-import { Lexer } from "marked";
+import { Lexer, type Token } from "marked";
 import { Markdown, type MarkdownTheme } from "../src/components/markdown.ts";
 import { copySelectionSource, renderForSelectionReader } from "../src/selection-source.ts";
 import { resetCapabilitiesCache, setCapabilities } from "../src/terminal-image.ts";
@@ -230,6 +230,94 @@ describe("Markdown component", () => {
 				{ row: lastRow, start: 0, end: 18 },
 			]);
 			assert.strictEqual(copied, "**repeat**\n\nstream more tokens");
+		});
+	});
+
+	// #6665: a streaming message re-lexed its whole text on every frame.
+	describe("Streaming lex", () => {
+		afterEach(() => resetCapabilitiesCache());
+
+		function streamed(text: string, step: number): readonly string[] {
+			const markdown = new Markdown("", 1, 0, defaultMarkdownTheme);
+			for (let end = step; end < text.length; end += step) {
+				markdown.setText(text.slice(0, end));
+				const lines = markdown.render(60);
+				const fresh = new Markdown(text.slice(0, end), 1, 0, defaultMarkdownTheme).render(60);
+				assert.deepStrictEqual(lines, fresh, `prefix ${JSON.stringify(text.slice(0, end))}`);
+			}
+			markdown.setText(text);
+			return markdown.render(60);
+		}
+
+		it("runs the inline pass only for blocks that changed", () => {
+			const lexed: string[] = [];
+			const inlineTokens = Lexer.prototype.inlineTokens;
+			Lexer.prototype.inlineTokens = function (this: Lexer, src: string, tokens?: Token[]) {
+				lexed.push(src);
+				return inlineTokens.call(this, src, tokens);
+			};
+			try {
+				const markdown = new Markdown("First **one**.\n\nSecond", 0, 0, defaultMarkdownTheme);
+				markdown.render(80);
+				lexed.length = 0;
+				markdown.setText("First **one**.\n\nSecond grows.\n\nThird");
+				markdown.render(80);
+				assert.deepStrictEqual(lexed, ["Second grows.", "Third"]);
+			} finally {
+				Lexer.prototype.inlineTokens = inlineTokens;
+			}
+		});
+
+		it("renders every streamed prefix as a fresh render does", () => {
+			setCapabilities({ images: null, trueColor: false, hyperlinks: false });
+			const texts = [
+				"# Title\n\nSee issue\n#6665 for details.\n\n- one\n- two\n  - nested *em*\n\n1. Both\n+++ answers\n",
+				"Intro.\n\n```ts\nconst a = 1;\n```\n\n| a | b |\n|---|---|\n| *x* | `y` |\n\n> quote **bold**\n> more\n\nEnd.\n",
+				"One.\n\n<!-- c1 -->\n\n- item\n  <!-- c2 -->\n\nTwo $x^2$.\n\n$$\n\\frac{1}{2}\n$$\n\nThree.\n",
+				// An unclosed inline tag changes how later blocks lex: no autolinks inside <a>, no emphasis inside <pre>.
+				"A <a href=x>open\n\nwww.example.com\n\n</a> www.example.org\n\nB <pre>raw\n\n*not em*\n\n</pre> *em*\n",
+				// Reference definitions resolve links in earlier blocks.
+				"See [foo].\n\nMore [foo].\n\n[foo]: https://a.example\n\nTail [foo].\n",
+				"CRLF **one**\r\n\r\n- a\r\n- b\r\n\r\nTwo\r\n",
+			];
+			for (const text of texts) {
+				for (const step of [1, 5]) {
+					assert.deepStrictEqual(streamed(text, step), new Markdown(text, 1, 0, defaultMarkdownTheme).render(60));
+				}
+			}
+		});
+
+		it("keeps distinct fullscreen selection offsets when streamed blocks reuse identical tokens", () => {
+			const markdown = new Markdown(
+				"Repeated **block**.\n\nMiddle.\n\nRepeated **block**.\n\nTail",
+				0,
+				0,
+				defaultMarkdownTheme,
+			);
+			renderForSelectionReader(() => markdown.render(80));
+			markdown.setText("Repeated **block**.\n\nMiddle.\n\nRepeated **block**.\n\nTail grows.");
+			const lines = renderForSelectionReader(() => markdown.render(80));
+			const firstRow = lines.findIndex((line) => line.includes("Repeated"));
+			const secondRow = lines.findIndex((line, index) => index > firstRow && line.includes("Repeated"));
+			assert.ok(firstRow >= 0 && secondRow > firstRow);
+			const selected = copySelectionSource(lines, [
+				{ row: firstRow, start: 0, end: 15 },
+				{ row: firstRow + 1, start: 0, end: 1 },
+				{ row: firstRow + 2, start: 0, end: 7 },
+				{ row: firstRow + 3, start: 0, end: 1 },
+				{ row: secondRow, start: 0, end: 15 },
+			]);
+			assert.strictEqual(selected, "Repeated **block**.\n\nMiddle.\n\nRepeated **block**.");
+		});
+
+		it("matches a fresh render when marked leaves an orphaned inline queue entry from a discarded list item", () => {
+			setCapabilities({ images: null, trueColor: false, hyperlinks: false });
+			const prefix = "www.example.com\n\n> - <a href=x>open\nlazy";
+			const full = `${prefix}\n\nwww.example.com\n\nEnd`;
+			const markdown = new Markdown(prefix, 1, 0, defaultMarkdownTheme);
+			markdown.render(60);
+			markdown.setText(full);
+			assert.deepStrictEqual(markdown.render(60), new Markdown(full, 1, 0, defaultMarkdownTheme).render(60));
 		});
 	});
 

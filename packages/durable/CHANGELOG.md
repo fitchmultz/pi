@@ -24,6 +24,17 @@
 - SQLite refuses oversized input and write admissions without failing the Session. An already queued input or write whose encoded entry cannot fit settles `unanswered` with `input_too_large` (without advancing head or resetting an active `postTools` run), preserving the current answer and allowing valid queued items to continue. Idle `Conversation.submit()` checks admission once per commit. Actual commit and uncertain storage failures remain fatal.
 - Fixed a native `NodeExecutionEnv.watch` that falls back to polling while it starts, because the system is out of watches or file descriptors, scanning twice per poll interval and keeping a poll timer for one interval after `stop()`.
 
+## [1.9.1] - 2026-12-10
+
+### Added
+
+- Optional `FileSystem.openFileSearch` (`FileSearch`, `FileSearchOptions`, `FileSearchResult`): a fuzzy search below a directory whose walk runs in the background while queries rank what it found so far, for completion
+- A tool may declare its own code-mode namespace (`ToolRegistration.namespace`), over its extension's: one extension can group its tools in several namespaces, such as one per MCP server
+
+### Changed
+
+- An untagged prompt section's (`tag: false`) key may be any non-empty text, such as a file's path; only a tagged section's key, which becomes its tag, must match `^[a-z][a-z0-9_-]*$`. An empty key is refused
+
 ## [1.9.0] - 2026-12-09
 
 ### Added

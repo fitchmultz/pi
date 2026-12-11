@@ -11,3 +11,6 @@ export const daemon =
 if (!existsSync(daemon)) {
 	throw new Error(`Build the daemon first: npm run build:daemon in packages/env (missing ${daemon})`);
 }
+
+/** Prefer `/bin/sleep` when present: a `sleep` on PATH can be another binary, such as Homebrew's `gsleep`. */
+export const SLEEP_BIN = existsSync("/bin/sleep") ? "/bin/sleep" : "sleep";

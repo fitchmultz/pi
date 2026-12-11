@@ -53,10 +53,12 @@ if [ $RUN_BROWSER_SMOKE -eq 1 ]; then
   fi
 fi
 
-# Restage files that were previously staged and may have been modified by formatting
-for file in $STAGED_FILES; do
-  if [ -f "$file" ]; then
-    git add "$file"
+# Restage files that were previously staged and may have been modified by formatting.
+# Use `git add -u` because every path is already in the index; plain `git add` rejects tracked paths
+# matched by a user's global gitignore (for example `**/secrets/` vs `apps/p4/plugins/secrets/`).
+printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
+  if [ -n "$file" ] && [ -f "$file" ]; then
+    git add -u -- "$file" || exit 1
   fi
 done
 

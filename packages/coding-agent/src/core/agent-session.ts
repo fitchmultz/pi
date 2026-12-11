@@ -172,6 +172,7 @@ import {
 	type NormalizedBuildSystemPromptOptions,
 	normalizeBuildSystemPromptOptions,
 	resolveHostEnvironmentInfo,
+	type SystemPromptModel,
 } from "./system-prompt.ts";
 import { allowsModelCaller, allowsToolCaller } from "./tool-callers.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
@@ -1775,7 +1776,7 @@ export class AgentSession {
 			const runOptions = this._runSystemPromptOptions ?? baseOptions;
 			const options = normalizeBuildSystemPromptOptions({
 				...runOptions,
-				modelId: this.model?.id,
+				model: this._promptModel(),
 				selectedTools: this.getActiveToolNames(),
 				toolSnippets: { ...baseOptions.toolSnippets, ...runOptions.toolSnippets },
 				toolGuidelines: { ...baseOptions.toolGuidelines, ...runOptions.toolGuidelines },
@@ -2438,16 +2439,26 @@ export class AgentSession {
 		return this._isEmittingAgentSettled || this._deferredSettledActions.length > 0 || this._settledActionCount > 0;
 	}
 
-	/** Base prompt options paired with the session's active model ID. */
+	/** Base prompt options paired with the session's active model identity. */
 	private _currentBaseSystemPromptOptions(): NormalizedBuildSystemPromptOptions {
 		this._flushToolLoadoutIfDirty();
-		this._baseSystemPromptOptions.modelId = this.model?.id;
+		this._baseSystemPromptOptions.model = this._promptModel();
 		return this._baseSystemPromptOptions;
 	}
 
 	/** Current effective system prompt, including changes not yet sent to the model. */
 	get systemPrompt(): string {
-		return buildSystemPrompt(this._runSystemPromptOptions ?? this._currentBaseSystemPromptOptions());
+		return buildSystemPrompt({
+			...(this._runSystemPromptOptions ?? this._currentBaseSystemPromptOptions()),
+			model: this._promptModel(),
+		});
+	}
+
+	/** The model section's identity: always the model the next request goes to. */
+	private _promptModel(): SystemPromptModel | undefined {
+		const model = this.agent.state.model;
+		if (!model) return undefined;
+		return { id: model.id, name: model.name, provider: model.provider };
 	}
 
 	/** Current retry attempt (0 if not retrying) */
@@ -2785,13 +2796,13 @@ export class AgentSession {
 		this._baseSystemPromptOptions = normalizeBuildSystemPromptOptions({
 			cwd: this._cwd,
 			host: resolveHostEnvironmentInfo({ shellPath: this.settingsManager.getShellPath() }),
-			modelId: this.model?.id,
 			skills: loadedSkills,
 			contextFiles: loadedContextFiles,
 			customPrompt: loaderSystemPrompt,
 			appendSystemPrompt,
 			selectedTools: validToolNames,
 			hiddenTools: [...this._hiddenDeclarations],
+			model: this._promptModel(),
 			toolSnippets,
 			toolGuidelines: Object.fromEntries(this._toolPromptGuidelines),
 		});
@@ -2815,6 +2826,8 @@ export class AgentSession {
 		// The tool list and rules must match the declarations the request carries.
 		options.hiddenTools = [...this._hiddenDeclarations];
 		this._baseSystemPromptOptions.hiddenTools = [...this._hiddenDeclarations];
+		// The model may have changed since the options were built (setModel, cycleModel, extensions).
+		options.model = this._promptModel();
 		const sections = diffSystemPromptSections(
 			getCurrentSystemMessage(messages)?.sections ?? {},
 			buildSystemPromptSections(options),
@@ -3106,7 +3119,6 @@ export class AgentSession {
 
 		const baseOptions = this._currentBaseSystemPromptOptions();
 		const selectedToolsBefore = baseOptions.selectedTools;
-		const modelIdBefore = baseOptions.modelId;
 		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, baseOptions);
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
 		// which updates the live loadout instead. An explicit edit wins; otherwise the live
@@ -3115,9 +3127,6 @@ export class AgentSession {
 			result.systemPromptOptions.selectedTools.length !== selectedToolsBefore.length ||
 			result.systemPromptOptions.selectedTools.some((name, index) => name !== selectedToolsBefore[index]);
 		if (!handlerEditedTools) result.systemPromptOptions.selectedTools = this.getActiveToolNames();
-		if (result.systemPromptOptions.modelId === modelIdBefore) {
-			result.systemPromptOptions.modelId = this.model?.id;
-		}
 
 		const messages: AgentMessage[] = [];
 		if (trigger.messageType === "custom") {

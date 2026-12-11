@@ -47,9 +47,53 @@ describe("system prompt updates", () => {
 			const head = harness.session.messages[0];
 			if (head?.role !== "system") throw new Error("expected system message");
 			expect(head.content).toBe("");
-			expect(Object.keys(head.sections ?? {})).toEqual(["preamble", "tools", "rules", "docs", "cwd", "host"]);
+			expect(Object.keys(head.sections ?? {})).toEqual([
+				"preamble",
+				"tools",
+				"rules",
+				"docs",
+				"model",
+				"cwd",
+				"host",
+			]);
 			expect(head.toolsAdded?.map((tool) => tool.name)).toEqual(["read", "bash", "edit", "write"]);
 			expect(getSystemMessageText(head)).toBe(harness.session.systemPrompt);
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	test("names the request's model and patches only that section after a model switch", async () => {
+		const harness = await createHarness({
+			models: [
+				{ id: "faux-1", name: "One" },
+				{ id: "faux-2", name: "Two" },
+			],
+		});
+		try {
+			const requests: TranscriptContext[] = [];
+			harness.setResponses(
+				["first", "second"].map((text) => (providerContext: TranscriptContext) => {
+					requests.push(providerContext);
+					return fauxAssistantMessage(text);
+				}),
+			);
+			const { provider } = harness.getModel("faux-1")!;
+			await harness.session.prompt("one");
+			const head = requests[0]?.messages[0];
+			if (head?.role !== "system") throw new Error("expected system message");
+			expect(head.sections?.model).toBe(
+				`<model>\nYou are powered by the model One (id: faux-1, provider: ${provider}).\n</model>`,
+			);
+
+			await harness.session.setModel(harness.getModel("faux-2")!);
+			expect(harness.session.systemPrompt).toContain("You are powered by the model Two (id: faux-2");
+			await harness.session.prompt("two");
+			const update = requests[1]?.messages.filter((message) => message.role === "system").at(-1);
+			expect(update?.sections).toEqual({
+				model: `<model>\nYou are powered by the model Two (id: faux-2, provider: ${provider}).\n</model>`,
+			});
+			expect(getCurrentSystemPrompt(harness.session.messages)).toBe(harness.session.systemPrompt);
 		} finally {
 			harness.cleanup();
 		}
@@ -330,19 +374,34 @@ describe("system prompt updates", () => {
 		expect(isGpt62Model(undefined)).toBe(false);
 
 		const baseline = buildSystemPromptSections({ cwd: "/tmp" });
-		const gemini = buildSystemPromptSections({ cwd: "/tmp", modelId: "gemini-4-neon" });
-		const claude = buildSystemPromptSections({ cwd: "/tmp", modelId: "claude-opus-5-5" });
-		expect(gemini).toEqual(baseline);
-		expect(claude).toEqual(baseline);
+		const gemini = buildSystemPromptSections({
+			cwd: "/tmp",
+			model: { id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "google" },
+		});
+		const claude = buildSystemPromptSections({
+			cwd: "/tmp",
+			model: { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic" },
+		});
+		expect(gemini.model_guidance).toBeUndefined();
+		expect(claude.model_guidance).toBeUndefined();
+		expect(gemini.rules).toBe(baseline.rules);
+		expect(claude.rules).toBe(baseline.rules);
 		expect(baseline.model_guidance).toBeUndefined();
 		expect(baseline.rules).toContain("Be concise in your responses");
 
-		const astra = buildSystemPromptSections({ cwd: "/tmp", modelId: "gpt-6.2-astra" });
-		const sol = buildSystemPromptSections({ cwd: "/tmp", modelId: "gpt-6.2-sol" });
-		expect(astra).toEqual(sol);
+		const astra = buildSystemPromptSections({
+			cwd: "/tmp",
+			model: { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai" },
+		});
+		const sol = buildSystemPromptSections({
+			cwd: "/tmp",
+			model: { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai" },
+		});
 		expect(astra.model_guidance).toBe(`<model_guidance>\n${GPT_6_2_MODEL_GUIDANCE}\n</model_guidance>`);
+		expect(sol.model_guidance).toBe(astra.model_guidance);
 		expect(astra.rules).not.toContain("Be concise in your responses");
-		expect(diffSystemPromptSections(astra, sol)).toBeUndefined();
+		expect(sol.rules).toBe(astra.rules);
+		expect(Object.keys(diffSystemPromptSections(astra, sol) ?? {})).toEqual(["model"]);
 
 		const enterGpt62 = diffSystemPromptSections(gemini, sol);
 		expect(enterGpt62?.model_guidance).toBe(sol.model_guidance);
@@ -355,13 +414,13 @@ describe("system prompt updates", () => {
 		const customPromptSections = buildSystemPromptSections({
 			cwd: "/tmp",
 			customPrompt: "Custom instructions.",
-			modelId: "gpt-6.2-sol",
+			model: { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai" },
 		});
 		expect(customPromptSections.model_guidance).toBeUndefined();
 
 		const overridden = buildSystemPromptSections({
 			cwd: "/tmp",
-			modelId: "gpt-6.2-sol",
+			model: { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai" },
 			sections: { model_guidance: "Custom guidance." },
 		});
 		expect(overridden.model_guidance).toBe("<model_guidance>\nCustom guidance.\n</model_guidance>");
@@ -394,18 +453,21 @@ describe("system prompt updates", () => {
 			expect(afterEnter[0]?.sections?.model_guidance).toBeUndefined();
 			expect(afterEnter[1]?.sections?.model_guidance).toContain(GPT_6_2_MODEL_GUIDANCE);
 
-			// Switching between GPT-6.2 models emits no additional system update.
+			// Switching between GPT-6.2 models updates only the model section without re-emitting model_guidance or rules.
 			harness.session.agent.state.model = gpt62Astra;
 			await harness.session.prompt("switch to gpt-6.2-astra");
-			expect(harness.session.messages.filter((message) => message.role === "system")).toHaveLength(2);
+			const afterAstra = harness.session.messages.filter((message) => message.role === "system");
+			expect(afterAstra).toHaveLength(3);
+			expect(Object.keys(afterAstra[2]?.sections ?? {})).toEqual(["model"]);
+			expect(afterAstra[2]?.sections?.model).toContain("gpt-6.2-astra");
 
 			// Switching back out of GPT-6.2 removes model_guidance and restores baseline rules.
 			harness.session.agent.state.model = originalModel;
 			await harness.session.prompt("switch back");
 			const afterLeave = harness.session.messages.filter((message) => message.role === "system");
-			expect(afterLeave).toHaveLength(3);
-			expect(afterLeave[2]?.sections?.model_guidance).toBeNull();
-			expect(afterLeave[2]?.sections?.rules).toContain("Be concise in your responses");
+			expect(afterLeave).toHaveLength(4);
+			expect(afterLeave[3]?.sections?.model_guidance).toBeNull();
+			expect(afterLeave[3]?.sections?.rules).toContain("Be concise in your responses");
 		} finally {
 			harness.cleanup();
 		}
