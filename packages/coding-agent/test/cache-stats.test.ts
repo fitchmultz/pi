@@ -329,6 +329,27 @@ describe("detectCacheMiss", () => {
 		expect(miss?.readPriceSource).toBe("catalog");
 	});
 
+	// #13009
+	it("does not flag a model switch after a cache warm recorded with the served model ID", () => {
+		const provider = "github-copilot";
+		const responseModel = "claude-opus-5-5";
+		const route = { provider, model: "claude-opus-5.5", responseModel };
+		const manager = session({ ...turn1, ...route });
+		const warm = manager.appendUsage("cache_warm", provider, responseModel, turn2.usage);
+
+		const missMessage = assistant({
+			...route,
+			cacheWrite: 110_000,
+			cost: { cacheWrite: 0.4125 },
+			timestamp: Date.parse(warm.timestamp) + 100_000,
+		});
+		expect(detectCacheMiss(manager.getBranch(), missMessage, models)).toMatchObject({
+			missedTokens: 105_000,
+			modelChanged: false,
+			readPriceSource: "ancestor",
+		});
+	});
+
 	it("uses only same-branch cache-warm usage entries as cache refreshes", () => {
 		vi.useFakeTimers();
 		try {

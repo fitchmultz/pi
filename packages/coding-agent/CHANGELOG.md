@@ -4,8 +4,6 @@
 
 ### Breaking Changes
 
-- The `codemode` tool's `reachesTools` returns no tools: its scripts wait for tools that are still coming through pending namespaces, so an extension that registers tools late from its `tool_call` handler no longer learns which tools a script names. Declare such tools' namespace with `pi.registerPendingNamespace()` instead
-
 - Require patched Node.js 22.23.5+, 24.22.3+, or 26.13.1+ on those release lines for the November 2026 security fixes. Unsupported Node 23 and 25 are no longer accepted.
 - The undocumented `ExtensionRunner.emitBoundary()` preview-builder callback must return synchronously; boundary events still expose a synchronous `context` preview.
 - Boundary `event.context` is now readonly. Empty-proposal previews are computed from the live session on first read; read them during the handler rather than retaining an unread event.
@@ -14,8 +12,6 @@
 - Direct `bash` and `powershell` SDK calls now return `isError: true` on timeout instead of throwing, preserving truncation details and the full-output path. Codemode calls still reject on timeout, and completed commands keep their numeric `exit_code`.
 
 ### Added
-
-- Added `pi.registerPendingNamespace(namespace, ready)` and `pi.getPendingNamespaces()` to declare a tool namespace whose tools are still coming, named `<namespace>__<tool>`; `ready` resolves once they are registered or rejects with why they will not come. The `codemode` section lists it as connecting while none of its tools are there, and a codemode script may call its tools before they are registered, spelled in any case: the call shows as running and waits for them, a minute at most, then fails saying whether the namespace failed, is still connecting, or has no such tool. A lookup (`api()` and the others) that names a pending namespace waits for it the same way; a search across namespaces answers right away and lists the namespaces still connecting
 
 - `/google-api` switches eligible Gemini conversations on this device between Interactions and GenerateContent on the next request, without changing the selected model or thinking level.
 - Added `change_dir` and `/cwd` to switch the working directory for file and shell tools on the current session branch. Project settings and session storage stay in place. The CLI loads `builtin:change-working-dir` by default. SDK hosts can load `createChangeWorkingDirExtension()` and read `session.executionCwd`. Both skip the standalone `pi-change-working-dir` package when the built-in extension is active. A failed top-level `change_dir` skips later calls in the same batch; a codemode script can catch a failed change and continue.
@@ -61,9 +57,6 @@
 - `models.json` `compat.supportsTemperature` accepts `"effort-none"`, which sends `temperature` only when the request's reasoning effort is `none` on `openai-completions`, `openai-responses`, and `azure-openai-responses`, and means `false` on other APIs. See [models-configuration.md](docs/models-configuration.md)
 
 ### Changed
-
-- Codemode scripts no longer wait for MCP servers they might reach before they start. A server with `codemode` or `deferred` tools is a pending namespace while it connects without tools registered (its first connection, and a reconnect or sign-in after a failure): the `codemode` section lists it as connecting instead of the `mcp_servers` section, and only the calls and lookups that name it wait for it, so a slow server such as one that launches an application first holds up only the scripts that use it
-- The one-time Pi to Radius intro no longer plays on startup.
 
 - Reduced CLI startup and extension load latency: pure `--version`/`-v` and short-lived non-session commands (`--build-info`, `--help`, `--list-models`, `auth`, `install`, `remove`, `uninstall`, `update`, `list`, `config`, `mcp`) now run in-process without spawning a child worker (preserving supervised `--max-semi-space-size=8` workers for interactive, `--mode`, `-p`, `--export`, and `--working-session` runs), bundled `pi-virtual:` modules split into lazy `dist/bundle/virtual/*.js` shims (exposing `@earendil-works/pi-ai/providers/openai` without eagerly evaluating `providers/all`), and Node extension loading uses native ESM/TypeScript import first with `.js`→`.ts` resolution and `jiti` fallback. Each extension finishes initializing before the next import. On `/reload` and repeated SDK discovery, extensions share refreshed relative imports, `file:` imports, and local CommonJS dependencies; imports by package name keep their identity.
 - Capped concurrent `sharp` lossless WebP encodes in `encodeLosslessWebp()` to leave at least two libuv worker threads free so parallel `read` bursts on large PNGs no longer stall interactive display PNG resizing.
@@ -120,9 +113,6 @@
 
 - OpenAI provider-summary requests keep the recorded service tier of the first retained reply when an extension changes the current tier.
 - After cancellation, background commands started by an extension can wake the session without re-enabling wakes from older jobs.
-- Fixed the system prompt's `model` section naming the previous model after a model switch for extensions: `before_agent_start` (`event.systemPrompt`, `systemPromptOptions`, `ctx.getSystemPrompt()`) and `ctx.getSystemPromptOptions()` showed the model of the last reload, and an extension returning a `systemPrompt` built from it sent that model to the new one
-- Fixed llama.cpp thinking levels: models whose chat template reports reasoning effort levels (llama.cpp's `chat_template_caps.reasoning_effort_levels`, such as Qwen3.8 with `low`, `medium`, `xhigh`) now offer exactly those levels and send them as `reasoning_effort`, instead of only off and medium with the template's default effort; sleeping models keep their thinking levels, and unloaded models keep the levels a refresh found while they ran ([#10702](https://github.com/earendil-works/pi/issues/10702))
-
 - Reject Intel macOS in `pi update --fork` before running subprocesses, and keep `.git` excluded from `find` when a POSIX directory name merely ends in a literal `\.git`.
 - Applied `skillExposure` filtering to dynamic MCP skills (`source: "mcp"`, including skills materialized under `<agentDir>/mcp-skills` via `resources_discover` / `extendResources`) with support for `mcp:<name>` and `mcp:<pattern>` entries alongside standard skill-name and `*` patterns, and recognized scoped `@fitchmultz/pi-change-working-dir` in `background_command` directory-owner detection.
 - Fixed managed restarts (`pi restart`, `/restart`, and `restartWhenStale`) timing out and failing to resume multi-gigabyte image-heavy sessions: managed restart capture now attests the flushed session journal (`journal: { bytes, crc32, entryCount, entryIdsSha256 }`, falling back to inline `entries` when `--runtime` targets an older build) instead of materializing and duplicating gigabytes of historical base64 images into `working-session.json`, replacement workers verify descriptor and journal integrity in one pass with images deferred, and `readJournalEntries` splices unescaped base64 image payloads out before `JSON.parse` using `zlib.crc32` span checks and descriptor-reusing batch materialization.
@@ -261,6 +251,39 @@
 
 - Removed the `discover_tools` builtin, its `instructionGroupsExtension` export and the `pi.refreshTools()` extension method. Extensions keep optional tools out of the prompt with `exposure: "deferred"`, and `tool_search` loads them on demand. On resume, a tool that discovery hid before it was ever declared comes back like a newly registered tool.
 - Removed the fork's temporary passive cache tracing: `PI_CACHE_TRACE_DIR` and `PI_CACHE_TRACE_SESSION_ID` no longer record anything, SDK sessions no longer attach trace provenance to requests, and `scripts/cache-trace-report.mjs` and the cache-tracing guide are gone. Cache warming and cache statistics are unchanged.
+
+## [1.10.0] - 2026-12-11
+
+### New Features
+
+- **GPT-6.3 Astra**: available on the `openai` and `openai-codex` providers. See [Providers](docs/providers.md).
+- **llama.cpp thinking levels from the chat template**: models whose template reports effort levels offer exactly those in `/thinking` (Qwen3.8: `low`, `medium`, `xhigh`), and a level turns thinking on even where the server sets `reasoning = off`. See [Thinking levels](docs/llama-cpp.md#thinking-levels).
+- **Faster rendering of long transcripts**: regular mode reuses unchanged rows above the screen, so a frame of a 50,000-line transcript takes about 8 ms instead of 57 ms, and wrapping non-ASCII text such as Cyrillic is about 8 times faster.
+
+### Breaking Changes
+
+- The `codemode` tool's `reachesTools` returns no tools: its scripts wait for tools that are still coming through pending namespaces, so an extension that registers tools late from its `tool_call` handler no longer learns which tools a script names. Declare such tools' namespace with `pi.registerPendingNamespace()` instead
+
+### Added
+
+- Added GPT-6.3 Astra (`gpt-6.3-astra`) to the `openai` and `openai-codex` providers. It rejects reasoning effort `none` and `minimal`, so thinking level `off` is unavailable
+- Added `pi.registerPendingNamespace(namespace, ready)` and `pi.getPendingNamespaces()` to declare a tool namespace whose tools are still coming, named `<namespace>__<tool>`; `ready` resolves once they are registered or rejects with why they will not come. The `codemode` section lists it as connecting while none of its tools are there, and a codemode script may call its tools before they are registered, spelled in any case: the call shows as running and waits for them, a minute at most, then fails saying whether the namespace failed, is still connecting, or has no such tool. A lookup (`api()` and the others) that names a pending namespace waits for it the same way; a search across namespaces answers right away and lists the namespaces still connecting
+
+### Changed
+
+- Codemode scripts no longer wait for MCP servers they might reach before they start. A server with `codemode` or `deferred` tools is a pending namespace while it connects without tools registered (its first connection, and a reconnect or sign-in after a failure): the `codemode` section lists it as connecting instead of the `mcp_servers` section, and only the calls and lookups that name it wait for it, so a slow server such as one that launches an application first holds up only the scripts that use it
+- The one-time Pi to Radius intro no longer plays on startup.
+- Made regular-mode rendering of long transcripts faster: rows above the screen whose line did not change reuse the last frame's result. A frame of a 50,000-line transcript takes about 8 ms instead of 57 ms, and the renderer holds about 40 MB less ([#6665](https://github.com/earendil-works/pi/issues/6665), [#12991](https://github.com/earendil-works/pi/pull/12991) by [@petrroll](https://github.com/petrroll))
+- Made wrapping, truncation and overlay compositing of non-ASCII text faster by skipping `Intl.Segmenter` for characters that always stand alone, including Greek and Cyrillic ([#6665](https://github.com/earendil-works/pi/issues/6665), [#12990](https://github.com/earendil-works/pi/pull/12990) by [@petrroll](https://github.com/petrroll))
+
+### Fixed
+
+- Fixed the system prompt's `model` section naming the previous model after a model switch for extensions: `before_agent_start` (`event.systemPrompt`, `systemPromptOptions`, `ctx.getSystemPrompt()`) and `ctx.getSystemPromptOptions()` showed the model of the last reload, and an extension returning a `systemPrompt` built from it sent that model to the new one
+- Fixed llama.cpp thinking levels: models whose chat template reports reasoning effort levels (llama.cpp's `chat_template_caps.reasoning_effort_levels`, such as Qwen3.8 with `low`, `medium`, `xhigh`) now offer exactly those levels and send them as `reasoning_effort` with `enable_thinking: true` in `chat_template_kwargs`, so a level also turns thinking on where the server or preset sets `reasoning = off`, instead of only off and medium with the template's default effort; sleeping models keep their thinking levels, and unloaded models keep the levels a refresh found while they ran ([#10702](https://github.com/earendil-works/pi/issues/10702), [#12992](https://github.com/earendil-works/pi/pull/12992) by [@petrroll](https://github.com/petrroll), [#12994](https://github.com/earendil-works/pi/pull/12994) by [@petrroll](https://github.com/petrroll))
+- Fixed the cache miss notice blaming a model switch after cache warming on providers whose returned model ID differs from the configured one (e.g. GitHub Copilot `claude-opus-5.5` served as `claude-opus-5-5`) ([#13009](https://github.com/earendil-works/pi/issues/13009), [#13024](https://github.com/earendil-works/pi/pull/13024) by [@petrroll](https://github.com/petrroll))
+- Fixed the same `AGENTS.md` being added to the system prompt twice when the agent dir and an ancestor directory reach it through a symlink or, on Windows, in different casing (`PI_CODING_AGENT_DIR=C:\Temp\demo` for `C:\Temp\Demo`). Extension discovery now also loads a symlinked extension file once, and file edits now share one queue for a new file named in different casing on Windows ([#13004](https://github.com/earendil-works/pi/issues/13004), [#12534](https://github.com/earendil-works/pi/issues/12534), [#8116](https://github.com/earendil-works/pi/issues/8116), [#13027](https://github.com/earendil-works/pi/pull/13027) by [@petrroll](https://github.com/petrroll))
+- Fixed Qwen Token Plan models with a thinking toggle (qwen3.8, DeepSeek V4, Kimi K3.1) turning thinking level `off` into `low`, and capped thinking on toggle-only qwen3.6/qwen3.7 models with `thinking_budget` ([#12996](https://github.com/earendil-works/pi/issues/12996), [#13023](https://github.com/earendil-works/pi/pull/13023) by [@petrroll](https://github.com/petrroll))
+
 ## [1.9.1] - 2026-12-10
 
 ### New Features
