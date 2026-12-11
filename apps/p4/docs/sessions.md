@@ -188,7 +188,9 @@ stand-in, `stand-ins/timeline.tsx`) at the step in front, the run named by its f
 row's key, which follows the row before it; the line keeps its pressed look while the view shows its run
 (`steps-shown.ts`, page state the view writes). The view finds the run in the rows it builds as the transcript does,
 from the same model (`ConversationModels`), with the streaming answer's steps while the run goes on
-(`streaming-steps.ts`); a run the loaded entries don't hold shows what to press. What a turn's calls made for the reader
+(`streaming-steps.ts`). A saved link follows the step it opens even if a detail change puts that step in another run.
+When that step doesn't show, the link uses its run anchor, following a note that now shows as an answer to that answer's
+calls. A run the loaded entries don't hold shows what to press. What a turn's calls made for the reader
 is a `results` row (each card's `Result`, `rows/results-row.tsx`): after the turn's answer once the turn is over, or in
 place right after its call, the run's line split around it, live while the call runs (the line before it goes on
 until the call is over, `goingIndex`; target-api §18, "Tool cards").
@@ -208,7 +210,8 @@ committed. 2: as described above. 3: each answer's thinking a closed `thought` r
 (`rows/thought-row.tsx`), only runs of calls on lines. 4: thinking open, and each call a `step` row of its own
 (`rows/step-row.tsx`, a one-item Ticker, pressed it shows the call in the steps view); no lines but the one waiting
 for a run's first step. The steps view builds its rows as at 2 (at 1 as at 1) and finds the run holding the step it
-was given, so a run shows whole, its thinking among its calls, at every level. Live thinking stays on the run's line at every level until its answer is committed.
+was given, so a run shows whole, its thinking among its calls, at every level. Live thinking stays on the run's line at
+every level until its answer is committed. At detail 1 the live calls stay on that same line, even after text arrives.
 
 A run's line and a compaction's marker are each one element from their live start to their committed end (Elanor: else
 the line doesn't roll and the end isn't announced): both are keyed by the row before them (`afterKey`), so the live

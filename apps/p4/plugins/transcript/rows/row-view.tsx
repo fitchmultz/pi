@@ -3,6 +3,7 @@
 // key (a run's line, a compaction's marker) are the same component, so their element stays.
 
 import { memo } from "react";
+import type { Detail } from "../detail.ts";
 import type { AnyRow } from "../rows.ts";
 import { ActivityRow, NO_STEPS } from "./activity-row.tsx";
 import { AnswerRow, StreamingRow } from "./answer-row.tsx";
@@ -18,7 +19,7 @@ import { ThoughtRow } from "./thought-row.tsx";
 import { UserRow } from "./user-row.tsx";
 
 /** `row`, by its kind. */
-export const RowView = memo(function RowView({ row }: { readonly row: AnyRow }) {
+export const RowView = memo(function RowView({ row, detail }: { readonly row: AnyRow; readonly detail: Detail }) {
 	switch (row.kind) {
 		case "edge":
 			return <EdgeRow />;
@@ -29,12 +30,15 @@ export const RowView = memo(function RowView({ row }: { readonly row: AnyRow }) 
 		case "answer":
 			return <AnswerRow entry={row.entry} final={row.final} alone={row.alone} />;
 		case "activity":
-			return (
-				<ActivityRow line={row.key} steps={row.steps} state={row.state} after={false} answeredAt={row.answeredAt} />
-			);
 		case "working":
 			return (
-				<ActivityRow line={row.key} steps={NO_STEPS} state={row.state} after={row.after} answeredAt={undefined} />
+				<ActivityRow
+					line={row.key}
+					steps={row.kind === "activity" ? row.steps : NO_STEPS}
+					state={row.state}
+					placement={row.kind === "working" && row.after ? "after" : detail === 1 ? "whole" : "before"}
+					answeredAt={row.kind === "activity" ? row.answeredAt : undefined}
+				/>
 			);
 		case "call":
 			return <CallRow call={row.call} />;

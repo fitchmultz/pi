@@ -13,40 +13,62 @@ export type StreamingStep =
 
 type Side = "before" | "after";
 
-/** A transcript line knows its side; a steps route names a live run by its first step. */
-type Selection = { readonly kind: Side } | { readonly kind: "first"; readonly step: string; readonly detail: 1 | 2 };
+/** The transcript keeps live steps together at detail 1, or on either side of the answer's text. */
+export type StreamingPlacement = "whole" | Side;
 
-const NO_STREAMING: readonly StreamingStep[] = [];
+/** When the requested step isn't streaming: extend the committed activity, or find the saved run's step. */
+type LiveFallback = { readonly kind: "before" } | { readonly kind: "anchor"; readonly step: string };
+
+/** A transcript line knows its side; a steps route can name a selected step and a fallback. */
+type Selection =
+	| { readonly kind: StreamingPlacement }
+	| {
+			readonly kind: "route";
+			readonly step: string | undefined;
+			readonly fallback: LiveFallback | undefined;
+			readonly detail: 1 | 2;
+	  };
+
+type StreamingRun = {
+	readonly side: Side;
+	readonly steps: readonly StreamingStep[];
+	readonly selected: string | undefined;
+	readonly anchor: string | undefined;
+};
+
+/** No streaming steps. */
+export const NO_STREAMING: readonly StreamingStep[] = [];
 
 /**
  * Selects one run of the streaming answer, or none once its response is in `committedAt` (live slices lag the entries
  * by a frame).
  */
-export function useStreamingSteps(
+export function useStreamingRun(
 	live: LiveStore,
 	selection: Selection | undefined,
 	committedAt: ReadonlySet<number>,
-): readonly StreamingStep[] {
-	const kept = useRef<readonly StreamingStep[]>(NO_STREAMING);
+): StreamingRun | undefined {
+	const kept = useRef<StreamingRun | undefined>(undefined);
 	const streams = selection !== undefined;
 	const subscribe = useCallback(
 		(listener: () => void) => (streams ? live.subscribe("answer", listener) : () => {}),
 		[live, streams],
 	);
 	return useSyncExternalStore(subscribe, () => {
-		const next =
-			selection === undefined ? NO_STREAMING : streamingStepsOf(live.get("answer"), selection, committedAt);
+		const next = selection === undefined ? undefined : streamingRunOf(live.get("answer"), selection, committedAt);
 		const before = kept.current;
-		if (before.length === next.length && before.every((step, i) => sameStep(step, next[i]!))) return before;
+		if (
+			next !== undefined &&
+			before?.side === next.side &&
+			before.selected === next.selected &&
+			before.anchor === next.anchor &&
+			before.steps.length === next.steps.length &&
+			before.steps.every((step, i) => sameStep(step, next.steps[i]!))
+		)
+			return before;
 		kept.current = next;
 		return next;
 	});
-}
-
-/** The streaming run's id: its first step's id, as the transcript names it in the steps route. */
-export function firstStreamingId(steps: readonly StreamingStep[]): string | undefined {
-	const first = steps[0];
-	return first === undefined ? undefined : streamingId(first);
 }
 
 /** A streaming step's id, as its committed step's (`stepId`). */
@@ -55,38 +77,60 @@ export function streamingId(step: StreamingStep): string {
 }
 
 /**
- * A route can select either live line, but at detail 1 no line after the text shows until the answer is committed.
+ * A route follows its explicit step before its run anchor. At detail 1 both can resolve to the same live line.
  */
-function streamingStepsOf(
+function streamingRunOf(
 	answer: LiveSlices["answer"],
 	selection: Selection,
 	committedAt: ReadonlySet<number>,
-): readonly StreamingStep[] {
-	if (answer === undefined || committedAt.has(answer.timestamp)) return NO_STREAMING;
+): StreamingRun | undefined {
+	if (answer === undefined || committedAt.has(answer.timestamp)) return undefined;
 	const parts = streamingParts(answer);
-	if (selection.kind !== "first") return stepsOnSide(answer, parts, selection.kind);
-	const before = stepsOnSide(answer, parts, "before");
-	if (firstStreamingId(before) === selection.step) return before;
-	if (selection.detail === 1 || !parts.text) return NO_STREAMING;
-	const after = stepsOnSide(answer, parts, "after");
-	return firstStreamingId(after) === selection.step ? after : NO_STREAMING;
+	if (selection.kind !== "route") return projectRun(answer, parts, selection.kind);
+	const { step, fallback, detail } = selection;
+	const anchor = fallback?.kind === "anchor" ? fallback.step : undefined;
+	const match = { step, anchor };
+	const before = projectRun(answer, parts, detail === 1 ? "whole" : "before", match);
+	if (before?.selected !== undefined) return before;
+	const after =
+		detail !== 1 && parts.text && (step !== undefined || (anchor !== undefined && before?.anchor === undefined))
+			? projectRun(answer, parts, "after", match)
+			: undefined;
+	if (after?.selected !== undefined) return after;
+	if (fallback?.kind === "before") return before;
+	if (before?.anchor !== undefined) return before;
+	return after?.anchor === undefined ? undefined : after;
 }
 
-/** Thinking goes before the answer's text; calls go after it, or before it if the answer has no text yet. */
-function stepsOnSide(
+/** Thinking precedes the calls; when split, the calls go after the answer's text if it has any. */
+function projectRun(
 	answer: NonNullable<LiveSlices["answer"]>,
 	parts: StreamingParts,
-	side: Side,
-): readonly StreamingStep[] {
+	placement: StreamingPlacement,
+	match?: { readonly step: string | undefined; readonly anchor: string | undefined },
+): StreamingRun | undefined {
 	const steps: StreamingStep[] = [];
 	const at = answer.timestamp;
-	if (side === "before" && parts.thinking)
-		steps.push({ kind: "thought", at, streaming: answer.content.at(-1)?.type === "thinking" });
-	if ((parts.text ? "after" : "before") === side) {
-		for (const part of answer.content)
-			if (part.type === "toolCall") steps.push({ kind: "call", at, toolCall: part.id, name: part.name });
+	let selected: string | undefined;
+	let anchor: string | undefined;
+	if (placement !== "after" && parts.thinking) {
+		const thought = { kind: "thought", at, streaming: answer.content.at(-1)?.type === "thinking" } as const;
+		steps.push(thought);
+		const id = streamingId(thought);
+		if (id === match?.step) selected = id;
+		if (id === match?.anchor) anchor = id;
 	}
-	return steps;
+	if (placement === "whole" || (parts.text ? "after" : "before") === placement) {
+		for (const part of answer.content) {
+			if (part.type !== "toolCall") continue;
+			steps.push({ kind: "call", at, toolCall: part.id, name: part.name });
+			if (part.id === match?.step) selected = part.id;
+			if (part.id === match?.anchor) anchor = part.id;
+		}
+	}
+	return steps.length === 0
+		? undefined
+		: { side: placement === "after" ? "after" : "before", steps, selected, anchor };
 }
 
 /** Whether two streaming steps show the same, field by field. */

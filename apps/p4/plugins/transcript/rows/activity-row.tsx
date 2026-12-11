@@ -47,7 +47,13 @@ import type { LiveStore } from "../live-store.ts";
 import { messages } from "../messages.ts";
 import { type CallRef, type RunState, type Step, stepId } from "../rows.ts";
 import { useShownRun } from "../steps-shown.ts";
-import { firstStreamingId, type StreamingStep, streamingId, useStreamingSteps } from "../streaming-steps.ts";
+import {
+	NO_STREAMING,
+	type StreamingPlacement,
+	type StreamingStep,
+	streamingId,
+	useStreamingRun,
+} from "../streaming-steps.ts";
 import { useLiveSlice, useTranscript } from "../transcript-context.ts";
 import { WrittenIn } from "../written-in.tsx";
 import styles from "./rows.module.css";
@@ -57,7 +63,7 @@ export const NO_STEPS: readonly Step[] = [];
 
 /**
  * The line of a run of `steps` where it stands (`state`, see `RunState`): while not settled it also shows the streaming
- * answer's steps (those after its text with `after`, else those before it). `answeredAt`: the run ends in an answer of
+ * answer's steps on its side (`placement`). `answeredAt`: the run ends in an answer of
  * only thinking, reported shown at that time. Inside a session area (`useSessionSide`) the line is a button that shows
  * the run in the steps view at the step in front (at its end from the newest step or the summary), with a chevron
  * saying it goes somewhere and its pressed look while the view shows this run; elsewhere it only turns. `line`: its
@@ -67,7 +73,7 @@ export function ActivityRow(props: {
 	readonly line: string;
 	readonly steps: readonly Step[];
 	readonly state: RunState;
-	readonly after: boolean;
+	readonly placement: StreamingPlacement;
 	readonly answeredAt: EpochMs | undefined;
 }) {
 	const { t } = useMessages(messages);
@@ -80,11 +86,9 @@ export function ActivityRow(props: {
 	const calls = useMemo(() => steps.flatMap((step) => (step.kind === "call" ? [step.call] : [])), [steps]);
 	const statuses = useStatuses(model.live, calls);
 	const committedAt = useMemo(() => new Set(steps.map((step) => entryTime(entryOf(step)))), [steps]);
-	const streaming = useStreamingSteps(
-		model.live,
-		state === "settled" ? undefined : { kind: props.after ? "after" : "before" },
-		committedAt,
-	);
+	const streaming =
+		useStreamingRun(model.live, state === "settled" ? undefined : { kind: props.placement }, committedAt)?.steps ??
+		NO_STREAMING;
 	// Whether this element saw its run going on: only then are its new steps and its end happening before the reader.
 	const watched = useRef(false);
 	if (going) watched.current = true;
@@ -133,13 +137,17 @@ export function ActivityRow(props: {
 	const thought = going ? newestThought(steps, streaming) : undefined;
 	// The run is named by its first step (`stepId`), the streaming one's until it is committed.
 	const first = steps[0];
-	const run = first === undefined ? firstStreamingId(streaming) : stepId(first);
+	const firstLive = streaming[0];
+	const run = first !== undefined ? stepId(first) : firstLive === undefined ? undefined : streamingId(firstLive);
 	const last = steps.at(-1);
 	const lastStreaming = streaming.at(-1);
 	const newest =
 		lastStreaming !== undefined ? streamingId(lastStreaming) : last === undefined ? undefined : stepId(last);
 	const [showing] = useShownRun(session);
-	const open = run !== undefined && showing?.conversation === conversation && showing.run === run;
+	const open =
+		showing?.conversation === conversation &&
+		(steps.some((step) => stepId(step) === showing.step) ||
+			streaming.some((step) => streamingId(step) === showing.step));
 	// A line before any step has nothing to show.
 	const press =
 		side === undefined || run === undefined

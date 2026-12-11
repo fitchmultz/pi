@@ -144,6 +144,13 @@ export type Row =
 	/** An answer that failed: its error, as a notice. */
 	| { readonly kind: "failed"; readonly key: string; readonly entry: EntryRecord };
 
+/** A committed steps route target and the actual step that identifies it in the transcript. */
+type ActivityTarget = {
+	readonly kind: "step" | "run";
+	readonly row: Extract<Row, { kind: "activity" }>;
+	readonly step: string;
+};
+
 /**
  * Where a run's line stands: `settled` (over, or not the run going on now); `going`: the run the agent works on, which
  * also shows the streaming answer's steps before its text; `answered`: the streaming answer has words, which end the
@@ -580,16 +587,31 @@ export function streamingParts(answer: NonNullable<LiveSlices["answer"]>): Strea
 	return { text, thinking, calls };
 }
 
-/** The activity containing `anchor`, following a note that now shows as an answer to the calls from that message. */
-export function activityIndex(rows: readonly Row[], anchor: string): number {
-	const exact = rows.findIndex((row) => row.kind === "activity" && row.steps.some((step) => stepId(step) === anchor));
-	if (exact !== -1 || !anchor.startsWith(NOTE_PREFIX)) return exact;
-	const note = rows.find((row) => row.kind === "answer" && !row.final && noteId(row.entry) === anchor);
-	if (note?.kind !== "answer") return -1;
-	return rows.findIndex(
-		(row) =>
-			row.kind === "activity" && row.steps.some((step) => step.kind === "call" && step.call.entry === note.entry),
-	);
+/** Resolves an opened step first, then the run anchor, including a note now shown as an answer before its calls. */
+export function activityTarget(
+	rows: readonly Row[],
+	run: string,
+	opened: string | undefined,
+): ActivityTarget | undefined {
+	let exact: ActivityTarget | undefined;
+	let alias: ActivityTarget | undefined;
+	let note: EntryRecord | undefined;
+	const noteAnchor = run.startsWith(NOTE_PREFIX);
+	for (const row of rows) {
+		if (row.kind === "answer" && noteAnchor && !row.final && noteId(row.entry) === run) note = row.entry;
+		if (row.kind !== "activity") continue;
+		for (const step of row.steps) {
+			const id = stepId(step);
+			if (id === opened) return { kind: "step", row, step: id };
+			if (exact === undefined && id === run) {
+				exact = { kind: "run", row, step: id };
+				if (opened === undefined) return exact;
+			}
+			if (alias === undefined && step.kind === "call" && step.call.entry === note)
+				alias = { kind: "run", row, step: id };
+		}
+	}
+	return exact ?? alias;
 }
 
 /**

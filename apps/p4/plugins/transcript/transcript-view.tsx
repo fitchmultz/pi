@@ -256,7 +256,7 @@ function Conversation(props: HeldProps) {
 		(row: AnyRow, height: number) => estimator.learn(estimable(row, model), height),
 		[estimator, model],
 	);
-	const renderRow = useCallback((row: AnyRow) => <RowView row={row} />, []);
+	const renderRow = useCallback((row: AnyRow) => <RowView row={row} detail={detail} />, [detail]);
 	const onEarlier = useCallback(() => model.loadEarlier(), [model]);
 	return (
 		<TranscriptContext value={shared}>

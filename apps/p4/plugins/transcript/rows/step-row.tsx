@@ -31,8 +31,7 @@ export function StepRow({ call }: { readonly call: CallRef }) {
 	const failed = status === "error" || status === "interrupted";
 	const failure = status === "error" ? card?.failure?.(toolCallOf(call, slot, nested, status, session)) : undefined;
 	const [showing] = useShownRun(session);
-	// The steps view names the run by the step pressed; it finds the run holding it.
-	const open = showing?.conversation === conversation && showing.run === call.toolCall;
+	const open = showing?.conversation === conversation && showing.step === call.toolCall;
 	const press =
 		side === undefined
 			? undefined

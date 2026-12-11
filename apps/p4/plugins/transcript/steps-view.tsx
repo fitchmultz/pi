@@ -6,10 +6,9 @@
 // arguments as JSON) and its output (its card's `Detail` in its place, else its card's output, else its text; an image
 // result as its images), each as code with a copy button. It holds the conversation's feed through `useHeld` (the
 // transcript's reference, its model the transcript's) and finds the run in the committed rows, built as at detail 2 (at
-// 1 as at 1: a turn's one run), by one of its steps (`stepId`), with the streaming answer's steps while it is the run
-// going on; a note's step (detail 1) opens to its text. It opens at the step the pressed line showed, opened, else at
-// its end, and stays at its end as steps come; while it shows a run, the run's line keeps its pressed look
-// (`useShownRun`).
+// 1 as at 1: a turn's one run), and the streaming answer's steps. It finds the selected step first, else the saved
+// run anchor. It opens at the selected step (a note at detail 1 opens to its text), else at the run's end, and stays
+// at its end as steps come. The transcript highlights the line holding the resolved step (`useShownRun`).
 
 import { CodeSnippet, CopyButton, Text } from "@earendil-works/elanor-react";
 import { type SessionId, withTicks } from "@earendil-works/p4/v1";
@@ -38,7 +37,7 @@ import { Reveals } from "./reveals.ts";
 import { RowCache } from "./row-cache.ts";
 import { Images } from "./rows/images.tsx";
 import {
-	activityIndex,
+	activityTarget,
 	CallCache,
 	type CallRef,
 	committedRows,
@@ -51,7 +50,7 @@ import { ShownTracker } from "./shown.ts";
 import * as Timeline from "./stand-ins/timeline.tsx";
 import { useShownRun } from "./steps-shown.ts";
 import styles from "./steps-view.module.css";
-import { type StreamingStep, streamingId, useStreamingSteps } from "./streaming-steps.ts";
+import { NO_STREAMING, type StreamingStep, streamingId, useStreamingRun } from "./streaming-steps.ts";
 import { TranscriptContext, type TranscriptShared, useLiveSlice, useTranscript } from "./transcript-context.ts";
 
 /** The steps view of the run its piece names, or what to press when it names none. */
@@ -110,11 +109,6 @@ function Run(props: { readonly session: SessionId; readonly spot: StepsSpot; rea
 		}),
 		[model, session, spot.conversation, shown, reveals, waiting],
 	);
-	const [, setShowing] = useShownRun(session);
-	useEffect(() => {
-		setShowing({ conversation: spot.conversation, run: spot.run });
-		return () => setShowing(undefined);
-	}, [setShowing, spot.conversation, spot.run]);
 	return (
 		<TranscriptContext value={shared}>
 			<Steps spot={spot} />
@@ -143,28 +137,46 @@ function Steps({ spot }: { readonly spot: StepsSpot }) {
 		[items, standalone, placement, runs],
 	);
 	const busy = useLiveSlice("busy");
-	const index = useMemo(() => activityIndex(committed, spot.run), [committed, spot.run]);
-	const row = committed[index];
-	const steps = row?.kind === "activity" ? row.steps : NO_STEPS;
-	// Going on: the last committed row, or a run not committed yet, while the agent works.
-	const going = busy && (row === undefined || index === goingIndex(committed));
-	const committedAt = useMemo(() => new Set(steps.map((step) => entryTime(entryOf(step)))), [steps]);
-	const streaming = useStreamingSteps(
+	const target = useMemo(() => activityTarget(committed, spot.run, spot.step), [committed, spot.run, spot.step]);
+	const last = committed[goingIndex(committed)];
+	const current = last?.kind === "activity" && last.answeredAt === undefined ? last : undefined;
+	const currentSteps = current?.steps ?? NO_STEPS;
+	const committedAt = useMemo(() => new Set(currentSteps.map((step) => entryTime(entryOf(step)))), [currentSteps]);
+	const liveStep = target?.kind === "step" ? undefined : spot.step;
+	const fallback =
+		target === undefined
+			? ({ kind: "anchor", step: spot.run } as const)
+			: target.row === current
+				? ({ kind: "before" } as const)
+				: undefined;
+	const live = useStreamingRun(
 		model.live,
-		!going ? undefined : row === undefined ? { kind: "first", step: spot.run, detail: runs } : { kind: "before" },
+		busy && (liveStep !== undefined || fallback !== undefined)
+			? { kind: "route", step: liveStep, fallback, detail: runs }
+			: undefined,
 		committedAt,
 	);
-	const known = row !== undefined || streaming.length > 0;
-	const [open, setOpen] = useState<readonly string[]>(() => (spot.step === undefined ? [] : [spot.step]));
-	// A later press on the line at another step opens that one too.
-	const [pressed, setPressed] = useState(spot.step);
-	if (pressed !== spot.step) {
-		setPressed(spot.step);
-		if (spot.step !== undefined && !open.includes(spot.step)) setOpen([...open, spot.step]);
+	// After-text steps in a split run do not extend the preceding activity.
+	const row = live === undefined ? target?.row : live.side === "before" ? current : undefined;
+	const steps = row?.steps ?? NO_STEPS;
+	const streaming = live?.steps ?? NO_STREAMING;
+	const selected = target?.kind === "step" ? target.step : live?.selected;
+	const shownStep = selected ?? target?.step ?? live?.anchor;
+	const [, setShowing] = useShownRun(session);
+	useEffect(() => {
+		setShowing(shownStep === undefined ? undefined : { conversation: spot.conversation, step: shownStep });
+		return () => setShowing(undefined);
+	}, [setShowing, spot.conversation, shownStep]);
+	const [open, setOpen] = useState<readonly string[]>(() => (selected === undefined ? [] : [selected]));
+	// A later press on another step opens that one too.
+	const [pressed, setPressed] = useState(selected);
+	if (pressed !== selected) {
+		setPressed(selected);
+		if (selected !== undefined && !open.includes(selected)) setOpen([...open, selected]);
 	}
 	const root = useRef<HTMLDivElement>(null);
-	useStepScroll(root, spot.step, steps.length + streaming.length);
-	if (!known) return <Empty />;
+	useStepScroll(root, selected, steps.length + streaming.length);
+	if (shownStep === undefined) return <Empty />;
 	return (
 		<div ref={root} className={styles.steps} data-transcript-steps={spot.run}>
 			<Timeline.Root value={[...open]} onValueChange={(value) => setOpen(value.map(String))}>

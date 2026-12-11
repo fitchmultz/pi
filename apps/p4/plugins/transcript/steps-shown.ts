@@ -7,8 +7,8 @@ import type { ConversationKey } from "@earendil-works/p4/v1/harness";
 import { usePageState } from "@earendil-works/p4/v1/web";
 import { transcriptPlugin } from "./plugin.ts";
 
-/** The run the steps view shows: its conversation and its first step's id (`stepId`); none while it shows none. */
-export type ShownRun = { readonly conversation: ConversationKey; readonly run: string } | undefined;
+/** The run the steps view shows, identified by its resolved step rather than its saved anchor. */
+export type ShownRun = { readonly conversation: ConversationKey; readonly step: string } | undefined;
 
 const SHOWN = transcriptPlugin.id("steps-shown");
 

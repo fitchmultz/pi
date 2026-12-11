@@ -277,7 +277,7 @@ for (const { name, viewport, phone } of LOOKS) {
 		});
 
 		it("while the run goes on, its new steps come into the open view", async () => {
-			const { w } = await areaWorld(viewport);
+			const { w, deployFix } = await areaWorld(viewport);
 			try {
 				const { page } = w;
 				await running(w, true);
@@ -293,6 +293,21 @@ for (const { name, viewport, phone } of LOOKS) {
 					(await shownSteps(page)).map((step) => step.tool),
 					["bash", "bash"],
 				);
+				await page.server.host.root(async (ctx) => {
+					const writer = await ctx.get(TranscriptAnswer, { session: w.deployFix });
+					await writer.step({ text: "", tool: "read", phase: "streaming" }, ctx);
+				}, context);
+				await page.browser.wait(`${SHOWN_STEPS}.length === 3`);
+				const withLive = await shownSteps(page);
+				const live = withLive[2]!;
+				assert.equal(live.tool, "read");
+				await page.open(address(deployFix, ["~side", STEPS, ROOT_CONVERSATION, run, live.id]));
+				await page.browser.wait(`document.querySelector('[data-step="${live.id}"][data-open]') !== null`);
+				assert.deepEqual(
+					await shownSteps(page),
+					withLive,
+					"the before-text live step stays with its committed run",
+				);
 				await running(w, false);
 				noErrors(w);
 			} finally {
@@ -304,6 +319,12 @@ for (const { name, viewport, phone } of LOOKS) {
 			const { w, deployFix } = await areaWorld(viewport);
 			try {
 				const { page } = w;
+				await write(w, [{ tool: "read", args: { path: "build.mjs" }, result: "export default {};" }]);
+				await page.browser.click(`button${LINE}[data-value="done"]`);
+				await page.browser.wait(`${SHOWN_STEPS}.length === 1`);
+				const previousRun = await shownRun(page);
+				await page.browser.back();
+				await at(page, address(deployFix));
 				await running(w, true);
 				await page.server.host.root(async (ctx) => {
 					const writer = await ctx.get(TranscriptAnswer, { session: w.deployFix });
@@ -326,6 +347,40 @@ for (const { name, viewport, phone } of LOOKS) {
 				await at(page, address(deployFix, ["~side", STEPS, ROOT_CONVERSATION, run]));
 				await page.browser.wait(`document.querySelector("[data-transcript-steps]")?.checkVisibility()`);
 				assert.deepEqual(await shownSteps(page), [{ tool: "bash", id: run }], "only the after-text call is shown");
+				const callLink = await addressOf(page);
+				const stepLink = address(deployFix, ["~side", STEPS, ROOT_CONVERSATION, previousRun, run]);
+				await page.open(stepLink);
+				await page.browser.wait(`document.querySelector('[data-step="${run}"][data-open]') !== null`);
+				assert.deepEqual(
+					await shownSteps(page),
+					[{ tool: "bash", id: run }],
+					"the live step wins over the saved run",
+				);
+
+				await pickDetail(page, 1);
+				await page.open(callLink);
+				await page.browser.wait(`${SHOWN_STEPS}.length === 3`);
+				const merged = await shownSteps(page);
+				assert.deepEqual(
+					merged.map((step) => step.tool),
+					["read", "thought", "bash"],
+					"a saved live run anchor finds its call in the merged line at detail 1",
+				);
+				assert.deepEqual(merged.at(-1), { tool: "bash", id: run });
+				if (!phone) await page.browser.wait(`document.querySelector('${LINE}[aria-expanded="true"]') !== null`);
+				await page.open(stepLink);
+				await page.browser.wait(`document.querySelector('[data-step="${run}"][data-open]') !== null`);
+				assert.deepEqual(await shownSteps(page), merged, "the selected live call opens in the merged run");
+				await pickDetail(page, 2);
+				await page.open(stepLink);
+				await page.browser.wait(
+					`${SHOWN_STEPS}.length === 1 && document.querySelector('[data-step="${run}"][data-open]')`,
+				);
+				assert.deepEqual(
+					await shownSteps(page),
+					[{ tool: "bash", id: run }],
+					"the selected live call opens in the split run",
+				);
 				noErrors(w);
 			} finally {
 				await w.close();
@@ -339,33 +394,55 @@ for (const { name, viewport, phone } of LOOKS) {
 				await page.server.host.root(async (ctx) => {
 					const writer = await ctx.get(TranscriptAnswer, { session: w.deployFix });
 					await writer.step({ text: "Checking the build.", tool: "bash" }, ctx);
+					await writer.step({ text: "Checking the logs.", tool: "read" }, ctx);
+					await writer.call({ tool: "bash", what: "git status", result: "clean" }, ctx);
 					await writer.answer({ text: "Checked." }, ctx);
 				}, context);
 				const line = `button${LINE}[data-value="done"]`;
 				const note = `document.querySelector('[data-transcript-answer="note"]')`;
-				await page.browser.wait(`${note} !== null`);
+				await page.browser.wait(`document.querySelectorAll(${JSON.stringify(line)}).length === 2`);
 				await page.browser.click(line);
 				await page.browser.wait(`${SHOWN_STEPS}.length === 1`);
-				const calls = await shownSteps(page);
+				const firstRun = await shownSteps(page);
 				const callLink = await addressOf(page);
-				assert.deepEqual(
-					calls.map((step) => step.tool),
-					["bash"],
-				);
+				assert.equal(firstRun[0]?.tool, "bash");
 
 				await pickDetail(page, 1);
 				await page.open(callLink);
-				await page.browser.wait(`${SHOWN_STEPS}.length === 2`);
-				const [lead, ...rest] = await shownSteps(page);
-				assert.equal(lead?.tool, "note");
-				assert.deepEqual(rest, calls, "the standard link still shows its call at detail 1");
+				await page.browser.wait(`${SHOWN_STEPS}.length === 5`);
+				const merged = await shownSteps(page);
+				assert.deepEqual(
+					merged.map((step) => step.tool),
+					["note", "bash", "note", "read", "bash"],
+				);
+				const [lead, first, secondNote, selected, newest] = merged;
+				assert.deepEqual([first], firstRun, "the standard link still shows its call at detail 1");
+				if (!phone) await page.browser.wait(`document.querySelector('${LINE}[aria-expanded="true"]') !== null`);
 
 				await page.open(address(deployFix));
 				await page.browser.wait(`document.querySelector('[data-transcript-answer="final"]') && ${note} === null`);
 				await page.browser.click(line);
-				await page.browser.wait(`${SHOWN_STEPS}.length === 2`);
+				await page.browser.wait(`${SHOWN_STEPS}.length === 5`);
 				assert.equal(await shownRun(page), lead?.id);
 				const noteLink = await addressOf(page);
+
+				await page.open(address(deployFix));
+				await page.browser.wait(`document.querySelector('[data-transcript-answer="final"]') && ${note} === null`);
+				await page.browser.evaluate(`document.querySelector(${JSON.stringify(line)}).focus()`);
+				await page.browser.wait(`document.querySelectorAll("${LINE} [data-semantic]").length > 1`);
+				await arrowUp(page);
+				await page.browser.wait(
+					`document.querySelector(${JSON.stringify(LINE)}).dataset.value === ${JSON.stringify(newest?.id)}`,
+				);
+				await arrowUp(page);
+				await page.browser.wait(
+					`document.querySelector(${JSON.stringify(LINE)}).dataset.value === ${JSON.stringify(selected?.id)}`,
+				);
+				await page.browser.enter();
+				const opened = `[data-transcript-steps] [data-step="${selected!.id}"][data-open]`;
+				await page.browser.wait(`document.querySelector(${JSON.stringify(opened)}) !== null`);
+				const stepLink = await addressOf(page);
+				assert.equal(stepLink, address(deployFix, ["~side", STEPS, ROOT_CONVERSATION, lead!.id, selected!.id]));
 
 				for (const level of [2, 3, 4] as const) {
 					await pickDetail(page, level);
@@ -375,10 +452,47 @@ for (const { name, viewport, phone } of LOOKS) {
 					);
 					assert.deepEqual(
 						await shownSteps(page),
-						calls,
+						firstRun,
 						`the note-led link still shows its call at detail ${level}`,
 					);
+					await page.open(stepLink);
+					await page.browser.wait(
+						`document.querySelector("[data-transcript-steps]")?.checkVisibility() && ${SHOWN_STEPS}.length > 0`,
+					);
+					assert.deepEqual(
+						await shownSteps(page),
+						[selected, newest],
+						`the saved step selects its run at detail ${level}`,
+					);
+					assert.equal(
+						await page.browser.evaluate(`document.querySelector(${JSON.stringify(opened)}) !== null`),
+						true,
+					);
+					if (!phone && level === 2) {
+						await page.browser.wait(
+							`[...document.querySelectorAll("${LINE}")].map((line) => line.getAttribute("aria-expanded")).join() === "false,true"`,
+						);
+					}
+					if (!phone && level === 4) {
+						await page.browser.wait(
+							`document.querySelector('[data-transcript-step-row][aria-expanded="true"]')?.dataset.value === ${JSON.stringify(selected!.id)}`,
+						);
+					}
 				}
+
+				// A note named as the opened step is gone at higher detail; the saved run still opens without it.
+				await page.open(address(deployFix, ["~side", STEPS, ROOT_CONVERSATION, lead!.id, secondNote!.id]));
+				await page.browser.wait(`${SHOWN_STEPS}.length === 1`);
+				assert.deepEqual(await shownSteps(page), firstRun, "the run is the fallback for a missing step");
+
+				await page.open(address(deployFix));
+				await page.browser.click(`button[data-transcript-step-row][data-value="${selected!.id}"]`);
+				await page.browser.wait(`document.querySelector(${JSON.stringify(opened)}) !== null`);
+				const singleStepLink = await addressOf(page);
+				await pickDetail(page, 1);
+				await page.open(singleStepLink);
+				await page.browser.wait(`${SHOWN_STEPS}.length === 5 && document.querySelector(${JSON.stringify(opened)})`);
+				assert.deepEqual(await shownSteps(page), merged, "a detail 4 step opens in the merged run at detail 1");
 				noErrors(w);
 			} finally {
 				await w.close();
