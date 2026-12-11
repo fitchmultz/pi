@@ -682,10 +682,64 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		await h.session.prompt("/cwd -");
 		expect(events).toEqual([]);
 
-		// 5. Re-attaching / reloading extensions on a session with a saved directory stays silent.
-		await h.session.prompt("/cwd dir-b");
-		events.length = 0;
-		await h.session.reload();
-		expect(events).toEqual([]);
+		// 5. Real DefaultResourceLoader + bindExtensions + reload() exercises session_start restoration
+		// of the saved directory (`dir-b`) and stays silent (no duplicate execution-cwd-changed event).
+		const reloadRoot = makeDir();
+		const reloadAgentDir = join(reloadRoot, "agent");
+		mkdirSync(join(reloadRoot, "dir-b"), { recursive: true });
+		const reloadDirB = realpathSync(join(reloadRoot, "dir-b"));
+		const reloadEvents: Array<{ sessionManager: unknown; cwd: unknown }> = [];
+		const observedStartCwds: Array<string | undefined> = [];
+		const reloadSettings = SettingsManager.inMemory();
+		const reloadLoader = new DefaultResourceLoader({
+			cwd: reloadRoot,
+			agentDir: reloadAgentDir,
+			settingsManager: reloadSettings,
+			extensionFactories: [
+				createChangeWorkingDirExtension(),
+				(pi) => {
+					pi.on("session_start", (_event, ctx) => {
+						observedStartCwds.push(ctx.executionCwd);
+					});
+					pi.events.on("pi-change-working-dir:execution-cwd-changed", (payload) => {
+						const record = payload as { sessionManager: unknown; cwd: unknown };
+						reloadEvents.push(record);
+					});
+				},
+			],
+			noExtensions: true,
+			noSkills: true,
+			noPromptTemplates: true,
+			noThemes: true,
+		});
+		await reloadLoader.reload();
+		const reloadSessionManager = SessionManager.inMemory(reloadRoot);
+		const { session: reloadSession } = await createAgentSession({
+			cwd: reloadRoot,
+			agentDir: reloadAgentDir,
+			model: h.getModel(),
+			modelRuntime: h.session.modelRuntime,
+			settingsManager: reloadSettings,
+			sessionManager: reloadSessionManager,
+			resourceLoader: reloadLoader,
+		});
+		try {
+			await reloadSession.bindExtensions({ uiContext: createTestUiContext() });
+			expect(observedStartCwds).toEqual([reloadRoot]);
+			expect(reloadEvents).toEqual([]);
+
+			await reloadSession.prompt("/cwd dir-b");
+			expect(reloadSession.executionCwd).toBe(reloadDirB);
+			expect(reloadEvents).toEqual([{ sessionManager: reloadSessionManager, cwd: reloadDirB }]);
+
+			reloadEvents.length = 0;
+			observedStartCwds.length = 0;
+			await reloadSession.reload();
+			expect(observedStartCwds).toEqual([reloadDirB]);
+			expect(reloadSession.executionCwd).toBe(reloadDirB);
+			expect(reloadEvents).toEqual([]);
+		} finally {
+			reloadSession.dispose();
+		}
 	});
 });
