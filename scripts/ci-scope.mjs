@@ -58,11 +58,15 @@ function selectSuites(files) {
 }
 
 function testMatrix(suites) {
+	const lane = (name, node, os) => ({
+		name, node, os,
+		label: `test (${name} / Node ${node}${os === "macos-latest" ? ", macos" : ""})`,
+	});
 	return {
 		include: suites.flatMap((name) => [
-			...(name === "coding-agent" || name === "other" ? [{ name, node: "24", os: "ubuntu-latest" }] : []),
-			{ name, node: "26", os: "ubuntu-latest" },
-			{ name, node: "26", os: "macos-latest" },
+			...(name === "coding-agent" || name === "other" ? [lane(name, "24", "ubuntu-latest")] : []),
+			lane(name, "26", "ubuntu-latest"),
+			lane(name, "26", "macos-latest"),
 		]),
 	};
 }
