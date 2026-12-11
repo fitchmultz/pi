@@ -28,6 +28,9 @@
 
 ### Fixed
 
+- Fixed slow wrapping, truncation and overlay compositing of non-ASCII text: they ran `Intl.Segmenter` on every non-ASCII run instead of splitting characters that always stand alone, and Greek and Cyrillic now count as such. Wrapping a Cyrillic paragraph is about 8 times faster, compositing an overlay over it about 20 times ([#6665](https://github.com/earendil-works/pi/issues/6665))
+- Fixed regular mode processing and comparing every transcript line on every frame (working indicator, typing, streaming): rows above the screen whose line did not change reuse the last frame's result, and lines are kept without their trailing reset. A frame of a 50,000-line transcript takes about 8 ms instead of 57 ms, and the renderer holds about 40 MB less ([#6665](https://github.com/earendil-works/pi/issues/6665))
+
 - Fixed `ansiCodeLength()` swallowing visible text after non-`m`/`G`/`K`/`H`/`J` CSI sequences (such as `\x1b[2A` or `\x1b[?25l`) by parsing ECMA-48 CSI parameter (`0x30..0x3F`), intermediate (`0x20..0x2F`), and final (`0x40..0x7E`) bytes, and extracted `TAB_WIDTH = 3` across width and truncation helpers.
 - Fixed `Image` `.kimg` caching failing to re-persist evicted `.kimg` files on scrollback (and avoiding per-frame retry loops after a failed `.kimg` write), and cleared stale `pendingEncode` state on terminal resize.
 - Fixed multi-second terminal freezes when displaying Kitty Unicode placeholder images inside tmux (notably on iTerm2, where each separate `\x1bPtmux;...\x1b\\` envelope triggered a tmux mouse-mode reset and synchronous main-thread join). `encodeKittyChunks()` and fullscreen/main-screen placeholder deletions now batch consecutive 4096-byte Kitty APC chunks and deletions into bounded tmux passthrough envelopes (<=768 KiB, safely under tmux's 1 MiB DCS limit).
@@ -49,7 +52,6 @@
 - Fixed unused wheel input reaching the primary scroll view when a nested `ScrollView` has `overscroll: "contain"`.
 - Wheel input anywhere over the editor now scrolls open autocomplete or, when the draft overflows, scrolls the editor without moving the caret.
 - Wheel input anywhere over the settings list now scrolls settings without scrolling the background transcript.
-
 ## [1.9.1] - 2026-12-10
 
 ### Fixed

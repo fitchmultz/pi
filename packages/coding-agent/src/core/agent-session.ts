@@ -2071,7 +2071,18 @@ export class AgentSession {
 		if (deferred.length > 0) {
 			this._settledActionCount += deferred.length;
 			try {
-				for (const action of deferred) await action();
+				for (const action of deferred) {
+					try {
+						await action();
+					} catch (err) {
+						this._extensionRunner.emitError({
+							extensionPath: "<runtime>",
+							event: "agent_settled",
+							error: err instanceof Error ? err.message : String(err),
+							stack: err instanceof Error ? err.stack : undefined,
+						});
+					}
+				}
 			} finally {
 				this._settledActionCount -= deferred.length;
 				this._resolveIdleWaitIfIdle();
@@ -4596,13 +4607,29 @@ export class AgentSession {
 			const agent = this.agent;
 			const messages = agent.transformContext ? await agent.transformContext(summarized, signal) : summarized;
 			const context = normalizeContext({ messages: await agent.convertToLlm(messages) });
-			// The block stands for the request that the first kept reply answered, effort included. The
-			// thinking level may have changed since then.
+			// The block stands for the request that the first kept reply answered, effort and service tier
+			// included. Either may have changed since then; only replay a tier for the same provider/model.
 			const thinkingLevel = firstKept.thinkingLevel ?? agent.state.thinkingLevel;
+			const sameModel = firstKept.provider === model.provider && firstKept.model === model.id;
+			const serviceTier = sameModel ? firstKept.serviceTier : undefined;
+			const codex = model.api === "openai-codex-responses";
+			const pinServiceTier =
+				serviceTier !== undefined &&
+				(codex || model.api === "openai-responses" || model.api === "azure-openai-responses");
 			const stream = await agent.streamFunction(model, context, {
 				reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
+				...(serviceTier !== undefined && serviceTier !== "default" ? { serviceTier } : {}),
 				sessionId: agent.sessionId,
-				onPayload: agent.onPayload,
+				onPayload: pinServiceTier
+					? async (payload, requestModel) => {
+							const replacement = await agent.onPayload?.(payload, requestModel);
+							const edited = replacement === undefined ? payload : replacement;
+							if (edited === null || typeof edited !== "object" || Array.isArray(edited)) return edited;
+							// Hooks may change the current tier. Pin only this field on the replay; Codex Standard omits it.
+							const { service_tier: _tier, ...rest } = edited as Record<string, unknown>;
+							return codex && serviceTier === "default" ? rest : { ...rest, service_tier: serviceTier };
+						}
+					: agent.onPayload,
 				onResponse: agent.onResponse,
 				transport: agent.transport,
 				thinkingBudgets: agent.thinkingBudgets,
@@ -5227,7 +5254,8 @@ export class AgentSession {
 					}
 					void this.abort();
 				},
-				hasPendingMessages: () => this.pendingMessageCount > 0,
+				hasPendingMessages: () =>
+					this.pendingMessageCount > 0 || this._deferredSettledActions.length > 0 || this._settledActionCount > 0,
 				shutdown: () => {
 					this._extensionShutdownHandler?.();
 				},

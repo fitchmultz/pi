@@ -1,7 +1,7 @@
 // German catalog for pi.providers.
 
 import type { MessagesOf, Translation } from "@earendil-works/p4/v1";
-import type { messages } from "../../providers/messages.ts";
+import type { messages } from "@earendil-works/p4/v1/providers";
 
 export const catalog = {
 	namespace: "pi.providers",
@@ -37,6 +37,9 @@ export const catalog = {
 		signedInHow: (how: string) => `Angemeldet · ${how}`,
 		methodSubscription: "Abonnement",
 		methodApiKey: "API-Schlüssel",
+		fromVariable: (variable: string) => `Aus Umgebungsvariable ${variable}`,
+		fromVariableNotFollowed: (variable: string) =>
+			`Aus Umgebungsvariable ${variable} · Änderungen werden erst nach einem Neustart von Pi übernommen`,
 		signInAgain: "Erneut anmelden",
 		finishSignIn: "Schließe zuerst die Anmeldung ab.",
 		models: "Modelle",

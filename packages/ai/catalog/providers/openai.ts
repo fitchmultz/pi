@@ -1,6 +1,6 @@
 import { normalizeOpenAIModel } from "../../src/api/openai-catalog.ts";
 import type { ClassifierModel, Model } from "../../src/types.ts";
-import { type ChatModel, defineProvider, mergeCompat, mergeThinking, modelsDevModels } from "../define.ts";
+import { addMissing, type ChatModel, defineProvider, mergeCompat, mergeThinking, modelsDevModels } from "../define.ts";
 import {
 	enableOpenAiGrammarTools,
 	enableOpenAiMidConvoSystemMessages,
@@ -33,6 +33,7 @@ const SHORT_CONTEXT_CAPPED_MODEL_IDS = new Set([
 	"gpt-6.1-terra",
 	"gpt-6.2-astra",
 	"gpt-6.2-sol",
+	"gpt-6.3-astra",
 ]);
 const LONG_CONTEXT_PRICING_MODEL_IDS = new Set([...SHORT_CONTEXT_CAPPED_MODEL_IDS, "gpt-5.4-pro", "gpt-5.5-pro"]);
 
@@ -70,19 +71,37 @@ function correctUpstream(model: ChatModel): ChatModel {
 	return model;
 }
 
+// Released 2026-12-11; models.dev may not list it yet.
+// https://developers.openai.com/api/docs/models/gpt-6.3-astra
+const GPT_6_3_ASTRA: Model<"openai-responses"> = {
+	id: "gpt-6.3-astra",
+	name: "GPT-6.3 Astra",
+	api: "openai-responses",
+	provider: "openai",
+	baseUrl: BASE_URL,
+	reasoning: true,
+	input: ["text", "image"],
+	cost: withOpenAiLongContextPricing(OPENAI_STANDARD_COSTS["gpt-6.3-astra"]),
+	contextWindow: OPENAI_LONG_CONTEXT_INPUT_THRESHOLD,
+	maxTokens: 128000,
+};
+
 export default defineProvider({
 	id: "openai",
 	// No skipDeprecated: models.dev marks models deprecated once OpenAI announces their shutdown,
 	// and they keep working until then. Shut down models leave models.dev's list.
 	models: (ctx) =>
-		modelsDevModels(ctx, "openai", {
-			api: "openai-responses",
-			baseUrl: BASE_URL,
-			// Audio models are only served on Chat Completions.
-			protocol: "responses",
-			include: (source) => !UNSUPPORTED_MODEL_IDS.has(source.id),
-			map: correctUpstream,
-		}),
+		addMissing(
+			modelsDevModels(ctx, "openai", {
+				api: "openai-responses",
+				baseUrl: BASE_URL,
+				// Audio models are only served on Chat Completions.
+				protocol: "responses",
+				include: (source) => !UNSUPPORTED_MODEL_IDS.has(source.id),
+				map: correctUpstream,
+			}),
+			[GPT_6_3_ASTRA],
+		),
 	classifiers: () => OPENAI_DECISIONS_MODELS,
 	finalize: (model) => {
 		if (model.api !== "openai-responses") return;

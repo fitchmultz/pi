@@ -51,8 +51,11 @@ interface Monitor {
 	receipts: BackgroundCommandReceipts;
 	lease?: DeliveryLease;
 	queued?: NodeJS.Immediate;
+	inspecting: boolean;
+	reschedule: boolean;
 	status?: string;
 	acknowledged: Set<string>;
+	idlePending: Set<string>;
 	logExpiry: Map<string, number>;
 	nextPruneAt: number;
 }
@@ -98,7 +101,8 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 		let monitor: Monitor | undefined;
 		// Detached jobs still block sleep after completion monitoring stops.
 		let sessionRoot: string | undefined;
-		let wakeSuppressed = false;
+		// After an abort, only the jobs started since that abort can wake the session.
+		let wakeAllowed: Set<string> | undefined;
 		let saving = false;
 
 		function releaseLease(current: Monitor): void {
@@ -116,7 +120,12 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			releaseLease(current);
 		}
 		function schedule(current = monitor): void {
-			if (!current || current.queued) return;
+			if (!current) return;
+			if (current.inspecting) {
+				current.reschedule = true;
+				return;
+			}
+			if (current.queued) return;
 			current.queued = setImmediate(() => {
 				current.queued = undefined;
 				void inspect(current);
@@ -136,12 +145,15 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				context: ctx,
 				receipts,
 				watch: new BackgroundCommandWatch(root, () => schedule(current)),
+				inspecting: false,
+				reschedule: false,
 				acknowledged: new Set(),
+				idlePending: new Set(),
 				logExpiry: new Map(),
 				nextPruneAt: Number.POSITIVE_INFINITY,
 			};
 			monitor = current;
-			wakeSuppressed = receipts.wakeSuppressedOnBind;
+			wakeAllowed = receipts.wakeAllowedOnBind;
 			schedule(current);
 			return current;
 		}
@@ -202,7 +214,8 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				current.lease = { release, controller, recovery };
 				return current.lease;
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === "ELOCKED") return;
+				const code = (error as NodeJS.ErrnoException).code;
+				if (code === "ELOCKED" || code === "EEXIST" || (code === "ENOENT" && existsSync(current.root))) return;
 				throw error;
 			}
 		}
@@ -221,11 +234,13 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			current: Monitor,
 			ctx: ExtensionContext,
 			jobs: BackgroundCommandJob[],
-		): Promise<CustomMessageEntryDraft | undefined> {
+			requireIdle = false,
+		): Promise<(CustomMessageEntryDraft & { details: BackgroundCommandNoticeDetails }) | undefined> {
 			const { seen, pending } = current.receipts;
 			if (
 				saving ||
 				ctx.hasPendingMessages() ||
+				(requireIdle && !ctx.isIdle()) ||
 				!jobs.some((job) => !seen.has(job.id) || !backgroundCommandFinished(job))
 			)
 				return;
@@ -233,10 +248,16 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			if (!lease) return;
 			const recovery = lease.recovery;
 			if (recovery) {
-				if (!(await finishRecovery(current, lease, recovery)) || saving || ctx.hasPendingMessages()) return;
+				if (
+					!(await finishRecovery(current, lease, recovery)) ||
+					saving ||
+					ctx.hasPendingMessages() ||
+					(requireIdle && !ctx.isIdle())
+				)
+					return;
 				jobs = reconcile(current, ctx);
 			}
-			if (current.lease !== lease) return;
+			if (current.lease !== lease || saving || ctx.hasPendingMessages() || (requireIdle && !ctx.isIdle())) return;
 			const completed = jobs
 				.filter((job) => backgroundCommandFinished(job) && !seen.has(job.id) && !pending.has(job.id))
 				.slice(0, 20);
@@ -249,7 +270,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				details: {
 					jobIds: completed.map((job) => job.id),
 					jobs: completed.map(({ id, status }) => ({ id, status })),
-				} satisfies BackgroundCommandNoticeDetails,
+				},
 				content: `${NOTICE_HEADING}${completed
 					.map((job) => {
 						const { id, status, exitCode, commandPreview, logFile, error } = summarizeBackgroundCommand(job);
@@ -263,11 +284,18 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 		}
 		async function inspect(current: Monitor): Promise<void> {
 			if (monitor !== current) return;
+			if (current.inspecting) {
+				current.reschedule = true;
+				return;
+			}
+			current.inspecting = true;
 			const ctx = current.context;
 			try {
-				const idle = ctx.isIdle();
 				let jobs = reconcile(current, ctx);
 				const { lease, receipts } = current;
+				for (const id of current.idlePending) {
+					if (receipts.seen.has(id)) current.idlePending.delete(id);
+				}
 				const journal = ctx.sessionManager.getSessionFile();
 				// An accepted in-memory notice can still await persistence. Keep the lease until
 				// the receipt is visible to another process reading the journal.
@@ -276,12 +304,29 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 					if (!(await finishRecovery(current, lease, lease.recovery))) return;
 					jobs = reconcile(current, ctx);
 				}
-				if (!idle) return;
-				const notice = await completion(current, ctx, jobs);
+				if (!ctx.isIdle()) return;
+				if (current.idlePending.size > 0 && !saving && !ctx.hasPendingMessages()) {
+					let cleared = false;
+					for (const id of current.idlePending) {
+						current.idlePending.delete(id);
+						if (!receipts.seen.has(id)) {
+							receipts.pending.delete(id);
+							cleared = true;
+						}
+					}
+					if (cleared) jobs = reconcile(current, ctx);
+				}
+				const notice = await completion(current, ctx, jobs, true);
 				if (notice && monitor === current) {
-					pi.sendMessage(notice, { deliverAs: "steer", triggerTurn: !wakeSuppressed && !!ctx.model });
+					const { jobIds } = notice.details;
+					for (const id of jobIds) current.idlePending.add(id);
+					const triggerTurn = shouldWake(jobIds, ctx);
+					pi.sendMessage(notice, { deliverAs: "steer", triggerTurn });
 					// A notice that doesn't wake the model appends directly, without a turn boundary.
-					schedule(current);
+					if (!triggerTurn) {
+						receipts.update(ctx.sessionManager);
+						if (jobIds.every((id) => receipts.seen.has(id))) schedule(current);
+					}
 				}
 			} catch (error) {
 				if (monitor === current) stop();
@@ -293,11 +338,32 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				} catch {
 					/* Context already disposed. */
 				}
+			} finally {
+				current.inspecting = false;
+				if (current.reschedule && monitor === current) {
+					current.reschedule = false;
+					schedule(current);
+				}
 			}
 		}
+		function shouldWake(jobIds: string[], ctx: ExtensionContext): boolean {
+			const allowed = wakeAllowed;
+			return !!ctx.model && (!allowed || jobIds.some((id) => allowed.has(id)));
+		}
 		function suppressWake(): void {
-			if (!wakeSuppressed) pi.appendEntry(BACKGROUND_COMMAND_RUN_STATE, true);
-			wakeSuppressed = true;
+			if (wakeAllowed?.size === 0) return;
+			pi.appendEntry(BACKGROUND_COMMAND_RUN_STATE, true);
+			wakeAllowed = new Set();
+		}
+		function clearWakeSuppression(): void {
+			if (!wakeAllowed) return;
+			pi.appendEntry(BACKGROUND_COMMAND_RUN_STATE, false);
+			wakeAllowed = undefined;
+		}
+		function allowJobWake(id: string): void {
+			if (!wakeAllowed) return;
+			pi.appendEntry(BACKGROUND_COMMAND_RUN_STATE, id);
+			wakeAllowed.add(id);
 		}
 		async function boundary(event: TurnEndEvent | AgentBeforeSettleEvent, ctx: ExtensionContext) {
 			const signal = ctx.signal;
@@ -314,10 +380,12 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			if (notice)
 				return {
 					entries: [...event.entries, notice],
-					continue: event.continue || (!wakeSuppressed && !!ctx.model),
+					continue: event.continue || shouldWake(notice.details.jobIds, ctx),
 				};
 		}
-		pi.registerTool(createBackgroundCommandTool(pi, (ctx) => start(ctx).root, options));
+		pi.registerTool(
+			createBackgroundCommandTool(pi, (ctx) => start(ctx).root, { ...options, onJobStarted: allowJobWake }),
+		);
 		pi.registerMessageRenderer<BackgroundCommandNoticeDetails>(
 			BACKGROUND_COMMAND_NOTICE,
 			(message, options, theme) => {
@@ -373,16 +441,16 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			stop();
 			start(ctx);
 		});
-		pi.on("before_agent_start", (event, ctx) => {
+		pi.on("before_agent_start", (_event, ctx) => {
 			start(ctx);
-			// Only user input clears wake suppression; extension messages also start runs.
-			if (event.messageType !== "user") return;
-			if (wakeSuppressed) pi.appendEntry(BACKGROUND_COMMAND_RUN_STATE, false);
-			wakeSuppressed = false;
+		});
+		pi.on("input", (event) => {
+			if (event.source !== "extension") clearWakeSuppression();
 		});
 		pi.on("turn_end", boundary);
 		pi.on("agent_before_settle", boundary);
 		pi.on("message_end", ({ message }) => {
+			if (message.role === "user") clearWakeSuppression();
 			// Pi emits message_end before persistence. Read the committed entries on the next loop turn.
 			if (
 				(message.role === "toolResult" && message.toolName === "background_command") ||
@@ -400,6 +468,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			for (const id of monitor.receipts.pending) {
 				if (!monitor.receipts.seen.has(id)) monitor.receipts.pending.delete(id);
 			}
+			monitor.idlePending.clear();
 			schedule();
 		});
 		pi.on("background_work", (_event, ctx) => {

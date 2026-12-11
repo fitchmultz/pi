@@ -5,11 +5,11 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, type Provider, until } from "@earendil-works/p4/v1";
-import { Secrets, withSecret } from "@earendil-works/p4/v1/server";
+import { Secrets, withSecret } from "@earendil-works/p4/v1/server/secrets";
+import { within } from "@earendil-works/p4/v1/testing";
 import { fauxProvider } from "@earendil-works/p4/v1/worker";
-import { within } from "../../../test/until.ts";
-import { ModelProviderStore } from "../contract.server.ts";
 import { BUILT_IN_MODEL_PROVIDERS, flowOf, SessionModels } from "../contract.ts";
+import { ModelProviderStore } from "../own.server.ts";
 import { own } from "./own-ids.ts";
 import { type ProvidersServer, providersServer, storedProvider } from "./server-world.ts";
 
@@ -185,7 +185,7 @@ describe("a reload of the providers plugin while used", () => {
 		const thing = await s.make(ann, session, Anthropic);
 		await s.host.root(
 			async (ctx) => {
-				const list = await ctx.get(SessionModels, { session });
+				const list = await ctx.get(SessionModels, { workspace: session, agents: "own" });
 				await until(list.complete, (complete) => complete, within("the list", context));
 				await s!.w.reload(PLUGIN, context);
 				await until(list.state, (state) => state.kind === "live", within("the list after the reload", context));

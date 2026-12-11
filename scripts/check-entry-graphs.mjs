@@ -48,6 +48,8 @@ const BUDGETS = {
 		},
 	},
 	"packages/ai": {
+		// Provider adapters are loaded on demand; the root reaches only the lazy factory.
+		".": { maxFiles: 81, forbid: ["packages/ai/src/api/"], allow: ["packages/ai/src/api/lazy.ts"] },
 		"./models": {
 			// Request telemetry reaches pi-ai's telemetry.ts and pi-telemetry's root (index, noop, metrics, memory).
 			// Request identity reaches utils/identity.ts and its version constant.
@@ -59,6 +61,8 @@ const BUDGETS = {
 			maxFiles: 3,
 			forbid: ["providers/", "api/", "index.ts"],
 			overrides: {
+				// Model-aware estimates omit non-replayable native video using its call provenance.
+				"./utils/estimate": { maxFiles: 4, forbid: ["providers/", "api/", "index.ts"] },
 				// Tool argument validation runs on pi-schema: its validator, coercion and format checks (the checks TypeBox's
 				// validator ran by default). TypeBox, an external package, was not counted before.
 				"./utils/validation": { maxFiles: 43, forbid: ["providers/", "api/", "packages/ai/src/index.ts"] },
@@ -127,10 +131,11 @@ const BUDGETS = {
 			forbid: ["packages/durable/src/images/index.ts", "packages/durable/src/images/node.ts"],
 		},
 		// The fit-images extension hooks the Harness's tool task, so it reaches most of the root's graph (what a Harness
-		// user loads anyway); the processors stay behind `./images` and `./images/pi-images`.
-		// The fork's abort, sleep and message transforms above add three files to upstream's 100.
+		// user loads anyway); the processors stay behind `./images` and `./images/pi-images`. The tool task resolves a
+		// pending namespace's tools (harness/namespaces.ts) by pi-codemode's name matching (`/names`, one file).
+		// The fork's abort, sleep, message transforms, and video provenance add five files to upstream's 102.
 		"./images/fit": {
-			maxFiles: 104,
+			maxFiles: 107,
 			forbid: [
 				"packages/durable/src/images/index.ts",
 				"packages/durable/src/images/node.ts",

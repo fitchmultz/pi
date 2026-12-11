@@ -17,10 +17,12 @@ xcodebuild -scheme Pi -derivedDataPath build/dd build      # build/dd/Build/Prod
 open build/dd/Build/Products/Debug/Pi.app
 ```
 
-Or `open Pi.xcodeproj` and run. The app shows the default Pi (`~/.pi/p4/default`); another one with `-PiDataDirectory
-<path>` (the data directory `p4 --dir` names) as a launch argument or `defaults write com.earendil.pi.dev
-PiDataDirectory <path>`. A Debug build carries no runtime and starts no Pi: while none answers, it waits, and its
-window says to start one with `p4`. The packaged app starts its own ("Starting the Pi", below).
+Or `open Pi.xcodeproj` and run. The app shows the default Pi (its data directory
+`~/Library/Application Support/Pi/Pis/default`, where `p4` on macOS keeps it: `packages/env/docs/paths.md`; no
+variable moves it); another one with `-PiDataDirectory <path>` (the data directory `p4 --dir` names) as a launch
+argument or `defaults write com.earendil.pi.dev PiDataDirectory <path>`. A Debug build carries no runtime and starts no
+Pi: while none answers, it waits, and its window says to start one with `p4`. The packaged app starts its own
+("Starting the Pi", below).
 
 ## Test
 
@@ -170,9 +172,10 @@ the Windows app, and a start is the Pi's, which all its windows share.
   Applications (`/Applications`, else `~/Applications`) and relaunch from there (owner, 2026-12-05): from the DMG the
   runtime is copied across volumes, file by file with every hash checked, where from Applications it is one APFS clone
   (the figures: `AppLocation.swift`). The move copies the app with `ditto`, takes the quarantine off every file (else
-  macOS translocates it again), renames it into place (an older app there goes to the Trash, unless it runs, asked
-  again once the copy is ready), starts it once this one quit and ejects the disk image. Not Now, or a move that
-  failed, goes on with the start from where the app is.
+  macOS translocates it again), renames it into place (a copy of itself there, the same bundle id, goes to the
+  Trash unless it runs; any other app there, as p2's `Pi.app`, is left as it is and stops the move; both asked again
+  once the copy is ready), starts it once this one quit and ejects the disk image. Not Now, or a move that failed or
+  stopped, goes on with the start from where the app is.
 - **When.** At launch, and when the person asks (the cover's Start Pi or Try Again); never by itself later (owner,
   2026-12-09: over the socket a stop looks like a crash, and a stop must stay a stop). One at a time.
 - **How.** A running Pi is used as it is. Otherwise the app copies its own payload (`copyRuntime` into
@@ -215,6 +218,39 @@ The signed run's `Pi.dmg` and `Pi.zip` (the stapled app) are the run's artifacts
 its channel (below, "Publishing an update"). Only a commit newer than the channel's is signed: a night with nothing
 newer builds nothing, a dispatch of a commit not newer fails at once, so no notarization is spent on a build that is not
 published.
+
+### The contents report
+
+The signing checks say the app is ours, intact and accepted by Gatekeeper, not what it holds. The contents report
+says that, file by file, and what changed since the last nightly (`scripts/contents.sh`, ERNDL-1089). The build job
+writes it for the unsigned app before uploading anything (`Pi-contents-build`), verify for the signed app
+(`Pi-contents`); both keep it 90 days and show it in the job's summary. Each is compared with the newest signed
+nightly's report of its own kind: signing alone adds the app's code seal and the payload's MANIFEST.
+
+- `files.tsv`: every file and link with its kind, component, package, size, mode and sha256; `packages.tsv`: every
+  package of the payload's `node_modules` with its version and whether the lock holds it; `native.tsv`: every native
+  file and architecture with the sha256 of its code outside the signature, and the signature itself; `report.json`
+  and `summary.md`.
+- **Rules that fail the job:** native code (Mach-O, ELF, PE, by its first bytes) that no list pins (the app's
+  executable, `payload-code.txt`, `pi-env-daemons.txt`, `sparkle-files.txt`) or that `lipo` cannot read; a component
+  over its budget in `scripts/payload-budget.txt`. A change that means the growth raises the budget in the same
+  commit.
+- **A notice:** third-party packages at versions the checkout's `package-lock.json` does not hold.
+  `release:p4:local` installs p4's tarball without a lock, so npm resolves them on the day of the build.
+- **The diff** (`diff.md`, its baseline found by `scripts/previous-contents.sh`): components, packages, native code
+  with new code or only a new signature, files added and removed by package. It warns, never fails, on what a person
+  should look at, native code first: the team changing; native code or wasm added, removed, signed otherwise, or
+  changed in a third-party package at the same version; packages added, removed, at another major version or newly
+  off the lock; a component changed by more than 1 MB and 10 % or by more than 500 files; the file count by more than
+  5 %.
+
+There is no secret scan of the app (owner, 2026-12-10): what it holds comes from the repository, which GitHub's secret
+scanning covers, and from npm, which is public; the build job has no secret.
+
+To compare two releases by hand: `gh run download <run> -n Pi-contents -D <folder>` for each, then
+`node scripts/contents.ts diff <older> <newer>`; to report on a local build: `scripts/contents.sh build/Pi.app
+<folder> Pi-contents-build` (the diff needs `gh`'s sign-in). Both need Node 26 (CI's, from `scripts/node.env`), and
+so do the scripts' tests (`scripts/test-scripts.sh`).
 
 ## Updates
 
@@ -285,6 +321,11 @@ extended attribute holding a code signature makes no delta at all (only Mach-O f
 
 ## Known limits
 
+- The app reaches a Pi whose socket path (`<data directory>/server.sock`) is at most 252 bytes, the longest a socket
+  address on macOS holds (`CommandChannel.swift`); p4 binds a longer one through a short link, which the app does not
+  use (`packages/env/docs/paths.md`, "Short links for long socket paths"), and waits for that Pi as for none. A Pi in
+  `/Users/<user>/Library/Application Support/Pi/Pis/<name>` stays within it while `<user>` and `<name>` take 197
+  bytes or fewer together.
 - The cover stays until the page says `ready` to the latest `hello` the app sent it (ERNDL-1474, the host bridge's
   spec), showing the window's state as a debug line (`WindowState.swift`; with a loading indicator on the way to the
   page), so the window never shows the page by itself when that never comes: a p4 without the host bridge plugin or with

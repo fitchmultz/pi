@@ -10,8 +10,6 @@
 
 import type { Ctx, JsonValue, P4Principal } from "@earendil-works/p4/v1";
 import {
-	type CredentialFlow,
-	type CredentialInteraction,
 	completeMcpSignIn,
 	listenForLoopbackSignIn,
 	type McpOAuthServerStore,
@@ -22,10 +20,12 @@ import {
 	startMcpSignIn,
 	waitForLoopbackSignIn,
 } from "@earendil-works/p4/v1/server";
+import type { CredentialFlow, CredentialInteraction } from "@earendil-works/p4/v1/server/providers";
 import { type Challenge, McpConnection } from "./connection.ts";
-import { MCP_FLOW, type McpServerId } from "./contract.ts";
+import type { McpServerId } from "./contract.ts";
 import { type McpCredential, PI_CLIENT } from "./credential.ts";
 import { messages } from "./messages.ts";
+import { MCP_FLOW } from "./own.ts";
 import { McpStore } from "./store.ts";
 
 /** The MCP server's sign-in flow (see the file's head): one method, OAuth in the browser. */

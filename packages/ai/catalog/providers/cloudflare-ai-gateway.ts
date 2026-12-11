@@ -74,13 +74,17 @@ export default defineProvider({
 				baseUrl: CLOUDFLARE_AI_GATEWAY_ANTHROPIC_BASE_URL,
 				compat: { sendSessionAffinityHeaders: true },
 			}));
-		// GPT-6.2 Astra and Sol are available on the /openai passthrough before models.dev
+		// GPT-6.2 Astra/Sol and GPT-6.3 Astra are available on the /openai passthrough before models.dev
 		// lists them for the gateway. Reuse OpenAI's pricing and limits, without its
 		// host-specific defaults: the direct provider caps the context window at the
 		// short-context tier, while the gateway's other GPT-6 models keep the full window.
-		const gpt62 = ctx
+		const gpt6Passthrough = ctx
 			.providerModels("openai")
-			.filter((model) => (model.id === "gpt-6.2-astra" || model.id === "gpt-6.2-sol") && !ids.has(model.id))
+			.filter(
+				(model) =>
+					(model.id === "gpt-6.2-astra" || model.id === "gpt-6.2-sol" || model.id === "gpt-6.3-astra") &&
+					!ids.has(model.id),
+			)
 			.map((model) => ({
 				...model,
 				provider: "cloudflare-ai-gateway",
@@ -98,7 +102,7 @@ export default defineProvider({
 			include: (source) => !ids.has(`workers-ai/${source.id}`),
 			map: (model) => ({ ...model, id: `workers-ai/${model.id}` }),
 		});
-		return [...models, ...fable, ...gpt62, ...mirrored];
+		return [...models, ...fable, ...gpt6Passthrough, ...mirrored];
 	},
 	// The /openai passthrough also serves OpenAI's Decisions API.
 	classifiers: () => cloudflareGatewayDecisionsModels(OPENAI_DECISIONS_MODELS),

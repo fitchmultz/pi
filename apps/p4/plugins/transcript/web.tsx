@@ -1,20 +1,22 @@
-// The transcript plugin's web facet: the components behind `/v1/web`'s tokens (`Transcript`, `SessionComposer`,
-// `Composer`, `SenderLine`), code mode's tool card, the registries of its extension points (`EntryRenderers`,
-// `ToolCards`, `ComposerParts`: one entry per entry kind, tool name and part, the first by plugin name, a second
-// reported), the registry of what plugins add to a session view (`SessionParts`, in plugin order, each part once), the
-// session's own view (`pi.transcript.session`, on sessions only), and its texts. What its parts share for the page's
-// life lives here, in the facet (a reload of the plugin starts it over): the models of the held conversations, the
-// measured heights of the 8 conversations shown last, the rows' estimator.
+// The transcript plugin's web facet: the components behind its contract's tokens (`/v1/web/transcript`) (`Transcript`,
+// `SessionComposer`, `Composer`, `SenderLine`, `AttachDrop`), code mode's tool card, the registries of its extension
+// points (`EntryRenderers`, `ToolCards`, `ComposerParts`: one entry per entry kind, tool name and part, the first by
+// plugin name, a second reported), the registry of what plugins add to a session view (`SessionParts`, in plugin order,
+// each part once), the session's own view (`pi.transcript.session`, on sessions only), and its texts. What its parts
+// share for the page's life lives here, in the facet (a reload of the plugin starts it over): the models of the held
+// conversations, the measured heights of the 8 conversations shown last, the rows' estimator.
 
-import { defineFacet, SessionWorkspace, Translations } from "@earendil-works/p4/v1";
-import { Components, componentOf, ForumIcon, pluginTitle, toolCard, workspaceView } from "@earendil-works/p4/v1/web";
-import { collectedByKey } from "../things/collect.ts";
+import { collectedByKey, defineFacet, Translations } from "@earendil-works/p4/v1";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import { Components, componentOf, ForumIcon, pluginTitle, workspaceView } from "@earendil-works/p4/v1/web";
+import { AttachDropZone } from "./attach-drop.tsx";
 import { CODEMODE_TOOL } from "./cards.ts";
 import { codemodeWords } from "./codemode-card.ts";
 import { MessageComposer } from "./composer.tsx";
 import { composerParts } from "./composer-parts.ts";
 import { SessionView } from "./contract.ts";
 import {
+	AttachDrop,
 	Composer,
 	ComposerParts,
 	type EntryRendererEntry,
@@ -27,6 +29,7 @@ import {
 	ToolCards,
 	Transcript,
 	type TranscriptProps,
+	toolCard,
 } from "./contract.web.ts";
 import { ConversationModels } from "./conversation-model.ts";
 import { RowEstimator } from "./list/estimate.ts";
@@ -58,6 +61,7 @@ export default defineFacet((host, self) => {
 		componentOf(SessionComposer, (props: SessionComposerProps) => <SessionComposerView {...props} models={models} />),
 		componentOf(Composer, MessageComposer),
 		componentOf(SenderLine, MessageSenderLine),
+		componentOf(AttachDrop, AttachDropZone),
 	]);
 	toolCard(self, CODEMODE_TOOL, { ...codemodeWords, Detail: ScriptDetail });
 	workspaceView(self, {

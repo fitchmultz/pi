@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { INPUT_ENTRY } from "@earendil-works/p4/v1";
+import { INPUT_ENTRY } from "@earendil-works/p4/v1/harness";
 import type { EntryRecord, TranscriptItem } from "@earendil-works/p4/v1/web";
 import { RowCache } from "../row-cache.ts";
 import {
@@ -329,6 +329,20 @@ describe("the live tail", () => {
 		// A final answer or a stop ends the run, also in the frame before the busy slice says so.
 		for (const last of [FINAL, STOPPED])
 			assert.deepEqual(keys(tailRows(slices(undefined), new Set(), last, NONE, [])), [], last.key);
+	});
+
+	it("draws the streaming answer once its words show; until then the run's line stands for the run", () => {
+		const line = afterKey("act", ASKED.key);
+		const key = answerKey({ timestamp: 5 });
+		const tail = (text: string, previous: readonly TailRow[] = []) =>
+			tailRows(slices(streaming([{ type: "text", text }])), new Set(), ASKED, NONE, previous);
+		for (const held of ["```", "```ty", "```typescript", "| a | b |"])
+			assert.deepEqual(keys(tail(held)), [line], `held back: ${JSON.stringify(held)}`);
+		assert.deepEqual(keys(tail("```ts\nconst a = 1;")), [key], "a line of code");
+		const drawn = tail("Here");
+		assert.deepEqual(keys(drawn), [key], "words");
+		// A held delimiter must not remove a row that was already visible.
+		assert.deepEqual(keys(tail("```", drawn)), [key]);
 	});
 
 	it("puts a streaming answer's calls after its words on a line of their own, keyed after the answer", () => {

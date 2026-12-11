@@ -411,6 +411,69 @@ describe("OpenAI Responses provider summary blocks", () => {
 		}).result();
 
 		expect(priorityViaHook.stopReason).toBe("stop");
+		expect(priorityViaHook.serviceTier).toBe("priority");
+		expect(standard.serviceTier).toBeUndefined();
 		expect(priorityViaHook.usage.cost.total).toBeCloseTo(standard.usage.cost.total * 2, 10);
+	});
+
+	it("records resolved serviceTier and forwards SimpleStreamOptions.serviceTier on openai-responses and openai-codex-responses", async () => {
+		const baseContext = normalizeContext({
+			systemPrompt: "sys",
+			messages: [{ role: "user", content: "hi", timestamp: 1 }],
+		});
+		const makeResponse = (responseTier?: string) =>
+			sse([
+				{ type: "response.created", response: { id: "resp_tier_replay" } },
+				{
+					type: "response.output_item.done",
+					output_index: 0,
+					item: {
+						type: "message",
+						id: "msg_tier_replay",
+						role: "assistant",
+						status: "completed",
+						content: [{ type: "output_text", text: "ok" }],
+					},
+				},
+				{
+					type: "response.completed",
+					response: {
+						id: "resp_tier_replay",
+						status: "completed",
+						...(responseTier !== undefined ? { service_tier: responseTier } : {}),
+						output: [],
+						usage: { input_tokens: 1_000, output_tokens: 500, total_tokens: 1_500 },
+					},
+				},
+			]);
+
+		const capturedOpenAI: Record<string, unknown>[] = [];
+		const openaiModel = getModel("openai", "gpt-6.2-sol");
+		const openaiReply = await streamOpenAIResponsesSimple(openaiModel, baseContext, {
+			apiKey: "sk-test-key",
+			transport: "sse",
+			serviceTier: "priority",
+			onPayload: (payload) => {
+				capturedOpenAI.push(payload as Record<string, unknown>);
+			},
+			fetch: (async () => makeResponse("priority")) as typeof globalThis.fetch,
+		}).result();
+		expect(capturedOpenAI[0]?.service_tier).toBe("priority");
+		expect(openaiReply.serviceTier).toBe("priority");
+
+		const capturedCodex: Record<string, unknown>[] = [];
+		const codexModel = getModel("openai-codex", "gpt-6.2-sol");
+		const codexReply = await streamOpenAICodexResponsesSimple(codexModel, baseContext, {
+			apiKey: makeCodexJwt(),
+			transport: "sse",
+			serviceTier: "priority",
+			onPayload: (payload) => {
+				capturedCodex.push(payload as Record<string, unknown>);
+			},
+			// Codex echoes "default" even when serving requested "priority"; resolveCodexServiceTier preserves "priority".
+			fetch: (async () => makeResponse("default")) as typeof globalThis.fetch,
+		}).result();
+		expect(capturedCodex[0]?.service_tier).toBe("priority");
+		expect(codexReply.serviceTier).toBe("priority");
 	});
 });

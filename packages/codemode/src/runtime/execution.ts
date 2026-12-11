@@ -21,7 +21,7 @@
  * terminated, an in-thread VM is interrupted and disposed, and a remote VM is told to stop at its
  * next exchange.
  */
-import { toCodemodeIdentifier } from "../identifier.ts";
+import { pendingNamespaceOf, toCodemodeIdentifier } from "../names.ts";
 import type {
 	CodemodeCall,
 	CodemodeCallStatus,
@@ -181,8 +181,13 @@ interface ExecutionOptions {
 	tools: readonly CodemodeDeclaredTool[];
 	nonCallable?: readonly CodemodeNonCallableTool[];
 	globals: readonly CodemodeDeclaredGlobal[];
-	/** Run the script's calls; unused when `control` is set. */
-	executors: { tools: ReadonlyMap<string, CodemodeTool>; globals: ReadonlyMap<string, CodemodeTool> };
+	pendingNamespaces: readonly string[];
+	/** Run the script's calls (a pending namespace's through `pending`); unused when `control` is set. */
+	executors: {
+		tools: ReadonlyMap<string, CodemodeTool>;
+		globals: ReadonlyMap<string, CodemodeTool>;
+		pending?: CodemodeExecuteOptions["executePending"];
+	};
 	timeoutMs: number;
 	signal: AbortSignal | undefined;
 	memoryLimitBytes: number | undefined;
@@ -200,6 +205,7 @@ class Execution {
 	/** Replies produced before the launcher returned the channel. */
 	private unsent: HostToWorkerMessage[] = [];
 	private readonly executors: ExecutionOptions["executors"];
+	private readonly pendingNamespaces: readonly string[];
 	private readonly control: Control | undefined;
 	/** Result numbers `deliver()` used. */
 	private readonly delivered = new Set<number>();
@@ -216,6 +222,7 @@ class Execution {
 			this.resolveResult = resolve;
 		});
 		this.executors = options.executors;
+		this.pendingNamespaces = options.pendingNamespaces;
 		this.control = options.control;
 		this.signal = options.signal;
 
@@ -251,6 +258,7 @@ class Execution {
 					}
 				: {}),
 			globals: options.globals.map((global) => ({ name: global.name, spread: global.spread === true })),
+			pendingNamespaces: [...options.pendingNamespaces],
 			memoryLimitBytes: options.memoryLimitBytes,
 			store: options.store,
 			...(options.deterministic ? { deterministic: options.deterministic } : {}),
@@ -405,15 +413,23 @@ class Execution {
 		let reply: HostToWorkerMessage;
 		try {
 			const tool = (isTool ? this.executors.tools : this.executors.globals).get(name);
-			if (!tool) throw new Error(`Unknown ${isTool ? "tool" : "global"} "${name}"`);
+			// A tool the script started without, under a pending namespace: the host waits for it.
+			const late =
+				isTool && pendingNamespaceOf(name, this.pendingNamespaces) !== undefined
+					? this.executors.pending
+					: undefined;
 			const args: unknown = message.args === undefined ? undefined : JSON.parse(message.args);
 			let display: string | undefined;
-			const value = await tool.execute(args, {
+			const context = {
 				signal: pending.controller.signal,
-				setDisplay: (text) => {
+				setDisplay: (text: string) => {
 					display = text;
 				},
-			});
+			};
+			let value: unknown;
+			if (tool) value = await tool.execute(args, context);
+			else if (late) value = await late(name, args, context);
+			else throw new Error(`Unknown ${isTool ? "tool" : "global"} "${name}"`);
 			reply = {
 				type: "result",
 				id,
@@ -538,7 +554,8 @@ export class CodemodeSandboxBase {
 			tools: [...tools.values()],
 			nonCallable: this.nonCallable,
 			globals: [...this.globalsByName.values()],
-			executors: { tools, globals: this.globalsByName },
+			pendingNamespaces: options.pendingNamespaces ?? [],
+			executors: { tools, globals: this.globalsByName, pending: options.executePending },
 			timeoutMs: options.timeoutMs ?? this.timeoutMs,
 			signal: options.signal,
 			memoryLimitBytes: this.memoryLimitBytes,
@@ -580,6 +597,7 @@ export class CodemodeSandboxBase {
 			tools,
 			nonCallable: options.nonCallable,
 			globals,
+			pendingNamespaces: options.pendingNamespaces ?? [],
 			executors: { tools: new Map(), globals: new Map() },
 			timeoutMs: options.timeoutMs ?? Number.POSITIVE_INFINITY,
 			signal: options.signal,

@@ -39,7 +39,10 @@ import {
 	readBackgroundCommand,
 	startBackgroundCommand,
 } from "../../src/extensions/background-command/jobs.ts";
-import { BACKGROUND_COMMAND_RUN_STATE } from "../../src/extensions/background-command/receipts.ts";
+import {
+	BACKGROUND_COMMAND_RUN_STATE,
+	BackgroundCommandReceipts,
+} from "../../src/extensions/background-command/receipts.ts";
 import { getShellEnv } from "../../src/utils/shell.ts";
 import { createTestResourceLoader } from "../utilities.ts";
 import {
@@ -274,15 +277,31 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 	});
 
 	it.skipIf(process.platform === "win32")("recovers a killed worker that never wrote final state", async () => {
-		const h = await harness();
-		const root = backgroundCommandDirectory(h.sessionManager);
-		const pidFile = join(h.tempDir, "shell-pid");
-		const command = `printf '%s' "$$" > ${quote(pidFile)}; exec sleep 600`;
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-		const job = await startBackgroundCommand(root, command, { command, cwd: h.tempDir, env: getShellEnv() });
-		await until(() => existsSync(pidFile) && lockfile.checkSync(root, { realpath: false }));
+		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-worker-loss-")));
+		// No journal recovery should still be in flight when the worker is killed.
+		const owner = SessionManager.inMemory(directory);
+		const root = backgroundCommandDirectory(owner);
+		roots.push(directory, root);
+		const pidFile = join(directory, "shell-pid");
+		const command = `printf '%s' "$$" > ${quote(pidFile)}; exec sleep 600`;
+		const job = await startBackgroundCommand(root, command, { command, cwd: directory, env: getShellEnv() });
+		await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").length > 0);
 		const shellPid = Number(readFileSync(pidFile, "utf8"));
+		// Delayed startup events on macOS can wake the monitor after SIGKILL, before the timer fires.
+		const parent = dirname(root);
+		const nativeWatch = fs.watch;
+		const watch = vi.spyOn(fs, "watch").mockImplementation((path, listener) => {
+			if (typeof path === "string" && (path === parent || path === root || path.startsWith(`${root}${sep}`))) {
+				throw Object.assign(new Error("watch limit reached"), { code: "ENOSPC" });
+			}
+			return nativeWatch(path, listener);
+		});
+		syncBuiltinESMExports();
 		try {
+			// Initial inspection sees the running job without needing a watcher event.
+			const h = await harness(owner);
+			await until(() => lockfile.checkSync(root, { realpath: false }));
 			const state = join(backgroundCommandControlDirectory(join(root, job.id)), "state.json");
 			const before = readFileSync(state, "utf8");
 			h.setResponses([fauxAssistantMessage("Worker loss consumed")]);
@@ -293,7 +312,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			await vi.advanceTimersByTimeAsync(5000);
 			await until(() => notices(h).length === 1 && h.session.isIdle);
 			expect(notices(h)).toMatchObject([{ details: { jobs: [{ id: job.id, status: "unknown" }] } }]);
+			expect(readFileSync(state, "utf8")).toBe(before);
 		} finally {
+			watch.mockRestore();
+			syncBuiltinESMExports();
 			process.kill(shellPid, "SIGKILL");
 		}
 	});
@@ -567,6 +589,52 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		h.setResponses([fauxAssistantMessage("Continued")]);
 		await h.session.prompt("Continue");
 		expect(notices(h)).toHaveLength(1);
+	});
+	it.each(["in place", "after reload"])("only wakes for jobs started after cancellation (%s)", async (delivery) => {
+		const h = await harness();
+		const first = held(h, "-first");
+		const second = held(h, "-second");
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command: first.command }), {
+				stopReason: "toolUse",
+			}),
+			async () => {
+				void h.session.abort();
+				return fauxAssistantMessage("Cancelled");
+			},
+		]);
+		await h.session.prompt("Start job A");
+		const jobA = jobFrom(h);
+
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command: second.command }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("Started job B"),
+		]);
+		await h.session.sendCustomMessage(
+			{ customType: "other-extension", content: "Start job B", display: false },
+			{ triggerTurn: true },
+		);
+		const jobB = jobFrom(h);
+		expect(jobA.id).not.toBe(jobB.id);
+		let active = h;
+		if (delivery === "after reload") {
+			h.session.dispose();
+			active = await harness(SessionManager.open(h.sessionManager.getSessionFile()!));
+		}
+		const callsBeforeCompletion = active.faux.state.callCount;
+		active.setResponses([fauxAssistantMessage("Job B completion consumed")]);
+
+		writeFileSync(first.release, "go");
+		await until(() => notices(active).length === 1);
+		expect(notices(active)[0]).toMatchObject({ details: { jobIds: [jobA.id] } });
+		expect(active.faux.state.callCount).toBe(callsBeforeCompletion);
+
+		writeFileSync(second.release, "go");
+		await until(() => notices(active).length === 2 && active.session.isIdle);
+		expect(notices(active)[1]).toMatchObject({ details: { jobIds: [jobB.id] } });
+		expect(active.faux.state.callCount).toBe(callsBeforeCompletion + 1);
 	});
 	it.each(["turn_end", "agent_before_settle"] as const)(
 		"retains completions without waking when cancellation arrives during %s journal recovery",
@@ -1339,6 +1407,248 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			expect(readFileSync(job.logFile, "utf8")).toBe("ephemeral ok\n");
 		} finally {
 			process.chdir(originalCwd);
+		}
+	});
+	it("clears wake suppression when user input follows up into an active custom-message run", async () => {
+		const h = await harness();
+		const job = seedRunningJob(h);
+		h.setResponses([
+			async () => {
+				void h.session.abort();
+				return fauxAssistantMessage("Cancelled");
+			},
+		]);
+		await h.session.prompt("Abort first");
+
+		h.setResponses([
+			async () => {
+				await h.session.followUp("Keep going");
+				return fauxAssistantMessage("Custom turn");
+			},
+			fauxAssistantMessage("Handled user follow-up"),
+			fauxAssistantMessage("Woke after user follow-up"),
+		]);
+		await h.session.sendCustomMessage(
+			{ customType: "other-extension", content: "Active custom run", display: false },
+			{ triggerTurn: true },
+		);
+		expect(h.faux.state.callCount).toBe(3);
+
+		job.finish();
+		await until(() => notices(h).length === 1 && h.session.isIdle);
+		expect(h.faux.state.callCount).toBe(4);
+		expect(h.session.getLastAssistantText()).toBe("Woke after user follow-up");
+	});
+	it("isolates throwing deferred agent_settled actions so subsequent deferred wakes still run", async () => {
+		let fired = false;
+		const firstExtension: ExtensionFactory = (pi) => {
+			pi.on("agent_settled", () => {
+				if (fired) return;
+				pi.sendMessage({ customType: "first-deferred", content: "fail", display: false }, { triggerTurn: true });
+			});
+		};
+		const secondExtension: ExtensionFactory = (pi) => {
+			pi.on("agent_settled", () => {
+				if (fired) return;
+				fired = true;
+				pi.sendMessage(
+					{ customType: "second-deferred", content: "succeed", display: false },
+					{ triggerTurn: true },
+				);
+			});
+		};
+		const h = await harness(undefined, [firstExtension, secondExtension]);
+		const errors: Array<{ event: string; error: string }> = [];
+		h.session.extensionRunner.onError((err) => errors.push({ event: err.event, error: err.error }));
+
+		const originalSend = h.session.sendCustomMessage.bind(h.session);
+		let firstCalls = 0;
+		const sendSpy = vi.spyOn(h.session, "sendCustomMessage").mockImplementation(async (message, options) => {
+			if (message.customType === "first-deferred") {
+				firstCalls++;
+				// First call queues into _deferredSettledActions; second call is the deferred replay inside _emitAgentSettled.
+				if (firstCalls === 2) throw new Error("first deferred failed");
+			}
+			return originalSend(message, options);
+		});
+		try {
+			h.setResponses([fauxAssistantMessage("Initial"), fauxAssistantMessage("Second deferred woke")]);
+			await h.session.prompt("Start");
+			await h.session.waitForIdle();
+
+			expect(errors).toContainEqual({ event: "agent_settled", error: "first deferred failed" });
+			expect(h.faux.state.callCount).toBe(2);
+			expect(h.session.getLastAssistantText()).toBe("Second deferred woke");
+		} finally {
+			sendSpy.mockRestore();
+		}
+	});
+	it("un-wedges receipts.pending and retries delivery after a failed idle sendMessage", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const h = await harness();
+		const root = backgroundCommandDirectory(h.sessionManager);
+		const job = seedRunningJob(h);
+		await until(() => lockfile.checkSync(root, { realpath: false }));
+		h.setResponses([fauxAssistantMessage("Delivered on retry")]);
+
+		const originalSend = h.session.sendCustomMessage.bind(h.session);
+		let attempts = 0;
+		const sendSpy = vi.spyOn(h.session, "sendCustomMessage").mockImplementation(async (message, options) => {
+			if (message.customType === BACKGROUND_COMMAND_NOTICE) {
+				attempts++;
+				if (attempts === 1) throw new Error("transient send failure");
+			}
+			return originalSend(message, options);
+		});
+		try {
+			job.finish();
+			await until(() => attempts >= 1);
+			if (notices(h).length === 0) await vi.advanceTimersByTimeAsync(5000);
+			await until(() => notices(h).length === 1 && h.session.isIdle);
+			expect(attempts).toBe(2);
+			expect(h.faux.state.callCount).toBe(1);
+			expect(h.session.getLastAssistantText()).toBe("Delivered on retry");
+		} finally {
+			sendSpy.mockRestore();
+		}
+	});
+	it("re-checks idle state after async journal recovery and serializes overlapping inspect passes", async () => {
+		const h = await harness();
+		h.setResponses([fauxAssistantMessage("Initialized journal")]);
+		await h.session.prompt("Init");
+
+		const originalRecover = BackgroundCommandReceipts.prototype.recover;
+		let recoverCalls = 0;
+		let releaseRecover!: () => void;
+		let resolveStarted!: () => void;
+		const recoverStarted = new Promise<void>((resolve) => {
+			resolveStarted = resolve;
+		});
+		const recoverGate = new Promise<void>((resolve) => {
+			releaseRecover = resolve;
+		});
+		const recoverSpy = vi.spyOn(BackgroundCommandReceipts.prototype, "recover").mockImplementation(async function (
+			this: BackgroundCommandReceipts,
+			path: string,
+			signal: AbortSignal,
+		) {
+			recoverCalls++;
+			if (recoverCalls === 1) {
+				resolveStarted();
+				await recoverGate;
+			}
+			return originalRecover.call(this, path, signal);
+		});
+		const sendSpy = vi.spyOn(h.session, "sendCustomMessage");
+		try {
+			const job = seedRunningJob(h);
+			job.finish();
+			await recoverStarted;
+
+			// Trigger a second watcher event while inspect() is mid-recovery, then start a foreground run.
+			job.finish();
+			h.setResponses([fauxAssistantMessage("Foreground turn"), fauxAssistantMessage("Boundary consumed")]);
+			const foreground = h.session.prompt("Foreground");
+			releaseRecover();
+			await foreground;
+
+			expect(sendSpy).not.toHaveBeenCalled();
+			expect(notices(h)).toHaveLength(1);
+			expect(h.faux.state.callCount).toBe(3);
+			expect(h.session.getLastAssistantText()).toBe("Boundary consumed");
+		} finally {
+			recoverSpy.mockRestore();
+			sendSpy.mockRestore();
+		}
+	});
+	it("retries instead of stopping the monitor when acquireLease hits transient ENOENT contention", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const h = await harness();
+		const notifications: string[] = [];
+		h.session.extensionRunner.setUIContext(
+			createTestUiContext({ notify: (message) => notifications.push(message) }),
+			"rpc",
+		);
+		const root = backgroundCommandDirectory(h.sessionManager);
+		const job = seedRunningJob(h);
+		h.setResponses([fauxAssistantMessage("Delivered after ENOENT retry")]);
+
+		const originalLockSync = lockfile.lockSync.bind(lockfile);
+		let lockAttempts = 0;
+		const lockSpy = vi.spyOn(lockfile, "lockSync").mockImplementation((file, options) => {
+			if (file === root) {
+				lockAttempts++;
+				if (lockAttempts === 1) {
+					const err = new Error("ENOENT: stale lock disappeared") as NodeJS.ErrnoException;
+					err.code = "ENOENT";
+					throw err;
+				}
+			}
+			return originalLockSync(file, options);
+		});
+		try {
+			job.finish();
+			await until(() => lockAttempts >= 1);
+			await delay(25);
+			expect(notifications.some((message) => message.includes("monitoring stopped"))).toBe(false);
+
+			await vi.advanceTimersByTimeAsync(5000);
+			await until(() => notices(h).length === 1 && h.session.isIdle);
+			expect(notifications.some((message) => message.includes("monitoring stopped"))).toBe(false);
+			expect(h.faux.state.callCount).toBe(1);
+			expect(h.session.getLastAssistantText()).toBe("Delivered after ENOENT retry");
+		} finally {
+			lockSpy.mockRestore();
+		}
+	});
+	it("does not duplicate completion wakes when re-inspected while a deferred settled wake is queued", async () => {
+		let releaseSettled!: () => void;
+		let resolveSettledEntered!: () => void;
+		const settledEntered = new Promise<void>((resolve) => {
+			resolveSettledEntered = resolve;
+		});
+		const settledGate = new Promise<void>((resolve) => {
+			releaseSettled = resolve;
+		});
+		let blockFirstSettled = true;
+		const slowSettledExtension: ExtensionFactory = (pi) => {
+			pi.on("agent_settled", async () => {
+				if (!blockFirstSettled) return;
+				blockFirstSettled = false;
+				resolveSettledEntered();
+				await settledGate;
+			});
+		};
+		const h = await harness(undefined, [slowSettledExtension]);
+		const job = seedRunningJob(h);
+		const sendSpy = vi.spyOn(h.session, "sendCustomMessage");
+		try {
+			h.setResponses([fauxAssistantMessage("Initial turn"), fauxAssistantMessage("Single wake")]);
+			const firstRun = h.session.prompt("Run first turn");
+			await settledEntered;
+
+			// Finish the job while agent_settled is still in progress so the first inspect()
+			// queues a deferred settled wake while isIdle is true.
+			job.finish();
+			await until(() => sendSpy.mock.calls.length === 1);
+
+			// Re-trigger inspect() while the deferred wake is still queued and unexecuted.
+			await listWork(h);
+			job.finish();
+			await delay(25);
+			expect(sendSpy).toHaveBeenCalledTimes(1);
+
+			releaseSettled();
+			await firstRun;
+			await until(() => notices(h).length === 1 && h.session.isIdle);
+			// Call 1 queued the deferred settled action; call 2 was that single deferred action running.
+			expect(sendSpy).toHaveBeenCalledTimes(2);
+			expect(notices(h)).toHaveLength(1);
+			expect(h.faux.state.callCount).toBe(2);
+			expect(h.session.getLastAssistantText()).toBe("Single wake");
+		} finally {
+			releaseSettled();
+			sendSpy.mockRestore();
 		}
 	});
 });

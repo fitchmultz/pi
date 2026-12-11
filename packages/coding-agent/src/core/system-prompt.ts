@@ -91,9 +91,9 @@ export type NormalizedBuildSystemPromptOptions = BuildSystemPromptOptions & {
 export type SystemPromptSections = Record<string, string>;
 
 const SYSTEM_PROMPT_SECTION_NAME = /^[a-z][a-z0-9_-]*$/;
-const GPT_6_2_MODEL_PATTERN = /(?:^|\/)gpt-6\.2(?:[-.]|$)/i;
+const GPT_6_2_MODEL_PATTERN = /(?:^|\/)gpt-6\.[23](?:[-.]|$)/i;
 
-/** Whether `modelId` identifies a GPT-6.2 model (including provider-prefixed IDs). */
+/** Whether `modelId` identifies a GPT-6.2 or GPT-6.3 model (including provider-prefixed IDs). */
 export function isGpt62Model(modelId?: string): boolean {
 	return modelId !== undefined && GPT_6_2_MODEL_PATTERN.test(modelId.trim());
 }
