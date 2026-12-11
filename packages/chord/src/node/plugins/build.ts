@@ -335,6 +335,8 @@ class ImportRules {
 	readonly #versions = new Map<string, string>();
 	/** The API package's published files by subpath (`ApiFiles`), its `package.json` read once per build. */
 	#published: Promise<PublishedExports> | undefined;
+	/** Real paths reached through `#publishedFile()` or relative imports from such files. */
+	readonly #publishedFiles = new Set<string>();
 	/** The `package.json` owning each directory's files, read once per build. */
 	readonly #owners = new Map<string, Promise<OwnerRead>>();
 	/**
@@ -414,8 +416,10 @@ class ImportRules {
 					if (options.platform === "node" && BROWSER_ONLY.has(extname(found.path))) {
 						return { errors: [{ text: `"${args.path}": stylesheets and assets are for browser builds` }] };
 					}
-					const checked = this.#checkFile(found.path, args.path);
+					const fromPublished = this.#publishedFiles.has(args.importer);
+					const checked = this.#checkFile(found.path, args.path, fromPublished);
 					if (checked !== undefined) return { errors: [{ text: checked }] };
+					if (fromPublished && this.#publishedIn(found.path) !== undefined) this.#publishedFiles.add(found.path);
 					await this.#noteLinks(args.resolveDir, resolved.path, found.path);
 					return { path: found.path, pluginData: resolved.asset ? ASSET : undefined };
 				});
@@ -683,8 +687,10 @@ class ImportRules {
 		// The real file, as esbuild resolves links; a pattern's target that names no file resolves to nothing.
 		const path = target === undefined ? undefined : await realpath(target).catch(() => undefined);
 		if (path === undefined) return { errors: [{ text: `Could not resolve "${specifier}"` }] };
-		const checked = this.#checkFile(path, specifier);
-		return checked === undefined ? { path } : { errors: [{ text: checked }] };
+		const checked = this.#checkFile(path, specifier, true);
+		if (checked !== undefined) return { errors: [{ text: checked }] };
+		this.#publishedFiles.add(path);
+		return { path };
 	}
 
 	/** `file` as an error names it: relative to the plugin's directory. */
@@ -697,8 +703,8 @@ class ImportRules {
 	 * or in a `node_modules` no dependency check admitted; `undefined` when it may (a file of the root outside the
 	 * plugin is recorded as copied).
 	 */
-	#checkFile(path: string, specifier: string): string | undefined {
-		const to = this.#place(path);
+	#checkFile(path: string, specifier: string, allowPublished = false): string | undefined {
+		const to = this.#place(path, allowPublished);
 		if (to.kind === "own") return undefined;
 		if (to.kind === "copied") {
 			this.#copied.add(path);
@@ -713,9 +719,11 @@ class ImportRules {
 	}
 
 	/** Where `path` (a real path) lies (see `Place`). */
-	#place(path: string): Place {
+	#place(path: string, allowPublished = false): Place {
 		if (this.#admitted.has(path)) return { kind: "package" };
-		const within = inside(this.#own.dir, path) ? this.#own.dir : (this.#regionOf(path) ?? this.#publishedIn(path));
+		const within = inside(this.#own.dir, path)
+			? this.#own.dir
+			: (this.#regionOf(path) ?? (allowPublished ? this.#publishedIn(path) : undefined));
 		// A file under a `node_modules` no check admitted is no source file of the plugin or its root.
 		if (within === undefined || relative(within, path).split(sep).includes("node_modules"))
 			return { kind: "outside" };

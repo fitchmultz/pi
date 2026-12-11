@@ -634,6 +634,22 @@ describe("building a facet: files the app's API publishes (ERNDL-1704)", () => {
 		expect(web.copied).toEqual([contract, join(dir, "plugins/notes/contract.web.ts"), names]);
 	});
 
+	it("refuses a direct path import of a private file inside api.files.dir", async () => {
+		const dir = await apiPackage();
+		await writeFiles(dir, { "src/private.ts": 'export const secret = "internal";' });
+		const root = await tempRoot();
+		const target = join(dir, "src/private.ts");
+		await writePlugin(root, "sneaky", {
+			"worker.ts": `import { secret } from ${JSON.stringify(target)};\nexport default { setup: () => secret };`,
+		});
+		const { plugin } = await discovered(root, "sneaky");
+		expect(errors(await buildFacet(plugin, "worker", publishing("worker", dir), context))).toEqual([
+			expect.stringContaining(
+				"outside the plugin's root (base code is reached through the app's API (\"@acme/app/v3\")",
+			),
+		]);
+	});
+
 	it("inlines a published contract's relative imports for a single-file plugin too: they are the API's", async () => {
 		const dir = await apiPackage();
 		const root = await tempRoot();

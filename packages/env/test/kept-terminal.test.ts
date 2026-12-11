@@ -318,8 +318,14 @@ describe.skipIf(process.platform === "win32")("kept terminals", () => {
 		expect(metadata).toMatchObject({ pid: terminal.pid, scope: "s" });
 		process.kill(metadata.holder, "SIGKILL");
 		await expect(terminal.exited).rejects.toMatchObject({ code: "ECONNRESET" });
-		// The orphaned program, by its pid.
-		if (alive(terminal.pid)) process.kill(terminal.pid, "SIGKILL");
+		// The orphaned program, by its pid (ignore ESRCH if it exited right after the holder died).
+		if (alive(terminal.pid)) {
+			try {
+				process.kill(terminal.pid, "SIGKILL");
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+			}
+		}
 		expect(await listTerminals(connection, "s")).toEqual([]);
 		expect(existsSync(join(folder, scopeFolder!, `${terminal.kept}.sock`))).toBe(false);
 	}, 20_000);

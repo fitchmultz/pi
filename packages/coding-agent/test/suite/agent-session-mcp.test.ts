@@ -1024,14 +1024,22 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 
 	it("defers reconnectable MCP tool publication while saving and publishes after release", async () => {
 		const { harness } = await setupSlow({}, 60);
+		const slowPending = harness.session.resourceLoader.getExtensions().runtime.pendingNamespaces.get("mcp__slow");
+		expect(slowPending).toBeDefined();
+		let readySettled = false;
+		void slowPending!.ready.then(() => {
+			readySettled = true;
+		});
 		const controller = new AbortController();
 		const hold = await harness.session.acquireWorkingSession({ signal: controller.signal });
 		expect(hold.sleepReady).toBe(true);
 		await new Promise((resolve) => setTimeout(resolve, 150));
 		expect(harness.session.getCallableToolNames()).not.toContain("mcp__slow__search");
+		expect(readySettled).toBe(false);
 		expect(hold.invalidated.aborted).toBe(false);
 		controller.abort();
-		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__slow__search"));
+		await slowPending!.ready;
+		expect(harness.session.getCallableToolNames()).toContain("mcp__slow__search");
 	});
 
 	it("lists a server as connecting before it connects and appends its summary with the next prompt", async () => {
@@ -1138,17 +1146,19 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 		]);
 	});
 
-	it("waits for a connecting server when scoped tools.tool_search() names its namespace", async () => {
+	it.each([
+		[
+			"namespace option",
+			'const [match] = await tools.tool_search({ query: "search the docs", namespace: "mcp__slow" }); return (await tools[match.name]({ query: "q" })).structuredContent;',
+		],
+		[
+			"+namespace filter",
+			'const [match] = await tools.tool_search({ query: "+slow search" }); return (await tools[match.name]({ query: "q" })).structuredContent;',
+		],
+	])("waits for a connecting server when scoped tools.tool_search() uses %s", async (_label, code) => {
 		const { harness, calls } = await setupSlow({}, 30);
 		harness.setResponses([
-			fauxAssistantMessage(
-				[
-					fauxToolCall("codemode", {
-						code: 'const [match] = await tools.tool_search({ query: "search the docs", namespace: "mcp__slow" }); return (await tools[match.name]({ query: "q" })).structuredContent;',
-					}),
-				],
-				{ stopReason: "toolUse" },
-			),
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
 			fauxAssistantMessage("done"),
 		]);
 
@@ -1158,6 +1168,27 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 		expect(result.isError).toBe(false);
 		expect(JSON.parse(getMessageText(result).split("\n").at(-1) ?? "")).toEqual({ hits: ["q guide", "q faq"] });
 		expect(calls).toEqual(['search:{"query":"q"}']);
+	});
+
+	it("keeps unscoped tools.tool_search() non-blocking and notes skipped connecting servers in show()", async () => {
+		const { harness } = await setupSlow({}, Number.POSITIVE_INFINITY);
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("codemode", {
+						code: 'const [res] = await show(tools.tool_search({ query: "search" })); return Array.isArray(res.value);',
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+
+		await harness.session.prompt("go");
+
+		const text = getMessageText(toolResult(harness, "codemode"));
+		expect(text).toContain("// not searched, still connecting: mcp__slow");
+		expect(text.trim().endsWith("true")).toBe(true);
 	});
 
 	it("fails a script's call to a tool the connecting server does not bring", async () => {

@@ -337,6 +337,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		/** The session's model registry, which resolves `auth.provider` tokens. */
 		let modelRegistry: ModelRegistry | undefined;
 		let saving: WorkingSessionSaveEvent | undefined;
+		let savingDone: Promise<void> | undefined;
+		let resolveSavingDone: (() => void) | undefined;
 		const deferredRegistrations = new Set<McpServerConnection>();
 		let pendingAuth = 0;
 		let serverLog: McpServerLog | undefined;
@@ -585,7 +587,10 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		 */
 		const declarePending = (server: McpServer, attempt: Promise<unknown>) => {
 			if (!hasIndirectTools(server.entry)) return;
-			const ready = attempt.then(() => {
+			const ready = attempt.then(async () => {
+				while (server.connection && deferredRegistrations.has(server.connection) && savingDone) {
+					await savingDone;
+				}
 				const connection = server.connection;
 				if (connection?.state === "failed") throw new Error(firstLine(connection.error ?? "unknown error"));
 				if (connection?.state === "needs-auth") {
@@ -1379,6 +1384,9 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 
 		pi.on("working_session_save", (event) => {
 			saving = event;
+			const deferred = Promise.withResolvers<void>();
+			savingDone = deferred.promise;
+			resolveSavingDone = deferred.resolve;
 			event.signal.addEventListener(
 				"abort",
 				() => {
@@ -1388,6 +1396,10 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					for (const connection of registrations) {
 						if (connections().includes(connection)) registerTools(connection);
 					}
+					const resolve = resolveSavingDone;
+					savingDone = undefined;
+					resolveSavingDone = undefined;
+					resolve?.();
 				},
 				{ once: true },
 			);
@@ -1403,6 +1415,11 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 
 		pi.on("session_shutdown", async () => {
 			session.abort();
+			deferredRegistrations.clear();
+			const resolve = resolveSavingDone;
+			savingDone = undefined;
+			resolveSavingDone = undefined;
+			resolve?.();
 			const closing = connections();
 			servers = [];
 			emitChange();
