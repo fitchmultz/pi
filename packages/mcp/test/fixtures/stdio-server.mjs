@@ -25,3 +25,4 @@ for await (const line of lines) {
 	}
 	process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result })}\n`);
 }
+console.error("stdio fixture finished after stdin closed");
