@@ -1,4 +1,15 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	lstatSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai/compat";
@@ -66,6 +77,13 @@ describe("JSONL share export", () => {
 
 			const normalPath = join(tempDir, "normal.jsonl");
 			session.exportToJsonl(normalPath);
+			if (process.platform !== "win32") {
+				const alias = join(tempDir, "alias.jsonl");
+				symlinkSync("normal.jsonl", alias);
+				await session.exportToFile(alias);
+				expect(lstatSync(alias).isSymbolicLink()).toBe(true);
+				expect(SessionManager.open(normalPath).getSessionId()).toBe(sessionManager.getSessionId());
+			}
 			const normalRecords = readFileSync(normalPath, "utf8")
 				.trim()
 				.split("\n")
@@ -237,4 +255,66 @@ describe("JSONL share export", () => {
 			expect(statSync(target).mode & 0o777).toBe(0o600);
 		}
 	});
+
+	it("PEA-245 publishes exclusive imports only after completion without overwriting a concurrent file", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-export-exclusive-"));
+		tempDirs.push(dir);
+		const target = join(dir, "session.jsonl");
+		async function* fail() {
+			yield "partial";
+			throw new Error("stream failed");
+		}
+		await expect(writeExportStream(target, fail(), "none", { flags: "wx", mode: 0o600 })).rejects.toThrow(
+			"stream failed",
+		);
+		expect(existsSync(target)).toBe(false);
+		expect(readdirSync(dir)).toEqual([]);
+
+		async function* race() {
+			yield "new session";
+			writeFileSync(target, "concurrent session");
+		}
+		await expect(writeExportStream(target, race(), "none", { flags: "wx", mode: 0o600 })).rejects.toMatchObject({
+			code: "EEXIST",
+		});
+		expect(readFileSync(target, "utf8")).toBe("concurrent session");
+		expect(readdirSync(dir)).toEqual(["session.jsonl"]);
+
+		rmSync(target);
+		await writeExportStream(target, ["complete session"], "none", { flags: "wx", mode: 0o600 });
+		expect(readFileSync(target, "utf8")).toBe("complete session");
+		expect(readdirSync(dir)).toEqual(["session.jsonl"]);
+		if (process.platform !== "win32") expect(statSync(target).mode & 0o777).toBe(0o600);
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"PEA-245 preserves symlinks and rejects dangling or special targets",
+		async () => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-export-link-"));
+			tempDirs.push(dir);
+			const target = join(dir, "target.jsonl");
+			const alias = join(dir, "alias.jsonl");
+			writeFileSync(target, "original", { mode: 0o640 });
+			chmodSync(target, 0o640);
+			symlinkSync("target.jsonl", alias);
+			async function* fail() {
+				yield "partial";
+				throw new Error("stream failed");
+			}
+			await expect(writeExportStream(alias, fail())).rejects.toThrow("stream failed");
+			expect(readFileSync(target, "utf8")).toBe("original");
+			await writeExportStream(alias, ["updated"]);
+			expect(lstatSync(alias).isSymbolicLink()).toBe(true);
+			expect(readFileSync(target, "utf8")).toBe("updated");
+			expect(statSync(target).mode & 0o777).toBe(0o640);
+
+			const dangling = join(dir, "dangling.jsonl");
+			symlinkSync("missing.jsonl", dangling);
+			await expect(writeExportStream(dangling, ["data"])).rejects.toMatchObject({ code: "ENOENT" });
+			expect(lstatSync(dangling).isSymbolicLink()).toBe(true);
+			expect(existsSync(join(dir, "missing.jsonl"))).toBe(false);
+			await expect(writeExportStream(dir, ["data"])).rejects.toThrow("not a regular file");
+			await expect(writeExportStream("/dev/null", ["data"])).rejects.toThrow("not a regular file");
+		},
+	);
 });

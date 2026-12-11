@@ -10,7 +10,7 @@ import {
 	readSync,
 	writeFileSync,
 } from "node:fs";
-import { chmod, lstat, rename, rm } from "node:fs/promises";
+import { chmod, link, lstat, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable, type Transform, Writable } from "node:stream";
@@ -229,8 +229,9 @@ export function writeJsonlEntriesSync(
 
 /**
  * Stream chunks through optional gzip/zstd compression to `outputPath`.
- * Ordinary overwrites stream to a sibling temp file and rename only after the pipeline
- * finishes, leaving any existing target file intact if generation or compression fails.
+ * Stage output in a sibling file before publishing it. Exclusive creation uses a hard link
+ * so an existing destination is never overwritten and a failed stream is never visible there.
+ * Filesystems without hard links fail rather than publish a potentially partial import.
  */
 export async function writeExportStream(
 	outputPath: string,
@@ -249,34 +250,35 @@ export async function writeExportStream(
 		}
 	};
 
-	// Exclusive-create callers (e.g. flags: "wx") rely on atomic O_EXCL directly on outputPath.
-	if (options?.flags?.includes("x")) {
-		await writeTo(outputPath, options);
-		return;
-	}
-
+	const exclusive = options?.flags?.includes("x") ?? false;
+	let destination = outputPath;
 	let existingMode: number | undefined;
-	if (process.platform !== "win32") {
-		try {
-			const existingStat = await lstat(outputPath);
-			if (existingStat.isFile()) {
-				existingMode = existingStat.mode & 0o777;
-			}
-		} catch {
-			// Destination does not exist yet.
+	if (!exclusive) {
+		const entry = await lstat(outputPath).catch((error: NodeJS.ErrnoException) => {
+			if (error.code === "ENOENT") return undefined;
+			throw error;
+		});
+		if (entry) {
+			destination = entry.isSymbolicLink() ? await realpath(outputPath) : outputPath;
+			const target = entry.isSymbolicLink() ? await lstat(destination) : entry;
+			if (!target.isFile()) throw new Error(`Export destination is not a regular file: ${outputPath}`);
+			existingMode = target.mode & 0o777;
 		}
 	}
 
-	const tempPath = join(dirname(outputPath), `.pi-export-${process.pid}-${randomUUID()}.tmp`);
+	const tempPath = join(dirname(destination), `.pi-export-${process.pid}-${randomUUID()}.tmp`);
 	try {
 		await writeTo(tempPath, { flags: "wx", mode: options?.mode ?? 0o600 });
 		if (process.platform !== "win32" && options?.mode === undefined && existingMode !== undefined) {
 			await chmod(tempPath, existingMode);
 		}
-		await rename(tempPath, outputPath);
-	} catch (error) {
+		if (exclusive) {
+			await link(tempPath, destination);
+		} else {
+			await rename(tempPath, destination);
+		}
+	} finally {
 		await rm(tempPath, { force: true }).catch(() => {});
-		throw error;
 	}
 }
 
