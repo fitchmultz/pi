@@ -1771,13 +1771,16 @@ export class AgentSession {
 		const lastNonUserIndex = messages.findLastIndex(
 			(message) => message.role === "assistant" || message.role === "toolResult",
 		);
+		// Insert after any system updates already recorded for the current turn so they cannot overwrite the routed model.
+		const lastSystemIndex = messages.findLastIndex((message) => message.role === "system");
+		const insertAt = Math.max(lastNonUserIndex + 1, lastSystemIndex + 1);
 		const updateMessage: SystemMessage = {
 			role: "system",
 			content: "",
 			sections: effectiveDiff,
 			timestamp: Date.now(),
 		};
-		messages.splice(lastNonUserIndex + 1, 0, updateMessage);
+		messages.splice(insertAt, 0, updateMessage);
 		return { ...context, messages };
 	}
 
