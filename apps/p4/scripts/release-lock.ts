@@ -5,12 +5,10 @@
 // (ERNDL-1089: 33 of the app's third-party packages were at versions the lock did not hold), and two builds of one
 // commit install the same tree.
 //
-// The versions are the repository's; the places are an install's of p4 alone, hoisted as npm hoists: every package in
-// the install's own `node_modules/`, so a plugin outside p4 finds the page's packages there, unless its name comes at
-// two versions. Then the one at the top of the repository's tree stays at the top, and each other one is nested where
-// the repository nests it, under the place of the package whose folder holds it. Every dependency is then found again
-// in the install's tree, as Node finds it, and must be the package the repository's tree finds: a tree that would
-// resolve one otherwise fails, naming it.
+// Hoist packages to the install's own `node_modules/` so a plugin outside p4 can find them there. With competing
+// versions, keep each at its repository placement, translating the holder's folder into the install. Keep a package
+// nested if hoisting would separate it from a peer that stays nested. Finally, check that every dependency still
+// resolves to the same package as in the repository.
 
 /** A package-lock.json of version 2 or 3: its package entries by their place in the tree. */
 export type Lock = {
@@ -50,17 +48,30 @@ export function releaseLock(lock: Lock, p4: string, tarballs: ReadonlyMap<string
 	const needs = runtimeNeeds(lock, p4);
 	const placed = new Set(needs.map(({ found }) => found));
 	const versions = versionsByName(lock, placed);
+	const nested = new Set<string>();
 	// A package's place in the install, by its place in the repository's tree.
 	const placeOf = (place: string): string => {
 		if (place === p4) return `node_modules/${p4Name}`;
 		const entry = lock.packages[place]!;
 		if (entry.link === true) return `node_modules/${workspaces.get(entry.resolved!)}`;
 		const name = nameAt(place);
-		if (versions.get(name)!.size === 1 || place === `node_modules/${name}`) return `node_modules/${name}`;
-		const holder = place.slice(0, place.lastIndexOf("/node_modules/"));
+		if ((versions.get(name)!.size === 1 || place === `node_modules/${name}`) && !nested.has(place)) {
+			return `node_modules/${name}`;
+		}
+		const holder = holderAt(place);
 		const holderPlace = workspaces.has(holder) ? `node_modules/${workspaces.get(holder)}` : placeOf(holder);
 		return `${holderPlace}/node_modules/${name}`;
 	};
+	const peers = needs.filter(({ from, name }) => Object.hasOwn(lock.packages[from]!.peerDependencies ?? {}, name));
+	// A nested peer can itself have peers. Keep each consumer and its intervening holders until the group stops growing.
+	for (let previous = -1; previous !== nested.size; ) {
+		previous = nested.size;
+		for (const { from, found } of peers) {
+			const holder = holderAt(found);
+			if (holder === "" || !from.startsWith(`${holder}/node_modules/`) || holderAt(placeOf(found)) === "") continue;
+			for (let place = from; place !== holder; place = holderAt(place)) nested.add(place);
+		}
+	}
 	const tarballOf = (name: string): Tarball => {
 		const tarball = tarballs.get(name);
 		if (tarball === undefined) throw new Error(`release-lock: the workspace package ${name} has no tarball`);
@@ -133,11 +144,16 @@ function runtimeNeeds(lock: Lock, start: string): Need[] {
 
 /** The place of the package `name` as Node finds it from the folder `from`: `<folder>/node_modules/<name>`, up. */
 function resolveFrom(packages: Readonly<Record<string, unknown>>, from: string, name: string): string | undefined {
-	for (let folder = from; ; folder = folder.slice(0, Math.max(folder.lastIndexOf("/node_modules/"), 0))) {
+	for (let folder = from; ; folder = holderAt(folder)) {
 		const place = folder === "" ? `node_modules/${name}` : `${folder}/node_modules/${name}`;
 		if (Object.hasOwn(packages, place)) return place;
 		if (folder === "") return undefined;
 	}
+}
+
+/** The folder holding a nested package, or the root for a top-level package. */
+function holderAt(place: string): string {
+	return place.slice(0, Math.max(place.lastIndexOf("/node_modules/"), 0));
 }
 
 /** The package name of a place in a tree: what follows its last `node_modules/`. */

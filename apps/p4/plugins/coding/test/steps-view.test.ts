@@ -6,8 +6,8 @@
 // opened; the line keeps `aria-expanded` while the view shows its run, and drops it once the view closes; a line turned
 // back to a step opens the view at that step, opened (`/<step>` in the address); a step opens to its Input and Output as
 // code, a failed one marked failed and opening to its Error, each described by its output's last line or its failure's
-// first; while the run goes on, its new steps come into the open view. Skipped without `P4_BROWSER_TESTS=1` and
-// `CHROMIUM_BIN`.
+// first; while the run goes on, its new steps come into the open view; a call after streaming answer text shows
+// before it is committed. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -271,6 +271,38 @@ for (const { name, viewport, phone } of LOOKS) {
 					["bash", "bash"],
 				);
 				await running(w, false);
+				noErrors(w);
+			} finally {
+				await w.close();
+			}
+		});
+
+		it("opens the steps of a call streaming after answer text before it is committed", async () => {
+			const { w, deployFix } = await areaWorld(viewport);
+			try {
+				const { page } = w;
+				await running(w, true);
+				await page.server.host.root(async (ctx) => {
+					const writer = await ctx.get(TranscriptAnswer, { session: w.deployFix });
+					await writer.step(
+						{
+							thinking: "The build needs checking.",
+							text: "Checking the build.",
+							tool: "bash",
+							phase: "streaming",
+						},
+						ctx,
+					);
+				}, context);
+				const line = `button${LINE}[data-active][data-value^="step-"]`;
+				await page.browser.wait(`document.querySelector(${JSON.stringify(line)}) !== null`);
+				const run = await page.browser.evaluate<string>(
+					`document.querySelector(${JSON.stringify(line)}).dataset.value`,
+				);
+				await page.browser.click(line);
+				await at(page, address(deployFix, ["~side", STEPS, ROOT_CONVERSATION, run]));
+				await page.browser.wait(`document.querySelector("[data-transcript-steps]")?.checkVisibility()`);
+				assert.deepEqual(await shownSteps(page), [{ tool: "bash", id: run }], "only the after-text call is shown");
 				noErrors(w);
 			} finally {
 				await w.close();

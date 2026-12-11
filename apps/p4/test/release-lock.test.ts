@@ -1,9 +1,8 @@
-// The lock of a local release's install (`scripts/release-lock.ts`), on a small repository lock: p4's run-time
-// packages at the repository's versions, hoisted as npm hoists unless a name comes at two versions, the workspace
-// packages from their tarballs; and what it refuses: a package the lock lacks, a
-// workspace package without a tarball, a tree in which a dependency would resolve to another version.
+// The lock of a local release's install (`scripts/release-lock.ts`): keeps repository versions and peer groups,
+// takes workspace packages from tarballs, and refuses missing dependencies, missing tarballs and changed resolutions.
 
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import { type Lock, type LockEntry, releaseLock, type Tarball } from "../scripts/release-lock.ts";
 
@@ -88,6 +87,40 @@ describe("the lock of a release's install", () => {
 		assert.equal(packages["node_modules/agent-base"]!.version, "7.1.4", "the top's agent-base stays at the top");
 		assert.equal(packages["node_modules/@earendil-works/pi-ai/node_modules/agent-base"]!.version, "9.0.0");
 		assert.deepEqual(packages[""], { dependencies: { "@earendil-works/p4": "file:/out/tarballs/p4.tgz" } });
+	});
+
+	it("keeps a peer group nested when one of its peers cannot be hoisted", () => {
+		const nested = repository();
+		nested["packages/ai"] = {
+			...nested["packages/ai"]!,
+			dependencies: { ...nested["packages/ai"]!.dependencies, plugin: "1.0.0" },
+		};
+		nested["packages/ai/node_modules/plugin"] = {
+			...registry("1.0.0"),
+			peerDependencies: { helper: "1.0.0" },
+		};
+		nested["packages/ai/node_modules/helper"] = {
+			...registry("1.0.0"),
+			peerDependencies: { "agent-base": "^9.0.0" },
+		};
+		const { packages } = lockOf(nested);
+		const aiModules = "node_modules/@earendil-works/pi-ai/node_modules";
+		assert.ok(packages[`${aiModules}/plugin`]);
+		assert.ok(packages[`${aiModules}/helper`]);
+		assert.equal(packages[`${aiModules}/agent-base`]!.version, "9.0.0");
+		assert.equal(packages["node_modules/agent-base"]!.version, "7.1.4");
+	});
+
+	it("generates a release lock from the repository's package-lock.json", async () => {
+		const lock = JSON.parse(await readFile(new URL("../../../package-lock.json", import.meta.url), "utf8")) as Lock;
+		const tarballs = new Map<string, Tarball>();
+		for (const entry of Object.values(lock.packages)) {
+			if (entry.link !== true) continue;
+			const name = lock.packages[entry.resolved!]!.name!;
+			tarballs.set(name, { spec: `file:/out/tarballs/${encodeURIComponent(name)}.tgz`, integrity: "sha512-test" });
+		}
+		const { packages } = releaseLock(lock, "apps/p4", tarballs);
+		assert.equal(packages["node_modules/@earendil-works/p4"]!.resolved, tarballs.get("@earendil-works/p4")!.spec);
 	});
 
 	it("takes the workspace packages from their tarballs, without their names, and keeps the other entries as they are", () => {

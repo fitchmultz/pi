@@ -142,9 +142,12 @@ function Steps({ spot }: { readonly spot: StepsSpot }) {
 	// Going on: the last committed row, or a run not committed yet, while the agent works.
 	const going = busy && (row === undefined || index === goingIndex(committed));
 	const committedAt = useMemo(() => new Set(steps.map((step) => entryTime(entryOf(step)))), [steps]);
-	const streaming = useStreamingSteps(model.live, going, false, committedAt);
-	const first = streaming[0];
-	const known = row !== undefined || (first !== undefined && streamingId(first) === spot.run);
+	const streaming = useStreamingSteps(
+		model.live,
+		!going ? undefined : row === undefined ? { kind: "first", step: spot.run, detail: runs } : { kind: "before" },
+		committedAt,
+	);
+	const known = row !== undefined || streaming.length > 0;
 	const [open, setOpen] = useState<readonly string[]>(() => (spot.step === undefined ? [] : [spot.step]));
 	// A later press on the line at another step opens that one too.
 	const [pressed, setPressed] = useState(spot.step);

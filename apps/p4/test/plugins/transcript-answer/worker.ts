@@ -12,7 +12,7 @@ import {
 	until,
 } from "@earendil-works/p4/v1";
 import { conversationId, conversationKey, type InputAuthor, inputDraft } from "@earendil-works/p4/v1/harness";
-import { LiveDoc, ROOT_CONVERSATION_ID } from "@earendil-works/p4/v1/worker";
+import { type AssistantMessage, LiveDoc, ROOT_CONVERSATION_ID } from "@earendil-works/p4/v1/worker";
 import { SessionHarness } from "@earendil-works/p4/v1/worker/harness";
 import { ADMIT, TranscriptAnswer } from "./contract.ts";
 
@@ -86,28 +86,30 @@ export default defineFacet((host) => {
 				},
 				branch: async (_args, ctx) =>
 					conversationKey((await (await open(ctx)).durable.createConversation(OWNERLESS, ctx)).id),
-				step: async ({ text, tool }, ctx) => {
-					await (await open(ctx)).durable.commit(
-						(tx) =>
-							tx.appendEntry(AssistantEntry, ROOT, {
-								model: [
-									{
-										role: "assistant",
-										content: [
-											{ type: "text", text },
-											{ type: "toolCall", id: `step-${Date.now()}-${++written}`, name: tool, arguments: {} },
-										],
-										api: "faux",
-										provider: "faux",
-										model: "m1",
-										usage: NO_USAGE,
-										stopReason: "toolUse",
-										timestamp: Date.now(),
-									},
-								],
-							}),
-						ctx,
-					);
+				step: async ({ text, tool, thinking, phase }, ctx) => {
+					const timestamp = Date.now();
+					const message = {
+						role: "assistant",
+						content: [
+							...(thinking === undefined ? [] : [{ type: "thinking" as const, thinking }]),
+							{ type: "text", text },
+							{ type: "toolCall", id: `step-${timestamp}-${++written}`, name: tool, arguments: {} },
+						],
+						api: "faux",
+						provider: "faux",
+						model: "m1",
+						usage: NO_USAGE,
+						stopReason: "toolUse",
+						timestamp,
+					} satisfies AssistantMessage;
+					await (await open(ctx)).durable.commit(async (tx) => {
+						if (phase === "streaming") {
+							const live = await tx.doc(LiveDoc, ROOT);
+							live.generation = { attempt: 1, message };
+						} else {
+							await tx.appendEntry(AssistantEntry, ROOT, { model: [message] });
+						}
+					}, ctx);
 					return null;
 				},
 				call: async ({ tool, what, result, path, args, isError, details }, ctx) => {

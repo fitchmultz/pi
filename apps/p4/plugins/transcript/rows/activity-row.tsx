@@ -47,7 +47,7 @@ import type { LiveStore } from "../live-store.ts";
 import { messages } from "../messages.ts";
 import { type CallRef, type RunState, type Step, stepId } from "../rows.ts";
 import { useShownRun } from "../steps-shown.ts";
-import { type StreamingStep, streamingId, useStreamingSteps } from "../streaming-steps.ts";
+import { firstStreamingId, type StreamingStep, streamingId, useStreamingSteps } from "../streaming-steps.ts";
 import { useLiveSlice, useTranscript } from "../transcript-context.ts";
 import { WrittenIn } from "../written-in.tsx";
 import styles from "./rows.module.css";
@@ -80,7 +80,11 @@ export function ActivityRow(props: {
 	const calls = useMemo(() => steps.flatMap((step) => (step.kind === "call" ? [step.call] : [])), [steps]);
 	const statuses = useStatuses(model.live, calls);
 	const committedAt = useMemo(() => new Set(steps.map((step) => entryTime(entryOf(step)))), [steps]);
-	const streaming = useStreamingSteps(model.live, state !== "settled", props.after, committedAt);
+	const streaming = useStreamingSteps(
+		model.live,
+		state === "settled" ? undefined : { kind: props.after ? "after" : "before" },
+		committedAt,
+	);
 	// Whether this element saw its run going on: only then are its new steps and its end happening before the reader.
 	const watched = useRef(false);
 	if (going) watched.current = true;
@@ -129,7 +133,7 @@ export function ActivityRow(props: {
 	const thought = going ? newestThought(steps, streaming) : undefined;
 	// The run is named by its first step (`stepId`), the streaming one's until it is committed.
 	const first = steps[0];
-	const run = first !== undefined ? stepId(first) : streaming[0] === undefined ? undefined : streamingId(streaming[0]);
+	const run = first === undefined ? firstStreamingId(streaming) : stepId(first);
 	const last = steps.at(-1);
 	const lastStreaming = streaming.at(-1);
 	const newest =
