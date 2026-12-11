@@ -21,6 +21,7 @@ import {
 	getRecordedVideoCall,
 	isVideoCallName,
 	parseVideoJsonObject,
+	parseVideoReadMedia,
 	type VideoCallItem,
 	type VideoCallName,
 } from "../openai-responses-video.ts";
@@ -149,13 +150,12 @@ function videoCallArguments(name: VideoCallName, payload: JsonObject): JsonObjec
 
 function convertVideoCallOutput(name: VideoCallName, callId: string, result: ToolResultMessage): VideoCallOutputItem {
 	const text = contentText(result.content);
-	const parsed = result.isError ? undefined : parseVideoJsonObject(text);
 	if (name === "video_metadata_call") {
 		return {
 			type: "video_metadata_call_output",
 			execution: "client",
 			call_id: callId,
-			output: parsed ?? sanitizeSurrogates(text),
+			output: (result.isError ? undefined : parseVideoJsonObject(text)) ?? sanitizeSurrogates(text),
 		};
 	}
 	return {
@@ -163,10 +163,7 @@ function convertVideoCallOutput(name: VideoCallName, callId: string, result: Too
 		execution: "client",
 		status: "completed",
 		call_id: callId,
-		output:
-			parsed && (Object.hasOwn(parsed, "frames") || Object.hasOwn(parsed, "audio"))
-				? parsed
-				: sanitizeSurrogates(text),
+		output: (result.isError ? undefined : parseVideoReadMedia(text)) ?? sanitizeSurrogates(text),
 	};
 }
 

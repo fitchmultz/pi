@@ -1,4 +1,4 @@
-import { getRecordedVideoCall } from "../openai-responses-video.ts";
+import { getRecordedVideoCall, parseVideoReadMedia } from "../openai-responses-video.ts";
 import type {
 	Api,
 	AssistantMessage,
@@ -9,6 +9,7 @@ import type {
 	ToolCall,
 	ToolResultMessage,
 } from "../types.ts";
+import { contentText } from "./text.ts";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
@@ -134,7 +135,7 @@ export function transformMessages<TApi extends Api>(
 ): Message[] {
 	// Build a map of original tool call IDs to normalized IDs
 	const toolCallIdMap = new Map<string, string>();
-	let omittedVideoCallIds: Set<string> | undefined;
+	let foreignVideoReadCallIds: Set<string> | undefined;
 	// Normalize null/undefined content from untyped callers (custom tools, hand-built
 	// histories, old session files) so downstream code can rely on the type contract.
 	const normalizedMessages = messages.map((msg) => (msg.content == null ? { ...msg, content: [] } : msg));
@@ -150,7 +151,11 @@ export function transformMessages<TApi extends Api>(
 		// Pair results by the original ID before normalizing it.
 		if (msg.role === "toolResult") {
 			const toolCallId = toolCallIdMap.get(msg.toolCallId) || msg.toolCallId;
-			if (omittedVideoCallIds?.has(msg.toolCallId)) {
+			if (
+				!msg.isError &&
+				foreignVideoReadCallIds?.has(msg.toolCallId) &&
+				parseVideoReadMedia(contentText(msg.content))
+			) {
 				return { ...msg, toolCallId, content: [{ type: "text" as const, text: NATIVE_VIDEO_PLACEHOLDER }] };
 			}
 			return toolCallId === msg.toolCallId ? msg : { ...msg, toolCallId };
@@ -192,10 +197,10 @@ export function transformMessages<TApi extends Api>(
 					// Only the originating model replays the native wire item. Identify it before
 					// dropping the signature so its result does not become base64 prompt text.
 					if (!isSameModel && toolCall.name === "video_read_call" && getRecordedVideoCall(toolCall)) {
-						omittedVideoCallIds ??= new Set();
-						omittedVideoCallIds.add(toolCall.id);
+						foreignVideoReadCallIds ??= new Set();
+						foreignVideoReadCallIds.add(toolCall.id);
 					} else {
-						omittedVideoCallIds?.delete(toolCall.id);
+						foreignVideoReadCallIds?.delete(toolCall.id);
 					}
 
 					if (!keepReasoning && toolCall.thoughtSignature) {

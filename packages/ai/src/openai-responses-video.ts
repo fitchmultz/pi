@@ -33,3 +33,8 @@ export function parseVideoJsonObject(text: string): JsonObject | undefined {
 		return undefined;
 	}
 }
+
+export function parseVideoReadMedia(text: string): JsonObject | undefined {
+	const payload = parseVideoJsonObject(text);
+	return payload && (Object.hasOwn(payload, "frames") || Object.hasOwn(payload, "audio")) ? payload : undefined;
+}

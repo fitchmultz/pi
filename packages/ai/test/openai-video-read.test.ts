@@ -299,6 +299,17 @@ describe("OpenAI Responses native video tools", () => {
 				result("different_result_name", "call_2_vrc_2", omittedVideo),
 				result("video_read_call", "call_3_fc_3", "ordinary result"),
 			]);
+			for (const [text, isError] of [
+				["Tool video_read_call not found", true],
+				[JSON.stringify(video), true],
+				["Video unavailable", false],
+			] as const) {
+				const readResult = result("video_read_call", "call_2|vrc_2", text, isError);
+				const replayed = transformMessages([assistant, results[0], readResult, results[2]], target, (id) =>
+					id.replace("|", "_"),
+				);
+				expect(replayed[2]).toEqual({ ...readResult, toolCallId: "call_2_vrc_2" });
+			}
 			expect(replay(assistant, results)[4]).toMatchObject({ type: "video_read_call_output", output: video });
 		},
 	);
