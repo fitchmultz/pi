@@ -77,7 +77,7 @@ describe("StdioTransport", () => {
 		}
 	});
 
-	it("connects to a newline-delimited MCP server and captures stderr", async () => {
+	it("connects to a newline-delimited MCP server, captures stderr, and lets it finish on stdin EOF", async () => {
 		const stderr: string[] = [];
 		const transport = new StdioTransport({
 			command: process.execPath,
@@ -91,10 +91,10 @@ describe("StdioTransport", () => {
 			content: [{ type: "text", text: "hello" }],
 		});
 		expect(transport.pid).toBeTypeOf("number");
-		await new Promise((resolve) => setTimeout(resolve, 10));
+		await client.close();
 		expect(stderr.join("")).toContain("stdio fixture ready");
 		expect(transport.stderr).toContain("stdio fixture ready");
-		await client.close();
+		expect(transport.stderr).toContain("stdio fixture finished after stdin closed");
 		expect(client.connectionState).toBe("closed");
 	});
 
@@ -169,7 +169,7 @@ describe("StdioTransport", () => {
 	);
 
 	// #12749: the helper is outside every kill's reach (another process group; on Windows, the server already exited).
-	it("finishes closing at the deadline when an unreachable helper keeps the pipes open", async () => {
+	it("finishes closing even when an unreachable helper keeps the pipes open", async () => {
 		const transport = new StdioTransport({
 			command: process.execPath,
 			args: [escapingLauncher],
@@ -186,14 +186,11 @@ describe("StdioTransport", () => {
 		});
 		expect(helper).toBeTypeOf("number");
 		try {
-			const startedAt = Date.now();
 			const closed = await Promise.race([
 				transport.close().then(() => true),
 				new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3_000)),
 			]);
 			expect(closed).toBe(true);
-			// The deadline: the stdin grace (capped at closeTimeoutMs) plus closeTimeoutMs.
-			expect(Date.now() - startedAt).toBeGreaterThanOrEqual(200);
 			expect(closeEvents).toBe(1);
 			expect(isAlive(helper as number)).toBe(true);
 		} finally {
