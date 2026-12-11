@@ -1081,6 +1081,31 @@ Content`,
 			expect(npmCalls[0]?.[1][0]).toBe("ci");
 		});
 
+		it("falls back on npm 11 shrinkwrap-worded lockfile mismatch errors without modifying the lockfile", async () => {
+			const source = "git:github.com/user/repo";
+			const targetDir = join(agentDir, "git", "github.com", "user", "repo");
+			const runCommandSpy = vi
+				.spyOn(packageManager as unknown as PackageManagerInternals, "runCommand")
+				.mockImplementation(async (command, argv) => {
+					if (command === "git" && argv[0] === "clone") {
+						mkdirSync(targetDir, { recursive: true });
+						writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
+						writeFileSync(join(targetDir, "package-lock.json"), "{}");
+						return;
+					}
+					if (command === "npm" && argv[0] === "ci") {
+						throw new Error(
+							"npm ci failed with code 1:\nnpm error code EUSAGE\nnpm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync.",
+						);
+					}
+				});
+
+			await packageManager.install(source);
+			const npmCalls = runCommandSpy.mock.calls.filter(([command]) => command === "npm");
+			expect(npmCalls.map(([, args]) => args[0])).toEqual(["ci", "install"]);
+			expect(npmCalls[1]?.[1]).toContain("--no-package-lock");
+		});
+
 		it("should remove a newly created checkout when git clone fails", async () => {
 			const source = "git:github.com/user/repo";
 			const targetDir = join(agentDir, "git", "github.com", "user", "repo");

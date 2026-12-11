@@ -77,7 +77,7 @@ const GIT_PACKAGE_LOCKFILES = ["package-lock.json", "pnpm-lock.yaml", "bun.lock"
 
 /** Output of npm/pnpm/bun when a locked install rejects an out-of-sync lockfile. */
 const LOCKFILE_MISMATCH_ERROR =
-	/`npm ci` can only install packages when your package\.json and package-lock\.json are in sync|ERR_PNPM_OUTDATED_LOCKFILE|Cannot install with "frozen-lockfile"|lockfile had changes, but lockfile is frozen/i;
+	/`npm ci` can only install packages when your package\.json and package-lock\.json(?: or npm-shrinkwrap\.json)? are in sync|ERR_PNPM_OUTDATED_LOCKFILE|Cannot install with "frozen-lockfile"|lockfile had changes, but lockfile is frozen/i;
 
 const GIT_CREDENTIALS_HINT =
 	"git cannot ask for a password or passphrase while pi runs. Set up a git credential helper or an ssh agent, or install the package once from the shell with `pi install <source>`.";
