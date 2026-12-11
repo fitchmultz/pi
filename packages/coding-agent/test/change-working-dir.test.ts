@@ -681,5 +681,11 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		events.length = 0;
 		await h.session.prompt("/cwd -");
 		expect(events).toEqual([]);
+
+		// 5. Re-attaching / reloading extensions on a session with a saved directory stays silent.
+		await h.session.prompt("/cwd dir-b");
+		events.length = 0;
+		await h.session.reload();
+		expect(events).toEqual([]);
 	});
 });

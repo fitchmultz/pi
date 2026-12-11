@@ -16,7 +16,7 @@ export interface Selection {
 	/** Attach to the event's session; true when this session was already attached. */
 	attach: (ctx: ExtensionContext) => boolean;
 	change: (path: unknown, ctx: ExtensionContext, clear?: boolean) => string;
-	restore: (ctx: ExtensionContext) => void;
+	restore: (ctx: ExtensionContext, notify?: boolean) => void;
 	context: () => ExtensionContext | undefined;
 	reset: () => void;
 }
@@ -145,7 +145,7 @@ export function createSelection(pi: ExtensionAPI): Selection {
 		pi.events.emit(EXECUTION_CWD_CHANGED, { sessionManager: ctx.sessionManager, cwd: current(ctx) });
 	};
 
-	const restore = (ctx: ExtensionContext): void => {
+	const restore = (ctx: ExtensionContext, notify = false): void => {
 		const previous = current(ctx);
 		const saved = restoreFromEntry(ctx.sessionManager, ctx.cwd);
 		state = {
@@ -158,7 +158,7 @@ export function createSelection(pi: ExtensionAPI): Selection {
 		}
 		updateStatus(ctx);
 		record(ctx, current(ctx), { kind: "restore", notice: saved.notice });
-		if (current(ctx) !== previous) {
+		if (notify && current(ctx) !== previous) {
 			emitChanged(ctx);
 		}
 	};
