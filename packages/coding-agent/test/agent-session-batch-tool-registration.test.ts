@@ -70,4 +70,65 @@ describe("AgentSession batch inactive tool registration", () => {
 			session.dispose();
 		}
 	});
+
+	it("flushes dirty prepareLoadout descriptions before agent.prepareRequest runs", async () => {
+		let capturedApi: ExtensionAPI | undefined;
+		const extensionsResult = await createTestExtensionsResult([
+			(pi) => {
+				capturedApi = pi;
+				pi.registerTool({
+					name: "codemode",
+					label: "Codemode",
+					description: "Codemode",
+					parameters: Type.Object({}),
+					prepareLoadout: (loadout: ToolLoadout) => ({
+						descriptions: {
+							codemode: `Codemode (${loadout.callable.length} callable)`,
+						},
+					}),
+					async execute() {
+						return { content: [{ type: "text", text: "ok" }], details: undefined };
+					},
+				});
+			},
+		]);
+		const resourceLoader = createTestResourceLoader({ extensionsResult });
+
+		const { session } = await createAgentSession({
+			cwd: process.cwd(),
+			resourceLoader,
+			sessionManager: SessionManager.inMemory(process.cwd()),
+			settingsManager: SettingsManager.inMemory(),
+		});
+
+		try {
+			await session.bindExtensions({});
+			const beforeCallable = session.getCallableToolNames().length;
+			capturedApi!.registerTool({
+				name: "mcp__demo__late_tool",
+				label: "Late Tool",
+				description: "Late tool",
+				exposure: "codemode",
+				namespace: { name: "mcp_demo" },
+				parameters: Type.Object({}),
+				async execute() {
+					return { content: [{ type: "text", text: "ok" }], details: undefined };
+				},
+			});
+
+			// Call prepareRequest immediately before the microtask flush runs.
+			const prepared = await session.agent.prepareRequest?.(
+				{
+					context: { messages: [], tools: [] },
+					model: session.agent.state.model,
+					thinkingLevel: session.agent.state.thinkingLevel,
+				},
+				new AbortController().signal,
+			);
+			const codemodeTool = prepared?.context?.tools?.find((tool) => tool.name === "codemode");
+			expect(codemodeTool?.description).toBe(`Codemode (${beforeCallable + 1} callable)`);
+		} finally {
+			session.dispose();
+		}
+	});
 });

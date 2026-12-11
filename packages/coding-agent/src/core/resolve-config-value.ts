@@ -6,10 +6,74 @@
 import { execSync, spawn, spawnSync } from "child_process";
 import { getShellConfig, SHELL_COMMAND_ENV_VAR } from "../utils/shell.ts";
 
+/**
+ * Encapsulates cached and in-flight `!command` results using active in-flight promise identity
+ * so writes, refreshes, deletes, and clears can never let an older in-flight async command
+ * overwrite a newer value or invalidation, and deleted keys are never retained in memory.
+ */
+class CommandResultCache {
+	private readonly results = new Map<string, string | undefined>();
+	private readonly inFlight = new Map<string, Promise<string | undefined>>();
+
+	getOrRunSync(commandConfig: string, run: () => string | undefined): string | undefined {
+		if (this.results.has(commandConfig)) {
+			return this.results.get(commandConfig);
+		}
+		const result = run();
+		this.set(commandConfig, result);
+		return result;
+	}
+
+	getOrRunAsync(
+		commandConfig: string,
+		run: () => Promise<string | undefined>,
+		signal?: AbortSignal,
+	): Promise<string | undefined> {
+		signal?.throwIfAborted();
+		if (this.results.has(commandConfig)) {
+			return Promise.resolve(this.results.get(commandConfig));
+		}
+		const existing = this.inFlight.get(commandConfig);
+		if (existing) {
+			return raceWithSignal(existing, signal);
+		}
+		const promise = run().then(
+			(result) => {
+				if (this.inFlight.get(commandConfig) === promise) {
+					this.results.set(commandConfig, result);
+					this.inFlight.delete(commandConfig);
+				}
+				return result;
+			},
+			(error) => {
+				if (this.inFlight.get(commandConfig) === promise) {
+					this.inFlight.delete(commandConfig);
+				}
+				throw error;
+			},
+		);
+		this.inFlight.set(commandConfig, promise);
+		return raceWithSignal(promise, signal);
+	}
+
+	set(commandConfig: string, value: string | undefined): void {
+		this.results.set(commandConfig, value);
+		this.inFlight.delete(commandConfig);
+	}
+
+	delete(commandConfig: string): void {
+		this.results.delete(commandConfig);
+		this.inFlight.delete(commandConfig);
+	}
+
+	clear(): void {
+		this.results.clear();
+		this.inFlight.clear();
+	}
+}
+
 // Cache for shell command results (persists for process lifetime)
-const commandResultCache = new Map<string, string | undefined>();
-const commandInFlightCache = new Map<string, { generation: number; promise: Promise<string | undefined> }>();
-let commandCacheGeneration = 0;
+const commandCache = new CommandResultCache();
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ENV_VAR_NAME_PREFIX_RE = /^[A-Za-z_][A-Za-z0-9_]*/;
 
@@ -354,30 +418,7 @@ function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T
 }
 
 function executeCommandAsync(commandConfig: string, signal?: AbortSignal): Promise<string | undefined> {
-	signal?.throwIfAborted();
-	if (commandResultCache.has(commandConfig)) {
-		return Promise.resolve(commandResultCache.get(commandConfig));
-	}
-	const existing = commandInFlightCache.get(commandConfig);
-	if (existing && existing.generation === commandCacheGeneration) {
-		return raceWithSignal(existing.promise, signal);
-	}
-	const generation = commandCacheGeneration;
-	const promise = executeCommandUncachedAsync(commandConfig)
-		.then((result) => {
-			// Only cache if the cache was not cleared/invalidated while the command ran.
-			if (generation === commandCacheGeneration) {
-				commandResultCache.set(commandConfig, result);
-			}
-			return result;
-		})
-		.finally(() => {
-			if (commandInFlightCache.get(commandConfig)?.promise === promise) {
-				commandInFlightCache.delete(commandConfig);
-			}
-		});
-	commandInFlightCache.set(commandConfig, { generation, promise });
-	return raceWithSignal(promise, signal);
+	return commandCache.getOrRunAsync(commandConfig, () => executeCommandUncachedAsync(commandConfig), signal);
 }
 
 /**
@@ -398,13 +439,7 @@ export async function resolveConfigValueAsync(
 }
 
 function executeCommand(commandConfig: string): string | undefined {
-	if (commandResultCache.has(commandConfig)) {
-		return commandResultCache.get(commandConfig);
-	}
-
-	const result = executeCommandUncached(commandConfig);
-	commandResultCache.set(commandConfig, result);
-	return result;
+	return commandCache.getOrRunSync(commandConfig, () => executeCommandUncached(commandConfig));
 }
 
 /**
@@ -481,21 +516,18 @@ export function refreshConfigValueCache(config: string): string | undefined {
 	if (!isCommandConfigValue(config)) return undefined;
 	const refreshed = executeCommandUncached(config);
 	if (refreshed !== undefined) {
-		commandResultCache.set(config, refreshed);
+		commandCache.set(config, refreshed);
 	}
 	return refreshed;
 }
 
 /** Forget the cached result of one config value, so its next resolution runs the command again. */
 export function clearConfigValueCacheEntry(config: string): void {
-	commandCacheGeneration++;
-	commandResultCache.delete(config);
-	commandInFlightCache.delete(config);
+	if (!isCommandConfigValue(config)) return;
+	commandCache.delete(config);
 }
 
 /** Clear the config value command cache. */
 export function clearConfigValueCache(): void {
-	commandCacheGeneration++;
-	commandResultCache.clear();
-	commandInFlightCache.clear();
+	commandCache.clear();
 }
