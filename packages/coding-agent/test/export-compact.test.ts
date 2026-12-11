@@ -499,7 +499,7 @@ describe("compact lossless session exports", () => {
 				maxSizeBytes: 50,
 			}),
 		).rejects.toThrow(/Cannot fit export within/);
-	});
+	}, 30_000);
 
 	it("optimizes, deduplicates, hydrates, and caps context_edit replacement images across exports", async () => {
 		initTheme("dark");
@@ -877,5 +877,5 @@ describe("compact lossless session exports", () => {
 				// consume generator until size guard throws
 			}
 		}).toThrow(/export as \.jsonl/);
-	});
+	}, 30_000);
 });

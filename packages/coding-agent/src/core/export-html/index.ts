@@ -256,14 +256,16 @@ function* generateSessionImageScriptChunks(assets: readonly ExportImageAsset[]):
 }
 
 /**
- * Stream HTML document chunks sequentially so multi-hundred-MiB and >2 GiB sessions export
- * without retaining multiple whole-document buffers in memory or exceeding V8's string limit.
+ * Precompute the invariant HTML template and session-data script chunks once so `--max-size`
+ * image-resize probes do not re-read templates or re-compress `sessionData` on every iteration.
  */
-function* generateHtmlDocumentChunks(
+function prepareHtmlExportTemplate(
 	sessionData: SessionData,
-	assets: readonly ExportImageAsset[],
 	themeName?: string,
-): Generator<string> {
+): {
+	beforeImages: string[];
+	afterImages: string;
+} {
 	const templateDir = getExportTemplateDir();
 	const template = readFileSync(join(templateDir, "template.html"), "utf-8");
 	const templateCss = readFileSync(join(templateDir, "template.css"), "utf-8");
@@ -353,23 +355,31 @@ function* generateHtmlDocumentChunks(
 		throw new Error("Export template is missing {{SESSION_DATA}} or {{SESSION_IMAGES}} script markers");
 	}
 
-	yield shell.slice(0, dataPos);
-	yield* yieldBase64Chunks(primaryData.payload);
-	yield "</script>";
+	const beforeImages: string[] = [shell.slice(0, dataPos)];
+	for (const piece of yieldBase64Chunks(primaryData.payload)) beforeImages.push(piece);
+	beforeImages.push("</script>");
 
 	let chunkIndex = 1;
 	while (entryIdx < sessionData.entries.length || rtIdx < renderedEntries.length) {
 		const nextBatch = takeBatch(64);
 		const encoded = encodeSessionBatch(buildOverflowSessionJsonBuffer(nextBatch.entries, nextBatch.renderedTools));
-		yield `\n  <script data-session-data-chunk="${chunkIndex}" type="application/json"${encoded.attrs}>`;
-		yield* yieldBase64Chunks(encoded.payload);
-		yield "</script>";
+		beforeImages.push(`\n  <script data-session-data-chunk="${chunkIndex}" type="application/json"${encoded.attrs}>`);
+		for (const piece of yieldBase64Chunks(encoded.payload)) beforeImages.push(piece);
+		beforeImages.push("</script>");
 		chunkIndex++;
 	}
 
-	yield shell.slice(dataPos + dataMarker.length, imagesPos);
+	beforeImages.push(shell.slice(dataPos + dataMarker.length, imagesPos));
+	return { beforeImages, afterImages: shell.slice(imagesPos + imagesMarker.length) };
+}
+
+function* generateHtmlDocumentChunks(
+	layout: { beforeImages: readonly string[]; afterImages: string },
+	assets: readonly ExportImageAsset[],
+): Generator<string> {
+	yield* layout.beforeImages;
 	yield* generateSessionImageScriptChunks(assets);
-	yield shell.slice(imagesPos + imagesMarker.length);
+	yield layout.afterImages;
 }
 
 async function writeHtmlExportFile(
@@ -379,12 +389,8 @@ async function writeHtmlExportFile(
 ): Promise<void> {
 	const target = parseExportTarget(outputPath);
 	const optimized = await optimizeEntriesImagesLossless(sessionData.entries);
-	const createChunks = (): Generator<string> =>
-		generateHtmlDocumentChunks(
-			{ ...sessionData, entries: optimized.toRefEntries() },
-			optimized.assets,
-			options.themeName,
-		);
+	const layout = prepareHtmlExportTemplate({ ...sessionData, entries: optimized.toRefEntries() }, options.themeName);
+	const createChunks = (): Generator<string> => generateHtmlDocumentChunks(layout, optimized.assets);
 
 	if (options.maxSizeBytes !== undefined) {
 		await fitExportAssetsToMaxSize(optimized.assets, options.maxSizeBytes, () =>

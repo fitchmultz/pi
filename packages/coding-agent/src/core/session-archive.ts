@@ -7,7 +7,7 @@ import {
 	openSync,
 	readFileSync,
 	readSync,
-	writeSync,
+	writeFileSync,
 } from "node:fs";
 import { createInterface } from "node:readline";
 import { Readable, type Transform, Writable } from "node:stream";
@@ -212,21 +212,16 @@ export function writeJsonlEntriesSync(
 	if (compression === "none") {
 		const fd = openSync(outputPath, "w");
 		try {
+			// writeFileSync(fd, ...) loops internally on short writes (unlike raw writeSync).
 			for (const line of generateJsonlChunks(items)) {
-				writeSync(fd, line, undefined, "utf8");
+				writeFileSync(fd, line, "utf8");
 			}
 		} finally {
 			closeSync(fd);
 		}
 		return;
 	}
-	const compressed = compressExportBytes(encodeJsonlBytes(items), compression);
-	const fd = openSync(outputPath, "w");
-	try {
-		writeSync(fd, compressed);
-	} finally {
-		closeSync(fd);
-	}
+	writeFileSync(outputPath, compressExportBytes(encodeJsonlBytes(items), compression));
 }
 
 /** Stream chunks through optional gzip/zstd compression directly to `outputPath`. */
@@ -324,21 +319,27 @@ export async function parseExportedSessionFileAsync(filePath: string): Promise<F
 	}
 
 	if (isJsonPath) {
-		const chunks: Buffer[] = [];
-		let totalBytes = 0;
-		for await (const chunk of input) {
-			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-			totalBytes += buf.byteLength;
-			if (totalBytes > MAX_V8_STRING_LENGTH) {
+		const decoder = new TextDecoder("utf-8");
+		const parts: string[] = [];
+		let totalChars = 0;
+		const pushText = (piece: string): void => {
+			if (!piece) return;
+			totalChars += piece.length;
+			if (totalChars > MAX_V8_STRING_LENGTH) {
 				rawStream.destroy();
 				decompressor?.destroy();
 				throw new Error(
-					`JSON session file exceeds single-string limit (${MAX_V8_STRING_LENGTH} bytes): ${resolvedPath}`,
+					`JSON session file exceeds single-string limit (${MAX_V8_STRING_LENGTH} chars): ${resolvedPath}`,
 				);
 			}
-			chunks.push(buf);
+			parts.push(piece);
+		};
+		for await (const chunk of input) {
+			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+			pushText(decoder.decode(buf, { stream: true }));
 		}
-		return parseJsonSessionText(Buffer.concat(chunks, totalBytes).toString("utf8"), resolvedPath, true);
+		pushText(decoder.decode());
+		return parseJsonSessionText(parts.join(""), resolvedPath, true);
 	}
 
 	const entries: FileEntry[] = [];
