@@ -14,9 +14,14 @@ jobs:
   scope:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       test-matrix: ${{ steps.scope.outputs.test-matrix }}
       docs-only: ${{ steps.scope.outputs.docs-only }}
+      skip-matrix: ${{ steps.scope.outputs.docs-only == 'true' || steps.reuse.outputs.verified == 'true' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,6 +42,15 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: node scripts/ci-scope.mjs --event "$EVENT" --base "$BASE" --head "$HEAD"
+
+      - name: Check for a tested PR merge tree
+        id: reuse
+        if: github.event_name == 'push' && steps.scope.outputs.docs-only != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.before }}
+          TEST_MATRIX: ${{ steps.scope.outputs.test-matrix }}
+        run: node scripts/ci-reuse.mjs
 
   build-check:
     runs-on: ubuntu-latest
@@ -76,9 +90,9 @@ jobs:
   # through test.sh, as a local run there does (isolated home, a deep TMPDIR): file watching (FSEvents), socket path
   # limits and timing differ from Linux and catch macOS-only regressions.
   test:
-    name: test (${{ matrix.name }} / Node ${{ matrix.node }}${{ matrix.os == 'macos-latest' && ', macos' || '' }})
+    name: ${{ matrix.label }}
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.docs-only != 'true' }}
+    if: ${{ !cancelled() && needs.scope.outputs.skip-matrix != 'true' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -169,28 +183,13 @@ jobs:
             ./test.sh -- scripts/test-suite.sh "${{ matrix.name }}"
           fi
 
+  # A local workflow records the actual PR merge SHA in Actions' referenced_workflows.
   mcp-conformance:
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.docs-only != 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-          check-latest: true
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
-
-      # Runs pi's MCP client from source against the pinned official conformance suite and fails on
-      # regressions against packages/coding-agent/test/mcp-conformance/baseline.json.
-      - name: MCP client conformance
-        run: npm run test:mcp-conformance
+    uses: ./.github/workflows/ci-mcp.yml
+    permissions:
+      contents: read
 
   ci-gate:
     name: ci-gate
@@ -203,6 +202,7 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs-only }}
+          SKIP_MATRIX: ${{ needs.scope.outputs.skip-matrix }}
           BUILD_CHECK_RESULT: ${{ needs.build-check.result }}
           TEST_RESULT: ${{ needs.test.result }}
           MCP_RESULT: ${{ needs.mcp-conformance.result }}
@@ -221,10 +221,5 @@ jobs:
           }
           require_ok "scope" "$SCOPE_RESULT" "false"
           require_ok "build-check" "$BUILD_CHECK_RESULT" "false"
-          if [ "$DOCS_ONLY" = "true" ]; then
-            require_ok "test" "$TEST_RESULT" "true"
-            require_ok "mcp-conformance" "$MCP_RESULT" "true"
-          else
-            require_ok "test" "$TEST_RESULT" "false"
-            require_ok "mcp-conformance" "$MCP_RESULT" "false"
-          fi
+          require_ok "test" "$TEST_RESULT" "$SKIP_MATRIX"
+          require_ok "mcp-conformance" "$MCP_RESULT" "$DOCS_ONLY"

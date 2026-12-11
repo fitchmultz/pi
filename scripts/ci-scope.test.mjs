@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
+import { verifiedRun } from "./ci-reuse.mjs";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const scriptPath = join(repoRoot, "scripts/ci-scope.mjs");
@@ -203,6 +204,69 @@ test("fails closed on workflow_dispatch, empty diffs, initial-branch pushes, and
 		const bad = f.invoke(badArgs);
 		assert.equal(bad.status, 1, `expected failure for ${JSON.stringify(badArgs)}`);
 	}
+});
+
+test("PEA-245: only reuse a green same-repo PR matrix for the exact push base, tree and required lanes", (t) => {
+	const f = createRepoFixture(t);
+	f.write("packages/coding-agent/src/reuse.ts");
+	const head = f.commit();
+	const { matrix } = JSON.parse(f.invoke(["--event", "push", "--base", f.base, "--head", head]).stdout);
+	const labels = matrix.include.map((job) => job.label);
+	const repo = "fitchmultz/pi";
+	const local = { full_name: repo };
+	const push = { repo, head, base: f.base, tree: f.git("rev-parse", "HEAD^{tree}"), labels };
+	const pr = {
+		number: 712, merged_at: "2026-12-11T21:28:27Z", merge_commit_sha: head,
+		base: { ref: "main", repo: local }, head: { sha: "tip", repo: local },
+	};
+	const run = {
+		id: 42, run_attempt: 1, event: "pull_request", conclusion: "success",
+		path: ".github/workflows/ci.yml", head_sha: "tip", head_repository: local,
+		referenced_workflows: [{ ref: "refs/pull/712/merge", sha: "merge", path: `${repo}/.github/workflows/ci-mcp.yml@merge` }],
+	};
+	const merge = { sha: "merge", parents: [{ sha: f.base }, { sha: "tip" }], tree: { sha: push.tree } };
+	const jobs = ["ci-gate", "test (coding-agent / Node 24)", "test (coding-agent / Node 26)", "test (coding-agent / Node 26, macos)"]
+		.map((name) => ({ name, conclusion: "success" }));
+	const verify = ({ pulls = [pr], runs = [run], commit = merge, lanes = jobs } = {}) => {
+		const responses = {
+			[`commits/${head}/pulls`]: pulls,
+			"actions/workflows/ci.yml/runs?event=pull_request&status=success&head_sha=tip": { total_count: runs.length, workflow_runs: runs },
+			"git/commits/merge": commit,
+			"actions/runs/42/attempts/1/jobs?per_page=100": { total_count: lanes.length, jobs: lanes },
+		};
+		return verifiedRun(push, (path) => responses[path]);
+	};
+	assert.equal(verify(), 42);
+	assert.equal(verify({ lanes: [...jobs, { name: "other", conclusion: "success" }] }), 42);
+	for (const mismatch of [
+		{ pulls: [] }, { pulls: [pr, pr] }, { pulls: [{ ...pr, merge_commit_sha: "elsewhere" }] },
+		{ pulls: [{ ...pr, head: { sha: "tip", repo: { full_name: "fork/pi" } } }] },
+		{ runs: [run, run] }, { runs: [{ ...run, conclusion: "failure" }] },
+		{ runs: [{ ...run, head_repository: { full_name: "fork/pi" } }] },
+		{ runs: [{ ...run, event: "workflow_dispatch" }] }, { runs: [{ ...run, referenced_workflows: [] }] },
+		{ runs: [{ ...run, referenced_workflows: [{ ...run.referenced_workflows[0], ref: "refs/pull/713/merge" }] }] },
+		{ commit: { ...merge, tree: { sha: "different" } } },
+		{ commit: { ...merge, parents: [{ sha: "stale" }, { sha: "tip" }] } },
+		{ commit: { ...merge, parents: [{ sha: f.base }, { sha: "other" }] } },
+		{ lanes: jobs.slice(1) }, { lanes: jobs.slice(0, -1) },
+		{ lanes: jobs.with(1, { ...jobs[1], conclusion: "skipped" }) },
+	]) assert.equal(verify(mismatch), undefined);
+});
+
+test("ci-gate accepts a verified matrix skip but still requires independent push checks", () => {
+	const { jobs } = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/ci.yml"), "utf8"));
+	const gate = jobs["ci-gate"].steps[0].run;
+	const check = (changes) => spawnSync("bash", ["-c", gate], {
+		env: {
+			SCOPE_RESULT: "success", BUILD_CHECK_RESULT: "success", MCP_RESULT: "success",
+			DOCS_ONLY: "false", SKIP_MATRIX: "true", TEST_RESULT: "skipped", ...changes,
+		},
+	}).status;
+	assert.equal(check({}), 0);
+	for (const changes of [
+		{ SCOPE_RESULT: "failure" }, { BUILD_CHECK_RESULT: "skipped" }, { MCP_RESULT: "failure" },
+		{ SKIP_MATRIX: "false" }, { TEST_RESULT: "cancelled" },
+	]) assert.equal(check(changes), 1);
 });
 
 test("every Linux apt-get step in ci.yml and env.yml configures backup DNS resolvers beforehand", () => {

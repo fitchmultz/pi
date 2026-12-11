@@ -81,6 +81,8 @@ npm run check
 
 Open a PR to `fitchmultz/pi`, pass CI (`scripts/ci-scope.mjs` selects affected suites on Linux and macOS; manual runs cover every suite), merge, fast-forward canonical `main`, roll out per [Install and activate](#install-and-activate), and remove the clean worktree.
 
+On `main`, CI always builds, checks and tests package installs. It reuses matrix jobs only when GitHub identifies a successful same-repository PR run with the same base, merge tree and all required lanes. The [local reusable workflow](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_iduses) records the tested merge commit in `referenced_workflows`; the run's `head_sha` is only the PR branch tip. Missing evidence runs the selected suites again.
+
 ## Install and activate
 
 For guidance-only changes, fast-forward canonical checkouts without rebuilding or restarting unchanged runtime code. When runtime code or bundled assets change, stage and activate an immutable release under `~/.local/share/pi-fork/releases/` (selector symlink default `~/.local/share/npm-global/lib/node_modules/@earendil-works/pi-coding-agent`, guarded by `<selector>.lock`):
