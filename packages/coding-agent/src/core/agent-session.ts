@@ -2518,6 +2518,7 @@ export class AgentSession {
 
 	/** Current effective system prompt, including changes not yet sent to the model. */
 	get systemPrompt(): string {
+		this._flushToolLoadoutIfDirty();
 		return buildSystemPrompt({
 			...(this._runSystemPromptOptions ?? this._currentBaseSystemPromptOptions()),
 			model: this._promptModel(),
@@ -2542,6 +2543,7 @@ export class AgentSession {
 	 * without being active.
 	 */
 	getActiveToolNames(): string[] {
+		this._flushToolLoadoutIfDirty();
 		return this.agent.state.tools.map((t) => t.name);
 	}
 

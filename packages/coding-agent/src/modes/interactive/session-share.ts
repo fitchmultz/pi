@@ -8,7 +8,7 @@ import { type Container, type EditorComponent, hyperlink, type TUI } from "@eare
 import { getAuthCredential } from "../../cli/auth-command.ts";
 import { getShareViewerUrl } from "../../config.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
-import { exportSessionToJsonl, readBufferSync } from "../../core/session-export.ts";
+import { exportSessionToJsonl } from "../../core/session-export.ts";
 import { BorderedLoader } from "./components/bordered-loader.ts";
 import { theme } from "./theme/theme.ts";
 
@@ -129,7 +129,7 @@ async function tryShareViaRadius(tmpFile: string, context: SessionShareContext):
 	};
 
 	try {
-		const body = readBufferSync(tmpFile);
+		const body = await fs.openAsBlob(tmpFile, { type: "application/x-ndjson" });
 		const url = new URL("/v1/artifacts", DEFAULT_RADIUS_GATEWAY);
 		url.searchParams.set("visibility", "organization");
 		url.searchParams.set("title", "Pi session");
@@ -138,7 +138,7 @@ async function tryShareViaRadius(tmpFile: string, context: SessionShareContext):
 			headers: {
 				Authorization: `Bearer ${token}`,
 				"Content-Type": "application/x-ndjson",
-				"Content-Length": String(body.byteLength),
+				"Content-Length": String(body.size),
 			},
 			body,
 			signal: loader.signal,

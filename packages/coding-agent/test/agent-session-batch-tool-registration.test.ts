@@ -116,6 +116,11 @@ describe("AgentSession batch inactive tool registration", () => {
 				},
 			});
 
+			// Synchronous getActiveToolNames() and systemPrompt reads immediately after batch registration
+			// must auto-flush the dirty tool loadout before the coalesced microtask runs.
+			expect(session.getActiveToolNames()).toContain("codemode");
+			expect(session.systemPrompt).toContain("codemode");
+
 			// Call prepareRequest immediately before the microtask flush runs.
 			const prepared = await session.agent.prepareRequest?.(
 				{

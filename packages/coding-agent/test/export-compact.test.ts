@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
-import { gunzipSync, zstdDecompressSync } from "node:zlib";
+import { gunzipSync, gzipSync, zstdDecompressSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseArgs } from "../src/cli/args.ts";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
@@ -10,11 +10,16 @@ import { createAgentSessionFromServices, createAgentSessionServices } from "../s
 import { exportFromFile } from "../src/core/export-html/index.ts";
 import {
 	exportSessionToDataFile,
+	generateJsonlChunks,
+	generateJsonSessionChunks,
+	MAX_V8_STRING_LENGTH,
 	optimizeEntriesImagesLossless,
 	parseByteSize,
 	parseExportCommandArgs,
 	parseExportedSessionFile,
+	parseExportedSessionFileAsync,
 	parseExportTarget,
+	writeExportStream,
 } from "../src/core/session-export.ts";
 import { CURRENT_SESSION_VERSION, type SessionHeader, SessionManager } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
@@ -769,7 +774,6 @@ describe("compact lossless session exports", () => {
 			],
 			renderedTools: { tc2: { callHtml: "<div>call2</div>" } },
 		};
-		const { gzipSync } = await import("node:zlib");
 		const primaryGzB64 = gzipSync(Buffer.from(JSON.stringify(primarySession), "utf8")).toString("base64");
 		const overflowGzB64 = gzipSync(Buffer.from(JSON.stringify(overflowSession), "utf8")).toString("base64");
 
@@ -826,46 +830,52 @@ describe("compact lossless session exports", () => {
 		expect(viewer.entries[1]!.message.content[0]!.data).toBe("QkJC");
 		expect(Object.keys(viewer.renderedTools ?? {})).toEqual(["tc1", "tc2"]);
 
-		// 2. Verify >128 MiB single-object JSON and JSONL exports round-trip cleanly through parseExportedSessionFile
-		// including multi-byte UTF-8, escaped quotes/backslashes, and JSON delimiters inside strings.
-		const { encodeJsonSessionBytes, encodeJsonlBytes, writeBufferSync } = await import(
-			"../src/core/session-export.ts"
-		);
-		const bigChunk = "A".repeat(17 * 1024 * 1024); // 8 * 17 MiB = 136 MiB > 128 MiB DIRECT_UTF8_PARSE_MAX_BYTES
+		// 2. Verify streaming JSONL export + parseExportedSessionFileAsync round-trips past V8's
+		// exact MAX_STRING_LENGTH (536,870,888 chars) without ERR_STRING_TOO_LONG, while single-object
+		// .json export fails fast past MAX_V8_STRING_LENGTH directing users to .jsonl / .html.
+		const chunkLen = 16 * 1024 * 1024;
+		const entryCount = Math.floor(MAX_V8_STRING_LENGTH / chunkLen) + 2; // >544 MiB > MAX_V8_STRING_LENGTH
+		const bigChunk = "A".repeat(chunkLen);
 		const header = {
 			type: "session" as const,
 			version: 3,
-			id: "large-json-test",
+			id: "large-stream-test",
 			timestamp: "2026-12-10T00:00:00.000Z",
 			cwd: dir,
 		};
-		const largeEntries = Array.from({ length: 8 }, (_, idx) => ({
+		const largeEntries = Array.from({ length: entryCount }, (_, idx) => ({
 			type: "message" as const,
 			id: `le-${idx}`,
 			parentId: idx === 0 ? null : `le-${idx - 1}`,
 			timestamp: "2026-12-10T00:00:01.000Z",
 			message: {
 				role: "user" as const,
-				content: `日本語 🚀 "quoted" \\backslash\\ {nested:[1,2]} ${idx} ${bigChunk}`,
+				content: `日本語 🚀 "quoted" \\backslash\\ ${idx} ${bigChunk}`,
 				timestamp: idx + 1,
 			},
 		}));
-		const largeJsonPath = join(dir, "large.json");
-		writeBufferSync(largeJsonPath, encodeJsonSessionBytes({ header, entries: largeEntries, leafId: "le-7" }));
-		const parsedJson = parseExportedSessionFile(largeJsonPath);
-		expect(parsedJson).toHaveLength(9);
-		expect(parsedJson[0]).toEqual(header);
-		expect((parsedJson[8] as { id: string }).id).toBe("le-7");
+
+		const oversizedJsonlGzPath = join(dir, "oversized.jsonl.gz");
+		await writeExportStream(oversizedJsonlGzPath, generateJsonlChunks([header, ...largeEntries]), "gzip");
+		const parsedJsonl = await parseExportedSessionFileAsync(oversizedJsonlGzPath);
+		expect(parsedJsonl).toHaveLength(entryCount + 1);
+		expect(parsedJsonl[0]).toEqual(header);
+		expect((parsedJsonl[entryCount] as { id: string }).id).toBe(`le-${entryCount - 1}`);
 		expect(
-			(parsedJson[1] as { message: { content: string } }).message.content.startsWith(
-				'日本語 🚀 "quoted" \\backslash\\ {nested:[1,2]} 0 ',
+			(parsedJsonl[1] as { message: { content: string } }).message.content.startsWith(
+				'日本語 🚀 "quoted" \\backslash\\ 0 ',
 			),
 		).toBe(true);
 
-		const largeJsonlPath = join(dir, "large.jsonl");
-		writeBufferSync(largeJsonlPath, encodeJsonlBytes([header, ...largeEntries]));
-		const parsedJsonl = parseExportedSessionFile(largeJsonlPath);
-		expect(parsedJsonl).toHaveLength(9);
-		expect((parsedJsonl[8] as { id: string }).id).toBe("le-7");
+		// Single-object .json rejects payloads past V8's single-string JSON.parse limit with a clear error.
+		expect(() => {
+			for (const _chunk of generateJsonSessionChunks({
+				header,
+				entries: largeEntries,
+				leafId: `le-${entryCount - 1}`,
+			})) {
+				// consume generator until size guard throws
+			}
+		}).toThrow(/export as \.jsonl/);
 	});
 });

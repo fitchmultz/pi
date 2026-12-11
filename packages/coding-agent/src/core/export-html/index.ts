@@ -9,16 +9,16 @@ import type { ToolDefinition } from "../extensions/types.ts";
 import {
 	assertNotSameFile,
 	base64EncodedByteLength,
-	compressExportBytes,
+	countExportStreamBytes,
 	type ExportImageAsset,
-	encodeBase64Buffer,
 	exportSessionToDataFile,
 	fitExportAssetsToMaxSize,
 	isCompressedOrJsonSessionFile,
+	MAX_V8_STRING_LENGTH,
 	optimizeEntriesImagesLossless,
-	parseExportedSessionFile,
+	parseExportedSessionFileAsync,
 	parseExportTarget,
-	writeBufferSync,
+	writeExportStream,
 } from "../session-export.ts";
 import type { SessionEntry, SessionHeader } from "../session-manager.ts";
 import { SessionManager } from "../session-manager.ts";
@@ -141,19 +141,34 @@ interface SessionData {
 	renderedTools?: Record<string, RenderedToolHtml>;
 }
 
-/** Keep each embedded `<script type="application/json">` payload <= 128 Mi chars (1/4 of V8's string limit in Node & Chromium). */
-const MAX_SCRIPT_JSON_CHARS = 128 * 1024 * 1024;
-/** Keep each decompressed `#session-data` / `data-session-data-chunk` UTF-8 JSON batch <= 192 MiB for browser `Response.text()` + `JSON.parse()`. */
-const MAX_SESSION_DATA_UTF8_BYTES = 192 * 1024 * 1024;
-
+/**
+ * Keep each embedded `<script type="application/json">` payload <= 1/4 of V8's string limit
+ * (`buffer.constants.MAX_STRING_LENGTH`, ~128 Mi chars) so both Node and Chromium `Response.json()` /
+ * `JSON.parse()` decode each chunk well below V8's single-string ceiling.
+ */
+const MAX_SCRIPT_UTF8_BYTES = Math.floor(MAX_V8_STRING_LENGTH / 4);
+/** Max raw bytes that base64-encode to a single string safely below `MAX_V8_STRING_LENGTH`. */
+const MAX_SINGLE_BASE64_RAW_BYTES = Math.floor((MAX_V8_STRING_LENGTH / 4) * 3) - 3;
+/** Divisible by 3 so streaming base64 slices concatenate without mid-stream `=` padding. */
+const STREAM_BASE64_SLICE_BYTES = 3 * 1024 * 1024;
 const COMMA_BUF = Buffer.from(",", "utf8");
 
-function encodeSessionBatch(jsonBuf: Buffer): { attrs: string; base64Buf: Buffer } {
+function* yieldBase64Chunks(bytes: Buffer): Generator<string> {
+	if (bytes.byteLength <= MAX_SINGLE_BASE64_RAW_BYTES) {
+		yield bytes.toString("base64");
+		return;
+	}
+	for (let offset = 0; offset < bytes.byteLength; offset += STREAM_BASE64_SLICE_BYTES) {
+		yield bytes.subarray(offset, Math.min(bytes.byteLength, offset + STREAM_BASE64_SLICE_BYTES)).toString("base64");
+	}
+}
+
+function encodeSessionBatch(jsonBuf: Buffer): { attrs: string; payload: Buffer } {
 	const gzipBuf = gzipSync(jsonBuf);
 	const useGzip = base64EncodedByteLength(gzipBuf.byteLength) < base64EncodedByteLength(jsonBuf.byteLength);
 	return {
 		attrs: useGzip ? ' data-encoding="gzip"' : "",
-		base64Buf: encodeBase64Buffer(useGzip ? gzipBuf : jsonBuf),
+		payload: useGzip ? gzipBuf : jsonBuf,
 	};
 }
 
@@ -206,101 +221,20 @@ function buildOverflowSessionJsonBuffer(entryBufs: readonly Buffer[], renderedTo
 	return Buffer.concat(parts);
 }
 
-function buildSessionDataPayload(sessionData: SessionData): {
-	primaryAttrs: string;
-	primaryBase64Buf: Buffer;
-	extraScriptBufs: Buffer[];
-} {
-	const entryBufs = sessionData.entries.map((entry) => Buffer.from(JSON.stringify(entry), "utf8"));
-	const renderedEntries = sessionData.renderedTools ? Object.entries(sessionData.renderedTools) : [];
-	const renderedToolBufs = renderedEntries.map(([id, html]) =>
-		Buffer.from(`${JSON.stringify(id)}:${JSON.stringify(html)}`, "utf8"),
-	);
-	const hasEmptyRenderedTools = sessionData.renderedTools !== undefined && renderedToolBufs.length === 0;
-
-	let metaBytes =
-		128 +
-		Buffer.byteLength(JSON.stringify(sessionData.header), "utf8") +
-		Buffer.byteLength(JSON.stringify(sessionData.leafId), "utf8");
-	if (sessionData.systemPrompt !== undefined) metaBytes += Buffer.byteLength(sessionData.systemPrompt, "utf8") + 32;
-	if (sessionData.tools !== undefined) metaBytes += Buffer.byteLength(JSON.stringify(sessionData.tools), "utf8") + 16;
-
-	const totalEntryBytes = entryBufs.reduce((sum, b) => sum + b.byteLength + 1, 0);
-	const totalRenderedBytes = renderedToolBufs.reduce((sum, b) => sum + b.byteLength + 1, 0);
-
-	if (metaBytes + totalEntryBytes + totalRenderedBytes <= MAX_SESSION_DATA_UTF8_BYTES) {
-		const jsonBuf = buildPrimarySessionJsonBuffer(sessionData, entryBufs, renderedToolBufs, hasEmptyRenderedTools);
-		const primary = encodeSessionBatch(jsonBuf);
-		return { primaryAttrs: primary.attrs, primaryBase64Buf: primary.base64Buf, extraScriptBufs: [] };
-	}
-
-	let entryIdx = 0;
-	let rtIdx = 0;
-	const takeBatch = (initialOverhead: number): { entries: Buffer[]; renderedTools: Buffer[] } => {
-		let used = initialOverhead;
-		const batchEntries: Buffer[] = [];
-		const batchRt: Buffer[] = [];
-		while (entryIdx < entryBufs.length) {
-			const next = entryBufs[entryIdx]!;
-			if (
-				(batchEntries.length > 0 || batchRt.length > 0) &&
-				used + next.byteLength + 1 > MAX_SESSION_DATA_UTF8_BYTES
-			) {
-				break;
-			}
-			batchEntries.push(next);
-			used += next.byteLength + 1;
-			entryIdx++;
-		}
-		while (rtIdx < renderedToolBufs.length) {
-			const next = renderedToolBufs[rtIdx]!;
-			if (
-				(batchEntries.length > 0 || batchRt.length > 0) &&
-				used + next.byteLength + 1 > MAX_SESSION_DATA_UTF8_BYTES
-			) {
-				break;
-			}
-			batchRt.push(next);
-			used += next.byteLength + 1;
-			rtIdx++;
-		}
-		return { entries: batchEntries, renderedTools: batchRt };
-	};
-
-	const first = takeBatch(metaBytes);
-	const primary = encodeSessionBatch(
-		buildPrimarySessionJsonBuffer(sessionData, first.entries, first.renderedTools, hasEmptyRenderedTools),
-	);
-	const extraScriptBufs: Buffer[] = [];
-	let chunkIndex = 1;
-	while (entryIdx < entryBufs.length || rtIdx < renderedToolBufs.length) {
-		const nextBatch = takeBatch(64);
-		const encoded = encodeSessionBatch(buildOverflowSessionJsonBuffer(nextBatch.entries, nextBatch.renderedTools));
-		extraScriptBufs.push(
-			Buffer.from(
-				`\n  <script data-session-data-chunk="${chunkIndex}" type="application/json"${encoded.attrs}>`,
-				"utf8",
-			),
-			encoded.base64Buf,
-			Buffer.from("</script>", "utf8"),
-		);
-		chunkIndex++;
-	}
-	return { primaryAttrs: primary.attrs, primaryBase64Buf: primary.base64Buf, extraScriptBufs };
-}
-
-function buildSessionImagesPayload(assets: readonly ExportImageAsset[]): {
-	primaryJsonBuf: Buffer;
-	extraScriptBufs: Buffer[];
-} {
+function* generateSessionImageScriptChunks(assets: readonly ExportImageAsset[]): Generator<string> {
 	if (assets.length === 0) {
-		return { primaryJsonBuf: Buffer.from("{}", "utf8"), extraScriptBufs: [] };
+		yield "{}</script>";
+		return;
 	}
-
-	const jsonChunks: Buffer[] = [];
 	let currentEntries: string[] = [];
 	let currentChars = 2; // `{}`
-
+	let scriptIndex = 0;
+	const emitCurrent = (): string => {
+		const prefix =
+			scriptIndex === 0 ? "" : `\n  <script data-session-images="${scriptIndex}" type="application/json">`;
+		scriptIndex++;
+		return `${prefix}{${currentEntries.join(",")}}</script>`;
+	};
 	for (const asset of assets) {
 		// Escape `<` so no malformed MIME string can close the `<script>` tag.
 		const serializedEntry = `${JSON.stringify(asset.id)}:${JSON.stringify({
@@ -308,8 +242,8 @@ function buildSessionImagesPayload(assets: readonly ExportImageAsset[]): {
 			data: asset.data,
 		}).replace(/</g, "\\u003c")}`;
 		const addedChars = (currentEntries.length > 0 ? 1 : 0) + serializedEntry.length;
-		if (currentEntries.length > 0 && currentChars + addedChars > MAX_SCRIPT_JSON_CHARS) {
-			jsonChunks.push(Buffer.from(`{${currentEntries.join(",")}}`, "utf8"));
+		if (currentEntries.length > 0 && currentChars + addedChars > MAX_SCRIPT_UTF8_BYTES) {
+			yield emitCurrent();
 			currentEntries = [];
 			currentChars = 2;
 		}
@@ -317,30 +251,19 @@ function buildSessionImagesPayload(assets: readonly ExportImageAsset[]): {
 		currentChars += (currentEntries.length > 1 ? 1 : 0) + serializedEntry.length;
 	}
 	if (currentEntries.length > 0) {
-		jsonChunks.push(Buffer.from(`{${currentEntries.join(",")}}`, "utf8"));
+		yield emitCurrent();
 	}
-
-	const extraScriptBufs: Buffer[] = [];
-	for (let i = 1; i < jsonChunks.length; i++) {
-		extraScriptBufs.push(
-			Buffer.from(`\n  <script data-session-images="${i}" type="application/json">`, "utf8"),
-			jsonChunks[i]!,
-			Buffer.from("</script>", "utf8"),
-		);
-	}
-	return { primaryJsonBuf: jsonChunks[0]!, extraScriptBufs };
 }
 
 /**
- * Core HTML generation logic shared by both export functions.
- * Assembles UTF-8 `Buffer` chunks directly so sessions exceeding V8's ~512 Mi-char string limit
- * (e.g. hundreds of MB or multiple GB of screenshots) export and load cleanly in both Node and browsers.
+ * Stream HTML document chunks sequentially so multi-hundred-MiB and >2 GiB sessions export
+ * without retaining multiple whole-document buffers in memory or exceeding V8's string limit.
  */
-function renderHtmlDocumentBytes(
+function* generateHtmlDocumentChunks(
 	sessionData: SessionData,
 	assets: readonly ExportImageAsset[],
 	themeName?: string,
-): Buffer {
+): Generator<string> {
 	const templateDir = getExportTemplateDir();
 	const template = readFileSync(join(templateDir, "template.html"), "utf-8");
 	const templateCss = readFileSync(join(templateDir, "template.css"), "utf-8");
@@ -357,8 +280,54 @@ function renderHtmlDocumentBytes(
 	const containerBg = themeExport.cardBg ?? derivedExportColors.cardBg;
 	const infoBg = themeExport.infoBg ?? derivedExportColors.infoBg;
 
-	const dataPayload = buildSessionDataPayload(sessionData);
-	const imagesPayload = buildSessionImagesPayload(assets);
+	const renderedEntries = sessionData.renderedTools ? Object.entries(sessionData.renderedTools) : [];
+	const hasEmptyRenderedTools = sessionData.renderedTools !== undefined && renderedEntries.length === 0;
+	let metaBytes =
+		128 +
+		Buffer.byteLength(JSON.stringify(sessionData.header), "utf8") +
+		Buffer.byteLength(JSON.stringify(sessionData.leafId), "utf8");
+	if (sessionData.systemPrompt !== undefined) metaBytes += Buffer.byteLength(sessionData.systemPrompt, "utf8") + 32;
+	if (sessionData.tools !== undefined) metaBytes += Buffer.byteLength(JSON.stringify(sessionData.tools), "utf8") + 16;
+
+	let entryIdx = 0;
+	let rtIdx = 0;
+	let pendingEntryBuf: Buffer | undefined;
+	let pendingRtBuf: Buffer | undefined;
+
+	const takeBatch = (initialOverhead: number): { entries: Buffer[]; renderedTools: Buffer[] } => {
+		let used = initialOverhead;
+		const batchEntries: Buffer[] = [];
+		const batchRt: Buffer[] = [];
+		while (entryIdx < sessionData.entries.length) {
+			const next = pendingEntryBuf ?? Buffer.from(JSON.stringify(sessionData.entries[entryIdx]!), "utf8");
+			if ((batchEntries.length > 0 || batchRt.length > 0) && used + next.byteLength + 1 > MAX_SCRIPT_UTF8_BYTES) {
+				pendingEntryBuf = next;
+				break;
+			}
+			pendingEntryBuf = undefined;
+			batchEntries.push(next);
+			used += next.byteLength + 1;
+			entryIdx++;
+		}
+		while (rtIdx < renderedEntries.length) {
+			const [id, html] = renderedEntries[rtIdx]!;
+			const next = pendingRtBuf ?? Buffer.from(`${JSON.stringify(id)}:${JSON.stringify(html)}`, "utf8");
+			if ((batchEntries.length > 0 || batchRt.length > 0) && used + next.byteLength + 1 > MAX_SCRIPT_UTF8_BYTES) {
+				pendingRtBuf = next;
+				break;
+			}
+			pendingRtBuf = undefined;
+			batchRt.push(next);
+			used += next.byteLength + 1;
+			rtIdx++;
+		}
+		return { entries: batchEntries, renderedTools: batchRt };
+	};
+
+	const firstBatch = takeBatch(metaBytes);
+	const primaryData = encodeSessionBatch(
+		buildPrimarySessionJsonBuffer(sessionData, firstBatch.entries, firstBatch.renderedTools, hasEmptyRenderedTools),
+	);
 
 	// Every value is passed through a function: a replacement string expands "$$" and "$&", which the
 	// viewer script ("$${totalCost...}") and highlight.js contain, so they would be inserted changed.
@@ -371,7 +340,7 @@ function renderHtmlDocumentBytes(
 	const shell = template
 		.replace("{{CSS}}", () => css)
 		.replace("{{JS}}", () => templateJs)
-		.replace("{{SESSION_DATA_ATTRS}}", () => dataPayload.primaryAttrs)
+		.replace("{{SESSION_DATA_ATTRS}}", () => primaryData.attrs)
 		.replace("{{MARKED_JS}}", () => markedJs)
 		.replace("{{MARKED_CJK_FRIENDLY_JS}}", () => markedCjkFriendlyJs)
 		.replace("{{HIGHLIGHT_JS}}", () => hljsJs);
@@ -384,45 +353,47 @@ function renderHtmlDocumentBytes(
 		throw new Error("Export template is missing {{SESSION_DATA}} or {{SESSION_IMAGES}} script markers");
 	}
 
-	const beforeData = shell.slice(0, dataPos);
-	const betweenScripts = shell.slice(dataPos + dataMarker.length, imagesPos);
-	const afterImages = shell.slice(imagesPos + imagesMarker.length);
-	const closeScript = Buffer.from("</script>", "utf8");
+	yield shell.slice(0, dataPos);
+	yield* yieldBase64Chunks(primaryData.payload);
+	yield "</script>";
 
-	return Buffer.concat([
-		Buffer.from(beforeData, "utf8"),
-		dataPayload.primaryBase64Buf,
-		closeScript,
-		...dataPayload.extraScriptBufs,
-		Buffer.from(betweenScripts, "utf8"),
-		imagesPayload.primaryJsonBuf,
-		closeScript,
-		...imagesPayload.extraScriptBufs,
-		Buffer.from(afterImages, "utf8"),
-	]);
+	let chunkIndex = 1;
+	while (entryIdx < sessionData.entries.length || rtIdx < renderedEntries.length) {
+		const nextBatch = takeBatch(64);
+		const encoded = encodeSessionBatch(buildOverflowSessionJsonBuffer(nextBatch.entries, nextBatch.renderedTools));
+		yield `\n  <script data-session-data-chunk="${chunkIndex}" type="application/json"${encoded.attrs}>`;
+		yield* yieldBase64Chunks(encoded.payload);
+		yield "</script>";
+		chunkIndex++;
+	}
+
+	yield shell.slice(dataPos + dataMarker.length, imagesPos);
+	yield* generateSessionImageScriptChunks(assets);
+	yield shell.slice(imagesPos + imagesMarker.length);
 }
 
-async function buildHtmlExportBytes(
+async function writeHtmlExportFile(
 	sessionData: SessionData,
 	outputPath: string,
 	options: ExportOptions,
-): Promise<Buffer> {
+): Promise<void> {
 	const target = parseExportTarget(outputPath);
 	const optimized = await optimizeEntriesImagesLossless(sessionData.entries);
-	const renderBytes = (): Buffer => {
-		const refEntries = optimized.toRefEntries();
-		const htmlBytes = renderHtmlDocumentBytes(
-			{ ...sessionData, entries: refEntries },
+	const createChunks = (): Generator<string> =>
+		generateHtmlDocumentChunks(
+			{ ...sessionData, entries: optimized.toRefEntries() },
 			optimized.assets,
 			options.themeName,
 		);
-		return compressExportBytes(htmlBytes, target.compression);
-	};
 
 	if (options.maxSizeBytes !== undefined) {
-		return fitExportAssetsToMaxSize(optimized.assets, options.maxSizeBytes, renderBytes);
+		await fitExportAssetsToMaxSize(optimized.assets, options.maxSizeBytes, () =>
+			countExportStreamBytes(createChunks(), target.compression),
+		);
 	}
-	return renderBytes();
+	const dir = dirname(outputPath);
+	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+	await writeExportStream(outputPath, createChunks(), target.compression);
 }
 
 /** Tools rendered directly by the HTML template (not pre-rendered via TUI→ANSI→HTML pipeline) */
@@ -540,10 +511,7 @@ export async function exportSessionToHtml(
 	const outputPath = resolvePath(opts.outputPath ?? `${APP_NAME}-session-${sessionBasename}.html`, baseDir);
 
 	assertNotSameFile(sessionFile, outputPath, "HTML");
-	const bytes = await buildHtmlExportBytes(sessionData, outputPath, opts);
-	const dir = dirname(outputPath);
-	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-	writeBufferSync(outputPath, bytes);
+	await writeHtmlExportFile(sessionData, outputPath, opts);
 	return outputPath;
 }
 
@@ -566,7 +534,7 @@ export async function exportFromFile(
 
 	let sm: SessionManager;
 	if (isCompressedOrJsonSessionFile(resolvedInputPath)) {
-		const parsed = parseExportedSessionFile(resolvedInputPath);
+		const parsed = await parseExportedSessionFileAsync(resolvedInputPath);
 		const header = parsed.find((entry): entry is SessionHeader => entry.type === "session");
 		if (!header) {
 			throw new Error(`Invalid or empty session file: ${resolvedInputPath}`);
@@ -594,9 +562,6 @@ export async function exportFromFile(
 	};
 
 	assertNotSameFile(resolvedInputPath, outputPath, "HTML");
-	const bytes = await buildHtmlExportBytes(sessionData, outputPath, opts);
-	const dir = dirname(outputPath);
-	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-	writeBufferSync(outputPath, bytes);
+	await writeHtmlExportFile(sessionData, outputPath, opts);
 	return outputPath;
 }

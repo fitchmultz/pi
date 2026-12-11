@@ -9,18 +9,21 @@ import { resolvePath } from "../utils/paths.ts";
 import {
 	base64EncodedByteLength,
 	compressExportBytes,
+	countExportStreamBytes,
 	decompressExportBytes,
 	type ExportCompression,
 	type ExportFormat,
 	type ExportTarget,
-	encodeBase64Buffer,
 	encodeJsonlBytes,
-	encodeJsonSessionBytes,
+	generateJsonlChunks,
+	generateJsonSessionChunks,
 	isCompressedOrJsonSessionFile,
+	MAX_V8_STRING_LENGTH,
 	parseExportedSessionFile,
+	parseExportedSessionFileAsync,
 	parseExportTarget,
-	readBufferSync,
-	writeBufferSync,
+	writeExportStream,
+	writeJsonlEntriesSync,
 } from "./session-archive.ts";
 import {
 	type ContextEditableContent,
@@ -34,18 +37,21 @@ import { formatSize } from "./tools/truncate.ts";
 export {
 	base64EncodedByteLength,
 	compressExportBytes,
+	countExportStreamBytes,
 	decompressExportBytes,
 	type ExportCompression,
 	type ExportFormat,
 	type ExportTarget,
-	encodeBase64Buffer,
 	encodeJsonlBytes,
-	encodeJsonSessionBytes,
+	generateJsonlChunks,
+	generateJsonSessionChunks,
 	isCompressedOrJsonSessionFile,
+	MAX_V8_STRING_LENGTH,
 	parseExportedSessionFile,
+	parseExportedSessionFileAsync,
 	parseExportTarget,
-	readBufferSync,
-	writeBufferSync,
+	writeExportStream,
+	writeJsonlEntriesSync,
 };
 
 export interface ExportImageAsset {
@@ -313,19 +319,19 @@ export async function optimizeEntriesImagesLossless(entries: readonly SessionEnt
 
 /**
  * Progressively shrink the largest unique images in `assets` from their clean originals until
- * `renderBytes().byteLength <= maxSizeBytes`. Only invoked when `--max-size` is explicitly set.
+ * `await measureBytes() <= maxSizeBytes`. Only invoked when `--max-size` is explicitly set.
  */
 export async function fitExportAssetsToMaxSize(
 	assets: readonly ExportImageAsset[],
 	maxSizeBytes: number,
-	renderBytes: () => Buffer,
-): Promise<Buffer> {
-	let output = renderBytes();
-	if (output.byteLength <= maxSizeBytes) return output;
+	measureBytes: () => Promise<number>,
+): Promise<void> {
+	let currentBytes = await measureBytes();
+	if (currentBytes <= maxSizeBytes) return;
 
 	if (assets.length === 0) {
 		throw new Error(
-			`Cannot fit export within ${formatSize(maxSizeBytes)}: minimum size is ${formatSize(output.byteLength)} (no images to resize).`,
+			`Cannot fit export within ${formatSize(maxSizeBytes)}: minimum size is ${formatSize(currentBytes)} (no images to resize).`,
 		);
 	}
 
@@ -334,7 +340,7 @@ export async function fitExportAssetsToMaxSize(
 	for (const asset of assets) {
 		asset.data = "";
 	}
-	const textOnlyBytes = renderBytes().byteLength;
+	const textOnlyBytes = await measureBytes();
 	for (let i = 0; i < assets.length; i++) {
 		assets[i]!.data = savedAssets[i]!.data;
 		assets[i]!.mimeType = savedAssets[i]!.mimeType;
@@ -353,21 +359,21 @@ export async function fitExportAssetsToMaxSize(
 		const totalBase64Bytes = assets.reduce((sum, asset) => sum + asset.data.length, 0);
 		// Measure actual output bytes per base64 character (~1.0 uncompressed, ~0.75 for .gz/.zst)
 		// so both uncompressed and compressed exports convert output-byte caps to base64 targets accurately.
-		return totalBase64Bytes > 0 ? Math.max(0.1, (output.byteLength - textOnlyBytes) / totalBase64Bytes) : 1;
+		return totalBase64Bytes > 0 ? Math.max(0.1, (currentBytes - textOnlyBytes) / totalBase64Bytes) : 1;
 	};
 
 	// Proportional pass first so near-cap budgets preserve high resolution (up to 4096px / q90,
 	// overriding resizeImage's 2000px / q80 ingest default) while sub-24 KiB per-image budgets
 	// still shrink directly to their feasible target instead of stopping at the 24 KiB tier floor.
 	// A 0.95 headroom absorbs minor container/compression framing shifts after resize.
-	const runProportionalPass = async (): Promise<Buffer | null> => {
+	const runProportionalPass = async (): Promise<boolean> => {
 		const bytesPerBase64Char = measureBytesPerBase64Char();
 		const fairShareBase64Bytes = Math.floor((imageBudgetBytes / bytesPerBase64Char / assets.length) * 0.95);
 		const indices = assets.map((asset, index) => ({ index, len: asset.data.length })).sort((a, b) => b.len - a.len);
 
 		for (const { index } of indices) {
 			const asset = assets[index]!;
-			const excessBytes = output.byteLength - maxSizeBytes;
+			const excessBytes = currentBytes - maxSizeBytes;
 			const singleTrimBase64Bytes = Math.floor((asset.data.length - excessBytes / bytesPerBase64Char) * 0.95);
 			const targetBase64Bytes = Math.max(singleTrimBase64Bytes, fairShareBase64Bytes);
 			if (
@@ -396,14 +402,13 @@ export async function fitExportAssetsToMaxSize(
 			asset.data = resized.data;
 			asset.mimeType = resized.mimeType;
 
-			output = renderBytes();
-			if (output.byteLength <= maxSizeBytes) return output;
+			currentBytes = await measureBytes();
+			if (currentBytes <= maxSizeBytes) return true;
 		}
-		return null;
+		return false;
 	};
 
-	const proportionalResult = await runProportionalPass();
-	if (proportionalResult) return proportionalResult;
+	if (await runProportionalPass()) return;
 
 	const tierBytesPerBase64Char = measureBytesPerBase64Char();
 	for (const tier of EXPORT_SHRINK_TIERS) {
@@ -429,18 +434,17 @@ export async function fitExportAssetsToMaxSize(
 			asset.data = resized.data;
 			asset.mimeType = resized.mimeType;
 
-			output = renderBytes();
-			if (output.byteLength <= maxSizeBytes) return output;
+			currentBytes = await measureBytes();
+			if (currentBytes <= maxSizeBytes) return;
 		}
 	}
 
 	// Re-run with the updated output-to-base64 ratio in case container compression shifted after
 	// converting lossless images to JPEG (e.g. .gz/.zst ratio rises on JPEG payloads).
-	const finalPassResult = await runProportionalPass();
-	if (finalPassResult) return finalPassResult;
+	if (await runProportionalPass()) return;
 
 	throw new Error(
-		`Cannot fit export within ${formatSize(maxSizeBytes)}: minimum achievable size after resizing images is ${formatSize(output.byteLength)}.`,
+		`Cannot fit export within ${formatSize(maxSizeBytes)}: minimum achievable size after resizing images is ${formatSize(currentBytes)}.`,
 	);
 }
 
@@ -497,11 +501,8 @@ export function exportSessionToJsonl(
 	const dir = dirname(filePath);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 	const target = parseExportTarget(filePath);
-	const bytes = compressExportBytes(
-		serializeSessionBranchBytes(sessionManager, createTrailingEntries),
-		target.compression,
-	);
-	writeBufferSync(filePath, bytes);
+	const { header, entries, trailing } = buildBranchExportData(sessionManager, createTrailingEntries);
+	writeJsonlEntriesSync(filePath, [header, ...entries, ...trailing], target.compression);
 	return filePath;
 }
 
@@ -523,24 +524,23 @@ export async function exportSessionToDataFile(
 	const optimized = await optimizeEntriesImagesLossless(entries);
 	const leafId = optimized.entries.length > 0 ? optimized.entries[optimized.entries.length - 1]!.id : null;
 
-	const renderBytes = (): Buffer => {
+	const createChunks = (): Generator<string> => {
 		optimized.syncInlineBlocks();
 		const allEntries: readonly object[] =
 			trailing.length > 0 ? [...optimized.entries, ...trailing] : optimized.entries;
-		const rawBytes =
-			target.format === "json"
-				? encodeJsonSessionBytes({ header, entries: allEntries, leafId })
-				: encodeJsonlBytes([header, ...allEntries]);
-		return compressExportBytes(rawBytes, target.compression);
+		return target.format === "json"
+			? generateJsonSessionChunks({ header, entries: allEntries, leafId })
+			: generateJsonlChunks([header, ...allEntries]);
 	};
 
-	const bytes =
-		options?.maxSizeBytes !== undefined
-			? await fitExportAssetsToMaxSize(optimized.assets, options.maxSizeBytes, renderBytes)
-			: renderBytes();
+	if (options?.maxSizeBytes !== undefined) {
+		await fitExportAssetsToMaxSize(optimized.assets, options.maxSizeBytes, () =>
+			countExportStreamBytes(createChunks(), target.compression),
+		);
+	}
 
 	const dir = dirname(filePath);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-	writeBufferSync(filePath, bytes);
+	await writeExportStream(filePath, createChunks(), target.compression);
 	return filePath;
 }

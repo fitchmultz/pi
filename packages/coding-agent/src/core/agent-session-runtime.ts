@@ -1,4 +1,4 @@
-import { constants, copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { basename, join, parse } from "node:path";
 import { pathsEqual } from "../utils/paths.ts";
 import type { AgentSession } from "./agent-session.ts";
@@ -14,7 +14,13 @@ import { emitSessionShutdownEvent } from "./extensions/runner.ts";
 import { copyJournalImageBlobs, resolveBlobDir, resolveJournalBlobStore } from "./journal-images.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
 import { assertSessionCwdExists, resolveSessionInputPath } from "./session-cwd.ts";
-import { isCompressedOrJsonSessionFile, parseExportedSessionFile, parseExportTarget } from "./session-export.ts";
+import {
+	generateJsonlChunks,
+	isCompressedOrJsonSessionFile,
+	parseExportedSessionFileAsync,
+	parseExportTarget,
+	writeExportStream,
+} from "./session-export.ts";
 import { SessionManager } from "./session-manager.ts";
 
 /**
@@ -484,7 +490,7 @@ export class AgentSessionRuntime {
 			}
 		}
 
-		const normalizedEntries = needsNormalize ? parseExportedSessionFile(resolvedPath) : undefined;
+		const normalizedEntries = needsNormalize ? await parseExportedSessionFileAsync(resolvedPath) : undefined;
 		if (needsNormalize && (!normalizedEntries || normalizedEntries.length === 0)) {
 			throw new Error(`Invalid or empty session file: ${resolvedPath}`);
 		}
@@ -498,8 +504,10 @@ export class AgentSessionRuntime {
 		if (!sourceAlreadyStored) {
 			mkdirSync(sessionDir, { recursive: true });
 			if (normalizedEntries) {
-				const jsonl = `${normalizedEntries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
-				writeFileSync(destinationPath, jsonl, { flag: "wx", mode: 0o600 });
+				await writeExportStream(destinationPath, generateJsonlChunks(normalizedEntries), "none", {
+					flags: "wx",
+					mode: 0o600,
+				});
 			} else {
 				copyFileSync(resolvedPath, destinationPath, constants.COPYFILE_EXCL);
 				try {
