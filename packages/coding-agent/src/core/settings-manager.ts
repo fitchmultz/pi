@@ -883,12 +883,20 @@ export class SettingsManager {
 	}
 
 	setLastChangelogForkCommit(commit: string): void {
-		this.beforeMutation?.();
 		this.globalSettings.lastChangelogForkCommit = commit;
 		this.markModified("lastChangelogForkCommit");
 		this.save();
 	}
 
+	getRadiusIntroShown(): boolean {
+		return this.settings.radiusIntroShown === true;
+	}
+
+	setRadiusIntroShown(): void {
+		this.globalSettings.radiusIntroShown = true;
+		this.markModified("radiusIntroShown");
+		this.save();
+	}
 	getExtensionChangelogVersion(key: string): string | undefined {
 		return this.settings.extensionChangelogVersions?.[key];
 	}

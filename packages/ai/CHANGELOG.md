@@ -105,6 +105,8 @@
 - Retired the fork's unreleased migration of legacy Kimi Coding Anthropic catalog entries during hydration and overlay merges; pi.dev serves those entries only to pi older than 1.2.1. `@earendil-works/pi-ai/api/kimi` now exports only `restoreKimiK3CacheWriteCost`.
 - Retired the fork's unreleased rewrite of dotted Cloudflare AI Gateway Claude IDs at provider construction, pinned catalog hydration and pi.dev overlay merges. The catalog generator writes Anthropic's dashed IDs, and every catalog pi.dev publishes has them. `@earendil-works/pi-ai/api/cloudflare` no longer exports `normalizeCloudflareModelId`.
 
+## [1.9.1] - 2026-12-10
+
 ## [1.9.0] - 2026-12-09
 
 ### Added

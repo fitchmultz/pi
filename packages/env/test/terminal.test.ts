@@ -1,10 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { Connection, RemoteError } from "../src/connection.ts";
 import { openTerminal } from "../src/terminal.ts";
-import { daemon } from "./daemon.ts";
+import { daemon, SLEEP_BIN } from "./daemon.ts";
 
 const connections: Connection[] = [];
 const dirs: string[] = [];
@@ -86,9 +86,7 @@ describe.skipIf(process.platform === "win32")("openTerminal", () => {
 		terminal.write("echo READY\n");
 		await output.waitFor("READY");
 		expect(await terminal.foreground()).toBeUndefined();
-		// Prefer `/bin/sleep` when present: a `sleep` on PATH can be another binary, such as Homebrew's `gsleep`.
-		const sleep = existsSync("/bin/sleep") ? "/bin/sleep" : "sleep";
-		terminal.write(`${sleep} 100\n`);
+		terminal.write(`${SLEEP_BIN} 100\n`);
 		// The shell forks before it execs: wait until the foreground job is the command itself, not the forked shell.
 		const named = process.platform === "darwin" || process.platform === "linux";
 		let foreground = await terminal.foreground();

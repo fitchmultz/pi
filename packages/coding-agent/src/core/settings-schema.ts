@@ -255,6 +255,9 @@ export const SettingsSchema = Type.Object(
 		lastChangelogForkCommit: Type.Optional(
 			Type.String({ description: "Fork commit whose changelog entries were last shown." }),
 		),
+		radiusIntroShown: Type.Optional(
+			Type.Boolean({ description: "The Pi to Radius startup animation has played; remove to play it again." }),
+		),
 		extensionChangelogVersions: Type.Optional(
 			Type.Record(Type.String(), Type.String(), {
 				description: "Last seen changelog version per extension package.",

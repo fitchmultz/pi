@@ -11,6 +11,13 @@
 - Fixed concurrent `acceptHostKey`/`forgetHostKey` calls through equivalent known-hosts path spellings losing updates, which could restore a removed host key ([#10517](https://github.com/earendil-works/pi/issues/10517)).
 - Fixed cancelled or timed-out daemon shell commands on macOS sometimes running later steps after the current step was killed. A waiting shell no longer goes on to its next step, and a step that the shell was starting when the kill landed, which that kill can miss, is now killed as soon as the daemon sees the shell exit.
 
+## [1.9.1] - 2026-12-10
+
+### Added
+
+- `openFileSearch` on `RemoteExecutionEnv` and `LocalExecutionEnv`: a fuzzy search for files and directories below a directory through the daemon (`searchOpen`, `searchQuery`, feature `search`). The daemon walks the tree once in the background into a compact tree (about 40 bytes per entry), cheapest directories first (hidden ones count deeper, deferred ones such as `node_modules` are read only once a query names them), and ranks each query next to the files with nucleo; only the best matches cross the connection, with the characters the query matched (`marks`) for highlighting. A query naming a directory (`src/ma`) is answered below it.
+- Kept terminals (feature `keptPty`, Unix): `openTerminal`'s `keep: { scope, tag? }` runs the program under a holder process that outlives the connection and keeps the last 4 MiB of output; `attachTerminal` reattaches from an output offset, `listTerminals` and `closeTerminal` list and kill a scope's kept terminals, `RemoteTerminal.detach()` ends an attachment. `onData` gets each chunk's output offset. The daemon's `ptyAttach`, `ptyList` and `ptyClose` operations and `pty`'s `keep` (`docs/protocol.md`).
+
 ## [1.9.0] - 2026-12-09
 
 ### Breaking Changes

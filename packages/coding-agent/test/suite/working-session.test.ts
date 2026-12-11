@@ -1923,6 +1923,13 @@ describe("Native working sessions", () => {
 						host: { platform: "linux", release: "6", arch: "arm64", nodeVersion: "24", shell: 5 },
 					},
 				},
+				{ prompt: { ...hold.state.prompt, model: "gpt-6.2-sol" } },
+				{
+					prompt: {
+						...hold.state.prompt,
+						model: { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: 5 },
+					},
+				},
 				{ steeringMode: undefined },
 			].map((invalid) => ({ ...incoming, ...invalid }));
 			const inputs: unknown[] =

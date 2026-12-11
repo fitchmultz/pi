@@ -181,6 +181,7 @@ export type {
 	SetModelHandler,
 	SetThinkingLevelHandler,
 	ShutdownDisposition,
+	SystemPromptModel,
 	TerminalInputHandler,
 	ThinkingLevelSelectEvent,
 	ToolAnnotations,
