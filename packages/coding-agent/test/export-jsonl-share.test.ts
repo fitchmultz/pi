@@ -362,23 +362,52 @@ describe("JSONL share export", () => {
 		},
 	);
 
-	it.skipIf(process.platform === "win32")("PEA-245 pins a symlinked parent during export", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "pi-export-parent-"));
-		tempDirs.push(dir);
-		const first = join(dir, "first");
-		const second = join(dir, "second");
-		const alias = join(dir, "folder");
-		mkdirSync(first);
-		mkdirSync(second);
-		symlinkSync(first, alias);
-		writeFileSync(join(second, "output.json"), "untouched");
-		async function* retarget() {
-			rmSync(alias);
-			symlinkSync(second, alias);
-			yield "export";
-		}
-		await writeExportStream(join(alias, "output.json"), retarget());
-		expect(readFileSync(join(first, "output.json"), "utf8")).toBe("export");
-		expect(readFileSync(join(second, "output.json"), "utf8")).toBe("untouched");
-	});
+	it.skipIf(process.platform === "win32").each(["export", "import"] as const)(
+		"PEA-245 refuses %s when a parent symlink changes during streaming",
+		async (operation) => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-export-parent-"));
+			tempDirs.push(dir);
+			const first = join(dir, "first");
+			const second = join(dir, "second");
+			const alias = join(dir, "folder");
+			mkdirSync(first);
+			mkdirSync(second);
+			symlinkSync(first, alias);
+			if (operation === "export") writeFileSync(join(first, "output.json"), "original");
+			writeFileSync(join(second, "output.json"), "untouched");
+			async function* retarget() {
+				rmSync(alias);
+				symlinkSync(second, alias);
+				yield "export";
+			}
+			const options = operation === "import" ? { flags: "wx", mode: 0o600 } : undefined;
+			await expect(writeExportStream(join(alias, "output.json"), retarget(), "none", options)).rejects.toThrow(
+				"Output directory changed or is unavailable; retry",
+			);
+			if (operation === "export") expect(readFileSync(join(first, "output.json"), "utf8")).toBe("original");
+			else expect(existsSync(join(first, "output.json"))).toBe(false);
+			expect(readFileSync(join(second, "output.json"), "utf8")).toBe("untouched");
+			expect(readdirSync(first)).toEqual(operation === "export" ? ["output.json"] : []);
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"PEA-245 refuses publication when the output parent disappears",
+		async () => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-export-parent-missing-"));
+			tempDirs.push(dir);
+			const parent = join(dir, "parent");
+			const alias = join(dir, "folder");
+			mkdirSync(parent);
+			symlinkSync(parent, alias);
+			async function* removeAlias() {
+				rmSync(alias);
+				yield "export";
+			}
+			await expect(writeExportStream(join(alias, "output.json"), removeAlias())).rejects.toThrow(
+				"Output directory changed or is unavailable; retry",
+			);
+			expect(readdirSync(parent)).toEqual([]);
+		},
+	);
 });

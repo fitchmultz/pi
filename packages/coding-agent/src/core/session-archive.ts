@@ -5,16 +5,18 @@ import {
 	createReadStream,
 	createWriteStream,
 	existsSync,
+	linkSync,
 	lstatSync,
 	openSync,
 	readFileSync,
 	readSync,
+	realpathSync,
 	renameSync,
 	type Stats,
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { chmod, link, realpath, rm } from "node:fs/promises";
+import { chmod, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable, type Transform, Writable } from "node:stream";
@@ -279,10 +281,10 @@ export async function writeExportStream(
 	};
 
 	const exclusive = options?.flags?.includes("x") ?? false;
-	let destination = outputPath;
+	const parent = await realpath(dirname(outputPath));
+	const destination = join(parent, basename(outputPath));
 	let existingMode: number | undefined;
 	if (!exclusive) {
-		destination = join(await realpath(dirname(outputPath)), basename(outputPath));
 		const entry = validateExportDestination(options?.sourcePath, destination, options?.label ?? "session");
 		if (entry) existingMode = entry.mode & 0o777;
 	}
@@ -293,8 +295,17 @@ export async function writeExportStream(
 		if (process.platform !== "win32" && options?.mode === undefined && existingMode !== undefined) {
 			await chmod(tempPath, existingMode);
 		}
+		let currentParent: string;
+		try {
+			currentParent = realpathSync(dirname(outputPath));
+		} catch (error) {
+			throw new Error(`Output directory changed or is unavailable; retry: ${outputPath}`, { cause: error });
+		}
+		if (currentParent !== parent) {
+			throw new Error(`Output directory changed or is unavailable; retry: ${outputPath}`);
+		}
 		if (exclusive) {
-			await link(tempPath, destination);
+			linkSync(tempPath, destination);
 		} else {
 			validateExportDestination(options?.sourcePath, destination, options?.label ?? "session");
 			renameSync(tempPath, destination);
