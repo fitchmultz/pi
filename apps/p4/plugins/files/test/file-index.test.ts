@@ -9,6 +9,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { BACKGROUND_CONTEXT as context, type FolderPath } from "@earendil-works/p4/v1";
 import {
 	Connection,
@@ -269,7 +270,7 @@ describe("a search through the daemon", () => {
 		try {
 			await paths(host(env), "a");
 			index.close();
-			await new Promise((resolve) => setTimeout(resolve, 50));
+			await delay(50);
 			assert.deepEqual(unhandled, []);
 		} finally {
 			process.off("unhandledRejection", onUnhandled);

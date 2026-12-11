@@ -9,6 +9,7 @@
 // folder too large for that (a home folder) answers what was found so far. Dotted paths go last unless the query is
 // dotted (`dotted`), as in `search.ts`; otherwise the daemon's order.
 
+import { setTimeout as delay } from "node:timers/promises";
 import { awaitWithContext, BACKGROUND_CONTEXT, type Context } from "@earendil-works/p4/v1";
 import type { ExecutionEnv, FileError, MachineHost, Result } from "@earendil-works/p4/v1/server";
 import type { FilesFound } from "./contract.ts";
@@ -100,7 +101,10 @@ export class FileIndex {
 		for (;;) {
 			const found = await this.#asked(walk, query, context);
 			if (found.complete || Date.now() >= until) return found;
-			await awaitWithContext(new Promise((resolve) => setTimeout(resolve, WALKING_MS)), context);
+			await delay(WALKING_MS, undefined, { signal: context.abortSignal }).catch((error) => {
+				context.abortSignal?.throwIfAborted();
+				throw error;
+			});
 		}
 	}
 
@@ -167,12 +171,11 @@ const EXCLUDE = ["node_modules"];
  * `search()` or `close()` sees and retires the walk cleanly instead of overwriting and leaking its handle.
  */
 function publishWalk(env: ExecutionEnv, folder: string, publish: (walk: Walk) => void): Walk {
-	let resolveSearch!: (result: Result<FileSearch, FileError>) => void;
-	let rejectSearch!: (error: unknown) => void;
-	const search = new Promise<Result<FileSearch, FileError>>((resolve, reject) => {
-		resolveSearch = resolve;
-		rejectSearch = reject;
-	});
+	const {
+		promise: search,
+		resolve: resolveSearch,
+		reject: rejectSearch,
+	} = Promise.withResolvers<Result<FileSearch, FileError>>();
 	// Keep detached/cancelled opens from emitting unhandled rejections.
 	search.catch(() => {});
 	const unsupported = search.then(

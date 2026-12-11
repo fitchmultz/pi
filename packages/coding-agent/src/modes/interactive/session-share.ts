@@ -8,7 +8,7 @@ import { type Container, type EditorComponent, hyperlink, type TUI } from "@eare
 import { getAuthCredential } from "../../cli/auth-command.ts";
 import { getShareViewerUrl } from "../../config.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
-import { exportSessionToJsonl } from "../../core/session-export.ts";
+import { exportSessionToJsonl, readBufferSync } from "../../core/session-export.ts";
 import { BorderedLoader } from "./components/bordered-loader.ts";
 import { theme } from "./theme/theme.ts";
 
@@ -129,7 +129,7 @@ async function tryShareViaRadius(tmpFile: string, context: SessionShareContext):
 	};
 
 	try {
-		const body = fs.readFileSync(tmpFile);
+		const body = readBufferSync(tmpFile);
 		const url = new URL("/v1/artifacts", DEFAULT_RADIUS_GATEWAY);
 		url.searchParams.set("visibility", "organization");
 		url.searchParams.set("title", "Pi session");

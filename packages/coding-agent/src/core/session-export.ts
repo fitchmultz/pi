@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { parseArgs as parseUtilArgs } from "node:util";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -7,14 +7,20 @@ import { compressImageLosslessly } from "../utils/image-lossless.ts";
 import { type ImageResizeOptions, resizeImage } from "../utils/image-resize.ts";
 import { resolvePath } from "../utils/paths.ts";
 import {
+	base64EncodedByteLength,
 	compressExportBytes,
 	decompressExportBytes,
 	type ExportCompression,
 	type ExportFormat,
 	type ExportTarget,
+	encodeBase64Buffer,
+	encodeJsonlBytes,
+	encodeJsonSessionBytes,
 	isCompressedOrJsonSessionFile,
 	parseExportedSessionFile,
 	parseExportTarget,
+	readBufferSync,
+	writeBufferSync,
 } from "./session-archive.ts";
 import {
 	type ContextEditableContent,
@@ -26,14 +32,20 @@ import {
 import { formatSize } from "./tools/truncate.ts";
 
 export {
+	base64EncodedByteLength,
 	compressExportBytes,
 	decompressExportBytes,
 	type ExportCompression,
 	type ExportFormat,
 	type ExportTarget,
+	encodeBase64Buffer,
+	encodeJsonlBytes,
+	encodeJsonSessionBytes,
 	isCompressedOrJsonSessionFile,
 	parseExportedSessionFile,
 	parseExportTarget,
+	readBufferSync,
+	writeBufferSync,
 };
 
 export interface ExportImageAsset {
@@ -453,14 +465,21 @@ function buildBranchExportData(
 	return { header, entries, trailing };
 }
 
-/** Serialize the current branch and optional export-only entries as JSONL. */
+/** Serialize the current branch and optional export-only entries as UTF-8 JSONL bytes (large-session safe). */
+export function serializeSessionBranchBytes(
+	sessionManager: SessionManager,
+	createTrailingEntries?: TrailingEntries,
+): Buffer<ArrayBuffer> {
+	const { header, entries, trailing } = buildBranchExportData(sessionManager, createTrailingEntries);
+	return encodeJsonlBytes([header, ...entries, ...trailing]);
+}
+
+/** Serialize the current branch and optional export-only entries as JSONL text. */
 export function serializeSessionBranch(
 	sessionManager: SessionManager,
 	createTrailingEntries?: TrailingEntries,
 ): string {
-	const { header, entries, trailing } = buildBranchExportData(sessionManager, createTrailingEntries);
-	const all: object[] = [header, ...entries, ...trailing];
-	return `${all.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
+	return serializeSessionBranchBytes(sessionManager, createTrailingEntries).toString("utf8");
 }
 
 /** Write the current session branch and optional export-only entries as JSONL (or `.jsonl.gz`/`.jsonl.zst`). */
@@ -479,10 +498,10 @@ export function exportSessionToJsonl(
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 	const target = parseExportTarget(filePath);
 	const bytes = compressExportBytes(
-		Buffer.from(serializeSessionBranch(sessionManager, createTrailingEntries), "utf8"),
+		serializeSessionBranchBytes(sessionManager, createTrailingEntries),
 		target.compression,
 	);
-	writeFileSync(filePath, bytes);
+	writeBufferSync(filePath, bytes);
 	return filePath;
 }
 
@@ -506,11 +525,13 @@ export async function exportSessionToDataFile(
 
 	const renderBytes = (): Buffer => {
 		optimized.syncInlineBlocks();
-		const text =
+		const allEntries: readonly object[] =
+			trailing.length > 0 ? [...optimized.entries, ...trailing] : optimized.entries;
+		const rawBytes =
 			target.format === "json"
-				? `${JSON.stringify({ header, entries: [...optimized.entries, ...trailing], leafId })}\n`
-				: `${[header, ...optimized.entries, ...trailing].map((entry) => JSON.stringify(entry)).join("\n")}\n`;
-		return compressExportBytes(Buffer.from(text, "utf8"), target.compression);
+				? encodeJsonSessionBytes({ header, entries: allEntries, leafId })
+				: encodeJsonlBytes([header, ...allEntries]);
+		return compressExportBytes(rawBytes, target.compression);
 	};
 
 	const bytes =
@@ -520,6 +541,6 @@ export async function exportSessionToDataFile(
 
 	const dir = dirname(filePath);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-	writeFileSync(filePath, bytes);
+	writeBufferSync(filePath, bytes);
 	return filePath;
 }

@@ -16,7 +16,7 @@ import { clearCrashLog, readCrashLog } from "../../core/crash-log.ts";
 import type { KeybindingsManager } from "../../core/keybindings.ts";
 import { getRadiusGatewayUrl, RADIUS_PROVIDER_ID } from "../../core/radius.ts";
 import { resolveActiveSessionCwd } from "../../core/session-cwd.ts";
-import { serializeSessionBranch } from "../../core/session-export.ts";
+import { serializeSessionBranchBytes } from "../../core/session-export.ts";
 import { BorderedLoader } from "./components/bordered-loader.ts";
 import { ExtensionEditorComponent } from "./components/extension-editor.ts";
 import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
@@ -168,7 +168,7 @@ function buildBundle(session: AgentSession, options: BugReportOptions, summary: 
 		diagnostics: collectBugReportDiagnostics(session.sessionManager, readCrashLog()),
 		summary,
 		sessionJsonl: options.includeSession
-			? serializeSessionBranch(session.sessionManager, (parentId, timestamp) =>
+			? serializeSessionBranchBytes(session.sessionManager, (parentId, timestamp) =>
 					createShareTrailingEntries(session, parentId, timestamp),
 				)
 			: undefined,
