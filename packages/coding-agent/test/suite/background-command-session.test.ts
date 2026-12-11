@@ -571,6 +571,52 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		await h.session.prompt("Continue");
 		expect(notices(h)).toHaveLength(1);
 	});
+	it.each(["in place", "after reload"])("only wakes for jobs started after cancellation (%s)", async (delivery) => {
+		const h = await harness();
+		const first = held(h, "-first");
+		const second = held(h, "-second");
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command: first.command }), {
+				stopReason: "toolUse",
+			}),
+			async () => {
+				void h.session.abort();
+				return fauxAssistantMessage("Cancelled");
+			},
+		]);
+		await h.session.prompt("Start job A");
+		const jobA = jobFrom(h);
+
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command: second.command }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("Started job B"),
+		]);
+		await h.session.sendCustomMessage(
+			{ customType: "other-extension", content: "Start job B", display: false },
+			{ triggerTurn: true },
+		);
+		const jobB = jobFrom(h);
+		expect(jobA.id).not.toBe(jobB.id);
+		let active = h;
+		if (delivery === "after reload") {
+			h.session.dispose();
+			active = await harness(SessionManager.open(h.sessionManager.getSessionFile()!));
+		}
+		const callsBeforeCompletion = active.faux.state.callCount;
+		active.setResponses([fauxAssistantMessage("Job B completion consumed")]);
+
+		writeFileSync(first.release, "go");
+		await until(() => notices(active).length === 1);
+		expect(notices(active)[0]).toMatchObject({ details: { jobIds: [jobA.id] } });
+		expect(active.faux.state.callCount).toBe(callsBeforeCompletion);
+
+		writeFileSync(second.release, "go");
+		await until(() => notices(active).length === 2 && active.session.isIdle);
+		expect(notices(active)[1]).toMatchObject({ details: { jobIds: [jobB.id] } });
+		expect(active.faux.state.callCount).toBe(callsBeforeCompletion + 1);
+	});
 	it.each(["turn_end", "agent_before_settle"] as const)(
 		"retains completions without waking when cancellation arrives during %s journal recovery",
 		async (boundary) => {
@@ -1343,36 +1389,6 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		} finally {
 			process.chdir(originalCwd);
 		}
-	});
-	it("clears wake suppression when a custom-message run starts a new background command", async () => {
-		const h = await harness();
-		const { command, release } = held(h);
-		h.setResponses([
-			async () => {
-				void h.session.abort();
-				return fauxAssistantMessage("Cancelled");
-			},
-		]);
-		await h.session.prompt("Abort first");
-
-		// A custom-message run starts a new background job and completes cleanly.
-		h.setResponses([
-			fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command }), {
-				stopReason: "toolUse",
-			}),
-			fauxAssistantMessage("Started in custom run"),
-			fauxAssistantMessage("Woke after job started in custom run"),
-		]);
-		await h.session.sendCustomMessage(
-			{ customType: "other-extension", content: "Start a job", display: false },
-			{ triggerTurn: true },
-		);
-		expect(h.faux.state.callCount).toBe(3);
-
-		await finish(h, release);
-		await until(() => notices(h).length === 1 && h.session.isIdle);
-		expect(h.faux.state.callCount).toBe(4);
-		expect(h.session.getLastAssistantText()).toBe("Woke after job started in custom run");
 	});
 	it("clears wake suppression when user input follows up into an active custom-message run", async () => {
 		const h = await harness();

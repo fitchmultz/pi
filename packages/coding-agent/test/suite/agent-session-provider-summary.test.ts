@@ -10,6 +10,7 @@ import {
 	type Model,
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
+import { getModel, streamSimple } from "@earendil-works/pi-ai/compat";
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
@@ -663,6 +664,91 @@ describe("AgentSession provider summary block", () => {
 		expect(switchedRequests[1]?.options).toMatchObject({ providerSummary: {} });
 		expect(switchedRequests[1]?.options?.serviceTier).toBeUndefined();
 	});
+
+	it.each([
+		["openai", "default", "priority", "default"],
+		["openai", "priority", "default", "priority"],
+		["openai-codex", "default", "priority", undefined],
+		["openai-codex", "priority", undefined, "priority"],
+	] as const)(
+		"pins %s's recorded %s tier on the wire after a hook switches to %s",
+		async (provider, recorded, changed, expected) => {
+			const model = { ...getModel(provider, "gpt-6.2-sol"), baseUrl: "https://responses.test" };
+			let tier = expected;
+			const harness = await createHarness({
+				settings: { compaction: { enabled: false } },
+				extensionFactories: [
+					(pi) => {
+						pi.on("before_provider_request", (event) => {
+							const { service_tier: _tier, ...payload } = event.payload as Record<string, unknown>;
+							return Object.freeze({
+								...payload,
+								parallel_tool_calls: false,
+								...(tier === undefined ? {} : { service_tier: tier }),
+							});
+						});
+					},
+					compactAtTurns([1], { providerSummary: {} }),
+				],
+			});
+			harnesses.push(harness);
+			harness.session.agent.state.model = model;
+			const token = Buffer.from(
+				JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct_test" } }),
+			).toString("base64url");
+			const apiKey = provider === "openai-codex" ? `e30.${token}.sig` : "sk-test-key";
+			await harness.authStorage.modify(provider, async () =>
+				provider === "openai-codex"
+					? { type: "oauth", access: apiKey, refresh: "unused", expires: Date.now() + 60_000 }
+					: { type: "api_key", key: apiKey },
+			);
+			const requests: Array<{ input: JsonObject[]; service_tier?: string }> = [];
+			const summaryBlock = { type: "compaction", id: "cmp_1", encrypted_content: "encrypted" };
+			const fetch: typeof globalThis.fetch = async (_url, init) => {
+				requests.push(JSON.parse(String(init?.body)));
+				const summary = requests.length === 2;
+				const item = summary
+					? summaryBlock
+					: {
+							type: "message",
+							id: "msg_1",
+							role: "assistant",
+							content: [{ type: "output_text", text: "first reply" }],
+						};
+				const events = [
+					{ type: "response.output_item.done", output_index: 0, item },
+					{
+						type: "response.completed",
+						response: {
+							id: `resp_${requests.length}`,
+							status: "completed",
+							output: [item],
+							service_tier: recorded,
+						},
+					},
+				];
+				tier = changed;
+				return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+					headers: { "content-type": "text/event-stream" },
+				});
+			};
+			harness.session.agent.streamFunction = (model, context, options) =>
+				streamSimple(model, context, { ...options, apiKey, fetch, transport: "sse" });
+
+			await harness.session.prompt("one");
+
+			expect(requests).toHaveLength(2);
+			expect(requests[0].service_tier).toBe(expected);
+			expect(harness.session.messages.find((message) => message.role === "assistant")).toMatchObject({
+				serviceTier: recorded,
+			});
+			expect(requests[1]).toMatchObject({ parallel_tool_calls: false });
+			expect(requests[1].input.at(-1)).toEqual({ type: "compaction_trigger" });
+			if (expected === undefined) expect(requests[1]).not.toHaveProperty("service_tier");
+			else expect(requests[1]).toHaveProperty("service_tier", expected);
+			expect(getCompactions(harness)[0].providerSummary).toMatchObject({ block: summaryBlock });
+		},
+	);
 
 	it("asks for the block of a session_before_compact result, and Escape stops only that request", async () => {
 		const harness = await createHarness({

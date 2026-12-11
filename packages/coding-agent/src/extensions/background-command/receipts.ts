@@ -9,20 +9,22 @@ export const BACKGROUND_COMMAND_RUN_STATE = "background-command-run-state";
 export class BackgroundCommandReceipts {
 	readonly seen = new Set<string>();
 	readonly pending = new Set<string>();
-	readonly wakeSuppressedOnBind: boolean;
+	readonly wakeAllowedOnBind: Set<string> | undefined;
 	private readonly indexed = new Set<string>();
 	private journal?: { path: string; dev: number; ino: number; offset: number };
 
 	constructor(owner: ReadonlySessionManager) {
-		let wakeSuppressed = false;
+		let wakeAllowed: Set<string> | undefined;
 		for (const entry of owner.getEntries({ images: "defer" })) {
 			this.indexed.add(entry.id);
 			this.record(entry);
 			if (entry.type === "custom" && entry.customType === BACKGROUND_COMMAND_RUN_STATE) {
-				wakeSuppressed = entry.data === true;
+				if (entry.data === true) wakeAllowed = new Set();
+				else if (entry.data === false) wakeAllowed = undefined;
+				else if (typeof entry.data === "string") wakeAllowed?.add(entry.data);
 			}
 		}
-		this.wakeSuppressedOnBind = wakeSuppressed;
+		this.wakeAllowedOnBind = wakeAllowed;
 	}
 
 	/** Follow only new entries, even when the session switches to a different branch. */

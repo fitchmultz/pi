@@ -101,7 +101,8 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 		let monitor: Monitor | undefined;
 		// Detached jobs still block sleep after completion monitoring stops.
 		let sessionRoot: string | undefined;
-		let wakeSuppressed = false;
+		// After an abort, only the jobs started since that abort can wake the session.
+		let wakeAllowed: Set<string> | undefined;
 		let saving = false;
 
 		function releaseLease(current: Monitor): void {
@@ -152,7 +153,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				nextPruneAt: Number.POSITIVE_INFINITY,
 			};
 			monitor = current;
-			wakeSuppressed = receipts.wakeSuppressedOnBind;
+			wakeAllowed = receipts.wakeAllowedOnBind;
 			schedule(current);
 			return current;
 		}
@@ -234,7 +235,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			ctx: ExtensionContext,
 			jobs: BackgroundCommandJob[],
 			requireIdle = false,
-		): Promise<CustomMessageEntryDraft | undefined> {
+		): Promise<(CustomMessageEntryDraft & { details: BackgroundCommandNoticeDetails }) | undefined> {
 			const { seen, pending } = current.receipts;
 			if (
 				saving ||
@@ -269,7 +270,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				details: {
 					jobIds: completed.map((job) => job.id),
 					jobs: completed.map(({ id, status }) => ({ id, status })),
-				} satisfies BackgroundCommandNoticeDetails,
+				},
 				content: `${NOTICE_HEADING}${completed
 					.map((job) => {
 						const { id, status, exitCode, commandPreview, logFile, error } = summarizeBackgroundCommand(job);
@@ -317,9 +318,9 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				}
 				const notice = await completion(current, ctx, jobs, true);
 				if (notice && monitor === current) {
-					const jobIds = (notice.details as BackgroundCommandNoticeDetails).jobIds;
+					const { jobIds } = notice.details;
 					for (const id of jobIds) current.idlePending.add(id);
-					const triggerTurn = !wakeSuppressed && !!ctx.model;
+					const triggerTurn = shouldWake(jobIds, ctx);
 					pi.sendMessage(notice, { deliverAs: "steer", triggerTurn });
 					// A notice that doesn't wake the model appends directly, without a turn boundary.
 					if (!triggerTurn) {
@@ -345,13 +346,24 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				}
 			}
 		}
+		function shouldWake(jobIds: string[], ctx: ExtensionContext): boolean {
+			const allowed = wakeAllowed;
+			return !!ctx.model && (!allowed || jobIds.some((id) => allowed.has(id)));
+		}
 		function suppressWake(): void {
-			if (!wakeSuppressed) pi.appendEntry(BACKGROUND_COMMAND_RUN_STATE, true);
-			wakeSuppressed = true;
+			if (wakeAllowed?.size === 0) return;
+			pi.appendEntry(BACKGROUND_COMMAND_RUN_STATE, true);
+			wakeAllowed = new Set();
 		}
 		function clearWakeSuppression(): void {
-			if (wakeSuppressed) pi.appendEntry(BACKGROUND_COMMAND_RUN_STATE, false);
-			wakeSuppressed = false;
+			if (!wakeAllowed) return;
+			pi.appendEntry(BACKGROUND_COMMAND_RUN_STATE, false);
+			wakeAllowed = undefined;
+		}
+		function allowJobWake(id: string): void {
+			if (!wakeAllowed) return;
+			pi.appendEntry(BACKGROUND_COMMAND_RUN_STATE, id);
+			wakeAllowed.add(id);
 		}
 		async function boundary(event: TurnEndEvent | AgentBeforeSettleEvent, ctx: ExtensionContext) {
 			const signal = ctx.signal;
@@ -368,11 +380,11 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			if (notice)
 				return {
 					entries: [...event.entries, notice],
-					continue: event.continue || (!wakeSuppressed && !!ctx.model),
+					continue: event.continue || shouldWake(notice.details.jobIds, ctx),
 				};
 		}
 		pi.registerTool(
-			createBackgroundCommandTool(pi, (ctx) => start(ctx).root, { ...options, onJobStarted: clearWakeSuppression }),
+			createBackgroundCommandTool(pi, (ctx) => start(ctx).root, { ...options, onJobStarted: allowJobWake }),
 		);
 		pi.registerMessageRenderer<BackgroundCommandNoticeDetails>(
 			BACKGROUND_COMMAND_NOTICE,
@@ -429,11 +441,11 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			stop();
 			start(ctx);
 		});
-		pi.on("before_agent_start", (event, ctx) => {
+		pi.on("before_agent_start", (_event, ctx) => {
 			start(ctx);
-			// Only user input clears wake suppression; extension messages also start runs.
-			if (event.messageType !== "user") return;
-			clearWakeSuppression();
+		});
+		pi.on("input", (event) => {
+			if (event.source !== "extension") clearWakeSuppression();
 		});
 		pi.on("turn_end", boundary);
 		pi.on("agent_before_settle", boundary);

@@ -118,6 +118,8 @@
 
 ### Fixed
 
+- OpenAI provider-summary requests keep the recorded service tier of the first retained reply when an extension changes the current tier.
+- After cancellation, background commands started by an extension can wake the session without re-enabling wakes from older jobs.
 - Fixed the system prompt's `model` section naming the previous model after a model switch for extensions: `before_agent_start` (`event.systemPrompt`, `systemPromptOptions`, `ctx.getSystemPrompt()`) and `ctx.getSystemPromptOptions()` showed the model of the last reload, and an extension returning a `systemPrompt` built from it sent that model to the new one
 - Fixed llama.cpp thinking levels: models whose chat template reports reasoning effort levels (llama.cpp's `chat_template_caps.reasoning_effort_levels`, such as Qwen3.8 with `low`, `medium`, `xhigh`) now offer exactly those levels and send them as `reasoning_effort`, instead of only off and medium with the template's default effort; sleeping models keep their thinking levels, and unloaded models keep the levels a refresh found while they ran ([#10702](https://github.com/earendil-works/pi/issues/10702))
 
