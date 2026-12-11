@@ -37,7 +37,16 @@ import { messages } from "./messages.ts";
 import { Reveals } from "./reveals.ts";
 import { RowCache } from "./row-cache.ts";
 import { Images } from "./rows/images.tsx";
-import { CallCache, type CallRef, committedRows, goingIndex, type Row, type Step, stepId } from "./rows.ts";
+import {
+	activityIndex,
+	CallCache,
+	type CallRef,
+	committedRows,
+	goingIndex,
+	type Row,
+	type Step,
+	stepId,
+} from "./rows.ts";
 import { ShownTracker } from "./shown.ts";
 import * as Timeline from "./stand-ins/timeline.tsx";
 import { useShownRun } from "./steps-shown.ts";
@@ -134,9 +143,7 @@ function Steps({ spot }: { readonly spot: StepsSpot }) {
 		[items, standalone, placement, runs],
 	);
 	const busy = useLiveSlice("busy");
-	const index = committed.findIndex(
-		(row) => row.kind === "activity" && row.steps.some((step) => stepId(step) === spot.run),
-	);
+	const index = useMemo(() => activityIndex(committed, spot.run), [committed, spot.run]);
 	const row = committed[index];
 	const steps = row?.kind === "activity" ? row.steps : NO_STEPS;
 	// Going on: the last committed row, or a run not committed yet, while the agent works.

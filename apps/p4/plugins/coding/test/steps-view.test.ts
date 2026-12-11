@@ -7,7 +7,8 @@
 // back to a step opens the view at that step, opened (`/<step>` in the address); a step opens to its Input and Output as
 // code, a failed one marked failed and opening to its Error, each described by its output's last line or its failure's
 // first; while the run goes on, its new steps come into the open view; a call after streaming answer text shows
-// before it is committed. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// before it is committed; saved steps links work across detail levels. Skipped without `P4_BROWSER_TESTS=1` and
+// `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -99,6 +100,28 @@ function front(page: OpenedPage): Promise<string> {
 /** An expression: the labels and texts of step `id`'s opened sections. */
 function sections(id: string): string {
 	return `[...document.querySelectorAll('[data-transcript-steps] [data-step="${id}"] section')].map((section) => section.textContent)`;
+}
+
+/** Changes transcript detail through the person's preference editor and waits for the saved choice. */
+async function pickDetail(page: OpenedPage, level: 1 | 2 | 3 | 4): Promise<void> {
+	const preference = "pi.transcript.detail";
+	const choice = `[data-preference-choice="${preference}"]`;
+	await page.open("/me");
+	await page.browser.wait('document.querySelector("[data-this-browser]") !== null');
+	await page.browser.click(choice);
+	await page.browser.wait(
+		`document.querySelector(${JSON.stringify(choice)})?.getAttribute("aria-expanded") === "true"`,
+	);
+	await page.browser.click(`[data-preference-popup="${preference}"][data-open] [data-preference-option="${level}"]`);
+	const label = ["Answers only", "Standard", "With thinking", "Every step"][level - 1];
+	await page.browser.wait(
+		`document.querySelector(${JSON.stringify(choice)})?.textContent.trim() === ${JSON.stringify(label)}`,
+	);
+}
+
+/** The address opened by the run's line, as a reader saves it. */
+function addressOf(page: OpenedPage): Promise<string> {
+	return page.browser.evaluate("location.pathname + location.search");
 }
 
 for (const { name, viewport, phone } of LOOKS) {
@@ -303,6 +326,59 @@ for (const { name, viewport, phone } of LOOKS) {
 				await at(page, address(deployFix, ["~side", STEPS, ROOT_CONVERSATION, run]));
 				await page.browser.wait(`document.querySelector("[data-transcript-steps]")?.checkVisibility()`);
 				assert.deepEqual(await shownSteps(page), [{ tool: "bash", id: run }], "only the after-text call is shown");
+				noErrors(w);
+			} finally {
+				await w.close();
+			}
+		});
+
+		it("reopens saved steps links after changing detail in either direction", async () => {
+			const { w, deployFix } = await areaWorld(viewport);
+			try {
+				const { page } = w;
+				await page.server.host.root(async (ctx) => {
+					const writer = await ctx.get(TranscriptAnswer, { session: w.deployFix });
+					await writer.step({ text: "Checking the build.", tool: "bash" }, ctx);
+					await writer.answer({ text: "Checked." }, ctx);
+				}, context);
+				const line = `button${LINE}[data-value="done"]`;
+				const note = `document.querySelector('[data-transcript-answer="note"]')`;
+				await page.browser.wait(`${note} !== null`);
+				await page.browser.click(line);
+				await page.browser.wait(`${SHOWN_STEPS}.length === 1`);
+				const calls = await shownSteps(page);
+				const callLink = await addressOf(page);
+				assert.deepEqual(
+					calls.map((step) => step.tool),
+					["bash"],
+				);
+
+				await pickDetail(page, 1);
+				await page.open(callLink);
+				await page.browser.wait(`${SHOWN_STEPS}.length === 2`);
+				const [lead, ...rest] = await shownSteps(page);
+				assert.equal(lead?.tool, "note");
+				assert.deepEqual(rest, calls, "the standard link still shows its call at detail 1");
+
+				await page.open(address(deployFix));
+				await page.browser.wait(`document.querySelector('[data-transcript-answer="final"]') && ${note} === null`);
+				await page.browser.click(line);
+				await page.browser.wait(`${SHOWN_STEPS}.length === 2`);
+				assert.equal(await shownRun(page), lead?.id);
+				const noteLink = await addressOf(page);
+
+				for (const level of [2, 3, 4] as const) {
+					await pickDetail(page, level);
+					await page.open(noteLink);
+					await page.browser.wait(
+						`${SHOWN_STEPS}.length === 1 && document.querySelector("[data-transcript-steps]")?.checkVisibility()`,
+					);
+					assert.deepEqual(
+						await shownSteps(page),
+						calls,
+						`the note-led link still shows its call at detail ${level}`,
+					);
+				}
 				noErrors(w);
 			} finally {
 				await w.close();

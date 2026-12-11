@@ -46,6 +46,8 @@ export type Step =
 	| { readonly kind: "thought"; readonly entry: EntryRecord }
 	| { readonly kind: "note"; readonly entry: EntryRecord };
 
+const NOTE_PREFIX = "w:";
+
 /**
  * A step's id in its run: a call's tool call id, a thought's answer's time (`t:<time>`, which the streaming answer has
  * before its entry does), a note's (`w:<time>`). Its run's line names its items by it, and the steps view names a run
@@ -59,8 +61,13 @@ export function stepId(step: Step): string {
 		case "thought":
 			return thoughtId(entryTime(step.entry));
 		case "note":
-			return `w:${entryTime(step.entry)}`;
+			return noteId(step.entry);
 	}
+}
+
+/** The id of a note, also when the same assistant message shows as a separate answer. */
+function noteId(entry: EntryRecord): string {
+	return `${NOTE_PREFIX}${entryTime(entry)}`;
 }
 
 /** The id of the thought of the answer written at `at`. */
@@ -571,6 +578,18 @@ export function streamingParts(answer: NonNullable<LiveSlices["answer"]>): Strea
 		else if (part.type === "toolCall") calls++;
 	}
 	return { text, thinking, calls };
+}
+
+/** The activity containing `anchor`, following a note that now shows as an answer to the calls from that message. */
+export function activityIndex(rows: readonly Row[], anchor: string): number {
+	const exact = rows.findIndex((row) => row.kind === "activity" && row.steps.some((step) => stepId(step) === anchor));
+	if (exact !== -1 || !anchor.startsWith(NOTE_PREFIX)) return exact;
+	const note = rows.find((row) => row.kind === "answer" && !row.final && noteId(row.entry) === anchor);
+	if (note?.kind !== "answer") return -1;
+	return rows.findIndex(
+		(row) =>
+			row.kind === "activity" && row.steps.some((step) => step.kind === "call" && step.call.entry === note.entry),
+	);
 }
 
 /**
