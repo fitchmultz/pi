@@ -1106,6 +1106,22 @@ Content`,
 			expect(npmCalls[1]?.[1]).toContain("--no-package-lock");
 		});
 
+		it("preserves the headline when captured command output exceeds 8 KB", async () => {
+			const manager = new DefaultPackageManager({
+				cwd: tempDir,
+				agentDir,
+				settingsManager,
+				commandOutput: "capture",
+			});
+			const internals = manager as unknown as PackageManagerInternals;
+			await expect(
+				internals.runCommand(process.execPath, [
+					"-e",
+					'process.stderr.write("HEADLINE_MARKER\\n" + "x".repeat(20000) + "\\nTAIL_MARKER\\n"); process.exit(1);',
+				]),
+			).rejects.toThrow(/HEADLINE_MARKER[\s\S]*\.\.\. \[truncated\] \.\.\.[\s\S]*TAIL_MARKER/);
+		});
+
 		it("should remove a newly created checkout when git clone fails", async () => {
 			const source = "git:github.com/user/repo";
 			const targetDir = join(agentDir, "git", "github.com", "user", "repo");

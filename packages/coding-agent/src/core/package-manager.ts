@@ -66,7 +66,8 @@ import { BUILTIN_PATH_PREFIX, getResourcePathKey, isSyntheticPath } from "./sour
 
 const NETWORK_TIMEOUT_MS = 10000;
 
-/** End of a captured command's output kept for its error message. */
+/** Head and tail of a captured command's output kept for its error message. */
+const CAPTURED_OUTPUT_HEAD_CHARS = 4000;
 const CAPTURED_OUTPUT_TAIL_CHARS = 8000;
 
 /** Output of git, or of ssh run by git, that failed because it could not ask for credentials. */
@@ -3240,18 +3241,31 @@ export class DefaultPackageManager implements PackageManager {
 			stdio: ["ignore", "pipe", "pipe"],
 			env: getNonInteractiveGitEnv(getEnv()),
 		});
-		let output = "";
+		let head = "";
+		let tail = "";
+		let totalChars = 0;
 		const append = (chunk: Buffer) => {
-			output = (output + chunk.toString()).slice(-CAPTURED_OUTPUT_TAIL_CHARS);
+			const text = chunk.toString();
+			totalChars += text.length;
+			if (head.length < CAPTURED_OUTPUT_HEAD_CHARS) {
+				head += text.slice(0, CAPTURED_OUTPUT_HEAD_CHARS - head.length);
+			}
+			tail = (tail + text).slice(-CAPTURED_OUTPUT_TAIL_CHARS);
 		};
 		child.stdout.on("data", append);
 		child.stderr.on("data", append);
 		// Waits for the pipes too, but not for a background process an npm script left holding them.
 		const code = await waitForChildProcess(child);
 		if (code === 0) return;
-		const tail = output.trim();
-		const hint = command === "git" && GIT_PROMPT_FAILURE.test(tail) ? `\n${GIT_CREDENTIALS_HINT}` : "";
-		throw new Error(`${command} ${args.join(" ")} failed with code ${code}${tail ? `:\n${tail}` : ""}${hint}`);
+		const captured = (
+			totalChars <= CAPTURED_OUTPUT_TAIL_CHARS
+				? tail
+				: `${head}\n... [truncated] ...\n${tail.slice(Math.max(0, CAPTURED_OUTPUT_HEAD_CHARS + tail.length - totalChars))}`
+		).trim();
+		const hint = command === "git" && GIT_PROMPT_FAILURE.test(captured) ? `\n${GIT_CREDENTIALS_HINT}` : "";
+		throw new Error(
+			`${command} ${args.join(" ")} failed with code ${code}${captured ? `:\n${captured}` : ""}${hint}`,
+		);
 	}
 
 	private runCommandSync(command: string, args: string[]): string {
