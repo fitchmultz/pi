@@ -51,6 +51,28 @@ export function getCodeSource(sourceInfo: SourceInfo | undefined, entryPath: str
 		: { kind: "extension", path: entryPath };
 }
 
+function ensurePendingIdentity(source: CodeSource): Promise<SourceIdentity> {
+	let pending = pendingIdentities.get(source.path);
+	if (!pending) {
+		pending = readSourceIdentity(source);
+		pendingIdentities.set(source.path, pending);
+		void pending.finally(() => {
+			if (pendingIdentities.get(source.path) === pending) pendingIdentities.delete(source.path);
+		});
+	}
+	return pending;
+}
+
+/**
+ * Start reading identities for `sources` in parallel before sequential imports so Git package
+ * checks overlap with each other and with extension evaluation.
+ */
+export function primeLoadedSources(sources: Iterable<CodeSource>): void {
+	for (const source of sources) {
+		if (!loadedSources.has(source.path)) void ensurePendingIdentity(source).catch(() => {});
+	}
+}
+
 /**
  * Run `importCode`, which imports code of `source`, and remember what the source looked like on disk right
  * before. Reading first means that a change which lands in between is reported as stale instead of being
@@ -63,15 +85,7 @@ export async function importRemembered<T>(
 	importCode: () => Promise<T | undefined>,
 ): Promise<T | undefined> {
 	if (loadedSources.has(source.path)) return importCode();
-	let pending = pendingIdentities.get(source.path);
-	if (!pending) {
-		pending = readSourceIdentity(source);
-		pendingIdentities.set(source.path, pending);
-		void pending.finally(() => {
-			if (pendingIdentities.get(source.path) === pending) pendingIdentities.delete(source.path);
-		});
-	}
-	const identity = await pending;
+	const identity = await ensurePendingIdentity(source);
 	const code = await importCode();
 	if (code !== undefined && !loadedSources.has(source.path)) loadedSources.set(source.path, identity);
 	return code;

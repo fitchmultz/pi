@@ -161,7 +161,7 @@ import { parseGitUrl } from "../../utils/git.ts";
 import { ensureImageEncoders } from "../../utils/image-convert.ts";
 import { getCwdRelativePath, pathsEqual, resolvePath, shortenHomePath } from "../../utils/paths.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
-import { areAllHighlightLanguagesLoaded, onHighlightLanguagesLoaded } from "../../utils/syntax-highlight.ts";
+import { onHighlightLanguagesLoaded } from "../../utils/syntax-highlight.ts";
 import { stripBom } from "../../utils/text.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { checkForNewPiVersion, type LatestPiRelease } from "../../utils/version-check.ts";
@@ -1468,12 +1468,10 @@ export class InteractiveMode {
 
 		// Subscribe before rebindCurrentSession so any async session_start widget that triggers
 		// on-demand highlight.js grammar loading invalidates and re-renders cleanly.
-		const grammarsLoadedBeforeBind = areAllHighlightLanguagesLoaded();
 		this.unsubscribeHighlightLanguages?.();
 		this.unsubscribeHighlightLanguages = onHighlightLanguagesLoaded(() => {
-			if (!this.isInitialized) return;
 			this.ui.invalidate();
-			this.ui.requestRender();
+			if (this.isInitialized) this.ui.requestRender();
 		});
 
 		// Initialize extensions first so resources are shown before messages
@@ -1495,11 +1493,6 @@ export class InteractiveMode {
 		this.footerDataProvider.onBranchChange(() => {
 			this.ui.requestRender();
 		});
-
-		// If on-demand grammar loading completed during session_start before isInitialized was set, invalidate once.
-		if (!grammarsLoadedBeforeBind && areAllHighlightLanguagesLoaded()) {
-			this.ui.invalidate();
-		}
 
 		// Flush the completed startup state immediately; extra syntax grammars load on demand.
 		this.ui.renderNow();

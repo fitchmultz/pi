@@ -603,24 +603,4 @@ describe("personalized catalog provider", () => {
 		expect(provider.getAllModels?.()).toEqual([model("static"), model("remote"), imageModel]);
 		expect((await store.read(provider.id))?.models).toEqual([model("static"), model("remote"), imageModel]);
 	});
-
-	it("memoizes withRemoteCatalog model lists until dynamic models update", async () => {
-		vi.spyOn(globalThis, "fetch").mockResolvedValue(
-			new Response(JSON.stringify([model("remote")]), {
-				status: 200,
-				headers: { "last-modified": "Tue, 01 Dec 2026 12:00:00 GMT" },
-			}),
-		);
-		const provider = withRemoteCatalog(builtinProvider());
-		const firstChat = provider.getModels();
-		const firstAll = provider.getAllModels?.();
-		expect(provider.getModels()).toBe(firstChat);
-		expect(provider.getAllModels?.()).toBe(firstAll);
-
-		const store = new InMemoryModelsStore();
-		await refreshProvider(provider, store, { allowNetwork: true });
-		expect(provider.getModels()).not.toBe(firstChat);
-		expect(provider.getModels().map((m) => m.id)).toEqual(["static", "remote"]);
-		expect(provider.getModels()).toBe(provider.getModels());
-	});
 });

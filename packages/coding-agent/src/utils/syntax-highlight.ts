@@ -52,23 +52,13 @@ for (const [name, language] of Object.entries(eagerLanguages)) {
 hljs.registerAliases(["php3", "php4", "php5", "php6", "php7", "php8"], { languageName: "php" });
 
 let allLanguagesPromise: Promise<void> | undefined;
-let allLanguagesLoaded = false;
 const highlightLanguagesLoadedListeners = new Set<() => void>();
-
-export function areAllHighlightLanguagesLoaded(): boolean {
-	return allLanguagesLoaded;
-}
 
 export function onHighlightLanguagesLoaded(listener: () => void): () => void {
 	highlightLanguagesLoadedListeners.add(listener);
 	return () => {
 		highlightLanguagesLoadedListeners.delete(listener);
 	};
-}
-
-export function requestHighlightLanguagesIfNeeded(): void {
-	if (allLanguagesLoaded || allLanguagesPromise) return;
-	void loadAllHighlightLanguages();
 }
 
 export function loadAllHighlightLanguages(): Promise<void> {
@@ -81,7 +71,6 @@ export function loadAllHighlightLanguages(): Promise<void> {
 						// Highlight.js 11 removed these grammars and recommends cpp and sql instead.
 						hljs.registerAliases("c-like", { languageName: "cpp" });
 						hljs.registerAliases(["sql_more", "mysql", "oracle"], { languageName: "sql" });
-						allLanguagesLoaded = true;
 						for (const listener of highlightLanguagesLoadedListeners) {
 							try {
 								listener();

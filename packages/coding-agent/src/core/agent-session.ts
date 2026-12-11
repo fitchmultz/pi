@@ -131,7 +131,6 @@ import {
 	type TreePreparation,
 	type TurnStartEvent,
 	wrapRegisteredTool,
-	wrapRegisteredTools,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
 import { resolveJournalBlobStore } from "./journal-images.ts";
@@ -5190,79 +5189,63 @@ export class AgentSession {
 		);
 	}
 
+	/** Upsert one allowed tool entry into `_toolDefinitions`, prompt metadata, and `_toolRegistry`. */
+	private _applyRegisteredTool(entry: RegisteredTool): AgentTool {
+		const { definition, sourceInfo } = entry;
+		const { name } = definition;
+		this._toolDefinitions.set(name, { definition, sourceInfo });
+		if (isMcpToolName(name) && !isMcpInputSchemaDeclarable(definition.parameters)) {
+			this._nonDeclarableMcpTools.add(name);
+		} else {
+			this._nonDeclarableMcpTools.delete(name);
+		}
+		if (!this._supportsModelCaller(name)) {
+			this._modelExcludedDeclarations.add(name);
+		} else {
+			this._modelExcludedDeclarations.delete(name);
+		}
+		const snippet = this._normalizePromptSnippet(definition.promptSnippet);
+		if (snippet) this._toolPromptSnippets.set(name, snippet);
+		else this._toolPromptSnippets.delete(name);
+		const guidelines = this._normalizePromptGuidelines(definition.promptGuidelines);
+		if (guidelines.length > 0) this._toolPromptGuidelines.set(name, guidelines);
+		else this._toolPromptGuidelines.delete(name);
+		const wrapped = wrapRegisteredTool(entry, this._extensionRunner);
+		this._toolRegistry.set(name, wrapped);
+		return wrapped;
+	}
+
 	/** Rebuild `_toolDefinitions`, prompt metadata, and `_toolRegistry` from current registrations and filters. */
 	private _syncToolRegistry(): AgentTool[] {
-		const registeredTools = this._extensionRunner.getAllRegisteredTools();
-		const allCustomTools = [
-			...registeredTools,
-			...this._customTools.map((definition) => ({
+		this._toolDefinitions = new Map();
+		this._nonDeclarableMcpTools = new Set();
+		this._modelExcludedDeclarations = new Set();
+		this._toolPromptSnippets = new Map();
+		this._toolPromptGuidelines = new Map();
+		this._toolRegistry = new Map();
+
+		for (const [name, definition] of this._baseToolDefinitions) {
+			if (!this._isAllowedTool(name)) continue;
+			this._applyRegisteredTool({
 				definition,
-				sourceInfo: createSyntheticSourceInfo(`<sdk:${definition.name}>`, { source: "sdk" }),
-			})),
-		].filter((tool) => this._isAllowedTool(tool.definition.name));
-		const definitionRegistry = new Map<string, ToolDefinitionEntry>(
-			Array.from(this._baseToolDefinitions.entries())
-				.filter(([name]) => this._isAllowedTool(name))
-				.map(([name, definition]) => [
-					name,
-					{
-						definition,
-						sourceInfo: createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${name}`, { source: "builtin" }),
-					},
-				]),
-		);
-		for (const tool of allCustomTools) {
-			definitionRegistry.set(tool.definition.name, {
-				definition: tool.definition,
-				sourceInfo: tool.sourceInfo,
+				sourceInfo: createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${name}`, { source: "builtin" }),
 			});
 		}
-		this._toolDefinitions = definitionRegistry;
-		this._nonDeclarableMcpTools = new Set(
-			[...definitionRegistry.values()].flatMap(({ definition }) =>
-				isMcpToolName(definition.name) && !isMcpInputSchemaDeclarable(definition.parameters)
-					? [definition.name]
-					: [],
-			),
-		);
-		this._modelExcludedDeclarations = new Set(
-			[...definitionRegistry.keys()].filter((name) => !this._supportsModelCaller(name)),
-		);
-		this._toolPromptSnippets = new Map(
-			Array.from(definitionRegistry.values())
-				.map(({ definition }) => {
-					const snippet = this._normalizePromptSnippet(definition.promptSnippet);
-					return snippet ? ([definition.name, snippet] as const) : undefined;
-				})
-				.filter((entry): entry is readonly [string, string] => entry !== undefined),
-		);
-		this._toolPromptGuidelines = new Map(
-			Array.from(definitionRegistry.values())
-				.map(({ definition }) => {
-					const guidelines = this._normalizePromptGuidelines(definition.promptGuidelines);
-					return guidelines.length > 0 ? ([definition.name, guidelines] as const) : undefined;
-				})
-				.filter((entry): entry is readonly [string, string[]] => entry !== undefined),
-		);
-		const runner = this._extensionRunner;
-		const wrappedExtensionTools = wrapRegisteredTools(allCustomTools, runner);
-		const wrappedBuiltInTools = wrapRegisteredTools(
-			Array.from(this._baseToolDefinitions.values())
-				.filter((definition) => this._isAllowedTool(definition.name))
-				.map((definition) => ({
-					definition,
-					sourceInfo: createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${definition.name}`, {
-						source: "builtin",
-					}),
-				})),
-			runner,
-		);
 
-		const toolRegistry = new Map(wrappedBuiltInTools.map((tool) => [tool.name, tool]));
-		for (const tool of wrappedExtensionTools) {
-			toolRegistry.set(tool.name, tool);
+		const wrappedExtensionTools: AgentTool[] = [];
+		for (const entry of this._extensionRunner.getAllRegisteredTools()) {
+			if (!this._isAllowedTool(entry.definition.name)) continue;
+			wrappedExtensionTools.push(this._applyRegisteredTool(entry));
 		}
-		this._toolRegistry = toolRegistry;
+		for (const definition of this._customTools) {
+			if (!this._isAllowedTool(definition.name)) continue;
+			wrappedExtensionTools.push(
+				this._applyRegisteredTool({
+					definition,
+					sourceInfo: createSyntheticSourceInfo(`<sdk:${definition.name}>`, { source: "sdk" }),
+				}),
+			);
+		}
 		return wrappedExtensionTools;
 	}
 
@@ -5282,9 +5265,7 @@ export class AgentSession {
 				break;
 			}
 		}
-		if (!entry) {
-			entry = this._extensionRunner.getRegisteredTool(name);
-		}
+		if (!entry) entry = this._extensionRunner.getRegisteredTool(name);
 		if (!entry) {
 			const baseDefinition = this._baseToolDefinitions.get(name);
 			if (baseDefinition) {
@@ -5296,25 +5277,7 @@ export class AgentSession {
 		}
 		if (!entry) return false;
 
-		const { definition, sourceInfo } = entry;
-		this._toolDefinitions.set(name, { definition, sourceInfo });
-		if (isMcpToolName(name) && !isMcpInputSchemaDeclarable(definition.parameters)) {
-			this._nonDeclarableMcpTools.add(name);
-		} else {
-			this._nonDeclarableMcpTools.delete(name);
-		}
-		if (!this._supportsModelCaller(name)) {
-			this._modelExcludedDeclarations.add(name);
-		} else {
-			this._modelExcludedDeclarations.delete(name);
-		}
-		const snippet = this._normalizePromptSnippet(definition.promptSnippet);
-		if (snippet) this._toolPromptSnippets.set(name, snippet);
-		else this._toolPromptSnippets.delete(name);
-		const guidelines = this._normalizePromptGuidelines(definition.promptGuidelines);
-		if (guidelines.length > 0) this._toolPromptGuidelines.set(name, guidelines);
-		else this._toolPromptGuidelines.delete(name);
-		this._toolRegistry.set(name, wrapRegisteredTool(entry, this._extensionRunner));
+		this._applyRegisteredTool(entry);
 		return true;
 	}
 
