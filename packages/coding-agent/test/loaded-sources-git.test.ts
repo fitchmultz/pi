@@ -176,10 +176,11 @@ it("reuses Git's reftable HEAD until the common or worktree table list changes",
 	expectGitCalls(4);
 });
 
-it("shares primed Git HEAD queries with subsequent importRemembered calls", async () => {
+it("starts Git HEAD queries during primeLoadedSources and reuses them in importRemembered", async () => {
 	init();
 	const source = { kind: "package" as const, path: repo };
 	primeLoadedSources([source, source]);
+	await vi.waitFor(() => expectGitCalls(1));
 	const loaded = await importRemembered(source, async () => "ok");
 	expect(loaded).toBe("ok");
 	await expectCurrentHead(repo);
