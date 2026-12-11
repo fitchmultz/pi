@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
@@ -65,126 +65,80 @@ function createRepoFixture(t) {
 	return { git, write, remove, commit, base, invoke };
 }
 
-function assertPlanned(result, expectedRequired, expectedDocsOnly = false) {
+const all = ["coding-agent", "other", "durable", "chord"];
+
+function assertPlanned(result, suites) {
 	assert.equal(result.status, 0, result.stderr);
 	const plan = JSON.parse(result.stdout);
-	assert.equal(plan.macosRequired, expectedRequired);
-	assert.equal(plan.docsOnly, expectedDocsOnly);
-	assert.equal(result.output, `macos-required=${expectedRequired}\ndocs-only=${expectedDocsOnly}\n`);
-	assert.match(result.summary, new RegExp(`macOS restart/background CI required: \\*\\*${expectedRequired}\\*\\*`));
-	assert.ok(result.summary.includes(plan.reason));
-	return plan;
+	const docsOnly = suites.length === 0;
+	assert.equal(plan.docsOnly, docsOnly);
+	assert.equal(result.output, `docs-only=${docsOnly}\ntest-matrix=${JSON.stringify(plan.matrix)}\n`);
+	const expected = suites.flatMap((name) => {
+		const targets = ["ubuntu-latest/26", "macos-latest/26"];
+		if (name === "coding-agent" || name === "other") targets.push("ubuntu-latest/24");
+		return targets.map((target) => `${name}/${target}`);
+	});
+	assert.deepEqual(plan.matrix.include.map(({ name, os, node }) => `${name}/${os}/${node}`).sort(), expected.sort());
 }
 
-function collectFiles(dir, prefix = "") {
-	const results = [];
-	for (const entry of readdirSync(dir, { withFileTypes: true })) {
-		const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-		if (entry.isDirectory()) {
-			results.push(...collectFiles(join(dir, entry.name), rel));
-		} else if (entry.isFile()) {
-			results.push(rel);
-		}
-	}
-	return results;
-}
-
-function collectMacosJobReachableFiles() {
-	const ciWorkflow = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/ci.yml"), "utf8"));
-	const macosJob = ciWorkflow.jobs["macos-restart-background"];
-	assert.ok(macosJob, "ci.yml must define jobs.macos-restart-background");
-	assert.equal(macosJob.needs, "scope");
-	assert.equal(macosJob.if, "${{ !cancelled() && needs.scope.outputs.macos-required != 'false' }}");
-
-	const tracked = new Set(
-		execFileSync("git", ["ls-files", "-z"], { cwd: repoRoot, encoding: "utf8" }).split("\0").filter(Boolean),
-	);
-	const seeds = new Set([".github/workflows/ci.yml", "scripts/build.mjs", "test.sh"]);
-
-	for (const step of macosJob.steps) {
-		if (typeof step.run !== "string") continue;
-		for (const match of step.run.matchAll(/scripts\/[\w.-]+\.m?js/g)) {
-			if (tracked.has(match[0])) seeds.add(match[0]);
-		}
-		if (step["working-directory"] === "packages/coding-agent" && step.run.includes("vitest")) {
-			const tokens = step.run.trim().split(/\s+/);
-			const reporterIndex = tokens.findLastIndex((token) => token.startsWith("--"));
-			const filters = tokens.slice(reporterIndex + 1);
-			assert.ok(filters.length > 0, "vitest step must declare test filters");
-			for (const rel of collectFiles(join(repoRoot, "packages/coding-agent/test"))) {
-				if (rel.endsWith(".test.ts") && filters.some((filter) => rel.includes(filter))) {
-					seeds.add(`packages/coding-agent/test/${rel}`);
-				}
-			}
-		}
-	}
-
-	// Follow relative imports up to two hops from the workflow's scripts and tests so transitive
-	// helpers (such as scripts/install-fork.mjs and coding-agent examples/) are verified directly.
-	const depths = new Map([...seeds].map((path) => [path, 0]));
-	const queue = [...seeds];
-	while (queue.length > 0) {
-		const current = queue.pop();
-		const depth = depths.get(current) ?? 0;
-		if (depth >= 2 || !/\.(m?js|ts)$/.test(current)) continue;
-		const source = readFileSync(join(repoRoot, current), "utf8");
-		for (const match of source.matchAll(/(?:from|import)\s+["'](\.[^"']+)["']/g)) {
-			const baseCandidate = posix.normalize(posix.join(posix.dirname(current), match[1]));
-			for (const candidate of [
-				baseCandidate,
-				`${baseCandidate}.ts`,
-				`${baseCandidate}.mjs`,
-				`${baseCandidate}/index.ts`,
-			]) {
-				if (tracked.has(candidate) && !seeds.has(candidate)) {
-					seeds.add(candidate);
-					depths.set(candidate, depth + 1);
-					queue.push(candidate);
-				}
-			}
-		}
-	}
-	return [...seeds].sort();
-}
-
-test("skips macos-restart-background when changes stay in isolated packages, docs, or non-macOS test suites", (t) => {
+test("restricts the matrix only when all changed paths are classified", (t) => {
 	const f = createRepoFixture(t);
-	for (const path of [
-		"FORK.md",
-		"README.md",
-		"docs/performance.md",
-		".pi/skills/github-work.md",
-		".github/workflows/env.yml",
-		"packages/ai/src/api/anthropic-messages.ts",
-		"packages/ai/catalog/families/anthropic.ts",
-		"packages/ai/test/anthropic-sse-parsing.test.ts",
-		"packages/ai/CHANGELOG.md",
-		"packages/tui/README.md",
-		"packages/tui/CHANGELOG.md",
-		"packages/tui/docs/overview.md",
-		"packages/tui/native/darwin/README.md",
-		"packages/tui/test/markdown.test.ts",
-		"packages/coding-agent/docs/tui.md",
-		"packages/coding-agent/CHANGELOG.md",
-		"packages/coding-agent/schemas/settings.schema.json",
-		"packages/agent/src/agent.ts",
-		"packages/env/src/remote-env.ts",
-		"packages/env/daemon/src/exec.rs",
-		"packages/evals/src/cli.ts",
-		"packages/durable/test/harness-view.test.ts",
-		"apps/p2/src/hosts/server.ts",
-		"nix/package.nix",
-		"flake.lock",
+	let base = f.base;
+	for (const [path, suites] of [
+		["packages/coding-agent/src/core/agent-session.ts", ["coding-agent"]],
+		["packages/evals/test/fixture.ts", ["coding-agent"]],
+		["packages/tui/src/tui.ts", ["coding-agent", "other"]],
+		["packages/agent/src/agent.ts", ["coding-agent", "other"]],
+		["packages/mcp/src/client.ts", ["coding-agent", "other"]],
+		["packages/ai/catalog/providers/openai.ts", ["coding-agent", "other", "durable"]],
+		["packages/codemode/src/runtime/host.ts", ["coding-agent", "other", "durable"]],
+		["packages/chord/src/index.ts", all],
+		["packages/schema/src/index.ts", all],
+		["packages/coding-agent/package.json", all],
+		["packages/ai/tsconfig.build.json", all],
+		[".github/workflows/ci.yml", all],
+		["scripts/ci-scope.mjs", all],
+		["dir with spaces/file\nnewline.ts", all],
 	]) {
-		f.write(path, "updated\n");
+		f.write("FORK.md", path);
+		f.write(path);
+		const head = f.commit();
+		assertPlanned(f.invoke(["--event", "push", "--base", base, "--head", head]), suites);
+		base = head;
 	}
-	const head = f.commit("fast-path changes");
+	f.remove("packages/coding-agent/src/cli.ts");
+	f.write("packages/ai/src/moved.ts");
+	const head = f.commit();
+	assertPlanned(f.invoke(["--event", "pull_request", "--base", base, "--head", head]), ["coding-agent", "other", "durable"]);
+});
 
-	for (const event of ["pull_request", "push"]) {
-		const plan = assertPlanned(f.invoke(["--event", event, "--base", f.base, "--head", head]), false, false);
-		assert.match(plan.reason, /documentation and non-CI metadata/);
-		assert.match(plan.reason, /isolated packages/);
-		assert.match(plan.reason, /non-macOS-job package tests/);
+test("scoped changes still test every consuming workspace, including private and transitive consumers", (t) => {
+	const f = createRepoFixture(t);
+	const packages = join(repoRoot, "packages");
+	const workspaces = readdirSync(packages)
+		.filter((dir) => existsSync(join(packages, dir, "package.json")))
+		.map((dir) => {
+			const pkg = JSON.parse(readFileSync(join(packages, dir, "package.json"), "utf8"));
+			const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies });
+			const suite = dir === "evals" ? "coding-agent" : all.includes(dir) ? dir : "other";
+			return { dir, name: pkg.name, deps, suite };
+		});
+	let base = f.base;
+	for (const changed of workspaces) {
+		f.write(`packages/${changed.dir}/src/change.ts`);
+		const head = f.commit();
+		const result = f.invoke(["--event", "push", "--base", base, "--head", head]);
+		const jobs = JSON.parse(result.stdout).matrix.include;
+		const affected = new Set([changed]);
+		for (const dependency of affected) {
+			for (const consumer of workspaces) {
+				if (consumer.deps.includes(dependency.name)) affected.add(consumer);
+			}
+		}
+		for (const { suite, dir } of affected) {
+			assert.ok(jobs.some((job) => job.name === suite), `${changed.dir} must exercise ${dir} (${suite})`);
+		}
+		base = head;
 	}
 });
 
@@ -194,7 +148,7 @@ test("marks pure documentation changes docsOnly=true while keeping workflow and 
 	f.write(".pi/notes/session.md", "note\n");
 	f.write("packages/coding-agent/CHANGELOG.md", "entry\n");
 	const docsHead = f.commit("docs only");
-	assertPlanned(f.invoke(["--event", "pull_request", "--base", f.base, "--head", docsHead]), false, true);
+	assertPlanned(f.invoke(["--event", "pull_request", "--base", f.base, "--head", docsHead]), []);
 
 	for (const [path, contents] of [
 		[".pi/extensions/prompt-url-widget.ts", "export default function () {}\n"],
@@ -207,7 +161,7 @@ test("marks pure documentation changes docsOnly=true while keeping workflow and 
 		const isolated = createRepoFixture(t);
 		isolated.write(path, contents);
 		const head = isolated.commit(`isolated ${path}`);
-		assertPlanned(isolated.invoke(["--event", "pull_request", "--base", isolated.base, "--head", head]), false, false);
+		assertPlanned(isolated.invoke(["--event", "pull_request", "--base", isolated.base, "--head", head]), path.startsWith("packages/coding-agent/") ? ["coding-agent"] : all);
 	}
 });
 
@@ -222,64 +176,18 @@ test("pull_request compares against merge-base so concurrent main runtime commit
 	f.write("packages/coding-agent/src/cli/launcher.ts", "export const mainChanged = true;\n");
 	const mainHead = f.commit("main runtime commit");
 
-	assertPlanned(f.invoke(["--event", "pull_request", "--base", mainHead, "--head", prHead]), false);
-});
-
-test("requires macos-restart-background for workspace configs, runtime sources, CI changes, deletions, and unknown paths", async (t) => {
-	const requiringPaths = [
-		"package.json",
-		"package-lock.json",
-		"tsconfig.base.json",
-		"packages/ai/package.json",
-		"packages/ai/tsconfig.build.json",
-		"packages/ai/scripts/hydrate-model-catalog.ts",
-		"packages/tui/package.json",
-		"packages/tui/src/tui-alt-screen.ts",
-		"packages/tui/native/darwin/src/darwin-platform.m",
-		"packages/tui/test/virtual-terminal.ts",
-		"packages/coding-agent/src/extensions/restart/index.ts",
-		"packages/coding-agent/test/export-html-cost.test.ts",
-		"packages/durable/src/env/node.ts",
-		"packages/chord/src/index.ts",
-		"packages/codemode/src/runtime/host.ts",
-		"packages/mcp/src/transports/stdio.ts",
-		"apps/p2/package.json",
-		"packages/evals/package.json",
-		"scripts/ci-scope.mjs",
-		".github/workflows/ci.yml",
-		"unclassified-root-file.txt",
-		"dir with spaces/file\nnewline.ts",
-	];
-	for (const path of requiringPaths) {
-		await t.test(path, (t) => {
-			const f = createRepoFixture(t);
-			f.write("FORK.md", "docs change alongside\n");
-			f.write("packages/ai/src/index.ts", "isolated change alongside\n");
-			f.write(path, "requires macOS\n");
-			const head = f.commit();
-			const plan = assertPlanned(f.invoke(["--event", "pull_request", "--base", f.base, "--head", head]), true);
-			assert.ok(plan.reason.includes(JSON.stringify(path)), `reason should name ${path}: ${plan.reason}`);
-		});
-	}
-
-	await t.test("deleted runtime file", (t) => {
-		const f = createRepoFixture(t);
-		f.remove("packages/coding-agent/src/cli.ts");
-		const head = f.commit("delete runtime file");
-		const plan = assertPlanned(f.invoke(["--event", "push", "--base", f.base, "--head", head]), true);
-		assert.ok(plan.reason.includes(JSON.stringify("packages/coding-agent/src/cli.ts")));
-	});
+	assertPlanned(f.invoke(["--event", "pull_request", "--base", mainHead, "--head", prHead]), ["coding-agent", "other", "durable"]);
 });
 
 test("fails closed on workflow_dispatch, empty diffs, initial-branch pushes, and missing base commits, and rejects invalid arguments", (t) => {
 	const f = createRepoFixture(t);
-	assertPlanned(f.invoke(["--event", "workflow_dispatch", "--base", "", "--head", f.base]), true);
+	assertPlanned(f.invoke(["--event", "workflow_dispatch", "--base", "", "--head", f.base]), all);
 
 	const emptyCommit = f.commit("empty");
-	assertPlanned(f.invoke(["--event", "push", "--base", f.base, "--head", emptyCommit]), true);
-	assertPlanned(f.invoke(["--event", "push", "--base", "0".repeat(40), "--head", emptyCommit]), true);
-	assertPlanned(f.invoke(["--event", "push", "--base", "a".repeat(40), "--head", emptyCommit]), true);
-	assertPlanned(f.invoke(["--event", "pull_request", "--base", "a".repeat(40), "--head", emptyCommit]), true);
+	assertPlanned(f.invoke(["--event", "push", "--base", f.base, "--head", emptyCommit]), all);
+	assertPlanned(f.invoke(["--event", "push", "--base", "0".repeat(40), "--head", emptyCommit]), all);
+	assertPlanned(f.invoke(["--event", "push", "--base", "a".repeat(40), "--head", emptyCommit]), all);
+	assertPlanned(f.invoke(["--event", "pull_request", "--base", "a".repeat(40), "--head", emptyCommit]), all);
 
 	const helpResult = f.invoke(["--help"]);
 	assert.equal(helpResult.status, 0);
@@ -293,26 +201,6 @@ test("fails closed on workflow_dispatch, empty diffs, initial-branch pushes, and
 	]) {
 		const bad = f.invoke(badArgs);
 		assert.equal(bad.status, 1, `expected failure for ${JSON.stringify(badArgs)}`);
-	}
-});
-
-test("every file reached by macos-restart-background in ci.yml requires macos-restart-background", async (t) => {
-	const reachable = collectMacosJobReachableFiles();
-	assert.ok(
-		reachable.includes("packages/coding-agent/examples/extensions/permission-gate.ts"),
-		"reachability walk must follow test imports into coding-agent examples",
-	);
-	assert.ok(reachable.includes("scripts/install-fork.mjs"), "reachability walk must follow script imports");
-
-	const f = createRepoFixture(t);
-	for (const path of reachable) {
-		await t.test(path, () => {
-			f.write(path, `touched ${path}\n`);
-			const head = f.commit(`touch ${path}`);
-			const plan = assertPlanned(f.invoke(["--event", "push", "--base", f.base, "--head", head]), true);
-			assert.ok(plan.reason.includes(JSON.stringify(path)));
-			f.base = head;
-		});
 	}
 });
 

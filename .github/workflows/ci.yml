@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      macos-required: ${{ steps.scope.outputs.macos-required }}
+      test-matrix: ${{ steps.scope.outputs.test-matrix }}
       docs-only: ${{ steps.scope.outputs.docs-only }}
     steps:
       - name: Checkout
@@ -30,7 +30,7 @@ jobs:
         with:
           node-version: "22.23.5"
 
-      - name: Select macOS CI scope
+      - name: Select affected test suites
         id: scope
         env:
           EVENT: ${{ github.event_name }}
@@ -82,38 +82,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: coding-agent
-            node: "24"
-            os: ubuntu-latest
-          - name: coding-agent
-            node: "26"
-            os: ubuntu-latest
-          - name: coding-agent
-            node: "26"
-            os: macos-latest
-          - name: durable
-            node: "26"
-            os: ubuntu-latest
-          - name: durable
-            node: "26"
-            os: macos-latest
-          - name: chord
-            node: "26"
-            os: ubuntu-latest
-          - name: chord
-            node: "26"
-            os: macos-latest
-          - name: other
-            node: "24"
-            os: ubuntu-latest
-          - name: other
-            node: "26"
-            os: ubuntu-latest
-          - name: other
-            node: "26"
-            os: macos-latest
+      matrix: ${{ fromJSON(needs.scope.outputs.test-matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -147,6 +116,10 @@ jobs:
 
       - name: Build
         run: |
+          # Exercise a case-aliased checkout without a second install, build and test job.
+          if [ "$RUNNER_OS" = macOS ] && [ "${{ matrix.name }}" = coding-agent ]; then
+            cd "$(dirname "$PWD")/$(basename "$PWD" | tr '[:lower:]' '[:upper:]')"
+          fi
           case "${{ matrix.name }}" in
             coding-agent|durable|chord) node scripts/build.mjs "${{ matrix.name }}" ;;
             *) npm run build ;;
@@ -191,50 +164,6 @@ jobs:
             ./test.sh -- scripts/test-suite.sh "${{ matrix.name }}"
           fi
 
-  # Fork: restart, background_command, bash abort and bash timeout depend on macOS process groups, signals and Unix sockets.
-  macos-restart-background:
-    needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.macos-required != 'false' }}
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-          check-latest: true
-          cache: npm
-
-      - name: Install tmux
-        run: brew install tmux
-
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
-
-      - name: Build
-        run: |
-          root="$PWD"
-          cd "$(dirname "$root")/$(basename "$root" | tr '[:lower:]' '[:upper:]')"
-          npm run build
-
-      - name: Restart, background_command, bash abort and bash timeout tests
-        working-directory: packages/coding-agent
-        # Vitest takes 3 minutes here on a usual runner and took 9 on the slowest one seen. The limit is
-        # three times that, rounded up, so a test process that hangs fails the job instead of holding it.
-        timeout-minutes: 30
-        # Avoid CPU/I/O contention between the large-journal and launcher subprocess tests. The verbose
-        # reporter prints each test and its duration when it ends; the default dot reporter prints
-        # nothing until the run ends, which leaves no trace of where a hung or slow run stopped.
-        run: ../../test.sh -- node ../../node_modules/vitest/dist/cli.js --run --no-file-parallelism --reporter=verbose --reporter=github-actions restart background-command bash-abort-process-group 11613-bash-timeout-after-shell-exit
-
-      - name: Case-insensitive workspace build and release liveness
-        run: ./test.sh -- node --test scripts/workspace-build.test.mjs scripts/fork-release-liveness.test.mjs
-
-      - name: Bundled background-command smoke test
-        run: ./test.sh -- node scripts/smoke-test-background-command-bundle.mjs packages/coding-agent/dist/bundle/cli.js
-
   mcp-conformance:
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.docs-only != 'true' }}
@@ -260,7 +189,7 @@ jobs:
 
   ci-gate:
     name: ci-gate
-    needs: [scope, build-check, test, macos-restart-background, mcp-conformance]
+    needs: [scope, build-check, test, mcp-conformance]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -269,10 +198,8 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs-only }}
-          MACOS_REQUIRED: ${{ needs.scope.outputs.macos-required }}
           BUILD_CHECK_RESULT: ${{ needs.build-check.result }}
           TEST_RESULT: ${{ needs.test.result }}
-          MACOS_RESULT: ${{ needs.macos-restart-background.result }}
           MCP_RESULT: ${{ needs.mcp-conformance.result }}
         run: |
           set -euo pipefail
@@ -295,9 +222,4 @@ jobs:
           else
             require_ok "test" "$TEST_RESULT" "false"
             require_ok "mcp-conformance" "$MCP_RESULT" "false"
-          fi
-          if [ "$MACOS_REQUIRED" = "false" ]; then
-            require_ok "macos-restart-background" "$MACOS_RESULT" "true"
-          else
-            require_ok "macos-restart-background" "$MACOS_RESULT" "false"
           fi

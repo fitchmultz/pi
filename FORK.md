@@ -79,7 +79,7 @@ npm run check
 ./test.sh                        # or focused `./test.sh -- <command>` for small catch-ups
 ```
 
-Open a PR to `fitchmultz/pi`, pass CI (`scripts/ci-scope.mjs` gates macOS restart/background jobs), merge, fast-forward canonical `main`, roll out per [Install and activate](#install-and-activate), and remove the clean worktree.
+Open a PR to `fitchmultz/pi`, pass CI (`scripts/ci-scope.mjs` selects affected suites on Linux and macOS; manual runs cover every suite), merge, fast-forward canonical `main`, roll out per [Install and activate](#install-and-activate), and remove the clean worktree.
 
 ## Install and activate
 
