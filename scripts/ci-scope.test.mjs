@@ -63,7 +63,7 @@ function createRepoFixture(t) {
 		};
 	};
 
-	return { git, write, remove, commit, base, invoke };
+	return { repo, git, write, remove, commit, base, invoke };
 }
 
 const all = ["coding-agent", "other", "durable", "chord"];
@@ -236,21 +236,56 @@ test("PEA-245: only reuse a green same-repo PR matrix for the exact push base, t
 		};
 		return verifiedRun(push, (path) => responses[path]);
 	};
-	assert.equal(verify(), 42);
-	assert.equal(verify({ lanes: [...jobs, { name: "other", conclusion: "success" }] }), 42);
+	assert.deepEqual(verify(), { kind: "reuse", id: 42 });
+	assert.deepEqual(verify({ lanes: [...jobs, { name: "other", conclusion: "success" }] }), { kind: "reuse", id: 42 });
+	assert.deepEqual(verify({ runs: [{ ...run, referenced_workflows: [] }] }), {
+		kind: "rerun", reason: "CI has no matching PR merge reference for ci-mcp.yml",
+	});
+	assert.deepEqual(verify({ lanes: jobs.slice(0, 2) }), {
+		kind: "rerun", reason: "missing PR job: test (coding-agent / Node 26)",
+	});
+	assert.deepEqual(verify({ lanes: jobs.with(1, { ...jobs[1], conclusion: "skipped" }) }), {
+		kind: "rerun", reason: "PR job did not pass: test (coding-agent / Node 24)",
+	});
 	for (const mismatch of [
 		{ pulls: [] }, { pulls: [pr, pr] }, { pulls: [{ ...pr, merge_commit_sha: "elsewhere" }] },
 		{ pulls: [{ ...pr, head: { sha: "tip", repo: { full_name: "fork/pi" } } }] },
 		{ runs: [run, run] }, { runs: [{ ...run, conclusion: "failure" }] },
 		{ runs: [{ ...run, head_repository: { full_name: "fork/pi" } }] },
-		{ runs: [{ ...run, event: "workflow_dispatch" }] }, { runs: [{ ...run, referenced_workflows: [] }] },
+		{ runs: [{ ...run, event: "workflow_dispatch" }] },
 		{ runs: [{ ...run, referenced_workflows: [{ ...run.referenced_workflows[0], ref: "refs/pull/713/merge" }] }] },
 		{ commit: { ...merge, tree: { sha: "different" } } },
 		{ commit: { ...merge, parents: [{ sha: "stale" }, { sha: "tip" }] } },
 		{ commit: { ...merge, parents: [{ sha: f.base }, { sha: "other" }] } },
-		{ lanes: jobs.slice(1) }, { lanes: jobs.slice(0, -1) },
-		{ lanes: jobs.with(1, { ...jobs[1], conclusion: "skipped" }) },
-	]) assert.equal(verify(mismatch), undefined);
+		{ lanes: jobs.slice(1) }, { lanes: [...jobs, jobs[1]] },
+	]) assert.equal(verify(mismatch).kind, "rerun");
+});
+
+test("matrix fallback writes one summary reason without exposing GitHub command output", (t) => {
+	const f = createRepoFixture(t);
+	const head = f.commit();
+	const summary = join(f.repo, "summary");
+	const output = join(f.repo, "output");
+	const gh = join(f.repo, "gh");
+	for (const [script, reason] of [
+		["echo '[]'", "no PR associated with this push"],
+		["echo private-body; echo private-error >&2; exit 1", "could not read GitHub API: associated pull requests"],
+	]) {
+		writeFileSync(gh, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+		writeFileSync(summary, "");
+		const result = spawnSync(process.execPath, [join(repoRoot, "scripts/ci-reuse.mjs")], {
+			cwd: f.repo,
+			encoding: "utf8",
+			env: {
+				PATH: `${f.repo}:${process.env.PATH}`, GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output,
+				GITHUB_REPOSITORY: "fitchmultz/pi", GITHUB_SHA: head, BASE: f.base, TEST_MATRIX: '{"include":[{"label":"test"}]}',
+			},
+		});
+		assert.equal(result.status, 0);
+		assert.equal(readFileSync(summary, "utf8"), `Running matrix: ${reason}.\n`);
+		assert.equal(result.stdout + result.stderr, "");
+		assert.equal(existsSync(output), false);
+	}
 });
 
 test("ci-gate accepts a verified matrix skip but still requires independent push checks", () => {
