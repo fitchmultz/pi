@@ -1144,7 +1144,7 @@ async function processWebSocketStream(
 				normalizeContext({ messages: [output] }),
 				OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 				{ grammarToolInputProperties, toolSupport: "none" },
-			).filter((item) => item.type !== "function_call_output" && item.type !== "custom_tool_call_output");
+			);
 			recordWebSocketContinuationState(
 				entry,
 				fullBody as unknown as Record<string, unknown>,

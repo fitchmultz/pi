@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { stream as streamOpenAICodexResponses } from "../src/api/openai-codex-responses.ts";
 import { stream as streamOpenAIResponses } from "../src/api/openai-responses.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { AssistantMessage, Model, TranscriptContext } from "../src/types.ts";
@@ -285,6 +286,91 @@ describe("openai-responses WebSocket mode", () => {
 		cleanupSessionResources(sessionId);
 		expect(harness.sockets[0]?.closed).toBe(true);
 	});
+
+	it.each(["openai-responses", "openai-codex-responses"] as const)(
+		"sends real native video results in the continuation delta (%s)",
+		async (api) => {
+			const calls = [
+				{
+					type: "video_metadata_call",
+					id: "vmc_1",
+					call_id: "call_1",
+					execution: "client",
+					video_id: "video_1",
+				},
+				{
+					type: "video_read_call",
+					id: "vrc_2",
+					call_id: "call_2",
+					execution: "client",
+					status: "completed",
+					video_id: "video_1",
+					start_seconds: 0,
+					end_seconds: 1,
+					modalities: ["frames"],
+				},
+			];
+			harness.onSend((socket) => {
+				for (const [output_index, item] of calls.entries()) {
+					socket.emitMessage({ type: "response.output_item.done", output_index, item });
+				}
+				socket.emitMessage({
+					type: "response.completed",
+					response: { id: "resp_video", status: "completed", output: calls },
+				});
+			});
+			harness.onSend((socket) => emitSimpleReply(socket, "resp_done", "msg_done", "Done"));
+
+			const model = createOpenAIModel({ id: "gpt-6.3-astra", compat: undefined });
+			const options = { sessionId: "ws-video-delta", transport: "websocket-cached" as const };
+			const tokenPayload = Buffer.from(
+				JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
+			).toString("base64url");
+			const stream = (context: TranscriptContext) =>
+				api === "openai-responses"
+					? streamOpenAIResponses(model, context, { ...options, apiKey: "sk-test-key" })
+					: streamOpenAICodexResponses(
+							{ ...model, api, provider: "openai-codex", baseUrl: "https://chatgpt.com/backend-api" },
+							context,
+							{ ...options, apiKey: `aaa.${tokenPayload}.bbb` },
+						);
+			const initial = normalizeContext({ messages: [{ role: "user", content: "Watch", timestamp: 1 }] });
+			const first = await stream(initial).result();
+			expect(first.stopReason, first.errorMessage).toBe("toolUse");
+
+			const metadata = { duration_seconds: 1 };
+			const video = { frames: [{ timestamp_seconds: 0, image_url: "data:image/jpeg;base64,aW1hZ2U=" }] };
+			const second = await stream(
+				normalizeContext({
+					messages: [
+						...initial.messages,
+						first,
+						...calls.map((call, index) => ({
+							role: "toolResult" as const,
+							toolCallId: `${call.call_id}|${call.id}`,
+							toolName: call.type,
+							content: [{ type: "text" as const, text: JSON.stringify(index === 0 ? metadata : video) }],
+							isError: false,
+							timestamp: 2,
+						})),
+					],
+				}),
+			).result();
+			expect(second.stopReason, second.errorMessage).toBe("stop");
+			expect(harness.sockets).toHaveLength(1);
+			expect(harness.sent[1]?.payload.previous_response_id).toBe("resp_video");
+			expect(harness.sent[1]?.payload.input).toEqual([
+				{ type: "video_metadata_call_output", execution: "client", call_id: "call_1", output: metadata },
+				{
+					type: "video_read_call_output",
+					execution: "client",
+					status: "completed",
+					call_id: "call_2",
+					output: video,
+				},
+			]);
+		},
+	);
 
 	it("skips incremental previous_response_id when transport is websocket or disableContinuation is true", async () => {
 		const model = createOpenAIModel();

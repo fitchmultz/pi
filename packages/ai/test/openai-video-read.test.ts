@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import { stream as streamOpenAIResponses } from "../src/api/openai-responses.ts";
 import {
 	convertResponsesMessages,
-	convertResponsesTools,
 	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+	prepareResponsesPrompt,
 } from "../src/api/openai-responses-shared.ts";
 import { OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "../src/index.ts";
 import type { AssistantMessage, Model, Tool, ToolResultMessage } from "../src/types.ts";
@@ -21,6 +21,12 @@ const model: Model<"openai-responses"> = {
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	contextWindow: 400000,
 	maxTokens: 128000,
+};
+const xaiModel: Model<"openai-responses"> = {
+	...model,
+	provider: "xai",
+	id: "grok-4",
+	baseUrl: "https://api.x.ai/v1",
 };
 
 const metadataArguments = { video_id: "probe" };
@@ -61,7 +67,7 @@ const video = {
 	audio: { start_seconds: 0, audio_url: "data:audio/wav;base64,YXVkaW8=" },
 };
 
-function streamCalls(items: readonly object[], added: readonly object[] = items) {
+function streamCalls(items: readonly object[], added: readonly object[] = items, target = model) {
 	const events = [
 		...added.map((item, output_index) => ({ type: "response.output_item.added", output_index, item })),
 		...items.map((item, output_index) => ({ type: "response.output_item.done", output_index, item })),
@@ -69,7 +75,7 @@ function streamCalls(items: readonly object[], added: readonly object[] = items)
 	];
 	const body = events.map((event, sequence_number) => `data: ${JSON.stringify({ ...event, sequence_number })}\n\n`);
 	return streamOpenAIResponses(
-		model,
+		target,
 		normalizeContext({ messages: [{ role: "user", content: "Watch", timestamp: 0 }] }),
 		{
 			apiKey: "test",
@@ -176,12 +182,11 @@ describe("OpenAI Responses native video tools", () => {
 		]);
 	});
 
-	it("reconstructs calls without replay metadata and leaves error output as text even when it is JSON", async () => {
+	it("pairs native results by call ID and leaves error output as text even when it is JSON", async () => {
 		const output = await streamCalls([metadataCall, readCall]).result();
-		for (const block of output.content) if (block.type === "toolCall") delete block.thoughtSignature;
 		expect(
 			replay(output, [
-				result("video_metadata_call", "call_1|vmc_1", JSON.stringify(metadata), true),
+				result("different_result_name", "call_1|vmc_1", JSON.stringify(metadata), true),
 				result("video_read_call", "call_2|vrc_2", JSON.stringify(video), true),
 			]),
 		).toEqual([
@@ -268,7 +273,7 @@ describe("OpenAI Responses native video tools", () => {
 		},
 	);
 
-	it("omits both native declarations without changing function and grammar declarations", () => {
+	it("keeps ordinary xAI tool declarations with native video names", () => {
 		const makeTool = (name: string): Tool => ({ name, description: name, parameters: Type.Object({}) });
 		expect(OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES).toEqual(["video_metadata_call", "video_read_call"]);
 		const grammar: Tool = {
@@ -277,13 +282,45 @@ describe("OpenAI Responses native video tools", () => {
 			constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /[a-z]+/" } },
 		};
 		expect(
-			convertResponsesTools(
-				[...OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES.map(makeTool), makeTool("lookup"), grammar],
-				{ supportsOpenAIGrammarTools: true },
-			),
+			prepareResponsesPrompt(
+				xaiModel,
+				normalizeContext({
+					messages: [],
+					tools: [...OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES.map(makeTool), makeTool("lookup"), grammar],
+				}),
+				OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+				{ toolOptions: { supportsOpenAIGrammarTools: true } },
+			).requestTools,
 		).toMatchObject([
+			{ type: "function", name: "video_metadata_call" },
+			{ type: "function", name: "video_read_call" },
 			{ type: "function", name: "lookup" },
 			{ type: "custom", name: "query", format: { type: "grammar", syntax: "lark" } },
+		]);
+	});
+
+	it.each([xaiModel, model])("replays ordinary functions with native video names on $provider/$id", async (target) => {
+		const calls = OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES.map((name, index) => ({
+			...functionCall,
+			name,
+			id: `fc_${index}`,
+			call_id: `call_${index}`,
+		}));
+		const assistant = await streamCalls(calls, calls, target).result();
+		expect(assistant.stopReason, assistant.errorMessage).toBe("toolUse");
+		expect(
+			replay(
+				assistant,
+				calls.map((call) => result(call.name, `${call.call_id}|${call.id}`, "ordinary result")),
+				target,
+			),
+		).toEqual([
+			...calls,
+			...calls.map((call) => ({
+				type: "function_call_output",
+				call_id: call.call_id,
+				output: "ordinary result",
+			})),
 		]);
 	});
 });

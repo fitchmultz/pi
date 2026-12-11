@@ -160,19 +160,13 @@ function parseVideoJsonObject(text: string): JsonObject | undefined {
 	}
 }
 
-function replayVideoCall(name: VideoCallName, toolCall: ToolCall, callId: string, itemId?: string): VideoCallItem {
-	const raw = toolCall.thoughtSignature && parseVideoJsonObject(toolCall.thoughtSignature);
-	if (raw && raw.type === name && raw.execution === "client" && raw.call_id === callId && raw.id === itemId) {
+function getRecordedVideoCall(toolCall: ToolCall, callId: string, itemId?: string): VideoCallItem | undefined {
+	if (!isVideoCallName(toolCall.name) || !toolCall.thoughtSignature) return undefined;
+	const raw = parseVideoJsonObject(toolCall.thoughtSignature);
+	if (raw?.type === toolCall.name && raw.execution === "client" && raw.call_id === callId && raw.id === itemId) {
 		return raw as VideoCallItem;
 	}
-	return {
-		type: name,
-		...(itemId !== undefined ? { id: itemId } : {}),
-		call_id: callId,
-		execution: "client",
-		...(name === "video_read_call" ? { status: "completed" } : {}),
-		...videoCallArguments(name, toolCall.arguments),
-	};
+	return undefined;
 }
 
 function convertVideoCallOutput(name: VideoCallName, callId: string, result: ToolResultMessage): VideoCallOutputItem {
@@ -384,7 +378,7 @@ function renderResponsesTranscript<TApi extends Api>(
 	/** Tools announced as removed and not declared again since. */
 	const unavailableTools = new Set<string>();
 	const appendSystemToolAdditions = (message: SystemMessage, seed: string): void => {
-		const tools = (message.toolsAdded ?? []).filter((tool) => !isVideoCallName(tool.name));
+		const tools = message.toolsAdded ?? [];
 		for (const tool of tools) unavailableTools.delete(tool.name);
 		if (tools.length === 0) return;
 		if (toolSupport === "changes") {
@@ -451,9 +445,7 @@ function renderResponsesTranscript<TApi extends Api>(
 			if (anchorsToolChanges) {
 				// A redefinition is a removal plus an addition of the same name; only true removals are announced.
 				const added = new Set((msg.toolsAdded ?? []).map((tool) => tool.name));
-				const removed = (msg.toolsRemoved ?? [])
-					.map((tool) => tool.name)
-					.filter((name) => !added.has(name) && !isVideoCallName(name));
+				const removed = (msg.toolsRemoved ?? []).map((tool) => tool.name).filter((name) => !added.has(name));
 				if (removed.length > 0) parts.push(renderToolRemovalNotice(removed));
 				// Recorded after this message's additions, whose notice precedes this removal notice.
 				for (const name of removed) unavailableTools.add(name);
@@ -530,9 +522,10 @@ function renderResponsesTranscript<TApi extends Api>(
 				} else if (block.type === "toolCall") {
 					const toolCall = block as ToolCall;
 					const [callId, itemIdRaw] = toolCall.id.split("|");
-					if (isSameModel && isVideoCallName(toolCall.name)) {
-						output.push(replayVideoCall(toolCall.name, toolCall, callId, itemIdRaw));
-						pendingVideoCalls.set(toolCall.id, toolCall.name);
+					const videoCall = isSameModel ? getRecordedVideoCall(toolCall, callId, itemIdRaw) : undefined;
+					if (videoCall) {
+						output.push(videoCall);
+						pendingVideoCalls.set(toolCall.id, videoCall.type);
 						continue;
 					}
 					const customInputProperty = options?.grammarToolInputProperties?.get(toolCall.name);
@@ -592,7 +585,7 @@ function renderResponsesTranscript<TApi extends Api>(
 		} else if (msg.role === "toolResult") {
 			const [callId] = msg.toolCallId.split("|");
 			const videoCall = pendingVideoCalls.get(msg.toolCallId);
-			if (videoCall !== undefined && videoCall === msg.toolName) {
+			if (videoCall !== undefined) {
 				messages.push(convertVideoCallOutput(videoCall, callId, msg));
 				pendingVideoCalls.delete(msg.toolCallId);
 				msgIndex++;
@@ -636,7 +629,6 @@ export function convertResponsesTools(tools: readonly Tool[], options?: ConvertR
 
 	const declarations: OpenAITool[] = [];
 	for (const tool of tools) {
-		if (isVideoCallName(tool.name)) continue;
 		const grammar = resolveGrammarConstrainedSampling(tool, supportsOpenAIGrammarTools);
 		if (grammar) {
 			declarations.push({

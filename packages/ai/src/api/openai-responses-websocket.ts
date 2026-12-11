@@ -682,6 +682,13 @@ export function buildWebSocketContinuationBody<TBody extends Record<string, unkn
 	};
 }
 
+const TOOL_RESULT_ITEM_TYPES = new Set<string | null | undefined>([
+	"function_call_output",
+	"custom_tool_call_output",
+	"video_metadata_call_output",
+	"video_read_call_output",
+]);
+
 /** Save the completed turn's request and output items on a pooled connection for delta replay. */
 export function recordWebSocketContinuationState(
 	entry: PooledResponsesWebSocketConnection | undefined,
@@ -692,9 +699,11 @@ export function recordWebSocketContinuationState(
 	if (!entry) return;
 	const { input, previous_response_id: _prev, max_output_tokens: _maxOutputTokens, ...rest } = fullBody;
 	if (!Array.isArray(input)) return;
+	// Converting the assistant reply alone synthesizes results the server hasn't seen yet.
+	const serverOutput = responseItems.filter((item) => !TOOL_RESULT_ITEM_TYPES.has(item.type));
 	entry.continuation = {
 		requestKey: JSON.stringify(rest),
-		baselineItems: [...input, ...responseItems].map((item) => JSON.stringify(item)),
+		baselineItems: [...input, ...serverOutput].map((item) => JSON.stringify(item)),
 		responseId,
 	};
 }
@@ -999,7 +1008,7 @@ export async function* streamOpenAIResponsesWebSocket(
 				normalizeContext({ messages: [output] }),
 				OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 				{ grammarToolInputProperties, toolSupport: "none" },
-			).filter((item) => item.type !== "function_call_output" && item.type !== "custom_tool_call_output");
+			);
 			recordWebSocketContinuationState(lease.entry, fullBody, responseId, responseItems);
 		}
 	} catch (error) {
