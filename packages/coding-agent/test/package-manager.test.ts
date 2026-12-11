@@ -1106,7 +1106,7 @@ Content`,
 			expect(npmCalls[1]?.[1]).toContain("--no-package-lock");
 		});
 
-		it("preserves the headline when captured command output exceeds 8 KB", async () => {
+		it("preserves the headline when captured command output exceeds 12 KB without splitting contiguous output", async () => {
 			const manager = new DefaultPackageManager({
 				cwd: tempDir,
 				agentDir,
@@ -1114,6 +1114,12 @@ Content`,
 				commandOutput: "capture",
 			});
 			const internals = manager as unknown as PackageManagerInternals;
+			await expect(
+				internals.runCommand(process.execPath, [
+					"-e",
+					'process.stderr.write("a".repeat(3990) + "STRADDLE_MARKER" + "b".repeat(6000)); process.exit(1);',
+				]),
+			).rejects.toThrow(/STRADDLE_MARKER/);
 			await expect(
 				internals.runCommand(process.execPath, [
 					"-e",

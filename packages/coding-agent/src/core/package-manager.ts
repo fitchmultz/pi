@@ -3257,10 +3257,13 @@ export class DefaultPackageManager implements PackageManager {
 		// Waits for the pipes too, but not for a background process an npm script left holding them.
 		const code = await waitForChildProcess(child);
 		if (code === 0) return;
+		const overlap = CAPTURED_OUTPUT_HEAD_CHARS + tail.length - totalChars;
 		const captured = (
 			totalChars <= CAPTURED_OUTPUT_TAIL_CHARS
 				? tail
-				: `${head}\n... [truncated] ...\n${tail.slice(Math.max(0, CAPTURED_OUTPUT_HEAD_CHARS + tail.length - totalChars))}`
+				: overlap >= 0
+					? `${head}${tail.slice(overlap)}`
+					: `${head}\n... [truncated] ...\n${tail}`
 		).trim();
 		const hint = command === "git" && GIT_PROMPT_FAILURE.test(captured) ? `\n${GIT_CREDENTIALS_HINT}` : "";
 		throw new Error(
