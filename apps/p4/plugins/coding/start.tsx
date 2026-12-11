@@ -4,10 +4,9 @@
 // offers. No title and no gear: the place is the Where pill already, Pi's Settings the rail foot's ⚙, a place's its
 // row's ⋯; on a phone only the ☰ opening the rail stands above it, the chrome's statuses (`ChromeMenu`) at its end.
 
-import { type KindName, SessionWorkspace, type WorkspaceId } from "@earendil-works/p4/v1";
+import type { KindName, WorkspaceId } from "@earendil-works/p4/v1";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import {
-	ChromeMenu,
-	PluginsPage,
 	Settings,
 	useMessages,
 	useNames,
@@ -16,12 +15,13 @@ import {
 	useWorkspace,
 	WorkspaceTitle,
 } from "@earendil-works/p4/v1/web";
+import { ChromeMenu, PluginsPage } from "@earendil-works/p4/v1/web/chrome";
 import { createContext, useContext, useMemo } from "react";
 import { RailButton } from "./app-frame.tsx";
 import styles from "./coding.module.css";
 import { MainHeader } from "./main-header.tsx";
 import { messages } from "./messages.ts";
-import { SettingsRoute } from "./settings-route.tsx";
+import { CODING_MANAGE, SettingsRoute } from "./settings-route.tsx";
 import { StartComposer } from "./start-composer.tsx";
 
 /** Opens the start screen with its Where preset to a place: "new session" anywhere in the app. */
@@ -75,7 +75,7 @@ export function PlaceSettings({ workspace }: { readonly workspace: WorkspaceId }
 		<div className={styles.screen} data-coding-place-settings={workspace}>
 			<PlaceHeader workspace={workspace} />
 			<div className={styles.hosted} data-coding-hosted-settings="">
-				<Settings target={{ kind: "workspace", workspace }} titled="host" />
+				<Settings manage={CODING_MANAGE} target={{ kind: "workspace", workspace }} titled="host" />
 			</div>
 		</div>
 	);

@@ -4,7 +4,7 @@ export const SELECTION_METADATA = /\x1b]pi:(?:sd|sc|sr|sa|sg|se|sz);?[^\x07]*\x0
 
 /** Remove private selection annotations while preserving terminal colors and hyperlinks. */
 export function stripSelectionMetadata(text: string): string {
-	return text.replace(SELECTION_METADATA, "");
+	return text.includes("\x1b]pi:") ? text.replace(SELECTION_METADATA, "") : text;
 }
 
 export type SelectionRun =

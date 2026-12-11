@@ -4,6 +4,8 @@
 
 ### Added
 
+- Added the `claudeCodeToolNames` option (`anthropicProvider({ claudeCodeToolNames: false })`, `anthropicMessagesApi(settings)`, or per request on `AnthropicOptions`) to send tools under their own names with an Anthropic OAuth token instead of Claude Code's (`read` instead of `Read`). Default: renamed, as before.
+
 - Added `compat.supportsTemperature` to `openai-completions`, `openai-responses`, `azure-openai-responses`, `google-generative-ai`, `google-vertex`, `mistral-conversations`, and `bedrock-converse-stream` (matching `anthropic-messages`), populated from OpenRouter's `supported_parameters` and OpenAI/Anthropic family rules (which match OpenAI model IDs with provider prefixes such as `openai/` and Bedrock `*.openai.`) so unsupported models omit `temperature` consistently across native and gateway hosts. On the OpenAI Completions and Responses APIs it also accepts `"effort-none"`, which sends `temperature` only when the request's reasoning effort is `none`; the catalog sets it for OpenAI GPT-5.1+ and GPT-6 models, which accept `temperature` only then, and `false` for the first GPT-5 models and o-series models
 - Added direct OpenAI Responses WebSocket mode (`provider: "openai"`, defaulting to WebSocket when `transport` is `"auto"`, `"websocket"`, or `"websocket-cached"` without custom `fetch`, `background`, or `providerSummary`) backed by a shared `ResponsesWSBase` (`openai/resources/responses/ws-base`) native `globalThis.WebSocket` transport unified with `openai-codex-responses`: provides session-scoped connection pooling (5m idle / 45m max age), connection-scoped incremental `previous_response_id` continuations under `store: false`, one-shot pre-stream recovery on `previous_response_not_found` and `websocket_connection_limit_reached`, HTTP-status `APIError` mapping, and session-sticky pre-stream SSE fallback with `provider_transport_failure` diagnostics.
 - Capped built-in `cloudflare-ai-gateway` chat vision models at `32 MiB` `inputLimits.maxRequestBytes` in the catalog and `normalizeCloudflareModel()` (matching Cloudflare Workers' isolate memory budget while leaving custom proxy endpoints and `models.json` overrides intact).
@@ -104,7 +106,6 @@
 - Removed the fork's temporary passive cache tracing: the `cacheTraceContext` request option and `CacheTraceContext` type, the `@earendil-works/pi-ai/utils/cache-trace` module, and the recorder hooks in the Anthropic, OpenAI Completions, OpenAI Responses and Codex adapters. `PI_CACHE_TRACE_DIR` and `PI_CACHE_TRACE_SESSION_ID` are no longer read. Requests, cache warming, usage accounting and prompt-cache options are unchanged.
 - Retired the fork's unreleased migration of legacy Kimi Coding Anthropic catalog entries during hydration and overlay merges; pi.dev serves those entries only to pi older than 1.2.1. `@earendil-works/pi-ai/api/kimi` now exports only `restoreKimiK3CacheWriteCost`.
 - Retired the fork's unreleased rewrite of dotted Cloudflare AI Gateway Claude IDs at provider construction, pinned catalog hydration and pi.dev overlay merges. The catalog generator writes Anthropic's dashed IDs, and every catalog pi.dev publishes has them. `@earendil-works/pi-ai/api/cloudflare` no longer exports `normalizeCloudflareModelId`.
-
 ## [1.9.1] - 2026-12-10
 
 ## [1.9.0] - 2026-12-09

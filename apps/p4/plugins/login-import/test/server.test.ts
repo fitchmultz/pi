@@ -9,20 +9,20 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { BACKGROUND_CONTEXT as context, type P4Principal } from "@earendil-works/p4/v1";
+import { BUILT_IN_MODEL_PROVIDERS, BUILT_IN_PROVIDERS, flowOf } from "@earendil-works/p4/v1/providers";
+import { CredentialSignIns } from "@earendil-works/p4/v1/server/providers";
 import {
-	BUILT_IN_MODEL_PROVIDERS,
-	BUILT_IN_PROVIDERS,
-	BACKGROUND_CONTEXT as context,
-	flowOf,
-	type P4Principal,
-} from "@earendil-works/p4/v1";
-import { CredentialSignIns } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
-import providersServer from "../../providers/server.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { BY, refused } from "../../things/test/kind-server.ts";
-import { type World, world } from "../../things/test/world.ts";
-import { LoginImport } from "../contract.ts";
+	builtInPlugin,
+	ids,
+	owner as machineOwner,
+	pluginFacet,
+	refused,
+	thingsStore,
+} from "@earendil-works/p4/v1/testing";
+import { BY } from "../../../test/things/kind-server.ts";
+import { type World, world } from "../../../test/things/world.ts";
+import { LoginImport } from "../own.ts";
 import loginImportServer from "../server.ts";
 import { standIn } from "./environment.ts";
 
@@ -48,10 +48,10 @@ beforeEach(async () => {
 	// The server's environment: the home and one key.
 	restore = standIn({ HOME: home, ANTHROPIC_API_KEY: "sk-ant-env-1234" });
 	w = await world(context, [
-		{ name: "pi.providers", facet: providersServer },
+		await pluginFacet(builtInPlugin("providers"), "server", context),
 		{ name: NAME, facet: loginImportServer },
 	]);
-	const { person, name } = await (await w.host.get(ThingsStore, {}, context)).machineOwner({}, context);
+	const { person, name } = await machineOwner(w, context);
 	owner = { kind: "person", person, name };
 });
 
@@ -157,7 +157,7 @@ describe("holding picks", () => {
 
 describe("who may", () => {
 	it("refuses a person who is not the owner", async () => {
-		const store = await w.host.get(ThingsStore, {}, context);
+		const store = await thingsStore(w.host, context);
 		const ann = await store.createPerson({ name: "Ann", madeBy: BY }, context);
 		await refused(asCaller({ kind: "person", person: ann, name: "Ann" }, (i) => i.find({}, context)));
 	});

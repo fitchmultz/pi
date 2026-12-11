@@ -5,7 +5,8 @@
  * `codemode` is registered inactive. Activate it with `--tools`, the `defaultTools` setting, or
  * `setActiveTools()`; the MCP extension activates it when MCP tools are only reachable from scripts.
  * While it is active, every prompt lists the tools and namespaces scripts can call in the `codemode`
- * section, as they are when the prompt starts; pi appends the section when it changed.
+ * section, as they are when the prompt starts, pending namespaces (`pi.registerPendingNamespace()`) as
+ * connecting; pi appends the section when it changed.
  */
 
 import type { ExtensionAPI, ExtensionFactory } from "../../core/extensions/types.ts";
@@ -52,6 +53,7 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 				appendEntry: (customType, data) => pi.appendEntry(customType, data),
 				models: options.models ?? true,
 				getSessionTools: () => ({ all: pi.getAllTools(), active: pi.getActiveTools() }),
+				getPendingNamespaces: () => pi.getPendingNamespaces(),
 				getToolNamespace: (name) => pi.getAllTools().find((tool) => tool.name === name)?.namespace,
 				getToolGuidelines: () =>
 					new Map(pi.getAllTools().map((tool) => [tool.name, tool.promptGuidelines ?? []] as const)),
@@ -71,7 +73,13 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 					: [],
 			);
 			const section = active.has(CODEMODE_TOOL_NAME)
-				? createCodemodeSection(tools, active, mode, options.inlineBudget ?? readInlineBudget(pi))
+				? createCodemodeSection(
+						tools,
+						pi.getPendingNamespaces(),
+						active,
+						mode,
+						options.inlineBudget ?? readInlineBudget(pi),
+					)
 				: undefined;
 			if (section) {
 				sections[CODEMODE_TOOL_NAME] = section;

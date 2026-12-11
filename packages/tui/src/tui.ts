@@ -505,10 +505,8 @@ export class Container implements Component {
 	}
 }
 
-/**
- * TUI - Main class for managing terminal UI with differential rendering
- */
-const SEGMENT_RESET = "\x1b[0m\x1b]8;;\x07";
+/** Ends every text line written to the terminal, so styles and hyperlinks never carry into the next line. */
+export const SEGMENT_RESET = "\x1b[0m\x1b]8;;\x07";
 
 /** Composite overlay content into a terminal line at a fixed column. */
 export function compositeTuiLine(
@@ -1624,16 +1622,24 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	protected applyLineResets(lines: string[]): string[] {
-		const reset = SEGMENT_RESET;
 		for (let i = 0; i < lines.length; i++) {
-			const line = stripSelectionMetadata(lines[i]);
+			const line = stripSelectionMetadata(lines[i]!);
 			lines[i] = line;
-			if (!isImageLine(line)) {
-				// Cursor markers are internal render metadata and must never reach terminal output.
-				lines[i] = normalizeTerminalOutput(line.replaceAll(CURSOR_MARKER, "")) + reset;
-			}
+			if (!isImageLine(line)) lines[i] = this.prepareTextLine(line) + SEGMENT_RESET;
 		}
 		return lines;
+	}
+
+	/**
+	 * Make a text line ready for the terminal, except for the SEGMENT_RESET that ends it: drop cursor
+	 * markers and selection annotations and normalize it. Returns the same string when there is nothing to change.
+	 */
+	protected prepareTextLine(line: string): string {
+		const stripped = stripSelectionMetadata(line);
+		// Cursor markers are internal render metadata and must never reach terminal output.
+		return normalizeTerminalOutput(
+			stripped.includes(CURSOR_MARKER) ? stripped.replaceAll(CURSOR_MARKER, "") : stripped,
+		);
 	}
 
 	private compositeLineAt(
@@ -1681,11 +1687,14 @@ export abstract class TuiBase extends Container implements TUI {
 	 * of components without focus have no CURSOR_MARKER and stay visible.
 	 */
 	protected resolveFakeCursors(lines: readonly string[]): string[] {
-		return lines.map((line) => {
-			if (!line.includes(FAKE_CURSOR_START)) return line;
-			const resolved = this.showHardwareCursor ? line.replace(FOCUSED_FAKE_CURSOR, "$1$2") : line;
-			return resolved.replaceAll(FAKE_CURSOR_START, "\x1b[7m").replaceAll(FAKE_CURSOR_END, "\x1b[27m");
-		});
+		return lines.map((line) => this.resolveFakeCursor(line));
+	}
+
+	/** Resolve the fake cursor markers of one line; see resolveFakeCursors(). */
+	protected resolveFakeCursor(line: string): string {
+		if (!line.includes(FAKE_CURSOR_START)) return line;
+		const resolved = this.showHardwareCursor ? line.replace(FOCUSED_FAKE_CURSOR, "$1$2") : line;
+		return resolved.replaceAll(FAKE_CURSOR_START, "\x1b[7m").replaceAll(FAKE_CURSOR_END, "\x1b[27m");
 	}
 
 	/**

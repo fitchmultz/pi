@@ -12,6 +12,7 @@ owning object fails `broken`, its data unread. For the things store that stops t
 | a table (`<plugin>Plugin.table`) | `version`; columns, key and indexes are in its fingerprint | `evolveTable(previous, (t) => …)` |
 | a `json(...)` column | its own `version` | `t.json(name, json(schema, { version, migrate }))` in `evolveTable` |
 | a document (`<plugin>Plugin.document`) | `version`; its schema is in the fingerprint | a higher `version` with `migrate(old, from)` |
+| a thing value (`<plugin>Plugin.thingValue`) | `version`; its schema is in the fingerprint (a document's) | a higher `version` with `migrate(old, from)` |
 | pending makes' input | the kind's `version` | `Prev.evolve(…)`, `accepts` for older holders |
 | a contract (`local`, `remote`) | the wire's `version` | `evolve`: nothing stored migrates with it |
 
@@ -91,6 +92,20 @@ export const Prefs = notesPlugin.document("prefs", {
 });
 ```
 
+A thing value (target-api §4, "A value per thing") is a keyed document of the base's: its next version is declared the
+same way, `migrate` getting the stored value itself. Keep the old declaration only for the test that opens the old
+store (`test/things/thing-value.test.ts`, "migrates a value the old version stored when its new owner reads it"):
+
+```ts
+/** Version 2: the count and who counted last. */
+const Count = counterPlugin.thingValue(CounterKind, "count", {
+	version: 2,
+	schema: obj({ n: int(), by: str() }),
+	empty: { n: 0, by: "" },
+	migrate: (old) => ({ n: old as number, by: "" }), // version 1 stored an int
+});
+```
+
 - `migrate(old, from)` is pure. It runs on access, and Chord checks its result against the new schema once. Without a
   `migrate`, or when it throws, the read is refused and the owner fails `broken`.
 - A `json` cell is never written back by a read: an old cell migrates on every read until a write replaces it. A
@@ -137,7 +152,7 @@ its `home`) is a new version, so a reader or contributor built against the old o
 Write rows with the old definition, close the store, open it with the new code, and read them back. Here notes'
 version 2 adds `pinned` (`evolveTable(RowsV1, (t) => t.add("pinned", bool({ default: false })))`); this one
 type-checks and passes (on main, the things store's `pi.things.invites` version 2 has one:
-`plugins/things/test/people.test.ts`, "an old store's invite links"):
+`test/things/people.test.ts`, "an old store's invite links"):
 
 ```ts
 // test/store.test.ts: version 1 writes through an object of the store's own name, so the table is the same one

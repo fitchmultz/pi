@@ -17,6 +17,8 @@ export interface VmStartData {
 	tools: { name: string; jsName: string; description: string }[];
 	nonCallable?: { name: string; jsName: string; reason: CodemodeNonCallableReason }[];
 	globals: { name: string; spread: boolean }[];
+	/** Namespaces whose tools may arrive while the script runs: their undeclared members call by name. */
+	pendingNamespaces: string[];
 	memoryLimitBytes: number | undefined;
 	/** Snapshot for `load()`: key to JSON text. */
 	store: Record<string, string>;

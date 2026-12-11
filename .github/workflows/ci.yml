@@ -158,21 +158,7 @@ jobs:
         run: npm run build:daemon --workspace packages/env
 
       - name: Test
-        env:
-          SUITE: ${{ matrix.name }}
-        run: |
-          if [ "$SUITE" != other ]; then
-            ./test.sh -- npm run test --workspace "packages/$SUITE"
-            exit 0
-          fi
-          # Every other workspace, so new packages are tested without editing this workflow.
-          args=()
-          for dir in packages/*/; do
-            case "$dir" in packages/coding-agent/ | packages/durable/ | packages/chord/) continue ;; esac
-            args+=(--workspace "${dir%/}")
-          done
-          ./test.sh -- npm run test:scripts
-          ./test.sh -- npm run test --if-present "${args[@]}"
+        run: ./test.sh -- scripts/test-suite.sh "${{ matrix.name }}"
 
   # Fork: restart, background_command, bash abort and bash timeout depend on macOS process groups, signals and Unix sockets.
   macos-restart-background:

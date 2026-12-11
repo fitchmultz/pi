@@ -211,7 +211,7 @@ describe("Temperature compatibility across APIs", () => {
 
 	it("marks OpenAI GPT-6 on Vercel AI Gateway as not supporting temperature", () => {
 		expect(getModel("vercel-ai-gateway", "openai/gpt-6-luna").compat?.supportsTemperature).toBe(false);
-		expect(getModel("vercel-ai-gateway", "openai/o3").compat?.supportsTemperature).toBe(false);
+		expect(getModel("vercel-ai-gateway", "openai/o3-mini").compat?.supportsTemperature).toBe(false);
 	});
 
 	it("keeps temperature for GPT-4o on both OpenAI and OpenRouter", async () => {

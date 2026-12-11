@@ -13,11 +13,13 @@ node_bin="$(dirname "$real_node")"
 real_npm="$("$real_node" -p 'require("node:fs").realpathSync(process.argv[1])' "$node_bin/npm")"
 command=()
 if [[ $# -gt 0 ]]; then
-	if [[ "$1" != -- || $# -lt 2 ]]; then
-		echo "Usage: $0 [-- <command> [args...]]" >&2
-		exit 1
+	if [[ "$1" == -- ]]; then
+		if [[ $# -lt 2 ]]; then
+			echo "Usage: $0 [--] [<command> [args...]]" >&2
+			exit 1
+		fi
+		shift
 	fi
-	shift
 	command=("$@")
 fi
 

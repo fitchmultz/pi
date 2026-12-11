@@ -597,6 +597,8 @@ type LoginProviderCompletionOption = {
 };
 
 const RADIUS_LOGIN_INTRO = "Radius is a service crafted for Pi by the builders of Pi, Earendil Works";
+// The Pi to Radius intro (easter-egg-radius.ts) is off: it plays neither on startup nor through /radius.
+const RADIUS_INTRO_ENABLED = false;
 
 const AUTH_TYPE_ORDER = { oauth: 0, api_key: 1 } satisfies Record<AuthSelectorProvider["authType"], number>;
 
@@ -1496,14 +1498,9 @@ export class InteractiveMode {
 
 		// Flush the completed startup state immediately; extra syntax grammars load on demand.
 		this.ui.renderNow();
-		// The Pi to Radius morph plays once on normal fullscreen starts; quietStartup and managed restarts leave it for a later start.
-		// Persist the shown flag only once the overlay is actually displayed (not if another overlay opens during color probing).
-		if (
-			!this.options.restartStartup &&
-			this.shouldShowStartupHeader() &&
-			!this.settingsManager.getRadiusIntroShown()
-		) {
-			this.playRadius(() => this.settingsManager.setRadiusIntroShown());
+		// The Pi to Radius morph plays once. It needs fullscreen mode, so other modes leave it for a later start.
+		if (RADIUS_INTRO_ENABLED && !this.settingsManager.getRadiusIntroShown() && this.playRadius()) {
+			this.settingsManager.setRadiusIntroShown();
 		}
 	}
 
@@ -3944,7 +3941,7 @@ export class InteractiveMode {
 				this.editor.setText("");
 				return;
 			}
-			if (text === "/radius") {
+			if (RADIUS_INTRO_ENABLED && text === "/radius") {
 				this.playRadius();
 				this.editor.setText("");
 				return;
@@ -8254,19 +8251,15 @@ export class InteractiveMode {
 	}
 
 	/** Plays the Pi to Radius easter egg. It offers the Radius login only when Radius is not signed in yet. */
-	private playRadius(onShown?: () => void): boolean {
+	private playRadius(): boolean {
 		if (this.session.modelRuntime.getProviderAuthStatus(RADIUS_PROVIDER_ID).configured) {
-			return playRadius3d(this.renderer, undefined, onShown);
+			return playRadius3d(this.renderer, undefined);
 		}
-		return playRadius3d(
-			this.renderer,
-			() => {
-				this.handleLoginCommand(RADIUS_PROVIDER_ID).catch((error: unknown) => {
-					this.showError(`Radius login failed: ${error instanceof Error ? error.message : String(error)}`);
-				});
-			},
-			onShown,
-		);
+		return playRadius3d(this.renderer, () => {
+			this.handleLoginCommand(RADIUS_PROVIDER_ID).catch((error: unknown) => {
+				this.showError(`Radius login failed: ${error instanceof Error ? error.message : String(error)}`);
+			});
+		});
 	}
 
 	private handleDementedDelves(): void {

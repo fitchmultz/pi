@@ -1,8 +1,8 @@
 // The coding app's frame (ERNDL-1277, "The frame"): on a desktop (from 48rem of the viewport) the rail is a fixed
 // sidebar beside the main area; on a phone it is a left drawer behind ☰, opened through `useSheet` so Back closes it
 // first, and a pick inside it navigates while it is open, which takes the sheet's history entry; the app's start too
-// (its start composer in the main area). The app draws its one bar itself at both widths (`bar: "own"`), so the chrome
-// draws none over it: the rail's head (`RailHead`) is the chrome's app switcher (`AppSwitcher`: π Home and
+// (its start composer in the main area). The app draws its one bar itself at both widths (`frame: "own"`), so the
+// chrome draws none over it: the rail's head (`RailHead`) is the chrome's app switcher (`AppSwitcher`: π Home and
 // "Coding ▾"), as the chrome's bar has it elsewhere, at the sidebar's top on a desktop with the chrome's statuses after
 // it (`ChromeMenu`: the Plugins chip, the connection while not connected), at the drawer's top on a phone (there the
 // statuses are the main area's header's, `main-header.tsx`). Under the rail, which scrolls, its foot in both forms
@@ -13,11 +13,13 @@
 // what it shows (a session's frame, its side pane) stays mounted when the viewport crosses.
 
 import { Drawer, IconButton } from "@earendil-works/elanor-react";
-import { AppSwitcher, ChromeMenu, MenuIcon, useMessages, useNarrowViewport, useSheet } from "@earendil-works/p4/v1/web";
-import { createContext, type ReactNode, useContext, useEffect } from "react";
+import { MenuIcon, useMessages, useNarrowViewport, useSheet } from "@earendil-works/p4/v1/web";
+import { AppSwitcher, ChromeMenu } from "@earendil-works/p4/v1/web/chrome";
+import { type CSSProperties, createContext, type ReactNode, useContext, useEffect, useRef } from "react";
 import styles from "./coding.module.css";
 import { messages } from "./messages.ts";
 import { useRailSwipe } from "./rail-swipe.ts";
+import { useRailWidth } from "./rail-width.ts";
 
 /** Opens the phone's rail drawer; absent on a desktop (the sidebar is always there). */
 const RailOpener = createContext<(() => void) | undefined>(undefined);
@@ -54,13 +56,7 @@ export function AppFrame({
 	// the main area shows mounted (a session's frame and its side pane's sheet, which moves to the desktop's pane).
 	return (
 		<div className={styles.app} data-coding-app={narrow ? "phone" : "desktop"}>
-			{narrow ? null : (
-				<aside aria-label={t("rail")} className={styles.sidebar} data-coding-sidebar="">
-					<RailHead menu={<ChromeMenu />} />
-					<div className={styles.railScroll}>{rail}</div>
-					{foot}
-				</aside>
-			)}
+			{narrow ? null : <Sidebar foot={foot} rail={rail} />}
 			<RailOpener.Provider value={narrow ? () => sheet.open("rail") : undefined}>
 				<main className={styles.main} data-narrow={narrow ? "" : undefined} ref={swipe.main}>
 					{children}
@@ -89,6 +85,42 @@ export function AppFrame({
 				</Drawer.Root>
 			) : null}
 		</div>
+	);
+}
+
+/** The desktop's sidebar and its splitter; a drag draws only these again. */
+function Sidebar({ rail, foot }: { readonly rail: ReactNode; readonly foot: ReactNode }) {
+	const { t } = useMessages(messages);
+	const sidebar = useRef<HTMLElement>(null);
+	const width = useRailWidth(sidebar);
+	return (
+		<>
+			<aside
+				aria-label={t("rail")}
+				className={styles.sidebar}
+				data-coding-sidebar=""
+				ref={sidebar}
+				// The width the person gave it, if any (its stylesheet clamps it to the app).
+				style={width.width === undefined ? undefined : ({ "--rail-width": `${width.width}px` } as CSSProperties)}
+			>
+				<RailHead menu={<ChromeMenu />} />
+				<div className={styles.railScroll}>{rail}</div>
+				{foot}
+			</aside>
+			{/* biome-ignore lint/a11y/useSemanticElements: a focusable separator is the ARIA pattern for a splitter; <hr> takes no focus. */}
+			<div
+				aria-label={t("resizeRail")}
+				aria-orientation="vertical"
+				aria-valuemin={0}
+				aria-valuenow={width.measured}
+				className={styles.splitter}
+				data-coding-splitter=""
+				onKeyDown={width.onKeyDown}
+				onPointerDown={width.onPointerDown}
+				role="separator"
+				tabIndex={0}
+			/>
+		</>
 	);
 }
 

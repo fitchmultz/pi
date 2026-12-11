@@ -4,6 +4,8 @@
 
 ### Added
 
+- Pending namespaces: `CodemodeExecuteOptions.pendingNamespaces` names namespaces whose tools may arrive while a script runs, such as an MCP server that is still connecting. A member under one that `tools` lacks (`tools.mcp__x__t`, `tools.mcp__x.t`, `tools.mcp.x.t`, `tools.MCP.X.T`; under nested ones the longest) calls `executePending(name, args, context)` with the namespace's name and the rest as written instead of throwing that it does not exist; `CodemodeRunOptions.pendingNamespaces` does the same for deterministic runs, whose calls go to `onCall`. `comparableName()`, `findToolNamed()` and `pendingNamespaceOf()` (main and `/portable` entries, and the new `/names` entry with `toCodemodeIdentifier()`) are how hosts match such names to tools, as the sandbox matches members. `DiscoveryNamespace.pending` lists a namespace without tools as connecting in `codemodeSection()` and `api()`, whose searches name the connecting namespaces they could not search; `namedNamespaces()` says which namespaces a lookup names, for a host to wait for
+- Members compare by their `__`-separated segments without case and punctuation also once a namespace's tools are there (`tools.MCP.Docs.Search`), and a member that matches a tool that way wins over a namespace below it
 - Added the `show(...calls)` script global: it prints the result of each tool call under a label of the call, prints a failed call's error in its place, and resolves to the `Promise.allSettled()` results. `show` is now a reserved global name.
 - Added a `background` source option and an optional `CodemodeSourceCapabilities` argument to `parseCodemodeSource()`. A caller that can report a result after the tool call returns passes `{ background: true }`; every other caller keeps rejecting the field with the existing error text.
 - Added `setDisplay()` for tool executors and `display` for successful deterministic outcomes. `show()` can print a call-specific preview while the script still receives the full result.
@@ -12,7 +14,6 @@
 ### Fixed
 
 - Fixed `CodemodeSandbox` worker startup failing with `ENOENT: process.cwd failed` on Node after the main thread's launch directory is deleted while `process.cwd()` remains cached; `workerLauncher()` now detects a missing kernel cwd via `realpathSync.native(".")`, resolves relative string `workerUrl` values on Node before changing directories, and re-attaches a recreated path or falls back to the filesystem root (`tmpdir()` / `homedir()` if unavailable).
-
 ## [1.9.1] - 2026-12-10
 
 ## [1.9.0] - 2026-12-09

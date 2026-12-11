@@ -1,12 +1,13 @@
-// The sessions plugin's page contract (target §20, "Sessions in lists"; `/v1/web` re-exports it): the tokens of a
-// session row's status mark (`SessionMark`; its component is the web facet's, `session-mark.tsx`, so a live apply
-// changes it on every open page), drawing `markOf`'s answer (`status.ts`), of the first-login ask (`FirstLogin`,
+// The sessions plugin's page contract (`@earendil-works/p4/v1/web/sessions`, target §20, "Sessions in lists"): the
+// tokens of a session row's status mark (`SessionMark`; its component is the web facet's, `session-mark.tsx`, so a live
+// apply changes it on every open page), drawing `markOf`'s answer (`status.ts`), of the first-login ask (`FirstLogin`,
 // `first-login.tsx`), of the folder picker (`LocationPicker`, `location-picker.tsx`; the start screen's pill,
 // `StartLocationPicker`, over it) and of where a session runs (`SessionLocation`, `session-location.tsx`). A list takes
 // the mark's component once (`useComponent(SessionMark)`) and draws it per row, so its rows share one read of the
 // components' registry.
 
-import type { ConversationKey, Location, MessageData, SessionId, WorkspaceId } from "@earendil-works/p4/v1";
+import type { MessageData, SessionId, WorkspaceId } from "@earendil-works/p4/v1";
+import type { ConversationKey, Location } from "@earendil-works/p4/v1/harness";
 import { plugin } from "@earendil-works/p4/v1/web";
 import type { RowStatus } from "./status.ts";
 
@@ -16,6 +17,7 @@ export { useConversationLocation } from "./conversation-location.ts";
 export { useNearestDefaults } from "./nearest-defaults.ts";
 /** A session's agent thing and its main conversation on the page (`session-agent.ts`). */
 export { useMainConversation, useSessionAgent } from "./session-agent.ts";
+export { markOf, type RowStatus, type SessionStatus } from "./status.ts";
 /** How long ago something happened, as session lists show it (`time-ago.ts`). */
 export { TimeAgo } from "./time-ago.ts";
 
@@ -59,8 +61,8 @@ export type LocationPickerProps = {
  * Where a session works, the one folder picker (`location-picker.tsx`): its words as the trigger; a press opens one
  * sheet (a popover on a desktop): the machines the person may use there (This device first, offline ones greyed), then
  * on the chosen machine its home, the person's recent folders (up to five) and Browse… (the files plugin's
- * `FolderPicker` drawn inline: a folder at a time, "Use ~/code"); a tap on a folder applies it and closes. Used by the start screen, a project's make step, the session
- * defaults and where backups go.
+ * `FolderPicker` drawn inline: a folder at a time, "Use ~/code"); a tap on a folder applies it and closes. Used by the
+ * start screen, a project's make step, the session defaults and where backups go.
  */
 export const LocationPicker = sessionsWeb.component<LocationPickerProps>("location-picker");
 

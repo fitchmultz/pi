@@ -9,23 +9,25 @@ import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
 	BACKGROUND_CONTEXT as context,
-	type InputAuthor,
 	type Reference,
 	type SessionId,
-	SessionWorkspace,
 	type Source,
 	sessionOf,
 } from "@earendil-works/p4/v1";
-import { BROWSER_SKIP, DESKTOP, ids, PHONE, SHOTS, type Viewport } from "@earendil-works/p4/v1/testing";
-import { TranscriptProbe } from "../../../test/plugins/transcript-probe/contract.ts";
+import type { InputAuthor } from "@earendil-works/p4/v1/harness";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import {
-	attributeValues,
-	gateFrames,
+	BROWSER_SKIP,
+	DESKTOP,
+	ids,
 	type PageWorld,
+	PHONE,
 	pageWorld,
-	recordAttribute,
-	releaseFrames,
-} from "../../things/test/page-world.ts";
+	SHOTS,
+	type Viewport,
+} from "@earendil-works/p4/v1/testing";
+import { attributeValues, gateFrames, recordAttribute, releaseFrames } from "../../../test/page-tools.ts";
+import { TranscriptProbe } from "../../../test/plugins/transcript-probe/contract.ts";
 import {
 	backToTheEnd,
 	beforeLoad,
@@ -42,7 +44,7 @@ import {
 	TO_END_SHOWN,
 	VISIBILITY,
 	wheel,
-} from "./page-tools.ts";
+} from "../../../test/transcript-page.ts";
 
 const PROBE = fileURLToPath(new URL("../../../test/plugins/transcript-probe/", import.meta.url));
 
@@ -462,7 +464,9 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 					await w.shows('[data-transcript-answer="final"] [data-transcript-quote]');
 					const foot = await read<{ label: string | null; box: number[]; hit: string | null | undefined }[]>(
 						w,
+						// The foot's buttons, not a code block's Copy in the answer above it.
 						`[...[...document.querySelectorAll('[data-transcript-answer="final"]')].at(-1).querySelectorAll("button")]
+							.filter((button) => button.closest("[data-code-snippet]") === null)
 							.map((button) => {
 								button.scrollIntoView({ block: "center" });
 								const r = button.getBoundingClientRect();
@@ -668,6 +672,23 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 					probe.stream({ text: "partial only, now whole", deltas: 1, startedAt: ids.epochMs(777) }, context),
 				);
 				await w.page.browser.wait("window.transcriptShown.includes(777)");
+			});
+
+			it("resolves a reference in another block on commit and on reopening history", async () => {
+				const session = await w.session("Reference");
+				const url = "https://example.com/guide";
+				const answer = { text: `See [guide][g].\n\n[g]: ${url}`, deltas: 1, startedAt: ids.epochMs(777) };
+				await w.writer(session, (probe) => probe.stream({ ...answer, commit: false }, context));
+				await w.show(session);
+				await w.shows('[data-transcript-answer="note"]');
+				await w.writer(session, (probe) => probe.stream(answer, context));
+				const final = '[data-transcript-answer="final"]';
+				const href = `document.querySelector('${final} a')?.getAttribute("href")`;
+				await w.shows(final);
+				assert.equal(await read(w, href), url, "resolved on commit");
+				await w.show(session);
+				await w.shows(final);
+				assert.equal(await read(w, href), url, "resolved on reopening history");
 			});
 
 			// Astra, round 1 (must 3, and its recheck): a pane made shorter at the end left the end below the viewport.

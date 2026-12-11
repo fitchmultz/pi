@@ -193,6 +193,7 @@ describe("serveCodemodeRemote", () => {
 					code: "const [result] = await show(tools.photo()); return result.value;",
 					tools: [{ name: "photo", jsName: "photo", description: "" }],
 					globals: [],
+					pendingNamespaces: [],
 					store: {},
 					memoryLimitBytes: undefined,
 				},

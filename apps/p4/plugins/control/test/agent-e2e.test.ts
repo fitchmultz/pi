@@ -15,8 +15,8 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BROWSER_SKIP, Browser, callAnswer, DESKTOP } from "@earendil-works/p4/v1/testing";
-import { askServer } from "../../../src/local-socket.ts";
 import { type CopiedApp, copyApp } from "../../../test/copied.ts";
+import { askServer } from "../../../test/local-socket.ts";
 import { type SupervisedPi, supervisedPi } from "../../../test/supervised.ts";
 import { eventually } from "../../../test/until.ts";
 
@@ -74,7 +74,7 @@ async function startedTurn(
 	const dataDir = join(tmpdir(), `p4-agent-${name}-${process.pid}`);
 	await mkdir(join(dataDir, "plugins"), { recursive: true, mode: 0o700 });
 	// The copy's own test model provider, and the test's plugin making one in Pi.
-	await cp(join(copy.app, "src/api/v1/faux-model-provider"), join(dataDir, "plugins", "faux-model-provider"), {
+	await cp(join(copy.app, "src/api/v1/testing/faux-model-provider"), join(dataDir, "plugins", "faux-model-provider"), {
 		recursive: true,
 	});
 	await cp(AGENT_RESTART, join(dataDir, "plugins", "agent-restart"), { recursive: true });

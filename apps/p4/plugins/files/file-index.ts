@@ -11,7 +11,8 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 import { awaitWithContext, BACKGROUND_CONTEXT, type Context } from "@earendil-works/p4/v1";
-import type { ExecutionEnv, FileError, MachineHost, Result } from "@earendil-works/p4/v1/server";
+import type { ExecutionEnv, FileError, Result } from "@earendil-works/p4/v1/server";
+import type { MachineHost } from "@earendil-works/p4/v1/server/environments";
 import type { FilesFound } from "./contract.ts";
 import { dotted } from "./dotted.ts";
 import { must } from "./places.ts";

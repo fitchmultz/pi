@@ -4,18 +4,18 @@
 // the providers plugin (`CredentialSignIns.hold`). The object lives while the page holds it (the card on screen), so
 // what `find` read goes with the card. The page then makes each login with its attempt, as after any sign-in.
 
+import { defineFacet, type P4Principal } from "@earendil-works/p4/v1";
 import {
 	BUILT_IN_MODEL_PROVIDERS,
 	BUILT_IN_PROVIDERS,
-	defineFacet,
 	flowOf,
-	type P4Principal,
 	type ProviderTypeId,
 	providerTypeOf,
-} from "@earendil-works/p4/v1";
-import { admitOwner, CredentialSignIns } from "@earendil-works/p4/v1/server";
-import { type Held, LoginImport } from "./contract.ts";
+} from "@earendil-works/p4/v1/providers";
+import { admitOwner } from "@earendil-works/p4/v1/server";
+import { CredentialSignIns } from "@earendil-works/p4/v1/server/providers";
 import { type Deduped, dedupe } from "./found.ts";
+import { type Held, LoginImport } from "./own.ts";
 import { readLogins } from "./sources.ts";
 
 /** The providers' pi-ai ids, and each one's kind (`BUILT_IN_MODEL_PROVIDERS` is in `BUILT_IN_PROVIDERS`' order). */
