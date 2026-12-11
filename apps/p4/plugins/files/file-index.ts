@@ -33,32 +33,54 @@ export class FileIndex {
 			walk = start(at.env, folder);
 			this.#current = walk;
 		}
-		if (await walk.unsupported) return undefined;
-		const fresh = await this.#fromNext(query, context);
-		if (fresh !== undefined) return answer(fresh, query);
-		// Another query may have put the next walk in its place meanwhile (and ended this one).
-		if (this.#current?.env === at.env && this.#current.folder === folder) walk = this.#current;
-		if (this.#next === undefined && stale(walk)) this.#next = start(at.env, folder);
-		return answer(await this.#walked(walk, query, context), query);
+		retain(walk);
+		try {
+			if (await walk.unsupported) return undefined;
+			const fresh = await this.#fromNext(at.env, folder, query, context);
+			if (fresh !== undefined) return answer(fresh, query);
+			// Another query may have promoted a refreshed walk for the same env and folder meanwhile.
+			if (
+				this.#current !== undefined &&
+				this.#current !== walk &&
+				this.#current.env === at.env &&
+				this.#current.folder === folder
+			) {
+				const promoted = this.#current;
+				retain(promoted);
+				release(walk);
+				walk = promoted;
+			}
+			if (this.#current === walk && this.#next === undefined && stale(walk)) {
+				this.#next = start(at.env, folder);
+			}
+			return answer(await this.#walked(walk, query, context), query);
+		} finally {
+			release(walk);
+		}
 	}
 
-	/** Ends every walk; the next search starts anew. */
+	/** Retires every kept walk (closing each once in-flight queries finish); the next search starts anew. */
 	close(): void {
-		for (const walk of [this.#current, this.#next]) if (walk !== undefined) end(walk);
+		for (const walk of [this.#current, this.#next]) if (walk !== undefined) retire(walk);
 		this.#current = undefined;
 		this.#next = undefined;
 	}
 
-	/** The next walk's answer once it is complete, which then replaces the current walk; else `undefined`. */
-	async #fromNext(query: string, context: Context): Promise<Found | undefined> {
+	/** The next walk's answer once it is complete for `(env, folder)`, which then replaces the current walk; else `undefined`. */
+	async #fromNext(env: ExecutionEnv, folder: string, query: string, context: Context): Promise<Found | undefined> {
 		const next = this.#next;
-		if (next === undefined) return undefined;
-		const found = await this.#asked(next, query, context);
-		if (!found.complete || this.#next !== next) return undefined;
-		if (this.#current !== undefined) end(this.#current);
-		this.#current = next;
-		this.#next = undefined;
-		return found;
+		if (next === undefined || next.env !== env || next.folder !== folder) return undefined;
+		retain(next);
+		try {
+			const found = await this.#asked(next, query, context);
+			if (!found.complete || this.#next !== next) return undefined;
+			if (this.#current !== undefined) retire(this.#current);
+			this.#current = next;
+			this.#next = undefined;
+			return found;
+		} finally {
+			release(next);
+		}
 	}
 
 	/**
@@ -91,11 +113,11 @@ export class FileIndex {
 		return found;
 	}
 
-	/** Drops `walk` wherever it is kept, and ends it. */
+	/** Drops `walk` wherever it is kept, and retires it once in-flight callers finish. */
 	#forget(walk: Walk): void {
 		if (this.#current === walk) this.#current = undefined;
 		if (this.#next === walk) this.#next = undefined;
-		end(walk);
+		retire(walk);
 	}
 }
 
@@ -107,7 +129,8 @@ type Found = Extract<Awaited<ReturnType<FileSearch["query"]>>, { ok: true }>["va
 
 /**
  * One walk of `folder` over `env`: its search as it opens (`unsupported`: the daemon has none, released before it),
- * when it started, and how long it took once a query found it complete.
+ * when it started, how long it took once a query found it complete, and active caller retention so a concurrent
+ * folder switch or close cannot end the daemon handle under an in-flight query.
  */
 type Walk = {
 	readonly env: ExecutionEnv;
@@ -116,6 +139,9 @@ type Walk = {
 	readonly search: Promise<Result<FileSearch, FileError>>;
 	readonly unsupported: Promise<boolean>;
 	walked?: number;
+	uses: number;
+	retired: boolean;
+	ended: boolean;
 };
 
 /** Names a walk leaves out with everything below them, as `listFiles` does for `search.ts`. */
@@ -134,11 +160,33 @@ function start(env: ExecutionEnv, folder: string): Walk {
 		started: Date.now(),
 		search,
 		unsupported: search.then((opened) => !opened.ok && opened.error.code === "not_supported"),
+		uses: 0,
+		retired: false,
+		ended: false,
 	};
 }
 
-/** Ends `walk`'s search in the daemon, once it opened; a search that failed to open has nothing to end. */
+/** Pins `walk` so its daemon handle stays open while an in-flight search uses it. */
+function retain(walk: Walk): void {
+	walk.uses += 1;
+}
+
+/** Releases one in-flight search pin on `walk`, closing the daemon handle if `walk` was retired. */
+function release(walk: Walk): void {
+	walk.uses -= 1;
+	if (walk.retired && walk.uses === 0) end(walk);
+}
+
+/** Marks `walk` retired and closes its daemon handle immediately when no in-flight search holds it. */
+function retire(walk: Walk): void {
+	walk.retired = true;
+	if (walk.uses === 0) end(walk);
+}
+
+/** Ends `walk`'s search in the daemon once, once it opened; a search that failed to open has nothing to end. */
 function end(walk: Walk): void {
+	if (walk.ended) return;
+	walk.ended = true;
 	void walk.search.then((opened) => (opened.ok ? opened.value.close(BACKGROUND_CONTEXT) : undefined));
 }
 

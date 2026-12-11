@@ -136,6 +136,53 @@ describe("a search through the daemon", () => {
 		);
 	});
 
+	it("keeps an in-flight folder walk alive when an overlapping search opens another folder", async () => {
+		await files(["a/one.ts", "b/two.ts"]);
+		const local = new LocalExecutionEnv({ cwd: dir, connection });
+		let releaseFirstOpen!: () => void;
+		const firstOpenHeld = new Promise<void>((resolve) => {
+			releaseFirstOpen = resolve;
+		});
+		let closed = 0;
+		const folderA = join(dir, "a");
+		const folderB = join(dir, "b");
+		const env = Object.assign(Object.create(local) as ExecutionEnv, {
+			openFileSearch: async (...args: Parameters<NonNullable<ExecutionEnv["openFileSearch"]>>) => {
+				if (args[0] === folderA) await firstOpenHeld;
+				const opened = await local.openFileSearch(...args);
+				if (!opened.ok) return opened;
+				const search = opened.value;
+				return {
+					ok: true as const,
+					value: {
+						query: search.query.bind(search),
+						close: async (c: typeof context) => {
+							closed += 1;
+							await search.close(c);
+						},
+					},
+				};
+			},
+		});
+		const at = host(env);
+		const first = index.search(at, folderA, "one", context);
+		const second = index.search(at, folderB, "two", context);
+		assert.deepEqual(
+			(await second)?.files.map(({ path }) => path),
+			["two.ts"],
+		);
+		assert.equal(closed, 0, "first walk stays open until its in-flight search settles");
+		releaseFirstOpen();
+		assert.deepEqual(
+			(await first)?.files.map(({ path }) => path),
+			["one.ts"],
+		);
+		await eventually(
+			() => closed,
+			(count) => count === 1,
+		);
+	});
+
 	it("ends its walk at close", async () => {
 		await files(["a.ts"]);
 		const seen = counted();
