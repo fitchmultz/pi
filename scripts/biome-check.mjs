@@ -1,7 +1,7 @@
 // Runs `biome check --error-on-warnings` for the biome.json in the current directory.
 // Native Biome has no Android (Termux) binary. There, fall back to Biome's
 // Node WASM bindings, which check one file at a time.
-// Usage: node scripts/biome-check.mjs [--write | --write-staged]
+// Usage: node scripts/biome-check.mjs [--write | --write-staged [patch-file]]
 import { execFileSync, spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -27,9 +27,19 @@ function stagedFiles() {
 	return files;
 }
 
-const staged = process.argv.includes("--write-staged") ? stagedFiles() : undefined;
+const [mode, patch] = process.argv.slice(2);
+const staged = mode === "--write-staged" ? stagedFiles() : undefined;
 if (staged?.length === 0) process.exit(0);
-const write = staged !== undefined || process.argv.includes("--write");
+const write = staged !== undefined || mode === "--write";
+
+// Capture the fixes before the hook runs the checks, not the working tree at the end.
+function saveFixes() {
+	if (!staged || !patch) return;
+	execFileSync("git", [
+		"--literal-pathspecs", "diff", "--binary", "--default-prefix", "--no-ext-diff", "--no-textconv",
+		`--output=${patch}`, "--", ...staged,
+	]);
+}
 
 // Same platform table as @biomejs/biome/bin/biome.
 const hasNativeBinary = ["win32", "darwin", "linux"].includes(process.platform) && ["x64", "arm64"].includes(process.arch);
@@ -43,6 +53,7 @@ if (hasNativeBinary) {
 	// The pinned launcher reports success on signals (biomejs/biome#12251). Even zero files produce a summary.
 	if (result.status === 0 && !result.stdout.length) throw new Error("Biome exited without reporting a result");
 	writeFileSync(1, result.stdout);
+	if (result.status === 0) saveFixes();
 	process.exit(result.status ?? 1);
 }
 
@@ -53,10 +64,10 @@ const { MemoryFileSystem, main, Workspace } = createRequire(import.meta.url)("@b
 // A negated pattern also excludes everything below a matching directory.
 const configuration = JSON.parse(readFileSync("biome.json", "utf8"));
 const patterns = configuration.files?.includes ?? ["**"];
-const projectFiles = staged ?? execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
+const projectFiles = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
 	encoding: "utf8",
 }).split("\0").filter(Boolean);
-const files = projectFiles.filter((path) => {
+const files = (staged ?? projectFiles).filter((path) => {
 	let included = false;
 	for (const pattern of patterns) {
 		if (pattern.startsWith("!")) {
@@ -171,3 +182,4 @@ try {
 }
 console.log(`Biome WASM: checked ${checked} files; ${failures} diagnostics.`);
 if (failures > 0) process.exitCode = 1;
+else saveFixes();

@@ -1,8 +1,11 @@
 #!/bin/sh
 set -eu
 
+before=$(git write-tree)
+fixes=$(mktemp)
+trap 'rm -f "$fixes"' EXIT
 node scripts/check-lockfile-commit.mjs
-node scripts/biome-check.mjs --write-staged
+node scripts/biome-check.mjs --write-staged "$fixes"
 npm run check
 
 # p2 has its own Biome and TypeScript configs outside the root check.
@@ -10,5 +13,9 @@ if [ -d apps/p2 ] && ! git diff --cached --quiet --no-renames -- apps/p2 package
   npm --prefix apps/p2 run check
 fi
 
-# --again would also stage unrelated intent-to-add files. Keep deletions out of the update.
-git diff --cached --no-renames --name-only --diff-filter=AMT -z | git update-index -z --stdin
+# Never pick up edits or newly staged paths made during checks.
+if ! git diff --cached --quiet "$before"; then
+  echo "Index changed during pre-commit checks. Review staged changes and retry." >&2
+  exit 1
+fi
+git apply --cached --allow-empty "$fixes"

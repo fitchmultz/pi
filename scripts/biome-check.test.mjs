@@ -170,12 +170,12 @@ for (const engine of ["native", "wasm"]) {
 			assert.equal(await read(renamed), formatted);
 			assert.equal(git("show", `:${renamed}`), raw, "failed checks must not restage fixes");
 			await write(renamed, raw);
-			await write("apps/p2/package.json", JSON.stringify({ scripts: { check: "echo P2_CHECK" } }));
-			const result = hook();
+			await write("apps/p2/package.json", JSON.stringify({ scripts: { check: 'echo P2_CHECK && echo later >> "$EDIT_FILE"' } }));
+			const result = hook({ ...options.env, EDIT_FILE: join(cwd, renamed) });
 			assert.equal(result.status, 0, result.stdout + result.stderr);
 			assert.match(result.stdout, /ROOT_CHECK/);
 			assert.match(result.stdout, /P2_CHECK/);
-			assert.equal(await read(renamed), formatted);
+			assert.equal(await read(renamed), `${formatted}later\n`);
 			assert.equal(git("show", `:${renamed}`), formatted);
 			assert.equal(await read(dirty), raw);
 			assert.equal(await read(removed), raw);
@@ -185,10 +185,29 @@ for (const engine of ["native", "wasm"]) {
 
 			// An empty formatter input must not fall back to checking "." with --write.
 			git("restore", "--staged", "--", renamed, `${src}/old.ts`, `${src}/link.ts`, textLink);
+			await write("apps/p2/package.json", JSON.stringify({ scripts: { check: "echo P2_CHECK" } }));
 			const deletion = hook();
 			assert.equal(deletion.status, 0, deletion.stdout + deletion.stderr);
 			assert.match(deletion.stdout, /P2_CHECK/);
 			assert.equal(await read(dirty), raw);
+
+			await write("package.json", JSON.stringify({ scripts: { check: `git add ${dirty} && echo later >> ${dirty}` } }));
+			const concurrent = hook();
+			assert.notEqual(concurrent.status, 0);
+			assert.match(concurrent.stderr, /index changed/i);
+			assert.equal(git("show", `:${dirty}`), raw);
+			assert.equal(await read(dirty), `${raw}later\n`);
+		});
+
+		await t.test("staged source keeps the React lint domain of its unstaged manifest", async (t) => {
+			const options = await project(t, engine);
+			const source = "packages/chord/src/react/hooks.ts";
+			await mkdir(dirname(join(options.cwd, source)), { recursive: true });
+			await writeFile(join(options.cwd, reactManifest.path), reactManifest.content);
+			await writeFile(join(options.cwd, source), suppressedHook(""));
+			execFileSync("git", ["add", source], options);
+			const result = spawnSync(process.execPath, [script, "--write-staged"], options);
+			assert.equal(result.status, 0, result.stdout + result.stderr);
 		});
 
 		for (const fixture of cases) {
