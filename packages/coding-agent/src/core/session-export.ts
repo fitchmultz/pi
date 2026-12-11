@@ -7,7 +7,6 @@ import { compressImageLosslessly } from "../utils/image-lossless.ts";
 import { type ImageResizeOptions, resizeImage } from "../utils/image-resize.ts";
 import { resolvePath } from "../utils/paths.ts";
 import {
-	assertNotSameFile,
 	base64EncodedByteLength,
 	compressExportBytes,
 	countExportStreamBytes,
@@ -23,6 +22,7 @@ import {
 	parseExportedSessionFile,
 	parseExportedSessionFileAsync,
 	parseExportTarget,
+	validateExportDestination,
 	writeExportStream,
 	writeJsonlEntriesSync,
 } from "./session-archive.ts";
@@ -36,7 +36,7 @@ import {
 import { formatSize } from "./tools/truncate.ts";
 
 export {
-	assertNotSameFile,
+	validateExportDestination,
 	base64EncodedByteLength,
 	compressExportBytes,
 	countExportStreamBytes,
@@ -488,12 +488,12 @@ export function exportSessionToJsonl(
 		outputPath ?? `session-${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`,
 		cwd ?? sessionManager.getCwd(),
 	);
-	assertNotSameFile(sessionManager.getSessionFile(), filePath, "JSONL");
+	const sourcePath = sessionManager.getSessionFile();
 	const dir = dirname(filePath);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 	const target = parseExportTarget(filePath);
 	const { header, entries, trailing } = buildBranchExportData(sessionManager, createTrailingEntries);
-	writeJsonlEntriesSync(filePath, [header, ...entries, ...trailing], target.compression);
+	writeJsonlEntriesSync(filePath, [header, ...entries, ...trailing], target.compression, sourcePath);
 	return filePath;
 }
 
@@ -510,7 +510,7 @@ export async function exportSessionToDataFile(
 	const target = parseExportTarget(filePath);
 	const formatLabel = target.format === "json" ? "JSON" : "JSONL";
 	const sourcePath = sessionManager.getSessionFile() ?? options?.sourcePath;
-	assertNotSameFile(sourcePath, filePath, formatLabel);
+	validateExportDestination(sourcePath, filePath, formatLabel);
 
 	const { header, entries, trailing } = buildBranchExportData(sessionManager, options?.createTrailingEntries);
 	const optimized = await optimizeEntriesImagesLossless(entries);

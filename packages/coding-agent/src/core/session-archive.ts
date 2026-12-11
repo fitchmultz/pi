@@ -5,13 +5,16 @@ import {
 	createReadStream,
 	createWriteStream,
 	existsSync,
+	lstatSync,
 	openSync,
 	readFileSync,
 	readSync,
+	renameSync,
+	type Stats,
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { chmod, link, lstat, realpath, rename, rm } from "node:fs/promises";
+import { chmod, link, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable, type Transform, Writable } from "node:stream";
@@ -212,7 +215,9 @@ export function writeJsonlEntriesSync(
 	outputPath: string,
 	items: readonly object[],
 	compression: ExportCompression,
+	sourcePath?: string,
 ): void {
+	validateExportDestination(sourcePath, outputPath, "JSONL");
 	if (compression === "none") {
 		const fd = openSync(outputPath, "w");
 		try {
@@ -228,17 +233,26 @@ export function writeJsonlEntriesSync(
 	writeFileSync(outputPath, compressExportBytes(encodeJsonlBytes(items), compression));
 }
 
-/** Throw if `outputPath` points to the same file on disk as `sourcePath`. */
-export function assertNotSameFile(sourcePath: string | undefined, outputPath: string, label: string): void {
-	if (!sourcePath || !existsSync(sourcePath)) return;
-	const input = statSync(sourcePath);
-	const output = statSync(outputPath, { throwIfNoEntry: false });
+/** Only regular files other than the source journal may be replaced. */
+export function validateExportDestination(
+	sourcePath: string | undefined,
+	outputPath: string,
+	label: string,
+): Stats | undefined {
+	const entry = lstatSync(outputPath, { throwIfNoEntry: false });
+	if (entry?.isSymbolicLink()) {
+		throw new Error(`Export destination is a symlink; name the intended file explicitly: ${outputPath}`);
+	}
+	if (entry && !entry.isFile()) throw new Error(`Export destination is not a regular file: ${outputPath}`);
+	if (!sourcePath) return entry;
+	const input = statSync(sourcePath, { throwIfNoEntry: false });
 	if (
 		resolvePath(sourcePath) === resolvePath(outputPath) ||
-		(output && input.dev === output.dev && input.ino === output.ino)
+		(entry && input?.dev === entry.dev && input.ino === entry.ino)
 	) {
 		throw new Error(`Cannot export ${label} over the session journal`);
 	}
+	return entry;
 }
 
 /**
@@ -268,19 +282,9 @@ export async function writeExportStream(
 	let destination = outputPath;
 	let existingMode: number | undefined;
 	if (!exclusive) {
-		const entry = await lstat(outputPath).catch((error: NodeJS.ErrnoException) => {
-			if (error.code === "ENOENT") return undefined;
-			throw error;
-		});
-		if (entry) {
-			destination = await realpath(outputPath);
-			const target = await lstat(destination);
-			if (!target.isFile()) throw new Error(`Export destination is not a regular file: ${outputPath}`);
-			existingMode = target.mode & 0o777;
-		} else {
-			destination = join(await realpath(dirname(outputPath)), basename(outputPath));
-		}
-		assertNotSameFile(options?.sourcePath, destination, options?.label ?? "session");
+		destination = join(await realpath(dirname(outputPath)), basename(outputPath));
+		const entry = validateExportDestination(options?.sourcePath, destination, options?.label ?? "session");
+		if (entry) existingMode = entry.mode & 0o777;
 	}
 
 	const tempPath = join(dirname(destination), `.pi-export-${process.pid}-${randomUUID()}.tmp`);
@@ -292,7 +296,8 @@ export async function writeExportStream(
 		if (exclusive) {
 			await link(tempPath, destination);
 		} else {
-			await rename(tempPath, destination);
+			validateExportDestination(options?.sourcePath, destination, options?.label ?? "session");
+			renameSync(tempPath, destination);
 		}
 	} finally {
 		await rm(tempPath, { force: true }).catch(() => {});
