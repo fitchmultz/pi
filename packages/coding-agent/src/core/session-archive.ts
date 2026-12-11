@@ -5,13 +5,19 @@ import {
 	createReadStream,
 	createWriteStream,
 	existsSync,
+	linkSync,
+	lstatSync,
 	openSync,
 	readFileSync,
 	readSync,
+	realpathSync,
+	renameSync,
+	type Stats,
+	statSync,
 	writeFileSync,
 } from "node:fs";
-import { chmod, lstat, rename, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { chmod, realpath, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable, type Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -211,7 +217,9 @@ export function writeJsonlEntriesSync(
 	outputPath: string,
 	items: readonly object[],
 	compression: ExportCompression,
+	sourcePath?: string,
 ): void {
+	validateExportDestination(sourcePath, outputPath, "JSONL");
 	if (compression === "none") {
 		const fd = openSync(outputPath, "w");
 		try {
@@ -227,16 +235,39 @@ export function writeJsonlEntriesSync(
 	writeFileSync(outputPath, compressExportBytes(encodeJsonlBytes(items), compression));
 }
 
+/** Only regular files other than the source journal may be replaced. */
+export function validateExportDestination(
+	sourcePath: string | undefined,
+	outputPath: string,
+	label: string,
+): Stats | undefined {
+	const entry = lstatSync(outputPath, { throwIfNoEntry: false });
+	if (entry?.isSymbolicLink()) {
+		throw new Error(`Export destination is a symlink; name the intended file explicitly: ${outputPath}`);
+	}
+	if (entry && !entry.isFile()) throw new Error(`Export destination is not a regular file: ${outputPath}`);
+	if (!sourcePath) return entry;
+	const input = statSync(sourcePath, { throwIfNoEntry: false });
+	if (
+		resolvePath(sourcePath) === resolvePath(outputPath) ||
+		(entry && input?.dev === entry.dev && input.ino === entry.ino)
+	) {
+		throw new Error(`Cannot export ${label} over the session journal`);
+	}
+	return entry;
+}
+
 /**
  * Stream chunks through optional gzip/zstd compression to `outputPath`.
- * Ordinary overwrites stream to a sibling temp file and rename only after the pipeline
- * finishes, leaving any existing target file intact if generation or compression fails.
+ * Stage output in a sibling file before publishing it. Exclusive creation uses a hard link
+ * so an existing destination is never overwritten and a failed stream is never visible there.
+ * Filesystems without hard links fail rather than publish a potentially partial import.
  */
 export async function writeExportStream(
 	outputPath: string,
 	chunks: Iterable<string | Buffer> | AsyncIterable<string | Buffer>,
 	compression: ExportCompression = "none",
-	options?: { flags?: string; mode?: number },
+	options?: { flags?: string; mode?: number; sourcePath?: string; label?: string },
 ): Promise<void> {
 	const writeTo = async (targetPath: string, sinkOptions?: { flags?: string; mode?: number }): Promise<void> => {
 		const source = Readable.from(chunks);
@@ -249,34 +280,38 @@ export async function writeExportStream(
 		}
 	};
 
-	// Exclusive-create callers (e.g. flags: "wx") rely on atomic O_EXCL directly on outputPath.
-	if (options?.flags?.includes("x")) {
-		await writeTo(outputPath, options);
-		return;
-	}
-
+	const exclusive = options?.flags?.includes("x") ?? false;
+	const parent = await realpath(dirname(outputPath));
+	const destination = join(parent, basename(outputPath));
 	let existingMode: number | undefined;
-	if (process.platform !== "win32") {
-		try {
-			const existingStat = await lstat(outputPath);
-			if (existingStat.isFile()) {
-				existingMode = existingStat.mode & 0o777;
-			}
-		} catch {
-			// Destination does not exist yet.
-		}
+	if (!exclusive) {
+		const entry = validateExportDestination(options?.sourcePath, destination, options?.label ?? "session");
+		if (entry) existingMode = entry.mode & 0o777;
 	}
 
-	const tempPath = join(dirname(outputPath), `.pi-export-${process.pid}-${randomUUID()}.tmp`);
+	const tempPath = join(dirname(destination), `.pi-export-${process.pid}-${randomUUID()}.tmp`);
 	try {
 		await writeTo(tempPath, { flags: "wx", mode: options?.mode ?? 0o600 });
 		if (process.platform !== "win32" && options?.mode === undefined && existingMode !== undefined) {
 			await chmod(tempPath, existingMode);
 		}
-		await rename(tempPath, outputPath);
-	} catch (error) {
+		let currentParent: string;
+		try {
+			currentParent = realpathSync.native(dirname(outputPath));
+		} catch (error) {
+			throw new Error(`Output directory changed or is unavailable; retry: ${outputPath}`, { cause: error });
+		}
+		if (currentParent !== parent) {
+			throw new Error(`Output directory changed or is unavailable; retry: ${outputPath}`);
+		}
+		if (exclusive) {
+			linkSync(tempPath, destination);
+		} else {
+			validateExportDestination(options?.sourcePath, destination, options?.label ?? "session");
+			renameSync(tempPath, destination);
+		}
+	} finally {
 		await rm(tempPath, { force: true }).catch(() => {});
-		throw error;
 	}
 }
 

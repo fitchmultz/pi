@@ -1,4 +1,16 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai/compat";
@@ -6,7 +18,12 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { defineTool } from "../src/core/extensions/types.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
-import { parseExportedSessionFile, serializeSessionBranch, writeExportStream } from "../src/core/session-export.ts";
+import {
+	exportSessionToDataFile,
+	parseExportedSessionFile,
+	serializeSessionBranch,
+	writeExportStream,
+} from "../src/core/session-export.ts";
 import { type CompactionEntry, type LabelEntry, SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { exportSessionForShare } from "../src/modes/interactive/session-share.ts";
@@ -66,6 +83,14 @@ describe("JSONL share export", () => {
 
 			const normalPath = join(tempDir, "normal.jsonl");
 			session.exportToJsonl(normalPath);
+			if (process.platform !== "win32") {
+				const alias = join(tempDir, "alias.jsonl");
+				symlinkSync("normal.jsonl", alias);
+				await expect(session.exportToFile(alias)).rejects.toThrow("name the intended file explicitly");
+				expect(() => session.exportToJsonl(alias)).toThrow("name the intended file explicitly");
+				expect(lstatSync(alias).isSymbolicLink()).toBe(true);
+				expect(SessionManager.open(normalPath).getSessionId()).toBe(sessionManager.getSessionId());
+			}
 			const normalRecords = readFileSync(normalPath, "utf8")
 				.trim()
 				.split("\n")
@@ -237,4 +262,163 @@ describe("JSONL share export", () => {
 			expect(statSync(target).mode & 0o777).toBe(0o600);
 		}
 	});
+
+	it("PEA-245 publishes exclusive imports only after completion without overwriting a concurrent file", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-export-exclusive-"));
+		tempDirs.push(dir);
+		const target = join(dir, "session.jsonl");
+		async function* fail() {
+			yield "partial";
+			throw new Error("stream failed");
+		}
+		await expect(writeExportStream(target, fail(), "none", { flags: "wx", mode: 0o600 })).rejects.toThrow(
+			"stream failed",
+		);
+		expect(existsSync(target)).toBe(false);
+		expect(readdirSync(dir)).toEqual([]);
+
+		async function* race() {
+			yield "new session";
+			writeFileSync(target, "concurrent session");
+		}
+		await expect(writeExportStream(target, race(), "none", { flags: "wx", mode: 0o600 })).rejects.toMatchObject({
+			code: "EEXIST",
+		});
+		expect(readFileSync(target, "utf8")).toBe("concurrent session");
+		expect(readdirSync(dir)).toEqual(["session.jsonl"]);
+
+		rmSync(target);
+		await writeExportStream(target, ["complete session"], "none", { flags: "wx", mode: 0o600 });
+		expect(readFileSync(target, "utf8")).toBe("complete session");
+		expect(readdirSync(dir)).toEqual(["session.jsonl"]);
+		if (process.platform !== "win32") expect(statSync(target).mode & 0o777).toBe(0o600);
+	});
+
+	it.skipIf(process.platform === "win32")("PEA-245 rejects symlinks, dangling links and special targets", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-export-link-"));
+		tempDirs.push(dir);
+		const target = join(dir, "target.jsonl");
+		const alias = join(dir, "alias.jsonl");
+		writeFileSync(target, "original", { mode: 0o400 });
+		chmodSync(target, 0o400);
+		symlinkSync("target.jsonl", alias);
+		await expect(writeExportStream(alias, ["updated"])).rejects.toThrow("name the intended file explicitly");
+		expect(readFileSync(target, "utf8")).toBe("original");
+		expect(lstatSync(alias).isSymbolicLink()).toBe(true);
+		expect(statSync(target).mode & 0o777).toBe(0o400);
+
+		const dangling = join(dir, "dangling.jsonl");
+		symlinkSync("missing.jsonl", dangling);
+		await expect(writeExportStream(dangling, ["data"])).rejects.toThrow("name the intended file explicitly");
+		expect(lstatSync(dangling).isSymbolicLink()).toBe(true);
+		expect(existsSync(join(dir, "missing.jsonl"))).toBe(false);
+		await expect(writeExportStream(dir, ["data"])).rejects.toThrow("not a regular file");
+		await expect(writeExportStream("/dev/null", ["data"])).rejects.toThrow("not a regular file");
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"PEA-245 guards a symlink retargeted during export preparation",
+		async () => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-export-retarget-"));
+			tempDirs.push(dir);
+			const session = SessionManager.create(dir, join(dir, "sessions"));
+			session.appendMessage(userMsg("do not overwrite this journal"));
+			const journal = session.getSessionFile()!;
+			const before = readFileSync(journal);
+			const safe = join(dir, "safe.json");
+			const alias = join(dir, "alias.json");
+			writeFileSync(safe, "safe");
+			await expect(
+				exportSessionToDataFile(session, journal, { sourcePath: join(dir, "old-import.json") }),
+			).rejects.toThrow("Cannot export JSONL over the session journal");
+			writeFileSync(alias, "previous export");
+			await expect(
+				exportSessionToDataFile(session, alias, {
+					sourcePath: join(dir, "old-import.json"),
+					createTrailingEntries: () => {
+						rmSync(alias);
+						symlinkSync(journal, alias);
+						return [];
+					},
+				}),
+			).rejects.toThrow("name the intended file explicitly");
+			expect(readFileSync(journal)).toEqual(before);
+			expect(readFileSync(safe, "utf8")).toBe("safe");
+			expect(lstatSync(alias).isSymbolicLink()).toBe(true);
+
+			rmSync(alias);
+			writeFileSync(alias, "previous export");
+			async function* retargetWhileWriting() {
+				rmSync(alias);
+				symlinkSync(journal, alias);
+				yield "complete export";
+			}
+			await expect(
+				writeExportStream(alias, retargetWhileWriting(), "none", { sourcePath: journal, label: "JSON" }),
+			).rejects.toThrow("name the intended file explicitly");
+			expect(readFileSync(journal)).toEqual(before);
+			expect(readFileSync(safe, "utf8")).toBe("safe");
+			expect(lstatSync(alias).isSymbolicLink()).toBe(true);
+		},
+	);
+
+	it("publishes through a differently cased spelling of the same directory", async ({ skip }) => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-export-case-"));
+		tempDirs.push(dir);
+		const parent = join(dir, "Exports");
+		const alias = join(dir, "exports");
+		mkdirSync(parent);
+		if (!existsSync(alias)) skip("Case-sensitive filesystem");
+		await writeExportStream(join(alias, "session.html"), ["export"]);
+		expect(readFileSync(join(parent, "session.html"), "utf8")).toBe("export");
+	});
+
+	it.skipIf(process.platform === "win32").each(["export", "import"] as const)(
+		"PEA-245 refuses %s when a parent symlink changes during streaming",
+		async (operation) => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-export-parent-"));
+			tempDirs.push(dir);
+			const first = join(dir, "first");
+			const second = join(dir, "second");
+			const alias = join(dir, "folder");
+			mkdirSync(first);
+			mkdirSync(second);
+			symlinkSync(first, alias);
+			if (operation === "export") writeFileSync(join(first, "output.json"), "original");
+			writeFileSync(join(second, "output.json"), "untouched");
+			async function* retarget() {
+				rmSync(alias);
+				symlinkSync(second, alias);
+				yield "export";
+			}
+			const options = operation === "import" ? { flags: "wx", mode: 0o600 } : undefined;
+			await expect(writeExportStream(join(alias, "output.json"), retarget(), "none", options)).rejects.toThrow(
+				"Output directory changed or is unavailable; retry",
+			);
+			if (operation === "export") expect(readFileSync(join(first, "output.json"), "utf8")).toBe("original");
+			else expect(existsSync(join(first, "output.json"))).toBe(false);
+			expect(readFileSync(join(second, "output.json"), "utf8")).toBe("untouched");
+			expect(readdirSync(first)).toEqual(operation === "export" ? ["output.json"] : []);
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"PEA-245 refuses publication when the output parent disappears",
+		async () => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-export-parent-missing-"));
+			tempDirs.push(dir);
+			const parent = join(dir, "parent");
+			const alias = join(dir, "folder");
+			mkdirSync(parent);
+			symlinkSync(parent, alias);
+			async function* removeAlias() {
+				rmSync(alias);
+				yield "export";
+			}
+			await expect(writeExportStream(join(alias, "output.json"), removeAlias())).rejects.toThrow(
+				"Output directory changed or is unavailable; retry",
+			);
+			expect(readdirSync(parent)).toEqual([]);
+		},
+	);
 });
