@@ -169,7 +169,7 @@ import { reportBug } from "./bug-report.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import { ChatContainer } from "./components/activity.ts";
 import { ArminComponent } from "./components/armin.ts";
-import { AssistantMessageComponent } from "./components/assistant-message.ts";
+import { AssistantMessageComponent, assistantPresentation } from "./components/assistant-message.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
 import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
 import { CompactionSummaryMessageComponent } from "./components/compaction-summary-message.ts";
@@ -4493,6 +4493,13 @@ export class InteractiveMode {
 		return textBlocks.map((c) => (c as { text: string }).text).join("");
 	}
 
+	/** A skill renders its own card; only the accompanying user text gets a prompt marker. */
+	private userMessageParts(message: Message) {
+		const text = this.getUserMessageText(message);
+		const skill = parseSkillBlock(text);
+		return { skill, prompt: skill ? (skill.userMessage ?? "") : text };
+	}
+
 	/** Extract attached ImageContent blocks from a user message */
 	private getUserMessageImages(message: Message): ImageContent[] {
 		if (message.role !== "user" || typeof message.content === "string") return [];
@@ -4653,17 +4660,15 @@ export class InteractiveMode {
 			case "system":
 				break;
 			case "user": {
-				const textContent = this.getUserMessageText(message);
+				const { skill, prompt } = this.userMessageParts(message);
 				const imageBlocks = this.getUserMessageImages(message);
-				if (textContent || imageBlocks.length > 0) {
+				if (skill || prompt || imageBlocks.length > 0) {
 					if (this.chatContainer.children.length > 0) {
 						this.chatContainer.addChild(new Spacer(1));
 					}
-					const skillBlock = textContent ? parseSkillBlock(textContent) : null;
-					if (skillBlock) {
-						// Render skill block (collapsible)
+					if (skill) {
 						const component = new SkillInvocationMessageComponent(
-							skillBlock,
+							skill,
 							this.getMarkdownThemeWithSettings(),
 							this.outputPad,
 							this.getMarkdownTransformers(),
@@ -4672,23 +4677,11 @@ export class InteractiveMode {
 						);
 						component.setExpanded(this.toolOutputExpanded);
 						this.chatContainer.addChild(component);
-						// Render user message separately if present
-						if (skillBlock.userMessage || imageBlocks.length > 0) {
-							this.chatContainer.addChild(new Spacer(1));
-							const userComponent = new UserMessageComponent(
-								skillBlock.userMessage ?? "",
-								this.getMarkdownThemeWithSettings(),
-								this.outputPad,
-								this.getMarkdownTransformers(),
-								options?.messageId,
-								options?.timestamp,
-								this.getMessageImageOptions(imageBlocks),
-							);
-							this.chatContainer.addChild(userComponent);
-						}
-					} else {
+					}
+					if (prompt || imageBlocks.length > 0) {
+						if (skill) this.chatContainer.addChild(new Spacer(1));
 						const userComponent = new UserMessageComponent(
-							textContent,
+							prompt,
 							this.getMarkdownThemeWithSettings(),
 							this.outputPad,
 							this.getMarkdownTransformers(),
@@ -4906,13 +4899,18 @@ export class InteractiveMode {
 	}
 
 	private prependPreviousPrompt(): boolean {
-		// Lay out the turn once, even if thousands of calls collapse into one Activity row.
-		// The renderer still chooses the nearest prompt marker, including intervening assistant replies.
+		// Mount only through the nearest candidate. The renderer confirms its marker after Markdown transforms.
 		const prompt = this.deferredSessionEntries.findLastIndex((entry) => {
-			if (entry.type !== "message" || entry.message.role !== "user" || !entry.message.content) return false;
-			const text = this.getUserMessageText(entry.message);
-			const skill = parseSkillBlock(text);
-			return skill ? !!skill.userMessage : !!text.trim();
+			if (entry.type !== "message" || this.omittedErrorEntryIds.has(entry.id)) return false;
+			const message = entry.message;
+			if (message.role === "user") return !!message.content && !!this.userMessageParts(message).prompt.trim();
+			if (message.role !== "assistant") return false;
+			return assistantPresentation(message, {
+				kind: "deferred",
+				hideThinking: this.hideThinkingBlock,
+				label: this.hiddenThinkingLabel,
+				compact: !!this.compactView,
+			}).prompt;
 		});
 		return this.prependDeferredTranscriptFrom(Math.max(0, prompt));
 	}

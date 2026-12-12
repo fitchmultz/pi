@@ -5,6 +5,7 @@ import { isRenderingForSelectionReader } from "../../../../tui/src/selection-sou
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
+import type { Settings } from "../../../src/core/settings-manager.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { stripAnsi } from "../../../src/utils/ansi.ts";
 import { createHarness, type HarnessOptions } from "../harness.ts";
@@ -57,7 +58,7 @@ async function openInteractiveSession(
 	sessionFile: string,
 	tuiMode: "fullscreen" | "regular",
 	extensionFactories: HarnessOptions["extensionFactories"] = [],
-	{ height = 20, compactView = false } = {},
+	{ height = 20, ...view }: { height?: number } & Pick<Settings, "compactView" | "hideThinkingBlock"> = {},
 ) {
 	const dimensions = { width: 90, height };
 	const harness = await harnessWith({
@@ -73,7 +74,7 @@ async function openInteractiveSession(
 		],
 		settings: {
 			tuiMode,
-			compactView,
+			...view,
 			fullscreenCopyOnSelect: false,
 			compaction: { enabled: false, keepRecentTokens: 1 },
 		},
@@ -419,6 +420,43 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(chatText()).toContain("Long single-turn tool loop");
 		expect(chatText()).not.toContain("Earlier prompt");
 		expect(chatText()).toContain("Activity · 120 calls");
+	});
+
+	test.each([false, true, "hybrid"] as const)("jumps to a reply without its tool loop (%s)", async (compactView) => {
+		const seed = await harnessWith();
+		const sm = SessionManager.open(buildToolLoop(seed.tempDir));
+		sm.appendMessage(fauxAssistantMessage("Final reply"));
+		if (compactView) {
+			sm.appendCompaction("Summary without a prompt", null, 100);
+			sm.appendMessage(fauxAssistantMessage([{ type: "thinking", thinking: "hidden" }]));
+			sm.appendMessage(fauxAssistantMessage([]));
+			sm.appendMessage(fauxAssistantMessage("   "));
+			sm.appendMessage({ role: "user", content: [], timestamp: 3 });
+		}
+		sm.appendMessage({ role: "user", content: "Latest prompt\n\n".repeat(30), timestamp: 4 });
+		for (let i = 0; i < 19; i++) sm.appendCustomEntry("audit", { i });
+		const view = { compactView, hideThinkingBlock: true };
+		const { terminal, chatText, internals, viewportText } = await openInteractiveSession(
+			sm.getSessionFile()!,
+			"fullscreen",
+			[],
+			view,
+		);
+		expect(chatText()).not.toContain("Final reply");
+		internals.transcriptScrollView.scrollTo(0);
+		await terminal.waitForRender();
+		const measure = vi.spyOn(internals.transcriptScrollView, "renderDocumentLines");
+		terminal.sendInput(PREVIOUS_PROMPT);
+		await terminal.waitForRender();
+		expect(viewportText()).toContain("Final reply");
+		expect(measure).toHaveBeenCalledTimes(2);
+		expect(chatText()).not.toContain("Long single-turn tool loop");
+		expect(chatText()).not.toContain("round-120");
+		expect(chatText()).not.toContain("Activity · 120 calls");
+		terminal.sendInput(PREVIOUS_PROMPT);
+		await terminal.waitForRender();
+		expect(viewportText()).toContain("Long single-turn tool loop");
+		expect(measure).toHaveBeenCalledTimes(4);
 	});
 
 	test("never splits an assistant tool call from its toolResult when custom entries sit between them", async () => {

@@ -18,6 +18,43 @@ const OSC133_ZONE_START = "\x1b]133;A\x07";
 const OSC133_ZONE_END = "\x1b]133;B\x07";
 const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
 
+function omitThinking(hidden: boolean, label: string, compact: boolean): boolean {
+	return hidden && (compact || !label.trim());
+}
+
+/** The same prompt boundary for deferred history and the rendered message, including failure notices. */
+export function assistantPresentation(
+	message: AssistantMessage,
+	content:
+		| { kind: "mounted"; visible: boolean }
+		| { kind: "deferred"; hideThinking: boolean; label: string; compact: boolean },
+) {
+	const blocks = message.content ?? [];
+	const hasToolCalls = blocks.some((block) => block.type === "toolCall");
+	let notice: string | undefined;
+	// A length stop can truncate a tool call. Other tool errors appear on the tool rows.
+	if (message.stopReason === "length") {
+		notice = "Response was truncated before completion.";
+	} else if (!hasToolCalls && message.stopReason === "aborted") {
+		notice =
+			message.errorMessage && message.errorMessage !== "Request was aborted"
+				? message.errorMessage
+				: "Operation aborted";
+	} else if (!hasToolCalls && message.stopReason === "error") {
+		notice = `Error: ${message.errorMessage || "Unknown error"}`;
+	}
+	if (hasToolCalls || notice) return { notice, prompt: !hasToolCalls };
+	if (content.kind === "mounted") return { notice, prompt: content.visible };
+	const prompt = blocks.some(
+		(block) =>
+			(block.type === "text" && block.text.trim()) ||
+			(block.type === "thinking" &&
+				block.thinking.trim() &&
+				!omitThinking(content.hideThinking, content.label, content.compact)),
+	);
+	return { notice, prompt };
+}
+
 /**
  * A Markdown block of the last update. The next update reuses it at the same position for the same kind of content, so
  * a streamed answer keeps the blocks it already rendered, also once the stream ends.
@@ -45,7 +82,7 @@ export class AssistantMessageComponent extends Container {
 	private createMarkdownDecorators: MarkdownOptions["decorators"];
 	private lastMessage?: AssistantMessage;
 	private contentPending = false;
-	private hasToolCalls = false;
+	private prompt = false;
 	private isStreaming = false;
 	private messageId?: string;
 	private timestamp?: string;
@@ -143,7 +180,7 @@ export class AssistantMessageComponent extends Container {
 	override render(width: number): readonly string[] {
 		this.applyPendingContent();
 		const lines = super.render(width);
-		if (this.hasToolCalls || lines.length === 0) {
+		if (!this.prompt || lines.length === 0) {
 			return lines;
 		}
 		const contentLineCount = this.imagesContainer.hasImages()
@@ -258,7 +295,7 @@ export class AssistantMessageComponent extends Container {
 				// A hidden run with an empty label renders nothing, including no spacing. So does a run the
 				// setting hides in compact view. A run collapsed by a click keeps its label there: the label
 				// is the only place a click can expand it again.
-				if (hidden && (!hasLabel || (this.compactView && override === undefined))) {
+				if (omitThinking(hidden, this.hiddenThinkingLabel, this.compactView && override === undefined)) {
 					continue;
 				}
 				const thinking = thinkingBlocks.join("\n\n");
@@ -304,29 +341,14 @@ export class AssistantMessageComponent extends Container {
 			}
 		}
 
-		// Check if incomplete/failed - show after partial content.
-		// For aborted/error tool calls, tool execution components show the error.
-		// Length stops can happen before a tool call is complete, so surface them here too.
-		const hasToolCalls = message.content.some((c) => c.type === "toolCall");
-		this.hasToolCalls = hasToolCalls;
-		if (message.stopReason === "length") {
+		const presentation = assistantPresentation(message, {
+			kind: "mounted",
+			visible: this.contentContainer.children.length > 0,
+		});
+		this.prompt = presentation.prompt;
+		if (presentation.notice) {
 			this.contentContainer.addChild(new Spacer(1));
-			this.contentContainer.addChild(
-				new Text(theme.fg("error", "Response was truncated before completion."), this.outputPad, 0),
-			);
-		} else if (!hasToolCalls) {
-			if (message.stopReason === "aborted") {
-				const abortMessage =
-					message.errorMessage && message.errorMessage !== "Request was aborted"
-						? message.errorMessage
-						: "Operation aborted";
-				this.contentContainer.addChild(new Spacer(1));
-				this.contentContainer.addChild(new Text(theme.fg("error", abortMessage), this.outputPad, 0));
-			} else if (message.stopReason === "error") {
-				const errorMsg = message.errorMessage || "Unknown error";
-				this.contentContainer.addChild(new Spacer(1));
-				this.contentContainer.addChild(new Text(theme.fg("error", `Error: ${errorMsg}`), this.outputPad, 0));
-			}
+			this.contentContainer.addChild(new Text(theme.fg("error", presentation.notice), this.outputPad, 0));
 		}
 
 		// Resolve and render local image references once streaming finishes.
