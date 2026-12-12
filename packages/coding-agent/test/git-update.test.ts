@@ -296,6 +296,27 @@ require("./extensions/${name}.js");`,
 			expect(existsSync(first)).toBe(true);
 		});
 
+		it("finishes a deferred uninstall after the last reader exits", async () => {
+			await installFresh();
+			const dir = realpathSync(installedDir);
+			const pin = join(`${dir}.state`, String(process.pid));
+			mkdirSync(pin);
+			const warnings: string[] = [];
+			packageManager.setProgressCallback((event) => {
+				if (event.type === "progress" && event.action === "remove" && event.message) warnings.push(event.message);
+			});
+			expect(await packageManager.removeAndPersist(gitSource)).toBe(true);
+			expect(existsSync(installedDir)).toBe(false);
+			expect(existsSync(dir)).toBe(true);
+			expect(warnings).toEqual([expect.stringContaining("retry")]);
+			rmSync(pin, { recursive: true });
+			expect(await packageManager.removeAndPersist(gitSource)).toBe(true);
+			expect(existsSync(dir)).toBe(false);
+			expect(existsSync(`${dir}.state`)).toBe(false);
+			expect(await packageManager.removeAndPersist(gitSource)).toBe(false);
+			expect(warnings).toHaveLength(1);
+		});
+
 		it("bounds retired generations without deleting new ignored local files", async () => {
 			await installFresh();
 			const first = realpathSync(installedDir);
@@ -422,11 +443,14 @@ for (const file of ["dist/agent/shell.js", "node_modules/dep/index.js"]) {
 			expect(readdirSync(dirname(installedDir))).toEqual(["extension"]);
 		});
 
-		it("refuses to overwrite an ignored file that becomes tracked", async () => {
+		it("accepts a newly tracked build output and saves the ignored original outside the install", async () => {
 			setupLiveInstall();
-			createCommit(remoteDir, ".env", "remote", "Track a previously ignored file");
-			await expect(packageManager.update()).rejects.toThrow();
-			expect(getFileContent(installedDir, ".env")).toBe("private");
+			mkdirSync(join(remoteDir, "dist/agent"), { recursive: true });
+			createCommit(remoteDir, "dist/agent/shell.js", "tracked", "Ship built shell");
+			await packageManager.update();
+			expect(getFileContent(installedDir, "dist/agent/shell.js")).toBe("tracked");
+			expect(getFileContent(savedFiles(), "dist/agent/shell.js")).toBe("old");
+			expect(getFileContent(savedFiles(), ".env")).toBe("private");
 		});
 
 		it("excludes competing targeted updates during bulk preparation and releases the lock afterward", async () => {

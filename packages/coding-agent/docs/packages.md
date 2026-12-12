@@ -45,7 +45,7 @@ On macOS, Linux, and Android, Pi builds each Git package in its own directory an
 
 Converting an existing physical checkout requires GNU `mv --exchange`. Pi saves untracked files from that checkout separately, except for installed dependencies, and reports their location. Without exchange support, physical checkouts retain the in-place updater. Once converted, switching versions needs only a symlink rename. Windows updates in place.
 
-Pi allows one writer per Git install. Each new build starts without untracked or ignored files, so retired generated extensions disappear. Keep your own work in a local package instead. Pi keeps the previous build, retains builds used by running Pi processes, and skips locally edited directories when pruning older versions. `pi remove` removes the selection and unused, unchanged builds.
+Pi allows one writer per Git install. Each new build starts without untracked or ignored files, so retired generated extensions disappear. Keep your own work in a local package instead. Pi keeps the previous build, retains builds used by running Pi processes, and skips locally edited directories when pruning older versions. `pi remove` removes the selection and unused, unchanged builds. If it reports deferred cleanup, run the same command again after the sessions using the package exit.
 
 Relative local paths resolve from the settings file that contains them. A file path loads one extension. A directory follows normal package discovery rules.
 

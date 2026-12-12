@@ -46,6 +46,7 @@ import { spawnProcess, spawnProcessSync, waitForChildProcess } from "../utils/ch
 import { type GitSource, parseGitUrl } from "../utils/git.ts";
 import {
 	isGitGenerationEntry,
+	ownedGitCheckouts,
 	pruneGitCheckouts,
 	selectedGitCheckout,
 	stageGitCheckout,
@@ -1376,7 +1377,7 @@ export class DefaultPackageManager implements PackageManager {
 	private hasManagedInstalledPackage(parsed: ParsedSource, scope: "user" | "project"): boolean {
 		if (parsed.type === "git") {
 			const targetDir = this.getGitInstallPath(parsed, scope);
-			return existsSync(join(targetDir, ".git"));
+			return existsSync(join(targetDir, ".git")) || !ownedGitCheckouts(targetDir).next().done;
 		}
 		if (parsed.type === "npm") {
 			const installRoot = this.getNpmInstallRoot(scope, false);
@@ -2479,13 +2480,14 @@ export class DefaultPackageManager implements PackageManager {
 					) {
 						throw new Error(`Staged Git checkout points outside ${stage}`);
 					}
+					// Clean only the candidate, before checkout: a new release can track a
+					// path that the previous release generated and ignored.
+					await this.runCommand("git", ["clean", "-ffdx"], cwd);
 					if (changed) {
 						const branch = await this.runCommandCapture("git", ["branch", "--show-current"], cwd);
 						const mode = branch ? ["-B", branch] : ["--detach"];
 						await this.runCommand("git", ["checkout", "--no-overwrite-ignore", ...mode, targetHead], cwd);
 					}
-					// Package builds may generate discoverable extensions in any directory.
-					await this.runCommand("git", ["clean", "-ffdx"], cwd);
 					if (existsSync(join(stage, "package.json"))) await this.installGitDependencies(stage);
 				},
 				this.reportSavedCheckout,
@@ -2535,7 +2537,15 @@ export class DefaultPackageManager implements PackageManager {
 		try {
 			rmSync(targetDir, { recursive: true, force: true });
 			rmSync(markerPath, { force: true });
-			await pruneGitCheckouts(targetDir, undefined, this.reportSavedCheckout);
+			const { deferred } = await pruneGitCheckouts(targetDir, undefined, this.reportSavedCheckout);
+			if (deferred) {
+				this.emitProgress({
+					type: "progress",
+					action: "remove",
+					source: targetDir,
+					message: `Cleanup deferred for ${targetDir}: retry the same remove command after sessions using it exit.`,
+				});
+			}
 		} finally {
 			await release();
 		}

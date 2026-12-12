@@ -113,19 +113,31 @@ function checkoutStamp(dir: string): string {
 	return hash.digest("hex");
 }
 
+/** A removed selector can leave builds in use by other Pi processes. */
+export function* ownedGitCheckouts(live: string): Generator<string> {
+	if (!existsSync(dirname(live))) return;
+	for (const name of readdirSync(dirname(live))) {
+		if (!generationName.test(name)) continue;
+		const dir = join(dirname(live), name);
+		if (ownedBy(dir, live)) yield dir;
+	}
+}
+
 /** Under the per-install lock, retain the selected and previous generations plus active or edited ones. */
 export async function pruneGitCheckouts(
 	live: string,
 	previous: string | undefined,
 	retained: (path: string) => void,
-): Promise<void> {
+): Promise<{ deferred: boolean }> {
 	const selected = selectedGitCheckout(live);
-	for (const name of readdirSync(dirname(live))) {
-		if (!generationName.test(name)) continue;
-		const dir = join(dirname(live), name);
-		if (dir === selected || dir === previous || !ownedBy(dir, live)) continue;
+	let deferred = false;
+	for (const dir of ownedGitCheckouts(live)) {
+		if (dir === selected || dir === previous) continue;
 		const state = `${dir}.state`;
-		if (inUse(state)) continue;
+		if (inUse(state)) {
+			deferred = true;
+			continue;
+		}
 		if (readFileSync(join(state, "stamp"), "utf8") !== checkoutStamp(dir)) {
 			retained(dir);
 			continue;
@@ -133,6 +145,7 @@ export async function pruneGitCheckouts(
 		await rm(dir, { recursive: true });
 		await rm(state, { recursive: true });
 	}
+	return { deferred };
 }
 
 // A pre-selector checkout has no build inventory. Save its untracked files separately
