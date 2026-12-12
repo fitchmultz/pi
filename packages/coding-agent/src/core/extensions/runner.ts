@@ -505,7 +505,7 @@ export class ExtensionRunner {
 	private staleMessage: string | undefined;
 	private uiPromptDepth = 0;
 	private readonly uiLifetime = new AbortController();
-	private activeUIPrompt: { kind: UIPromptKind; title?: string } | undefined;
+	private dispatchedUIPrompt: { kind: UIPromptKind; title?: string } | undefined;
 
 	constructor(
 		extensions: Extension[],
@@ -749,27 +749,22 @@ export class ExtensionRunner {
 
 	private withUIPrompt<T>(kind: UIPromptKind, title: string | undefined, run: () => Promise<T>): Promise<T> {
 		this.runtime.beforeMutation?.();
-		const outerPrompt = this.uiPromptDepth++ === 0;
-		if (outerPrompt) {
-			this.activeUIPrompt = { kind, title };
-			this.emitUIPromptEvent({ type: "ui_prompt_start", reason: "ui_prompt", kind, ...(title ? { title } : {}) });
+		if (this.uiPromptDepth++ === 0) {
+			queueMicrotask(() => {
+				if (this.uiSignal.aborted) return;
+				const prompt = { kind, ...(title ? { title } : {}) };
+				void this.emit({ type: "ui_prompt_start", reason: "ui_prompt", ...prompt });
+				// A start handler can itself trigger reload. Notify every observer before closing.
+				this.dispatchedUIPrompt = prompt;
+				if (this.uiSignal.aborted) this.endUIPrompt();
+			});
 		}
 
 		let pending: Promise<T> | undefined;
 		const finish = () => {
 			// Fire-and-forget overlays have no caller awaiting the teardown rejection.
 			if (kind === "custom" && this.uiSignal.aborted) void pending?.catch(() => {});
-			if (--this.uiPromptDepth > 0) return;
-			this.uiPromptDepth = 0;
-
-			const prompt = this.activeUIPrompt ?? { kind, title };
-			this.activeUIPrompt = undefined;
-			this.emitUIPromptEvent({
-				type: "ui_prompt_end",
-				reason: "ui_prompt",
-				kind: prompt.kind,
-				...(prompt.title ? { title: prompt.title } : {}),
-			});
+			if (--this.uiPromptDepth === 0) queueMicrotask(() => this.endUIPrompt());
 		};
 
 		try {
@@ -783,10 +778,11 @@ export class ExtensionRunner {
 		}
 	}
 
-	private emitUIPromptEvent(event: Extract<RunnerEmitEvent, { type: "ui_prompt_start" | "ui_prompt_end" }>): void {
-		queueMicrotask(() => {
-			if (!this.uiSignal.aborted) void this.emit(event);
-		});
+	private endUIPrompt(): void {
+		const prompt = this.dispatchedUIPrompt;
+		if (!prompt) return;
+		this.dispatchedUIPrompt = undefined;
+		void this.emit({ type: "ui_prompt_end", reason: "ui_prompt", ...prompt });
 	}
 
 	getUIContext(): ExtensionUIContext {
@@ -906,8 +902,8 @@ export class ExtensionRunner {
 		message = "This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().",
 	): void {
 		if (!this.staleMessage) {
-			this.staleMessage = message;
 			this.cancelPendingUI();
+			this.staleMessage = message;
 			this.runtime.invalidate(message);
 		}
 	}
@@ -1172,7 +1168,7 @@ export class ExtensionRunner {
 	}
 
 	get hasPendingUI(): boolean {
-		return this.uiPromptDepth > 0;
+		return this.uiPromptDepth > 0 && !this.uiSignal.aborted;
 	}
 
 	/** Dialogs belong to this runner, even when a reload keeps the same session. */
@@ -1183,6 +1179,7 @@ export class ExtensionRunner {
 	/** Release prompt waiters before teardown waits for work that might itself be awaiting input. */
 	cancelPendingUI(): void {
 		this.uiLifetime.abort();
+		this.endUIPrompt();
 	}
 
 	/** Save errors propagate. Every handler receives its own revocable persistence writer. */
@@ -1541,6 +1538,16 @@ export class ExtensionRunner {
 		);
 	}
 
+	private reportHandlerError(ext: Extension, event: RunnerEmitEvent, err: unknown): void {
+		if (this.uiSignal.aborted && err === this.uiSignal.reason) return;
+		this.emitError({
+			extensionPath: ext.path,
+			event: event.type,
+			error: err instanceof Error ? err.message : String(err),
+			stack: err instanceof Error ? err.stack : undefined,
+		});
+	}
+
 	async emit<TEvent extends RunnerEmitEvent>(
 		event: TEvent,
 		requestModel?: Model<Api>,
@@ -1551,7 +1558,13 @@ export class ExtensionRunner {
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
 			for (const handler of handlers) {
 				try {
-					const handlerResult = await this.callHandler(ext, handler, event, ctx);
+					const pending = this.callHandler(ext, handler, event, ctx);
+					if (event.type === "ui_prompt_start" || event.type === "ui_prompt_end") {
+						// Waiting on one observer could deliver the next observer's start after its end.
+						void Promise.resolve(pending).catch((err) => this.reportHandlerError(ext, event, err));
+						continue;
+					}
+					const handlerResult = await pending;
 
 					if (this.isSessionBeforeEvent(event) && handlerResult) {
 						result = handlerResult as SessionBeforeEventResult;
@@ -1560,14 +1573,7 @@ export class ExtensionRunner {
 						}
 					}
 				} catch (err) {
-					if (err !== this.uiSignal.reason || !this.uiSignal.aborted) {
-						this.emitError({
-							extensionPath: ext.path,
-							event: event.type,
-							error: err instanceof Error ? err.message : String(err),
-							stack: err instanceof Error ? err.stack : undefined,
-						});
-					}
+					this.reportHandlerError(ext, event, err);
 				}
 				// A different switch or reload may have cancelled the dialog this hook awaited.
 				if (this.isSessionBeforeEvent(event) && this.uiSignal.aborted) {

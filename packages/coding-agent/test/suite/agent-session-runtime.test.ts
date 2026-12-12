@@ -732,6 +732,55 @@ describe("AgentSessionRuntime characterization", () => {
 		return { runtime, view, drain, ctx: runtime.session.extensionRunner.createCommandContext() };
 	}
 
+	it.each(["reload", "newSession"] as const)("PEA-248 closes one outer prompt span before %s", async (replace) => {
+		const events: string[] = [];
+		const release = Promise.withResolvers<void>();
+		const { ctx } = await createInteractiveRuntime((pi) => {
+			pi.on("ui_prompt_start", () => release.promise);
+			pi.on("ui_prompt_start", (event) => {
+				events.push(`start:${event.kind}:${event.title}`);
+			});
+			pi.on("ui_prompt_end", () => release.promise);
+			pi.on("ui_prompt_end", (event, context) => {
+				events.push(`end:${event.kind}:${event.title}:${context.mode}`);
+			});
+			pi.on("session_shutdown", () => {
+				events.push("shutdown");
+			});
+		});
+		const outer = ctx.ui.confirm("Outer", "?");
+		const inner = ctx.ui.input("Inner");
+		await Promise.resolve();
+		try {
+			await ctx[replace]();
+			expect(await Promise.all([outer, inner])).toEqual([false, undefined]);
+			expect(events).toEqual(["start:confirm:Outer", "end:confirm:Outer:tui", "shutdown"]);
+		} finally {
+			release.resolve();
+		}
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(events).toEqual(["start:confirm:Outer", "end:confirm:Outer:tui", "shutdown"]);
+	});
+
+	it("PEA-248 suppresses undispatched prompt spans and never closes a completed span twice", async () => {
+		const events: string[] = [];
+		const { ctx, view } = await createInteractiveRuntime((pi) => {
+			pi.on("ui_prompt_start", (event) => {
+				events.push(`start:${event.title}`);
+			});
+			pi.on("ui_prompt_end", (event) => {
+				events.push(`end:${event.title}`);
+			});
+		});
+		const answered = ctx.ui.confirm("Answered", "?");
+		view.editorContainer.children[0]!.handleInput?.("\r");
+		expect(await answered).toBe(true);
+		const undispatched = ctx.ui.confirm("Undispatched", "?");
+		await ctx.reload();
+		expect(await undispatched).toBe(false);
+		expect(events).toEqual(["start:Answered", "end:Answered"]);
+	});
+
 	it.each(["reload", "newSession"] as const)("PEA-248 settles an abandoned /import on %s", async (replace) => {
 		const { ctx, runtime, view } = await createInteractiveRuntime(() => {});
 		const gate = runtime.session.workingSessionGate;
