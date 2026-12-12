@@ -150,7 +150,8 @@ export class ChatContainer extends Container {
 		if (this.fillFirstPage && isDeferredScrollLayout()) {
 			const fill = this.fillFirstPage;
 			this.fillFirstPage = undefined;
-			while (fill(lines.length)) lines = this.renderChat(width);
+			// Collapsed activity can stay one row however many older pages we mount.
+			if (fill(lines.length)) lines = this.renderChat(width);
 		}
 		return lines;
 	}

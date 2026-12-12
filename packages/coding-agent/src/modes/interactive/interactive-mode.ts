@@ -4849,16 +4849,15 @@ export class InteractiveMode {
 		this.renderSessionItems(items, messageMeta, options);
 	}
 
-	private prependDeferredTranscriptFrom(chunkStart: number): number {
-		if (this.deferredSessionEntries.length === 0 || this.hydratingDeferredTranscript) return 0;
+	private prependDeferredTranscriptFrom(chunkStart: number): boolean {
+		if (this.deferredSessionEntries.length === 0 || this.hydratingDeferredTranscript) return false;
 		const safeStart = Math.max(0, Math.min(this.deferredSessionEntries.length, chunkStart));
-		if (safeStart >= this.deferredSessionEntries.length) return 0;
+		if (safeStart >= this.deferredSessionEntries.length) return false;
 
 		this.hydratingDeferredTranscript = true;
 		try {
-			const chunk = this.deferredSessionEntries.slice(safeStart);
-			this.deferredSessionEntries = this.deferredSessionEntries.slice(0, safeStart);
-			let addedComponents = 0;
+			const chunk = this.deferredSessionEntries.splice(safeStart);
+			let addedComponents = false;
 			const mutateContent = () => {
 				const existingTranscript = this.chatContainer.children.splice(this.transcriptPrefixIndex);
 				const previousCacheWarmingNotice = this.cacheWarmingNotice;
@@ -4866,8 +4865,8 @@ export class InteractiveMode {
 				this.appendSessionEntriesSlice(chunk, {
 					suppressRequestRender: true,
 				});
-				addedComponents = this.chatContainer.children.length - this.transcriptPrefixIndex;
-				if (this.transcriptPrefixIndex === 0 && addedComponents > 0 && existingTranscript.length > 0) {
+				addedComponents = this.chatContainer.children.length > this.transcriptPrefixIndex;
+				if (this.transcriptPrefixIndex === 0 && addedComponents && existingTranscript.length > 0) {
 					const firstExisting = existingTranscript[0];
 					if (
 						firstExisting instanceof UserMessageComponent ||
@@ -4887,11 +4886,13 @@ export class InteractiveMode {
 				mutateContent();
 				return addedComponents;
 			}
+			// A prompt jump needs new rows to search. More calls in a collapsed group add none.
 			if (this.renderer instanceof TuiAltScreen && this.transcriptScrollView) {
-				this.renderer.prependScrollViewContent(this.transcriptScrollView, mutateContent);
-			} else {
-				mutateContent();
+				const rows = this.renderer.prependScrollViewContent(this.transcriptScrollView, mutateContent);
+				this.ui.requestRender();
+				return rows > 0;
 			}
+			mutateContent();
 			this.ui.requestRender();
 			return addedComponents;
 		} finally {
@@ -4899,13 +4900,15 @@ export class InteractiveMode {
 		}
 	}
 
-	private prependNextDeferredTranscriptChunk(entries = HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES): boolean {
-		while (this.deferredSessionEntries.length > 0) {
-			const targetStart = Math.max(0, this.deferredSessionEntries.length - entries);
-			const chunkStart = alignTranscriptChunkStartIndex(this.deferredSessionEntries, targetStart);
-			if (this.prependDeferredTranscriptFrom(chunkStart) > 0) {
-				return true;
-			}
+	private prependTranscriptPage(pageSize: number): boolean {
+		const entries = this.deferredSessionEntries;
+		const start = alignTranscriptChunkStartIndex(entries, entries.length - pageSize);
+		return this.prependDeferredTranscriptFrom(start);
+	}
+
+	private prependNextDeferredTranscriptChunk(): boolean {
+		while (this.deferredSessionEntries.length > 0 && !this.hydratingDeferredTranscript) {
+			if (this.prependTranscriptPage(HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES)) return true;
 		}
 		return false;
 	}
@@ -4952,7 +4955,7 @@ export class InteractiveMode {
 			this.appendSessionEntriesSlice(entries.slice(startIndex), {
 				updateFooter: options.updateFooter,
 			});
-			this.chatContainer.fillFirstPage = (rows) => rows < page && this.prependNextDeferredTranscriptChunk(page);
+			this.chatContainer.fillFirstPage = (rows) => rows < page && this.prependTranscriptPage(page);
 			return;
 		}
 

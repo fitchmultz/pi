@@ -57,7 +57,7 @@ async function openInteractiveSession(
 	sessionFile: string,
 	tuiMode: "fullscreen" | "regular",
 	extensionFactories: HarnessOptions["extensionFactories"] = [],
-	height = 20,
+	{ height = 20, compactView = false } = {},
 ) {
 	const dimensions = { width: 90, height };
 	const harness = await harnessWith({
@@ -71,7 +71,12 @@ async function openInteractiveSession(
 				});
 			},
 		],
-		settings: { tuiMode, fullscreenCopyOnSelect: false, compaction: { enabled: false, keepRecentTokens: 1 } },
+		settings: {
+			tuiMode,
+			compactView,
+			fullscreenCopyOnSelect: false,
+			compaction: { enabled: false, keepRecentTokens: 1 },
+		},
 	});
 	const terminal = new VirtualTerminal(dimensions.width, dimensions.height);
 	const mode = new InteractiveMode(
@@ -122,7 +127,7 @@ describe("fullscreen progressive transcript hydration", () => {
 					});
 				},
 			],
-			height,
+			{ height },
 		);
 		// The harness can append a settings entry after the last card on resume.
 		const page = harness.session.sessionManager.getBranch().slice(-height);
@@ -359,9 +364,8 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(switched.chatText()).toContain("Prompt marker 001");
 	});
 
-	test("never splits an assistant tool call from its toolResult when custom entries sit between them", async () => {
-		const seed = await harnessWith();
-		const sm = SessionManager.create(seed.tempDir);
+	function buildToolLoop(cwd: string): string {
+		const sm = SessionManager.create(cwd);
 		sm.appendMessage({
 			role: "user",
 			content: [{ type: "text", text: "Long single-turn tool loop" }],
@@ -388,7 +392,29 @@ describe("fullscreen progressive transcript hydration", () => {
 			});
 		}
 
-		const fullscreen = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+		return sm.getSessionFile()!;
+	}
+
+	test("limits collapsed Activity backfill to a page and loads the rest on a prompt jump", async () => {
+		const seed = await harnessWith();
+		const height = 20;
+		const { terminal, chatText } = await openInteractiveSession(buildToolLoop(seed.tempDir), "fullscreen", [], {
+			compactView: true,
+			height,
+		});
+		const calls = Number(chatText().match(/Activity · (\d+) calls/)?.[1]);
+		// Three entries per round, rounded up at each page boundary to keep calls with their results.
+		expect(calls).toBeGreaterThan(0);
+		expect(calls).toBeLessThanOrEqual(2 * Math.ceil(height / 3));
+		terminal.sendInput(PREVIOUS_PROMPT);
+		await terminal.waitForRender();
+		expect(chatText()).toContain("Long single-turn tool loop");
+		expect(chatText()).toContain("Activity · 120 calls");
+	});
+
+	test("never splits an assistant tool call from its toolResult when custom entries sit between them", async () => {
+		const seed = await harnessWith();
+		const fullscreen = await openInteractiveSession(buildToolLoop(seed.tempDir), "fullscreen");
 		expect(fullscreen.chatText()).not.toContain("No result provided");
 		fullscreen.terminal.sendInput(SCROLL_TO_TOP);
 		await fullscreen.terminal.waitForRender();
