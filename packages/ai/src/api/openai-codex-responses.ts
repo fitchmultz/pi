@@ -362,13 +362,15 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			let startEmitted = false;
 			if (transport !== "sse" && options?.providerSummary === undefined) {
 				let websocketStarted = false;
+				let websocketUrl: string | undefined;
 				let retriedWebSocketConnectionLimit = false;
 				let retriedMissingWebSocketContinuation = false;
 				while (true) {
 					websocketStarted = false;
 					try {
+						websocketUrl ??= resolveCodexWebSocketUrl(model.baseUrl);
 						await processWebSocketStream(
-							resolveCodexWebSocketUrl(model.baseUrl),
+							websocketUrl,
 							body,
 							websocketHeaders,
 							output,
@@ -442,12 +444,9 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						if (websocketStarted) {
 							throw error;
 						}
-						codexWebSocketPool.deferOpen(
-							cacheSessionId,
-							resolveCodexWebSocketUrl(model.baseUrl),
-							accountId,
-							websocketConnectTimeoutMs,
-						);
+						if (websocketUrl) {
+							codexWebSocketPool.deferOpen(cacheSessionId, websocketUrl, accountId, websocketConnectTimeoutMs);
+						}
 						break;
 					}
 				}

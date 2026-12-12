@@ -3563,6 +3563,7 @@ describe("openai-codex streaming", () => {
 	describe.each(["sse", "auto"] as const)("request compression with %s transport", (transport) => {
 		it.each([
 			["https://proxy.example.test/backend-api", "https://proxy.example.test/backend-api/codex/responses"],
+			["/proxy/backend-api", "/proxy/backend-api/codex/responses"],
 			["http://chatgpt.com/backend-api", "http://chatgpt.com/backend-api/codex/responses"],
 			["https://chatgpt.com/custom", "https://chatgpt.com/custom/codex/responses"],
 			["https://api.openai.com/v1", "https://api.openai.com/v1/codex/responses"],
