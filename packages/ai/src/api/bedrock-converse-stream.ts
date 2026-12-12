@@ -34,7 +34,6 @@ import type {
 	AssistantMessage,
 	CacheRetention,
 	ImageContent,
-	JsonObject,
 	JsonValue,
 	Model,
 	ProviderEnv,
@@ -473,7 +472,18 @@ function formatBedrockError(error: unknown): string {
 	return `${core}${dataRetentionHint}`;
 }
 
-type SdkErrorMetadata = { $metadata?: { httpStatusCode?: unknown; requestId?: unknown } };
+/** Metadata on `bedrock_response_failure`. The upstream model can fail after Bedrock returned HTTP 200. */
+export type BedrockFailureDetails = {
+	status?: number;
+	originalStatusCode?: number;
+	errorCode?: string;
+	requestId?: string;
+};
+
+type SdkErrorMetadata = {
+	$metadata?: { httpStatusCode?: unknown; requestId?: unknown };
+	originalStatusCode?: unknown;
+};
 
 /** Over-long header values are dropped rather than truncated: a truncated request id is not a request id. */
 const MAX_BEDROCK_DIAGNOSTIC_VALUE_CHARS = 200;
@@ -497,21 +507,24 @@ function extractBedrockErrorCode(error: unknown): string | undefined {
 
 /**
  * Structured metadata alongside `errorMessage`, which stays byte-identical because `isRetryableAssistantError`
- * matches against it. Unknown fields are omitted, never guessed: a modeled mid-stream exception reaches us as
- * a bare object literal, leaving only `fallbackRequestId`. `details` only, as the throw is not always `Error`.
+ * matches against it. Smithy throws exception frames before the stream observer sees them.
  */
 function appendBedrockFailureDiagnostic(
 	output: AssistantMessage,
 	error: unknown,
 	fallbackRequestId: string | undefined,
 ): void {
-	const metadata = (error as SdkErrorMetadata)?.$metadata;
-	const details: JsonObject = {};
+	const sdkError = error as SdkErrorMetadata | undefined;
+	const metadata = sdkError?.$metadata;
+	const details: BedrockFailureDetails = {};
 
 	if (typeof metadata?.httpStatusCode === "number") details.status = metadata.httpStatusCode;
 
 	const errorCode = extractBedrockErrorCode(error);
 	if (errorCode !== undefined) details.errorCode = errorCode;
+	if (errorCode === "ModelStreamErrorException" && typeof sdkError?.originalStatusCode === "number") {
+		details.originalStatusCode = sdkError.originalStatusCode;
+	}
 
 	const requestId = normalizeDiagnosticValue(metadata?.requestId) ?? fallbackRequestId;
 	if (requestId !== undefined) details.requestId = requestId;
