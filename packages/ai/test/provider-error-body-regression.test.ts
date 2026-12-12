@@ -72,6 +72,7 @@ vi.mock("@aws-sdk/client-bedrock-runtime", () => {
 	return {
 		BedrockRuntimeClient,
 		BedrockRuntimeServiceException,
+		ModelStreamErrorException: class extends BedrockRuntimeServiceException {},
 		ConverseStreamCommand,
 		StopReason: {
 			END_TURN: "end_turn",

@@ -32,6 +32,7 @@ vi.mock("@aws-sdk/client-bedrock-runtime", () => {
 	return {
 		BedrockRuntimeClient,
 		BedrockRuntimeServiceException,
+		ModelStreamErrorException: class extends BedrockRuntimeServiceException {},
 		ConverseStreamCommand,
 		StopReason: {
 			END_TURN: "end_turn",
@@ -139,10 +140,11 @@ describe("bedrock failure diagnostics", () => {
 		expect(findDiagnostic(message)?.details).toEqual({ requestId: REQUEST_ID });
 	});
 
-	it("captures the error code for an unmodeled mid-stream error", async () => {
-		// This branch throws a real `Error` named after the frame's `:error-code`.
-		const unmodeled = new Error("Model stream terminated unexpectedly.");
-		unmodeled.name = "ModelStreamErrorException";
+	it("records the name but not a purported upstream status on a generic error", async () => {
+		const unmodeled = Object.assign(new Error("Model stream terminated unexpectedly."), {
+			name: "ModelStreamErrorException",
+			originalStatusCode: 503,
+		});
 		bedrockMock.send = respondWithFailingStream(unmodeled);
 
 		expect(findDiagnostic(await runBedrock())?.details).toEqual({

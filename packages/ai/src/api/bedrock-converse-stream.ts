@@ -17,6 +17,7 @@ import {
 	type ConverseStreamMetadataEvent,
 	ImageFormat,
 	type Message,
+	ModelStreamErrorException,
 	type SystemContentBlock,
 	type ToolChoice,
 	type ToolConfiguration,
@@ -480,10 +481,7 @@ export type BedrockFailureDetails = {
 	requestId?: string;
 };
 
-type SdkErrorMetadata = {
-	$metadata?: { httpStatusCode?: unknown; requestId?: unknown };
-	originalStatusCode?: unknown;
-};
+type SdkErrorMetadata = { $metadata?: { httpStatusCode?: unknown; requestId?: unknown } };
 
 /** Over-long header values are dropped rather than truncated: a truncated request id is not a request id. */
 const MAX_BEDROCK_DIAGNOSTIC_VALUE_CHARS = 200;
@@ -514,16 +512,15 @@ function appendBedrockFailureDiagnostic(
 	error: unknown,
 	fallbackRequestId: string | undefined,
 ): void {
-	const sdkError = error as SdkErrorMetadata | undefined;
-	const metadata = sdkError?.$metadata;
+	const metadata = (error as SdkErrorMetadata)?.$metadata;
 	const details: BedrockFailureDetails = {};
 
 	if (typeof metadata?.httpStatusCode === "number") details.status = metadata.httpStatusCode;
 
 	const errorCode = extractBedrockErrorCode(error);
 	if (errorCode !== undefined) details.errorCode = errorCode;
-	if (errorCode === "ModelStreamErrorException" && typeof sdkError?.originalStatusCode === "number") {
-		details.originalStatusCode = sdkError.originalStatusCode;
+	if (error instanceof ModelStreamErrorException && error.originalStatusCode !== undefined) {
+		details.originalStatusCode = error.originalStatusCode;
 	}
 
 	const requestId = normalizeDiagnosticValue(metadata?.requestId) ?? fallbackRequestId;
