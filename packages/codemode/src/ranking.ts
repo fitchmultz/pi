@@ -140,8 +140,8 @@ const STOP_WORDS: ReadonlySet<string> = new Set([
 	"with",
 ]);
 
-/** Unicode word segmentation with identifier boundaries and English stop words/singular forms. */
-export function tokenize(text: string): string[] {
+/** Split identifiers and fold plurals. Keep stop words for name filters, never for relevance scoring. */
+export function tokenize(text: string, field: "text" | "name" = "text"): string[] {
 	const normalized = text
 		.normalize("NFC")
 		.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
@@ -153,9 +153,16 @@ export function tokenize(text: string): string[] {
 	const words = /^[a-z0-9 ]*$/.test(normalized)
 		? normalized.split(" ")
 		: Array.from(wordSegmenter.segment(normalized), (segment) => (segment.isWordLike ? segment.segment : ""));
-	return words
-		.filter((word) => word.length > 0 && !STOP_WORDS.has(word))
-		.map((word) => (/^[a-z0-9]+$/.test(word) ? stem(word) : word));
+	const terms: string[] = [];
+	for (const word of words) {
+		if (word.length === 0) continue;
+		if (STOP_WORDS.has(word)) {
+			if (field === "name") terms.push(word);
+		} else {
+			terms.push(/^[a-z0-9]+$/.test(word) ? stem(word) : word);
+		}
+	}
+	return terms;
 }
 
 /** Naive singular form, so `issues` matches `issue` and `searches` matches `search`. */

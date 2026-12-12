@@ -36,6 +36,7 @@ import {
 	type DiscoveryNamespace,
 	discover,
 	namedNamespaces,
+	scopedNamespaces,
 } from "@earendil-works/pi-codemode/discovery";
 import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
 import type { ExtensionToolContext, PendingNamespace, ToolNamespace } from "../../core/extensions/types.ts";
@@ -49,6 +50,7 @@ import {
 	Bm25Ranker,
 	createToolSearchDocument,
 	DEFAULT_TOOL_SEARCH_LIMIT,
+	matchingNamespaces,
 	TOOL_SEARCH_TOOL_NAME,
 } from "../tool-search/tool.ts";
 import {
@@ -889,13 +891,6 @@ function startScript(
 	return { finished, commit };
 }
 
-function isNamespaceName(namespace: ToolNamespace, query: string): boolean {
-	const queryId = toCodemodeIdentifier(query);
-	return [namespace.name, ...(namespace.aliases ?? [])].some(
-		(name) => name === query || toCodemodeIdentifier(name) === queryId,
-	);
-}
-
 /** A row of the script's calls and when it started showing as running. */
 interface NestedRow {
 	record: CodemodeNestedCall;
@@ -986,7 +981,10 @@ function createPendingCalls(
 		names,
 		waitFor: (wanted, signal) => waitForPending(named(wanted), signal),
 		stillPending: () => pending.filter((entry) => !outcomes.has(entry)).map(({ namespace }) => namespace),
-		arrived: () => names.flatMap(toolsUnder),
+		arrived: () =>
+			ctx && names.length > 0
+				? getCodemodeCallableTools(ctx.tools).filter((tool) => pendingNamespaceOf(tool.name, names) !== undefined)
+				: [],
 		settled: () => outcomes.size,
 		execute: async (name, args, { signal, setDisplay }) => {
 			// The sandbox calls only under one of `names`, by the namespace's name and the rest as the script wrote it.
@@ -1122,19 +1120,17 @@ function createDiscovery(
 		if (namespace !== undefined && namespace !== null && typeof namespace !== "string") {
 			throw new Error(`${caller} namespace must be a string`);
 		}
-		const pendingNamespaces = pending.stillPending();
-		if (pendingNamespaces.length > 0) {
-			const targets = namespace ? [namespace] : [...query.matchAll(/(?:^|\s)\+([^\s]+)/g)].map((match) => match[1]!);
-			const waitNames = pendingNamespaces
-				.filter((pendingNamespace) => targets.some((target) => isNamespaceName(pendingNamespace, target)))
-				.map((pendingNamespace) => pendingNamespace.name);
+		const scope = namespace ? scopedNamespaces(current(), namespace) : undefined;
+		if (pending.names.length > 0) {
+			const targets = scope?.filter((target) => target.pending) ?? matchingNamespaces(pending.stillPending(), query);
+			const waitNames = targets.map((target) => target.name);
 			if (waitNames.length > 0) await pending.waitFor(waitNames, signal);
 		}
 		const { namespaceOf, guidelines } = snapshotMetadata();
 		const searchableTools = allCallable();
 		const documents = searchableTools.flatMap((tool) => {
 			const toolNamespace = namespaceOf(tool.name);
-			if (namespace && (!toolNamespace || !isNamespaceName(toolNamespace, namespace))) return [];
+			if (scope && !scope.some((target) => target.name === toolNamespace?.name)) return [];
 			const document = createToolSearchDocument(tool, toolNamespace);
 			// A scoped search should not rank every tool for words in the shared namespace description.
 			return [namespace ? { ...document, namespaceText: undefined } : document];
@@ -1178,11 +1174,12 @@ function createDiscovery(
 			const parameters = args as unknown[];
 			if (name === "searchTools") return search("searchTools()", parameters[0], parameters[1], signal, setDisplay);
 			if (name === "describeTool" && searchTool && parameters[0] === searchTool.name) return searchTool.description;
-			const named = namedNamespaces(current(), name, parameters).flatMap((namespace) =>
+			const beforeWait = current();
+			const named = namedNamespaces(beforeWait, name, parameters).flatMap((namespace) =>
 				namespace.pending === true ? [namespace.name] : [],
 			);
 			await pending.waitFor(named, signal);
-			return discover(current(), name, parameters);
+			return discover(current(), name, parameters, beforeWait);
 		},
 	}));
 	return { searchTool, globals };

@@ -65,6 +65,28 @@ describe("Bm25Ranker", () => {
 		expect(ranker.rank("tickets", documents, 8)).toEqual([]);
 	});
 
+	it("filters on literal +names without scoring stop words", () => {
+		const ranker = new Bm25Ranker();
+		const entries = [
+			createToolSearchDocument(tool("echo", "Echo text."), { name: "mcp__at" }),
+			createToolSearchDocument(tool("a__echo", "Echo text.")),
+			createToolSearchDocument(tool("mcp__for_docs__echo", "Echo text.")),
+			createToolSearchDocument(tool("mcp__docs__echo", "Echo a text at home.")),
+			createToolSearchDocument(tool("other", "Echo text."), { name: "mcp___" }),
+		];
+		const hits = (query: string) => ranker.rank(query, entries, 8).map((hit) => hit.name);
+		expect(hits("+at echo")).toEqual(["echo"]);
+		expect(hits("+a +echo")).toEqual(["a__echo"]);
+		expect(hits("+for-docs echo")).toEqual(["mcp__for_docs__echo"]);
+		for (const name of ["_", "-", "-,", "mcp___", "mcp__-", "MCP__-", "mcp__-,", '"mcp__-".']) {
+			expect(hits(`+${name} echo`), name).toEqual(["other"]);
+		}
+		expect(hits("+at")).toEqual(["echo"]);
+		expect(hits("+a")).toEqual(["a__echo"]);
+		expect(hits("at")).toEqual([]);
+		expect(ranker.rank("+at echo", entries, 8)).toEqual(ranker.rank("echo", entries, 8).slice(0, 1));
+	});
+
 	// https://github.com/earendil-works/pi/issues/11331
 	it("ranks a tool first when the query is its name", () => {
 		const named = [
@@ -77,12 +99,21 @@ describe("Bm25Ranker", () => {
 		const ranker = new Bm25Ranker();
 		for (const query of [
 			"thread_read",
+			"thread_read-",
+			'"thread_read-",',
+			"-thread_read",
+			"thread_read- read",
 			"dev_app__thread_read",
 			"mcp__dev-app__thread_read",
 			"Thread_Read",
 			"thread read",
 		]) {
-			expect(ranker.rank(query, named, 1).map((match) => match.name)).toEqual(["mcp__dev-app__thread_read"]);
+			const matches = ranker.rank(query, named, named.length);
+			expect(matches[0].name, query).toBe("mcp__dev-app__thread_read");
+			expect(
+				matches.filter((match) => match.strong).map((match) => match.name),
+				query,
+			).toEqual(["mcp__dev-app__thread_read"]);
 		}
 		// Partial names still rank by BM25.
 		expect(ranker.rank("read", named, 1).map((match) => match.name)).toEqual(["mcp__app__queue_read"]);

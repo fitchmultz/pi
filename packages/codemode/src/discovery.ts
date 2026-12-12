@@ -49,17 +49,22 @@ export type DiscoveryGlobal = (typeof DISCOVERY_GLOBALS)[number];
 /** Results of `searchTools()` unless it says `limit`. */
 const DEFAULT_SEARCH_LIMIT = 8;
 
-/** Answer a call of discovery global `global` with the script's arguments `args`. Throws for invalid arguments. */
-export function discover(catalog: DiscoveryCatalog, global: DiscoveryGlobal, args: readonly unknown[]): unknown {
+/** Answer from the current tools, resolving explicit scopes against the catalog used to choose which namespaces to wait for. */
+export function discover(
+	catalog: DiscoveryCatalog,
+	global: DiscoveryGlobal,
+	args: readonly unknown[],
+	beforeWait: DiscoveryCatalog = catalog,
+): unknown {
 	switch (global) {
 		case "api":
-			return answerApi(catalog, args.flat());
+			return answerApi(catalog, args.flat(), beforeWait);
 		case "searchTools":
-			return searchTools(catalog, args);
+			return searchTools(catalog, args, beforeWait);
 		case "describeTool":
 			return describeTool(catalog, args[0]);
 		case "describeNamespace":
-			return describeNamespace(catalog, args[0]);
+			return describeNamespace(catalog, args[0], beforeWait);
 	}
 }
 
@@ -166,17 +171,19 @@ export function namedNamespaces(
 	switch (global) {
 		case "api":
 			for (const arg of args.flat()) {
-				if (isObject(arg)) byName(arg.namespace);
-				else byName(arg);
+				if (!isObject(arg)) byName(arg);
+				else if (typeof arg.namespace === "string") {
+					for (const namespace of scopedNamespaces(catalog, arg.namespace)) named.add(namespace);
+				}
 			}
 			break;
 		case "searchTools":
-			if (isObject(second)) byName(second.namespace);
-			break;
+			return typeof second?.namespace === "string" ? scopedNamespaces(catalog, second.namespace) : [];
 		case "describeTool":
-		case "describeNamespace":
 			byName(first);
 			break;
+		case "describeNamespace":
+			return typeof first === "string" ? scopedNamespaces(catalog, first).slice(0, 1) : [];
 	}
 	return [...named];
 }
@@ -230,7 +237,11 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** `searchTools(query, { limit?, namespace? })`: the best matches, each with its declaration. */
-function searchTools(catalog: DiscoveryCatalog, args: readonly unknown[]): { name: string; description: string }[] {
+function searchTools(
+	catalog: DiscoveryCatalog,
+	args: readonly unknown[],
+	beforeWait: DiscoveryCatalog,
+): { name: string; description: string }[] {
 	const [query, options] = args as [unknown, { limit?: unknown; namespace?: unknown } | undefined];
 	if (typeof query !== "string") throw new Error("searchTools() expects a query string");
 	const limit = options?.limit ?? DEFAULT_SEARCH_LIMIT;
@@ -241,7 +252,7 @@ function searchTools(catalog: DiscoveryCatalog, args: readonly unknown[]): { nam
 	if (namespace !== undefined && namespace !== null && typeof namespace !== "string") {
 		throw new Error("searchTools() namespace must be a string");
 	}
-	return searchCatalog(catalog, query, limit, namespace ? findNamespaces(catalog, namespace) : undefined).map(
+	return searchCatalog(catalog, query, limit, namespace ? scopedNamespaces(beforeWait, namespace) : undefined).map(
 		(tool) => ({
 			name: toCodemodeIdentifier(tool.name),
 			description: renderToolSample(tool),
@@ -259,14 +270,10 @@ function describeTool(catalog: DiscoveryCatalog, name: unknown): string | undefi
 }
 
 /** `describeNamespace(name)`: the namespace with its instructions and the identifiers of its tools, or undefined. */
-function describeNamespace(catalog: DiscoveryCatalog, name: unknown): object | undefined {
+function describeNamespace(catalog: DiscoveryCatalog, name: unknown, beforeWait: DiscoveryCatalog): object | undefined {
 	if (typeof name !== "string") throw new Error("describeNamespace() expects a namespace name");
-	const id = toCodemodeIdentifier(name);
-	const namespace = catalog.namespaces.find((candidate) =>
-		[candidate.name, ...(candidate.aliases ?? [])].some(
-			(alias) => alias === name || toCodemodeIdentifier(alias) === id,
-		),
-	);
+	const [target] = scopedNamespaces(beforeWait, name);
+	const namespace = catalog.namespaces.find((candidate) => candidate.name === target?.name);
 	if (namespace === undefined) return undefined;
 	return {
 		name: namespace.name,
@@ -324,10 +331,23 @@ function looseName(name: string): string {
 }
 
 /** The namespaces `name` names, in any spelling (see {@link looseName}), by their name or an alias. */
-function findNamespaces(catalog: DiscoveryCatalog, name: string): DiscoveryNamespace[] {
+function findNamespaces(namespaces: readonly DiscoveryNamespace[], name: string): DiscoveryNamespace[] {
 	const wanted = looseName(name);
-	return catalog.namespaces.filter((namespace) =>
+	return namespaces.filter((namespace) =>
 		[namespace.name, ...(namespace.aliases ?? [])].some((alias) => looseName(alias) === wanted),
+	);
+}
+
+/** An explicit scope prefers the namespace's own name to any other namespace's alias. */
+export function scopedNamespaces(catalog: DiscoveryCatalog, name: string): DiscoveryNamespace[] {
+	const exact = catalog.namespaces.find((namespace) => namespace.name === name);
+	if (exact) return [exact];
+	const matches = findNamespaces(catalog.namespaces, name);
+	if (matches.length > 0) return matches;
+	// Only fall back to identifier spelling when `lab.docs` does not already name `lab__docs`.
+	const id = toCodemodeIdentifier(name);
+	return catalog.namespaces.filter((namespace) =>
+		[namespace.name, ...(namespace.aliases ?? [])].some((alias) => toCodemodeIdentifier(alias) === id),
 	);
 }
 
@@ -365,8 +385,8 @@ const INSTRUCTIONS_CHARS = 400;
  * (its whole documentation), `{ query, namespace?, limit? }` (a search), `{ namespace }` (the namespace), or a string
  * that names nothing (a search for it). Names may be written in any spelling (see {@link looseName}).
  */
-function answerApi(catalog: DiscoveryCatalog, args: readonly unknown[]): string {
-	const answer = new Answer(catalog);
+function answerApi(catalog: DiscoveryCatalog, args: readonly unknown[], beforeWait: DiscoveryCatalog): string {
+	const answer = new Answer(catalog, beforeWait);
 	for (const arg of args) {
 		if (isObject(arg)) {
 			const query = typeof arg.query === "string" ? arg.query.trim() : "";
@@ -378,7 +398,7 @@ function answerApi(catalog: DiscoveryCatalog, args: readonly unknown[]): string 
 			continue;
 		}
 		const name = String(arg);
-		const namespaces = findNamespaces(catalog, name);
+		const namespaces = findNamespaces(catalog.namespaces, name);
 		if (namespaces.length > 0) {
 			for (const namespace of namespaces) answer.namespaceView(namespace);
 			continue;
@@ -405,20 +425,29 @@ const HIT_DESCRIPTION_CHARS = 600;
 /** One `api()` answer: its blocks, the namespace headers already shown, and the named types it declares. */
 class Answer {
 	private readonly catalog: DiscoveryCatalog;
+	private readonly beforeWait: DiscoveryCatalog;
 	private readonly blocks: string[] = [];
 	private readonly headers = new Set<string>();
 	private readonly types = new TypeWriter();
 
-	constructor(catalog: DiscoveryCatalog) {
+	constructor(catalog: DiscoveryCatalog, beforeWait: DiscoveryCatalog = catalog) {
 		this.catalog = catalog;
+		this.beforeWait = beforeWait;
 	}
 
 	line(text: string): void {
 		this.blocks.push(text);
 	}
 
+	/** A failed connection can remove a target. Never fall through to another server's alias. */
+	private scope(name: string): DiscoveryNamespace[] {
+		const targets = scopedNamespaces(this.beforeWait, name);
+		if (this.catalog === this.beforeWait) return targets;
+		return this.catalog.namespaces.filter((ns) => targets.some((target) => target.name === ns.name));
+	}
+
 	namespace(name: string): void {
-		const namespaces = findNamespaces(this.catalog, name);
+		const namespaces = this.scope(name);
 		if (namespaces.length === 0) this.line(`// no namespace named "${name}"`);
 		for (const namespace of namespaces) this.namespaceView(namespace);
 	}
@@ -479,7 +508,7 @@ class Answer {
 	 * call must get right.
 	 */
 	search(query: string, namespace: string | undefined, limit: number): void {
-		const within = namespace === undefined ? undefined : findNamespaces(this.catalog, namespace);
+		const within = namespace === undefined ? undefined : this.scope(namespace);
 		if (within !== undefined && within.length > 0) {
 			const answer = new Answer(this.catalog);
 			if (within.every((candidate) => answer.fitting(candidate, "full"))) {

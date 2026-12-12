@@ -173,6 +173,27 @@ describe("discover", () => {
 		expect(api({ query: "x", namespace: "nope" })).toBe('// no namespace named "nope"');
 	});
 
+	it("waits for and shows only the explicit api() scope, including identifier spellings", () => {
+		const docs = { name: "docs", aliases: ["reference.docs", "book_index"] };
+		const mcp = { name: "mcp__docs", aliases: ["docs"], pending: true };
+		const both: DiscoveryCatalog = {
+			namespaces: [mcp, docs],
+			tools: [
+				{ namespace: docs.name, name: "docs__echo" },
+				{ namespace: mcp.name, name: "mcp__docs__echo" },
+			],
+		};
+		for (const namespace of ["docs", "Reference.Docs", "reference_docs", "reference-docs", "book.index"]) {
+			for (const arg of [{ namespace }, { namespace, query: "echo" }]) {
+				expect(namedNamespaces(both, "api", [arg])).toEqual([docs]);
+				const answer = discover(both, "api", [arg]);
+				expect(answer).toContain("tools.docs__echo(");
+				expect(answer).not.toContain("mcp__docs");
+			}
+		}
+		expect(namedNamespaces(both, "api", ["docs.echo"])).toEqual([mcp, docs]);
+	});
+
 	it("shows a search hit's short description whole", () => {
 		expect(api({ query: "invoices account", limit: 1 })).toContain(
 			"// List invoices of an account.\n// Pages hold 10; pass next_cursor for the next page.",
