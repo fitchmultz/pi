@@ -35,6 +35,7 @@ import {
 	backgroundCommandDirectory,
 	backgroundCommandFinished,
 	cancelBackgroundCommand,
+	findBackgroundCommandDirectory,
 	listBackgroundCommands,
 	readBackgroundCommand,
 	startBackgroundCommand,
@@ -149,13 +150,38 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		allowAssistantErrors.clear();
 		for (const h of harnesses.splice(0)) {
 			await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-			for (const job of listBackgroundCommands(backgroundCommandDirectory(h.sessionManager)))
-				if (!backgroundCommandFinished(job))
-					await cancelBackgroundCommand(backgroundCommandDirectory(h.sessionManager), job.id);
+			const root = findBackgroundCommandDirectory(h.sessionManager);
+			if (root) {
+				for (const job of listBackgroundCommands(root))
+					if (!backgroundCommandFinished(job)) await cancelBackgroundCommand(root, job.id);
+			}
 			h.cleanup();
 		}
 		for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 		expect(failures).toEqual([]);
+	});
+
+	it("clears the running footer when an in-memory job directory disappears", async () => {
+		const owner = SessionManager.inMemory();
+		const root = backgroundCommandDirectory(owner);
+		roots.push(root);
+		const h = await harness(owner);
+		const statuses: (string | undefined)[] = [];
+		h.session.extensionRunner.setUIContext(
+			createTestUiContext({
+				setStatus: (key, value) => {
+					if (key === "background-command") statuses.push(value);
+				},
+			}),
+			"rpc",
+		);
+		seedRunningJob(h);
+		await vi.waitFor(() => expect(statuses).toEqual(["background: 1 running"]));
+		rmSync(root, { recursive: true });
+		await h.session.extensionRunner.emit({ type: "turn_start", turnIndex: 0, timestamp: Date.now() });
+		await vi.waitFor(() => expect(statuses).toEqual(["background: 1 running", undefined]));
+		expect(await listWork(h)).toEqual([]);
+		expect(findBackgroundCommandDirectory(owner)).toBeUndefined();
 	});
 
 	it("uses no idle timer or lease and only changes the footer when the running count changes", async () => {

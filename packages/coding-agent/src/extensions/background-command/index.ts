@@ -118,6 +118,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			clearImmediate(current.queued);
 			current.watch.close();
 			releaseLease(current);
+			if (current.status) current.context.ui.setStatus("background-command", undefined);
 		}
 		function schedule(current = monitor): void {
 			if (!current) return;
