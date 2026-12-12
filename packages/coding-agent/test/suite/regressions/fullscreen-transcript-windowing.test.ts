@@ -388,6 +388,32 @@ describe("fullscreen progressive transcript hydration", () => {
 		}
 	});
 
+	test("PEA-253 switching a full regular transcript to fullscreen releases and reloads the archive", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		sm.appendMessage({ role: "user", content: "archived prompt", timestamp: 1 });
+		sm.appendMessage(fauxAssistantMessage("archived reply"));
+		sm.appendCompaction("first summary", null, 100);
+		sm.appendMessage(fauxAssistantMessage("middle reply"));
+		sm.appendCompaction("second summary", null, 200);
+		sm.appendMessage(fauxAssistantMessage("recent row\n\n".repeat(30)));
+		const { internals, terminal, chatText, viewportText } = await openInteractiveSession(
+			sm.getSessionFile()!,
+			"regular",
+		);
+		const recent = internals.chatContainer.children.at(-1);
+		expect(chatText()).toContain("archived prompt");
+		expect(internals.switchTuiMode("fullscreen")).toBe(true);
+		await terminal.waitForRender();
+		expect(viewportText()).toContain("recent row");
+		expect(chatText()).not.toContain("archived prompt");
+		expect(internals.chatContainer.children.at(-1)).toBe(recent);
+		terminal.sendInput(SCROLL_TO_TOP);
+		await terminal.waitForRender();
+		expect(viewportText()).toContain("archived prompt");
+		expect(chatText().match(/archived reply/g)).toHaveLength(1);
+	});
+
 	test("live compaction leaves already printed regular-mode scrollback in the terminal", async () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);

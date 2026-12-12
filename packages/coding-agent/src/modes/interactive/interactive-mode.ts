@@ -1349,6 +1349,8 @@ export class InteractiveMode {
 		this.renderer = nextUi;
 		nextUi.addInputListener(this.guardWorkingSessionInput);
 		this.mountInteractiveTui(nextUi, components);
+		// Regular mode mounted the entire branch. Keep live components and release only offscreen history.
+		if (nextUi instanceof TuiAltScreen) nextUi.scheduleScrollbackTrim(this.trimTranscriptForCompaction);
 		nextUi.invalidate();
 		nextUi.setFocus(focus);
 		// The regular renderer used only for exit output is not a resumable mode change.
