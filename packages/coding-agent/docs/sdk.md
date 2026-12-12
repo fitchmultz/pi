@@ -179,6 +179,8 @@ Session events report message updates, tool execution, queues, compaction, retri
 
 `message_end` contains the authoritative completed message. `agent_end` marks the end of one low-level agent run, but automatic recovery or queued work can still follow.
 
+In Fitch Pi, `session.getMessageEntryId(message)` looks up the known session entry ID for that exact message object. It returns `undefined` for copies and messages without a known ID. For a live model reply, `message_end` listeners run just before the save. Queue a microtask to look up `event.message` after the save; the branch tip may already point at a later entry.
+
 Use `agent_settled` when the host needs to know that Pi will not continue automatically.
 
 ## Configuring a session

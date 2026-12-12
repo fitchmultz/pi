@@ -61,6 +61,7 @@ async function openInteractiveSession(
 	tuiMode: "fullscreen" | "regular",
 	extensionFactories: HarnessOptions["extensionFactories"] = [],
 	{ height = 20, ...view }: { height?: number } & Pick<Settings, "compactView" | "hideThinkingBlock" | "notices"> = {},
+	beforeInit?: (harness: Awaited<ReturnType<typeof harnessWith>>) => void,
 ) {
 	const dimensions = { width: 90, height };
 	const harness = await harnessWith({
@@ -81,6 +82,7 @@ async function openInteractiveSession(
 			compaction: { enabled: false, keepRecentTokens: 1 },
 		},
 	});
+	beforeInit?.(harness);
 	const terminal = new VirtualTerminal(dimensions.width, dimensions.height);
 	const mode = new InteractiveMode(
 		{
@@ -455,19 +457,34 @@ describe("fullscreen progressive transcript hydration", () => {
 		const sm = SessionManager.create(seed.tempDir);
 		sm.appendMessage({ role: "user", content: "earlier turn", timestamp: 1 });
 		sm.appendMessage(fauxAssistantMessage("before hooks"));
-		const { harness, terminal, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
-			(pi) => {
-				const seen = new Set<string>();
-				pi.on("message_end", ({ message }) => {
-					if (seen.has(message.role)) return;
-					seen.add(message.role);
-					throw new Error(`broken ${message.role} hook`);
+		const { harness, terminal, chatText } = await openInteractiveSession(
+			sm.getSessionFile()!,
+			"fullscreen",
+			[
+				(pi) => {
+					const seen = new Set<string>();
+					pi.on("message_end", ({ message }) => {
+						if (seen.has(message.role)) return;
+						seen.add(message.role);
+						throw new Error(`broken ${message.role} hook`);
+					});
+					pi.on("turn_end", () => ({
+						entries: [{ type: "compaction", summary: "checkpoint", firstKeptEntryId: null }],
+					}));
+				},
+			],
+			{},
+			({ session, sessionManager }) => {
+				// An earlier SDK listener can move the branch tip before the UI's post-save work.
+				session.subscribe((event) => {
+					if (event.type !== "message_end") return;
+					queueMicrotask(() => {
+						const id = sessionManager.getLeafId();
+						if (id) sessionManager.appendLabelChange(id, "bookmark");
+					});
 				});
-				pi.on("turn_end", () => ({
-					entries: [{ type: "compaction", summary: "checkpoint", firstKeptEntryId: null }],
-				}));
 			},
-		]);
+		);
 		harness.setResponses([
 			fauxAssistantMessage("triggering reply"),
 			fauxAssistantMessage("live output\n\n".repeat(30)),

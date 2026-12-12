@@ -2253,7 +2253,7 @@ export class AgentSession {
 	}
 
 	private _findPersistedMessageEntryId(message: AgentMessage): string | undefined {
-		const mapped = this._entryIdsByMessage.get(message);
+		const mapped = this.getMessageEntryId(message);
 		if (mapped) return mapped;
 		for (const entry of this.sessionManager.getBranch({ images: "defer" }).reverse()) {
 			if (entry.type === "message" && entry.message === message) return entry.id;
@@ -2830,6 +2830,11 @@ export class AgentSession {
 	/** All messages including custom types like BashExecutionMessage */
 	get messages(): AgentMessage[] {
 		return this.agent.state.messages;
+	}
+
+	/** Known entry ID for this exact message object, not a copy. Live messages are indexed when saved. */
+	getMessageEntryId(message: AgentMessage): string | undefined {
+		return this._entryIdsByMessage.get(message);
 	}
 
 	/** Current steering mode */
@@ -3910,12 +3915,13 @@ export class AgentSession {
 	}
 
 	private _appendCustomMessage(appMessage: CustomMessage): void {
-		this.sessionManager.appendCustomMessageEntry(
+		const entryId = this.sessionManager.appendCustomMessageEntry(
 			appMessage.customType,
 			appMessage.content,
 			appMessage.display,
 			appMessage.details,
 		);
+		this._entryIdsByMessage.set(appMessage, entryId);
 		this._refreshFinalizedContext();
 		this._emit({ type: "message_start", message: appMessage });
 		this._emit({ type: "message_end", message: appMessage });

@@ -4287,19 +4287,10 @@ export class InteractiveMode {
 				if (diagnostics?.length) {
 					// The row is already visible, but AgentSession saves it synchronously just after
 					// dispatching message_end. Bind errors from its hooks to that save, not the prior turn.
-					const manager = this.sessionManager;
-					const parent = manager.getLeafId();
+					const session = this.session;
 					queueMicrotask(() => {
-						const id = manager.getLeafId();
-						if (!id || id === parent) return;
-						const entry = manager.getEntry(id, { images: "defer" });
-						if (entry?.parentId !== parent) return;
-						if (
-							entry.type === "message"
-								? entry.message.role !== event.message.role
-								: entry.type !== "custom_message"
-						)
-							return;
+						const id = session.getMessageEntryId(event.message);
+						if (!id) return;
 						for (const diagnostic of diagnostics) diagnostic.afterId = id;
 					});
 				}
