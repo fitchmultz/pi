@@ -337,6 +337,23 @@ export async function countExportStreamBytes(
 	return totalBytes;
 }
 
+/** A JSON export may also arrive as the sole record in a JSONL stream. */
+function unpackJsonSession(value: unknown): FileEntry[] | undefined {
+	if (!value || typeof value !== "object" || !("header" in value) || !("entries" in value)) return;
+	const { header, entries } = value;
+	if (
+		header &&
+		typeof header === "object" &&
+		"type" in header &&
+		header.type === "session" &&
+		"id" in header &&
+		typeof header.id === "string" &&
+		Array.isArray(entries)
+	) {
+		return [header as SessionHeader, ...(entries as SessionEntry[])];
+	}
+}
+
 function parseJsonSessionText(text: string, resolvedPath: string, isJsonPath: boolean): FileEntry[] {
 	const trimmed = text.trim();
 	if (!trimmed) return [];
@@ -344,19 +361,8 @@ function parseJsonSessionText(text: string, resolvedPath: string, isJsonPath: bo
 	let jsonParseFailed = false;
 	if (isJsonPath || (!trimmed.includes("\n") && trimmed.startsWith("{"))) {
 		try {
-			const parsed = JSON.parse(trimmed) as { header?: unknown; entries?: unknown };
-			if (
-				parsed &&
-				typeof parsed === "object" &&
-				"header" in parsed &&
-				Array.isArray(parsed.entries) &&
-				parsed.header &&
-				typeof parsed.header === "object" &&
-				(parsed.header as { type?: unknown }).type === "session" &&
-				typeof (parsed.header as { id?: unknown }).id === "string"
-			) {
-				return [parsed.header as SessionHeader, ...(parsed.entries as SessionEntry[])];
-			}
+			const session = unpackJsonSession(JSON.parse(trimmed));
+			if (session) return session;
 		} catch {
 			jsonParseFailed = true;
 		}
@@ -387,10 +393,7 @@ export async function parseExportedSessionFileAsync(filePath: string): Promise<F
 
 	const rawStream = createReadStream(resolvedPath);
 	const decompressor = createExportDecompressor(compression);
-	const input: Readable = decompressor ? rawStream.pipe(decompressor) : rawStream;
-	if (decompressor) {
-		rawStream.on("error", (err) => decompressor.destroy(err));
-	}
+	const input: Readable = decompressor ? rawStream.compose(decompressor) : rawStream;
 
 	if (isJsonPath) {
 		const decoder = new TextDecoder("utf-8");
@@ -400,8 +403,6 @@ export async function parseExportedSessionFileAsync(filePath: string): Promise<F
 			if (!piece) return;
 			totalChars += piece.length;
 			if (totalChars > MAX_V8_STRING_LENGTH) {
-				rawStream.destroy();
-				decompressor?.destroy();
 				throw new Error(
 					`JSON session file exceeds single-string limit (${MAX_V8_STRING_LENGTH} chars): ${resolvedPath}`,
 				);
@@ -434,19 +435,8 @@ export async function parseExportedSessionFileAsync(filePath: string): Promise<F
 	}
 
 	if (entries.length === 1) {
-		const single = entries[0] as unknown as { header?: unknown; entries?: unknown };
-		if (
-			single &&
-			typeof single === "object" &&
-			"header" in single &&
-			Array.isArray(single.entries) &&
-			single.header &&
-			typeof single.header === "object" &&
-			(single.header as { type?: unknown }).type === "session" &&
-			typeof (single.header as { id?: unknown }).id === "string"
-		) {
-			return [single.header as SessionHeader, ...(single.entries as SessionEntry[])];
-		}
+		const session = unpackJsonSession(entries[0]);
+		if (session) return session;
 	}
 
 	const header = entries[0];

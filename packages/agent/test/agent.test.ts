@@ -981,17 +981,31 @@ describe("Agent", () => {
 	it.each([
 		{ name: "empty", messages: [] },
 		{ name: "system-only", messages: [{ role: "system" as const, content: "system only", timestamp: 1 }] },
-	])("rejects a queued continuation from $name context without draining queues", async ({ messages }) => {
-		const agent = new Agent({ initialState: { messages }, streamFn: unusedStreamFunction });
+	])("only queued mode can start from $name context (PEA-248)", async ({ messages }) => {
+		const requests: UserMessage[][] = [];
+		const agent = new Agent({
+			initialState: { messages },
+			streamFn: (_model, context) => {
+				requests.push(context.messages.filter((message) => message.role === "user"));
+				const stream = createAssistantMessageEventStream();
+				stream.push({ type: "done", reason: "stop", message: createAssistantMessage("done") });
+				return stream;
+			},
+		});
+		await agent.continue("queued");
+		expect(requests).toHaveLength(0);
+
 		const steering = createUserMessage("steering");
 		const followUp = createUserMessage("follow-up");
 		agent.steer(steering);
 		agent.followUp(followUp);
 
 		await expect(agent.continue()).rejects.toThrow("No messages to continue from");
-		expect(agent.peekQueuedMessages()).toEqual([steering]);
-		agent.clearSteeringQueue();
-		expect(agent.peekQueuedMessages()).toEqual([followUp]);
+		expect(agent.getQueuedMessages()).toEqual({ steering: [steering], followUp: [followUp] });
+
+		await agent.continue("queued");
+		expect(requests).toEqual([[steering], [steering, followUp]]);
+		expect(agent.hasQueuedMessages()).toBe(false);
 	});
 
 	it.each([
@@ -1031,6 +1045,8 @@ describe("Agent", () => {
 				return stream;
 			},
 		});
+		await agent.continue("queued");
+		expect(requests).toHaveLength(0);
 		agent.followUp(createUserMessage("follow-up"));
 
 		await agent.continue();

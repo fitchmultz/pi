@@ -2179,7 +2179,9 @@ export class AgentSession {
 
 				// Reset retry counter immediately on successful assistant response
 				// This prevents accumulation across multiple LLM calls within a turn
-				if (assistantMsg.stopReason !== "error" && this._retryAttempt > 0) {
+				if (assistantMsg.stopReason === "aborted") {
+					this._finishCancelledRetry();
+				} else if (assistantMsg.stopReason !== "error" && this._retryAttempt > 0) {
 					this._emit({
 						type: "auto_retry_end",
 						success: true,
@@ -3172,12 +3174,14 @@ export class AgentSession {
 			while (!this._agentRunAbortRequested) {
 				if (await this._handlePostAgentRun()) {
 					if (this._agentRunAbortRequested) break;
-					await this.agent.continue();
+					// Only a scheduled retry repeats the request. Cancellation also omits the failed assistant.
+					await this.agent.continue(this._failedResponse ? "auto" : "queued");
 					continue;
 				}
-				if (this._agentRunAbortRequested || !(await this._runBeforeSettleBoundary())) break;
 				if (this._agentRunAbortRequested) break;
-				await this.agent.continue();
+				const mode = await this._runBeforeSettleBoundary();
+				if (!mode || this._agentRunAbortRequested) break;
+				await this.agent.continue(mode);
 			}
 		} finally {
 			if (this._agentRunAbortRequested) this._finishCancelledRetry();
@@ -3262,21 +3266,13 @@ export class AgentSession {
 	private async _handlePostAgentRun(): Promise<boolean> {
 		const message = this._lastAssistantMessage;
 		this._lastAssistantMessage = undefined;
-		if (this._agentRunAbortRequested) {
-			this._finishCancelledRetry();
-			return false;
-		}
 		if (!message) return this.agent.hasQueuedMessages();
 
 		if (this._isRetryableError(message) && (await this._prepareRetry(message))) {
-			if (this._agentRunAbortRequested) this._finishCancelledRetry();
 			this._failedResponse = message;
-			return !this._agentRunAbortRequested;
+			return true;
 		}
-		if (this._agentRunAbortRequested) {
-			this._finishCancelledRetry();
-			return false;
-		}
+		if (this._agentRunAbortRequested) return false;
 
 		if (message.stopReason === "error" && this._retryAttempt > 0) {
 			this._emit({
@@ -3297,20 +3293,20 @@ export class AgentSession {
 		return !this._agentRunAbortRequested && this.agent.hasQueuedMessages();
 	}
 
-	private async _runBeforeSettleBoundary(): Promise<boolean> {
-		if (!this._extensionRunner.hasHandlers("agent_before_settle")) return this.agent.hasQueuedMessages();
+	private async _runBeforeSettleBoundary(): Promise<"auto" | "queued" | undefined> {
+		if (this.agent.hasQueuedMessages()) return "queued";
+		if (!this._extensionRunner.hasHandlers("agent_before_settle")) return;
 		const requestedContinue = await this._dispatchBoundary({
 			type: "agent_before_settle",
 			outcome: this._lastActivityOutcome,
 		});
 		this._flushPendingCustomMessages();
-		if (this._agentRunAbortRequested) return false;
-		const shouldContinue = requestedContinue || this.agent.hasQueuedMessages();
-		if (shouldContinue && !this._buildBoundaryContext([], "agent_before_settle").canContinue) {
+		if (this._agentRunAbortRequested || !(requestedContinue || this.agent.hasQueuedMessages())) return;
+		if (!this._buildBoundaryContext([], "agent_before_settle").canContinue) {
 			if (requestedContinue) this._reportInvalidBoundaryContinuation("agent_before_settle");
-			return false;
+			return;
 		}
-		return shouldContinue;
+		return requestedContinue ? "auto" : "queued";
 	}
 
 	private async _runInputHandlers(
@@ -5699,41 +5695,30 @@ export class AgentSession {
 	 */
 	private async _prepareRetry(message: AssistantMessage): Promise<boolean> {
 		const settings = this.settingsManager.getRetrySettings();
-		if (!settings.enabled) {
-			return false;
-		}
+		if (!settings.enabled || this._retryAttempt >= settings.maxRetries) return false;
 
 		this._retryAttempt++;
-
-		if (this._retryAttempt > settings.maxRetries) {
-			// Preserve the completed attempt count so post-run handling can emit the final failure.
-			this._retryAttempt--;
-			return false;
-		}
-
 		const delayMs = retryDelayMs(settings, this._retryAttempt);
-
-		this._emit({
-			type: "auto_retry_start",
-			attempt: this._retryAttempt,
-			maxAttempts: settings.maxRetries,
-			delayMs,
-			errorMessage: message.errorMessage || "Unknown error",
-		});
-
-		// Keep the failed attempt in raw history while durably omitting it from model projection.
-		this._omitRecoveryAttempt(message);
-
-		// Wait with exponential backoff (abortable)
-		this._retryAbortController = new AbortController();
+		const controller = new AbortController();
+		this._retryAbortController = controller;
 		try {
-			await sleep(delayMs, undefined, { signal: this._retryAbortController.signal });
-		} catch {
-			// Aborted during sleep - emit end event so UI can clean up
-			this._finishCancelledRetry();
-			return false;
+			this._emit({
+				type: "auto_retry_start",
+				attempt: this._retryAttempt,
+				maxAttempts: settings.maxRetries,
+				delayMs,
+				errorMessage: message.errorMessage || "Unknown error",
+			});
+			this._omitRecoveryAttempt(message);
+			await sleep(delayMs, undefined, { signal: controller.signal }).catch((error) => {
+				if (!controller.signal.aborted) throw error;
+			});
 		} finally {
 			this._retryAbortController = undefined;
+		}
+		if (controller.signal.aborted) {
+			this._finishCancelledRetry();
+			return false;
 		}
 
 		return true;

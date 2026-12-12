@@ -20,8 +20,7 @@ import {
 	validateExportDestination,
 	writeExportStream,
 } from "../session-export.ts";
-import type { SessionEntry, SessionHeader } from "../session-manager.ts";
-import { SessionManager } from "../session-manager.ts";
+import { getSessionHeaderCwd, readJournalEntries, type SessionEntry, SessionManager } from "../session-manager.ts";
 import type { ToolHtmlRenderer } from "./tool-renderer.ts";
 
 export type { ToolHtmlRenderer };
@@ -577,17 +576,15 @@ export async function exportFromFile(
 		throw new Error(`File not found: ${resolvedInputPath}`);
 	}
 
-	let sm: SessionManager;
-	if (isCompressedOrJsonSessionFile(resolvedInputPath)) {
-		const parsed = await parseExportedSessionFileAsync(resolvedInputPath);
-		const header = parsed.find((entry): entry is SessionHeader => entry.type === "session");
-		if (!header) {
-			throw new Error(`Invalid or empty session file: ${resolvedInputPath}`);
-		}
-		sm = SessionManager.inMemory(header.cwd || process.cwd(), undefined, parsed);
-	} else {
-		sm = SessionManager.open(resolvedInputPath, opts.sessionDir);
+	// Opening a writable session would initialize empty files and rewrite legacy journals before export.
+	const parsed = isCompressedOrJsonSessionFile(resolvedInputPath)
+		? await parseExportedSessionFileAsync(resolvedInputPath)
+		: readJournalEntries(resolvedInputPath, "defer", undefined, opts.sessionDir);
+	const header = parsed[0];
+	if (header?.type !== "session") {
+		throw new Error(`Invalid or empty session file: ${resolvedInputPath}`);
 	}
+	const sm = SessionManager.inMemory(getSessionHeaderCwd(header), undefined, parsed);
 
 	const inputBasename = basename(parseExportTarget(resolvedInputPath).basePath);
 	const outputPath = resolvePath(opts.outputPath ?? `${APP_NAME}-session-${inputBasename}.html`, baseDir);
