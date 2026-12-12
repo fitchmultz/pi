@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { startWorkingSessionControl } from "../../src/cli/working-session-control.ts";
 import {
 	type CreateAgentSessionRuntimeFactory,
@@ -28,7 +29,11 @@ import type {
 	SessionShutdownEvent,
 	SessionStartEvent,
 } from "../../src/index.ts";
+import { CustomEditor } from "../../src/modes/interactive/components/custom-editor.ts";
+import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
+import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { runPrintMode } from "../../src/modes/print-mode.ts";
+import type { TestInteractiveViewState } from "./ui-harness.ts";
 
 type RecordedSessionEvent =
 	| SessionBeforeSwitchEvent
@@ -711,6 +716,99 @@ describe("AgentSessionRuntime characterization", () => {
 		await expect(original.prompt("declined")).rejects.toThrow("Native runtime is exiting");
 		expect(before).toHaveBeenCalledOnce();
 		expect(runtime.session).toBe(original);
+	});
+
+	async function createInteractiveRuntime(extensionFactory: ExtensionFactory) {
+		const { runtime } = await createRuntimeForTest(extensionFactory);
+		initTheme("dark", false);
+		const terminal = new VirtualTerminal(80, 30);
+		// Hold a real interactive shutdown at the terminal boundary, before process.exit.
+		const drain = vi.spyOn(terminal, "drainInput").mockImplementation(() => new Promise<void>(() => {}));
+		const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular" });
+		cleanups.push(() => mode.stop());
+		const view = mode as unknown as TestInteractiveViewState;
+		view.setupEditorSubmitHandler();
+		await view.bindCurrentSessionExtensions();
+		return { runtime, view, drain, ctx: runtime.session.extensionRunner.createCommandContext() };
+	}
+
+	it("PEA-248 guards /reload from footer disposal through the new editor's autocomplete setup", async () => {
+		const attempts: boolean[] = [];
+		const { runtime, view, drain, ctx } = await createInteractiveRuntime((pi) => {
+			pi.on("session_start", (event, context) => {
+				if (event.reason !== "reload") return;
+				context.ui.addAutocompleteProvider((provider) => {
+					attempts.push(context.tryShutdownIfIdle!());
+					return provider;
+				});
+			});
+		});
+		const previous = runtime.session.extensionRunner;
+		ctx.ui.setFooter(() => ({
+			render: () => [],
+			invalidate() {},
+			dispose: () => attempts.push(ctx.tryShutdownIfIdle!()),
+		}));
+		await view.defaultEditor.onSubmit?.("/reload");
+		expect(attempts).toEqual([false, false, false]);
+		expect(runtime.session.extensionRunner).not.toBe(previous);
+		expect(drain).not.toHaveBeenCalled();
+		expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
+	});
+
+	it("PEA-248 leaves extension UI intact when interactive quit is already draining input", async () => {
+		const { ctx, drain, runtime } = await createInteractiveRuntime(() => {});
+		const dispose = vi.fn();
+		ctx.ui.setFooter(() => ({ render: () => [], invalidate() {}, dispose }));
+		const runner = runtime.session.extensionRunner;
+		ctx.shutdown();
+		expect(drain).toHaveBeenCalledOnce();
+		expect(ctx.tryShutdownIfIdle?.()).toBe(false);
+		await ctx.reload();
+		expect(await ctx.newSession()).toEqual({ cancelled: true });
+		expect(runtime.session.extensionRunner).toBe(runner);
+		expect(dispose).not.toHaveBeenCalled();
+	});
+
+	it("PEA-248 clears extension editor status only inside an accepted session replacement", async () => {
+		let veto = true;
+		const { ctx, drain } = await createInteractiveRuntime((pi) => {
+			pi.on("session_before_switch", () => ({ cancel: veto }));
+		});
+		const attempts: boolean[] = [];
+		ctx.ui.setEditorComponent((tui, theme, keys) => {
+			const editor = new CustomEditor(tui, theme, keys, { embedWorkingStatus: true });
+			editor.setWorkingStatusIndicator = () => attempts.push(ctx.tryShutdownIfIdle!());
+			return editor;
+		});
+		expect(await ctx.newSession()).toEqual({ cancelled: true });
+		expect(attempts).toEqual([]);
+		veto = false;
+		expect(await ctx.newSession()).toEqual({ cancelled: false });
+		expect(attempts).toEqual([false]);
+		expect(drain).not.toHaveBeenCalled();
+	});
+
+	it("PEA-248 protects the new editor while restoring the forked prompt", async () => {
+		const attempts: boolean[] = [];
+		const { ctx, runtime, drain } = await createInteractiveRuntime((pi) => {
+			pi.on("session_start", (event, context) => {
+				if (event.reason !== "fork") return;
+				context.ui.setEditorComponent((tui, theme, keys) => {
+					const editor = new CustomEditor(tui, theme, keys);
+					const setText = editor.setText.bind(editor);
+					editor.setText = (text) => {
+						if (text === "fork me") attempts.push(context.tryShutdownIfIdle!());
+						setText(text);
+					};
+					return editor;
+				});
+			});
+		});
+		const entry = runtime.session.sessionManager.appendMessage({ role: "user", content: "fork me", timestamp: 1 });
+		expect(await ctx.fork(entry)).toEqual({ cancelled: false });
+		expect(attempts).toEqual([false]);
+		expect(drain).not.toHaveBeenCalled();
 	});
 
 	it("PEA-248 excludes idle quit through both reload hooks and retires the old listener", async () => {

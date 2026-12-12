@@ -935,6 +935,7 @@ export class InteractiveMode {
 		}
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
 			InteractiveMode.cancelEmptySessionResumeHint(this);
+			if (!this.isShuttingDown) this.clearStatusIndicator();
 			this.resetExtensionUI();
 		});
 		this.runtimeHost.setRebindSession(async () => {
@@ -2452,7 +2453,6 @@ export class InteractiveMode {
 			commandContextActions: {
 				waitForIdle: () => this.session.waitForIdle(),
 				newSession: async (options) => {
-					this.clearStatusIndicator();
 					try {
 						return await this.runtimeHost.newSession(options);
 					} catch (error: unknown) {
@@ -2461,12 +2461,7 @@ export class InteractiveMode {
 				},
 				fork: async (entryId, options) => {
 					try {
-						const result = await this.runtimeHost.fork(entryId, options);
-						if (!result.cancelled) {
-							this.editor.setText(result.selectedText ?? "");
-							this.showStatus("Forked to new session");
-						}
-						return { cancelled: result.cancelled };
+						return await this.forkSession(entryId, options);
 					} catch (error: unknown) {
 						return this.handleFatalRuntimeError("Failed to fork session", error);
 					}
@@ -2497,9 +2492,7 @@ export class InteractiveMode {
 				switchSession: async (sessionPath, options) => {
 					return this.handleResumeSession(sessionPath, options);
 				},
-				reload: async () => {
-					await this.handleReloadCommand();
-				},
+				reload: () => this.handleReloadCommand(),
 			},
 			shutdownHandler: () => {
 				this.shutdownRequested = true;
@@ -3793,6 +3786,17 @@ export class InteractiveMode {
 		return (...args) => this.session.workingSessionGate.run(() => callback(...args));
 	}
 
+	// Custom editors, disposal and UI rebind all call live extensions outside the core operation.
+	private runSessionCommand(source: "editor" | "programmatic", action: () => Promise<void>): Promise<void> {
+		return this.session.workingSessionGate.runTransition(
+			async () => {
+				if (source === "editor") this.editor.setText("");
+				await action();
+			},
+			() => {},
+		);
+	}
+
 	private setupEditorSubmitHandler(): void {
 		const submit = this.asWorkingSessionActivity(async (text: string) => {
 			InteractiveMode.cancelEmptySessionResumeHint(this);
@@ -3845,9 +3849,7 @@ export class InteractiveMode {
 				return;
 			}
 			if (text === "/import" || text.startsWith("/import ")) {
-				await this.handleImportCommand(text);
-				this.editor.setText("");
-				return;
+				return this.runSessionCommand("editor", () => this.handleImportCommand(text));
 			}
 			if (text === "/share") {
 				await this.handleShareCommand();
@@ -3891,9 +3893,7 @@ export class InteractiveMode {
 				return;
 			}
 			if (text === "/clone") {
-				this.editor.setText("");
-				await this.handleCloneCommand();
-				return;
+				return this.runSessionCommand("editor", () => this.handleCloneCommand());
 			}
 			if (text === "/tree") {
 				this.showTreeSelector();
@@ -3917,20 +3917,14 @@ export class InteractiveMode {
 				return;
 			}
 			if (text === "/new") {
-				this.editor.setText("");
-				await this.handleClearCommand();
-				return;
+				return this.runSessionCommand("editor", () => this.handleClearCommand());
 			}
 			if (text === "/compact" || text.startsWith("/compact ")) {
 				const customInstructions = text.startsWith("/compact ") ? text.slice(9).trim() : undefined;
-				this.editor.setText("");
-				await this.handleCompactCommand(customInstructions);
-				return;
+				return this.runSessionCommand("editor", () => this.handleCompactCommand(customInstructions));
 			}
 			if (text === "/reload") {
-				this.editor.setText("");
-				await this.handleReloadCommand();
-				return;
+				return this.handleReloadCommand("editor");
 			}
 			if (text === "/debug") {
 				this.handleDebugCommand();
@@ -5307,8 +5301,6 @@ export class InteractiveMode {
 		);
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
-		// An extension can wake the session while the terminal stops, before dispose() closes admission.
-		if (restarting) this.session.workingSessionGate.closeTurnAdmission();
 		// Keep signal handlers registered until terminal cleanup has completed.
 		// `signal-exit` checks the listener list during the same SIGTERM/SIGHUP
 		// dispatch and re-sends the signal if only its own listeners remain.
@@ -5335,10 +5327,11 @@ export class InteractiveMode {
 		// Interactive quit (Ctrl+D, Ctrl+C, /quit, extension shutdown()). Stop the
 		// TUI before emitting shutdown events so extension UI cleanup cannot repaint
 		// the final frame while the process is exiting.
-		// Drain any in-flight Kitty key release events before stopping.
-		// This prevents escape sequences from leaking to the parent shell over slow SSH.
+		// Close admission before the first await, just as dispose() does immediately on signals.
+		this.session.workingSessionGate.closeTurnAdmission();
 		this.themeController.disableAutoSync();
-		// Draining input on restart could discard a newly typed draft.
+		// Drain Kitty key releases so they don't leak into the parent shell over slow SSH.
+		// Skip this on restart to preserve any newly typed draft.
 		if (!restarting) {
 			await this.ui.terminal.drainInput(1000);
 			// Only normal quit clears the terminal command; a signal or managed restart keeps it.
@@ -6670,6 +6663,23 @@ export class InteractiveMode {
 		});
 	}
 
+	private forkSession(
+		entryId: string,
+		options?: Parameters<ExtensionCommandContext["fork"]>[1],
+	): Promise<{ cancelled: boolean }> {
+		return this.session.workingSessionGate.runTransition(
+			async () => {
+				const result = await this.runtimeHost.fork(entryId, options);
+				if (!result.cancelled) {
+					this.editor.setText(result.selectedText ?? "");
+					this.showStatus("Forked to new session");
+				}
+				return { cancelled: result.cancelled };
+			},
+			() => ({ cancelled: true }),
+		);
+	}
+
 	private showUserMessageSelector(): void {
 		const userMessages = this.session.getUserMessagesForForking();
 
@@ -6686,14 +6696,8 @@ export class InteractiveMode {
 				async (entryId) => {
 					done();
 					try {
-						const result = await this.runtimeHost.fork(entryId);
-						if (result.cancelled) {
-							this.ui.requestRender();
-							return;
-						}
-
-						this.editor.setText(result.selectedText ?? "");
-						this.showStatus("Forked to new session");
+						const result = await this.forkSession(entryId);
+						if (result.cancelled) this.ui.requestRender();
 					} catch (error: unknown) {
 						this.showError(error instanceof Error ? error.message : String(error));
 					}
@@ -6951,7 +6955,6 @@ export class InteractiveMode {
 		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
 		InteractiveMode.cancelEmptySessionResumeHint(this);
-		this.clearStatusIndicator();
 		try {
 			const result = await this.runtimeHost.switchSession(sessionPath, {
 				withSession: options?.withSession,
@@ -7657,7 +7660,11 @@ export class InteractiveMode {
 	// Command handlers
 	// =========================================================================
 
-	private async handleReloadCommand(): Promise<void> {
+	private handleReloadCommand(source: "editor" | "programmatic" = "programmatic"): Promise<void> {
+		return this.runSessionCommand(source, () => this.reloadResources());
+	}
+
+	private async reloadResources(): Promise<void> {
 		if (this.session.isStreaming) {
 			this.showWarning("Wait for the current response to finish before reloading.");
 			return;
@@ -7807,7 +7814,6 @@ export class InteractiveMode {
 		}
 
 		try {
-			this.clearStatusIndicator();
 			const result = await this.runtimeHost.importFromJsonl(inputPath);
 			if (result.cancelled) {
 				this.showStatus("Import cancelled");
@@ -8197,7 +8203,6 @@ export class InteractiveMode {
 
 	private async handleClearCommand(): Promise<void> {
 		InteractiveMode.cancelEmptySessionResumeHint(this);
-		this.clearStatusIndicator();
 		try {
 			const result = await this.runtimeHost.newSession();
 			if (result.cancelled) {
