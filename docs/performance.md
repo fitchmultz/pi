@@ -6,7 +6,7 @@ Offline source-owner benchmark harness (`scripts/performance/run.mjs`) and froze
 
 ### Long interactive sessions
 
-Chat formats prompt markers, empty image rows and gutters inside the `Box` row cache. A change in the editor no longer scans each transcript line for image sequences. At rollover Pi drops components and deferred entries older than the previous compaction, without rebuilding retained components.
+Chat formats prompt markers, empty image rows and gutters inside the `Box` row cache. A change in the editor no longer scans each transcript line for image sequences. At rollover fullscreen mode drops components and deferred entries older than the previous compaction, without rebuilding retained components. Regular mode leaves printed scrollback in place.
 
 Measured on Apple Silicon, Node 26.15.0, against `d45af4cb4`. Five alternating process pairs used a private journal copy with 5,905 branch entries and nine compactions. Workload: offline fullscreen CLI on a 106×26 PTY, no extensions, thinking hidden, compact view off. Scroll to the start and back to mount the available transcript (a fresh resume alone mounts only a small tail). After ten warm frames, measure 16 synchronous renders and type 25 single characters, waiting for each editor change and terminal write. Discard the first five keys. Report the median and range of process medians; host load varied during concurrent builds.
 

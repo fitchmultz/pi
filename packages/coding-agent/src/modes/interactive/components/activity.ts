@@ -4,6 +4,7 @@ import {
 	type ChildLayoutNode,
 	type Component,
 	Container,
+	isDeferredScrollLayout,
 	isImageLine,
 	MouseRegion,
 	Spacer,
@@ -80,7 +81,9 @@ class ChatPresentation extends Box {
 		// Image continuation rows must stay empty for offscreen anchor recovery.
 		if (/^ *$/.test(line)) return "";
 		// Prompt navigation and fullscreen filtering require semantic markers at byte zero.
-		const padded = ChatPresentation.padding(width) ? line.replace(/^ ((?:\x1b\]133;[ABC](?:\x07|\x1b\\))+)/, "$1 ") : line;
+		const padded = ChatPresentation.padding(width)
+			? line.replace(/^ ((?:\x1b\]133;[ABC](?:\x07|\x1b\\))+)/, "$1 ")
+			: line;
 		// Printing padding after image placement can wrap or overwrite the image's cells.
 		return isImageLine(padded) ? padded.replace(/ +$/, "") : super.renderPaddedLine(padded, width);
 	}
@@ -88,6 +91,8 @@ class ChatPresentation extends Box {
 
 /** Group presentation only: transcript children stay available for insertion and live updates. */
 export class ChatContainer extends Container {
+	/** Backfill sparse history during its first fullscreen layout, before the viewport is painted. */
+	fillFirstPage?: (rows: number) => boolean;
 	private compactView: CompactView = false;
 	private expanded = false;
 	private readonly activity = new WeakSet<Component>();
@@ -113,6 +118,7 @@ export class ChatContainer extends Container {
 
 	override clear(): void {
 		super.clear();
+		this.fillFirstPage = undefined;
 		this.groups.clear();
 		this.presentation.clear();
 	}
@@ -121,7 +127,18 @@ export class ChatContainer extends Container {
 	removeTranscriptRange(start: number, count: number): void {
 		const removed = this.children.splice(start, count);
 		if (this.compactView) {
-			for (const child of removed) this.groups.delete(child);
+			const discarded = new Set(removed);
+			for (const child of removed) {
+				const group = this.groups.get(child);
+				if (!group) continue;
+				this.groups.delete(child);
+				// A summary can share the last group with a tool or update before the cutoff.
+				const next = group.content.children.find((row) => !(row instanceof Spacer) && !discarded.has(row));
+				if (next) {
+					group.content.clear();
+					this.groups.set(next, group);
+				}
+			}
 		} else {
 			this.groups.clear();
 		}
@@ -129,6 +146,16 @@ export class ChatContainer extends Container {
 	}
 
 	override render(width: number): readonly string[] {
+		let lines = this.renderChat(width);
+		if (this.fillFirstPage && isDeferredScrollLayout()) {
+			const fill = this.fillFirstPage;
+			this.fillFirstPage = undefined;
+			while (fill(lines.length)) lines = this.renderChat(width);
+		}
+		return lines;
+	}
+
+	private renderChat(width: number): readonly string[] {
 		// Leave Markdown its minimum usable width instead of adding over-wide gutters.
 		const padding = ChatPresentation.padding(width);
 		if (padding !== this.presentationPadding) {

@@ -373,7 +373,6 @@ function isUsageSessionEntry(item: RenderSessionItem): item is Extract<SessionEn
 	return "type" in item && item.type === "usage";
 }
 
-const INITIAL_FULLSCREEN_TRANSCRIPT_ENTRIES = 250;
 const HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES = 250;
 const HYDRATE_SCROLL_THRESHOLD_ROWS = 80;
 const MAX_TURN_BOUNDARY_LOOKBACK_ENTRIES = 64;
@@ -4883,6 +4882,11 @@ export class InteractiveMode {
 				this.chatContainer.children.push(...existingTranscript);
 			};
 
+			// First-page backfill is already inside layout. There are no old rows to re-anchor.
+			if (TuiLayouts.isDeferredScrollLayout()) {
+				mutateContent();
+				return addedComponents;
+			}
 			if (this.renderer instanceof TuiAltScreen && this.transcriptScrollView) {
 				this.renderer.prependScrollViewContent(this.transcriptScrollView, mutateContent);
 			} else {
@@ -4895,9 +4899,9 @@ export class InteractiveMode {
 		}
 	}
 
-	private prependNextDeferredTranscriptChunk(): boolean {
+	private prependNextDeferredTranscriptChunk(entries = HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES): boolean {
 		while (this.deferredSessionEntries.length > 0) {
-			const targetStart = Math.max(0, this.deferredSessionEntries.length - HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES);
+			const targetStart = Math.max(0, this.deferredSessionEntries.length - entries);
 			const chunkStart = alignTranscriptChunkStartIndex(this.deferredSessionEntries, targetStart);
 			if (this.prependDeferredTranscriptFrom(chunkStart) > 0) {
 				return true;
@@ -4936,7 +4940,8 @@ export class InteractiveMode {
 		this.omittedErrorEntryIds = collectOmittedErrorEntryIds(entries);
 		this.transcriptPrefixIndex = this.chatContainer?.children.length ?? 0;
 
-		const minInitialEntries = Math.max(INITIAL_FULLSCREEN_TRANSCRIPT_ENTRIES, options.minInitialEntries ?? 0);
+		const page = this.renderer instanceof TuiAltScreen ? Math.max(1, Math.floor(this.renderer.terminal.rows)) : 0;
+		const minInitialEntries = Math.max(page, options.minInitialEntries ?? 0);
 		const startIndex =
 			this.renderer instanceof TuiAltScreen && entries.length > minInitialEntries
 				? alignTranscriptChunkStartIndex(entries, entries.length - minInitialEntries)
@@ -4947,12 +4952,7 @@ export class InteractiveMode {
 			this.appendSessionEntriesSlice(entries.slice(startIndex), {
 				updateFooter: options.updateFooter,
 			});
-			while (
-				this.chatContainer.children.length === this.transcriptPrefixIndex &&
-				this.deferredSessionEntries.length > 0
-			) {
-				if (!this.prependNextDeferredTranscriptChunk()) break;
-			}
+			this.chatContainer.fillFirstPage = (rows) => rows < page && this.prependNextDeferredTranscriptChunk(page);
 			return;
 		}
 
@@ -4962,6 +4962,8 @@ export class InteractiveMode {
 
 	/** Before appending the new boundary, keep everything from the most recent existing one. */
 	private trimTranscriptForCompaction(): void {
+		// Rewriting above the regular terminal's viewport clears its native scrollback.
+		if (!(this.renderer instanceof TuiAltScreen) || !this.transcriptScrollView) return;
 		const summary = this.chatContainer.children.findLastIndex(
 			(child) => child instanceof CompactionSummaryMessageComponent,
 		);
@@ -4976,18 +4978,13 @@ export class InteractiveMode {
 		// Keep the summary's conditional spacer as well as any pre-transcript startup notices.
 		const count = summary - 1 - this.transcriptPrefixIndex;
 		if (count <= 0) return;
-		const scroll = this.renderer instanceof TuiAltScreen ? this.transcriptScrollView : undefined;
-		const height = scroll && !scroll.isFollowingEnd ? scroll.renderDocumentLines().length : undefined;
-		if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
-		this.chatContainer.removeTranscriptRange(this.transcriptPrefixIndex, count);
+		this.renderer.trimScrollViewContent(this.transcriptScrollView, () => {
+			this.chatContainer.removeTranscriptRange(this.transcriptPrefixIndex, count);
+		});
 		// The new summary ends any run of adjacent notices; don't pin a pruned row.
 		this.cacheWarmingNotice = undefined;
 		this.lastStatusSpacer = undefined;
 		this.lastStatusText = undefined;
-		if (scroll && height !== undefined) {
-			const removedRows = height - scroll.renderDocumentLines().length;
-			scroll.scrollTo(scroll.scrollTop - removedRows, { disableFollow: true });
-		}
 	}
 
 	/** Keep live rows intact, including any idle `!` command running past the new boundary. */

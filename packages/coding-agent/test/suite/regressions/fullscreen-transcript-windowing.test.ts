@@ -1,6 +1,7 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { type Container, type ScrollView, Text, type TUI, TuiAltScreen } from "@earendil-works/pi-tui";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { isRenderingForSelectionReader } from "../../../../tui/src/selection-source.ts";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
@@ -56,8 +57,9 @@ async function openInteractiveSession(
 	sessionFile: string,
 	tuiMode: "fullscreen" | "regular",
 	extensionFactories: HarnessOptions["extensionFactories"] = [],
+	height = 20,
 ) {
-	const dimensions = { width: 90, height: 20 };
+	const dimensions = { width: 90, height };
 	const harness = await harnessWith({
 		sessionManager: SessionManager.open(sessionFile),
 		extensionFactories: [
@@ -103,6 +105,56 @@ async function openInteractiveSession(
 }
 
 describe("fullscreen progressive transcript hydration", () => {
+	test.each([2, 20, 73])("starts with one terminal page of entries at height %i", async (height) => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		sm.appendMessage(fauxAssistantMessage("start"));
+		for (let i = 1; i <= 120; i++) sm.appendCustomMessageEntry("card", `card ${i}`, true);
+		let cards = 0;
+		const { harness, terminal, chatText } = await openInteractiveSession(
+			sm.getSessionFile()!,
+			"fullscreen",
+			[
+				(pi) => {
+					pi.registerMessageRenderer("card", (message) => {
+						cards++;
+						return new Text(String(message.content), 0, 0);
+					});
+				},
+			],
+			height,
+		);
+		// The harness can append a settings entry after the last card on resume.
+		const page = harness.session.sessionManager.getBranch().slice(-height);
+		expect(cards).toBe(page.filter((entry) => entry.type === "custom_message").length);
+		expect(chatText()).toContain("card 120");
+		terminal.sendInput(SCROLL_TO_TOP);
+		await terminal.waitForRender();
+		expect(cards).toBe(120);
+		expect(chatText()).toMatch(/\bcard 1\b/);
+	});
+
+	test("fills a sparse page without replaying its existing cards", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		sm.appendMessage({ role: "user", content: "older visible prompt", timestamp: 1 });
+		sm.appendMessage(fauxAssistantMessage("older reply"));
+		sm.appendCustomMessageEntry("card", "last visible card", true);
+		for (let i = 0; i < 19; i++) sm.appendCustomEntry("invisible", { i });
+		let cards = 0;
+		const { viewportText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
+			(pi) => {
+				pi.registerMessageRenderer("card", () => {
+					cards++;
+					return new Text("last visible card", 0, 0);
+				});
+			},
+		]);
+		expect(viewportText()).toContain("older visible prompt");
+		expect(viewportText()).toContain("last visible card");
+		expect(cards).toBe(1);
+	});
+
 	test("windows only the active branch on resume and rebuild, keeping editor history and totals", async () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);
@@ -130,6 +182,30 @@ describe("fullscreen progressive transcript hydration", () => {
 			internals.defaultEditor.handleInput("\x1b[A");
 			expect(internals.defaultEditor.getText()).toBe(prompt);
 		}
+	});
+
+	test("live compaction leaves already printed regular-mode scrollback in the terminal", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		sm.appendMessage({ role: "user", content: "printed before compaction", timestamp: 1 });
+		sm.appendMessage(fauxAssistantMessage("early reply"));
+		sm.appendCompaction("first summary", null, 100);
+		sm.appendMessage(fauxAssistantMessage("later reply\n\n".repeat(30)));
+		const { harness, terminal } = await openInteractiveSession(sm.getSessionFile()!, "regular", [
+			(pi) => {
+				pi.on("turn_end", () => ({
+					entries: [{ type: "compaction", summary: "rollover", firstKeptEntryId: null }],
+				}));
+			},
+		]);
+		const scrollback = () => terminal.getScrollBuffer().join("\n");
+		expect(scrollback()).toContain("printed before compaction");
+		expect(terminal.getViewport().join("\n")).not.toContain("printed before compaction");
+		harness.setResponses([fauxAssistantMessage("next reply")]);
+		await harness.session.prompt("next prompt");
+		await terminal.waitForRender();
+		expect(scrollback().match(/\[compaction\]/g)).toHaveLength(2);
+		expect(scrollback()).toContain("printed before compaction");
 	});
 
 	test("a live boundary drops only expired deferred entries, then native compaction prunes mounted rows in place", async () => {
@@ -189,8 +265,16 @@ describe("fullscreen progressive transcript hydration", () => {
 		const anchor = viewportText().match(/anchor row \d+/)?.[0];
 		expect(anchor).toBeDefined();
 		await selectRows();
+		const measurements: boolean[] = [];
+		const scroll = internals.transcriptScrollView;
+		const renderDocument = scroll.renderDocumentLines.bind(scroll);
+		scroll.renderDocumentLines = () => {
+			measurements.push(isRenderingForSelectionReader());
+			return renderDocument();
+		};
 		await harness.session.compact();
 		await terminal.waitForRender();
+		expect(measurements).toEqual([true, true]);
 		expect(renderer.hasActiveSelection()).toBe(false);
 		expect(chatText()).not.toContain("Prompt marker");
 		expect(chatText()).not.toContain("last reply");
