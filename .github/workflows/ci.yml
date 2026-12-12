@@ -67,6 +67,10 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      # Docs-only changes skip the matrix, including the coding-agent job's script tests.
+      - name: Check fork documentation links and anchors
+        run: ./test.sh -- node --test scripts/check-fork-doc-links.test.mjs
+
       - name: Build
         run: npm run build
 
