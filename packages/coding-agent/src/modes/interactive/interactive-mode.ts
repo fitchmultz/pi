@@ -1041,7 +1041,7 @@ export class InteractiveMode {
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
 			onHydrateOlderContent: () => this.prependPreviousPrompt(),
-			onViewportUnderflow: (height) => this.prependTranscriptPage(height),
+			onViewportUnderflow: this.backfillTranscript,
 			onEnsureFullContent: () => this.ensureFullTranscriptMounted(),
 		});
 		this.ui = createInteractiveTuiReference(() => this.renderer);
@@ -1370,7 +1370,7 @@ export class InteractiveMode {
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
 			onHydrateOlderContent: () => this.prependPreviousPrompt(),
-			onViewportUnderflow: (height) => this.prependTranscriptPage(height),
+			onViewportUnderflow: this.backfillTranscript,
 			onEnsureFullContent: () => this.ensureFullTranscriptMounted(),
 		});
 		nextUi.setClearOnShrink(clearOnShrink);
@@ -5034,6 +5034,19 @@ export class InteractiveMode {
 		return this.prependDeferredTranscriptFrom(this.transcriptPageStart(this.deferredSessionEntries, pageSize));
 	}
 
+	/** Skip empty pages without chasing a collapsed activity group through the whole archive. */
+	private readonly backfillTranscript = (page: number): boolean => {
+		let remaining = this.chatContainer.children.length === this.transcriptPrefixIndex ? 2 : 1;
+		let changed = false;
+		while (remaining && this.deferredSessionEntries.length && !this.hydratingDeferredTranscript) {
+			const before = this.chatContainer.children.length;
+			if (this.prependTranscriptPage(page)) changed = true;
+			// A merged warm changes the total but does not consume another visible page.
+			if (this.chatContainer.children.length > before) remaining--;
+		}
+		return changed;
+	};
+
 	private prependPreviousPrompt(): boolean {
 		// Mount only through the nearest candidate. The renderer confirms its marker after Markdown transforms.
 		const prompt = this.deferredSessionEntries.findLastIndex((entry) => {
@@ -5088,20 +5101,7 @@ export class InteractiveMode {
 			this.appendSessionEntriesSlice(entries.slice(startIndex), {
 				updateFooter: options.updateFooter,
 			});
-			this.chatContainer.fillFirstPage = (rows) => {
-				if (rows >= page) return false;
-				// A registered renderer may return nothing. Count only pages that actually
-				// mount content, including the initial page. Never chase a collapsed group.
-				let remaining = this.chatContainer.children.length === this.transcriptPrefixIndex ? 2 : 1;
-				let changed = false;
-				while (remaining && this.deferredSessionEntries.length && !this.hydratingDeferredTranscript) {
-					const before = this.chatContainer.children.length;
-					if (this.prependTranscriptPage(page)) changed = true;
-					// A merged warm changes the total but does not consume another visible page.
-					if (this.chatContainer.children.length > before) remaining--;
-				}
-				return changed;
-			};
+			this.chatContainer.fillFirstPage = (rows) => rows < page && this.backfillTranscript(page);
 			return;
 		}
 
