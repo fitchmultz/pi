@@ -375,6 +375,13 @@ function generateId(byId: { has(id: string): boolean }): string {
 	return randomUUID();
 }
 
+/** A batch has no live entry index until all its entries have been assigned IDs. */
+function reserveId(ids: Set<string>): string {
+	const id = generateId(ids);
+	ids.add(id);
+	return id;
+}
+
 /** Migrate v1 → v2: add id/parentId tree structure. Mutates in place. */
 function migrateV1ToV2(entries: FileEntry[]): void {
 	const ids = new Set<string>();
@@ -386,7 +393,7 @@ function migrateV1ToV2(entries: FileEntry[]): void {
 			continue;
 		}
 
-		entry.id = generateId(ids);
+		entry.id = reserveId(ids);
 		entry.parentId = prevId;
 		prevId = entry.id;
 
@@ -475,13 +482,15 @@ function buildSessionPath(
 		leaf = index.get(leafId);
 	}
 	leaf ??= entries.findLast((entry): entry is SessionEntry => entry.type !== "session");
-	if (!leaf) {
-		return [];
-	}
+	return pathFromLeaf(index, leaf);
+}
 
+function pathFromLeaf(index: ReadonlyMap<string, SessionEntry>, leaf: SessionEntry | undefined): SessionEntry[] {
 	const path: SessionEntry[] = [];
 	let current: SessionEntry | undefined = leaf;
 	while (current) {
+		// A valid branch cannot visit more entries than the journal contains.
+		if (path.length >= index.size) throw new Error(`Cycle in session parent links at entry ${current.id}`);
 		path.push(current);
 		current = current.parentId ? index.get(current.parentId) : undefined;
 	}
@@ -2944,13 +2953,7 @@ export class SessionManager {
 			const path = this._getActiveBranch().path;
 			return defer ? path.slice() : materializeJournalEntries(path);
 		}
-		const path: SessionEntry[] = [];
-		let current = fromId ? this.byId.get(fromId) : undefined;
-		while (current) {
-			path.push(current);
-			current = current.parentId ? this.byId.get(current.parentId) : undefined;
-		}
-		path.reverse();
+		const path = pathFromLeaf(this.byId, this.byId.get(fromId));
 		return defer ? path : materializeJournalEntries(path);
 	}
 
@@ -3002,13 +3005,12 @@ export class SessionManager {
 			if (!pathEntryIds.has(targetId)) continue;
 			const labelEntry: LabelEntry = {
 				type: "label",
-				id: generateId(pathEntryIds),
+				id: reserveId(pathEntryIds),
 				parentId,
 				timestamp: this.labelTimestampsById.get(targetId)!,
 				targetId,
 				label,
 			};
-			pathEntryIds.add(labelEntry.id);
 			labelEntries.push(labelEntry);
 			parentId = labelEntry.id;
 		}
