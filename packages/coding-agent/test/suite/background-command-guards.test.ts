@@ -1,10 +1,11 @@
+import { existsSync } from "node:fs";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import permissionGate from "../../examples/extensions/permission-gate.ts";
 import planMode from "../../examples/extensions/plan-mode/index.ts";
 import ssh from "../../examples/extensions/ssh.ts";
 import backgroundCommand from "../../src/extensions/background-command/index.ts";
-import { backgroundCommandDirectory, listBackgroundCommands } from "../../src/extensions/background-command/jobs.ts";
+import { backgroundCommandDirectory } from "../../src/extensions/background-command/jobs.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { createHarness, getMessageText, getToolResult, type Harness } from "./harness.ts";
 
@@ -33,7 +34,8 @@ describe("background shell permission guards", () => {
 		await h.session.prompt("Try a guarded command");
 		expect(getToolResult(h, "background_command").isError).toBe(true);
 		expect(getMessageText(getToolResult(h, "background_command"))).toMatch(/blocked|disabled|does not support/i);
-		expect(listBackgroundCommands(backgroundCommandDirectory(h.sessionManager))).toEqual([]);
+		const root = backgroundCommandDirectory(h.sessionManager);
+		expect(existsSync(root)).toBe(false);
 		h.setResponses([
 			fauxAssistantMessage(fauxToolCall("background_command", { action: "status" }), { stopReason: "toolUse" }),
 			fauxAssistantMessage("Inspected"),
@@ -45,6 +47,7 @@ describe("background shell permission guards", () => {
 			total: 0,
 			nextOffset: null,
 		});
+		expect(existsSync(root)).toBe(false);
 	});
 
 	it("does not enable strict constrainedSampling on its multiplexed optional-field schema", async () => {

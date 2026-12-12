@@ -57,8 +57,9 @@ export function backgroundCommandDirectory(
 	if (!baseDir) {
 		const sessionId = owner.getSessionId();
 		let ephemeralRoot = ephemeralSessionRoots.get(sessionId);
-		if (!ephemeralRoot || !existsSync(ephemeralRoot)) {
-			ephemeralRoot = mkdtempSync(join(tmpdir(), "pi-background-commands-"));
+		if (!ephemeralRoot) {
+			// Monitors share a path before any jobs exist. Only startBackgroundCommand creates it.
+			ephemeralRoot = join(tmpdir(), `pi-background-commands-${randomUUID()}`);
 			ephemeralSessionRoots.set(sessionId, ephemeralRoot);
 		}
 		return ephemeralRoot;
