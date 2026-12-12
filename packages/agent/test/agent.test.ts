@@ -1031,6 +1031,8 @@ describe("Agent", () => {
 				return stream;
 			},
 		});
+		await agent.continue("queued");
+		expect(requests).toHaveLength(0);
 		agent.followUp(createUserMessage("follow-up"));
 
 		await agent.continue();

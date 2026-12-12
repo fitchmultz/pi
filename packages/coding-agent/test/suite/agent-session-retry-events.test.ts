@@ -1,5 +1,5 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { fauxAssistantMessage, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
@@ -202,9 +202,12 @@ describe("AgentSession retry and event characterization", () => {
 		});
 		const requests: string[][] = [];
 		harness.setResponses([
-			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+			fauxAssistantMessage([fauxText("unfinished"), fauxToolCall("never-ran", {})], {
+				stopReason: "error",
+				errorMessage: "overloaded_error",
+			}),
 			(context) => {
-				requests.push(context.messages.filter((message) => message.role === "user").map(getMessageText));
+				requests.push(context.messages.filter((message) => message.role !== "system").map(getMessageText));
 				return fauxAssistantMessage("done");
 			},
 			fauxAssistantMessage("unexpected extra request"),
@@ -218,6 +221,18 @@ describe("AgentSession retry and event characterization", () => {
 
 		expect(requests).toEqual([["start", "queued follow-up"]]);
 		expect(harness.faux.state.callCount).toBe(2);
+		const entries = harness.sessionManager.getEntries();
+		const failed = entries.find((entry) => entry.type === "message" && entry.message.role === "assistant");
+		expect(failed).toMatchObject({ message: { stopReason: "error" } });
+		expect(entries).toContainEqual(
+			expect.objectContaining({ type: "context_edit", targetId: failed?.id, replacement: null }),
+		);
+		expect(
+			harness.sessionManager
+				.buildSessionProjection()
+				.messages.filter((message) => message.role === "assistant")
+				.map(getMessageText),
+		).toEqual(["done"]);
 		expect(harness.eventsOfType("auto_retry_end")).toMatchObject([{ success: false, finalError: "Retry cancelled" }]);
 		expect(harness.eventsOfType("agent_settled")).toEqual([{ type: "agent_settled", aborted: false }]);
 	});

@@ -3174,12 +3174,14 @@ export class AgentSession {
 			while (!this._agentRunAbortRequested) {
 				if (await this._handlePostAgentRun()) {
 					if (this._agentRunAbortRequested) break;
-					await this.agent.continue();
+					// Only a scheduled retry repeats the request. Cancellation also omits the failed assistant.
+					await this.agent.continue(this._failedResponse ? "auto" : "queued");
 					continue;
 				}
-				if (this._agentRunAbortRequested || !(await this._runBeforeSettleBoundary())) break;
 				if (this._agentRunAbortRequested) break;
-				await this.agent.continue();
+				const mode = await this._runBeforeSettleBoundary();
+				if (!mode || this._agentRunAbortRequested) break;
+				await this.agent.continue(mode);
 			}
 		} finally {
 			if (this._agentRunAbortRequested) this._finishCancelledRetry();
@@ -3291,20 +3293,20 @@ export class AgentSession {
 		return !this._agentRunAbortRequested && this.agent.hasQueuedMessages();
 	}
 
-	private async _runBeforeSettleBoundary(): Promise<boolean> {
-		if (!this._extensionRunner.hasHandlers("agent_before_settle")) return this.agent.hasQueuedMessages();
+	private async _runBeforeSettleBoundary(): Promise<"auto" | "queued" | undefined> {
+		if (this.agent.hasQueuedMessages()) return "queued";
+		if (!this._extensionRunner.hasHandlers("agent_before_settle")) return;
 		const requestedContinue = await this._dispatchBoundary({
 			type: "agent_before_settle",
 			outcome: this._lastActivityOutcome,
 		});
 		this._flushPendingCustomMessages();
-		if (this._agentRunAbortRequested) return false;
-		const shouldContinue = requestedContinue || this.agent.hasQueuedMessages();
-		if (shouldContinue && !this._buildBoundaryContext([], "agent_before_settle").canContinue) {
+		if (this._agentRunAbortRequested || !(requestedContinue || this.agent.hasQueuedMessages())) return;
+		if (!this._buildBoundaryContext([], "agent_before_settle").canContinue) {
 			if (requestedContinue) this._reportInvalidBoundaryContinuation("agent_before_settle");
-			return false;
+			return;
 		}
-		return shouldContinue;
+		return requestedContinue ? "auto" : "queued";
 	}
 
 	private async _runInputHandlers(
@@ -5725,9 +5727,10 @@ export class AgentSession {
 				delayMs,
 				errorMessage: message.errorMessage || "Unknown error",
 			});
-			await sleep(delayMs, undefined, { signal: controller.signal });
-		} catch (error) {
-			if (!controller.signal.aborted) throw error;
+			this._omitRecoveryAttempt(message);
+			await sleep(delayMs, undefined, { signal: controller.signal }).catch((error) => {
+				if (!controller.signal.aborted) throw error;
+			});
 		} finally {
 			this._retryAbortController = undefined;
 		}
@@ -5736,9 +5739,6 @@ export class AgentSession {
 			return false;
 		}
 
-		// Until retry is certain, keep the failed assistant at the tail. Otherwise continue()
-		// resends the preceding prompt before it drains a follow-up queued during backoff.
-		this._omitRecoveryAttempt(message);
 		return true;
 	}
 

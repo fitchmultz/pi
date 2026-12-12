@@ -182,6 +182,8 @@ agent.steer({ role: "user", content: "Continue from here", timestamp: Date.now()
 await agent.continue(); // Uses the queued message only because the tail is assistant.
 ```
 
+Use `await agent.continue("queued")` to start from queued input even when the transcript ends in a user or tool-result message. It takes steering before follow-ups and does nothing if both queues are empty. It never retries the existing tail.
+
 ### Event Types
 
 | Event | Description |
