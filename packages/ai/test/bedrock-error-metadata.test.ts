@@ -1,17 +1,13 @@
+import * as Bedrock from "@aws-sdk/client-bedrock-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type SendResult = { kind: "reject"; error: unknown } | { kind: "resolve"; response: unknown };
 
 const bedrockMock = vi.hoisted(() => ({
 	send: undefined as SendResult | undefined,
-	// Exposed so tests can build errors that are real instances of the mocked base class.
-	ServiceException: undefined as unknown as new (message?: string) => Error,
 }));
 
-vi.mock("@aws-sdk/client-bedrock-runtime", () => {
-	class BedrockRuntimeServiceException extends Error {}
-	bedrockMock.ServiceException = BedrockRuntimeServiceException;
-
+vi.mock("@aws-sdk/client-bedrock-runtime", async (importOriginal) => {
 	class BedrockRuntimeClient {
 		middlewareStack = { add: () => {} };
 
@@ -22,31 +18,7 @@ vi.mock("@aws-sdk/client-bedrock-runtime", () => {
 		}
 	}
 
-	class ConverseStreamCommand {
-		readonly input: unknown;
-		constructor(input: unknown) {
-			this.input = input;
-		}
-	}
-
-	return {
-		BedrockRuntimeClient,
-		BedrockRuntimeServiceException,
-		ModelStreamErrorException: class extends BedrockRuntimeServiceException {},
-		ConverseStreamCommand,
-		StopReason: {
-			END_TURN: "end_turn",
-			STOP_SEQUENCE: "stop_sequence",
-			MAX_TOKENS: "max_tokens",
-			MODEL_CONTEXT_WINDOW_EXCEEDED: "model_context_window_exceeded",
-			TOOL_USE: "tool_use",
-		},
-		CachePointType: { DEFAULT: "default" },
-		CacheTTL: { ONE_HOUR: "ONE_HOUR" },
-		ConversationRole: { ASSISTANT: "assistant", USER: "user" },
-		ImageFormat: { JPEG: "jpeg", PNG: "png", GIF: "gif", WEBP: "webp" },
-		ToolResultStatus: { ERROR: "error", SUCCESS: "success" },
-	};
+	return { ...(await importOriginal<typeof Bedrock>()), BedrockRuntimeClient };
 });
 
 import { stream as streamBedrock } from "../src/api/bedrock-converse-stream.ts";
@@ -67,11 +39,13 @@ function getModelFixture(): Model<"bedrock-converse-stream"> {
 }
 
 /** What the SDK's `handleError` path throws for a non-2xx response; `name` is the modeled AWS error code. */
-function makeServiceException(name: string, extra: Record<string, unknown> = {}): Error {
-	const error = new bedrockMock.ServiceException(VALIDATION_MESSAGE) as Error & Record<string, unknown>;
-	error.name = name;
-	Object.assign(error, extra);
-	return error;
+function makeServiceException(name: string, httpStatusCode: number, requestId = REQUEST_ID): Error {
+	return new Bedrock.BedrockRuntimeServiceException({
+		name,
+		message: VALIDATION_MESSAGE,
+		$fault: "client",
+		$metadata: { httpStatusCode, requestId },
+	});
 }
 
 /** Fails after `messageStart`, throwing from inside the iterator like `getMessageUnmarshaller` does. */
@@ -104,9 +78,7 @@ describe("bedrock failure diagnostics", () => {
 	it("records status, error code and request id for a non-2xx from client.send()", async () => {
 		bedrockMock.send = {
 			kind: "reject",
-			error: makeServiceException("ValidationException", {
-				$metadata: { httpStatusCode: 400, requestId: REQUEST_ID },
-			}),
+			error: makeServiceException("ValidationException", 400),
 		};
 
 		const message = await runBedrock();
@@ -121,8 +93,7 @@ describe("bedrock failure diagnostics", () => {
 	it("leaves errorMessage untouched so retry classification is unaffected", async () => {
 		bedrockMock.send = {
 			kind: "reject",
-			error: makeServiceException("ValidationException", {
-				$metadata: { httpStatusCode: 400, requestId: REQUEST_ID },
+			error: Object.assign(makeServiceException("ValidationException", 400), {
 				$response: { body: { pipe: () => {} } },
 			}),
 		};
@@ -130,14 +101,29 @@ describe("bedrock failure diagnostics", () => {
 		expect((await runBedrock()).errorMessage).toBe(`Validation error: ${VALIDATION_MESSAGE}`);
 	});
 
-	it("reports only the request id for a modeled mid-stream exception", async () => {
-		// The SDK throws a bare object literal here, so the code is genuinely unavailable.
+	it("reports only the request id for a bare mid-stream object", async () => {
 		bedrockMock.send = respondWithFailingStream({ message: "Too many requests, please wait." });
 
 		const message = await runBedrock();
 
 		expect(message.stopReason).toBe("error");
 		expect(findDiagnostic(message)?.details).toEqual({ requestId: REQUEST_ID });
+	});
+
+	it.each([400, 503])("recognizes upstream %i across SDK prototypes", async (originalStatusCode) => {
+		const modeled = new Bedrock.ModelStreamErrorException({
+			message: "Stream failed",
+			$metadata: {},
+			originalStatusCode,
+		});
+		// Preserve the SDK fields but not the prototype, exercising Smithy's Symbol.hasInstance.
+		bedrockMock.send = respondWithFailingStream(Object.assign(new Error("Stream failed"), modeled));
+
+		expect(findDiagnostic(await runBedrock())?.details).toEqual({
+			errorCode: "ModelStreamErrorException",
+			originalStatusCode,
+			requestId: REQUEST_ID,
+		});
 	});
 
 	it("records the name but not a purported upstream status on a generic error", async () => {
@@ -177,9 +163,7 @@ describe("bedrock failure diagnostics", () => {
 		controller.abort();
 		bedrockMock.send = {
 			kind: "reject",
-			error: makeServiceException("ValidationException", {
-				$metadata: { httpStatusCode: 400, requestId: REQUEST_ID },
-			}),
+			error: makeServiceException("ValidationException", 400),
 		};
 
 		const message = await runBedrock(controller.signal);
@@ -191,9 +175,7 @@ describe("bedrock failure diagnostics", () => {
 	it("drops header-derived values that exceed the length bound", async () => {
 		bedrockMock.send = {
 			kind: "reject",
-			error: makeServiceException(`${"E".repeat(5000)}Exception`, {
-				$metadata: { httpStatusCode: 400, requestId: "R".repeat(5000) },
-			}),
+			error: makeServiceException(`${"E".repeat(5000)}Exception`, 400, "R".repeat(5000)),
 		};
 
 		expect(findDiagnostic(await runBedrock())?.details).toEqual({ status: 400 });
@@ -203,7 +185,7 @@ describe("bedrock failure diagnostics", () => {
 		// The SDK's fallback when the response carried no `x-amzn-errortype`.
 		bedrockMock.send = {
 			kind: "reject",
-			error: makeServiceException("Unknown", { $metadata: { httpStatusCode: 403, requestId: REQUEST_ID } }),
+			error: makeServiceException("Unknown", 403),
 		};
 
 		expect(findDiagnostic(await runBedrock())?.details).toEqual({

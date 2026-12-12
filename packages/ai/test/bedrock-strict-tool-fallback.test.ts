@@ -1,3 +1,4 @@
+import * as Bedrock from "@aws-sdk/client-bedrock-runtime";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -6,14 +7,7 @@ const bedrockMock = vi.hoisted(() => ({
 	respond: undefined as ((attempt: number) => Promise<unknown>) | undefined,
 }));
 
-vi.mock("@aws-sdk/client-bedrock-runtime", () => {
-	class BedrockRuntimeServiceException extends Error {
-		constructor(options: { name: string; message: string }) {
-			super(options.message);
-			this.name = options.name;
-		}
-	}
-
+vi.mock("@aws-sdk/client-bedrock-runtime", async (importOriginal) => {
 	class BedrockRuntimeClient {
 		send(command: { input: unknown }): Promise<unknown> {
 			bedrockMock.inputs.push(structuredClone(command.input));
@@ -21,29 +15,9 @@ vi.mock("@aws-sdk/client-bedrock-runtime", () => {
 		}
 	}
 
-	class ConverseStreamCommand {
-		readonly input: unknown;
-
-		constructor(input: unknown) {
-			this.input = input;
-		}
-	}
-
-	return {
-		BedrockRuntimeClient,
-		BedrockRuntimeServiceException,
-		ModelStreamErrorException: class extends BedrockRuntimeServiceException {},
-		ConverseStreamCommand,
-		StopReason: { END_TURN: "end_turn" },
-		CachePointType: { DEFAULT: "default" },
-		CacheTTL: { ONE_HOUR: "ONE_HOUR" },
-		ConversationRole: { ASSISTANT: "assistant", USER: "user" },
-		ImageFormat: { JPEG: "jpeg", PNG: "png", GIF: "gif", WEBP: "webp" },
-		ToolResultStatus: { ERROR: "error", SUCCESS: "success" },
-	};
+	return { ...(await importOriginal<typeof Bedrock>()), BedrockRuntimeClient };
 });
 
-import { BedrockRuntimeServiceException } from "@aws-sdk/client-bedrock-runtime";
 import { stream as streamBedrock } from "../src/api/bedrock-converse-stream.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { Model, Tool } from "../src/types.ts";
@@ -80,7 +54,12 @@ function tool(name: string, strict?: "prefer" | "require"): Tool {
 }
 
 function sdkError(name: string, message: string): Error {
-	return new BedrockRuntimeServiceException({ name, message, $fault: "client", $metadata: { httpStatusCode: 400 } });
+	return new Bedrock.BedrockRuntimeServiceException({
+		name,
+		message,
+		$fault: "client",
+		$metadata: { httpStatusCode: 400 },
+	});
 }
 
 function successResponse(): Promise<unknown> {
