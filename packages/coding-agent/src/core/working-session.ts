@@ -9,6 +9,7 @@ import { copyJson, isJsonValue } from "@earendil-works/chord/json";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
 import { ENV_AGENT_DIR } from "../config.ts";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { jsonChunks, readJsonFileSync } from "../utils/streaming-file.ts";
@@ -931,11 +932,10 @@ export class SessionLifecycle {
 		return !this.exiting && !this.owner;
 	}
 
-	acquire(kind: "guard" | "change"): { key: symbol; release(): void } | undefined {
+	acquire(): { key: symbol; release(): void } | undefined {
 		if (!this.available) return undefined;
 		const key = Symbol();
-		// Only a change can replace the session or runner that process exit must dispose.
-		this.owner = { key, change: kind === "change" ? Promise.withResolvers<void>() : undefined };
+		this.owner = { key };
 		return {
 			key,
 			release: () => {
@@ -944,6 +944,13 @@ export class SessionLifecycle {
 				this.owner = undefined;
 			},
 		};
+	}
+
+	/** Quit can take over while work settles. Only retirement through rebind needs a disposal wait. */
+	async beginChange(settling: Promise<void>): Promise<void> {
+		await raceWithAbortSignal(settling, this.exitSignal);
+		this.exitSignal.throwIfAborted();
+		this.owner!.change = Promise.withResolvers<void>();
 	}
 
 	/** The current session is safe to dispose, but the owner still excludes competing commands. */
@@ -1005,10 +1012,13 @@ export class WorkingSessionGate {
 	/** Only the host that acquired admission can pass its key to a nested core operation. */
 	async runTransition<T, R>(action: (key: symbol) => Promise<T>, declined: () => R, key?: symbol): Promise<T | R> {
 		if (key !== undefined) return this.lifecycle.owns(key) ? action(key) : declined();
-		const owner = this.lifecycle.acquire("change");
+		const owner = this.lifecycle.acquire();
 		if (!owner) return declined();
 		try {
 			return await this.run(() => action(owner.key));
+		} catch (error) {
+			if (this.lifecycle.exiting && error === this.lifecycle.exitSignal.reason) return declined();
+			throw error;
 		} finally {
 			owner.release();
 		}

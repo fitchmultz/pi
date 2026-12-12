@@ -5020,7 +5020,7 @@ export class AgentSession {
 		this._extensionsBound = true;
 		this._applyExtensionBindings(this._extensionRunner);
 		// Replacement owns rebind. A host binding directly at startup needs the same exclusion.
-		const startup = this.workingSessionGate.lifecycle.acquire("guard");
+		const startup = this.workingSessionGate.lifecycle.acquire();
 		try {
 			await this._recordRuntime(this._runtimeTrigger ?? this._sessionStartEvent.reason);
 			await this._extensionRunner.emit(this._sessionStartEvent);
@@ -5633,7 +5633,7 @@ export class AgentSession {
 			await setImmediate();
 		}
 		// Reload replaces the extension runner the work depends on, so stop it before ownership changes.
-		await this._cancelBackgroundRuns("Extensions reloaded");
+		await this.workingSessionGate.lifecycle.beginChange(this._cancelBackgroundRuns("Extensions reloaded"));
 		const oldRunner = this._extensionRunner;
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });

@@ -251,13 +251,13 @@ export class AgentSessionRuntime {
 
 	private async teardownCurrent(reason: SessionShutdownEvent["reason"], targetSessionFile?: string): Promise<void> {
 		const { kind, parts } = this.state;
-		if (kind === "tornDown") return;
 		const { session } = parts;
 		// The operation abort() joins may itself be waiting for a dialog (e.g. session_before_compact).
-		session.extensionRunner.cancelPendingUI();
+		if (kind === "live") session.extensionRunner.cancelPendingUI();
 		// Settle any active response first so the aborted turn (including tool
 		// results) is persisted to the outgoing session before it is replaced.
-		await session.abort();
+		await this.lifecycle.beginChange(kind === "live" ? session.abort() : Promise.resolve());
+		if (kind === "tornDown") return;
 		await emitSessionShutdownEvent(session.extensionRunner, {
 			type: "session_shutdown",
 			reason,
@@ -279,7 +279,13 @@ export class AgentSessionRuntime {
 		// A first turn awaited by withSession may itself need disposal to abort it.
 		this.lifecycle.finishChange();
 		if (withSession && !this.lifecycle.exiting) {
-			await withSession(this.session.createReplacedSessionContext());
+			const { uiSignal } = this.session.extensionRunner;
+			try {
+				await withSession(this.session.createReplacedSessionContext());
+			} catch (error) {
+				if (this.lifecycle.exiting && uiSignal.aborted && error === uiSignal.reason) return;
+				throw error;
+			}
 		}
 	}
 
@@ -581,7 +587,7 @@ export class AgentSessionRuntime {
 		const disposal = this.lifecycle.beginDisposal();
 		if (!disposal) return;
 		if (disposal.pending) {
-			// A before hook may itself need input. Once it unwinds, dispose the actual current session.
+			// Retirement already started. The replacement may need input during rebind.
 			this.session.extensionRunner.cancelPendingUI();
 			await disposal.pending;
 		}

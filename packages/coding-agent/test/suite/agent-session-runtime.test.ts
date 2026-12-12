@@ -743,7 +743,9 @@ describe("AgentSessionRuntime characterization", () => {
 		const drain = vi.spyOn(terminal, "drainInput").mockImplementation(() => new Promise<void>(() => {}));
 		const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular" });
 		cleanups.push(() => mode.stop());
-		const view = mode as unknown as TestInteractiveViewState;
+		const view = mode as unknown as TestInteractiveViewState & {
+			shutdown(options: { fromSignal: true }): Promise<void>;
+		};
 		view.setupEditorSubmitHandler();
 		await view.bindCurrentSessionExtensions();
 		return { runtime, faux, view, drain, ctx: runtime.session.extensionRunner.createCommandContext() };
@@ -907,6 +909,81 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(withSession).not.toHaveBeenCalled();
 		expect(runtime.session.settingsManager.isProjectTrusted()).toBe(false);
 		expect(new ProjectTrustStore(agentDir).get(cwd)).toBeNull();
+	});
+
+	it("PEA-248 cancels a handoff dialog on signal and lets the quit hook finish before terminal cleanup", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const { ctx, drain, view } = await createInteractiveRuntime((pi) => {
+			pi.on("session_shutdown", async (event) => {
+				if (event.reason !== "quit") return;
+				entered.resolve();
+				await release.promise;
+			});
+		});
+		const dispose = vi.fn();
+		const changing = ctx.newSession({
+			withSession: async (replacement) => {
+				await replacement.ui.custom(() => ({ render: () => ["handoff"], invalidate() {}, dispose }));
+			},
+		});
+		await vi.waitFor(() => expect(view.editorContainer.render(80).join("")).toContain("handoff"));
+		void view.shutdown({ fromSignal: true });
+		try {
+			await entered.promise;
+			expect(await changing).toEqual({ cancelled: false });
+			expect(dispose).toHaveBeenCalledOnce();
+			expect(drain).not.toHaveBeenCalled();
+		} finally {
+			release.resolve();
+		}
+		await vi.waitFor(() => expect(drain).toHaveBeenCalledOnce());
+	});
+
+	it("PEA-248 propagates real handoff errors to the command without terminating the replacement", async () => {
+		const { ctx, runtime } = await createInteractiveRuntime(() => {});
+		const original = runtime.session;
+		const error = new DOMException("unrelated abort", "AbortError");
+		await expect(ctx.newSession({ withSession: () => Promise.reject(error) })).rejects.toBe(error);
+		expect(runtime.session).not.toBe(original);
+		await runtime.session.prompt("still usable");
+	});
+
+	it("PEA-248 lets quit take over a switch while a tool is waiting for its shutdown hook", async () => {
+		const started = Promise.withResolvers<void>();
+		const aborted = Promise.withResolvers<void>();
+		const stopped = Promise.withResolvers<void>();
+		const events: string[] = [];
+		const { runtime, faux, ctx } = await createInteractiveRuntime((pi) => {
+			pi.registerTool({
+				name: "block",
+				label: "Block",
+				description: "Wait for shutdown",
+				parameters: Type.Object({}),
+				execute: async (_, _params, signal) => {
+					started.resolve();
+					await once(signal!, "abort");
+					aborted.resolve();
+					await stopped.promise;
+					return { content: [{ type: "text", text: "stopped" }], details: {} };
+				},
+			});
+			pi.on("session_shutdown", (event) => {
+				events.push(event.reason);
+				if (event.reason === "quit") stopped.resolve();
+			});
+		});
+		const original = runtime.session;
+		faux.setResponses([fauxAssistantMessage(fauxToolCall("block", {}), { stopReason: "toolUse" })]);
+		const prompt = original.prompt("start blocking tool");
+		await started.promise;
+		const changing = ctx.newSession();
+		await aborted.promise;
+		await runtime.dispose();
+		expect(await changing).toEqual({ cancelled: true });
+		await prompt;
+		expect(runtime.session).toBe(original);
+		expect(events).toEqual(["quit"]);
 	});
 
 	it("PEA-248 aborts the first replacement turn without waiting for withSession to return", async () => {

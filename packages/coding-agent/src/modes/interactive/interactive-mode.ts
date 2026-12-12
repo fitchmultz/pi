@@ -95,6 +95,7 @@ import type {
 	ExtensionWidgetOptions,
 	MarkdownTransformer,
 	ProjectTrustContext,
+	ReplacedSessionContext,
 	UserBashEventResult,
 	WorkingIndicatorOptions,
 } from "../../core/extensions/index.ts";
@@ -254,6 +255,18 @@ interface ActiveEditor extends EditorComponent {
 interface WorkingStatusEditor extends EditorComponent {
 	readonly embedWorkingStatus: boolean;
 	setWorkingStatusIndicator(indicator: StatusIndicator | undefined): void;
+}
+
+/** Once control returns to the extension, errors belong to the command, not the TUI's fatal recovery path. */
+function sessionHandoff(callback?: (ctx: ReplacedSessionContext) => Promise<void>) {
+	const handoff = { started: false, withSession: callback };
+	if (callback) {
+		handoff.withSession = (ctx) => {
+			handoff.started = true;
+			return callback(ctx);
+		};
+	}
+	return handoff;
 }
 
 function isEmbeddedStatus(editor: EditorComponent): editor is WorkingStatusEditor {
@@ -1480,7 +1493,7 @@ export class InteractiveMode {
 		this.options.restartStartup?.("starting extensions and discovering resources");
 		// Startup excludes other commands but cannot hold up the retirement of an unready worker.
 		const gate = this.session.workingSessionGate;
-		const startup = gate.lifecycle.acquire("guard");
+		const startup = gate.lifecycle.acquire();
 		if (!startup) return;
 		try {
 			await gate.run(() => this.rebindCurrentSession());
@@ -2462,16 +2475,20 @@ export class InteractiveMode {
 			commandContextActions: {
 				waitForIdle: () => this.session.waitForIdle(),
 				newSession: async (options) => {
+					const handoff = sessionHandoff(options?.withSession);
 					try {
-						return await this.runtimeHost.newSession(options);
+						return await this.runtimeHost.newSession({ ...options, withSession: handoff.withSession });
 					} catch (error: unknown) {
+						if (handoff.started) throw error;
 						return this.handleFatalRuntimeError("Failed to create session", error);
 					}
 				},
 				fork: async (entryId, options) => {
+					const handoff = sessionHandoff(options?.withSession);
 					try {
-						return await this.forkSession(entryId, options);
+						return await this.forkSession(entryId, { ...options, withSession: handoff.withSession });
 					} catch (error: unknown) {
+						if (handoff.started) throw error;
 						return this.handleFatalRuntimeError("Failed to fork session", error);
 					}
 				},
@@ -3762,7 +3779,7 @@ export class InteractiveMode {
 
 	// A custom editor can request quit synchronously. The command itself may wait for user input.
 	private setSessionEditorText(text: string): boolean {
-		const owner = this.session.workingSessionGate.lifecycle.acquire("guard");
+		const owner = this.session.workingSessionGate.lifecycle.acquire();
 		if (!owner) return false;
 		try {
 			this.editor.setText(text);
@@ -6933,9 +6950,10 @@ export class InteractiveMode {
 	): Promise<{ cancelled: boolean }> {
 		InteractiveMode.cancelEmptySessionResumeHint(this);
 		const signal = this.dialogSignal;
+		const handoff = sessionHandoff(options?.withSession);
 		try {
 			const result = await this.runtimeHost.switchSession(sessionPath, {
-				withSession: options?.withSession,
+				withSession: handoff.withSession,
 				projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
 			});
 			if (result.cancelled) {
@@ -6944,6 +6962,7 @@ export class InteractiveMode {
 			this.showStatus("Resumed session");
 			return result;
 		} catch (error: unknown) {
+			if (handoff.started) throw error;
 			if (error instanceof MissingSessionCwdError) {
 				const choice = await this.promptForMissingSessionCwd(error);
 				if (signal?.aborted) return { cancelled: true };
