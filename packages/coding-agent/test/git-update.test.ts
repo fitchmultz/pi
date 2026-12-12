@@ -7,13 +7,14 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DefaultPackageManager, parsePackageSource } from "../src/core/package-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import type { GitSource } from "../src/utils/git.ts";
+import * as gitCheckout from "../src/utils/git-checkout.ts";
 import { allowNetwork } from "./test-network-env.ts";
 
 // Helper to run git commands in a directory
@@ -90,6 +91,7 @@ describe("DefaultPackageManager git update", () => {
 	});
 
 	afterEach(() => {
+		vi.restoreAllMocks();
 		if (tempDir && existsSync(tempDir)) {
 			rmSync(tempDir, { recursive: true, force: true });
 		}
@@ -145,8 +147,10 @@ describe("DefaultPackageManager git update", () => {
 			packageManager.setProgressCallback((event) => {
 				if (event.type === "result" && event.action === "update" && event.message) updated.push(event.message);
 			});
+			const inode = statSync(installedDir).ino;
 			await packageManager.update();
 
+			expect(statSync(installedDir).ino).toBe(inode);
 			expect(updated).toEqual([]);
 			expect(executedCommands).toContain(
 				"git fetch --prune --no-tags origin +refs/heads/main:refs/remotes/origin/main",
@@ -180,7 +184,106 @@ describe("DefaultPackageManager git update", () => {
 		});
 	});
 
-	describe("git clean failures", () => {
+	describe.runIf(gitCheckout.supportsGitExchange())("atomic Git activation (PEA-252)", () => {
+		function setupLiveInstall() {
+			setupRemoteAndInstall();
+			for (const file of ["dist/agent/shell.js", "node_modules/dep/index.js"]) {
+				mkdirSync(dirname(join(installedDir, file)), { recursive: true });
+				writeFileSync(join(installedDir, file), "old");
+			}
+			writeFileSync(join(installedDir, ".env"), "private");
+			writeFileSync(join(installedDir, ".git/info/exclude"), ".env\ndist/\nnode_modules/\n");
+		}
+
+		it.each(["targeted", "bulk"])("keeps both live imports available through a real %s prepare", async (kind) => {
+			setupLiveInstall();
+			const prepare = `
+const fs = require("node:fs");
+const path = require("node:path");
+const live = ${JSON.stringify(installedDir)};
+for (const file of ["dist/agent/shell.js", "node_modules/dep/index.js"]) {
+	if (fs.readFileSync(path.join(live, file), "utf8") !== "old") throw Error("live package changed");
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, "new");
+}
+`;
+			createCommit(remoteDir, "prepare.cjs", prepare, "Build extension");
+			const next = createCommit(
+				remoteDir,
+				"package.json",
+				JSON.stringify({ name: "extension", version: "1.0.0", scripts: { prepare: "node prepare.cjs" } }),
+				"Prepare on install",
+			);
+			const inode = statSync(installedDir).ino;
+			await packageManager.update(kind === "targeted" ? gitSource : undefined);
+			expect(getCurrentCommit(installedDir)).toBe(next);
+			expect(statSync(installedDir).ino).not.toBe(inode);
+			expect(getFileContent(installedDir, "dist/agent/shell.js")).toBe("new");
+			expect(getFileContent(installedDir, "node_modules/dep/index.js")).toBe("new");
+			expect(getFileContent(installedDir, ".env")).toBe("private");
+			expect(readdirSync(dirname(installedDir))).toEqual(["extension"]);
+		});
+
+		it("keeps the last working checkout when prepare fails", async () => {
+			setupLiveInstall();
+			const old = getCurrentCommit(installedDir);
+			createCommit(
+				remoteDir,
+				"package.json",
+				JSON.stringify({ name: "extension", version: "1.0.0", scripts: { prepare: "exit 1" } }),
+				"Broken build",
+			);
+			await expect(packageManager.update()).rejects.toThrow();
+			expect(getCurrentCommit(installedDir)).toBe(old);
+			expect(getFileContent(installedDir, "dist/agent/shell.js")).toBe("old");
+			expect(getFileContent(installedDir, "node_modules/dep/index.js")).toBe("old");
+			expect(readdirSync(dirname(installedDir))).toEqual(["extension"]);
+		});
+
+		it("refuses to overwrite an ignored file that becomes tracked", async () => {
+			setupLiveInstall();
+			createCommit(remoteDir, ".env", "remote", "Track a previously ignored file");
+			await expect(packageManager.update()).rejects.toThrow();
+			expect(getFileContent(installedDir, ".env")).toBe("private");
+		});
+
+		it("excludes competing targeted updates during bulk preparation and releases the lock afterward", async () => {
+			setupLiveInstall();
+			createCommit(remoteDir, "extension.ts", "// next", "Update");
+			const stage = gitCheckout.stageGitCheckout;
+			vi.spyOn(gitCheckout, "stageGitCheckout").mockImplementationOnce(async (live, prepare) => {
+				await expect(packageManager.update(gitSource)).rejects.toMatchObject({ code: "ELOCKED" });
+				await stage(live, prepare);
+			});
+			await packageManager.update();
+			await packageManager.update(gitSource);
+			expect(getFileContent(installedDir, "extension.ts")).toBe("// next");
+		});
+
+		it("preserves edits made during preparation and leaves incomplete repairs retryable", async () => {
+			setupLiveInstall();
+			const marker = join(dirname(installedDir), ".extension.pi-update-incomplete");
+			writeFileSync(marker, "");
+			const stage = gitCheckout.stageGitCheckout;
+			vi.spyOn(gitCheckout, "stageGitCheckout").mockImplementationOnce((live, prepare) =>
+				stage(live, async (candidate) => {
+					await prepare(candidate);
+					writeFileSync(join(live, ".env"), "edited");
+				}),
+			);
+			await expect(packageManager.update()).rejects.toThrow("changed during update");
+			expect(existsSync(marker)).toBe(true);
+			expect(getFileContent(installedDir, ".env")).toBe("edited");
+			await packageManager.update();
+			expect(existsSync(marker)).toBe(false);
+			expect(getFileContent(installedDir, ".env")).toBe("edited");
+		});
+	});
+
+	describe("git clean failures on platforms without exchange", () => {
+		beforeEach(() => {
+			vi.spyOn(gitCheckout, "supportsGitExchange").mockReturnValue(false);
+		});
 		// https://github.com/earendil-works/pi/issues/11597
 		it("should install dependencies and retry the clean later when git clean fails", async () => {
 			setupRemoteAndInstall();
@@ -294,46 +397,11 @@ describe("DefaultPackageManager git update", () => {
 			const parsed = parsePackageSource(gitSource);
 			if (parsed.type !== "git") throw new Error(`Not a Git source: ${gitSource}`);
 			const cachedDir = managerWithPaths.getGitInstallPath(parsed, "temporary");
-			const extensionFile = join(cachedDir, "pi-extensions", "session-breakdown.ts");
-
-			rmSync(cachedDir, { recursive: true, force: true });
-			mkdirSync(join(cachedDir, "pi-extensions"), { recursive: true });
-			writeFileSync(
-				join(cachedDir, "package.json"),
-				JSON.stringify({ pi: { extensions: ["./pi-extensions"] } }, null, 2),
-			);
-			writeFileSync(extensionFile, "// stale");
-
-			const executedCommands: string[] = [];
-			const managerWithInternals = packageManager as unknown as {
-				runCommand: (command: string, args: string[], options?: { cwd?: string }) => Promise<void>;
-				runCommandCapture: (command: string, args: string[], options?: { cwd?: string }) => Promise<string>;
-			};
-			managerWithInternals.runCommand = async (command, args) => {
-				executedCommands.push(`${command} ${args.join(" ")}`);
-				if (command === "git" && args[0] === "reset") {
-					writeFileSync(extensionFile, "// fresh");
-				}
-			};
-			managerWithInternals.runCommandCapture = async (_command, args) => {
-				if (args[0] === "rev-parse" && args[1] === "HEAD") {
-					return "local-head";
-				}
-				if (args[0] === "rev-parse" && args[1] === "@{upstream}") {
-					return "remote-head";
-				}
-				if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") {
-					return "origin/main";
-				}
-				return "";
-			};
-
+			setupRemoteAndInstall();
+			git(["clone", remoteDir, cachedDir], tempDir);
+			createCommit(remoteDir, "extension.ts", "// fresh", "Update cached extension");
 			await packageManager.resolveExtensionSources([gitSource], { temporary: true });
-
-			expect(executedCommands).toContain(
-				"git fetch --prune --no-tags origin +refs/heads/main:refs/remotes/origin/main",
-			);
-			expect(getFileContent(cachedDir, "pi-extensions/session-breakdown.ts")).toBe("// fresh");
+			expect(getFileContent(cachedDir, "extension.ts")).toBe("// fresh");
 		});
 	});
 });

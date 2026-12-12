@@ -41,6 +41,10 @@ Pi caches `-e` packages under `~/.pi/agent/tmp/extensions/` and checks them on e
 
 Versioned npm specifications are pinned. Git tags and commits are also pinned; package updates reconcile the checkout but do not move a configured ref.
 
+On macOS, Linux, and Android, Pi prepares updates to installed Git packages in a sibling directory and atomically exchanges it with the checkout. This applies to targeted and bulk updates, including dependency repairs. Running sessions can keep reading the installed package during the build. Pi needs a filesystem that supports directory exchange and either `mv --exchange` or Python 3. If preparation or exchange fails, the previous version stays installed. Other platforms update in place.
+
+Pi allows one writer per Git install. If another update holds the lock, retry after it finishes. Keep local work outside generated `dist/` and `node_modules/` directories. Pi preserves other ignored files and stops if an incoming tracked file would overwrite one.
+
 Relative local paths resolve from the settings file that contains them. A file path loads one extension. A directory follows normal package discovery rules.
 
 ## Create a package
