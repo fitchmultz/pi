@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { getEventListeners } from "node:events";
+import { getEventListeners, once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -736,7 +736,7 @@ describe("AgentSessionRuntime characterization", () => {
 	});
 
 	async function createInteractiveRuntime(extensionFactory: ExtensionFactory) {
-		const { runtime } = await createRuntimeForTest(extensionFactory);
+		const { runtime, faux } = await createRuntimeForTest(extensionFactory);
 		initTheme("dark", false);
 		const terminal = new VirtualTerminal(80, 30);
 		// Hold a real interactive shutdown at the terminal boundary, before process.exit.
@@ -746,7 +746,7 @@ describe("AgentSessionRuntime characterization", () => {
 		const view = mode as unknown as TestInteractiveViewState;
 		view.setupEditorSubmitHandler();
 		await view.bindCurrentSessionExtensions();
-		return { runtime, view, drain, ctx: runtime.session.extensionRunner.createCommandContext() };
+		return { runtime, faux, view, drain, ctx: runtime.session.extensionRunner.createCommandContext() };
 	}
 
 	it.each(["/reload", "command", "direct"])(
@@ -896,15 +896,50 @@ describe("AgentSessionRuntime characterization", () => {
 		mkdirSync(join(cwd, ".pi", "skills"), { recursive: true });
 		const target = SessionManager.create(cwd, undefined, { agentDir });
 		target.appendMessage({ role: "user", content: "resume here", timestamp: 1 });
-		const switching = ctx.switchSession(target.getSessionFile()!);
+		const withSession = vi.fn();
+		const switching = ctx.switchSession(target.getSessionFile()!, { withSession });
 		await vi.waitFor(() => expect(view.editorContainer.render(80).join("")).toContain("Trust project folder?"));
 		expect(events).toEqual(["resume"]);
 		const closing = runtime.dispose();
 		expect(view.editorContainer.children[0]).toBe(view.defaultEditor);
 		await Promise.all([switching, closing]);
 		expect(events).toEqual(["resume", "rebound", "quit"]);
+		expect(withSession).not.toHaveBeenCalled();
 		expect(runtime.session.settingsManager.isProjectTrusted()).toBe(false);
 		expect(new ProjectTrustStore(agentDir).get(cwd)).toBeNull();
+	});
+
+	it("PEA-248 aborts the first replacement turn without waiting for withSession to return", async () => {
+		const events: string[] = [];
+		const { runtime, ctx, faux } = await createInteractiveRuntime((pi) => {
+			pi.on("session_shutdown", (event) => {
+				events.push(event.reason);
+			});
+		});
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		faux.setResponses([
+			async (_, options) => {
+				started.resolve();
+				await once(options!.signal!, "abort");
+				return fauxAssistantMessage("not delivered");
+			},
+		]);
+		const changing = ctx.newSession({
+			withSession: async (replacement) => {
+				await replacement.sendUserMessage("kickoff");
+				await release.promise;
+			},
+		});
+		await started.promise;
+		try {
+			await runtime.dispose();
+			expect(runtime.session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
+			expect(events).toEqual(["new", "quit"]);
+		} finally {
+			release.resolve();
+			await changing;
+		}
 	});
 
 	it.each(["reload", "newSession"] as const)(

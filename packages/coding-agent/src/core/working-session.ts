@@ -913,7 +913,7 @@ class WorkingSessionReservation {
 
 /** One owner across a runtime's outgoing and incoming sessions. Competing commands never wait. */
 export class SessionLifecycle {
-	private owner?: { key: symbol; released?: Promise<void> };
+	private owner?: { key: symbol; change?: PromiseWithResolvers<void> };
 	private readonly exit = new AbortController();
 	readonly exitSignal = this.exit.signal;
 	private disposing = false;
@@ -935,16 +935,22 @@ export class SessionLifecycle {
 		if (!this.available) return undefined;
 		const key = Symbol();
 		// Only a change can replace the session or runner that process exit must dispose.
-		const done = kind === "change" ? Promise.withResolvers<void>() : undefined;
-		this.owner = { key, released: done?.promise };
+		this.owner = { key, change: kind === "change" ? Promise.withResolvers<void>() : undefined };
 		return {
 			key,
 			release: () => {
 				if (this.owner?.key !== key) return;
+				this.finishChange();
 				this.owner = undefined;
-				done?.resolve();
 			},
 		};
+	}
+
+	/** The current session is safe to dispose, but the owner still excludes competing commands. */
+	finishChange(): void {
+		if (!this.owner?.change) return;
+		this.owner.change.resolve();
+		this.owner.change = undefined;
 	}
 
 	owns(key: symbol): boolean {
@@ -960,7 +966,7 @@ export class SessionLifecycle {
 		if (this.disposing) return undefined;
 		this.disposing = true;
 		this.close();
-		return { pending: this.owner?.released };
+		return { pending: this.owner?.change?.promise };
 	}
 }
 

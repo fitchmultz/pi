@@ -276,7 +276,9 @@ export class AgentSessionRuntime {
 		if (this.rebindSession) {
 			await this.rebindSession(this.session);
 		}
-		if (withSession) {
+		// A first turn awaited by withSession may itself need disposal to abort it.
+		this.lifecycle.finishChange();
+		if (withSession && !this.lifecycle.exiting) {
 			await withSession(this.session.createReplacedSessionContext());
 		}
 	}
