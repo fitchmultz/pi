@@ -271,7 +271,14 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 		const output = (kind: string, value: JSValueHandle, length: number): JSValueHandle => {
 			let item: CodemodeOutputItem | undefined;
 			if (kind === "image") {
-				const data = value.toString().replace(/\s+/g, "");
+				const raw = value.toString();
+				// quickjs-wasi returns "<null>" when UTF-8 extraction fails. A literal "<null>" has no exception.
+				if (raw === "<null>") {
+					const exception = vm.getException();
+					if (exception.isError) throw new JSException(exception);
+					exception.dispose();
+				}
+				const data = raw.replace(/\s+/g, "");
 				if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return invalidBase64;
 				// Providers reject the whole request on a MIME mismatch. Ignore the declared type.
 				const head = data.slice(0, 16);
@@ -280,7 +287,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 				item = { type: "image", data, mimeType: signature[0] };
 			}
 			// Check text length before copying an oversized string out of the VM.
-			outputChars += item?.data.length ?? length;
+			outputChars += item?.type === "image" ? item.data.length : length;
 			outputItems++;
 			if (outputChars > MAX_OUTPUT_CHARS || outputItems > MAX_OUTPUT_ITEMS) return vm.false;
 			if (!item) {
