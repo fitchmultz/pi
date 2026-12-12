@@ -78,8 +78,9 @@ describe("Bm25Ranker", () => {
 		expect(hits("+at echo")).toEqual(["echo"]);
 		expect(hits("+a +echo")).toEqual(["a__echo"]);
 		expect(hits("+for-docs echo")).toEqual(["mcp__for_docs__echo"]);
-		expect(hits("+_ echo")).toEqual(["other"]);
-		expect(hits("+- echo")).toEqual(["other"]);
+		for (const name of ["_", "-", "mcp___", "mcp__-", "MCP__-", "mcp__-,"]) {
+			expect(hits(`+${name} echo`), name).toEqual(["other"]);
+		}
 		expect(hits("+at")).toEqual(["echo"]);
 		expect(hits("+a")).toEqual(["a__echo"]);
 		expect(hits("at")).toEqual([]);

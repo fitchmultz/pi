@@ -1234,6 +1234,26 @@ describe("codemode options and store", () => {
 		expect(JSON.parse(resultText(result))).toEqual([[local, `mcp__${local}`], [local]]);
 	});
 
+	it("does not wait for unrelated MCP servers when a +name ends in separators", async () => {
+		const harness = await setup([
+			(pi) => {
+				pi.registerPendingNamespace({ name: "mcp__slow" }, Promise.withResolvers<void>().promise);
+				pi.registerTool({
+					...createToolDefinitionFromAgentTool(echoTool),
+					name: "mcp_____echo",
+					exposure: "codemode",
+					namespace: { name: "mcp___", aliases: ["-"] },
+				});
+			},
+		]);
+		const result = await run(
+			harness,
+			`// @options: {"timeout_ms": 1500}
+			return (await searchTools("+mcp__- echo")).map(hit => hit.name);`,
+		);
+		expect(resultText(result)).toBe('["mcp_____echo"]');
+	});
+
 	it.each(["flat", "nested"])("waits for both +word matches when %s connects first", async (first) => {
 		const harness = await setup([
 			(pi) => {

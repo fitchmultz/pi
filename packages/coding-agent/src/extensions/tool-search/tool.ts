@@ -108,13 +108,13 @@ interface NameWord {
 	required: boolean;
 }
 
-/** Leading and trailing characters that are not part of a word, such as `+`, quotes, and commas. */
-const NAME_EDGES = /^[^\p{L}\p{M}\p{N}_$]+|[^\p{L}\p{M}\p{N}_$]+$/gu;
+/** Strip punctuation around names, keeping both `-` and `_` even at the edges of MCP server names. */
+const NAME_EDGES = /^[^\p{L}\p{M}\p{N}_$-]+|[^\p{L}\p{M}\p{N}_$-]+$/gu;
 
 /** MCP also allows server names made entirely of separators, mapping `-` to `_` in the namespace. */
 function nameTerms(name: string): string[] {
 	const terms = tokenize(name, "name");
-	const separators = /^(?:mcp__)?([-_]+)$/.exec(name)?.[1];
+	const separators = /^(?:mcp__)?([-_]+)$/i.exec(name)?.[1];
 	if (separators) terms.push(separators.replaceAll("-", "_"));
 	return terms;
 }
@@ -127,7 +127,7 @@ function nameWords(query: string): NameWord[] {
 	const words = query.trim().split(/\s+/);
 	return words.flatMap((word) => {
 		const required = word.startsWith("+");
-		const text = /^\+[-_]+$/.test(word) ? word.slice(1) : word.replace(NAME_EDGES, "");
+		const text = word.replace(NAME_EDGES, "");
 		if (!required && !text.includes("_") && words.length > 1) return [];
 		const terms = required ? nameTerms(text) : tokenize(text);
 		return terms.length === 0 ? [] : [{ text, terms, required }];
