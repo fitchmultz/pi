@@ -5072,7 +5072,7 @@ export class InteractiveMode {
 	}
 
 	/** The last two summaries bound mounted rows, never the history available to the reader. */
-	private readonly trimTranscriptForCompaction = (): boolean => {
+	private readonly trimTranscriptForCompaction = (viewportHeight: number): "trimmed" | "defer" | "unchanged" => {
 		const children = this.chatContainer.children;
 		let summaries = 0;
 		for (let i = children.length - 1; i >= this.transcriptPrefixIndex; i--) {
@@ -5080,23 +5080,23 @@ export class InteractiveMode {
 			if (!(child instanceof CompactionSummaryMessageComponent) || ++summaries !== 2) continue;
 			// Leave the summary's conditional spacer and any pre-transcript notices in place.
 			const count = i - 1 - this.transcriptPrefixIndex;
-			if (count <= 0 || !child.messageId || !this.chatContainer.hasRowsAfter(child, this.ui.terminal.rows))
-				return false;
+			if (count <= 0 || !child.messageId) return "unchanged";
+			if (!this.chatContainer.hasRowsAfter(child, viewportHeight)) return "defer";
 
 			// Include entries appended since resume. Only fetch metadata; decoding archived
 			// images and constructing their components waits for the next upward scroll.
 			const branch = this.sessionManager.getBranch({ images: "defer" });
 			const cut = branch.findLastIndex((entry) => entry.id === child.messageId);
-			if (cut <= 0) return false;
+			if (cut <= 0) return "unchanged";
 			const index = indexTranscript(branch, true);
-			if (index.unitOffsets.has(branch[cut]!)) return false;
+			if (index.unitOffsets.has(branch[cut]!)) return "unchanged";
 			branch.length = cut;
 			this.transcriptIndex = index;
 			this.deferredSessionEntries = branch;
 			this.chatContainer.removeTranscriptRange(this.transcriptPrefixIndex, count);
-			return true;
+			return "trimmed";
 		}
-		return false;
+		return "unchanged";
 	};
 
 	/** Keep live rows intact, including any idle `!` command running past the new boundary. */

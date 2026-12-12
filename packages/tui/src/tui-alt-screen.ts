@@ -113,6 +113,8 @@ const COPY_ERROR_FLASH_DURATION_MS = 5000;
 const TERMINAL_WORD_SELECTION_JOINERS = new Set(["/", "-", "+", "\\", "~", "_", "."]);
 const wordSegmenter = getWordSegmenter();
 
+type ScrollbackTrim = (viewportHeight: number) => "trimmed" | "defer" | "unchanged";
+
 interface SelectionPoint {
 	row: number;
 	col: number;
@@ -371,7 +373,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private readonly copySelection?: (text: string) => Promise<boolean | string>;
 	private readonly onHydrateOlderContent?: () => boolean;
 	private readonly onEnsureFullContent?: () => void;
-	private pendingScrollbackTrim?: () => boolean;
+	private pendingScrollbackTrim?: ScrollbackTrim;
 
 	constructor(
 		terminal: Terminal,
@@ -770,7 +772,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	/** Coalesce prefix eviction until the reader is back at the end and no interaction needs the old rows. */
-	scheduleScrollbackTrim(trim: () => boolean): void {
+	scheduleScrollbackTrim(trim: ScrollbackTrim): void {
 		this.pendingScrollbackTrim = trim;
 	}
 
@@ -2128,20 +2130,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private renderFrame(): void {
 		if (this.stopped || !this.altScreenActive) return;
-		if (
-			this.pendingScrollbackTrim &&
-			this.isFollowingOutput &&
-			!this.activeSearch &&
-			this.gesture.kind === "none" &&
-			!this.getSelectionBounds()
-		) {
-			const trim = this.pendingScrollbackTrim;
-			this.pendingScrollbackTrim = undefined;
-			if (trim()) {
-				this.resetTextSelection();
-				this.contentChanged = true;
-			}
-		}
 		const width = Math.max(1, this.terminal.columns);
 		const height = Math.max(1, this.terminal.rows);
 		const root = this.layoutRoot ?? this.implicitScrollView;
@@ -2151,6 +2139,23 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		let nextLayout = renderLayoutFrame(root, width, height, requestViewRender, reusableOutput);
 		if (this.refreshSearch(nextLayout)) {
 			nextLayout = renderLayoutFrame(root, width, height, requestViewRender, nextLayout.renderCache);
+		}
+		// Decide against this frame's wrapping and viewport, including a resize on the way to the end.
+		const view = nextLayout.primaryScrollView;
+		if (
+			this.pendingScrollbackTrim &&
+			view?.isFollowingEnd &&
+			view.viewportHeight > 0 &&
+			!this.activeSearch &&
+			this.gesture.kind === "none" &&
+			!this.getSelectionBounds()
+		) {
+			const result = this.pendingScrollbackTrim(view.viewportHeight);
+			if (result !== "defer") this.pendingScrollbackTrim = undefined;
+			if (result === "trimmed") {
+				this.resetTextSelection();
+				nextLayout = renderLayoutFrame(root, width, height, requestViewRender);
+			}
 		}
 		// Activate visible images that deferred their encoding/persistence during the
 		// deferred-scroll-layout pass. Walk every scroll view in the layout tree.

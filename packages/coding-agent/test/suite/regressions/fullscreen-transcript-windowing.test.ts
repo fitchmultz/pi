@@ -490,29 +490,59 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(chatText().match(/\[compaction\]/g)).toHaveLength(3);
 	});
 
-	test("PEA-253 compacting a short tail never removes turns still visible at the bottom", async () => {
+	test("PEA-253 a short tail keeps visible turns until new output fills the viewport", async () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);
 		sm.appendMessage({ role: "user", content: "still in view", timestamp: 1 });
 		sm.appendMessage(fauxAssistantMessage("earlier reply"));
 		sm.appendCompaction("first summary", null, 100);
-		const { harness, terminal, viewportText } = await openInteractiveSession(
+		const { harness, terminal, viewportText, chatText } = await openInteractiveSession(
 			sm.getSessionFile()!,
 			"fullscreen",
 			[
 				(pi) => {
-					pi.on("turn_end", () => ({
-						entries: [{ type: "compaction", summary: "rollover", firstKeptEntryId: null }],
-					}));
+					let rolledOver = false;
+					pi.on("turn_end", () => {
+						if (rolledOver) return;
+						rolledOver = true;
+						return { entries: [{ type: "compaction", summary: "rollover", firstKeptEntryId: null }] };
+					});
 				},
 			],
 			{ height: 60 },
 		);
-		harness.setResponses([fauxAssistantMessage("current reply")]);
+		harness.setResponses([fauxAssistantMessage("current reply"), fauxAssistantMessage("more output\n\n".repeat(60))]);
 		await harness.session.prompt("next");
 		await terminal.waitForRender();
 		expect(viewportText()).toContain("still in view");
 		expect(viewportText().match(/\[compaction\]/g)).toHaveLength(2);
+		await harness.session.prompt("continue");
+		await terminal.waitForRender();
+		expect(chatText()).not.toContain("still in view");
+		terminal.sendInput(SCROLL_TO_TOP);
+		await terminal.waitForRender();
+		expect(viewportText()).toContain("still in view");
+	});
+
+	test("PEA-253 returning to the bottom uses the new width when the terminal widens", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		for (let i = 0; i < 90; i++) sm.appendMessage(fauxAssistantMessage(`older reply ${i}`));
+		sm.appendMessage({ role: "user", content: "visible when wide", timestamp: 1 });
+		sm.appendCompaction("first summary", null, 100);
+		sm.appendMessage(fauxAssistantMessage("wrapped reply ".repeat(380)));
+		sm.appendCompaction("second summary", null, 200);
+		const { terminal, viewportText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [], {
+			height: 54,
+		});
+		expect(viewportText()).not.toContain("visible when wide");
+		terminal.sendInput(SCROLL_TO_TOP);
+		await terminal.waitForRender();
+		expect(viewportText()).toContain("older reply 0");
+		terminal.resize(240, 54);
+		terminal.sendInput(SCROLL_TO_BOTTOM);
+		await terminal.waitForRender();
+		expect(viewportText()).toContain("visible when wide");
 	});
 
 	test("PEA-253 overnight history is paged, searchable and recoverable after returning to the bottom", async () => {
