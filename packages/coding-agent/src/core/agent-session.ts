@@ -5020,10 +5020,11 @@ export class AgentSession {
 		this._extensionsBound = true;
 		this._applyExtensionBindings(this._extensionRunner);
 		// Replacement owns rebind. A host binding directly at startup needs the same exclusion.
-		const startup = this.workingSessionGate.lifecycle.acquire();
+		const startup = this.workingSessionGate.lifecycle.acquire("guard");
 		try {
 			await this._recordRuntime(this._runtimeTrigger ?? this._sessionStartEvent.reason);
 			await this._extensionRunner.emit(this._sessionStartEvent);
+			if (this._extensionRunner.uiSignal.aborted) return;
 			this._extensionRunner.reportUnhandledMcpServers();
 			this._extensionRunner.reportUnreachableTools();
 			await this.extendResourcesFromExtensions(this._sessionStartEvent.reason === "reload" ? "reload" : "startup");
@@ -5078,6 +5079,7 @@ export class AgentSession {
 			reason,
 		);
 
+		if (this._extensionRunner.uiSignal.aborted) return;
 		if (skillPaths.length === 0 && promptPaths.length === 0 && themePaths.length === 0) {
 			return;
 		}

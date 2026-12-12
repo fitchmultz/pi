@@ -1583,6 +1583,10 @@ export class ExtensionRunner {
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
 			for (const handler of handlers) {
+				// Forced exit can retire an unready worker mid-startup. An admitted replacement still gets its start.
+				if (event.type === "session_start" && event.reason === "startup" && this.uiSignal.aborted) {
+					return result as RunnerEmitResult<TEvent>;
+				}
 				try {
 					const pending = this.callHandler(ext, handler, event, ctx, uiLifetime);
 					if (uiLifetime) {
@@ -2002,6 +2006,7 @@ export class ExtensionRunner {
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "resources_discover")) {
 			for (const handler of handlers) {
+				if (this.uiSignal.aborted) return { skillPaths, promptPaths, themePaths };
 				try {
 					const event: ResourcesDiscoverEvent = { type: "resources_discover", cwd, reason };
 					const handlerResult = await this.callHandler(ext, handler, event, ctx);

@@ -1478,10 +1478,16 @@ export class InteractiveMode {
 
 		// Initialize extensions first so resources are shown before messages
 		this.options.restartStartup?.("starting extensions and discovering resources");
-		await this.session.workingSessionGate.runTransition(
-			() => this.rebindCurrentSession(),
-			() => {},
-		);
+		// Startup excludes other commands but cannot hold up the retirement of an unready worker.
+		const gate = this.session.workingSessionGate;
+		const startup = gate.lifecycle.acquire("guard");
+		if (!startup) return;
+		try {
+			await gate.run(() => this.rebindCurrentSession());
+		} finally {
+			startup.release();
+		}
+		if (this.isShuttingDown) return;
 
 		// Render initial messages AFTER showing loaded resources
 		this.options.restartStartup?.("rendering the transcript");
@@ -1526,6 +1532,7 @@ export class InteractiveMode {
 	 */
 	async run(): Promise<void> {
 		await this.init();
+		if (this.isShuttingDown) return;
 		await this.options?.managedRestart?.ready();
 
 		if (!process.env.PI_OFFLINE) {
@@ -2507,6 +2514,7 @@ export class InteractiveMode {
 			},
 		});
 
+		if (this.isShuttingDown) return;
 		setRegisteredThemes(this.session.resourceLoader.getThemes().themes);
 		this.setupAutocompleteProvider();
 
@@ -2652,7 +2660,7 @@ export class InteractiveMode {
 		});
 		await this.bindCurrentSessionExtensions();
 
-		if (this.session !== session) {
+		if (this.isShuttingDown || this.session !== session) {
 			return;
 		}
 
@@ -3754,7 +3762,7 @@ export class InteractiveMode {
 
 	// A custom editor can request quit synchronously. The command itself may wait for user input.
 	private setSessionEditorText(text: string): boolean {
-		const owner = this.session.workingSessionGate.lifecycle.acquire();
+		const owner = this.session.workingSessionGate.lifecycle.acquire("guard");
 		if (!owner) return false;
 		try {
 			this.editor.setText(text);

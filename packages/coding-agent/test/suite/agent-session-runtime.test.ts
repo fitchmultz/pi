@@ -17,8 +17,10 @@ import {
 	createAgentSessionServices,
 } from "../../src/core/agent-session-runtime.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
+import { resolveProjectTrusted } from "../../src/core/project-trust.ts";
 import { MissingSessionCwdError } from "../../src/core/session-cwd.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import { ProjectTrustStore } from "../../src/core/trust-manager.ts";
 import { readWorkingSession } from "../../src/core/working-session.ts";
 import type {
 	AgentToolResult,
@@ -102,7 +104,12 @@ describe("AgentSessionRuntime characterization", () => {
 			},
 		};
 		let failNextCreation = false;
-		const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
+		const createRuntime: CreateAgentSessionRuntimeFactory = async ({
+			cwd,
+			sessionManager,
+			sessionStartEvent,
+			projectTrustContext,
+		}) => {
 			if (failNextCreation) {
 				failNextCreation = false;
 				throw new Error("runtime factory failure");
@@ -110,6 +117,15 @@ describe("AgentSessionRuntime characterization", () => {
 			const services = await createAgentSessionServices({
 				...runtimeOptions,
 				cwd,
+				resourceLoaderReloadOptions: projectTrustContext && {
+					resolveProjectTrust: () =>
+						resolveProjectTrusted({
+							cwd,
+							projectTrustContext,
+							trustStore: new ProjectTrustStore(tempDir),
+							defaultProjectTrust: "ask",
+						}),
+				},
 			});
 			return {
 				...(await createAgentSessionFromServices({
@@ -826,6 +842,69 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(drain).not.toHaveBeenCalled();
 		await runtime.session.reload();
 		expect(events.at(-1)).toBe("reload");
+	});
+
+	it.each(["session_start", "resources_discover"] as const)(
+		"PEA-248 retires an unready worker without waiting for %s or starting more hooks after quit",
+		async (held) => {
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const events: string[] = [];
+			const { runtime } = await createRuntimeForTest((pi) => {
+				const pause = async () => {
+					entered.resolve();
+					await release.promise;
+				};
+				pi.on("session_start", (_, ctx) => {
+					if (held === "session_start" && ctx.mode === "tui") return pause();
+				});
+				pi.on("session_start", (_, ctx) => {
+					if (ctx.mode === "tui") events.push("started");
+				});
+				pi.on("resources_discover", (_, ctx) => {
+					if (held === "resources_discover" && ctx.mode === "tui") return pause();
+				});
+				pi.on("resources_discover", (_, ctx) => {
+					if (ctx.mode === "tui") events.push("discovered");
+				});
+				pi.on("session_shutdown", async (event) => {
+					events.push(event.reason);
+					release.resolve();
+					await binding;
+				});
+			});
+			const binding = runtime.session.bindExtensions({ mode: "tui", shutdownHandler: vi.fn() });
+			await entered.promise;
+			expect(await runtime.newSession()).toEqual({ cancelled: true });
+			await runtime.dispose();
+			expect(events).toEqual(held === "session_start" ? ["quit"] : ["started", "quit"]);
+		},
+	);
+
+	it("PEA-248 cancels the destination trust prompt without input before joining resume on exit", async () => {
+		const events: string[] = [];
+		const { runtime, ctx, view } = await createInteractiveRuntime((pi) => {
+			pi.on("session_start", (event) => {
+				if (event.reason === "resume") events.push("rebound");
+			});
+			pi.on("session_shutdown", (event) => {
+				events.push(event.reason);
+			});
+		});
+		const agentDir = runtime.services.agentDir;
+		const cwd = join(agentDir, "other-project");
+		mkdirSync(join(cwd, ".pi", "skills"), { recursive: true });
+		const target = SessionManager.create(cwd, undefined, { agentDir });
+		target.appendMessage({ role: "user", content: "resume here", timestamp: 1 });
+		const switching = ctx.switchSession(target.getSessionFile()!);
+		await vi.waitFor(() => expect(view.editorContainer.render(80).join("")).toContain("Trust project folder?"));
+		expect(events).toEqual(["resume"]);
+		const closing = runtime.dispose();
+		expect(view.editorContainer.children[0]).toBe(view.defaultEditor);
+		await Promise.all([switching, closing]);
+		expect(events).toEqual(["resume", "rebound", "quit"]);
+		expect(runtime.session.settingsManager.isProjectTrusted()).toBe(false);
+		expect(new ProjectTrustStore(agentDir).get(cwd)).toBeNull();
 	});
 
 	it.each(["reload", "newSession"] as const)(

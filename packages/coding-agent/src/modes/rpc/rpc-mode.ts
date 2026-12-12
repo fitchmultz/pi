@@ -80,10 +80,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	};
 
 	// Pending extension UI requests waiting for response
-	const pendingExtensionRequests = new Map<
-		string,
-		{ resolve: (value: any) => void; reject: (error: Error) => void }
-	>();
+	const pendingExtensionRequests = new Map<string, (response: RpcExtensionUIResponse) => void>();
+	const { exitSignal } = session.workingSessionGate.lifecycle;
 
 	// Extension requests wait for input attachment, commands and idleness; EOF and signals drain immediately.
 	let shutdownPhase: "accepting" | "requested" | "draining" = "accepting";
@@ -99,49 +97,40 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		request: Record<string, unknown>,
 		parseResponse: (response: RpcExtensionUIResponse) => T,
 	): Promise<T> {
-		if (opts?.signal?.aborted) return Promise.resolve(defaultValue);
+		const signal = opts?.signal ? AbortSignal.any([exitSignal, opts.signal]) : exitSignal;
+		if (signal.aborted) return Promise.resolve(defaultValue);
 
 		const id = crypto.randomUUID();
-		return new Promise((resolve, reject) => {
+		return new Promise((resolve) => {
 			let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
-			const cleanup = () => {
+			const finish = (result: T) => {
 				if (timeoutId) clearTimeout(timeoutId);
-				opts?.signal?.removeEventListener("abort", onAbort);
+				signal.removeEventListener("abort", cancel);
 				pendingExtensionRequests.delete(id);
+				resolve(result);
 			};
-
-			const onAbort = () => {
-				cleanup();
-				resolve(defaultValue);
-			};
-			opts?.signal?.addEventListener("abort", onAbort, { once: true });
-
-			if (opts?.timeout) {
-				timeoutId = setTimeout(() => {
-					cleanup();
-					resolve(defaultValue);
-				}, opts.timeout);
-			}
-
-			pendingExtensionRequests.set(id, {
-				resolve: (response: RpcExtensionUIResponse) => {
-					cleanup();
-					resolve(parseResponse(response));
-				},
-				reject,
-			});
+			const cancel = () => finish(defaultValue);
+			signal.addEventListener("abort", cancel, { once: true });
+			if (opts?.timeout) timeoutId = setTimeout(cancel, opts.timeout);
+			pendingExtensionRequests.set(id, (response) => finish(parseResponse(response)));
 			output({ type: "extension_ui_request", id, ...request } as RpcExtensionUIRequest);
 		});
 	}
+
+	const dialogValue = (response: RpcExtensionUIResponse) =>
+		"cancelled" in response && response.cancelled ? undefined : "value" in response ? response.value : undefined;
 
 	/**
 	 * Create an extension UI context that uses the RPC protocol.
 	 */
 	const createExtensionUIContext = (): ExtensionUIContext => ({
 		select: (title, options, opts) =>
-			createDialogPromise(opts, undefined, { method: "select", title, options, timeout: opts?.timeout }, (r) =>
-				"cancelled" in r && r.cancelled ? undefined : "value" in r ? r.value : undefined,
+			createDialogPromise(
+				opts,
+				undefined,
+				{ method: "select", title, options, timeout: opts?.timeout },
+				dialogValue,
 			),
 
 		confirm: (title, message, opts) =>
@@ -150,8 +139,11 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			),
 
 		input: (title, placeholder, opts) =>
-			createDialogPromise(opts, undefined, { method: "input", title, placeholder, timeout: opts?.timeout }, (r) =>
-				"cancelled" in r && r.cancelled ? undefined : "value" in r ? r.value : undefined,
+			createDialogPromise(
+				opts,
+				undefined,
+				{ method: "input", title, placeholder, timeout: opts?.timeout },
+				dialogValue,
 			),
 
 		notify(message: string, type?: "info" | "warning" | "error"): void {
@@ -256,24 +248,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			return "";
 		},
 
-		async editor(title: string, prefill?: string): Promise<string | undefined> {
-			const id = crypto.randomUUID();
-			return new Promise((resolve, reject) => {
-				pendingExtensionRequests.set(id, {
-					resolve: (response: RpcExtensionUIResponse) => {
-						if ("cancelled" in response && response.cancelled) {
-							resolve(undefined);
-						} else if ("value" in response) {
-							resolve(response.value);
-						} else {
-							resolve(undefined);
-						}
-					},
-					reject,
-				});
-				output({ type: "extension_ui_request", id, method: "editor", title, prefill } as RpcExtensionUIRequest);
-			});
-		},
+		editor: (title, prefill) =>
+			createDialogPromise(undefined, undefined, { method: "editor", title, prefill }, dialogValue),
 
 		addAutocompleteProvider(): void {
 			// Autocomplete provider composition is not supported in RPC mode
@@ -805,11 +781,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			parsed.type === "extension_ui_response"
 		) {
 			const response = parsed as RpcExtensionUIResponse;
-			const pending = pendingExtensionRequests.get(response.id);
-			if (pending) {
-				pendingExtensionRequests.delete(response.id);
-				pending.resolve(response);
-			}
+			pendingExtensionRequests.get(response.id)?.(response);
 			return;
 		}
 

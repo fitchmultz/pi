@@ -913,8 +913,10 @@ class WorkingSessionReservation {
 
 /** One owner across a runtime's outgoing and incoming sessions. Competing commands never wait. */
 export class SessionLifecycle {
-	private owner?: { key: symbol; released: Promise<void> };
-	private phase: "open" | "exiting" | "disposing" = "open";
+	private owner?: { key: symbol; released?: Promise<void> };
+	private readonly exit = new AbortController();
+	readonly exitSignal = this.exit.signal;
+	private disposing = false;
 	readonly isCurrent?: (gate: WorkingSessionGate) => boolean;
 
 	constructor(isCurrent?: (gate: WorkingSessionGate) => boolean) {
@@ -922,24 +924,25 @@ export class SessionLifecycle {
 	}
 
 	get exiting(): boolean {
-		return this.phase !== "open";
+		return this.exitSignal.aborted;
 	}
 
 	get available(): boolean {
 		return !this.exiting && !this.owner;
 	}
 
-	acquire(): { key: symbol; release(): void } | undefined {
+	acquire(kind: "guard" | "change"): { key: symbol; release(): void } | undefined {
 		if (!this.available) return undefined;
 		const key = Symbol();
-		const { promise, resolve } = Promise.withResolvers<void>();
-		this.owner = { key, released: promise };
+		// Only a change can replace the session or runner that process exit must dispose.
+		const done = kind === "change" ? Promise.withResolvers<void>() : undefined;
+		this.owner = { key, released: done?.promise };
 		return {
 			key,
 			release: () => {
 				if (this.owner?.key !== key) return;
 				this.owner = undefined;
-				resolve();
+				done?.resolve();
 			},
 		};
 	}
@@ -949,13 +952,14 @@ export class SessionLifecycle {
 	}
 
 	close(): void {
-		if (this.phase === "open") this.phase = "exiting";
+		this.exit.abort();
 	}
 
-	/** Forced process exit closes admission immediately, then joins the one operation already admitted. */
+	/** Close admission immediately and join any change to the session or runner being disposed. */
 	beginDisposal(): { pending?: Promise<void> } | undefined {
-		if (this.phase === "disposing") return undefined;
-		this.phase = "disposing";
+		if (this.disposing) return undefined;
+		this.disposing = true;
+		this.close();
 		return { pending: this.owner?.released };
 	}
 }
@@ -995,7 +999,7 @@ export class WorkingSessionGate {
 	/** Only the host that acquired admission can pass its key to a nested core operation. */
 	async runTransition<T, R>(action: (key: symbol) => Promise<T>, declined: () => R, key?: symbol): Promise<T | R> {
 		if (key !== undefined) return this.lifecycle.owns(key) ? action(key) : declined();
-		const owner = this.lifecycle.acquire();
+		const owner = this.lifecycle.acquire("change");
 		if (!owner) return declined();
 		try {
 			return await this.run(() => action(owner.key));

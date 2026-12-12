@@ -165,9 +165,9 @@ export class AgentSessionRuntime {
 		return this.state.parts.session;
 	}
 
-	/** Project trust prompts during runtime creation do not belong to the torn-down session. */
-	get dialogSignal(): AbortSignal | undefined {
-		return this.state.kind === "live" ? this.session.extensionRunner.uiSignal : undefined;
+	/** Destination trust prompts outlive the outgoing runner, but never the runtime. */
+	get dialogSignal(): AbortSignal {
+		return this.state.kind === "live" ? this.session.extensionRunner.uiSignal : this.lifecycle.exitSignal;
 	}
 
 	get cwd(): string {
