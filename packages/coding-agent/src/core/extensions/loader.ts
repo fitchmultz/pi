@@ -20,6 +20,7 @@ import {
 	isBunRuntime,
 	runtimePackageDir,
 } from "../../config.ts";
+import { pinGitImport } from "../../utils/git-checkout.ts";
 import { canonicalizePath, pathsEqual, resolvePath } from "../../utils/paths.ts";
 import { createEventBus, type EventBus } from "../event-bus.ts";
 import type { ExecOptions } from "../exec.ts";
@@ -1161,8 +1162,9 @@ async function loadExtensionModule(
 		}
 	}
 
-	const canonicalPath = canonicalizePath(extensionPath);
 	const importFactory = async (): Promise<ExtensionFactory | undefined> => {
+		const canonicalPath = canonicalizePath(extensionPath);
+		pinGitImport(canonicalPath);
 		if (canAttemptNativeExtensionImport(canonicalPath)) {
 			if (isBundledNode) {
 				ensureNodeExtensionHooks({ kind: "virtual", modules: getBundleVirtualModules() });
