@@ -1232,6 +1232,42 @@ describe("codemode options and store", () => {
 		expect(JSON.parse(resultText(result))).toEqual([["docs__echo", "mcp__docs__echo"], ["docs__echo"]]);
 	});
 
+	it.each(["flat", "nested"])("waits for both +word matches when %s connects first", async (first) => {
+		const harness = await setup([
+			(pi) => {
+				const echo = createToolDefinitionFromAgentTool(echoTool);
+				for (const [key, name] of Object.entries({ flat: "lab_docs", nested: "lab__docs" })) {
+					const ready = Promise.withResolvers<void>();
+					const namespace = { name };
+					pi.registerPendingNamespace(namespace, ready.promise);
+					pi.registerTool({
+						...echo,
+						name: `open_${key}`,
+						exposure: "codemode",
+						execute: async () => {
+							pi.registerTool({ ...echo, name: `${name}__echo`, exposure: "codemode", namespace });
+							ready.resolve();
+							return { content: [], details: {} };
+						},
+					});
+				}
+			},
+		]);
+		const result = await run(
+			harness,
+			`const spellings = ["lab.docs", "Lab.Docs", "lab/docs", "lab__docs", "lab_docs", "lab-docs", "labDocs"];
+			const lookup = () => Promise.all(spellings.map(async spelling =>
+				(await searchTools("+" + spelling + " echo")).map(hit => hit.name).sort()));
+			const pending = lookup();
+			await tools.open_${first}({ text: "" });
+			await tools.open_${first === "flat" ? "nested" : "flat"}({ text: "" });
+			return { pending: await pending, ready: await lookup() };`,
+		);
+		const { pending, ready } = JSON.parse(resultText(result));
+		expect(pending).toEqual(ready);
+		for (const hits of ready) expect(hits).toEqual(["lab__docs__echo", "lab_docs__echo"]);
+	});
+
 	it("does not switch to a connecting alias after the requested namespace fails", async () => {
 		const harness = await setup([
 			(pi) => {

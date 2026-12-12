@@ -341,16 +341,12 @@ function findNamespaces(namespaces: readonly DiscoveryNamespace[], name: string)
 /** An explicit scope prefers the namespace's own name to any other namespace's alias. */
 export function scopedNamespaces(catalog: DiscoveryCatalog, name: string): DiscoveryNamespace[] {
 	const exact = catalog.namespaces.find((namespace) => namespace.name === name);
-	return exact ? [exact] : matchingNamespaces(catalog.namespaces, name);
-}
-
-/** All namespaces named by a search term, including script identifiers accepted by older lookups. */
-export function matchingNamespaces(namespaces: readonly DiscoveryNamespace[], name: string): DiscoveryNamespace[] {
-	const matches = findNamespaces(namespaces, name);
+	if (exact) return [exact];
+	const matches = findNamespaces(catalog.namespaces, name);
 	if (matches.length > 0) return matches;
 	// Only fall back to identifier spelling when `lab.docs` does not already name `lab__docs`.
 	const id = toCodemodeIdentifier(name);
-	return namespaces.filter((namespace) =>
+	return catalog.namespaces.filter((namespace) =>
 		[namespace.name, ...(namespace.aliases ?? [])].some((alias) => toCodemodeIdentifier(alias) === id),
 	);
 }

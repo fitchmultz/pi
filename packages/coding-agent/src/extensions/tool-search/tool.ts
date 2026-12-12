@@ -126,6 +126,18 @@ function nameWords(query: string): NameWord[] {
 	});
 }
 
+/** Use the ranker's +word terms so +lab.docs waits for both lab_docs and lab__docs. */
+export function matchingNamespaces(namespaces: readonly ToolNamespace[], query: string): ToolNamespace[] {
+	const required = nameWords(query).filter((word) => word.required);
+	if (required.length === 0) return [];
+	return namespaces.filter((namespace) =>
+		[namespace.name, ...(namespace.aliases ?? [])].some((name) => {
+			const terms = new Set(tokenize(name));
+			return required.some((word) => word.terms.every((term) => terms.has(term)));
+		}),
+	);
+}
+
 /** Whether the query names the tool: as a whole, or with one of its name words. */
 function namesTool(query: string, words: readonly NameWord[], name: string): boolean {
 	return (

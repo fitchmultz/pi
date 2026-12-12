@@ -35,7 +35,6 @@ import {
 	type DiscoveryCatalog,
 	type DiscoveryNamespace,
 	discover,
-	matchingNamespaces,
 	namedNamespaces,
 	scopedNamespaces,
 } from "@earendil-works/pi-codemode/discovery";
@@ -51,6 +50,7 @@ import {
 	Bm25Ranker,
 	createToolSearchDocument,
 	DEFAULT_TOOL_SEARCH_LIMIT,
+	matchingNamespaces,
 	TOOL_SEARCH_TOOL_NAME,
 } from "../tool-search/tool.ts";
 import {
@@ -1122,11 +1122,7 @@ function createDiscovery(
 		}
 		const scope = namespace ? scopedNamespaces(current(), namespace) : undefined;
 		if (pending.names.length > 0) {
-			// +word filters hits across namespaces, so a ready exact name cannot shadow a connecting alias.
-			const connecting = pending.stillPending();
-			const targets =
-				scope?.filter((target) => target.pending) ??
-				[...query.matchAll(/(?:^|\s)\+([^\s]+)/g)].flatMap((match) => matchingNamespaces(connecting, match[1]!));
+			const targets = scope?.filter((target) => target.pending) ?? matchingNamespaces(pending.stillPending(), query);
 			const waitNames = targets.map((target) => target.name);
 			if (waitNames.length > 0) await pending.waitFor(waitNames, signal);
 		}
