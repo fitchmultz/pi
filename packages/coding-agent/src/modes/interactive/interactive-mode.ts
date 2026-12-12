@@ -134,6 +134,7 @@ import {
 	type SessionEntry,
 	type SessionInfo,
 	SessionManager,
+	SessionParentCycleError,
 	sessionEntryToContextMessages,
 	type UsageEntry,
 } from "../../core/session-manager.ts";
@@ -6962,6 +6963,10 @@ export class InteractiveMode {
 			this.showStatus("Resumed session");
 			return result;
 		} catch (error: unknown) {
+			if (error instanceof SessionParentCycleError) {
+				this.showError(`Failed to resume session: ${error.message}`);
+				return { cancelled: true };
+			}
 			if (error instanceof MissingSessionCwdError) {
 				switch (await this.promptForMissingSessionCwd(error)) {
 					case "continue": {
@@ -7846,7 +7851,11 @@ export class InteractiveMode {
 						return;
 				}
 			}
-			if (error instanceof SessionImportFileNotFoundError || error instanceof SessionExecutionCwdError) {
+			if (
+				error instanceof SessionImportFileNotFoundError ||
+				error instanceof SessionExecutionCwdError ||
+				error instanceof SessionParentCycleError
+			) {
 				this.showError(`Failed to import session: ${error.message}`);
 				return;
 			}

@@ -23,6 +23,12 @@ import {
 } from "./session-export.ts";
 import { SessionManager } from "./session-manager.ts";
 
+/** Resolve and cache the target branch while the current runtime can still continue. */
+function validateResumeTarget(manager: SessionManager, cwd: string): void {
+	manager.getBranch({ images: "defer" });
+	assertSessionCwdExists(manager, cwd);
+}
+
 /**
  * Result returned by runtime creation.
  *
@@ -292,7 +298,7 @@ export class AgentSessionRuntime {
 			options?.cwdOverride,
 			{ agentDir: this.services.agentDir },
 		);
-		assertSessionCwdExists(sessionManager, this.cwd);
+		validateResumeTarget(sessionManager, this.cwd);
 		await this.teardownCurrent("resume", sessionManager.getSessionFile());
 		this.apply(
 			await this.createRuntime({
@@ -526,7 +532,7 @@ export class AgentSessionRuntime {
 				);
 			}
 			sessionManager = SessionManager.open(destinationPath, customSessionDir, cwdOverride, { agentDir });
-			assertSessionCwdExists(sessionManager, this.cwd);
+			validateResumeTarget(sessionManager, this.cwd);
 		} catch (error) {
 			// Only undo our completed copy, never the original or a concurrent creator's file.
 			if (!sourceAlreadyStored) rmSync(destinationPath, { force: true });

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type MissingSessionCwdChoice, MissingSessionCwdError } from "../src/core/session-cwd.ts";
-import { SessionManager } from "../src/core/session-manager.ts";
+import { SessionManager, SessionParentCycleError } from "../src/core/session-manager.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 
 type SwitchSession = (sessionPath: string, options?: { cwdOverride?: string }) => Promise<{ cancelled: boolean }>;
@@ -13,6 +13,7 @@ type ResumeContext = {
 	runtimeHost: { switchSession: SwitchSession };
 	sessionManager: SessionManager;
 	showStatus: (message: string) => void;
+	showError: (message: string) => void;
 	showExtensionSelector: (title: string, options: string[]) => Promise<string | undefined>;
 	createProjectTrustContext: (cwd: string) => unknown;
 	handleFatalRuntimeError: (prefix: string, error: unknown) => Promise<never>;
@@ -71,6 +72,7 @@ describe("InteractiveMode /resume with a missing session cwd", () => {
 			runtimeHost: { switchSession },
 			sessionManager: SessionManager.create(currentCwd, currentSessionDir),
 			showStatus,
+			showError: vi.fn(),
 			showExtensionSelector: vi.fn(
 				async (_title: string, labels: string[]) => labels[["continue", "fork", undefined].indexOf(options.choice)],
 			),
@@ -83,6 +85,16 @@ describe("InteractiveMode /resume with a missing session cwd", () => {
 		};
 		return { context, currentCwd, currentSessionDir, sessionPath, original, switchSession, showStatus };
 	}
+
+	it("PEA-249 cancels a cyclic resume without taking the fatal path", async () => {
+		const { context, sessionPath, switchSession } = setup({ choice: undefined, switchCancelled: false });
+		switchSession.mockRejectedValueOnce(new SessionParentCycleError("loop"));
+		expect(await interactiveModePrototype.handleResumeSession.call(context, sessionPath)).toEqual({
+			cancelled: true,
+		});
+		expect(context.showError).toHaveBeenCalledWith(expect.stringContaining("Cycle in session parent links"));
+		expect(context.handleFatalRuntimeError).not.toHaveBeenCalled();
+	});
 
 	it("forks the session into the current cwd and leaves the original unchanged", async () => {
 		const { context, currentCwd, currentSessionDir, sessionPath, original, switchSession, showStatus } = setup({

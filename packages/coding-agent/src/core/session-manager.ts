@@ -485,12 +485,19 @@ function buildSessionPath(
 	return pathFromLeaf(index, leaf);
 }
 
+export class SessionParentCycleError extends Error {
+	constructor(entryId: string) {
+		super(`Cycle in session parent links at entry ${entryId}`);
+		this.name = "SessionParentCycleError";
+	}
+}
+
 function pathFromLeaf(index: ReadonlyMap<string, SessionEntry>, leaf: SessionEntry | undefined): SessionEntry[] {
 	const path: SessionEntry[] = [];
 	let current: SessionEntry | undefined = leaf;
 	while (current) {
 		// A valid branch cannot visit more entries than the journal contains.
-		if (path.length >= index.size) throw new Error(`Cycle in session parent links at entry ${current.id}`);
+		if (path.length >= index.size) throw new SessionParentCycleError(current.id);
 		path.push(current);
 		current = current.parentId ? index.get(current.parentId) : undefined;
 	}

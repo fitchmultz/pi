@@ -821,6 +821,29 @@ describe("AgentSessionRuntime characterization", () => {
 	});
 
 	// #11060
+	it.each(["resume", "import"] as const)("PEA-249 keeps the current session on a cyclic %s target", async (action) => {
+		const shutdown = vi.fn();
+		const { runtime, tempDir } = await createRuntimeForTest((pi) => {
+			pi.on("session_shutdown", shutdown);
+		});
+		const original = runtime.session;
+		const target = join(tempDir, "cycle.jsonl");
+		const timestamp = new Date().toISOString();
+		const journal = [
+			{ type: "session", version: 3, id: "cycle", timestamp, cwd: tempDir },
+			{ type: "custom", id: "loop", parentId: "loop", timestamp, customType: "cycle" },
+		]
+			.map((entry) => JSON.stringify(entry))
+			.join("\n");
+		writeFileSync(target, journal);
+		const change = action === "resume" ? runtime.switchSession(target) : runtime.importFromJsonl(target);
+		await expect(change).rejects.toThrow("Cycle in session parent links");
+		expect(shutdown).not.toHaveBeenCalled();
+		expect(runtime.session).toBe(original);
+		await original.prompt("still here");
+		expect(readFileSync(target, "utf8")).toBe(journal);
+	});
+
 	it("leaves no copy behind when an import fails on a missing session cwd", async () => {
 		const { runtime, tempDir } = await createRuntimeForTest(() => {});
 		const sessionDir = runtime.session.sessionManager.getSessionDir();
