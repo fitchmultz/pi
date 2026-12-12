@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -732,15 +733,19 @@ describe("AgentSessionRuntime characterization", () => {
 		return { runtime, view, drain, ctx: runtime.session.extensionRunner.createCommandContext() };
 	}
 
-	it.each(["reload", "newSession"] as const)("PEA-248 closes one outer prompt span before %s", async (replace) => {
+	it.each([
+		["reload", "end"],
+		["reload", "start"],
+		["newSession", "both"],
+	] as const)("PEA-248 closes one prompt span before %s with %s blocked", async (replace, blocked) => {
 		const events: string[] = [];
 		const release = Promise.withResolvers<void>();
-		const { ctx } = await createInteractiveRuntime((pi) => {
-			pi.on("ui_prompt_start", () => release.promise);
+		const { ctx, runtime } = await createInteractiveRuntime((pi) => {
+			if (blocked !== "end") pi.on("ui_prompt_start", () => release.promise);
 			pi.on("ui_prompt_start", (event) => {
 				events.push(`start:${event.kind}:${event.title}`);
 			});
-			pi.on("ui_prompt_end", () => release.promise);
+			if (blocked !== "start") pi.on("ui_prompt_end", () => release.promise);
 			pi.on("ui_prompt_end", (event, context) => {
 				events.push(`end:${event.kind}:${event.title}:${context.mode}`);
 			});
@@ -748,6 +753,7 @@ describe("AgentSessionRuntime characterization", () => {
 				events.push("shutdown");
 			});
 		});
+		const previous = runtime.session.extensionRunner;
 		const outer = ctx.ui.confirm("Outer", "?");
 		const inner = ctx.ui.input("Inner");
 		await Promise.resolve();
@@ -755,11 +761,50 @@ describe("AgentSessionRuntime characterization", () => {
 			await ctx[replace]();
 			expect(await Promise.all([outer, inner])).toEqual([false, undefined]);
 			expect(events).toEqual(["start:confirm:Outer", "end:confirm:Outer:tui", "shutdown"]);
+			expect(runtime.session.extensionRunner).not.toBe(previous);
+			expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
+			expect(getEventListeners(previous.uiSignal, "abort")).toHaveLength(0);
 		} finally {
 			release.resolve();
 		}
 		await new Promise<void>((resolve) => setImmediate(resolve));
 		expect(events).toEqual(["start:confirm:Outer", "end:confirm:Outer:tui", "shutdown"]);
+	});
+
+	it("PEA-248 releases an observer that initiates reload without swallowing its late error", async () => {
+		const reload = Promise.withResolvers<void>();
+		const observer = Promise.withResolvers<void>();
+		const { ctx, runtime } = await createInteractiveRuntime((pi) => {
+			pi.on("ui_prompt_start", () => {
+				reload.resolve(ctx.reload());
+				return observer.promise;
+			});
+		});
+		const errors: string[] = [];
+		runtime.session.extensionRunner.onError((error) => errors.push(error.error));
+		const prompt = ctx.ui.input("Reload");
+		await reload.promise;
+		expect(await prompt).toBeUndefined();
+		expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
+		observer.reject(new Error("late status failure"));
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(errors).toEqual(["late status failure"]);
+	});
+
+	it("PEA-248 counts a live observer through settlement and removes its lifetime listener", async () => {
+		const release = Promise.withResolvers<void>();
+		const { ctx, runtime, view } = await createInteractiveRuntime((pi) => {
+			pi.on("ui_prompt_end", () => release.promise);
+		});
+		const runner = runtime.session.extensionRunner;
+		const prompt = ctx.ui.confirm("Answered", "?");
+		view.editorContainer.children[0]!.handleInput?.("\r");
+		await prompt;
+		expect(ctx.tryShutdownIfIdle?.()).toBe(false);
+		release.resolve();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(getEventListeners(runner.uiSignal, "abort")).toHaveLength(0);
+		expect(ctx.tryShutdownIfIdle?.()).toBe(true);
 	});
 
 	it("PEA-248 suppresses undispatched prompt spans and never closes a completed span twice", async () => {

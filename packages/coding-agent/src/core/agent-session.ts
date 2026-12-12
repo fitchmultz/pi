@@ -5562,7 +5562,8 @@ export class AgentSession {
 		);
 
 		extensionsResult.runtime.beforeMutation = this.workingSessionGate.beforeMutation;
-		extensionsResult.runtime.runWorkingSessionActivity = (action) => this.workingSessionGate.run(action);
+		extensionsResult.runtime.runWorkingSessionActivity = (action, lifetime) =>
+			this.workingSessionGate.run(action, lifetime);
 		if (options.flagValues) {
 			for (const [name, value] of options.flagValues) {
 				extensionsResult.runtime.flagValues.set(name, value);

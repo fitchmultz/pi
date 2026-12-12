@@ -1159,12 +1159,15 @@ export class ExtensionRunner {
 		handler: (...args: unknown[]) => Promise<unknown>,
 		event: ExtensionEvent,
 		ctx: ExtensionContext,
+		lifetime?: AbortSignal,
 	): Promise<unknown> {
 		const action = () =>
 			invokeHandler(extension, handler, event, this.scopeContext(ctx, extension.path), (error) =>
 				this.emitError(error),
 			);
-		return this.runtime.runWorkingSessionActivity ? this.runtime.runWorkingSessionActivity(action) : action();
+		return this.runtime.runWorkingSessionActivity
+			? this.runtime.runWorkingSessionActivity(action, lifetime)
+			: action();
 	}
 
 	get hasPendingUI(): boolean {
@@ -1553,13 +1556,14 @@ export class ExtensionRunner {
 		requestModel?: Model<Api>,
 	): Promise<RunnerEmitResult<TEvent>> {
 		const ctx = this.createContext(undefined, requestModel);
+		const uiLifetime = event.type === "ui_prompt_start" || event.type === "ui_prompt_end" ? this.uiSignal : undefined;
 		let result: SessionBeforeEventResult | undefined;
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
 			for (const handler of handlers) {
 				try {
-					const pending = this.callHandler(ext, handler, event, ctx);
-					if (event.type === "ui_prompt_start" || event.type === "ui_prompt_end") {
+					const pending = this.callHandler(ext, handler, event, ctx, uiLifetime);
+					if (uiLifetime) {
 						// Waiting on one observer could deliver the next observer's start after its end.
 						void Promise.resolve(pending).catch((err) => this.reportHandlerError(ext, event, err));
 						continue;

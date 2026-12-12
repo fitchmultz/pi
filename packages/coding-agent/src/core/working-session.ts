@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { existsSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import { isDeepStrictEqual, types } from "node:util";
@@ -1001,15 +1002,21 @@ export class WorkingSessionGate {
 		await this.held?.released;
 	}
 
-	async run<T>(action: () => Promise<T>): Promise<T> {
+	/** A lifetime ends only the activity's ownership of this gate, never the action or its result. */
+	async run<T>(action: () => Promise<T>, lifetime?: AbortSignal): Promise<T> {
 		this.beforeMutation();
+		if (lifetime?.aborted) return action();
 		const activity = { foreground: false };
 		this.activity.add(activity);
+		const finish = () => {
+			if (this.activity.delete(activity)) this.onIdle?.();
+		};
+		const listener = lifetime && addAbortListener(lifetime, finish);
 		try {
 			return await this.context.run([...(this.context.getStore() ?? []), activity], action);
 		} finally {
-			this.activity.delete(activity);
-			this.onIdle?.();
+			listener?.[Symbol.dispose]();
+			finish();
 		}
 	}
 

@@ -2338,7 +2338,7 @@ export type SetLabelHandler = (entryId: string, label: string | undefined) => vo
  */
 export interface ExtensionRuntimeState {
 	beforeMutation?: () => void;
-	runWorkingSessionActivity?: <T>(action: () => Promise<T>) => Promise<T>;
+	runWorkingSessionActivity?: <T>(action: () => Promise<T>, lifetime?: AbortSignal) => Promise<T>;
 	flagValues: Map<string, boolean | string>;
 	registerProviderAuthFallback: (providerId: string, fallback: ProviderAuthFallback) => () => void;
 	bindProviderAuthFallbacks: (register: (providerId: string, fallback: ProviderAuthFallback) => () => void) => boolean;

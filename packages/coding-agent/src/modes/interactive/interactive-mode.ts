@@ -3543,24 +3543,13 @@ export class InteractiveMode {
 
 			this.session.workingSessionGate
 				.run(async () => {
-					// Early done() still counts unfinished factory work. A retired runner must release it
-					// even if the factory never returns, and dispose any component that arrives later.
-					const retired = Promise.withResolvers<void>();
-					const retire = () => retired.resolve();
-					signal.addEventListener("abort", retire, { once: true });
-					try {
-						const created = Promise.resolve(factory(this.ui, theme, this.keybindings, close)).then((c) => {
-							component = c;
-							if (closed) disposeComponent();
-						});
-						await Promise.race([created, retired.promise]);
-					} finally {
-						signal.removeEventListener("abort", retire);
-					}
-				})
-				.then(() => {
-					if (closed || !component) return;
-					const c = component;
+					// A factory can finish after done() or after its runner retires.
+					component = await factory(this.ui, theme, this.keybindings, close);
+					if (closed) disposeComponent();
+					return component;
+				}, signal)
+				.then((c) => {
+					if (closed) return;
 					if (isOverlay) {
 						// Resolve overlay options - can be static or dynamic function
 						const resolveOptions = (): OverlayOptions | undefined => {
