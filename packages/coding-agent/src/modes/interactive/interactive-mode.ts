@@ -853,11 +853,6 @@ export class InteractiveMode {
 	private extensionDialogs: Array<{ component: ExtensionDialogComponent; blocked: BlockedStatus | undefined }> = [];
 	/** Numbers the program status sources of blocking overlays, so closing one keeps the others. */
 	private nextBlockingOverlayId = 0;
-	/**
-	 * Open extension overlays (custom with overlay: true) and the function that removes each, in opening
-	 * order. Reset removes only these, not pi's own overlays.
-	 */
-	private readonly extensionOverlays = new Map<OverlayHandle, () => void>();
 	private extensionTerminalInputSubscriptions = new Set<{
 		handler: (data: string) => { consume?: boolean; data?: string } | undefined;
 		unsubscribe: () => void;
@@ -891,6 +886,10 @@ export class InteractiveMode {
 	// Convenience accessors
 	private get session(): AgentSession {
 		return this.runtimeHost.session;
+	}
+
+	private get dialogSignal(): AbortSignal | undefined {
+		return this.runtimeHost.dialogSignal;
 	}
 	private get agent() {
 		return this.session.agent;
@@ -2811,7 +2810,7 @@ export class InteractiveMode {
 
 		// Create a context for shortcut handlers
 		const createContext = (): ExtensionContext => ({
-			ui: this.createExtensionUIContext(),
+			ui: extensionRunner.getUIContext(),
 			mode: "tui",
 			managedHost: this.options?.managedRestart?.host,
 			hasUI: true,
@@ -2858,6 +2857,7 @@ export class InteractiveMode {
 					this.session.workingSessionGate
 						.run(async () => shortcut.handler(createContext()))
 						.catch((err) => {
+							if (extensionRunner.uiSignal.aborted) return;
 							this.showError(`Shortcut handler error: ${err instanceof Error ? err.message : String(err)}`);
 						});
 					return true;
@@ -3021,16 +3021,7 @@ export class InteractiveMode {
 	}
 
 	private resetExtensionUI(): void {
-		if (this.extensionDialogs.length > 0) {
-			for (const dialog of this.extensionDialogs) {
-				dialog.component.dispose?.();
-			}
-			this.extensionDialogs = [];
-			this.showTopExtensionDialog();
-		}
-		// Reload and session switches replace every extension without calling done(): remove their overlays,
-		// newest first, the same way done() does, but leave the promises pending as for inline dialogs.
-		for (const removeOverlay of [...this.extensionOverlays.values()].reverse()) removeOverlay();
+		this.session.extensionRunner.cancelPendingUI();
 		this.clearExtensionTerminalInputListeners();
 		this.setExtensionFooter(undefined);
 		this.setExtensionHeader(undefined);
@@ -3293,38 +3284,43 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	/**
-	 * Show a selector for extensions.
-	 */
+	private showExtensionPrompt(
+		title: string,
+		opts: ExtensionUIDialogOptions | undefined,
+		create: (finish: (value?: string) => void) => ExtensionDialogComponent,
+	): Promise<string | undefined> {
+		const lifetime = this.dialogSignal;
+		const signal = lifetime && opts?.signal ? AbortSignal.any([lifetime, opts.signal]) : (lifetime ?? opts?.signal);
+		return new Promise((resolve) => {
+			if (signal?.aborted) return resolve(undefined);
+			const finish = (value?: string) => {
+				signal?.removeEventListener("abort", cancel);
+				component.dispose?.();
+				this.removeExtensionDialog(component);
+				resolve(value);
+			};
+			const cancel = () => finish();
+			const component = create(finish);
+			signal?.addEventListener("abort", cancel, { once: true });
+			this.pushExtensionDialog(component, dialogBlockedStatus(opts?.blockedKind ?? "question", title));
+		});
+	}
+
 	private showExtensionSelector(
 		title: string,
 		options: string[],
 		opts?: ExtensionUIDialogOptions,
 	): Promise<string | undefined> {
-		return new Promise((resolve) => {
-			if (opts?.signal?.aborted) {
-				resolve(undefined);
-				return;
-			}
-
-			const finish = (option: string | undefined) => {
-				opts?.signal?.removeEventListener("abort", onAbort);
-				selector.dispose();
-				this.removeExtensionDialog(selector);
-				resolve(option);
-			};
-			const onAbort = () => finish(undefined);
-			opts?.signal?.addEventListener("abort", onAbort, { once: true });
-
-			const selector = new ExtensionSelectorComponent(
-				title,
-				options,
-				(option) => finish(option),
-				() => finish(undefined),
-				{ tui: this.ui, timeout: opts?.timeout, onToggleToolsExpanded: () => this.toggleToolOutputExpansion() },
-			);
-			this.pushExtensionDialog(selector, dialogBlockedStatus(opts?.blockedKind ?? "question", title));
-		});
+		return this.showExtensionPrompt(
+			title,
+			opts,
+			(finish) =>
+				new ExtensionSelectorComponent(title, options, finish, finish, {
+					tui: this.ui,
+					timeout: opts?.timeout,
+					onToggleToolsExpanded: () => this.toggleToolOutputExpansion(),
+				}),
+		);
 	}
 
 	/**
@@ -3361,53 +3357,30 @@ export class InteractiveMode {
 		placeholder?: string,
 		opts?: ExtensionUIDialogOptions,
 	): Promise<string | undefined> {
-		return new Promise((resolve) => {
-			if (opts?.signal?.aborted) {
-				resolve(undefined);
-				return;
-			}
-
-			const finish = (value: string | undefined) => {
-				opts?.signal?.removeEventListener("abort", onAbort);
-				input.dispose();
-				this.removeExtensionDialog(input);
-				resolve(value);
-			};
-			const onAbort = () => finish(undefined);
-			opts?.signal?.addEventListener("abort", onAbort, { once: true });
-
-			const input = new ExtensionInputComponent(
-				title,
-				placeholder,
-				(value) => finish(value),
-				() => finish(undefined),
-				{ tui: this.ui, timeout: opts?.timeout },
-			);
-			this.pushExtensionDialog(input, dialogBlockedStatus(opts?.blockedKind ?? "question", title));
-		});
+		return this.showExtensionPrompt(
+			title,
+			opts,
+			(finish) =>
+				new ExtensionInputComponent(title, placeholder, finish, finish, { tui: this.ui, timeout: opts?.timeout }),
+		);
 	}
 
-	/**
-	 * Show a multi-line editor for extensions (with Ctrl+G support).
-	 */
 	private showExtensionEditor(title: string, prefill?: string): Promise<string | undefined> {
-		return new Promise((resolve) => {
-			const finish = (value: string | undefined) => {
-				this.removeExtensionDialog(editor);
-				resolve(value);
-			};
-			const editor = new ExtensionEditorComponent(
-				this.ui,
-				this.keybindings,
-				title,
-				prefill,
-				(value) => finish(value),
-				() => finish(undefined),
-				undefined,
-				this.settingsManager.getExternalEditorCommand(),
-			);
-			this.pushExtensionDialog(editor, dialogBlockedStatus("question", title));
-		});
+		return this.showExtensionPrompt(
+			title,
+			undefined,
+			(finish) =>
+				new ExtensionEditorComponent(
+					this.ui,
+					this.keybindings,
+					title,
+					prefill,
+					finish,
+					finish,
+					undefined,
+					this.settingsManager.getExternalEditorCommand(),
+				),
+		);
 	}
 
 	/**
@@ -3525,6 +3498,8 @@ export class InteractiveMode {
 	): Promise<T> {
 		let savedText: string | undefined;
 		const isOverlay = options?.overlay ?? false;
+		const signal = this.session.extensionRunner.uiSignal;
+		signal.throwIfAborted();
 
 		return new Promise((resolve, reject) => {
 			let component: ExtensionDialogComponent | undefined;
@@ -3541,43 +3516,51 @@ export class InteractiveMode {
 				}
 			};
 
-			const restoreEditor = () => {
-				if (savedText === undefined) return;
-				if (component) this.removeExtensionDialog(component);
-				this.editor.setText(savedText);
-				this.ui.requestRender();
-			};
-
-			// Shared by done() and resetExtensionUI(). Removing the map entry first makes a second call a no-op.
-			const removeOverlay = () => {
-				if (!overlayHandle || !this.extensionOverlays.delete(overlayHandle)) return;
-				// Remove this overlay, not the topmost one: another overlay may have opened above it.
-				overlayHandle.hide();
-				if (overlayStatusSource) this.programStatus.setBlocked(overlayStatusSource, undefined);
+			const cleanup = () => {
+				closed = true;
+				signal.removeEventListener("abort", cancel);
+				if (overlayHandle) {
+					overlayHandle.hide();
+					if (overlayStatusSource) this.programStatus.setBlocked(overlayStatusSource, undefined);
+				} else if (component && savedText !== undefined) {
+					this.removeExtensionDialog(component);
+					if (!signal.aborted) this.editor.setText(savedText);
+					this.ui.requestRender();
+				}
 				disposeComponent();
 			};
-
+			const cancel = () => {
+				cleanup();
+				// Only the extension can supply a value of T.
+				reject(signal.reason);
+			};
 			const close = (result: T) => {
 				if (closed) return;
-				closed = true;
-				if (isOverlay) {
-					removeOverlay();
-					resolve(result);
-				} else {
-					restoreEditor();
-					resolve(result);
-					disposeComponent();
-				}
+				cleanup();
+				resolve(result);
 			};
+			signal.addEventListener("abort", cancel, { once: true });
 
 			this.session.workingSessionGate
-				.run(async () => factory(this.ui, theme, this.keybindings, close))
-				.then((c) => {
-					component = c;
-					if (closed) {
-						disposeComponent();
-						return;
+				.run(async () => {
+					// Early done() still counts unfinished factory work. A retired runner must release it
+					// even if the factory never returns, and dispose any component that arrives later.
+					const retired = Promise.withResolvers<void>();
+					const retire = () => retired.resolve();
+					signal.addEventListener("abort", retire, { once: true });
+					try {
+						const created = Promise.resolve(factory(this.ui, theme, this.keybindings, close)).then((c) => {
+							component = c;
+							if (closed) disposeComponent();
+						});
+						await Promise.race([created, retired.promise]);
+					} finally {
+						signal.removeEventListener("abort", retire);
 					}
+				})
+				.then(() => {
+					if (closed || !component) return;
+					const c = component;
 					if (isOverlay) {
 						// Resolve overlay options - can be static or dynamic function
 						const resolveOptions = (): OverlayOptions | undefined => {
@@ -3593,7 +3576,6 @@ export class InteractiveMode {
 							return w ? { width: w } : undefined;
 						};
 						overlayHandle = this.ui.showOverlay(c, resolveOptions());
-						this.extensionOverlays.set(overlayHandle, removeOverlay);
 						if (overlayStatusSource) this.programStatus.setBlocked(overlayStatusSource, options?.blocked);
 						// Expose handle to caller for visibility control
 						options?.onHandle?.(overlayHandle);
@@ -3604,7 +3586,7 @@ export class InteractiveMode {
 				})
 				.catch((err) => {
 					if (closed) return;
-					if (!isOverlay) restoreEditor();
+					cleanup();
 					reject(err);
 				});
 		});
@@ -3786,15 +3768,16 @@ export class InteractiveMode {
 		return (...args) => this.session.workingSessionGate.run(() => callback(...args));
 	}
 
-	// Custom editors, disposal and UI rebind all call live extensions outside the core operation.
-	private runSessionCommand(source: "editor" | "programmatic", action: () => Promise<void>): Promise<void> {
-		return this.session.workingSessionGate.runTransition(
-			async () => {
-				if (source === "editor") this.editor.setText("");
-				await action();
-			},
-			() => {},
-		);
+	// A custom editor can request quit synchronously. The command itself may wait for user input.
+	private setSessionEditorText(text: string): boolean {
+		const release = this.session.workingSessionGate.beginTransition();
+		if (!release) return false;
+		try {
+			this.editor.setText(text);
+			return true;
+		} finally {
+			release();
+		}
 	}
 
 	private setupEditorSubmitHandler(): void {
@@ -3849,7 +3832,8 @@ export class InteractiveMode {
 				return;
 			}
 			if (text === "/import" || text.startsWith("/import ")) {
-				return this.runSessionCommand("editor", () => this.handleImportCommand(text));
+				if (this.setSessionEditorText("")) return this.handleImportCommand(text);
+				return;
 			}
 			if (text === "/share") {
 				await this.handleShareCommand();
@@ -3893,7 +3877,8 @@ export class InteractiveMode {
 				return;
 			}
 			if (text === "/clone") {
-				return this.runSessionCommand("editor", () => this.handleCloneCommand());
+				if (this.setSessionEditorText("")) return this.handleCloneCommand();
+				return;
 			}
 			if (text === "/tree") {
 				this.showTreeSelector();
@@ -3917,14 +3902,17 @@ export class InteractiveMode {
 				return;
 			}
 			if (text === "/new") {
-				return this.runSessionCommand("editor", () => this.handleClearCommand());
+				if (this.setSessionEditorText("")) return this.handleClearCommand();
+				return;
 			}
 			if (text === "/compact" || text.startsWith("/compact ")) {
 				const customInstructions = text.startsWith("/compact ") ? text.slice(9).trim() : undefined;
-				return this.runSessionCommand("editor", () => this.handleCompactCommand(customInstructions));
+				if (this.setSessionEditorText("")) return this.handleCompactCommand(customInstructions);
+				return;
 			}
 			if (text === "/reload") {
-				return this.handleReloadCommand("editor");
+				if (this.setSessionEditorText("")) return this.handleReloadCommand();
+				return;
 			}
 			if (text === "/debug") {
 				this.handleDebugCommand();
@@ -6663,21 +6651,15 @@ export class InteractiveMode {
 		});
 	}
 
-	private forkSession(
+	private async forkSession(
 		entryId: string,
 		options?: Parameters<ExtensionCommandContext["fork"]>[1],
 	): Promise<{ cancelled: boolean }> {
-		return this.session.workingSessionGate.runTransition(
-			async () => {
-				const result = await this.runtimeHost.fork(entryId, options);
-				if (!result.cancelled) {
-					this.editor.setText(result.selectedText ?? "");
-					this.showStatus("Forked to new session");
-				}
-				return { cancelled: result.cancelled };
-			},
-			() => ({ cancelled: true }),
-		);
+		const result = await this.runtimeHost.fork(entryId, options);
+		if (!result.cancelled && this.setSessionEditorText(result.selectedText ?? "")) {
+			this.showStatus("Forked to new session");
+		}
+		return { cancelled: result.cancelled };
 	}
 
 	private showUserMessageSelector(): void {
@@ -6726,8 +6708,7 @@ export class InteractiveMode {
 				return;
 			}
 
-			this.editor.setText("");
-			this.showStatus("Cloned to new session");
+			if (this.setSessionEditorText("")) this.showStatus("Cloned to new session");
 		} catch (error: unknown) {
 			this.showError(error instanceof Error ? error.message : String(error));
 		}
@@ -6764,6 +6745,7 @@ export class InteractiveMode {
 
 					// Ask about summarization
 					done(); // Close selector first
+					const signal = this.dialogSignal;
 
 					// Loop until user makes a complete choice or cancels to tree
 					let wantsSummary = false;
@@ -6777,6 +6759,7 @@ export class InteractiveMode {
 								"Summarize",
 								"Summarize with custom prompt",
 							]);
+							if (signal?.aborted) return;
 
 							if (summaryChoice === undefined) {
 								// User pressed escape - re-show tree selector with same selection
@@ -6788,6 +6771,7 @@ export class InteractiveMode {
 
 							if (summaryChoice === "Summarize with custom prompt") {
 								customInstructions = await this.showExtensionEditor("Custom summarization instructions");
+								if (signal?.aborted) return;
 								if (customInstructions === undefined) {
 									// User cancelled - loop back to summary selector
 									continue;
@@ -6955,6 +6939,7 @@ export class InteractiveMode {
 		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
 		InteractiveMode.cancelEmptySessionResumeHint(this);
+		const signal = this.dialogSignal;
 		try {
 			const result = await this.runtimeHost.switchSession(sessionPath, {
 				withSession: options?.withSession,
@@ -6967,7 +6952,9 @@ export class InteractiveMode {
 			return result;
 		} catch (error: unknown) {
 			if (error instanceof MissingSessionCwdError) {
-				switch (await this.promptForMissingSessionCwd(error)) {
+				const choice = await this.promptForMissingSessionCwd(error);
+				if (signal?.aborted) return { cancelled: true };
+				switch (choice) {
 					case "continue": {
 						const result = await this.runtimeHost.switchSession(sessionPath, {
 							cwdOverride: error.issue.fallbackCwd,
@@ -7660,8 +7647,11 @@ export class InteractiveMode {
 	// Command handlers
 	// =========================================================================
 
-	private handleReloadCommand(source: "editor" | "programmatic" = "programmatic"): Promise<void> {
-		return this.runSessionCommand(source, () => this.reloadResources());
+	private handleReloadCommand(): Promise<void> {
+		return this.session.workingSessionGate.runTransition(
+			() => this.reloadResources(),
+			() => {},
+		);
 	}
 
 	private async reloadResources(): Promise<void> {
@@ -7807,7 +7797,9 @@ export class InteractiveMode {
 			return;
 		}
 
+		const signal = this.dialogSignal;
 		const confirmed = await this.showExtensionConfirm("Import session", `Replace current session with ${inputPath}?`);
+		if (signal?.aborted) return;
 		if (!confirmed) {
 			this.showStatus("Import cancelled");
 			return;
@@ -7822,7 +7814,9 @@ export class InteractiveMode {
 			this.showStatus(`Session imported from: ${inputPath}`);
 		} catch (error: unknown) {
 			if (error instanceof MissingSessionCwdError) {
-				switch (await this.promptForMissingSessionCwd(error)) {
+				const choice = await this.promptForMissingSessionCwd(error);
+				if (signal?.aborted) return;
+				switch (choice) {
 					case "continue": {
 						const result = await this.runtimeHost.importFromJsonl(inputPath, error.issue.fallbackCwd);
 						this.showStatus(result.cancelled ? "Import cancelled" : `Session imported from: ${inputPath}`);
@@ -8384,8 +8378,6 @@ export class InteractiveMode {
 	}
 
 	private async handleCompactCommand(customInstructions?: string): Promise<void> {
-		this.clearStatusIndicator();
-
 		try {
 			await this.session.compact(customInstructions);
 		} catch {

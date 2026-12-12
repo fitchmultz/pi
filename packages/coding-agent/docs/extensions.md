@@ -736,6 +736,8 @@ Notification-only lifecycle events for blocking user-facing extension UI prompts
 
 Nested or overlapping prompts are coalesced into one outer waiting span. Handlers are invoked best-effort and are not awaited before showing or closing the prompt.
 
+In the Fitch Pi TUI, reloading extensions, replacing a session, or quitting cancels the outgoing runner's open dialogs. A pending `confirm()` resolves to `false`; `select()`, `input()` and `editor()` resolve to `undefined`. A pending `custom<T>()` rejects with `AbortError` because only the extension can supply a value of `T`. Clean up in `finally` or the component's `dispose()`; don't write an old result into the next session's editor.
+
 ```typescript
 pi.on("ui_prompt_start", async (event, ctx) => {
   // event.reason === "ui_prompt"

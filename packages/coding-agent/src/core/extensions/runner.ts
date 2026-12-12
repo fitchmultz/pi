@@ -504,6 +504,7 @@ export class ExtensionRunner {
 	private commandDiagnostics: ResourceDiagnostic[] = [];
 	private staleMessage: string | undefined;
 	private uiPromptDepth = 0;
+	private readonly uiLifetime = new AbortController();
 	private activeUIPrompt: { kind: UIPromptKind; title?: string } | undefined;
 
 	constructor(
@@ -721,21 +722,25 @@ export class ExtensionRunner {
 		return new Proxy(wrapped, {
 			get: (target, property, receiver) => {
 				const value: unknown = Reflect.get(target, property, receiver);
-				if (
-					typeof value !== "function" ||
-					![
-						"pasteToEditor",
-						"setEditorText",
-						"setEditorComponent",
-						"addAutocompleteProvider",
-						"onTerminalInput",
-						"setTheme",
-						"setToolsExpanded",
-					].includes(String(property))
-				)
-					return value;
+				if (typeof value !== "function") return value;
+				const mutates = [
+					"pasteToEditor",
+					"setEditorText",
+					"setEditorComponent",
+					"addAutocompleteProvider",
+					"onTerminalInput",
+					"setTheme",
+					"setToolsExpanded",
+				].includes(String(property));
 				return (...args: unknown[]) => {
-					this.runtime.beforeMutation?.();
+					// A dialog continuation may have captured ui or an individual method before replacement.
+					this.assertActive();
+					// Shutdown handlers can still read the outgoing UI, but cancelled prompts must not
+					// repopulate the editor or install new widgets while the runner winds down.
+					if (this.mode === "tui" && this.uiSignal.aborted && !String(property).startsWith("get")) {
+						return Reflect.apply(Reflect.get(noOpUIContext, property), noOpUIContext, args);
+					}
+					if (mutates) this.runtime.beforeMutation?.();
 					return Reflect.apply(value, target, args);
 				};
 			},
@@ -750,7 +755,10 @@ export class ExtensionRunner {
 			this.emitUIPromptEvent({ type: "ui_prompt_start", reason: "ui_prompt", kind, ...(title ? { title } : {}) });
 		}
 
+		let pending: Promise<T> | undefined;
 		const finish = () => {
+			// Fire-and-forget overlays have no caller awaiting the teardown rejection.
+			if (kind === "custom" && this.uiSignal.aborted) void pending?.catch(() => {});
 			if (--this.uiPromptDepth > 0) return;
 			this.uiPromptDepth = 0;
 
@@ -765,9 +773,10 @@ export class ExtensionRunner {
 		};
 
 		try {
-			return (this.runtime.runWorkingSessionActivity ? this.runtime.runWorkingSessionActivity(run) : run()).finally(
-				finish,
-			);
+			pending = (
+				this.runtime.runWorkingSessionActivity ? this.runtime.runWorkingSessionActivity(run) : run()
+			).finally(finish);
+			return pending;
 		} catch (err) {
 			finish();
 			throw err;
@@ -776,7 +785,7 @@ export class ExtensionRunner {
 
 	private emitUIPromptEvent(event: Extract<RunnerEmitEvent, { type: "ui_prompt_start" | "ui_prompt_end" }>): void {
 		queueMicrotask(() => {
-			void this.emit(event);
+			if (!this.uiSignal.aborted) void this.emit(event);
 		});
 	}
 
@@ -898,6 +907,7 @@ export class ExtensionRunner {
 	): void {
 		if (!this.staleMessage) {
 			this.staleMessage = message;
+			this.cancelPendingUI();
 			this.runtime.invalidate(message);
 		}
 	}
@@ -1163,6 +1173,16 @@ export class ExtensionRunner {
 
 	get hasPendingUI(): boolean {
 		return this.uiPromptDepth > 0;
+	}
+
+	/** Dialogs belong to this runner, even when a reload keeps the same session. */
+	get uiSignal(): AbortSignal {
+		return this.uiLifetime.signal;
+	}
+
+	/** Release prompt waiters before teardown waits for work that might itself be awaiting input. */
+	cancelPendingUI(): void {
+		this.uiLifetime.abort();
 	}
 
 	/** Save errors propagate. Every handler receives its own revocable persistence writer. */
@@ -1540,14 +1560,18 @@ export class ExtensionRunner {
 						}
 					}
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
-					this.emitError({
-						extensionPath: ext.path,
-						event: event.type,
-						error: message,
-						stack,
-					});
+					if (err !== this.uiSignal.reason || !this.uiSignal.aborted) {
+						this.emitError({
+							extensionPath: ext.path,
+							event: event.type,
+							error: err instanceof Error ? err.message : String(err),
+							stack: err instanceof Error ? err.stack : undefined,
+						});
+					}
+				}
+				// A different switch or reload may have cancelled the dialog this hook awaited.
+				if (this.isSessionBeforeEvent(event) && this.uiSignal.aborted) {
+					return { cancel: true } as RunnerEmitResult<TEvent>;
 				}
 			}
 		}

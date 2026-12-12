@@ -732,6 +732,88 @@ describe("AgentSessionRuntime characterization", () => {
 		return { runtime, view, drain, ctx: runtime.session.extensionRunner.createCommandContext() };
 	}
 
+	it.each(["reload", "newSession"] as const)("PEA-248 settles an abandoned /import on %s", async (replace) => {
+		const { ctx, runtime, view } = await createInteractiveRuntime(() => {});
+		const gate = runtime.session.workingSessionGate;
+		const { setEditorText, confirm } = ctx.ui;
+		const submit = view.defaultEditor.onSubmit?.("/import example.jsonl");
+		const confirmation = view.editorContainer.children[0]!;
+		expect(confirmation.render(80).join("\n")).toContain("Import session");
+		expect(gate.busy).toBe(true);
+		expect(gate.lifecycle?.activeTransitions).toBe(0);
+		await ctx[replace]();
+		await submit;
+		expect(gate.busy).toBe(false);
+		expect(() => setEditorText("old draft")).toThrow(/stale/);
+		expect(() => confirm("stale", "?")).toThrow(/stale/);
+		confirmation.handleInput?.("\r");
+		expect(view.chatContainer.render(80).join("\n")).not.toContain("Import cancelled");
+		expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
+	});
+
+	it.each(["clone", "compact"])(
+		"PEA-248 releases a /%s hook waiting on UI before joining the old session",
+		async (command) => {
+			const { ctx, runtime, view } = await createInteractiveRuntime((pi) => {
+				pi.on("session_before_fork", async (_event, context) => {
+					await context.ui.confirm("Clone?", "Replace this session?");
+				});
+				pi.on("session_before_compact", async (_event, context) => {
+					await context.ui.confirm("Compact?", "Summarize this session?");
+					return { cancel: true };
+				});
+			});
+			const old = runtime.session;
+			old.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+			old.sessionManager.appendMessage({ role: "user", content: "older message", timestamp: 1 });
+			await old.prompt("latest message");
+			const submit = view.defaultEditor.onSubmit?.(`/${command}`);
+			await vi.waitFor(() => expect(old.extensionRunner.hasPendingUI).toBe(true));
+			expect(await ctx.newSession()).toEqual({ cancelled: false });
+			await submit;
+			expect(old.workingSessionGate.busy).toBe(false);
+			expect(runtime.session.messages).toHaveLength(0);
+			expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
+		},
+	);
+
+	it("PEA-248 retires stacked prompts and late custom callbacks without overwriting the new draft", async () => {
+		const { ctx, runtime, view } = await createInteractiveRuntime(() => {});
+		ctx.ui.setEditorText("original draft");
+		const confirmed = ctx.ui.confirm("Confirm", "?").then((answer) => {
+			ctx.ui.setEditorText("cancelled prompt");
+			return answer;
+		});
+		const prompts = [confirmed, ctx.ui.input("Input"), ctx.ui.editor("Edit")];
+		const dispose = vi.fn();
+		let finish!: (result: string) => void;
+		const custom = ctx.ui.custom<string>((_tui, _theme, _keys, done) => {
+			finish = done;
+			return { render: () => ["custom"], invalidate() {}, dispose };
+		});
+		await vi.waitFor(() => expect(view.editorContainer.render(80)).toContain("custom"));
+		const factory = Promise.withResolvers<void>();
+		const lateDispose = vi.fn();
+		const late = ctx.ui.custom(async () => {
+			await factory.promise;
+			return { render: () => ["late"], invalidate() {}, dispose: lateDispose };
+		});
+		await ctx.reload();
+		expect(await Promise.all(prompts)).toEqual([false, undefined, undefined]);
+		expect(view.defaultEditor.getText()).toBe("original draft");
+		await expect(custom).rejects.toMatchObject({ name: "AbortError" });
+		await expect(late).rejects.toMatchObject({ name: "AbortError" });
+		expect(runtime.session.workingSessionGate.busy).toBe(false);
+		view.defaultEditor.setText("fresh draft");
+		finish("late");
+		factory.resolve();
+		await vi.waitFor(() => expect(lateDispose).toHaveBeenCalledOnce());
+		expect(dispose).toHaveBeenCalledOnce();
+		expect(view.editorContainer.children[0]).toBe(view.defaultEditor);
+		expect(view.defaultEditor.getText()).toBe("fresh draft");
+		expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
+	});
+
 	it("PEA-248 guards /reload from footer disposal through the new editor's autocomplete setup", async () => {
 		const attempts: boolean[] = [];
 		const { runtime, view, drain, ctx } = await createInteractiveRuntime((pi) => {

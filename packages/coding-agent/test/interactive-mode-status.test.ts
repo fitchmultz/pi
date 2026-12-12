@@ -353,15 +353,18 @@ describe("InteractiveMode.showExtensionCustom", () => {
 		const ui: TUI = new TuiMainScreen(terminal);
 		const editorContainer = new Container();
 		const editor = new TestFocusableComponent("EDITOR");
+		const lifetime = new AbortController();
 		const host = {
-			session: { workingSessionGate: new WorkingSessionGate() },
+			session: {
+				workingSessionGate: new WorkingSessionGate(),
+				extensionRunner: { uiSignal: lifetime.signal, cancelPendingUI: () => lifetime.abort() },
+			},
 			editor,
 			editorContainer,
 			keybindings: {},
 			ui,
 			disposeActiveSelector: vi.fn(),
 			extensionDialogs: [],
-			extensionOverlays: new Map<OverlayHandle, () => void>(),
 			nextBlockingOverlayId: 0,
 			programStatus: { setBlocked: vi.fn() },
 			pushExtensionDialog: prototype.pushExtensionDialog,
@@ -575,13 +578,16 @@ describe("InteractiveMode.showExtensionCustom", () => {
 		try {
 			// A pi-internal overlay (for example the header easter egg) opened below the extension overlays.
 			ui.showOverlay(internal);
-			void showOverlay(lower);
-			void showOverlay(hidden, (handle) => handle.setHidden(true));
-			void showOverlay(upper);
+			const overlays = Promise.allSettled([
+				showOverlay(lower),
+				showOverlay(hidden, (handle) => handle.setHidden(true)),
+				showOverlay(upper),
+			]);
 			await flushTui(ui, terminal);
 			expect(upper.focused).toBe(true);
 
 			reset();
+			expect((await overlays).map((result) => result.status)).toEqual(["rejected", "rejected", "rejected"]);
 			await flushTui(ui, terminal);
 
 			const viewport = terminal.getViewport().join("\n");

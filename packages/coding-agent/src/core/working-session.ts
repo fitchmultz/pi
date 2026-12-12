@@ -944,16 +944,25 @@ export class WorkingSessionGate {
 		if (this.exiting) throw new Error("Native runtime is exiting; new turns are not admitted");
 	}
 
+	/** Exclude idle quit until released, or decline if exit already committed. */
+	beginTransition(): (() => void) | undefined {
+		if (this.exiting) return undefined;
+		const lifecycle = this.lifecycle;
+		if (!lifecycle) return () => {};
+		lifecycle.activeTransitions++;
+		return () => {
+			lifecycle.activeTransitions--;
+		};
+	}
+
 	/** Replacement and reload exclude quit even inside the transition's own extension handlers. */
 	async runTransition<T, R>(action: () => Promise<T>, onExit: () => R): Promise<T | R> {
-		if (this.exiting) return onExit();
-		const lifecycle = this.lifecycle;
-		if (!lifecycle) return this.run(action);
-		lifecycle.activeTransitions++;
+		const release = this.beginTransition();
+		if (!release) return onExit();
 		try {
 			return await this.run(action);
 		} finally {
-			lifecycle.activeTransitions--;
+			release();
 		}
 	}
 

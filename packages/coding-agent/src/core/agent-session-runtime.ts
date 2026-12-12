@@ -167,6 +167,11 @@ export class AgentSessionRuntime {
 		return this.state.parts.session;
 	}
 
+	/** Project trust prompts during runtime creation do not belong to the torn-down session. */
+	get dialogSignal(): AbortSignal | undefined {
+		return this.state.kind === "live" ? this.session.extensionRunner.uiSignal : undefined;
+	}
+
 	get cwd(): string {
 		return this.state.parts.services.cwd;
 	}
@@ -250,6 +255,8 @@ export class AgentSessionRuntime {
 		const { kind, parts } = this.state;
 		if (kind === "tornDown") return;
 		const { session } = parts;
+		// The operation abort() joins may itself be waiting for a dialog (e.g. session_before_compact).
+		session.extensionRunner.cancelPendingUI();
 		// Settle any active response first so the aborted turn (including tool
 		// results) is persisted to the outgoing session before it is replaced.
 		await session.abort();
@@ -576,6 +583,7 @@ export class AgentSessionRuntime {
 		await session.workingSessionGate.finalExit(async () => {
 			if (kind === "live") {
 				await session.cancelWorkingSession("Native runtime is exiting");
+				session.extensionRunner.cancelPendingUI();
 				const disposition = options.disposition?.();
 				const event: SessionShutdownEvent = {
 					type: "session_shutdown",
