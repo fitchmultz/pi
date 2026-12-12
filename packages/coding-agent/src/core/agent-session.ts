@@ -616,6 +616,7 @@ export class AgentSession {
 
 	// Extension system
 	private _extensionRunner!: ExtensionRunner;
+	private _reloadingRunner?: ExtensionRunner;
 	private _turnIndex = 0;
 	private readonly _entryIdsByMessage = new WeakMap<object, string>();
 	private readonly _boundaryDispatchedMessages = new WeakSet<object>();
@@ -2064,10 +2065,11 @@ export class AgentSession {
 	private async _emitAgentSettled(): Promise<void> {
 		this._cacheWarmer?.onAgentSettled();
 		const aborted = this._agentRunAbortRequested;
+		const runner = this._extensionRunner;
 		this._agentRunAbortController = undefined;
 		this._isEmittingAgentSettled = true;
 		try {
-			await this._extensionRunner.emit({ type: "agent_settled", aborted });
+			await runner.emit({ type: "agent_settled", aborted });
 			this._emit({ type: "agent_settled", aborted });
 		} finally {
 			this._isEmittingAgentSettled = false;
@@ -2081,7 +2083,9 @@ export class AgentSession {
 				for (const action of deferred) {
 					// An accepted wake belongs to this session, not its extension generation. Keep
 					// it pending through reload so the incoming runner cannot replay it too.
-					const reload = this._extensionRunner.pendingUIReload;
+					// A run started by the incoming startup hook must not wait on its own caller.
+					const owner = runner === this._extensionRunner ? runner : this._reloadingRunner;
+					const reload = owner?.pendingUIReload;
 					if (reload) await reload;
 					// The action can itself settle a run. Only unstarted siblings are still pending.
 					batch.remaining--;
@@ -3836,6 +3840,17 @@ export class AgentSession {
 		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 	): Promise<void> {
 		const runner = this._extensionRunner;
+		// Extension sends are fire-and-forget. Record the wake before image processing
+		// can outlive the handler that owns it, and normalize just once at delivery.
+		if (
+			this._isEmittingAgentSettled &&
+			options?.triggerTurn &&
+			options.deliverAs !== "nextTurn" &&
+			!this.isStreaming
+		) {
+			this._deferTurn(runner, () => this.sendCustomMessage(message, options));
+			return;
+		}
 		const rawContent = message.content ?? [];
 		const content = Array.isArray(rawContent) ? await this._normalizeImages(rawContent) : rawContent;
 		const appMessage = {
@@ -3858,6 +3873,7 @@ export class AgentSession {
 				this.agent.steer(appMessage);
 			}
 		} else if (options?.triggerTurn) {
+			// A streaming send may have entered settlement while normalizing its images.
 			if (this._isEmittingAgentSettled) {
 				this._deferTurn(runner, () => this.sendCustomMessage(message, options));
 				return;
@@ -5626,7 +5642,15 @@ export class AgentSession {
 		const gate = this.workingSessionGate;
 		if (this._disposed) throw new Error("Cannot reload a disposed session");
 		return gate.runTransition(
-			() => this._extensionRunner.beginUIReload(() => this._reload(options)),
+			async () => {
+				// The outgoing runner owns the barrier even after the incoming runner is installed.
+				this._reloadingRunner = this._extensionRunner;
+				try {
+					await this._reloadingRunner.beginUIReload(() => this._reload(options));
+				} finally {
+					this._reloadingRunner = undefined;
+				}
+			},
 			() => {
 				if (gate.lifecycle.exiting) throw new Error("Native runtime is exiting; cannot reload extensions");
 				throw new Error("Another session transition is in progress; cannot reload extensions");

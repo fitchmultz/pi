@@ -1188,9 +1188,13 @@ export class ExtensionRunner {
 			invokeHandler(extension, handler, event, this.scopeContext(ctx, extension.path), (error) =>
 				this.emitError(error),
 			);
+		// Nested events (notably ui_prompt_start) have their own handlers, not
+		// permission to send on behalf of the settled handler that emitted them.
+		const invoke =
+			event.type !== "agent_settled" && settledHandler.getStore() ? () => settledHandler.exit(action) : action;
 		return this.runtime.runWorkingSessionActivity
-			? this.runtime.runWorkingSessionActivity(action, lifetime)
-			: action();
+			? this.runtime.runWorkingSessionActivity(invoke, lifetime)
+			: invoke();
 	}
 
 	private cancelSettledDialog(): void {
