@@ -895,7 +895,7 @@ export class InteractiveMode {
 
 	// Auto-compaction state
 	private autoCompactionEscapeHandler?: () => void;
-	private preCompactionLeaf?: string | null;
+	private pendingCompaction?: { renderedThrough: string | null; summaryMounted: boolean };
 
 	// Auto-retry state
 	private retryEscapeHandler?: () => void;
@@ -987,10 +987,9 @@ export class InteractiveMode {
 	}
 
 	private get diagnosticAnchor(): string | null {
-		// session_compact runs after the summary is saved but before compaction_end renders it.
-		// A null anchor is the start of an empty branch, not a request for the new leaf.
-		return this.preCompactionLeaf === undefined ? this.sessionManager.getLeafId() : this.preCompactionLeaf;
+		return this.pendingCompaction ? this.pendingCompaction.renderedThrough : this.sessionManager.getLeafId();
 	}
+
 	private get settingsManager() {
 		return this.session.settingsManager;
 	}
@@ -4129,6 +4128,24 @@ export class InteractiveMode {
 			InteractiveMode.cancelEmptySessionResumeHint(this);
 		}
 
+		// session_compact runs after the summary is saved, but before compaction_end. Mount the
+		// summary before any journaled hook output so the visual and journal cutoffs agree.
+		const pending = this.pendingCompaction;
+		if (pending && (event.type === "entry_appended" || event.type === "message_start")) {
+			const leaf = event.type === "entry_appended" ? event.entry.id : this.sessionManager.getLeafId();
+			let id = event.type === "entry_appended" ? event.entry.parentId : leaf;
+			while (!pending.summaryMounted && id && id !== pending.renderedThrough) {
+				const entry = this.sessionManager.getEntry(id, { images: "defer" });
+				if (!entry) break;
+				if (entry.type === "compaction") {
+					pending.summaryMounted = true;
+					this.appendCompactionToChat(entry);
+				}
+				id = entry.parentId;
+			}
+			pending.renderedThrough = leaf;
+		}
+
 		switch (event.type) {
 			case "agent_start":
 				this.pendingTools.clear();
@@ -4411,7 +4428,7 @@ export class InteractiveMode {
 				break;
 
 			case "compaction_start": {
-				this.preCompactionLeaf = this.sessionManager.getLeafId();
+				this.pendingCompaction = { renderedThrough: this.sessionManager.getLeafId(), summaryMounted: false };
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(true);
 				}
@@ -4432,7 +4449,7 @@ export class InteractiveMode {
 			}
 
 			case "compaction_end": {
-				this.preCompactionLeaf = undefined;
+				this.pendingCompaction = undefined;
 				if (event.aborted) this.options?.managedRestart?.interrupt();
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(false);
@@ -4448,7 +4465,7 @@ export class InteractiveMode {
 					} else {
 						this.showStatus("Auto-compaction cancelled");
 					}
-				} else if (event.result) {
+				} else if (event.result && !pending?.summaryMounted) {
 					const compaction = this.sessionManager
 						.getBranch({ images: "defer" })
 						.findLast((entry): entry is CompactionEntry => entry.type === "compaction");

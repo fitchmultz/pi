@@ -492,6 +492,55 @@ describe("fullscreen progressive transcript hydration", () => {
 		}
 	});
 
+	test("PEA-253 cards appended by compaction hooks stay on the journal side of each summary", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		sm.appendMessage({ role: "user", content: "original question", timestamp: 1 });
+		sm.appendMessage(fauxAssistantMessage("original reply"));
+		const { harness, terminal, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
+			(pi) => {
+				let checkpoint = 0;
+				pi.registerEntryRenderer("hook", ({ data }) => new Text(String(data), 0, 0));
+				pi.on("session_before_compact", ({ preparation }) => {
+					pi.appendEntry("hook", `before checkpoint ${++checkpoint}`);
+					return {
+						compaction: {
+							summary: "checkpoint",
+							firstKeptEntryId: preparation.firstKeptEntryId,
+							tokensBefore: preparation.tokensBefore,
+						},
+					};
+				});
+				pi.on("session_compact", () => {
+					pi.appendEntry("hook", `after checkpoint ${checkpoint}`);
+					pi.appendEntry("hook", `second card ${checkpoint}`);
+				});
+			},
+		]);
+		harness.setResponses([
+			fauxAssistantMessage("recent row\n\n".repeat(30)),
+			fauxAssistantMessage("more output\n\n".repeat(30)),
+		]);
+		await harness.session.compact();
+		await terminal.waitForRender();
+		expect(chatText()).toMatch(/before checkpoint 1.*\[compaction\].*after checkpoint 1.*second card 1/s);
+		for (const prompt of ["two", "three"]) {
+			await harness.session.prompt(prompt);
+			await harness.session.compact();
+			await terminal.waitForRender();
+			expect(chatText()).not.toContain("original question");
+			terminal.sendInput(SCROLL_TO_TOP);
+			await terminal.waitForRender();
+			expect(chatText().match(/after checkpoint 1/g)).toHaveLength(1);
+			expect(chatText().match(/\[compaction\]/g)).toHaveLength(prompt === "two" ? 2 : 3);
+			expect(chatText()).toMatch(
+				/before checkpoint 1.*\[compaction\].*after checkpoint 1.*second card 1.*before checkpoint 2/s,
+			);
+			terminal.sendInput(SCROLL_TO_BOTTOM);
+			await terminal.waitForRender();
+		}
+	});
+
 	test("live compaction leaves already printed regular-mode scrollback in the terminal", async () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);
