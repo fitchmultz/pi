@@ -1202,20 +1202,21 @@ describe("codemode options and store", () => {
 		).toEqual({ a: 3 });
 	});
 
-	it("waits for a pending namespace matching +docs even when docs itself is ready", async () => {
+	it.each(["docs", "at", "a"])("waits for a connecting +%s even when its alias is ready", async (name) => {
 		const harness = await setup([
 			(pi) => {
 				const ready = Promise.withResolvers<void>();
-				const mcp = { name: "mcp__docs", aliases: ["docs"] };
+				const mcp = { name: `mcp__${name}`, aliases: [name] };
 				pi.registerPendingNamespace(mcp, ready.promise);
 				const echo = createToolDefinitionFromAgentTool(echoTool);
-				pi.registerTool({ ...echo, name: "docs__echo", exposure: "codemode", namespace: { name: "docs" } });
+				pi.registerTool({ ...echo, name: `${name}__echo`, exposure: "codemode", namespace: { name } });
+				pi.registerTool({ ...echo, name: "other__echo", exposure: "codemode" });
 				pi.registerTool({
 					...echo,
 					name: "connect",
 					exposure: "codemode",
 					execute: async () => {
-						pi.registerTool({ ...echo, name: "mcp__docs__echo", exposure: "codemode", namespace: mcp });
+						pi.registerTool({ ...echo, name: `${mcp.name}__echo`, exposure: "codemode", namespace: mcp });
 						ready.resolve();
 						return { content: [], details: {} };
 					},
@@ -1224,12 +1225,13 @@ describe("codemode options and store", () => {
 		]);
 		const result = await run(
 			harness,
-			`const all = searchTools("+docs echo");
-			const scoped = tools.tool_search({ query: "+docs echo", namespace: "docs" });
+			`const all = searchTools("+${name} echo");
+			const scoped = tools.tool_search({ query: "+${name} echo", namespace: "${name}" });
 			await tools.connect({ text: "" });
 			return [(await all).map(t => t.name).sort(), (await scoped).map(t => t.name)];`,
 		);
-		expect(JSON.parse(resultText(result))).toEqual([["docs__echo", "mcp__docs__echo"], ["docs__echo"]]);
+		const local = `${name}__echo`;
+		expect(JSON.parse(resultText(result))).toEqual([[local, `mcp__${local}`], [local]]);
 	});
 
 	it.each(["flat", "nested"])("waits for both +word matches when %s connects first", async (first) => {

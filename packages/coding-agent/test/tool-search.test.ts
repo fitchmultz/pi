@@ -65,6 +65,27 @@ describe("Bm25Ranker", () => {
 		expect(ranker.rank("tickets", documents, 8)).toEqual([]);
 	});
 
+	it("filters on literal +names without scoring stop words", () => {
+		const ranker = new Bm25Ranker();
+		const entries = [
+			createToolSearchDocument(tool("echo", "Echo text."), { name: "mcp__at" }),
+			createToolSearchDocument(tool("a__echo", "Echo text.")),
+			createToolSearchDocument(tool("mcp__for_docs__echo", "Echo text.")),
+			createToolSearchDocument(tool("mcp__docs__echo", "Echo a text at home.")),
+			createToolSearchDocument(tool("other", "Echo text."), { name: "mcp___" }),
+		];
+		const hits = (query: string) => ranker.rank(query, entries, 8).map((hit) => hit.name);
+		expect(hits("+at echo")).toEqual(["echo"]);
+		expect(hits("+a +echo")).toEqual(["a__echo"]);
+		expect(hits("+for-docs echo")).toEqual(["mcp__for_docs__echo"]);
+		expect(hits("+_ echo")).toEqual(["other"]);
+		expect(hits("+- echo")).toEqual(["other"]);
+		expect(hits("+at")).toEqual(["echo"]);
+		expect(hits("+a")).toEqual(["a__echo"]);
+		expect(hits("at")).toEqual([]);
+		expect(ranker.rank("+at echo", entries, 8)).toEqual(ranker.rank("echo", entries, 8).slice(0, 1));
+	});
+
 	// https://github.com/earendil-works/pi/issues/11331
 	it("ranks a tool first when the query is its name", () => {
 		const named = [

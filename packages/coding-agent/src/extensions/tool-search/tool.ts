@@ -111,6 +111,14 @@ interface NameWord {
 /** Leading and trailing characters that are not part of a word, such as `+`, quotes, and commas. */
 const NAME_EDGES = /^[^\p{L}\p{M}\p{N}_$]+|[^\p{L}\p{M}\p{N}_$]+$/gu;
 
+/** MCP also allows server names made entirely of separators, mapping `-` to `_` in the namespace. */
+function nameTerms(name: string): string[] {
+	const terms = tokenize(name, "name");
+	const separators = /^(?:mcp__)?([-_]+)$/.exec(name)?.[1];
+	if (separators) terms.push(separators.replaceAll("-", "_"));
+	return terms;
+}
+
 /**
  * The words of a query that name a tool or a server: each `+word`, each word with an underscore, as
  * tool names are written, and the query itself when it is one word.
@@ -118,10 +126,10 @@ const NAME_EDGES = /^[^\p{L}\p{M}\p{N}_$]+|[^\p{L}\p{M}\p{N}_$]+$/gu;
 function nameWords(query: string): NameWord[] {
 	const words = query.trim().split(/\s+/);
 	return words.flatMap((word) => {
-		const text = word.replace(NAME_EDGES, "");
 		const required = word.startsWith("+");
+		const text = /^\+[-_]+$/.test(word) ? word.slice(1) : word.replace(NAME_EDGES, "");
 		if (!required && !text.includes("_") && words.length > 1) return [];
-		const terms = tokenize(text);
+		const terms = required ? nameTerms(text) : tokenize(text);
 		return terms.length === 0 ? [] : [{ text, terms, required }];
 	});
 }
@@ -132,7 +140,7 @@ export function matchingNamespaces(namespaces: readonly ToolNamespace[], query: 
 	if (required.length === 0) return [];
 	return namespaces.filter((namespace) =>
 		[namespace.name, ...(namespace.aliases ?? [])].some((name) => {
-			const terms = new Set(tokenize(name));
+			const terms = new Set(nameTerms(name));
 			return required.some((word) => word.terms.every((term) => terms.has(term)));
 		}),
 	);
@@ -166,11 +174,11 @@ function indexDocument(document: ToolSearchDocument): IndexedDocument {
 	const segments = document.name.split("__");
 	return {
 		name: document.name,
-		nameTerms: new Set(tokenize(document.name)),
+		nameTerms: new Set(nameTerms(document.name)),
 		localNameTerms: [...new Set(tokenize(segments[segments.length - 1]))],
 		textCounts,
 		textLength: [...textCounts.values()].reduce((sum, count) => sum + count, 0),
-		namespaceNameTerms: new Set(tokenize(document.namespaceName ?? "")),
+		namespaceNameTerms: new Set(nameTerms(document.namespaceName ?? "")),
 		namespaceTerms: new Set(tokenize(document.namespaceText ?? "")),
 	};
 }
@@ -219,9 +227,9 @@ export class Bm25Ranker {
 		otherNames: readonly string[] = [],
 	): ToolSearchMatch[] {
 		const queryTerms = new Set(tokenize(query));
-		if (queryTerms.size === 0 || documents.length === 0 || limit <= 0) return [];
 		const names = nameWords(query);
 		const required = names.filter((word) => word.required);
+		if ((queryTerms.size === 0 && required.length === 0) || documents.length === 0 || limit <= 0) return [];
 		const indexed = documents.map(indexDocument);
 		const averageLength = indexed.reduce((sum, document) => sum + document.textLength, 0) / indexed.length || 1;
 		const idf = new Map(
@@ -263,7 +271,8 @@ export class Bm25Ranker {
 				if (inName(term)) inNames++;
 				score += (idf.get(term) ?? 0) * weight;
 			}
-			if (score === 0) continue;
+			// A filter-only query like +at has matches but no relevance terms to score.
+			if (score === 0 && queryTerms.size > 0) continue;
 			const local = document.localNameTerms;
 			if (local.length > 0 && local.every((term) => queryTerms.has(term))) score += fullNameBonus;
 			const exact = named.includes(document);
@@ -418,7 +427,7 @@ async function searchAndLoad(
 	}
 	for (const word of names) {
 		const known = all.some((tool) => {
-			const terms = new Set([...tokenize(tool.name), ...tokenize(tool.namespace?.name ?? "")]);
+			const terms = new Set([...nameTerms(tool.name), ...nameTerms(tool.namespace?.name ?? "")]);
 			return word.terms.every((term) => terms.has(term));
 		});
 		if (!known && foundCount === 0) unknown.push(word.text);
