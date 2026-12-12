@@ -435,6 +435,31 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(r
 		},
 		10_000,
 	);
+	it.each([true, false])(
+		"extends the restart deadline only on forward progress (advances: %s)",
+		async (advances) => {
+			const f = await fixture();
+			const a = f.release("A", 'if (!handoff) { select("B"); restart(); } else ready();');
+			f.release(
+				"B",
+				`const report = stage => process.send({type: "pi:startup", stage});
+report("starting the terminal");
+setTimeout(() => {
+  report("starting the terminal");
+  report("reading the saved session");
+  report("unknown");
+  if (${advances}) report("rendering the transcript");
+  setTimeout(ready, 1750);
+}, 1750);`,
+			);
+			f.select(a);
+			expect(await f.run(a)).toBe(0);
+			expect(f.read().map((r) => r.runtime)).toEqual(advances ? ["A", "B"] : ["A", "B", "A"]);
+			if (!advances)
+				expect(f.read().at(-1)?.handoff?.failure).toContain("Last startup step: starting the terminal.");
+		},
+		10_000,
+	);
 	// fitchmultz/pi#236
 	it("stops if the exact previous worker also fails and keeps the complete handoff for recovery", async () => {
 		const f = await fixture();

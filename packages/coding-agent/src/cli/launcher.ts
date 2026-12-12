@@ -315,7 +315,16 @@ export async function superviseCli(
 					// A worker that is already exiting may have closed its channel; readiness stands either way.
 					if (current.connected) current.send(accepted, () => {});
 				} else if (value.type === "pi:startup" && attempt.kind === "starting" && handoff && "stage" in value) {
-					startupStage = RESTART_STARTUP_STAGES.find((stage) => stage === value.stage) ?? startupStage;
+					// A busy machine can take most of the startup budget before the first frame.
+					// Only a strictly later milestone buys more time, never a repeated heartbeat.
+					const next = RESTART_STARTUP_STAGES.find((stage) => stage === value.stage);
+					if (
+						next &&
+						(!startupStage || RESTART_STARTUP_STAGES.indexOf(next) > RESTART_STARTUP_STAGES.indexOf(startupStage))
+					) {
+						startupStage = next;
+						attempt.deadline?.refresh();
+					}
 				} else if (value.type === "pi:completed" && exitPath && "completed" in value) {
 					const receipt = value.completed;
 					if (
@@ -413,7 +422,7 @@ export async function superviseCli(
 			if (attempt.kind !== "ready" && handoff && !exitIntent) {
 				const outcome =
 					attempt.kind === "timedOut"
-						? `did not become ready within ${(options.startupTimeoutMs ?? 60_000) / 1000} seconds`
+						? `made no startup progress within ${(options.startupTimeoutMs ?? 60_000) / 1000} seconds`
 						: "exited before becoming ready";
 				const detail = startupStage ? ` Last startup step: ${startupStage}.` : "";
 				if (fallback) {
