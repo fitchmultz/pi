@@ -2205,12 +2205,18 @@ describe("openai-codex streaming", () => {
 			websocketFallbackActive: true,
 			lastWebSocketError: "WebSocket connect timeout after 50ms",
 		});
-		const second = await streamOpenAICodexResponses(model, context, {
+		const next = await streamOpenAICodexResponses(model, context, {
 			apiKey: token,
 			sessionId: "ws-connect-timeout",
 			transport: "auto",
+			websocketConnectTimeoutMs: 50,
 		}).result();
-		expect(second.stopReason).toBe("stop");
+		expect(next.stopReason).toBe("stop");
+		expect(next.diagnostics?.some((d) => d.type === "provider_transport_failure")).not.toBe(true);
+		expect(getOpenAICodexWebSocketDebugStats("ws-connect-timeout")).toMatchObject({
+			websocketFailures: 1,
+			sseFallbacks: 2,
+		});
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 	});
 
@@ -2499,6 +2505,15 @@ describe("openai-codex streaming", () => {
 			sseFallbacks: 1,
 			websocketFallbackActive: true,
 		});
+		const next = await streamOpenAICodexResponses(model, context, {
+			apiKey: token,
+			sessionId: "ws-idle-before-start",
+			transport: "auto",
+			timeoutMs: 50,
+		}).result();
+		expect(next.stopReason).toBe("stop");
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		expect(sentBodies).toHaveLength(1);
 	});
 
 	it("errors when a websocket is idle after the stream started", async () => {
@@ -2789,6 +2804,40 @@ describe("openai-codex streaming", () => {
 			expect(cached.requests.map((request) => request.previous_response_id)).toEqual([undefined, "resp_1_1"]);
 			expect(cached.closeReasons).toEqual([]);
 			expect(options.fetch).not.toHaveBeenCalled();
+		});
+
+		it("reuses a healthy lease while a failed concurrent handshake is cooling down", async () => {
+			const server = stubCodexWebSockets();
+			const options = { ...cachedOptions("leased-ws-cooldown"), maxRetries: 0 };
+			options.fetch.mockImplementation(
+				async () =>
+					new Response(buildSSEPayload({ status: "completed" }), {
+						headers: { "content-type": "text/event-stream" },
+					}),
+			);
+			server.holdNextResponse();
+			const leased = streamOpenAICodexResponses(model, firstContext, options).result();
+			await vi.waitFor(() => expect(server.sockets[0]?.requests).toHaveLength(1));
+			const failedOpen = vi.fn(() => {
+				throw new Error("WebSocket connection failed");
+			});
+			vi.stubGlobal("WebSocket", failedOpen);
+			try {
+				for (let i = 0; i < 2; i++) {
+					const result = await streamOpenAICodexResponses(model, firstContext, options).result();
+					expect(result.stopReason).toBe("stop");
+				}
+			} finally {
+				server.respondHeld();
+			}
+			const first = await leased;
+			await streamOpenAICodexResponses(model, continueContext(first), options).result();
+			expect(failedOpen).toHaveBeenCalledOnce();
+			expect(server.sockets[0].requests.map((request) => request.previous_response_id)).toEqual([
+				undefined,
+				"resp_1_1",
+			]);
+			expect(options.fetch).toHaveBeenCalledTimes(2);
 		});
 
 		it.each(["aborted while leased", "closed by the server while idle"] as const)(
@@ -3548,6 +3597,7 @@ describe("openai-codex streaming", () => {
 	describe.each(["sse", "auto"] as const)("request compression with %s transport", (transport) => {
 		it.each([
 			["https://proxy.example.test/backend-api", "https://proxy.example.test/backend-api/codex/responses"],
+			["/proxy/backend-api", "/proxy/backend-api/codex/responses"],
 			["http://chatgpt.com/backend-api", "http://chatgpt.com/backend-api/codex/responses"],
 			["https://chatgpt.com/custom", "https://chatgpt.com/custom/codex/responses"],
 			["https://api.openai.com/v1", "https://api.openai.com/v1/codex/responses"],

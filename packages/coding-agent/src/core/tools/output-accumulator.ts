@@ -132,11 +132,12 @@ export class OutputAccumulator {
 	 */
 	async readFullOutput(maxBytes: number): Promise<FullOutput> {
 		const fullOutputFile = this.tempFile?.result;
-		if (!fullOutputFile) {
-			return { content: new TextDecoder().decode(Buffer.concat(this.rawChunks)), truncated: false };
-		}
-		if (fullOutputFile.kind === "failed") {
+		if (fullOutputFile?.kind === "failed") {
 			return this.readRetainedOutput(maxBytes);
+		}
+		// A display spill can precede the first trim. Reuse the complete streaming decode while it fits.
+		if (!fullOutputFile || (this.totalRawBytes <= maxBytes && this.tailBytes === this.totalDecodedBytes)) {
+			return { content: this.tailText, truncated: false };
 		}
 		const file = await open(fullOutputFile.path, "r");
 		try {

@@ -78,7 +78,11 @@ import {
 	parseSkillBlock,
 	resolveTreeNavigationTarget,
 } from "../../core/agent-session.ts";
-import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../core/agent-session-runtime.ts";
+import {
+	type AgentSessionRuntime,
+	InvalidResumeBranchError,
+	SessionImportFileNotFoundError,
+} from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
 import { type CacheMiss, collectCacheMisses, computeCacheWaste, detectCacheMiss } from "../../core/cache-stats.ts";
 import { formatCacheWarmingStatus, formatCacheWarmingUsage } from "../../core/cache-warmer.ts";
@@ -170,7 +174,7 @@ import { reportBug } from "./bug-report.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import { ChatContainer } from "./components/activity.ts";
 import { ArminComponent } from "./components/armin.ts";
-import { AssistantMessageComponent } from "./components/assistant-message.ts";
+import { AssistantMessageComponent, assistantPresentation } from "./components/assistant-message.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
 import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
 import { CompactionSummaryMessageComponent } from "./components/compaction-summary-message.ts";
@@ -386,52 +390,106 @@ function isUsageSessionEntry(item: RenderSessionItem): item is Extract<SessionEn
 	return "type" in item && item.type === "usage";
 }
 
-const INITIAL_FULLSCREEN_TRANSCRIPT_ENTRIES = 250;
 const HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES = 250;
 const HYDRATE_SCROLL_THRESHOLD_ROWS = 80;
 const MAX_TURN_BOUNDARY_LOOKBACK_ENTRIES = 64;
 
-function isPreferredTranscriptChunkBoundary(entry: SessionEntry | undefined): boolean {
-	if (!entry) return true;
-	if (entry.type === "compaction" || entry.type === "branch_summary" || entry.type === "custom_message") {
+/** The previous and current windows begin at the last two summaries, regardless of model retention. */
+function transcriptWindow(branch: SessionEntry[]): SessionEntry[] {
+	let boundaries = 0;
+	for (let i = branch.length - 1; i >= 0; i--) {
+		if (branch[i].type !== "compaction") continue;
+		boundaries++;
+		if (boundaries === 2) return branch.slice(i);
+	}
+	return branch;
+}
+
+function sameWarmRun(a: UsageEntry, b: UsageEntry): boolean {
+	return !a.cacheWarmMissed && !b.cacheWarmMissed && a.note === b.note;
+}
+
+/** Keep the spacer and total together so adjacent notices can join at either end of the transcript. */
+class CacheWarmingNotice extends Container {
+	private readonly entry: UsageEntry;
+	private cost: number;
+
+	constructor(entry: UsageEntry) {
+		super();
+		this.entry = entry;
+		this.cost = entry.usage.cost.total;
+		this.addChild(new Spacer(1));
+		this.addChild(
+			new ThemedText(
+				() => theme.fg("dim", formatCacheWarmingUsage(this.cost, entry.note, entry.cacheWarmMissed)),
+				1,
+				0,
+			),
+		);
+	}
+
+	merge(other: UsageEntry | CacheWarmingNotice): boolean {
+		const entry = other instanceof CacheWarmingNotice ? other.entry : other;
+		if (!sameWarmRun(this.entry, entry)) return false;
+		this.cost += other instanceof CacheWarmingNotice ? other.cost : entry.usage.cost.total;
+		this.invalidate();
 		return true;
 	}
-	return entry.type === "message" && entry.message.role === "user";
 }
 
-function isSafeTranscriptChunkBoundary(entry: SessionEntry | undefined): boolean {
-	if (isPreferredTranscriptChunkBoundary(entry)) return true;
-	return entry?.type === "message" && entry.message.role === "assistant";
+interface TranscriptIndex {
+	omitted: ReadonlySet<string>;
+	/** Distance to the start of an indivisible group, unaffected by trimming earlier history. */
+	unitOffsets: WeakMap<SessionEntry, number>;
+	cacheMisses?: Map<AssistantMessage, CacheMiss>;
 }
 
-function alignTranscriptChunkStartIndex(entries: readonly SessionEntry[], targetIndex: number): number {
-	const clamped = Math.max(0, Math.min(entries.length, targetIndex));
-	const minPreferred = Math.max(0, clamped - MAX_TURN_BOUNDARY_LOOKBACK_ENTRIES);
-	for (let index = clamped; index >= minPreferred; index--) {
-		if (isPreferredTranscriptChunkBoundary(entries[index])) return index;
-	}
-	for (let index = clamped; index > 0; index--) {
-		if (isSafeTranscriptChunkBoundary(entries[index])) return index;
-	}
-	return 0;
-}
-
-function collectOmittedErrorEntryIds(entries: readonly SessionEntry[]): Set<string> {
+function indexTranscript(entries: readonly SessionEntry[], paged = false): TranscriptIndex {
 	let lastAssistantIndex = -1;
 	const latestEdits = new Map<string, ContextEditEntry>();
+	const omitted = new Set<string>();
+	const calls = new Map<string, number>();
+	const unitEnds = new Map<number, number>();
+	let lastGrouped = -1;
 	for (let i = 0; i < entries.length; i++) {
 		const entry = entries[i]!;
-		if (entry.type === "context_edit") {
+		if (
+			(entry.type === "custom_message" && !entry.display) ||
+			(entry.type === "message" && entry.message.role === "custom" && !entry.message.display)
+		) {
+			// Never materialize hidden extension payloads, including deferred images.
+			omitted.add(entry.id);
+		} else if (entry.type === "context_edit") {
 			latestEdits.set(entry.targetId, entry);
 		} else if (entry.type === "message" && entry.message.role === "assistant") {
 			lastAssistantIndex = i;
+			if (!paged) continue;
+			for (const block of entry.message.content ?? []) {
+				if (block.type === "toolCall") calls.set(block.id, i);
+			}
+		} else if (paged && entry.type === "message" && entry.message.role === "toolResult") {
+			// Hook cards may be journaled between a call and any of its parallel results.
+			const owner = calls.get(entry.message.toolCallId);
+			if (owner !== undefined) {
+				unitEnds.set(owner, i);
+				lastGrouped = i;
+			}
+			calls.delete(entry.message.toolCallId);
 		}
 	}
-	const omitted = new Set<string>();
+	const unitOffsets = new WeakMap<SessionEntry, number>();
+	let start = 0;
+	let end = -1;
 	const omittedToolCallIds = new Set<string>();
-	for (let i = 0; i < lastAssistantIndex; i++) {
+	// Resolve overlapping ranges while applying the existing error-omission pass.
+	const limit = latestEdits.size ? entries.length : lastGrouped + 1;
+	for (let i = 0; i < limit; i++) {
 		const entry = entries[i]!;
+		if (i > end) start = i;
+		else unitOffsets.set(entry, i - start);
+		end = Math.max(end, unitEnds.get(i) ?? -1);
 		if (
+			i < lastAssistantIndex &&
 			entry.type === "message" &&
 			entry.message.role === "assistant" &&
 			entry.message.stopReason === "error" &&
@@ -443,21 +501,16 @@ function collectOmittedErrorEntryIds(entries: readonly SessionEntry[]): Set<stri
 					omittedToolCallIds.add(block.id);
 				}
 			}
+		} else if (
+			entry.type === "message" &&
+			entry.message.role === "toolResult" &&
+			omittedToolCallIds.has(entry.message.toolCallId) &&
+			latestEdits.get(entry.id)?.replacement === null
+		) {
+			omitted.add(entry.id);
 		}
 	}
-	if (omittedToolCallIds.size > 0) {
-		for (const entry of entries) {
-			if (
-				entry.type === "message" &&
-				entry.message.role === "toolResult" &&
-				omittedToolCallIds.has(entry.message.toolCallId) &&
-				latestEdits.get(entry.id)?.replacement === null
-			) {
-				omitted.add(entry.id);
-			}
-		}
-	}
-	return omitted;
+	return { omitted, unitOffsets };
 }
 
 function projectSessionEntriesToRenderItems(
@@ -778,8 +831,6 @@ export class InteractiveMode {
 	private changelogUpdate: ChangelogUpdate | undefined = undefined;
 	private extensionChangelogUpdates: ExtensionChangelogUpdate[] = [];
 	private startupNoticesShown = false;
-	/** Last cache-warming notice, extended in place while it is the last chat line. */
-	private cacheWarmingNotice: { component: ThemedText; total: { cost: number }; note: string | undefined } | undefined;
 	private anthropicSubscriptionWarningShown = false;
 
 	// Status line tracking (for mutating immediately-sequential status updates)
@@ -837,7 +888,7 @@ export class InteractiveMode {
 
 	// Older branch entries deferred above the mounted fullscreen transcript window
 	private deferredSessionEntries: SessionEntry[] = [];
-	private omittedErrorEntryIds: ReadonlySet<string> = new Set();
+	private transcriptIndex = indexTranscript([]);
 	private transcriptPrefixIndex = 0;
 	private hydratingDeferredTranscript = false;
 
@@ -969,7 +1020,7 @@ export class InteractiveMode {
 			onRightClickPaste: this.onRightClickPaste,
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
-			onHydrateOlderContent: () => this.prependNextDeferredTranscriptChunk(),
+			onHydrateOlderContent: () => this.prependPreviousPrompt(),
 			onEnsureFullContent: () => this.ensureFullTranscriptMounted(),
 		});
 		this.ui = createInteractiveTuiReference(() => this.renderer);
@@ -1297,7 +1348,7 @@ export class InteractiveMode {
 			onRightClickPaste: this.onRightClickPaste,
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
-			onHydrateOlderContent: () => this.prependNextDeferredTranscriptChunk(),
+			onHydrateOlderContent: () => this.prependPreviousPrompt(),
 			onEnsureFullContent: () => this.ensureFullTranscriptMounted(),
 		});
 		nextUi.setClearOnShrink(clearOnShrink);
@@ -4483,6 +4534,13 @@ export class InteractiveMode {
 		return textBlocks.map((c) => (c as { text: string }).text).join("");
 	}
 
+	/** A skill renders its own card; only the accompanying user text gets a prompt marker. */
+	private userMessageParts(message: Message) {
+		const text = this.getUserMessageText(message);
+		const skill = parseSkillBlock(text);
+		return { skill, prompt: skill ? (skill.userMessage ?? "") : text };
+	}
+
 	/** Extract attached ImageContent blocks from a user message */
 	private getUserMessageImages(message: Message): ImageContent[] {
 		if (message.role !== "user" || typeof message.content === "string") return [];
@@ -4565,10 +4623,7 @@ export class InteractiveMode {
 		this.chatContainer.addChild(component);
 	}
 
-	private addMessageToChat(
-		message: AgentMessage,
-		options?: { populateHistory?: boolean; messageId?: string; timestamp?: string },
-	): void {
+	private addMessageToChat(message: AgentMessage, options?: { messageId?: string; timestamp?: string }): void {
 		switch (message.role) {
 			case "bashExecution": {
 				const component = new BashExecutionComponent(
@@ -4646,17 +4701,15 @@ export class InteractiveMode {
 			case "system":
 				break;
 			case "user": {
-				const textContent = this.getUserMessageText(message);
+				const { skill, prompt } = this.userMessageParts(message);
 				const imageBlocks = this.getUserMessageImages(message);
-				if (textContent || imageBlocks.length > 0) {
+				if (skill || prompt || imageBlocks.length > 0) {
 					if (this.chatContainer.children.length > 0) {
 						this.chatContainer.addChild(new Spacer(1));
 					}
-					const skillBlock = textContent ? parseSkillBlock(textContent) : null;
-					if (skillBlock) {
-						// Render skill block (collapsible)
+					if (skill) {
 						const component = new SkillInvocationMessageComponent(
-							skillBlock,
+							skill,
 							this.getMarkdownThemeWithSettings(),
 							this.outputPad,
 							this.getMarkdownTransformers(),
@@ -4665,23 +4718,11 @@ export class InteractiveMode {
 						);
 						component.setExpanded(this.toolOutputExpanded);
 						this.chatContainer.addChild(component);
-						// Render user message separately if present
-						if (skillBlock.userMessage || imageBlocks.length > 0) {
-							this.chatContainer.addChild(new Spacer(1));
-							const userComponent = new UserMessageComponent(
-								skillBlock.userMessage ?? "",
-								this.getMarkdownThemeWithSettings(),
-								this.outputPad,
-								this.getMarkdownTransformers(),
-								options?.messageId,
-								options?.timestamp,
-								this.getMessageImageOptions(imageBlocks),
-							);
-							this.chatContainer.addChild(userComponent);
-						}
-					} else {
+					}
+					if (prompt || imageBlocks.length > 0) {
+						if (skill) this.chatContainer.addChild(new Spacer(1));
 						const userComponent = new UserMessageComponent(
-							textContent,
+							prompt,
 							this.getMarkdownThemeWithSettings(),
 							this.outputPad,
 							this.getMarkdownTransformers(),
@@ -4690,9 +4731,6 @@ export class InteractiveMode {
 							this.getMessageImageOptions(imageBlocks),
 						);
 						this.chatContainer.addChild(userComponent);
-					}
-					if (textContent && options?.populateHistory) {
-						this.editor.addToHistory?.(textContent);
 					}
 				}
 				break;
@@ -4727,14 +4765,10 @@ export class InteractiveMode {
 	private renderSessionItems(
 		items: readonly RenderSessionItem[],
 		messageMeta?: Map<AgentMessage, { id: string; timestamp: string }>,
-		options: { updateFooter?: boolean; populateHistory?: boolean; suppressRequestRender?: boolean } = {},
+		options: { updateFooter?: boolean; suppressRequestRender?: boolean } = {},
 	): void {
 		const renderedPendingTools = new Map<string, ToolExecutionComponent>();
-		// Cache misses on real responses are not persisted, unlike cache-warming usage.
-		// Re-derive estimates from each message's ancestry, including retained pre-compaction messages.
-		const cacheMisses = this.settingsManager.getNotices().cacheMisses
-			? collectCacheMisses(this.sessionManager.getEntries({ images: "defer" }), this.session.modelRuntime)
-			: new Map<AssistantMessage, CacheMiss>();
+		const showMisses = this.settingsManager.getNotices().cacheMisses;
 
 		if (options.updateFooter) {
 			this.footer.invalidate();
@@ -4806,8 +4840,13 @@ export class InteractiveMode {
 						}
 					}
 				}
-				if (message.stopReason !== "aborted" && message.stopReason !== "error") {
-					const miss = cacheMisses.get(message);
+				if (showMisses && message.stopReason !== "aborted" && message.stopReason !== "error") {
+					// Reconstruct ancestry once per transcript, and only if a mounted reply needs it.
+					this.transcriptIndex.cacheMisses ??= collectCacheMisses(
+						this.sessionManager.getEntries({ images: "defer" }),
+						this.session.modelRuntime,
+					);
+					const miss = this.transcriptIndex.cacheMisses.get(message);
 					if (miss) this.addCacheMissNotice(miss);
 				}
 			} else if (message.role === "toolResult") {
@@ -4821,7 +4860,6 @@ export class InteractiveMode {
 				// All other messages use standard rendering
 				const meta = messageMeta?.get(message);
 				this.addMessageToChat(message, {
-					...options,
 					messageId: meta?.id,
 					timestamp: meta?.timestamp,
 				});
@@ -4840,51 +4878,58 @@ export class InteractiveMode {
 
 	private appendSessionEntriesSlice(
 		entries: readonly SessionEntry[],
-		options: { updateFooter?: boolean; populateHistory?: boolean; suppressRequestRender?: boolean } = {},
+		options: { updateFooter?: boolean; suppressRequestRender?: boolean } = {},
 	): void {
-		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.omittedErrorEntryIds);
+		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.transcriptIndex.omitted);
 		this.renderSessionItems(items, messageMeta, options);
 	}
 
-	private prependDeferredTranscriptFrom(chunkStart: number): number {
-		if (this.deferredSessionEntries.length === 0 || this.hydratingDeferredTranscript) return 0;
-		const safeStart = Math.max(0, Math.min(this.deferredSessionEntries.length, chunkStart));
-		if (safeStart >= this.deferredSessionEntries.length) return 0;
+	private prependDeferredTranscriptFrom(chunkStart: number): boolean {
+		if (this.deferredSessionEntries.length === 0 || this.hydratingDeferredTranscript) return false;
+		const safeStart = this.transcriptUnitStart(this.deferredSessionEntries, chunkStart);
+		if (safeStart >= this.deferredSessionEntries.length) return false;
 
 		this.hydratingDeferredTranscript = true;
 		try {
-			const chunk = this.deferredSessionEntries.slice(safeStart);
-			this.deferredSessionEntries = this.deferredSessionEntries.slice(0, safeStart);
-			let addedComponents = 0;
+			const chunk = this.deferredSessionEntries.splice(safeStart);
+			let addedComponents = false;
 			const mutateContent = () => {
 				const existingTranscript = this.chatContainer.children.splice(this.transcriptPrefixIndex);
-				const previousCacheWarmingNotice = this.cacheWarmingNotice;
-				this.cacheWarmingNotice = undefined;
 				this.appendSessionEntriesSlice(chunk, {
-					populateHistory: false,
 					suppressRequestRender: true,
 				});
-				addedComponents = this.chatContainer.children.length - this.transcriptPrefixIndex;
-				if (this.transcriptPrefixIndex === 0 && addedComponents > 0 && existingTranscript.length > 0) {
-					const firstExisting = existingTranscript[0];
-					if (
-						firstExisting instanceof UserMessageComponent ||
-						firstExisting instanceof SkillInvocationMessageComponent
-					) {
-						this.chatContainer.addChild(new Spacer(1));
-					}
-				}
-				if (existingTranscript.length > 0) {
-					this.cacheWarmingNotice = previousCacheWarmingNotice;
+				addedComponents = this.chatContainer.children.length > this.transcriptPrefixIndex;
+				const first = existingTranscript[0];
+				const last = this.chatContainer.children.at(-1);
+				// A conditional card may have produced no component. Keep the mounted notice and its group.
+				if (
+					addedComponents &&
+					first instanceof CacheWarmingNotice &&
+					last instanceof CacheWarmingNotice &&
+					first.merge(last)
+				) {
+					this.chatContainer.children.pop();
+				} else if (
+					this.transcriptPrefixIndex === 0 &&
+					addedComponents &&
+					(first instanceof UserMessageComponent || first instanceof SkillInvocationMessageComponent)
+				) {
+					this.chatContainer.addChild(new Spacer(1));
 				}
 				this.chatContainer.children.push(...existingTranscript);
 			};
 
-			if (this.renderer instanceof TuiAltScreen && this.transcriptScrollView) {
-				this.renderer.prependScrollViewContent(this.transcriptScrollView, mutateContent);
-			} else {
+			// First-page backfill is already inside layout. There are no old rows to re-anchor.
+			if (TuiLayouts.isDeferredScrollLayout()) {
 				mutateContent();
+				return addedComponents;
 			}
+			if (this.renderer instanceof TuiAltScreen && this.transcriptScrollView) {
+				const rows = this.renderer.prependScrollViewContent(this.transcriptScrollView, mutateContent);
+				this.ui.requestRender();
+				return rows > 0;
+			}
+			mutateContent();
 			this.ui.requestRender();
 			return addedComponents;
 		} finally {
@@ -4892,15 +4937,85 @@ export class InteractiveMode {
 		}
 	}
 
-	private prependNextDeferredTranscriptChunk(): boolean {
-		while (this.deferredSessionEntries.length > 0) {
-			const targetStart = Math.max(0, this.deferredSessionEntries.length - HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES);
-			const chunkStart = alignTranscriptChunkStartIndex(this.deferredSessionEntries, targetStart);
-			if (this.prependDeferredTranscriptFrom(chunkStart) > 0) {
+	private deferredAssistantPresentation(message: AssistantMessage) {
+		return assistantPresentation(message, {
+			kind: "deferred",
+			hideThinking: this.hideThinkingBlock,
+			label: this.hiddenThinkingLabel,
+			compact: !!this.compactView,
+		});
+	}
+
+	/** Registered cards can produce a row. Only their actual render can tell us they didn't. */
+	private canMountTranscriptEntry(entry: SessionEntry): boolean {
+		if (this.transcriptIndex.omitted.has(entry.id)) return false;
+		switch (entry.type) {
+			case "custom":
+				return !!this.session.extensionRunner.getEntryRenderer(entry.customType);
+			case "usage":
+				return entry.kind === "cache_warm" && this.settingsManager.getNotices().cacheWarming;
+			case "compaction":
+			case "custom_message":
 				return true;
+			case "branch_summary":
+				return !!entry.summary;
+			case "message": {
+				const message = entry.message;
+				if (message.role === "user") {
+					if (!message.content) return false;
+					return !!this.getUserMessageText(message).trim() || this.getUserMessageImages(message).length > 0;
+				}
+				return message.role !== "system" && message.role !== "toolResult";
+			}
+			default:
+				return false;
+		}
+	}
+
+	private transcriptUnitStart(entries: readonly SessionEntry[], index: number): number {
+		// Only inspect the run at the cut. State-only entries cannot separate two notice rows.
+		const entry = entries[index]!;
+		if (entry.type === "usage" && entry.kind === "cache_warm" && !entry.cacheWarmMissed) {
+			for (let i = index - 1; i >= 0; i--) {
+				const previous = entries[i]!;
+				if (!this.canMountTranscriptEntry(previous)) continue;
+				if (previous.type !== "usage" || !sameWarmRun(previous, entry)) break;
+				index = i;
 			}
 		}
-		return false;
+		return Math.max(0, index - (this.transcriptIndex.unitOffsets.get(entries[index]!) ?? 0));
+	}
+
+	/** Prefer a turn boundary, but never spend a page on a tail that cannot produce a row. */
+	private transcriptPageStart(entries: readonly SessionEntry[], pageSize: number): number {
+		const target = entries.length - pageSize;
+		let assistant: number | undefined;
+		for (let i = target; i >= 0; i--) {
+			if (assistant !== undefined && target - i > MAX_TURN_BOUNDARY_LOOKBACK_ENTRIES) return assistant;
+			const entry = entries[i]!;
+			if (!this.canMountTranscriptEntry(entry)) continue;
+			if (entry.type !== "message" || entry.message.role !== "assistant") return i;
+			if (assistant === undefined) {
+				const display = this.deferredAssistantPresentation(entry.message);
+				if (display.prompt || display.hasToolCalls) assistant = i;
+			}
+		}
+		return assistant ?? 0;
+	}
+
+	private prependTranscriptPage(pageSize: number): boolean {
+		return this.prependDeferredTranscriptFrom(this.transcriptPageStart(this.deferredSessionEntries, pageSize));
+	}
+
+	private prependPreviousPrompt(): boolean {
+		// Mount only through the nearest candidate. The renderer confirms its marker after Markdown transforms.
+		const prompt = this.deferredSessionEntries.findLastIndex((entry) => {
+			if (entry.type !== "message" || this.transcriptIndex.omitted.has(entry.id)) return false;
+			const message = entry.message;
+			if (message.role === "user") return !!message.content && !!this.userMessageParts(message).prompt.trim();
+			return message.role === "assistant" && this.deferredAssistantPresentation(message).prompt;
+		});
+		return this.prependDeferredTranscriptFrom(Math.max(0, prompt));
 	}
 
 	private ensureFullTranscriptMounted(): void {
@@ -4913,7 +5028,7 @@ export class InteractiveMode {
 		let projectedScrollTop = targetScrollTop;
 		while (projectedScrollTop < HYDRATE_SCROLL_THRESHOLD_ROWS && this.deferredSessionEntries.length > 0) {
 			const beforeTop = scrollView.scrollTop;
-			if (!this.prependNextDeferredTranscriptChunk()) break;
+			this.prependTranscriptPage(HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES);
 			projectedScrollTop += Math.max(0, scrollView.scrollTop - beforeTop);
 		}
 	}
@@ -4922,59 +5037,80 @@ export class InteractiveMode {
 	 * Render chronological branch entries to chat. Used for initial load and transcript rebuilds.
 	 * @param entries Session entries on the active branch to render
 	 * @param options.updateFooter Update footer state
-	 * @param options.populateHistory Add user messages to editor history
 	 */
 	private renderSessionEntries(
 		entries: SessionEntry[],
-		options: { updateFooter?: boolean; populateHistory?: boolean; minInitialEntries?: number } = {},
+		options: { updateFooter?: boolean; minInitialEntries?: number } = {},
 	): void {
 		// Selection coordinates point into the transcript being replaced (#9311).
 		if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
 		this.deferredSessionEntries = [];
-		this.omittedErrorEntryIds = collectOmittedErrorEntryIds(entries);
 		this.transcriptPrefixIndex = this.chatContainer?.children.length ?? 0;
 
-		const minInitialEntries = Math.max(INITIAL_FULLSCREEN_TRANSCRIPT_ENTRIES, options.minInitialEntries ?? 0);
-		const startIndex =
-			this.renderer instanceof TuiAltScreen && entries.length > minInitialEntries
-				? alignTranscriptChunkStartIndex(entries, entries.length - minInitialEntries)
-				: 0;
+		const page = this.renderer instanceof TuiAltScreen ? Math.max(1, Math.floor(this.renderer.terminal.rows)) : 0;
+		const minInitialEntries = Math.max(page, options.minInitialEntries ?? 0);
+		const paged = this.renderer instanceof TuiAltScreen && entries.length > minInitialEntries;
+		this.transcriptIndex = indexTranscript(entries, paged);
+		const startIndex = paged
+			? this.transcriptUnitStart(entries, this.transcriptPageStart(entries, minInitialEntries))
+			: 0;
 
 		if (startIndex > 0) {
-			if (options.populateHistory) {
-				for (const entry of entries) {
-					for (const message of sessionEntryToContextMessages(entry)) {
-						if (message.role !== "user") continue;
-						const textContent = this.getUserMessageText(message);
-						if (textContent) this.editor.addToHistory?.(textContent);
-					}
-				}
-			}
 			this.deferredSessionEntries = entries.slice(0, startIndex);
 			this.appendSessionEntriesSlice(entries.slice(startIndex), {
 				updateFooter: options.updateFooter,
-				populateHistory: false,
 			});
-			while (
-				this.chatContainer.children.length === this.transcriptPrefixIndex &&
-				this.deferredSessionEntries.length > 0
-			) {
-				if (!this.prependNextDeferredTranscriptChunk()) break;
-			}
+			this.chatContainer.fillFirstPage = (rows) => {
+				if (rows >= page) return false;
+				// A registered renderer may return nothing. Count only pages that actually
+				// mount content, including the initial page. Never chase a collapsed group.
+				let remaining = this.chatContainer.children.length === this.transcriptPrefixIndex ? 2 : 1;
+				let changed = false;
+				while (remaining && this.deferredSessionEntries.length && !this.hydratingDeferredTranscript) {
+					const before = this.chatContainer.children.length;
+					if (this.prependTranscriptPage(page)) changed = true;
+					// A merged warm changes the total but does not consume another visible page.
+					if (this.chatContainer.children.length > before) remaining--;
+				}
+				return changed;
+			};
 			return;
 		}
 
-		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.omittedErrorEntryIds);
+		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.transcriptIndex.omitted);
 		this.renderSessionItems(items, messageMeta, options);
 	}
 
-	/**
-	 * Append a saved compaction summary and its optional billing notice to the live transcript
-	 * without clearing earlier turns, keeping any running idle `!` command after it.
-	 */
+	/** Before appending the new boundary, keep everything from the most recent existing one. */
+	private trimTranscriptForCompaction(): void {
+		// Rewriting above the regular terminal's viewport clears its native scrollback.
+		if (!(this.renderer instanceof TuiAltScreen) || !this.transcriptScrollView) return;
+		const summary = this.chatContainer.children.findLastIndex(
+			(child) => child instanceof CompactionSummaryMessageComponent,
+		);
+		if (summary < 0) {
+			// The boundary may be in a fullscreen chunk we have never mounted.
+			const boundary = this.deferredSessionEntries.findLastIndex((entry) => entry.type === "compaction");
+			if (boundary > 0) this.deferredSessionEntries.splice(0, boundary);
+			return;
+		}
+
+		this.deferredSessionEntries = [];
+		// Keep the summary's conditional spacer as well as any pre-transcript startup notices.
+		const count = summary - 1 - this.transcriptPrefixIndex;
+		if (count <= 0) return;
+		this.renderer.trimScrollViewContent(this.transcriptScrollView, () => {
+			this.chatContainer.removeTranscriptRange(this.transcriptPrefixIndex, count);
+		});
+		this.lastStatusSpacer = undefined;
+		this.lastStatusText = undefined;
+	}
+
+	/** Keep live rows intact, including any idle `!` command running past the new boundary. */
 	private appendCompactionToChat(
 		compaction: Pick<CompactionEntry, "id" | "timestamp" | "summary" | "tokensBefore" | "usage">,
 	): void {
+		this.trimTranscriptForCompaction();
 		this.addMessageToChat(
 			createCompactionSummaryMessage(compaction.summary, compaction.tokensBefore, compaction.timestamp),
 			{ messageId: compaction.id, timestamp: compaction.timestamp },
@@ -4995,27 +5131,9 @@ export class InteractiveMode {
 
 	private addCacheWarmingUsage(entry: UsageEntry): void {
 		if (!this.settingsManager.getNotices().cacheWarming) return;
-		// Coalesce successful warms only; each miss keeps its own cost and label.
-		const previous = this.cacheWarmingNotice;
-		if (
-			!entry.cacheWarmMissed &&
-			previous &&
-			this.chatContainer.children.at(-1) === previous.component &&
-			previous.note === entry.note
-		) {
-			previous.total.cost += entry.usage.cost.total;
-			previous.component.invalidate();
-			return;
-		}
-		const total = { cost: entry.usage.cost.total };
-		const component = new ThemedText(
-			() => theme.fg("dim", formatCacheWarmingUsage(total.cost, entry.note, entry.cacheWarmMissed)),
-			1,
-			0,
-		);
-		this.cacheWarmingNotice = entry.cacheWarmMissed ? undefined : { component, total, note: entry.note };
-		this.chatContainer.addChild(new Spacer(1));
-		addChatActivity(this.chatContainer, component);
+		const previous = this.chatContainer.children.at(-1);
+		if (previous instanceof CacheWarmingNotice && previous.merge(entry)) return;
+		addChatActivity(this.chatContainer, new CacheWarmingNotice(entry));
 	}
 
 	/**
@@ -5195,10 +5313,13 @@ export class InteractiveMode {
 
 	renderInitialMessages(): void {
 		const entries = this.sessionManager.getBranch({ images: "defer" });
-		this.renderSessionEntries(entries, {
-			updateFooter: true,
-			populateHistory: true,
-		});
+		// Editor history spans the active branch, even for prompts outside the chat window.
+		for (const entry of entries) {
+			if (entry.type !== "message" || entry.message.role !== "user" || !entry.message.content) continue;
+			const text = this.getUserMessageText(entry.message);
+			if (text) this.editor.addToHistory?.(text);
+		}
+		this.renderSessionEntries(transcriptWindow(entries), { updateFooter: true });
 		this.renderProjectTrustWarningIfNeeded();
 
 		// Show compaction info if session was compacted
@@ -5247,7 +5368,7 @@ export class InteractiveMode {
 	}
 
 	private rebuildChatFromMessages(): void {
-		const entries = this.sessionManager.getBranch({ images: "defer" });
+		const entries = transcriptWindow(this.sessionManager.getBranch({ images: "defer" }));
 		const alreadyMountedEntries = entries.length - this.deferredSessionEntries.length;
 		this.chatContainer.clear();
 		this.lastFailedTurnComponents = [];
@@ -6971,6 +7092,10 @@ export class InteractiveMode {
 			return result;
 		} catch (error: unknown) {
 			if (handoff.started) throw error;
+			if (error instanceof InvalidResumeBranchError) {
+				this.showError(`Failed to resume session: ${error.message}`);
+				return { cancelled: true };
+			}
 			if (error instanceof MissingSessionCwdError) {
 				const choice = await this.promptForMissingSessionCwd(error);
 				if (signal?.aborted) return { cancelled: true };
@@ -7878,7 +8003,11 @@ export class InteractiveMode {
 						return;
 				}
 			}
-			if (error instanceof SessionImportFileNotFoundError || error instanceof SessionExecutionCwdError) {
+			if (
+				error instanceof SessionImportFileNotFoundError ||
+				error instanceof SessionExecutionCwdError ||
+				error instanceof InvalidResumeBranchError
+			) {
 				this.showError(`Failed to import session: ${error.message}`);
 				return;
 			}

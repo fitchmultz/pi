@@ -1,7 +1,8 @@
 // #10585: a full, over-quota or unwritable temp dir must not crash pi. Bash output that cannot be
 // saved to a temp file keeps its in-memory tail and says why the full output is missing.
+import { spawnSync } from "node:child_process";
 import type * as fs from "node:fs";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
@@ -128,6 +129,21 @@ function openOutputFile(): { file: OutputFileStream; path: string } {
 	if (file.result.kind !== "saved") throw new Error("a new output file starts as saved");
 	return { file, path: file.result.path };
 }
+
+it.skipIf(process.platform === "win32")("removes partial one-shot output on a file-size limit failure", () => {
+	const writer = `
+		import { writeOutputFile } from "${new URL("../src/utils/output-files.ts", import.meta.url)}";
+		process.on("SIGXFSZ", () => {});
+		await writeOutputFile("pi-test", ".txt", "x".repeat(32768)).catch(error => console.log(error.code));
+	`;
+	const child = spawnSync("/bin/sh", ["-c", 'ulimit -f 8; exec "$0" --input-type=module', process.execPath], {
+		input: writer,
+		encoding: "utf8",
+	});
+	expect(child.status, child.stderr).toBe(0);
+	expect(child.stdout.trim()).toBe("EFBIG");
+	expect(readdirSync(tempRoot)).toEqual([]);
+});
 
 describe("createOutputFileStream", () => {
 	it("reports an open failure from close() instead of crashing", async () => {

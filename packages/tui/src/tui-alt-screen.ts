@@ -763,11 +763,24 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.previousCursor = undefined;
 	}
 
-	/**
-	 * Run `mutateContent` to prepend older rows into `scrollView` inside the fullscreen selection
-	 * reader context so cached component lines retain selection metadata and row-indexed state stays aligned.
-	 */
+	/** Prepend older rows without moving the reader or the active selection. */
 	prependScrollViewContent(scrollView: ScrollView, mutateContent: () => void): number {
+		return Math.max(0, this.mutateScrollViewPrefix(scrollView, mutateContent));
+	}
+
+	/** Trim older rows, clearing selections that may include them. Following the end needs no measurement. */
+	trimScrollViewContent(scrollView: ScrollView, mutateContent: () => void): void {
+		this.resetTextSelection();
+		if (scrollView.isFollowingEnd) {
+			mutateContent();
+			this.contentChanged = true;
+			return;
+		}
+		this.mutateScrollViewPrefix(scrollView, mutateContent);
+	}
+
+	/** Measure both frames in the selection reader context so warm text and Markdown caches stay valid. */
+	private mutateScrollViewPrefix(scrollView: ScrollView, mutateContent: () => void): number {
 		if (!this.currentLayout || scrollView.viewportHeight <= 0 || scrollView.contentWidth <= 0) {
 			mutateContent();
 			return 0;
@@ -778,23 +791,26 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			// The current layout's render cache still holds the old rows, so the next frame must not reuse it.
 			this.contentChanged = true;
 			const nextLines = scrollView.renderDocumentLines();
-			const addedRows = Math.max(0, nextLines.length - beforeLines.length);
-			scrollView.prependContentRows(addedRows, nextLines.length);
-			if (addedRows > 0) {
-				if (this.selectionAnchor?.scrollView === scrollView) this.selectionAnchor.row += addedRows;
-				if (this.selectionFocus?.scrollView === scrollView) this.selectionFocus.row += addedRows;
-				if (this.lastClick?.scrollView === scrollView) this.lastClick.row += addedRows;
+			const delta = nextLines.length - beforeLines.length;
+			scrollView.prependContentRows(Math.max(0, delta), nextLines.length);
+			if (delta < 0 && !scrollView.isFollowingEnd) {
+				scrollView.scrollTo(scrollView.scrollTop + delta, { disableFollow: true });
+			}
+			if (delta > 0) {
+				if (this.selectionAnchor?.scrollView === scrollView) this.selectionAnchor.row += delta;
+				if (this.selectionFocus?.scrollView === scrollView) this.selectionFocus.row += delta;
+				if (this.lastClick?.scrollView === scrollView) this.lastClick.row += delta;
 				if (this.gesture.kind === "selection" && this.gesture.unit) {
 					if (this.gesture.unit.range.start.scrollView === scrollView) {
-						this.gesture.unit.range.start.row += addedRows;
+						this.gesture.unit.range.start.row += delta;
 					}
 					if (this.gesture.unit.range.end.scrollView === scrollView) {
-						this.gesture.unit.range.end.row += addedRows;
+						this.gesture.unit.range.end.row += delta;
 					}
 				}
-				if (this.activeSearch && scrollView === this.getPrimaryScrollView()) {
-					this.activeSearch.anchorRow += addedRows;
-				}
+			}
+			if (this.activeSearch && scrollView === this.getPrimaryScrollView()) {
+				this.activeSearch.anchorRow = Math.max(0, this.activeSearch.anchorRow + delta);
 			}
 			const box = this.currentLayout ? getScrollViewBox(this.currentLayout, scrollView) : undefined;
 			if (box) {
@@ -803,7 +819,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					box.children[0].rect = { ...box.children[0].rect, height: nextLines.length };
 				}
 			}
-			return addedRows;
+			return delta;
 		});
 	}
 

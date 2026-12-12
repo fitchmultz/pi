@@ -1,10 +1,16 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import permissionGate from "../../examples/extensions/permission-gate.ts";
 import planMode from "../../examples/extensions/plan-mode/index.ts";
 import ssh from "../../examples/extensions/ssh.ts";
 import backgroundCommand from "../../src/extensions/background-command/index.ts";
-import { backgroundCommandDirectory, listBackgroundCommands } from "../../src/extensions/background-command/jobs.ts";
+import {
+	backgroundCommandDirectory,
+	findBackgroundCommandDirectory,
+} from "../../src/extensions/background-command/jobs.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { createHarness, getMessageText, getToolResult, type Harness } from "./harness.ts";
 
@@ -33,7 +39,7 @@ describe("background shell permission guards", () => {
 		await h.session.prompt("Try a guarded command");
 		expect(getToolResult(h, "background_command").isError).toBe(true);
 		expect(getMessageText(getToolResult(h, "background_command"))).toMatch(/blocked|disabled|does not support/i);
-		expect(listBackgroundCommands(backgroundCommandDirectory(h.sessionManager))).toEqual([]);
+		expect(findBackgroundCommandDirectory(h.sessionManager)).toBeUndefined();
 		h.setResponses([
 			fauxAssistantMessage(fauxToolCall("background_command", { action: "status" }), { stopReason: "toolUse" }),
 			fauxAssistantMessage("Inspected"),
@@ -45,6 +51,31 @@ describe("background shell permission guards", () => {
 			total: 0,
 			nextOffset: null,
 		});
+		expect(findBackgroundCommandDirectory(h.sessionManager)).toBeUndefined();
+	});
+
+	it("does not resume or reuse a replaced in-memory job directory", async () => {
+		h = await createHarness({ extensionFactories: [backgroundCommand] });
+		const owner = h.sessionManager;
+		const root = backgroundCommandDirectory(owner);
+		const moved = `${root}-old`;
+		renameSync(root, moved);
+		try {
+			mkdirSync(join(root, randomUUID()), { recursive: true, mode: 0o700 });
+			await h.session.bindExtensions({ mode: "print" });
+			expect(await h.session.getBackgroundWork()).toEqual([]);
+			expect(findBackgroundCommandDirectory(owner)).toBeUndefined();
+			const fresh = backgroundCommandDirectory(owner);
+			try {
+				expect(fresh).not.toBe(root);
+				expect(findBackgroundCommandDirectory(owner)).toBe(fresh);
+			} finally {
+				rmSync(fresh, { recursive: true, force: true });
+			}
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+			rmSync(moved, { recursive: true, force: true });
+		}
 	});
 
 	it("does not enable strict constrainedSampling on its multiplexed optional-field schema", async () => {
@@ -72,7 +103,12 @@ describe("background shell permission guards", () => {
 			isError: true,
 			expected: /literal directory name.*omit cwd.*JSON null/,
 		},
-	])("handles a literal null argument for $args.action", async ({ args, isError, expected }) => {
+		{
+			args: { action: "start", command: "echo started", timeout: 0 },
+			isError: true,
+			expected: /Invalid timeout/,
+		},
+	])("handles $args without allocating job storage", async ({ args, isError, expected }) => {
 		h = await createHarness({ extensionFactories: [backgroundCommand] });
 		await h.session.bindExtensions({ mode: "print" });
 		h.session.setActiveToolsByName([...h.session.getActiveToolNames(), "background_command"]);
@@ -84,5 +120,6 @@ describe("background shell permission guards", () => {
 		const result = getToolResult(h, "background_command");
 		expect(result.isError).toBe(isError);
 		expect(getMessageText(result)).toMatch(expected);
+		expect(findBackgroundCommandDirectory(h.sessionManager)).toBeUndefined();
 	});
 });

@@ -1,7 +1,46 @@
-import { describe, expect, it } from "vitest";
-import { type FileEntry, migrateSessionEntries } from "../../src/core/session-manager.ts";
+import { randomUUID } from "crypto";
+import { describe, expect, it, vi } from "vitest";
+import {
+	buildSessionContext,
+	type FileEntry,
+	migrateSessionEntries,
+	type SessionEntry,
+} from "../../src/core/session-manager.ts";
+
+vi.mock("crypto", async (load) => {
+	const crypto = await load<typeof import("crypto")>();
+	return { ...crypto, randomUUID: vi.fn(crypto.randomUUID) };
+});
 
 describe("migrateSessionEntries", () => {
+	it("PEA-249 retries a short ID already assigned in the same migration", () => {
+		const entries: SessionEntry[] = ["one", "two"].map((content) => ({
+			type: "message",
+			id: "",
+			parentId: null,
+			timestamp: "2025-01-01T00:00:00Z",
+			message: { role: "user", content, timestamp: 1 },
+		}));
+		vi.mocked(randomUUID)
+			.mockReturnValueOnce("aaaaaaaa-0000-4000-8000-000000000001")
+			.mockReturnValueOnce("aaaaaaaa-0000-4000-8000-000000000002")
+			.mockReturnValueOnce("bbbbbbbb-0000-4000-8000-000000000003");
+		migrateSessionEntries(entries);
+		expect(entries.map(({ id, parentId }) => [id, parentId])).toEqual([
+			["aaaaaaaa", null],
+			["bbbbbbbb", "aaaaaaaa"],
+		]);
+		expect(buildSessionContext(entries).messages).toHaveLength(2);
+	});
+
+	it("PEA-249 rejects a cycle already stored in a journal", () => {
+		const entries: SessionEntry[] = [
+			{ type: "custom", id: "a", parentId: "b", timestamp: "2025-01-01T00:00:00Z", customType: "first" },
+			{ type: "custom", id: "b", parentId: "a", timestamp: "2025-01-01T00:00:01Z", customType: "second" },
+		];
+		expect(() => buildSessionContext(entries)).toThrow("Cycle in session parent links");
+	});
+
 	it("should add id/parentId to v1 entries", () => {
 		const entries: FileEntry[] = [
 			{ type: "session", id: "sess-1", timestamp: "2025-01-01T00:00:00Z", cwd: "/tmp" },

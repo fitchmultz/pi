@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stream as streamOpenAICodexResponses } from "../src/api/openai-codex-responses.ts";
+import {
+	getOpenAICodexWebSocketDebugStats,
+	stream as streamOpenAICodexResponses,
+} from "../src/api/openai-codex-responses.ts";
 import { stream as streamOpenAIResponses } from "../src/api/openai-responses.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { AssistantMessage, Model, TranscriptContext } from "../src/types.ts";
@@ -208,6 +211,10 @@ function createSseReplyResponse(responseId: string, text: string): Response {
 	return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
 }
 
+const codexTokenPayload = Buffer.from(
+	JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
+).toString("base64url");
+
 describe("openai-responses WebSocket mode", () => {
 	let harness: FakeWebSocketHarness;
 
@@ -218,6 +225,7 @@ describe("openai-responses WebSocket mode", () => {
 
 	afterEach(() => {
 		cleanupSessionResources();
+		vi.useRealTimers();
 		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
 	});
@@ -323,16 +331,13 @@ describe("openai-responses WebSocket mode", () => {
 
 			const model = createOpenAIModel({ id: "gpt-6.3-astra", compat: undefined });
 			const options = { sessionId: "ws-video-delta", transport: "websocket-cached" as const };
-			const tokenPayload = Buffer.from(
-				JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			).toString("base64url");
 			const stream = (context: TranscriptContext) =>
 				api === "openai-responses"
 					? streamOpenAIResponses(model, context, { ...options, apiKey: "sk-test-key" })
 					: streamOpenAICodexResponses(
 							{ ...model, api, provider: "openai-codex", baseUrl: "https://chatgpt.com/backend-api" },
 							context,
-							{ ...options, apiKey: `aaa.${tokenPayload}.bbb` },
+							{ ...options, apiKey: `aaa.${codexTokenPayload}.bbb` },
 						);
 			const initial = normalizeContext({ messages: [{ role: "user", content: "Watch", timestamp: 1 }] });
 			const first = await stream(initial).result();
@@ -481,7 +486,87 @@ describe("openai-responses WebSocket mode", () => {
 		expect((harness.sent[2]?.payload.input as unknown[]).length).toBeGreaterThan(1);
 	});
 
-	it("falls back to HTTP SSE on pre-stream WebSocket failure and remembers fallback per session", async () => {
+	it("reconnects Codex on the next request after a midstream disconnect without replaying the partial response", async () => {
+		const sessionId = "ws-codex-reconnect";
+		const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(createSseReplyResponse("unexpected", "SSE"));
+		const request = (content: string) =>
+			streamOpenAICodexResponses(
+				{
+					...createOpenAIModel(),
+					api: "openai-codex-responses",
+					provider: "openai-codex",
+					baseUrl: "https://chatgpt.com/backend-api",
+				},
+				normalizeContext({ messages: [{ role: "user", content, timestamp: 1 }] }),
+				{ apiKey: `aaa.${codexTokenPayload}.bbb`, sessionId, transport: "auto" },
+			).result();
+
+		harness.onSend((socket) => {
+			socket.emitMessage({ type: "response.created", sequence_number: 0, response: { id: "partial" } });
+			socket.emitClose(1006, "abnormal");
+		});
+		harness.onSend((socket) => emitSimpleReply(socket, "fresh", "msg", "Recovered"));
+		expect((await request("first")).stopReason).toBe("error");
+		expect(harness.sent).toHaveLength(1);
+		expect((await request("second")).responseId).toBe("fresh");
+		expect(harness.sockets).toHaveLength(2);
+		expect(harness.sent[1]?.payload.previous_response_id).toBeUndefined();
+		expect(fetchSpy).not.toHaveBeenCalled();
+		expect(getOpenAICodexWebSocketDebugStats(sessionId)).toMatchObject({
+			websocketFailures: 1,
+			websocketFallbackActive: false,
+			sseFallbacks: 0,
+		});
+	});
+
+	it("keeps Codex reuse and fallback local to the endpoint even for the same account", async () => {
+		const fetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValueOnce(createSseReplyResponse("first", "One"))
+			.mockResolvedValueOnce(createSseReplyResponse("third", "Three"));
+		const request = (baseUrl: string) =>
+			streamOpenAICodexResponses(
+				{ ...createOpenAIModel(), api: "openai-codex-responses", provider: "openai-codex", baseUrl },
+				normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] }),
+				{ apiKey: `aaa.${codexTokenPayload}.bbb`, sessionId: "ws-routes", transport: "auto", maxRetries: 0 },
+			).result();
+		const a = "https://a.example.test/backend-api";
+		const b = "https://b.example.test/backend-api";
+		harness.onConnect((socket) => socket.emitError("ECONNREFUSED"));
+		harness.onSend((socket) => emitSimpleReply(socket, "second", "msg", "Two"));
+		expect((await request(a)).responseId).toBe("first");
+		expect((await request(b)).responseId).toBe("second");
+		expect((await request(a)).responseId).toBe("third");
+		expect(harness.sent).toHaveLength(1);
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		cleanupSessionResources("ws-routes");
+		harness.onSend((socket) => emitSimpleReply(socket, "fourth", "msg", "Four"));
+		expect((await request(a)).responseId).toBe("fourth");
+		harness.onSend((socket) => emitSimpleReply(socket, "fifth", "msg", "Five"));
+		expect((await request(b)).responseId).toBe("fifth");
+		expect(harness.sockets).toHaveLength(4);
+	});
+
+	it("retries failed handshakes without duplicating the request", async () => {
+		vi.useFakeTimers();
+		const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(createSseReplyResponse("unexpected", "SSE"));
+		harness.onConnect((socket) => socket.emitError("ECONNREFUSED"));
+		harness.onConnect((socket) => socket.emitClose(1006, "abnormal"));
+		harness.onSend((socket) => emitSimpleReply(socket, "third", "msg", "Connected"));
+		const pending = streamOpenAIResponses(
+			createOpenAIModel(),
+			normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] }),
+			{ apiKey: "sk-test-key", sessionId: "ws-retry", transport: "auto" },
+		).result();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect((await pending).responseId).toBe("third");
+		expect(harness.sockets).toHaveLength(3);
+		expect(harness.sent).toHaveLength(1);
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	it("skips blocked upgrades for one open budget after the deadline expires during backoff", async () => {
+		vi.useFakeTimers();
 		const model = createOpenAIModel();
 		const sessionId = "ws-session-fallback";
 
@@ -491,11 +576,13 @@ describe("openai-responses WebSocket mode", () => {
 			.mockResolvedValueOnce(createSseReplyResponse("resp_sse_1", "from-sse-1"))
 			.mockResolvedValueOnce(createSseReplyResponse("resp_sse_2", "from-sse-2"));
 
-		const result1 = await streamOpenAIResponses(
+		const pending = streamOpenAIResponses(
 			model,
 			normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] }),
-			{ apiKey: "sk-test-key", sessionId, transport: "auto" },
+			{ apiKey: "sk-test-key", sessionId, transport: "auto", websocketConnectTimeoutMs: 50 },
 		).result();
+		await vi.advanceTimersByTimeAsync(50);
+		const result1 = await pending;
 
 		expect(result1.stopReason).toBe("stop");
 		expect(result1.responseId).toBe("resp_sse_1");
@@ -512,16 +599,31 @@ describe("openai-responses WebSocket mode", () => {
 		expect(fetchSpy).toHaveBeenCalledTimes(1);
 		expect(harness.sockets).toHaveLength(1);
 
-		// Second turn in the same session skips WebSocket directly until session cleanup.
-		const result2 = await streamOpenAIResponses(
-			model,
-			normalizeContext({ messages: [{ role: "user", content: "hi again", timestamp: 2 }] }),
+		// A successful request to another endpoint must neither inherit nor erase the failed route.
+		harness.onSend((socket) => emitSimpleReply(socket, "other", "msg", "Other"));
+		const other = await streamOpenAIResponses(
+			{ ...model, baseUrl: "https://other.example.test/v1" },
+			normalizeContext({ messages: [{ role: "user", content: "other", timestamp: 1 }] }),
 			{ apiKey: "sk-test-key", sessionId, transport: "auto" },
 		).result();
-
-		expect(result2.stopReason).toBe("stop");
-		expect(result2.responseId).toBe("resp_sse_2");
-		expect(harness.sockets).toHaveLength(1);
+		expect(other.responseId).toBe("other");
+		await vi.advanceTimersByTimeAsync(49);
+		const deferred = await streamOpenAIResponses(
+			model,
+			normalizeContext({ messages: [{ role: "user", content: "again", timestamp: 2 }] }),
+			{ apiKey: "sk-test-key", sessionId, transport: "auto" },
+		).result();
+		expect(deferred.responseId).toBe("resp_sse_2");
+		expect(harness.sockets).toHaveLength(2);
+		await vi.advanceTimersByTimeAsync(1);
+		harness.onSend((socket) => emitSimpleReply(socket, "fresh", "msg", "Recovered"));
+		const result2 = await streamOpenAIResponses(
+			model,
+			normalizeContext({ messages: [{ role: "user", content: "back", timestamp: 3 }] }),
+			{ apiKey: "sk-test-key", sessionId, transport: "auto" },
+		).result();
+		expect(result2.responseId).toBe("fresh");
+		expect(harness.sockets).toHaveLength(3);
 		expect(fetchSpy).toHaveBeenCalledTimes(2);
 	});
 
@@ -678,7 +780,13 @@ describe("openai-responses WebSocket mode", () => {
 		const fallbackResult = await streamOpenAIResponses(
 			model,
 			normalizeContext({ messages: [{ role: "user", content: "fallback", timestamp: 2 }] }),
-			{ apiKey: "sk-test-key", sessionId: "ws-tagged-fallback", transport: "auto", fetch: taggedFetch },
+			{
+				apiKey: "sk-test-key",
+				sessionId: "ws-tagged-fallback",
+				transport: "auto",
+				fetch: taggedFetch,
+				maxRetries: 0,
+			},
 		).result();
 		expect(fallbackResult.stopReason).toBe("stop");
 		expect(fallbackResult.responseId).toBe("resp_sse_tagged");

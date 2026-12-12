@@ -42,11 +42,10 @@ import {
 	resolveOpenAIResponsesContext,
 } from "./openai-responses-shared.ts";
 import {
-	isOpenAIResponsesWebSocketSseFallbackActive,
 	OpenAIResponsesWebSocketServerError,
-	recordOpenAIResponsesWebSocketSseFallback,
 	streamOpenAIResponsesWebSocket,
 	toOpenAIResponsesApiError,
+	WebSocketOpenDeferred,
 } from "./openai-responses-websocket.ts";
 import { sendsTemperature } from "./openai-temperature.ts";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
@@ -205,8 +204,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				transport !== "sse" &&
 				!isCallerCustomFetch(options?.fetch) &&
 				paramsRecord.background !== true &&
-				options?.providerSummary === undefined &&
-				!isOpenAIResponsesWebSocketSseFallbackActive(cacheSessionId);
+				options?.providerSummary === undefined;
 
 			let websocketCompleted = false;
 			let started = false;
@@ -238,6 +236,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 									return true;
 								} catch (error) {
 									if (started || options?.signal?.aborted) throw error;
+									if (error instanceof WebSocketOpenDeferred) return false;
 									if (error instanceof OpenAIResponsesWebSocketServerError) {
 										if (
 											!recovered &&
@@ -272,7 +271,6 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 							eventsEmitted: false,
 						}),
 					);
-					recordOpenAIResponsesWebSocketSseFallback(cacheSessionId);
 				}
 			}
 

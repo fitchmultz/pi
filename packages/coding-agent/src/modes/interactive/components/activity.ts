@@ -4,6 +4,7 @@ import {
 	type ChildLayoutNode,
 	type Component,
 	Container,
+	isDeferredScrollLayout,
 	isImageLine,
 	MouseRegion,
 	Spacer,
@@ -70,14 +71,34 @@ class Activity extends Container {
 	}
 }
 
+/** Keep terminal protocol handling inside Box's row cache, including while the last row streams. */
+class ChatPresentation extends Box {
+	static padding(width: number): number {
+		return width > 4 ? 1 : 0;
+	}
+
+	protected override renderPaddedLine(line: string, width: number): string {
+		// Image continuation rows must stay empty for offscreen anchor recovery.
+		if (/^ *$/.test(line)) return "";
+		// Prompt navigation and fullscreen filtering require semantic markers at byte zero.
+		const padded = ChatPresentation.padding(width)
+			? line.replace(/^ ((?:\x1b\]133;[ABC](?:\x07|\x1b\\))+)/, "$1 ")
+			: line;
+		// Printing padding after image placement can wrap or overwrite the image's cells.
+		return isImageLine(padded) ? padded.replace(/ +$/, "") : super.renderPaddedLine(padded, width);
+	}
+}
+
 /** Group presentation only: transcript children stay available for insertion and live updates. */
 export class ChatContainer extends Container {
+	/** Backfill sparse history during its first fullscreen layout, before the viewport is painted. */
+	fillFirstPage?: (rows: number) => boolean;
 	private compactView: CompactView = false;
 	private expanded = false;
 	private readonly activity = new WeakSet<Component>();
 	private groups = new Map<Component, Activity>();
 	// iTerm extends colored edge cells into terminal margins and window chrome.
-	private readonly presentation = new Box(1, 0);
+	private readonly presentation = new ChatPresentation(1, 0);
 	private presentationPadding = 1;
 
 	addActivity(component: Component): void {
@@ -97,20 +118,54 @@ export class ChatContainer extends Container {
 
 	override clear(): void {
 		super.clear();
+		this.fillFirstPage = undefined;
 		this.groups.clear();
 		this.presentation.clear();
 	}
 
-	override render(width: number): string[] {
+	/** Keep retained groups' expansion state. Inactive groups won't be rebuilt on the next render. */
+	removeTranscriptRange(start: number, count: number): void {
+		const removed = this.children.splice(start, count);
+		if (this.compactView) {
+			const discarded = new Set(removed);
+			for (const child of removed) {
+				const group = this.groups.get(child);
+				if (!group) continue;
+				this.groups.delete(child);
+				// A summary can share the last group with a tool or update before the cutoff.
+				const next = group.content.children.find((row) => !(row instanceof Spacer) && !discarded.has(row));
+				if (next) {
+					group.content.clear();
+					this.groups.set(next, group);
+				}
+			}
+		} else {
+			this.groups.clear();
+		}
+		this.presentation.clear();
+	}
+
+	override render(width: number): readonly string[] {
+		let lines = this.renderChat(width);
+		if (this.fillFirstPage && isDeferredScrollLayout()) {
+			const fill = this.fillFirstPage;
+			this.fillFirstPage = undefined;
+			// Collapsed activity can stay one row however many older pages we mount.
+			if (fill(lines.length)) lines = this.renderChat(width);
+		}
+		return lines;
+	}
+
+	private renderChat(width: number): readonly string[] {
 		// Leave Markdown its minimum usable width instead of adding over-wide gutters.
-		const padding = width > 4 ? 1 : 0;
+		const padding = ChatPresentation.padding(width);
 		if (padding !== this.presentationPadding) {
 			this.presentation.setPaddingX(padding);
 			this.presentationPadding = padding;
 		}
 		if (!this.compactView) {
 			this.presentation.children = this.children;
-			return this.renderPresentation(width);
+			return this.presentation.render(width);
 		}
 		const children: Component[] = [];
 		const groups = new Map<Component, Activity>();
@@ -148,20 +203,7 @@ export class ChatContainer extends Container {
 		// Box checks rendered child lines itself; clear/addChild would defeat its cache.
 		this.presentation.children = children;
 		this.groups = groups;
-		return this.renderPresentation(width);
-	}
-
-	private renderPresentation(width: number): string[] {
-		return this.presentation.render(width).map((line) => {
-			// Image continuation rows must stay empty for offscreen anchor recovery.
-			if (/^ *$/.test(line)) return "";
-			// Prompt navigation and fullscreen filtering require semantic markers at byte zero.
-			const padded = this.presentationPadding
-				? line.replace(/^ ((?:\x1b\]133;[ABC](?:\x07|\x1b\\))+)/, "$1 ")
-				: line;
-			// Printing padding after image placement can wrap or overwrite the image's cells.
-			return isImageLine(padded) ? padded.replace(/ +$/, "") : padded;
-		});
+		return this.presentation.render(width);
 	}
 
 	override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {

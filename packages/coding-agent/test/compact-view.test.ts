@@ -519,6 +519,26 @@ describe("compact Activity and messages", () => {
 		expect(stripAnsi(chat.render(80).join("\n"))).toContain("visible reasoning");
 	});
 
+	test.each([true, "hybrid"] as const)("keeps a split group's manual expansion in %s mode", (mode) => {
+		const chat = new ChatContainer();
+		chat.setCompactView(mode);
+		chat.addActivity(new Text("old update", 0, 0));
+		chat.addChild(new Spacer(1));
+		chat.addChild(
+			new CompactionSummaryMessageComponent({
+				role: "compactionSummary",
+				summary: "handoff",
+				tokensBefore: 100,
+				timestamp: 1,
+			}),
+		);
+		click(chat, 0, 80);
+		const heading = mode === true ? "▾ Activity" : "▸ Activity";
+		expect(stripAnsi(chat.render(80)[0])).toContain(heading);
+		chat.removeTranscriptRange(0, 1);
+		expect(stripAnsi(chat.render(80)[0])).toContain(`${heading} · 1 update`);
+	});
+
 	test("hybrid opens groups with compact cards; heading clicks and global collapse retain mode defaults", () => {
 		const chat = new ChatContainer();
 		chat.setCompactView("hybrid");

@@ -119,7 +119,7 @@ export class Box implements Component {
 
 		// Top padding
 		for (let i = 0; i < this.paddingY; i++) {
-			result.push(this.applyBg("", width));
+			result.push(this.renderPaddedLine("", width));
 		}
 
 		// A styled callback can change content despite an unchanged sample. Keep its full-frame behavior.
@@ -131,13 +131,13 @@ export class Box implements Component {
 			result.push(
 				rowCache && rowCache.childLines[i] === line
 					? rowCache.lines[result.length]!
-					: this.applyBg(leftPad + line, width),
+					: this.renderPaddedLine(leftPad + line, width),
 			);
 		}
 
 		// Bottom padding
 		for (let i = 0; i < this.paddingY; i++) {
-			result.push(this.applyBg("", width));
+			result.push(this.renderPaddedLine("", width));
 		}
 
 		// Update cache
@@ -156,7 +156,8 @@ export class Box implements Component {
 		};
 	}
 
-	private applyBg(line: string, width: number): string {
+	/** Format one cache miss. Overrides must depend only on the line, width and box styling. */
+	protected renderPaddedLine(line: string, width: number): string {
 		const visLen = visibleWidth(line);
 		const padNeeded = Math.max(0, width - visLen);
 		const padded = line + " ".repeat(padNeeded);

@@ -15,6 +15,7 @@ import {
 	createAgentSessionFromServices,
 	createAgentSessionRuntime,
 	createAgentSessionServices,
+	InvalidResumeBranchError,
 } from "../../src/core/agent-session-runtime.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
 import { resolveProjectTrusted } from "../../src/core/project-trust.ts";
@@ -1911,6 +1912,29 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(realpathSync(runtime.session.sessionManager.getHeader()!.cwd)).toBe(realpathSync(cwd));
 		const forkBash = await runtime.session.executeBash("pwd");
 		expect(realpathSync(forkBash.output.trim())).toBe(realpathSync(cwd));
+	});
+
+	it.each(["resume", "import"] as const)("PEA-249 keeps the current session on a cyclic %s target", async (action) => {
+		const shutdown = vi.fn();
+		const { runtime, tempDir } = await createRuntimeForTest((pi) => {
+			pi.on("session_shutdown", shutdown);
+		});
+		const original = runtime.session;
+		const target = join(tempDir, "cycle.jsonl");
+		const timestamp = new Date().toISOString();
+		const journal = [
+			{ type: "session", version: 3, id: "cycle", timestamp, cwd: tempDir },
+			{ type: "custom", id: "loop", parentId: "loop", timestamp, customType: "cycle" },
+		]
+			.map((entry) => JSON.stringify(entry))
+			.join("\n");
+		writeFileSync(target, journal);
+		const change = action === "resume" ? runtime.switchSession(target) : runtime.importFromJsonl(target);
+		await expect(change).rejects.toThrow(InvalidResumeBranchError);
+		expect(shutdown).not.toHaveBeenCalled();
+		expect(runtime.session).toBe(original);
+		await original.prompt("still here");
+		expect(readFileSync(target, "utf8")).toBe(journal);
 	});
 
 	// #11060

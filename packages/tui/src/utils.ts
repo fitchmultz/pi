@@ -1040,17 +1040,6 @@ function splitIntoTokensWithAnsi(text: string): string[] {
 }
 
 /**
- * Wrap text with ANSI codes preserved.
- *
- * ONLY does word wrapping - NO padding, NO background colors.
- * Returns lines where each line is <= width visible chars.
- * Active ANSI codes are preserved across line breaks.
- *
- * @param text - Text to wrap (may contain ANSI codes and newlines)
- * @param width - Maximum visible width per line
- * @returns Array of wrapped lines (NOT padded to width)
- */
-/**
  * Flatten cached lines. V8 keeps a string built by concatenation as a tree of its parts until something reads it
  * whole, and a cached line kept as such a tree retains several times its own size. Converting a string to a number
  * reads it whole, so V8 flattens it in place; the strings' values do not change.
@@ -1059,39 +1048,53 @@ export function flattenLines(lines: readonly string[]): void {
 	for (const line of lines) Number(line);
 }
 
-export function wrapTextWithAnsi(text: string, width: number): string[] {
-	if (!text) {
-		return [""];
-	}
-
-	// Handle newlines by processing each line separately
-	// Track ANSI state across lines so styles carry over after literal newlines
-	const inputLines = text.split(/\r\n|\r|\n/);
-	const result: string[] = [];
+/** Carry styles, hyperlinks and selection offsets across hard breaks before wrapping at any width. */
+function visitLogicalLines(text: string, visit: (line: string) => void): void {
 	const tracker = new AnsiCodeTracker();
-	const selectionEnd = text.includes("\x1b]pi:") ? SELECTION_SOURCE_END : "";
-
-	for (const inputLine of inputLines) {
-		// Prepend active ANSI codes from previous lines (except for first line)
-		const prefix = result.length > 0 ? tracker.getActiveCodes() : "";
-		const wrappedLines = wrapSingleLine(prefix + inputLine, width);
-		for (const wrappedLine of wrappedLines) {
-			result.push(wrappedLine + selectionEnd);
-		}
-		// Update tracker with codes from this line for next iteration
+	const inputLines = text.split(/\r\n|\r|\n/);
+	for (let index = 0; index < inputLines.length; index++) {
+		const inputLine = inputLines[index]!;
+		visit(index === 0 ? inputLine : tracker.getActiveCodes() + inputLine);
+		if (index === inputLines.length - 1) break;
 		updateTrackerFromText(inputLine, tracker);
 		tracker.source.advance(1);
 	}
-
-	return result.length > 0 ? result : [""];
 }
 
-function wrapSingleLine(line: string, width: number): string[] {
-	if (!line) {
-		return [""];
-	}
+/** Wrap text with ANSI codes preserved, without padding or background colors. */
+export function wrapTextWithAnsi(text: string, width: number): string[] {
+	const result: string[] = [];
+	const selectionEnd = text.includes("\x1b]pi:") ? SELECTION_SOURCE_END : "";
+	visitLogicalLines(text, (line) => {
+		for (const row of wrapSingleLine(line, width)) result.push(row + selectionEnd);
+	});
+	return result;
+}
 
-	const visibleLength = visibleWidth(line);
+/** Measure a collapsed preview once. On resize, hidden lines that fit need only a count. */
+export function prepareTextPrefix(text: string) {
+	const logical: { line: string; cells: number }[] = [];
+	const selectionEnd = text.includes("\x1b]pi:") ? SELECTION_SOURCE_END : "";
+	visitLogicalLines(text, (line) => logical.push({ line, cells: visibleWidth(line) }));
+	return (width: number, limit: number) => {
+		const lines: string[] = [];
+		let total = 0;
+		for (const { line, cells } of logical) {
+			if (cells <= width) {
+				if (total < limit) lines.push(line + selectionEnd);
+				total++;
+				continue;
+			}
+			// A hidden long line needs the same word and grapheme breaks as a displayed one.
+			const rows = wrapSingleLine(line, width, cells);
+			for (let i = 0; i < rows.length && total + i < limit; i++) lines.push(rows[i]! + selectionEnd);
+			total += rows.length;
+		}
+		return { lines, total };
+	};
+}
+
+function wrapSingleLine(line: string, width: number, visibleLength = visibleWidth(line)): string[] {
 	if (visibleLength <= width) {
 		return [line];
 	}
