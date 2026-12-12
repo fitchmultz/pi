@@ -371,7 +371,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						websocketUrl ??= resolveCodexWebSocketUrl(model.baseUrl);
 						await processWebSocketStream(
 							websocketUrl,
-							body,
+							bodyJson,
 							websocketHeaders,
 							output,
 							stream,
@@ -1037,7 +1037,7 @@ async function* startWebSocketOutputOnFirstEvent(
 
 async function processWebSocketStream(
 	url: string,
-	body: RequestBody,
+	bodyJson: string,
 	headers: Headers,
 	output: AssistantMessage,
 	stream: AssistantMessageEventStream,
@@ -1050,7 +1050,6 @@ async function processWebSocketStream(
 	grammarToolInputProperties: ReadonlyMap<string, string>,
 	options?: OpenAICodexResponsesOptions,
 ): Promise<void> {
-	const fullBody = structuredClone(body);
 	const wsHeaders = headersToRecord(headers);
 	const { ws, entry, reused, release } = await codexWebSocketPool.acquire({
 		url,
@@ -1063,35 +1062,36 @@ async function processWebSocketStream(
 		env: options?.env,
 	});
 	let keepConnection = true;
-	const useCachedContext =
-		options?.disableContinuation !== true &&
-		options?.providerSummary === undefined &&
-		(options?.transport === "websocket-cached" || options?.transport === "auto");
-	// ChatGPT Codex Responses rejects `store: true` ("Store must be set to false").
-	// WebSocket continuation still works via connection-scoped previous_response_id state.
-	const { body: requestBody } = buildWebSocketContinuationBody(entry, fullBody, useCachedContext);
-	const stats = cacheSessionId ? getOrCreateWebSocketDebugStats(cacheSessionId) : undefined;
-	if (stats) {
-		stats.websocketFallbackActive = false;
-		stats.requests++;
-		if (reused) stats.connectionsReused++;
-		else stats.connectionsCreated++;
-		if (useCachedContext) stats.cachedContextRequests++;
-		if (requestBody.store === true) stats.storeTrueRequests++;
-		stats.lastInputItems = requestBody.input?.length ?? 0;
-		if (requestBody.previous_response_id) {
-			stats.deltaRequests++;
-			stats.lastDeltaInputItems = requestBody.input?.length ?? 0;
-			stats.lastPreviousResponseId = requestBody.previous_response_id;
-		} else {
-			stats.fullContextRequests++;
-			stats.lastDeltaInputItems = undefined;
-			stats.lastPreviousResponseId = undefined;
-		}
-	}
 	try {
-		if (options?.signal?.aborted) {
-			throw new Error("Request was aborted");
+		if (options?.signal?.aborted) throw new Error("Request was aborted");
+		// Use the same immutable wire snapshot as SSE. Only materialize it for an open socket;
+		// a payload hook may have retained and changed its object while the handshake was pending.
+		const fullBody = JSON.parse(bodyJson) as RequestBody;
+		const useCachedContext =
+			options?.disableContinuation !== true &&
+			options?.providerSummary === undefined &&
+			(options?.transport === "websocket-cached" || options?.transport === "auto");
+		// ChatGPT Codex Responses rejects `store: true` ("Store must be set to false").
+		// WebSocket continuation still works via connection-scoped previous_response_id state.
+		const { body: requestBody } = buildWebSocketContinuationBody(entry, fullBody, useCachedContext);
+		const stats = cacheSessionId ? getOrCreateWebSocketDebugStats(cacheSessionId) : undefined;
+		if (stats) {
+			stats.websocketFallbackActive = false;
+			stats.requests++;
+			if (reused) stats.connectionsReused++;
+			else stats.connectionsCreated++;
+			if (useCachedContext) stats.cachedContextRequests++;
+			if (requestBody.store === true) stats.storeTrueRequests++;
+			stats.lastInputItems = requestBody.input?.length ?? 0;
+			if (requestBody.previous_response_id) {
+				stats.deltaRequests++;
+				stats.lastDeltaInputItems = requestBody.input?.length ?? 0;
+				stats.lastPreviousResponseId = requestBody.previous_response_id;
+			} else {
+				stats.fullContextRequests++;
+				stats.lastDeltaInputItems = undefined;
+				stats.lastPreviousResponseId = undefined;
+			}
 		}
 		const codexTurnEvents = async function* (): AsyncGenerator<Record<string, unknown>> {
 			try {
