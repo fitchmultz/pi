@@ -1476,10 +1476,13 @@ describe("AgentSession compaction characterization", () => {
 
 		await harness.session.prompt("message 3a");
 		await harness.session.prompt("message 3b");
-		await vi.waitFor(() => expect(harness.eventsOfType("compaction_end")).toHaveLength(3));
+		expect(harness.eventsOfType("compaction_end")).toHaveLength(3);
+
+		// PEA-248: the next responses can share the compaction's millisecond.
+		vi.setSystemTime(new Date(harness.sessionManager.getLeafEntry()!.timestamp));
 		await harness.session.prompt("message 4a");
 		await harness.session.prompt("message 4b");
-		await vi.waitFor(() => expect(harness.eventsOfType("compaction_end")).toHaveLength(4));
+		expect(harness.eventsOfType("compaction_end")).toHaveLength(4);
 
 		const compactionEntries = harness.sessionManager
 			.getEntries()
