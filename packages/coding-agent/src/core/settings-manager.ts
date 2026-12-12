@@ -655,7 +655,40 @@ export class SettingsManager {
 	private async _reload(): Promise<void> {
 		this.beforeMutation?.();
 		await this.writeQueue;
-		const globalLoad = SettingsManager.tryLoadFromStorage(this.storage, "global");
+		this.applyReload(
+			SettingsManager.tryLoadFromStorage(this.storage, "global"),
+			SettingsManager.tryLoadFromStorage(this.storage, "project", this.projectTrusted),
+		);
+	}
+
+	/** Give resource reload an isolated settings manager backed by the same storage. */
+	async stageReload() {
+		this.beforeMutation?.();
+		await this.writeQueue;
+		const settings = new SettingsManager(
+			this.storage,
+			this.globalSettings,
+			this.projectSettings,
+			this.globalSettingsLoadError,
+			this.projectSettingsLoadError,
+			[],
+			this.projectTrusted,
+			this.settingsPaths,
+		);
+		return {
+			settings,
+			commit: () =>
+				this.applyReload(
+					{ settings: settings.globalSettings, error: settings.globalSettingsLoadError },
+					{ settings: settings.projectSettings, error: settings.projectSettingsLoadError },
+				),
+		};
+	}
+
+	private applyReload(
+		globalLoad: ReturnType<typeof SettingsManager.tryLoadFromStorage>,
+		projectLoad: ReturnType<typeof SettingsManager.tryLoadFromStorage>,
+	): void {
 		if (!globalLoad.error) {
 			this.globalSettings = globalLoad.settings;
 			this.globalSettingsLoadError = null;
@@ -671,7 +704,6 @@ export class SettingsManager {
 		this.modifiedProjectNestedFields.clear();
 		this.overrides = {};
 
-		const projectLoad = SettingsManager.tryLoadFromStorage(this.storage, "project", this.projectTrusted);
 		if (!projectLoad.error) {
 			this.projectSettings = projectLoad.settings;
 			this.projectSettingsLoadError = null;

@@ -11,7 +11,7 @@ export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
 import { isChangeWorkingDirFactory } from "../extensions/change-working-dir/index.ts";
 import { canonicalizePath, isLocalPath, isPathWithin, pathsEqual, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
-import { createEventBus, type EventBus } from "./event-bus.ts";
+import { createEventBus, type EventBus, stageEventBus } from "./event-bus.ts";
 import {
 	clearExtensionCache,
 	createExtensionRuntime,
@@ -400,6 +400,8 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private settingsManager: SettingsManager;
 	private eventBus: EventBus;
 	private packageManager: DefaultPackageManager;
+	private readonly options: DefaultResourceLoaderOptions;
+	private staged?: DefaultResourceLoader;
 	private additionalExtensionPaths: string[];
 	private additionalSkillPaths: string[];
 	private additionalPromptTemplatePaths: string[];
@@ -455,6 +457,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private loaded: boolean;
 
 	constructor(options: DefaultResourceLoaderOptions) {
+		this.options = options;
 		this.cwd = resolvePath(options.cwd);
 		this.agentDir = resolvePath(options.agentDir);
 		this.settingsManager = options.settingsManager ?? SettingsManager.create(this.cwd, this.agentDir);
@@ -625,7 +628,67 @@ export class DefaultResourceLoader implements ResourceLoader {
 		return this.loadCurrentExtensionSet({ includeInlineFactories: true });
 	}
 
+	/** Load against unpublished settings and return the resources to install after retirement. */
+	static async prepareReload(loader: ResourceLoader, settingsManager: SettingsManager) {
+		const session = await settingsManager.stageReload();
+		if (!(loader instanceof DefaultResourceLoader) || loader.settingsManager !== settingsManager) {
+			await session.settings.reload();
+		}
+		const current = loader.getExtensions().runtime;
+		let draft: DefaultResourceLoader | undefined;
+		let publish = session.commit;
+		if (loader instanceof DefaultResourceLoader) {
+			const settings =
+				loader.settingsManager === settingsManager ? session : await loader.settingsManager.stageReload();
+			const events = stageEventBus(loader.eventBus);
+			const next = new DefaultResourceLoader({
+				...loader.options,
+				...loader.getWorkingSessionResources(),
+				additionalExtensionPaths: loader.additionalExtensionPaths,
+				additionalSkillPaths: loader.additionalSkillPaths,
+				additionalPromptTemplatePaths: loader.additionalPromptTemplatePaths,
+				additionalThemePaths: loader.additionalThemePaths,
+				settingsManager: settings.settings,
+				eventBus: events.bus,
+			});
+			draft = next;
+			loader.staged = next;
+			publish = () => {
+				session.commit();
+				// A host override may own its resources entirely and never call super.reload().
+				if (!next.loaded) return;
+				if (settings !== session) settings.commit();
+				Object.assign(loader, next, {
+					options: loader.options,
+					settingsManager: loader.settingsManager,
+					packageManager: loader.packageManager,
+					eventBus: loader.eventBus,
+				});
+				events.commit();
+			};
+		}
+		const discard = () => {
+			const runtime = (draft ?? loader).getExtensions().runtime;
+			if (runtime !== current) runtime.invalidate();
+		};
+		try {
+			// Keep the SDK receiver intact, including native private fields and bound overrides.
+			await loader.reload();
+			if (draft && !draft.loaded) await session.settings.reload();
+			return { publish, discard };
+		} catch (error) {
+			discard();
+			throw error;
+		} finally {
+			if (loader instanceof DefaultResourceLoader) loader.staged = undefined;
+		}
+	}
+
 	async reload(options?: ResourceLoaderReloadOptions): Promise<void> {
+		if (this.staged) {
+			this.staged.loaded = this.loaded;
+			return this.staged.reload(options);
+		}
 		resetTimings("extensions");
 
 		const saved = options?.workingSession ?? options?.workingSessionPolicy;
@@ -753,7 +816,8 @@ export class DefaultResourceLoader implements ResourceLoader {
 				}
 			}
 		}
-		this.extensionsResult = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
+		this.extensionsResult = extensionsResult;
+		if (this.extensionsOverride) this.extensionsResult = this.extensionsOverride(extensionsResult);
 		this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
 
 		const skillPaths = this.noSkills

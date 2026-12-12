@@ -65,7 +65,6 @@ import {
 	isRetryableAssistantError,
 	modelsAreEqual,
 	type RetryCallbacks,
-	resetApiProviders,
 	streamSimple,
 } from "@earendil-works/pi-ai/compat";
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
@@ -144,7 +143,7 @@ import { type NestedCallSummary, NestedToolCallRunner } from "./nested-tool-call
 import type { PromptProgress } from "./prompt-progress.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
 import { clearConfigValueCache } from "./resolve-config-value.ts";
-import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
+import { DefaultResourceLoader, type ResourceExtensionPaths, type ResourceLoader } from "./resource-loader.ts";
 import { describeRuntime, RUNTIME_RECORD_ENTRY, type RuntimeRecordData } from "./runtime-record.ts";
 import { resolveActiveSessionCwd, resolveSessionExecutionCwd } from "./session-cwd.ts";
 import { exportSessionToDataFile, exportSessionToJsonl, parseExportTarget } from "./session-export.ts";
@@ -302,6 +301,11 @@ function withoutDeletedHeaders(headers: ProviderHeaders | undefined): Record<str
 	return headers
 		? Object.fromEntries(Object.entries(headers).filter((entry): entry is [string, string] => entry[1] !== null))
 		: undefined;
+}
+
+interface ReloadOptions {
+	beforeRetire?: () => void;
+	beforeSessionStart?: () => void | Promise<void>;
 }
 
 export interface AgentSessionConfig {
@@ -5614,11 +5618,11 @@ export class AgentSession {
 		});
 	}
 
-	async reload(options?: { beforeSessionStart?: () => void | Promise<void> }, owner?: symbol): Promise<void> {
+	async reload(options?: ReloadOptions, owner?: symbol): Promise<void> {
 		const gate = this.workingSessionGate;
 		if (this._disposed) throw new Error("Cannot reload a disposed session");
 		return gate.runTransition(
-			() => this._reload(options),
+			() => this._extensionRunner.beginUIReload(() => this._reload(options)),
 			() => {
 				if (gate.lifecycle.exiting) throw new Error("Native runtime is exiting; cannot reload extensions");
 				throw new Error("Another session transition is in progress; cannot reload extensions");
@@ -5627,20 +5631,32 @@ export class AgentSession {
 		);
 	}
 
-	private async _reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {
+	private _checkReloadAdmission(): void {
+		this.workingSessionGate.lifecycle.exitSignal.throwIfAborted();
 		if (this.isStreaming) {
 			throw new Error("Wait for the current response to finish before reloading.");
 		}
 		if (this.isCompacting) {
 			throw new Error("Wait for compaction to finish before reloading.");
 		}
+	}
 
+	private async _reload(options?: ReloadOptions): Promise<void> {
+		this._checkReloadAdmission();
 		const oldRunner = this._extensionRunner;
-		await this.workingSessionGate.lifecycle.beginChange(oldRunner, async () => {
-			// Let cancelled dialogs unwind and paint the reload blocker before invalidating the runner.
-			if (this._extensionMode === "tui") await setImmediate();
-			await this._cancelBackgroundRuns("Extensions reloaded");
-		});
+		const prepared = await DefaultResourceLoader.prepareReload(this._resourceLoader, this.settingsManager);
+		try {
+			this._checkReloadAdmission();
+			options?.beforeRetire?.();
+			await this.workingSessionGate.lifecycle.beginChange(oldRunner, async () => {
+				// Let cancelled dialogs unwind and paint the reload blocker before invalidating the runner.
+				if (this._extensionMode === "tui") await setImmediate();
+				await this._cancelBackgroundRuns("Extensions reloaded");
+			});
+		} catch (error) {
+			prepared.discard();
+			throw error;
+		}
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		oldRunner.invalidate();
@@ -5653,11 +5669,9 @@ export class AgentSession {
 					this._getToolExposure(name) !== "hidden"
 				: this._isActivatedOnRegistration(name);
 		const previouslyUndeclared = [...this._toolRegistry.keys()].filter((name) => !isDeclaredByDefault(name));
-		await this.settingsManager.reload();
+		prepared.publish();
 		this.syncQueueModesFromSettings();
 		clearConfigValueCache();
-		resetApiProviders();
-		await this._resourceLoader.reload();
 		// Activate tools newly added to defaultTools. Removed ones stay active, and tools disabled
 		// during the session stay disabled unless the setting newly adds them.
 		const addedDefaultTools = this._getDefaultToolNames().filter((name) => !previousDefaultTools.has(name));

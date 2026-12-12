@@ -18,6 +18,7 @@ import {
 } from "../../src/core/agent-session-runtime.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
 import { resolveProjectTrusted } from "../../src/core/project-trust.ts";
+import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { MissingSessionCwdError } from "../../src/core/session-cwd.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { ProjectTrustStore } from "../../src/core/trust-manager.ts";
@@ -36,6 +37,7 @@ import { CustomEditor } from "../../src/modes/interactive/components/custom-edit
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { runPrintMode } from "../../src/modes/print-mode.ts";
+import { createHarness } from "./harness.ts";
 import type { TestInteractiveViewState } from "./ui-harness.ts";
 
 type RecordedSessionEvent =
@@ -1385,6 +1387,103 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(view.editorContainer.children[0]).toBe(view.defaultEditor);
 		expect(view.defaultEditor.getText()).toBe("fresh draft");
 		expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
+	});
+
+	it("PEA-248 keeps prompts, settings and extensions live after a failed /reload and commits a repaired retry", async () => {
+		const events: string[] = [];
+		let instances = 0;
+		const { runtime, ctx, view } = await createInteractiveRuntime((pi) => {
+			const instance = ++instances;
+			pi.events.on("probe", () => events.push(`listener:${instance}`));
+			pi.on("session_shutdown", (event) => {
+				events.push(`stop:${instance}:${event.reason}`);
+				pi.events.emit("probe", undefined);
+			});
+			pi.on("session_start", (event) => {
+				if (event.reason === "reload") events.push(`start:${instance}`);
+			});
+		});
+		const session = runtime.session;
+		const runner = session.extensionRunner;
+		const resources = session.resourceLoader.getExtensions();
+		const settings = join(runtime.services.agentDir, "settings.json");
+		const dispose = vi.fn();
+		ctx.ui.setFooter(() => ({ render: () => [], invalidate() {}, dispose }));
+		const prompt = ctx.ui.confirm("Keep this open?", "?");
+		writeFileSync(settings, JSON.stringify({ packages: {}, steeringMode: "all" }));
+		await view.defaultEditor.onSubmit?.("/reload");
+		expect(view.chatContainer.render(100).join("")).toContain("Reload failed");
+		expect(view.editorContainer.render(80).join("")).toContain("Keep this open?");
+		expect(dispose).not.toHaveBeenCalled();
+		expect(session.extensionRunner).toBe(runner);
+		expect(runner.uiSignal.aborted).toBe(false);
+		expect(session.resourceLoader.getExtensions()).toBe(resources);
+		expect(session.settingsManager.getSteeringMode()).toBe("one-at-a-time");
+		expect(events).toEqual([]);
+		view.editorContainer.children[0]!.handleInput?.("\r");
+		expect(await prompt).toBe(true);
+		await session.prompt("after failed reload");
+		expect(session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+
+		writeFileSync(settings, JSON.stringify({ steeringMode: "all" }));
+		await ctx.reload();
+		expect(dispose).toHaveBeenCalledOnce();
+		expect(runner.uiSignal.aborted).toBe(true);
+		expect(session.settingsManager.getSteeringMode()).toBe("all");
+		session.resourceLoader.getEventBus!().emit("probe", undefined);
+		expect(events).toEqual(["stop:1:reload", "listener:1", "start:2", "listener:2"]);
+		await session.prompt("after retry");
+		expect(session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+	});
+
+	it.each(["method", "arrow"])("PEA-248 keeps the SDK receiver for a %s reload override", async (kind) => {
+		class HostLoader extends DefaultResourceLoader {
+			#count = 0;
+			override async reload() {
+				await super.reload();
+				if (++this.#count === 2) throw new Error("host rejected resources");
+			}
+		}
+		const cwd = mkdtempSync(join(tmpdir(), "pi-reload-"));
+		cleanups.push(() => rmSync(cwd, { recursive: true, force: true }));
+		const loader = new HostLoader({ cwd, agentDir: cwd, noExtensions: true });
+		if (kind === "arrow") loader.reload = () => HostLoader.prototype.reload.call(loader);
+		await loader.reload();
+		const h = await createHarness({ resourceLoader: loader });
+		cleanups.push(() => h.cleanup());
+		const previous = loader.getExtensions();
+		await expect(h.session.reload()).rejects.toThrow("host rejected resources");
+		expect(loader.getExtensions()).toBe(previous);
+		await h.session.reload();
+		expect(loader.getExtensions()).not.toBe(previous);
+	});
+
+	it("PEA-248 discards staged extensions if quit overtakes an asynchronous reload", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const events: string[] = [];
+		let instances = 0;
+		const { runtime } = await createRuntimeForTest(async (pi) => {
+			const instance = ++instances;
+			pi.events.on("probe", () => events.push(`listener:${instance}`));
+			pi.on("session_shutdown", (event) => {
+				events.push(`stop:${instance}:${event.reason}`);
+			});
+			if (instance === 2) {
+				entered.resolve();
+				await release.promise;
+			}
+		});
+		const session = runtime.session;
+		const original = session.resourceLoader.getExtensions();
+		const reload = session.reload();
+		await entered.promise;
+		session.resourceLoader.getEventBus!().emit("probe", undefined);
+		await runtime.dispose();
+		release.resolve();
+		await expect(reload).rejects.toThrow(/exiting/);
+		expect(session.resourceLoader.getExtensions()).toBe(original);
+		expect(events).toEqual(["listener:1", "stop:1:quit"]);
 	});
 
 	it("PEA-248 keeps live prompts usable when footer disposal fails and retires them only on retry", async () => {

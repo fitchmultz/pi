@@ -506,6 +506,7 @@ export class ExtensionRunner {
 	private uiPromptDepth = 0;
 	private readonly uiLifetime = new AbortController();
 	private uiReloadReason?: DOMException;
+	private pendingReload?: Promise<void>;
 	private dispatchedUIPrompt: { kind: UIPromptKind; title?: string } | undefined;
 
 	constructor(
@@ -757,7 +758,13 @@ export class ExtensionRunner {
 	private withUIPrompt<T>(kind: UIPromptKind, title: string | undefined, run: () => Promise<T>): Promise<T> {
 		this.runtime.beforeMutation?.();
 		if (this.uiPromptDepth++ === 0) {
-			queueMicrotask(() => {
+			queueMicrotask(async () => {
+				const reload = this.pendingUIReload;
+				if (reload) {
+					// A prompt opened in the same tick is only visible to observers if reload fails.
+					await reload;
+					if (this.uiPromptDepth === 0) return;
+				}
 				if (this.uiSignal.aborted) return;
 				const prompt = { kind, ...(title ? { title } : {}) };
 				void this.emit({ type: "ui_prompt_start", reason: "ui_prompt", ...prompt });
@@ -1186,17 +1193,24 @@ export class ExtensionRunner {
 		return this.uiLifetime.signal;
 	}
 
-	/** A failed synchronous UI reset reopens admission. Once cancellation starts this runner never reopens. */
+	/** A failed reload reopens admission. Once cancellation starts this runner never reopens. */
 	get isRetiring(): boolean {
 		return this.uiReloadReason !== undefined || this.uiSignal.aborted;
 	}
 
-	/** Guard synchronous disposal through core admission. A failed reset leaves the UI signal live. */
-	beginUIReload(start: () => Promise<void>): Promise<void> {
+	/** Pending UI can resume on load failure; the reload caller reports the error. */
+	get pendingUIReload(): Promise<void> | undefined {
+		return this.pendingReload?.catch(() => {});
+	}
+
+	/** Guard UI preparation without cancelling live dialogs until the replacement is ready. */
+	async beginUIReload(start: () => Promise<void>): Promise<void> {
 		this.uiReloadReason = new DOMException("UI is reloading", "AbortError");
 		try {
-			return start();
+			this.pendingReload = start();
+			await this.pendingReload;
 		} finally {
+			this.pendingReload = undefined;
 			this.uiReloadReason = undefined;
 		}
 	}

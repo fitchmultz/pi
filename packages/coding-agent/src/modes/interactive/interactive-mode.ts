@@ -3517,7 +3517,8 @@ export class InteractiveMode {
 		},
 	): Promise<T> {
 		let savedText: string | undefined;
-		const signal = this.session.extensionRunner.uiSignal;
+		const runner = this.session.extensionRunner;
+		const signal = runner.uiSignal;
 		const { overlay: isOverlay, blocked } = options ?? {};
 		signal.throwIfAborted();
 
@@ -3569,7 +3570,7 @@ export class InteractiveMode {
 					if (closed) disposeComponent();
 					return component;
 				}, signal)
-				.then((c) => {
+				.then(async (c) => {
 					if (closed) return;
 					if (isOverlay) {
 						// Resolve overlay options - can be static or dynamic function
@@ -3587,6 +3588,8 @@ export class InteractiveMode {
 						};
 						// Extension options and focus callbacks can synchronously close the dialog.
 						const overlayOptions = resolveOptions();
+						const reload = runner.pendingUIReload;
+						if (reload) await reload;
 						if (closed) return;
 						overlayHandle = this.ui.showOverlay(c, overlayOptions);
 						if (closed) return overlayHandle.hide();
@@ -7705,7 +7708,14 @@ export class InteractiveMode {
 		};
 
 		let chatRestoredBeforeSessionStart = false;
-		let previousEditor: Component | undefined;
+		let previousEditor = this.editorContainer.children[0] ?? this.editor;
+		const showReloadBox = () => {
+			if (this.runtimeExiting) return;
+			this.editorContainer.clear();
+			this.editorContainer.addChild(reloadBox);
+			this.ui.setFocus(reloadBox);
+			this.ui.requestRender(true);
+		};
 		const restoreChatBeforeSessionStart = () => {
 			if (chatRestoredBeforeSessionStart) {
 				return;
@@ -7717,18 +7727,19 @@ export class InteractiveMode {
 		};
 
 		try {
-			// Enter core synchronously, before queued prompt observers. Cancelling old dialogs
-			// restores the editor slot, so mount the reload blocker only after that cancellation.
-			const reload = this.session.extensionRunner.beginUIReload(() => {
-				this.resetExtensionUI();
-				return this.session.reload({ beforeSessionStart: restoreChatBeforeSessionStart }, owner);
-			});
-			previousEditor = this.editor;
-			this.editorContainer.clear();
-			this.editorContainer.addChild(reloadBox);
-			this.ui.setFocus(reloadBox);
-			this.ui.requestRender(true);
-			await reload;
+			showReloadBox();
+			await this.session.reload(
+				{
+					beforeRetire: () => {
+						this.resetExtensionUI();
+						previousEditor = this.editor;
+						// Cancelling dialogs restores the editor slot synchronously.
+						queueMicrotask(showReloadBox);
+					},
+					beforeSessionStart: restoreChatBeforeSessionStart,
+				},
+				owner,
+			);
 			if (this.runtimeExiting) return;
 			restoreChatBeforeSessionStart();
 			this.keybindings.reload();
@@ -7762,7 +7773,8 @@ export class InteractiveMode {
 			);
 			dismissReloadBox(this.editor as Component);
 		} catch (error) {
-			if (previousEditor) dismissReloadBox(previousEditor);
+			if (this.runtimeExiting) return;
+			dismissReloadBox(previousEditor);
 			this.showError(`Reload failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
