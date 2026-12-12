@@ -299,6 +299,24 @@ require("./extensions/${name}.js");`,
 			expect(existsSync(first)).toBe(true);
 		});
 
+		it("materializes initialized submodules on a revision switch without activating new ones", async () => {
+			await installFresh();
+			const dependency = join(tempDir, "dependency");
+			mkdirSync(dependency);
+			initGitRepo(dependency);
+			createCommit(dependency, "entry.js", "module.exports = 42;", "Add dependency");
+			git(["submodule", "add", dependency, "vendor"], remoteDir);
+			git(["commit", "-m", "Reference dependency"], remoteDir);
+			await packageManager.update();
+			const entry = join(installedDir, "vendor/entry.js");
+			expect(existsSync(entry)).toBe(false);
+			git(["submodule", "update", "--init", "vendor"], installedDir);
+			expect(existsSync(entry)).toBe(true);
+			createCommit(remoteDir, "other.js", "// unrelated", "Update parent");
+			await packageManager.update();
+			expect(readFileSync(entry, "utf8")).toBe("module.exports = 42;");
+		});
+
 		it("re-resolves an entry selected just before an update and pins the version it imports", async () => {
 			await installFresh();
 			const entry = join(installedDir, "extensions/index.js");

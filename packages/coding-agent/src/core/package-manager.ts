@@ -2486,7 +2486,11 @@ export class DefaultPackageManager implements PackageManager {
 						throw new Error(`Staged Git checkout points outside ${stage}`);
 					}
 					// Revision switches start with just .git; repairs also carry tracked files.
-					await this.runCommand("git", changed ? ["reset", "--hard", targetHead] : ["clean", "-ffdx"], cwd);
+					await this.runCommand(
+						"git",
+						changed ? ["reset", "--hard", "--recurse-submodules", targetHead] : ["clean", "-ffdx"],
+						cwd,
+					);
 					if (existsSync(join(stage, "package.json"))) await this.installGitDependencies(stage);
 				},
 				this.reportSavedCheckout,
