@@ -309,7 +309,7 @@ describe("compaction and boundary rollovers keep scrollback history in the TUI",
 		expect(rebuilt.indexOf("user-end")).toBeGreaterThan(rebuilt.indexOf("[compaction]"));
 	});
 
-	test("fullscreen keeps one previous rollover interval across turn_end, /reload and resume", async () => {
+	test("PEA-253 fullscreen can scroll through every rollover across turn_end, /reload and resume", async () => {
 		const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-rollover-scrollback-")));
 		onTestFinished(() => rmSync(root, { recursive: true, force: true }));
 		const sessionManager = SessionManager.create(root, join(root, "sessions"));
@@ -413,20 +413,24 @@ describe("compaction and boundary rollovers keep scrollback history in the TUI",
 		expect(projected).not.toContain("Gamma reply");
 		expect(projected).toContain("Delta latest reply");
 
-		const expectPreviousInterval = async (target: VirtualTerminal) => {
+		const expectFirstInterval = async (target: VirtualTerminal) => {
 			const top = await scrollToTopAndRead(target);
-			expect(top).not.toContain("Alpha earliest reply");
-			expect(top).toContain("[compaction]");
-			expect(top).toContain("Posthorse note reminder");
-			expect(top).toContain("Gamma reply");
+			expect(top).toContain("Alpha earliest reply");
+			expect(top).toContain("first turn");
+			target.sendInput("\x1b[6~");
+			await target.waitForRender();
+			const history = top + target.getViewport().join("\n");
+			expect(history).toContain("[compaction]");
+			expect(history).toContain("Posthorse note reminder");
+			expect(history).toContain("Gamma reply");
 		};
 
 		expect(terminal.getViewport().join("\n")).toContain("Delta latest reply");
-		await expectPreviousInterval(terminal);
+		await expectFirstInterval(terminal);
 
 		await rebind();
 		await terminal.waitForRender();
-		await expectPreviousInterval(terminal);
+		await expectFirstInterval(terminal);
 
 		const resumedHarness = await harnessWith({
 			sessionManager: SessionManager.open(sessionManager.getSessionFile()!),
@@ -447,6 +451,6 @@ describe("compaction and boundary rollovers keep scrollback history in the TUI",
 		onTestFinished(() => resumedMode.stop("resume-hint"));
 		await resumedTerminal.waitForRender();
 		expect(resumedTerminal.getViewport().join("\n")).toContain("Delta latest reply");
-		await expectPreviousInterval(resumedTerminal);
+		await expectFirstInterval(resumedTerminal);
 	});
 });

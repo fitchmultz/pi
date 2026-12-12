@@ -134,16 +134,6 @@ describe("InteractiveMode compaction events", () => {
 			tokensBefore: 123,
 			usage,
 		};
-		const previousCompaction: SessionEntry = {
-			type: "compaction",
-			id: "previous",
-			parentId: null,
-			timestamp: "2025-01-01T00:00:00Z",
-			summary: "previous summary",
-			firstKeptEntryId: "kept",
-			tokensBefore: 100,
-			usage,
-		};
 		const fakeThis = {
 			isInitialized: true,
 			footer: { invalidate: vi.fn() },
@@ -153,9 +143,6 @@ describe("InteractiveMode compaction events", () => {
 			defaultEditor: {},
 			statusContainer: { clear: vi.fn() },
 			chatContainer: { children: [], clear: vi.fn(), removeChild: vi.fn(), addChild: vi.fn() },
-			deferredSessionEntries: [],
-			trimTranscriptForCompaction: Reflect.get(InteractiveMode.prototype, "trimTranscriptForCompaction"),
-			sessionManager: { getBranch: vi.fn().mockReturnValue([previousCompaction, latestCompaction]) },
 			bashComponent: undefined,
 			pendingBashComponents: [],
 			renderSessionEntries: vi.fn(),
@@ -172,16 +159,21 @@ describe("InteractiveMode compaction events", () => {
 
 		const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
 			this: typeof fakeThis,
-			event: {
-				type: "compaction_end";
-				reason: "manual" | "threshold" | "overflow";
-				result: { tokensBefore: number; summary: string; usage?: Usage } | undefined;
-				aborted: boolean;
-				willRetry: boolean;
-				errorMessage?: string;
-			},
+			event:
+				| { type: "entry_appended"; entry: SessionEntry }
+				| {
+						type: "compaction_end";
+						reason: "manual" | "threshold" | "overflow";
+						result: { tokensBefore: number; summary: string; usage?: Usage } | undefined;
+						aborted: boolean;
+						willRetry: boolean;
+						errorMessage?: string;
+				  },
 		) => Promise<void>;
 
+		await handleEvent.call(fakeThis, { type: "entry_appended", entry: latestCompaction });
+		expect(fakeThis.addMessageToChat).toHaveBeenCalledTimes(1);
+		expect(fakeThis.flushCompactionQueue).not.toHaveBeenCalled();
 		await handleEvent.call(fakeThis, {
 			type: "compaction_end",
 			reason: "manual",
@@ -246,8 +238,6 @@ describe("InteractiveMode compaction events", () => {
 			footer: { invalidate: vi.fn() },
 			programStatus: { handleEvent: vi.fn() },
 			chatContainer: { children: [], clear: vi.fn(), removeChild: vi.fn(), addChild: vi.fn() },
-			deferredSessionEntries: [],
-			trimTranscriptForCompaction: Reflect.get(InteractiveMode.prototype, "trimTranscriptForCompaction"),
 			bashComponent: undefined,
 			pendingBashComponents: [],
 			addMessageToChat: vi.fn(),

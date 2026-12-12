@@ -14,6 +14,7 @@ export interface InteractiveTuiOptions {
 	readonly fullscreenCopyOnSelect?: boolean;
 	readonly fullscreenWheelScrollLines?: WheelScrollLines;
 	readonly onHydrateOlderContent?: () => boolean;
+	readonly onViewportUnderflow?: (height: number) => boolean;
 	readonly onEnsureFullContent?: () => void;
 }
 
@@ -39,6 +40,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
 			copyOnSelect: options.fullscreenCopyOnSelect,
 			wheelScrollLines: options.fullscreenWheelScrollLines ?? "auto",
 			onHydrateOlderContent: options.onHydrateOlderContent,
+			onViewportUnderflow: options.onViewportUnderflow,
 			onEnsureFullContent: options.onEnsureFullContent,
 			copySelection: async (text) => {
 				try {

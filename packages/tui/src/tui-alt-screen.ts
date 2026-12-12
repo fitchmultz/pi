@@ -20,6 +20,7 @@ import {
 	type ChildLayoutComponent,
 	hasChildLayout,
 	isViewportActivatable,
+	withDeferredScrollLayout,
 } from "./image-visibility.ts";
 import { getKeybindings } from "./keybindings.ts";
 import { isKeyRelease } from "./keys.ts";
@@ -112,6 +113,8 @@ const COPY_ERROR_FLASH_DURATION_MS = 5000;
 // https://github.com/gnachman/iTerm2/blob/7f4ff739721f95d0b93003d8701c4523a7edf261/sources/Settings/iTermPreferences.m#L743
 const TERMINAL_WORD_SELECTION_JOINERS = new Set(["/", "-", "+", "\\", "~", "_", "."]);
 const wordSegmenter = getWordSegmenter();
+
+type ScrollbackTrim = (viewportHeight: number) => "trimmed" | "defer" | "unchanged";
 
 interface SelectionPoint {
 	row: number;
@@ -282,6 +285,8 @@ export interface TuiAltScreenOptions {
 	 * passes the top of the currently mounted rows. Return `true` if older rows were prepended.
 	 */
 	onHydrateOlderContent?: () => boolean;
+	/** Refill a formerly full live viewport a page at a time while rows grow and space remains. */
+	onViewportUnderflow?: (height: number) => boolean;
 	/**
 	 * Materialize all remaining older content above the primary scroll view before full-document
 	 * operations such as transcript search or jumping to the top.
@@ -370,7 +375,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private copyOnSelect: boolean;
 	private readonly copySelection?: (text: string) => Promise<boolean | string>;
 	private readonly onHydrateOlderContent?: () => boolean;
+	private readonly onViewportUnderflow?: (height: number) => boolean;
 	private readonly onEnsureFullContent?: () => void;
+	private pendingScrollbackTrim?: ScrollbackTrim;
 
 	constructor(
 		terminal: Terminal,
@@ -405,6 +412,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.copyOnSelect = options.copyOnSelect ?? true;
 		this.copySelection = options.copySelection;
 		this.onHydrateOlderContent = options.onHydrateOlderContent;
+		this.onViewportUnderflow = options.onViewportUnderflow;
 		this.onEnsureFullContent = options.onEnsureFullContent;
 		this.addInputListener((data) => this.handleViewportInput(data));
 	}
@@ -768,15 +776,28 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return Math.max(0, this.mutateScrollViewPrefix(scrollView, mutateContent));
 	}
 
-	/** Trim older rows, clearing selections that may include them. Following the end needs no measurement. */
-	trimScrollViewContent(scrollView: ScrollView, mutateContent: () => void): void {
-		this.resetTextSelection();
-		if (scrollView.isFollowingEnd) {
-			mutateContent();
-			this.contentChanged = true;
-			return;
+	/** Coalesce prefix eviction until the reader is back at the end and no interaction needs the old rows. */
+	scheduleScrollbackTrim(trim: ScrollbackTrim): void {
+		this.pendingScrollbackTrim = trim;
+	}
+
+	private shiftScrollAnchors(scrollView: ScrollView, delta: number): void {
+		if (delta > 0) {
+			if (this.selectionAnchor?.scrollView === scrollView) this.selectionAnchor.row += delta;
+			if (this.selectionFocus?.scrollView === scrollView) this.selectionFocus.row += delta;
+			if (this.lastClick?.scrollView === scrollView) this.lastClick.row += delta;
+			if (this.gesture.kind === "selection" && this.gesture.unit) {
+				if (this.gesture.unit.range.start.scrollView === scrollView) {
+					this.gesture.unit.range.start.row += delta;
+				}
+				if (this.gesture.unit.range.end.scrollView === scrollView) {
+					this.gesture.unit.range.end.row += delta;
+				}
+			}
 		}
-		this.mutateScrollViewPrefix(scrollView, mutateContent);
+		if (this.activeSearch && scrollView === this.getPrimaryScrollView()) {
+			this.activeSearch.anchorRow = Math.max(0, this.activeSearch.anchorRow + delta);
+		}
 	}
 
 	/** Measure both frames in the selection reader context so warm text and Markdown caches stay valid. */
@@ -796,22 +817,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			if (delta < 0 && !scrollView.isFollowingEnd) {
 				scrollView.scrollTo(scrollView.scrollTop + delta, { disableFollow: true });
 			}
-			if (delta > 0) {
-				if (this.selectionAnchor?.scrollView === scrollView) this.selectionAnchor.row += delta;
-				if (this.selectionFocus?.scrollView === scrollView) this.selectionFocus.row += delta;
-				if (this.lastClick?.scrollView === scrollView) this.lastClick.row += delta;
-				if (this.gesture.kind === "selection" && this.gesture.unit) {
-					if (this.gesture.unit.range.start.scrollView === scrollView) {
-						this.gesture.unit.range.start.row += delta;
-					}
-					if (this.gesture.unit.range.end.scrollView === scrollView) {
-						this.gesture.unit.range.end.row += delta;
-					}
-				}
-			}
-			if (this.activeSearch && scrollView === this.getPrimaryScrollView()) {
-				this.activeSearch.anchorRow = Math.max(0, this.activeSearch.anchorRow + delta);
-			}
+			this.shiftScrollAnchors(scrollView, delta);
 			const box = this.currentLayout ? getScrollViewBox(this.currentLayout, scrollView) : undefined;
 			if (box) {
 				box.scrollContentLines = nextLines;
@@ -2131,6 +2137,33 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 	}
 
+	/** Refill at the current width without remeasuring the anchor or painting between pages. */
+	private refillLiveViewport(layout: LayoutFrame): boolean {
+		const view = layout.primaryScrollView;
+		const fill = this.onViewportUnderflow;
+		if (!fill || !view?.isFollowingEnd || view.scrollTop !== 0 || this.currentLayout?.primaryScrollView !== view)
+			return false;
+		const before = getScrollViewBox(this.currentLayout, view);
+		if (!before || before.rect.height <= 0 || (before.children[0]?.rect.height ?? 0) < before.rect.height)
+			return false;
+		const initial = getScrollViewBox(layout, view)?.children[0]?.rect.height;
+		if (initial === undefined || initial >= view.viewportHeight) return false;
+
+		return withDeferredScrollLayout(() => {
+			let changed = false;
+			let rows = initial;
+			while (rows < view.viewportHeight && fill(view.viewportHeight)) {
+				changed = true;
+				const next = view.renderDocumentLines().length;
+				// Collapsed activity can stay one row even when more entries are mounted.
+				if (next <= rows) break;
+				rows = next;
+			}
+			if (rows > initial) this.shiftScrollAnchors(view, rows - initial);
+			return changed;
+		});
+	}
+
 	private renderFrame(): void {
 		if (this.stopped || !this.altScreenActive) return;
 		const width = Math.max(1, this.terminal.columns);
@@ -2142,6 +2175,26 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		let nextLayout = renderLayoutFrame(root, width, height, requestViewRender, reusableOutput);
 		if (this.refreshSearch(nextLayout)) {
 			nextLayout = renderLayoutFrame(root, width, height, requestViewRender, nextLayout.renderCache);
+		}
+		if (this.refillLiveViewport(nextLayout)) {
+			nextLayout = renderLayoutFrame(root, width, height, requestViewRender);
+		}
+		// Decide against this frame's wrapping and viewport, including a resize on the way to the end.
+		const view = nextLayout.primaryScrollView;
+		if (
+			this.pendingScrollbackTrim &&
+			view?.isFollowingEnd &&
+			view.viewportHeight > 0 &&
+			!this.activeSearch &&
+			this.gesture.kind === "none" &&
+			!this.getSelectionBounds()
+		) {
+			const result = this.pendingScrollbackTrim(view.viewportHeight);
+			if (result !== "defer") this.pendingScrollbackTrim = undefined;
+			if (result === "trimmed") {
+				this.resetTextSelection();
+				nextLayout = renderLayoutFrame(root, width, height, requestViewRender);
+			}
 		}
 		// Activate visible images that deferred their encoding/persistence during the
 		// deferred-scroll-layout pass. Walk every scroll view in the layout tree.

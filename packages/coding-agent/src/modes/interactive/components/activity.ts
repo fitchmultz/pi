@@ -123,6 +123,21 @@ export class ChatContainer extends Container {
 		this.presentation.clear();
 	}
 
+	/** A short or collapsed tail can leave older turns visible even while following the end. */
+	hasRowsAfter(component: Component, minimum: number): boolean {
+		const layout = this.presentation[CHILD_LAYOUT]();
+		if (!layout) return false;
+		let rows = 0;
+		for (let i = layout.children.length - 1; i >= 0; i--) {
+			const child = layout.children[i];
+			if (child === component || (child instanceof Activity && child.content.children.includes(component))) {
+				return rows >= minimum;
+			}
+			rows += layout.heights[i]!;
+		}
+		return false;
+	}
+
 	/** Keep retained groups' expansion state. Inactive groups won't be rebuilt on the next render. */
 	removeTranscriptRange(start: number, count: number): void {
 		const removed = this.children.splice(start, count);

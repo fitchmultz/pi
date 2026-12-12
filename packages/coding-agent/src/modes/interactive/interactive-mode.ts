@@ -376,7 +376,23 @@ type CompactionCostNotice = {
 	usage: Usage;
 };
 
-type RenderSessionItem = AgentMessage | Extract<SessionEntry, { type: "custom" | "usage" }> | CompactionCostNotice;
+/** Live errors and warnings have no journal entry. Keep their position when paging the surrounding entries. */
+class TranscriptDiagnostic extends Container {
+	afterId: string | null;
+
+	constructor(session: AgentSession, pending: TranscriptDiagnostic[] | undefined, ...rows: Component[]) {
+		super();
+		this.afterId = session.sessionManager.getLeafId();
+		pending?.push(this);
+		for (const row of rows) this.addChild(row);
+	}
+}
+
+type RenderSessionItem =
+	| AgentMessage
+	| Extract<SessionEntry, { type: "custom" | "usage" }>
+	| CompactionCostNotice
+	| TranscriptDiagnostic;
 
 function isCustomSessionEntry(item: RenderSessionItem): item is Extract<SessionEntry, { type: "custom" }> {
 	return "type" in item && item.type === "custom";
@@ -393,17 +409,6 @@ function isUsageSessionEntry(item: RenderSessionItem): item is Extract<SessionEn
 const HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES = 250;
 const HYDRATE_SCROLL_THRESHOLD_ROWS = 80;
 const MAX_TURN_BOUNDARY_LOOKBACK_ENTRIES = 64;
-
-/** The previous and current windows begin at the last two summaries, regardless of model retention. */
-function transcriptWindow(branch: SessionEntry[]): SessionEntry[] {
-	let boundaries = 0;
-	for (let i = branch.length - 1; i >= 0; i--) {
-		if (branch[i].type !== "compaction") continue;
-		boundaries++;
-		if (boundaries === 2) return branch.slice(i);
-	}
-	return branch;
-}
 
 function sameWarmRun(a: UsageEntry, b: UsageEntry): boolean {
 	return !a.cacheWarmMissed && !b.cacheWarmMissed && a.note === b.note;
@@ -516,13 +521,14 @@ function indexTranscript(entries: readonly SessionEntry[], paged = false): Trans
 function projectSessionEntriesToRenderItems(
 	entries: readonly SessionEntry[],
 	omittedEntryIds: ReadonlySet<string> = new Set(),
+	diagnostics?: ReadonlyMap<string | null, TranscriptDiagnostic[]>,
 ): {
 	items: RenderSessionItem[];
 	messageMeta: Map<AgentMessage, { id: string; timestamp: string }>;
 } {
 	const messageMeta = new Map<AgentMessage, { id: string; timestamp: string }>();
 	const visible = omittedEntryIds.size > 0 ? entries.filter((entry) => !omittedEntryIds.has(entry.id)) : entries;
-	const items = materializeJournalEntries(visible).flatMap((entry): RenderSessionItem[] => {
+	const project = (entry: SessionEntry): RenderSessionItem[] => {
 		if (entry.type === "custom" || (entry.type === "usage" && entry.kind === "cache_warm")) {
 			return [entry];
 		}
@@ -534,7 +540,20 @@ function projectSessionEntriesToRenderItems(
 			return [...messages, { type: "compaction_cost", kind: entry.type, usage: entry.usage }];
 		}
 		return messages;
-	});
+	};
+	const hydrated = materializeJournalEntries(visible);
+	if (!diagnostics?.size) return { items: hydrated.flatMap(project), messageMeta };
+	// A context edit can hide a failed reply without hiding the diagnostic printed after it.
+	const items: RenderSessionItem[] = [];
+	if (entries[0]?.parentId === null) {
+		for (const row of diagnostics.get(null) ?? []) items.push(row);
+	}
+	let next = 0;
+	for (const entry of entries) {
+		if (!omittedEntryIds.has(entry.id)) items.push(...project(hydrated[next++]!));
+		const rows = diagnostics.get(entry.id);
+		if (rows) for (const row of rows) items.push(row);
+	}
 	return { items, messageMeta };
 }
 
@@ -888,6 +907,8 @@ export class InteractiveMode {
 
 	// Older branch entries deferred above the mounted fullscreen transcript window
 	private deferredSessionEntries: SessionEntry[] = [];
+	private deferredDiagnostics = new Map<string | null, TranscriptDiagnostic[]>();
+	private pendingMessageDiagnostics?: TranscriptDiagnostic[];
 	private transcriptIndex = indexTranscript([]);
 	private transcriptPrefixIndex = 0;
 	private hydratingDeferredTranscript = false;
@@ -965,6 +986,7 @@ export class InteractiveMode {
 	private get sessionManager() {
 		return this.session.sessionManager;
 	}
+
 	private get settingsManager() {
 		return this.session.settingsManager;
 	}
@@ -1021,6 +1043,7 @@ export class InteractiveMode {
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
 			onHydrateOlderContent: () => this.prependPreviousPrompt(),
+			onViewportUnderflow: this.backfillTranscript,
 			onEnsureFullContent: () => this.ensureFullTranscriptMounted(),
 		});
 		this.ui = createInteractiveTuiReference(() => this.renderer);
@@ -1349,6 +1372,7 @@ export class InteractiveMode {
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
 			onHydrateOlderContent: () => this.prependPreviousPrompt(),
+			onViewportUnderflow: this.backfillTranscript,
 			onEnsureFullContent: () => this.ensureFullTranscriptMounted(),
 		});
 		nextUi.setClearOnShrink(clearOnShrink);
@@ -1360,6 +1384,8 @@ export class InteractiveMode {
 		this.renderer = nextUi;
 		nextUi.addInputListener(this.guardWorkingSessionInput);
 		this.mountInteractiveTui(nextUi, components);
+		// Regular mode mounted the entire branch. Keep live components and release only offscreen history.
+		if (nextUi instanceof TuiAltScreen) nextUi.scheduleScrollbackTrim(this.trimTranscriptForCompaction);
 		nextUi.invalidate();
 		nextUi.setFocus(focus);
 		// The regular renderer used only for exit output is not a resumable mode change.
@@ -2852,6 +2878,7 @@ export class InteractiveMode {
 		this.compactionQueuedMessages = [];
 		this.streamingComponent = undefined;
 		this.streamingMessage = undefined;
+		this.pendingMessageDiagnostics = undefined;
 		this.pendingTools.clear();
 		this.renderInitialMessages();
 	}
@@ -3666,15 +3693,16 @@ export class InteractiveMode {
 	private showExtensionError(extensionPath: string, error: string, stack?: string): void {
 		const errorMsg = `Extension "${extensionPath}" error: ${error}`;
 		const errorText = new ThemedText(() => theme.fg("error", errorMsg), 1, 0);
-		this.chatContainer.addChild(errorText);
+		const diagnostic = new TranscriptDiagnostic(this.session, this.pendingMessageDiagnostics, errorText);
 		if (stack) {
 			// Show stack trace in dim color, indented
 			const stackLines = stack.split("\n").slice(1); // Skip first line (duplicates error message)
 			if (stackLines.length > 0) {
 				const renderStack = () => stackLines.map((line) => theme.fg("dim", `  ${line.trim()}`)).join("\n");
-				this.chatContainer.addChild(new ThemedText(renderStack, 1, 0));
+				diagnostic.addChild(new ThemedText(renderStack, 1, 0));
 			}
 		}
+		this.chatContainer.addChild(diagnostic);
 		this.ui.requestRender();
 	}
 
@@ -4171,6 +4199,13 @@ export class InteractiveMode {
 				break;
 
 			case "message_start":
+				if (
+					event.message.role === "user" ||
+					event.message.role === "assistant" ||
+					event.message.role === "custom"
+				) {
+					this.pendingMessageDiagnostics = [];
+				}
 				if (event.message.role === "custom") {
 					this.addMessageToChat(event.message);
 					this.ui.requestRender();
@@ -4246,7 +4281,19 @@ export class InteractiveMode {
 				}
 				break;
 
-			case "message_end":
+			case "message_end": {
+				const diagnostics = this.pendingMessageDiagnostics;
+				this.pendingMessageDiagnostics = undefined;
+				if (diagnostics?.length) {
+					// The row is already visible, but AgentSession saves it synchronously just after
+					// dispatching message_end. Bind errors from its hooks to that save, not the prior turn.
+					const session = this.session;
+					queueMicrotask(() => {
+						const id = session.getMessageEntryId(event.message);
+						if (!id) return;
+						for (const diagnostic of diagnostics) diagnostic.afterId = id;
+					});
+				}
 				if (event.message.role === "user") break;
 				// The session saves the result right after this event; from then on, history renders the row.
 				if (event.message.role === "toolResult") this.pendingTools.delete(event.message.toolCallId);
@@ -4304,6 +4351,7 @@ export class InteractiveMode {
 				}
 				this.ui.requestRender();
 				break;
+			}
 
 			case "bash_execution_update":
 				// The bash execution callback handles TUI output rendering.
@@ -4362,6 +4410,7 @@ export class InteractiveMode {
 					this.ui.terminal.setProgress(false);
 				}
 				this.clearStatusIndicator("working");
+				this.pendingMessageDiagnostics = undefined;
 				if (this.streamingComponent) {
 					this.chatContainer.removeChild(this.streamingComponent);
 					this.streamingComponent = undefined;
@@ -4417,27 +4466,19 @@ export class InteractiveMode {
 					} else {
 						this.showStatus("Auto-compaction cancelled");
 					}
-				} else if (event.result) {
-					const compaction = this.sessionManager
-						.getBranch({ images: "defer" })
-						.findLast((entry): entry is CompactionEntry => entry.type === "compaction");
-					if (!compaction) {
-						throw new Error("Completed compaction is missing from the session branch");
-					}
-					this.appendCompactionToChat({
-						id: compaction.id,
-						timestamp: compaction.timestamp,
-						summary: event.result.summary,
-						tokensBefore: event.result.tokensBefore,
-						usage: event.result.usage,
-					});
 				} else if (event.errorMessage) {
 					if (event.reason === "manual") {
 						this.showError(event.errorMessage);
 					} else {
-						this.chatContainer.addChild(new Spacer(1));
 						const errorMessage = event.errorMessage;
-						this.chatContainer.addChild(new ThemedText(() => theme.fg("error", errorMessage), 1, 0));
+						this.chatContainer.addChild(
+							new TranscriptDiagnostic(
+								this.session,
+								this.pendingMessageDiagnostics,
+								new Spacer(1),
+								new ThemedText(() => theme.fg("error", errorMessage), 1, 0),
+							),
+						);
 					}
 				}
 				void this.flushCompactionQueue({ willRetry: event.willRetry });
@@ -4776,6 +4817,12 @@ export class InteractiveMode {
 		}
 
 		for (const item of items) {
+			if (item instanceof TranscriptDiagnostic) {
+				item.invalidate();
+				this.chatContainer.addChild(item);
+				this.deferredDiagnostics.delete(item.afterId);
+				continue;
+			}
 			if (isCustomSessionEntry(item)) {
 				this.addCustomEntryToChat(item);
 				continue;
@@ -4880,7 +4927,11 @@ export class InteractiveMode {
 		entries: readonly SessionEntry[],
 		options: { updateFooter?: boolean; suppressRequestRender?: boolean } = {},
 	): void {
-		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.transcriptIndex.omitted);
+		const { items, messageMeta } = projectSessionEntriesToRenderItems(
+			entries,
+			this.transcriptIndex.omitted,
+			this.deferredDiagnostics,
+		);
 		this.renderSessionItems(items, messageMeta, options);
 	}
 
@@ -4916,15 +4967,16 @@ export class InteractiveMode {
 				) {
 					this.chatContainer.addChild(new Spacer(1));
 				}
-				this.chatContainer.children.push(...existingTranscript);
+				for (const component of existingTranscript) this.chatContainer.addChild(component);
 			};
 
-			// First-page backfill is already inside layout. There are no old rows to re-anchor.
-			if (TuiLayouts.isDeferredScrollLayout()) {
-				mutateContent();
-				return addedComponents;
-			}
 			if (this.renderer instanceof TuiAltScreen && this.transcriptScrollView) {
+				this.renderer.scheduleScrollbackTrim(this.trimTranscriptForCompaction);
+				// Initial layout and live viewport backfill measure the row gain themselves.
+				if (TuiLayouts.isDeferredScrollLayout()) {
+					mutateContent();
+					return addedComponents;
+				}
 				const rows = this.renderer.prependScrollViewContent(this.transcriptScrollView, mutateContent);
 				this.ui.requestRender();
 				return rows > 0;
@@ -5007,6 +5059,19 @@ export class InteractiveMode {
 		return this.prependDeferredTranscriptFrom(this.transcriptPageStart(this.deferredSessionEntries, pageSize));
 	}
 
+	/** Skip empty pages without chasing a collapsed activity group through the whole archive. */
+	private readonly backfillTranscript = (page: number): boolean => {
+		let remaining = this.chatContainer.children.length === this.transcriptPrefixIndex ? 2 : 1;
+		let changed = false;
+		while (remaining && this.deferredSessionEntries.length && !this.hydratingDeferredTranscript) {
+			const before = this.chatContainer.children.length;
+			if (this.prependTranscriptPage(page)) changed = true;
+			// A merged warm changes the total but does not consume another visible page.
+			if (this.chatContainer.children.length > before) remaining--;
+		}
+		return changed;
+	};
+
 	private prependPreviousPrompt(): boolean {
 		// Mount only through the nearest candidate. The renderer confirms its marker after Markdown transforms.
 		const prompt = this.deferredSessionEntries.findLastIndex((entry) => {
@@ -5045,6 +5110,7 @@ export class InteractiveMode {
 		// Selection coordinates point into the transcript being replaced (#9311).
 		if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
 		this.deferredSessionEntries = [];
+		this.deferredDiagnostics = new Map();
 		this.transcriptPrefixIndex = this.chatContainer?.children.length ?? 0;
 
 		const page = this.renderer instanceof TuiAltScreen ? Math.max(1, Math.floor(this.renderer.terminal.rows)) : 0;
@@ -5060,20 +5126,7 @@ export class InteractiveMode {
 			this.appendSessionEntriesSlice(entries.slice(startIndex), {
 				updateFooter: options.updateFooter,
 			});
-			this.chatContainer.fillFirstPage = (rows) => {
-				if (rows >= page) return false;
-				// A registered renderer may return nothing. Count only pages that actually
-				// mount content, including the initial page. Never chase a collapsed group.
-				let remaining = this.chatContainer.children.length === this.transcriptPrefixIndex ? 2 : 1;
-				let changed = false;
-				while (remaining && this.deferredSessionEntries.length && !this.hydratingDeferredTranscript) {
-					const before = this.chatContainer.children.length;
-					if (this.prependTranscriptPage(page)) changed = true;
-					// A merged warm changes the total but does not consume another visible page.
-					if (this.chatContainer.children.length > before) remaining--;
-				}
-				return changed;
-			};
+			this.chatContainer.fillFirstPage = (rows) => rows < page && this.backfillTranscript(page);
 			return;
 		}
 
@@ -5081,36 +5134,48 @@ export class InteractiveMode {
 		this.renderSessionItems(items, messageMeta, options);
 	}
 
-	/** Before appending the new boundary, keep everything from the most recent existing one. */
-	private trimTranscriptForCompaction(): void {
-		// Rewriting above the regular terminal's viewport clears its native scrollback.
-		if (!(this.renderer instanceof TuiAltScreen) || !this.transcriptScrollView) return;
-		const summary = this.chatContainer.children.findLastIndex(
-			(child) => child instanceof CompactionSummaryMessageComponent,
-		);
-		if (summary < 0) {
-			// The boundary may be in a fullscreen chunk we have never mounted.
-			const boundary = this.deferredSessionEntries.findLastIndex((entry) => entry.type === "compaction");
-			if (boundary > 0) this.deferredSessionEntries.splice(0, boundary);
-			return;
-		}
+	/** The last two summaries bound mounted rows, never the history available to the reader. */
+	private readonly trimTranscriptForCompaction = (viewportHeight: number): "trimmed" | "defer" | "unchanged" => {
+		const children = this.chatContainer.children;
+		let summaries = 0;
+		for (let i = children.length - 1; i >= this.transcriptPrefixIndex; i--) {
+			const child = children[i];
+			if (!(child instanceof CompactionSummaryMessageComponent) || ++summaries !== 2) continue;
+			// Keep diagnostics printed immediately before the summary with its conditional spacer.
+			let end = i - 1;
+			while (end > this.transcriptPrefixIndex && children[end - 1] instanceof TranscriptDiagnostic) end--;
+			const count = end - this.transcriptPrefixIndex;
+			if (count <= 0 || !child.messageId) return "unchanged";
+			if (!this.chatContainer.hasRowsAfter(child, viewportHeight)) return "defer";
 
-		this.deferredSessionEntries = [];
-		// Keep the summary's conditional spacer as well as any pre-transcript startup notices.
-		const count = summary - 1 - this.transcriptPrefixIndex;
-		if (count <= 0) return;
-		this.renderer.trimScrollViewContent(this.transcriptScrollView, () => {
+			// Include entries appended since resume. Only fetch metadata; decoding archived
+			// images and constructing their components waits for the next upward scroll.
+			const branch = this.sessionManager.getBranch({ images: "defer" });
+			const cut = branch.findLastIndex((entry) => entry.id === child.messageId);
+			if (cut <= 0) return "unchanged";
+			const index = indexTranscript(branch, true);
+			if (index.unitOffsets.has(branch[cut]!)) return "unchanged";
+			branch.length = cut;
+			this.transcriptIndex = index;
+			this.deferredSessionEntries = branch;
+			for (let j = this.transcriptPrefixIndex; j < end; j++) {
+				const row = children[j];
+				if (!(row instanceof TranscriptDiagnostic)) continue;
+				const rows = this.deferredDiagnostics.get(row.afterId);
+				if (rows) rows.push(row);
+				else this.deferredDiagnostics.set(row.afterId, [row]);
+			}
 			this.chatContainer.removeTranscriptRange(this.transcriptPrefixIndex, count);
-		});
-		this.lastStatusSpacer = undefined;
-		this.lastStatusText = undefined;
-	}
+			return "trimmed";
+		}
+		return "unchanged";
+	};
 
 	/** Keep live rows intact, including any idle `!` command running past the new boundary. */
 	private appendCompactionToChat(
 		compaction: Pick<CompactionEntry, "id" | "timestamp" | "summary" | "tokensBefore" | "usage">,
 	): void {
-		this.trimTranscriptForCompaction();
+		if (this.renderer instanceof TuiAltScreen) this.renderer.scheduleScrollbackTrim(this.trimTranscriptForCompaction);
 		this.addMessageToChat(
 			createCompactionSummaryMessage(compaction.summary, compaction.tokensBefore, compaction.timestamp),
 			{ messageId: compaction.id, timestamp: compaction.timestamp },
@@ -5313,13 +5378,13 @@ export class InteractiveMode {
 
 	renderInitialMessages(): void {
 		const entries = this.sessionManager.getBranch({ images: "defer" });
-		// Editor history spans the active branch, even for prompts outside the chat window.
+		// Editor history spans the active branch, even for prompts not mounted yet.
 		for (const entry of entries) {
 			if (entry.type !== "message" || entry.message.role !== "user" || !entry.message.content) continue;
 			const text = this.getUserMessageText(entry.message);
 			if (text) this.editor.addToHistory?.(text);
 		}
-		this.renderSessionEntries(transcriptWindow(entries), { updateFooter: true });
+		this.renderSessionEntries(entries, { updateFooter: true });
 		this.renderProjectTrustWarningIfNeeded();
 
 		// Show compaction info if session was compacted
@@ -5368,7 +5433,7 @@ export class InteractiveMode {
 	}
 
 	private rebuildChatFromMessages(): void {
-		const entries = transcriptWindow(this.sessionManager.getBranch({ images: "defer" }));
+		const entries = this.sessionManager.getBranch({ images: "defer" });
 		const alreadyMountedEntries = entries.length - this.deferredSessionEntries.length;
 		this.chatContainer.clear();
 		this.lastFailedTurnComponents = [];
@@ -5839,14 +5904,26 @@ export class InteractiveMode {
 	}
 
 	showError(errorMessage: string): void {
-		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new ThemedText(() => theme.fg("error", `Error: ${errorMessage}`), this.outputPad, 0));
+		this.chatContainer.addChild(
+			new TranscriptDiagnostic(
+				this.session,
+				this.pendingMessageDiagnostics,
+				new Spacer(1),
+				new ThemedText(() => theme.fg("error", `Error: ${errorMessage}`), this.outputPad, 0),
+			),
+		);
 		this.ui.requestRender();
 	}
 
 	showWarning(warningMessage: string): void {
-		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", `Warning: ${warningMessage}`), 1, 0));
+		this.chatContainer.addChild(
+			new TranscriptDiagnostic(
+				this.session,
+				this.pendingMessageDiagnostics,
+				new Spacer(1),
+				new ThemedText(() => theme.fg("warning", `Warning: ${warningMessage}`), 1, 0),
+			),
+		);
 		this.ui.requestRender();
 	}
 

@@ -2037,6 +2037,25 @@ export class AgentSession {
 		});
 	}
 
+	private async _emitSessionCompact(
+		id: string,
+		fromExtension: boolean,
+		reason: "manual" | "threshold" | "overflow",
+		willRetry: boolean,
+	): Promise<void> {
+		const entry = this.sessionManager.getEntry(id);
+		if (entry?.type !== "compaction") throw new Error("Completed compaction is missing from the session branch");
+		// Publish in journal order. Hooks can append visible entries before compaction_end releases queued prompts.
+		this._emit({ type: "entry_appended", entry });
+		await this._extensionRunner.emit({
+			type: "session_compact",
+			compactionEntry: entry,
+			fromExtension,
+			reason,
+			willRetry,
+		});
+	}
+
 	private async _emitSessionCompactFailed(event: Omit<SessionCompactFailedEvent, "type">): Promise<void> {
 		if (this._extensionRunner.hasHandlers("session_compact_failed")) {
 			await this._extensionRunner.emit({ type: "session_compact_failed", ...event });
@@ -2234,7 +2253,7 @@ export class AgentSession {
 	}
 
 	private _findPersistedMessageEntryId(message: AgentMessage): string | undefined {
-		const mapped = this._entryIdsByMessage.get(message);
+		const mapped = this.getMessageEntryId(message);
 		if (mapped) return mapped;
 		for (const entry of this.sessionManager.getBranch({ images: "defer" }).reverse()) {
 			if (entry.type === "message" && entry.message === message) return entry.id;
@@ -2811,6 +2830,11 @@ export class AgentSession {
 	/** All messages including custom types like BashExecutionMessage */
 	get messages(): AgentMessage[] {
 		return this.agent.state.messages;
+	}
+
+	/** Known entry ID for this exact message object, not a copy. Live messages are indexed when saved. */
+	getMessageEntryId(message: AgentMessage): string | undefined {
+		return this._entryIdsByMessage.get(message);
 	}
 
 	/** Current steering mode */
@@ -3891,12 +3915,13 @@ export class AgentSession {
 	}
 
 	private _appendCustomMessage(appMessage: CustomMessage): void {
-		this.sessionManager.appendCustomMessageEntry(
+		const entryId = this.sessionManager.appendCustomMessageEntry(
 			appMessage.customType,
 			appMessage.content,
 			appMessage.display,
 			appMessage.details,
 		);
+		this._entryIdsByMessage.set(appMessage, entryId);
 		this._refreshFinalizedContext();
 		this._emit({ type: "message_start", message: appMessage });
 		this._emit({ type: "message_end", message: appMessage });
@@ -4503,19 +4528,7 @@ export class AgentSession {
 			this._deactivatePrunedTools(pruned);
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
 
-			// Get the saved compaction entry for the extension event
-			const savedEntry = this.sessionManager.getEntry(compactionId);
-			const savedCompactionEntry = savedEntry?.type === "compaction" ? savedEntry : undefined;
-
-			if (this._extensionRunner && savedCompactionEntry) {
-				await this._extensionRunner.emit({
-					type: "session_compact",
-					compactionEntry: savedCompactionEntry,
-					fromExtension,
-					reason: "manual",
-					willRetry: false,
-				});
-			}
+			await this._emitSessionCompact(compactionId, fromExtension, "manual", false);
 
 			const compactionResult: CompactionResult = {
 				summary,
@@ -4943,19 +4956,7 @@ export class AgentSession {
 			this._deactivatePrunedTools(pruned);
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
 
-			// Get the saved compaction entry for the extension event
-			const savedEntry = this.sessionManager.getEntry(compactionId);
-			const savedCompactionEntry = savedEntry?.type === "compaction" ? savedEntry : undefined;
-
-			if (this._extensionRunner && savedCompactionEntry) {
-				await this._extensionRunner.emit({
-					type: "session_compact",
-					compactionEntry: savedCompactionEntry,
-					fromExtension,
-					reason,
-					willRetry,
-				});
-			}
+			await this._emitSessionCompact(compactionId, fromExtension, reason, willRetry);
 
 			const result: CompactionResult = {
 				summary,
