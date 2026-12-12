@@ -2179,7 +2179,9 @@ export class AgentSession {
 
 				// Reset retry counter immediately on successful assistant response
 				// This prevents accumulation across multiple LLM calls within a turn
-				if (assistantMsg.stopReason !== "error" && this._retryAttempt > 0) {
+				if (assistantMsg.stopReason === "aborted") {
+					this._finishCancelledRetry();
+				} else if (assistantMsg.stopReason !== "error" && this._retryAttempt > 0) {
 					this._emit({
 						type: "auto_retry_end",
 						success: true,
@@ -3262,21 +3264,13 @@ export class AgentSession {
 	private async _handlePostAgentRun(): Promise<boolean> {
 		const message = this._lastAssistantMessage;
 		this._lastAssistantMessage = undefined;
-		if (this._agentRunAbortRequested) {
-			this._finishCancelledRetry();
-			return false;
-		}
 		if (!message) return this.agent.hasQueuedMessages();
 
 		if (this._isRetryableError(message) && (await this._prepareRetry(message))) {
-			if (this._agentRunAbortRequested) this._finishCancelledRetry();
 			this._failedResponse = message;
-			return !this._agentRunAbortRequested;
+			return true;
 		}
-		if (this._agentRunAbortRequested) {
-			this._finishCancelledRetry();
-			return false;
-		}
+		if (this._agentRunAbortRequested) return false;
 
 		if (message.stopReason === "error" && this._retryAttempt > 0) {
 			this._emit({
@@ -5717,43 +5711,34 @@ export class AgentSession {
 	 */
 	private async _prepareRetry(message: AssistantMessage): Promise<boolean> {
 		const settings = this.settingsManager.getRetrySettings();
-		if (!settings.enabled) {
-			return false;
-		}
+		if (!settings.enabled || this._retryAttempt >= settings.maxRetries) return false;
 
 		this._retryAttempt++;
-
-		if (this._retryAttempt > settings.maxRetries) {
-			// Preserve the completed attempt count so post-run handling can emit the final failure.
-			this._retryAttempt--;
-			return false;
-		}
-
 		const delayMs = retryDelayMs(settings, this._retryAttempt);
-
-		this._emit({
-			type: "auto_retry_start",
-			attempt: this._retryAttempt,
-			maxAttempts: settings.maxRetries,
-			delayMs,
-			errorMessage: message.errorMessage || "Unknown error",
-		});
-
-		// Keep the failed attempt in raw history while durably omitting it from model projection.
-		this._omitRecoveryAttempt(message);
-
-		// Wait with exponential backoff (abortable)
-		this._retryAbortController = new AbortController();
+		const controller = new AbortController();
+		this._retryAbortController = controller;
 		try {
-			await sleep(delayMs, undefined, { signal: this._retryAbortController.signal });
-		} catch {
-			// Aborted during sleep - emit end event so UI can clean up
-			this._finishCancelledRetry();
-			return false;
+			this._emit({
+				type: "auto_retry_start",
+				attempt: this._retryAttempt,
+				maxAttempts: settings.maxRetries,
+				delayMs,
+				errorMessage: message.errorMessage || "Unknown error",
+			});
+			await sleep(delayMs, undefined, { signal: controller.signal });
+		} catch (error) {
+			if (!controller.signal.aborted) throw error;
 		} finally {
 			this._retryAbortController = undefined;
 		}
+		if (controller.signal.aborted) {
+			this._finishCancelledRetry();
+			return false;
+		}
 
+		// Until retry is certain, keep the failed assistant at the tail. Otherwise continue()
+		// resends the preceding prompt before it drains a follow-up queued during backoff.
+		this._omitRecoveryAttempt(message);
 		return true;
 	}
 

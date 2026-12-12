@@ -1,4 +1,4 @@
-import { constants, copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { basename, join, parse } from "node:path";
 import { pathsEqual } from "../utils/paths.ts";
 import type { AgentSession } from "./agent-session.ts";
@@ -491,7 +491,7 @@ export class AgentSessionRuntime {
 		}
 
 		const normalizedEntries = needsNormalize ? await parseExportedSessionFileAsync(resolvedPath) : undefined;
-		if (needsNormalize && (!normalizedEntries || normalizedEntries.length === 0)) {
+		if (normalizedEntries?.length === 0) {
 			throw new Error(`Invalid or empty session file: ${resolvedPath}`);
 		}
 
@@ -510,24 +510,25 @@ export class AgentSessionRuntime {
 				});
 			} else {
 				copyFileSync(resolvedPath, destinationPath, constants.COPYFILE_EXCL);
-				try {
-					copyJournalImageBlobs(
-						destinationPath,
-						resolveJournalBlobStore(resolvedPath, agentDir),
-						resolveBlobDir(destinationPath, agentDir, customSessionDir),
-					);
-				} catch (error) {
-					rmSync(destinationPath, { force: true });
-					throw error;
-				}
 			}
 		}
 
-		const sessionManager = SessionManager.open(destinationPath, customSessionDir, cwdOverride, { agentDir });
+		let sessionManager: SessionManager;
 		try {
+			if (!needsNormalize && statSync(destinationPath).size === 0) {
+				throw new Error(`Invalid or empty session file: ${resolvedPath}`);
+			}
+			if (!sourceAlreadyStored && !needsNormalize) {
+				copyJournalImageBlobs(
+					destinationPath,
+					resolveJournalBlobStore(resolvedPath, agentDir),
+					resolveBlobDir(destinationPath, agentDir, customSessionDir),
+				);
+			}
+			sessionManager = SessionManager.open(destinationPath, customSessionDir, cwdOverride, { agentDir });
 			assertSessionCwdExists(sessionManager, this.cwd);
 		} catch (error) {
-			// The import did not happen; drop the copy so a retry with a cwd override or a fork leaves no stray file.
+			// Only undo our completed copy, never the original or a concurrent creator's file.
 			if (!sourceAlreadyStored) rmSync(destinationPath, { force: true });
 			throw error;
 		}

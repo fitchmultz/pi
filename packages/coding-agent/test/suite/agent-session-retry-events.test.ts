@@ -2,7 +2,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import { createHarness, type Harness } from "./harness.ts";
+import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
 function normalizeEventOrder(events: Harness["events"]): string[] {
 	const normalized: string[] = [];
@@ -171,28 +171,77 @@ describe("AgentSession retry and event characterization", () => {
 		expect(harness.eventsOfType("auto_retry_start")).toEqual([]);
 	});
 
-	it("cancels retry sleep when abortRetry is called", async () => {
-		const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 3, baseDelayMs: 100 } } });
+	it("honors cancellation from the retry start notification (PEA-248)", async () => {
+		const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } } });
 		harnesses.push(harness);
-		harness.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" })]);
-
-		const sawRetryStart = new Promise<void>((resolve) => {
-			const unsubscribe = harness.session.subscribe((event) => {
-				if (event.type === "auto_retry_start") {
-					unsubscribe();
-					resolve();
-				}
-			});
+		harness.setResponses([
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+			fauxAssistantMessage("unexpected retry"),
+		]);
+		const retrying: boolean[] = [];
+		harness.session.subscribe((event) => {
+			if (event.type === "auto_retry_start" || event.type === "auto_retry_end")
+				retrying.push(harness.session.isRetrying);
+			if (event.type === "auto_retry_start") harness.session.abortRetry();
 		});
 
-		const promptPromise = harness.session.prompt("test");
-		await sawRetryStart;
-		harness.session.abortRetry();
-		await promptPromise;
+		await harness.session.prompt("test");
 
-		expect(harness.session.isRetrying).toBe(false);
-		expect(harness.eventsOfType("auto_retry_end").map((event) => event.finalError)).toContain("Retry cancelled");
 		expect(harness.faux.state.callCount).toBe(1);
+		expect(retrying).toEqual([true, false]);
+		expect(harness.session.isRetrying).toBe(false);
+		expect(harness.eventsOfType("auto_retry_end")).toMatchObject([{ success: false, finalError: "Retry cancelled" }]);
+	});
+
+	it("delivers the queued follow-up without resending a cancelled retry first (PEA-248)", async () => {
+		const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 5000 } } });
+		harnesses.push(harness);
+		const retry = Promise.withResolvers<void>();
+		harness.session.subscribe((event) => {
+			if (event.type === "auto_retry_start") retry.resolve();
+		});
+		const requests: string[][] = [];
+		harness.setResponses([
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+			(context) => {
+				requests.push(context.messages.filter((message) => message.role === "user").map(getMessageText));
+				return fauxAssistantMessage("done");
+			},
+			fauxAssistantMessage("unexpected extra request"),
+		]);
+
+		const prompt = harness.session.prompt("start");
+		await retry.promise;
+		await harness.session.followUp("queued follow-up");
+		harness.session.abortRetry();
+		await prompt;
+
+		expect(requests).toEqual([["start", "queued follow-up"]]);
+		expect(harness.faux.state.callCount).toBe(2);
+		expect(harness.eventsOfType("auto_retry_end")).toMatchObject([{ success: false, finalError: "Retry cancelled" }]);
+		expect(harness.eventsOfType("agent_settled")).toEqual([{ type: "agent_settled", aborted: false }]);
+	});
+
+	it("reports an interrupted retry stream as cancelled instead of successful (PEA-248)", async () => {
+		const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } } });
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+			fauxAssistantMessage("x".repeat(20_000)),
+		]);
+		const unsubscribe = harness.session.subscribe((event) => {
+			if (event.type !== "message_update" || harness.faux.state.callCount !== 2) return;
+			unsubscribe();
+			void harness.session.abort();
+		});
+
+		await harness.session.prompt("test");
+
+		expect(harness.eventsOfType("agent_settled")).toEqual([{ type: "agent_settled", aborted: true }]);
+		expect(harness.eventsOfType("auto_retry_end")).toMatchObject([
+			{ success: false, attempt: 1, finalError: "Retry cancelled" },
+		]);
+		expect(harness.session.retryAttempt).toBe(0);
 	});
 
 	it("waits for the full loop when retry recovery produces tool calls", async () => {

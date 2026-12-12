@@ -1133,7 +1133,7 @@ export function loadEntriesFromFile(filePath: string, agentDir?: string, customS
 	return readJournalEntries(filePath, undefined, agentDir, customSessionDir);
 }
 
-function readJournalEntries(
+export function readJournalEntries(
 	filePath: string,
 	images?: "defer",
 	agentDir?: string,
@@ -1246,7 +1246,7 @@ function readSessionHeaderForDiscovery(filePath: string): SessionHeader | null {
 	}
 }
 
-function getSessionHeaderCwd(header: SessionHeader): string | undefined {
+export function getSessionHeaderCwd(header: SessionHeader): string | undefined {
 	const cwd = (header as { cwd?: unknown }).cwd;
 	return typeof cwd === "string" ? cwd : undefined;
 }

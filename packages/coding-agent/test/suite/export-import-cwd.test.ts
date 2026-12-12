@@ -204,6 +204,23 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 		expect(existsSync(join(launchDir, "launch-out.html"))).toBe(true);
 	});
 
+	it.each(["", '{"event":"not a session"}\n'])(
+		"PEA-248 rejects invalid JSONL %j without switching sessions or leaving a copy",
+		async (content) => {
+			const root = createTempRoot("pi-invalid-import-");
+			const source = join(root, "download.jsonl");
+			writeFileSync(source, content);
+			const { runtime } = await createRuntimeInDirs(root, root, join(root, "agent"));
+			const original = runtime.session;
+			const destination = join(original.sessionManager.getSessionDir(), "download.jsonl");
+
+			await expect(runtime.importFromJsonl(source)).rejects.toThrow(/session/i);
+			expect(runtime.session).toBe(original);
+			expect(existsSync(destination)).toBe(false);
+			expect(readFileSync(source, "utf8")).toBe(content);
+		},
+	);
+
 	it("copies blobs from a nested custom journal's ancestor store before switching runtime", async () => {
 		const root = createTempRoot("pi-import-blobs-");
 		const agentDir = join(root, "agent");

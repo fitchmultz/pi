@@ -5,12 +5,16 @@ import lockfile from "proper-lockfile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FileAuthStorageBackend } from "../src/core/auth-storage.ts";
 import { exportFromFile, exportSessionToHtml } from "../src/core/export-html/index.ts";
-import { SessionManager } from "../src/core/session-manager.ts";
+import { CURRENT_SESSION_VERSION, SessionManager } from "../src/core/session-manager.ts";
 import { FileSettingsStorage, SettingsManager } from "../src/core/settings-manager.ts";
 
 vi.mock("fs", async (importOriginal) => {
 	const original = await importOriginal<typeof fs>();
-	return { ...original, writeFileSync: vi.fn(original.writeFileSync) };
+	return {
+		...original,
+		createReadStream: vi.fn(original.createReadStream),
+		writeFileSync: vi.fn(original.writeFileSync),
+	};
 });
 
 let dir: string;
@@ -18,6 +22,7 @@ beforeEach(() => {
 	dir = fs.mkdtempSync(join(tmpdir(), "pi-file-safety-"));
 });
 afterEach(() => {
+	vi.mocked(fs.createReadStream).mockReset();
 	vi.mocked(fs.writeFileSync).mockReset();
 	fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -177,7 +182,39 @@ describe("file save safety", () => {
 	});
 });
 
-describe("HTML export journal guard", () => {
+describe("export journal guard", () => {
+	it("PEA-248 migrates legacy entries only in the export, preserving source hard links", async () => {
+		const path = join(dir, "legacy.jsonl");
+		const alias = join(dir, "alias.jsonl");
+		const original = `${JSON.stringify({ type: "session", id: "legacy", version: 2, cwd: dir, timestamp: new Date().toISOString() })}\n`;
+		fs.writeFileSync(path, original);
+		fs.linkSync(path, alias);
+		await expect(exportFromFile(path, alias)).rejects.toThrow(/over the session journal/);
+		const output = await exportFromFile(path, join(dir, "export.json"));
+		expect(JSON.parse(fs.readFileSync(output, "utf8")).header).toMatchObject({
+			id: "legacy",
+			version: CURRENT_SESSION_VERSION,
+		});
+		expect(fs.readFileSync(path, "utf8")).toBe(original);
+		expect(fs.statSync(path).ino).toBe(fs.statSync(alias).ino);
+	});
+
+	it("PEA-248 rejects empty input without initializing a new journal", async () => {
+		const path = join(dir, "empty.jsonl");
+		fs.writeFileSync(path, "");
+		await expect(exportFromFile(path, join(dir, "empty.html"))).rejects.toThrow(/empty session file/);
+		expect(fs.statSync(path).size).toBe(0);
+		expect(fs.readdirSync(dir)).toEqual(["empty.jsonl"]);
+	});
+
+	it("PEA-248 closes the input when decompression fails before EOF", async () => {
+		const path = join(dir, "broken.jsonl.gz");
+		fs.writeFileSync(path, Buffer.alloc(1024 * 1024, 0x25));
+		await expect(exportFromFile(path, join(dir, "out.html"))).rejects.toMatchObject({ code: "Z_DATA_ERROR" });
+		const stream = vi.mocked(fs.createReadStream).mock.results[0]!.value;
+		expect(stream.destroyed).toBe(true);
+	});
+
 	it.each(["same", "symlink", "hardlink"] as const)(
 		"rejects %s output for both export entry points",
 		async (alias) => {
