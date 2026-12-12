@@ -179,6 +179,37 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(new Set(rendered).size).toBe(120);
 	});
 
+	test.each(["resume", "backfill"])("keeps one warm total across unrendered extension state on %s", async (phase) => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		const reply = fauxAssistantMessage("earlier reply");
+		sm.appendMessage(reply);
+		const usage = { ...reply.usage, cost: { ...reply.usage.cost, total: 0.01 } };
+		const state = () => {
+			for (let i = 0; i < 80; i++) sm.appendCustomEntry("unregistered", i);
+		};
+		sm.appendUsage("cache_warm", reply.provider, reply.model, usage, "same");
+		state();
+		sm.appendUsage("cache_warm", reply.provider, reply.model, usage, "same");
+		state();
+		if (phase === "backfill") {
+			sm.appendMessage(fauxAssistantMessage("short reply"));
+			state();
+		} else {
+			sm.appendMessage(fauxAssistantMessage("tall reply\n\n".repeat(30)));
+		}
+		const { chatText, terminal } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [], {
+			notices: { cacheWarming: true },
+		});
+		expect(chatText()).not.toContain("earlier reply");
+		expect(chatText()).toContain("Cache warmed (same): $0.020");
+		terminal.sendInput(SCROLL_TO_TOP);
+		await terminal.waitForRender();
+		expect(chatText()).toContain("earlier reply");
+		expect(chatText().match(/Cache warmed/g)).toHaveLength(1);
+		expect(chatText()).toContain("Cache warmed (same): $0.020");
+	});
+
 	test.each(["backfill", "scroll"])("joins matching cache warms across empty cards on %s", async (phase) => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);

@@ -427,7 +427,7 @@ interface TranscriptIndex {
 	cacheMisses?: Map<AssistantMessage, CacheMiss>;
 }
 
-function indexTranscript(entries: readonly SessionEntry[], paging?: { cacheWarming: boolean }): TranscriptIndex {
+function indexTranscript(entries: readonly SessionEntry[], paged = false): TranscriptIndex {
 	let lastAssistantIndex = -1;
 	const latestEdits = new Map<string, ContextEditEntry>();
 	const omitted = new Set<string>();
@@ -442,16 +442,15 @@ function indexTranscript(entries: readonly SessionEntry[], paging?: { cacheWarmi
 		) {
 			// Never materialize hidden extension payloads, including deferred images.
 			omitted.add(entry.id);
-			continue;
 		} else if (entry.type === "context_edit") {
 			latestEdits.set(entry.targetId, entry);
 		} else if (entry.type === "message" && entry.message.role === "assistant") {
 			lastAssistantIndex = i;
-			if (!paging) continue;
+			if (!paged) continue;
 			for (const block of entry.message.content ?? []) {
 				if (block.type === "toolCall") calls.set(block.id, i);
 			}
-		} else if (paging && entry.type === "message" && entry.message.role === "toolResult") {
+		} else if (paged && entry.type === "message" && entry.message.role === "toolResult") {
 			// Hook cards may be journaled between a call and any of its parallel results.
 			const owner = calls.get(entry.message.toolCallId);
 			if (owner !== undefined) {
@@ -459,14 +458,6 @@ function indexTranscript(entries: readonly SessionEntry[], paging?: { cacheWarmi
 				lastGrouped = i;
 			}
 			calls.delete(entry.message.toolCallId);
-		}
-		// Only uninterrupted runs are certain before extension cards have rendered.
-		if (paging?.cacheWarming && entry.type === "usage" && entry.kind === "cache_warm") {
-			const previous = entries[i - 1];
-			if (previous?.type === "usage" && previous.kind === "cache_warm" && sameWarmRun(previous, entry)) {
-				unitEnds.set(i - 1, i);
-				lastGrouped = i;
-			}
 		}
 	}
 	const unitOffsets = new WeakMap<SessionEntry, number>();
@@ -4951,7 +4942,43 @@ export class InteractiveMode {
 		});
 	}
 
+	/** Registered cards can produce a row. Only their actual render can tell us they didn't. */
+	private canMountTranscriptEntry(entry: SessionEntry): boolean {
+		if (this.transcriptIndex.omitted.has(entry.id)) return false;
+		switch (entry.type) {
+			case "custom":
+				return !!this.session.extensionRunner.getEntryRenderer(entry.customType);
+			case "usage":
+				return entry.kind === "cache_warm" && this.settingsManager.getNotices().cacheWarming;
+			case "compaction":
+			case "custom_message":
+				return true;
+			case "branch_summary":
+				return !!entry.summary;
+			case "message": {
+				const message = entry.message;
+				if (message.role === "user") {
+					if (!message.content) return false;
+					return !!this.getUserMessageText(message).trim() || this.getUserMessageImages(message).length > 0;
+				}
+				return message.role !== "system" && message.role !== "toolResult";
+			}
+			default:
+				return false;
+		}
+	}
+
 	private transcriptUnitStart(entries: readonly SessionEntry[], index: number): number {
+		// Only inspect the run at the cut. State-only entries cannot separate two notice rows.
+		const entry = entries[index]!;
+		if (entry.type === "usage" && entry.kind === "cache_warm" && !entry.cacheWarmMissed) {
+			for (let i = index - 1; i >= 0; i--) {
+				const previous = entries[i]!;
+				if (!this.canMountTranscriptEntry(previous)) continue;
+				if (previous.type !== "usage" || !sameWarmRun(previous, entry)) break;
+				index = i;
+			}
+		}
 		return Math.max(0, index - (this.transcriptIndex.unitOffsets.get(entries[index]!) ?? 0));
 	}
 
@@ -4962,28 +4989,10 @@ export class InteractiveMode {
 		for (let i = target; i >= 0; i--) {
 			if (assistant !== undefined && target - i > MAX_TURN_BOUNDARY_LOOKBACK_ENTRIES) return assistant;
 			const entry = entries[i]!;
-			if (this.transcriptIndex.omitted.has(entry.id)) continue;
-			if (entry.type === "custom" && this.session.extensionRunner.getEntryRenderer(entry.customType)) return i;
-			if (entry.type === "usage" && entry.kind === "cache_warm" && this.settingsManager.getNotices().cacheWarming) {
-				return i;
-			}
-			if (entry.type === "compaction" || entry.type === "custom_message") return i;
-			if (entry.type === "branch_summary" && entry.summary) return i;
-			if (entry.type !== "message") continue;
-			const message = entry.message;
-			if (
-				message.role === "custom" ||
-				message.role === "bashExecution" ||
-				message.role === "compactionSummary" ||
-				message.role === "branchSummary"
-			) {
-				return i;
-			}
-			if (message.role === "user" && message.content) {
-				if (this.getUserMessageText(message).trim() || this.getUserMessageImages(message).length) return i;
-			}
-			if (message.role === "assistant" && assistant === undefined) {
-				const display = this.deferredAssistantPresentation(message);
+			if (!this.canMountTranscriptEntry(entry)) continue;
+			if (entry.type !== "message" || entry.message.role !== "assistant") return i;
+			if (assistant === undefined) {
+				const display = this.deferredAssistantPresentation(entry.message);
 				if (display.prompt || display.hasToolCalls) assistant = i;
 			}
 		}
@@ -5037,7 +5046,7 @@ export class InteractiveMode {
 		const page = this.renderer instanceof TuiAltScreen ? Math.max(1, Math.floor(this.renderer.terminal.rows)) : 0;
 		const minInitialEntries = Math.max(page, options.minInitialEntries ?? 0);
 		const paged = this.renderer instanceof TuiAltScreen && entries.length > minInitialEntries;
-		this.transcriptIndex = indexTranscript(entries, paged ? this.settingsManager.getNotices() : undefined);
+		this.transcriptIndex = indexTranscript(entries, paged);
 		const startIndex = paged
 			? this.transcriptUnitStart(entries, this.transcriptPageStart(entries, minInitialEntries))
 			: 0;
