@@ -118,7 +118,12 @@ export class AgentSessionRuntime {
 	private rebindSession?: (session: AgentSession) => Promise<void>;
 	private beforeSessionInvalidate?: () => void;
 	private state: RuntimeState;
-	private replacements = 0;
+	// A replacement continues on the new session's gate during rebind and session_start.
+	private readonly lifecycle = {
+		activeTransitions: 0,
+		isCurrent: (gate: AgentSession["workingSessionGate"]) =>
+			this.state.kind === "live" && this.session.workingSessionGate === gate,
+	};
 	private readonly createRuntime: CreateAgentSessionRuntimeFactory;
 	/** `type\0message` of every diagnostic takeUnreportedDiagnostics() returned so far. */
 	private readonly reportedDiagnosticKeys = new Set<string>();
@@ -145,21 +150,12 @@ export class AgentSessionRuntime {
 	}
 
 	private live(parts: RuntimeParts): RuntimeState {
-		const state: RuntimeState = { kind: "live", parts };
-		parts.session.workingSessionGate.canShutdown = () => this.state === state && this.replacements === 0;
-		return state;
+		parts.session.workingSessionGate.lifecycle = this.lifecycle;
+		return { kind: "live", parts };
 	}
 
-	// The outgoing gate alone stops covering a switch once the new session becomes current.
-	private async replaceSession<T>(action: () => Promise<T>): Promise<T | { cancelled: true }> {
-		const gate = this.session.workingSessionGate;
-		if (gate.turnAdmissionClosed) return { cancelled: true };
-		this.replacements++;
-		try {
-			return await gate.run(action);
-		} finally {
-			this.replacements--;
-		}
+	private replaceSession<T>(action: () => Promise<T>): Promise<T | { cancelled: true }> {
+		return this.session.workingSessionGate.runTransition(action, () => ({ cancelled: true as const }));
 	}
 
 	get services(): AgentSessionServices {

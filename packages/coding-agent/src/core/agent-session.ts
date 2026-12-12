@@ -5131,7 +5131,7 @@ export class AgentSession {
 		runner.setUIContext(
 			this._extensionUIContext,
 			this._extensionMode,
-			this._extensionMode === "tui" && this.workingSessionGate.canShutdown ? this._tryShutdownIfIdle : undefined,
+			this._extensionMode === "tui" && this.workingSessionGate.lifecycle ? this._tryShutdownIfIdle : undefined,
 		);
 		runner.setManagedHost(this._managedHost);
 		runner.bindCommandContext(this._extensionCommandContextActions);
@@ -5594,7 +5594,12 @@ export class AgentSession {
 	}
 
 	async reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {
-		return this.workingSessionGate.run(() => this._reload(options));
+		return this.workingSessionGate.runTransition(
+			() => this._reload(options),
+			() => {
+				throw new Error("Native runtime is exiting; cannot reload extensions");
+			},
+		);
 	}
 
 	private async _reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {

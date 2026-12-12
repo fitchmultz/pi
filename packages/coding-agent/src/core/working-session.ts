@@ -917,8 +917,8 @@ export class WorkingSessionGate {
 	private held?: WorkingSessionReservation;
 	private exiting = false;
 	onIdle?: () => void;
-	/** The runtime owns session replacement, including activity on a different session's gate. */
-	canShutdown?: () => boolean;
+	/** Shared by all session gates belonging to one runtime. */
+	lifecycle?: { activeTransitions: number; isCurrent: (gate: WorkingSessionGate) => boolean };
 
 	get inActivity(): boolean {
 		return this.context.getStore()?.some((activity) => this.activity.has(activity)) ?? false;
@@ -944,13 +944,23 @@ export class WorkingSessionGate {
 		if (this.exiting) throw new Error("Native runtime is exiting; new turns are not admitted");
 	}
 
-	get turnAdmissionClosed(): boolean {
-		return this.exiting;
+	/** Replacement and reload exclude quit even inside the transition's own extension handlers. */
+	async runTransition<T, R>(action: () => Promise<T>, onExit: () => R): Promise<T | R> {
+		if (this.exiting) return onExit();
+		const lifecycle = this.lifecycle;
+		if (!lifecycle) return this.run(action);
+		lifecycle.activeTransitions++;
+		try {
+			return await this.run(action);
+		} finally {
+			lifecycle.activeTransitions--;
+		}
 	}
 
 	/** Exclude the calling command or handler, but not concurrent work such as compaction startup. */
 	tryBeginShutdown(): boolean {
-		if (this.exiting || this.held || !this.canShutdown?.()) return false;
+		const lifecycle = this.lifecycle;
+		if (this.exiting || this.held || !lifecycle?.isCurrent(this) || lifecycle.activeTransitions !== 0) return false;
 		const caller = this.context.getStore();
 		for (const activity of this.activity) {
 			if (!caller?.includes(activity)) return false;

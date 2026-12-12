@@ -713,6 +713,51 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(runtime.session).toBe(original);
 	});
 
+	it("PEA-248 excludes idle quit through both reload hooks and retires the old listener", async () => {
+		const attempts: boolean[] = [];
+		const shutdownHandler = vi.fn();
+		let ctx!: ExtensionContext;
+		const { runtime } = await createRuntimeForTest((pi) => {
+			pi.on("session_shutdown", (event, context) => {
+				if (event.reason === "reload") attempts.push(context.tryShutdownIfIdle!());
+			});
+			pi.on("session_start", (event, context) => {
+				ctx = context;
+				if (event.reason === "reload") attempts.push(context.tryShutdownIfIdle!());
+			});
+		});
+		await runtime.session.bindExtensions({ mode: "tui", shutdownHandler });
+		const previous = ctx;
+		await runtime.session.reload();
+		expect(attempts).toEqual([false, false]);
+		expect(previous.tryShutdownIfIdle?.()).toBe(false);
+		expect(shutdownHandler).not.toHaveBeenCalled();
+		expect(ctx.tryShutdownIfIdle?.()).toBe(true);
+		expect(shutdownHandler).toHaveBeenCalledOnce();
+	});
+
+	it("PEA-248 releases quit after a reload error and refuses reload once quit commits", async () => {
+		const reload = vi.fn();
+		const { runtime } = await createRuntimeForTest((pi) => {
+			pi.on("session_shutdown", (event) => {
+				if (event.reason === "reload") reload();
+			});
+		});
+		await runtime.session.bindExtensions({ mode: "tui", shutdownHandler: vi.fn() });
+		await expect(
+			runtime.session.reload({
+				beforeSessionStart: () => {
+					throw new Error("setup failed");
+				},
+			}),
+		).rejects.toThrow("setup failed");
+		const runner = runtime.session.extensionRunner;
+		expect(runner.createContext().tryShutdownIfIdle?.()).toBe(true);
+		await expect(runtime.session.reload()).rejects.toThrow("Native runtime is exiting");
+		expect(runtime.session.extensionRunner).toBe(runner);
+		expect(reload).toHaveBeenCalledOnce();
+	});
+
 	it("PEA-248 never queues an idle-only quit during a run or manual compaction", async () => {
 		const attempts: boolean[] = [];
 		const { runtime } = await createRuntimeForTest((pi) => {

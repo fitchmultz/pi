@@ -1334,7 +1334,9 @@ pi.on("tool_call", (event, ctx) => {
 
 ### ctx.tryShutdownIfIdle()
 
-On a runtime-backed Fitch Pi TUI, `ctx.tryShutdownIfIdle?.()` returns `true` only when it commits graceful shutdown immediately. New turns and session replacements are then refused, including while the terminal drains. A stale context, active run, compaction, concurrent native work, or session replacement (including its before hooks) returns `false` without scheduling shutdown. A vetoed or failed switch releases the guard.
+On a runtime-backed Fitch Pi TUI, `ctx.tryShutdownIfIdle?.()` returns `true` only when it commits graceful shutdown immediately. New turns, session replacements and extension reloads are then refused, including while the terminal drains.
+
+The method returns `false` without scheduling shutdown for a stale context, active run, compaction or concurrent native work. It also declines throughout a session switch or reload, from the first before or shutdown hook through the new `session_start`. A veto or error releases the guard.
 
 Check `ctx.hasPendingMessages()` separately if queued messages should prevent quitting. On hosts without this method, leave quitting to the user; `ctx.shutdown()` can defer the request.
 
