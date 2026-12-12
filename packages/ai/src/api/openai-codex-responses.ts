@@ -359,12 +359,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			const websocketConnectTimeoutMs = normalizeTimeoutMs(options?.websocketConnectTimeoutMs);
 			const transport = options?.transport || "auto";
 			let startEmitted = false;
-			const websocketDisabledForSession = transport !== "sse" && isWebSocketSseFallbackActive(cacheSessionId);
-			if (websocketDisabledForSession) {
-				recordWebSocketSseFallback(cacheSessionId);
-			}
-
-			if (transport !== "sse" && !websocketDisabledForSession && options?.providerSummary === undefined) {
+			if (transport !== "sse" && options?.providerSummary === undefined) {
 				let websocketStarted = false;
 				let retriedWebSocketConnectionLimit = false;
 				let retriedMissingWebSocketContinuation = false;
@@ -432,11 +427,16 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 								requestBytes: new TextEncoder().encode(bodyJson).byteLength,
 							}),
 						);
-						recordWebSocketFailure(cacheSessionId, error);
+						if (cacheSessionId) {
+							const stats = getOrCreateWebSocketDebugStats(cacheSessionId);
+							stats.websocketFailures++;
+							stats.lastWebSocketError = formatThrownValue(error);
+							stats.websocketFallbackActive = !websocketStarted;
+							if (!websocketStarted) stats.sseFallbacks++;
+						}
 						if (websocketStarted) {
 							throw error;
 						}
-						recordWebSocketSseFallback(cacheSessionId);
 						break;
 					}
 				}
@@ -1002,36 +1002,13 @@ export function getOpenAICodexWebSocketDebugStats(sessionId: string): OpenAICode
 export function resetOpenAICodexWebSocketDebugStats(sessionId?: string): void {
 	if (sessionId) {
 		websocketDebugStats.delete(sessionId);
-		codexWebSocketPool.clearSseFallback(sessionId);
 		return;
 	}
 	websocketDebugStats.clear();
-	codexWebSocketPool.clearSseFallback();
 }
 
 export function closeOpenAICodexWebSocketSessions(sessionId?: string): void {
 	codexWebSocketPool.closeConnections(sessionId, "debug_close");
-}
-
-function isWebSocketSseFallbackActive(sessionId: string | undefined): boolean {
-	return codexWebSocketPool.isSseFallbackActive(sessionId);
-}
-
-function recordWebSocketSseFallback(sessionId: string | undefined): void {
-	if (!sessionId) return;
-	const stats = getOrCreateWebSocketDebugStats(sessionId);
-	stats.sseFallbacks++;
-	stats.websocketFallbackActive = isWebSocketSseFallbackActive(sessionId);
-}
-
-function recordWebSocketFailure(sessionId: string | undefined, error: unknown): void {
-	if (!sessionId) return;
-	codexWebSocketPool.recordSseFallback(sessionId);
-
-	const stats = getOrCreateWebSocketDebugStats(sessionId);
-	stats.websocketFailures++;
-	stats.lastWebSocketError = formatThrownValue(error);
-	stats.websocketFallbackActive = true;
 }
 
 async function* startWebSocketOutputOnFirstEvent(
@@ -1072,6 +1049,7 @@ async function processWebSocketStream(
 		identity: accountId,
 		signal: options?.signal,
 		connectTimeoutMs: websocketConnectTimeoutMs,
+		maxRetries: options?.maxRetries,
 		env: options?.env,
 	});
 	let keepConnection = true;
@@ -1084,6 +1062,7 @@ async function processWebSocketStream(
 	const { body: requestBody } = buildWebSocketContinuationBody(entry, fullBody, useCachedContext);
 	const stats = cacheSessionId ? getOrCreateWebSocketDebugStats(cacheSessionId) : undefined;
 	if (stats) {
+		stats.websocketFallbackActive = false;
 		stats.requests++;
 		if (reused) stats.connectionsReused++;
 		else stats.connectionsCreated++;

@@ -42,9 +42,7 @@ import {
 	resolveOpenAIResponsesContext,
 } from "./openai-responses-shared.ts";
 import {
-	isOpenAIResponsesWebSocketSseFallbackActive,
 	OpenAIResponsesWebSocketServerError,
-	recordOpenAIResponsesWebSocketSseFallback,
 	streamOpenAIResponsesWebSocket,
 	toOpenAIResponsesApiError,
 } from "./openai-responses-websocket.ts";
@@ -205,8 +203,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				transport !== "sse" &&
 				!isCallerCustomFetch(options?.fetch) &&
 				paramsRecord.background !== true &&
-				options?.providerSummary === undefined &&
-				!isOpenAIResponsesWebSocketSseFallbackActive(cacheSessionId);
+				options?.providerSummary === undefined;
 
 			let websocketCompleted = false;
 			let started = false;
@@ -272,7 +269,6 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 							eventsEmitted: false,
 						}),
 					);
-					recordOpenAIResponsesWebSocketSseFallback(cacheSessionId);
 				}
 			}
 

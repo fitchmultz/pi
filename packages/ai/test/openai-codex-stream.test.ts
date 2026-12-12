@@ -2205,12 +2205,16 @@ describe("openai-codex streaming", () => {
 			websocketFallbackActive: true,
 			lastWebSocketError: "WebSocket connect timeout after 50ms",
 		});
-		const second = await streamOpenAICodexResponses(model, context, {
+		const next = streamOpenAICodexResponses(model, context, {
 			apiKey: token,
 			sessionId: "ws-connect-timeout",
 			transport: "auto",
+			websocketConnectTimeoutMs: 50,
 		}).result();
-		expect(second.stopReason).toBe("stop");
+		await vi.advanceTimersByTimeAsync(49);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(1);
+		expect((await next).stopReason).toBe("stop");
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 	});
 

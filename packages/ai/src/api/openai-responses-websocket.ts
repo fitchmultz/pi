@@ -9,6 +9,7 @@ import { ResponsesWSBase } from "openai/resources/responses/ws-base";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
 import type { AssistantMessage, Model, ProviderEnv } from "../types.ts";
 import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
+import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { normalizeContext } from "../utils/transcript.ts";
 import type { OpenAIResponsesOptions } from "./openai-responses.ts";
 import { convertResponsesMessages, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS } from "./openai-responses-shared.ts";
@@ -395,12 +396,8 @@ function createResponsesWSClient(baseUrl: string): OpenAI {
 	});
 }
 
-function waitForResponsesWSOpen(
-	ws: NativeResponsesWS,
-	signal?: AbortSignal,
-	connectTimeoutMs = DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS,
-): Promise<void> {
-	if (signal?.aborted) {
+function waitForResponsesWSOpen(ws: NativeResponsesWS, signal: AbortSignal): Promise<void> {
+	if (signal.aborted) {
 		ws.dispose(1000, "aborted");
 		return Promise.reject(new Error("Request was aborted"));
 	}
@@ -408,17 +405,11 @@ function waitForResponsesWSOpen(
 
 	return new Promise<void>((resolve, reject) => {
 		let settled = false;
-		let timeout: ReturnType<typeof setTimeout> | undefined;
-
 		const cleanup = () => {
-			if (timeout) {
-				clearTimeout(timeout);
-				timeout = undefined;
-			}
 			ws.socket.off("open", onOpen);
 			ws.socket.off("error", onError);
 			ws.socket.off("close", onClose);
-			signal?.removeEventListener("abort", onAbort);
+			signal.removeEventListener("abort", onAbort);
 		};
 		const fail = (error: Error, closeReason?: string) => {
 			if (settled) return;
@@ -447,48 +438,30 @@ function waitForResponsesWSOpen(
 		ws.socket.on("open", onOpen);
 		ws.socket.on("error", onError);
 		ws.socket.on("close", onClose);
-		signal?.addEventListener("abort", onAbort);
-
-		if (connectTimeoutMs > 0) {
-			timeout = setTimeout(() => {
-				fail(new Error(`WebSocket connect timeout after ${connectTimeoutMs}ms`), "connect_timeout");
-			}, connectTimeoutMs);
-		}
+		signal.addEventListener("abort", onAbort);
 	});
 }
 
-/**
- * Shared session-scoped Responses WebSocket connection pool and SSE fallback registry used by
- * both `openai-responses` and `openai-codex-responses`.
- */
+interface ConnectionOptions {
+	client?: OpenAI;
+	url: string;
+	headers: Record<string, string>;
+	signal?: AbortSignal;
+	connectTimeoutMs?: number;
+	maxRetries?: number;
+	env?: ProviderEnv;
+}
+
+/** Session-scoped WebSockets for `openai-responses` and `openai-codex-responses`. */
 export class ResponsesWebSocketPool {
 	private readonly _sessions = new Map<string, Map<string, PooledResponsesWebSocketConnection>>();
-	private readonly _sseFallbackSessions = new Set<string>();
 	private readonly _cleanupCloseReason: string;
 
 	constructor(options?: { cleanupCloseReason?: string }) {
 		this._cleanupCloseReason = options?.cleanupCloseReason ?? "session_cleanup";
 		registerSessionResourceCleanup((sessionId) => {
 			this.closeConnections(sessionId, this._cleanupCloseReason);
-			this.clearSseFallback(sessionId);
 		});
-	}
-
-	isSseFallbackActive(sessionId: string | undefined): boolean {
-		return Boolean(sessionId && this._sseFallbackSessions.has(sessionId));
-	}
-
-	recordSseFallback(sessionId: string | undefined): void {
-		if (!sessionId) return;
-		this._sseFallbackSessions.add(sessionId);
-	}
-
-	clearSseFallback(sessionId?: string): void {
-		if (sessionId === undefined) {
-			this._sseFallbackSessions.clear();
-		} else {
-			this._sseFallbackSessions.delete(sessionId);
-		}
 	}
 
 	closeConnections(sessionId?: string, reason = "session_cleanup"): void {
@@ -509,21 +482,13 @@ export class ResponsesWebSocketPool {
 		this._sessions.clear();
 	}
 
-	async acquire(params: {
-		client?: OpenAI;
-		url: string;
-		headers: Record<string, string>;
-		sessionId?: string;
-		identity: string;
-		signal?: AbortSignal;
-		connectTimeoutMs?: number;
-		env?: ProviderEnv;
-	}): Promise<ResponsesWebSocketLease> {
-		const { url, headers, sessionId, identity, signal, connectTimeoutMs, env } = params;
-		const client = params.client ?? createResponsesWSClient(url);
+	async acquire(
+		params: ConnectionOptions & { sessionId?: string; identity: string },
+	): Promise<ResponsesWebSocketLease> {
+		const { sessionId, identity } = params;
 
 		if (!sessionId) {
-			const ws = await this._connect(client, url, headers, signal, connectTimeoutMs, env);
+			const ws = await this._connect(params);
 			return {
 				ws,
 				reused: false,
@@ -534,7 +499,7 @@ export class ResponsesWebSocketPool {
 		const cached = this._sessions.get(sessionId)?.get(identity);
 		if (cached) {
 			if (cached.occupancy.kind === "leased") {
-				const ws = await this._connect(client, url, headers, signal, connectTimeoutMs, env);
+				const ws = await this._connect(params);
 				return {
 					ws,
 					reused: false,
@@ -553,7 +518,7 @@ export class ResponsesWebSocketPool {
 			}
 		}
 
-		const ws = await this._connect(client, url, headers, signal, connectTimeoutMs, env);
+		const ws = await this._connect(params);
 		const entry: PooledResponsesWebSocketConnection = {
 			ws,
 			identity,
@@ -570,17 +535,34 @@ export class ResponsesWebSocketPool {
 		return this._lease(sessionId, identity, entry, false);
 	}
 
-	private async _connect(
-		client: OpenAI,
-		url: string,
-		headers: Record<string, string>,
-		signal?: AbortSignal,
-		connectTimeoutMs?: number,
-		env?: ProviderEnv,
-	): Promise<NativeResponsesWS> {
-		const ws = new NativeResponsesWS(client, { targetUrl: url, headers, env });
-		await waitForResponsesWSOpen(ws, signal, connectTimeoutMs);
-		return ws;
+	private async _connect(params: ConnectionOptions): Promise<NativeResponsesWS> {
+		const { url, headers, env, connectTimeoutMs = DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS } = params;
+		const client = params.client ?? createResponsesWSClient(url);
+		// Retry only opening the socket, never a sent response.create. Backoff and all
+		// handshakes share one deadline so a stalled network cannot multiply the timeout.
+		const deadline = new AbortController();
+		const signal = params.signal ? AbortSignal.any([params.signal, deadline.signal]) : deadline.signal;
+		const timer = connectTimeoutMs > 0 ? setTimeout(() => deadline.abort(), connectTimeoutMs) : undefined;
+		try {
+			return await retryProviderRequest(
+				async () => {
+					signal.throwIfAborted();
+					const ws = new NativeResponsesWS(client, { targetUrl: url, headers, env });
+					try {
+						await waitForResponsesWSOpen(ws, signal);
+						return ws;
+					} catch (error) {
+						throw wrapOpenAITransportError(error, signal);
+					}
+				},
+				{ signal, maxRetries: params.maxRetries ?? 2 },
+			);
+		} catch (error) {
+			if (deadline.signal.aborted) throw new Error(`WebSocket connect timeout after ${connectTimeoutMs}ms`);
+			throw error;
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 
 	private _isExpired(entry: PooledResponsesWebSocketConnection): boolean {
@@ -839,21 +821,12 @@ export async function* streamResponsesWebSocketTurn(
 
 const openaiWebSocketPool = new ResponsesWebSocketPool();
 
-export function isOpenAIResponsesWebSocketSseFallbackActive(sessionId: string | undefined): boolean {
-	return openaiWebSocketPool.isSseFallbackActive(sessionId);
-}
-
-export function recordOpenAIResponsesWebSocketSseFallback(sessionId: string | undefined): void {
-	openaiWebSocketPool.recordSseFallback(sessionId);
-}
-
 export function closeOpenAIResponsesWebSocketSessions(sessionId?: string): void {
 	openaiWebSocketPool.closeConnections(sessionId);
 }
 
 export function resetOpenAIResponsesWebSocketStateForTests(sessionId?: string): void {
 	openaiWebSocketPool.closeConnections(sessionId, "test_reset");
-	openaiWebSocketPool.clearSseFallback(sessionId);
 }
 
 function toWebSocketUrl(httpUrl: string): string {
@@ -902,7 +875,7 @@ export function toOpenAIResponsesApiError(error: OpenAIResponsesWebSocketServerE
 	);
 }
 
-function wrapDirectOpenAITransportError(error: unknown, signal?: AbortSignal): Error {
+function wrapOpenAITransportError(error: unknown, signal?: AbortSignal): Error {
 	if (signal?.aborted || (error instanceof Error && error.message === "Request was aborted")) {
 		return new APIUserAbortError();
 	}
@@ -962,10 +935,11 @@ export async function* streamOpenAIResponsesWebSocket(
 			identity,
 			signal: options.signal,
 			connectTimeoutMs,
+			maxRetries: options.maxRetries,
 			env: options.env,
 		});
 	} catch (error) {
-		throw wrapDirectOpenAITransportError(error, options.signal);
+		throw wrapOpenAITransportError(error, options.signal);
 	}
 
 	const { stream: _stream, ...fullBody } = params as unknown as Record<string, unknown>;
@@ -1014,7 +988,7 @@ export async function* streamOpenAIResponsesWebSocket(
 	} catch (error) {
 		if (lease.entry) lease.entry.continuation = undefined;
 		keepConnection = false;
-		throw wrapDirectOpenAITransportError(error, options.signal);
+		throw wrapOpenAITransportError(error, options.signal);
 	} finally {
 		if (!keepConnection && lease.entry) lease.entry.continuation = undefined;
 		lease.release({ keep: keepConnection && !options.signal?.aborted });
