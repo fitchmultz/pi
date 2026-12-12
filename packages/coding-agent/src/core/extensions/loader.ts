@@ -1163,8 +1163,7 @@ async function loadExtensionModule(
 	}
 
 	const importFactory = async (): Promise<ExtensionFactory | undefined> => {
-		const canonicalPath = canonicalizePath(extensionPath);
-		pinGitImport(canonicalPath);
+		const canonicalPath = pinGitImport(extensionPath);
 		if (canAttemptNativeExtensionImport(canonicalPath)) {
 			if (isBundledNode) {
 				ensureNodeExtensionHooks({ kind: "virtual", modules: getBundleVirtualModules() });

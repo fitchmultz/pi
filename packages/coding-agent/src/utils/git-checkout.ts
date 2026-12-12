@@ -9,10 +9,12 @@ import {
 	readlinkSync,
 	realpathSync,
 	rmdirSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { chmod, cp, mkdtemp, rename, rm, symlink } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
+import { threadId } from "node:worker_threads";
 import { spawnProcessSync } from "./child-process.ts";
 
 // Generations are siblings so relative dependencies keep the same parent. The stable package
@@ -54,42 +56,88 @@ export function selectedGitCheckout(live: string): string | undefined {
 }
 
 const pins = new Set<string>();
+// Workers share a PID but run their own exit hooks. One must not unpin another's code.
+const reader = threadId ? `${process.pid}-${threadId}` : String(process.pid);
 
-/** A native module may import more files from its canonical directory long after initial load. */
-export function pinGitImport(file: string): void {
-	const start = file.lastIndexOf(`${sep}${GIT_STAGE_PREFIX}`);
-	if (start < 0) return;
-	const dir = file.slice(0, file.indexOf(sep, start + 1));
-	if (pins.has(dir) || !generationName.test(basename(dir))) return;
-	const state = `${dir}.state`;
-	if (!lstatSync(state, { throwIfNoEntry: false })?.isDirectory() || !existsSync(join(state, "owner"))) return;
-	const owner = readFileSync(join(state, "owner"), "utf8");
-	if (owner !== basename(owner) || selectedGitCheckout(join(dirname(dir), owner)) !== dir) return;
-	// Empty directories are exclusive without following or truncating a file. One exit hook
-	// per process, even when sessions import many packages or reload them repeatedly.
-	const pin = join(state, String(process.pid));
-	if (!existsSync(pin)) mkdirSync(pin);
-	if (pins.size === 0)
-		process.once("exit", () => {
-			for (const path of pins) {
-				try {
-					rmdirSync(join(`${path}.state`, String(process.pid)));
-				} catch {
-					// Pruning also recognizes dead processes after abnormal exits.
-				}
+function removeEmptyDirectory(path: string): void {
+	try {
+		rmdirSync(path);
+	} catch {
+		// A concurrent removal may already have retired it. Never remove unknown contents.
+	}
+}
+
+/** Resolve and pin the same generation. Never pass a stale, unpinned real path to the module loader. */
+export function pinGitImport(file: string): string {
+	let resolved: string;
+	try {
+		resolved = realpathSync.native(file);
+	} catch (error) {
+		// Jiti can resolve a virtual entry. Still resolve and pin its parent, and never
+		// pass through a dangling symlink or a checkout that disappeared.
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT" || lstatSync(file, { throwIfNoEntry: false })) throw error;
+		resolved = join(realpathSync.native(dirname(file)), basename(file));
+	}
+	for (;;) {
+		const start = resolved.lastIndexOf(`${sep}${GIT_STAGE_PREFIX}`);
+		if (start < 0) return resolved;
+		const dir = resolved.slice(0, resolved.indexOf(sep, start + 1));
+		const state = `${dir}.state`;
+		const pin = join(state, reader);
+		if (!generationName.test(basename(dir)) || pins.has(pin)) return resolved;
+
+		let managed = false;
+		try {
+			if (lstatSync(state, { throwIfNoEntry: false })?.isDirectory() && existsSync(join(state, "stamp"))) {
+				managed = true;
+				const owner = readFileSync(join(state, "owner"), "utf8");
+				if (!owner || owner !== basename(owner)) throw new Error(`Invalid Git checkout owner at ${dir}`);
+				if (pinSelectedCheckout(dir, join(dirname(dir), owner), pin)) return resolved;
 			}
-		});
-	pins.add(dir);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+		const next = realpathSync.native(file);
+		if (next === resolved) {
+			if (managed) throw new Error(`Git checkout is no longer selected: ${dir}`);
+			return resolved; // An unrelated directory with a generation-like name.
+		}
+		resolved = next;
+	}
+}
+
+// A writer unselects before checking readers. Either it sees this pin or we see the
+// changed selector. Never recreate a retired state directory or remove someone else's pin.
+function pinSelectedCheckout(dir: string, live: string, pin: string): boolean {
+	let created = false;
+	try {
+		mkdirSync(pin);
+		created = true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !lstatSync(pin).isDirectory()) throw error;
+	}
+	try {
+		if (selectedGitCheckout(live) !== dir) return false;
+		if (created) {
+			if (!pins.size) process.once("exit", () => pins.forEach(removeEmptyDirectory));
+			pins.add(pin);
+		}
+		return true;
+	} finally {
+		if (created && !pins.has(pin)) removeEmptyDirectory(pin);
+	}
 }
 
 function inUse(state: string): boolean {
 	for (const name of readdirSync(state)) {
-		if (!/^[1-9]\d*$/.test(name)) continue;
+		const pid = /^([1-9]\d*)(?:-[1-9]\d*)?$/.exec(name)?.[1];
+		if (!pid) continue;
 		try {
-			process.kill(Number(name), 0);
+			process.kill(Number(pid), 0);
 			return true;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "ESRCH") return true;
+			removeEmptyDirectory(join(state, name));
 		}
 	}
 	return false;
@@ -140,10 +188,14 @@ export async function pruneGitCheckouts(
 		}
 		if (readFileSync(join(state, "stamp"), "utf8") !== checkoutStamp(dir)) {
 			retained(dir);
-			continue;
+		} else {
+			await rm(dir, { recursive: true });
 		}
-		await rm(dir, { recursive: true });
-		await rm(state, { recursive: true });
+		// A saved working tree is no longer an install or a deferred removal. Retire only
+		// Pi's bookkeeping, leaving unknown contents in the sidecar alone.
+		unlinkSync(join(state, "owner"));
+		unlinkSync(join(state, "stamp"));
+		removeEmptyDirectory(state);
 	}
 	return { deferred };
 }

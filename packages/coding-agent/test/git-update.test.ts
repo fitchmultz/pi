@@ -7,6 +7,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
 	existsSync,
 	mkdirSync,
@@ -15,12 +16,14 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearExtensionCache } from "../src/core/extensions/loader.ts";
+import { clearExtensionCache, loadExtensions } from "../src/core/extensions/loader.ts";
 import { findStaleSources } from "../src/core/loaded-sources.ts";
 import { DefaultPackageManager, parsePackageSource } from "../src/core/package-manager.ts";
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
@@ -296,6 +299,87 @@ require("./extensions/${name}.js");`,
 			expect(existsSync(first)).toBe(true);
 		});
 
+		it("re-resolves an entry selected just before an update and pins the version it imports", async () => {
+			await installFresh();
+			const entry = join(installedDir, "extensions/index.js");
+			const first = realpathSync(entry);
+			const firstPin = join(`${realpathSync(installedDir)}.state`, String(process.pid));
+			createCommit(remoteDir, "late.mjs", "export default 'second';", "second");
+			await packageManager.update();
+			const second = realpathSync(installedDir);
+			// Schedule publication between resolving the public path and registering the reader.
+			const resolve = vi.spyOn(realpathSync, "native").mockReturnValueOnce(first);
+			const imports = await Promise.all([loadExtensions([entry], tempDir), loadExtensions([entry], tempDir)]);
+			expect(resolve).toHaveBeenNthCalledWith(1, entry);
+			resolve.mockRestore();
+			expect(existsSync(firstPin)).toBe(false);
+			expect(existsSync(join(`${second}.state`, String(process.pid)))).toBe(true);
+			for (const label of ["third", "fourth"]) {
+				createCommit(remoteDir, "late.mjs", `export default '${label}';`, label);
+				await packageManager.update();
+			}
+			expect(existsSync(first)).toBe(false);
+			for (const result of imports) {
+				expect(result.errors).toEqual([]);
+				const command = result.extensions[0]!.commands.get("first")!;
+				expect(await Reflect.apply(command.handler, undefined, [])).toBe("second");
+			}
+		});
+
+		it("does not import a path resolved just before its package was removed", async () => {
+			await installFresh();
+			const entry = join(installedDir, "extensions/index.js");
+			const first = realpathSync(entry);
+			await packageManager.removeAndPersist(gitSource);
+			vi.spyOn(realpathSync, "native").mockReturnValueOnce(first);
+			expect(() => gitCheckout.pinGitImport(entry)).toThrow(/ENOENT/);
+			mkdirSync(dirname(installedDir), { recursive: true });
+			symlinkSync(dirname(dirname(first)), installedDir);
+			expect(() => gitCheckout.pinGitImport(entry)).toThrow(/ENOENT/);
+		});
+
+		it("keeps the main reader pinned after a worker sharing its PID exits", async () => {
+			await installFresh();
+			const entry = join(installedDir, "extensions/index.js");
+			const script = join(tempDir, "reader.mjs");
+			const helper = new URL("../src/utils/git-checkout.ts", import.meta.url).href;
+			writeFileSync(
+				script,
+				`
+				import { parentPort } from "node:worker_threads";
+				import { pinGitImport } from ${JSON.stringify(helper)};
+				pinGitImport(${JSON.stringify(entry)});
+				parentPort.once("message", () => parentPort.close());
+				parentPort.postMessage("ready");
+			`,
+			);
+			const worker = new Worker(script, { execArgv: [] });
+			try {
+				await once(worker, "message");
+				const pinned = gitCheckout.pinGitImport(entry);
+				const exit = once(worker, "exit");
+				worker.postMessage("done");
+				await exit;
+				await packageManager.removeAndPersist(gitSource);
+				expect(existsSync(pinned)).toBe(true);
+			} finally {
+				await worker.terminate();
+			}
+		});
+
+		it("retires an edited checkout without treating saved work as a pending uninstall", async () => {
+			await installFresh();
+			const dir = realpathSync(installedDir);
+			const state = `${dir}.state`;
+			writeFileSync(join(dir, ".local"), "keep");
+			writeFileSync(join(state, "unrelated"), "keep");
+			expect(await packageManager.removeAndPersist(gitSource)).toBe(true);
+			expect([...gitCheckout.ownedGitCheckouts(installedDir)]).toEqual([]);
+			expect(await packageManager.removeAndPersist(gitSource)).toBe(false);
+			expect(getFileContent(dir, ".local")).toBe("keep");
+			expect(readdirSync(state)).toEqual(["unrelated"]);
+		});
+
 		it("finishes a deferred uninstall after the last reader exits", async () => {
 			await installFresh();
 			const dir = realpathSync(installedDir);
@@ -334,6 +418,8 @@ require("./extensions/${name}.js");`,
 			expect(releases.some((path) => existsSync(path))).toBe(false);
 			expect(getFileContent(first, ".local")).toBe("keep");
 			expect(packageManager.listUnlistedPackages()).toEqual([]);
+			expect(existsSync(`${first}.state`)).toBe(false);
+			expect(await packageManager.removeAndPersist(gitSource)).toBe(false);
 		});
 
 		it("releases import pins at exit, ignores dead readers and never pins an unrelated path", async () => {
@@ -360,6 +446,8 @@ require("./extensions/${name}.js");`,
 			expect(existsSync(pin)).toBe(false);
 			mkdirSync(pin); // A process that died without running its exit hook.
 			const unrelated = join(tempDir, ".pi-git-abcdef");
+			mkdirSync(unrelated);
+			writeFileSync(join(unrelated, "extension.js"), "// local");
 			mkdirSync(`${unrelated}.state`);
 			writeFileSync(`${unrelated}.state/owner`, "other");
 			gitCheckout.pinGitImport(join(unrelated, "extension.js"));
