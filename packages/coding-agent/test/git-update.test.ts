@@ -556,6 +556,17 @@ for (const file of ["dist/agent/shell.js", "node_modules/dep/index.js"]) {
 			setupLiveInstall();
 			mkdirSync(join(remoteDir, "dist/agent"), { recursive: true });
 			createCommit(remoteDir, "dist/agent/shell.js", "tracked", "Ship built shell");
+			const stage = gitCheckout.stageGitCheckout;
+			vi.spyOn(gitCheckout, "stageGitCheckout").mockImplementationOnce((live, prepare, ...rest) =>
+				stage(
+					live,
+					async (candidate) => {
+						expect(readdirSync(candidate)).toEqual([".git"]);
+						await prepare(candidate);
+					},
+					...rest,
+				),
+			);
 			await packageManager.update();
 			expect(getFileContent(installedDir, "dist/agent/shell.js")).toBe("tracked");
 			expect(getFileContent(savedFiles(), "dist/agent/shell.js")).toBe("old");
@@ -566,9 +577,9 @@ for (const file of ["dist/agent/shell.js", "node_modules/dep/index.js"]) {
 			setupLiveInstall();
 			createCommit(remoteDir, "extension.ts", "// next", "Update");
 			const stage = gitCheckout.stageGitCheckout;
-			vi.spyOn(gitCheckout, "stageGitCheckout").mockImplementationOnce(async (live, prepare, retained) => {
+			vi.spyOn(gitCheckout, "stageGitCheckout").mockImplementationOnce(async (...args) => {
 				await expect(packageManager.update(gitSource)).rejects.toMatchObject({ code: "ELOCKED" });
-				await stage(live, prepare, retained);
+				await stage(...args);
 			});
 			await packageManager.update();
 			await packageManager.update(gitSource);
@@ -580,14 +591,14 @@ for (const file of ["dist/agent/shell.js", "node_modules/dep/index.js"]) {
 			const marker = join(dirname(installedDir), ".extension.pi-update-incomplete");
 			writeFileSync(marker, "");
 			const stage = gitCheckout.stageGitCheckout;
-			vi.spyOn(gitCheckout, "stageGitCheckout").mockImplementationOnce((live, prepare, retained) =>
+			vi.spyOn(gitCheckout, "stageGitCheckout").mockImplementationOnce((live, prepare, ...rest) =>
 				stage(
 					live,
 					async (candidate) => {
 						await prepare(candidate);
 						writeFileSync(join(live, ".env"), "edited");
 					},
-					retained,
+					...rest,
 				),
 			);
 			await expect(packageManager.update()).rejects.toThrow("changed during update");

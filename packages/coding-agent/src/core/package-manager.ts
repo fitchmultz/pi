@@ -2357,7 +2357,12 @@ export class DefaultPackageManager implements PackageManager {
 						throw error;
 					}
 				} else {
-					await stageGitCheckout(targetDir, (stage) => this.cloneGit(source, stage), this.reportSavedCheckout);
+					await stageGitCheckout(
+						targetDir,
+						(stage) => this.cloneGit(source, stage),
+						this.reportSavedCheckout,
+						"install",
+					);
 				}
 			} else {
 				const target = source.ref
@@ -2480,13 +2485,12 @@ export class DefaultPackageManager implements PackageManager {
 					) {
 						throw new Error(`Staged Git checkout points outside ${stage}`);
 					}
-					// Clean only the candidate. A dependency repair keeps tracked edits at
-					// the same revision; a new revision must start at the target commit.
-					await this.runCommand("git", ["clean", "-ffdx"], cwd);
-					if (changed) await this.runCommand("git", ["reset", "--hard", targetHead], cwd);
+					// Revision switches start with just .git; repairs also carry tracked files.
+					await this.runCommand("git", changed ? ["reset", "--hard", targetHead] : ["clean", "-ffdx"], cwd);
 					if (existsSync(join(stage, "package.json"))) await this.installGitDependencies(stage);
 				},
 				this.reportSavedCheckout,
+				changed ? "update" : "repair",
 			);
 			if (incomplete) rmSync(markerPath, { force: true });
 			return;

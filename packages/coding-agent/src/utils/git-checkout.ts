@@ -240,6 +240,7 @@ export async function stageGitCheckout(
 	live: string,
 	prepare: (stage: string) => Promise<void>,
 	retained: (path: string) => void,
+	operation: "install" | "update" | "repair",
 ): Promise<void> {
 	const previous = selectedGitCheckout(live);
 	const current = previous ?? live;
@@ -255,7 +256,10 @@ export async function stageGitCheckout(
 	let createdLink = false;
 	try {
 		if (old) {
-			await cp(current, stage, {
+			// A revision switch populates the worktree from Git. Only a repair
+			// needs the existing files, including local edits to tracked paths.
+			const source = operation === "repair" ? "." : ".git";
+			await cp(join(current, source), join(stage, source), {
 				recursive: true,
 				verbatimSymlinks: true,
 				mode: constants.COPYFILE_FICLONE,
