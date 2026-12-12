@@ -32,6 +32,7 @@ import type { ProviderAuthFallback } from "../provider-composer.ts";
 import { createSourceInfo, getResourcePathKey, getSyntheticPathSource, isSyntheticPath } from "../source-info.ts";
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
+import { settledHandler } from "./settled-handler.ts";
 import type {
 	EntryRenderer,
 	Extension,
@@ -1020,7 +1021,7 @@ function createExtensionAPI(
 				// console.error, which draws over the interactive TUI (#11264).
 				const reportingHandler = async (data: unknown) => {
 					try {
-						await handler(data);
+						await settledHandler.exit(handler, data);
 					} catch (error) {
 						runtime.reportError({
 							extensionPath: extension.path,

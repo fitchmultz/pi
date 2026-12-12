@@ -835,6 +835,179 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(session.getSteeringMessages()).toEqual(["incoming"]);
 	});
 
+	it.each(["staging", "starting", "complete", "failed"] as const)(
+		"PEA-250 preserves accepted settled turns across a %s same-session reload",
+		async (phase) => {
+			const release = Promise.withResolvers<void>();
+			const queued = Promise.withResolvers<void>();
+			let once = false;
+			const { runtime, faux } = await createRuntimeForTest((pi) => {
+				pi.on("agent_settled", async () => {
+					if (once) return;
+					once = true;
+					pi.sendMessage({ customType: "recovery", content: "wake", display: true }, { triggerTurn: true });
+					pi.sendUserMessage("follow-up");
+					queued.resolve();
+					await release.promise;
+				});
+			});
+			const session = runtime.session;
+			const prompt = session.prompt("first");
+			await queued.promise;
+			if (phase === "failed") {
+				vi.spyOn(session.resourceLoader, "reload").mockRejectedValueOnce(new Error("broken loader"));
+			}
+			const reload = session.reload({
+				beforeSessionStart: async () => {
+					if (phase !== "starting") return;
+					release.resolve();
+					await new Promise<void>((resolve) => setImmediate(resolve));
+					expect(faux.state.callCount).toBe(1);
+					expect(session.extensionRunner.createContext().hasPendingMessages()).toBe(true);
+				},
+			});
+			if (phase === "complete") await reload;
+			if (phase !== "starting") release.resolve();
+			if (phase === "failed") await expect(reload).rejects.toThrow("broken loader");
+			else await reload;
+			await prompt;
+			expect(faux.state.callCount).toBe(3);
+			expect(session.messages.map((message) => message.role)).toEqual([
+				"system",
+				"user",
+				"assistant",
+				"custom",
+				"assistant",
+				"user",
+				"assistant",
+			]);
+		},
+	);
+
+	it("PEA-250 lets an incoming startup hook await its own settled continuation", async () => {
+		let first = true;
+		const { runtime, faux } = await createRuntimeForTest((pi) => {
+			pi.on("agent_settled", () => {
+				if (!first) return;
+				first = false;
+				pi.sendUserMessage("follow-up");
+			});
+		});
+		await runtime.session.reload({ beforeSessionStart: () => runtime.session.prompt("startup") });
+		expect(faux.state.callCount).toBe(2);
+	});
+
+	it("PEA-250 drains an in-flight settled batch without admitting shutdown or unrelated prompts", async () => {
+		const started = Promise.withResolvers<void>();
+		const draining = Promise.withResolvers<void>();
+		const sent = Promise.withResolvers<void>();
+		let recovered = false;
+		let pending = false;
+		const image = {
+			type: "image" as const,
+			mimeType: "image/png",
+			data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+		};
+		const { runtime, faux } = await createRuntimeForTest((pi) => {
+			pi.on("agent_settled", async (_, ctx) => {
+				if (recovered) return;
+				started.resolve();
+				await draining.promise;
+				pi.sendMessage({ customType: "recovery", content: [image], display: true }, { triggerTurn: true });
+				pending = ctx.hasPendingMessages();
+				recovered = true;
+				sent.resolve();
+			});
+			pi.on("session_shutdown", async (event) => {
+				if (event.reason !== "reload") return;
+				pi.sendUserMessage("too late");
+				draining.resolve();
+				await sent.promise;
+			});
+		});
+		const session = runtime.session;
+		const prompt = session.prompt("first");
+		await started.promise;
+		const reload = session.reload();
+		await expect(session.prompt("unrelated")).rejects.toThrow(/Session is changing/);
+		await Promise.all([prompt, reload]);
+		expect(pending).toBe(true);
+		expect(faux.state.callCount).toBe(2);
+		expect(session.messages.filter((message) => message.role === "custom")).toMatchObject([
+			{ content: [{ type: "image" }] },
+		]);
+	});
+
+	it("PEA-250 does not lend the publisher's reload admission to a pi.events listener", async () => {
+		const listening = Promise.withResolvers<void>();
+		const submit = Promise.withResolvers<void>();
+		const finished = Promise.withResolvers<void>();
+		const { runtime, faux } = await createRuntimeForTest((pi) => {
+			pi.events.on("recovery", async () => {
+				listening.resolve();
+				await submit.promise;
+				pi.sendUserMessage("listener");
+				finished.resolve();
+			});
+			pi.on("agent_settled", async () => {
+				if (faux.state.callCount !== 1) return;
+				pi.events.emit("recovery", undefined);
+				await finished.promise;
+			});
+		});
+		const prompt = runtime.session.prompt("first");
+		await listening.promise;
+		const reload = runtime.session.reload();
+		submit.resolve();
+		await Promise.all([prompt, reload]);
+		expect(faux.state.callCount).toBe(1);
+	});
+
+	it("PEA-250 rejects both a settled dialog's observer and its cancelled continuation", async () => {
+		const opened = Promise.withResolvers<void>();
+		const submitting = Promise.withResolvers<void>();
+		let observed = false;
+		const { runtime, faux } = await createInteractiveRuntime((pi) => {
+			pi.on("ui_prompt_start", async () => {
+				opened.resolve();
+				await submitting.promise;
+				pi.sendUserMessage("observer");
+				observed = true;
+			});
+			pi.on("agent_settled", async (_, ctx) => {
+				if (faux.state.callCount !== 1) return;
+				const confirmation = ctx.ui.confirm("Continue?", "");
+				if (!(await confirmation)) pi.sendUserMessage("late");
+			});
+		});
+		const prompt = runtime.session.prompt("first");
+		await opened.promise;
+		const reload = runtime.session.reload();
+		submitting.resolve();
+		await reload;
+		await prompt;
+		expect(observed).toBe(true);
+		expect(faux.state.callCount).toBe(1);
+	});
+
+	it("PEA-250 never transfers a deferred turn to a replacement session", async () => {
+		const queued = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const { runtime, faux } = await createRuntimeForTest((pi) => {
+			pi.on("agent_settled", async () => {
+				pi.sendUserMessage("outgoing");
+				queued.resolve();
+				await release.promise;
+			});
+		});
+		const prompt = runtime.session.prompt("first");
+		await queued.promise;
+		expect(await runtime.newSession()).toEqual({ cancelled: false });
+		release.resolve();
+		await prompt;
+		expect(faux.state.callCount).toBe(1);
+	});
+
 	it("PEA-248 rejects outgoing input that finishes preflight after the new runner has started", async () => {
 		const held = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();

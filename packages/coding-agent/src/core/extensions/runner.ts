@@ -32,6 +32,7 @@ import {
 import { allowsModelCaller, allowsToolCaller } from "../tool-callers.ts";
 import type { VirtualModelDefinition } from "../virtual-models.ts";
 import type { WorkingSessionReadiness, WorkingSessionSaveEvent } from "../working-session.ts";
+import { settledHandler } from "./settled-handler.ts";
 import type {
 	AgentBeforeSettleEvent,
 	BackgroundToolResult,
@@ -740,6 +741,9 @@ export class ExtensionRunner {
 					// Shutdown handlers can still read the outgoing UI, but cancelled prompts must not
 					// repopulate the editor or install new widgets while the runner winds down.
 					if (this.mode === "tui" && this.isRetiring && !String(property).startsWith("get")) {
+						if (["custom", "confirm", "select", "input", "editor"].includes(String(property))) {
+							this.cancelSettledDialog();
+						}
 						if (property === "custom") {
 							// Only the extension can supply T. An ignored overlay must also be safe to cancel.
 							const cancelled = Promise.reject(this.uiSignal.reason ?? this.uiReloadReason);
@@ -776,6 +780,7 @@ export class ExtensionRunner {
 
 		let pending: Promise<T> | undefined;
 		const finish = () => {
+			if (this.uiSignal.aborted) this.cancelSettledDialog();
 			// Fire-and-forget overlays have no caller awaiting the teardown rejection.
 			if (kind === "custom" && this.uiSignal.aborted) void pending?.catch(() => {});
 			if (--this.uiPromptDepth === 0) queueMicrotask(() => this.endUIPrompt());
@@ -1179,9 +1184,22 @@ export class ExtensionRunner {
 			invokeHandler(extension, handler, event, this.scopeContext(ctx, extension.path), (error) =>
 				this.emitError(error),
 			);
+		// Nested events (notably ui_prompt_start) have their own handlers, not
+		// permission to send on behalf of the settled handler that emitted them.
+		const invoke =
+			event.type !== "agent_settled" && settledHandler.getStore() ? () => settledHandler.exit(action) : action;
 		return this.runtime.runWorkingSessionActivity
-			? this.runtime.runWorkingSessionActivity(action, lifetime)
-			: action();
+			? this.runtime.runWorkingSessionActivity(invoke, lifetime)
+			: invoke();
+	}
+
+	private cancelSettledDialog(): void {
+		const scope = settledHandler.getStore();
+		if (scope?.runner === this) scope.runner = undefined;
+	}
+
+	get isDrainingSettledHandler(): boolean {
+		return !this.staleMessage && this.pendingReload !== undefined && settledHandler.getStore()?.runner === this;
 	}
 
 	get hasPendingUI(): boolean {
@@ -1207,7 +1225,7 @@ export class ExtensionRunner {
 	async beginUIReload(start: () => Promise<void>): Promise<void> {
 		this.uiReloadReason = new DOMException("UI is reloading", "AbortError");
 		try {
-			this.pendingReload = start();
+			this.pendingReload = settledHandler.exit(start);
 			await this.pendingReload;
 		} finally {
 			this.pendingReload = undefined;
@@ -1618,8 +1636,12 @@ export class ExtensionRunner {
 				if (event.type === "session_start" && this.uiSignal.aborted) {
 					return result as RunnerEmitResult<TEvent>;
 				}
+				const scope: { runner?: ExtensionRunner } | undefined =
+					event.type === "agent_settled" && !this.isRetiring ? { runner: this } : undefined;
 				try {
-					const pending = this.callHandler(ext, handler, event, ctx, uiLifetime);
+					const pending = scope
+						? settledHandler.run(scope, () => this.callHandler(ext, handler, event, ctx))
+						: this.callHandler(ext, handler, event, ctx, uiLifetime);
 					if (uiLifetime) {
 						// Waiting on one observer could deliver the next observer's start after its end.
 						void Promise.resolve(pending).catch((err) => this.reportHandlerError(ext, event, err));
@@ -1635,6 +1657,8 @@ export class ExtensionRunner {
 					}
 				} catch (err) {
 					this.reportHandlerError(ext, event, err);
+				} finally {
+					if (scope) scope.runner = undefined;
 				}
 				// A different switch or reload may have cancelled the dialog this hook awaited.
 				if (this.isSessionBeforeEvent(event) && this.uiSignal.aborted) {
