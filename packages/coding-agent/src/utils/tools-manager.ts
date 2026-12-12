@@ -1,7 +1,9 @@
-import { type SpawnSyncReturns, spawnSync } from "child_process";
+import { once } from "node:events";
+import { stat } from "node:fs/promises";
+import { type SpawnSyncReturns, spawn, spawnSync } from "child_process";
 import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "fs";
 import { arch, platform } from "os";
-import { join } from "path";
+import { delimiter, isAbsolute, join } from "path";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import { getBinDir, VERSION } from "../config.ts";
@@ -67,6 +69,11 @@ function commandExists(cmd: string): boolean {
 	}
 }
 
+function getLocalToolPath(config: ToolConfig): string | undefined {
+	const localPath = join(getBinDir(), config.binaryName + (platform() === "win32" ? ".exe" : ""));
+	return existsSync(localPath) ? localPath : undefined;
+}
+
 // Get the path to a tool (system-wide or in our tools dir).
 // Reads the agent dir: do not call it while modules load, before main() has applied --agent-dir.
 export function getToolPath(tool: "fd" | "rg"): string | null {
@@ -74,10 +81,8 @@ export function getToolPath(tool: "fd" | "rg"): string | null {
 	if (!config) return null;
 
 	// Check our tools directory first
-	const localPath = join(getBinDir(), config.binaryName + (platform() === "win32" ? ".exe" : ""));
-	if (existsSync(localPath)) {
-		return localPath;
-	}
+	const localPath = getLocalToolPath(config);
+	if (localPath) return localPath;
 
 	// Check system PATH - if found, just return the command name (it's in PATH)
 	const systemBinaryNames = config.systemBinaryNames ?? [config.binaryName];
@@ -88,6 +93,45 @@ export function getToolPath(tool: "fd" | "rg"): string | null {
 	}
 
 	return null;
+}
+
+/** Start a search without blocking the event loop on a separate --version process for every call. */
+export async function spawnSearchTool(tool: "fd" | "rg", args: string[], signal?: AbortSignal, cwd?: string) {
+	const config = TOOLS[tool];
+	const start = async (command: string) => {
+		if (signal?.aborted) throw new Error("Operation aborted");
+		const child = spawn(command, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+		try {
+			await once(child, "spawn");
+		} catch (error) {
+			throw new Error(`Failed to run ${config.name}: ${(error as Error).message}`, { cause: error });
+		}
+		return child;
+	};
+	const localPath = getLocalToolPath(config);
+	if (localPath) return start(localPath);
+
+	// A different cwd can change command lookup on Windows or with relative PATH entries.
+	// In that case keep checking availability from Pi's own working directory first.
+	const checkFromHost = cwd && (platform() === "win32" || !process.env.PATH?.split(delimiter).every(isAbsolute));
+	if (!checkFromHost) {
+		for (const command of config.systemBinaryNames ?? [config.binaryName]) {
+			try {
+				return await start(command);
+			} catch (error) {
+				const cause = (error as Error).cause ?? error;
+				const { code } = cause as NodeJS.ErrnoException;
+				if (code !== "ENOENT" && code !== "EACCES") throw error;
+				// Both errors can come from chdir. Looking up "." inside cwd also checks traversal permission.
+				if (cwd) await stat(`${cwd}/.`);
+				if (signal?.aborted) throw new Error("Operation aborted");
+			}
+		}
+	}
+
+	const path = checkFromHost ? await ensureTool(tool) : await downloadMissingTool(tool);
+	if (!path) return undefined;
+	return start(path);
 }
 
 // Resolve the latest release version from the release page redirect.
@@ -340,10 +384,13 @@ export async function ensureTool(
 	onStatus?: (status: ToolStatus) => void,
 ): Promise<string | undefined> {
 	const existingPath = getToolPath(tool);
-	if (existingPath) {
-		return existingPath;
-	}
+	return existingPath ?? downloadMissingTool(tool, onStatus);
+}
 
+async function downloadMissingTool(
+	tool: "fd" | "rg",
+	onStatus?: (status: ToolStatus) => void,
+): Promise<string | undefined> {
 	const config = TOOLS[tool];
 	if (!config) return undefined;
 

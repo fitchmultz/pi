@@ -1,10 +1,9 @@
 import { stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { spawn } from "child_process";
 import { Minimatch } from "minimatch";
 import path from "path";
 import { type Static, Type } from "typebox";
-import { ensureTool } from "../../utils/tools-manager.ts";
+import { spawnSearchTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { localMissingPathLookup, withMissingPathHint } from "./missing-path.ts";
 import { hasGitPathSegment, pathExists, resolveToCwd, targetsGitPath } from "./path-utils.ts";
@@ -187,16 +186,6 @@ export function createFindToolDefinition(
 						}
 
 						// Default implementation uses fd.
-						const fdPath = await ensureTool("fd");
-						if (signal?.aborted) {
-							settle(() => reject(new Error("Operation aborted")));
-							return;
-						}
-						if (!fdPath) {
-							settle(() => reject(new Error("fd is not available and could not be downloaded")));
-							return;
-						}
-
 						const args: string[] = ["--color=never", "--hidden"];
 						if (excludeGit) args.push("--exclude", ".git");
 
@@ -260,7 +249,11 @@ export function createFindToolDefinition(
 						// An abort during the .git lookup above already rejected the call, but there was no
 						// child to stop yet. Do not start fd.
 						if (signal?.aborted) return;
-						const child = spawn(fdPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+						const child = await spawnSearchTool("fd", args, signal);
+						if (!child) {
+							settle(() => reject(new Error("fd is not available and could not be downloaded")));
+							return;
+						}
 						const rl = createInterface({ input: child.stdout });
 						let stderr = "";
 						// Results within the limit, stored only up to the first one past the byte cap:
@@ -276,6 +269,7 @@ export function createFindToolDefinition(
 								child.kill();
 							}
 						};
+						if (signal?.aborted) stopChild();
 
 						const cleanup = () => {
 							rl.close();
