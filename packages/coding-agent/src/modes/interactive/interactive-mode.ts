@@ -962,7 +962,7 @@ export class InteractiveMode {
 			onRightClickPaste: this.onRightClickPaste,
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
-			onHydrateOlderContent: () => this.prependNextDeferredTranscriptChunk(),
+			onHydrateOlderContent: () => this.prependPreviousPrompt(),
 			onEnsureFullContent: () => this.ensureFullTranscriptMounted(),
 		});
 		this.ui = createInteractiveTuiReference(() => this.renderer);
@@ -1290,7 +1290,7 @@ export class InteractiveMode {
 			onRightClickPaste: this.onRightClickPaste,
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
-			onHydrateOlderContent: () => this.prependNextDeferredTranscriptChunk(),
+			onHydrateOlderContent: () => this.prependPreviousPrompt(),
 			onEnsureFullContent: () => this.ensureFullTranscriptMounted(),
 		});
 		nextUi.setClearOnShrink(clearOnShrink);
@@ -4886,7 +4886,6 @@ export class InteractiveMode {
 				mutateContent();
 				return addedComponents;
 			}
-			// A prompt jump needs new rows to search. More calls in a collapsed group add none.
 			if (this.renderer instanceof TuiAltScreen && this.transcriptScrollView) {
 				const rows = this.renderer.prependScrollViewContent(this.transcriptScrollView, mutateContent);
 				this.ui.requestRender();
@@ -4906,11 +4905,16 @@ export class InteractiveMode {
 		return this.prependDeferredTranscriptFrom(start);
 	}
 
-	private prependNextDeferredTranscriptChunk(): boolean {
-		while (this.deferredSessionEntries.length > 0 && !this.hydratingDeferredTranscript) {
-			if (this.prependTranscriptPage(HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES)) return true;
-		}
-		return false;
+	private prependPreviousPrompt(): boolean {
+		// Lay out the turn once, even if thousands of calls collapse into one Activity row.
+		// The renderer still chooses the nearest prompt marker, including intervening assistant replies.
+		const prompt = this.deferredSessionEntries.findLastIndex((entry) => {
+			if (entry.type !== "message" || entry.message.role !== "user" || !entry.message.content) return false;
+			const text = this.getUserMessageText(entry.message);
+			const skill = parseSkillBlock(text);
+			return skill ? !!skill.userMessage : !!text.trim();
+		});
+		return this.prependDeferredTranscriptFrom(Math.max(0, prompt));
 	}
 
 	private ensureFullTranscriptMounted(): void {
@@ -4923,7 +4927,7 @@ export class InteractiveMode {
 		let projectedScrollTop = targetScrollTop;
 		while (projectedScrollTop < HYDRATE_SCROLL_THRESHOLD_ROWS && this.deferredSessionEntries.length > 0) {
 			const beforeTop = scrollView.scrollTop;
-			if (!this.prependNextDeferredTranscriptChunk()) break;
+			this.prependTranscriptPage(HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES);
 			projectedScrollTop += Math.max(0, scrollView.scrollTop - beforeTop);
 		}
 	}

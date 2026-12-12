@@ -309,7 +309,7 @@ describe("compaction and boundary rollovers keep scrollback history in the TUI",
 		expect(rebuilt.indexOf("user-end")).toBeGreaterThan(rebuilt.indexOf("[compaction]"));
 	});
 
-	test("fullscreen scrollback keeps pre-rollover history across turn_end rollovers, /reload and resume", async () => {
+	test("fullscreen keeps one previous rollover interval across turn_end, /reload and resume", async () => {
 		const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-rollover-scrollback-")));
 		onTestFinished(() => rmSync(root, { recursive: true, force: true }));
 		const sessionManager = SessionManager.create(root, join(root, "sessions"));
@@ -367,7 +367,7 @@ describe("compaction and boundary rollovers keep scrollback history in the TUI",
 			],
 		});
 
-		const terminal = new VirtualTerminal(80, 12);
+		const terminal = new VirtualTerminal(80, 32);
 		let rebind = async () => {};
 		const mode = new InteractiveMode(
 			{
@@ -391,8 +391,17 @@ describe("compaction and boundary rollovers keep scrollback history in the TUI",
 			fauxAssistantMessage("Gamma reply\n\npad 7\n\npad 8\n\npad 9"),
 			fauxAssistantMessage("Delta latest reply"),
 		]);
+		const scrollToTopAndRead = async (target: VirtualTerminal) => {
+			for (let i = 0; i < 80; i++) target.sendInput("\x1b[<64;5;2M");
+			await target.waitForRender();
+			return target.getViewport().join("\n");
+		};
 		await harness.session.prompt("first turn");
 		await harness.session.prompt("second turn");
+		await terminal.waitForRender();
+		expect(await scrollToTopAndRead(terminal)).toContain("Alpha earliest reply");
+		for (let i = 0; i < 80; i++) terminal.sendInput("\x1b[<65;5;2M");
+		await terminal.waitForRender();
 		await harness.session.prompt("third turn");
 		await harness.session.prompt("fourth turn");
 		await terminal.waitForRender();
@@ -404,26 +413,27 @@ describe("compaction and boundary rollovers keep scrollback history in the TUI",
 		expect(projected).not.toContain("Gamma reply");
 		expect(projected).toContain("Delta latest reply");
 
-		const scrollToTopAndRead = async (target: VirtualTerminal) => {
-			for (let i = 0; i < 80; i++) target.sendInput("\x1b[<64;5;2M");
-			await target.waitForRender();
-			return target.getViewport().join("\n");
+		const expectPreviousInterval = async (target: VirtualTerminal) => {
+			const top = await scrollToTopAndRead(target);
+			expect(top).not.toContain("Alpha earliest reply");
+			expect(top).toContain("[compaction]");
+			expect(top).toContain("Posthorse note reminder");
+			expect(top).toContain("Gamma reply");
 		};
 
 		expect(terminal.getViewport().join("\n")).toContain("Delta latest reply");
-		expect(await scrollToTopAndRead(terminal)).toContain("Alpha earliest reply");
+		await expectPreviousInterval(terminal);
 
-		// Rebinding/reloading the session preserves full scrollback and both compaction summaries.
 		await rebind();
 		await terminal.waitForRender();
-		expect(await scrollToTopAndRead(terminal)).toContain("Alpha earliest reply");
+		await expectPreviousInterval(terminal);
 
-		// Opening the saved session fresh also renders the full chronological branch.
 		const resumedHarness = await harnessWith({
 			sessionManager: SessionManager.open(sessionManager.getSessionFile()!),
 			settings: { quietStartup: true, tuiMode: "fullscreen" },
 		});
-		const resumedTerminal = new VirtualTerminal(80, 12);
+		expect(JSON.stringify(resumedHarness.sessionManager.getBranch())).toContain("Alpha earliest reply");
+		const resumedTerminal = new VirtualTerminal(80, 32);
 		const resumedMode = new InteractiveMode(
 			{
 				session: resumedHarness.session,
@@ -437,6 +447,6 @@ describe("compaction and boundary rollovers keep scrollback history in the TUI",
 		onTestFinished(() => resumedMode.stop("resume-hint"));
 		await resumedTerminal.waitForRender();
 		expect(resumedTerminal.getViewport().join("\n")).toContain("Delta latest reply");
-		expect(await scrollToTopAndRead(resumedTerminal)).toContain("Alpha earliest reply");
+		await expectPreviousInterval(resumedTerminal);
 	});
 });

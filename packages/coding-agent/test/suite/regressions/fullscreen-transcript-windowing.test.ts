@@ -1,6 +1,6 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { type Container, type ScrollView, Text, type TUI, TuiAltScreen } from "@earendil-works/pi-tui";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { isRenderingForSelectionReader } from "../../../../tui/src/selection-source.ts";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
@@ -335,12 +335,12 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(fullscreen.chatText()).toBe(fullRegularText);
 	});
 
-	test("hydrates one older chunk on backward prompt jump and full history on search or regular mode switch", async () => {
+	test("loads earlier prompts on backward jumps and full history on search or regular mode switch", async () => {
 		const seed = await harnessWith();
 		const sessionFile = buildLongCompactedSession(seed.tempDir, 310);
 
 		const promptNav = await openInteractiveSession(sessionFile, "fullscreen");
-		// Walk backward across all user/assistant zones in the initial window into the preceding chunk.
+		// Walk backward through user and assistant zones beyond the initial window.
 		for (let i = 0; i < 260; i++) {
 			promptNav.terminal.sendInput(PREVIOUS_PROMPT);
 		}
@@ -366,11 +366,15 @@ describe("fullscreen progressive transcript hydration", () => {
 
 	function buildToolLoop(cwd: string): string {
 		const sm = SessionManager.create(cwd);
+		sm.appendMessage({ role: "user", content: "Earlier prompt", timestamp: 1 });
+		sm.appendMessage(fauxAssistantMessage("Earlier reply"));
 		sm.appendMessage({
 			role: "user",
 			content: [{ type: "text", text: "Long single-turn tool loop" }],
 			timestamp: 1_700_000_000_000,
 		});
+		// A skill invocation without a user message has no prompt marker.
+		sm.appendMessage({ role: "user", content: '<skill name="test" location="test">\nbody\n</skill>', timestamp: 2 });
 		// Create 120 tool rounds in a single user turn (> 250 entries, > 64-entry lookback),
 		// with a custom entry recorded between each assistant toolCall and its toolResult.
 		for (let round = 1; round <= 120; round++) {
@@ -395,10 +399,11 @@ describe("fullscreen progressive transcript hydration", () => {
 		return sm.getSessionFile()!;
 	}
 
-	test("limits collapsed Activity backfill to a page and loads the rest on a prompt jump", async () => {
+	test("limits collapsed Activity backfill to a page and loads the turn in one prompt jump", async () => {
 		const seed = await harnessWith();
 		const height = 20;
-		const { terminal, chatText } = await openInteractiveSession(buildToolLoop(seed.tempDir), "fullscreen", [], {
+		const sessionFile = buildToolLoop(seed.tempDir);
+		const { terminal, chatText, internals } = await openInteractiveSession(sessionFile, "fullscreen", [], {
 			compactView: true,
 			height,
 		});
@@ -406,9 +411,13 @@ describe("fullscreen progressive transcript hydration", () => {
 		// Three entries per round, rounded up at each page boundary to keep calls with their results.
 		expect(calls).toBeGreaterThan(0);
 		expect(calls).toBeLessThanOrEqual(2 * Math.ceil(height / 3));
+		const measure = vi.spyOn(internals.transcriptScrollView, "renderDocumentLines");
 		terminal.sendInput(PREVIOUS_PROMPT);
 		await terminal.waitForRender();
+		// Measure before and after one prepend, regardless of how many pages the turn spans.
+		expect(measure).toHaveBeenCalledTimes(2);
 		expect(chatText()).toContain("Long single-turn tool loop");
+		expect(chatText()).not.toContain("Earlier prompt");
 		expect(chatText()).toContain("Activity · 120 calls");
 	});
 
