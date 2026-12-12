@@ -2480,14 +2480,10 @@ export class DefaultPackageManager implements PackageManager {
 					) {
 						throw new Error(`Staged Git checkout points outside ${stage}`);
 					}
-					// Clean only the candidate, before checkout: a new release can track a
-					// path that the previous release generated and ignored.
+					// Clean only the candidate. A dependency repair keeps tracked edits at
+					// the same revision; a new revision must start at the target commit.
 					await this.runCommand("git", ["clean", "-ffdx"], cwd);
-					if (changed) {
-						const branch = await this.runCommandCapture("git", ["branch", "--show-current"], cwd);
-						const mode = branch ? ["-B", branch] : ["--detach"];
-						await this.runCommand("git", ["checkout", "--no-overwrite-ignore", ...mode, targetHead], cwd);
-					}
+					if (changed) await this.runCommand("git", ["reset", "--hard", targetHead], cwd);
 					if (existsSync(join(stage, "package.json"))) await this.installGitDependencies(stage);
 				},
 				this.reportSavedCheckout,

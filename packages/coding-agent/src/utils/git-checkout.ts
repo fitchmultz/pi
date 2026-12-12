@@ -200,9 +200,18 @@ export async function pruneGitCheckouts(
 	return { deferred };
 }
 
-// A pre-selector checkout has no build inventory. Save its untracked files separately
-// instead of publishing them as code or keeping another complete repo and dependency tree.
+// Keep both the index and working tree if the original has tracked edits. Otherwise
+// save only untracked files: pre-selector checkouts have no build inventory.
 async function retireOriginal(original: string, retained: (path: string) => void): Promise<void> {
+	const tracked = spawnProcessSync("git", ["status", "--porcelain", "--untracked-files=no"], {
+		cwd: original,
+		encoding: "utf8",
+		stdio: "pipe",
+	});
+	if (tracked.status !== 0 || tracked.stdout) {
+		retained(original);
+		return;
+	}
 	const local = `${original}.local`;
 	const files = spawnProcessSync("git", ["ls-files", "-z", "--others", "--directory", "--exclude=/node_modules/"], {
 		cwd: original,

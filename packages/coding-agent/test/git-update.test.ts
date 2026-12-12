@@ -476,6 +476,27 @@ require("./extensions/${name}.js");`,
 			expect(existsSync(join(installedDir, "extensions/legacy.js"))).toBe(false);
 		});
 
+		it("builds from the target commit and keeps tracked local changes after uninstall", async () => {
+			setupRemoteAndInstall();
+			const progress: string[] = [];
+			packageManager.setProgressCallback((event) => {
+				if (event.type === "progress") progress.push(event.source);
+			});
+			writeFileSync(join(installedDir, "extension.ts"), "// staged");
+			git(["add", "extension.ts"], installedDir);
+			writeFileSync(join(installedDir, "extension.ts"), "// working");
+			const target = createCommit(remoteDir, "other.js", "// new", "Update another file");
+			await packageManager.update();
+			expect(getCurrentCommit(installedDir)).toBe(target);
+			expect(getFileContent(installedDir, "extension.ts")).toBe("// v1");
+			expect(git(["status", "--porcelain"], installedDir)).toBe("");
+			await packageManager.removeAndPersist(gitSource);
+			const saved = progress.find((path) => path.endsWith(".original"))!;
+			expect(saved).toBeDefined();
+			expect(git(["show", ":extension.ts"], saved)).toBe("// staged");
+			expect(getFileContent(saved, "extension.ts")).toBe("// working");
+		});
+
 		function setupLiveInstall() {
 			setupRemoteAndInstall();
 			for (const file of ["dist/agent/shell.js", "node_modules/dep/index.js"]) {
