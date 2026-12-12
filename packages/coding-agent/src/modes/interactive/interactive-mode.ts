@@ -388,10 +388,21 @@ function transcriptWindow(branch: SessionEntry[]): SessionEntry[] {
 	return branch;
 }
 
-function collectOmittedTranscriptEntryIds(entries: readonly SessionEntry[]): Set<string> {
+interface TranscriptIndex {
+	omitted: ReadonlySet<string>;
+	/** Distance to the start of an indivisible group, unaffected by trimming earlier history. */
+	unitOffsets: WeakMap<SessionEntry, number>;
+	cacheMisses?: Map<AssistantMessage, CacheMiss>;
+}
+
+function indexTranscript(entries: readonly SessionEntry[], paging?: { cacheWarming: boolean }): TranscriptIndex {
 	let lastAssistantIndex = -1;
 	const latestEdits = new Map<string, ContextEditEntry>();
 	const omitted = new Set<string>();
+	const calls = new Map<string, number>();
+	const unitEnds = new Map<number, number>();
+	let lastGrouped = -1;
+	let warm: { start: number; note?: string } | undefined;
 	for (let i = 0; i < entries.length; i++) {
 		const entry = entries[i]!;
 		if (
@@ -400,16 +411,53 @@ function collectOmittedTranscriptEntryIds(entries: readonly SessionEntry[]): Set
 		) {
 			// Never materialize hidden extension payloads, including deferred images.
 			omitted.add(entry.id);
+			continue;
 		} else if (entry.type === "context_edit") {
 			latestEdits.set(entry.targetId, entry);
 		} else if (entry.type === "message" && entry.message.role === "assistant") {
 			lastAssistantIndex = i;
+			if (!paging) continue;
+			for (const block of entry.message.content ?? []) {
+				if (block.type === "toolCall") calls.set(block.id, i);
+			}
+		} else if (paging && entry.type === "message" && entry.message.role === "toolResult") {
+			// Hook cards may be journaled between a call and any of its parallel results.
+			const owner = calls.get(entry.message.toolCallId);
+			if (owner !== undefined) {
+				unitEnds.set(owner, i);
+				lastGrouped = i;
+			}
+			calls.delete(entry.message.toolCallId);
+		}
+		if (!paging?.cacheWarming) continue;
+		if (entry.type === "usage" && entry.kind === "cache_warm") {
+			if (entry.cacheWarmMissed) warm = undefined;
+			else if (warm && warm.note === entry.note) {
+				unitEnds.set(warm.start, i);
+				lastGrouped = i;
+			} else warm = { start: i, note: entry.note };
+		} else if (
+			entry.type === "compaction" ||
+			entry.type === "branch_summary" ||
+			entry.type === "custom_message" ||
+			(entry.type === "message" && entry.message.role !== "system" && entry.message.role !== "toolResult")
+		) {
+			warm = undefined;
 		}
 	}
+	const unitOffsets = new WeakMap<SessionEntry, number>();
+	let start = 0;
+	let end = -1;
 	const omittedToolCallIds = new Set<string>();
-	for (let i = 0; i < lastAssistantIndex; i++) {
+	// Resolve overlapping ranges while applying the existing error-omission pass.
+	const limit = latestEdits.size ? entries.length : lastGrouped + 1;
+	for (let i = 0; i < limit; i++) {
 		const entry = entries[i]!;
+		if (i > end) start = i;
+		else unitOffsets.set(entry, i - start);
+		end = Math.max(end, unitEnds.get(i) ?? -1);
 		if (
+			i < lastAssistantIndex &&
 			entry.type === "message" &&
 			entry.message.role === "assistant" &&
 			entry.message.stopReason === "error" &&
@@ -421,21 +469,16 @@ function collectOmittedTranscriptEntryIds(entries: readonly SessionEntry[]): Set
 					omittedToolCallIds.add(block.id);
 				}
 			}
+		} else if (
+			entry.type === "message" &&
+			entry.message.role === "toolResult" &&
+			omittedToolCallIds.has(entry.message.toolCallId) &&
+			latestEdits.get(entry.id)?.replacement === null
+		) {
+			omitted.add(entry.id);
 		}
 	}
-	if (omittedToolCallIds.size > 0) {
-		for (const entry of entries) {
-			if (
-				entry.type === "message" &&
-				entry.message.role === "toolResult" &&
-				omittedToolCallIds.has(entry.message.toolCallId) &&
-				latestEdits.get(entry.id)?.replacement === null
-			) {
-				omitted.add(entry.id);
-			}
-		}
-	}
-	return omitted;
+	return { omitted, unitOffsets };
 }
 
 function projectSessionEntriesToRenderItems(
@@ -815,7 +858,7 @@ export class InteractiveMode {
 
 	// Older branch entries deferred above the mounted fullscreen transcript window
 	private deferredSessionEntries: SessionEntry[] = [];
-	private omittedTranscriptEntryIds: ReadonlySet<string> = new Set();
+	private transcriptIndex = indexTranscript([]);
 	private transcriptPrefixIndex = 0;
 	private hydratingDeferredTranscript = false;
 
@@ -4708,11 +4751,7 @@ export class InteractiveMode {
 		options: { updateFooter?: boolean; suppressRequestRender?: boolean } = {},
 	): void {
 		const renderedPendingTools = new Map<string, ToolExecutionComponent>();
-		// Cache misses on real responses are not persisted, unlike cache-warming usage.
-		// Re-derive estimates from each message's ancestry, including retained pre-compaction messages.
-		const cacheMisses = this.settingsManager.getNotices().cacheMisses
-			? collectCacheMisses(this.sessionManager.getEntries({ images: "defer" }), this.session.modelRuntime)
-			: new Map<AssistantMessage, CacheMiss>();
+		const showMisses = this.settingsManager.getNotices().cacheMisses;
 
 		if (options.updateFooter) {
 			this.footer.invalidate();
@@ -4784,8 +4823,13 @@ export class InteractiveMode {
 						}
 					}
 				}
-				if (message.stopReason !== "aborted" && message.stopReason !== "error") {
-					const miss = cacheMisses.get(message);
+				if (showMisses && message.stopReason !== "aborted" && message.stopReason !== "error") {
+					// Reconstruct ancestry once per transcript, and only if a mounted reply needs it.
+					this.transcriptIndex.cacheMisses ??= collectCacheMisses(
+						this.sessionManager.getEntries({ images: "defer" }),
+						this.session.modelRuntime,
+					);
+					const miss = this.transcriptIndex.cacheMisses.get(message);
 					if (miss) this.addCacheMissNotice(miss);
 				}
 			} else if (message.role === "toolResult") {
@@ -4819,13 +4863,13 @@ export class InteractiveMode {
 		entries: readonly SessionEntry[],
 		options: { updateFooter?: boolean; suppressRequestRender?: boolean } = {},
 	): void {
-		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.omittedTranscriptEntryIds);
+		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.transcriptIndex.omitted);
 		this.renderSessionItems(items, messageMeta, options);
 	}
 
 	private prependDeferredTranscriptFrom(chunkStart: number): boolean {
 		if (this.deferredSessionEntries.length === 0 || this.hydratingDeferredTranscript) return false;
-		const safeStart = Math.max(0, Math.min(this.deferredSessionEntries.length, chunkStart));
+		const safeStart = this.transcriptUnitStart(this.deferredSessionEntries, chunkStart);
 		if (safeStart >= this.deferredSessionEntries.length) return false;
 
 		this.hydratingDeferredTranscript = true;
@@ -4882,6 +4926,10 @@ export class InteractiveMode {
 		});
 	}
 
+	private transcriptUnitStart(entries: readonly SessionEntry[], index: number): number {
+		return Math.max(0, index - (this.transcriptIndex.unitOffsets.get(entries[index]!) ?? 0));
+	}
+
 	/** Prefer a turn boundary, but never spend a page on a tail that cannot produce a row. */
 	private transcriptPageStart(entries: readonly SessionEntry[], pageSize: number): number {
 		const target = entries.length - pageSize;
@@ -4889,7 +4937,7 @@ export class InteractiveMode {
 		for (let i = target; i >= 0; i--) {
 			if (assistant !== undefined && target - i > MAX_TURN_BOUNDARY_LOOKBACK_ENTRIES) return assistant;
 			const entry = entries[i]!;
-			if (this.omittedTranscriptEntryIds.has(entry.id)) continue;
+			if (this.transcriptIndex.omitted.has(entry.id)) continue;
 			if (entry.type === "custom" && this.session.extensionRunner.getEntryRenderer(entry.customType)) return i;
 			if (entry.type === "usage" && entry.kind === "cache_warm" && this.settingsManager.getNotices().cacheWarming) {
 				return i;
@@ -4924,7 +4972,7 @@ export class InteractiveMode {
 	private prependPreviousPrompt(): boolean {
 		// Mount only through the nearest candidate. The renderer confirms its marker after Markdown transforms.
 		const prompt = this.deferredSessionEntries.findLastIndex((entry) => {
-			if (entry.type !== "message" || this.omittedTranscriptEntryIds.has(entry.id)) return false;
+			if (entry.type !== "message" || this.transcriptIndex.omitted.has(entry.id)) return false;
 			const message = entry.message;
 			if (message.role === "user") return !!message.content && !!this.userMessageParts(message).prompt.trim();
 			return message.role === "assistant" && this.deferredAssistantPresentation(message).prompt;
@@ -4959,15 +5007,15 @@ export class InteractiveMode {
 		// Selection coordinates point into the transcript being replaced (#9311).
 		if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
 		this.deferredSessionEntries = [];
-		this.omittedTranscriptEntryIds = collectOmittedTranscriptEntryIds(entries);
 		this.transcriptPrefixIndex = this.chatContainer?.children.length ?? 0;
 
 		const page = this.renderer instanceof TuiAltScreen ? Math.max(1, Math.floor(this.renderer.terminal.rows)) : 0;
 		const minInitialEntries = Math.max(page, options.minInitialEntries ?? 0);
-		const startIndex =
-			this.renderer instanceof TuiAltScreen && entries.length > minInitialEntries
-				? this.transcriptPageStart(entries, minInitialEntries)
-				: 0;
+		const paged = this.renderer instanceof TuiAltScreen && entries.length > minInitialEntries;
+		this.transcriptIndex = indexTranscript(entries, paged ? this.settingsManager.getNotices() : undefined);
+		const startIndex = paged
+			? this.transcriptUnitStart(entries, this.transcriptPageStart(entries, minInitialEntries))
+			: 0;
 
 		if (startIndex > 0) {
 			this.deferredSessionEntries = entries.slice(0, startIndex);
@@ -4988,7 +5036,7 @@ export class InteractiveMode {
 			return;
 		}
 
-		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.omittedTranscriptEntryIds);
+		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.transcriptIndex.omitted);
 		this.renderSessionItems(items, messageMeta, options);
 	}
 

@@ -4,6 +4,7 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { isRenderingForSelectionReader } from "../../../../tui/src/selection-source.ts";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
+import * as cacheStats from "../../../src/core/cache-stats.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import type { Settings } from "../../../src/core/settings-manager.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
@@ -58,7 +59,7 @@ async function openInteractiveSession(
 	sessionFile: string,
 	tuiMode: "fullscreen" | "regular",
 	extensionFactories: HarnessOptions["extensionFactories"] = [],
-	{ height = 20, ...view }: { height?: number } & Pick<Settings, "compactView" | "hideThinkingBlock"> = {},
+	{ height = 20, ...view }: { height?: number } & Pick<Settings, "compactView" | "hideThinkingBlock" | "notices"> = {},
 ) {
 	const dimensions = { width: 90, height };
 	const harness = await harnessWith({
@@ -172,24 +173,93 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage({ role: "user", content: "older visible prompt", timestamp: 1 });
 		sm.appendMessage(fauxAssistantMessage("older reply"));
 		sm.appendCustomMessageEntry("card", "last visible card", true);
+		sm.appendMessage(fauxAssistantMessage("latest visible reply"));
 		for (let i = 0; i < 19; i++) sm.appendCustomEntry("invisible", { i });
 		for (let i = 0; i < 60; i++) sm.appendCustomMessageEntry("context-only", `hidden ${i}`, false);
 		for (let i = 0; i < 60; i++) sm.appendCustomEntry("conditional", i);
 		let cards = 0;
-		const { viewportText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
-			(pi) => {
-				pi.registerEntryRenderer("conditional", () => undefined);
-				pi.registerMessageRenderer("card", () => {
-					cards++;
-					return new Text("last visible card", 0, 0);
-				});
-			},
-		]);
+		let scansBeforeCard = 0;
+		const misses = vi.spyOn(cacheStats, "collectCacheMisses");
+		onTestFinished(() => misses.mockRestore());
+		const { viewportText } = await openInteractiveSession(
+			sm.getSessionFile()!,
+			"fullscreen",
+			[
+				(pi) => {
+					pi.registerEntryRenderer("conditional", () => undefined);
+					pi.registerMessageRenderer("card", () => {
+						scansBeforeCard = misses.mock.calls.length;
+						cards++;
+						return new Text("last visible card", 0, 0);
+					});
+				},
+			],
+			{ notices: { cacheMisses: true } },
+		);
 		expect(viewportText()).toContain("older visible prompt");
 		expect(viewportText()).toContain("older reply");
 		expect(viewportText()).toContain("last visible card");
+		expect(viewportText()).toContain("latest visible reply");
 		expect(viewportText()).not.toContain("hidden");
 		expect(cards).toBe(1);
+		expect(scansBeforeCard).toBe(0);
+		expect(misses).toHaveBeenCalledTimes(1);
+	});
+
+	test("keeps a registered card at the page cut with the call and its saved result", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		sm.appendMessage(fauxAssistantMessage("earlier reply"));
+		const calls = ["first", "last"].map((id) => fauxToolCall("bash", { command: `echo ${id}` }, { id }));
+		sm.appendMessage(fauxAssistantMessage(calls, { stopReason: "toolUse" }));
+		sm.appendMessage({
+			role: "toolResult",
+			toolCallId: "first",
+			toolName: "bash",
+			content: [{ type: "text", text: "first output" }],
+			isError: false,
+			timestamp: 1,
+		});
+		// tool_execution_end can journal a registered card before the last result is persisted.
+		sm.appendCustomEntry("progress", "hook card");
+		sm.appendMessage({
+			role: "toolResult",
+			toolCallId: "last",
+			toolName: "bash",
+			content: [{ type: "text", text: "saved output" }],
+			isError: false,
+			timestamp: 1,
+		});
+		for (let i = 0; i < 18; i++) sm.appendCustomEntry("audit", i);
+		const { terminal, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
+			(pi) => {
+				pi.registerEntryRenderer("progress", () => new Text("hook card\n".repeat(24), 0, 0));
+			},
+		]);
+		expect(chatText()).toContain("hook card");
+		expect(chatText()).toContain("first output");
+		expect(chatText()).toContain("saved output");
+		terminal.sendInput(SCROLL_TO_TOP);
+		await terminal.waitForRender();
+		expect(chatText()).not.toContain("No result provided");
+		expect(chatText()).toContain("saved output");
+	});
+
+	test("keeps one cache-warming total across the page cut and full hydration", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		const reply = fauxAssistantMessage("earlier reply");
+		sm.appendMessage(reply);
+		const usage = { ...reply.usage, cost: { ...reply.usage.cost, total: 0.01 } };
+		for (let i = 0; i < 50; i++) sm.appendUsage("cache_warm", reply.provider, reply.model, usage, "same");
+		const { terminal, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [], {
+			notices: { cacheWarming: true },
+		});
+		expect(chatText()).toContain("Cache warmed (same): $0.500");
+		terminal.sendInput(SCROLL_TO_TOP);
+		await terminal.waitForRender();
+		expect(chatText().match(/Cache warmed/g)).toHaveLength(1);
+		expect(chatText()).toContain("Cache warmed (same): $0.500");
 	});
 
 	test("empty messages and hidden thinking do not displace the last reply on resume", async () => {
