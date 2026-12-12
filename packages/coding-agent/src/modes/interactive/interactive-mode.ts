@@ -378,11 +378,12 @@ type CompactionCostNotice = {
 
 /** Live errors and warnings have no journal entry. Keep their position when paging the surrounding entries. */
 class TranscriptDiagnostic extends Container {
-	readonly afterId: string | null;
+	afterId: string | null;
 
-	constructor(afterId: string | null, ...rows: Component[]) {
+	constructor(session: AgentSession, pending: TranscriptDiagnostic[] | undefined, ...rows: Component[]) {
 		super();
-		this.afterId = afterId;
+		this.afterId = session.sessionManager.getLeafId();
+		pending?.push(this);
 		for (const row of rows) this.addChild(row);
 	}
 }
@@ -907,6 +908,7 @@ export class InteractiveMode {
 	// Older branch entries deferred above the mounted fullscreen transcript window
 	private deferredSessionEntries: SessionEntry[] = [];
 	private deferredDiagnostics = new Map<string | null, TranscriptDiagnostic[]>();
+	private pendingMessageDiagnostics?: TranscriptDiagnostic[];
 	private transcriptIndex = indexTranscript([]);
 	private transcriptPrefixIndex = 0;
 	private hydratingDeferredTranscript = false;
@@ -2876,6 +2878,7 @@ export class InteractiveMode {
 		this.compactionQueuedMessages = [];
 		this.streamingComponent = undefined;
 		this.streamingMessage = undefined;
+		this.pendingMessageDiagnostics = undefined;
 		this.pendingTools.clear();
 		this.renderInitialMessages();
 	}
@@ -3690,7 +3693,7 @@ export class InteractiveMode {
 	private showExtensionError(extensionPath: string, error: string, stack?: string): void {
 		const errorMsg = `Extension "${extensionPath}" error: ${error}`;
 		const errorText = new ThemedText(() => theme.fg("error", errorMsg), 1, 0);
-		const diagnostic = new TranscriptDiagnostic(this.session.sessionManager.getLeafId(), errorText);
+		const diagnostic = new TranscriptDiagnostic(this.session, this.pendingMessageDiagnostics, errorText);
 		if (stack) {
 			// Show stack trace in dim color, indented
 			const stackLines = stack.split("\n").slice(1); // Skip first line (duplicates error message)
@@ -4196,6 +4199,13 @@ export class InteractiveMode {
 				break;
 
 			case "message_start":
+				if (
+					event.message.role === "user" ||
+					event.message.role === "assistant" ||
+					event.message.role === "custom"
+				) {
+					this.pendingMessageDiagnostics = [];
+				}
 				if (event.message.role === "custom") {
 					this.addMessageToChat(event.message);
 					this.ui.requestRender();
@@ -4271,7 +4281,28 @@ export class InteractiveMode {
 				}
 				break;
 
-			case "message_end":
+			case "message_end": {
+				const diagnostics = this.pendingMessageDiagnostics;
+				this.pendingMessageDiagnostics = undefined;
+				if (diagnostics?.length) {
+					// The row is already visible, but AgentSession saves it synchronously just after
+					// dispatching message_end. Bind errors from its hooks to that save, not the prior turn.
+					const manager = this.sessionManager;
+					const parent = manager.getLeafId();
+					queueMicrotask(() => {
+						const id = manager.getLeafId();
+						if (!id || id === parent) return;
+						const entry = manager.getEntry(id, { images: "defer" });
+						if (entry?.parentId !== parent) return;
+						if (
+							entry.type === "message"
+								? entry.message.role !== event.message.role
+								: entry.type !== "custom_message"
+						)
+							return;
+						for (const diagnostic of diagnostics) diagnostic.afterId = id;
+					});
+				}
 				if (event.message.role === "user") break;
 				// The session saves the result right after this event; from then on, history renders the row.
 				if (event.message.role === "toolResult") this.pendingTools.delete(event.message.toolCallId);
@@ -4329,6 +4360,7 @@ export class InteractiveMode {
 				}
 				this.ui.requestRender();
 				break;
+			}
 
 			case "bash_execution_update":
 				// The bash execution callback handles TUI output rendering.
@@ -4387,6 +4419,7 @@ export class InteractiveMode {
 					this.ui.terminal.setProgress(false);
 				}
 				this.clearStatusIndicator("working");
+				this.pendingMessageDiagnostics = undefined;
 				if (this.streamingComponent) {
 					this.chatContainer.removeChild(this.streamingComponent);
 					this.streamingComponent = undefined;
@@ -4449,7 +4482,8 @@ export class InteractiveMode {
 						const errorMessage = event.errorMessage;
 						this.chatContainer.addChild(
 							new TranscriptDiagnostic(
-								this.session.sessionManager.getLeafId(),
+								this.session,
+								this.pendingMessageDiagnostics,
 								new Spacer(1),
 								new ThemedText(() => theme.fg("error", errorMessage), 1, 0),
 							),
@@ -5881,7 +5915,8 @@ export class InteractiveMode {
 	showError(errorMessage: string): void {
 		this.chatContainer.addChild(
 			new TranscriptDiagnostic(
-				this.session.sessionManager.getLeafId(),
+				this.session,
+				this.pendingMessageDiagnostics,
 				new Spacer(1),
 				new ThemedText(() => theme.fg("error", `Error: ${errorMessage}`), this.outputPad, 0),
 			),
@@ -5892,7 +5927,8 @@ export class InteractiveMode {
 	showWarning(warningMessage: string): void {
 		this.chatContainer.addChild(
 			new TranscriptDiagnostic(
-				this.session.sessionManager.getLeafId(),
+				this.session,
+				this.pendingMessageDiagnostics,
 				new Spacer(1),
 				new ThemedText(() => theme.fg("warning", `Warning: ${warningMessage}`), 1, 0),
 			),

@@ -450,6 +450,40 @@ describe("fullscreen progressive transcript hydration", () => {
 		}
 	});
 
+	test("PEA-253 a failed message hook stays after the rendered message when the archive reopens", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		sm.appendMessage({ role: "user", content: "earlier turn", timestamp: 1 });
+		sm.appendMessage(fauxAssistantMessage("before hooks"));
+		const { harness, terminal, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
+			(pi) => {
+				const seen = new Set<string>();
+				pi.on("message_end", ({ message }) => {
+					if (seen.has(message.role)) return;
+					seen.add(message.role);
+					throw new Error(`broken ${message.role} hook`);
+				});
+				pi.on("turn_end", () => ({
+					entries: [{ type: "compaction", summary: "checkpoint", firstKeptEntryId: null }],
+				}));
+			},
+		]);
+		harness.setResponses([
+			fauxAssistantMessage("triggering reply"),
+			fauxAssistantMessage("live output\n\n".repeat(30)),
+		]);
+		await harness.session.prompt("triggering prompt");
+		await terminal.waitForRender();
+		const order = /triggering prompt.*broken user hook.*triggering reply.*broken assistant hook.*\[compaction\]/s;
+		expect(chatText()).toMatch(order);
+		await harness.session.prompt("next prompt");
+		await terminal.waitForRender();
+		expect(chatText()).not.toContain("triggering reply");
+		terminal.sendInput(SCROLL_TO_TOP);
+		await terminal.waitForRender();
+		expect(chatText()).toMatch(order);
+	});
+
 	test("PEA-253 a failed compaction hook stays with its saved summary through subsequent trims", async () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);
