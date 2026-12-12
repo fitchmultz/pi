@@ -40,7 +40,8 @@
  * or I/O in the VM, nothing can ever resume it.
  * `globalsJson` lists `{ name, spread }`; `a.b` names are grouped into a frozen `a` object.
  * `bridge(kind, a, b, c)` with kind "call" or "global" (id, name, argsJson),
- * "output" ("text" or "console", text) or ("image", data, mimeType), or "done" (ok, valueJsonOrErrorJson, writesJson).
+ * "output" ("text", "console", or "image", data, length), or "done" (ok, valueJsonOrErrorJson, writesJson).
+ * Output returns true on success, false on overflow, or an image validation error message.
  *
  * Before anything else the prelude freezes the built-ins and makes the built-in globals read-only.
  * The prelude shares them with the script, so a script that patched one (for example
@@ -475,16 +476,13 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 	Object.defineProperty(globalThis, "store", { value: store, enumerable: true });
 	Object.defineProperty(globalThis, "load", { value: load, enumerable: true });
 
-	let outputChars = 0;
-	let outputItems = 0;
-
 	// Past the output limits the script fails: done() reports the error, so catching it does not
 	// resume output, and the host ends the script.
-	function output(kind, data, mimeType) {
+	function output(kind, data) {
 		if (finished) return;
-		outputChars += data.length;
-		outputItems++;
-		if (outputChars > ${MAX_OUTPUT_CHARS} || outputItems > ${MAX_OUTPUT_ITEMS}) {
+		const result = bridge("output", kind, data, data.length);
+		if (typeof result === "string") throw new TypeErrorCtor(result);
+		if (!result) {
 			const error = new RangeErrorCtor(
 				"script output exceeded the limit of ${MAX_OUTPUT_CHARS} characters or ${MAX_OUTPUT_ITEMS} text(), image(), and console calls. " +
 					"Print a summary instead, or write large data to a file with a tool.",
@@ -492,7 +490,6 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 			done(false, describeError(error));
 			throw error;
 		}
-		bridge("output", kind, data, mimeType);
 	}
 
 	// Primitives become their string form, everything else JSON.
@@ -514,35 +511,25 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 		output("text", rendered);
 	}
 
-	function imageUrl(value) {
-		if (typeof value === "string") return value;
-		if (typeof value !== "object" || value === null || Array.isArray(value)) {
+	function imageData(value) {
+		let url;
+		if (typeof value === "string") {
+			url = value;
+		} else if (typeof value !== "object" || value === null || Array.isArray(value)) {
 			throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
+		} else if (value.image_url !== undefined) {
+			url = value.image_url;
+			if (typeof url !== "string") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
+		} else {
+			if (typeof value.type !== "string") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
+			if (value.type !== "image") {
+				throw new TypeErrorCtor('image only accepts image blocks, got "' + value.type + '"');
+			}
+			url = value.data;
+			if (typeof url !== "string" || url === "") throw new TypeErrorCtor("image expected image block data");
+			// Most blocks already hold bare base64. Don't lowercase or copy the entire image.
+			if (url.slice(0, 5).toLowerCase() !== "data:") return url;
 		}
-		if (value.image_url !== undefined) {
-			if (typeof value.image_url !== "string") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
-			return value.image_url;
-		}
-		if (typeof value.type !== "string") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
-		if (value.type !== "image") {
-			throw new TypeErrorCtor('image only accepts image blocks, got "' + value.type + '"');
-		}
-		if (typeof value.data !== "string" || value.data === "") throw new TypeErrorCtor("image expected image block data");
-		if (value.data.toLowerCase().startsWith("data:")) return value.data;
-		return "data:;base64," + value.data;
-	}
-
-	// Base64 of the signatures of the formats providers accept inline (PNG, JPEG except
-	// JPEG-LS, GIF, "RIFF....WEBP"). Signatures start at byte 0, so their encodings are prefixes.
-	const IMAGE_SIGNATURES = [
-		["image/png", /^iVBORw0KGg/],
-		["image/jpeg", /^[/]9j[/](?!9)/],
-		["image/gif", /^R0lGOD[dl]h/],
-		["image/webp", /^UklG.{8}RUJQ/],
-	];
-
-	function image(value) {
-		const url = imageUrl(value);
 		if (url === "") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
 		const colon = url.indexOf(":");
 		const scheme = colon === -1 ? "" : url.slice(0, colon).toLowerCase();
@@ -554,19 +541,11 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 		if (scheme !== "data" || comma === -1 || header.slice(1).every((part) => part.toLowerCase() !== "base64")) {
 			throw new TypeErrorCtor("invalid image output. Pass a base64 data URI instead");
 		}
-		// Providers reject the whole request on a bad image, and a persisted image block would be
-		// resent on every later turn. Line breaks from wrapped base64 are dropped. The declared type
-		// is ignored in favor of the detected one, as providers also reject mismatches.
-		const data = url.slice(comma + 1).replace(/\\s+/g, "");
-		if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
-			throw new TypeErrorCtor("invalid image output. The image data is not valid base64 (truncated or corrupted?)");
-		}
-		const head = data.slice(0, 16);
-		const signature = IMAGE_SIGNATURES.find(([, pattern]) => pattern.test(head));
-		if (!signature) {
-			throw new TypeErrorCtor("invalid image output. The image data is not a PNG, JPEG, GIF, or WebP image");
-		}
-		output("image", data, signature[0]);
+		return url.slice(comma + 1);
+	}
+
+	function image(value) {
+		output("image", imageData(value));
 	}
 
 	function exit() {
