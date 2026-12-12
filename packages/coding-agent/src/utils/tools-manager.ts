@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { stat } from "node:fs/promises";
 import { type SpawnSyncReturns, spawn, spawnSync } from "child_process";
 import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "fs";
 import { arch, platform } from "os";
@@ -112,20 +113,22 @@ export async function spawnSearchTool(tool: "fd" | "rg", args: string[], signal?
 
 	// A different cwd can change command lookup on Windows or with relative PATH entries.
 	// In that case keep checking availability from Pi's own working directory first.
-	if (!cwd || (platform() !== "win32" && process.env.PATH?.split(delimiter).every(isAbsolute))) {
+	const checkFromHost = cwd && (platform() === "win32" || !process.env.PATH?.split(delimiter).every(isAbsolute));
+	if (!checkFromHost) {
 		for (const command of config.systemBinaryNames ?? [config.binaryName]) {
 			try {
 				return await start(command);
-			} catch {
-				// As with the startup probe, only launch failures try the next name. A nonzero
-				// exit belongs to the search itself and must never run the command again.
+			} catch (error) {
+				const cause = (error as Error).cause ?? error;
+				if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+				// spawn also reports ENOENT when the search directory disappeared.
+				if (cwd && !(await stat(cwd)).isDirectory()) throw error;
 				if (signal?.aborted) throw new Error("Operation aborted");
 			}
 		}
 	}
 
-	// A missing cwd also produces ENOENT. Check availability before deciding to download.
-	const path = await ensureTool(tool);
+	const path = checkFromHost ? await ensureTool(tool) : await downloadMissingTool(tool);
 	if (!path) return undefined;
 	return start(path);
 }
@@ -380,10 +383,13 @@ export async function ensureTool(
 	onStatus?: (status: ToolStatus) => void,
 ): Promise<string | undefined> {
 	const existingPath = getToolPath(tool);
-	if (existingPath) {
-		return existingPath;
-	}
+	return existingPath ?? downloadMissingTool(tool, onStatus);
+}
 
+async function downloadMissingTool(
+	tool: "fd" | "rg",
+	onStatus?: (status: ToolStatus) => void,
+): Promise<string | undefined> {
 	const config = TOOLS[tool];
 	if (!config) return undefined;
 

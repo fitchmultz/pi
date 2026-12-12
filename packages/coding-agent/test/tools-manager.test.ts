@@ -1,9 +1,11 @@
 import type * as ChildProcess from "node:child_process";
 import type * as Fs from "node:fs";
 import type * as Os from "node:os";
-import { arch, platform } from "os";
+import { spawnSync } from "child_process";
+import { arch, platform, tmpdir } from "os";
+import { join } from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ensureTool, getLatestVersion, type ToolStatus } from "../src/utils/tools-manager.ts";
+import { ensureTool, getLatestVersion, spawnSearchTool, type ToolStatus } from "../src/utils/tools-manager.ts";
 
 const originalOffline = process.env.PI_OFFLINE;
 
@@ -108,6 +110,21 @@ describe("getLatestVersion", () => {
 		await expect(getLatestVersion("sharkdp/fd")).rejects.toThrow(
 			"Failed to resolve latest sharkdp/fd release: unexpected redirect to https://github.com/login",
 		);
+	});
+});
+
+describe("spawnSearchTool", () => {
+	// PEA-250: a failed launch must not repeat discovery with synchronous --version probes.
+	it("distinguishes missing commands from an invalid cwd or arguments without probing again", async () => {
+		const missing = join(tmpdir(), "missing-search-bin");
+		vi.stubEnv("PATH", missing);
+		vi.mocked(spawnSync).mockClear();
+
+		await expect(spawnSearchTool("fd", [])).resolves.toBeUndefined();
+		expect(spawnSync).not.toHaveBeenCalled();
+		await expect(spawnSearchTool("rg", [], undefined, missing)).rejects.toMatchObject({ code: "ENOENT" });
+		await expect(spawnSearchTool("fd", ["bad\0argument"])).rejects.toMatchObject({ code: "ERR_INVALID_ARG_VALUE" });
+		expect(spawnSync).not.toHaveBeenCalled();
 	});
 });
 
