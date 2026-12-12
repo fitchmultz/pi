@@ -429,12 +429,7 @@ export class Agent {
 			throw new Error("Agent is already processing. Wait for completion before continuing.");
 		}
 
-		const lastMessage = this._state.messages[this._state.messages.length - 1];
-		if (!lastMessage || this._state.messages.every((message) => message.role === "system")) {
-			throw new Error("No messages to continue from");
-		}
-
-		if (mode === "queued" || lastMessage.role === "assistant") {
+		if (mode === "queued" || this._state.messages.at(-1)?.role === "assistant") {
 			const queuedSteering = this.steeringQueue.drain();
 			if (queuedSteering.length > 0) {
 				await this.runPromptMessages(queuedSteering, { skipInitialSteeringPoll: true });
@@ -451,6 +446,9 @@ export class Agent {
 			throw new Error("Cannot continue from message role: assistant");
 		}
 
+		if (this._state.messages.every((message) => message.role === "system")) {
+			throw new Error("No messages to continue from");
+		}
 		await this.runContinuation();
 	}
 
