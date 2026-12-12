@@ -26,7 +26,11 @@ import { closeWatcher, watchWithErrorHandler } from "../../utils/fs-watch.ts";
 const CONTROL_DIRECTORY = "control";
 const CANCEL_WAIT_MS = 2_000;
 const CANCEL_FALLBACK_MS = 100;
-const ephemeralSessionRoots = new Map<string, string>();
+type JobOwner = Pick<ReadonlySessionManager, "getSessionDir" | "getSessionId"> &
+	Partial<Pick<ReadonlySessionManager, "getSessionFile">>;
+const ephemeralSessionRoots = new Map<string, { path: string; dev: bigint; ino: bigint; birthtimeNs: bigint }>();
+export const NO_BACKGROUND_JOB =
+	"No background job with that ID in this session. Run status without an ID to list jobs.";
 
 export interface BackgroundCommandJob {
 	id: string;
@@ -48,23 +52,28 @@ interface JobRecord {
 	launcherPid: number;
 }
 
-export function backgroundCommandDirectory(
-	owner: Pick<ReadonlySessionManager, "getSessionDir" | "getSessionId"> &
-		Partial<Pick<ReadonlySessionManager, "getSessionFile">>,
-): string {
+/** Saved sessions watch for new jobs. An in-memory session can only resume a directory it created. */
+export function findBackgroundCommandDirectory(owner: JobOwner): string | undefined {
 	const sessionFile = owner.getSessionFile?.();
 	const baseDir = sessionFile ? dirname(sessionFile) : owner.getSessionDir();
-	if (!baseDir) {
-		const sessionId = owner.getSessionId();
-		let ephemeralRoot = ephemeralSessionRoots.get(sessionId);
-		if (!ephemeralRoot) {
-			// Monitors share a path before any jobs exist. Only startBackgroundCommand creates it.
-			ephemeralRoot = join(tmpdir(), `pi-background-commands-${randomUUID()}`);
-			ephemeralSessionRoots.set(sessionId, ephemeralRoot);
-		}
-		return ephemeralRoot;
-	}
-	return resolve(baseDir, "background-commands", owner.getSessionId());
+	const id = owner.getSessionId();
+	if (baseDir) return resolve(baseDir, "background-commands", id);
+	const root = ephemeralSessionRoots.get(id);
+	if (!root) return;
+	const stat = lstatSync(root.path, { bigint: true, throwIfNoEntry: false });
+	if (stat?.isDirectory() && stat.dev === root.dev && stat.ino === root.ino && stat.birthtimeNs === root.birthtimeNs)
+		return root.path;
+	ephemeralSessionRoots.delete(id);
+	return;
+}
+/** Allocate private temporary storage only when starting an in-memory job. */
+export function backgroundCommandDirectory(owner: JobOwner): string {
+	const existing = findBackgroundCommandDirectory(owner);
+	if (existing) return existing;
+	const path = mkdtempSync(join(tmpdir(), "pi-background-commands-"));
+	const { dev, ino, birthtimeNs } = lstatSync(path, { bigint: true });
+	ephemeralSessionRoots.set(owner.getSessionId(), { path, dev, ino, birthtimeNs });
+	return path;
 }
 /** Older jobs keep their control files next to their output log. */
 export function backgroundCommandControlDirectory(directory: string): string {
@@ -94,7 +103,7 @@ export function readBackgroundCommand(root: string, id: string): BackgroundComma
 			error.code === "ENOENT" &&
 			!lstatSync(directory, { throwIfNoEntry: false })
 		) {
-			throw new Error("No background job with that ID in this session. Run status without an ID to list jobs.");
+			throw new Error(NO_BACKGROUND_JOB);
 		}
 		throw error;
 	}
@@ -152,7 +161,7 @@ export function listBackgroundCommands(root: string, excludeIds?: ReadonlySet<st
 		.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 export async function startBackgroundCommand(
-	root: string,
+	storage: string | (() => string),
 	command: string,
 	context: BashSpawnContext,
 	options: { shellPath?: string; timeout?: number; signal?: AbortSignal } = {},
@@ -164,6 +173,7 @@ export async function startBackgroundCommand(
 	) {
 		throw new Error("Invalid timeout: must be a finite positive number of seconds, at most 2147483.647");
 	}
+	const root = typeof storage === "string" ? storage : storage();
 	const id = randomUUID();
 	const directory = resolve(root, id);
 	const job: BackgroundCommandJob = {

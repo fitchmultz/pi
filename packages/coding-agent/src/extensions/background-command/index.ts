@@ -16,7 +16,9 @@ import {
 	backgroundCommandDirectory,
 	backgroundCommandFinished,
 	cancelBackgroundCommand,
+	findBackgroundCommandDirectory,
 	listBackgroundCommands,
+	NO_BACKGROUND_JOB,
 	summarizeBackgroundCommand,
 } from "./jobs.ts";
 import { backgroundCommandOutputTail } from "./output-tail.ts";
@@ -99,8 +101,6 @@ export interface BackgroundCommandExtensionOptions {
 export function createBackgroundCommandExtension(options: BackgroundCommandExtensionOptions = {}): ExtensionFactory {
 	return (pi) => {
 		let monitor: Monitor | undefined;
-		// Detached jobs still block sleep after completion monitoring stops.
-		let sessionRoot: string | undefined;
 		// After an abort, only the jobs started since that abort can wake the session.
 		let wakeAllowed: Set<string> | undefined;
 		let saving = false;
@@ -131,9 +131,13 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				void inspect(current);
 			}).unref();
 		}
-		function start(ctx: ExtensionContext): Monitor {
-			const root = backgroundCommandDirectory(ctx.sessionManager);
-			sessionRoot = root;
+		function resume(ctx: ExtensionContext): Monitor | undefined {
+			const root = findBackgroundCommandDirectory(ctx.sessionManager);
+			if (root) return start(ctx, root);
+			stop();
+			return;
+		}
+		function start(ctx: ExtensionContext, root: string): Monitor {
 			if (monitor?.root === root) {
 				monitor.context = ctx;
 				return monitor;
@@ -291,6 +295,10 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			current.inspecting = true;
 			const ctx = current.context;
 			try {
+				if (findBackgroundCommandDirectory(ctx.sessionManager) !== current.root) {
+					stop();
+					return;
+				}
 				let jobs = reconcile(current, ctx);
 				const { lease, receipts } = current;
 				for (const id of current.idlePending) {
@@ -374,7 +382,8 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			// Error turns always exit the low-level loop and ignore turn_end continuation;
 			// defer completion delivery until retries finish or agent_before_settle can wake the run.
 			if (event.type === "turn_end" && event.outcome === "error") return;
-			const current = start(ctx);
+			const current = resume(ctx);
+			if (!current) return;
 			const notice = await completion(current, ctx, reconcile(current, ctx));
 			if (signal?.aborted) suppressWake();
 			if (notice)
@@ -384,7 +393,10 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				};
 		}
 		pi.registerTool(
-			createBackgroundCommandTool(pi, (ctx) => start(ctx).root, { ...options, onJobStarted: allowJobWake }),
+			createBackgroundCommandTool(pi, (ctx) => start(ctx, backgroundCommandDirectory(ctx.sessionManager)).root, {
+				...options,
+				onJobStarted: allowJobWake,
+			}),
 		);
 		pi.registerMessageRenderer<BackgroundCommandNoticeDetails>(
 			BACKGROUND_COMMAND_NOTICE,
@@ -439,10 +451,10 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 		);
 		pi.on("session_start", (_event, ctx) => {
 			stop();
-			start(ctx);
+			resume(ctx);
 		});
 		pi.on("before_agent_start", (_event, ctx) => {
-			start(ctx);
+			resume(ctx);
 		});
 		pi.on("input", (event) => {
 			if (event.source !== "extension") clearWakeSuppression();
@@ -476,6 +488,8 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			// its copy of the session receives the notices instead.
 			if (!monitor) return;
 			const { root: directory, lease, receipts } = monitor;
+			const owner = ctx.sessionManager;
+			if (findBackgroundCommandDirectory(owner) !== directory) return;
 			receipts.update(ctx.sessionManager);
 			const jobs = listBackgroundCommands(directory, receipts.seen);
 			if (!jobs.length) return;
@@ -487,12 +501,13 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 					description: summarizeBackgroundCommand(job).commandPreview.replace(/\s+/g, " "),
 					survivesRestart: true,
 					cancel: async () => {
+						if (findBackgroundCommandDirectory(owner) !== directory) throw new Error(NO_BACKGROUND_JOB);
 						await cancelBackgroundCommand(directory, job.id);
 					},
 				})),
 			};
 		});
-		pi.on("working_session_save", (event) => {
+		pi.on("working_session_save", (event, ctx) => {
 			saving = true;
 			event.signal.addEventListener(
 				"abort",
@@ -502,6 +517,8 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				},
 				{ once: true },
 			);
+			// Detached jobs still block sleep after completion monitoring stops.
+			const sessionRoot = findBackgroundCommandDirectory(ctx.sessionManager);
 			const jobs = sessionRoot ? listBackgroundCommands(sessionRoot) : [];
 			return {
 				blockers: jobs

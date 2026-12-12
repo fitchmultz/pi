@@ -12,7 +12,9 @@ import {
 	type BackgroundCommandJob,
 	backgroundCommandFinished,
 	cancelBackgroundCommand,
+	findBackgroundCommandDirectory,
 	listBackgroundCommands,
+	NO_BACKGROUND_JOB,
 	readBackgroundCommand,
 	startBackgroundCommand,
 	summarizeBackgroundCommand,
@@ -76,10 +78,10 @@ export function createBackgroundCommandTool(
 		async execute(_id, params, signal, _update, ctx) {
 			signal?.throwIfAborted();
 			if ((params.offset ?? 0) < 0) throw new Error("offset must be >= 0");
-			const root = storage(ctx);
 			let details: Details;
 			if (params.action === "status" && !params.id) {
-				const jobs = listBackgroundCommands(root).filter(
+				const root = findBackgroundCommandDirectory(ctx.sessionManager);
+				const jobs = (root ? listBackgroundCommands(root) : []).filter(
 					(job) => !params.activeOnly || !backgroundCommandFinished(job),
 				);
 				const offset = params.offset ?? 0;
@@ -142,7 +144,7 @@ export function createBackgroundCommandTool(
 						? `${settings.shellCommandPrefix}\n${params.command}`
 						: params.command;
 					job = await startBackgroundCommand(
-						root,
+						() => storage(ctx),
 						params.command,
 						{ command, cwd, env },
 						{
@@ -154,6 +156,8 @@ export function createBackgroundCommandTool(
 					if (!signal?.aborted) onJobStarted?.(job.id);
 				} else {
 					if (!params.id) throw new Error(`${params.action} requires id`);
+					const root = findBackgroundCommandDirectory(ctx.sessionManager);
+					if (!root) throw new Error(NO_BACKGROUND_JOB);
 					job =
 						params.action === "cancel"
 							? await cancelBackgroundCommand(root, params.id, signal)
