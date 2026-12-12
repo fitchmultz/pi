@@ -74,7 +74,7 @@ type ReloadCommandContext = {
 	keybindings: { reload: () => void };
 	customHeader?: unknown;
 	builtInHeader?: unknown;
-	editorContainer: { clear: () => void; addChild: (component: unknown) => void };
+	editorContainer: Container;
 	ui: {
 		setFocus: (component: unknown) => void;
 		requestRender: (force?: boolean) => void;
@@ -130,7 +130,9 @@ function createReloadCommandContext(overrides: ReloadCommandContextOverrides = {
 				await options?.beforeSessionStart?.();
 			},
 			resourceLoader: { getThemes: () => ({ themes: [] }) },
-			extensionRunner: {},
+			extensionRunner: {
+				beginUIReload: (start: () => Promise<void>) => start(),
+			},
 			modelRegistry: { getError: () => undefined },
 			...overrides.session,
 		},
@@ -145,7 +147,7 @@ function createReloadCommandContext(overrides: ReloadCommandContextOverrides = {
 			...overrides.settingsManager,
 		},
 		keybindings: { reload: () => {}, ...overrides.keybindings },
-		editorContainer: { clear: () => {}, addChild: () => {}, ...overrides.editorContainer },
+		editorContainer: Object.assign(new Container(), overrides.editorContainer),
 		ui: {
 			setFocus: () => {},
 			requestRender: () => {},

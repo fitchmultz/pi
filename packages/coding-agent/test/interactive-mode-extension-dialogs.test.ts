@@ -45,7 +45,6 @@ type DialogMethods = {
 	setCustomEditorComponent(
 		factory: ((tui: unknown, theme: unknown, keybindings: unknown) => Component) | undefined,
 	): void;
-	resetExtensionUI(): void;
 };
 
 function createContext(): DialogContext & DialogMethods {
@@ -307,22 +306,8 @@ describe("InteractiveMode extension dialogs", () => {
 	});
 
 	// Regression for #11816: /reload and session switches drop overlays without calling done().
-	it("clears overlay blocked status when the extension UI is reset", async () => {
+	it("clears overlay blocked status when the runner retires its UI", async () => {
 		const context = createContext();
-		Object.assign(context, {
-			clearExtensionTerminalInputListeners: vi.fn(),
-			setExtensionFooter: vi.fn(),
-			setExtensionHeader: vi.fn(),
-			clearExtensionWidgets: vi.fn(),
-			footerDataProvider: { clearExtensionStatuses: vi.fn() },
-			footer: { invalidate: vi.fn() },
-			setCustomEditorComponent: vi.fn(),
-			setupAutocompleteProvider: vi.fn(),
-			defaultEditor: {},
-			updateTerminalTitle: vi.fn(),
-			setWorkingIndicator: vi.fn(),
-			setHiddenThinkingLabel: vi.fn(),
-		});
 		const overlay = context.showExtensionCustom<string>(() => new Text("question"), {
 			overlay: true,
 			blocked: { kind: "question", message: "Question?" },
@@ -333,7 +318,7 @@ describe("InteractiveMode extension dialogs", () => {
 			message: "Question?",
 		});
 
-		context.resetExtensionUI();
+		context.session.extensionRunner.cancelPendingUI();
 		expect(context.programStatus.setBlocked).toHaveBeenLastCalledWith("extension-overlay:0", undefined);
 		await expect(overlay).rejects.toMatchObject({ name: "AbortError" });
 		expect(context.overlays).toHaveLength(0);

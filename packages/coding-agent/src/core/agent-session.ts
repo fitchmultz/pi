@@ -15,6 +15,7 @@
 
 import { readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import {
 	type AfterToolCallContext,
 	type AfterToolCallResult,
@@ -5611,8 +5612,12 @@ export class AgentSession {
 			throw new Error("Wait for compaction to finish before reloading.");
 		}
 
-		// A direct session.reload() can bypass the interactive command's UI reset.
-		if (this._extensionMode === "tui") this._extensionRunner.cancelPendingUI();
+		if (this._extensionMode === "tui") {
+			// Cancel before any yield, then let prompt continuations run against the outgoing
+			// UI and the TUI paint its reload blocker before shutdown invalidates the runner.
+			this._extensionRunner.cancelPendingUI();
+			await setImmediate();
+		}
 		// Reload replaces the extension runner the work depends on, so stop it before ownership changes.
 		await this._cancelBackgroundRuns("Extensions reloaded");
 		const oldRunner = this._extensionRunner;

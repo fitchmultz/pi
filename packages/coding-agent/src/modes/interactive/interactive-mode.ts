@@ -3009,23 +3009,23 @@ export class InteractiveMode {
 	}
 
 	private clearExtensionWidgets(): void {
-		for (const widget of this.extensionWidgetsAbove.values()) {
-			widget.dispose?.();
+		try {
+			for (const widgets of [this.extensionWidgetsAbove, this.extensionWidgetsBelow]) {
+				for (const [key, widget] of widgets) {
+					widgets.delete(key);
+					widget.dispose?.();
+				}
+			}
+		} finally {
+			this.renderWidgets();
 		}
-		for (const widget of this.extensionWidgetsBelow.values()) {
-			widget.dispose?.();
-		}
-		this.extensionWidgetsAbove.clear();
-		this.extensionWidgetsBelow.clear();
-		this.renderWidgets();
 	}
 
 	private resetExtensionUI(): void {
-		this.session.extensionRunner.cancelPendingUI();
-		this.clearExtensionTerminalInputListeners();
 		this.setExtensionFooter(undefined);
 		this.setExtensionHeader(undefined);
 		this.clearExtensionWidgets();
+		this.clearExtensionTerminalInputListeners();
 		this.footerDataProvider.clearExtensionStatuses();
 		this.footer.invalidate();
 		this.autocompleteProviderWrappers = [];
@@ -3090,20 +3090,17 @@ export class InteractiveMode {
 			| ((tui: TUI, thm: Theme, footerData: ReadonlyFooterDataProvider) => Component & { dispose?(): void })
 			| undefined,
 	): void {
-		// Dispose existing custom footer
-		if (this.customFooter?.dispose) {
-			this.customFooter.dispose();
-		}
-
+		// Detach before calling extension code: even a failed dispose must never be retried.
+		const previous = this.customFooter;
+		this.customFooter = undefined;
 		this.footerContainer.clear();
+		this.footerContainer.addChild(this.footer);
+		previous?.dispose?.();
 		if (factory) {
 			// Create and add custom footer, passing the data provider
 			this.customFooter = factory(this.ui, theme, this.footerDataProvider);
+			this.footerContainer.clear();
 			this.footerContainer.addChild(this.customFooter);
-		} else {
-			// Restore built-in footer
-			this.customFooter = undefined;
-			this.footerContainer.addChild(this.footer);
 		}
 
 		this.ui.requestRender();
@@ -3118,14 +3115,11 @@ export class InteractiveMode {
 			return;
 		}
 
-		// Dispose existing custom header
-		if (this.customHeader?.dispose) {
-			this.customHeader.dispose();
-		}
-
-		// Find the index of the current header in the header container
-		const currentHeader = this.customHeader || this.builtInHeader;
-		const index = this.headerContainer.children.indexOf(currentHeader);
+		const previous = this.customHeader;
+		const index = this.headerContainer.children.indexOf(previous ?? this.builtInHeader);
+		this.customHeader = undefined;
+		if (index !== -1) this.headerContainer.children[index] = this.builtInHeader;
+		previous?.dispose?.();
 
 		if (factory) {
 			// Create and add custom header
@@ -3139,15 +3133,8 @@ export class InteractiveMode {
 				// If not found (e.g. builtInHeader was never added), add at the top
 				this.headerContainer.children.unshift(this.customHeader);
 			}
-		} else {
-			// Restore built-in header
-			this.customHeader = undefined;
-			if (isExpandable(this.builtInHeader)) {
-				this.builtInHeader.setExpanded(this.toolOutputExpanded);
-			}
-			if (index !== -1) {
-				this.headerContainer.children[index] = this.builtInHeader;
-			}
+		} else if (isExpandable(this.builtInHeader)) {
+			this.builtInHeader.setExpanded(this.toolOutputExpanded);
 		}
 
 		this.ui.requestRender();
@@ -7659,8 +7646,6 @@ export class InteractiveMode {
 			return;
 		}
 
-		this.resetExtensionUI();
-
 		const reloadBox = new Container();
 		const borderColor = (s: string) => theme.fg("border", s);
 		reloadBox.addChild(new DynamicBorder(borderColor));
@@ -7675,14 +7660,9 @@ export class InteractiveMode {
 		reloadBox.addChild(new Spacer(1));
 		reloadBox.addChild(new DynamicBorder(borderColor));
 
-		const previousEditor = this.editor;
-		this.editorContainer.clear();
-		this.editorContainer.addChild(reloadBox);
-		this.ui.setFocus(reloadBox);
-		this.ui.requestRender(true);
-		await new Promise((resolve) => process.nextTick(resolve));
-
 		const dismissReloadBox = (editor: Component) => {
+			// A new session_start handler may already have put a prompt in the editor slot.
+			if (this.editorContainer.children[0] !== reloadBox) return;
 			this.editorContainer.clear();
 			this.editorContainer.addChild(editor);
 			this.ui.setFocus(editor);
@@ -7690,7 +7670,7 @@ export class InteractiveMode {
 		};
 
 		let chatRestoredBeforeSessionStart = false;
-		let reloadBoxDismissed = false;
+		let previousEditor: Component | undefined;
 		const restoreChatBeforeSessionStart = () => {
 			if (chatRestoredBeforeSessionStart) {
 				return;
@@ -7702,7 +7682,19 @@ export class InteractiveMode {
 		};
 
 		try {
-			await this.session.reload({ beforeSessionStart: restoreChatBeforeSessionStart });
+			// Enter core synchronously, before queued prompt observers. Cancelling old dialogs
+			// restores the editor slot, so mount the reload blocker only after that cancellation.
+			const reload = this.session.extensionRunner.beginUIReload(() => {
+				this.resetExtensionUI();
+				return this.session.reload({ beforeSessionStart: restoreChatBeforeSessionStart });
+			});
+			if (!reload) return;
+			previousEditor = this.editor;
+			this.editorContainer.clear();
+			this.editorContainer.addChild(reloadBox);
+			this.ui.setFocus(reloadBox);
+			this.ui.requestRender(true);
+			await reload;
 			restoreChatBeforeSessionStart();
 			this.keybindings.reload();
 			const activeHeader = this.customHeader ?? this.builtInHeader;
@@ -7734,11 +7726,8 @@ export class InteractiveMode {
 					: "Reloaded keybindings, extensions, skills, prompts, themes, and context files",
 			);
 			dismissReloadBox(this.editor as Component);
-			reloadBoxDismissed = true;
 		} catch (error) {
-			if (!reloadBoxDismissed) {
-				dismissReloadBox(previousEditor as Component);
-			}
+			if (previousEditor) dismissReloadBox(previousEditor);
 			this.showError(`Reload failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}

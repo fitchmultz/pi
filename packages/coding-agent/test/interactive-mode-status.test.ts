@@ -347,7 +347,6 @@ describe("InteractiveMode.showExtensionCustom", () => {
 			pushExtensionDialog(component: Component): void;
 			removeExtensionDialog(component: Component): void;
 			showTopExtensionDialog(): void;
-			resetExtensionUI(): void;
 		};
 		const terminal = new VirtualTerminal(80, 24);
 		const ui: TUI = new TuiMainScreen(terminal);
@@ -357,7 +356,7 @@ describe("InteractiveMode.showExtensionCustom", () => {
 		const host = {
 			session: {
 				workingSessionGate: new WorkingSessionGate(),
-				extensionRunner: { uiSignal: lifetime.signal, cancelPendingUI: () => lifetime.abort() },
+				extensionRunner: { uiSignal: lifetime.signal },
 			},
 			editor,
 			editorContainer,
@@ -377,7 +376,7 @@ describe("InteractiveMode.showExtensionCustom", () => {
 		editorContainer.addChild(editor);
 		ui.addChild(editorContainer);
 		ui.setFocus(editor);
-		return { terminal, ui, editor, custom, host, reset: prototype.resetExtensionUI.bind(host) };
+		return { terminal, ui, editor, custom, lifetime };
 	}
 
 	test("overlay custom UI reclaims input after non-overlay custom UI closes", async () => {
@@ -551,27 +550,12 @@ describe("InteractiveMode.showExtensionCustom", () => {
 	);
 
 	// Regression for #11853: reset hid only the topmost overlay, so lower extension overlays stayed and kept input.
-	test("resetExtensionUI removes every extension overlay but keeps pi's own overlays", async () => {
-		const { terminal, ui, editor, custom, host, reset } = createCustomUIFixture();
+	test("retiring the runner removes every extension overlay but keeps pi's own overlays", async () => {
+		const { terminal, ui, editor, custom, lifetime } = createCustomUIFixture();
 		const internal = new TestFocusableComponent("INTERNAL");
 		const lower = Object.assign(new TestFocusableComponent("LOWER"), { dispose: vi.fn() });
 		const hidden = Object.assign(new TestFocusableComponent("HIDDEN"), { dispose: vi.fn() });
 		const upper = Object.assign(new TestFocusableComponent("UPPER"), { dispose: vi.fn() });
-		Object.assign(host, {
-			// The rest of resetExtensionUI is not under test here.
-			clearExtensionTerminalInputListeners: vi.fn(),
-			setExtensionFooter: vi.fn(),
-			setExtensionHeader: vi.fn(),
-			clearExtensionWidgets: vi.fn(),
-			footerDataProvider: { clearExtensionStatuses: vi.fn() },
-			footer: { invalidate: vi.fn() },
-			setCustomEditorComponent: vi.fn(),
-			setupAutocompleteProvider: vi.fn(),
-			defaultEditor: {},
-			updateTerminalTitle: vi.fn(),
-			setWorkingIndicator: vi.fn(),
-			setHiddenThinkingLabel: vi.fn(),
-		});
 		const showOverlay = (component: Component, onHandle?: (handle: OverlayHandle) => void) =>
 			custom(() => component, { overlay: true, onHandle });
 		ui.start();
@@ -586,7 +570,7 @@ describe("InteractiveMode.showExtensionCustom", () => {
 			await flushTui(ui, terminal);
 			expect(upper.focused).toBe(true);
 
-			reset();
+			lifetime.abort();
 			expect((await overlays).map((result) => result.status)).toEqual(["rejected", "rejected", "rejected"]);
 			await flushTui(ui, terminal);
 

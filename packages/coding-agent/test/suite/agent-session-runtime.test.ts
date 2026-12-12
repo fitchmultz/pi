@@ -948,7 +948,9 @@ describe("AgentSessionRuntime characterization", () => {
 			await factory.promise;
 			return { render: () => ["late"], invalidate() {}, dispose: lateDispose };
 		});
-		await ctx.reload();
+		// Start outside a promise continuation, as terminal input does. nextTick alone can
+		// run before the cancelled confirm's continuation gets a chance to unwind.
+		await new Promise<void>((resolve, reject) => setImmediate(() => ctx.reload().then(resolve, reject)));
 		expect(await Promise.all(prompts)).toEqual([false, undefined, undefined]);
 		expect(view.defaultEditor.getText()).toBe("original draft");
 		await expect(custom).rejects.toMatchObject({ name: "AbortError" });
@@ -964,6 +966,54 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
 	});
 
+	it("PEA-248 keeps live prompts usable when footer disposal fails and retires them only on retry", async () => {
+		const events: string[] = [];
+		let fresh!: Promise<boolean>;
+		const { runtime, ctx, view } = await createInteractiveRuntime((pi) => {
+			pi.on("ui_prompt_start", (event) => {
+				events.push(`start:${event.title}`);
+			});
+			pi.on("ui_prompt_end", (event) => {
+				events.push(`end:${event.title}`);
+			});
+			pi.on("session_shutdown", () => {
+				if (view.editorContainer.render(100).join("").includes("Reloading")) events.push("blocker");
+			});
+			pi.on("session_start", (event, context) => {
+				if (event.reason === "reload") fresh = context.ui.confirm("Fresh", "?");
+			});
+		});
+		const runner = runtime.session.extensionRunner;
+		const cancel = vi.spyOn(runner, "cancelPendingUI");
+		const live = ctx.ui.confirm("Live", "?");
+		await Promise.resolve();
+		const dispose = vi.fn(() => {
+			throw new Error("footer failed");
+		});
+		ctx.ui.setFooter(() => ({ render: () => [], invalidate() {}, dispose }));
+		await view.defaultEditor.onSubmit?.("/reload");
+		expect(runtime.session.extensionRunner).toBe(runner);
+		expect(runner.uiSignal.aborted).toBe(false);
+		expect(cancel).not.toHaveBeenCalled();
+		expect(events).toEqual(["start:Live"]);
+		expect(view.chatContainer.render(100).join("")).toContain("footer failed");
+		ctx.ui.setEditorText("still live");
+		const again = ctx.ui.confirm("Again", "?");
+		view.editorContainer.children[0]!.handleInput?.("\r");
+		expect(await again).toBe(true);
+		expect(ctx.ui.getEditorText()).toBe("still live");
+		expect(view.editorContainer.render(100).join("")).toContain("Live");
+		await ctx.reload();
+		expect(await live).toBe(false);
+		expect(events).toEqual(["start:Live", "end:Live", "blocker", "start:Fresh"]);
+		expect(cancel).toHaveBeenCalledOnce();
+		expect(dispose).toHaveBeenCalledOnce();
+		expect(runtime.session.extensionRunner).not.toBe(runner);
+		view.editorContainer.children[0]!.handleInput?.("\r");
+		expect(await fresh).toBe(true);
+		expect(view.editorContainer.children[0]).toBe(view.defaultEditor);
+	});
+
 	it("PEA-248 guards /reload from footer disposal through the new editor's autocomplete setup", async () => {
 		const attempts: boolean[] = [];
 		const { runtime, view, drain, ctx } = await createInteractiveRuntime((pi) => {
@@ -976,12 +1026,18 @@ describe("AgentSessionRuntime characterization", () => {
 			});
 		});
 		const previous = runtime.session.extensionRunner;
+		const late = vi.fn(() => ({ render: () => [], invalidate() {} }));
 		ctx.ui.setFooter(() => ({
 			render: () => [],
 			invalidate() {},
-			dispose: () => attempts.push(ctx.tryShutdownIfIdle!()),
+			dispose: () => {
+				attempts.push(ctx.tryShutdownIfIdle!());
+				ctx.ui.setFooter(late);
+				void ctx.reload();
+			},
 		}));
 		await view.defaultEditor.onSubmit?.("/reload");
+		expect(late).not.toHaveBeenCalled();
 		expect(attempts).toEqual([false, false, false]);
 		expect(runtime.session.extensionRunner).not.toBe(previous);
 		expect(drain).not.toHaveBeenCalled();

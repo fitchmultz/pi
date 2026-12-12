@@ -505,6 +505,7 @@ export class ExtensionRunner {
 	private staleMessage: string | undefined;
 	private uiPromptDepth = 0;
 	private readonly uiLifetime = new AbortController();
+	private uiReloadReason?: DOMException;
 	private dispatchedUIPrompt: { kind: UIPromptKind; title?: string } | undefined;
 
 	constructor(
@@ -737,10 +738,14 @@ export class ExtensionRunner {
 					this.assertActive();
 					// Shutdown handlers can still read the outgoing UI, but cancelled prompts must not
 					// repopulate the editor or install new widgets while the runner winds down.
-					if (this.mode === "tui" && this.uiSignal.aborted && !String(property).startsWith("get")) {
+					if (
+						this.mode === "tui" &&
+						(this.uiReloadReason || this.uiSignal.aborted) &&
+						!String(property).startsWith("get")
+					) {
 						if (property === "custom") {
 							// Only the extension can supply T. An ignored overlay must also be safe to cancel.
-							const cancelled = Promise.reject(this.uiSignal.reason);
+							const cancelled = Promise.reject(this.uiSignal.reason ?? this.uiReloadReason);
 							void cancelled.catch(() => {});
 							return cancelled;
 						}
@@ -908,7 +913,7 @@ export class ExtensionRunner {
 		message = "This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().",
 	): void {
 		if (!this.staleMessage) {
-			this.cancelPendingUI();
+			if (!this.uiSignal.aborted) this.cancelPendingUI();
 			this.staleMessage = message;
 			this.runtime.invalidate(message);
 		}
@@ -1185,9 +1190,22 @@ export class ExtensionRunner {
 		return this.uiLifetime.signal;
 	}
 
+	/** Guard synchronous disposal through core admission. A failed reset leaves the UI signal live. */
+	beginUIReload(start: () => Promise<void>): Promise<void> | undefined {
+		// Decline re-entry, but let /reload recover from a failed load that already invalidated us.
+		if (this.uiReloadReason || (this.uiSignal.aborted && !this.staleMessage)) return undefined;
+		this.uiReloadReason = new DOMException("UI is reloading", "AbortError");
+		try {
+			return start();
+		} finally {
+			this.uiReloadReason = undefined;
+		}
+	}
+
 	/** Release prompt waiters before teardown waits for work that might itself be awaiting input. */
 	cancelPendingUI(): void {
-		this.uiLifetime.abort();
+		if (this.uiSignal.aborted) return;
+		this.uiLifetime.abort(this.uiReloadReason);
 		this.endUIPrompt();
 	}
 
