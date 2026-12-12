@@ -10,7 +10,7 @@ Default source paths below are relative to `packages/coding-agent/src/` unless a
 
 | Feature | Owner | Docs |
 | --- | --- | --- |
-| Bedrock Converse combines adjacent same-role messages, keeping block order and trailing cache points | `packages/ai/src/api/bedrock-converse-stream.ts` | — |
+| Bedrock Converse combines adjacent same-role messages, keeping block order and trailing cache points, and preserves upstream `originalStatusCode` in `bedrock_response_failure` diagnostics | `packages/ai/src/api/bedrock-converse-stream.ts` | — |
 | Foreground `bash`/`powershell` default 300 s timeout when `timeout` is omitted | `core/tools/{bash,local-shell}.ts` | [Background commands](packages/coding-agent/docs/background-command.md) |
 | Managed restart (`pi restart`, `/restart`): journal-attested working-session handoff, 60 s readiness + one-shot rollback, `managedHost`/`disposition`, disk settings refresh, and `httpProxy` env sync | `cli/{launcher,restart-protocol}.ts`, `extensions/restart/`, `core/{working-session,settings-manager,http-dispatcher}.ts` | [Restart](packages/coding-agent/docs/restart.md) |
 | Detached `background_command`: durable jobs/logs across exit/restart and automatic completion delivery | `extensions/background-command/`, `config.ts` | [Background commands](packages/coding-agent/docs/background-command.md) |

@@ -1,3 +1,4 @@
+import type * as Bedrock from "@aws-sdk/client-bedrock-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type MiddlewareHandler = (next: (args: unknown) => Promise<unknown>) => (args: unknown) => Promise<unknown>;
@@ -9,9 +10,7 @@ const bedrockMock = vi.hoisted(() => ({
 	}>,
 }));
 
-vi.mock("@aws-sdk/client-bedrock-runtime", () => {
-	class BedrockRuntimeServiceException extends Error {}
-
+vi.mock("@aws-sdk/client-bedrock-runtime", async (importOriginal) => {
 	class BedrockRuntimeClient {
 		middlewareStack = {
 			add: (handler: MiddlewareHandler, opts: { step?: string; name?: string; priority?: string }) => {
@@ -24,31 +23,7 @@ vi.mock("@aws-sdk/client-bedrock-runtime", () => {
 		}
 	}
 
-	class ConverseStreamCommand {
-		readonly input: unknown;
-
-		constructor(input: unknown) {
-			this.input = input;
-		}
-	}
-
-	return {
-		BedrockRuntimeClient,
-		BedrockRuntimeServiceException,
-		ConverseStreamCommand,
-		StopReason: {
-			END_TURN: "end_turn",
-			STOP_SEQUENCE: "stop_sequence",
-			MAX_TOKENS: "max_tokens",
-			MODEL_CONTEXT_WINDOW_EXCEEDED: "model_context_window_exceeded",
-			TOOL_USE: "tool_use",
-		},
-		CachePointType: { DEFAULT: "default" },
-		CacheTTL: { ONE_HOUR: "ONE_HOUR" },
-		ConversationRole: { ASSISTANT: "assistant", USER: "user" },
-		ImageFormat: { JPEG: "jpeg", PNG: "png", GIF: "gif", WEBP: "webp" },
-		ToolResultStatus: { ERROR: "error", SUCCESS: "success" },
-	};
+	return { ...(await importOriginal<typeof Bedrock>()), BedrockRuntimeClient };
 });
 
 import type { BedrockOptions } from "../src/api/bedrock-converse-stream.ts";
