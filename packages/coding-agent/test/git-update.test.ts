@@ -14,6 +14,7 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -315,6 +316,19 @@ require("./extensions/${name}.js");`,
 			createCommit(remoteDir, "other.js", "// unrelated", "Update parent");
 			await packageManager.update();
 			expect(readFileSync(entry, "utf8")).toBe("module.exports = 42;");
+
+			const previous = realpathSync(installedDir);
+			const next = createCommit(dependency, "entry.js", "module.exports = 43;", "Advance dependency");
+			git(["update-index", "--cacheinfo", `160000,${next},vendor`], remoteDir);
+			git(["commit", "-m", "Advance gitlink"], remoteDir);
+			// The parent ref is fetched even when the submodule remote is down.
+			renameSync(dependency, `${dependency}.offline`);
+			await expect(packageManager.update()).rejects.toThrow();
+			expect(realpathSync(installedDir)).toBe(previous);
+			expect(readFileSync(entry, "utf8")).toBe("module.exports = 42;");
+			renameSync(`${dependency}.offline`, dependency);
+			await packageManager.update();
+			expect(readFileSync(entry, "utf8")).toBe("module.exports = 43;");
 		});
 
 		it("re-resolves an entry selected just before an update and pins the version it imports", async () => {
