@@ -457,6 +457,10 @@ interface ConnectionOptions {
 /** An earlier open failed. Use HTTP without reporting a new transport failure. */
 export class WebSocketOpenDeferred extends APIConnectionError {}
 
+function routeKey(url: string, identity: string): string {
+	return JSON.stringify([url, identity]);
+}
+
 /** Session-scoped WebSockets for `openai-responses` and `openai-codex-responses`. */
 export class ResponsesWebSocketPool {
 	private readonly _sessions = new Map<string, Map<string, PooledResponsesWebSocketConnection>>();
@@ -491,7 +495,7 @@ export class ResponsesWebSocketPool {
 	}
 
 	async acquire(params: ConnectionOptions): Promise<ResponsesWebSocketLease> {
-		const { sessionId, identity } = params;
+		const { sessionId } = params;
 
 		if (!sessionId) {
 			const ws = await this._connect(params);
@@ -502,6 +506,16 @@ export class ResponsesWebSocketPool {
 			};
 		}
 
+		const identity = routeKey(params.url, params.identity);
+		const routes = this._retryAfter.get(sessionId);
+		if (routes) {
+			const now = performance.now();
+			for (const [route, until] of routes) {
+				if (until <= now) routes.delete(route);
+			}
+			if (routes.size === 0) this._retryAfter.delete(sessionId);
+			if (routes.has(identity)) throw new WebSocketOpenDeferred({ message: "WebSocket handshake retry deferred" });
+		}
 		const cached = this._sessions.get(sessionId)?.get(identity);
 		if (cached) {
 			if (cached.occupancy.kind === "leased") {
@@ -546,7 +560,7 @@ export class ResponsesWebSocketPool {
 		if (!sessionId) return;
 		const routes = this._retryAfter.get(sessionId) ?? new Map<string, number>();
 		const until = performance.now() + (connectTimeoutMs || DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS);
-		routes.set(JSON.stringify([url, identity]), until);
+		routes.set(routeKey(url, identity), until);
 		this._retryAfter.set(sessionId, routes);
 	}
 
@@ -559,16 +573,6 @@ export class ResponsesWebSocketPool {
 			env,
 			connectTimeoutMs = DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS,
 		} = params;
-		const routes = sessionId && this._retryAfter.get(sessionId);
-		if (routes) {
-			const now = performance.now();
-			for (const [route, until] of routes) {
-				if (until <= now) routes.delete(route);
-			}
-			if (routes.has(JSON.stringify([url, identity]))) {
-				throw new WebSocketOpenDeferred({ message: "WebSocket handshake retry deferred" });
-			}
-		}
 		const client = params.client ?? createResponsesWSClient(url);
 		// Retry only opening the socket, never a sent response.create. Backoff and all
 		// handshakes share one deadline so a stalled network cannot multiply the timeout.

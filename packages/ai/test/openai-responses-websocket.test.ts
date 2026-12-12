@@ -519,6 +519,34 @@ describe("openai-responses WebSocket mode", () => {
 		});
 	});
 
+	it("keeps Codex reuse and fallback local to the endpoint even for the same account", async () => {
+		const fetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValueOnce(createSseReplyResponse("first", "One"))
+			.mockResolvedValueOnce(createSseReplyResponse("third", "Three"));
+		const request = (baseUrl: string) =>
+			streamOpenAICodexResponses(
+				{ ...createOpenAIModel(), api: "openai-codex-responses", provider: "openai-codex", baseUrl },
+				normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] }),
+				{ apiKey: `aaa.${codexTokenPayload}.bbb`, sessionId: "ws-routes", transport: "auto", maxRetries: 0 },
+			).result();
+		const a = "https://a.example.test/backend-api";
+		const b = "https://b.example.test/backend-api";
+		harness.onConnect((socket) => socket.emitError("ECONNREFUSED"));
+		harness.onSend((socket) => emitSimpleReply(socket, "second", "msg", "Two"));
+		expect((await request(a)).responseId).toBe("first");
+		expect((await request(b)).responseId).toBe("second");
+		expect((await request(a)).responseId).toBe("third");
+		expect(harness.sent).toHaveLength(1);
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		cleanupSessionResources("ws-routes");
+		harness.onSend((socket) => emitSimpleReply(socket, "fourth", "msg", "Four"));
+		expect((await request(a)).responseId).toBe("fourth");
+		harness.onSend((socket) => emitSimpleReply(socket, "fifth", "msg", "Five"));
+		expect((await request(b)).responseId).toBe("fifth");
+		expect(harness.sockets).toHaveLength(4);
+	});
+
 	it("retries failed handshakes without duplicating the request", async () => {
 		vi.useFakeTimers();
 		const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(createSseReplyResponse("unexpected", "SSE"));
