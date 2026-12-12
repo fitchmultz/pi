@@ -67,8 +67,10 @@ jobs:
         # aws-lc-rs (rustls' cryptography, for pi-env agent) compiles AWS-LC's C and assembly for the target; each musl
         # target is built on a runner of its own architecture, so the native musl-gcc is the target's compiler.
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q musl-tools
+          # The requested release ref can predate scripts/ci-apt-get.sh.
+          apt=(sudo apt-get -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          "${apt[@]}" update -q
+          "${apt[@]}" install -y -q musl-tools
           echo "CC_$(echo '${{ matrix.target }}' | tr '-' '_')=musl-gcc" >> "$GITHUB_ENV"
 
       - name: Build

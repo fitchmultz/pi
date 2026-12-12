@@ -52,15 +52,28 @@ export const TranscriptAnswer = transcriptAnswerPlugin.remote("writer", {
 		 */
 		run: method(obj({ conversation: ConversationKey, running: bool() })),
 		/**
-		 * Appends a run's step to the main conversation: a message saying `text` with a call of tool `tool`, in a commit
-		 * of its own, as a run commits it before the tool runs (no result follows).
+		 * Writes a message with `thinking`, `text` and a call of `tool` to the main conversation: in the live
+		 * generation while `streaming`, otherwise as a committed run step before the tool runs (no result follows).
 		 */
-		step: method(obj({ text: str(), tool: str() })),
+		step: method(
+			obj({ text: str(), tool: str(), thinking: opt(str()), phase: opt(oneOf("streaming", "committed")) }),
+		),
 		/**
-		 * Appends a call of tool `tool` with the argument `what` (and `path`, if given), and its result `result`, to the
+		 * Appends a call of tool `tool` with the argument `what` (and `path`, if given), or with `args` (an object's JSON)
+		 * instead, and its result `result` (failed with `isError`, with `details`, a value's JSON, when given), to the
 		 * main conversation.
 		 */
-		call: method(obj({ tool: str(), what: str(), result: str(), path: opt(str()) })),
+		call: method(
+			obj({
+				tool: str(),
+				what: str(),
+				result: str(),
+				path: opt(str()),
+				args: opt(str()),
+				isError: opt(bool()),
+				details: opt(str()),
+			}),
+		),
 		/**
 		 * A script (call `call`) calling `open` on each of `things` for `to`, as Durable writes it, one `step` at a time:
 		 * `start`, `to`'s input, the script's call and its running slot with its calls running; `quick`, the same with its
