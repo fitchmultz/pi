@@ -394,17 +394,6 @@ const HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES = 250;
 const HYDRATE_SCROLL_THRESHOLD_ROWS = 80;
 const MAX_TURN_BOUNDARY_LOOKBACK_ENTRIES = 64;
 
-/** The previous and current windows begin at the last two summaries, regardless of model retention. */
-function transcriptWindow(branch: SessionEntry[]): SessionEntry[] {
-	let boundaries = 0;
-	for (let i = branch.length - 1; i >= 0; i--) {
-		if (branch[i].type !== "compaction") continue;
-		boundaries++;
-		if (boundaries === 2) return branch.slice(i);
-	}
-	return branch;
-}
-
 function sameWarmRun(a: UsageEntry, b: UsageEntry): boolean {
 	return !a.cacheWarmMissed && !b.cacheWarmMissed && a.note === b.note;
 }
@@ -4916,7 +4905,7 @@ export class InteractiveMode {
 				) {
 					this.chatContainer.addChild(new Spacer(1));
 				}
-				this.chatContainer.children.push(...existingTranscript);
+				for (const component of existingTranscript) this.chatContainer.addChild(component);
 			};
 
 			// First-page backfill is already inside layout. There are no old rows to re-anchor.
@@ -4926,6 +4915,7 @@ export class InteractiveMode {
 			}
 			if (this.renderer instanceof TuiAltScreen && this.transcriptScrollView) {
 				const rows = this.renderer.prependScrollViewContent(this.transcriptScrollView, mutateContent);
+				this.renderer.scheduleScrollbackTrim(this.trimTranscriptForCompaction);
 				this.ui.requestRender();
 				return rows > 0;
 			}
@@ -5081,36 +5071,39 @@ export class InteractiveMode {
 		this.renderSessionItems(items, messageMeta, options);
 	}
 
-	/** Before appending the new boundary, keep everything from the most recent existing one. */
-	private trimTranscriptForCompaction(): void {
-		// Rewriting above the regular terminal's viewport clears its native scrollback.
-		if (!(this.renderer instanceof TuiAltScreen) || !this.transcriptScrollView) return;
-		const summary = this.chatContainer.children.findLastIndex(
-			(child) => child instanceof CompactionSummaryMessageComponent,
-		);
-		if (summary < 0) {
-			// The boundary may be in a fullscreen chunk we have never mounted.
-			const boundary = this.deferredSessionEntries.findLastIndex((entry) => entry.type === "compaction");
-			if (boundary > 0) this.deferredSessionEntries.splice(0, boundary);
-			return;
-		}
+	/** The last two summaries bound mounted rows, never the history available to the reader. */
+	private readonly trimTranscriptForCompaction = (): boolean => {
+		const children = this.chatContainer.children;
+		let summaries = 0;
+		for (let i = children.length - 1; i >= this.transcriptPrefixIndex; i--) {
+			const child = children[i];
+			if (!(child instanceof CompactionSummaryMessageComponent) || ++summaries !== 2) continue;
+			// Leave the summary's conditional spacer and any pre-transcript notices in place.
+			const count = i - 1 - this.transcriptPrefixIndex;
+			if (count <= 0 || !child.messageId || !this.chatContainer.hasRowsAfter(child, this.ui.terminal.rows))
+				return false;
 
-		this.deferredSessionEntries = [];
-		// Keep the summary's conditional spacer as well as any pre-transcript startup notices.
-		const count = summary - 1 - this.transcriptPrefixIndex;
-		if (count <= 0) return;
-		this.renderer.trimScrollViewContent(this.transcriptScrollView, () => {
+			// Include entries appended since resume. Only fetch metadata; decoding archived
+			// images and constructing their components waits for the next upward scroll.
+			const branch = this.sessionManager.getBranch({ images: "defer" });
+			const cut = branch.findLastIndex((entry) => entry.id === child.messageId);
+			if (cut <= 0) return false;
+			const index = indexTranscript(branch, true);
+			if (index.unitOffsets.has(branch[cut]!)) return false;
+			branch.length = cut;
+			this.transcriptIndex = index;
+			this.deferredSessionEntries = branch;
 			this.chatContainer.removeTranscriptRange(this.transcriptPrefixIndex, count);
-		});
-		this.lastStatusSpacer = undefined;
-		this.lastStatusText = undefined;
-	}
+			return true;
+		}
+		return false;
+	};
 
 	/** Keep live rows intact, including any idle `!` command running past the new boundary. */
 	private appendCompactionToChat(
 		compaction: Pick<CompactionEntry, "id" | "timestamp" | "summary" | "tokensBefore" | "usage">,
 	): void {
-		this.trimTranscriptForCompaction();
+		if (this.renderer instanceof TuiAltScreen) this.renderer.scheduleScrollbackTrim(this.trimTranscriptForCompaction);
 		this.addMessageToChat(
 			createCompactionSummaryMessage(compaction.summary, compaction.tokensBefore, compaction.timestamp),
 			{ messageId: compaction.id, timestamp: compaction.timestamp },
@@ -5313,13 +5306,13 @@ export class InteractiveMode {
 
 	renderInitialMessages(): void {
 		const entries = this.sessionManager.getBranch({ images: "defer" });
-		// Editor history spans the active branch, even for prompts outside the chat window.
+		// Editor history spans the active branch, even for prompts not mounted yet.
 		for (const entry of entries) {
 			if (entry.type !== "message" || entry.message.role !== "user" || !entry.message.content) continue;
 			const text = this.getUserMessageText(entry.message);
 			if (text) this.editor.addToHistory?.(text);
 		}
-		this.renderSessionEntries(transcriptWindow(entries), { updateFooter: true });
+		this.renderSessionEntries(entries, { updateFooter: true });
 		this.renderProjectTrustWarningIfNeeded();
 
 		// Show compaction info if session was compacted
@@ -5368,7 +5361,7 @@ export class InteractiveMode {
 	}
 
 	private rebuildChatFromMessages(): void {
-		const entries = transcriptWindow(this.sessionManager.getBranch({ images: "defer" }));
+		const entries = this.sessionManager.getBranch({ images: "defer" });
 		const alreadyMountedEntries = entries.length - this.deferredSessionEntries.length;
 		this.chatContainer.clear();
 		this.lastFailedTurnComponents = [];

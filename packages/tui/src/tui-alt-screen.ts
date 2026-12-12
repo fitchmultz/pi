@@ -371,6 +371,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private readonly copySelection?: (text: string) => Promise<boolean | string>;
 	private readonly onHydrateOlderContent?: () => boolean;
 	private readonly onEnsureFullContent?: () => void;
+	private pendingScrollbackTrim?: () => boolean;
 
 	constructor(
 		terminal: Terminal,
@@ -768,15 +769,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return Math.max(0, this.mutateScrollViewPrefix(scrollView, mutateContent));
 	}
 
-	/** Trim older rows, clearing selections that may include them. Following the end needs no measurement. */
-	trimScrollViewContent(scrollView: ScrollView, mutateContent: () => void): void {
-		this.resetTextSelection();
-		if (scrollView.isFollowingEnd) {
-			mutateContent();
-			this.contentChanged = true;
-			return;
-		}
-		this.mutateScrollViewPrefix(scrollView, mutateContent);
+	/** Coalesce prefix eviction until the reader is back at the end and no interaction needs the old rows. */
+	scheduleScrollbackTrim(trim: () => boolean): void {
+		this.pendingScrollbackTrim = trim;
 	}
 
 	/** Measure both frames in the selection reader context so warm text and Markdown caches stay valid. */
@@ -2133,6 +2128,20 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private renderFrame(): void {
 		if (this.stopped || !this.altScreenActive) return;
+		if (
+			this.pendingScrollbackTrim &&
+			this.isFollowingOutput &&
+			!this.activeSearch &&
+			this.gesture.kind === "none" &&
+			!this.getSelectionBounds()
+		) {
+			const trim = this.pendingScrollbackTrim;
+			this.pendingScrollbackTrim = undefined;
+			if (trim()) {
+				this.resetTextSelection();
+				this.contentChanged = true;
+			}
+		}
 		const width = Math.max(1, this.terminal.columns);
 		const height = Math.max(1, this.terminal.rows);
 		const root = this.layoutRoot ?? this.implicitScrollView;

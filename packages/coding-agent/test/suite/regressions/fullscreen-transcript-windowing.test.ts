@@ -1,7 +1,6 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { type ScrollView, Text, type TUI, TuiAltScreen } from "@earendil-works/pi-tui";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { isRenderingForSelectionReader } from "../../../../tui/src/selection-source.ts";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
 import * as cacheStats from "../../../src/core/cache-stats.ts";
@@ -16,6 +15,7 @@ const PAGE_UP = "\x1b[5~";
 const PREVIOUS_PROMPT = "\x1b[1;5A";
 const OPEN_SEARCH = "\x1b[70;6u";
 const SCROLL_TO_TOP = "\x1b[1;5H";
+const SCROLL_TO_BOTTOM = "\x1b[1;5F";
 
 async function harnessWith(options: HarnessOptions = {}) {
 	const harness = await createHarness({
@@ -358,7 +358,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(viewportText()).toContain("last visible reply");
 	});
 
-	test("windows only the active branch on resume and rebuild, keeping editor history and totals", async () => {
+	test("PEA-253 regular mode restores the whole active branch, keeping editor history and totals", async () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);
 		const old = sm.appendMessage({ role: "user", content: "archived prompt", timestamp: 1 });
@@ -373,13 +373,14 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage(fauxAssistantMessage("current reply"));
 
 		const { internals, chatText } = await openInteractiveSession(sm.getSessionFile()!, "regular");
-		expect(chatText()).not.toContain("archived");
+		expect(chatText()).toContain("archived reply");
 		expect(chatText()).toContain("previous reply");
 		expect(chatText()).toContain("current reply");
 		expect(chatText().match(/\[compaction\]/g)).toHaveLength(2);
 		expect(chatText()).toContain("Session compacted 3 times");
 		internals.rebuildChatFromMessages();
-		expect(chatText()).not.toContain("archived");
+		expect(chatText()).toContain("archived prompt");
+		expect(chatText().match(/\[compaction\]/g)).toHaveLength(2);
 		expect(chatText()).toContain("previous prompt");
 		for (const prompt of ["current prompt", "previous prompt", "archived prompt"]) {
 			internals.defaultEditor.handleInput("\x1b[A");
@@ -411,7 +412,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(scrollback()).toContain("printed before compaction");
 	});
 
-	test("a live boundary drops only expired deferred entries, then native compaction prunes mounted rows in place", async () => {
+	test("PEA-253 live rollovers keep the reader anchored and let trimmed rows mount again", async () => {
 		const seed = await harnessWith();
 		const sessionFile = buildLongCompactedSession(seed.tempDir);
 		const { harness, internals, terminal, chatText, viewportText } = await openInteractiveSession(
@@ -454,7 +455,8 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(chatText()).not.toContain("Prompt marker 151");
 		terminal.sendInput(SCROLL_TO_TOP);
 		await terminal.waitForRender();
-		expect(chatText()).not.toContain("Prompt marker 150");
+		expect(chatText()).toContain("Prompt marker 001");
+		expect(chatText()).toContain("Prompt marker 150");
 		expect(chatText()).toContain("Prompt marker 151");
 		expect(chatText().match(/\[compaction\]/g)).toHaveLength(2);
 
@@ -468,24 +470,83 @@ describe("fullscreen progressive transcript hydration", () => {
 		const anchor = viewportText().match(/anchor row \d+/)?.[0];
 		expect(anchor).toBeDefined();
 		await selectRows();
-		const measurements: boolean[] = [];
-		const scroll = internals.transcriptScrollView;
-		const renderDocument = scroll.renderDocumentLines.bind(scroll);
-		scroll.renderDocumentLines = () => {
-			measurements.push(isRenderingForSelectionReader());
-			return renderDocument();
-		};
 		await harness.session.compact();
 		await terminal.waitForRender();
-		expect(measurements).toEqual([true, true]);
-		expect(renderer.hasActiveSelection()).toBe(false);
+		expect(renderer.hasActiveSelection()).toBe(true);
+		expect(internals.transcriptScrollView.scrollTop).toBe(top);
+		expect(internals.transcriptScrollView.isFollowingEnd).toBe(false);
+		expect(viewportText().match(/anchor row \d+/)?.[0]).toBe(anchor);
+		renderer.resetTextSelection();
+		terminal.sendInput(SCROLL_TO_BOTTOM);
+		await terminal.waitForRender();
 		expect(chatText()).not.toContain("Prompt marker");
 		expect(chatText()).not.toContain("last reply");
 		expect(chatText().match(/\[compaction\]/g)).toHaveLength(2);
 		expect(internals.chatContainer.children.includes(retained!)).toBe(true);
-		expect(internals.transcriptScrollView.scrollTop).toBeLessThan(top);
-		expect(internals.transcriptScrollView.isFollowingEnd).toBe(false);
-		expect(viewportText().match(/anchor row \d+/)?.[0]).toBe(anchor);
+		terminal.sendInput(SCROLL_TO_TOP);
+		await terminal.waitForRender();
+		expect(viewportText()).toContain("Prompt marker 001");
+		expect(chatText().match(/last reply/g)).toHaveLength(1);
+		expect(chatText().match(/\[compaction\]/g)).toHaveLength(3);
+	});
+
+	test("PEA-253 compacting a short tail never removes turns still visible at the bottom", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		sm.appendMessage({ role: "user", content: "still in view", timestamp: 1 });
+		sm.appendMessage(fauxAssistantMessage("earlier reply"));
+		sm.appendCompaction("first summary", null, 100);
+		const { harness, terminal, viewportText } = await openInteractiveSession(
+			sm.getSessionFile()!,
+			"fullscreen",
+			[
+				(pi) => {
+					pi.on("turn_end", () => ({
+						entries: [{ type: "compaction", summary: "rollover", firstKeptEntryId: null }],
+					}));
+				},
+			],
+			{ height: 60 },
+		);
+		harness.setResponses([fauxAssistantMessage("current reply")]);
+		await harness.session.prompt("next");
+		await terminal.waitForRender();
+		expect(viewportText()).toContain("still in view");
+		expect(viewportText().match(/\[compaction\]/g)).toHaveLength(2);
+	});
+
+	test("PEA-253 overnight history is paged, searchable and recoverable after returning to the bottom", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		for (let turn = 1; turn <= 600; turn++) {
+			sm.appendMessage({ role: "user", content: `overnight-${turn}-prompt`, timestamp: turn });
+			sm.appendMessage(fauxAssistantMessage(`overnight-${turn}-reply`));
+			if (turn % 100 === 0) sm.appendCompaction(`rollover ${turn}`, null, turn);
+		}
+		const { terminal, internals, chatText, viewportText } = await openInteractiveSession(
+			sm.getSessionFile()!,
+			"fullscreen",
+		);
+		expect(chatText()).not.toContain("overnight-500-prompt");
+		terminal.sendInput(PAGE_UP);
+		await terminal.waitForRender();
+		expect(chatText()).toContain("overnight-500-prompt");
+		expect(chatText()).not.toContain("overnight-1-prompt");
+		terminal.sendInput(SCROLL_TO_TOP);
+		await terminal.waitForRender();
+		expect(viewportText()).toContain("overnight-1-prompt");
+		expect(chatText().match(/\[compaction\]/g)).toHaveLength(6);
+		terminal.sendInput(SCROLL_TO_BOTTOM);
+		await terminal.waitForRender();
+		expect(viewportText()).toContain("overnight-600-reply");
+		expect(chatText()).not.toContain("overnight-1-prompt");
+		internals.rebuildChatFromMessages();
+		terminal.sendInput(OPEN_SEARCH);
+		await terminal.waitForRender();
+		terminal.sendInput("overnight-1-prompt");
+		await terminal.waitForRender();
+		expect(viewportText()).toContain("overnight-1-prompt");
+		expect(chatText().match(/overnight-\d+-prompt/g)).toHaveLength(600);
 	});
 
 	test("mounts only the recent window initially, keeps full editor history, and hydrates identically to full render", async () => {

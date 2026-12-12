@@ -21,11 +21,11 @@ Use `/hotkeys` to inspect Pi's active shortcuts. See [Keybindings](keybindings.m
 
 ## Scrollback after compaction
 
-In fullscreen mode, Fitch Pi keeps the current stretch of chat and the one before it. After the second compaction on a branch, scrollback, search and prompt jumps start at the older of the last two summaries. Posthorse rollovers count as compactions.
+In fullscreen mode, scroll up or use `PageUp` to read earlier turns on the active branch, across any number of compactions or Posthorse rollovers. `Ctrl+Up` jumps to earlier prompts, `Ctrl+Home` goes to the beginning and `Ctrl+End` returns to live output. Transcript search includes older turns too.
 
-In regular mode, compaction appends the summary without rewriting your terminal's scrollback. Resuming or reloading starts at the same summary as fullscreen mode.
+Fitch Pi starts with recent entries and loads older ones as you scroll. Once you're back at the bottom it can release older rows to keep typing fast. Scroll up again to bring them back. This doesn't change the session file, the model's context, usage totals or editor history.
 
-The session file, model context, usage totals and editor prompt history are independent of this display window. Use `/tree` to revisit an earlier point or `/export` to read the saved session.
+In regular mode, resume and reload print the active branch. Your terminal controls how much scrollback is available. Use `/tree` to revisit a different branch.
 
 ## Copy part of a response
 

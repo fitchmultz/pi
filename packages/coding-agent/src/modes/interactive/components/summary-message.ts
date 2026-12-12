@@ -23,7 +23,7 @@ export abstract class SummaryMessageComponent<TMessage extends { summary: string
 	protected readonly message: TMessage;
 	private markdownTheme: MarkdownTheme;
 	private markdownTransformers: readonly MarkdownTransformer[];
-	private messageId?: string;
+	readonly messageId?: string;
 	private timestamp?: string;
 	private compactView: boolean;
 	private readonly compactPreview = new CompactPreview();
