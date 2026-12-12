@@ -5644,6 +5644,15 @@ export class AgentSession {
 	private async _reload(options?: ReloadOptions): Promise<void> {
 		this._checkReloadAdmission();
 		const oldRunner = this._extensionRunner;
+		const previousDefaultTools = new Set(this._getDefaultToolNames());
+		// Whether a new session declares the tool unasked. Built-in tools follow `defaultTools`.
+		const isDeclaredByDefault = (name: string) =>
+			this._baseToolDefinitions.has(name)
+				? this._getDefaultToolNames().includes(name) &&
+					this._supportsModelCaller(name) &&
+					this._getToolExposure(name) !== "hidden"
+				: this._isActivatedOnRegistration(name);
+		const previouslyUndeclared = [...this._toolRegistry.keys()].filter((name) => !isDeclaredByDefault(name));
 		const prepared = await DefaultResourceLoader.prepareReload(this._resourceLoader, this.settingsManager);
 		try {
 			this._checkReloadAdmission();
@@ -5660,16 +5669,7 @@ export class AgentSession {
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		oldRunner.invalidate();
-		const previousDefaultTools = new Set(this._getDefaultToolNames());
-		// Whether a new session declares the tool unasked. Built-in tools follow `defaultTools`.
-		const isDeclaredByDefault = (name: string) =>
-			this._baseToolDefinitions.has(name)
-				? this._getDefaultToolNames().includes(name) &&
-					this._supportsModelCaller(name) &&
-					this._getToolExposure(name) !== "hidden"
-				: this._isActivatedOnRegistration(name);
-		const previouslyUndeclared = [...this._toolRegistry.keys()].filter((name) => !isDeclaredByDefault(name));
-		prepared.publish();
+		prepared.publish?.();
 		this.syncQueueModesFromSettings();
 		clearConfigValueCache();
 		// Activate tools newly added to defaultTools. Removed ones stay active, and tools disabled

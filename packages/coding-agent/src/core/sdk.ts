@@ -22,7 +22,7 @@ import { findInitialModel } from "./model-resolver.ts";
 import { ModelRuntime } from "./model-runtime.ts";
 import { extractPromptProgress } from "./prompt-progress.ts";
 import type { ResourceLoader } from "./resource-loader.ts";
-import { DefaultResourceLoader } from "./resource-loader.ts";
+import { DefaultResourceLoader, getResourceLoaderMethods } from "./resource-loader.ts";
 import type { RuntimeRecordData } from "./runtime-record.ts";
 import { getDefaultSessionDirPath, SessionManager } from "./session-manager.ts";
 import {
@@ -59,9 +59,6 @@ import {
 // or invoke low-level agent loops without supplying streamFn. Agent core remains
 // provider-agnostic and does not import pi-ai/compat itself.
 setDefaultStreamFn(streamSimple);
-
-const nativeResourceLoaderReload = DefaultResourceLoader.prototype.reload;
-const nativeWorkingSessionResources = DefaultResourceLoader.prototype.getWorkingSessionResources;
 
 const BUILTIN_EXTENSION_TOOL_FACTORIES = new Map<string, string>([
 	["codemode", "createCodemodeExtension()"],
@@ -286,13 +283,11 @@ export async function createAgentSessionWithDiagnostics(
 ): Promise<CreateAgentSessionResult> {
 	let resourceLoader = options.resourceLoader;
 	const explicitAgentDir = options.agentDir;
-	let getWorkingSessionResources = resourceLoader?.getWorkingSessionResources;
-	const reload = resourceLoader?.reload;
-	const nativeResourceLoader =
-		!resourceLoader ||
-		(Object.getPrototypeOf(resourceLoader) === DefaultResourceLoader.prototype &&
-			reload === nativeResourceLoaderReload &&
-			getWorkingSessionResources === nativeWorkingSessionResources);
+	const {
+		getWorkingSessionResources,
+		reload,
+		native: nativeResourceLoader,
+	} = getResourceLoaderMethods(resourceLoader);
 	const saved = cliRestore?.state ?? resolveWorkingSession(options.workingSession);
 	const nativeRestore = nativeResourceLoader && saved?.launch !== undefined;
 	if (saved && resourceLoader && !getWorkingSessionResources)
@@ -362,12 +357,11 @@ export async function createAgentSessionWithDiagnostics(
 			agentDir,
 			settingsManager,
 		});
-		getWorkingSessionResources = nativeWorkingSessionResources;
-		resourceReloadPromise = nativeResourceLoaderReload.call(resourceLoader, reloadOptions).then(() => {
+		resourceReloadPromise = reload.call(resourceLoader, reloadOptions).then(() => {
 			time("resourceLoader.reload");
 		});
 	} else if (saved && !workingSessionResourcesMatch(saved, options.workingSessionResourcesPrepared)) {
-		resourceReloadPromise = reload!.call(resourceLoader, reloadOptions);
+		resourceReloadPromise = reload.call(resourceLoader, reloadOptions);
 	}
 	const [modelRuntime] = await Promise.all([modelRuntimePromise, resourceReloadPromise]);
 	if (saved?.launch?.offline !== undefined) modelRuntime.setOffline(saved.launch.offline);

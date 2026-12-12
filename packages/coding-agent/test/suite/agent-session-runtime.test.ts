@@ -37,6 +37,7 @@ import { CustomEditor } from "../../src/modes/interactive/components/custom-edit
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { runPrintMode } from "../../src/modes/print-mode.ts";
+import { createTestResourceLoader } from "../utilities.ts";
 import { createHarness } from "./harness.ts";
 import type { TestInteractiveViewState } from "./ui-harness.ts";
 
@@ -97,7 +98,7 @@ describe("AgentSessionRuntime characterization", () => {
 								maxTokens: registeredModel.maxTokens,
 							})),
 						});
-						extensionFactory(pi);
+						return extensionFactory(pi);
 					},
 				],
 				noSkills: true,
@@ -1436,11 +1437,26 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
 	});
 
-	it.each(["method", "arrow"])("PEA-248 keeps the SDK receiver for a %s reload override", async (kind) => {
+	it("PEA-248 reloads shared settings before calling an SDK resource loader", async () => {
+		const loader = createTestResourceLoader();
+		const h = await createHarness({ resourceLoader: loader, settings: { steeringMode: "all" } });
+		cleanups.push(() => h.cleanup());
+		h.settingsManager.applyOverrides({ steeringMode: "one-at-a-time" });
+		loader.reload = async function () {
+			expect(this).toBe(loader);
+			expect(h.settingsManager.getSteeringMode()).toBe("all");
+		};
+		await h.session.reload();
+		expect(h.session.steeringMode).toBe("all");
+	});
+
+	it.each(["method", "arrow"])("PEA-248 exposes fresh resources to a %s reload override", async (kind) => {
 		class HostLoader extends DefaultResourceLoader {
 			#count = 0;
 			override async reload() {
+				const previous = this.getExtensions();
 				await super.reload();
+				expect(this.getExtensions()).not.toBe(previous);
 				if (++this.#count === 2) throw new Error("host rejected resources");
 			}
 		}
@@ -1451,11 +1467,43 @@ describe("AgentSessionRuntime characterization", () => {
 		await loader.reload();
 		const h = await createHarness({ resourceLoader: loader });
 		cleanups.push(() => h.cleanup());
-		const previous = loader.getExtensions();
+		const runner = h.session.extensionRunner;
 		await expect(h.session.reload()).rejects.toThrow("host rejected resources");
-		expect(loader.getExtensions()).toBe(previous);
+		expect(h.session.extensionRunner).toBe(runner);
+		h.setResponses([fauxAssistantMessage("still here")]);
+		await h.session.prompt("after rejection");
+		expect(h.session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
 		await h.session.reload();
-		expect(loader.getExtensions()).not.toBe(previous);
+		expect(h.session.extensionRunner).not.toBe(runner);
+	});
+
+	it("PEA-248 preserves mode writes during resource loading and shutdown", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		let instances = 0;
+		const { runtime } = await createRuntimeForTest(async (pi) => {
+			pi.on("session_shutdown", (event) => {
+				if (event.reason === "reload") runtime.session.setFollowUpMode("all");
+			});
+			if (++instances === 2) {
+				entered.resolve();
+				await release.promise;
+			}
+		});
+		const session = runtime.session;
+		const path = join(runtime.services.agentDir, "settings.json");
+		writeFileSync(path, JSON.stringify({ theme: "light" }));
+		const reload = session.reload();
+		await entered.promise;
+		session.setSteeringMode("all");
+		await session.settingsManager.flush();
+		release.resolve();
+		await reload;
+		await session.settingsManager.flush();
+		expect(session.steeringMode).toBe("all");
+		expect(session.followUpMode).toBe("all");
+		expect(session.settingsManager.getTheme()).toBe("light");
+		expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ steeringMode: "all", followUpMode: "all" });
 	});
 
 	it("PEA-248 discards staged extensions if quit overtakes an asynchronous reload", async () => {

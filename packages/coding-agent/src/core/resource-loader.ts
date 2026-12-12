@@ -401,7 +401,6 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private eventBus: EventBus;
 	private packageManager: DefaultPackageManager;
 	private readonly options: DefaultResourceLoaderOptions;
-	private staged?: DefaultResourceLoader;
 	private additionalExtensionPaths: string[];
 	private additionalSkillPaths: string[];
 	private additionalPromptTemplatePaths: string[];
@@ -628,67 +627,66 @@ export class DefaultResourceLoader implements ResourceLoader {
 		return this.loadCurrentExtensionSet({ includeInlineFactories: true });
 	}
 
-	/** Load against unpublished settings and return the resources to install after retirement. */
+	/** Only the unmodified default loader can prepare an isolated replacement. */
 	static async prepareReload(loader: ResourceLoader, settingsManager: SettingsManager) {
-		const session = await settingsManager.stageReload();
-		if (!(loader instanceof DefaultResourceLoader) || loader.settingsManager !== settingsManager) {
-			await session.settings.reload();
-		}
+		const { native, reload } = getResourceLoaderMethods(loader);
 		const current = loader.getExtensions().runtime;
-		let draft: DefaultResourceLoader | undefined;
-		let publish = session.commit;
-		if (loader instanceof DefaultResourceLoader) {
-			const settings =
-				loader.settingsManager === settingsManager ? session : await loader.settingsManager.stageReload();
-			const events = stageEventBus(loader.eventBus);
-			const next = new DefaultResourceLoader({
-				...loader.options,
-				...loader.getWorkingSessionResources(),
-				additionalExtensionPaths: loader.additionalExtensionPaths,
-				additionalSkillPaths: loader.additionalSkillPaths,
-				additionalPromptTemplatePaths: loader.additionalPromptTemplatePaths,
-				additionalThemePaths: loader.additionalThemePaths,
-				settingsManager: settings.settings,
-				eventBus: events.bus,
-			});
-			draft = next;
-			loader.staged = next;
-			publish = () => {
-				session.commit();
-				// A host override may own its resources entirely and never call super.reload().
-				if (!next.loaded) return;
-				if (settings !== session) settings.commit();
-				Object.assign(loader, next, {
-					options: loader.options,
-					settingsManager: loader.settingsManager,
-					packageManager: loader.packageManager,
-					eventBus: loader.eventBus,
-				});
-				events.commit();
-			};
-		}
+		const base = native && loader instanceof DefaultResourceLoader ? loader : undefined;
+		const session = base && settingsManager.stageReload();
+		let separate: typeof session;
+		let target = loader;
 		const discard = () => {
-			const runtime = (draft ?? loader).getExtensions().runtime;
+			session?.discard();
+			separate?.discard();
+			const runtime = target.getExtensions().runtime;
 			if (runtime !== current) runtime.invalidate();
 		};
 		try {
-			// Keep the SDK receiver intact, including native private fields and bound overrides.
-			await loader.reload();
-			if (draft && !draft.loaded) await session.settings.reload();
-			return { publish, discard };
+			if (!base || !session) {
+				await settingsManager.reload();
+				await reload.call(loader);
+				return { discard };
+			}
+
+			if (base.settingsManager !== settingsManager) {
+				separate = base.settingsManager.stageReload();
+				await session.settings.reload();
+			}
+			const events = stageEventBus(base.eventBus);
+			const draft = new DefaultResourceLoader({
+				...base.options,
+				...base.getWorkingSessionResources(),
+				additionalExtensionPaths: base.additionalExtensionPaths,
+				additionalSkillPaths: base.additionalSkillPaths,
+				additionalPromptTemplatePaths: base.additionalPromptTemplatePaths,
+				additionalThemePaths: base.additionalThemePaths,
+				settingsManager: (separate ?? session).settings,
+				eventBus: events.bus,
+			});
+			draft.loaded = base.loaded;
+			target = draft;
+			await reload.call(draft);
+			return {
+				discard,
+				publish() {
+					session.commit();
+					separate?.commit();
+					Object.assign(base, draft, {
+						options: base.options,
+						settingsManager: base.settingsManager,
+						packageManager: base.packageManager,
+						eventBus: base.eventBus,
+					});
+					events.commit();
+				},
+			};
 		} catch (error) {
 			discard();
 			throw error;
-		} finally {
-			if (loader instanceof DefaultResourceLoader) loader.staged = undefined;
 		}
 	}
 
 	async reload(options?: ResourceLoaderReloadOptions): Promise<void> {
-		if (this.staged) {
-			this.staged.loaded = this.loaded;
-			return this.staged.reload(options);
-		}
 		resetTimings("extensions");
 
 		const saved = options?.workingSession ?? options?.workingSessionPolicy;
@@ -1548,4 +1546,20 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 		return conflicts;
 	}
+}
+
+const nativeMethods = {
+	reload: DefaultResourceLoader.prototype.reload,
+	getWorkingSessionResources: DefaultResourceLoader.prototype.getWorkingSessionResources,
+};
+
+/** Snapshot SDK callbacks once, before restore or reload invokes any host code. */
+export function getResourceLoaderMethods(loader?: ResourceLoader) {
+	const { getWorkingSessionResources, reload } = loader ?? nativeMethods;
+	const native =
+		!loader ||
+		(Object.getPrototypeOf(loader) === DefaultResourceLoader.prototype &&
+			reload === nativeMethods.reload &&
+			getWorkingSessionResources === nativeMethods.getWorkingSessionResources);
+	return { getWorkingSessionResources, reload, native };
 }
