@@ -571,6 +571,14 @@ describe("openai-responses WebSocket mode", () => {
 		expect(fetchSpy).toHaveBeenCalledTimes(1);
 		expect(harness.sockets).toHaveLength(1);
 
+		// A successful request to another endpoint must neither inherit nor erase the failed route.
+		harness.onSend((socket) => emitSimpleReply(socket, "other", "msg", "Other"));
+		const other = await streamOpenAIResponses(
+			{ ...model, baseUrl: "https://other.example.test/v1" },
+			normalizeContext({ messages: [{ role: "user", content: "other", timestamp: 1 }] }),
+			{ apiKey: "sk-test-key", sessionId, transport: "auto" },
+		).result();
+		expect(other.responseId).toBe("other");
 		await vi.advanceTimersByTimeAsync(49);
 		const deferred = await streamOpenAIResponses(
 			model,
@@ -578,7 +586,7 @@ describe("openai-responses WebSocket mode", () => {
 			{ apiKey: "sk-test-key", sessionId, transport: "auto" },
 		).result();
 		expect(deferred.responseId).toBe("resp_sse_2");
-		expect(harness.sockets).toHaveLength(1);
+		expect(harness.sockets).toHaveLength(2);
 		await vi.advanceTimersByTimeAsync(1);
 		harness.onSend((socket) => emitSimpleReply(socket, "fresh", "msg", "Recovered"));
 		const result2 = await streamOpenAIResponses(
@@ -587,7 +595,7 @@ describe("openai-responses WebSocket mode", () => {
 			{ apiKey: "sk-test-key", sessionId, transport: "auto" },
 		).result();
 		expect(result2.responseId).toBe("fresh");
-		expect(harness.sockets).toHaveLength(2);
+		expect(harness.sockets).toHaveLength(3);
 		expect(fetchSpy).toHaveBeenCalledTimes(2);
 	});
 

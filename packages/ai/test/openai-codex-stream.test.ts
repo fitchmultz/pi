@@ -2505,6 +2505,15 @@ describe("openai-codex streaming", () => {
 			sseFallbacks: 1,
 			websocketFallbackActive: true,
 		});
+		const next = await streamOpenAICodexResponses(model, context, {
+			apiKey: token,
+			sessionId: "ws-idle-before-start",
+			transport: "auto",
+			timeoutMs: 50,
+		}).result();
+		expect(next.stopReason).toBe("stop");
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		expect(sentBodies).toHaveLength(1);
 	});
 
 	it("errors when a websocket is idle after the stream started", async () => {

@@ -442,6 +442,12 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						if (websocketStarted) {
 							throw error;
 						}
+						codexWebSocketPool.deferOpen(
+							cacheSessionId,
+							resolveCodexWebSocketUrl(model.baseUrl),
+							accountId,
+							websocketConnectTimeoutMs,
+						);
 						break;
 					}
 				}

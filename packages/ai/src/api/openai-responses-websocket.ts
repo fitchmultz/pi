@@ -460,7 +460,7 @@ export class WebSocketOpenDeferred extends APIConnectionError {}
 /** Session-scoped WebSockets for `openai-responses` and `openai-codex-responses`. */
 export class ResponsesWebSocketPool {
 	private readonly _sessions = new Map<string, Map<string, PooledResponsesWebSocketConnection>>();
-	private readonly _retryAfter = new Map<string, { url: string; identity: string; until: number }>();
+	private readonly _retryAfter = new Map<string, Map<string, number>>();
 	private readonly _cleanupCloseReason: string;
 
 	constructor(options?: { cleanupCloseReason?: string }) {
@@ -541,6 +541,15 @@ export class ResponsesWebSocketPool {
 		return this._lease(sessionId, identity, entry, false);
 	}
 
+	/** Only transport failures before the first response event should delay the next open. */
+	deferOpen(sessionId: string | undefined, url: string, identity: string, connectTimeoutMs?: number): void {
+		if (!sessionId) return;
+		const routes = this._retryAfter.get(sessionId) ?? new Map<string, number>();
+		const until = performance.now() + (connectTimeoutMs || DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS);
+		routes.set(JSON.stringify([url, identity]), until);
+		this._retryAfter.set(sessionId, routes);
+	}
+
 	private async _connect(params: ConnectionOptions): Promise<NativeResponsesWS> {
 		const {
 			url,
@@ -550,9 +559,15 @@ export class ResponsesWebSocketPool {
 			env,
 			connectTimeoutMs = DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS,
 		} = params;
-		const retry = sessionId && this._retryAfter.get(sessionId);
-		if (retry && retry.url === url && retry.identity === identity && performance.now() < retry.until) {
-			throw new WebSocketOpenDeferred({ message: "WebSocket handshake retry deferred" });
+		const routes = sessionId && this._retryAfter.get(sessionId);
+		if (routes) {
+			const now = performance.now();
+			for (const [route, until] of routes) {
+				if (until <= now) routes.delete(route);
+			}
+			if (routes.has(JSON.stringify([url, identity]))) {
+				throw new WebSocketOpenDeferred({ message: "WebSocket handshake retry deferred" });
+			}
 		}
 		const client = params.client ?? createResponsesWSClient(url);
 		// Retry only opening the socket, never a sent response.create. Backoff and all
@@ -561,7 +576,7 @@ export class ResponsesWebSocketPool {
 		const signal = params.signal ? AbortSignal.any([params.signal, deadline.signal]) : deadline.signal;
 		const timer = connectTimeoutMs > 0 ? setTimeout(() => deadline.abort(), connectTimeoutMs) : undefined;
 		try {
-			const socket = await retryProviderRequest(
+			return await retryProviderRequest(
 				async () => {
 					signal.throwIfAborted();
 					const ws = new NativeResponsesWS(client, { targetUrl: url, headers, env });
@@ -574,15 +589,8 @@ export class ResponsesWebSocketPool {
 				},
 				{ signal, maxRetries: params.maxRetries ?? 2 },
 			);
-			if (sessionId) this._retryAfter.delete(sessionId);
-			return socket;
 		} catch (error) {
-			// A blocked upgrade should cost one open budget, not one per tool call.
-			// A disconnect on an established socket never enters this path.
-			if (sessionId && !params.signal?.aborted) {
-				const until = performance.now() + (connectTimeoutMs || DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS);
-				this._retryAfter.set(sessionId, { url, identity, until });
-			}
+			if (!params.signal?.aborted) this.deferOpen(sessionId, url, identity, connectTimeoutMs);
 			if (deadline.signal.aborted) throw new Error(`WebSocket connect timeout after ${connectTimeoutMs}ms`);
 			throw error;
 		} finally {
@@ -1013,7 +1021,11 @@ export async function* streamOpenAIResponsesWebSocket(
 	} catch (error) {
 		if (lease.entry) lease.entry.continuation = undefined;
 		keepConnection = false;
-		throw wrapOpenAITransportError(error, options.signal);
+		const failure = wrapOpenAITransportError(error, options.signal);
+		if (!started && failure instanceof APIConnectionError) {
+			openaiWebSocketPool.deferOpen(sessionId, wsUrl, identity, connectTimeoutMs);
+		}
+		throw failure;
 	} finally {
 		if (!keepConnection && lease.entry) lease.entry.continuation = undefined;
 		lease.release({ keep: keepConnection && !options.signal?.aborted });
