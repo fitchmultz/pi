@@ -537,7 +537,7 @@ describe("openai-responses WebSocket mode", () => {
 		expect(fetchSpy).not.toHaveBeenCalled();
 	});
 
-	it("uses SSE only for the affected turn when the connection deadline expires during backoff", async () => {
+	it("skips blocked upgrades for one open budget after the deadline expires during backoff", async () => {
 		vi.useFakeTimers();
 		const model = createOpenAIModel();
 		const sessionId = "ws-session-fallback";
@@ -545,7 +545,8 @@ describe("openai-responses WebSocket mode", () => {
 		harness.onConnect((socket) => socket.emitError("ECONNREFUSED"));
 		const fetchSpy = vi
 			.spyOn(globalThis, "fetch")
-			.mockResolvedValueOnce(createSseReplyResponse("resp_sse_1", "from-sse-1"));
+			.mockResolvedValueOnce(createSseReplyResponse("resp_sse_1", "from-sse-1"))
+			.mockResolvedValueOnce(createSseReplyResponse("resp_sse_2", "from-sse-2"));
 
 		const pending = streamOpenAIResponses(
 			model,
@@ -570,7 +571,15 @@ describe("openai-responses WebSocket mode", () => {
 		expect(fetchSpy).toHaveBeenCalledTimes(1);
 		expect(harness.sockets).toHaveLength(1);
 
-		vi.useRealTimers();
+		await vi.advanceTimersByTimeAsync(49);
+		const deferred = await streamOpenAIResponses(
+			model,
+			normalizeContext({ messages: [{ role: "user", content: "again", timestamp: 2 }] }),
+			{ apiKey: "sk-test-key", sessionId, transport: "auto" },
+		).result();
+		expect(deferred.responseId).toBe("resp_sse_2");
+		expect(harness.sockets).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(1);
 		harness.onSend((socket) => emitSimpleReply(socket, "fresh", "msg", "Recovered"));
 		const result2 = await streamOpenAIResponses(
 			model,
@@ -579,7 +588,7 @@ describe("openai-responses WebSocket mode", () => {
 		).result();
 		expect(result2.responseId).toBe("fresh");
 		expect(harness.sockets).toHaveLength(2);
-		expect(fetchSpy).toHaveBeenCalledTimes(1);
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
 	});
 
 	it("surfaces non-retryable server API errors without falling back to SSE", async () => {

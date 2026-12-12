@@ -47,6 +47,7 @@ import {
 	ResponsesWebSocketProtocolError,
 	recordWebSocketContinuationState,
 	streamResponsesWebSocketTurn,
+	WebSocketOpenDeferred,
 } from "./openai-responses-websocket.ts";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
 
@@ -416,6 +417,10 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						}
 						if (aborted || (isCodexNonTransportError(error) && !connectionLimitBeforeStart)) {
 							throw error;
+						}
+						if (error instanceof WebSocketOpenDeferred) {
+							if (cacheSessionId) getOrCreateWebSocketDebugStats(cacheSessionId).sseFallbacks++;
+							break;
 						}
 						appendAssistantMessageDiagnostic(
 							output,

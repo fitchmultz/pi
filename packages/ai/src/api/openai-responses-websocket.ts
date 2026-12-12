@@ -443,6 +443,8 @@ function waitForResponsesWSOpen(ws: NativeResponsesWS, signal: AbortSignal): Pro
 }
 
 interface ConnectionOptions {
+	sessionId?: string;
+	identity: string;
 	client?: OpenAI;
 	url: string;
 	headers: Record<string, string>;
@@ -452,9 +454,13 @@ interface ConnectionOptions {
 	env?: ProviderEnv;
 }
 
+/** An earlier open failed. Use HTTP without reporting a new transport failure. */
+export class WebSocketOpenDeferred extends APIConnectionError {}
+
 /** Session-scoped WebSockets for `openai-responses` and `openai-codex-responses`. */
 export class ResponsesWebSocketPool {
 	private readonly _sessions = new Map<string, Map<string, PooledResponsesWebSocketConnection>>();
+	private readonly _retryAfter = new Map<string, { url: string; identity: string; until: number }>();
 	private readonly _cleanupCloseReason: string;
 
 	constructor(options?: { cleanupCloseReason?: string }) {
@@ -466,6 +472,7 @@ export class ResponsesWebSocketPool {
 
 	closeConnections(sessionId?: string, reason = "session_cleanup"): void {
 		if (sessionId !== undefined) {
+			this._retryAfter.delete(sessionId);
 			const entries = this._sessions.get(sessionId);
 			if (!entries) return;
 			for (const entry of entries.values()) {
@@ -480,11 +487,10 @@ export class ResponsesWebSocketPool {
 			}
 		}
 		this._sessions.clear();
+		this._retryAfter.clear();
 	}
 
-	async acquire(
-		params: ConnectionOptions & { sessionId?: string; identity: string },
-	): Promise<ResponsesWebSocketLease> {
+	async acquire(params: ConnectionOptions): Promise<ResponsesWebSocketLease> {
 		const { sessionId, identity } = params;
 
 		if (!sessionId) {
@@ -536,7 +542,18 @@ export class ResponsesWebSocketPool {
 	}
 
 	private async _connect(params: ConnectionOptions): Promise<NativeResponsesWS> {
-		const { url, headers, env, connectTimeoutMs = DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS } = params;
+		const {
+			url,
+			identity,
+			sessionId,
+			headers,
+			env,
+			connectTimeoutMs = DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS,
+		} = params;
+		const retry = sessionId && this._retryAfter.get(sessionId);
+		if (retry && retry.url === url && retry.identity === identity && performance.now() < retry.until) {
+			throw new WebSocketOpenDeferred({ message: "WebSocket handshake retry deferred" });
+		}
 		const client = params.client ?? createResponsesWSClient(url);
 		// Retry only opening the socket, never a sent response.create. Backoff and all
 		// handshakes share one deadline so a stalled network cannot multiply the timeout.
@@ -544,7 +561,7 @@ export class ResponsesWebSocketPool {
 		const signal = params.signal ? AbortSignal.any([params.signal, deadline.signal]) : deadline.signal;
 		const timer = connectTimeoutMs > 0 ? setTimeout(() => deadline.abort(), connectTimeoutMs) : undefined;
 		try {
-			return await retryProviderRequest(
+			const socket = await retryProviderRequest(
 				async () => {
 					signal.throwIfAborted();
 					const ws = new NativeResponsesWS(client, { targetUrl: url, headers, env });
@@ -557,7 +574,15 @@ export class ResponsesWebSocketPool {
 				},
 				{ signal, maxRetries: params.maxRetries ?? 2 },
 			);
+			if (sessionId) this._retryAfter.delete(sessionId);
+			return socket;
 		} catch (error) {
+			// A blocked upgrade should cost one open budget, not one per tool call.
+			// A disconnect on an established socket never enters this path.
+			if (sessionId && !params.signal?.aborted) {
+				const until = performance.now() + (connectTimeoutMs || DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS);
+				this._retryAfter.set(sessionId, { url, identity, until });
+			}
 			if (deadline.signal.aborted) throw new Error(`WebSocket connect timeout after ${connectTimeoutMs}ms`);
 			throw error;
 		} finally {
