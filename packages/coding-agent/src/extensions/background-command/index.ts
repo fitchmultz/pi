@@ -200,7 +200,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			const outstanding =
 				running > 0 || receipts.pending.size > 0 || remaining.some((job) => !receipts.seen.has(job.id));
 			watch.watchJobs(paths, remaining, outstanding);
-			const status = running ? `background: ${running} running` : undefined;
+			const status = running ? `BG: ${running}` : undefined;
 			if (status !== current.status) {
 				ctx.ui.setStatus("background-command", status);
 				current.status = status;

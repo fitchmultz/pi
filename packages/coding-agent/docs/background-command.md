@@ -33,6 +33,8 @@ Jobs report `starting`, `running`, `succeeded`, `failed`, `cancelled`, `timed_ou
 
 ## Cards in the terminal
 
+The footer shows the active job count (for example, `BG: 2`) and clears it when the last job finishes.
+
 Until it is expanded, the tool card shows the first 10 rows of the command and one status line. A completion notice shows a summary row and the last 5 rows of the notice, which is where the output of a failed job ends. Each card names the expand key when it hides text. Ctrl+O (`app.tools.expand`) or a click shows the whole command, the job record and the whole notice. An error result is always shown in full.
 
 In [compact view](settings.md#compact-view), the tool card takes at most two rows and the notice one summary row.

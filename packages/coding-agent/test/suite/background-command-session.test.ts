@@ -176,10 +176,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			"rpc",
 		);
 		seedRunningJob(h);
-		await vi.waitFor(() => expect(statuses).toEqual(["background: 1 running"]));
+		await vi.waitFor(() => expect(statuses).toEqual(["BG: 1"]));
 		rmSync(root, { recursive: true });
 		await h.session.extensionRunner.emit({ type: "turn_start", turnIndex: 0, timestamp: Date.now() });
-		await vi.waitFor(() => expect(statuses).toEqual(["background: 1 running", undefined]));
+		await vi.waitFor(() => expect(statuses).toEqual(["BG: 1", undefined]));
 		expect(await listWork(h)).toEqual([]);
 		expect(findBackgroundCommandDirectory(owner)).toBeUndefined();
 	});
@@ -218,7 +218,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		try {
 			await vi.advanceTimersByTimeAsync(15_000);
 			expect(getEntries).not.toHaveBeenCalled();
-			expect(statuses).toEqual(["background: 1 running"]);
+			expect(statuses).toEqual(["BG: 1"]);
 		} finally {
 			getEntries.mockRestore();
 		}
@@ -235,7 +235,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		await until(() => notices(h).length === 1 && !lockfile.checkSync(root, { realpath: false }));
 		await h.session.waitForIdle();
 		expect(vi.getTimerCount()).toBe(0);
-		expect(statuses).toEqual(["background: 1 running", undefined]);
+		expect(statuses).toEqual(["BG: 1", undefined]);
 	});
 
 	// #631: suppressed delivery appends the notice without a model turn to materialize the journal.
@@ -1129,7 +1129,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 				const jobReads = reads.mock.calls.filter(([path]) => path === record || path === state);
 				if (status === "unknown") {
 					expect(jobReads.length).toBeGreaterThan(0);
-					expect(runningStatus).toBe("background: 1 running");
+					expect(runningStatus).toBe("BG: 1");
 				} else {
 					expect(jobReads).toEqual([]);
 					expect(runningStatus).toBeUndefined();
