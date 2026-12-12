@@ -78,7 +78,11 @@ import {
 	parseSkillBlock,
 	resolveTreeNavigationTarget,
 } from "../../core/agent-session.ts";
-import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../core/agent-session-runtime.ts";
+import {
+	type AgentSessionRuntime,
+	InvalidResumeBranchError,
+	SessionImportFileNotFoundError,
+} from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
 import { type CacheMiss, collectCacheMisses, computeCacheWaste, detectCacheMiss } from "../../core/cache-stats.ts";
 import { formatCacheWarmingStatus, formatCacheWarmingUsage } from "../../core/cache-warmer.ts";
@@ -6962,6 +6966,10 @@ export class InteractiveMode {
 			this.showStatus("Resumed session");
 			return result;
 		} catch (error: unknown) {
+			if (error instanceof InvalidResumeBranchError) {
+				this.showError(`Failed to resume session: ${error.message}`);
+				return { cancelled: true };
+			}
 			if (error instanceof MissingSessionCwdError) {
 				switch (await this.promptForMissingSessionCwd(error)) {
 					case "continue": {
@@ -7846,7 +7854,11 @@ export class InteractiveMode {
 						return;
 				}
 			}
-			if (error instanceof SessionImportFileNotFoundError || error instanceof SessionExecutionCwdError) {
+			if (
+				error instanceof SessionImportFileNotFoundError ||
+				error instanceof SessionExecutionCwdError ||
+				error instanceof InvalidResumeBranchError
+			) {
 				this.showError(`Failed to import session: ${error.message}`);
 				return;
 			}
