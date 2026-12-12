@@ -1202,6 +1202,64 @@ describe("codemode options and store", () => {
 		).toEqual({ a: 3 });
 	});
 
+	it("waits for a pending namespace matching +docs even when docs itself is ready", async () => {
+		const harness = await setup([
+			(pi) => {
+				const ready = Promise.withResolvers<void>();
+				const mcp = { name: "mcp__docs", aliases: ["docs"] };
+				pi.registerPendingNamespace(mcp, ready.promise);
+				const echo = createToolDefinitionFromAgentTool(echoTool);
+				pi.registerTool({ ...echo, name: "docs__echo", exposure: "codemode", namespace: { name: "docs" } });
+				pi.registerTool({
+					...echo,
+					name: "connect",
+					exposure: "codemode",
+					execute: async () => {
+						pi.registerTool({ ...echo, name: "mcp__docs__echo", exposure: "codemode", namespace: mcp });
+						ready.resolve();
+						return { content: [], details: {} };
+					},
+				});
+			},
+		]);
+		const result = await run(
+			harness,
+			`const all = searchTools("+docs echo");
+			const scoped = tools.tool_search({ query: "+docs echo", namespace: "docs" });
+			await tools.connect({ text: "" });
+			return [(await all).map(t => t.name).sort(), (await scoped).map(t => t.name)];`,
+		);
+		expect(JSON.parse(resultText(result))).toEqual([["docs__echo", "mcp__docs__echo"], ["docs__echo"]]);
+	});
+
+	it("does not switch to a connecting alias after the requested namespace fails", async () => {
+		const harness = await setup([
+			(pi) => {
+				const docs = Promise.withResolvers<void>();
+				pi.registerPendingNamespace({ name: "docs" }, docs.promise);
+				const mcp = { name: "mcp__docs", aliases: ["docs"] };
+				pi.registerPendingNamespace(mcp, Promise.withResolvers<void>().promise);
+				pi.registerTool({
+					...createToolDefinitionFromAgentTool(echoTool),
+					name: "fail_docs",
+					exposure: "codemode",
+					execute: async () => {
+						docs.reject(new Error("docs unavailable"));
+						return { content: [], details: {} };
+					},
+				});
+			},
+		]);
+		const result = await run(
+			harness,
+			`const description = describeNamespace("docs");
+			const scoped = api({ namespace: "docs" });
+			await tools.fail_docs({ text: "" });
+			return [(await description) === undefined, await scoped];`,
+		);
+		expect(JSON.parse(resultText(result))).toEqual([true, '// no namespace named "docs"']);
+	});
+
 	it("ranks exact tool names ahead of sibling description matches in tools.tool_search() without +", async () => {
 		const harness = await setup([
 			(pi) => {

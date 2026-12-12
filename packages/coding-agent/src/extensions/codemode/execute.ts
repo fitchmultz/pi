@@ -35,6 +35,7 @@ import {
 	type DiscoveryCatalog,
 	type DiscoveryNamespace,
 	discover,
+	matchingNamespaces,
 	namedNamespaces,
 	scopedNamespaces,
 } from "@earendil-works/pi-codemode/discovery";
@@ -1121,10 +1122,12 @@ function createDiscovery(
 		}
 		const scope = namespace ? scopedNamespaces(current(), namespace) : undefined;
 		if (pending.names.length > 0) {
+			// +word filters hits across namespaces, so a ready exact name cannot shadow a connecting alias.
+			const connecting = pending.stillPending();
 			const targets =
-				scope ??
-				[...query.matchAll(/(?:^|\s)\+([^\s]+)/g)].flatMap((match) => scopedNamespaces(current(), match[1]!));
-			const waitNames = targets.filter((target) => target.pending).map((target) => target.name);
+				scope?.filter((target) => target.pending) ??
+				[...query.matchAll(/(?:^|\s)\+([^\s]+)/g)].flatMap((match) => matchingNamespaces(connecting, match[1]!));
+			const waitNames = targets.map((target) => target.name);
 			if (waitNames.length > 0) await pending.waitFor(waitNames, signal);
 		}
 		const { namespaceOf, guidelines } = snapshotMetadata();
@@ -1175,11 +1178,12 @@ function createDiscovery(
 			const parameters = args as unknown[];
 			if (name === "searchTools") return search("searchTools()", parameters[0], parameters[1], signal, setDisplay);
 			if (name === "describeTool" && searchTool && parameters[0] === searchTool.name) return searchTool.description;
-			const named = namedNamespaces(current(), name, parameters).flatMap((namespace) =>
+			const beforeWait = current();
+			const named = namedNamespaces(beforeWait, name, parameters).flatMap((namespace) =>
 				namespace.pending === true ? [namespace.name] : [],
 			);
 			await pending.waitFor(named, signal);
-			return discover(current(), name, parameters);
+			return discover(current(), name, parameters, beforeWait);
 		},
 	}));
 	return { searchTool, globals };
