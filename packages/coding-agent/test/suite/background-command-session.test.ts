@@ -184,6 +184,16 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(findBackgroundCommandDirectory(owner)).toBeUndefined();
 	});
 
+	it("releases a running job's lease after SDK disposal invalidates the footer", async () => {
+		const h = await harness();
+		const root = backgroundCommandDirectory(h.sessionManager);
+		const job = seedRunningJob(h);
+		await vi.waitFor(() => expect(lockfile.checkSync(root, { realpath: false })).toBe(true));
+		h.session.dispose();
+		job.finish();
+		await vi.waitFor(() => expect(lockfile.checkSync(root, { realpath: false })).toBe(false));
+	});
+
 	it("uses no idle timer or lease and only changes the footer when the running count changes", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 		const h = await harness();

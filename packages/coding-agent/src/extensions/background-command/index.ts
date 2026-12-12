@@ -118,7 +118,13 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			clearImmediate(current.queued);
 			current.watch.close();
 			releaseLease(current);
-			if (current.status) current.context.ui.setStatus("background-command", undefined);
+			if (current.status) {
+				try {
+					current.context.ui.setStatus("background-command", undefined);
+				} catch {
+					// SDK disposal can invalidate the context without a session_shutdown event.
+				}
+			}
 		}
 		function schedule(current = monitor): void {
 			if (!current) return;
