@@ -140,6 +140,32 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(chatText()).toMatch(/\bcard 1\b/);
 	});
 
+	test("pages registered entry cards without evaluating older renderers at startup", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		sm.appendMessage(fauxAssistantMessage("earlier reply"));
+		for (let i = 1; i <= 120; i++) {
+			sm.appendCustomEntry("progress", i);
+			sm.appendCustomMessageEntry("context-only", "hidden", false);
+		}
+		const rendered: string[] = [];
+		const { terminal, viewportText, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
+			(pi) => {
+				pi.registerEntryRenderer<number>("progress", ({ id, data }) => {
+					rendered.push(id);
+					return new Text(`progress ${data}`, 0, 0);
+				});
+			},
+		]);
+		expect(viewportText()).toContain("progress 120");
+		expect(rendered.length).toBeLessThanOrEqual(20);
+		terminal.sendInput(SCROLL_TO_TOP);
+		await terminal.waitForRender();
+		expect(chatText()).toContain("earlier reply");
+		expect(rendered).toHaveLength(120);
+		expect(new Set(rendered).size).toBe(120);
+	});
+
 	test("fills a sparse page without replaying its existing cards", async () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);
@@ -148,9 +174,11 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendCustomMessageEntry("card", "last visible card", true);
 		for (let i = 0; i < 19; i++) sm.appendCustomEntry("invisible", { i });
 		for (let i = 0; i < 60; i++) sm.appendCustomMessageEntry("context-only", `hidden ${i}`, false);
+		for (let i = 0; i < 60; i++) sm.appendCustomEntry("conditional", i);
 		let cards = 0;
 		const { viewportText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
 			(pi) => {
+				pi.registerEntryRenderer("conditional", () => undefined);
 				pi.registerMessageRenderer("card", () => {
 					cards++;
 					return new Text("last visible card", 0, 0);

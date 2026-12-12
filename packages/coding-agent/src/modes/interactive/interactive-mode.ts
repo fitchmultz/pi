@@ -4890,10 +4890,22 @@ export class InteractiveMode {
 			if (assistant !== undefined && target - i > MAX_TURN_BOUNDARY_LOOKBACK_ENTRIES) return assistant;
 			const entry = entries[i]!;
 			if (this.omittedTranscriptEntryIds.has(entry.id)) continue;
+			if (entry.type === "custom" && this.session.extensionRunner.getEntryRenderer(entry.customType)) return i;
+			if (entry.type === "usage" && entry.kind === "cache_warm" && this.settingsManager.getNotices().cacheWarming) {
+				return i;
+			}
 			if (entry.type === "compaction" || entry.type === "custom_message") return i;
 			if (entry.type === "branch_summary" && entry.summary) return i;
 			if (entry.type !== "message") continue;
 			const message = entry.message;
+			if (
+				message.role === "custom" ||
+				message.role === "bashExecution" ||
+				message.role === "compactionSummary" ||
+				message.role === "branchSummary"
+			) {
+				return i;
+			}
 			if (message.role === "user" && message.content) {
 				if (this.getUserMessageText(message).trim() || this.getUserMessageImages(message).length) return i;
 			}
@@ -4962,7 +4974,17 @@ export class InteractiveMode {
 			this.appendSessionEntriesSlice(entries.slice(startIndex), {
 				updateFooter: options.updateFooter,
 			});
-			this.chatContainer.fillFirstPage = (rows) => rows < page && this.prependTranscriptPage(page);
+			this.chatContainer.fillFirstPage = (rows) => {
+				if (rows >= page) return false;
+				// A registered renderer may return nothing. Count only pages that actually
+				// mount content, including the initial page. Never chase a collapsed group.
+				const before = this.chatContainer.children.length;
+				let remaining = before === this.transcriptPrefixIndex ? 2 : 1;
+				while (remaining && this.deferredSessionEntries.length && !this.hydratingDeferredTranscript) {
+					if (this.prependTranscriptPage(page)) remaining--;
+				}
+				return this.chatContainer.children.length > before;
+			};
 			return;
 		}
 
