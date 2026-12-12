@@ -2806,6 +2806,40 @@ describe("openai-codex streaming", () => {
 			expect(options.fetch).not.toHaveBeenCalled();
 		});
 
+		it("reuses a healthy lease while a failed concurrent handshake is cooling down", async () => {
+			const server = stubCodexWebSockets();
+			const options = { ...cachedOptions("leased-ws-cooldown"), maxRetries: 0 };
+			options.fetch.mockImplementation(
+				async () =>
+					new Response(buildSSEPayload({ status: "completed" }), {
+						headers: { "content-type": "text/event-stream" },
+					}),
+			);
+			server.holdNextResponse();
+			const leased = streamOpenAICodexResponses(model, firstContext, options).result();
+			await vi.waitFor(() => expect(server.sockets[0]?.requests).toHaveLength(1));
+			const failedOpen = vi.fn(() => {
+				throw new Error("WebSocket connection failed");
+			});
+			vi.stubGlobal("WebSocket", failedOpen);
+			try {
+				for (let i = 0; i < 2; i++) {
+					const result = await streamOpenAICodexResponses(model, firstContext, options).result();
+					expect(result.stopReason).toBe("stop");
+				}
+			} finally {
+				server.respondHeld();
+			}
+			const first = await leased;
+			await streamOpenAICodexResponses(model, continueContext(first), options).result();
+			expect(failedOpen).toHaveBeenCalledOnce();
+			expect(server.sockets[0].requests.map((request) => request.previous_response_id)).toEqual([
+				undefined,
+				"resp_1_1",
+			]);
+			expect(options.fetch).toHaveBeenCalledTimes(2);
+		});
+
 		it.each(["aborted while leased", "closed by the server while idle"] as const)(
 			"replaces a cached websocket %s with a full-context connection",
 			async (ending) => {

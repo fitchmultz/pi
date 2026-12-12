@@ -507,15 +507,6 @@ export class ResponsesWebSocketPool {
 		}
 
 		const identity = routeKey(params.url, params.identity);
-		const routes = this._retryAfter.get(sessionId);
-		if (routes) {
-			const now = performance.now();
-			for (const [route, until] of routes) {
-				if (until <= now) routes.delete(route);
-			}
-			if (routes.size === 0) this._retryAfter.delete(sessionId);
-			if (routes.has(identity)) throw new WebSocketOpenDeferred({ message: "WebSocket handshake retry deferred" });
-		}
 		const cached = this._sessions.get(sessionId)?.get(identity);
 		if (cached) {
 			if (cached.occupancy.kind === "leased") {
@@ -573,6 +564,18 @@ export class ResponsesWebSocketPool {
 			env,
 			connectTimeoutMs = DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS,
 		} = params;
+		// A failed concurrent open must not block reuse of the original socket.
+		const routes = sessionId && this._retryAfter.get(sessionId);
+		if (routes) {
+			const now = performance.now();
+			for (const [route, until] of routes) {
+				if (until <= now) routes.delete(route);
+			}
+			if (routes.size === 0) this._retryAfter.delete(sessionId);
+			if (routes.has(routeKey(url, identity))) {
+				throw new WebSocketOpenDeferred({ message: "WebSocket handshake retry deferred" });
+			}
+		}
 		const client = params.client ?? createResponsesWSClient(url);
 		// Retry only opening the socket, never a sent response.create. Backoff and all
 		// handshakes share one deadline so a stalled network cannot multiply the timeout.
