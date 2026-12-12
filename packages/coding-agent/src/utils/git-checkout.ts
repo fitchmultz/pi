@@ -1,0 +1,298 @@
+import { createHash } from "node:crypto";
+import {
+	constants,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+	rmdirSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { chmod, cp, mkdtemp, rename, rm, symlink } from "node:fs/promises";
+import { basename, dirname, join, relative, sep } from "node:path";
+import { threadId } from "node:worker_threads";
+import { spawnProcessSync } from "./child-process.ts";
+
+// Generations are siblings so relative dependencies keep the same parent. The stable package
+// path is a relative selector; neither npm's build directory nor its absolute links ever move.
+const GIT_STAGE_PREFIX = ".pi-git-";
+const generationName = /^\.pi-git-[a-zA-Z0-9]{6}$/;
+
+/** Never enumerate an in-progress build, its metadata or saved local files as another package. */
+export function isGitGenerationEntry(name: string): boolean {
+	return generationName.test(name.replace(/\.(?:state|original(?:\.local)?)$/, ""));
+}
+
+/** Only the one-time conversion from a physical checkout needs GNU mv. */
+export function supportsGitExchange(): boolean {
+	return (
+		process.platform !== "win32" &&
+		(spawnProcessSync("mv", ["--help"], { encoding: "utf8", stdio: "pipe" }).stdout?.includes("--exchange") ?? false)
+	);
+}
+
+function ownedBy(dir: string, live: string): boolean {
+	const state = `${dir}.state`;
+	return (
+		generationName.test(basename(dir)) &&
+		lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === true &&
+		lstatSync(state, { throwIfNoEntry: false })?.isDirectory() === true &&
+		existsSync(join(state, "owner")) &&
+		readFileSync(join(state, "owner"), "utf8") === basename(live)
+	);
+}
+
+/** Only follow Pi's own sibling selectors, never an arbitrary link into another checkout. */
+export function selectedGitCheckout(live: string): string | undefined {
+	if (!lstatSync(live, { throwIfNoEntry: false })?.isSymbolicLink()) return undefined;
+	const link = readlinkSync(live);
+	if (!generationName.test(link)) return undefined;
+	const dir = join(dirname(live), link);
+	return ownedBy(dir, live) ? dir : undefined;
+}
+
+const pins = new Set<string>();
+// Workers share a PID but run their own exit hooks. One must not unpin another's code.
+const reader = threadId ? `${process.pid}-${threadId}` : String(process.pid);
+
+function removeEmptyDirectory(path: string): void {
+	try {
+		rmdirSync(path);
+	} catch {
+		// A concurrent removal may already have retired it. Never remove unknown contents.
+	}
+}
+
+/** Resolve and pin the same generation. Never pass a stale, unpinned real path to the module loader. */
+export function pinGitImport(file: string): string {
+	let resolved: string;
+	try {
+		resolved = realpathSync.native(file);
+	} catch (error) {
+		// Jiti can resolve a virtual entry. Still resolve and pin its parent, and never
+		// pass through a dangling symlink or a checkout that disappeared.
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT" || lstatSync(file, { throwIfNoEntry: false })) throw error;
+		resolved = join(realpathSync.native(dirname(file)), basename(file));
+	}
+	for (;;) {
+		const start = resolved.lastIndexOf(`${sep}${GIT_STAGE_PREFIX}`);
+		if (start < 0) return resolved;
+		const dir = resolved.slice(0, resolved.indexOf(sep, start + 1));
+		const state = `${dir}.state`;
+		const pin = join(state, reader);
+		if (!generationName.test(basename(dir)) || pins.has(pin)) return resolved;
+
+		let managed = false;
+		try {
+			if (lstatSync(state, { throwIfNoEntry: false })?.isDirectory() && existsSync(join(state, "stamp"))) {
+				managed = true;
+				const owner = readFileSync(join(state, "owner"), "utf8");
+				if (!owner || owner !== basename(owner)) throw new Error(`Invalid Git checkout owner at ${dir}`);
+				if (pinSelectedCheckout(dir, join(dirname(dir), owner), pin)) return resolved;
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+		const next = realpathSync.native(file);
+		if (next === resolved) {
+			if (managed) throw new Error(`Git checkout is no longer selected: ${dir}`);
+			return resolved; // An unrelated directory with a generation-like name.
+		}
+		resolved = next;
+	}
+}
+
+// A writer unselects before checking readers. Either it sees this pin or we see the
+// changed selector. Never recreate a retired state directory or remove someone else's pin.
+function pinSelectedCheckout(dir: string, live: string, pin: string): boolean {
+	let created = false;
+	try {
+		mkdirSync(pin);
+		created = true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !lstatSync(pin).isDirectory()) throw error;
+	}
+	try {
+		if (selectedGitCheckout(live) !== dir) return false;
+		if (created) {
+			if (!pins.size) process.once("exit", () => pins.forEach(removeEmptyDirectory));
+			pins.add(pin);
+		}
+		return true;
+	} finally {
+		if (created && !pins.has(pin)) removeEmptyDirectory(pin);
+	}
+}
+
+function inUse(state: string): boolean {
+	for (const name of readdirSync(state)) {
+		const pid = /^([1-9]\d*)(?:-[1-9]\d*)?$/.exec(name)?.[1];
+		if (!pid) continue;
+		try {
+			process.kill(Number(pid), 0);
+			return true;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ESRCH") return true;
+			removeEmptyDirectory(join(state, name));
+		}
+	}
+	return false;
+}
+
+// Include ignored and untracked files. Git status alone cannot distinguish a build artifact
+// from local work added since installation. Fetches and index refreshes are not local edits.
+function checkoutStamp(dir: string): string {
+	const hash = createHash("sha256");
+	function visit(path: string): void {
+		const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+		if (!stat) return;
+		if (stat.isDirectory()) {
+			for (const name of readdirSync(path).sort()) visit(join(path, name));
+		} else {
+			hash.update(`${relative(dir, path)}\0${stat.ino}:${stat.ctimeNs}:${stat.size}\0`);
+		}
+	}
+	for (const name of readdirSync(dir).sort()) if (name !== ".git" && name !== "node_modules") visit(join(dir, name));
+	for (const name of ["HEAD", "config", "refs/heads", "refs/stash"]) visit(join(dir, ".git", name));
+	return hash.digest("hex");
+}
+
+/** A removed selector can leave builds in use by other Pi processes. */
+export function* ownedGitCheckouts(live: string): Generator<string> {
+	if (!existsSync(dirname(live))) return;
+	for (const name of readdirSync(dirname(live))) {
+		if (!generationName.test(name)) continue;
+		const dir = join(dirname(live), name);
+		if (ownedBy(dir, live)) yield dir;
+	}
+}
+
+/** Under the per-install lock, retain the selected and previous generations plus active or edited ones. */
+export async function pruneGitCheckouts(
+	live: string,
+	previous: string | undefined,
+	retained: (path: string) => void,
+): Promise<{ deferred: boolean }> {
+	const selected = selectedGitCheckout(live);
+	let deferred = false;
+	for (const dir of ownedGitCheckouts(live)) {
+		if (dir === selected || dir === previous) continue;
+		const state = `${dir}.state`;
+		if (inUse(state)) {
+			deferred = true;
+			continue;
+		}
+		if (readFileSync(join(state, "stamp"), "utf8") !== checkoutStamp(dir)) {
+			retained(dir);
+		} else {
+			await rm(dir, { recursive: true });
+		}
+		// A saved working tree is no longer an install or a deferred removal. Retire only
+		// Pi's bookkeeping, leaving unknown contents in the sidecar alone.
+		unlinkSync(join(state, "owner"));
+		unlinkSync(join(state, "stamp"));
+		removeEmptyDirectory(state);
+	}
+	return { deferred };
+}
+
+// Keep both the index and working tree if the original has tracked edits. Otherwise
+// save only untracked files: pre-selector checkouts have no build inventory.
+async function retireOriginal(original: string, retained: (path: string) => void): Promise<void> {
+	const tracked = spawnProcessSync("git", ["status", "--porcelain", "--untracked-files=no"], {
+		cwd: original,
+		encoding: "utf8",
+		stdio: "pipe",
+	});
+	if (tracked.status !== 0 || tracked.stdout) {
+		retained(original);
+		return;
+	}
+	const local = `${original}.local`;
+	const files = spawnProcessSync("git", ["ls-files", "-z", "--others", "--directory", "--exclude=/node_modules/"], {
+		cwd: original,
+		encoding: "utf8",
+		stdio: "pipe",
+		maxBuffer: Infinity,
+	});
+	if (files.status !== 0 || files.stdout.includes("\uFFFD")) {
+		retained(original);
+		return;
+	}
+	if (files.stdout) {
+		mkdirSync(local, { mode: 0o700 });
+		for (const file of files.stdout.split("\0").filter(Boolean)) {
+			const dest = join(local, file.replace(/\/$/, ""));
+			mkdirSync(dirname(dest), { recursive: true });
+			await rename(join(original, file), dest);
+		}
+		retained(local);
+	}
+	await rm(original, { recursive: true });
+}
+
+/** Publish only after preparation succeeds. Migration preserves the original unclassified local files. */
+export async function stageGitCheckout(
+	live: string,
+	prepare: (stage: string) => Promise<void>,
+	retained: (path: string) => void,
+	operation: "install" | "update" | "repair",
+): Promise<void> {
+	const previous = selectedGitCheckout(live);
+	const current = previous ?? live;
+	const old = lstatSync(current, { throwIfNoEntry: false });
+	if (old && (!old.isDirectory() || !lstatSync(join(current, ".git")).isDirectory())) {
+		throw new Error(`Expected a standalone Git checkout at ${live}`);
+	}
+	const original = old && checkoutStamp(current);
+	const stage = await mkdtemp(join(dirname(live), GIT_STAGE_PREFIX));
+	const state = `${stage}.state`;
+	const link = `${stage}.original`;
+	let createdState = false;
+	let createdLink = false;
+	try {
+		if (old) {
+			// A revision switch populates the worktree from Git. Only a repair
+			// needs the existing files, including local edits to tracked paths.
+			const source = operation === "repair" ? "." : ".git";
+			await cp(join(current, source), join(stage, source), {
+				recursive: true,
+				verbatimSymlinks: true,
+				mode: constants.COPYFILE_FICLONE,
+				filter: (path) => path !== join(current, "node_modules"),
+			});
+		}
+		await prepare(stage);
+		if (old) await chmod(stage, old.mode);
+		mkdirSync(state, { mode: 0o700 });
+		createdState = true;
+		writeFileSync(join(state, "stamp"), checkoutStamp(stage));
+		writeFileSync(join(state, "owner"), basename(live));
+		if (old && (realpathSync(live) !== realpathSync(current) || checkoutStamp(current) !== original)) {
+			throw new Error(`Git checkout changed during update: ${live}`);
+		}
+		await symlink(basename(stage), old ? link : live);
+		createdLink = !!old;
+		if (previous) {
+			await rename(link, live);
+		} else if (old) {
+			const result = spawnProcessSync("mv", ["-T", "--exchange", "--no-copy", "--", live, link], {
+				encoding: "utf8",
+				stdio: "pipe",
+			});
+			if (result.error) throw result.error;
+			if (result.status !== 0) throw new Error(`Cannot convert Git checkout ${live}: ${result.stderr.trim()}`);
+		}
+	} catch (error) {
+		if (createdLink) await rm(link, { force: true });
+		if (createdState) await rm(state, { recursive: true, force: true });
+		await rm(stage, { recursive: true, force: true });
+		throw error;
+	}
+	if (old && !previous) await retireOriginal(link, retained);
+	await pruneGitCheckouts(live, previous, retained);
+}

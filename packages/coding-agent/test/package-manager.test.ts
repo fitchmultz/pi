@@ -23,6 +23,7 @@ import {
 	type ResolvedResource,
 } from "../src/core/package-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import * as gitCheckout from "../src/utils/git-checkout.ts";
 
 function normalizeForMatch(value: string): string {
 	return value.replace(/\\/g, "/");
@@ -948,12 +949,11 @@ Content`,
 			const source = "git:github.com/user/repo";
 			const targetDir = join(agentDir, "git", "github.com", "user", "repo");
 			const runCommandSpy = vi
-				.spyOn(packageManager as any, "runCommand")
-				.mockImplementation(async (...callArgs: unknown[]) => {
-					const [command, args] = callArgs as [string, string[]];
+				.spyOn(packageManager as unknown as PackageManagerInternals, "runCommand")
+				.mockImplementation(async (command, args) => {
 					if (command === "git" && args[0] === "clone") {
-						mkdirSync(targetDir, { recursive: true });
-						writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
+						expect(existsSync(targetDir)).toBe(false);
+						writeFileSync(join(args[2]!, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
 					}
 				});
 
@@ -963,7 +963,7 @@ Content`,
 				"npm",
 				["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund", "--no-package-lock"],
 				{
-					cwd: targetDir,
+					cwd: runCommandSpy.mock.calls[0]![1][2],
 				},
 			);
 		});
@@ -1065,9 +1065,9 @@ Content`,
 				.spyOn(packageManager as unknown as PackageManagerInternals, "runCommand")
 				.mockImplementation(async (command, argv) => {
 					if (command === "git" && argv[0] === "clone") {
-						mkdirSync(targetDir, { recursive: true });
-						writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
-						writeFileSync(join(targetDir, "package-lock.json"), "{}");
+						expect(existsSync(targetDir)).toBe(false);
+						writeFileSync(join(argv[2]!, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
+						writeFileSync(join(argv[2]!, "package-lock.json"), "{}");
 						return;
 					}
 					if (command === "npm" && argv[0] === "ci") {
@@ -1088,9 +1088,9 @@ Content`,
 				.spyOn(packageManager as unknown as PackageManagerInternals, "runCommand")
 				.mockImplementation(async (command, argv) => {
 					if (command === "git" && argv[0] === "clone") {
-						mkdirSync(targetDir, { recursive: true });
-						writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
-						writeFileSync(join(targetDir, "package-lock.json"), "{}");
+						expect(existsSync(targetDir)).toBe(false);
+						writeFileSync(join(argv[2]!, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
+						writeFileSync(join(argv[2]!, "package-lock.json"), "{}");
 						return;
 					}
 					if (command === "npm" && argv[0] === "ci") {
@@ -1134,7 +1134,7 @@ Content`,
 			vi.spyOn(packageManager as any, "runCommand").mockImplementation(async (...callArgs: unknown[]) => {
 				const [command, args] = callArgs as [string, string[]];
 				if (command === "git" && args[0] === "clone") {
-					mkdirSync(targetDir, { recursive: true });
+					expect(existsSync(targetDir)).toBe(false);
 					throw new Error("simulated git clone failure");
 				}
 			});
@@ -1150,8 +1150,8 @@ Content`,
 			vi.spyOn(packageManager as any, "runCommand").mockImplementation(async (...callArgs: unknown[]) => {
 				const [command, args] = callArgs as [string, string[]];
 				if (command === "git" && args[0] === "clone") {
-					mkdirSync(targetDir, { recursive: true });
-					writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
+					expect(existsSync(targetDir)).toBe(false);
+					writeFileSync(join(args[2]!, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
 					return;
 				}
 				if (command === "npm") {
@@ -1164,7 +1164,8 @@ Content`,
 			expect(existsSync(targetDir)).toBe(false);
 		});
 
-		it("should reconcile an existing git checkout to a pinned ref during install", async () => {
+		it("should reconcile an existing git checkout to a pinned ref during install on platforms without exchange", async () => {
+			vi.spyOn(gitCheckout, "supportsGitExchange").mockReturnValue(false);
 			const source = "git:github.com/user/repo@v2";
 			const targetDir = join(agentDir, "git", "github.com", "user", "repo");
 			mkdirSync(targetDir, { recursive: true });
@@ -1198,7 +1199,8 @@ Content`,
 			);
 		});
 
-		it("should reconcile an existing git checkout to its update target when installing without a ref", async () => {
+		it("should reconcile an existing git checkout to its update target when installing without a ref on platforms without exchange", async () => {
+			vi.spyOn(gitCheckout, "supportsGitExchange").mockReturnValue(false);
 			const source = "git:github.com/user/repo";
 			const targetDir = join(agentDir, "git", "github.com", "user", "repo");
 			const fetchArgs = ["fetch", "--prune", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"];
@@ -1259,12 +1261,11 @@ Content`,
 			const source = "git:github.com/user/repo";
 			const targetDir = join(agentDir, "git", "github.com", "user", "repo");
 			const runCommandSpy = vi
-				.spyOn(packageManager as any, "runCommand")
-				.mockImplementation(async (...callArgs: unknown[]) => {
-					const [command, args] = callArgs as [string, string[]];
+				.spyOn(packageManager as unknown as PackageManagerInternals, "runCommand")
+				.mockImplementation(async (command, args) => {
 					if (command === "git" && args[0] === "clone") {
-						mkdirSync(targetDir, { recursive: true });
-						writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
+						expect(existsSync(targetDir)).toBe(false);
+						writeFileSync(join(args[2]!, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
 					}
 				});
 
@@ -1281,7 +1282,7 @@ Content`,
 					"--config.strict-dep-builds=false",
 					"--no-lockfile",
 				],
-				{ cwd: targetDir },
+				{ cwd: runCommandSpy.mock.calls[0]![1][2] },
 			);
 		});
 
@@ -1302,9 +1303,9 @@ Content`,
 				.spyOn(packageManager as unknown as PackageManagerInternals, "runCommand")
 				.mockImplementation(async (command, argv) => {
 					if (command === "git" && argv[0] === "clone") {
-						mkdirSync(targetDir, { recursive: true });
-						writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
-						writeFileSync(join(targetDir, lockfile), "");
+						expect(existsSync(targetDir)).toBe(false);
+						writeFileSync(join(argv[2]!, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
+						writeFileSync(join(argv[2]!, lockfile), "");
 					}
 					if (argv.includes("--frozen-lockfile")) {
 						throw new Error("error: lockfile had changes, but lockfile is frozen");
@@ -1314,13 +1315,16 @@ Content`,
 			await packageManager.install(source);
 
 			expect(runCommandSpy).toHaveBeenNthCalledWith(2, "bun", [...args, "--frozen-lockfile"], {
-				cwd: targetDir,
+				cwd: runCommandSpy.mock.calls[0]![1][2],
 				captureOutput: true,
 			});
-			expect(runCommandSpy).toHaveBeenNthCalledWith(3, "bun", [...args, "--no-save"], { cwd: targetDir });
+			expect(runCommandSpy).toHaveBeenNthCalledWith(3, "bun", [...args, "--no-save"], {
+				cwd: runCommandSpy.mock.calls[0]![1][2],
+			});
 		});
 
-		it("should update git package dependencies without auto-installing peers or auditing", async () => {
+		it("should update git package dependencies without auto-installing peers or auditing on platforms without exchange", async () => {
+			vi.spyOn(gitCheckout, "supportsGitExchange").mockReturnValue(false);
 			const source = "git:github.com/user/repo";
 			const targetDir = join(tempDir, ".pi", "git", "github.com", "user", "repo");
 			mkdirSync(targetDir, { recursive: true });
@@ -1354,8 +1358,9 @@ Content`,
 		});
 
 		it.each(["missing dependencies", "incomplete install"])(
-			"should repair %s when the git checkout is already current",
+			"should repair %s on platforms without exchange when the git checkout is already current",
 			async (reason) => {
+				vi.spyOn(gitCheckout, "supportsGitExchange").mockReturnValue(false);
 				const source = "git:github.com/user/repo";
 				const targetDir = join(agentDir, "git", "github.com", "user", "repo");
 				const fetchArgs = ["fetch", "--prune", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"];
@@ -1401,7 +1406,8 @@ Content`,
 		);
 
 		// https://github.com/earendil-works/pi/issues/11597
-		it("should install git package dependencies when cleaning fails", async () => {
+		it("should install git package dependencies when cleaning fails on platforms without exchange", async () => {
+			vi.spyOn(gitCheckout, "supportsGitExchange").mockReturnValue(false);
 			const source = "git:github.com/user/repo";
 			const targetDir = join(agentDir, "git", "github.com", "user", "repo");
 			const fetchArgs = ["fetch", "--prune", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"];
@@ -1438,7 +1444,8 @@ Content`,
 			);
 		});
 
-		it("should disable peer installation through wrapped pnpm when updating git dependencies", async () => {
+		it("should disable peer installation through wrapped pnpm when updating git dependencies on platforms without exchange", async () => {
+			vi.spyOn(gitCheckout, "supportsGitExchange").mockReturnValue(false);
 			settingsManager = SettingsManager.inMemory({
 				npmCommand: ["mise", "exec", "node@20", "--", "pnpm"],
 			});

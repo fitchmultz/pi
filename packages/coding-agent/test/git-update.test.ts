@@ -7,13 +7,30 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { Worker } from "node:worker_threads";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearExtensionCache, loadExtensions } from "../src/core/extensions/loader.ts";
+import { findStaleSources } from "../src/core/loaded-sources.ts";
 import { DefaultPackageManager, parsePackageSource } from "../src/core/package-manager.ts";
+import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import type { GitSource } from "../src/utils/git.ts";
+import * as gitCheckout from "../src/utils/git-checkout.ts";
 import { allowNetwork } from "./test-network-env.ts";
 
 // Helper to run git commands in a directory
@@ -90,6 +107,9 @@ describe("DefaultPackageManager git update", () => {
 	});
 
 	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+		clearExtensionCache();
 		if (tempDir && existsSync(tempDir)) {
 			rmSync(tempDir, { recursive: true, force: true });
 		}
@@ -145,8 +165,10 @@ describe("DefaultPackageManager git update", () => {
 			packageManager.setProgressCallback((event) => {
 				if (event.type === "result" && event.action === "update" && event.message) updated.push(event.message);
 			});
+			const inode = statSync(installedDir).ino;
 			await packageManager.update();
 
+			expect(statSync(installedDir).ino).toBe(inode);
 			expect(updated).toEqual([]);
 			expect(executedCommands).toContain(
 				"git fetch --prune --no-tags origin +refs/heads/main:refs/remotes/origin/main",
@@ -180,7 +202,450 @@ describe("DefaultPackageManager git update", () => {
 		});
 	});
 
-	describe("git clean failures", () => {
+	describe.skipIf(process.platform === "win32")("managed Git selectors (PEA-252)", () => {
+		function setupFreshRemote() {
+			vi.spyOn(gitCheckout, "supportsGitExchange").mockReturnValue(false);
+			vi.stubEnv("GIT_CONFIG_COUNT", "1");
+			vi.stubEnv("GIT_CONFIG_KEY_0", `url.${remoteDir}.insteadOf`);
+			vi.stubEnv("GIT_CONFIG_VALUE_0", "https://github.com/test/extension");
+			vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
+			mkdirSync(remoteDir);
+			initGitRepo(remoteDir);
+		}
+
+		async function installFresh() {
+			setupFreshRemote();
+			mkdirSync(join(remoteDir, "extensions"));
+			createCommit(remoteDir, "late.mjs", "export default 'first';", "Add lazy import");
+			createCommit(
+				remoteDir,
+				"extensions/index.js",
+				`module.exports = pi => pi.registerCommand("first", {
+				handler: async () => (await import("../late.mjs")).default
+			});`,
+				"Register command",
+			);
+			await packageManager.installAndPersist(gitSource);
+			expect(gitCheckout.selectedGitCheckout(installedDir)).toBeDefined();
+		}
+
+		it("keeps absolute build links valid and retires generated extension entries across releases", async () => {
+			setupFreshRemote();
+			settingsManager.setPackages([gitSource]);
+			createCommit(remoteDir, ".gitignore", "extensions/\ngenerated.cjs\n", "Ignore generated files");
+			createCommit(
+				remoteDir,
+				"package.json",
+				JSON.stringify({ name: "extension", version: "1.0.0", scripts: { prepare: "node prepare.cjs" } }),
+				"Install prepare hook",
+			);
+			const build = (name: string) =>
+				createCommit(
+					remoteDir,
+					"prepare.cjs",
+					`const fs = require("node:fs");
+fs.mkdirSync("extensions", { recursive: true });
+fs.writeFileSync("generated.cjs", "module.exports = '${name}'");
+fs.symlinkSync(require("node:path").resolve("generated.cjs"), "extensions/${name}.js");
+require("./extensions/${name}.js");`,
+					`Generate ${name}`,
+				);
+			build("legacy");
+			await packageManager.update(gitSource);
+			const old = realpathSync(installedDir);
+			expect(getFileContent(installedDir, "extensions/legacy.js")).toContain("legacy");
+			build("current");
+			await packageManager.update();
+			expect(getFileContent(installedDir, "extensions/current.js")).toContain("current");
+			expect(existsSync(join(installedDir, "extensions/legacy.js"))).toBe(false);
+			const resources = await packageManager.resolve();
+			expect(resources.extensions.map((entry) => entry.path)).toEqual([join(installedDir, "extensions/current.js")]);
+			expect(getFileContent(old, "extensions/legacy.js")).toContain("legacy");
+		});
+
+		it("tracks the public path for list, stale detection and reload while protecting lazy imports", async () => {
+			await installFresh();
+			const loader = new DefaultResourceLoader({ cwd: tempDir, agentDir, settingsManager });
+			await loader.reload();
+			const loaded = loader.getExtensions();
+			expect(loaded.errors).toEqual([]);
+			const command = loaded.extensions[0]?.commands.get("first");
+			expect(command).toBeDefined();
+			const first = realpathSync(installedDir);
+			const commit = createCommit(
+				remoteDir,
+				"extensions/index.js",
+				`module.exports = pi => pi.registerCommand("second", { handler: async () => {} });`,
+				"Replace command",
+			);
+			await packageManager.update();
+			expect(await findStaleSources(loaded.extensions)).toMatchObject([{ path: installedDir, current: { commit } }]);
+			await loader.reload();
+			expect(loader.getExtensions().errors).toEqual([]);
+			expect(loader.getExtensions().extensions[0]?.commands.has("second")).toBe(true);
+			expect(await findStaleSources(loader.getExtensions().extensions)).toEqual([]);
+			for (const label of ["third", "fourth"]) {
+				createCommit(remoteDir, "late.mjs", `export default '${label}';`, label);
+				await packageManager.update(gitSource);
+			}
+			expect(await Reflect.apply(command!.handler, undefined, [])).toBe("first");
+			expect(packageManager.getInstalledPath(gitSource, "user")).toBe(installedDir);
+			expect(packageManager.listUnlistedPackages()).toEqual([]);
+			settingsManager.setPackages([]);
+			expect(packageManager.listUnlistedPackages()).toMatchObject([
+				{ installedPath: installedDir, source: gitSource },
+			]);
+			expect(await packageManager.removeAndPersist(gitSource)).toBe(true);
+			expect(existsSync(installedDir)).toBe(false);
+			expect(existsSync(first)).toBe(true);
+		});
+
+		it("materializes initialized submodules on a revision switch without activating new ones", async () => {
+			await installFresh();
+			const dependency = join(tempDir, "dependency");
+			mkdirSync(dependency);
+			initGitRepo(dependency);
+			createCommit(dependency, "entry.js", "module.exports = 42;", "Add dependency");
+			git(["submodule", "add", dependency, "vendor"], remoteDir);
+			git(["commit", "-m", "Reference dependency"], remoteDir);
+			await packageManager.update();
+			const entry = join(installedDir, "vendor/entry.js");
+			expect(existsSync(entry)).toBe(false);
+			git(["submodule", "update", "--init", "vendor"], installedDir);
+			expect(existsSync(entry)).toBe(true);
+			createCommit(remoteDir, "other.js", "// unrelated", "Update parent");
+			await packageManager.update();
+			expect(readFileSync(entry, "utf8")).toBe("module.exports = 42;");
+
+			const previous = realpathSync(installedDir);
+			const next = createCommit(dependency, "entry.js", "module.exports = 43;", "Advance dependency");
+			git(["update-index", "--cacheinfo", `160000,${next},vendor`], remoteDir);
+			git(["commit", "-m", "Advance gitlink"], remoteDir);
+			// The parent ref is fetched even when the submodule remote is down.
+			renameSync(dependency, `${dependency}.offline`);
+			await expect(packageManager.update()).rejects.toThrow();
+			expect(realpathSync(installedDir)).toBe(previous);
+			expect(readFileSync(entry, "utf8")).toBe("module.exports = 42;");
+			renameSync(`${dependency}.offline`, dependency);
+			await packageManager.update();
+			expect(readFileSync(entry, "utf8")).toBe("module.exports = 43;");
+		});
+
+		it("re-resolves an entry selected just before an update and pins the version it imports", async () => {
+			await installFresh();
+			const entry = join(installedDir, "extensions/index.js");
+			const first = realpathSync(entry);
+			const firstPin = join(`${realpathSync(installedDir)}.state`, String(process.pid));
+			createCommit(remoteDir, "late.mjs", "export default 'second';", "second");
+			await packageManager.update();
+			const second = realpathSync(installedDir);
+			// Schedule publication between resolving the public path and registering the reader.
+			const resolve = vi.spyOn(realpathSync, "native").mockReturnValueOnce(first);
+			const imports = await Promise.all([loadExtensions([entry], tempDir), loadExtensions([entry], tempDir)]);
+			expect(resolve).toHaveBeenNthCalledWith(1, entry);
+			resolve.mockRestore();
+			expect(existsSync(firstPin)).toBe(false);
+			expect(existsSync(join(`${second}.state`, String(process.pid)))).toBe(true);
+			for (const label of ["third", "fourth"]) {
+				createCommit(remoteDir, "late.mjs", `export default '${label}';`, label);
+				await packageManager.update();
+			}
+			expect(existsSync(first)).toBe(false);
+			for (const result of imports) {
+				expect(result.errors).toEqual([]);
+				const command = result.extensions[0]!.commands.get("first")!;
+				expect(await Reflect.apply(command.handler, undefined, [])).toBe("second");
+			}
+		});
+
+		it("does not import a path resolved just before its package was removed", async () => {
+			await installFresh();
+			const entry = join(installedDir, "extensions/index.js");
+			const first = realpathSync(entry);
+			await packageManager.removeAndPersist(gitSource);
+			vi.spyOn(realpathSync, "native").mockReturnValueOnce(first);
+			expect(() => gitCheckout.pinGitImport(entry)).toThrow(/ENOENT/);
+			mkdirSync(dirname(installedDir), { recursive: true });
+			symlinkSync(dirname(dirname(first)), installedDir);
+			expect(() => gitCheckout.pinGitImport(entry)).toThrow(/ENOENT/);
+		});
+
+		it("keeps the main reader pinned after a worker sharing its PID exits", async () => {
+			await installFresh();
+			const entry = join(installedDir, "extensions/index.js");
+			const script = join(tempDir, "reader.mjs");
+			const helper = new URL("../src/utils/git-checkout.ts", import.meta.url).href;
+			writeFileSync(
+				script,
+				`
+				import { parentPort } from "node:worker_threads";
+				import { pinGitImport } from ${JSON.stringify(helper)};
+				pinGitImport(${JSON.stringify(entry)});
+				parentPort.once("message", () => parentPort.close());
+				parentPort.postMessage("ready");
+			`,
+			);
+			const worker = new Worker(script, { execArgv: [] });
+			try {
+				await once(worker, "message");
+				const pinned = gitCheckout.pinGitImport(entry);
+				const exit = once(worker, "exit");
+				worker.postMessage("done");
+				await exit;
+				await packageManager.removeAndPersist(gitSource);
+				expect(existsSync(pinned)).toBe(true);
+			} finally {
+				await worker.terminate();
+			}
+		});
+
+		it("retires an edited checkout without treating saved work as a pending uninstall", async () => {
+			await installFresh();
+			const dir = realpathSync(installedDir);
+			const state = `${dir}.state`;
+			writeFileSync(join(dir, ".local"), "keep");
+			writeFileSync(join(state, "unrelated"), "keep");
+			expect(await packageManager.removeAndPersist(gitSource)).toBe(true);
+			expect([...gitCheckout.ownedGitCheckouts(installedDir)]).toEqual([]);
+			expect(await packageManager.removeAndPersist(gitSource)).toBe(false);
+			expect(getFileContent(dir, ".local")).toBe("keep");
+			expect(readdirSync(state)).toEqual(["unrelated"]);
+		});
+
+		it("finishes a deferred uninstall after the last reader exits", async () => {
+			await installFresh();
+			const dir = realpathSync(installedDir);
+			const pin = join(`${dir}.state`, String(process.pid));
+			mkdirSync(pin);
+			const warnings: string[] = [];
+			packageManager.setProgressCallback((event) => {
+				if (event.type === "progress" && event.action === "remove" && event.message) warnings.push(event.message);
+			});
+			expect(await packageManager.removeAndPersist(gitSource)).toBe(true);
+			expect(existsSync(installedDir)).toBe(false);
+			expect(existsSync(dir)).toBe(true);
+			expect(warnings).toEqual([expect.stringContaining("retry")]);
+			rmSync(pin, { recursive: true });
+			expect(await packageManager.removeAndPersist(gitSource)).toBe(true);
+			expect(existsSync(dir)).toBe(false);
+			expect(existsSync(`${dir}.state`)).toBe(false);
+			expect(await packageManager.removeAndPersist(gitSource)).toBe(false);
+			expect(warnings).toHaveLength(1);
+		});
+
+		it("bounds retired generations without deleting new ignored local files", async () => {
+			await installFresh();
+			const first = realpathSync(installedDir);
+			writeFileSync(join(first, ".git/info/exclude"), ".local\n");
+			writeFileSync(join(first, ".local"), "keep");
+			const releases: string[] = [];
+			for (const label of ["v2", "v3", "v4"]) {
+				createCommit(remoteDir, "late.mjs", label, label);
+				await packageManager.update();
+				releases.push(realpathSync(installedDir));
+				expect(existsSync(join(installedDir, ".local"))).toBe(false);
+			}
+			expect(releases.map((path) => existsSync(path))).toEqual([false, true, true]);
+			await packageManager.removeAndPersist(gitSource);
+			expect(releases.some((path) => existsSync(path))).toBe(false);
+			expect(getFileContent(first, ".local")).toBe("keep");
+			expect(packageManager.listUnlistedPackages()).toEqual([]);
+			expect(existsSync(`${first}.state`)).toBe(false);
+			expect(await packageManager.removeAndPersist(gitSource)).toBe(false);
+		});
+
+		it("releases import pins at exit, ignores dead readers and never pins an unrelated path", async () => {
+			await installFresh();
+			const dir = realpathSync(installedDir);
+			const state = `${dir}.state`;
+			const helper = new URL("../src/utils/git-checkout.ts", import.meta.url).href;
+			const child = spawnSync(
+				process.execPath,
+				[
+					"--input-type=module",
+					"-e",
+					`
+				import { pinGitImport } from ${JSON.stringify(helper)};
+				import { existsSync } from "node:fs";
+				pinGitImport(${JSON.stringify(join(dir, "extensions/index.js"))});
+				if (!existsSync(${JSON.stringify(state)} + "/" + process.pid)) process.exit(1);
+			`,
+				],
+				{ encoding: "utf8" },
+			);
+			expect(child.status, child.stderr).toBe(0);
+			const pin = join(state, String(child.pid));
+			expect(existsSync(pin)).toBe(false);
+			mkdirSync(pin); // A process that died without running its exit hook.
+			const unrelated = join(tempDir, ".pi-git-abcdef");
+			mkdirSync(unrelated);
+			writeFileSync(join(unrelated, "extension.js"), "// local");
+			mkdirSync(`${unrelated}.state`);
+			writeFileSync(`${unrelated}.state/owner`, "other");
+			gitCheckout.pinGitImport(join(unrelated, "extension.js"));
+			expect(readdirSync(`${unrelated}.state`)).toEqual(["owner"]);
+			await packageManager.removeAndPersist(gitSource);
+			expect(existsSync(dir)).toBe(false);
+			expect(existsSync(state)).toBe(false);
+		});
+	});
+
+	describe.runIf(gitCheckout.supportsGitExchange())("atomic Git activation (PEA-252)", () => {
+		function savedFiles(): string {
+			return join(
+				dirname(installedDir),
+				readdirSync(dirname(installedDir)).find((name) => name.endsWith(".original.local"))!,
+			);
+		}
+
+		it("removes ignored outputs outside dist during physical checkout migration", async () => {
+			setupRemoteAndInstall();
+			mkdirSync(join(installedDir, "extensions"));
+			writeFileSync(join(installedDir, "extensions/legacy.js"), "// gone");
+			writeFileSync(join(installedDir, ".git/info/exclude"), "extensions/\n");
+			createCommit(remoteDir, "extension.ts", "// next", "Retire generated extension");
+			await packageManager.update();
+			expect(existsSync(join(installedDir, "extensions/legacy.js"))).toBe(false);
+		});
+
+		it("builds from the target commit and keeps tracked local changes after uninstall", async () => {
+			setupRemoteAndInstall();
+			const progress: string[] = [];
+			packageManager.setProgressCallback((event) => {
+				if (event.type === "progress") progress.push(event.source);
+			});
+			writeFileSync(join(installedDir, "extension.ts"), "// staged");
+			git(["add", "extension.ts"], installedDir);
+			writeFileSync(join(installedDir, "extension.ts"), "// working");
+			const target = createCommit(remoteDir, "other.js", "// new", "Update another file");
+			await packageManager.update();
+			expect(getCurrentCommit(installedDir)).toBe(target);
+			expect(getFileContent(installedDir, "extension.ts")).toBe("// v1");
+			expect(git(["status", "--porcelain"], installedDir)).toBe("");
+			await packageManager.removeAndPersist(gitSource);
+			const saved = progress.find((path) => path.endsWith(".original"))!;
+			expect(saved).toBeDefined();
+			expect(git(["show", ":extension.ts"], saved)).toBe("// staged");
+			expect(getFileContent(saved, "extension.ts")).toBe("// working");
+		});
+
+		function setupLiveInstall() {
+			setupRemoteAndInstall();
+			for (const file of ["dist/agent/shell.js", "node_modules/dep/index.js"]) {
+				mkdirSync(dirname(join(installedDir, file)), { recursive: true });
+				writeFileSync(join(installedDir, file), "old");
+			}
+			writeFileSync(join(installedDir, ".env"), "private");
+			writeFileSync(join(installedDir, ".git/info/exclude"), ".env\ndist/\nnode_modules/\n");
+		}
+
+		it.each(["targeted", "bulk"])("keeps both live imports available through a real %s prepare", async (kind) => {
+			setupLiveInstall();
+			const prepare = `
+const fs = require("node:fs");
+const path = require("node:path");
+const live = ${JSON.stringify(installedDir)};
+for (const file of ["dist/agent/shell.js", "node_modules/dep/index.js"]) {
+	if (fs.readFileSync(path.join(live, file), "utf8") !== "old") throw Error("live package changed");
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, "new");
+}
+`;
+			createCommit(remoteDir, "prepare.cjs", prepare, "Build extension");
+			const next = createCommit(
+				remoteDir,
+				"package.json",
+				JSON.stringify({ name: "extension", version: "1.0.0", scripts: { prepare: "node prepare.cjs" } }),
+				"Prepare on install",
+			);
+			const inode = statSync(installedDir).ino;
+			await packageManager.update(kind === "targeted" ? gitSource : undefined);
+			expect(getCurrentCommit(installedDir)).toBe(next);
+			expect(statSync(installedDir).ino).not.toBe(inode);
+			expect(getFileContent(installedDir, "dist/agent/shell.js")).toBe("new");
+			expect(getFileContent(installedDir, "node_modules/dep/index.js")).toBe("new");
+			expect(getFileContent(savedFiles(), ".env")).toBe("private");
+			expect(packageManager.listUnlistedPackages()).toEqual([]);
+		});
+
+		it("keeps the last working checkout when prepare fails", async () => {
+			setupLiveInstall();
+			const old = getCurrentCommit(installedDir);
+			createCommit(
+				remoteDir,
+				"package.json",
+				JSON.stringify({ name: "extension", version: "1.0.0", scripts: { prepare: "exit 1" } }),
+				"Broken build",
+			);
+			await expect(packageManager.update()).rejects.toThrow();
+			expect(getCurrentCommit(installedDir)).toBe(old);
+			expect(getFileContent(installedDir, "dist/agent/shell.js")).toBe("old");
+			expect(getFileContent(installedDir, "node_modules/dep/index.js")).toBe("old");
+			expect(readdirSync(dirname(installedDir))).toEqual(["extension"]);
+		});
+
+		it("accepts a newly tracked build output and saves the ignored original outside the install", async () => {
+			setupLiveInstall();
+			mkdirSync(join(remoteDir, "dist/agent"), { recursive: true });
+			createCommit(remoteDir, "dist/agent/shell.js", "tracked", "Ship built shell");
+			const stage = gitCheckout.stageGitCheckout;
+			vi.spyOn(gitCheckout, "stageGitCheckout").mockImplementationOnce((live, prepare, ...rest) =>
+				stage(
+					live,
+					async (candidate) => {
+						expect(readdirSync(candidate)).toEqual([".git"]);
+						await prepare(candidate);
+					},
+					...rest,
+				),
+			);
+			await packageManager.update();
+			expect(getFileContent(installedDir, "dist/agent/shell.js")).toBe("tracked");
+			expect(getFileContent(savedFiles(), "dist/agent/shell.js")).toBe("old");
+			expect(getFileContent(savedFiles(), ".env")).toBe("private");
+		});
+
+		it("excludes competing targeted updates during bulk preparation and releases the lock afterward", async () => {
+			setupLiveInstall();
+			createCommit(remoteDir, "extension.ts", "// next", "Update");
+			const stage = gitCheckout.stageGitCheckout;
+			vi.spyOn(gitCheckout, "stageGitCheckout").mockImplementationOnce(async (...args) => {
+				await expect(packageManager.update(gitSource)).rejects.toMatchObject({ code: "ELOCKED" });
+				await stage(...args);
+			});
+			await packageManager.update();
+			await packageManager.update(gitSource);
+			expect(getFileContent(installedDir, "extension.ts")).toBe("// next");
+		});
+
+		it("preserves edits made during preparation and leaves incomplete repairs retryable", async () => {
+			setupLiveInstall();
+			const marker = join(dirname(installedDir), ".extension.pi-update-incomplete");
+			writeFileSync(marker, "");
+			const stage = gitCheckout.stageGitCheckout;
+			vi.spyOn(gitCheckout, "stageGitCheckout").mockImplementationOnce((live, prepare, ...rest) =>
+				stage(
+					live,
+					async (candidate) => {
+						await prepare(candidate);
+						writeFileSync(join(live, ".env"), "edited");
+					},
+					...rest,
+				),
+			);
+			await expect(packageManager.update()).rejects.toThrow("changed during update");
+			expect(existsSync(marker)).toBe(true);
+			expect(getFileContent(installedDir, ".env")).toBe("edited");
+			await packageManager.update();
+			expect(existsSync(marker)).toBe(false);
+			expect(getFileContent(savedFiles(), ".env")).toBe("edited");
+		});
+	});
+
+	describe("git clean failures on platforms without exchange", () => {
+		beforeEach(() => {
+			vi.spyOn(gitCheckout, "supportsGitExchange").mockReturnValue(false);
+		});
 		// https://github.com/earendil-works/pi/issues/11597
 		it("should install dependencies and retry the clean later when git clean fails", async () => {
 			setupRemoteAndInstall();
@@ -294,46 +759,11 @@ describe("DefaultPackageManager git update", () => {
 			const parsed = parsePackageSource(gitSource);
 			if (parsed.type !== "git") throw new Error(`Not a Git source: ${gitSource}`);
 			const cachedDir = managerWithPaths.getGitInstallPath(parsed, "temporary");
-			const extensionFile = join(cachedDir, "pi-extensions", "session-breakdown.ts");
-
-			rmSync(cachedDir, { recursive: true, force: true });
-			mkdirSync(join(cachedDir, "pi-extensions"), { recursive: true });
-			writeFileSync(
-				join(cachedDir, "package.json"),
-				JSON.stringify({ pi: { extensions: ["./pi-extensions"] } }, null, 2),
-			);
-			writeFileSync(extensionFile, "// stale");
-
-			const executedCommands: string[] = [];
-			const managerWithInternals = packageManager as unknown as {
-				runCommand: (command: string, args: string[], options?: { cwd?: string }) => Promise<void>;
-				runCommandCapture: (command: string, args: string[], options?: { cwd?: string }) => Promise<string>;
-			};
-			managerWithInternals.runCommand = async (command, args) => {
-				executedCommands.push(`${command} ${args.join(" ")}`);
-				if (command === "git" && args[0] === "reset") {
-					writeFileSync(extensionFile, "// fresh");
-				}
-			};
-			managerWithInternals.runCommandCapture = async (_command, args) => {
-				if (args[0] === "rev-parse" && args[1] === "HEAD") {
-					return "local-head";
-				}
-				if (args[0] === "rev-parse" && args[1] === "@{upstream}") {
-					return "remote-head";
-				}
-				if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") {
-					return "origin/main";
-				}
-				return "";
-			};
-
+			setupRemoteAndInstall();
+			git(["clone", remoteDir, cachedDir], tempDir);
+			createCommit(remoteDir, "extension.ts", "// fresh", "Update cached extension");
 			await packageManager.resolveExtensionSources([gitSource], { temporary: true });
-
-			expect(executedCommands).toContain(
-				"git fetch --prune --no-tags origin +refs/heads/main:refs/remotes/origin/main",
-			);
-			expect(getFileContent(cachedDir, "pi-extensions/session-breakdown.ts")).toBe("// fresh");
+			expect(getFileContent(cachedDir, "extension.ts")).toBe("// fresh");
 		});
 	});
 });

@@ -5,6 +5,7 @@ import {
 	type Dirent,
 	existsSync,
 	globSync,
+	lstatSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
@@ -38,10 +39,19 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import type { Readable } from "node:stream";
 import ignore from "ignore";
 import { minimatch } from "minimatch";
+import lockfile from "proper-lockfile";
 import { gt, maxSatisfying, rcompare, satisfies, valid, validRange } from "semver";
 import { CONFIG_DIR_NAME } from "../config.ts";
 import { spawnProcess, spawnProcessSync, waitForChildProcess } from "../utils/child-process.ts";
 import { type GitSource, parseGitUrl } from "../utils/git.ts";
+import {
+	isGitGenerationEntry,
+	ownedGitCheckouts,
+	pruneGitCheckouts,
+	selectedGitCheckout,
+	stageGitCheckout,
+	supportsGitExchange,
+} from "../utils/git-checkout.ts";
 import {
 	canonicalizePath,
 	getPathComparisonKey,
@@ -1246,9 +1256,9 @@ export class DefaultPackageManager implements PackageManager {
 				return;
 			}
 			for (const entry of entries) {
-				if (!entry.isDirectory()) continue;
-				if (entry.name === ".git" || entry.name === "node_modules") continue;
-				walk(join(dir, entry.name), false);
+				if (entry.name === ".git" || entry.name === "node_modules" || isGitGenerationEntry(entry.name)) continue;
+				const child = join(dir, entry.name);
+				if (entry.isDirectory() || (entry.isSymbolicLink() && selectedGitCheckout(child))) walk(child, false);
 			}
 		};
 
@@ -1367,7 +1377,7 @@ export class DefaultPackageManager implements PackageManager {
 	private hasManagedInstalledPackage(parsed: ParsedSource, scope: "user" | "project"): boolean {
 		if (parsed.type === "git") {
 			const targetDir = this.getGitInstallPath(parsed, scope);
-			return existsSync(join(targetDir, ".git"));
+			return existsSync(join(targetDir, ".git")) || !ownedGitCheckouts(targetDir).next().done;
 		}
 		if (parsed.type === "npm") {
 			const installRoot = this.getNpmInstallRoot(scope, false);
@@ -1395,7 +1405,7 @@ export class DefaultPackageManager implements PackageManager {
 				return;
 			}
 			if (parsed.type === "git") {
-				await this.installGit(parsed, scope);
+				await this.updateGit(parsed, scope);
 				return;
 			}
 			if (parsed.type === "local") {
@@ -1872,7 +1882,7 @@ export class DefaultPackageManager implements PackageManager {
 			return;
 		}
 		if (parsed.type === "git") {
-			await this.installGit(parsed, scope);
+			await this.updateGit(parsed, scope);
 			return;
 		}
 	}
@@ -2326,54 +2336,59 @@ export class DefaultPackageManager implements PackageManager {
 		await this.runNpmCommand(args);
 	}
 
-	private async installGit(source: GitSource, scope: SourceScope): Promise<void> {
+	private async updateGit(source: GitSource, scope: SourceScope): Promise<void> {
 		const targetDir = this.getGitInstallPath(source, scope);
-		if (existsSync(targetDir)) {
-			if (source.ref) {
-				await this.ensureGitRef(targetDir, ["fetch", "origin", source.ref], "FETCH_HEAD");
-				return;
-			}
-			const target = await this.getLocalGitUpdateTarget(targetDir);
-			await this.ensureGitRef(targetDir, target.fetchArgs, target.ref);
-			return;
-		}
 		const gitRoot = this.getGitInstallRoot(scope);
-		if (gitRoot) {
-			this.ensureGitIgnore(gitRoot);
-		}
+		if (!existsSync(targetDir) && gitRoot) this.ensureGitIgnore(gitRoot);
 		mkdirSync(dirname(targetDir), { recursive: true });
-		rmSync(getGitUpdateMarkerPath(targetDir), { force: true });
-
+		// The marker and its lock stay beside the checkout when its directory is exchanged.
+		const release = await lockfile.lock(getGitUpdateMarkerPath(targetDir), { realpath: false });
 		try {
-			await this.runCommand("git", ["clone", source.repo, targetDir]);
-			if (source.ref) {
-				await this.runCommand("git", ["checkout", source.ref], { cwd: targetDir });
+			if (lstatSync(targetDir, { throwIfNoEntry: false })?.isSymbolicLink() && !selectedGitCheckout(targetDir)) {
+				throw new Error(`Refusing to update an unmanaged Git symlink: ${targetDir}`);
 			}
-			const packageJsonPath = join(targetDir, "package.json");
-			if (existsSync(packageJsonPath)) {
-				await this.installGitDependencies(targetDir);
+			if (!existsSync(targetDir)) {
+				rmSync(getGitUpdateMarkerPath(targetDir), { force: true });
+				if (process.platform === "win32") {
+					try {
+						await this.cloneGit(source, targetDir);
+					} catch (error) {
+						rmSync(targetDir, { recursive: true, force: true });
+						throw error;
+					}
+				} else {
+					await stageGitCheckout(
+						targetDir,
+						(stage) => this.cloneGit(source, stage),
+						this.reportSavedCheckout,
+						"install",
+					);
+				}
+			} else {
+				const target = source.ref
+					? { fetchArgs: ["fetch", "origin", source.ref], ref: "FETCH_HEAD" }
+					: await this.getLocalGitUpdateTarget(targetDir);
+				await this.ensureGitRef(targetDir, target.fetchArgs, target.ref);
 			}
-		} catch (error) {
-			rmSync(targetDir, { recursive: true, force: true });
-			this.pruneEmptyGitParents(targetDir, gitRoot);
-			throw error;
+		} finally {
+			await release();
+			if (!existsSync(targetDir)) this.pruneEmptyGitParents(targetDir, gitRoot);
 		}
 	}
 
-	private async updateGit(source: GitSource, scope: SourceScope): Promise<void> {
-		const targetDir = this.getGitInstallPath(source, scope);
-		if (!existsSync(targetDir)) {
-			await this.installGit(source, scope);
-			return;
-		}
+	private readonly reportSavedCheckout = (path: string) => {
+		this.emitProgress({
+			type: "progress",
+			action: "update",
+			source: path,
+			message: `Preserved local Git package files at ${path}`,
+		});
+	};
 
-		if (source.ref) {
-			await this.ensureGitRef(targetDir, ["fetch", "origin", source.ref], "FETCH_HEAD");
-			return;
-		}
-
-		const target = await this.getLocalGitUpdateTarget(targetDir);
-		await this.ensureGitRef(targetDir, target.fetchArgs, target.ref);
+	private async cloneGit(source: GitSource, stage: string): Promise<void> {
+		await this.runCommand("git", ["clone", source.repo, stage]);
+		if (source.ref) await this.runCommand("git", ["checkout", source.ref], { cwd: stage });
+		if (existsSync(join(stage, "package.json"))) await this.installGitDependencies(stage);
 	}
 
 	private hasMissingGitDependencies(targetDir: string): boolean {
@@ -2399,11 +2414,6 @@ export class DefaultPackageManager implements PackageManager {
 		} catch {
 			return false;
 		}
-	}
-
-	private async repairMissingGitDependencies(targetDir: string): Promise<void> {
-		if (!this.hasMissingGitDependencies(targetDir)) return;
-		await this.installGitDependencies(targetDir);
 	}
 
 	private async cleanAndInstallGitDependencies(targetDir: string, markerPath: string): Promise<void> {
@@ -2448,29 +2458,60 @@ export class DefaultPackageManager implements PackageManager {
 			timeoutMs: NETWORK_TIMEOUT_MS,
 		});
 		const markerPath = getGitUpdateMarkerPath(targetDir);
-		if (localHead.trim() === targetHead.trim()) {
-			if (existsSync(markerPath)) {
-				await this.cleanAndInstallGitDependencies(targetDir, markerPath);
-			} else {
-				const dirtyLockfiles = (
-					await this.runCommandCapture("git", ["diff", "--name-only", "--", ...GIT_PACKAGE_LOCKFILES], {
-						cwd: targetDir,
-						timeoutMs: NETWORK_TIMEOUT_MS,
-					})
-				)
-					.split(/\r?\n/)
-					.filter(Boolean);
-				if (dirtyLockfiles.length > 0) {
-					await this.runCommand("git", ["checkout", "--", ...dirtyLockfiles], { cwd: targetDir });
-				}
-				await this.repairMissingGitDependencies(targetDir);
+		const changed = localHead !== targetHead;
+		const incomplete = existsSync(markerPath);
+		if (!changed && !incomplete) {
+			const dirtyLockfiles = (
+				await this.runCommandCapture("git", ["diff", "--name-only", "--", ...GIT_PACKAGE_LOCKFILES], {
+					cwd: targetDir,
+					timeoutMs: NETWORK_TIMEOUT_MS,
+				})
+			)
+				.split(/\r?\n/)
+				.filter(Boolean);
+			if (dirtyLockfiles.length > 0) {
+				await this.runCommand("git", ["checkout", "--", ...dirtyLockfiles], { cwd: targetDir });
 			}
+			if (!this.hasMissingGitDependencies(targetDir)) return;
+		}
+		if (selectedGitCheckout(targetDir) || supportsGitExchange()) {
+			await stageGitCheckout(
+				targetDir,
+				async (stage) => {
+					const cwd = { cwd: stage };
+					if (
+						realpathSync(await this.runCommandCapture("git", ["rev-parse", "--show-toplevel"], cwd)) !==
+						realpathSync(stage)
+					) {
+						throw new Error(`Staged Git checkout points outside ${stage}`);
+					}
+					if (changed) {
+						await this.runCommand("git", ["reset", "--hard", "--no-recurse-submodules", targetHead], cwd);
+						// A previous fetch may have advanced the parent but missed a gitlink.
+						// Fetch missing objects without initializing optional submodules.
+						if (existsSync(join(stage, ".gitmodules"))) {
+							await this.runCommand("git", ["submodule", "update", "--checkout", "--force", "--recursive"], cwd);
+						}
+					} else {
+						// A repair carries tracked edits, but no generated files.
+						await this.runCommand("git", ["clean", "-ffdx"], cwd);
+					}
+					if (existsSync(join(stage, "package.json"))) await this.installGitDependencies(stage);
+				},
+				this.reportSavedCheckout,
+				changed ? "update" : "repair",
+			);
+			if (incomplete) rmSync(markerPath, { force: true });
 			return;
 		}
 
-		writeFileSync(markerPath, "", "utf-8");
-		await this.runCommand("git", ["reset", "--hard", commitRef], { cwd: targetDir });
-		await this.cleanAndInstallGitDependencies(targetDir, markerPath);
+		// Platforms without directory exchange retain upstream's in-place update and recovery.
+		if (changed) {
+			writeFileSync(markerPath, "", "utf-8");
+			await this.runCommand("git", ["reset", "--hard", commitRef], { cwd: targetDir });
+		}
+		if (changed || incomplete) await this.cleanAndInstallGitDependencies(targetDir, markerPath);
+		else await this.installGitDependencies(targetDir);
 	}
 
 	private async refreshTemporaryGitSource(source: GitSource, sourceStr: string, installedPath: string): Promise<void> {
@@ -2499,8 +2540,24 @@ export class DefaultPackageManager implements PackageManager {
 
 	private async removeGit(source: GitSource, scope: SourceScope): Promise<void> {
 		const targetDir = this.getGitInstallPath(source, scope);
-		rmSync(targetDir, { recursive: true, force: true });
-		rmSync(getGitUpdateMarkerPath(targetDir), { force: true });
+		if (!existsSync(dirname(targetDir))) return;
+		const markerPath = getGitUpdateMarkerPath(targetDir);
+		const release = await lockfile.lock(markerPath, { realpath: false });
+		try {
+			rmSync(targetDir, { recursive: true, force: true });
+			rmSync(markerPath, { force: true });
+			const { deferred } = await pruneGitCheckouts(targetDir, undefined, this.reportSavedCheckout);
+			if (deferred) {
+				this.emitProgress({
+					type: "progress",
+					action: "remove",
+					source: targetDir,
+					message: `Cleanup deferred for ${targetDir}: retry the same remove command after sessions using it exit.`,
+				});
+			}
+		} finally {
+			await release();
+		}
 		this.pruneEmptyGitParents(targetDir, this.getGitInstallRoot(scope));
 	}
 
