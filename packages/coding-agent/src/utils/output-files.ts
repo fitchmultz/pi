@@ -7,7 +7,7 @@
 
 import { randomBytes } from "node:crypto";
 import { createWriteStream, type WriteStream } from "node:fs";
-import { rm, writeFile } from "node:fs/promises";
+import { open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,8 +22,14 @@ function createOutputFilePath(prefix: string, extension: string): string {
 /** Write `data` to a new output file and return its path. */
 export async function writeOutputFile(prefix: string, extension: string, data: string | Uint8Array): Promise<string> {
 	const path = createOutputFilePath(prefix, extension);
-	// `wx` never follows a link someone else placed at the path.
-	await writeFile(path, data, { mode: OUTPUT_FILE_MODE, flag: "wx" });
+	// Only remove a partial file if our exclusive open succeeded.
+	const file = await open(path, "wx", OUTPUT_FILE_MODE);
+	try {
+		await file.writeFile(data).finally(() => file.close());
+	} catch (error) {
+		await rm(path, { force: true }).catch(() => {});
+		throw error;
+	}
 	return path;
 }
 
