@@ -377,36 +377,38 @@ return errors;
 		);
 	});
 
-	it("lists a pending namespace as connecting, and a script's call to its tool waits for the tool", async () => {
+	function registerLab(pi: ExtensionAPI) {
 		const lab = { name: "lab", description: "Lab tools" };
-		const harness = await setup([
-			(pi) => {
-				let open!: () => void;
-				pi.registerPendingNamespace(
-					lab,
-					new Promise<void>((resolve) => {
-						open = resolve;
-					}),
-				);
-				pi.registerTool({
-					name: "open_lab",
-					label: "open_lab",
-					description: "Register the lab's tools.",
-					parameters: Type.Object({}),
-					exposure: "codemode",
-					execute: async () => {
-						pi.registerTool({
-							...createToolDefinitionFromAgentTool(echoTool),
-							name: "lab__echo",
-							exposure: "codemode",
-							namespace: lab,
-						});
-						open();
-						return { content: [{ type: "text", text: "opened" }], details: undefined };
-					},
-				});
+		const namespaces = [
+			lab,
+			{ name: "lab_docs" },
+			{ name: "lab__docs", aliases: ["docs", "reference.docs", "books_index"] },
+		];
+		const ready = Promise.withResolvers<void>();
+		for (const namespace of namespaces) pi.registerPendingNamespace(namespace, ready.promise);
+		pi.registerTool({
+			name: "open_lab",
+			label: "open_lab",
+			description: "Register the lab's tools.",
+			parameters: Type.Object({}),
+			exposure: "codemode",
+			execute: async () => {
+				for (const namespace of namespaces) {
+					pi.registerTool({
+						...createToolDefinitionFromAgentTool(echoTool),
+						name: `${namespace.name}__echo`,
+						exposure: "codemode",
+						namespace,
+					});
+				}
+				ready.resolve();
+				return { content: [{ type: "text", text: "opened" }], details: undefined };
 			},
-		]);
+		});
+	}
+
+	it("lists a pending namespace as connecting, and a script's call to its tool waits for the tool", async () => {
+		const harness = await setup([registerLab]);
 		harness.setResponses([
 			fauxAssistantMessage(
 				[
@@ -431,6 +433,45 @@ return errors;
 			["lab__echo", "ok"],
 			["open_lab", "ok"],
 		]);
+	});
+
+	it("waits for namespace aliases and lists each late tool once under overlapping prefixes", async () => {
+		const harness = await setup([registerLab]);
+		const code = `
+			const pending = searchTools("echo", { namespace: "Lab.Docs" });
+			const reference = describeNamespace("reference_docs");
+			const legacy = searchTools("echo", { namespace: "reference-docs" });
+			const books = describeNamespace("books.index");
+			await tools.open_lab({});
+			const hits = await tools.tool_search({ query: "echo", namespace: "Docs" });
+			return {
+				pending: (await pending).map(t => t.name),
+				reference: (await reference)?.tools,
+				legacy: (await legacy).map(t => t.name),
+				books: (await books)?.tools,
+				nested: (await searchTools("echo", { namespace: "lab.docs" })).map(t => t.name),
+				flat: (await describeNamespace("lab_docs")).tools,
+				search: hits.map(t => t.name),
+				alias: (await describeNamespace("DOCS"))?.tools,
+				canonical: (await describeNamespace("lab__docs")).tools,
+			};`;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		const tools = ["lab__docs__echo"];
+		expect(JSON.parse(resultText(codemodeResult(harness)))).toEqual({
+			pending: tools,
+			reference: tools,
+			legacy: tools,
+			books: tools,
+			nested: tools,
+			flat: ["lab_docs__echo"],
+			search: tools,
+			alias: tools,
+			canonical: tools,
+		});
 	});
 
 	// #11501

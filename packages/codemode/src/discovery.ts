@@ -171,12 +171,12 @@ export function namedNamespaces(
 			}
 			break;
 		case "searchTools":
-			if (isObject(second)) byName(second.namespace);
-			break;
+			return typeof second?.namespace === "string" ? scopedNamespaces(catalog, second.namespace) : [];
 		case "describeTool":
-		case "describeNamespace":
 			byName(first);
 			break;
+		case "describeNamespace":
+			return typeof first === "string" ? scopedNamespaces(catalog, first) : [];
 	}
 	return [...named];
 }
@@ -241,7 +241,7 @@ function searchTools(catalog: DiscoveryCatalog, args: readonly unknown[]): { nam
 	if (namespace !== undefined && namespace !== null && typeof namespace !== "string") {
 		throw new Error("searchTools() namespace must be a string");
 	}
-	return searchCatalog(catalog, query, limit, namespace ? findNamespaces(catalog, namespace) : undefined).map(
+	return searchCatalog(catalog, query, limit, namespace ? scopedNamespaces(catalog, namespace) : undefined).map(
 		(tool) => ({
 			name: toCodemodeIdentifier(tool.name),
 			description: renderToolSample(tool),
@@ -261,12 +261,7 @@ function describeTool(catalog: DiscoveryCatalog, name: unknown): string | undefi
 /** `describeNamespace(name)`: the namespace with its instructions and the identifiers of its tools, or undefined. */
 function describeNamespace(catalog: DiscoveryCatalog, name: unknown): object | undefined {
 	if (typeof name !== "string") throw new Error("describeNamespace() expects a namespace name");
-	const id = toCodemodeIdentifier(name);
-	const namespace = catalog.namespaces.find((candidate) =>
-		[candidate.name, ...(candidate.aliases ?? [])].some(
-			(alias) => alias === name || toCodemodeIdentifier(alias) === id,
-		),
-	);
+	const [namespace] = scopedNamespaces(catalog, name);
 	if (namespace === undefined) return undefined;
 	return {
 		name: namespace.name,
@@ -328,6 +323,19 @@ function findNamespaces(catalog: DiscoveryCatalog, name: string): DiscoveryNames
 	const wanted = looseName(name);
 	return catalog.namespaces.filter((namespace) =>
 		[namespace.name, ...(namespace.aliases ?? [])].some((alias) => looseName(alias) === wanted),
+	);
+}
+
+/** Resolve an explicit namespace scope, including script identifiers accepted by older lookups. */
+export function scopedNamespaces(catalog: DiscoveryCatalog, name: string): DiscoveryNamespace[] {
+	const exact = catalog.namespaces.find((namespace) => namespace.name === name);
+	if (exact) return [exact];
+	const matches = findNamespaces(catalog, name);
+	if (matches.length > 0) return matches;
+	// Only fall back to identifier spelling when `lab.docs` does not already name `lab__docs`.
+	const id = toCodemodeIdentifier(name);
+	return catalog.namespaces.filter((namespace) =>
+		[namespace.name, ...(namespace.aliases ?? [])].some((alias) => toCodemodeIdentifier(alias) === id),
 	);
 }
 
