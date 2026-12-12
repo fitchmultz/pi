@@ -738,11 +738,7 @@ export class ExtensionRunner {
 					this.assertActive();
 					// Shutdown handlers can still read the outgoing UI, but cancelled prompts must not
 					// repopulate the editor or install new widgets while the runner winds down.
-					if (
-						this.mode === "tui" &&
-						(this.uiReloadReason || this.uiSignal.aborted) &&
-						!String(property).startsWith("get")
-					) {
+					if (this.mode === "tui" && this.isRetiring && !String(property).startsWith("get")) {
 						if (property === "custom") {
 							// Only the extension can supply T. An ignored overlay must also be safe to cancel.
 							const cancelled = Promise.reject(this.uiSignal.reason ?? this.uiReloadReason);
@@ -1190,6 +1186,11 @@ export class ExtensionRunner {
 		return this.uiLifetime.signal;
 	}
 
+	/** A failed synchronous UI reset reopens admission. Once cancellation starts this runner never reopens. */
+	get isRetiring(): boolean {
+		return this.uiReloadReason !== undefined || this.uiSignal.aborted;
+	}
+
 	/** Guard synchronous disposal through core admission. A failed reset leaves the UI signal live. */
 	beginUIReload(start: () => Promise<void>): Promise<void> {
 		this.uiReloadReason = new DOMException("UI is reloading", "AbortError");
@@ -1438,6 +1439,23 @@ export class ExtensionRunner {
 				},
 			},
 		});
+	}
+
+	/** Handoff helpers belong to the runner that supplied them, even when reload reuses the session. */
+	createReplacedSessionContext(
+		actions: Pick<ReplacedSessionContext, "sendMessage" | "sendUserMessage">,
+	): ReplacedSessionContext {
+		const helpers: typeof actions = {
+			sendMessage: async (message, options) => {
+				this.assertActive();
+				await actions.sendMessage(message, options);
+			},
+			sendUserMessage: async (content, options) => {
+				this.assertActive();
+				await actions.sendUserMessage(content, options);
+			},
+		};
+		return Object.assign(this.createCommandContext(), helpers);
 	}
 
 	createCommandContext(): ExtensionCommandContext {

@@ -1540,6 +1540,8 @@ pi.registerCommand("switch", {
 
 Only one session change can run at a time. During startup, a replacement, a reload or shutdown, competing `newSession()`, `fork()` and `switchSession()` calls return `{ cancelled: true }` without running before hooks. This includes calls from cancelled prompts and from `withSession`. Pi never queues the request against a later session.
 
+When a reload or switch starts retiring the outgoing extensions, they can no longer start turns or compaction, even from a cancelled dialog. Input still waiting on a hook cannot carry over to the replacement. The incoming extensions can start work in `session_start`.
+
 `withSession` receives a fresh `ReplacedSessionContext`, which extends `ExtensionCommandContext` with async `sendMessage()` and `sendUserMessage()` helpers bound to the replacement session.
 
 Lifecycle and footguns:

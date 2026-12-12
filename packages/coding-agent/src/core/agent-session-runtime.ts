@@ -252,11 +252,11 @@ export class AgentSessionRuntime {
 	private async teardownCurrent(reason: SessionShutdownEvent["reason"], targetSessionFile?: string): Promise<void> {
 		const { kind, parts } = this.state;
 		const { session } = parts;
-		// The operation abort() joins may itself be waiting for a dialog (e.g. session_before_compact).
-		if (kind === "live") session.extensionRunner.cancelPendingUI();
 		// Settle any active response first so the aborted turn (including tool
 		// results) is persisted to the outgoing session before it is replaced.
-		await this.lifecycle.beginChange(session.extensionRunner, kind === "live" ? session.abort() : Promise.resolve());
+		await this.lifecycle.beginChange(session.extensionRunner, () =>
+			kind === "live" ? session.abort() : Promise.resolve(),
+		);
 		if (kind === "tornDown") return;
 		await emitSessionShutdownEvent(session.extensionRunner, {
 			type: "session_shutdown",

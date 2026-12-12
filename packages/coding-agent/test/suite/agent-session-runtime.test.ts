@@ -790,6 +790,85 @@ describe("AgentSessionRuntime characterization", () => {
 		},
 	);
 
+	it.each(["reload", "direct", "new"] as const)(
+		"PEA-248 refuses compaction and turns from a confirmation cancelled by %s",
+		async (change) => {
+			const opened = Promise.withResolvers<void>();
+			const refused = Promise.withResolvers<Error>();
+			const compacting = vi.fn(() => ({ cancel: true }));
+			const { runtime, ctx, faux } = await createInteractiveRuntime((pi) => {
+				pi.registerCommand("ask", {
+					description: "Try to compact on cancellation",
+					handler: async (_, context) => {
+						const confirmation = context.ui.confirm("Continue?", "");
+						opened.resolve();
+						if (await confirmation) return;
+						context.compact({ onError: refused.resolve });
+						pi.sendUserMessage("late turn");
+					},
+				});
+				pi.on("session_before_compact", compacting);
+			});
+			const session = runtime.session;
+			session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+			session.sessionManager.appendMessage({ role: "user", content: "older", timestamp: 1 });
+			await session.prompt("latest");
+			const waiting = session.prompt("/ask");
+			await opened.promise;
+			if (change === "new") await ctx.newSession();
+			else if (change === "reload") await ctx.reload();
+			else await session.reload();
+			await waiting;
+			expect((await refused.promise).message).toMatch(/Session is changing/);
+			expect(compacting).not.toHaveBeenCalled();
+			expect(faux.state.callCount).toBe(1);
+		},
+	);
+
+	it("PEA-248 rechecks compaction after abort and reopens admission for the incoming startup hook", async () => {
+		const compacting = vi.fn(() => ({ cancel: true }));
+		const { runtime } = await createRuntimeForTest((pi) => {
+			pi.on("session_before_compact", compacting);
+			pi.on("session_start", async (event) => {
+				if (event.reason !== "reload") return;
+				runtime.session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+				await runtime.session.compact().catch(() => {});
+				await runtime.session.steer("incoming");
+			});
+		});
+		const session = runtime.session;
+		session.sessionManager.appendMessage({ role: "user", content: "older", timestamp: 1 });
+		await session.prompt("latest");
+		const pending = expect(session.compact()).rejects.toThrow(/Session is changing/);
+		await session.reload();
+		await pending;
+		expect(compacting).toHaveBeenCalledOnce();
+		expect(session.getSteeringMessages()).toEqual(["incoming"]);
+	});
+
+	it("PEA-248 rejects outgoing input that finishes preflight after the new runner has started", async () => {
+		const held = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const { runtime } = await createRuntimeForTest((pi) => {
+			pi.on("input", async () => {
+				held.resolve();
+				await release.promise;
+				return { action: "continue" };
+			});
+		});
+		const session = runtime.session;
+		const handoff = session.createReplacedSessionContext();
+		const prompt = session.prompt("old");
+		const steer = session.steer("old");
+		await held.promise;
+		await session.reload();
+		release.resolve();
+		await expect(prompt).rejects.toThrow(/Session is changing/);
+		await expect(steer).rejects.toThrow(/Session is changing/);
+		await expect(handoff.sendUserMessage("late")).rejects.toThrow(/stale/);
+		expect(session.getSteeringMessages()).toEqual([]);
+	});
+
 	it("PEA-248 rejects competitors from before-switch through startup, rebind and withSession", async () => {
 		const entered = Promise.withResolvers<void>();
 		const resume = Promise.withResolvers<void>();

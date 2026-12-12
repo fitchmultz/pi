@@ -948,8 +948,10 @@ export class SessionLifecycle {
 	}
 
 	/** Quit only waits from retirement until the incoming runner has its bindings. */
-	async beginChange(retiring: ExtensionRunner, settling: Promise<void>): Promise<void> {
-		await raceWithAbortSignal(settling, this.exitSignal);
+	async beginChange(retiring: ExtensionRunner, settle: () => Promise<void>): Promise<void> {
+		// Close admission synchronously, before any dialog or abort continuation can submit work.
+		retiring.cancelPendingUI();
+		await raceWithAbortSignal(settle(), this.exitSignal);
 		this.exitSignal.throwIfAborted();
 		this.owner!.change = { retiring, ...Promise.withResolvers<void>() };
 	}
@@ -1005,9 +1007,10 @@ export class WorkingSessionGate {
 		throw new Error("Native working session is reserved for saving; retry after release");
 	};
 
-	/** Final exit still admits shutdown persistence, but no new turn and no steer into a current one. */
-	admitTurn(): void {
+	/** Check the runner that received the input, even if reload installed another during preflight. */
+	admitTurn(runner: ExtensionRunner): void {
 		if (this.lifecycle.exiting) throw new Error("Native runtime is exiting; new turns are not admitted");
+		if (runner.isRetiring) throw new Error("Session is changing; new turns and compaction are not admitted");
 	}
 
 	/** Only the host that acquired admission can pass its key to a nested core operation. */

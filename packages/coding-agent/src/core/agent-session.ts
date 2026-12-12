@@ -3134,8 +3134,12 @@ export class AgentSession {
 	 * starting another, and an abort requested meanwhile aborts the run as soon as it exists.
 	 * @param onStarted Called once the run's messages are prepared, before the first request.
 	 */
-	private async _startRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> {
-		this.workingSessionGate.admitTurn();
+	private async _startRun(
+		runner: ExtensionRunner,
+		trigger: BeforeAgentStartTrigger,
+		onStarted?: () => void,
+	): Promise<void> {
+		this.workingSessionGate.admitTurn(runner);
 		// The controller covers preparation too, so an abort requested meanwhile stops the run once it exists.
 		this._agentRunAbortController = new AbortController();
 		let messages: AgentMessage[];
@@ -3368,8 +3372,9 @@ export class AgentSession {
 
 	private async _prompt(text: string, options?: PromptOptions, signal?: AbortSignal): Promise<void> {
 		if (signal?.aborted) return;
+		const runner = this._extensionRunner;
 		if (this._isEmittingAgentSettled) {
-			this._deferredSettledActions.push(async () => await this.prompt(text, options));
+			this._deferTurn(runner, () => this.prompt(text, options));
 			return;
 		}
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
@@ -3386,6 +3391,7 @@ export class AgentSession {
 		}
 		if (signal?.aborted) return;
 
+		this.workingSessionGate.admitTurn(runner);
 		if (this._branchSummaryAbortController !== undefined) {
 			throw new Error(
 				"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
@@ -3410,7 +3416,7 @@ export class AgentSession {
 			if (!prepared || signal?.aborted) return;
 			// A prompt sent while a run streams is queued into it, without requiring a model and auth.
 			if (this.isStreaming) {
-				await this._queuePrompt(prepared.text, prepared.images, options);
+				await this._queuePrompt(runner, prepared.text, prepared.images, options);
 				return;
 			}
 			await this._validateModelAndAuth();
@@ -3423,12 +3429,19 @@ export class AgentSession {
 		// agent.prompt() after before_agent_start ran and nextTurn messages were consumed. No await
 		// separates this check from _startRun marking the run active, so only one prompt can start.
 		if (this.isStreaming) {
-			await this._queuePrompt(prepared.text, prepared.images, options);
+			await this._queuePrompt(runner, prepared.text, prepared.images, options);
 			return;
 		}
-		await this._startRun({ messageType: "user", prompt: prepared.text, images: prepared.images }, () =>
+		await this._startRun(runner, { messageType: "user", prompt: prepared.text, images: prepared.images }, () =>
 			preflightResult?.("started"),
 		);
+	}
+
+	private _deferTurn(runner: ExtensionRunner, action: () => Promise<void>): void {
+		this._deferredSettledActions.push(() => {
+			this.workingSessionGate.admitTurn(runner);
+			return action();
+		});
 	}
 
 	/**
@@ -3491,6 +3504,7 @@ export class AgentSession {
 
 	/** Queue an expanded prompt into the active run by its streamingBehavior; throws without one. */
 	private async _queuePrompt(
+		runner: ExtensionRunner,
 		text: string,
 		images: ImageContent[] | undefined,
 		options: PromptOptions | undefined,
@@ -3500,11 +3514,7 @@ export class AgentSession {
 				"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
 			);
 		}
-		if (options.streamingBehavior === "followUp") {
-			await this._queueFollowUp(text, images);
-		} else {
-			await this._queueSteer(text, images);
-		}
+		await this._queueUserMessage(runner, options.streamingBehavior, text, images);
 		options.preflightResult?.("queued");
 	}
 
@@ -3574,6 +3584,7 @@ export class AgentSession {
 		behavior: "steer" | "followUp",
 		source: InputSource,
 	): Promise<QueuedInputDisposition> {
+		const runner = this._extensionRunner;
 		if (text.startsWith("/")) {
 			this._throwIfExtensionCommand(text);
 		}
@@ -3589,11 +3600,7 @@ export class AgentSession {
 		let expandedText = this._expandSkillCommand(processedInput.text);
 		expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 
-		if (behavior === "steer") {
-			await this._queueSteer(expandedText, processedInput.images);
-		} else {
-			await this._queueFollowUp(expandedText, processedInput.images);
-		}
+		await this._queueUserMessage(runner, behavior, expandedText, processedInput.images);
 		return "queued";
 	}
 
@@ -3634,12 +3641,16 @@ export class AgentSession {
 		);
 	}
 
-	/**
-	 * Internal: Queue a steering message (already expanded, no extension command check).
-	 */
-	private async _queueSteer(text: string, images?: ImageContent[]): Promise<void> {
-		this.workingSessionGate.admitTurn();
-		this._steeringMessages.push(text);
+	/** Queue already expanded input only if the runner that handled it is still live. */
+	private async _queueUserMessage(
+		runner: ExtensionRunner,
+		behavior: "steer" | "followUp",
+		text: string,
+		images?: ImageContent[],
+	): Promise<void> {
+		this.workingSessionGate.admitTurn(runner);
+		const queue = behavior === "steer" ? this._steeringMessages : this._followUpMessages;
+		queue.push(text);
 		this._emitQueueUpdate();
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
 		if (images) {
@@ -3647,23 +3658,7 @@ export class AgentSession {
 		}
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		if (images?.length) this._queuedMessagesWithImages.add(message);
-		this.agent.steer(message);
-	}
-
-	/**
-	 * Internal: Queue a follow-up message (already expanded, no extension command check).
-	 */
-	private async _queueFollowUp(text: string, images?: ImageContent[]): Promise<void> {
-		this.workingSessionGate.admitTurn();
-		this._followUpMessages.push(text);
-		this._emitQueueUpdate();
-		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
-		if (images) {
-			content.push(...images);
-		}
-		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
-		if (images?.length) this._queuedMessagesWithImages.add(message);
-		this.agent.followUp(message);
+		this.agent[behavior](message);
 	}
 
 	/**
@@ -3671,7 +3666,6 @@ export class AgentSession {
 	 * so it runs automatically once compaction completes.
 	 */
 	private _queueCompactionPrompt(text: string, options: PromptOptions, behavior: "steer" | "followUp"): void {
-		this.workingSessionGate.admitTurn();
 		const { preflightResult, ...restOptions } = options;
 		this._compactionPrompts.push({ text, options: restOptions, behavior });
 		this._emitQueueUpdate();
@@ -3833,6 +3827,7 @@ export class AgentSession {
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
 		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 	): Promise<void> {
+		const runner = this._extensionRunner;
 		const rawContent = message.content ?? [];
 		const content = Array.isArray(rawContent) ? await this._normalizeImages(rawContent) : rawContent;
 		const appMessage = {
@@ -3845,9 +3840,10 @@ export class AgentSession {
 			timestamp: Date.now(),
 		} satisfies CustomMessage<T>;
 		if (options?.deliverAs === "nextTurn") {
+			this.workingSessionGate.admitTurn(runner);
 			this._pendingNextTurnMessages.push(appMessage);
 		} else if (this.isStreaming && options?.triggerTurn !== false) {
-			this.workingSessionGate.admitTurn();
+			this.workingSessionGate.admitTurn(runner);
 			if (options?.deliverAs === "followUp") {
 				this.agent.followUp(appMessage);
 			} else {
@@ -3855,10 +3851,10 @@ export class AgentSession {
 			}
 		} else if (options?.triggerTurn) {
 			if (this._isEmittingAgentSettled) {
-				this._deferredSettledActions.push(async () => await this.sendCustomMessage(message, options));
+				this._deferTurn(runner, () => this.sendCustomMessage(message, options));
 				return;
 			}
-			await this._startRun({ messageType: "custom", message: appMessage });
+			await this._startRun(runner, { messageType: "custom", message: appMessage });
 		} else if (this.isStreaming) {
 			// Appending now would put the message between an assistant tool call and its
 			// result, which providers that validate message order reject on replay. Defer
@@ -4373,7 +4369,10 @@ export class AgentSession {
 	}
 
 	private async _compact(customInstructions?: string): Promise<CompactionResult> {
+		const runner = this._extensionRunner;
+		this.workingSessionGate.admitTurn(runner);
 		await this.abort();
+		this.workingSessionGate.admitTurn(runner);
 		const compactionAbortGeneration = this._sessionAbortGeneration;
 		this._compactionAbortController = new AbortController();
 		this._emit({ type: "compaction_start", reason: "manual" });
@@ -4819,6 +4818,7 @@ export class AgentSession {
 	 * @returns Whether the post-run loop should call `agent.continue()`
 	 */
 	private async _runAutoCompaction(reason: "overflow" | "threshold", willRetry: boolean): Promise<boolean> {
+		if (this._extensionRunner.isRetiring || this.workingSessionGate.lifecycle.exiting) return false;
 		const model = this.model;
 		const settings = this.settingsManager.getCompactionSettings(model);
 		let abortController: AbortController | undefined;
@@ -5635,15 +5635,12 @@ export class AgentSession {
 			throw new Error("Wait for compaction to finish before reloading.");
 		}
 
-		if (this._extensionMode === "tui") {
-			// Cancel before any yield, then let prompt continuations run against the outgoing
-			// UI and the TUI paint its reload blocker before shutdown invalidates the runner.
-			this._extensionRunner.cancelPendingUI();
-			await setImmediate();
-		}
-		// Reload replaces the extension runner the work depends on, so stop it before ownership changes.
 		const oldRunner = this._extensionRunner;
-		await this.workingSessionGate.lifecycle.beginChange(oldRunner, this._cancelBackgroundRuns("Extensions reloaded"));
+		await this.workingSessionGate.lifecycle.beginChange(oldRunner, async () => {
+			// Let cancelled dialogs unwind and paint the reload blocker before invalidating the runner.
+			if (this._extensionMode === "tui") await setImmediate();
+			await this._cancelBackgroundRuns("Extensions reloaded");
+		});
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		oldRunner.invalidate();
@@ -6012,6 +6009,7 @@ export class AgentSession {
 		};
 
 		// Set up abort controller for summarization
+		this.workingSessionGate.admitTurn(this._extensionRunner);
 		const abortController = new AbortController();
 		this._branchSummaryAbortController = abortController;
 
@@ -6409,13 +6407,10 @@ export class AgentSession {
 	// =========================================================================
 
 	createReplacedSessionContext(): ReplacedSessionContext {
-		const context = Object.defineProperties(
-			{},
-			Object.getOwnPropertyDescriptors(this._extensionRunner.createCommandContext()),
-		) as ReplacedSessionContext;
-		context.sendMessage = (message, options) => this.sendCustomMessage(message, options);
-		context.sendUserMessage = (content, options) => this.sendUserMessage(content, options);
-		return context;
+		return this._extensionRunner.createReplacedSessionContext({
+			sendMessage: (message, options) => this.sendCustomMessage(message, options),
+			sendUserMessage: (content, options) => this.sendUserMessage(content, options),
+		});
 	}
 
 	/**
