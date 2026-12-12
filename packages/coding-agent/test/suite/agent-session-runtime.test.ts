@@ -21,6 +21,7 @@ import { readWorkingSession } from "../../src/core/working-session.ts";
 import type {
 	AgentToolResult,
 	ExtensionAPI,
+	ExtensionContext,
 	ExtensionFactory,
 	SessionBeforeForkEvent,
 	SessionBeforeSwitchEvent,
@@ -646,6 +647,96 @@ describe("AgentSessionRuntime characterization", () => {
 			throw new Error("missing persisted assistant message");
 		}
 		expect(persistedAssistant.usage.cost.total).toBe(0.123);
+	});
+
+	it("PEA-248 declines an outgoing session's quit while a later resume hook or rebind is pending", async () => {
+		const entered = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const shutdownHandler = vi.fn();
+		let ctx!: ExtensionContext;
+		const { runtime, tempDir } = await createRuntimeForTest((pi) => {
+			pi.on("session_start", (_event, context) => {
+				ctx = context;
+			});
+			pi.on("session_before_switch", () => (shutdownHandler.mock.calls.length ? { cancel: true } : undefined));
+			pi.on("session_before_switch", async () => {
+				entered.resolve();
+				await resume.promise;
+			});
+		});
+		const bind = () => runtime.session.bindExtensions({ mode: "tui", shutdownHandler });
+		await bind();
+		const previous = ctx;
+		const target = SessionManager.create(tempDir);
+		target.appendMessage({ role: "user", content: "resume here", timestamp: 1 });
+		runtime.setRebindSession(async () => {
+			await bind();
+			expect(ctx.tryShutdownIfIdle?.()).toBe(false);
+		});
+		const switching = runtime.switchSession(target.getSessionFile()!);
+		await entered.promise;
+		expect(previous.isIdle()).toBe(true);
+		expect(previous.hasPendingMessages()).toBe(false);
+		const accepted = previous.tryShutdownIfIdle?.();
+		resume.resolve();
+		expect(await switching).toEqual({ cancelled: false });
+		expect(accepted).toBe(false);
+		expect(runtime.session.sessionId).toBe(target.getSessionId());
+		expect(previous.tryShutdownIfIdle?.()).toBe(false);
+		expect(shutdownHandler).not.toHaveBeenCalled();
+		expect(ctx.tryShutdownIfIdle?.()).toBe(true);
+		expect(shutdownHandler).toHaveBeenCalledOnce();
+	});
+
+	it("PEA-248 releases quit on veto or error and closes all four replacement paths before shutdown", async () => {
+		const before = vi.fn(() => ({ cancel: true }));
+		const { runtime, tempDir } = await createRuntimeForTest((pi) => {
+			pi.on("session_before_switch", before);
+			pi.on("session_before_fork", before);
+		});
+		const original = runtime.session;
+		const shutdownHandler = vi.fn(() => runtime.newSession());
+		expect(original.extensionRunner.createContext().tryShutdownIfIdle).toBeUndefined();
+		await original.bindExtensions({ mode: "tui", shutdownHandler });
+		const ctx = original.extensionRunner.createContext();
+		expect(await runtime.fork("vetoed")).toEqual({ cancelled: true });
+		await expect(runtime.importFromJsonl(join(tempDir, "missing.jsonl"))).rejects.toThrow("File not found");
+		expect(ctx.tryShutdownIfIdle?.()).toBe(true);
+		expect(ctx.tryShutdownIfIdle?.()).toBe(false);
+		expect(shutdownHandler).toHaveBeenCalledOnce();
+		expect(await shutdownHandler.mock.results[0]!.value).toEqual({ cancelled: true });
+		expect(await runtime.switchSession("declined")).toEqual({ cancelled: true });
+		expect(await runtime.fork("declined")).toEqual({ cancelled: true });
+		expect(await runtime.importFromJsonl("declined")).toEqual({ cancelled: true });
+		await expect(original.prompt("declined")).rejects.toThrow("Native runtime is exiting");
+		expect(before).toHaveBeenCalledOnce();
+		expect(runtime.session).toBe(original);
+	});
+
+	it("PEA-248 never queues an idle-only quit during a run or manual compaction", async () => {
+		const attempts: boolean[] = [];
+		const { runtime } = await createRuntimeForTest((pi) => {
+			pi.on("before_agent_start", (_event, ctx) => {
+				attempts.push(ctx.tryShutdownIfIdle!());
+			});
+			pi.on("session_before_compact", (_event, ctx) => {
+				attempts.push(ctx.tryShutdownIfIdle!());
+				return { cancel: true };
+			});
+		});
+		const shutdownHandler = vi.fn();
+		await runtime.session.bindExtensions({ mode: "tui", shutdownHandler });
+		runtime.session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+		runtime.session.sessionManager.appendMessage({ role: "user", content: "older turn", timestamp: 1 });
+		await runtime.session.prompt("hello");
+		const ctx = runtime.session.extensionRunner.createContext();
+		const compacting = runtime.session.compact();
+		attempts.push(ctx.tryShutdownIfIdle!());
+		await expect(compacting).rejects.toThrow("Compaction cancelled");
+		expect(attempts).toEqual([false, false, false]);
+		expect(shutdownHandler).not.toHaveBeenCalled();
+		expect(ctx.tryShutdownIfIdle?.()).toBe(true);
+		expect(shutdownHandler).toHaveBeenCalledOnce();
 	});
 
 	it("settles the active response before session replacement", async () => {

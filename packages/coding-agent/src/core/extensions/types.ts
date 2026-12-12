@@ -425,6 +425,8 @@ export interface ExtensionContext {
 	getPendingMcpTools?(): readonly string[];
 	/** Gracefully shutdown pi and exit. Available in all contexts. */
 	shutdown(): void;
+	/** On a runtime-backed TUI, commit graceful shutdown now or decline without queuing it. */
+	tryShutdownIfIdle?(): boolean;
 	/** Get current context usage for the active model. */
 	getContextUsage(): ContextUsage | undefined;
 	/** Trigger compaction without awaiting completion. */

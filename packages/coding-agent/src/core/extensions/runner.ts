@@ -499,6 +499,7 @@ export class ExtensionRunner {
 	private switchSessionHandler: SwitchSessionHandler = async () => ({ cancelled: false });
 	private reloadHandler: ReloadHandler = async () => {};
 	private shutdownHandler: ShutdownHandler = () => {};
+	private tryShutdownIfIdle?: () => boolean;
 	private shortcutDiagnostics: ResourceDiagnostic[] = [];
 	private commandDiagnostics: ResourceDiagnostic[] = [];
 	private staleMessage: string | undefined;
@@ -697,9 +698,14 @@ export class ExtensionRunner {
 		this.managedHost = host;
 	}
 
-	setUIContext(uiContext?: ExtensionUIContext, mode: ExtensionMode = "print"): void {
+	setUIContext(
+		uiContext?: ExtensionUIContext,
+		mode: ExtensionMode = "print",
+		tryShutdownIfIdle?: () => boolean,
+	): void {
 		this.uiContext = uiContext ? this.wrapUIPromptContext(uiContext) : noOpUIContext;
 		this.mode = mode;
+		this.tryShutdownIfIdle = tryShutdownIfIdle;
 	}
 
 	private wrapUIPromptContext(ui: ExtensionUIContext): ExtensionUIContext {
@@ -1247,6 +1253,7 @@ export class ExtensionRunner {
 		const runner = this;
 		const getModel = this.getModel;
 		const getScopedModels = this.getScopedModels;
+		const sessionId = this.tryShutdownIfIdle ? this.sessionManager.getSessionId() : undefined;
 		return {
 			get ui() {
 				runner.assertActive();
@@ -1328,6 +1335,12 @@ export class ExtensionRunner {
 				runner.assertActive();
 				runner.shutdownHandler();
 			},
+			tryShutdownIfIdle: this.tryShutdownIfIdle
+				? () =>
+						!runner.staleMessage &&
+						runner.sessionManager.getSessionId() === sessionId &&
+						runner.tryShutdownIfIdle?.() === true
+				: undefined,
 			getContextUsage: () => {
 				runner.assertActive();
 				return runner.getContextUsageFn();

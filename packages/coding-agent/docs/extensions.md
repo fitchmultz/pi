@@ -1332,6 +1332,12 @@ pi.on("tool_call", (event, ctx) => {
 });
 ```
 
+### ctx.tryShutdownIfIdle()
+
+On a runtime-backed Fitch Pi TUI, `ctx.tryShutdownIfIdle?.()` returns `true` only when it commits graceful shutdown immediately. New turns and session replacements are then refused, including while the terminal drains. A stale context, active run, compaction, concurrent native work, or session replacement (including its before hooks) returns `false` without scheduling shutdown. A vetoed or failed switch releases the guard.
+
+Check `ctx.hasPendingMessages()` separately if queued messages should prevent quitting. On hosts without this method, leave quitting to the user; `ctx.shutdown()` can defer the request.
+
 ### ctx.getContextUsage()
 
 Returns current context usage for the active model. Uses last assistant usage when available, then estimates tokens for trailing messages.

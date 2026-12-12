@@ -2840,6 +2840,7 @@ export class InteractiveMode {
 			shutdown: () => {
 				this.shutdownRequested = true;
 			},
+			tryShutdownIfIdle: extensionRunner.createContext().tryShutdownIfIdle,
 			getContextUsage: () => this.session.getContextUsage(),
 			compact: (options) => {
 				void (async () => {

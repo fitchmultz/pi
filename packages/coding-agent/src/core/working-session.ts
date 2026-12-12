@@ -917,6 +917,8 @@ export class WorkingSessionGate {
 	private held?: WorkingSessionReservation;
 	private exiting = false;
 	onIdle?: () => void;
+	/** The runtime owns session replacement, including activity on a different session's gate. */
+	canShutdown?: () => boolean;
 
 	get inActivity(): boolean {
 		return this.context.getStore()?.some((activity) => this.activity.has(activity)) ?? false;
@@ -940,6 +942,21 @@ export class WorkingSessionGate {
 	/** Final exit still admits shutdown persistence, but no new turn and no steer into a current one. */
 	admitTurn(): void {
 		if (this.exiting) throw new Error("Native runtime is exiting; new turns are not admitted");
+	}
+
+	get turnAdmissionClosed(): boolean {
+		return this.exiting;
+	}
+
+	/** Exclude the calling command or handler, but not concurrent work such as compaction startup. */
+	tryBeginShutdown(): boolean {
+		if (this.exiting || this.held || !this.canShutdown?.()) return false;
+		const caller = this.context.getStore();
+		for (const activity of this.activity) {
+			if (!caller?.includes(activity)) return false;
+		}
+		this.closeTurnAdmission();
+		return true;
 	}
 
 	/** Prevent new turns before teardown starts without blocking shutdown persistence. */

@@ -5113,8 +5113,26 @@ export class AgentSession {
 		return `extension:${name}`;
 	}
 
+	private _tryShutdownIfIdle = (): boolean => {
+		if (
+			!this._extensionShutdownHandler ||
+			this._disposed ||
+			!this.isIdle ||
+			this.isSettling ||
+			!this.workingSessionGate.tryBeginShutdown()
+		) {
+			return false;
+		}
+		this._extensionShutdownHandler();
+		return true;
+	};
+
 	private _applyExtensionBindings(runner: ExtensionRunner): void {
-		runner.setUIContext(this._extensionUIContext, this._extensionMode);
+		runner.setUIContext(
+			this._extensionUIContext,
+			this._extensionMode,
+			this._extensionMode === "tui" && this.workingSessionGate.canShutdown ? this._tryShutdownIfIdle : undefined,
+		);
 		runner.setManagedHost(this._managedHost);
 		runner.bindCommandContext(this._extensionCommandContextActions);
 

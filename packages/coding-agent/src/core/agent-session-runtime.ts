@@ -118,6 +118,7 @@ export class AgentSessionRuntime {
 	private rebindSession?: (session: AgentSession) => Promise<void>;
 	private beforeSessionInvalidate?: () => void;
 	private state: RuntimeState;
+	private replacements = 0;
 	private readonly createRuntime: CreateAgentSessionRuntimeFactory;
 	/** `type\0message` of every diagnostic takeUnreportedDiagnostics() returned so far. */
 	private readonly reportedDiagnosticKeys = new Set<string>();
@@ -139,8 +140,26 @@ export class AgentSessionRuntime {
 		diagnostics: AgentSessionRuntimeDiagnostic[] = [],
 		modelFallbackMessage?: string,
 	) {
-		this.state = { kind: "live", parts: { session, services, diagnostics, modelFallbackMessage } };
+		this.state = this.live({ session, services, diagnostics, modelFallbackMessage });
 		this.createRuntime = createRuntime;
+	}
+
+	private live(parts: RuntimeParts): RuntimeState {
+		const state: RuntimeState = { kind: "live", parts };
+		parts.session.workingSessionGate.canShutdown = () => this.state === state && this.replacements === 0;
+		return state;
+	}
+
+	// The outgoing gate alone stops covering a switch once the new session becomes current.
+	private async replaceSession<T>(action: () => Promise<T>): Promise<T | { cancelled: true }> {
+		const gate = this.session.workingSessionGate;
+		if (gate.turnAdmissionClosed) return { cancelled: true };
+		this.replacements++;
+		try {
+			return await gate.run(action);
+		} finally {
+			this.replacements--;
+		}
 	}
 
 	get services(): AgentSessionServices {
@@ -249,7 +268,7 @@ export class AgentSessionRuntime {
 	}
 
 	private apply(result: CreateAgentSessionRuntimeResult): void {
-		this.state = { kind: "live", parts: result };
+		this.state = this.live(result);
 	}
 
 	private async finishSessionReplacement(withSession?: (ctx: ReplacedSessionContext) => Promise<void>): Promise<void> {
@@ -269,7 +288,7 @@ export class AgentSessionRuntime {
 			projectTrustContextFactory?: (cwd: string) => ProjectTrustContext;
 		},
 	): Promise<{ cancelled: boolean }> {
-		return this.session.workingSessionGate.run(() => this._switchSession(sessionPath, options));
+		return this.replaceSession(() => this._switchSession(sessionPath, options));
 	}
 
 	private async _switchSession(
@@ -312,7 +331,7 @@ export class AgentSessionRuntime {
 		setup?: (sessionManager: SessionManager) => Promise<void>;
 		withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
 	}): Promise<{ cancelled: boolean }> {
-		return this.session.workingSessionGate.run(() => this._newSession(options));
+		return this.replaceSession(() => this._newSession(options));
 	}
 
 	private async _newSession(options?: {
@@ -355,7 +374,7 @@ export class AgentSessionRuntime {
 		entryId: string,
 		options?: { position?: "before" | "at"; withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
 	): Promise<{ cancelled: boolean; selectedText?: string }> {
-		return this.session.workingSessionGate.run(() => this._fork(entryId, options));
+		return this.replaceSession(() => this._fork(entryId, options));
 	}
 
 	private async _fork(
@@ -459,7 +478,7 @@ export class AgentSessionRuntime {
 	 * @throws {MissingSessionCwdError} When the imported session cwd cannot be resolved and no override is provided.
 	 */
 	async importFromJsonl(inputPath: string, cwdOverride?: string): Promise<{ cancelled: boolean }> {
-		return this.session.workingSessionGate.run(() => this._importFromJsonl(inputPath, cwdOverride));
+		return this.replaceSession(() => this._importFromJsonl(inputPath, cwdOverride));
 	}
 
 	private async _importFromJsonl(inputPath: string, cwdOverride?: string): Promise<{ cancelled: boolean }> {
