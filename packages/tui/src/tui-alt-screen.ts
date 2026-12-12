@@ -20,6 +20,7 @@ import {
 	type ChildLayoutComponent,
 	hasChildLayout,
 	isViewportActivatable,
+	withDeferredScrollLayout,
 } from "./image-visibility.ts";
 import { getKeybindings } from "./keybindings.ts";
 import { isKeyRelease } from "./keys.ts";
@@ -780,6 +781,25 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.pendingScrollbackTrim = trim;
 	}
 
+	private shiftScrollAnchors(scrollView: ScrollView, delta: number): void {
+		if (delta > 0) {
+			if (this.selectionAnchor?.scrollView === scrollView) this.selectionAnchor.row += delta;
+			if (this.selectionFocus?.scrollView === scrollView) this.selectionFocus.row += delta;
+			if (this.lastClick?.scrollView === scrollView) this.lastClick.row += delta;
+			if (this.gesture.kind === "selection" && this.gesture.unit) {
+				if (this.gesture.unit.range.start.scrollView === scrollView) {
+					this.gesture.unit.range.start.row += delta;
+				}
+				if (this.gesture.unit.range.end.scrollView === scrollView) {
+					this.gesture.unit.range.end.row += delta;
+				}
+			}
+		}
+		if (this.activeSearch && scrollView === this.getPrimaryScrollView()) {
+			this.activeSearch.anchorRow = Math.max(0, this.activeSearch.anchorRow + delta);
+		}
+	}
+
 	/** Measure both frames in the selection reader context so warm text and Markdown caches stay valid. */
 	private mutateScrollViewPrefix(scrollView: ScrollView, mutateContent: () => void): number {
 		if (!this.currentLayout || scrollView.viewportHeight <= 0 || scrollView.contentWidth <= 0) {
@@ -797,22 +817,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			if (delta < 0 && !scrollView.isFollowingEnd) {
 				scrollView.scrollTo(scrollView.scrollTop + delta, { disableFollow: true });
 			}
-			if (delta > 0) {
-				if (this.selectionAnchor?.scrollView === scrollView) this.selectionAnchor.row += delta;
-				if (this.selectionFocus?.scrollView === scrollView) this.selectionFocus.row += delta;
-				if (this.lastClick?.scrollView === scrollView) this.lastClick.row += delta;
-				if (this.gesture.kind === "selection" && this.gesture.unit) {
-					if (this.gesture.unit.range.start.scrollView === scrollView) {
-						this.gesture.unit.range.start.row += delta;
-					}
-					if (this.gesture.unit.range.end.scrollView === scrollView) {
-						this.gesture.unit.range.end.row += delta;
-					}
-				}
-			}
-			if (this.activeSearch && scrollView === this.getPrimaryScrollView()) {
-				this.activeSearch.anchorRow = Math.max(0, this.activeSearch.anchorRow + delta);
-			}
+			this.shiftScrollAnchors(scrollView, delta);
 			const box = this.currentLayout ? getScrollViewBox(this.currentLayout, scrollView) : undefined;
 			if (box) {
 				box.scrollContentLines = nextLines;
@@ -2132,6 +2137,33 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 	}
 
+	/** Refill at the current width without remeasuring the anchor or painting between pages. */
+	private refillLiveViewport(layout: LayoutFrame): boolean {
+		const view = layout.primaryScrollView;
+		const fill = this.onViewportUnderflow;
+		if (!fill || !view?.isFollowingEnd || view.scrollTop !== 0 || this.currentLayout?.primaryScrollView !== view)
+			return false;
+		const before = getScrollViewBox(this.currentLayout, view);
+		if (!before || before.rect.height <= 0 || (before.children[0]?.rect.height ?? 0) < before.rect.height)
+			return false;
+		const initial = getScrollViewBox(layout, view)?.children[0]?.rect.height;
+		if (initial === undefined || initial >= view.viewportHeight) return false;
+
+		return withDeferredScrollLayout(() => {
+			let changed = false;
+			let rows = initial;
+			while (rows < view.viewportHeight && fill(view.viewportHeight)) {
+				changed = true;
+				const next = view.renderDocumentLines().length;
+				// Collapsed activity can stay one row even when more entries are mounted.
+				if (next <= rows) break;
+				rows = next;
+			}
+			if (rows > initial) this.shiftScrollAnchors(view, rows - initial);
+			return changed;
+		});
+	}
+
 	private renderFrame(): void {
 		if (this.stopped || !this.altScreenActive) return;
 		const width = Math.max(1, this.terminal.columns);
@@ -2144,30 +2176,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (this.refreshSearch(nextLayout)) {
 			nextLayout = renderLayoutFrame(root, width, height, requestViewRender, nextLayout.renderCache);
 		}
+		if (this.refillLiveViewport(nextLayout)) {
+			nextLayout = renderLayoutFrame(root, width, height, requestViewRender);
+		}
 		// Decide against this frame's wrapping and viewport, including a resize on the way to the end.
 		const view = nextLayout.primaryScrollView;
-		if (
-			this.onViewportUnderflow &&
-			view?.isFollowingEnd &&
-			view.scrollTop === 0 &&
-			this.currentLayout?.primaryScrollView === view
-		) {
-			const before = getScrollViewBox(this.currentLayout, view);
-			let after = getScrollViewBox(nextLayout, view);
-			// Compare layout boxes, not the shared mutable ScrollView. Only refill a formerly
-			// full viewport, then stop if a mounted page collapses into the same activity row.
-			if (before && before.rect.height > 0 && (before.children[0]?.rect.height ?? 0) >= before.rect.height) {
-				let previousRows = -1;
-				while (after) {
-					const rows = after.children[0]?.rect.height ?? 0;
-					if (rows <= previousRows || rows >= after.rect.height || !this.onViewportUnderflow(after.rect.height))
-						break;
-					previousRows = rows;
-					nextLayout = renderLayoutFrame(root, width, height, requestViewRender);
-					after = getScrollViewBox(nextLayout, view);
-				}
-			}
-		}
 		if (
 			this.pendingScrollbackTrim &&
 			view?.isFollowingEnd &&

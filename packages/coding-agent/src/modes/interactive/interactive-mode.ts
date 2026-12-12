@@ -4945,14 +4945,14 @@ export class InteractiveMode {
 				for (const component of existingTranscript) this.chatContainer.addChild(component);
 			};
 
-			// First-page backfill is already inside layout. There are no old rows to re-anchor.
-			if (TuiLayouts.isDeferredScrollLayout()) {
-				mutateContent();
-				return addedComponents;
-			}
 			if (this.renderer instanceof TuiAltScreen && this.transcriptScrollView) {
-				const rows = this.renderer.prependScrollViewContent(this.transcriptScrollView, mutateContent);
 				this.renderer.scheduleScrollbackTrim(this.trimTranscriptForCompaction);
+				// Initial layout and live viewport backfill measure the row gain themselves.
+				if (TuiLayouts.isDeferredScrollLayout()) {
+					mutateContent();
+					return addedComponents;
+				}
+				const rows = this.renderer.prependScrollViewContent(this.transcriptScrollView, mutateContent);
 				this.ui.requestRender();
 				return rows > 0;
 			}

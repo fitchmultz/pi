@@ -688,7 +688,7 @@ describe("fullscreen progressive transcript hydration", () => {
 			sm.appendCompaction("first summary", null, 100);
 			sm.appendMessage(fauxAssistantMessage("wrapped reply ".repeat(380)));
 			sm.appendCompaction("second summary", null, 200);
-			const { terminal, viewportText, chatText } = await openInteractiveSession(
+			const { terminal, viewportText, chatText, internals } = await openInteractiveSession(
 				sm.getSessionFile()!,
 				"fullscreen",
 				[
@@ -708,8 +708,15 @@ describe("fullscreen progressive transcript hydration", () => {
 			await terminal.waitForRender();
 			if (phase === "after") {
 				expect(chatText()).not.toContain("visible when wide");
+				const { renderer } = internals;
+				if (!(renderer instanceof TuiAltScreen)) throw new Error("Expected fullscreen");
+				const measure = vi.spyOn(renderer, "prependScrollViewContent");
+				const document = vi.spyOn(internals.transcriptScrollView, "renderDocumentLines");
 				terminal.resize(240, 54);
 				await terminal.waitForRender();
+				expect(measure).not.toHaveBeenCalled();
+				// Two pages with one visible card each, then the older prompt. No scans for empty pages.
+				expect(document.mock.calls.length).toBeLessThanOrEqual(3);
 			}
 			expect(viewportText()).toContain("visible when wide");
 			expect(viewportText()).toMatch(/visible when wide.*sparse card 88.*sparse card 201/s);
