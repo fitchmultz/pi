@@ -207,6 +207,24 @@ describe("Gemini 4 cache overlap", () => {
 });
 
 describe("detectCacheMiss", () => {
+	it.each(["compaction", "branch_summary"] as const)("does not reprice older misses after a %s", (kind) => {
+		const archivedMiss = assistant({ cacheWrite: 110_000, cost: { cacheWrite: 0.4125 } });
+		const manager = session(turn1, archivedMiss);
+		if (kind === "compaction") manager.appendCompaction("summary", null, 110_000);
+		else manager.branchWithSummary(manager.getLeafId(), "summary");
+		manager.appendMessage(turn2);
+
+		const catalog = { getModel: vi.fn(models.getModel) };
+		const next = assistant({ cacheWrite: 110_000 });
+		expect(detectCacheMiss(manager.getBranch(), next, catalog)).toMatchObject({
+			missedTokens: 105_000,
+			readPriceSource: "ancestor",
+		});
+		expect(catalog.getModel).not.toHaveBeenCalled();
+		expect(collectCacheMisses(manager.getEntries(), models).get(archivedMiss)?.missedTokens).toBe(100_000);
+		expect(computeCacheWaste(manager.getEntries(), models).missedCost).toBeCloseTo(0.345);
+	});
+
 	it("labels only the changed account, not a second miss on its continuation", () => {
 		const first = { ...turn2, cacheIdentity: "account-a", thinkingLevel: "high" as const };
 		const switched = {

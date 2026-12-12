@@ -4,6 +4,21 @@ Offline source-owner benchmark harness (`scripts/performance/run.mjs`) and froze
 
 ## Key measured deltas
 
+### Long interactive sessions
+
+Chat formats prompt markers, empty image rows and gutters inside the `Box` row cache. A change in the editor no longer scans each transcript line for image sequences. At rollover fullscreen mode drops components and deferred entries older than the previous compaction, without rebuilding retained components. Regular mode leaves printed scrollback in place.
+
+Measured on Apple Silicon, Node 26.15.0, against `d45af4cb4`. Five alternating process pairs used a private journal copy with 5,905 branch entries and nine compactions. Workload: offline fullscreen CLI on a 106×26 PTY, no extensions, thinking hidden, compact view off. Scroll to the start and back to mount the available transcript (a fresh resume alone mounts only a small tail). After ten warm frames, measure 16 synchronous renders and type 25 single characters, waiting for each editor change and terminal write. Discard the first five keys. Report the median and range of process medians; host load varied during concurrent builds.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Mounted transcript rows | 47,814 | 7,112 |
+| Key sent to completed editor frame, ms | 70.5 (36.9–110.3) | 2.1 (1.7–4.7) |
+| CPU per warm frame, ms (process averages) | 40.2 (39.2–47.7) | 4.4 (3.6–5.1) |
+| JS heap after explicit GC, MiB | 188.5 | 105.4 |
+
+The PTY measurement ends at the renderer, before a terminal emulator paints pixels. Both versions emitted a median of 166 bytes per key. These measurements do not estimate model latency or cold startup.
+
 ### Turn-end context reads (2026-10-14)
 
 Lazy empty-draft boundary previews and incremental active-branch/context retention in `SessionManager` (100,000 archived entries, faux provider, 3 alternating-order process pairs × 15 samples; full process medians in [`turn-end-performance-results.json`](turn-end-performance-results.json)):
