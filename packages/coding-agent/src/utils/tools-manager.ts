@@ -120,9 +120,10 @@ export async function spawnSearchTool(tool: "fd" | "rg", args: string[], signal?
 				return await start(command);
 			} catch (error) {
 				const cause = (error as Error).cause ?? error;
-				if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-				// spawn also reports ENOENT when the search directory disappeared.
-				if (cwd && !(await stat(cwd)).isDirectory()) throw error;
+				const { code } = cause as NodeJS.ErrnoException;
+				if (code !== "ENOENT" && code !== "EACCES") throw error;
+				// Both errors can come from chdir. Looking up "." inside cwd also checks traversal permission.
+				if (cwd) await stat(`${cwd}/.`);
 				if (signal?.aborted) throw new Error("Operation aborted");
 			}
 		}

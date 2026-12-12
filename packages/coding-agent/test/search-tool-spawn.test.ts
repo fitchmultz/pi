@@ -25,7 +25,8 @@ describe.skipIf(process.platform === "win32")("search command dispatch", () => {
 		});
 	}
 
-	it("launches just the requested searches, including fdfind on Debian", async () => {
+	it.each(["missing", "not executable"])("uses fdfind without probes when fd is %s", async (state) => {
+		if (state === "not executable") writeFileSync(join(root, "fd"), "", { mode: 0o644 });
 		install("rg");
 		install("fdfind", "match.ts");
 		const find = createFindTool(root);
@@ -39,6 +40,15 @@ describe.skipIf(process.platform === "win32")("search command dispatch", () => {
 			"fdfind --color=never",
 			"rg --no-config",
 		]);
+	});
+
+	it.skipIf(process.getuid?.() === 0)("distinguishes an inaccessible search directory from a missing rg", async () => {
+		install("rg");
+		const path = join(root, "locked");
+		mkdirSync(path, { mode: 0o600 });
+		await expect(createGrepTool(root).execute("matches", { path, pattern: "needle" })).rejects.toMatchObject({
+			code: "EACCES",
+		});
 	});
 
 	it("rechecks PATH and prefers a managed binary installed between calls", async () => {
