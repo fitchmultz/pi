@@ -1,5 +1,6 @@
 import { constants, copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { basename, join, parse } from "node:path";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { pathsEqual } from "../utils/paths.ts";
 import type { AgentSession } from "./agent-session.ts";
 import type { AgentSessionRuntimeDiagnostic, AgentSessionServices } from "./agent-session-services.ts";
@@ -391,7 +392,16 @@ export class AgentSessionRuntime {
 			}),
 		);
 		if (options?.setup) {
-			await options.setup(this.session.sessionManager);
+			const { exitSignal } = this.lifecycle;
+			try {
+				exitSignal.throwIfAborted();
+				const setup = Promise.resolve(options.setup(this.session.sessionManager));
+				await raceWithAbortSignal(setup, exitSignal);
+			} catch (error) {
+				if (!exitSignal.aborted || error !== exitSignal.reason) throw error;
+			}
+			// The replacement is already installed. Quit can dispose it without refreshing or rebinding.
+			if (exitSignal.aborted) return { cancelled: false };
 			this.session.refreshContext();
 		}
 		await this.finishSessionReplacement(options?.withSession);

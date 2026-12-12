@@ -5,7 +5,7 @@ import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { createInterface } from "node:readline";
-import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai/compat";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
@@ -65,7 +65,7 @@ describe("AgentSessionRuntime characterization", () => {
 			options?.cwd ?? join(tmpdir(), `pi-runtime-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		mkdirSync(tempDir, { recursive: true });
 
-		const faux = registerFauxProvider({
+		const faux = fauxProvider({
 			models: [
 				{ id: "faux-1", reasoning: true },
 				{ id: "faux-2", reasoning: false },
@@ -84,21 +84,7 @@ describe("AgentSessionRuntime characterization", () => {
 			resourceLoaderOptions: {
 				extensionFactories: [
 					(pi: ExtensionAPI) => {
-						pi.registerProvider(faux.getModel().provider, {
-							baseUrl: faux.getModel().baseUrl,
-							apiKey: "faux-key",
-							api: faux.api,
-							models: faux.models.map((registeredModel) => ({
-								id: registeredModel.id,
-								name: registeredModel.name,
-								api: registeredModel.api,
-								reasoning: registeredModel.reasoning,
-								input: registeredModel.input,
-								cost: registeredModel.cost,
-								contextWindow: registeredModel.contextWindow,
-								maxTokens: registeredModel.maxTokens,
-							})),
-						});
+						pi.registerProvider(faux.provider);
 						return extensionFactory(pi);
 					},
 				],
@@ -152,7 +138,6 @@ describe("AgentSessionRuntime characterization", () => {
 
 		cleanups.push(async () => {
 			await runtime.dispose();
-			faux.unregister();
 			if (existsSync(tempDir)) {
 				rmSync(tempDir, { recursive: true, force: true });
 			}
@@ -1003,6 +988,43 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(withSession).not.toHaveBeenCalled();
 		expect(runtime.session.settingsManager.isProjectTrusted()).toBe(false);
 		expect(new ProjectTrustStore(agentDir).get(cwd)).toBeNull();
+	});
+
+	it("PEA-248 disposes the installed session on signal without waiting for newSession setup", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const events: string[] = [];
+		const { runtime, ctx, view, drain } = await createInteractiveRuntime((pi) => {
+			pi.on("session_shutdown", (event) => {
+				events.push(event.reason);
+			});
+		});
+		const withSession = vi.fn();
+		const changing = ctx.newSession({
+			setup: async () => {
+				entered.resolve();
+				await release.promise;
+			},
+			withSession,
+		});
+		await entered.promise;
+		const refresh = vi.spyOn(runtime.session, "refreshContext");
+		const rebind = vi.spyOn(runtime.session, "bindExtensions");
+		const dispose = vi.spyOn(runtime.session, "dispose");
+		try {
+			expect(await runtime.newSession()).toEqual({ cancelled: true });
+			await expect(runtime.session.reload()).rejects.toThrow(/transition/);
+			void view.shutdown({ fromSignal: true });
+			await vi.waitFor(() => expect(drain).toHaveBeenCalledOnce());
+			expect(dispose).toHaveBeenCalledOnce();
+			expect(events).toEqual(["new", "quit"]);
+		} finally {
+			release.resolve();
+		}
+		expect(await changing).toEqual({ cancelled: false });
+		expect(refresh).not.toHaveBeenCalled();
+		expect(rebind).not.toHaveBeenCalled();
+		expect(withSession).not.toHaveBeenCalled();
 	});
 
 	it("PEA-248 cancels a handoff dialog on signal and lets the quit hook finish before terminal cleanup", async () => {
@@ -2221,7 +2243,7 @@ describe("AgentSessionRuntime characterization", () => {
 		const tempDir = join(tmpdir(), `pi-runtime-suite-in-memory-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		mkdirSync(tempDir, { recursive: true });
 
-		const faux = registerFauxProvider({
+		const faux = fauxProvider({
 			models: [
 				{ id: "faux-1", reasoning: true },
 				{ id: "faux-2", reasoning: false },
@@ -2239,21 +2261,7 @@ describe("AgentSessionRuntime characterization", () => {
 			resourceLoaderOptions: {
 				extensionFactories: [
 					(pi: ExtensionAPI) => {
-						pi.registerProvider(faux.getModel().provider, {
-							baseUrl: faux.getModel().baseUrl,
-							apiKey: "faux-key",
-							api: faux.api,
-							models: faux.models.map((registeredModel) => ({
-								id: registeredModel.id,
-								name: registeredModel.name,
-								api: registeredModel.api,
-								reasoning: registeredModel.reasoning,
-								input: registeredModel.input,
-								cost: registeredModel.cost,
-								contextWindow: registeredModel.contextWindow,
-								maxTokens: registeredModel.maxTokens,
-							})),
-						});
+						pi.registerProvider(faux.provider);
 					},
 				],
 				noSkills: true,
@@ -2285,7 +2293,6 @@ describe("AgentSessionRuntime characterization", () => {
 		await runtime.session.bindExtensions({});
 		cleanups.push(async () => {
 			await runtime.dispose();
-			faux.unregister();
 			if (existsSync(tempDir)) {
 				rmSync(tempDir, { recursive: true, force: true });
 			}
@@ -2348,21 +2355,7 @@ describe("AgentSessionRuntime characterization", () => {
 			resourceLoaderOptions: {
 				extensionFactories: [
 					(pi: ExtensionAPI) => {
-						pi.registerProvider(faux.getModel().provider, {
-							baseUrl: faux.getModel().baseUrl,
-							apiKey: "faux-key",
-							api: faux.api,
-							models: faux.models.map((registeredModel) => ({
-								id: registeredModel.id,
-								name: registeredModel.name,
-								api: registeredModel.api,
-								reasoning: registeredModel.reasoning,
-								input: registeredModel.input,
-								cost: registeredModel.cost,
-								contextWindow: registeredModel.contextWindow,
-								maxTokens: registeredModel.maxTokens,
-							})),
-						});
+						pi.registerProvider(faux.provider);
 					},
 				],
 				noSkills: true,
@@ -2421,21 +2414,7 @@ describe("AgentSessionRuntime characterization", () => {
 			resourceLoaderOptions: {
 				extensionFactories: [
 					(pi: ExtensionAPI) => {
-						pi.registerProvider(faux.getModel().provider, {
-							baseUrl: faux.getModel().baseUrl,
-							apiKey: "faux-key",
-							api: faux.api,
-							models: faux.models.map((registeredModel) => ({
-								id: registeredModel.id,
-								name: registeredModel.name,
-								api: registeredModel.api,
-								reasoning: registeredModel.reasoning,
-								input: registeredModel.input,
-								cost: registeredModel.cost,
-								contextWindow: registeredModel.contextWindow,
-								maxTokens: registeredModel.maxTokens,
-							})),
-						});
+						pi.registerProvider(faux.provider);
 					},
 				],
 				noSkills: true,

@@ -1,8 +1,13 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import type { ToolResultMessage } from "@earendil-works/pi-ai/compat";
+import {
+	getApiProvider,
+	registerApiProvider,
+	resetApiProviders,
+	type ToolResultMessage,
+} from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assistantMsg, userMsg } from "../../utilities.ts";
+import { assistantMsg, createTestResourceLoader, userMsg } from "../../utilities.ts";
 import { createHarness, getMessageText, type Harness } from "../harness.ts";
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -156,6 +161,49 @@ describe("reload during an active session operation", () => {
 			await pending;
 		}
 		expect(h.session.isIdle).toBe(true);
+	});
+
+	it("PEA-248 publishes only the successful reload's compat providers", async () => {
+		const loader = createTestResourceLoader();
+		const h = await createHarness({ resourceLoader: loader });
+		harness = h;
+		const api = "test-reload";
+		const provider = { ...getApiProvider("openai-responses")!, api };
+		const entered = deferred();
+		const release = deferred();
+		try {
+			registerApiProvider(provider);
+			const original = getApiProvider(api);
+			loader.reload = async () => {
+				registerApiProvider(provider);
+				entered.resolve();
+				await release.promise;
+				throw new Error("failed preparation");
+			};
+			const reload = h.session.reload();
+			await entered.promise;
+			const during = getApiProvider(api);
+			release.resolve();
+			await expect(reload).rejects.toThrow("failed preparation");
+			expect(during).toBe(original);
+			expect(getApiProvider(api)).toBe(original);
+
+			let incoming: typeof original;
+			loader.reload = async () => {
+				expect(getApiProvider(api)).toBeUndefined();
+				registerApiProvider(provider);
+				incoming = getApiProvider(api);
+			};
+			await h.session.reload();
+			expect(getApiProvider(api)).toBe(incoming);
+			expect(incoming).toBeDefined();
+			loader.reload = async () => {};
+			await h.session.reload();
+			expect(getApiProvider(api)).toBeUndefined();
+			expect(getApiProvider("openai-responses")).toBeDefined();
+		} finally {
+			resetApiProviders();
+		}
 	});
 
 	// An unbound SDK reload emitted a second start after fitchmultz/pi#675.

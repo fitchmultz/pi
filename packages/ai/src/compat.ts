@@ -29,6 +29,7 @@ export * from "./index.ts";
 export * from "./legacy-api-aliases.ts";
 export * from "./providers/images/register-builtins.ts";
 
+import type { AsyncLocalStorage } from "node:async_hooks";
 import { anthropicMessagesApi } from "./api/anthropic-messages.lazy.ts";
 import { azureOpenAIResponsesApi } from "./api/azure-openai-responses.lazy.ts";
 import { bedrockConverseStreamApi } from "./api/bedrock-converse-stream.lazy.ts";
@@ -102,7 +103,19 @@ type RegisteredApiProvider = {
 	sourceId?: string;
 };
 
-const apiProviderRegistry = new Map<string, RegisteredApiProvider>();
+function createRegistry() {
+	return {
+		providers: new Map<string, RegisteredApiProvider>(),
+		builtins: new Map<Api, ApiProviderInternal | undefined>(),
+	};
+}
+
+let published = createRegistry();
+let preparing: AsyncLocalStorage<typeof published> | undefined;
+
+function registry() {
+	return preparing?.getStore() ?? published;
+}
 
 function wrapStream<TApi extends Api, TOptions extends StreamOptions>(
 	api: TApi,
@@ -132,7 +145,7 @@ export function registerApiProvider<TApi extends Api, TOptions extends StreamOpt
 	provider: ApiProvider<TApi, TOptions>,
 	sourceId?: string,
 ): void {
-	apiProviderRegistry.set(provider.api, {
+	registry().providers.set(provider.api, {
 		provider: {
 			api: provider.api,
 			stream: wrapStream(provider.api, provider.stream),
@@ -143,23 +156,20 @@ export function registerApiProvider<TApi extends Api, TOptions extends StreamOpt
 }
 
 export function getApiProvider(api: Api): ApiProviderInternal | undefined {
-	return apiProviderRegistry.get(api)?.provider;
+	return registry().providers.get(api)?.provider;
 }
 
 export function getApiProviders(): ApiProviderInternal[] {
-	return Array.from(apiProviderRegistry.values(), (entry) => entry.provider);
+	return Array.from(registry().providers.values(), (entry) => entry.provider);
 }
 
 export function unregisterApiProviders(sourceId: string): void {
-	for (const [api, entry] of apiProviderRegistry.entries()) {
+	const { providers } = registry();
+	for (const [api, entry] of providers) {
 		if (entry.sourceId === sourceId) {
-			apiProviderRegistry.delete(api);
+			providers.delete(api);
 		}
 	}
-}
-
-function clearApiProviders(): void {
-	apiProviderRegistry.clear();
 }
 
 export function registerFauxProvider(options: RegisterFauxProviderOptions = {}): FauxProviderRegistration {
@@ -194,8 +204,6 @@ const BUILTIN_APIS: [Api, ProviderStreams][] = [
 	["pi-messages", piMessagesApi()],
 ];
 
-const builtinApiProviderInstances = new Map<Api, ReturnType<typeof getApiProvider>>();
-
 /**
  * Registers the builtin API implementations into the api-registry without
  * clobbering existing entries: compat may load after a test or extension has
@@ -206,14 +214,32 @@ export function registerBuiltInApiProviders(): void {
 		if (!getApiProvider(api)) {
 			registerApiProvider({ api, stream: streams.stream, streamSimple: streams.streamSimple });
 		}
-		builtinApiProviderInstances.set(api, getApiProvider(api));
+		registry().builtins.set(api, getApiProvider(api));
 	}
 }
 
 export function resetApiProviders(): void {
-	clearApiProviders();
-	builtinApiProviderInstances.clear();
+	const { providers, builtins } = registry();
+	providers.clear();
+	builtins.clear();
 	registerBuiltInApiProviders();
+}
+
+/** Isolate extension registration during a Node host reload until the old runner retires. */
+export async function prepareApiProviderReload<T>(load: () => Promise<T>) {
+	// Keep Node builtins out of browser imports of the compatibility entrypoint.
+	preparing ??= new (process.getBuiltinModule("node:async_hooks").AsyncLocalStorage)();
+	const draft = createRegistry();
+	const result = await preparing.run(draft, () => {
+		registerBuiltInApiProviders();
+		return load();
+	});
+	return {
+		result,
+		publish: () => {
+			published = draft;
+		},
+	};
 }
 
 registerBuiltInApiProviders();
@@ -247,7 +273,7 @@ function hasResolvedCloudflareAuth(options: StreamOptions | undefined): boolean 
 }
 
 function getBuiltinProviderForModel(model: Model<Api>) {
-	if (getApiProvider(model.api) !== builtinApiProviderInstances.get(model.api)) return undefined;
+	if (getApiProvider(model.api) !== registry().builtins.get(model.api)) return undefined;
 	const provider = compatModels.getProvider(model.provider);
 	return provider?.getModels().some((candidate) => candidate.api === model.api) ? provider : undefined;
 }

@@ -64,6 +64,7 @@ import {
 	isRecoverableLength,
 	isRetryableAssistantError,
 	modelsAreEqual,
+	prepareApiProviderReload,
 	type RetryCallbacks,
 	streamSimple,
 } from "@earendil-works/pi-ai/compat";
@@ -5653,7 +5654,9 @@ export class AgentSession {
 					this._getToolExposure(name) !== "hidden"
 				: this._isActivatedOnRegistration(name);
 		const previouslyUndeclared = [...this._toolRegistry.keys()].filter((name) => !isDeclaredByDefault(name));
-		const prepared = await DefaultResourceLoader.prepareReload(this._resourceLoader, this.settingsManager);
+		const { result: prepared, publish: publishProviders } = await prepareApiProviderReload(() =>
+			DefaultResourceLoader.prepareReload(this._resourceLoader, this.settingsManager),
+		);
 		try {
 			this._checkReloadAdmission();
 			options?.beforeRetire?.();
@@ -5670,6 +5673,7 @@ export class AgentSession {
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		oldRunner.invalidate();
 		prepared.publish?.();
+		publishProviders();
 		this.syncQueueModesFromSettings();
 		clearConfigValueCache();
 		// Activate tools newly added to defaultTools. Removed ones stay active, and tools disabled
