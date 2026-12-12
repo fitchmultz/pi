@@ -450,6 +450,48 @@ describe("fullscreen progressive transcript hydration", () => {
 		}
 	});
 
+	test("PEA-253 a failed compaction hook stays before its summary through subsequent trims", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		sm.appendMessage({ role: "user", content: "before hook", timestamp: 1 });
+		sm.appendMessage(fauxAssistantMessage("original reply"));
+		const { harness, terminal, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
+			(pi) => {
+				let compactions = 0;
+				pi.on("session_before_compact", ({ preparation }) => ({
+					compaction: {
+						summary: "checkpoint",
+						firstKeptEntryId: preparation.firstKeptEntryId,
+						tokensBefore: preparation.tokensBefore,
+					},
+				}));
+				pi.on("session_compact", () => {
+					if (++compactions === 1) throw new Error("first hook failed");
+				});
+			},
+		]);
+		harness.setResponses([
+			fauxAssistantMessage("live row\n\n".repeat(30)),
+			fauxAssistantMessage("more output\n\n".repeat(30)),
+		]);
+		await harness.session.compact();
+		await terminal.waitForRender();
+		expect(chatText()).toMatch(/original reply.*first hook failed.*\[compaction\]/s);
+		for (const prompt of ["second turn", "third turn"]) {
+			await harness.session.prompt(prompt);
+			await harness.session.compact();
+			await terminal.waitForRender();
+			expect(chatText()).not.toContain("before hook");
+			terminal.sendInput(SCROLL_TO_TOP);
+			await terminal.waitForRender();
+			const text = chatText();
+			expect(text).toMatch(/original reply.*first hook failed.*\[compaction\].*second turn/s);
+			expect(text.indexOf("first hook failed")).toBeLessThan(text.indexOf("[compaction]"));
+			terminal.sendInput(SCROLL_TO_BOTTOM);
+			await terminal.waitForRender();
+		}
+	});
+
 	test("live compaction leaves already printed regular-mode scrollback in the terminal", async () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);

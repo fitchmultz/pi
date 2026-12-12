@@ -895,6 +895,7 @@ export class InteractiveMode {
 
 	// Auto-compaction state
 	private autoCompactionEscapeHandler?: () => void;
+	private preCompactionLeaf?: string | null;
 
 	// Auto-retry state
 	private retryEscapeHandler?: () => void;
@@ -983,6 +984,12 @@ export class InteractiveMode {
 	}
 	private get sessionManager() {
 		return this.session.sessionManager;
+	}
+
+	private get diagnosticAnchor(): string | null {
+		// session_compact runs after the summary is saved but before compaction_end renders it.
+		// A null anchor is the start of an empty branch, not a request for the new leaf.
+		return this.preCompactionLeaf === undefined ? this.sessionManager.getLeafId() : this.preCompactionLeaf;
 	}
 	private get settingsManager() {
 		return this.session.settingsManager;
@@ -3687,7 +3694,7 @@ export class InteractiveMode {
 	private showExtensionError(extensionPath: string, error: string, stack?: string): void {
 		const errorMsg = `Extension "${extensionPath}" error: ${error}`;
 		const errorText = new ThemedText(() => theme.fg("error", errorMsg), 1, 0);
-		const diagnostic = new TranscriptDiagnostic(this.sessionManager.getLeafId(), errorText);
+		const diagnostic = new TranscriptDiagnostic(this.diagnosticAnchor, errorText);
 		if (stack) {
 			// Show stack trace in dim color, indented
 			const stackLines = stack.split("\n").slice(1); // Skip first line (duplicates error message)
@@ -4404,6 +4411,7 @@ export class InteractiveMode {
 				break;
 
 			case "compaction_start": {
+				this.preCompactionLeaf = this.sessionManager.getLeafId();
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(true);
 				}
@@ -4424,6 +4432,7 @@ export class InteractiveMode {
 			}
 
 			case "compaction_end": {
+				this.preCompactionLeaf = undefined;
 				if (event.aborted) this.options?.managedRestart?.interrupt();
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(false);
@@ -4460,7 +4469,7 @@ export class InteractiveMode {
 						const errorMessage = event.errorMessage;
 						this.chatContainer.addChild(
 							new TranscriptDiagnostic(
-								this.sessionManager.getLeafId(),
+								this.diagnosticAnchor,
 								new Spacer(1),
 								new ThemedText(() => theme.fg("error", errorMessage), 1, 0),
 							),
@@ -5127,8 +5136,10 @@ export class InteractiveMode {
 		for (let i = children.length - 1; i >= this.transcriptPrefixIndex; i--) {
 			const child = children[i];
 			if (!(child instanceof CompactionSummaryMessageComponent) || ++summaries !== 2) continue;
-			// Leave the summary's conditional spacer and any pre-transcript notices in place.
-			const count = i - 1 - this.transcriptPrefixIndex;
+			// Keep diagnostics printed immediately before the summary with its conditional spacer.
+			let end = i - 1;
+			while (end > this.transcriptPrefixIndex && children[end - 1] instanceof TranscriptDiagnostic) end--;
+			const count = end - this.transcriptPrefixIndex;
 			if (count <= 0 || !child.messageId) return "unchanged";
 			if (!this.chatContainer.hasRowsAfter(child, viewportHeight)) return "defer";
 
@@ -5142,7 +5153,7 @@ export class InteractiveMode {
 			branch.length = cut;
 			this.transcriptIndex = index;
 			this.deferredSessionEntries = branch;
-			for (let j = this.transcriptPrefixIndex; j < i - 1; j++) {
+			for (let j = this.transcriptPrefixIndex; j < end; j++) {
 				const row = children[j];
 				if (!(row instanceof TranscriptDiagnostic)) continue;
 				const rows = this.deferredDiagnostics.get(row.afterId);
@@ -5890,7 +5901,7 @@ export class InteractiveMode {
 	showError(errorMessage: string): void {
 		this.chatContainer.addChild(
 			new TranscriptDiagnostic(
-				this.session.sessionManager.getLeafId(),
+				this.diagnosticAnchor,
 				new Spacer(1),
 				new ThemedText(() => theme.fg("error", `Error: ${errorMessage}`), this.outputPad, 0),
 			),
@@ -5901,7 +5912,7 @@ export class InteractiveMode {
 	showWarning(warningMessage: string): void {
 		this.chatContainer.addChild(
 			new TranscriptDiagnostic(
-				this.session.sessionManager.getLeafId(),
+				this.diagnosticAnchor,
 				new Spacer(1),
 				new ThemedText(() => theme.fg("warning", `Warning: ${warningMessage}`), 1, 0),
 			),
