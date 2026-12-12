@@ -730,6 +730,8 @@ pi.on("agent_settled", async (event, ctx) => {
 
 If the run is aborted while `agent_before_settle` handlers are running, valid returned entries are still committed, but requested continuation is suppressed. Work requested from `agent_settled` is deferred until every settled handler completes, so notification dispatch is non-reentrant.
 
+In Fitch Pi, a same-session reload preserves deferred turns, including the end of a batch that a running `agent_settled` handler is still delivering. They run after reload finishes. A session switch or quit does not transfer them to another session.
+
 #### ui_prompt_start / ui_prompt_end
 
 Notification-only lifecycle events for blocking user-facing extension UI prompts. They fire around `ctx.ui.select()`, `ctx.ui.confirm()`, `ctx.ui.input()`, `ctx.ui.editor()`, and `ctx.ui.custom()` so host/status integrations can report "waiting for user" instead of just "running".

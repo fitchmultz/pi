@@ -2,6 +2,7 @@
  * Extension runner - executes extensions and manages their lifecycle.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import {
@@ -257,6 +258,10 @@ function warnSlowCall(
 		// Diagnostic listeners must not change handler or render results.
 	}
 }
+
+// Only work still owned by a running settled handler can finish queuing through reload.
+// Detached tasks inherit the scope, so release its runner when the handler returns.
+const settledHandler = new AsyncLocalStorage<{ runner?: ExtensionRunner }>();
 
 // ponytail: time only the initial synchronous invocation; profile work after the first await separately.
 function invokeHandler(
@@ -740,6 +745,9 @@ export class ExtensionRunner {
 					// Shutdown handlers can still read the outgoing UI, but cancelled prompts must not
 					// repopulate the editor or install new widgets while the runner winds down.
 					if (this.mode === "tui" && this.isRetiring && !String(property).startsWith("get")) {
+						if (["custom", "confirm", "select", "input", "editor"].includes(String(property))) {
+							this.cancelSettledDialog();
+						}
 						if (property === "custom") {
 							// Only the extension can supply T. An ignored overlay must also be safe to cancel.
 							const cancelled = Promise.reject(this.uiSignal.reason ?? this.uiReloadReason);
@@ -776,6 +784,7 @@ export class ExtensionRunner {
 
 		let pending: Promise<T> | undefined;
 		const finish = () => {
+			if (this.uiSignal.aborted) this.cancelSettledDialog();
 			// Fire-and-forget overlays have no caller awaiting the teardown rejection.
 			if (kind === "custom" && this.uiSignal.aborted) void pending?.catch(() => {});
 			if (--this.uiPromptDepth === 0) queueMicrotask(() => this.endUIPrompt());
@@ -1184,6 +1193,15 @@ export class ExtensionRunner {
 			: action();
 	}
 
+	private cancelSettledDialog(): void {
+		const scope = settledHandler.getStore();
+		if (scope?.runner === this) scope.runner = undefined;
+	}
+
+	get isDrainingSettledHandler(): boolean {
+		return !this.staleMessage && this.pendingReload !== undefined && settledHandler.getStore()?.runner === this;
+	}
+
 	get hasPendingUI(): boolean {
 		return this.uiPromptDepth > 0 && !this.uiSignal.aborted;
 	}
@@ -1207,7 +1225,7 @@ export class ExtensionRunner {
 	async beginUIReload(start: () => Promise<void>): Promise<void> {
 		this.uiReloadReason = new DOMException("UI is reloading", "AbortError");
 		try {
-			this.pendingReload = start();
+			this.pendingReload = settledHandler.exit(start);
 			await this.pendingReload;
 		} finally {
 			this.pendingReload = undefined;
@@ -1618,8 +1636,12 @@ export class ExtensionRunner {
 				if (event.type === "session_start" && this.uiSignal.aborted) {
 					return result as RunnerEmitResult<TEvent>;
 				}
+				const scope: { runner?: ExtensionRunner } | undefined =
+					event.type === "agent_settled" && !this.isRetiring ? { runner: this } : undefined;
 				try {
-					const pending = this.callHandler(ext, handler, event, ctx, uiLifetime);
+					const pending = scope
+						? settledHandler.run(scope, () => this.callHandler(ext, handler, event, ctx))
+						: this.callHandler(ext, handler, event, ctx, uiLifetime);
 					if (uiLifetime) {
 						// Waiting on one observer could deliver the next observer's start after its end.
 						void Promise.resolve(pending).catch((err) => this.reportHandlerError(ext, event, err));
@@ -1635,6 +1657,8 @@ export class ExtensionRunner {
 					}
 				} catch (err) {
 					this.reportHandlerError(ext, event, err);
+				} finally {
+					if (scope) scope.runner = undefined;
 				}
 				// A different switch or reload may have cancelled the dialog this hook awaited.
 				if (this.isSessionBeforeEvent(event) && this.uiSignal.aborted) {

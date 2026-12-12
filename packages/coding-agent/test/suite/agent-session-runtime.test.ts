@@ -835,6 +835,113 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(session.getSteeringMessages()).toEqual(["incoming"]);
 	});
 
+	it.each(["staging", "complete", "failed"] as const)(
+		"PEA-250 preserves accepted settled turns across a %s same-session reload",
+		async (phase) => {
+			const release = Promise.withResolvers<void>();
+			const queued = Promise.withResolvers<void>();
+			let once = false;
+			const { runtime, faux } = await createRuntimeForTest((pi) => {
+				pi.on("agent_settled", async () => {
+					if (once) return;
+					once = true;
+					pi.sendMessage({ customType: "recovery", content: "wake", display: true }, { triggerTurn: true });
+					pi.sendUserMessage("follow-up");
+					queued.resolve();
+					await release.promise;
+				});
+			});
+			const session = runtime.session;
+			const prompt = session.prompt("first");
+			await queued.promise;
+			if (phase === "failed") {
+				vi.spyOn(session.resourceLoader, "reload").mockRejectedValueOnce(new Error("broken loader"));
+			}
+			const reload = session.reload();
+			if (phase === "complete") await reload;
+			release.resolve();
+			if (phase === "failed") await expect(reload).rejects.toThrow("broken loader");
+			else await reload;
+			await prompt;
+			expect(faux.state.callCount).toBe(3);
+			expect(session.messages.map((message) => message.role)).toEqual([
+				"system",
+				"user",
+				"assistant",
+				"custom",
+				"assistant",
+				"user",
+				"assistant",
+			]);
+		},
+	);
+
+	it("PEA-250 drains an in-flight settled batch without admitting shutdown or unrelated prompts", async () => {
+		const started = Promise.withResolvers<void>();
+		const draining = Promise.withResolvers<void>();
+		const sent = Promise.withResolvers<void>();
+		let recovered = false;
+		const { runtime, faux } = await createRuntimeForTest((pi) => {
+			pi.on("agent_settled", async () => {
+				if (recovered) return;
+				started.resolve();
+				await draining.promise;
+				pi.sendMessage({ customType: "recovery", content: "last", display: true }, { triggerTurn: true });
+				recovered = true;
+				sent.resolve();
+			});
+			pi.on("session_shutdown", async (event) => {
+				if (event.reason !== "reload") return;
+				pi.sendUserMessage("too late");
+				draining.resolve();
+				await sent.promise;
+			});
+		});
+		const session = runtime.session;
+		const prompt = session.prompt("first");
+		await started.promise;
+		const reload = session.reload();
+		await expect(session.prompt("unrelated")).rejects.toThrow(/Session is changing/);
+		await Promise.all([prompt, reload]);
+		expect(faux.state.callCount).toBe(2);
+		expect(session.messages.filter((message) => message.role === "custom")).toMatchObject([{ content: "last" }]);
+	});
+
+	it("PEA-250 rejects a cancelled dialog's continuation inside a settled handler", async () => {
+		const opened = Promise.withResolvers<void>();
+		const { runtime, faux } = await createInteractiveRuntime((pi) => {
+			pi.on("agent_settled", async (_, ctx) => {
+				if (faux.state.callCount !== 1) return;
+				const confirmation = ctx.ui.confirm("Continue?", "");
+				opened.resolve();
+				if (!(await confirmation)) pi.sendUserMessage("late");
+			});
+		});
+		const prompt = runtime.session.prompt("first");
+		await opened.promise;
+		await runtime.session.reload();
+		await prompt;
+		expect(faux.state.callCount).toBe(1);
+	});
+
+	it("PEA-250 never transfers a deferred turn to a replacement session", async () => {
+		const queued = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const { runtime, faux } = await createRuntimeForTest((pi) => {
+			pi.on("agent_settled", async () => {
+				pi.sendUserMessage("outgoing");
+				queued.resolve();
+				await release.promise;
+			});
+		});
+		const prompt = runtime.session.prompt("first");
+		await queued.promise;
+		expect(await runtime.newSession()).toEqual({ cancelled: false });
+		release.resolve();
+		await prompt;
+		expect(faux.state.callCount).toBe(1);
+	});
+
 	it("PEA-248 rejects outgoing input that finishes preflight after the new runner has started", async () => {
 		const held = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();

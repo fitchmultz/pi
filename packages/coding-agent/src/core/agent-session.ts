@@ -2079,9 +2079,14 @@ export class AgentSession {
 			this._settledBatches.add(batch);
 			try {
 				for (const action of deferred) {
+					// An accepted wake belongs to this session, not its extension generation. Keep
+					// it pending through reload so the incoming runner cannot replay it too.
+					const reload = this._extensionRunner.pendingUIReload;
+					if (reload) await reload;
 					// The action can itself settle a run. Only unstarted siblings are still pending.
 					batch.remaining--;
 					try {
+						this.workingSessionGate.admitTurn(this._extensionRunner);
 						await action();
 					} catch (err) {
 						this._extensionRunner.emitError({
@@ -3443,10 +3448,8 @@ export class AgentSession {
 	}
 
 	private _deferTurn(runner: ExtensionRunner, action: () => Promise<void>): void {
-		this._deferredSettledActions.push(() => {
-			this.workingSessionGate.admitTurn(runner);
-			return action();
-		});
+		if (!runner.isDrainingSettledHandler) this.workingSessionGate.admitTurn(runner);
+		this._deferredSettledActions.push(action);
 	}
 
 	/**
