@@ -24,7 +24,7 @@ export const RESTART_STARTUP_STAGES = [
 
 export type RestartStartupStage = (typeof RESTART_STARTUP_STAGES)[number];
 
-/** Advisory only: neither delivery nor acknowledgment controls startup. */
+/** Ordered milestones refresh the launcher's stall timer but never signal readiness. */
 export function reportRestartStartup(stage: RestartStartupStage): void {
 	if (!process.send || !process.connected) return;
 	const message: RestartWorkerMessage = { type: "pi:startup", stage };

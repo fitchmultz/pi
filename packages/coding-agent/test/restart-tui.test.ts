@@ -738,7 +738,7 @@ export default function(pi) {
 		expect(receipts.filter((r) => r.event === "start")).toHaveLength(3);
 		const continuations = receipts.filter((r) => r.event === "prompt" && r.pid === rollback.pid);
 		expect(continuations.map((r) => r.text)).toEqual([
-			expect.stringContaining("did not become ready within 8 seconds"),
+			expect.stringContaining("made no startup progress within 8 seconds"),
 		]);
 		expect(continuations[0].text).toContain("Last startup step: starting extensions and discovering resources.");
 		expect(continuations[0].text).toContain("Continue after rollback");

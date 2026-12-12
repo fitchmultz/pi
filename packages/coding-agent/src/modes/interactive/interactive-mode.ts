@@ -901,6 +901,10 @@ export class InteractiveMode {
 		return this.runtimeHost.session;
 	}
 
+	private get runtimeExiting(): boolean {
+		return this.session.workingSessionGate.lifecycle.exiting;
+	}
+
 	private get dialogSignal(): AbortSignal | undefined {
 		return this.runtimeHost.dialogSignal;
 	}
@@ -951,8 +955,8 @@ export class InteractiveMode {
 			this.resetExtensionUI();
 		});
 		this.runtimeHost.setRebindSession(async () => {
-			InteractiveMode.cancelEmptySessionResumeHint(this);
 			await this.rebindCurrentSession({ renderBeforeBind: true });
+			if (this.runtimeExiting) return;
 			this.themeController.applyFromSettings();
 			this.showRuntimeDiagnostics(this.runtimeHost.takeUnreportedDiagnostics());
 		});
@@ -2531,7 +2535,7 @@ export class InteractiveMode {
 			},
 		});
 
-		if (this.isShuttingDown) return;
+		if (this.runtimeExiting) return;
 		setRegisteredThemes(this.session.resourceLoader.getThemes().themes);
 		this.setupAutocompleteProvider();
 
@@ -2677,7 +2681,7 @@ export class InteractiveMode {
 		});
 		await this.bindCurrentSessionExtensions();
 
-		if (this.isShuttingDown || this.session !== session) {
+		if (this.runtimeExiting || this.session !== session) {
 			return;
 		}
 
@@ -2686,6 +2690,7 @@ export class InteractiveMode {
 		}
 
 		await this.updateAvailableProviderCount();
+		if (this.runtimeExiting) return;
 		this.updateEditorBorderColor();
 		this.updateTerminalTitle();
 		session.setWorkingSessionReady(true);
@@ -7724,6 +7729,7 @@ export class InteractiveMode {
 			this.ui.setFocus(reloadBox);
 			this.ui.requestRender(true);
 			await reload;
+			if (this.runtimeExiting) return;
 			restoreChatBeforeSessionStart();
 			this.keybindings.reload();
 			const activeHeader = this.customHeader ?? this.builtInHeader;

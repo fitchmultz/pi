@@ -605,7 +605,7 @@ pi.on("session_tree", async (event, ctx) => {
 
 #### session_shutdown
 
-Fired before a started session runtime is torn down. Use this to clean up resources opened from `session_start` or other session-scoped hooks.
+Fired before a session runtime is torn down. Use this to clean up resources opened from `session_start` or other session-scoped hooks. A forced exit can run `session_shutdown` while a startup or resource discovery hook is still pending. Pi skips the remaining startup hooks, so cleanup must also work after partial initialization.
 
 ```typescript
 pi.on("session_shutdown", async (event, ctx) => {

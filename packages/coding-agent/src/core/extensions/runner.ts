@@ -1583,8 +1583,7 @@ export class ExtensionRunner {
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
 			for (const handler of handlers) {
-				// Forced exit can retire an unready worker mid-startup. An admitted replacement still gets its start.
-				if (event.type === "session_start" && event.reason === "startup" && this.uiSignal.aborted) {
+				if (event.type === "session_start" && this.uiSignal.aborted) {
 					return result as RunnerEmitResult<TEvent>;
 				}
 				try {

@@ -256,7 +256,7 @@ export class AgentSessionRuntime {
 		if (kind === "live") session.extensionRunner.cancelPendingUI();
 		// Settle any active response first so the aborted turn (including tool
 		// results) is persisted to the outgoing session before it is replaced.
-		await this.lifecycle.beginChange(kind === "live" ? session.abort() : Promise.resolve());
+		await this.lifecycle.beginChange(session.extensionRunner, kind === "live" ? session.abort() : Promise.resolve());
 		if (kind === "tornDown") return;
 		await emitSessionShutdownEvent(session.extensionRunner, {
 			type: "session_shutdown",
@@ -276,7 +276,7 @@ export class AgentSessionRuntime {
 		if (this.rebindSession) {
 			await this.rebindSession(this.session);
 		}
-		// A first turn awaited by withSession may itself need disposal to abort it.
+		// Hosts without extension bindings still need to release disposal before withSession.
 		this.lifecycle.finishChange();
 		if (withSession && !this.lifecycle.exiting) {
 			const { uiSignal } = this.session.extensionRunner;
@@ -587,7 +587,7 @@ export class AgentSessionRuntime {
 		const disposal = this.lifecycle.beginDisposal();
 		if (!disposal) return;
 		if (disposal.pending) {
-			// Retirement already started. The replacement may need input during rebind.
+			// Retirement already started. Wait only until the incoming runner can be shut down.
 			this.session.extensionRunner.cancelPendingUI();
 			await disposal.pending;
 		}

@@ -5022,15 +5022,21 @@ export class AgentSession {
 		// Replacement owns rebind. A host binding directly at startup needs the same exclusion.
 		const startup = this.workingSessionGate.lifecycle.acquire();
 		try {
-			await this._recordRuntime(this._runtimeTrigger ?? this._sessionStartEvent.reason);
-			await this._extensionRunner.emit(this._sessionStartEvent);
-			if (this._extensionRunner.uiSignal.aborted) return;
-			this._extensionRunner.reportUnhandledMcpServers();
-			this._extensionRunner.reportUnreachableTools();
-			await this.extendResourcesFromExtensions(this._sessionStartEvent.reason === "reload" ? "reload" : "startup");
+			await this._startExtensions(this._sessionStartEvent);
 		} finally {
 			startup?.release();
 		}
+	}
+
+	private async _startExtensions(event: SessionStartEvent): Promise<void> {
+		const runner = this._extensionRunner;
+		if (runner.uiSignal.aborted) return;
+		await this._recordRuntime(event.reason === "reload" ? "reload" : (this._runtimeTrigger ?? event.reason));
+		await runner.emit(event);
+		if (runner.uiSignal.aborted) return;
+		runner.reportUnhandledMcpServers();
+		runner.reportUnreachableTools();
+		await this.extendResourcesFromExtensions(event.reason === "reload" ? "reload" : "startup");
 	}
 
 	/**
@@ -5053,6 +5059,7 @@ export class AgentSession {
 			},
 			this._resourceLoader,
 		);
+		if (this.workingSessionGate.lifecycle.exiting) return;
 		// A restored working session's journal must still equal its saved state if this start is rolled
 		// back or tried again: a newer journal is refused. So its startup record waits for the first run.
 		if (this._restoredWorkingSession && trigger !== "reload") {
@@ -5151,6 +5158,8 @@ export class AgentSession {
 		this._extensionErrorUnsubscriber = this._extensionErrorListener
 			? runner.onError(this._extensionErrorListener)
 			: undefined;
+		// Quit can now clean up this runner, even if a startup hook needs quit to finish.
+		if (!this._disposed) lifecycle.finishChange(runner);
 	}
 
 	private _refreshCurrentModelFromRegistry(): void {
@@ -5633,8 +5642,8 @@ export class AgentSession {
 			await setImmediate();
 		}
 		// Reload replaces the extension runner the work depends on, so stop it before ownership changes.
-		await this.workingSessionGate.lifecycle.beginChange(this._cancelBackgroundRuns("Extensions reloaded"));
 		const oldRunner = this._extensionRunner;
+		await this.workingSessionGate.lifecycle.beginChange(oldRunner, this._cancelBackgroundRuns("Extensions reloaded"));
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		oldRunner.invalidate();
@@ -5668,13 +5677,9 @@ export class AgentSession {
 		});
 		await this._modelRuntime.refresh({ allowNetwork: false });
 
-		if (!this._extensionsBound) return;
+		if (!this._extensionsBound || this.workingSessionGate.lifecycle.exiting) return;
 		await options?.beforeSessionStart?.();
-		await this._recordRuntime("reload");
-		await this._extensionRunner.emit({ type: "session_start", reason: "reload" });
-		this._extensionRunner.reportUnhandledMcpServers();
-		this._extensionRunner.reportUnreachableTools();
-		await this.extendResourcesFromExtensions("reload");
+		await this._startExtensions({ type: "session_start", reason: "reload" });
 	}
 
 	// =========================================================================

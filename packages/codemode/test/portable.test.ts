@@ -129,6 +129,21 @@ describe("RemoteCodemodeSandbox", () => {
 		expect(JSON.stringify(memory)).toContain("out of memory");
 	});
 
+	it("distinguishes an image extraction failure from invalid base64", async () => {
+		const { remote } = recordingRemote({ maxMemoryLimitBytes: 32 * 1024 * 1024 });
+		const sandbox = new RemoteCodemodeSandbox({ remote: () => remote });
+		// The wrapped PNG fits as a QuickJS string, but its UTF-8 copy exceeds the heap limit.
+		const wrapped = await sandbox.execute(
+			'image({ type: "image", data: "iVBORw0KGgo=" + "\\u2000".repeat(7 << 20) })',
+		);
+		expect(wrapped).toMatchObject({ ok: false, error: { name: "InternalError", message: "out of memory" } });
+		const literal = await sandbox.execute('image({ type: "image", data: "<null>" })');
+		expect(literal).toMatchObject({
+			ok: false,
+			error: { name: "TypeError", message: expect.stringContaining("not valid base64") },
+		});
+	});
+
 	it("tells the remote to stop when the caller aborts", async () => {
 		const { remote, served } = recordingRemote();
 		let started: () => void = () => {};

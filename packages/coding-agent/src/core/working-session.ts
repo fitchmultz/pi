@@ -13,6 +13,7 @@ import { raceWithAbortSignal } from "../utils/abort.ts";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { jsonChunks, readJsonFileSync } from "../utils/streaming-file.ts";
+import type { ExtensionRunner } from "./extensions/runner.ts";
 import { JournalEntryDecoder, sameJournalEntryJson, sameJournalJson } from "./journal-entries.ts";
 import {
 	deferAttestedJournalImages,
@@ -914,7 +915,7 @@ class WorkingSessionReservation {
 
 /** One owner across a runtime's outgoing and incoming sessions. Competing commands never wait. */
 export class SessionLifecycle {
-	private owner?: { key: symbol; change?: PromiseWithResolvers<void> };
+	private owner?: { key: symbol; change?: PromiseWithResolvers<void> & { retiring: ExtensionRunner } };
 	private readonly exit = new AbortController();
 	readonly exitSignal = this.exit.signal;
 	private disposing = false;
@@ -946,16 +947,16 @@ export class SessionLifecycle {
 		};
 	}
 
-	/** Quit can take over while work settles. Only retirement through rebind needs a disposal wait. */
-	async beginChange(settling: Promise<void>): Promise<void> {
+	/** Quit only waits from retirement until the incoming runner has its bindings. */
+	async beginChange(retiring: ExtensionRunner, settling: Promise<void>): Promise<void> {
 		await raceWithAbortSignal(settling, this.exitSignal);
 		this.exitSignal.throwIfAborted();
-		this.owner!.change = Promise.withResolvers<void>();
+		this.owner!.change = { retiring, ...Promise.withResolvers<void>() };
 	}
 
-	/** The current session is safe to dispose, but the owner still excludes competing commands. */
-	finishChange(): void {
-		if (!this.owner?.change) return;
+	/** Rebinding the retiring runner during its own shutdown cannot release the incoming runner's wait. */
+	finishChange(bound?: ExtensionRunner): void {
+		if (!this.owner?.change || this.owner.change.retiring === bound) return;
 		this.owner.change.resolve();
 		this.owner.change = undefined;
 	}

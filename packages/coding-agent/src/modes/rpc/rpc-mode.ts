@@ -293,6 +293,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 
 	runtimeHost.setRebindSession(async () => {
 		await rebindSession();
+		if (exitSignal.aborted) return;
 		// stderr, never stdout: stdout carries the RPC protocol.
 		writeDiagnosticsToStderr(runtimeHost.takeUnreportedDiagnostics());
 	});
@@ -362,7 +363,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				output({ type: "extension_error", extensionPath: err.extensionPath, event: err.event, error: err.error });
 			},
 		});
-		session.setWorkingSessionReady(true);
+		if (!exitSignal.aborted) session.setWorkingSessionReady(true);
 	};
 
 	const registerSignalHandlers = (): void => {
@@ -386,9 +387,11 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		}
 	};
 
-	await rebindSession();
-	await notifyCliReady();
+	let detachInput = () => {};
 	registerSignalHandlers();
+	await rebindSession();
+	if (exitSignal.aborted) return new Promise<never>(() => {});
+	await notifyCliReady();
 
 	// Handle a single command
 	const handleCommand = async (command: RpcCommand): Promise<RpcResponse | undefined> => {
@@ -726,8 +729,6 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			}
 		}
 	};
-
-	let detachInput = () => {};
 
 	/** Dispose the runtime and exit. Runs once; later calls (stdin EOF after a signal) do nothing. */
 	async function shutdown(exitCode = 0, signal?: NodeJS.Signals): Promise<void> {

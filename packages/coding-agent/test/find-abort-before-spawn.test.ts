@@ -1,4 +1,3 @@
-import type * as childProcess from "node:child_process";
 import { tmpdir } from "node:os";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,13 +6,8 @@ const mocks = vi.hoisted(() => ({
 	spawn: vi.fn(),
 }));
 
-vi.mock("child_process", async (importOriginal) => ({
-	...(await importOriginal<typeof childProcess>()),
-	spawn: mocks.spawn,
-}));
-
 vi.mock("../src/utils/tools-manager.ts", () => ({
-	ensureTool: async () => "fd",
+	spawnSearchTool: mocks.spawn,
 }));
 
 // Abort while find looks for a .git directory above the search path.

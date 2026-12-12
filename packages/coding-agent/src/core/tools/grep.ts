@@ -1,9 +1,8 @@
 import { stat as fsStat } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { spawn } from "child_process";
 import path from "path";
 import { type Static, Type } from "typebox";
-import { ensureTool } from "../../utils/tools-manager.ts";
+import { spawnSearchTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { localMissingPathLookup, withMissingPathHint } from "./missing-path.ts";
 import { resolveToCwd, targetsGitPath } from "./path-utils.ts";
@@ -129,12 +128,6 @@ export function createGrepToolDefinition(
 
 				(async () => {
 					try {
-						const rgPath = await ensureTool("rg");
-						if (!rgPath) {
-							settle(() => reject(new Error("ripgrep (rg) is not available and could not be downloaded")));
-							return;
-						}
-
 						const searchPath = resolveToCwd(searchDir || ".", ctx?.cwd || cwd);
 						const ops = customOps ?? defaultGrepOperations;
 						let isDirectory: boolean;
@@ -184,10 +177,11 @@ export function createGrepToolDefinition(
 						// searchPath (macOS /tmp) would no longer lie under the glob root.
 						args.push("--", pattern, isDirectory ? "." : searchPath);
 
-						const child = spawn(rgPath, args, {
-							cwd: isDirectory ? searchPath : undefined,
-							stdio: ["ignore", "pipe", "pipe"],
-						});
+						const child = await spawnSearchTool("rg", args, signal, isDirectory ? searchPath : undefined);
+						if (!child) {
+							settle(() => reject(new Error("ripgrep (rg) is not available and could not be downloaded")));
+							return;
+						}
 						const rl = createInterface({ input: child.stdout });
 						let stderr = "";
 						let matchCount = 0;
@@ -211,7 +205,8 @@ export function createGrepToolDefinition(
 							aborted = true;
 							stopChild();
 						};
-						signal?.addEventListener("abort", onAbort, { once: true });
+						if (signal?.aborted) onAbort();
+						else signal?.addEventListener("abort", onAbort, { once: true });
 						child.stderr?.on("data", (chunk) => {
 							stderr += chunk.toString();
 						});

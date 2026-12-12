@@ -846,42 +846,53 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(events.at(-1)).toBe("reload");
 	});
 
-	it.each(["session_start", "resources_discover"] as const)(
-		"PEA-248 retires an unready worker without waiting for %s or starting more hooks after quit",
-		async (held) => {
-			const entered = Promise.withResolvers<void>();
-			const release = Promise.withResolvers<void>();
-			const events: string[] = [];
-			const { runtime } = await createRuntimeForTest((pi) => {
-				const pause = async () => {
-					entered.resolve();
-					await release.promise;
-				};
-				pi.on("session_start", (_, ctx) => {
-					if (held === "session_start" && ctx.mode === "tui") return pause();
-				});
-				pi.on("session_start", (_, ctx) => {
-					if (ctx.mode === "tui") events.push("started");
-				});
-				pi.on("resources_discover", (_, ctx) => {
-					if (held === "resources_discover" && ctx.mode === "tui") return pause();
-				});
-				pi.on("resources_discover", (_, ctx) => {
-					if (ctx.mode === "tui") events.push("discovered");
-				});
-				pi.on("session_shutdown", async (event) => {
-					events.push(event.reason);
-					release.resolve();
-					await binding;
-				});
+	it.each([
+		["startup", "session_start"],
+		["startup", "resources_discover"],
+		["new", "session_start"],
+		["new", "resources_discover"],
+		["reload", "session_start"],
+		["reload", "resources_discover"],
+	] as const)("PEA-248 lets quit release %s during %s without starting later hooks", async (reason, held) => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const events: string[] = [];
+		const { runtime } = await createRuntimeForTest((pi) => {
+			let active = false;
+			const pause = async () => {
+				entered.resolve();
+				await release.promise;
+			};
+			pi.on("session_start", (event, ctx) => {
+				active = ctx.mode === "tui" && event.reason === reason;
+				if (active && held === "session_start") return pause();
 			});
-			const binding = runtime.session.bindExtensions({ mode: "tui", shutdownHandler: vi.fn() });
-			await entered.promise;
-			expect(await runtime.newSession()).toEqual({ cancelled: true });
-			await runtime.dispose();
-			expect(events).toEqual(held === "session_start" ? ["quit"] : ["started", "quit"]);
-		},
-	);
+			pi.on("session_start", () => {
+				if (active) events.push("started");
+			});
+			pi.on("resources_discover", () => {
+				if (active && held === "resources_discover") return pause();
+			});
+			pi.on("resources_discover", () => {
+				if (active) events.push("discovered");
+			});
+			pi.on("session_shutdown", async (event) => {
+				if (event.reason !== "quit") return;
+				events.push(event.reason);
+				release.resolve();
+				await binding;
+			});
+		});
+		const bind = () => runtime.session.bindExtensions({ mode: "tui", shutdownHandler: vi.fn() });
+		runtime.setRebindSession(bind);
+		if (reason === "reload") await bind();
+		const binding = reason === "new" ? runtime.newSession() : reason === "reload" ? runtime.session.reload() : bind();
+		await entered.promise;
+		expect(await runtime.newSession()).toEqual({ cancelled: true });
+		await expect(runtime.session.reload()).rejects.toThrow(/transition/);
+		await runtime.dispose();
+		expect(events).toEqual(held === "session_start" ? ["quit"] : ["started", "quit"]);
+	});
 
 	it("PEA-248 cancels the destination trust prompt without input before joining resume on exit", async () => {
 		const events: string[] = [];
@@ -905,7 +916,7 @@ describe("AgentSessionRuntime characterization", () => {
 		const closing = runtime.dispose();
 		expect(view.editorContainer.children[0]).toBe(view.defaultEditor);
 		await Promise.all([switching, closing]);
-		expect(events).toEqual(["resume", "rebound", "quit"]);
+		expect(events).toEqual(["resume", "quit"]);
 		expect(withSession).not.toHaveBeenCalled();
 		expect(runtime.session.settingsManager.isProjectTrusted()).toBe(false);
 		expect(new ProjectTrustStore(agentDir).get(cwd)).toBeNull();
@@ -1038,10 +1049,13 @@ describe("AgentSessionRuntime characterization", () => {
 			});
 			const changing = ctx[change]();
 			await entered.promise;
+			// Updating bindings on the outgoing runner cannot make it eligible for a second shutdown.
+			await runtime.session.bindExtensions({});
 			const quitting = runtime.dispose();
 			await runtime.dispose();
 			expect(await runtime.newSession()).toEqual({ cancelled: true });
 			await expect(runtime.session.reload()).rejects.toThrow(/exiting/);
+			expect(events).not.toContain("quit");
 			release.resolve();
 			await Promise.all([changing, quitting]);
 			expect(events).toEqual([change === "reload" ? "reload" : "new", "quit"]);

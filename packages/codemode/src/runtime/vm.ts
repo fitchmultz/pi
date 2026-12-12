@@ -36,8 +36,9 @@
  * after each drain, so the host can check a replay step by step.
  */
 import { Intrinsics, JSException, type JSValueHandle, MAX_STACK_SIZE, QuickJS } from "quickjs-wasi";
+import type { CodemodeOutputItem } from "../types.ts";
 import type { CodemodeWasmModule } from "../wasm.ts";
-import { PRELUDE_SOURCE } from "./prelude-source.ts";
+import { MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS, PRELUDE_SOURCE } from "./prelude-source.ts";
 import type { HostToWorkerMessage, VmStartData, WorkerToHostMessage } from "./protocol.ts";
 
 export interface VmSession {
@@ -157,6 +158,14 @@ function crashMessage(error: unknown): WorkerToHostMessage {
 	return { type: "crash", message: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
 }
 
+// Base64 signatures of the formats providers accept inline (excluding JPEG-LS).
+const IMAGE_SIGNATURES = [
+	["image/png", /^iVBORw0KGg/],
+	["image/jpeg", /^[/]9j[/](?!9)/],
+	["image/gif", /^R0lGOD[dl]h/],
+	["image/webp", /^UklG.{8}RUJQ/],
+] as const;
+
 export async function startVm(options: StartVmOptions): Promise<VmSession> {
 	const { data, post } = options;
 	const maxStackSize = options.maxStackSize ?? MAX_STACK_SIZE;
@@ -251,6 +260,44 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 	};
 
 	try {
+		// Validate in the worker's native engine when extracting the string. QuickJS's wasm regexes
+		// otherwise dominate multi-megabyte images. Count only normalized base64 against the shared budget.
+		const invalidBase64 = vm.newString(
+			"invalid image output. The image data is not valid base64 (truncated or corrupted?)",
+		);
+		const invalidImage = vm.newString("invalid image output. The image data is not a PNG, JPEG, GIF, or WebP image");
+		let outputChars = 0;
+		let outputItems = 0;
+		const output = (kind: string, value: JSValueHandle, length: number): JSValueHandle => {
+			let item: CodemodeOutputItem | undefined;
+			if (kind === "image") {
+				const raw = value.toString();
+				// quickjs-wasi returns "<null>" when UTF-8 extraction fails. A literal "<null>" has no exception.
+				if (raw === "<null>") {
+					const exception = vm.getException();
+					if (exception.isError) throw new JSException(exception);
+					exception.dispose();
+				}
+				const data = raw.replace(/\s+/g, "");
+				if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return invalidBase64;
+				// Providers reject the whole request on a MIME mismatch. Ignore the declared type.
+				const head = data.slice(0, 16);
+				const signature = IMAGE_SIGNATURES.find(([, pattern]) => pattern.test(head));
+				if (!signature) return invalidImage;
+				item = { type: "image", data, mimeType: signature[0] };
+			}
+			// Check text length before copying an oversized string out of the VM.
+			outputChars += item?.type === "image" ? item.data.length : length;
+			outputItems++;
+			if (outputChars > MAX_OUTPUT_CHARS || outputItems > MAX_OUTPUT_ITEMS) return vm.false;
+			if (!item) {
+				const text = value.toString();
+				item = kind === "console" ? { type: "text", text, console: true } : { type: "text", text };
+			}
+			post({ type: "output", item });
+			return vm.true;
+		};
+
 		// Called from the prelude with primitives only.
 		const bridge = vm.newFunction("bridge", (kind, a, b, c) => {
 			switch (kind.toString()) {
@@ -266,16 +313,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 					});
 					break;
 				case "output":
-					post({
-						type: "output",
-						item:
-							a.toString() === "image"
-								? { type: "image", data: b.toString(), mimeType: c.toString() }
-								: a.toString() === "console"
-									? { type: "text", text: b.toString(), console: true }
-									: { type: "text", text: b.toString() },
-					});
-					break;
+					return output(a.toString(), b, c.toNumber());
 				case "done": {
 					// The host stops the VM on `done`, so the `idle` of this drain never arrives: report its numbers here.
 					const during = clock ? { during: { seq: current, issued } } : {};
