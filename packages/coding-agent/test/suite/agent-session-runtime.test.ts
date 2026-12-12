@@ -938,6 +938,31 @@ describe("AgentSessionRuntime characterization", () => {
 		]);
 	});
 
+	it("PEA-250 does not lend the publisher's reload admission to a pi.events listener", async () => {
+		const listening = Promise.withResolvers<void>();
+		const submit = Promise.withResolvers<void>();
+		const finished = Promise.withResolvers<void>();
+		const { runtime, faux } = await createRuntimeForTest((pi) => {
+			pi.events.on("recovery", async () => {
+				listening.resolve();
+				await submit.promise;
+				pi.sendUserMessage("listener");
+				finished.resolve();
+			});
+			pi.on("agent_settled", async () => {
+				if (faux.state.callCount !== 1) return;
+				pi.events.emit("recovery", undefined);
+				await finished.promise;
+			});
+		});
+		const prompt = runtime.session.prompt("first");
+		await listening.promise;
+		const reload = runtime.session.reload();
+		submit.resolve();
+		await Promise.all([prompt, reload]);
+		expect(faux.state.callCount).toBe(1);
+	});
+
 	it("PEA-250 rejects both a settled dialog's observer and its cancelled continuation", async () => {
 		const opened = Promise.withResolvers<void>();
 		const submitting = Promise.withResolvers<void>();

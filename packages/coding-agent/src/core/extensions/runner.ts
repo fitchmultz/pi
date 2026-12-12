@@ -2,7 +2,6 @@
  * Extension runner - executes extensions and manages their lifecycle.
  */
 
-import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import {
@@ -33,6 +32,7 @@ import {
 import { allowsModelCaller, allowsToolCaller } from "../tool-callers.ts";
 import type { VirtualModelDefinition } from "../virtual-models.ts";
 import type { WorkingSessionReadiness, WorkingSessionSaveEvent } from "../working-session.ts";
+import { settledHandler } from "./settled-handler.ts";
 import type {
 	AgentBeforeSettleEvent,
 	BackgroundToolResult,
@@ -258,10 +258,6 @@ function warnSlowCall(
 		// Diagnostic listeners must not change handler or render results.
 	}
 }
-
-// Only work still owned by a running settled handler can finish queuing through reload.
-// Detached tasks inherit the scope, so release its runner when the handler returns.
-const settledHandler = new AsyncLocalStorage<{ runner?: ExtensionRunner }>();
 
 // ponytail: time only the initial synchronous invocation; profile work after the first await separately.
 function invokeHandler(
