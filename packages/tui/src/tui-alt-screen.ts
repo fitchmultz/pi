@@ -284,7 +284,7 @@ export interface TuiAltScreenOptions {
 	 * passes the top of the currently mounted rows. Return `true` if older rows were prepended.
 	 */
 	onHydrateOlderContent?: () => boolean;
-	/** Prepend a page when a previously full live viewport gains space above its mounted rows. */
+	/** Refill a formerly full live viewport a page at a time while rows grow and space remains. */
 	onViewportUnderflow?: (height: number) => boolean;
 	/**
 	 * Materialize all remaining older content above the primary scroll view before full-document
@@ -2153,18 +2153,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			this.currentLayout?.primaryScrollView === view
 		) {
 			const before = getScrollViewBox(this.currentLayout, view);
-			const after = getScrollViewBox(nextLayout, view);
-			// Use the two layout boxes, not the shared mutable ScrollView. Only cross from full
-			// to short once: collapsed activity can stay one row regardless of how much we load.
-			if (
-				before &&
-				before.rect.height > 0 &&
-				(before.children[0]?.rect.height ?? 0) >= before.rect.height &&
-				after &&
-				(after.children[0]?.rect.height ?? 0) < after.rect.height &&
-				this.onViewportUnderflow(after.rect.height)
-			) {
-				nextLayout = renderLayoutFrame(root, width, height, requestViewRender);
+			let after = getScrollViewBox(nextLayout, view);
+			// Compare layout boxes, not the shared mutable ScrollView. Only refill a formerly
+			// full viewport, then stop if a mounted page collapses into the same activity row.
+			if (before && before.rect.height > 0 && (before.children[0]?.rect.height ?? 0) >= before.rect.height) {
+				let previousRows = -1;
+				while (after) {
+					const rows = after.children[0]?.rect.height ?? 0;
+					if (rows <= previousRows || rows >= after.rect.height || !this.onViewportUnderflow(after.rect.height))
+						break;
+					previousRows = rows;
+					nextLayout = renderLayoutFrame(root, width, height, requestViewRender);
+					after = getScrollViewBox(nextLayout, view);
+				}
 			}
 		}
 		if (

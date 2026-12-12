@@ -684,14 +684,19 @@ describe("fullscreen progressive transcript hydration", () => {
 			const sm = SessionManager.create(seed.tempDir);
 			for (let i = 0; i < 90; i++) sm.appendMessage(fauxAssistantMessage(`older reply ${i}`));
 			sm.appendMessage({ role: "user", content: "visible when wide", timestamp: 1 });
-			for (let i = 0; i < 110; i++) sm.appendCustomEntry("conditional", i);
+			for (let i = 0; i < 220; i++) sm.appendCustomEntry("conditional", i);
 			sm.appendCompaction("first summary", null, 100);
 			sm.appendMessage(fauxAssistantMessage("wrapped reply ".repeat(380)));
 			sm.appendCompaction("second summary", null, 200);
 			const { terminal, viewportText, chatText } = await openInteractiveSession(
 				sm.getSessionFile()!,
 				"fullscreen",
-				[(pi) => pi.registerEntryRenderer("conditional", () => undefined)],
+				[
+					(pi) =>
+						pi.registerEntryRenderer("conditional", ({ data }) =>
+							data === 201 || data === 88 ? new Text(`sparse card ${data}`, 0, 0) : undefined,
+						),
+				],
 				{ height: 54 },
 			);
 			expect(viewportText()).not.toContain("visible when wide");
@@ -707,6 +712,7 @@ describe("fullscreen progressive transcript hydration", () => {
 				await terminal.waitForRender();
 			}
 			expect(viewportText()).toContain("visible when wide");
+			expect(viewportText()).toMatch(/visible when wide.*sparse card 88.*sparse card 201/s);
 			expect(chatText().match(/visible when wide/g)).toHaveLength(1);
 		},
 	);
