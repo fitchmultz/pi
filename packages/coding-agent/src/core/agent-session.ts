@@ -5159,6 +5159,7 @@ export class AgentSession {
 		}
 
 		this.agent.state.model = refreshedModel;
+		this.setThinkingLevel(this.thinkingLevel);
 	}
 
 	private _bindExtensionCore(runner: ExtensionRunner): void {

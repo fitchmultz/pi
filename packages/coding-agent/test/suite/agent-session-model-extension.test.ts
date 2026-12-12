@@ -88,6 +88,40 @@ describe("AgentSession model and extension characterization", () => {
 		expect(harness.settingsManager.getDefaultThinkingLevel()).toBe("max");
 	});
 
+	it("clamps thinking when the selected model's registry entry loses reasoning support", async () => {
+		let extensionApi: ExtensionAPI | undefined;
+		const harness = await createHarness({
+			models: [{ id: "faux-1", reasoning: true }],
+			settings: { defaultThinkingLevel: "low" },
+			withConfiguredAuth: false,
+			extensionFactories: [
+				(pi) => {
+					extensionApi = pi;
+				},
+			],
+		});
+		harnesses.push(harness);
+		const model = harness.getModel();
+		const refresh = (reasoning: boolean) => {
+			extensionApi!.registerProvider(model.provider, {
+				baseUrl: model.baseUrl,
+				api: harness.faux.api,
+				models: [{ ...model, name: "Refreshed model", reasoning }],
+			});
+		};
+
+		harness.session.setThinkingLevel("high");
+		refresh(true);
+		expect(harness.session.model?.name).toBe("Refreshed model");
+		expect(harness.session.thinkingLevel).toBe("high");
+
+		refresh(false);
+		expect(harness.session.getAvailableThinkingLevels()).toEqual(["off"]);
+		expect(harness.session.thinkingLevel).toBe("off");
+		expect(harness.sessionManager.buildSessionContext().thinkingLevel).toBe("off");
+		expect(harness.settingsManager.getDefaultThinkingLevel()).toBe("low");
+	});
+
 	it("cycleModel and cycleThinkingLevel are session-only by default", async () => {
 		const harness = await createHarness({
 			models: [
