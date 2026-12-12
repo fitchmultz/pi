@@ -3497,8 +3497,8 @@ export class InteractiveMode {
 		},
 	): Promise<T> {
 		let savedText: string | undefined;
-		const isOverlay = options?.overlay ?? false;
 		const signal = this.session.extensionRunner.uiSignal;
+		const { overlay: isOverlay, blocked } = options ?? {};
 		signal.throwIfAborted();
 
 		return new Promise((resolve, reject) => {
@@ -3506,7 +3506,7 @@ export class InteractiveMode {
 			let overlayHandle: OverlayHandle | undefined;
 			// An overlay stays blocked until its interaction ends, also while setHidden() hides it.
 			const overlayStatusSource =
-				isOverlay && options?.blocked ? `extension-overlay:${this.nextBlockingOverlayId++}` : undefined;
+				isOverlay && blocked ? `extension-overlay:${this.nextBlockingOverlayId++}` : undefined;
 			let closed = false;
 			const disposeComponent = () => {
 				try {
@@ -3535,7 +3535,8 @@ export class InteractiveMode {
 				reject(signal.reason);
 			};
 			const close = (result: T) => {
-				if (closed) return;
+				// Another dialog's dispose() can call done() during the same abort dispatch.
+				if (closed || signal.aborted) return;
 				cleanup();
 				resolve(result);
 			};
@@ -3564,13 +3565,17 @@ export class InteractiveMode {
 							const w = (c as { width?: number }).width;
 							return w ? { width: w } : undefined;
 						};
-						overlayHandle = this.ui.showOverlay(c, resolveOptions());
-						if (overlayStatusSource) this.programStatus.setBlocked(overlayStatusSource, options?.blocked);
+						// Extension options and focus callbacks can synchronously close the dialog.
+						const overlayOptions = resolveOptions();
+						if (closed) return;
+						overlayHandle = this.ui.showOverlay(c, overlayOptions);
+						if (closed) return overlayHandle.hide();
+						if (overlayStatusSource) this.programStatus.setBlocked(overlayStatusSource, blocked);
 						// Expose handle to caller for visibility control
 						options?.onHandle?.(overlayHandle);
 					} else {
 						savedText = this.editor.getExpandedText?.() ?? this.editor.getText();
-						this.pushExtensionDialog(c, options?.blocked);
+						if (!closed) this.pushExtensionDialog(c, blocked);
 					}
 				})
 				.catch((err) => {
@@ -5304,8 +5309,9 @@ export class InteractiveMode {
 		// Interactive quit (Ctrl+D, Ctrl+C, /quit, extension shutdown()). Stop the
 		// TUI before emitting shutdown events so extension UI cleanup cannot repaint
 		// the final frame while the process is exiting.
-		// Close admission before the first await, just as dispose() does immediately on signals.
+		// Stop admitting turns and dialogs before draining input, as dispose() does on signals.
 		this.session.workingSessionGate.closeTurnAdmission();
+		this.session.extensionRunner.cancelPendingUI();
 		this.themeController.disableAutoSync();
 		// Drain Kitty key releases so they don't leak into the parent shell over slow SSH.
 		// Skip this on restart to preserve any newly typed draft.

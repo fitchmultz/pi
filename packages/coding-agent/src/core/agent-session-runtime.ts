@@ -582,8 +582,9 @@ export class AgentSessionRuntime {
 		const { session } = parts;
 		await session.workingSessionGate.finalExit(async () => {
 			if (kind === "live") {
-				await session.cancelWorkingSession("Native runtime is exiting");
+				const cancellation = session.cancelWorkingSession("Native runtime is exiting");
 				session.extensionRunner.cancelPendingUI();
+				await cancellation;
 				const disposition = options.disposition?.();
 				const event: SessionShutdownEvent = {
 					type: "session_shutdown",

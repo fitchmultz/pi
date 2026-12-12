@@ -738,6 +738,12 @@ export class ExtensionRunner {
 					// Shutdown handlers can still read the outgoing UI, but cancelled prompts must not
 					// repopulate the editor or install new widgets while the runner winds down.
 					if (this.mode === "tui" && this.uiSignal.aborted && !String(property).startsWith("get")) {
+						if (property === "custom") {
+							// Only the extension can supply T. An ignored overlay must also be safe to cancel.
+							const cancelled = Promise.reject(this.uiSignal.reason);
+							void cancelled.catch(() => {});
+							return cancelled;
+						}
 						return Reflect.apply(Reflect.get(noOpUIContext, property), noOpUIContext, args);
 					}
 					if (mutates) this.runtime.beforeMutation?.();

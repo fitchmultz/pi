@@ -871,6 +871,62 @@ describe("AgentSessionRuntime characterization", () => {
 		},
 	);
 
+	it.each(["newSession", "reload", "direct reload"] as const)(
+		"PEA-248 rejects custom dialogs opened during %s shutdown",
+		async (replace) => {
+			const factory = vi.fn(() => ({ render: () => [], invalidate() {} }));
+			const dialogs: Promise<string>[] = [];
+			const reads: string[] = [];
+			const { ctx, runtime } = await createInteractiveRuntime((pi) => {
+				pi.on("session_shutdown", (event, context) => {
+					if (event.reason === "quit") return;
+					context.ui.setEditorText("late");
+					context.ui.setWidget("late", factory);
+					reads.push(context.ui.getEditorText());
+					void context.ui.custom(factory, { overlay: true });
+					dialogs.push(context.ui.custom<string>(factory), custom<string>(factory));
+				});
+			});
+			const { custom } = ctx.ui;
+			const signal = runtime.session.extensionRunner.uiSignal;
+			ctx.ui.setEditorText("draft");
+			if (replace === "direct reload") await runtime.session.reload();
+			else await ctx[replace]();
+			expect(reads).toEqual(["draft"]);
+			expect(factory).not.toHaveBeenCalled();
+			expect(signal.reason).toMatchObject({ name: "AbortError" });
+			expect(dialogs).toHaveLength(2);
+			for (const dialog of dialogs) await expect(dialog).rejects.toBe(signal.reason);
+			expect(() => custom(factory)).toThrow(/stale/);
+		},
+	);
+
+	it("PEA-248 rejects a sibling dialog's done callback during teardown and skips a retiring overlay", async () => {
+		const { ctx, runtime } = await createInteractiveRuntime(() => {});
+		const signal = runtime.session.extensionRunner.uiSignal;
+		let finish!: (value: string) => void;
+		const component = { render: () => [], invalidate() {} };
+		void ctx.ui.custom(() => ({ ...component, dispose: () => finish("late") }), { overlay: true });
+		const sibling = ctx.ui.custom<string>((_tui, _theme, _keys, done) => {
+			finish = done;
+			return component;
+		});
+		const reload = Promise.withResolvers<void>();
+		const onHandle = vi.fn();
+		const last = ctx.ui.custom(() => ({ ...component }), {
+			overlay: true,
+			overlayOptions: () => {
+				reload.resolve(ctx.reload());
+				return {};
+			},
+			onHandle,
+		});
+		await reload.promise;
+		await expect(sibling).rejects.toBe(signal.reason);
+		await expect(last).rejects.toBe(signal.reason);
+		expect(onHandle).not.toHaveBeenCalled();
+	});
+
 	it("PEA-248 retires stacked prompts and late custom callbacks without overwriting the new draft", async () => {
 		const { ctx, runtime, view } = await createInteractiveRuntime(() => {});
 		ctx.ui.setEditorText("original draft");
@@ -939,6 +995,9 @@ describe("AgentSessionRuntime characterization", () => {
 		const runner = runtime.session.extensionRunner;
 		ctx.shutdown();
 		expect(drain).toHaveBeenCalledOnce();
+		const factory = vi.fn(() => ({ render: () => [], invalidate() {} }));
+		await expect(ctx.ui.custom(factory)).rejects.toBe(runner.uiSignal.reason);
+		expect(factory).not.toHaveBeenCalled();
 		expect(ctx.tryShutdownIfIdle?.()).toBe(false);
 		await ctx.reload();
 		expect(await ctx.newSession()).toEqual({ cancelled: true });

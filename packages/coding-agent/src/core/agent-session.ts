@@ -5611,6 +5611,8 @@ export class AgentSession {
 			throw new Error("Wait for compaction to finish before reloading.");
 		}
 
+		// A direct session.reload() can bypass the interactive command's UI reset.
+		if (this._extensionMode === "tui") this._extensionRunner.cancelPendingUI();
 		// Reload replaces the extension runner the work depends on, so stop it before ownership changes.
 		await this._cancelBackgroundRuns("Extensions reloaded");
 		const oldRunner = this._extensionRunner;
