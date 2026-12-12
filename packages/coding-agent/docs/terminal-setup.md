@@ -19,6 +19,12 @@ Pi uses extended-key protocols so terminals can distinguish combinations such as
 
 Use `/hotkeys` to inspect Pi's active shortcuts. See [Keybindings](keybindings.md) to change them.
 
+## Scrollback after compaction
+
+Fitch Pi keeps the current stretch of chat and the one before it. After the second compaction on a branch, scrollback starts at the older of the last two summaries. Posthorse rollovers count as compactions. Resuming or reloading uses the same boundary.
+
+Fullscreen search and prompt jumps cover this window. In regular mode, your terminal may still have older output in its own scrollback. The session file, model context, usage totals and editor prompt history are independent of this display window. Use `/tree` to revisit an earlier point or `/export` to read the saved session.
+
 ## Copy part of a response
 
 In fullscreen mode, drag over the text you want. Pi copies the selected source without display padding or artificial line breaks. Paragraph breaks and code indentation stay intact.

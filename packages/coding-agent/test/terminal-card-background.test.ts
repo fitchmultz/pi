@@ -111,6 +111,22 @@ describe.each(["regular", "fullscreen"] as const)("%s chat background boundary",
 
 // Gutters must not hide semantic prefixes or replace image continuation rows.
 describe.each([false, "hybrid"] as const)("chat gutter protocol compatibility (compact=%s)", (compactView) => {
+	test("reuses the rendered transcript until a row changes", () => {
+		const chat = new ChatContainer();
+		chat.setCompactView(compactView);
+		chat.addChild(new UserMessageComponent("First"));
+		const tail = new Text("typing", 0, 0);
+		chat.addChild(tail);
+		const initial = chat.render(40);
+		expect(chat.render(40)).toBe(initial);
+		tail.setText("finished");
+		const updated = chat.render(40);
+		expect(updated.at(-1)).toContain("finished");
+		expect(initial.at(-1)).toContain("typing");
+		expect(chat.render(40)).toBe(updated);
+		expect(chat.render(20).at(-1)).toHaveLength(20);
+	});
+
 	test("keeps native prompt navigation and fullscreen OSC 133 suppression", async () => {
 		const terminal = new RecordingTerminal(40, 3);
 		const renderer = createInteractiveTui({

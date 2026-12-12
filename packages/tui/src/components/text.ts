@@ -3,6 +3,7 @@ import type { Component } from "../tui.ts";
 import {
 	applyBackgroundToLine,
 	flattenLines,
+	prepareTextPrefix,
 	stripTerminalSequences,
 	visibleWidth,
 	wrapTextWithAnsi,
@@ -17,12 +18,14 @@ export class Text implements Component {
 	private paddingY: number; // Top/bottom padding
 	private customBgFn?: (text: string) => string;
 
-	// Cache for rendered output
-	private cachedText?: string;
-	private cachedWidth?: number;
-	private cachedLines?: string[];
-	// Whether the cached lines carry selection sources. Only a selection reader's render gets such lines.
-	private cachedForSelectionReader = false;
+	private cached?: {
+		width: number;
+		limit: number;
+		forSelectionReader: boolean;
+		prefix?: ReturnType<typeof prepareTextPrefix>;
+		lines: string[];
+		total: number;
+	};
 	// Source of the last render for a selection reader. Other renders leave it alone: that frame may still be selected.
 	private selectionSource?: SelectionSource;
 
@@ -37,16 +40,12 @@ export class Text implements Component {
 		// Renderers often set the same text on every update; keep the wrapped lines then.
 		if (text === this.text) return;
 		this.text = text;
-		this.cachedText = undefined;
-		this.cachedWidth = undefined;
-		this.cachedLines = undefined;
+		this.cached = undefined;
 	}
 
 	setCustomBgFn(customBgFn?: (text: string) => string): void {
 		this.customBgFn = customBgFn;
-		this.cachedText = undefined;
-		this.cachedWidth = undefined;
-		this.cachedLines = undefined;
+		this.cached = undefined;
 	}
 
 	setPaddingX(paddingX: number): void {
@@ -55,53 +54,44 @@ export class Text implements Component {
 	}
 
 	invalidate(): void {
-		this.cachedText = undefined;
-		this.cachedWidth = undefined;
-		this.cachedLines = undefined;
+		this.cached = undefined;
 	}
 
 	render(width: number): readonly string[] {
+		return this.renderPrefix(width, Infinity).lines;
+	}
+
+	/** Render the first `limit` rows and count all rows, retaining the full source for selection. */
+	renderPrefix(width: number, limit: number): { readonly lines: readonly string[]; readonly total: number } {
 		const forSelectionReader = isRenderingForSelectionReader();
-		// Check cache
-		if (
-			this.cachedLines &&
-			this.cachedText === this.text &&
-			this.cachedWidth === width &&
-			this.cachedForSelectionReader === forSelectionReader
-		) {
-			return this.cachedLines;
+		const cached = this.cached;
+		if (cached?.width === width && cached.limit === limit && cached.forSelectionReader === forSelectionReader) {
+			return cached;
 		}
 
 		// Don't render anything if there's no actual text
 		if (!this.text || this.text.trim() === "") {
-			const result: string[] = [];
 			if (forSelectionReader) this.selectionSource = undefined;
-			this.cachedText = this.text;
-			this.cachedWidth = width;
-			this.cachedLines = result;
-			this.cachedForSelectionReader = forSelectionReader;
-			return result;
+			this.cached = { width, limit, forSelectionReader, lines: [], total: 0 };
+			return this.cached;
 		}
-
-		// Replace tabs with 3 spaces
-		const normalizedText = this.text.replace(/\r\n?/g, "\n").replace(/\t/g, "   ");
-		if (forSelectionReader) this.selectionSource = new SelectionSource(stripTerminalSequences(this.text));
-		const selectionSource = forSelectionReader ? this.selectionSource : undefined;
 
 		// Reduce margins when necessary so content and padding fit within the available width.
 		const paddingX = Math.min(this.paddingX, Math.max(0, Math.floor((width - 1) / 2)));
 		const contentWidth = Math.max(1, width - paddingX * 2);
 
-		// Wrap text (this preserves ANSI codes but does NOT pad)
-		const wrappedLines = wrapTextWithAnsi(
-			selectionSource
-				? selectionSource.annotate(
-						normalizedText,
-						new SourceText(selectionSource.text).replace(/\r\n?/g, "\n").replace(/\t/g, "   "),
-					)
-				: normalizedText,
-			contentWidth,
-		);
+		let prefix: ReturnType<typeof prepareTextPrefix> | undefined;
+		let wrappedLines: string[];
+		let total: number;
+		if (limit >= 0 && limit < Infinity) {
+			// A selection reader's source markers must never reach plain render callers.
+			if (cached?.forSelectionReader === forSelectionReader) prefix = cached.prefix;
+			prefix ??= prepareTextPrefix(this.prepareText(forSelectionReader));
+			({ lines: wrappedLines, total } = prefix(contentWidth, limit));
+		} else {
+			wrappedLines = wrapTextWithAnsi(this.prepareText(forSelectionReader), contentWidth);
+			total = wrappedLines.length;
+		}
 
 		// Add margins and background to each line
 		const leftMargin = " ".repeat(paddingX);
@@ -131,16 +121,23 @@ export class Text implements Component {
 			emptyLines.push(line);
 		}
 
-		const lines = [...emptyLines, ...contentLines, ...emptyLines];
+		const padded = [...emptyLines, ...contentLines, ...emptyLines];
+		const lines = padded.length > limit ? padded.slice(0, limit) : padded;
+		const selectionSource = forSelectionReader ? this.selectionSource : undefined;
 		const result = selectionSource?.wrap(lines) ?? lines;
 		flattenLines(result);
 
-		// Update cache
-		this.cachedText = this.text;
-		this.cachedWidth = width;
-		this.cachedLines = result;
-		this.cachedForSelectionReader = forSelectionReader;
+		this.cached = { width, limit, forSelectionReader, prefix, lines: result, total: total + emptyLines.length * 2 };
+		return this.cached;
+	}
 
-		return result.length > 0 ? result : [""];
+	private prepareText(forSelectionReader: boolean): string {
+		const normalized = this.text.replace(/\r\n?/g, "\n").replace(/\t/g, "   ");
+		if (!forSelectionReader) return normalized;
+		this.selectionSource = new SelectionSource(stripTerminalSequences(this.text));
+		return this.selectionSource.annotate(
+			normalized,
+			new SourceText(this.selectionSource.text).replace(/\r\n?/g, "\n").replace(/\t/g, "   "),
+		);
 	}
 }

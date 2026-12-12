@@ -172,6 +172,10 @@ function toPreviousRequest(
 	};
 }
 
+function resetsOverlap(entry: SessionEntry): boolean {
+	return entry.type === "compaction" || entry.type === "branch_summary";
+}
+
 function scan(
 	entries: SessionEntry[],
 	models: ModelPriceSource,
@@ -195,7 +199,7 @@ function scan(
 	// request from each entry's own parent, never from an abandoned sibling.
 	for (const entry of entries) {
 		prev = entry.parentId === null ? undefined : requestsByEntry.get(entry.parentId);
-		if (entry.type === "compaction" || entry.type === "branch_summary") {
+		if (resetsOverlap(entry)) {
 			prev = undefined;
 		} else if (entry.type === "usage" && entry.kind === "cache_warm") {
 			prev =
@@ -265,5 +269,8 @@ export function detectCacheMiss(
 	message: AssistantMessage,
 	models: ModelPriceSource,
 ): CacheMiss | undefined {
-	return detectMiss(scan(entries, models).prev, message, models);
+	// On a single branch, no earlier request or observed read price survives the last reset.
+	const reset = entries.findLastIndex(resetsOverlap);
+	const active = reset < 0 ? entries : entries.slice(reset + 1);
+	return detectMiss(scan(active, models).prev, message, models);
 }

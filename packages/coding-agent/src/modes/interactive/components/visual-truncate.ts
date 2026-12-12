@@ -56,23 +56,18 @@ export class VisualLinePreview implements Component {
 	}
 
 	render(width: number): readonly string[] {
-		const allLines = this.text.render(width);
-		if (allLines !== this.cachedSource) {
-			const { maxVisualLines, keep, formatHint } = this.options;
-			const skippedCount = Math.max(0, allLines.length - maxVisualLines);
-			const lines =
-				skippedCount > 0
-					? keep === "start"
-						? allLines.slice(0, maxVisualLines)
-						: allLines.slice(-maxVisualLines)
-					: allLines;
+		const { maxVisualLines, keep, formatHint } = this.options;
+		const { lines: source, total } = this.text.renderPrefix(width, keep === "start" ? maxVisualLines : Infinity);
+		if (source !== this.cachedSource) {
+			const skippedCount = Math.max(0, total - maxVisualLines);
+			const lines = skippedCount > 0 && keep === "end" ? source.slice(-maxVisualLines) : source;
 			if (skippedCount > 0 && formatHint) {
 				const hint = truncateToWidth(formatHint(skippedCount), width, "...");
 				this.cachedLines = keep === "start" ? [...lines, hint] : [hint, ...lines];
 			} else {
 				this.cachedLines = lines;
 			}
-			this.cachedSource = allLines;
+			this.cachedSource = source;
 		}
 		return this.cachedLines;
 	}

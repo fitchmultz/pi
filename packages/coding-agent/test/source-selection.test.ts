@@ -9,6 +9,21 @@ import { VisualLinePreview } from "../src/modes/interactive/components/visual-tr
 import { getMarkdownTheme, initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 
 describe("source selection in native renderers", () => {
+	it("keeps exact visual preview rows and hidden counts when resizing", () => {
+		const text = "\x1b[4mfirst\nsecond row\n短い\x1b[0m\n\nlonger-than-the-screen";
+		const full = new Text(text, 0, 0);
+		for (const keep of ["start", "end"] as const) {
+			const preview = new VisualLinePreview({ text, maxVisualLines: 5, keep, formatHint: (n) => `+${n}` });
+			for (const width of [32, 9, 5, 32]) {
+				const rows = full.render(width);
+				const hint = `+${rows.length - 5}`;
+				const expected =
+					rows.length <= 5 ? rows : keep === "start" ? [...rows.slice(0, 5), hint] : [hint, ...rows.slice(-5)];
+				expect(preview.render(width)).toEqual(expected);
+			}
+		}
+	});
+
 	it("copies a transformed Mermaid diagram as visible text without ANSI source fragments", async () => {
 		initTheme("dark");
 		const transform = createMermaidMarkdownTransformer({ getMode: () => "streaming", theme });

@@ -378,6 +378,17 @@ const HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES = 250;
 const HYDRATE_SCROLL_THRESHOLD_ROWS = 80;
 const MAX_TURN_BOUNDARY_LOOKBACK_ENTRIES = 64;
 
+/** The previous and current windows begin at the last two summaries, regardless of model retention. */
+function transcriptWindow(branch: SessionEntry[]): SessionEntry[] {
+	let boundaries = 0;
+	for (let i = branch.length - 1; i >= 0; i--) {
+		if (branch[i].type !== "compaction") continue;
+		boundaries++;
+		if (boundaries === 2) return branch.slice(i);
+	}
+	return branch;
+}
+
 function isPreferredTranscriptChunkBoundary(entry: SessionEntry | undefined): boolean {
 	if (!entry) return true;
 	if (entry.type === "compaction" || entry.type === "branch_summary" || entry.type === "custom_message") {
@@ -4565,10 +4576,7 @@ export class InteractiveMode {
 		this.chatContainer.addChild(component);
 	}
 
-	private addMessageToChat(
-		message: AgentMessage,
-		options?: { populateHistory?: boolean; messageId?: string; timestamp?: string },
-	): void {
+	private addMessageToChat(message: AgentMessage, options?: { messageId?: string; timestamp?: string }): void {
 		switch (message.role) {
 			case "bashExecution": {
 				const component = new BashExecutionComponent(
@@ -4691,9 +4699,6 @@ export class InteractiveMode {
 						);
 						this.chatContainer.addChild(userComponent);
 					}
-					if (textContent && options?.populateHistory) {
-						this.editor.addToHistory?.(textContent);
-					}
 				}
 				break;
 			}
@@ -4727,7 +4732,7 @@ export class InteractiveMode {
 	private renderSessionItems(
 		items: readonly RenderSessionItem[],
 		messageMeta?: Map<AgentMessage, { id: string; timestamp: string }>,
-		options: { updateFooter?: boolean; populateHistory?: boolean; suppressRequestRender?: boolean } = {},
+		options: { updateFooter?: boolean; suppressRequestRender?: boolean } = {},
 	): void {
 		const renderedPendingTools = new Map<string, ToolExecutionComponent>();
 		// Cache misses on real responses are not persisted, unlike cache-warming usage.
@@ -4821,7 +4826,6 @@ export class InteractiveMode {
 				// All other messages use standard rendering
 				const meta = messageMeta?.get(message);
 				this.addMessageToChat(message, {
-					...options,
 					messageId: meta?.id,
 					timestamp: meta?.timestamp,
 				});
@@ -4840,7 +4844,7 @@ export class InteractiveMode {
 
 	private appendSessionEntriesSlice(
 		entries: readonly SessionEntry[],
-		options: { updateFooter?: boolean; populateHistory?: boolean; suppressRequestRender?: boolean } = {},
+		options: { updateFooter?: boolean; suppressRequestRender?: boolean } = {},
 	): void {
 		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.omittedErrorEntryIds);
 		this.renderSessionItems(items, messageMeta, options);
@@ -4861,7 +4865,6 @@ export class InteractiveMode {
 				const previousCacheWarmingNotice = this.cacheWarmingNotice;
 				this.cacheWarmingNotice = undefined;
 				this.appendSessionEntriesSlice(chunk, {
-					populateHistory: false,
 					suppressRequestRender: true,
 				});
 				addedComponents = this.chatContainer.children.length - this.transcriptPrefixIndex;
@@ -4922,11 +4925,10 @@ export class InteractiveMode {
 	 * Render chronological branch entries to chat. Used for initial load and transcript rebuilds.
 	 * @param entries Session entries on the active branch to render
 	 * @param options.updateFooter Update footer state
-	 * @param options.populateHistory Add user messages to editor history
 	 */
 	private renderSessionEntries(
 		entries: SessionEntry[],
-		options: { updateFooter?: boolean; populateHistory?: boolean; minInitialEntries?: number } = {},
+		options: { updateFooter?: boolean; minInitialEntries?: number } = {},
 	): void {
 		// Selection coordinates point into the transcript being replaced (#9311).
 		if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
@@ -4941,19 +4943,9 @@ export class InteractiveMode {
 				: 0;
 
 		if (startIndex > 0) {
-			if (options.populateHistory) {
-				for (const entry of entries) {
-					for (const message of sessionEntryToContextMessages(entry)) {
-						if (message.role !== "user") continue;
-						const textContent = this.getUserMessageText(message);
-						if (textContent) this.editor.addToHistory?.(textContent);
-					}
-				}
-			}
 			this.deferredSessionEntries = entries.slice(0, startIndex);
 			this.appendSessionEntriesSlice(entries.slice(startIndex), {
 				updateFooter: options.updateFooter,
-				populateHistory: false,
 			});
 			while (
 				this.chatContainer.children.length === this.transcriptPrefixIndex &&
@@ -4968,13 +4960,41 @@ export class InteractiveMode {
 		this.renderSessionItems(items, messageMeta, options);
 	}
 
-	/**
-	 * Append a saved compaction summary and its optional billing notice to the live transcript
-	 * without clearing earlier turns, keeping any running idle `!` command after it.
-	 */
+	/** Before appending the new boundary, keep everything from the most recent existing one. */
+	private trimTranscriptForCompaction(): void {
+		const summary = this.chatContainer.children.findLastIndex(
+			(child) => child instanceof CompactionSummaryMessageComponent,
+		);
+		if (summary < 0) {
+			// The boundary may be in a fullscreen chunk we have never mounted.
+			const boundary = this.deferredSessionEntries.findLastIndex((entry) => entry.type === "compaction");
+			if (boundary > 0) this.deferredSessionEntries.splice(0, boundary);
+			return;
+		}
+
+		this.deferredSessionEntries = [];
+		// Keep the summary's conditional spacer as well as any pre-transcript startup notices.
+		const count = summary - 1 - this.transcriptPrefixIndex;
+		if (count <= 0) return;
+		const scroll = this.renderer instanceof TuiAltScreen ? this.transcriptScrollView : undefined;
+		const height = scroll && !scroll.isFollowingEnd ? scroll.renderDocumentLines().length : undefined;
+		if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
+		this.chatContainer.removeTranscriptRange(this.transcriptPrefixIndex, count);
+		// The new summary ends any run of adjacent notices; don't pin a pruned row.
+		this.cacheWarmingNotice = undefined;
+		this.lastStatusSpacer = undefined;
+		this.lastStatusText = undefined;
+		if (scroll && height !== undefined) {
+			const removedRows = height - scroll.renderDocumentLines().length;
+			scroll.scrollTo(scroll.scrollTop - removedRows, { disableFollow: true });
+		}
+	}
+
+	/** Keep live rows intact, including any idle `!` command running past the new boundary. */
 	private appendCompactionToChat(
 		compaction: Pick<CompactionEntry, "id" | "timestamp" | "summary" | "tokensBefore" | "usage">,
 	): void {
+		this.trimTranscriptForCompaction();
 		this.addMessageToChat(
 			createCompactionSummaryMessage(compaction.summary, compaction.tokensBefore, compaction.timestamp),
 			{ messageId: compaction.id, timestamp: compaction.timestamp },
@@ -5195,10 +5215,13 @@ export class InteractiveMode {
 
 	renderInitialMessages(): void {
 		const entries = this.sessionManager.getBranch({ images: "defer" });
-		this.renderSessionEntries(entries, {
-			updateFooter: true,
-			populateHistory: true,
-		});
+		// Editor history spans the active branch, even for prompts outside the chat window.
+		for (const entry of entries) {
+			if (entry.type !== "message" || entry.message.role !== "user" || !entry.message.content) continue;
+			const text = this.getUserMessageText(entry.message);
+			if (text) this.editor.addToHistory?.(text);
+		}
+		this.renderSessionEntries(transcriptWindow(entries), { updateFooter: true });
 		this.renderProjectTrustWarningIfNeeded();
 
 		// Show compaction info if session was compacted
@@ -5247,7 +5270,7 @@ export class InteractiveMode {
 	}
 
 	private rebuildChatFromMessages(): void {
-		const entries = this.sessionManager.getBranch({ images: "defer" });
+		const entries = transcriptWindow(this.sessionManager.getBranch({ images: "defer" }));
 		const alreadyMountedEntries = entries.length - this.deferredSessionEntries.length;
 		this.chatContainer.clear();
 		this.lastFailedTurnComponents = [];
