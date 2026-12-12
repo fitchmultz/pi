@@ -1,5 +1,5 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { type Container, type ScrollView, Text, type TUI, TuiAltScreen } from "@earendil-works/pi-tui";
+import { type ScrollView, Text, type TUI, TuiAltScreen } from "@earendil-works/pi-tui";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { isRenderingForSelectionReader } from "../../../../tui/src/selection-source.ts";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
@@ -7,6 +7,7 @@ import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtim
 import * as cacheStats from "../../../src/core/cache-stats.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import type { Settings } from "../../../src/core/settings-manager.ts";
+import type { ChatContainer } from "../../../src/modes/interactive/components/activity.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { stripAnsi } from "../../../src/utils/ansi.ts";
 import { createHarness, type HarnessOptions } from "../harness.ts";
@@ -94,7 +95,7 @@ async function openInteractiveSession(
 	onTestFinished(() => mode.stop("resume-hint"));
 	await terminal.waitForRender();
 	const internals = mode as unknown as {
-		chatContainer: Container;
+		chatContainer: ChatContainer;
 		renderer: TUI;
 		transcriptScrollView: ScrollView;
 		rebuildChatFromMessages(): void;
@@ -141,28 +142,77 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(chatText()).toMatch(/\bcard 1\b/);
 	});
 
-	test("pages registered entry cards without evaluating older renderers at startup", async () => {
+	test.each([false, true, "hybrid"] as const)("pages cards between matching cache warms (%s)", async (compactView) => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);
-		sm.appendMessage(fauxAssistantMessage("earlier reply"));
+		const reply = fauxAssistantMessage("earlier reply");
+		sm.appendMessage(reply);
+		const warm = () => sm.appendUsage("cache_warm", reply.provider, reply.model, reply.usage, "same");
+		warm();
 		for (let i = 1; i <= 120; i++) {
 			sm.appendCustomEntry("progress", i);
 			sm.appendCustomMessageEntry("context-only", "hidden", false);
 		}
+		warm();
 		const rendered: string[] = [];
-		const { terminal, viewportText, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
-			(pi) => {
-				pi.registerEntryRenderer<number>("progress", ({ id, data }) => {
-					rendered.push(id);
-					return new Text(`progress ${data}`, 0, 0);
-				});
-			},
-		]);
-		expect(viewportText()).toContain("progress 120");
+		const { terminal, viewportText, chatText, internals } = await openInteractiveSession(
+			sm.getSessionFile()!,
+			"fullscreen",
+			[
+				(pi) => {
+					pi.registerEntryRenderer<number>("progress", ({ id, data }) => {
+						rendered.push(id);
+						return new Text(`progress ${data}`, 0, 0);
+					});
+				},
+			],
+			{ compactView, notices: { cacheWarming: true } },
+		);
+		expect(viewportText()).toContain(compactView === true ? "Activity" : "progress 120");
 		expect(rendered.length).toBeLessThanOrEqual(20);
 		terminal.sendInput(SCROLL_TO_TOP);
 		await terminal.waitForRender();
+		if (compactView === true) internals.chatContainer.setExpanded(true);
 		expect(chatText()).toContain("earlier reply");
+		expect(chatText().match(/Cache warmed \(same\)/g)).toHaveLength(2);
+		expect(rendered).toHaveLength(120);
+		expect(new Set(rendered).size).toBe(120);
+	});
+
+	test.each(["backfill", "scroll"])("joins matching cache warms across empty cards on %s", async (phase) => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		const reply = fauxAssistantMessage("earlier reply");
+		sm.appendMessage(reply);
+		const usage = { ...reply.usage, cost: { ...reply.usage.cost, total: 0.01 } };
+		for (let i = 0; i < 3; i++) {
+			sm.appendUsage("cache_warm", reply.provider, reply.model, usage, "same");
+			if (i < 2) {
+				for (let j = 0; j < 60; j++) sm.appendCustomEntry("conditional", j);
+			}
+		}
+		if (phase === "scroll") sm.appendMessage(fauxAssistantMessage("later reply\n\n".repeat(30)));
+		const rendered: string[] = [];
+		const { terminal, chatText } = await openInteractiveSession(
+			sm.getSessionFile()!,
+			"fullscreen",
+			[
+				(pi) => {
+					pi.registerEntryRenderer("conditional", ({ id }) => {
+						rendered.push(id);
+						return undefined;
+					});
+				},
+			],
+			{ notices: { cacheWarming: true } },
+		);
+		if (phase === "scroll") {
+			expect(chatText()).toContain("Cache warmed (same): $0.010");
+			terminal.sendInput(SCROLL_TO_TOP);
+			await terminal.waitForRender();
+		}
+		expect(chatText()).toContain("Cache warmed (same): $0.030");
+		expect(chatText().match(/Cache warmed/g)).toHaveLength(1);
 		expect(rendered).toHaveLength(120);
 		expect(new Set(rendered).size).toBe(120);
 	});

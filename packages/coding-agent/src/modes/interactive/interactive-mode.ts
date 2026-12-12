@@ -388,6 +388,38 @@ function transcriptWindow(branch: SessionEntry[]): SessionEntry[] {
 	return branch;
 }
 
+function sameWarmRun(a: UsageEntry, b: UsageEntry): boolean {
+	return !a.cacheWarmMissed && !b.cacheWarmMissed && a.note === b.note;
+}
+
+/** Keep the spacer and total together so adjacent notices can join at either end of the transcript. */
+class CacheWarmingNotice extends Container {
+	private readonly entry: UsageEntry;
+	private cost: number;
+
+	constructor(entry: UsageEntry) {
+		super();
+		this.entry = entry;
+		this.cost = entry.usage.cost.total;
+		this.addChild(new Spacer(1));
+		this.addChild(
+			new ThemedText(
+				() => theme.fg("dim", formatCacheWarmingUsage(this.cost, entry.note, entry.cacheWarmMissed)),
+				1,
+				0,
+			),
+		);
+	}
+
+	merge(other: UsageEntry | CacheWarmingNotice): boolean {
+		const entry = other instanceof CacheWarmingNotice ? other.entry : other;
+		if (!sameWarmRun(this.entry, entry)) return false;
+		this.cost += other instanceof CacheWarmingNotice ? other.cost : entry.usage.cost.total;
+		this.invalidate();
+		return true;
+	}
+}
+
 interface TranscriptIndex {
 	omitted: ReadonlySet<string>;
 	/** Distance to the start of an indivisible group, unaffected by trimming earlier history. */
@@ -402,7 +434,6 @@ function indexTranscript(entries: readonly SessionEntry[], paging?: { cacheWarmi
 	const calls = new Map<string, number>();
 	const unitEnds = new Map<number, number>();
 	let lastGrouped = -1;
-	let warm: { start: number; note?: string } | undefined;
 	for (let i = 0; i < entries.length; i++) {
 		const entry = entries[i]!;
 		if (
@@ -429,20 +460,13 @@ function indexTranscript(entries: readonly SessionEntry[], paging?: { cacheWarmi
 			}
 			calls.delete(entry.message.toolCallId);
 		}
-		if (!paging?.cacheWarming) continue;
-		if (entry.type === "usage" && entry.kind === "cache_warm") {
-			if (entry.cacheWarmMissed) warm = undefined;
-			else if (warm && warm.note === entry.note) {
-				unitEnds.set(warm.start, i);
+		// Only uninterrupted runs are certain before extension cards have rendered.
+		if (paging?.cacheWarming && entry.type === "usage" && entry.kind === "cache_warm") {
+			const previous = entries[i - 1];
+			if (previous?.type === "usage" && previous.kind === "cache_warm" && sameWarmRun(previous, entry)) {
+				unitEnds.set(i - 1, i);
 				lastGrouped = i;
-			} else warm = { start: i, note: entry.note };
-		} else if (
-			entry.type === "compaction" ||
-			entry.type === "branch_summary" ||
-			entry.type === "custom_message" ||
-			(entry.type === "message" && entry.message.role !== "system" && entry.message.role !== "toolResult")
-		) {
-			warm = undefined;
+			}
 		}
 	}
 	const unitOffsets = new WeakMap<SessionEntry, number>();
@@ -799,8 +823,6 @@ export class InteractiveMode {
 	private changelogUpdate: ChangelogUpdate | undefined = undefined;
 	private extensionChangelogUpdates: ExtensionChangelogUpdate[] = [];
 	private startupNoticesShown = false;
-	/** Last cache-warming notice, extended in place while it is the last chat line. */
-	private cacheWarmingNotice: { component: ThemedText; total: { cost: number }; note: string | undefined } | undefined;
 	private anthropicSubscriptionWarningShown = false;
 
 	// Status line tracking (for mutating immediately-sequential status updates)
@@ -4878,23 +4900,26 @@ export class InteractiveMode {
 			let addedComponents = false;
 			const mutateContent = () => {
 				const existingTranscript = this.chatContainer.children.splice(this.transcriptPrefixIndex);
-				const previousCacheWarmingNotice = this.cacheWarmingNotice;
-				this.cacheWarmingNotice = undefined;
 				this.appendSessionEntriesSlice(chunk, {
 					suppressRequestRender: true,
 				});
 				addedComponents = this.chatContainer.children.length > this.transcriptPrefixIndex;
-				if (this.transcriptPrefixIndex === 0 && addedComponents && existingTranscript.length > 0) {
-					const firstExisting = existingTranscript[0];
-					if (
-						firstExisting instanceof UserMessageComponent ||
-						firstExisting instanceof SkillInvocationMessageComponent
-					) {
-						this.chatContainer.addChild(new Spacer(1));
-					}
-				}
-				if (existingTranscript.length > 0) {
-					this.cacheWarmingNotice = previousCacheWarmingNotice;
+				const first = existingTranscript[0];
+				const last = this.chatContainer.children.at(-1);
+				// A conditional card may have produced no component. Keep the mounted notice and its group.
+				if (
+					addedComponents &&
+					first instanceof CacheWarmingNotice &&
+					last instanceof CacheWarmingNotice &&
+					first.merge(last)
+				) {
+					this.chatContainer.children.pop();
+				} else if (
+					this.transcriptPrefixIndex === 0 &&
+					addedComponents &&
+					(first instanceof UserMessageComponent || first instanceof SkillInvocationMessageComponent)
+				) {
+					this.chatContainer.addChild(new Spacer(1));
 				}
 				this.chatContainer.children.push(...existingTranscript);
 			};
@@ -5026,12 +5051,15 @@ export class InteractiveMode {
 				if (rows >= page) return false;
 				// A registered renderer may return nothing. Count only pages that actually
 				// mount content, including the initial page. Never chase a collapsed group.
-				const before = this.chatContainer.children.length;
-				let remaining = before === this.transcriptPrefixIndex ? 2 : 1;
+				let remaining = this.chatContainer.children.length === this.transcriptPrefixIndex ? 2 : 1;
+				let changed = false;
 				while (remaining && this.deferredSessionEntries.length && !this.hydratingDeferredTranscript) {
-					if (this.prependTranscriptPage(page)) remaining--;
+					const before = this.chatContainer.children.length;
+					if (this.prependTranscriptPage(page)) changed = true;
+					// A merged warm changes the total but does not consume another visible page.
+					if (this.chatContainer.children.length > before) remaining--;
 				}
-				return this.chatContainer.children.length > before;
+				return changed;
 			};
 			return;
 		}
@@ -5061,8 +5089,6 @@ export class InteractiveMode {
 		this.renderer.trimScrollViewContent(this.transcriptScrollView, () => {
 			this.chatContainer.removeTranscriptRange(this.transcriptPrefixIndex, count);
 		});
-		// The new summary ends any run of adjacent notices; don't pin a pruned row.
-		this.cacheWarmingNotice = undefined;
 		this.lastStatusSpacer = undefined;
 		this.lastStatusText = undefined;
 	}
@@ -5092,27 +5118,9 @@ export class InteractiveMode {
 
 	private addCacheWarmingUsage(entry: UsageEntry): void {
 		if (!this.settingsManager.getNotices().cacheWarming) return;
-		// Coalesce successful warms only; each miss keeps its own cost and label.
-		const previous = this.cacheWarmingNotice;
-		if (
-			!entry.cacheWarmMissed &&
-			previous &&
-			this.chatContainer.children.at(-1) === previous.component &&
-			previous.note === entry.note
-		) {
-			previous.total.cost += entry.usage.cost.total;
-			previous.component.invalidate();
-			return;
-		}
-		const total = { cost: entry.usage.cost.total };
-		const component = new ThemedText(
-			() => theme.fg("dim", formatCacheWarmingUsage(total.cost, entry.note, entry.cacheWarmMissed)),
-			1,
-			0,
-		);
-		this.cacheWarmingNotice = entry.cacheWarmMissed ? undefined : { component, total, note: entry.note };
-		this.chatContainer.addChild(new Spacer(1));
-		addChatActivity(this.chatContainer, component);
+		const previous = this.chatContainer.children.at(-1);
+		if (previous instanceof CacheWarmingNotice && previous.merge(entry)) return;
+		addChatActivity(this.chatContainer, new CacheWarmingNotice(entry));
 	}
 
 	/**
