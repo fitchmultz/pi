@@ -1478,7 +1478,10 @@ export class InteractiveMode {
 
 		// Initialize extensions first so resources are shown before messages
 		this.options.restartStartup?.("starting extensions and discovering resources");
-		await this.rebindCurrentSession();
+		await this.session.workingSessionGate.runTransition(
+			() => this.rebindCurrentSession(),
+			() => {},
+		);
 
 		// Render initial messages AFTER showing loaded resources
 		this.options.restartStartup?.("rendering the transcript");
@@ -3751,13 +3754,13 @@ export class InteractiveMode {
 
 	// A custom editor can request quit synchronously. The command itself may wait for user input.
 	private setSessionEditorText(text: string): boolean {
-		const release = this.session.workingSessionGate.beginTransition();
-		if (!release) return false;
+		const owner = this.session.workingSessionGate.lifecycle.acquire();
+		if (!owner) return false;
 		try {
 			this.editor.setText(text);
 			return true;
 		} finally {
-			release();
+			owner.release();
 		}
 	}
 
@@ -7631,12 +7634,12 @@ export class InteractiveMode {
 
 	private handleReloadCommand(): Promise<void> {
 		return this.session.workingSessionGate.runTransition(
-			() => this.reloadResources(),
+			(owner) => this.reloadResources(owner),
 			() => {},
 		);
 	}
 
-	private async reloadResources(): Promise<void> {
+	private async reloadResources(owner: symbol): Promise<void> {
 		if (this.session.isStreaming) {
 			this.showWarning("Wait for the current response to finish before reloading.");
 			return;
@@ -7686,9 +7689,8 @@ export class InteractiveMode {
 			// restores the editor slot, so mount the reload blocker only after that cancellation.
 			const reload = this.session.extensionRunner.beginUIReload(() => {
 				this.resetExtensionUI();
-				return this.session.reload({ beforeSessionStart: restoreChatBeforeSessionStart });
+				return this.session.reload({ beforeSessionStart: restoreChatBeforeSessionStart }, owner);
 			});
-			if (!reload) return;
 			previousEditor = this.editor;
 			this.editorContainer.clear();
 			this.editorContainer.addChild(reloadBox);

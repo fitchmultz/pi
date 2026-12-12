@@ -1338,7 +1338,7 @@ pi.on("tool_call", (event, ctx) => {
 
 On a runtime-backed Fitch Pi TUI, `ctx.tryShutdownIfIdle?.()` returns `true` only when it commits graceful shutdown immediately. New turns, session replacements and extension reloads are then refused, including while the terminal drains.
 
-The method returns `false` without scheduling shutdown for a stale context, active run, compaction or concurrent native work. It also declines throughout a session switch or reload, from the first before or shutdown hook through the new `session_start`. A veto or error releases the guard.
+The method returns `false` without scheduling shutdown for a stale context, active run, compaction or concurrent native work. It also declines during startup and throughout a session switch or reload, from the first before hook through `session_start`, rebind and `withSession`. A veto or error releases the guard.
 
 Check `ctx.hasPendingMessages()` separately if queued messages should prevent quitting. On hosts without this method, leave quitting to the user; `ctx.shutdown()` can defer the request.
 
@@ -1439,7 +1439,7 @@ const result = await ctx.newSession({
 });
 
 if (result.cancelled) {
-  // An extension cancelled the new session
+  // A hook vetoed the request or another session change is in progress.
 }
 ```
 
@@ -1504,7 +1504,7 @@ const result = await ctx.switchSession("/path/to/session.jsonl", {
   },
 });
 if (result.cancelled) {
-  // An extension cancelled the switch via session_before_switch
+  // A hook vetoed the request or another session change is in progress.
 }
 ```
 
@@ -1537,6 +1537,8 @@ pi.registerCommand("switch", {
 ```
 
 ### Session replacement lifecycle and footguns
+
+Only one session change can run at a time. During startup, a replacement, a reload or shutdown, competing `newSession()`, `fork()` and `switchSession()` calls return `{ cancelled: true }` without running before hooks. This includes calls from cancelled prompts and from `withSession`. Pi never queues the request against a later session.
 
 `withSession` receives a fresh `ReplacedSessionContext`, which extends `ExtensionCommandContext` with async `sendMessage()` and `sendUserMessage()` helpers bound to the replacement session.
 
@@ -1581,7 +1583,7 @@ pi.registerCommand("handoff", {
 
 ### ctx.reload()
 
-Run the same reload flow as `/reload`.
+Run the same reload flow as `/reload`. During startup, a session change or shutdown, the TUI ignores a competing reload. Print and RPC reject it. No mode queues it for a later session.
 
 ```typescript
 pi.registerCommand("reload-runtime", {

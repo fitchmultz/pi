@@ -22,6 +22,7 @@ import {
 	writeExportStream,
 } from "./session-export.ts";
 import { SessionManager } from "./session-manager.ts";
+import { SessionLifecycle } from "./working-session.ts";
 
 /**
  * Result returned by runtime creation.
@@ -118,12 +119,9 @@ export class AgentSessionRuntime {
 	private rebindSession?: (session: AgentSession) => Promise<void>;
 	private beforeSessionInvalidate?: () => void;
 	private state: RuntimeState;
-	// A replacement continues on the new session's gate during rebind and session_start.
-	private readonly lifecycle = {
-		activeTransitions: 0,
-		isCurrent: (gate: AgentSession["workingSessionGate"]) =>
-			this.state.kind === "live" && this.session.workingSessionGate === gate,
-	};
+	private readonly lifecycle = new SessionLifecycle(
+		(gate) => this.state.kind === "live" && this.session.workingSessionGate === gate,
+	);
 	private readonly createRuntime: CreateAgentSessionRuntimeFactory;
 	/** `type\0message` of every diagnostic takeUnreportedDiagnostics() returned so far. */
 	private readonly reportedDiagnosticKeys = new Set<string>();
@@ -476,7 +474,7 @@ export class AgentSessionRuntime {
 	/**
 	 * Import a session JSONL file and switch runtime state to the imported session.
 	 *
-	 * @returns `{ cancelled: true }` when cancelled by `session_before_switch`, otherwise `{ cancelled: false }`.
+	 * @returns `{ cancelled: true }` on a veto or competing transition, otherwise `{ cancelled: false }`.
 	 * @throws {SessionImportFileNotFoundError} When the input path does not exist.
 	 * @throws {MissingSessionCwdError} When the imported session cwd cannot be resolved and no override is provided.
 	 */
@@ -578,6 +576,13 @@ export class AgentSessionRuntime {
 	 * settles credential writes, without repeating shutdown.
 	 */
 	async dispose(options: { disposition?: () => ShutdownDisposition | undefined } = {}): Promise<void> {
+		const disposal = this.lifecycle.beginDisposal();
+		if (!disposal) return;
+		if (disposal.pending) {
+			// A before hook may itself need input. Once it unwinds, dispose the actual current session.
+			this.session.extensionRunner.cancelPendingUI();
+			await disposal.pending;
+		}
 		const { kind, parts } = this.state;
 		const { session } = parts;
 		await session.workingSessionGate.finalExit(async () => {

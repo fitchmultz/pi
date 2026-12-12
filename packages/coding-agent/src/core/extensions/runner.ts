@@ -1191,9 +1191,7 @@ export class ExtensionRunner {
 	}
 
 	/** Guard synchronous disposal through core admission. A failed reset leaves the UI signal live. */
-	beginUIReload(start: () => Promise<void>): Promise<void> | undefined {
-		// Decline re-entry, but let /reload recover from a failed load that already invalidated us.
-		if (this.uiReloadReason || (this.uiSignal.aborted && !this.staleMessage)) return undefined;
+	beginUIReload(start: () => Promise<void>): Promise<void> {
 		this.uiReloadReason = new DOMException("UI is reloading", "AbortError");
 		try {
 			return start();

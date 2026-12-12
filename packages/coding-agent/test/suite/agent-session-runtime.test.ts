@@ -733,6 +733,133 @@ describe("AgentSessionRuntime characterization", () => {
 		return { runtime, view, drain, ctx: runtime.session.extensionRunner.createCommandContext() };
 	}
 
+	it.each(["/reload", "command", "direct"])(
+		"PEA-248 refuses a cancelled prompt's replacement during %s and never runs it later",
+		async (source) => {
+			const events: string[] = [];
+			const opened = Promise.withResolvers<void>();
+			const { runtime, view, ctx } = await createInteractiveRuntime((pi) => {
+				pi.registerCommand("start-over", {
+					description: "Replace after cancellation",
+					handler: async (_args, context) => {
+						const prompt = context.ui.confirm("Start over?", "?");
+						opened.resolve();
+						if (!(await prompt)) events.push(`cancelled:${(await context.newSession()).cancelled}`);
+					},
+				});
+				pi.on("session_shutdown", (event) => {
+					events.push(`stop:${event.reason}`);
+				});
+				pi.on("session_start", (event) => {
+					if (event.reason !== "startup") events.push(`start:${event.reason}`);
+				});
+			});
+			const original = runtime.session;
+			const runner = original.extensionRunner;
+			const { newSession } = ctx;
+			const pending = original.prompt("/start-over");
+			await opened.promise;
+			if (source === "/reload") await view.defaultEditor.onSubmit?.("/reload");
+			else if (source === "command") await ctx.reload();
+			else await original.reload();
+			await pending;
+			expect(runtime.session).toBe(original);
+			expect(original.extensionRunner).not.toBe(runner);
+			expect(() => newSession()).toThrow(/stale/);
+			expect(events).toEqual(["cancelled:true", "stop:reload", "start:reload"]);
+			expect(await original.extensionRunner.createCommandContext().newSession()).toEqual({ cancelled: false });
+			expect(events.slice(3)).toEqual(["stop:new", "start:new"]);
+		},
+	);
+
+	it("PEA-248 rejects competitors from before-switch through startup, rebind and withSession", async () => {
+		const entered = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const events: string[] = [];
+		const quits: boolean[] = [];
+		const { runtime, ctx, drain } = await createInteractiveRuntime((pi) => {
+			pi.on("session_before_switch", async () => {
+				events.push("before");
+				entered.resolve();
+				await resume.promise;
+				// This callback inherits the switch's async context, not its authority.
+				await ctx.reload();
+				quits.push(ctx.tryShutdownIfIdle!());
+			});
+			pi.on("session_start", async (event, context) => {
+				if (context.mode !== "tui") return;
+				events.push(event.reason);
+				quits.push(context.tryShutdownIfIdle!());
+				if (event.reason === "new") {
+					await refuseCompetitors();
+					events.push("rebound");
+				}
+			});
+		});
+		const original = runtime.session;
+		const refuseCompetitors = async () => {
+			const session = runtime.session;
+			const runner = session.extensionRunner;
+			const command = runner.createCommandContext();
+			await command.reload();
+			await expect(session.reload()).rejects.toThrow(/transition/);
+			expect(await command.switchSession("not-opened")).toEqual({ cancelled: true });
+			expect(await command.fork("not-opened")).toEqual({ cancelled: true });
+			expect(await runtime.importFromJsonl("not-opened")).toEqual({ cancelled: true });
+			expect(await command.newSession()).toEqual({ cancelled: true });
+			expect(command.tryShutdownIfIdle?.()).toBe(false);
+			expect(session.extensionRunner).toBe(runner);
+			expect(runner.uiSignal.aborted).toBe(false);
+		};
+		const replacement = ctx.newSession({ withSession: refuseCompetitors });
+		await entered.promise;
+		try {
+			await refuseCompetitors();
+		} finally {
+			resume.resolve();
+		}
+		expect(await replacement).toEqual({ cancelled: false });
+		expect(runtime.session).not.toBe(original);
+		await expect(original.reload()).rejects.toThrow(/disposed/);
+		expect(events).toEqual(["startup", "before", "new", "rebound"]);
+		expect(quits).toEqual([false, false, false]);
+		expect(drain).not.toHaveBeenCalled();
+		await runtime.session.reload();
+		expect(events.at(-1)).toBe("reload");
+	});
+
+	it.each(["reload", "newSession"] as const)(
+		"PEA-248 closes both sessions to competing work when exit interrupts %s",
+		async (change) => {
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const events: string[] = [];
+			const attempts: boolean[] = [];
+			const { runtime, ctx } = await createInteractiveRuntime((pi) => {
+				pi.on("session_shutdown", async (event, context) => {
+					events.push(event.reason);
+					attempts.push(context.tryShutdownIfIdle!());
+					if (event.reason !== "quit") entered.resolve();
+					await release.promise;
+					const current = runtime.session.extensionRunner.createCommandContext();
+					attempts.push((await current.switchSession("not-opened")).cancelled);
+				});
+			});
+			const changing = ctx[change]();
+			await entered.promise;
+			const quitting = runtime.dispose();
+			await runtime.dispose();
+			expect(await runtime.newSession()).toEqual({ cancelled: true });
+			await expect(runtime.session.reload()).rejects.toThrow(/exiting/);
+			release.resolve();
+			await Promise.all([changing, quitting]);
+			expect(events).toEqual([change === "reload" ? "reload" : "new", "quit"]);
+			expect(attempts).toEqual([false, true, false, true]);
+			expect(runtime.session.extensionRunner.uiSignal.aborted).toBe(true);
+			expect(await runtime.newSession()).toEqual({ cancelled: true });
+		},
+	);
+
 	it.each([
 		["reload", "end"],
 		["reload", "start"],
@@ -834,7 +961,7 @@ describe("AgentSessionRuntime characterization", () => {
 		const confirmation = view.editorContainer.children[0]!;
 		expect(confirmation.render(80).join("\n")).toContain("Import session");
 		expect(gate.busy).toBe(true);
-		expect(gate.lifecycle?.activeTransitions).toBe(0);
+		expect(gate.lifecycle.available).toBe(true);
 		await ctx[replace]();
 		await submit;
 		expect(gate.busy).toBe(false);
@@ -846,7 +973,7 @@ describe("AgentSessionRuntime characterization", () => {
 	});
 
 	it.each(["clone", "compact"])(
-		"PEA-248 releases a /%s hook waiting on UI before joining the old session",
+		"PEA-248 respects session ownership while a /%s hook waits for input",
 		async (command) => {
 			const { ctx, runtime, view } = await createInteractiveRuntime((pi) => {
 				pi.on("session_before_fork", async (_event, context) => {
@@ -863,10 +990,20 @@ describe("AgentSessionRuntime characterization", () => {
 			await old.prompt("latest message");
 			const submit = view.defaultEditor.onSubmit?.(`/${command}`);
 			await vi.waitFor(() => expect(old.extensionRunner.hasPendingUI).toBe(true));
-			expect(await ctx.newSession()).toEqual({ cancelled: false });
+			if (command === "clone") {
+				// Fork owns the switch from its first before hook. Compaction does not.
+				expect(await ctx.newSession()).toEqual({ cancelled: true });
+				await ctx.reload();
+				await expect(old.reload()).rejects.toThrow(/transition/);
+				expect(old.extensionRunner.hasPendingUI).toBe(true);
+				view.editorContainer.children[0]!.handleInput?.("\r");
+			} else {
+				expect(await ctx.newSession()).toEqual({ cancelled: false });
+			}
 			await submit;
 			expect(old.workingSessionGate.busy).toBe(false);
-			expect(runtime.session.messages).toHaveLength(0);
+			expect(runtime.session).not.toBe(old);
+			if (command === "compact") expect(runtime.session.messages).toHaveLength(0);
 			expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
 		},
 	);

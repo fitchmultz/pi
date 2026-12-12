@@ -911,15 +911,62 @@ class WorkingSessionReservation {
 	}
 }
 
+/** One owner across a runtime's outgoing and incoming sessions. Competing commands never wait. */
+export class SessionLifecycle {
+	private owner?: { key: symbol; released: Promise<void> };
+	private phase: "open" | "exiting" | "disposing" = "open";
+	readonly isCurrent?: (gate: WorkingSessionGate) => boolean;
+
+	constructor(isCurrent?: (gate: WorkingSessionGate) => boolean) {
+		this.isCurrent = isCurrent;
+	}
+
+	get exiting(): boolean {
+		return this.phase !== "open";
+	}
+
+	get available(): boolean {
+		return !this.exiting && !this.owner;
+	}
+
+	acquire(): { key: symbol; release(): void } | undefined {
+		if (!this.available) return undefined;
+		const key = Symbol();
+		const { promise, resolve } = Promise.withResolvers<void>();
+		this.owner = { key, released: promise };
+		return {
+			key,
+			release: () => {
+				if (this.owner?.key !== key) return;
+				this.owner = undefined;
+				resolve();
+			},
+		};
+	}
+
+	owns(key: symbol): boolean {
+		return !this.exiting && this.owner?.key === key;
+	}
+
+	close(): void {
+		if (this.phase === "open") this.phase = "exiting";
+	}
+
+	/** Forced process exit closes admission immediately, then joins the one operation already admitted. */
+	beginDisposal(): { pending?: Promise<void> } | undefined {
+		if (this.phase === "disposing") return undefined;
+		this.phase = "disposing";
+		return { pending: this.owner?.released };
+	}
+}
+
 /** Single native admission gate; no sleep policy or polling. */
 export class WorkingSessionGate {
 	private readonly context = new AsyncLocalStorage<Array<{ foreground: boolean }>>();
 	private readonly activity = new Set<{ foreground: boolean }>();
 	private held?: WorkingSessionReservation;
-	private exiting = false;
 	onIdle?: () => void;
-	/** Shared by all session gates belonging to one runtime. */
-	lifecycle?: { activeTransitions: number; isCurrent: (gate: WorkingSessionGate) => boolean };
+	lifecycle = new SessionLifecycle();
 
 	get inActivity(): boolean {
 		return this.context.getStore()?.some((activity) => this.activity.has(activity)) ?? false;
@@ -942,35 +989,25 @@ export class WorkingSessionGate {
 
 	/** Final exit still admits shutdown persistence, but no new turn and no steer into a current one. */
 	admitTurn(): void {
-		if (this.exiting) throw new Error("Native runtime is exiting; new turns are not admitted");
+		if (this.lifecycle.exiting) throw new Error("Native runtime is exiting; new turns are not admitted");
 	}
 
-	/** Exclude idle quit until released, or decline if exit already committed. */
-	beginTransition(): (() => void) | undefined {
-		if (this.exiting) return undefined;
-		const lifecycle = this.lifecycle;
-		if (!lifecycle) return () => {};
-		lifecycle.activeTransitions++;
-		return () => {
-			lifecycle.activeTransitions--;
-		};
-	}
-
-	/** Replacement and reload exclude quit even inside the transition's own extension handlers. */
-	async runTransition<T, R>(action: () => Promise<T>, onExit: () => R): Promise<T | R> {
-		const release = this.beginTransition();
-		if (!release) return onExit();
+	/** Only the host that acquired admission can pass its key to a nested core operation. */
+	async runTransition<T, R>(action: (key: symbol) => Promise<T>, declined: () => R, key?: symbol): Promise<T | R> {
+		if (key !== undefined) return this.lifecycle.owns(key) ? action(key) : declined();
+		const owner = this.lifecycle.acquire();
+		if (!owner) return declined();
 		try {
-			return await this.run(action);
+			return await this.run(() => action(owner.key));
 		} finally {
-			release();
+			owner.release();
 		}
 	}
 
 	/** Exclude the calling command or handler, but not concurrent work such as compaction startup. */
 	tryBeginShutdown(): boolean {
 		const lifecycle = this.lifecycle;
-		if (this.exiting || this.held || !lifecycle?.isCurrent(this) || lifecycle.activeTransitions !== 0) return false;
+		if (!lifecycle.available || this.held || !lifecycle.isCurrent?.(this)) return false;
 		const caller = this.context.getStore();
 		for (const activity of this.activity) {
 			if (!caller?.includes(activity)) return false;
@@ -981,7 +1018,7 @@ export class WorkingSessionGate {
 
 	/** Prevent new turns before teardown starts without blocking shutdown persistence. */
 	closeTurnAdmission(): void {
-		this.exiting = true;
+		this.lifecycle.close();
 	}
 
 	invalidate(reason: string): void {

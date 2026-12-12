@@ -5019,11 +5019,17 @@ export class AgentSession {
 
 		this._extensionsBound = true;
 		this._applyExtensionBindings(this._extensionRunner);
-		await this._recordRuntime(this._runtimeTrigger ?? this._sessionStartEvent.reason);
-		await this._extensionRunner.emit(this._sessionStartEvent);
-		this._extensionRunner.reportUnhandledMcpServers();
-		this._extensionRunner.reportUnreachableTools();
-		await this.extendResourcesFromExtensions(this._sessionStartEvent.reason === "reload" ? "reload" : "startup");
+		// Replacement owns rebind. A host binding directly at startup needs the same exclusion.
+		const startup = this.workingSessionGate.lifecycle.acquire();
+		try {
+			await this._recordRuntime(this._runtimeTrigger ?? this._sessionStartEvent.reason);
+			await this._extensionRunner.emit(this._sessionStartEvent);
+			this._extensionRunner.reportUnhandledMcpServers();
+			this._extensionRunner.reportUnreachableTools();
+			await this.extendResourcesFromExtensions(this._sessionStartEvent.reason === "reload" ? "reload" : "startup");
+		} finally {
+			startup?.release();
+		}
 	}
 
 	/**
@@ -5129,10 +5135,12 @@ export class AgentSession {
 	};
 
 	private _applyExtensionBindings(runner: ExtensionRunner): void {
+		const lifecycle = this.workingSessionGate.lifecycle;
+		if (lifecycle.exiting) runner.cancelPendingUI();
 		runner.setUIContext(
 			this._extensionUIContext,
 			this._extensionMode,
-			this._extensionMode === "tui" && this.workingSessionGate.lifecycle ? this._tryShutdownIfIdle : undefined,
+			this._extensionMode === "tui" && lifecycle.isCurrent ? this._tryShutdownIfIdle : undefined,
 		);
 		runner.setManagedHost(this._managedHost);
 		runner.bindCommandContext(this._extensionCommandContextActions);
@@ -5595,12 +5603,16 @@ export class AgentSession {
 		});
 	}
 
-	async reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {
-		return this.workingSessionGate.runTransition(
+	async reload(options?: { beforeSessionStart?: () => void | Promise<void> }, owner?: symbol): Promise<void> {
+		const gate = this.workingSessionGate;
+		if (this._disposed) throw new Error("Cannot reload a disposed session");
+		return gate.runTransition(
 			() => this._reload(options),
 			() => {
-				throw new Error("Native runtime is exiting; cannot reload extensions");
+				if (gate.lifecycle.exiting) throw new Error("Native runtime is exiting; cannot reload extensions");
+				throw new Error("Another session transition is in progress; cannot reload extensions");
 			},
+			owner,
 		);
 	}
 
