@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { InvalidResumeBranchError } from "../src/core/agent-session-runtime.ts";
 import { type MissingSessionCwdChoice, MissingSessionCwdError } from "../src/core/session-cwd.ts";
 import { SessionManager, SessionParentCycleError } from "../src/core/session-manager.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
@@ -88,12 +89,22 @@ describe("InteractiveMode /resume with a missing session cwd", () => {
 
 	it("PEA-249 cancels a cyclic resume without taking the fatal path", async () => {
 		const { context, sessionPath, switchSession } = setup({ choice: undefined, switchCancelled: false });
-		switchSession.mockRejectedValueOnce(new SessionParentCycleError("loop"));
+		switchSession.mockRejectedValueOnce(new InvalidResumeBranchError(new SessionParentCycleError("loop")));
 		expect(await interactiveModePrototype.handleResumeSession.call(context, sessionPath)).toEqual({
 			cancelled: true,
 		});
 		expect(context.showError).toHaveBeenCalledWith(expect.stringContaining("Cycle in session parent links"));
 		expect(context.handleFatalRuntimeError).not.toHaveBeenCalled();
+	});
+
+	it("PEA-249 does not report a post-switch branch error as cancellation", async () => {
+		const { context, sessionPath, switchSession } = setup({ choice: undefined, switchCancelled: false });
+		const error = new SessionParentCycleError("inactive");
+		switchSession.mockRejectedValueOnce(error);
+		await expect(interactiveModePrototype.handleResumeSession.call(context, sessionPath)).rejects.toThrow(
+			"unexpected fatal error",
+		);
+		expect(context.handleFatalRuntimeError).toHaveBeenCalledWith("Failed to resume session", error);
 	});
 
 	it("forks the session into the current cwd and leaves the original unchanged", async () => {

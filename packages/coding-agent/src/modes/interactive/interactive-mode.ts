@@ -78,7 +78,11 @@ import {
 	parseSkillBlock,
 	resolveTreeNavigationTarget,
 } from "../../core/agent-session.ts";
-import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../core/agent-session-runtime.ts";
+import {
+	type AgentSessionRuntime,
+	InvalidResumeBranchError,
+	SessionImportFileNotFoundError,
+} from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
 import { type CacheMiss, collectCacheMisses, computeCacheWaste, detectCacheMiss } from "../../core/cache-stats.ts";
 import { formatCacheWarmingStatus, formatCacheWarmingUsage } from "../../core/cache-warmer.ts";
@@ -134,7 +138,6 @@ import {
 	type SessionEntry,
 	type SessionInfo,
 	SessionManager,
-	SessionParentCycleError,
 	sessionEntryToContextMessages,
 	type UsageEntry,
 } from "../../core/session-manager.ts";
@@ -6963,7 +6966,7 @@ export class InteractiveMode {
 			this.showStatus("Resumed session");
 			return result;
 		} catch (error: unknown) {
-			if (error instanceof SessionParentCycleError) {
+			if (error instanceof InvalidResumeBranchError) {
 				this.showError(`Failed to resume session: ${error.message}`);
 				return { cancelled: true };
 			}
@@ -7854,7 +7857,7 @@ export class InteractiveMode {
 			if (
 				error instanceof SessionImportFileNotFoundError ||
 				error instanceof SessionExecutionCwdError ||
-				error instanceof SessionParentCycleError
+				error instanceof InvalidResumeBranchError
 			) {
 				this.showError(`Failed to import session: ${error.message}`);
 				return;

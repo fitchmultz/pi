@@ -13,6 +13,7 @@ import {
 	createAgentSessionFromServices,
 	createAgentSessionRuntime,
 	createAgentSessionServices,
+	InvalidResumeBranchError,
 } from "../../src/core/agent-session-runtime.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
 import { MissingSessionCwdError } from "../../src/core/session-cwd.ts";
@@ -820,7 +821,6 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(realpathSync(forkBash.output.trim())).toBe(realpathSync(cwd));
 	});
 
-	// #11060
 	it.each(["resume", "import"] as const)("PEA-249 keeps the current session on a cyclic %s target", async (action) => {
 		const shutdown = vi.fn();
 		const { runtime, tempDir } = await createRuntimeForTest((pi) => {
@@ -837,13 +837,14 @@ describe("AgentSessionRuntime characterization", () => {
 			.join("\n");
 		writeFileSync(target, journal);
 		const change = action === "resume" ? runtime.switchSession(target) : runtime.importFromJsonl(target);
-		await expect(change).rejects.toThrow("Cycle in session parent links");
+		await expect(change).rejects.toThrow(InvalidResumeBranchError);
 		expect(shutdown).not.toHaveBeenCalled();
 		expect(runtime.session).toBe(original);
 		await original.prompt("still here");
 		expect(readFileSync(target, "utf8")).toBe(journal);
 	});
 
+	// #11060
 	it("leaves no copy behind when an import fails on a missing session cwd", async () => {
 		const { runtime, tempDir } = await createRuntimeForTest(() => {});
 		const sessionDir = runtime.session.sessionManager.getSessionDir();
