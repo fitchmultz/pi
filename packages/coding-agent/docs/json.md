@@ -119,7 +119,7 @@ Use `toolCallId` to correlate the lifecycle. `partialResult` is the latest parti
 | Event | Fields | Meaning |
 |---|---|---|
 | `queue_update` | `steering`, `followUp` | The pending steering or follow-up queue changed. Both fields contain the complete current queue. |
-| `entry_appended` | `entry` | An extension appended a custom session entry through `pi.appendEntry()`. |
+| `entry_appended` | `entry` | A session entry was appended, such as a custom entry, usage record, context edit or compaction summary. |
 | `session_info_changed` | `name` | The session display name changed. An absent `name` means it was cleared. |
 | `thinking_level_changed` | `level` | The active thinking level changed. |
 
@@ -135,7 +135,9 @@ The `entry` value uses a persisted [session entry type](session-format.md#entry-
 
 `reason` is `"manual"`, `"threshold"`, or `"overflow"`.
 
-`compaction_end` contains the result when compaction succeeds:
+On success, `entry_appended` publishes the saved `compaction` entry before `session_compact` hooks can append their own entries. Render that summary once, in journal order. A turn-boundary compaction can also publish a summary without a separate compaction run.
+
+`compaction_end` reports completion after the hooks. Its result describes the same summary, not a second entry:
 
 ```json
 {

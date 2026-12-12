@@ -895,7 +895,6 @@ export class InteractiveMode {
 
 	// Auto-compaction state
 	private autoCompactionEscapeHandler?: () => void;
-	private pendingCompaction?: { renderedThrough: string | null; summaryMounted: boolean };
 
 	// Auto-retry state
 	private retryEscapeHandler?: () => void;
@@ -986,10 +985,6 @@ export class InteractiveMode {
 		return this.session.sessionManager;
 	}
 
-	private get diagnosticAnchor(): string | null {
-		return this.pendingCompaction ? this.pendingCompaction.renderedThrough : this.sessionManager.getLeafId();
-	}
-
 	private get settingsManager() {
 		return this.session.settingsManager;
 	}
@@ -1046,6 +1041,7 @@ export class InteractiveMode {
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
 			onHydrateOlderContent: () => this.prependPreviousPrompt(),
+			onViewportUnderflow: (height) => this.prependTranscriptPage(height),
 			onEnsureFullContent: () => this.ensureFullTranscriptMounted(),
 		});
 		this.ui = createInteractiveTuiReference(() => this.renderer);
@@ -1374,6 +1370,7 @@ export class InteractiveMode {
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
 			onHydrateOlderContent: () => this.prependPreviousPrompt(),
+			onViewportUnderflow: (height) => this.prependTranscriptPage(height),
 			onEnsureFullContent: () => this.ensureFullTranscriptMounted(),
 		});
 		nextUi.setClearOnShrink(clearOnShrink);
@@ -3693,7 +3690,7 @@ export class InteractiveMode {
 	private showExtensionError(extensionPath: string, error: string, stack?: string): void {
 		const errorMsg = `Extension "${extensionPath}" error: ${error}`;
 		const errorText = new ThemedText(() => theme.fg("error", errorMsg), 1, 0);
-		const diagnostic = new TranscriptDiagnostic(this.diagnosticAnchor, errorText);
+		const diagnostic = new TranscriptDiagnostic(this.session.sessionManager.getLeafId(), errorText);
 		if (stack) {
 			// Show stack trace in dim color, indented
 			const stackLines = stack.split("\n").slice(1); // Skip first line (duplicates error message)
@@ -4128,24 +4125,6 @@ export class InteractiveMode {
 			InteractiveMode.cancelEmptySessionResumeHint(this);
 		}
 
-		// session_compact runs after the summary is saved, but before compaction_end. Mount the
-		// summary before any journaled hook output so the visual and journal cutoffs agree.
-		const pending = this.pendingCompaction;
-		if (pending && (event.type === "entry_appended" || event.type === "message_start")) {
-			const leaf = event.type === "entry_appended" ? event.entry.id : this.sessionManager.getLeafId();
-			let id = event.type === "entry_appended" ? event.entry.parentId : leaf;
-			while (!pending.summaryMounted && id && id !== pending.renderedThrough) {
-				const entry = this.sessionManager.getEntry(id, { images: "defer" });
-				if (!entry) break;
-				if (entry.type === "compaction") {
-					pending.summaryMounted = true;
-					this.appendCompactionToChat(entry);
-				}
-				id = entry.parentId;
-			}
-			pending.renderedThrough = leaf;
-		}
-
 		switch (event.type) {
 			case "agent_start":
 				this.pendingTools.clear();
@@ -4428,7 +4407,6 @@ export class InteractiveMode {
 				break;
 
 			case "compaction_start": {
-				this.pendingCompaction = { renderedThrough: this.sessionManager.getLeafId(), summaryMounted: false };
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(true);
 				}
@@ -4449,7 +4427,6 @@ export class InteractiveMode {
 			}
 
 			case "compaction_end": {
-				this.pendingCompaction = undefined;
 				if (event.aborted) this.options?.managedRestart?.interrupt();
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(false);
@@ -4465,20 +4442,6 @@ export class InteractiveMode {
 					} else {
 						this.showStatus("Auto-compaction cancelled");
 					}
-				} else if (event.result && !pending?.summaryMounted) {
-					const compaction = this.sessionManager
-						.getBranch({ images: "defer" })
-						.findLast((entry): entry is CompactionEntry => entry.type === "compaction");
-					if (!compaction) {
-						throw new Error("Completed compaction is missing from the session branch");
-					}
-					this.appendCompactionToChat({
-						id: compaction.id,
-						timestamp: compaction.timestamp,
-						summary: event.result.summary,
-						tokensBefore: event.result.tokensBefore,
-						usage: event.result.usage,
-					});
 				} else if (event.errorMessage) {
 					if (event.reason === "manual") {
 						this.showError(event.errorMessage);
@@ -4486,7 +4449,7 @@ export class InteractiveMode {
 						const errorMessage = event.errorMessage;
 						this.chatContainer.addChild(
 							new TranscriptDiagnostic(
-								this.diagnosticAnchor,
+								this.session.sessionManager.getLeafId(),
 								new Spacer(1),
 								new ThemedText(() => theme.fg("error", errorMessage), 1, 0),
 							),
@@ -5918,7 +5881,7 @@ export class InteractiveMode {
 	showError(errorMessage: string): void {
 		this.chatContainer.addChild(
 			new TranscriptDiagnostic(
-				this.diagnosticAnchor,
+				this.session.sessionManager.getLeafId(),
 				new Spacer(1),
 				new ThemedText(() => theme.fg("error", `Error: ${errorMessage}`), this.outputPad, 0),
 			),
@@ -5929,7 +5892,7 @@ export class InteractiveMode {
 	showWarning(warningMessage: string): void {
 		this.chatContainer.addChild(
 			new TranscriptDiagnostic(
-				this.diagnosticAnchor,
+				this.session.sessionManager.getLeafId(),
 				new Spacer(1),
 				new ThemedText(() => theme.fg("warning", `Warning: ${warningMessage}`), 1, 0),
 			),

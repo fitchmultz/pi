@@ -2037,6 +2037,25 @@ export class AgentSession {
 		});
 	}
 
+	private async _emitSessionCompact(
+		id: string,
+		fromExtension: boolean,
+		reason: "manual" | "threshold" | "overflow",
+		willRetry: boolean,
+	): Promise<void> {
+		const entry = this.sessionManager.getEntry(id);
+		if (entry?.type !== "compaction") throw new Error("Completed compaction is missing from the session branch");
+		// Publish in journal order. Hooks can append visible entries before compaction_end releases queued prompts.
+		this._emit({ type: "entry_appended", entry });
+		await this._extensionRunner.emit({
+			type: "session_compact",
+			compactionEntry: entry,
+			fromExtension,
+			reason,
+			willRetry,
+		});
+	}
+
 	private async _emitSessionCompactFailed(event: Omit<SessionCompactFailedEvent, "type">): Promise<void> {
 		if (this._extensionRunner.hasHandlers("session_compact_failed")) {
 			await this._extensionRunner.emit({ type: "session_compact_failed", ...event });
@@ -4503,19 +4522,7 @@ export class AgentSession {
 			this._deactivatePrunedTools(pruned);
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
 
-			// Get the saved compaction entry for the extension event
-			const savedEntry = this.sessionManager.getEntry(compactionId);
-			const savedCompactionEntry = savedEntry?.type === "compaction" ? savedEntry : undefined;
-
-			if (this._extensionRunner && savedCompactionEntry) {
-				await this._extensionRunner.emit({
-					type: "session_compact",
-					compactionEntry: savedCompactionEntry,
-					fromExtension,
-					reason: "manual",
-					willRetry: false,
-				});
-			}
+			await this._emitSessionCompact(compactionId, fromExtension, "manual", false);
 
 			const compactionResult: CompactionResult = {
 				summary,
@@ -4943,19 +4950,7 @@ export class AgentSession {
 			this._deactivatePrunedTools(pruned);
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
 
-			// Get the saved compaction entry for the extension event
-			const savedEntry = this.sessionManager.getEntry(compactionId);
-			const savedCompactionEntry = savedEntry?.type === "compaction" ? savedEntry : undefined;
-
-			if (this._extensionRunner && savedCompactionEntry) {
-				await this._extensionRunner.emit({
-					type: "session_compact",
-					compactionEntry: savedCompactionEntry,
-					fromExtension,
-					reason,
-					willRetry,
-				});
-			}
+			await this._emitSessionCompact(compactionId, fromExtension, reason, willRetry);
 
 			const result: CompactionResult = {
 				summary,

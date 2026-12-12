@@ -284,6 +284,8 @@ export interface TuiAltScreenOptions {
 	 * passes the top of the currently mounted rows. Return `true` if older rows were prepended.
 	 */
 	onHydrateOlderContent?: () => boolean;
+	/** Prepend a page when a previously full live viewport gains space above its mounted rows. */
+	onViewportUnderflow?: (height: number) => boolean;
 	/**
 	 * Materialize all remaining older content above the primary scroll view before full-document
 	 * operations such as transcript search or jumping to the top.
@@ -372,6 +374,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private copyOnSelect: boolean;
 	private readonly copySelection?: (text: string) => Promise<boolean | string>;
 	private readonly onHydrateOlderContent?: () => boolean;
+	private readonly onViewportUnderflow?: (height: number) => boolean;
 	private readonly onEnsureFullContent?: () => void;
 	private pendingScrollbackTrim?: ScrollbackTrim;
 
@@ -408,6 +411,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.copyOnSelect = options.copyOnSelect ?? true;
 		this.copySelection = options.copySelection;
 		this.onHydrateOlderContent = options.onHydrateOlderContent;
+		this.onViewportUnderflow = options.onViewportUnderflow;
 		this.onEnsureFullContent = options.onEnsureFullContent;
 		this.addInputListener((data) => this.handleViewportInput(data));
 	}
@@ -2142,6 +2146,27 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		// Decide against this frame's wrapping and viewport, including a resize on the way to the end.
 		const view = nextLayout.primaryScrollView;
+		if (
+			this.onViewportUnderflow &&
+			view?.isFollowingEnd &&
+			view.scrollTop === 0 &&
+			this.currentLayout?.primaryScrollView === view
+		) {
+			const before = getScrollViewBox(this.currentLayout, view);
+			const after = getScrollViewBox(nextLayout, view);
+			// Use the two layout boxes, not the shared mutable ScrollView. Only cross from full
+			// to short once: collapsed activity can stay one row regardless of how much we load.
+			if (
+				before &&
+				before.rect.height > 0 &&
+				(before.children[0]?.rect.height ?? 0) >= before.rect.height &&
+				after &&
+				(after.children[0]?.rect.height ?? 0) < after.rect.height &&
+				this.onViewportUnderflow(after.rect.height)
+			) {
+				nextLayout = renderLayoutFrame(root, width, height, requestViewRender);
+			}
+		}
 		if (
 			this.pendingScrollbackTrim &&
 			view?.isFollowingEnd &&

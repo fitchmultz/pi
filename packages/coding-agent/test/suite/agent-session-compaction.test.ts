@@ -1433,6 +1433,7 @@ describe("AgentSession compaction characterization", () => {
 
 	it("emits the newly appended CompactionEntry ID in session_compact for manual and auto compaction when summary repeats", async () => {
 		const emittedIds: Array<{ id: string; reason: string }> = [];
+		const order: string[] = [];
 		const harness = await createHarness({
 			tools: [],
 			models: [{ id: "faux-1", contextWindow: 3000, maxTokens: 100 }],
@@ -1447,6 +1448,7 @@ describe("AgentSession compaction characterization", () => {
 						},
 					}));
 					pi.on("session_compact", async (event) => {
+						order.push("hook");
 						emittedIds.push({ id: event.compactionEntry.id, reason: event.reason });
 					});
 				},
@@ -1454,6 +1456,10 @@ describe("AgentSession compaction characterization", () => {
 		});
 		harnesses.push(harness);
 		await harness.session.bindExtensions({});
+		harness.session.subscribe((event) => {
+			if (event.type === "entry_appended" && event.entry.type === "compaction") order.push(event.entry.id);
+			if (event.type === "compaction_end") order.push("end");
+		});
 
 		harness.setResponses([
 			() => fauxAssistantMessage("turn 1a"),
@@ -1489,6 +1495,7 @@ describe("AgentSession compaction characterization", () => {
 			.filter((entry): entry is CompactionEntry => entry.type === "compaction");
 		expect(compactionEntries).toHaveLength(4);
 		expect(new Set(compactionEntries.map((entry) => entry.id)).size).toBe(4);
+		expect(order).toEqual(compactionEntries.flatMap((entry) => [entry.id, "hook", "end"]));
 		expect(emittedIds).toEqual([
 			{ id: compactionEntries[0]!.id, reason: "manual" },
 			{ id: compactionEntries[1]!.id, reason: "manual" },

@@ -450,7 +450,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		}
 	});
 
-	test("PEA-253 a failed compaction hook stays before its summary through subsequent trims", async () => {
+	test("PEA-253 a failed compaction hook stays with its saved summary through subsequent trims", async () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);
 		sm.appendMessage({ role: "user", content: "before hook", timestamp: 1 });
@@ -476,7 +476,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		]);
 		await harness.session.compact();
 		await terminal.waitForRender();
-		expect(chatText()).toMatch(/original reply.*first hook failed.*\[compaction\]/s);
+		expect(chatText()).toMatch(/original reply.*\[compaction\].*first hook failed/s);
 		for (const prompt of ["second turn", "third turn"]) {
 			await harness.session.prompt(prompt);
 			await harness.session.compact();
@@ -485,8 +485,8 @@ describe("fullscreen progressive transcript hydration", () => {
 			terminal.sendInput(SCROLL_TO_TOP);
 			await terminal.waitForRender();
 			const text = chatText();
-			expect(text).toMatch(/original reply.*first hook failed.*\[compaction\].*second turn/s);
-			expect(text.indexOf("first hook failed")).toBeLessThan(text.indexOf("[compaction]"));
+			expect(text).toMatch(/original reply.*\[compaction\].*first hook failed.*second turn/s);
+			expect(text.match(/first hook failed/g)).toHaveLength(1);
 			terminal.sendInput(SCROLL_TO_BOTTOM);
 			await terminal.waitForRender();
 		}
@@ -677,26 +677,40 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(viewportText()).toContain("still in view");
 	});
 
-	test("PEA-253 returning to the bottom uses the new width when the terminal widens", async () => {
-		const seed = await harnessWith();
-		const sm = SessionManager.create(seed.tempDir);
-		for (let i = 0; i < 90; i++) sm.appendMessage(fauxAssistantMessage(`older reply ${i}`));
-		sm.appendMessage({ role: "user", content: "visible when wide", timestamp: 1 });
-		sm.appendCompaction("first summary", null, 100);
-		sm.appendMessage(fauxAssistantMessage("wrapped reply ".repeat(380)));
-		sm.appendCompaction("second summary", null, 200);
-		const { terminal, viewportText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [], {
-			height: 54,
-		});
-		expect(viewportText()).not.toContain("visible when wide");
-		terminal.sendInput(SCROLL_TO_TOP);
-		await terminal.waitForRender();
-		expect(viewportText()).toContain("older reply 0");
-		terminal.resize(240, 54);
-		terminal.sendInput(SCROLL_TO_BOTTOM);
-		await terminal.waitForRender();
-		expect(viewportText()).toContain("visible when wide");
-	});
+	test.each(["during", "after"])(
+		"PEA-253 expanding the viewport %s a return to live output fills older rows",
+		async (phase) => {
+			const seed = await harnessWith();
+			const sm = SessionManager.create(seed.tempDir);
+			for (let i = 0; i < 90; i++) sm.appendMessage(fauxAssistantMessage(`older reply ${i}`));
+			sm.appendMessage({ role: "user", content: "visible when wide", timestamp: 1 });
+			sm.appendCompaction("first summary", null, 100);
+			sm.appendMessage(fauxAssistantMessage("wrapped reply ".repeat(380)));
+			sm.appendCompaction("second summary", null, 200);
+			const { terminal, viewportText, chatText } = await openInteractiveSession(
+				sm.getSessionFile()!,
+				"fullscreen",
+				[],
+				{
+					height: 54,
+				},
+			);
+			expect(viewportText()).not.toContain("visible when wide");
+			terminal.sendInput(SCROLL_TO_TOP);
+			await terminal.waitForRender();
+			expect(viewportText()).toContain("older reply 0");
+			if (phase === "during") terminal.resize(240, 54);
+			terminal.sendInput(SCROLL_TO_BOTTOM);
+			await terminal.waitForRender();
+			if (phase === "after") {
+				expect(chatText()).not.toContain("visible when wide");
+				terminal.resize(240, 54);
+				await terminal.waitForRender();
+			}
+			expect(viewportText()).toContain("visible when wide");
+			expect(chatText().match(/visible when wide/g)).toHaveLength(1);
+		},
+	);
 
 	test("PEA-253 overnight history is paged, searchable and recoverable after returning to the bottom", async () => {
 		const seed = await harnessWith();
