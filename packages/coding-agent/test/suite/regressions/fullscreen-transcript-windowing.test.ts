@@ -101,6 +101,7 @@ async function openInteractiveSession(
 		rebuildChatFromMessages(): void;
 		defaultEditor: { handleInput(data: string): void; getText(): string };
 		switchTuiMode(mode: "regular" | "fullscreen"): boolean;
+		showExtensionError(path: string, error: string, stack?: string): void;
 	};
 	return {
 		harness,
@@ -412,6 +413,41 @@ describe("fullscreen progressive transcript hydration", () => {
 		await terminal.waitForRender();
 		expect(viewportText()).toContain("archived prompt");
 		expect(chatText().match(/archived reply/g)).toHaveLength(1);
+	});
+
+	test("PEA-253 mode switches and repeated paging preserve live diagnostics in order", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		sm.appendMessage({ role: "user", content: "before diagnostic", timestamp: 1 });
+		sm.appendMessage(fauxAssistantMessage("first reply"));
+		const { harness, internals, terminal, chatText, mode } = await openInteractiveSession(
+			sm.getSessionFile()!,
+			"regular",
+			[
+				(pi) => {
+					pi.on("turn_end", () => ({
+						entries: [{ type: "compaction", summary: "rollover", firstKeptEntryId: null }],
+					}));
+				},
+			],
+		);
+		internals.showExtensionError("local", "render failed", "Error: render failed\n    at example.ts:12");
+		mode.showWarning("check output");
+		harness.setResponses([fauxAssistantMessage("next reply"), fauxAssistantMessage("recent row\n\n".repeat(30))]);
+		await harness.session.prompt("after diagnostic");
+		await harness.session.prompt("last prompt");
+		expect(internals.switchTuiMode("fullscreen")).toBe(true);
+		await terminal.waitForRender();
+		for (let i = 0; i < 2; i++) {
+			expect(chatText()).not.toContain("before diagnostic");
+			terminal.sendInput(SCROLL_TO_TOP);
+			await terminal.waitForRender();
+			const text = chatText();
+			expect(text).toMatch(/first reply.*render failed.*at example.ts:12.*check output.*after diagnostic/s);
+			expect(text.match(/render failed/g)).toHaveLength(1);
+			terminal.sendInput(SCROLL_TO_BOTTOM);
+			await terminal.waitForRender();
+		}
 	});
 
 	test("live compaction leaves already printed regular-mode scrollback in the terminal", async () => {

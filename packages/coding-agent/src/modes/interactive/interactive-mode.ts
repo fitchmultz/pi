@@ -376,7 +376,22 @@ type CompactionCostNotice = {
 	usage: Usage;
 };
 
-type RenderSessionItem = AgentMessage | Extract<SessionEntry, { type: "custom" | "usage" }> | CompactionCostNotice;
+/** Live errors and warnings have no journal entry. Keep their position when paging the surrounding entries. */
+class TranscriptDiagnostic extends Container {
+	readonly afterId: string | null;
+
+	constructor(afterId: string | null, ...rows: Component[]) {
+		super();
+		this.afterId = afterId;
+		for (const row of rows) this.addChild(row);
+	}
+}
+
+type RenderSessionItem =
+	| AgentMessage
+	| Extract<SessionEntry, { type: "custom" | "usage" }>
+	| CompactionCostNotice
+	| TranscriptDiagnostic;
 
 function isCustomSessionEntry(item: RenderSessionItem): item is Extract<SessionEntry, { type: "custom" }> {
 	return "type" in item && item.type === "custom";
@@ -505,13 +520,14 @@ function indexTranscript(entries: readonly SessionEntry[], paged = false): Trans
 function projectSessionEntriesToRenderItems(
 	entries: readonly SessionEntry[],
 	omittedEntryIds: ReadonlySet<string> = new Set(),
+	diagnostics?: ReadonlyMap<string | null, TranscriptDiagnostic[]>,
 ): {
 	items: RenderSessionItem[];
 	messageMeta: Map<AgentMessage, { id: string; timestamp: string }>;
 } {
 	const messageMeta = new Map<AgentMessage, { id: string; timestamp: string }>();
 	const visible = omittedEntryIds.size > 0 ? entries.filter((entry) => !omittedEntryIds.has(entry.id)) : entries;
-	const items = materializeJournalEntries(visible).flatMap((entry): RenderSessionItem[] => {
+	const project = (entry: SessionEntry): RenderSessionItem[] => {
 		if (entry.type === "custom" || (entry.type === "usage" && entry.kind === "cache_warm")) {
 			return [entry];
 		}
@@ -523,7 +539,20 @@ function projectSessionEntriesToRenderItems(
 			return [...messages, { type: "compaction_cost", kind: entry.type, usage: entry.usage }];
 		}
 		return messages;
-	});
+	};
+	const hydrated = materializeJournalEntries(visible);
+	if (!diagnostics?.size) return { items: hydrated.flatMap(project), messageMeta };
+	// A context edit can hide a failed reply without hiding the diagnostic printed after it.
+	const items: RenderSessionItem[] = [];
+	if (entries[0]?.parentId === null) {
+		for (const row of diagnostics.get(null) ?? []) items.push(row);
+	}
+	let next = 0;
+	for (const entry of entries) {
+		if (!omittedEntryIds.has(entry.id)) items.push(...project(hydrated[next++]!));
+		const rows = diagnostics.get(entry.id);
+		if (rows) for (const row of rows) items.push(row);
+	}
 	return { items, messageMeta };
 }
 
@@ -877,6 +906,7 @@ export class InteractiveMode {
 
 	// Older branch entries deferred above the mounted fullscreen transcript window
 	private deferredSessionEntries: SessionEntry[] = [];
+	private deferredDiagnostics = new Map<string | null, TranscriptDiagnostic[]>();
 	private transcriptIndex = indexTranscript([]);
 	private transcriptPrefixIndex = 0;
 	private hydratingDeferredTranscript = false;
@@ -3657,15 +3687,16 @@ export class InteractiveMode {
 	private showExtensionError(extensionPath: string, error: string, stack?: string): void {
 		const errorMsg = `Extension "${extensionPath}" error: ${error}`;
 		const errorText = new ThemedText(() => theme.fg("error", errorMsg), 1, 0);
-		this.chatContainer.addChild(errorText);
+		const diagnostic = new TranscriptDiagnostic(this.sessionManager.getLeafId(), errorText);
 		if (stack) {
 			// Show stack trace in dim color, indented
 			const stackLines = stack.split("\n").slice(1); // Skip first line (duplicates error message)
 			if (stackLines.length > 0) {
 				const renderStack = () => stackLines.map((line) => theme.fg("dim", `  ${line.trim()}`)).join("\n");
-				this.chatContainer.addChild(new ThemedText(renderStack, 1, 0));
+				diagnostic.addChild(new ThemedText(renderStack, 1, 0));
 			}
 		}
+		this.chatContainer.addChild(diagnostic);
 		this.ui.requestRender();
 	}
 
@@ -4426,9 +4457,14 @@ export class InteractiveMode {
 					if (event.reason === "manual") {
 						this.showError(event.errorMessage);
 					} else {
-						this.chatContainer.addChild(new Spacer(1));
 						const errorMessage = event.errorMessage;
-						this.chatContainer.addChild(new ThemedText(() => theme.fg("error", errorMessage), 1, 0));
+						this.chatContainer.addChild(
+							new TranscriptDiagnostic(
+								this.sessionManager.getLeafId(),
+								new Spacer(1),
+								new ThemedText(() => theme.fg("error", errorMessage), 1, 0),
+							),
+						);
 					}
 				}
 				void this.flushCompactionQueue({ willRetry: event.willRetry });
@@ -4767,6 +4803,12 @@ export class InteractiveMode {
 		}
 
 		for (const item of items) {
+			if (item instanceof TranscriptDiagnostic) {
+				item.invalidate();
+				this.chatContainer.addChild(item);
+				this.deferredDiagnostics.delete(item.afterId);
+				continue;
+			}
 			if (isCustomSessionEntry(item)) {
 				this.addCustomEntryToChat(item);
 				continue;
@@ -4871,7 +4913,11 @@ export class InteractiveMode {
 		entries: readonly SessionEntry[],
 		options: { updateFooter?: boolean; suppressRequestRender?: boolean } = {},
 	): void {
-		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.transcriptIndex.omitted);
+		const { items, messageMeta } = projectSessionEntriesToRenderItems(
+			entries,
+			this.transcriptIndex.omitted,
+			this.deferredDiagnostics,
+		);
 		this.renderSessionItems(items, messageMeta, options);
 	}
 
@@ -5037,6 +5083,7 @@ export class InteractiveMode {
 		// Selection coordinates point into the transcript being replaced (#9311).
 		if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
 		this.deferredSessionEntries = [];
+		this.deferredDiagnostics = new Map();
 		this.transcriptPrefixIndex = this.chatContainer?.children.length ?? 0;
 
 		const page = this.renderer instanceof TuiAltScreen ? Math.max(1, Math.floor(this.renderer.terminal.rows)) : 0;
@@ -5095,6 +5142,13 @@ export class InteractiveMode {
 			branch.length = cut;
 			this.transcriptIndex = index;
 			this.deferredSessionEntries = branch;
+			for (let j = this.transcriptPrefixIndex; j < i - 1; j++) {
+				const row = children[j];
+				if (!(row instanceof TranscriptDiagnostic)) continue;
+				const rows = this.deferredDiagnostics.get(row.afterId);
+				if (rows) rows.push(row);
+				else this.deferredDiagnostics.set(row.afterId, [row]);
+			}
 			this.chatContainer.removeTranscriptRange(this.transcriptPrefixIndex, count);
 			return "trimmed";
 		}
@@ -5834,14 +5888,24 @@ export class InteractiveMode {
 	}
 
 	showError(errorMessage: string): void {
-		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new ThemedText(() => theme.fg("error", `Error: ${errorMessage}`), this.outputPad, 0));
+		this.chatContainer.addChild(
+			new TranscriptDiagnostic(
+				this.session.sessionManager.getLeafId(),
+				new Spacer(1),
+				new ThemedText(() => theme.fg("error", `Error: ${errorMessage}`), this.outputPad, 0),
+			),
+		);
 		this.ui.requestRender();
 	}
 
 	showWarning(warningMessage: string): void {
-		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", `Warning: ${warningMessage}`), 1, 0));
+		this.chatContainer.addChild(
+			new TranscriptDiagnostic(
+				this.session.sessionManager.getLeafId(),
+				new Spacer(1),
+				new ThemedText(() => theme.fg("warning", `Warning: ${warningMessage}`), 1, 0),
+			),
+		);
 		this.ui.requestRender();
 	}
 
