@@ -171,11 +171,14 @@ describe("reload during an active session operation", () => {
 		const provider = { ...getApiProvider("openai-responses")!, api };
 		const entered = deferred();
 		const release = deferred();
+		const refresh = deferred();
+		const callbacks: Promise<void>[] = [];
 		try {
 			registerApiProvider(provider);
 			const original = getApiProvider(api);
 			loader.reload = async () => {
 				registerApiProvider(provider);
+				callbacks.push(refresh.promise.then(() => registerApiProvider({ ...provider, api: "rejected-reload" })));
 				entered.resolve();
 				await release.promise;
 				throw new Error("failed preparation");
@@ -193,6 +196,7 @@ describe("reload during an active session operation", () => {
 				expect(getApiProvider(api)).toBeUndefined();
 				registerApiProvider(provider);
 				incoming = getApiProvider(api);
+				callbacks.push(refresh.promise.then(() => registerApiProvider(provider)));
 			};
 			await h.session.reload();
 			expect(getApiProvider(api)).toBe(incoming);
@@ -201,6 +205,10 @@ describe("reload during an active session operation", () => {
 			await h.session.reload();
 			expect(getApiProvider(api)).toBeUndefined();
 			expect(getApiProvider("openai-responses")).toBeDefined();
+			refresh.resolve();
+			await Promise.all(callbacks);
+			expect(getApiProvider(api)).toBeDefined();
+			expect(getApiProvider("rejected-reload")).toBeUndefined();
 		} finally {
 			resetApiProviders();
 		}

@@ -111,10 +111,11 @@ function createRegistry() {
 }
 
 let published = createRegistry();
-let preparing: AsyncLocalStorage<typeof published> | undefined;
+type ReloadScope = { draft?: typeof published };
+let preparing: AsyncLocalStorage<ReloadScope> | undefined;
 
 function registry() {
-	return preparing?.getStore() ?? published;
+	return preparing?.getStore()?.draft ?? published;
 }
 
 function wrapStream<TApi extends Api, TOptions extends StreamOptions>(
@@ -229,15 +230,18 @@ export function resetApiProviders(): void {
 export async function prepareApiProviderReload<T>(load: () => Promise<T>) {
 	// Keep Node builtins out of browser imports of the compatibility entrypoint.
 	preparing ??= new (process.getBuiltinModule("node:async_hooks").AsyncLocalStorage)();
-	const draft = createRegistry();
-	const result = await preparing.run(draft, () => {
+	const scope: ReloadScope = { draft: createRegistry() };
+	const result = await preparing.run(scope, () => {
 		registerBuiltInApiProviders();
 		return load();
 	});
 	return {
 		result,
-		publish: () => {
-			published = draft;
+		publish() {
+			if (!scope.draft) return;
+			published = scope.draft;
+			// Callbacks can outlive several reloads. Only rejected loads stay isolated.
+			delete scope.draft;
 		},
 	};
 }
