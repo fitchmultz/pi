@@ -43,8 +43,8 @@ export function assistantPresentation(
 	} else if (!hasToolCalls && message.stopReason === "error") {
 		notice = `Error: ${message.errorMessage || "Unknown error"}`;
 	}
-	if (hasToolCalls || notice) return { notice, prompt: !hasToolCalls };
-	if (content.kind === "mounted") return { notice, prompt: content.visible };
+	if (hasToolCalls || notice) return { notice, prompt: !hasToolCalls, hasToolCalls };
+	if (content.kind === "mounted") return { notice, prompt: content.visible, hasToolCalls };
 	const prompt = blocks.some(
 		(block) =>
 			(block.type === "text" && block.text.trim()) ||
@@ -52,7 +52,7 @@ export function assistantPresentation(
 				block.thinking.trim() &&
 				!omitThinking(content.hideThinking, content.label, content.compact)),
 	);
-	return { notice, prompt };
+	return { notice, prompt, hasToolCalls };
 }
 
 /**

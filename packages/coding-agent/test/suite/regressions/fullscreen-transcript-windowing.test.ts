@@ -147,6 +147,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage(fauxAssistantMessage("older reply"));
 		sm.appendCustomMessageEntry("card", "last visible card", true);
 		for (let i = 0; i < 19; i++) sm.appendCustomEntry("invisible", { i });
+		for (let i = 0; i < 60; i++) sm.appendCustomMessageEntry("context-only", `hidden ${i}`, false);
 		let cards = 0;
 		const { viewportText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
 			(pi) => {
@@ -157,8 +158,25 @@ describe("fullscreen progressive transcript hydration", () => {
 			},
 		]);
 		expect(viewportText()).toContain("older visible prompt");
+		expect(viewportText()).toContain("older reply");
 		expect(viewportText()).toContain("last visible card");
+		expect(viewportText()).not.toContain("hidden");
 		expect(cards).toBe(1);
+	});
+
+	test("empty messages and hidden thinking do not displace the last reply on resume", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		sm.appendMessage(fauxAssistantMessage("last visible reply"));
+		for (let i = 0; i < 30; i++) {
+			sm.appendMessage({ role: "user", content: [], timestamp: i });
+			sm.appendMessage(fauxAssistantMessage([{ type: "thinking", thinking: "hidden" }]));
+		}
+		const { viewportText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [], {
+			compactView: true,
+			hideThinkingBlock: true,
+		});
+		expect(viewportText()).toContain("last visible reply");
 	});
 
 	test("windows only the active branch on resume and rebuild, keeping editor history and totals", async () => {

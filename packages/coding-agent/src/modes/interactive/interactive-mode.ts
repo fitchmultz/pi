@@ -388,43 +388,24 @@ function transcriptWindow(branch: SessionEntry[]): SessionEntry[] {
 	return branch;
 }
 
-function isPreferredTranscriptChunkBoundary(entry: SessionEntry | undefined): boolean {
-	if (!entry) return true;
-	if (entry.type === "compaction" || entry.type === "branch_summary" || entry.type === "custom_message") {
-		return true;
-	}
-	return entry.type === "message" && entry.message.role === "user";
-}
-
-function isSafeTranscriptChunkBoundary(entry: SessionEntry | undefined): boolean {
-	if (isPreferredTranscriptChunkBoundary(entry)) return true;
-	return entry?.type === "message" && entry.message.role === "assistant";
-}
-
-function alignTranscriptChunkStartIndex(entries: readonly SessionEntry[], targetIndex: number): number {
-	const clamped = Math.max(0, Math.min(entries.length, targetIndex));
-	const minPreferred = Math.max(0, clamped - MAX_TURN_BOUNDARY_LOOKBACK_ENTRIES);
-	for (let index = clamped; index >= minPreferred; index--) {
-		if (isPreferredTranscriptChunkBoundary(entries[index])) return index;
-	}
-	for (let index = clamped; index > 0; index--) {
-		if (isSafeTranscriptChunkBoundary(entries[index])) return index;
-	}
-	return 0;
-}
-
-function collectOmittedErrorEntryIds(entries: readonly SessionEntry[]): Set<string> {
+function collectOmittedTranscriptEntryIds(entries: readonly SessionEntry[]): Set<string> {
 	let lastAssistantIndex = -1;
 	const latestEdits = new Map<string, ContextEditEntry>();
+	const omitted = new Set<string>();
 	for (let i = 0; i < entries.length; i++) {
 		const entry = entries[i]!;
-		if (entry.type === "context_edit") {
+		if (
+			(entry.type === "custom_message" && !entry.display) ||
+			(entry.type === "message" && entry.message.role === "custom" && !entry.message.display)
+		) {
+			// Never materialize hidden extension payloads, including deferred images.
+			omitted.add(entry.id);
+		} else if (entry.type === "context_edit") {
 			latestEdits.set(entry.targetId, entry);
 		} else if (entry.type === "message" && entry.message.role === "assistant") {
 			lastAssistantIndex = i;
 		}
 	}
-	const omitted = new Set<string>();
 	const omittedToolCallIds = new Set<string>();
 	for (let i = 0; i < lastAssistantIndex; i++) {
 		const entry = entries[i]!;
@@ -834,7 +815,7 @@ export class InteractiveMode {
 
 	// Older branch entries deferred above the mounted fullscreen transcript window
 	private deferredSessionEntries: SessionEntry[] = [];
-	private omittedErrorEntryIds: ReadonlySet<string> = new Set();
+	private omittedTranscriptEntryIds: ReadonlySet<string> = new Set();
 	private transcriptPrefixIndex = 0;
 	private hydratingDeferredTranscript = false;
 
@@ -4838,7 +4819,7 @@ export class InteractiveMode {
 		entries: readonly SessionEntry[],
 		options: { updateFooter?: boolean; suppressRequestRender?: boolean } = {},
 	): void {
-		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.omittedErrorEntryIds);
+		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.omittedTranscriptEntryIds);
 		this.renderSessionItems(items, messageMeta, options);
 	}
 
@@ -4892,25 +4873,49 @@ export class InteractiveMode {
 		}
 	}
 
+	private deferredAssistantPresentation(message: AssistantMessage) {
+		return assistantPresentation(message, {
+			kind: "deferred",
+			hideThinking: this.hideThinkingBlock,
+			label: this.hiddenThinkingLabel,
+			compact: !!this.compactView,
+		});
+	}
+
+	/** Prefer a turn boundary, but never spend a page on a tail that cannot produce a row. */
+	private transcriptPageStart(entries: readonly SessionEntry[], pageSize: number): number {
+		const target = entries.length - pageSize;
+		let assistant: number | undefined;
+		for (let i = target; i >= 0; i--) {
+			if (assistant !== undefined && target - i > MAX_TURN_BOUNDARY_LOOKBACK_ENTRIES) return assistant;
+			const entry = entries[i]!;
+			if (this.omittedTranscriptEntryIds.has(entry.id)) continue;
+			if (entry.type === "compaction" || entry.type === "custom_message") return i;
+			if (entry.type === "branch_summary" && entry.summary) return i;
+			if (entry.type !== "message") continue;
+			const message = entry.message;
+			if (message.role === "user" && message.content) {
+				if (this.getUserMessageText(message).trim() || this.getUserMessageImages(message).length) return i;
+			}
+			if (message.role === "assistant" && assistant === undefined) {
+				const display = this.deferredAssistantPresentation(message);
+				if (display.prompt || display.hasToolCalls) assistant = i;
+			}
+		}
+		return assistant ?? 0;
+	}
+
 	private prependTranscriptPage(pageSize: number): boolean {
-		const entries = this.deferredSessionEntries;
-		const start = alignTranscriptChunkStartIndex(entries, entries.length - pageSize);
-		return this.prependDeferredTranscriptFrom(start);
+		return this.prependDeferredTranscriptFrom(this.transcriptPageStart(this.deferredSessionEntries, pageSize));
 	}
 
 	private prependPreviousPrompt(): boolean {
 		// Mount only through the nearest candidate. The renderer confirms its marker after Markdown transforms.
 		const prompt = this.deferredSessionEntries.findLastIndex((entry) => {
-			if (entry.type !== "message" || this.omittedErrorEntryIds.has(entry.id)) return false;
+			if (entry.type !== "message" || this.omittedTranscriptEntryIds.has(entry.id)) return false;
 			const message = entry.message;
 			if (message.role === "user") return !!message.content && !!this.userMessageParts(message).prompt.trim();
-			if (message.role !== "assistant") return false;
-			return assistantPresentation(message, {
-				kind: "deferred",
-				hideThinking: this.hideThinkingBlock,
-				label: this.hiddenThinkingLabel,
-				compact: !!this.compactView,
-			}).prompt;
+			return message.role === "assistant" && this.deferredAssistantPresentation(message).prompt;
 		});
 		return this.prependDeferredTranscriptFrom(Math.max(0, prompt));
 	}
@@ -4942,14 +4947,14 @@ export class InteractiveMode {
 		// Selection coordinates point into the transcript being replaced (#9311).
 		if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
 		this.deferredSessionEntries = [];
-		this.omittedErrorEntryIds = collectOmittedErrorEntryIds(entries);
+		this.omittedTranscriptEntryIds = collectOmittedTranscriptEntryIds(entries);
 		this.transcriptPrefixIndex = this.chatContainer?.children.length ?? 0;
 
 		const page = this.renderer instanceof TuiAltScreen ? Math.max(1, Math.floor(this.renderer.terminal.rows)) : 0;
 		const minInitialEntries = Math.max(page, options.minInitialEntries ?? 0);
 		const startIndex =
 			this.renderer instanceof TuiAltScreen && entries.length > minInitialEntries
-				? alignTranscriptChunkStartIndex(entries, entries.length - minInitialEntries)
+				? this.transcriptPageStart(entries, minInitialEntries)
 				: 0;
 
 		if (startIndex > 0) {
@@ -4961,7 +4966,7 @@ export class InteractiveMode {
 			return;
 		}
 
-		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.omittedErrorEntryIds);
+		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.omittedTranscriptEntryIds);
 		this.renderSessionItems(items, messageMeta, options);
 	}
 
