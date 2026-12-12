@@ -425,6 +425,8 @@ export interface ExtensionContext {
 	getPendingMcpTools?(): readonly string[];
 	/** Gracefully shutdown pi and exit. Available in all contexts. */
 	shutdown(): void;
+	/** On a runtime-backed TUI, commit graceful shutdown now or decline without queuing it. */
+	tryShutdownIfIdle?(): boolean;
 	/** Get current context usage for the active model. */
 	getContextUsage(): ContextUsage | undefined;
 	/** Trigger compaction without awaiting completion. */
@@ -2336,7 +2338,7 @@ export type SetLabelHandler = (entryId: string, label: string | undefined) => vo
  */
 export interface ExtensionRuntimeState {
 	beforeMutation?: () => void;
-	runWorkingSessionActivity?: <T>(action: () => Promise<T>) => Promise<T>;
+	runWorkingSessionActivity?: <T>(action: () => Promise<T>, lifetime?: AbortSignal) => Promise<T>;
 	flagValues: Map<string, boolean | string>;
 	registerProviderAuthFallback: (providerId: string, fallback: ProviderAuthFallback) => () => void;
 	bindProviderAuthFallbacks: (register: (providerId: string, fallback: ProviderAuthFallback) => () => void) => boolean;

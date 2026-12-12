@@ -1,5 +1,6 @@
 import { constants, copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { basename, join, parse } from "node:path";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { pathsEqual } from "../utils/paths.ts";
 import type { AgentSession } from "./agent-session.ts";
 import type { AgentSessionRuntimeDiagnostic, AgentSessionServices } from "./agent-session-services.ts";
@@ -22,6 +23,7 @@ import {
 	writeExportStream,
 } from "./session-export.ts";
 import { SessionManager, SessionParentCycleError } from "./session-manager.ts";
+import { SessionLifecycle } from "./working-session.ts";
 
 /** Only failures caught before retirement can be reported as a cancelled switch. */
 export class InvalidResumeBranchError extends Error {
@@ -137,6 +139,9 @@ export class AgentSessionRuntime {
 	private rebindSession?: (session: AgentSession) => Promise<void>;
 	private beforeSessionInvalidate?: () => void;
 	private state: RuntimeState;
+	private readonly lifecycle = new SessionLifecycle(
+		(gate) => this.state.kind === "live" && this.session.workingSessionGate === gate,
+	);
 	private readonly createRuntime: CreateAgentSessionRuntimeFactory;
 	/** `type\0message` of every diagnostic takeUnreportedDiagnostics() returned so far. */
 	private readonly reportedDiagnosticKeys = new Set<string>();
@@ -158,8 +163,17 @@ export class AgentSessionRuntime {
 		diagnostics: AgentSessionRuntimeDiagnostic[] = [],
 		modelFallbackMessage?: string,
 	) {
-		this.state = { kind: "live", parts: { session, services, diagnostics, modelFallbackMessage } };
+		this.state = this.live({ session, services, diagnostics, modelFallbackMessage });
 		this.createRuntime = createRuntime;
+	}
+
+	private live(parts: RuntimeParts): RuntimeState {
+		parts.session.workingSessionGate.lifecycle = this.lifecycle;
+		return { kind: "live", parts };
+	}
+
+	private replaceSession<T>(action: () => Promise<T>): Promise<T | { cancelled: true }> {
+		return this.session.workingSessionGate.runTransition(action, () => ({ cancelled: true as const }));
 	}
 
 	get services(): AgentSessionServices {
@@ -169,6 +183,11 @@ export class AgentSessionRuntime {
 	/** The live session, or after a failed replacement the torn-down one that identifies its saved journal. */
 	get session(): AgentSession {
 		return this.state.parts.session;
+	}
+
+	/** Destination trust prompts outlive the outgoing runner, but never the runtime. */
+	get dialogSignal(): AbortSignal {
+		return this.state.kind === "live" ? this.session.extensionRunner.uiSignal : this.lifecycle.exitSignal;
 	}
 
 	get cwd(): string {
@@ -252,11 +271,13 @@ export class AgentSessionRuntime {
 
 	private async teardownCurrent(reason: SessionShutdownEvent["reason"], targetSessionFile?: string): Promise<void> {
 		const { kind, parts } = this.state;
-		if (kind === "tornDown") return;
 		const { session } = parts;
 		// Settle any active response first so the aborted turn (including tool
 		// results) is persisted to the outgoing session before it is replaced.
-		await session.abort();
+		await this.lifecycle.beginChange(session.extensionRunner, () =>
+			kind === "live" ? session.abort() : Promise.resolve(),
+		);
+		if (kind === "tornDown") return;
 		await emitSessionShutdownEvent(session.extensionRunner, {
 			type: "session_shutdown",
 			reason,
@@ -268,15 +289,23 @@ export class AgentSessionRuntime {
 	}
 
 	private apply(result: CreateAgentSessionRuntimeResult): void {
-		this.state = { kind: "live", parts: result };
+		this.state = this.live(result);
 	}
 
 	private async finishSessionReplacement(withSession?: (ctx: ReplacedSessionContext) => Promise<void>): Promise<void> {
 		if (this.rebindSession) {
 			await this.rebindSession(this.session);
 		}
-		if (withSession) {
-			await withSession(this.session.createReplacedSessionContext());
+		// Hosts without extension bindings still need to release disposal before withSession.
+		this.lifecycle.finishChange();
+		if (withSession && !this.lifecycle.exiting) {
+			const { uiSignal } = this.session.extensionRunner;
+			try {
+				await withSession(this.session.createReplacedSessionContext());
+			} catch (error) {
+				if (this.lifecycle.exiting && uiSignal.aborted && error === uiSignal.reason) return;
+				throw error;
+			}
 		}
 	}
 
@@ -288,7 +317,7 @@ export class AgentSessionRuntime {
 			projectTrustContextFactory?: (cwd: string) => ProjectTrustContext;
 		},
 	): Promise<{ cancelled: boolean }> {
-		return this.session.workingSessionGate.run(() => this._switchSession(sessionPath, options));
+		return this.replaceSession(() => this._switchSession(sessionPath, options));
 	}
 
 	private async _switchSession(
@@ -331,7 +360,7 @@ export class AgentSessionRuntime {
 		setup?: (sessionManager: SessionManager) => Promise<void>;
 		withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
 	}): Promise<{ cancelled: boolean }> {
-		return this.session.workingSessionGate.run(() => this._newSession(options));
+		return this.replaceSession(() => this._newSession(options));
 	}
 
 	private async _newSession(options?: {
@@ -363,7 +392,16 @@ export class AgentSessionRuntime {
 			}),
 		);
 		if (options?.setup) {
-			await options.setup(this.session.sessionManager);
+			const { exitSignal } = this.lifecycle;
+			try {
+				exitSignal.throwIfAborted();
+				const setup = Promise.resolve(options.setup(this.session.sessionManager));
+				await raceWithAbortSignal(setup, exitSignal);
+			} catch (error) {
+				if (!exitSignal.aborted || error !== exitSignal.reason) throw error;
+			}
+			// The replacement is already installed. Quit can dispose it without refreshing or rebinding.
+			if (exitSignal.aborted) return { cancelled: false };
 			this.session.refreshContext();
 		}
 		await this.finishSessionReplacement(options?.withSession);
@@ -374,7 +412,7 @@ export class AgentSessionRuntime {
 		entryId: string,
 		options?: { position?: "before" | "at"; withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
 	): Promise<{ cancelled: boolean; selectedText?: string }> {
-		return this.session.workingSessionGate.run(() => this._fork(entryId, options));
+		return this.replaceSession(() => this._fork(entryId, options));
 	}
 
 	private async _fork(
@@ -473,12 +511,12 @@ export class AgentSessionRuntime {
 	/**
 	 * Import a session JSONL file and switch runtime state to the imported session.
 	 *
-	 * @returns `{ cancelled: true }` when cancelled by `session_before_switch`, otherwise `{ cancelled: false }`.
+	 * @returns `{ cancelled: true }` on a veto or competing transition, otherwise `{ cancelled: false }`.
 	 * @throws {SessionImportFileNotFoundError} When the input path does not exist.
 	 * @throws {MissingSessionCwdError} When the imported session cwd cannot be resolved and no override is provided.
 	 */
 	async importFromJsonl(inputPath: string, cwdOverride?: string): Promise<{ cancelled: boolean }> {
-		return this.session.workingSessionGate.run(() => this._importFromJsonl(inputPath, cwdOverride));
+		return this.replaceSession(() => this._importFromJsonl(inputPath, cwdOverride));
 	}
 
 	private async _importFromJsonl(inputPath: string, cwdOverride?: string): Promise<{ cancelled: boolean }> {
@@ -575,11 +613,20 @@ export class AgentSessionRuntime {
 	 * settles credential writes, without repeating shutdown.
 	 */
 	async dispose(options: { disposition?: () => ShutdownDisposition | undefined } = {}): Promise<void> {
+		const disposal = this.lifecycle.beginDisposal();
+		if (!disposal) return;
+		if (disposal.pending) {
+			// Retirement already started. Wait only until the incoming runner can be shut down.
+			this.session.extensionRunner.cancelPendingUI();
+			await disposal.pending;
+		}
 		const { kind, parts } = this.state;
 		const { session } = parts;
 		await session.workingSessionGate.finalExit(async () => {
 			if (kind === "live") {
-				await session.cancelWorkingSession("Native runtime is exiting");
+				const cancellation = session.cancelWorkingSession("Native runtime is exiting");
+				session.extensionRunner.cancelPendingUI();
+				await cancellation;
 				const disposition = options.disposition?.();
 				const event: SessionShutdownEvent = {
 					type: "session_shutdown",

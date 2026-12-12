@@ -94,7 +94,10 @@ describe("InteractiveMode keeps collapsed paste content when it moves a draft", 
 			return {
 				ui,
 				keybindings,
-				session: { workingSessionGate: new WorkingSessionGate() },
+				session: {
+					workingSessionGate: new WorkingSessionGate(),
+					extensionRunner: { uiSignal: new AbortController().signal },
+				},
 				editor: new Editor(ui, getEditorTheme()),
 				editorContainer: new Container(),
 				extensionDialogs: [],

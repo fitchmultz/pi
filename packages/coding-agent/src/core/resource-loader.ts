@@ -11,7 +11,7 @@ export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
 import { isChangeWorkingDirFactory } from "../extensions/change-working-dir/index.ts";
 import { canonicalizePath, isLocalPath, isPathWithin, pathsEqual, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
-import { createEventBus, type EventBus } from "./event-bus.ts";
+import { createEventBus, type EventBus, stageEventBus } from "./event-bus.ts";
 import {
 	clearExtensionCache,
 	createExtensionRuntime,
@@ -400,6 +400,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private settingsManager: SettingsManager;
 	private eventBus: EventBus;
 	private packageManager: DefaultPackageManager;
+	private readonly options: DefaultResourceLoaderOptions;
 	private additionalExtensionPaths: string[];
 	private additionalSkillPaths: string[];
 	private additionalPromptTemplatePaths: string[];
@@ -455,6 +456,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private loaded: boolean;
 
 	constructor(options: DefaultResourceLoaderOptions) {
+		this.options = options;
 		this.cwd = resolvePath(options.cwd);
 		this.agentDir = resolvePath(options.agentDir);
 		this.settingsManager = options.settingsManager ?? SettingsManager.create(this.cwd, this.agentDir);
@@ -625,6 +627,65 @@ export class DefaultResourceLoader implements ResourceLoader {
 		return this.loadCurrentExtensionSet({ includeInlineFactories: true });
 	}
 
+	/** Only the unmodified default loader can prepare an isolated replacement. */
+	static async prepareReload(loader: ResourceLoader, settingsManager: SettingsManager) {
+		const { native, reload } = getResourceLoaderMethods(loader);
+		const current = loader.getExtensions().runtime;
+		const base = native && loader instanceof DefaultResourceLoader ? loader : undefined;
+		const session = base && settingsManager.stageReload();
+		let separate: typeof session;
+		let target = loader;
+		const discard = () => {
+			session?.discard();
+			separate?.discard();
+			const runtime = target.getExtensions().runtime;
+			if (runtime !== current) runtime.invalidate();
+		};
+		try {
+			if (!base || !session) {
+				await settingsManager.reload();
+				await reload.call(loader);
+				return { discard };
+			}
+
+			if (base.settingsManager !== settingsManager) {
+				separate = base.settingsManager.stageReload();
+				await session.settings.reload();
+			}
+			const events = stageEventBus(base.eventBus);
+			const draft = new DefaultResourceLoader({
+				...base.options,
+				...base.getWorkingSessionResources(),
+				additionalExtensionPaths: base.additionalExtensionPaths,
+				additionalSkillPaths: base.additionalSkillPaths,
+				additionalPromptTemplatePaths: base.additionalPromptTemplatePaths,
+				additionalThemePaths: base.additionalThemePaths,
+				settingsManager: (separate ?? session).settings,
+				eventBus: events.bus,
+			});
+			draft.loaded = base.loaded;
+			target = draft;
+			await reload.call(draft);
+			return {
+				discard,
+				publish() {
+					session.commit();
+					separate?.commit();
+					Object.assign(base, draft, {
+						options: base.options,
+						settingsManager: base.settingsManager,
+						packageManager: base.packageManager,
+						eventBus: base.eventBus,
+					});
+					events.commit();
+				},
+			};
+		} catch (error) {
+			discard();
+			throw error;
+		}
+	}
+
 	async reload(options?: ResourceLoaderReloadOptions): Promise<void> {
 		resetTimings("extensions");
 
@@ -753,7 +814,8 @@ export class DefaultResourceLoader implements ResourceLoader {
 				}
 			}
 		}
-		this.extensionsResult = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
+		this.extensionsResult = extensionsResult;
+		if (this.extensionsOverride) this.extensionsResult = this.extensionsOverride(extensionsResult);
 		this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
 
 		const skillPaths = this.noSkills
@@ -1484,4 +1546,20 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 		return conflicts;
 	}
+}
+
+const nativeMethods = {
+	reload: DefaultResourceLoader.prototype.reload,
+	getWorkingSessionResources: DefaultResourceLoader.prototype.getWorkingSessionResources,
+};
+
+/** Snapshot SDK callbacks once, before restore or reload invokes any host code. */
+export function getResourceLoaderMethods(loader?: ResourceLoader) {
+	const { getWorkingSessionResources, reload } = loader ?? nativeMethods;
+	const native =
+		!loader ||
+		(Object.getPrototypeOf(loader) === DefaultResourceLoader.prototype &&
+			reload === nativeMethods.reload &&
+			getWorkingSessionResources === nativeMethods.getWorkingSessionResources);
+	return { getWorkingSessionResources, reload, native };
 }

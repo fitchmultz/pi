@@ -239,6 +239,28 @@ describe("RPC session replacement emits session_start once (#10470)", () => {
 		await expectOneStart(starts, { type: "new_session" }, "new");
 	});
 
+	test("PEA-248 exits without a client reply to a pending or follow-up RPC dialog during replacement", async () => {
+		const { runtime } = await startRpc();
+		const opened = Promise.withResolvers<void>();
+		const answers: unknown[] = [];
+		const change = runtime.newSession({
+			withSession: async ({ ui }) => {
+				const editor = ui.editor("Edit?");
+				const select = ui.select("Choose", ["one"], { signal: new AbortController().signal });
+				opened.resolve();
+				answers.push(await editor, await select, await ui.confirm("Continue?", ""));
+			},
+		});
+		await opened.promise;
+		await Promise.all([runtime.dispose(), change]);
+		expect(answers).toEqual([undefined, undefined, false]);
+		expect(
+			parseOutputLines()
+				.filter((line) => line.type === "extension_ui_request")
+				.map((line) => line.method),
+		).toEqual(["editor", "select"]);
+	});
+
 	test("switch_session", async () => {
 		const { runtime, starts } = await startRpc();
 		await promptOnce(runtime);

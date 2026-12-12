@@ -74,7 +74,7 @@ type ReloadCommandContext = {
 	keybindings: { reload: () => void };
 	customHeader?: unknown;
 	builtInHeader?: unknown;
-	editorContainer: { clear: () => void; addChild: (component: unknown) => void };
+	editorContainer: Container;
 	ui: {
 		setFocus: (component: unknown) => void;
 		requestRender: (force?: boolean) => void;
@@ -101,7 +101,7 @@ type InteractiveModePrototype = {
 		options?: { extensions?: Array<{ path: string }>; force?: boolean; showDiagnosticsWhenQuiet?: boolean },
 	): void;
 	rebindCurrentSession(this: RebindContext, options?: { renderBeforeBind?: boolean }): Promise<void>;
-	handleReloadCommand(this: ReloadCommandContext): Promise<void>;
+	reloadResources(this: ReloadCommandContext): Promise<void>;
 };
 
 const interactiveModePrototype = InteractiveMode.prototype as unknown as InteractiveModePrototype;
@@ -130,7 +130,9 @@ function createReloadCommandContext(overrides: ReloadCommandContextOverrides = {
 				await options?.beforeSessionStart?.();
 			},
 			resourceLoader: { getThemes: () => ({ themes: [] }) },
-			extensionRunner: {},
+			extensionRunner: {
+				beginUIReload: (start: () => Promise<void>) => start(),
+			},
 			modelRegistry: { getError: () => undefined },
 			...overrides.session,
 		},
@@ -145,7 +147,7 @@ function createReloadCommandContext(overrides: ReloadCommandContextOverrides = {
 			...overrides.settingsManager,
 		},
 		keybindings: { reload: () => {}, ...overrides.keybindings },
-		editorContainer: { clear: () => {}, addChild: () => {}, ...overrides.editorContainer },
+		editorContainer: Object.assign(new Container(), overrides.editorContainer),
 		ui: {
 			setFocus: () => {},
 			requestRender: () => {},
@@ -442,7 +444,7 @@ describe("regression #5943: session_start transient UI", () => {
 			},
 		});
 
-		await interactiveModePrototype.handleReloadCommand.call(context);
+		await interactiveModePrototype.reloadResources.call(context);
 
 		expect(context.hideThinkingBlock).toBe(true);
 		expect(events).toEqual(["reload", "rebuild:true", "start:true"]);
@@ -481,7 +483,7 @@ describe("regression #5943: session_start transient UI", () => {
 			},
 		});
 
-		const reloadPromise = interactiveModePrototype.handleReloadCommand.call(context);
+		const reloadPromise = interactiveModePrototype.reloadResources.call(context);
 		await reloadWaiting;
 
 		expect(chatRestored).toBe(true);

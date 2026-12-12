@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
+import { getEventListeners, once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { createInterface } from "node:readline";
-import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai/compat";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { startWorkingSessionControl } from "../../src/cli/working-session-control.ts";
 import {
 	type CreateAgentSessionRuntimeFactory,
@@ -16,19 +18,29 @@ import {
 	InvalidResumeBranchError,
 } from "../../src/core/agent-session-runtime.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
+import { resolveProjectTrusted } from "../../src/core/project-trust.ts";
+import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { MissingSessionCwdError } from "../../src/core/session-cwd.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import { ProjectTrustStore } from "../../src/core/trust-manager.ts";
 import { readWorkingSession } from "../../src/core/working-session.ts";
 import type {
 	AgentToolResult,
 	ExtensionAPI,
+	ExtensionContext,
 	ExtensionFactory,
 	SessionBeforeForkEvent,
 	SessionBeforeSwitchEvent,
 	SessionShutdownEvent,
 	SessionStartEvent,
 } from "../../src/index.ts";
+import { CustomEditor } from "../../src/modes/interactive/components/custom-editor.ts";
+import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
+import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { runPrintMode } from "../../src/modes/print-mode.ts";
+import { createTestResourceLoader } from "../utilities.ts";
+import { createHarness } from "./harness.ts";
+import type { TestInteractiveViewState } from "./ui-harness.ts";
 
 type RecordedSessionEvent =
 	| SessionBeforeSwitchEvent
@@ -53,7 +65,7 @@ describe("AgentSessionRuntime characterization", () => {
 			options?.cwd ?? join(tmpdir(), `pi-runtime-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		mkdirSync(tempDir, { recursive: true });
 
-		const faux = registerFauxProvider({
+		const faux = fauxProvider({
 			models: [
 				{ id: "faux-1", reasoning: true },
 				{ id: "faux-2", reasoning: false },
@@ -72,22 +84,8 @@ describe("AgentSessionRuntime characterization", () => {
 			resourceLoaderOptions: {
 				extensionFactories: [
 					(pi: ExtensionAPI) => {
-						pi.registerProvider(faux.getModel().provider, {
-							baseUrl: faux.getModel().baseUrl,
-							apiKey: "faux-key",
-							api: faux.api,
-							models: faux.models.map((registeredModel) => ({
-								id: registeredModel.id,
-								name: registeredModel.name,
-								api: registeredModel.api,
-								reasoning: registeredModel.reasoning,
-								input: registeredModel.input,
-								cost: registeredModel.cost,
-								contextWindow: registeredModel.contextWindow,
-								maxTokens: registeredModel.maxTokens,
-							})),
-						});
-						extensionFactory(pi);
+						pi.registerProvider(faux.provider);
+						return extensionFactory(pi);
 					},
 				],
 				noSkills: true,
@@ -96,7 +94,12 @@ describe("AgentSessionRuntime characterization", () => {
 			},
 		};
 		let failNextCreation = false;
-		const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
+		const createRuntime: CreateAgentSessionRuntimeFactory = async ({
+			cwd,
+			sessionManager,
+			sessionStartEvent,
+			projectTrustContext,
+		}) => {
 			if (failNextCreation) {
 				failNextCreation = false;
 				throw new Error("runtime factory failure");
@@ -104,6 +107,15 @@ describe("AgentSessionRuntime characterization", () => {
 			const services = await createAgentSessionServices({
 				...runtimeOptions,
 				cwd,
+				resourceLoaderReloadOptions: projectTrustContext && {
+					resolveProjectTrust: () =>
+						resolveProjectTrusted({
+							cwd,
+							projectTrustContext,
+							trustStore: new ProjectTrustStore(tempDir),
+							defaultProjectTrust: "ask",
+						}),
+				},
 			});
 			return {
 				...(await createAgentSessionFromServices({
@@ -126,7 +138,6 @@ describe("AgentSessionRuntime characterization", () => {
 
 		cleanups.push(async () => {
 			await runtime.dispose();
-			faux.unregister();
 			if (existsSync(tempDir)) {
 				rmSync(tempDir, { recursive: true, force: true });
 			}
@@ -649,6 +660,1110 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(persistedAssistant.usage.cost.total).toBe(0.123);
 	});
 
+	it("PEA-248 declines an outgoing session's quit while a later resume hook or rebind is pending", async () => {
+		const entered = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const shutdownHandler = vi.fn();
+		let ctx!: ExtensionContext;
+		const { runtime, tempDir } = await createRuntimeForTest((pi) => {
+			pi.on("session_start", (_event, context) => {
+				ctx = context;
+			});
+			pi.on("session_before_switch", () => (shutdownHandler.mock.calls.length ? { cancel: true } : undefined));
+			pi.on("session_before_switch", async () => {
+				entered.resolve();
+				await resume.promise;
+			});
+		});
+		const bind = () => runtime.session.bindExtensions({ mode: "tui", shutdownHandler });
+		await bind();
+		const previous = ctx;
+		const target = SessionManager.create(tempDir);
+		target.appendMessage({ role: "user", content: "resume here", timestamp: 1 });
+		runtime.setRebindSession(async () => {
+			await bind();
+			expect(ctx.tryShutdownIfIdle?.()).toBe(false);
+		});
+		const switching = runtime.switchSession(target.getSessionFile()!);
+		await entered.promise;
+		expect(previous.isIdle()).toBe(true);
+		expect(previous.hasPendingMessages()).toBe(false);
+		const accepted = previous.tryShutdownIfIdle?.();
+		resume.resolve();
+		expect(await switching).toEqual({ cancelled: false });
+		expect(accepted).toBe(false);
+		expect(runtime.session.sessionId).toBe(target.getSessionId());
+		expect(previous.tryShutdownIfIdle?.()).toBe(false);
+		expect(shutdownHandler).not.toHaveBeenCalled();
+		expect(ctx.tryShutdownIfIdle?.()).toBe(true);
+		expect(shutdownHandler).toHaveBeenCalledOnce();
+	});
+
+	it("PEA-248 releases quit on veto or error and closes all four replacement paths before shutdown", async () => {
+		const before = vi.fn(() => ({ cancel: true }));
+		const { runtime, tempDir } = await createRuntimeForTest((pi) => {
+			pi.on("session_before_switch", before);
+			pi.on("session_before_fork", before);
+		});
+		const original = runtime.session;
+		const shutdownHandler = vi.fn(() => runtime.newSession());
+		expect(original.extensionRunner.createContext().tryShutdownIfIdle).toBeUndefined();
+		await original.bindExtensions({ mode: "tui", shutdownHandler });
+		const ctx = original.extensionRunner.createContext();
+		expect(await runtime.fork("vetoed")).toEqual({ cancelled: true });
+		await expect(runtime.importFromJsonl(join(tempDir, "missing.jsonl"))).rejects.toThrow("File not found");
+		expect(ctx.tryShutdownIfIdle?.()).toBe(true);
+		expect(ctx.tryShutdownIfIdle?.()).toBe(false);
+		expect(shutdownHandler).toHaveBeenCalledOnce();
+		expect(await shutdownHandler.mock.results[0]!.value).toEqual({ cancelled: true });
+		expect(await runtime.switchSession("declined")).toEqual({ cancelled: true });
+		expect(await runtime.fork("declined")).toEqual({ cancelled: true });
+		expect(await runtime.importFromJsonl("declined")).toEqual({ cancelled: true });
+		await expect(original.prompt("declined")).rejects.toThrow("Native runtime is exiting");
+		expect(before).toHaveBeenCalledOnce();
+		expect(runtime.session).toBe(original);
+	});
+
+	async function createInteractiveRuntime(extensionFactory: ExtensionFactory) {
+		const { runtime, faux } = await createRuntimeForTest(extensionFactory);
+		initTheme("dark", false);
+		const terminal = new VirtualTerminal(80, 30);
+		// Hold a real interactive shutdown at the terminal boundary, before process.exit.
+		const drain = vi.spyOn(terminal, "drainInput").mockImplementation(() => new Promise<void>(() => {}));
+		const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular" });
+		cleanups.push(() => mode.stop());
+		const view = mode as unknown as TestInteractiveViewState & {
+			shutdown(options: { fromSignal: true }): Promise<void>;
+		};
+		view.setupEditorSubmitHandler();
+		await view.bindCurrentSessionExtensions();
+		return { runtime, faux, view, drain, ctx: runtime.session.extensionRunner.createCommandContext() };
+	}
+
+	it.each(["/reload", "command", "direct"])(
+		"PEA-248 refuses a cancelled prompt's replacement during %s and never runs it later",
+		async (source) => {
+			const events: string[] = [];
+			const opened = Promise.withResolvers<void>();
+			const { runtime, view, ctx } = await createInteractiveRuntime((pi) => {
+				pi.registerCommand("start-over", {
+					description: "Replace after cancellation",
+					handler: async (_args, context) => {
+						const prompt = context.ui.confirm("Start over?", "?");
+						opened.resolve();
+						if (!(await prompt)) events.push(`cancelled:${(await context.newSession()).cancelled}`);
+					},
+				});
+				pi.on("session_shutdown", (event) => {
+					events.push(`stop:${event.reason}`);
+				});
+				pi.on("session_start", (event) => {
+					if (event.reason !== "startup") events.push(`start:${event.reason}`);
+				});
+			});
+			const original = runtime.session;
+			const runner = original.extensionRunner;
+			const { newSession } = ctx;
+			const pending = original.prompt("/start-over");
+			await opened.promise;
+			if (source === "/reload") await view.defaultEditor.onSubmit?.("/reload");
+			else if (source === "command") await ctx.reload();
+			else await original.reload();
+			await pending;
+			expect(runtime.session).toBe(original);
+			expect(original.extensionRunner).not.toBe(runner);
+			expect(() => newSession()).toThrow(/stale/);
+			expect(events).toEqual(["cancelled:true", "stop:reload", "start:reload"]);
+			expect(await original.extensionRunner.createCommandContext().newSession()).toEqual({ cancelled: false });
+			expect(events.slice(3)).toEqual(["stop:new", "start:new"]);
+		},
+	);
+
+	it.each(["reload", "direct", "new"] as const)(
+		"PEA-248 refuses compaction and turns from a confirmation cancelled by %s",
+		async (change) => {
+			const opened = Promise.withResolvers<void>();
+			const refused = Promise.withResolvers<Error>();
+			const compacting = vi.fn(() => ({ cancel: true }));
+			const { runtime, ctx, faux } = await createInteractiveRuntime((pi) => {
+				pi.registerCommand("ask", {
+					description: "Try to compact on cancellation",
+					handler: async (_, context) => {
+						const confirmation = context.ui.confirm("Continue?", "");
+						opened.resolve();
+						if (await confirmation) return;
+						context.compact({ onError: refused.resolve });
+						pi.sendUserMessage("late turn");
+					},
+				});
+				pi.on("session_before_compact", compacting);
+			});
+			const session = runtime.session;
+			session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+			session.sessionManager.appendMessage({ role: "user", content: "older", timestamp: 1 });
+			await session.prompt("latest");
+			const waiting = session.prompt("/ask");
+			await opened.promise;
+			if (change === "new") await ctx.newSession();
+			else if (change === "reload") await ctx.reload();
+			else await session.reload();
+			await waiting;
+			expect((await refused.promise).message).toMatch(/Session is changing/);
+			expect(compacting).not.toHaveBeenCalled();
+			expect(faux.state.callCount).toBe(1);
+		},
+	);
+
+	it("PEA-248 rechecks compaction after abort and reopens admission for the incoming startup hook", async () => {
+		const compacting = vi.fn(() => ({ cancel: true }));
+		const { runtime } = await createRuntimeForTest((pi) => {
+			pi.on("session_before_compact", compacting);
+			pi.on("session_start", async (event) => {
+				if (event.reason !== "reload") return;
+				runtime.session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+				await runtime.session.compact().catch(() => {});
+				await runtime.session.steer("incoming");
+			});
+		});
+		const session = runtime.session;
+		session.sessionManager.appendMessage({ role: "user", content: "older", timestamp: 1 });
+		await session.prompt("latest");
+		const pending = expect(session.compact()).rejects.toThrow(/Session is changing/);
+		await session.reload();
+		await pending;
+		expect(compacting).toHaveBeenCalledOnce();
+		expect(session.getSteeringMessages()).toEqual(["incoming"]);
+	});
+
+	it("PEA-248 rejects outgoing input that finishes preflight after the new runner has started", async () => {
+		const held = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const { runtime } = await createRuntimeForTest((pi) => {
+			pi.on("input", async () => {
+				held.resolve();
+				await release.promise;
+				return { action: "continue" };
+			});
+		});
+		const session = runtime.session;
+		const handoff = session.createReplacedSessionContext();
+		const prompt = session.prompt("old");
+		const steer = session.steer("old");
+		await held.promise;
+		await session.reload();
+		release.resolve();
+		await expect(prompt).rejects.toThrow(/Session is changing/);
+		await expect(steer).rejects.toThrow(/Session is changing/);
+		await expect(handoff.sendUserMessage("late")).rejects.toThrow(/stale/);
+		expect(session.getSteeringMessages()).toEqual([]);
+	});
+
+	it("PEA-248 rejects competitors from before-switch through startup, rebind and withSession", async () => {
+		const entered = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const events: string[] = [];
+		const quits: boolean[] = [];
+		const { runtime, ctx, drain } = await createInteractiveRuntime((pi) => {
+			pi.on("session_before_switch", async () => {
+				events.push("before");
+				entered.resolve();
+				await resume.promise;
+				// This callback inherits the switch's async context, not its authority.
+				await ctx.reload();
+				quits.push(ctx.tryShutdownIfIdle!());
+			});
+			pi.on("session_start", async (event, context) => {
+				if (context.mode !== "tui") return;
+				events.push(event.reason);
+				quits.push(context.tryShutdownIfIdle!());
+				if (event.reason === "new") {
+					await refuseCompetitors();
+					events.push("rebound");
+				}
+			});
+		});
+		const original = runtime.session;
+		const refuseCompetitors = async () => {
+			const session = runtime.session;
+			const runner = session.extensionRunner;
+			const command = runner.createCommandContext();
+			await command.reload();
+			await expect(session.reload()).rejects.toThrow(/transition/);
+			expect(await command.switchSession("not-opened")).toEqual({ cancelled: true });
+			expect(await command.fork("not-opened")).toEqual({ cancelled: true });
+			expect(await runtime.importFromJsonl("not-opened")).toEqual({ cancelled: true });
+			expect(await command.newSession()).toEqual({ cancelled: true });
+			expect(command.tryShutdownIfIdle?.()).toBe(false);
+			expect(session.extensionRunner).toBe(runner);
+			expect(runner.uiSignal.aborted).toBe(false);
+		};
+		const replacement = ctx.newSession({ withSession: refuseCompetitors });
+		await entered.promise;
+		try {
+			await refuseCompetitors();
+		} finally {
+			resume.resolve();
+		}
+		expect(await replacement).toEqual({ cancelled: false });
+		expect(runtime.session).not.toBe(original);
+		await expect(original.reload()).rejects.toThrow(/disposed/);
+		expect(events).toEqual(["startup", "before", "new", "rebound"]);
+		expect(quits).toEqual([false, false, false]);
+		expect(drain).not.toHaveBeenCalled();
+		await runtime.session.reload();
+		expect(events.at(-1)).toBe("reload");
+	});
+
+	it.each([
+		["startup", "session_start"],
+		["startup", "resources_discover"],
+		["new", "session_start"],
+		["new", "resources_discover"],
+		["reload", "session_start"],
+		["reload", "resources_discover"],
+	] as const)("PEA-248 lets quit release %s during %s without starting later hooks", async (reason, held) => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const events: string[] = [];
+		const { runtime } = await createRuntimeForTest((pi) => {
+			let active = false;
+			const pause = async () => {
+				entered.resolve();
+				await release.promise;
+			};
+			pi.on("session_start", (event, ctx) => {
+				active = ctx.mode === "tui" && event.reason === reason;
+				if (active && held === "session_start") return pause();
+			});
+			pi.on("session_start", () => {
+				if (active) events.push("started");
+			});
+			pi.on("resources_discover", () => {
+				if (active && held === "resources_discover") return pause();
+			});
+			pi.on("resources_discover", () => {
+				if (active) events.push("discovered");
+			});
+			pi.on("session_shutdown", async (event) => {
+				if (event.reason !== "quit") return;
+				events.push(event.reason);
+				release.resolve();
+				await binding;
+			});
+		});
+		const bind = () => runtime.session.bindExtensions({ mode: "tui", shutdownHandler: vi.fn() });
+		runtime.setRebindSession(bind);
+		if (reason === "reload") await bind();
+		const binding = reason === "new" ? runtime.newSession() : reason === "reload" ? runtime.session.reload() : bind();
+		await entered.promise;
+		expect(await runtime.newSession()).toEqual({ cancelled: true });
+		await expect(runtime.session.reload()).rejects.toThrow(/transition/);
+		await runtime.dispose();
+		expect(events).toEqual(held === "session_start" ? ["quit"] : ["started", "quit"]);
+	});
+
+	it("PEA-248 cancels the destination trust prompt without input before joining resume on exit", async () => {
+		const events: string[] = [];
+		const { runtime, ctx, view } = await createInteractiveRuntime((pi) => {
+			pi.on("session_start", (event) => {
+				if (event.reason === "resume") events.push("rebound");
+			});
+			pi.on("session_shutdown", (event) => {
+				events.push(event.reason);
+			});
+		});
+		const agentDir = runtime.services.agentDir;
+		const cwd = join(agentDir, "other-project");
+		mkdirSync(join(cwd, ".pi", "skills"), { recursive: true });
+		const target = SessionManager.create(cwd, undefined, { agentDir });
+		target.appendMessage({ role: "user", content: "resume here", timestamp: 1 });
+		const withSession = vi.fn();
+		const switching = ctx.switchSession(target.getSessionFile()!, { withSession });
+		await vi.waitFor(() => expect(view.editorContainer.render(80).join("")).toContain("Trust project folder?"));
+		expect(events).toEqual(["resume"]);
+		const closing = runtime.dispose();
+		expect(view.editorContainer.children[0]).toBe(view.defaultEditor);
+		await Promise.all([switching, closing]);
+		expect(events).toEqual(["resume", "quit"]);
+		expect(withSession).not.toHaveBeenCalled();
+		expect(runtime.session.settingsManager.isProjectTrusted()).toBe(false);
+		expect(new ProjectTrustStore(agentDir).get(cwd)).toBeNull();
+	});
+
+	it("PEA-248 disposes the installed session on signal without waiting for newSession setup", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const events: string[] = [];
+		const { runtime, ctx, view, drain } = await createInteractiveRuntime((pi) => {
+			pi.on("session_shutdown", (event) => {
+				events.push(event.reason);
+			});
+		});
+		const withSession = vi.fn();
+		const changing = ctx.newSession({
+			setup: async () => {
+				entered.resolve();
+				await release.promise;
+			},
+			withSession,
+		});
+		await entered.promise;
+		const refresh = vi.spyOn(runtime.session, "refreshContext");
+		const rebind = vi.spyOn(runtime.session, "bindExtensions");
+		const dispose = vi.spyOn(runtime.session, "dispose");
+		try {
+			expect(await runtime.newSession()).toEqual({ cancelled: true });
+			await expect(runtime.session.reload()).rejects.toThrow(/transition/);
+			void view.shutdown({ fromSignal: true });
+			await vi.waitFor(() => expect(drain).toHaveBeenCalledOnce());
+			expect(dispose).toHaveBeenCalledOnce();
+			expect(events).toEqual(["new", "quit"]);
+		} finally {
+			release.resolve();
+		}
+		expect(await changing).toEqual({ cancelled: false });
+		expect(refresh).not.toHaveBeenCalled();
+		expect(rebind).not.toHaveBeenCalled();
+		expect(withSession).not.toHaveBeenCalled();
+	});
+
+	it("PEA-248 cancels a handoff dialog on signal and lets the quit hook finish before terminal cleanup", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const { ctx, drain, view } = await createInteractiveRuntime((pi) => {
+			pi.on("session_shutdown", async (event) => {
+				if (event.reason !== "quit") return;
+				entered.resolve();
+				await release.promise;
+			});
+		});
+		const dispose = vi.fn();
+		const changing = ctx.newSession({
+			withSession: async (replacement) => {
+				await replacement.ui.custom(() => ({ render: () => ["handoff"], invalidate() {}, dispose }));
+			},
+		});
+		await vi.waitFor(() => expect(view.editorContainer.render(80).join("")).toContain("handoff"));
+		void view.shutdown({ fromSignal: true });
+		try {
+			await entered.promise;
+			expect(await changing).toEqual({ cancelled: false });
+			expect(dispose).toHaveBeenCalledOnce();
+			expect(drain).not.toHaveBeenCalled();
+		} finally {
+			release.resolve();
+		}
+		await vi.waitFor(() => expect(drain).toHaveBeenCalledOnce());
+	});
+
+	it("PEA-248 propagates real handoff errors to the command without terminating the replacement", async () => {
+		const { ctx, runtime } = await createInteractiveRuntime(() => {});
+		const original = runtime.session;
+		const error = new DOMException("unrelated abort", "AbortError");
+		await expect(ctx.newSession({ withSession: () => Promise.reject(error) })).rejects.toBe(error);
+		expect(runtime.session).not.toBe(original);
+		await runtime.session.prompt("still usable");
+	});
+
+	it("PEA-248 lets quit take over a switch while a tool is waiting for its shutdown hook", async () => {
+		const started = Promise.withResolvers<void>();
+		const aborted = Promise.withResolvers<void>();
+		const stopped = Promise.withResolvers<void>();
+		const events: string[] = [];
+		const { runtime, faux, ctx } = await createInteractiveRuntime((pi) => {
+			pi.registerTool({
+				name: "block",
+				label: "Block",
+				description: "Wait for shutdown",
+				parameters: Type.Object({}),
+				execute: async (_, _params, signal) => {
+					started.resolve();
+					await once(signal!, "abort");
+					aborted.resolve();
+					await stopped.promise;
+					return { content: [{ type: "text", text: "stopped" }], details: {} };
+				},
+			});
+			pi.on("session_shutdown", (event) => {
+				events.push(event.reason);
+				if (event.reason === "quit") stopped.resolve();
+			});
+		});
+		const original = runtime.session;
+		faux.setResponses([fauxAssistantMessage(fauxToolCall("block", {}), { stopReason: "toolUse" })]);
+		const prompt = original.prompt("start blocking tool");
+		await started.promise;
+		const changing = ctx.newSession();
+		await aborted.promise;
+		await runtime.dispose();
+		expect(await changing).toEqual({ cancelled: true });
+		await prompt;
+		expect(runtime.session).toBe(original);
+		expect(events).toEqual(["quit"]);
+	});
+
+	it("PEA-248 aborts the first replacement turn without waiting for withSession to return", async () => {
+		const events: string[] = [];
+		const { runtime, ctx, faux } = await createInteractiveRuntime((pi) => {
+			pi.on("session_shutdown", (event) => {
+				events.push(event.reason);
+			});
+		});
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		faux.setResponses([
+			async (_, options) => {
+				started.resolve();
+				await once(options!.signal!, "abort");
+				return fauxAssistantMessage("not delivered");
+			},
+		]);
+		const changing = ctx.newSession({
+			withSession: async (replacement) => {
+				await replacement.sendUserMessage("kickoff");
+				await release.promise;
+			},
+		});
+		await started.promise;
+		try {
+			await runtime.dispose();
+			expect(runtime.session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
+			expect(events).toEqual(["new", "quit"]);
+		} finally {
+			release.resolve();
+			await changing;
+		}
+	});
+
+	it.each(["reload", "newSession"] as const)(
+		"PEA-248 closes both sessions to competing work when exit interrupts %s",
+		async (change) => {
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const events: string[] = [];
+			const attempts: boolean[] = [];
+			const { runtime, ctx } = await createInteractiveRuntime((pi) => {
+				pi.on("session_shutdown", async (event, context) => {
+					events.push(event.reason);
+					attempts.push(context.tryShutdownIfIdle!());
+					if (event.reason !== "quit") entered.resolve();
+					await release.promise;
+					const current = runtime.session.extensionRunner.createCommandContext();
+					attempts.push((await current.switchSession("not-opened")).cancelled);
+				});
+			});
+			const changing = ctx[change]();
+			await entered.promise;
+			// Updating bindings on the outgoing runner cannot make it eligible for a second shutdown.
+			await runtime.session.bindExtensions({});
+			const quitting = runtime.dispose();
+			await runtime.dispose();
+			expect(await runtime.newSession()).toEqual({ cancelled: true });
+			await expect(runtime.session.reload()).rejects.toThrow(/exiting/);
+			expect(events).not.toContain("quit");
+			release.resolve();
+			await Promise.all([changing, quitting]);
+			expect(events).toEqual([change === "reload" ? "reload" : "new", "quit"]);
+			expect(attempts).toEqual([false, true, false, true]);
+			expect(runtime.session.extensionRunner.uiSignal.aborted).toBe(true);
+			expect(await runtime.newSession()).toEqual({ cancelled: true });
+		},
+	);
+
+	it.each([
+		["reload", "end"],
+		["reload", "start"],
+		["newSession", "both"],
+	] as const)("PEA-248 closes one prompt span before %s with %s blocked", async (replace, blocked) => {
+		const events: string[] = [];
+		const release = Promise.withResolvers<void>();
+		const { ctx, runtime } = await createInteractiveRuntime((pi) => {
+			if (blocked !== "end") pi.on("ui_prompt_start", () => release.promise);
+			pi.on("ui_prompt_start", (event) => {
+				events.push(`start:${event.kind}:${event.title}`);
+			});
+			if (blocked !== "start") pi.on("ui_prompt_end", () => release.promise);
+			pi.on("ui_prompt_end", (event, context) => {
+				events.push(`end:${event.kind}:${event.title}:${context.mode}`);
+			});
+			pi.on("session_shutdown", () => {
+				events.push("shutdown");
+			});
+		});
+		const previous = runtime.session.extensionRunner;
+		const outer = ctx.ui.confirm("Outer", "?");
+		const inner = ctx.ui.input("Inner");
+		await Promise.resolve();
+		try {
+			await ctx[replace]();
+			expect(await Promise.all([outer, inner])).toEqual([false, undefined]);
+			expect(events).toEqual(["start:confirm:Outer", "end:confirm:Outer:tui", "shutdown"]);
+			expect(runtime.session.extensionRunner).not.toBe(previous);
+			expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
+			expect(getEventListeners(previous.uiSignal, "abort")).toHaveLength(0);
+		} finally {
+			release.resolve();
+		}
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(events).toEqual(["start:confirm:Outer", "end:confirm:Outer:tui", "shutdown"]);
+	});
+
+	it("PEA-248 releases an observer that initiates reload without swallowing its late error", async () => {
+		const reload = Promise.withResolvers<void>();
+		const observer = Promise.withResolvers<void>();
+		const { ctx, runtime } = await createInteractiveRuntime((pi) => {
+			pi.on("ui_prompt_start", () => {
+				reload.resolve(ctx.reload());
+				return observer.promise;
+			});
+		});
+		const errors: string[] = [];
+		runtime.session.extensionRunner.onError((error) => errors.push(error.error));
+		const prompt = ctx.ui.input("Reload");
+		await reload.promise;
+		expect(await prompt).toBeUndefined();
+		expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
+		observer.reject(new Error("late status failure"));
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(errors).toEqual(["late status failure"]);
+	});
+
+	it("PEA-248 counts a live observer through settlement and removes its lifetime listener", async () => {
+		const release = Promise.withResolvers<void>();
+		const { ctx, runtime, view } = await createInteractiveRuntime((pi) => {
+			pi.on("ui_prompt_end", () => release.promise);
+		});
+		const runner = runtime.session.extensionRunner;
+		const prompt = ctx.ui.confirm("Answered", "?");
+		view.editorContainer.children[0]!.handleInput?.("\r");
+		await prompt;
+		expect(ctx.tryShutdownIfIdle?.()).toBe(false);
+		release.resolve();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(getEventListeners(runner.uiSignal, "abort")).toHaveLength(0);
+		expect(ctx.tryShutdownIfIdle?.()).toBe(true);
+	});
+
+	it("PEA-248 suppresses undispatched prompt spans and never closes a completed span twice", async () => {
+		const events: string[] = [];
+		const { ctx, view } = await createInteractiveRuntime((pi) => {
+			pi.on("ui_prompt_start", (event) => {
+				events.push(`start:${event.title}`);
+			});
+			pi.on("ui_prompt_end", (event) => {
+				events.push(`end:${event.title}`);
+			});
+		});
+		const answered = ctx.ui.confirm("Answered", "?");
+		view.editorContainer.children[0]!.handleInput?.("\r");
+		expect(await answered).toBe(true);
+		const undispatched = ctx.ui.confirm("Undispatched", "?");
+		await ctx.reload();
+		expect(await undispatched).toBe(false);
+		expect(events).toEqual(["start:Answered", "end:Answered"]);
+	});
+
+	it.each(["reload", "newSession"] as const)("PEA-248 settles an abandoned /import on %s", async (replace) => {
+		const { ctx, runtime, view } = await createInteractiveRuntime(() => {});
+		const gate = runtime.session.workingSessionGate;
+		const { setEditorText, confirm } = ctx.ui;
+		const submit = view.defaultEditor.onSubmit?.("/import example.jsonl");
+		const confirmation = view.editorContainer.children[0]!;
+		expect(confirmation.render(80).join("\n")).toContain("Import session");
+		expect(gate.busy).toBe(true);
+		expect(gate.lifecycle.available).toBe(true);
+		await ctx[replace]();
+		await submit;
+		expect(gate.busy).toBe(false);
+		expect(() => setEditorText("old draft")).toThrow(/stale/);
+		expect(() => confirm("stale", "?")).toThrow(/stale/);
+		confirmation.handleInput?.("\r");
+		expect(view.chatContainer.render(80).join("\n")).not.toContain("Import cancelled");
+		expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
+	});
+
+	it.each(["clone", "compact"])(
+		"PEA-248 respects session ownership while a /%s hook waits for input",
+		async (command) => {
+			const { ctx, runtime, view } = await createInteractiveRuntime((pi) => {
+				pi.on("session_before_fork", async (_event, context) => {
+					await context.ui.confirm("Clone?", "Replace this session?");
+				});
+				pi.on("session_before_compact", async (_event, context) => {
+					await context.ui.confirm("Compact?", "Summarize this session?");
+					return { cancel: true };
+				});
+			});
+			const old = runtime.session;
+			old.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+			old.sessionManager.appendMessage({ role: "user", content: "older message", timestamp: 1 });
+			await old.prompt("latest message");
+			const submit = view.defaultEditor.onSubmit?.(`/${command}`);
+			await vi.waitFor(() => expect(old.extensionRunner.hasPendingUI).toBe(true));
+			if (command === "clone") {
+				// Fork owns the switch from its first before hook. Compaction does not.
+				expect(await ctx.newSession()).toEqual({ cancelled: true });
+				await ctx.reload();
+				await expect(old.reload()).rejects.toThrow(/transition/);
+				expect(old.extensionRunner.hasPendingUI).toBe(true);
+				view.editorContainer.children[0]!.handleInput?.("\r");
+			} else {
+				expect(await ctx.newSession()).toEqual({ cancelled: false });
+			}
+			await submit;
+			expect(old.workingSessionGate.busy).toBe(false);
+			expect(runtime.session).not.toBe(old);
+			if (command === "compact") expect(runtime.session.messages).toHaveLength(0);
+			expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
+		},
+	);
+
+	it.each(["newSession", "reload", "direct reload"] as const)(
+		"PEA-248 rejects custom dialogs opened during %s shutdown",
+		async (replace) => {
+			const factory = vi.fn(() => ({ render: () => [], invalidate() {} }));
+			const dialogs: Promise<string>[] = [];
+			const reads: string[] = [];
+			const { ctx, runtime } = await createInteractiveRuntime((pi) => {
+				pi.on("session_shutdown", (event, context) => {
+					if (event.reason === "quit") return;
+					context.ui.setEditorText("late");
+					context.ui.setWidget("late", factory);
+					reads.push(context.ui.getEditorText());
+					void context.ui.custom(factory, { overlay: true });
+					dialogs.push(context.ui.custom<string>(factory), custom<string>(factory));
+				});
+			});
+			const { custom } = ctx.ui;
+			const signal = runtime.session.extensionRunner.uiSignal;
+			ctx.ui.setEditorText("draft");
+			if (replace === "direct reload") await runtime.session.reload();
+			else await ctx[replace]();
+			expect(reads).toEqual(["draft"]);
+			expect(factory).not.toHaveBeenCalled();
+			expect(signal.reason).toMatchObject({ name: "AbortError" });
+			expect(dialogs).toHaveLength(2);
+			for (const dialog of dialogs) await expect(dialog).rejects.toBe(signal.reason);
+			expect(() => custom(factory)).toThrow(/stale/);
+		},
+	);
+
+	it("PEA-248 rejects a sibling dialog's done callback during teardown and skips a retiring overlay", async () => {
+		const { ctx, runtime } = await createInteractiveRuntime(() => {});
+		const signal = runtime.session.extensionRunner.uiSignal;
+		let finish!: (value: string) => void;
+		const component = { render: () => [], invalidate() {} };
+		void ctx.ui.custom(() => ({ ...component, dispose: () => finish("late") }), { overlay: true });
+		const sibling = ctx.ui.custom<string>((_tui, _theme, _keys, done) => {
+			finish = done;
+			return component;
+		});
+		const reload = Promise.withResolvers<void>();
+		const onHandle = vi.fn();
+		const last = ctx.ui.custom(() => ({ ...component }), {
+			overlay: true,
+			overlayOptions: () => {
+				reload.resolve(ctx.reload());
+				return {};
+			},
+			onHandle,
+		});
+		await reload.promise;
+		await expect(sibling).rejects.toBe(signal.reason);
+		await expect(last).rejects.toBe(signal.reason);
+		expect(onHandle).not.toHaveBeenCalled();
+	});
+
+	it("PEA-248 retires stacked prompts and late custom callbacks without overwriting the new draft", async () => {
+		const { ctx, runtime, view } = await createInteractiveRuntime(() => {});
+		ctx.ui.setEditorText("original draft");
+		const confirmed = ctx.ui.confirm("Confirm", "?").then((answer) => {
+			ctx.ui.setEditorText("cancelled prompt");
+			return answer;
+		});
+		const prompts = [confirmed, ctx.ui.input("Input"), ctx.ui.editor("Edit")];
+		const dispose = vi.fn();
+		let finish!: (result: string) => void;
+		const custom = ctx.ui.custom<string>((_tui, _theme, _keys, done) => {
+			finish = done;
+			return { render: () => ["custom"], invalidate() {}, dispose };
+		});
+		await vi.waitFor(() => expect(view.editorContainer.render(80)).toContain("custom"));
+		const factory = Promise.withResolvers<void>();
+		const lateDispose = vi.fn();
+		const late = ctx.ui.custom(async () => {
+			await factory.promise;
+			return { render: () => ["late"], invalidate() {}, dispose: lateDispose };
+		});
+		// Start outside a promise continuation, as terminal input does. nextTick alone can
+		// run before the cancelled confirm's continuation gets a chance to unwind.
+		await new Promise<void>((resolve, reject) => setImmediate(() => ctx.reload().then(resolve, reject)));
+		expect(await Promise.all(prompts)).toEqual([false, undefined, undefined]);
+		expect(view.defaultEditor.getText()).toBe("original draft");
+		await expect(custom).rejects.toMatchObject({ name: "AbortError" });
+		await expect(late).rejects.toMatchObject({ name: "AbortError" });
+		expect(runtime.session.workingSessionGate.busy).toBe(false);
+		view.defaultEditor.setText("fresh draft");
+		finish("late");
+		factory.resolve();
+		await vi.waitFor(() => expect(lateDispose).toHaveBeenCalledOnce());
+		expect(dispose).toHaveBeenCalledOnce();
+		expect(view.editorContainer.children[0]).toBe(view.defaultEditor);
+		expect(view.defaultEditor.getText()).toBe("fresh draft");
+		expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
+	});
+
+	it("PEA-248 keeps prompts, settings and extensions live after a failed /reload and commits a repaired retry", async () => {
+		const events: string[] = [];
+		let instances = 0;
+		const { runtime, ctx, view } = await createInteractiveRuntime((pi) => {
+			const instance = ++instances;
+			pi.events.on("probe", () => events.push(`listener:${instance}`));
+			pi.on("session_shutdown", (event) => {
+				events.push(`stop:${instance}:${event.reason}`);
+				pi.events.emit("probe", undefined);
+			});
+			pi.on("session_start", (event) => {
+				if (event.reason === "reload") events.push(`start:${instance}`);
+			});
+		});
+		const session = runtime.session;
+		const runner = session.extensionRunner;
+		const resources = session.resourceLoader.getExtensions();
+		const settings = join(runtime.services.agentDir, "settings.json");
+		const dispose = vi.fn();
+		ctx.ui.setFooter(() => ({ render: () => [], invalidate() {}, dispose }));
+		const prompt = ctx.ui.confirm("Keep this open?", "?");
+		writeFileSync(settings, JSON.stringify({ packages: {}, steeringMode: "all" }));
+		await view.defaultEditor.onSubmit?.("/reload");
+		expect(view.chatContainer.render(100).join("")).toContain("Reload failed");
+		expect(view.editorContainer.render(80).join("")).toContain("Keep this open?");
+		expect(dispose).not.toHaveBeenCalled();
+		expect(session.extensionRunner).toBe(runner);
+		expect(runner.uiSignal.aborted).toBe(false);
+		expect(session.resourceLoader.getExtensions()).toBe(resources);
+		expect(session.settingsManager.getSteeringMode()).toBe("one-at-a-time");
+		expect(events).toEqual([]);
+		view.editorContainer.children[0]!.handleInput?.("\r");
+		expect(await prompt).toBe(true);
+		await session.prompt("after failed reload");
+		expect(session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+
+		writeFileSync(settings, JSON.stringify({ steeringMode: "all" }));
+		await ctx.reload();
+		expect(dispose).toHaveBeenCalledOnce();
+		expect(runner.uiSignal.aborted).toBe(true);
+		expect(session.settingsManager.getSteeringMode()).toBe("all");
+		session.resourceLoader.getEventBus!().emit("probe", undefined);
+		expect(events).toEqual(["stop:1:reload", "listener:1", "start:2", "listener:2"]);
+		await session.prompt("after retry");
+		expect(session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+	});
+
+	it("PEA-248 reloads shared settings before calling an SDK resource loader", async () => {
+		const loader = createTestResourceLoader();
+		const h = await createHarness({ resourceLoader: loader, settings: { steeringMode: "all" } });
+		cleanups.push(() => h.cleanup());
+		h.settingsManager.applyOverrides({ steeringMode: "one-at-a-time" });
+		loader.reload = async function () {
+			expect(this).toBe(loader);
+			expect(h.settingsManager.getSteeringMode()).toBe("all");
+		};
+		await h.session.reload();
+		expect(h.session.steeringMode).toBe("all");
+	});
+
+	it.each(["method", "arrow"])("PEA-248 exposes fresh resources to a %s reload override", async (kind) => {
+		class HostLoader extends DefaultResourceLoader {
+			#count = 0;
+			override async reload() {
+				const previous = this.getExtensions();
+				await super.reload();
+				expect(this.getExtensions()).not.toBe(previous);
+				if (++this.#count === 2) throw new Error("host rejected resources");
+			}
+		}
+		const cwd = mkdtempSync(join(tmpdir(), "pi-reload-"));
+		cleanups.push(() => rmSync(cwd, { recursive: true, force: true }));
+		const loader = new HostLoader({ cwd, agentDir: cwd, noExtensions: true });
+		if (kind === "arrow") loader.reload = () => HostLoader.prototype.reload.call(loader);
+		await loader.reload();
+		const h = await createHarness({ resourceLoader: loader });
+		cleanups.push(() => h.cleanup());
+		const runner = h.session.extensionRunner;
+		await expect(h.session.reload()).rejects.toThrow("host rejected resources");
+		expect(h.session.extensionRunner).toBe(runner);
+		h.setResponses([fauxAssistantMessage("still here")]);
+		await h.session.prompt("after rejection");
+		expect(h.session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+		await h.session.reload();
+		expect(h.session.extensionRunner).not.toBe(runner);
+	});
+
+	it("PEA-248 preserves mode writes during resource loading and shutdown", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		let instances = 0;
+		const { runtime } = await createRuntimeForTest(async (pi) => {
+			pi.on("session_shutdown", (event) => {
+				if (event.reason === "reload") runtime.session.setFollowUpMode("all");
+			});
+			if (++instances === 2) {
+				entered.resolve();
+				await release.promise;
+			}
+		});
+		const session = runtime.session;
+		const path = join(runtime.services.agentDir, "settings.json");
+		writeFileSync(path, JSON.stringify({ theme: "light" }));
+		const reload = session.reload();
+		await entered.promise;
+		session.setSteeringMode("all");
+		await session.settingsManager.flush();
+		release.resolve();
+		await reload;
+		await session.settingsManager.flush();
+		expect(session.steeringMode).toBe("all");
+		expect(session.followUpMode).toBe("all");
+		expect(session.settingsManager.getTheme()).toBe("light");
+		expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ steeringMode: "all", followUpMode: "all" });
+	});
+
+	it("PEA-248 discards staged extensions if quit overtakes an asynchronous reload", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const events: string[] = [];
+		let instances = 0;
+		const { runtime } = await createRuntimeForTest(async (pi) => {
+			const instance = ++instances;
+			pi.events.on("probe", () => events.push(`listener:${instance}`));
+			pi.on("session_shutdown", (event) => {
+				events.push(`stop:${instance}:${event.reason}`);
+			});
+			if (instance === 2) {
+				entered.resolve();
+				await release.promise;
+			}
+		});
+		const session = runtime.session;
+		const original = session.resourceLoader.getExtensions();
+		const reload = session.reload();
+		await entered.promise;
+		session.resourceLoader.getEventBus!().emit("probe", undefined);
+		await runtime.dispose();
+		release.resolve();
+		await expect(reload).rejects.toThrow(/exiting/);
+		expect(session.resourceLoader.getExtensions()).toBe(original);
+		expect(events).toEqual(["listener:1", "stop:1:quit"]);
+	});
+
+	it("PEA-248 keeps live prompts usable when footer disposal fails and retires them only on retry", async () => {
+		const events: string[] = [];
+		let fresh!: Promise<boolean>;
+		const { runtime, ctx, view } = await createInteractiveRuntime((pi) => {
+			pi.on("ui_prompt_start", (event) => {
+				events.push(`start:${event.title}`);
+			});
+			pi.on("ui_prompt_end", (event) => {
+				events.push(`end:${event.title}`);
+			});
+			pi.on("session_shutdown", () => {
+				if (view.editorContainer.render(100).join("").includes("Reloading")) events.push("blocker");
+			});
+			pi.on("session_start", (event, context) => {
+				if (event.reason === "reload") fresh = context.ui.confirm("Fresh", "?");
+			});
+		});
+		const runner = runtime.session.extensionRunner;
+		const cancel = vi.spyOn(runner, "cancelPendingUI");
+		const live = ctx.ui.confirm("Live", "?");
+		await Promise.resolve();
+		const dispose = vi.fn(() => {
+			throw new Error("footer failed");
+		});
+		ctx.ui.setFooter(() => ({ render: () => [], invalidate() {}, dispose }));
+		await view.defaultEditor.onSubmit?.("/reload");
+		expect(runtime.session.extensionRunner).toBe(runner);
+		expect(runner.uiSignal.aborted).toBe(false);
+		expect(cancel).not.toHaveBeenCalled();
+		expect(events).toEqual(["start:Live"]);
+		expect(view.chatContainer.render(100).join("")).toContain("footer failed");
+		ctx.ui.setEditorText("still live");
+		const again = ctx.ui.confirm("Again", "?");
+		view.editorContainer.children[0]!.handleInput?.("\r");
+		expect(await again).toBe(true);
+		expect(ctx.ui.getEditorText()).toBe("still live");
+		expect(view.editorContainer.render(100).join("")).toContain("Live");
+		await ctx.reload();
+		expect(await live).toBe(false);
+		expect(events).toEqual(["start:Live", "end:Live", "blocker", "start:Fresh"]);
+		expect(cancel).toHaveBeenCalledOnce();
+		expect(dispose).toHaveBeenCalledOnce();
+		expect(runtime.session.extensionRunner).not.toBe(runner);
+		view.editorContainer.children[0]!.handleInput?.("\r");
+		expect(await fresh).toBe(true);
+		expect(view.editorContainer.children[0]).toBe(view.defaultEditor);
+	});
+
+	it("PEA-248 guards /reload from footer disposal through the new editor's autocomplete setup", async () => {
+		const attempts: boolean[] = [];
+		const { runtime, view, drain, ctx } = await createInteractiveRuntime((pi) => {
+			pi.on("session_start", (event, context) => {
+				if (event.reason !== "reload") return;
+				context.ui.addAutocompleteProvider((provider) => {
+					attempts.push(context.tryShutdownIfIdle!());
+					return provider;
+				});
+			});
+		});
+		const previous = runtime.session.extensionRunner;
+		const late = vi.fn(() => ({ render: () => [], invalidate() {} }));
+		ctx.ui.setFooter(() => ({
+			render: () => [],
+			invalidate() {},
+			dispose: () => {
+				attempts.push(ctx.tryShutdownIfIdle!());
+				ctx.ui.setFooter(late);
+				void ctx.reload();
+			},
+		}));
+		await view.defaultEditor.onSubmit?.("/reload");
+		expect(late).not.toHaveBeenCalled();
+		expect(attempts).toEqual([false, false, false]);
+		expect(runtime.session.extensionRunner).not.toBe(previous);
+		expect(drain).not.toHaveBeenCalled();
+		expect(runtime.session.extensionRunner.createContext().tryShutdownIfIdle?.()).toBe(true);
+	});
+
+	it("PEA-248 leaves extension UI intact when interactive quit is already draining input", async () => {
+		const { ctx, drain, runtime } = await createInteractiveRuntime(() => {});
+		const dispose = vi.fn();
+		ctx.ui.setFooter(() => ({ render: () => [], invalidate() {}, dispose }));
+		const runner = runtime.session.extensionRunner;
+		ctx.shutdown();
+		expect(drain).toHaveBeenCalledOnce();
+		const factory = vi.fn(() => ({ render: () => [], invalidate() {} }));
+		await expect(ctx.ui.custom(factory)).rejects.toBe(runner.uiSignal.reason);
+		expect(factory).not.toHaveBeenCalled();
+		expect(ctx.tryShutdownIfIdle?.()).toBe(false);
+		await ctx.reload();
+		expect(await ctx.newSession()).toEqual({ cancelled: true });
+		expect(runtime.session.extensionRunner).toBe(runner);
+		expect(dispose).not.toHaveBeenCalled();
+	});
+
+	it("PEA-248 clears extension editor status only inside an accepted session replacement", async () => {
+		let veto = true;
+		const { ctx, drain } = await createInteractiveRuntime((pi) => {
+			pi.on("session_before_switch", () => ({ cancel: veto }));
+		});
+		const attempts: boolean[] = [];
+		ctx.ui.setEditorComponent((tui, theme, keys) => {
+			const editor = new CustomEditor(tui, theme, keys, { embedWorkingStatus: true });
+			editor.setWorkingStatusIndicator = () => attempts.push(ctx.tryShutdownIfIdle!());
+			return editor;
+		});
+		expect(await ctx.newSession()).toEqual({ cancelled: true });
+		expect(attempts).toEqual([]);
+		veto = false;
+		expect(await ctx.newSession()).toEqual({ cancelled: false });
+		expect(attempts).toEqual([false]);
+		expect(drain).not.toHaveBeenCalled();
+	});
+
+	it("PEA-248 protects the new editor while restoring the forked prompt", async () => {
+		const attempts: boolean[] = [];
+		const { ctx, runtime, drain } = await createInteractiveRuntime((pi) => {
+			pi.on("session_start", (event, context) => {
+				if (event.reason !== "fork") return;
+				context.ui.setEditorComponent((tui, theme, keys) => {
+					const editor = new CustomEditor(tui, theme, keys);
+					const setText = editor.setText.bind(editor);
+					editor.setText = (text) => {
+						if (text === "fork me") attempts.push(context.tryShutdownIfIdle!());
+						setText(text);
+					};
+					return editor;
+				});
+			});
+		});
+		const entry = runtime.session.sessionManager.appendMessage({ role: "user", content: "fork me", timestamp: 1 });
+		expect(await ctx.fork(entry)).toEqual({ cancelled: false });
+		expect(attempts).toEqual([false]);
+		expect(drain).not.toHaveBeenCalled();
+	});
+
+	it("PEA-248 excludes idle quit through both reload hooks and retires the old listener", async () => {
+		const attempts: boolean[] = [];
+		const shutdownHandler = vi.fn();
+		let ctx!: ExtensionContext;
+		const { runtime } = await createRuntimeForTest((pi) => {
+			pi.on("session_shutdown", (event, context) => {
+				if (event.reason === "reload") attempts.push(context.tryShutdownIfIdle!());
+			});
+			pi.on("session_start", (event, context) => {
+				ctx = context;
+				if (event.reason === "reload") attempts.push(context.tryShutdownIfIdle!());
+			});
+		});
+		await runtime.session.bindExtensions({ mode: "tui", shutdownHandler });
+		const previous = ctx;
+		await runtime.session.reload();
+		expect(attempts).toEqual([false, false]);
+		expect(previous.tryShutdownIfIdle?.()).toBe(false);
+		expect(shutdownHandler).not.toHaveBeenCalled();
+		expect(ctx.tryShutdownIfIdle?.()).toBe(true);
+		expect(shutdownHandler).toHaveBeenCalledOnce();
+	});
+
+	it("PEA-248 releases quit after a reload error and refuses reload once quit commits", async () => {
+		const reload = vi.fn();
+		const { runtime } = await createRuntimeForTest((pi) => {
+			pi.on("session_shutdown", (event) => {
+				if (event.reason === "reload") reload();
+			});
+		});
+		await runtime.session.bindExtensions({ mode: "tui", shutdownHandler: vi.fn() });
+		await expect(
+			runtime.session.reload({
+				beforeSessionStart: () => {
+					throw new Error("setup failed");
+				},
+			}),
+		).rejects.toThrow("setup failed");
+		const runner = runtime.session.extensionRunner;
+		expect(runner.createContext().tryShutdownIfIdle?.()).toBe(true);
+		await expect(runtime.session.reload()).rejects.toThrow("Native runtime is exiting");
+		expect(runtime.session.extensionRunner).toBe(runner);
+		expect(reload).toHaveBeenCalledOnce();
+	});
+
+	it("PEA-248 never queues an idle-only quit during a run or manual compaction", async () => {
+		const attempts: boolean[] = [];
+		const { runtime } = await createRuntimeForTest((pi) => {
+			pi.on("before_agent_start", (_event, ctx) => {
+				attempts.push(ctx.tryShutdownIfIdle!());
+			});
+			pi.on("session_before_compact", (_event, ctx) => {
+				attempts.push(ctx.tryShutdownIfIdle!());
+				return { cancel: true };
+			});
+		});
+		const shutdownHandler = vi.fn();
+		await runtime.session.bindExtensions({ mode: "tui", shutdownHandler });
+		runtime.session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+		runtime.session.sessionManager.appendMessage({ role: "user", content: "older turn", timestamp: 1 });
+		await runtime.session.prompt("hello");
+		const ctx = runtime.session.extensionRunner.createContext();
+		const compacting = runtime.session.compact();
+		attempts.push(ctx.tryShutdownIfIdle!());
+		await expect(compacting).rejects.toThrow("Compaction cancelled");
+		expect(attempts).toEqual([false, false, false]);
+		expect(shutdownHandler).not.toHaveBeenCalled();
+		expect(ctx.tryShutdownIfIdle?.()).toBe(true);
+		expect(shutdownHandler).toHaveBeenCalledOnce();
+	});
+
 	it("settles the active response before session replacement", async () => {
 		let toolStarted!: () => void;
 		const toolStartedPromise = new Promise<void>((resolve) => {
@@ -1128,7 +2243,7 @@ describe("AgentSessionRuntime characterization", () => {
 		const tempDir = join(tmpdir(), `pi-runtime-suite-in-memory-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		mkdirSync(tempDir, { recursive: true });
 
-		const faux = registerFauxProvider({
+		const faux = fauxProvider({
 			models: [
 				{ id: "faux-1", reasoning: true },
 				{ id: "faux-2", reasoning: false },
@@ -1146,21 +2261,7 @@ describe("AgentSessionRuntime characterization", () => {
 			resourceLoaderOptions: {
 				extensionFactories: [
 					(pi: ExtensionAPI) => {
-						pi.registerProvider(faux.getModel().provider, {
-							baseUrl: faux.getModel().baseUrl,
-							apiKey: "faux-key",
-							api: faux.api,
-							models: faux.models.map((registeredModel) => ({
-								id: registeredModel.id,
-								name: registeredModel.name,
-								api: registeredModel.api,
-								reasoning: registeredModel.reasoning,
-								input: registeredModel.input,
-								cost: registeredModel.cost,
-								contextWindow: registeredModel.contextWindow,
-								maxTokens: registeredModel.maxTokens,
-							})),
-						});
+						pi.registerProvider(faux.provider);
 					},
 				],
 				noSkills: true,
@@ -1192,7 +2293,6 @@ describe("AgentSessionRuntime characterization", () => {
 		await runtime.session.bindExtensions({});
 		cleanups.push(async () => {
 			await runtime.dispose();
-			faux.unregister();
 			if (existsSync(tempDir)) {
 				rmSync(tempDir, { recursive: true, force: true });
 			}
@@ -1255,21 +2355,7 @@ describe("AgentSessionRuntime characterization", () => {
 			resourceLoaderOptions: {
 				extensionFactories: [
 					(pi: ExtensionAPI) => {
-						pi.registerProvider(faux.getModel().provider, {
-							baseUrl: faux.getModel().baseUrl,
-							apiKey: "faux-key",
-							api: faux.api,
-							models: faux.models.map((registeredModel) => ({
-								id: registeredModel.id,
-								name: registeredModel.name,
-								api: registeredModel.api,
-								reasoning: registeredModel.reasoning,
-								input: registeredModel.input,
-								cost: registeredModel.cost,
-								contextWindow: registeredModel.contextWindow,
-								maxTokens: registeredModel.maxTokens,
-							})),
-						});
+						pi.registerProvider(faux.provider);
 					},
 				],
 				noSkills: true,
@@ -1328,21 +2414,7 @@ describe("AgentSessionRuntime characterization", () => {
 			resourceLoaderOptions: {
 				extensionFactories: [
 					(pi: ExtensionAPI) => {
-						pi.registerProvider(faux.getModel().provider, {
-							baseUrl: faux.getModel().baseUrl,
-							apiKey: "faux-key",
-							api: faux.api,
-							models: faux.models.map((registeredModel) => ({
-								id: registeredModel.id,
-								name: registeredModel.name,
-								api: registeredModel.api,
-								reasoning: registeredModel.reasoning,
-								input: registeredModel.input,
-								cost: registeredModel.cost,
-								contextWindow: registeredModel.contextWindow,
-								maxTokens: registeredModel.maxTokens,
-							})),
-						});
+						pi.registerProvider(faux.provider);
 					},
 				],
 				noSkills: true,

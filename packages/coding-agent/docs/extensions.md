@@ -605,7 +605,7 @@ pi.on("session_tree", async (event, ctx) => {
 
 #### session_shutdown
 
-Fired before a started session runtime is torn down. Use this to clean up resources opened from `session_start` or other session-scoped hooks.
+Fired before a session runtime is torn down. Use this to clean up resources opened from `session_start` or other session-scoped hooks. A forced exit can run `session_shutdown` while a startup or resource discovery hook is still pending. Pi skips the remaining startup hooks, so cleanup must also work after partial initialization.
 
 ```typescript
 pi.on("session_shutdown", async (event, ctx) => {
@@ -735,6 +735,8 @@ If the run is aborted while `agent_before_settle` handlers are running, valid re
 Notification-only lifecycle events for blocking user-facing extension UI prompts. They fire around `ctx.ui.select()`, `ctx.ui.confirm()`, `ctx.ui.input()`, `ctx.ui.editor()`, and `ctx.ui.custom()` so host/status integrations can report "waiting for user" instead of just "running".
 
 Nested or overlapping prompts are coalesced into one outer waiting span. Handlers are invoked best-effort and are not awaited before showing or closing the prompt.
+
+In the Fitch Pi TUI, reloading extensions, replacing a session, or quitting cancels the outgoing runner's open dialogs. A pending `confirm()` resolves to `false`; `select()`, `input()` and `editor()` resolve to `undefined`. A pending `custom<T>()` rejects with `AbortError` because only the extension can supply a value of `T`. Clean up in `finally` or the component's `dispose()`; don't write an old result into the next session's editor.
 
 ```typescript
 pi.on("ui_prompt_start", async (event, ctx) => {
@@ -1332,6 +1334,14 @@ pi.on("tool_call", (event, ctx) => {
 });
 ```
 
+### ctx.tryShutdownIfIdle()
+
+On a runtime-backed Fitch Pi TUI, `ctx.tryShutdownIfIdle?.()` returns `true` only when it commits graceful shutdown immediately. New turns, session replacements and extension reloads are then refused, including while the terminal drains.
+
+The method returns `false` without scheduling shutdown for a stale context, active run, compaction or concurrent native work. It also declines during startup and throughout a session switch or reload, from the first before hook through `session_start`, rebind and `withSession`. A veto or error releases the guard.
+
+Check `ctx.hasPendingMessages()` separately if queued messages should prevent quitting. On hosts without this method, leave quitting to the user; `ctx.shutdown()` can defer the request.
+
 ### ctx.getContextUsage()
 
 Returns current context usage for the active model. Uses last assistant usage when available, then estimates tokens for trailing messages.
@@ -1429,7 +1439,7 @@ const result = await ctx.newSession({
 });
 
 if (result.cancelled) {
-  // An extension cancelled the new session
+  // A hook vetoed the request or another session change is in progress.
 }
 ```
 
@@ -1494,7 +1504,7 @@ const result = await ctx.switchSession("/path/to/session.jsonl", {
   },
 });
 if (result.cancelled) {
-  // An extension cancelled the switch via session_before_switch
+  // A hook vetoed the request or another session change is in progress.
 }
 ```
 
@@ -1528,10 +1538,15 @@ pi.registerCommand("switch", {
 
 ### Session replacement lifecycle and footguns
 
+Only one session change can run at a time. During startup, a replacement, a reload or shutdown, competing `newSession()`, `fork()` and `switchSession()` calls return `{ cancelled: true }` without running before hooks. This includes calls from cancelled prompts and from `withSession`. Pi never queues the request against a later session.
+
+When a reload or switch starts retiring the outgoing extensions, they can no longer start turns or compaction, even from a cancelled dialog. Input still waiting on a hook cannot carry over to the replacement. The incoming extensions can start work in `session_start`.
+
 `withSession` receives a fresh `ReplacedSessionContext`, which extends `ExtensionCommandContext` with async `sendMessage()` and `sendUserMessage()` helpers bound to the replacement session.
 
 Lifecycle and footguns:
 - `withSession` runs only after the old session has emitted `session_shutdown`, the old runtime has been torn down, the replacement session has been rebound, and the new extension instance has already received `session_start`.
+- A forced exit skips `withSession` if it hasn't started. If it's already running, Pi can abort its turn and shut down the session without waiting for the callback to return.
 - The callback still executes in the original closure, not inside the new extension instance. That means your old extension instance may already have run its shutdown cleanup before `withSession` starts.
 - Captured old `pi` / old command `ctx` session-bound objects are stale after replacement and will throw if used. Use only the `ctx` passed to `withSession` for session-bound work.
 - Previously extracted raw objects are still your responsibility. For example, if you capture `const sm = ctx.sessionManager` before replacement, `sm` is still the old `SessionManager` object. Do not reuse it after replacement.
@@ -1571,7 +1586,7 @@ pi.registerCommand("handoff", {
 
 ### ctx.reload()
 
-Run the same reload flow as `/reload`.
+Run the same reload flow as `/reload`. During startup, a session change or shutdown, the TUI ignores a competing reload. Print and RPC reject it. No mode queues it for a later session.
 
 ```typescript
 pi.registerCommand("reload-runtime", {

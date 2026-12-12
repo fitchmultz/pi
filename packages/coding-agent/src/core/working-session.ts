@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { existsSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import { isDeepStrictEqual, types } from "node:util";
@@ -8,9 +9,11 @@ import { copyJson, isJsonValue } from "@earendil-works/chord/json";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
 import { ENV_AGENT_DIR } from "../config.ts";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { jsonChunks, readJsonFileSync } from "../utils/streaming-file.ts";
+import type { ExtensionRunner } from "./extensions/runner.ts";
 import { JournalEntryDecoder, sameJournalEntryJson, sameJournalJson } from "./journal-entries.ts";
 import {
 	deferAttestedJournalImages,
@@ -910,13 +913,80 @@ class WorkingSessionReservation {
 	}
 }
 
+/** One owner across a runtime's outgoing and incoming sessions. Competing commands never wait. */
+export class SessionLifecycle {
+	private owner?: { key: symbol; change?: PromiseWithResolvers<void> & { retiring: ExtensionRunner } };
+	private readonly exit = new AbortController();
+	readonly exitSignal = this.exit.signal;
+	private disposing = false;
+	readonly isCurrent?: (gate: WorkingSessionGate) => boolean;
+
+	constructor(isCurrent?: (gate: WorkingSessionGate) => boolean) {
+		this.isCurrent = isCurrent;
+	}
+
+	get exiting(): boolean {
+		return this.exitSignal.aborted;
+	}
+
+	get available(): boolean {
+		return !this.exiting && !this.owner;
+	}
+
+	acquire(): { key: symbol; release(): void } | undefined {
+		if (!this.available) return undefined;
+		const key = Symbol();
+		this.owner = { key };
+		return {
+			key,
+			release: () => {
+				if (this.owner?.key !== key) return;
+				this.finishChange();
+				this.owner = undefined;
+			},
+		};
+	}
+
+	/** Quit only waits from retirement until the incoming runner has its bindings. */
+	async beginChange(retiring: ExtensionRunner, settle: () => Promise<void>): Promise<void> {
+		// Close admission synchronously, before any dialog or abort continuation can submit work.
+		retiring.cancelPendingUI();
+		await raceWithAbortSignal(settle(), this.exitSignal);
+		this.exitSignal.throwIfAborted();
+		this.owner!.change = { retiring, ...Promise.withResolvers<void>() };
+	}
+
+	/** Rebinding the retiring runner during its own shutdown cannot release the incoming runner's wait. */
+	finishChange(bound?: ExtensionRunner): void {
+		if (!this.owner?.change || this.owner.change.retiring === bound) return;
+		this.owner.change.resolve();
+		this.owner.change = undefined;
+	}
+
+	owns(key: symbol): boolean {
+		return !this.exiting && this.owner?.key === key;
+	}
+
+	close(): void {
+		this.exit.abort();
+	}
+
+	/** Close admission immediately and join any change to the session or runner being disposed. */
+	beginDisposal(): { pending?: Promise<void> } | undefined {
+		if (this.disposing) return undefined;
+		this.disposing = true;
+		this.close();
+		return { pending: this.owner?.change?.promise };
+	}
+}
+
 /** Single native admission gate; no sleep policy or polling. */
 export class WorkingSessionGate {
 	private readonly context = new AsyncLocalStorage<Array<{ foreground: boolean }>>();
 	private readonly activity = new Set<{ foreground: boolean }>();
 	private held?: WorkingSessionReservation;
-	private exiting = false;
 	onIdle?: () => void;
+	lifecycle = new SessionLifecycle();
 
 	get inActivity(): boolean {
 		return this.context.getStore()?.some((activity) => this.activity.has(activity)) ?? false;
@@ -937,14 +1007,42 @@ export class WorkingSessionGate {
 		throw new Error("Native working session is reserved for saving; retry after release");
 	};
 
-	/** Final exit still admits shutdown persistence, but no new turn and no steer into a current one. */
-	admitTurn(): void {
-		if (this.exiting) throw new Error("Native runtime is exiting; new turns are not admitted");
+	/** Check the runner that received the input, even if reload installed another during preflight. */
+	admitTurn(runner: ExtensionRunner): void {
+		if (this.lifecycle.exiting) throw new Error("Native runtime is exiting; new turns are not admitted");
+		if (runner.isRetiring) throw new Error("Session is changing; new turns and compaction are not admitted");
+	}
+
+	/** Only the host that acquired admission can pass its key to a nested core operation. */
+	async runTransition<T, R>(action: (key: symbol) => Promise<T>, declined: () => R, key?: symbol): Promise<T | R> {
+		if (key !== undefined) return this.lifecycle.owns(key) ? action(key) : declined();
+		const owner = this.lifecycle.acquire();
+		if (!owner) return declined();
+		try {
+			return await this.run(() => action(owner.key));
+		} catch (error) {
+			if (this.lifecycle.exiting && error === this.lifecycle.exitSignal.reason) return declined();
+			throw error;
+		} finally {
+			owner.release();
+		}
+	}
+
+	/** Exclude the calling command or handler, but not concurrent work such as compaction startup. */
+	tryBeginShutdown(): boolean {
+		const lifecycle = this.lifecycle;
+		if (!lifecycle.available || this.held || !lifecycle.isCurrent?.(this)) return false;
+		const caller = this.context.getStore();
+		for (const activity of this.activity) {
+			if (!caller?.includes(activity)) return false;
+		}
+		this.closeTurnAdmission();
+		return true;
 	}
 
 	/** Prevent new turns before teardown starts without blocking shutdown persistence. */
 	closeTurnAdmission(): void {
-		this.exiting = true;
+		this.lifecycle.close();
 	}
 
 	invalidate(reason: string): void {
@@ -965,15 +1063,21 @@ export class WorkingSessionGate {
 		await this.held?.released;
 	}
 
-	async run<T>(action: () => Promise<T>): Promise<T> {
+	/** A lifetime ends only the activity's ownership of this gate, never the action or its result. */
+	async run<T>(action: () => Promise<T>, lifetime?: AbortSignal): Promise<T> {
 		this.beforeMutation();
+		if (lifetime?.aborted) return action();
 		const activity = { foreground: false };
 		this.activity.add(activity);
+		const finish = () => {
+			if (this.activity.delete(activity)) this.onIdle?.();
+		};
+		const listener = lifetime && addAbortListener(lifetime, finish);
 		try {
 			return await this.context.run([...(this.context.getStore() ?? []), activity], action);
 		} finally {
-			this.activity.delete(activity);
-			this.onIdle?.();
+			listener?.[Symbol.dispose]();
+			finish();
 		}
 	}
 

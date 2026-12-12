@@ -7,7 +7,7 @@ type CloneCommandContext = {
 		fork: (entryId: string, options?: { position?: "before" | "at" }) => Promise<{ cancelled: boolean }>;
 	};
 	renderCurrentSessionState: () => void;
-	editor: { setText: (text: string) => void };
+	setSessionEditorText: (text: string) => boolean;
 	showStatus: (message: string) => void;
 	showError: (message: string) => void;
 	ui: { requestRender: () => void };
@@ -23,7 +23,7 @@ describe("InteractiveMode /clone", () => {
 	it("clones the current leaf into a new session", async () => {
 		const fork = vi.fn(async () => ({ cancelled: false }));
 		const renderCurrentSessionState = vi.fn();
-		const setText = vi.fn();
+		const setText = vi.fn(() => true);
 		const showStatus = vi.fn();
 		const showError = vi.fn();
 		const requestRender = vi.fn();
@@ -32,7 +32,7 @@ describe("InteractiveMode /clone", () => {
 			sessionManager: { getLeafId: () => "leaf-123" },
 			runtimeHost: { fork },
 			renderCurrentSessionState,
-			editor: { setText },
+			setSessionEditorText: setText,
 			showStatus,
 			showError,
 			ui: { requestRender },
@@ -57,7 +57,7 @@ describe("InteractiveMode /clone", () => {
 			sessionManager: { getLeafId: () => null },
 			runtimeHost: { fork },
 			renderCurrentSessionState: vi.fn(),
-			editor: { setText: vi.fn() },
+			setSessionEditorText: vi.fn(),
 			showStatus,
 			showError,
 			ui: { requestRender: vi.fn() },

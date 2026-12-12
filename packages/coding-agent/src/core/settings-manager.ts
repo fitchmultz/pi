@@ -223,6 +223,8 @@ function parseTimeoutSetting(value: unknown, settingName: string): number | unde
 
 export type SettingsScope = "global" | "project";
 
+type SettingsEdit = { scope: SettingsScope; field: keyof Settings; nestedKey?: string };
+
 export interface SettingsManagerCreateOptions {
 	projectTrusted?: boolean;
 }
@@ -355,6 +357,7 @@ export class SettingsManager {
 	private globalSettingsLoadError: Error | null = null; // Track if global settings file had parse errors
 	private projectSettingsLoadError: Error | null = null; // Track if project settings file had parse errors
 	private writeQueue: Promise<void> = Promise.resolve();
+	private readonly reloadEdits = new Set<SettingsEdit[]>();
 	private readonly writeErrors = new Map<SettingsScope, Error>();
 	private errors: SettingsError[];
 	private settingsPaths: SettingsPaths;
@@ -654,28 +657,74 @@ export class SettingsManager {
 
 	private async _reload(): Promise<void> {
 		this.beforeMutation?.();
-		await this.writeQueue;
-		const globalLoad = SettingsManager.tryLoadFromStorage(this.storage, "global");
+		// A synchronous setter can enqueue another write while we wait. Never clear its dirty fields.
+		let pending: Promise<void>;
+		do {
+			pending = this.writeQueue;
+			await pending;
+		} while (this.writeQueue !== pending);
+		this.clearModifiedScope("global");
+		this.clearModifiedScope("project");
+		this.applyReload(
+			SettingsManager.tryLoadFromStorage(this.storage, "global"),
+			SettingsManager.tryLoadFromStorage(this.storage, "project", this.projectTrusted),
+		);
+	}
+
+	/** Give resource reload an isolated settings manager backed by the same storage. */
+	stageReload() {
+		this.beforeMutation?.();
+		const settings = new SettingsManager(
+			this.storage,
+			this.globalSettings,
+			this.projectSettings,
+			this.globalSettingsLoadError,
+			this.projectSettingsLoadError,
+			[],
+			this.projectTrusted,
+			this.settingsPaths,
+		);
+		settings.writeQueue = this.writeQueue;
+		// Flushing clears dirty fields, but edits made during discovery and shutdown must still win.
+		const edits: SettingsEdit[] = [];
+		this.reloadEdits.add(edits);
+		const discard = () => this.reloadEdits.delete(edits);
+		return {
+			settings,
+			discard,
+			commit: () => {
+				discard();
+				for (const { scope, field, nestedKey } of edits) {
+					const layer = scope === "global" ? "globalSettings" : "projectSettings";
+					SettingsManager.copySetting(settings[layer], this[layer], field, nestedKey);
+				}
+				this.applyReload(
+					{ settings: settings.globalSettings, error: settings.globalSettingsLoadError },
+					{ settings: settings.projectSettings, error: settings.projectSettingsLoadError },
+				);
+			},
+		};
+	}
+
+	private applyReload(
+		globalLoad: ReturnType<typeof SettingsManager.tryLoadFromStorage>,
+		projectLoad: ReturnType<typeof SettingsManager.tryLoadFromStorage>,
+	): void {
 		if (!globalLoad.error) {
 			this.globalSettings = globalLoad.settings;
 			this.globalSettingsLoadError = null;
-			this.writeErrors.delete("global");
+			if (!this.modifiedFields.size) this.writeErrors.delete("global");
 		} else {
 			this.globalSettingsLoadError = globalLoad.error;
 			this.recordError("global", globalLoad.error);
 		}
 
-		this.modifiedFields.clear();
-		this.modifiedNestedFields.clear();
-		this.modifiedProjectFields.clear();
-		this.modifiedProjectNestedFields.clear();
 		this.overrides = {};
 
-		const projectLoad = SettingsManager.tryLoadFromStorage(this.storage, "project", this.projectTrusted);
 		if (!projectLoad.error) {
 			this.projectSettings = projectLoad.settings;
 			this.projectSettingsLoadError = null;
-			this.writeErrors.delete("project");
+			if (!this.modifiedProjectFields.size) this.writeErrors.delete("project");
 		} else {
 			this.projectSettingsLoadError = projectLoad.error;
 			this.recordError("project", projectLoad.error);
@@ -701,19 +750,25 @@ export class SettingsManager {
 		} else {
 			delete this.overrides[field];
 		}
-		let value: unknown = deepMergeSettings(this.globalSettings, this.projectSettings)[field];
+		const merged = deepMergeSettings(this.globalSettings, this.projectSettings);
+		SettingsManager.copySetting(this.settings, merged, field, nestedKey);
+	}
+
+	private static copySetting(target: Settings, source: Settings, field: keyof Settings, nestedKey?: string): void {
+		let value: unknown = source[field];
 		if (nestedKey !== undefined) {
-			const nested = { ...(this.settings[field] as Record<string, unknown>) };
+			const nested = { ...(target[field] as Record<string, unknown>) };
 			const replacement = (value as Record<string, unknown> | undefined)?.[nestedKey];
 			if (replacement === undefined) delete nested[nestedKey];
 			else nested[nestedKey] = replacement;
 			value = nested;
 		}
-		(this.settings as Record<string, unknown>)[field] = value;
+		(target as Record<string, unknown>)[field] = value;
 	}
 
 	/** Mark a global field as modified during this session */
 	private markModified(field: keyof Settings, nestedKey?: string): void {
+		for (const edits of this.reloadEdits) edits.push({ scope: "global", field, nestedKey });
 		this.refreshSetting(field, nestedKey);
 		this.modifiedFields.add(field);
 		if (nestedKey) {
@@ -726,6 +781,7 @@ export class SettingsManager {
 
 	/** Mark a project field as modified during this session */
 	private markProjectModified(field: keyof Settings, nestedKey?: string): void {
+		for (const edits of this.reloadEdits) edits.push({ scope: "project", field, nestedKey });
 		this.modifiedProjectFields.add(field);
 		if (nestedKey) {
 			if (!this.modifiedProjectNestedFields.has(field)) {

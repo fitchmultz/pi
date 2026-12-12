@@ -80,6 +80,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 
 	runtimeHost.setRebindSession(async () => {
 		await rebindSession();
+		if (disposing) return;
 		writeDiagnosticsToStderr(runtimeHost.takeUnreportedDiagnostics());
 	});
 
@@ -148,7 +149,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 				console.error(`Extension error (${err.extensionPath}): ${err.error}`);
 			},
 		});
-		session.setWorkingSessionReady(true);
+		if (!disposing) session.setWorkingSessionReady(true);
 	};
 
 	try {
@@ -160,6 +161,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		}
 
 		await rebindSession();
+		if (disposing) return exitCode;
 		await notifyCliReady();
 
 		// Restored accepted buffers wait for an explicit new native input, never startup replay.

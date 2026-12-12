@@ -2578,11 +2578,8 @@ describe("Native working sessions", () => {
 				initialMessages: ["second startup input"],
 			},
 		);
-		const view = mode as unknown as {
-			isShuttingDown: boolean;
-			chatContainer: { render(width: number): string[] };
-		};
-		view.isShuttingDown = true;
+		// Virtual terminals don't resume process stdin. Keep both TUIs in their normal startup state.
+		const stdin = vi.spyOn(process.stdin, "isPaused").mockReturnValue(false);
 		try {
 			const runPromise = mode.run();
 			await vi.waitFor(() => expect(h.faux.state.callCount).toBe(1));
@@ -2618,7 +2615,6 @@ describe("Native working sessions", () => {
 			);
 			const restoredView = restoredMode as unknown as {
 				isInitialized: boolean;
-				isShuttingDown: boolean;
 				restoredInputPaused: boolean;
 				pendingUserInputs: string[];
 				chatContainer: { render(width: number): string[] };
@@ -2626,7 +2622,6 @@ describe("Native working sessions", () => {
 				showStatus(message: string): void;
 			};
 			restoredView.isInitialized = true;
-			restoredView.isShuttingDown = true;
 			try {
 				await restoredView.rebindCurrentSession();
 				expect(restoredView.pendingUserInputs).toEqual(["third startup input", "second startup input"]);
@@ -2655,6 +2650,7 @@ describe("Native working sessions", () => {
 			await vi.waitFor(() => expect(h.faux.state.callCount).toBe(2));
 			void runPromise;
 		} finally {
+			stdin.mockRestore();
 			firstTurn.resolve();
 			mode.stop("resume-hint");
 		}
