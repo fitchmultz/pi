@@ -386,7 +386,7 @@ describe("TuiAltScreen", () => {
 	});
 
 	it("keeps an explicit dock fixed while the transcript scrolls", async () => {
-		const terminal = new VirtualTerminal(20, 6);
+		const terminal = new RecordingTerminal(20, 6);
 		const tui = new TuiAltScreen(terminal);
 		const transcriptText = new Text(Array.from({ length: 8 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0);
 		const transcript = new ScrollView(transcriptText, { follow: "end", primary: true });
@@ -406,8 +406,13 @@ describe("TuiAltScreen", () => {
 		);
 
 		// Wheel over the dock falls back to the primary transcript scroll view.
+		const beforeWheel = terminal.events.length;
 		terminal.sendInput("\x1b[<64;1;6M");
 		await terminal.waitForRender();
+		const wheel = terminal.writesFrom(beforeWheel);
+		assert.deepEqual(wheel.match(/\x1b\[\?2026[hl]/g), ["\x1b[?2026h", "\x1b[?2026l"]);
+		assert.match(wheel, /^\x1b\[\?2026h.*\x1b\[1;4r.*\x1b\[1L.*\x1b\[r.*line 4.*\x1b\[\?2026l$/);
+		assert.doesNotMatch(wheel, /line [5-7]|editor|footer/);
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trimEnd()),
 			["line 4", "line 5", "line 6", "line 7", "editor", "footer"],
@@ -429,6 +434,62 @@ describe("TuiAltScreen", () => {
 			["line 7", "line 8", "line 9", "line 10", "editor", "footer"],
 		);
 		tui.stop();
+	});
+
+	it("repairs changed rows during a scroll and leaves fixed rows and the editor cursor in place", async (t) => {
+		const terminal = new RecordingTerminal(30, 12);
+		const tui = new TuiAltScreen(terminal, true);
+		t.after(() => tui.stop({ preserveScreen: true }));
+		const rows = Array.from({ length: 30 }, (_, i) => `entry ${i}`);
+		const view = new ScrollView({ render: () => rows, invalidate() {} }, { primary: true });
+		const editor = { render: () => [`> ${CURSOR_MARKER}`], invalidate() {} };
+		tui.setLayoutRoot(
+			new VStack([new Text("header", 0, 0), { component: view, basis: 0, grow: 1, minSize: 1 }, editor]),
+		);
+		tui.start();
+		tui.renderNow();
+		const from = terminal.events.length;
+		rows[5] = "updated";
+		view.scrollBy(2);
+		tui.renderNow();
+		const writes = terminal.writesFrom(from);
+		assert.match(writes, /\x1b\[2;11r.*\x1b\[2M.*\x1b\[r/);
+		assert.doesNotMatch(writes, /entry [2-9]/);
+		await terminal.flush();
+		assert.deepEqual(
+			terminal.getViewport().map((line) => line.trimEnd()),
+			["header", ...rows.slice(2, 12), ">"],
+		);
+		assert.deepEqual(terminal.getCursorPosition(), { x: 2, y: 11 });
+	});
+
+	it("keeps the regular diff for sparse changes and unchanged image placements", (t) => {
+		const terminal = new RecordingTerminal(30, 16);
+		const tui = new TuiAltScreen(terminal);
+		t.after(() => tui.stop({ preserveScreen: true }));
+		const rows = Array.from({ length: 30 }, (_, i) => (i === 1 || i === 15 ? `entry ${i}` : "blank"));
+		const view = new ScrollView({ render: () => rows, invalidate() {} }, { primary: true });
+		tui.setLayoutRoot(view);
+		tui.start();
+		tui.renderNow();
+		let from = terminal.events.length;
+		view.scrollBy(1);
+		tui.renderNow();
+		assert.doesNotMatch(terminal.writesFrom(from), /\x1b\[\d+[LM]/);
+
+		// IL/DL can erase even a stationary placement. Leave it untouched in the middle of a dense scroll.
+		const image = "\x1b]1337;File=inline=1:AAAA\x07";
+		for (let i = 0; i < rows.length; i++) rows[i] = `entry ${i}`;
+		rows[8] = image;
+		tui.renderNow();
+		from = terminal.events.length;
+		rows[8] = "entry 8";
+		rows[9] = image;
+		view.scrollBy(1);
+		tui.renderNow();
+		const writes = terminal.writesFrom(from);
+		assert.match(writes, /entry 2/);
+		assert.doesNotMatch(writes, /\x1b\[\d+[LM]|1337;File/);
 	});
 
 	it("invalidates overlays with an explicit layout root", () => {
