@@ -75,6 +75,7 @@ class InputOverlay {
 }
 
 class RecordingTerminal extends VirtualTerminal {
+	readonly supportsInsertDeleteLines = true;
 	readonly events: Array<{ type: "write"; data: string } | { type: "start" } | { type: "stop" }> = [];
 
 	override start(onInput: (data: string) => void, onResize: () => void): void {
@@ -461,6 +462,23 @@ describe("TuiAltScreen", () => {
 			["header", ...rows.slice(2, 12), ">"],
 		);
 		assert.deepEqual(terminal.getCursorPosition(), { x: 2, y: 11 });
+	});
+
+	it("repaints shifted rows when the terminal transport does not pass through line moves", async (t) => {
+		const terminal = new VirtualTerminal(30, 12);
+		// The p2 launcher passes cursor positioning and scrolling margins, but not IL/DL.
+		const write = terminal.write.bind(terminal);
+		t.mock.method(terminal, "write", (data: string) => write(data.replace(/\x1b\[\d*[LM]/g, "")));
+		const tui = new TuiAltScreen(terminal);
+		t.after(() => tui.stop({ preserveScreen: true }));
+		const rows = Array.from({ length: 20 }, (_, i) => `entry ${i}`);
+		const view = new ScrollView({ render: () => rows, invalidate() {} });
+		tui.setLayoutRoot(view);
+		tui.start();
+		tui.renderNow();
+		view.scrollBy(1);
+		tui.renderNow();
+		assert.deepEqual(await terminal.flushAndGetViewport(), rows.slice(1, 13));
 	});
 
 	it("keeps the regular diff for sparse changes and unchanged image placements", (t) => {

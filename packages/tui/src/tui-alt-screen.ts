@@ -2204,7 +2204,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	/** Move a stable full-width text viewport and leave only the repairs in changedRows. */
 	private scrollTextRows(layout: LayoutFrame, screen: readonly string[], changedRows: boolean[]): string {
 		const view = layout.primaryScrollView;
-		if (!view || view !== this.currentLayout?.primaryScrollView) return "";
+		if (!this.terminal.supportsInsertDeleteLines || !view || view !== this.currentLayout?.primaryScrollView)
+			return "";
 		// Layouts share the mutable ScrollView, so compare with the last painted offset.
 		const delta = view.scrollTop - this.previousScrollTop;
 		if (!delta) return "";
