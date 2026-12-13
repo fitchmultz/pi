@@ -451,7 +451,9 @@ describe("per-session persistent mode", () => {
 			const { session, sessionManager } = await setup();
 			await session.modelRuntime.setRuntimeApiKey("openai", "test-access-token");
 			await session.setModel(responses);
-			session.agent.transformContext = async (messages) => {
+			let runSignal: AbortSignal | undefined;
+			session.agent.transformContext = async (messages, signal) => {
+				runSignal = signal;
 				session.setPersistent(true);
 				return messages;
 			};
@@ -461,7 +463,9 @@ describe("per-session persistent mode", () => {
 					starts.push(event.message.stopReason);
 			});
 			let sentAt = 0;
-			session.agent.streamFunction = (model, context) => {
+			let requestSignal: AbortSignal | undefined;
+			session.agent.streamFunction = (model, context, options) => {
+				requestSignal = options?.signal;
 				expect(getCurrentSystemMessage(context.messages)?.sections?.persistent_mode).toBeFalsy();
 				expect(getCurrentTools(context.messages).some((tool) => tool.name === "clock")).toBe(false);
 				sentAt = sessionManager.getBranch().length;
@@ -473,7 +477,7 @@ describe("per-session persistent mode", () => {
 					model: model.id,
 				};
 				if (firstEvent === "start") stream.push({ type: "start", partial: reply });
-				stream.push({ type: "done", reason: "stop", message: reply });
+				else stream.push({ type: "done", reason: "stop", message: reply });
 				return stream;
 			};
 			await session.prompt("client");
@@ -485,7 +489,10 @@ describe("per-session persistent mode", () => {
 					.filter((entry) => entry.type === "message" && entry.message.role === "system"),
 			).toHaveLength(0);
 			expect(starts).toEqual(["error"]);
+			expect(requestSignal?.aborted).toBe(true);
+			expect(runSignal?.aborted).toBe(false);
 			expect(session.messages.at(-1)).toMatchObject({
+				stopReason: "error",
 				errorMessage: expect.stringMatching(/must call options\.preparePersistent/),
 			});
 		},

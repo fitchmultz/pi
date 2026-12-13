@@ -403,11 +403,15 @@ async function streamAssistantResponse(
 	const persistent = (live?.persistent ?? requested) && supportsPersistentMode(config.model);
 	const renewPersistentDeadline = live?.renewPersistentDeadline ?? renewal;
 	const prepare = persistent && (live?.preparePersistent ?? options.preparePersistent);
-	let unprepared = !!prepare;
+	let requestAbort = prepare ? new AbortController() : undefined;
 	const requirePrepared = () => {
-		// Preparing after dispatch would journal a different prompt from the one the model saw.
-		if (unprepared)
-			throw new Error("Custom Persistent streams must call options.preparePersistent before sending the request.");
+		if (!requestAbort) return;
+		// Cancel only the producer: aborting the run would mask the contract error as a user abort.
+		const error = new Error(
+			"Custom Persistent streams must call options.preparePersistent before sending the request.",
+		);
+		requestAbort.abort(error);
+		throw error;
 	};
 	const response = await streamFunction(config.model, llmContext, {
 		...options,
@@ -415,13 +419,14 @@ async function streamAssistantResponse(
 		preparePersistent: prepare
 			? (signIn, transcript) => {
 					const renew = prepare(signIn, transcript);
-					unprepared = false;
+					requestAbort = undefined;
 					return renew;
 				}
 			: undefined,
 		apiKey: resolvedApiKey,
 		identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
-		signal,
+		signal:
+			requestAbort && signal ? AbortSignal.any([signal, requestAbort.signal]) : (requestAbort?.signal ?? signal),
 	});
 	// Record the requested level, whichever stream function answered.
 	const result = async () => {
