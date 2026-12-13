@@ -2673,7 +2673,7 @@ describe("TuiAltScreen", () => {
 				"minal-performance.md) are merged.",
 			],
 		);
-		const rows = markdown.render(62);
+		const rows = tui.getScreenLines();
 		assert.strictEqual(getOsc8LinkAtColumn(rows[0], 7), url);
 		assert.strictEqual(getOsc8LinkAtColumn(rows[1], 59), url);
 		assert.strictEqual(getOsc8LinkAtColumn(rows[2], 2), url);
