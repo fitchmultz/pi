@@ -44,6 +44,7 @@ import {
 	supportsProviderSummary,
 } from "@earendil-works/pi-ai";
 import type {
+	Api,
 	AssistantMessage,
 	AuthResult,
 	ImageContent,
@@ -2562,14 +2563,27 @@ export class AgentSession {
 	}
 
 	get persistentProtocol(): "codex" | "responses" {
-		const model = this.model;
+		return this._persistentProtocolFor(this.model, this.messages);
+	}
+
+	private _persistentProtocolFor(
+		model: Model<Api> | undefined,
+		messages: readonly AgentMessage[],
+	): "codex" | "responses" {
 		return model &&
 			(model.api === "openai-codex-responses" ||
 				(model.provider === "openai" && this._modelRuntime.isUsingOAuth(model.provider)) ||
 				model.provider === "chatgpt-rotate" ||
-				persistentHistory(model, this.messages) === "fixed")
+				persistentHistory(model, messages) === "fixed")
 			? "codex"
 			: "responses";
+	}
+
+	private _assertNoPendingHostedDeadline(): void {
+		const request = this.agent.pendingPersistentRequest;
+		if (request && this._persistentProtocolFor(request.model, request.messages) === "responses") {
+			throw new Error("Wait for the active persistent turn to finish or abort it before /persistent off.");
+		}
 	}
 
 	setPersistent(enabled: boolean): void {
@@ -2582,6 +2596,7 @@ export class AgentSession {
 				"OpenAI requires persistent mode in this context. Run /compact or start a fresh session before /persistent off.",
 			);
 		}
+		if (!enabled) this._assertNoPendingHostedDeadline();
 		if (enabled === this.persistentRequested) return;
 		this.sessionManager.appendPersistentChange(enabled);
 		this.agent.setPersistent(enabled);
@@ -4199,6 +4214,12 @@ export class AgentSession {
 	// Model Management
 	// =========================================================================
 
+	private _selectModel(model: Model<Api>): void {
+		// A switch that would implicitly disable persistent mode must fail before changing the model or journal.
+		if (this.persistentRequested && !supportsPersistentMode(model)) this._assertNoPendingHostedDeadline();
+		this.agent.state.model = model;
+	}
+
 	private async _finishModelSwitch(
 		nextModel: Model<any>,
 		previousModel: Model<any> | undefined,
@@ -4241,7 +4262,7 @@ export class AgentSession {
 
 		const previousModel = this.model;
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
-		this.agent.state.model = model;
+		this._selectModel(model);
 		this.sessionManager.appendModelChange(model.provider, model.id);
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
@@ -4299,7 +4320,7 @@ export class AgentSession {
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(next.model, next.thinkingLevel);
 
 		// Apply model
-		this.agent.state.model = next.model;
+		this._selectModel(next.model);
 		this.sessionManager.appendModelChange(next.model.provider, next.model.id);
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(next.model.provider, next.model.id);
@@ -4323,7 +4344,7 @@ export class AgentSession {
 		const nextModel = availableModels[nextIndex];
 
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(nextModel);
-		this.agent.state.model = nextModel;
+		this._selectModel(nextModel);
 		this.sessionManager.appendModelChange(nextModel.provider, nextModel.id);
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(nextModel.provider, nextModel.id);
@@ -5285,7 +5306,7 @@ export class AgentSession {
 			return;
 		}
 
-		this.agent.state.model = refreshedModel;
+		this._selectModel(refreshedModel);
 		if (this.persistentRequested && !this.persistent) this.setPersistent(false);
 		else this.setThinkingLevel(this.thinkingLevel);
 	}

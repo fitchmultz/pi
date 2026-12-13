@@ -192,7 +192,10 @@ export interface PrepareNextTurnContext extends AgentTurnContext {}
 
 export interface AgentLoopConfig extends SimpleStreamOptions {
 	/** Live session mode, sampled once immediately before each provider call. */
-	getPersistentOptions?: () => Pick<SimpleStreamOptions, "persistent" | "renewPersistentDeadline">;
+	getPersistentOptions?: (
+		model: Model<Api>,
+		context: TranscriptContext,
+	) => Pick<SimpleStreamOptions, "persistent" | "renewPersistentDeadline">;
 	model: Model<any>;
 
 	/**

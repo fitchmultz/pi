@@ -1,4 +1,5 @@
 import {
+	type Api,
 	type ClientIdentity,
 	createInitialSystemMessage,
 	getCurrentSystemMessage,
@@ -9,6 +10,7 @@ import {
 	type SimpleStreamOptions,
 	type TextContent,
 	type ThinkingBudgets,
+	type TranscriptContext,
 	type Transport,
 	toToolDeclaration,
 } from "@earendil-works/pi-ai";
@@ -189,6 +191,7 @@ class PendingMessageQueue {
 }
 
 type ActiveRun = {
+	persistentRequest?: { readonly model: Model<Api>; readonly messages: TranscriptContext["messages"] };
 	promise: Promise<void>;
 	resolve: () => void;
 	abortController: AbortController;
@@ -298,6 +301,11 @@ export class Agent {
 	 */
 	get state(): AgentState {
 		return this._state;
+	}
+
+	/** The persistent request dispatched to the provider but not yet committed to the transcript. */
+	get pendingPersistentRequest(): ActiveRun["persistentRequest"] {
+		return this.activeRun?.persistentRequest;
 	}
 
 	private renewPersistentDeadline = false;
@@ -537,7 +545,10 @@ export class Agent {
 		return {
 			model: this._state.model,
 			reasoning: this._state.thinkingLevel === "off" ? undefined : this._state.thinkingLevel,
-			getPersistentOptions: () => {
+			getPersistentOptions: (model, context) => {
+				if (this._state.persistent && this.activeRun) {
+					this.activeRun.persistentRequest = { model, messages: context.messages };
+				}
 				const renewPersistentDeadline = this.renewPersistentDeadline;
 				this.renewPersistentDeadline = false;
 				return { persistent: this._state.persistent, renewPersistentDeadline };
@@ -650,6 +661,7 @@ export class Agent {
 			case "message_end":
 				this._state.streamingMessage = undefined;
 				this._state.messages.push(event.message);
+				if (event.message.role === "assistant" && this.activeRun) this.activeRun.persistentRequest = undefined;
 				break;
 
 			case "tool_execution_start": {

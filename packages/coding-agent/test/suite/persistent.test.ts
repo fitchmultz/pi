@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	createAssistantMessageEventStream,
 	fauxAssistantMessage,
 	fauxToolCall,
 	getCurrentSystemMessage,
@@ -178,6 +179,71 @@ describe("per-session persistent mode", () => {
 		expect(
 			h.sessionManager.getBranch().filter((e) => e.type === "custom" && e.customType === "pi.persistent-budget"),
 		).toHaveLength(3);
+	});
+
+	it("refuses to switch off from dispatch until the hosted deadline is in history", async () => {
+		const { session, sessionManager, getModel } = await setup();
+		const model = { ...responses, provider: getModel().provider };
+		await session.setModel(model);
+		session.setPersistent(true);
+		session.setPersistent(false);
+		expect(session.persistent).toBe(false);
+		session.setPersistent(true);
+
+		const dispatched = Promise.withResolvers<void>();
+		const stream = createAssistantMessageEventStream();
+		session.agent.streamFunction = () => {
+			dispatched.resolve();
+			return stream;
+		};
+		const run = session.prompt("start");
+		await dispatched.promise;
+		try {
+			// No first stream event yet. A model switch must not implicitly journal "off" either.
+			const leaf = sessionManager.getLeafId();
+			expect(session.isStreaming).toBe(true);
+			expect(() => session.setPersistent(false)).toThrow(/Wait for the active persistent turn/);
+			await expect(session.setModel(getModel())).rejects.toThrow(/Wait for the active persistent turn/);
+			expect(session.model).toBe(model);
+			expect(session.persistent).toBe(true);
+			expect(sessionManager.getLeafId()).toBe(leaf);
+			await session.setModel({ ...codex, provider: model.provider });
+			expect(() => session.setPersistent(false)).toThrow(/Wait for the active persistent turn/);
+			await session.setModel(model);
+		} finally {
+			stream.push({
+				type: "done",
+				reason: "stop",
+				message: {
+					...fauxAssistantMessage("done"),
+					api: model.api,
+					provider: model.provider,
+					model: model.id,
+					persistentDeadline: { deadline: "2026-12-13T09:00:00Z", reason: "activated" },
+				},
+			});
+			await run;
+		}
+		expect(session.isStreaming).toBe(false);
+		expect(() => session.setPersistent(false)).toThrow(/\/compact/);
+		expect(sessionManager.getPersistent()).toBe(true);
+		expect(() => session.queuePersistentDeadlineRenewal()).not.toThrow();
+	});
+
+	it("allows off during request preparation before persistent options are sampled", async () => {
+		const h = await setup();
+		const { session } = h;
+		await session.setModel({ ...responses, provider: h.getModel().provider });
+		session.setPersistent(true);
+		session.agent.transformContext = async (messages) => {
+			session.setPersistent(false);
+			return messages;
+		};
+		h.setResponses([fauxAssistantMessage("fixed")]);
+		await session.prompt("start");
+		expect(session.persistent).toBe(false);
+		expect(h.requests[0].persistent).not.toBe(true);
+		expect(h.requests[0].reasoning).toBe("high");
 	});
 
 	it("does not expose the client tool on a hosted window, renews once and refuses to drop the server clock", async () => {
