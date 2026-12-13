@@ -444,8 +444,13 @@
             {
               "type": "string",
               "const": "auto"
+            },
+            {
+              "type": "string",
+              "const": "inline"
             }
-          ]
+          ],
+          "description": "Override OSC 8 hyperlink detection. Use \"inline\" to show Markdown URLs and let the terminal open links."
         },
         "images": {
           "anyOf": [

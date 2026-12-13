@@ -1795,12 +1795,13 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			kind: "selection",
 			unit: range ? { granularity: clickCount === 2 ? "word" : "line", range } : undefined,
 			dragged: false,
-			pressedUrl: range
-				? undefined
-				: getOsc8LinkAtColumn(
-						this.previousScreen[Math.max(0, Math.min(this.terminal.rows - 1, event.y))] ?? "",
-						Math.max(0, Math.min(this.terminal.columns - 1, event.x)),
-					),
+			pressedUrl:
+				range || getCapabilities().inlineUrls
+					? undefined
+					: getOsc8LinkAtColumn(
+							this.previousScreen[Math.max(0, Math.min(this.terminal.rows - 1, event.y))] ?? "",
+							Math.max(0, Math.min(this.terminal.columns - 1, event.x)),
+						),
 			autoScroll: undefined,
 		});
 		this.selectionAnchor = range?.start ?? anchor;

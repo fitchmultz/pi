@@ -21,6 +21,8 @@ export interface TerminalCapabilities {
 	tmuxPassthroughAll?: boolean;
 	trueColor: boolean;
 	hyperlinks: boolean;
+	/** Show Markdown destinations and leave link activation to the terminal client. */
+	inlineUrls?: boolean;
 }
 
 export interface CellDimensions {
@@ -359,7 +361,8 @@ export function setCapabilityOverrides(overrides: Partial<TerminalCapabilities>)
 		capabilityOverrides.tmuxPassthrough === overrides.tmuxPassthrough &&
 		capabilityOverrides.tmuxPassthroughAll === overrides.tmuxPassthroughAll &&
 		capabilityOverrides.trueColor === overrides.trueColor &&
-		capabilityOverrides.hyperlinks === overrides.hyperlinks
+		capabilityOverrides.hyperlinks === overrides.hyperlinks &&
+		capabilityOverrides.inlineUrls === overrides.inlineUrls
 	) {
 		return;
 	}

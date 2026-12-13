@@ -468,6 +468,7 @@ describe("SettingsManager", () => {
 				trueColor: true,
 				hyperlinks: true,
 			});
+			expect(getOverrides({ hyperlinks: "inline" })).toEqual({ hyperlinks: true, inlineUrls: true });
 			expect(getOverrides({ images: "auto", trueColor: "auto", hyperlinks: "auto" })).toEqual({});
 		});
 	});

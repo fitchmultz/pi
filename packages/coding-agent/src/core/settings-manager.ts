@@ -1500,6 +1500,7 @@ export class SettingsManager {
 	getTerminalCapabilityOverrides(): Partial<TerminalCapabilities> {
 		const terminal = this.settings.terminal;
 		const images = terminal?.images;
+		const hyperlinks = terminal?.hyperlinks;
 		return {
 			...(images === "kitty" || images === "iterm2" || images === "sixel"
 				? { images }
@@ -1507,7 +1508,11 @@ export class SettingsManager {
 					? { images: null }
 					: {}),
 			...(typeof terminal?.trueColor === "boolean" ? { trueColor: terminal.trueColor } : {}),
-			...(typeof terminal?.hyperlinks === "boolean" ? { hyperlinks: terminal.hyperlinks } : {}),
+			...(hyperlinks === "inline"
+				? { hyperlinks: true, inlineUrls: true }
+				: typeof hyperlinks === "boolean"
+					? { hyperlinks }
+					: {}),
 		};
 	}
 

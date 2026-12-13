@@ -96,7 +96,12 @@ const TerminalSettingsSchema = Type.Object({
 			default: SETTINGS_DEFAULTS.terminal.showTerminalProgress,
 		}),
 	),
-	hyperlinks: Type.Optional(Type.Union([Type.Boolean(), Type.Literal("auto")])),
+	hyperlinks: Type.Optional(
+		Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("inline")], {
+			description:
+				'Override OSC 8 hyperlink detection. Use "inline" to show Markdown URLs and let the terminal open links.',
+		}),
+	),
 	images: Type.Optional(
 		Type.Union([
 			Type.Literal("kitty"),
