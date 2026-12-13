@@ -340,21 +340,19 @@ describe("per-session persistent mode", () => {
 			try {
 				const consume = vi.spyOn(session.sessionManager, "consumePersistentRenewal");
 				session.queuePersistentDeadlineRenewal();
-				let guidance: string | null | undefined;
-				let declared = false;
-				session.agent.streamFunction = (model, context, options) => {
-					guidance = getCurrentSystemMessage(context.messages)?.sections?.persistent_mode;
-					declared = getCurrentTools(context.messages).some((tool) => tool.name === "clock");
-					return modelRuntime.streamSimple(model, context, options);
-				};
+				const dispatch = vi.spyOn(modelRuntime.getProvider("openai")!, "streamSimple");
+				session.agent.streamFunction = (model, context, options) =>
+					modelRuntime.streamSimple(model, context, options);
 				const payload = vi.fn(() => {
 					throw new Error("Captured before dispatch");
 				});
 				session.agent.onPayload = payload;
 				await session.prompt("start");
+				const messages = dispatch.mock.calls[0][1].messages;
+				const guidance = getCurrentSystemMessage(messages)?.sections?.persistent_mode;
 				expect(guidance).toContain("Deadline:");
 				expect(guidance?.includes("Use clock")).toBe(clock === "allowed");
-				expect(declared).toBe(clock === "allowed");
+				expect(getCurrentTools(messages).some((tool) => tool.name === "clock")).toBe(clock === "allowed");
 				expect(payload).toHaveBeenCalledWith(
 					expect.objectContaining({ reasoning: expect.objectContaining({ effort: "disabled" }) }),
 					expect.anything(),
@@ -365,6 +363,86 @@ describe("per-session persistent mode", () => {
 			}
 		},
 	);
+
+	it.each([
+		{ apiKey: "sk-wrapper", excluded: false },
+		{ apiKey: "sk-wrapper", excluded: true },
+		{ apiKey: "wrapper-access-token", excluded: false },
+		{ apiKey: "wrapper-access-token", excluded: true },
+	])("respects wrapper auth without refreshing broken ambient OAuth: %o", async ({ apiKey, excluded }) => {
+		const h = await setup({ excludedToolNames: excluded ? ["clock"] : [] });
+		const { session, authStorage } = h;
+		const runtime = session.modelRuntime;
+		await runtime.refresh({ providers: ["openai"], allowNetwork: false });
+		await authStorage.modify("openai", async () => ({
+			type: "oauth",
+			access: "expired",
+			refresh: "invalid",
+			expires: 0,
+		}));
+		const provider = runtime.getProvider("openai")!;
+		const refresh = vi.spyOn(provider.auth.oauth!, "refresh").mockRejectedValue(new Error("broken login"));
+		await session.setModel(responses);
+		session.setPersistent(true);
+		const dispatch = vi.spyOn(provider, "streamSimple");
+		session.agent.streamFunction = (model, context, options) =>
+			runtime.streamSimple(model, context, { ...options, apiKey });
+		const payload = vi.fn(() => {
+			throw new Error("Captured before dispatch");
+		});
+		session.agent.onPayload = payload;
+		await session.prompt("start");
+		expect(refresh).not.toHaveBeenCalled();
+		const hosted = apiKey === "sk-wrapper";
+		if (hosted && excluded) {
+			expect(session.messages.at(-1)).toMatchObject({ errorMessage: expect.stringMatching(/requires.*clock/) });
+			expect(dispatch).not.toHaveBeenCalled();
+			return;
+		}
+		const messages = dispatch.mock.calls[0][1].messages;
+		expect(getCurrentTools(messages).some((tool) => tool.name === "clock")).toBe(!hosted && !excluded);
+		expect(!!getCurrentSystemMessage(messages)?.sections?.persistent_mode).toBe(!hosted);
+		expect(payload).toHaveBeenCalledWith(
+			expect.objectContaining(
+				hosted
+					? { tools: expect.arrayContaining([{ type: "clock" }]) }
+					: { reasoning: expect.objectContaining({ effort: "disabled" }) },
+			),
+			expect.anything(),
+		);
+	});
+
+	it("adds the client clock executor and declaration independently of custom Persistent guidance", async () => {
+		const h = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("before_agent_start", ({ systemPromptOptions }) => {
+						systemPromptOptions.sections.persistent_mode = "My own guidance";
+					});
+				},
+			],
+		});
+		const { session } = h;
+		const runtime = session.modelRuntime;
+		await runtime.setRuntimeApiKey("openai", "sk-test");
+		await session.setModel(responses);
+		session.setPersistent(true);
+		expect(session.persistentProtocol).toBe("responses");
+		session.agent.getApiKey = () => "test-access-token";
+		session.agent.streamFunction = (model, context, options) => runtime.streamSimple(model, context, options);
+		const dispatch = vi
+			.spyOn(runtime.getProvider("openai")!, "streamSimple")
+			.mockImplementation((_model, context, options) => runtime.streamSimple(h.getModel(), context, options));
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("clock", { action: "curr_time" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await session.prompt("start");
+		const messages = dispatch.mock.calls[0][1].messages;
+		expect(getCurrentSystemMessage(messages)?.sections?.persistent_mode).toContain("My own guidance");
+		expect(getCurrentTools(messages).map((tool) => tool.name)).toContain("clock");
+		expect(getToolResult(h, "clock").isError).toBe(false);
+	});
 
 	it.each(["add", "remove", "override"] as const)(
 		"renders Persistent guidance after a before_agent_start loadout change: %s",
@@ -655,6 +733,10 @@ describe("per-session persistent mode", () => {
 		try {
 			restored.agent.streamFunction = session.agent.streamFunction;
 			await restored.prompt("after restore");
+			expect(restored.sessionManager.getBranch().at(-1)).toMatchObject({
+				type: "message",
+				message: { role: "assistant" },
+			});
 			await restored.prompt("next");
 			expect(h.requests.slice(1).map((r) => !!r.renewPersistentDeadline)).toEqual([true, false]);
 		} finally {

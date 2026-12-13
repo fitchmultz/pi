@@ -687,7 +687,9 @@ export class AgentSession {
 	// Tool registry for extension getTools/setTools
 	private _toolRegistry: Map<string, AgentTool> = new Map();
 	private readonly _persistentClock = createPersistentClock(this);
-	private _preparedOpenAI?: { model: Model<Api>; signIn: boolean };
+	private _openAIRequest?:
+		| { kind: "custom"; model: Model<Api>; renew: boolean; release: () => boolean }
+		| { kind: "prepared"; model: Model<Api>; signIn: boolean };
 	/** Created on the first `ctx.executeTool()` call or background run. */
 	private _nestedToolCalls: NestedToolCallRunner | undefined;
 	/**
@@ -714,6 +716,7 @@ export class AgentSession {
 	private _baseSystemPromptOptions!: NormalizedBuildSystemPromptOptions;
 	/** Prompt options after before_agent_start mutations for the active run. */
 	private _runSystemPromptOptions?: NormalizedBuildSystemPromptOptions;
+	private _runPersistentClockMode: "client" | "none" = "none";
 	private _persistentPromptOverridden = false;
 	private _contextUsageCache?: { sessionId: string; leaf: SessionEntry; value: ContextUsage };
 
@@ -2211,6 +2214,18 @@ export class AgentSession {
 			}
 		}
 
+		// A non-delegating stream used its own options. Retire its renewal before the reply
+		// or any new renewal queued by a reply handler is recorded on this branch.
+		if (
+			event.type === "message_start" &&
+			event.message.role === "assistant" &&
+			this._openAIRequest?.kind === "custom"
+		) {
+			const request = this._openAIRequest;
+			this._openAIRequest = undefined;
+			if (request.release() && request.renew) this.sessionManager.consumePersistentRenewal(request.model);
+		}
+
 		// Emit to extensions first, then notify public listeners.
 		await this._emitExtensionEvent(event);
 		this._emit(event.type === "agent_end" ? { ...event, willRetry: this._willRetryAfterAgentEnd(event) } : event);
@@ -2244,10 +2259,11 @@ export class AgentSession {
 			if (event.message.role === "assistant") {
 				const assistantMsg = event.message as AssistantMessage;
 				this._lastAssistantMessage = assistantMsg;
-				const prepared = this._preparedOpenAI;
-				this._preparedOpenAI = undefined;
+				const request = this._openAIRequest;
+				this._openAIRequest = undefined;
 				// Enabling during a fixed first reply can change the clock route once that reply lands.
-				if (this.persistent && (prepared || !assistantMsg.persistent)) this._syncPersistentClock();
+				if (this.persistent && (request?.kind === "prepared" || !assistantMsg.persistent))
+					this._syncPersistentClock();
 				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
 					this._overflowRecoveryAttempted = false;
 				}
@@ -2587,8 +2603,8 @@ export class AgentSession {
 
 	private _persistentProtocol(model: Model<Api>, messages: readonly { role: string }[]): "codex" | "responses" {
 		const signIn =
-			this._preparedOpenAI?.model === model
-				? this._preparedOpenAI.signIn
+			this._openAIRequest?.kind === "prepared" && this._openAIRequest.model === model
+				? this._openAIRequest.signIn
 				: this._modelRuntime.usesChatGPTSignIn(model);
 		return model.api === "openai-codex-responses" ||
 			model.provider === "chatgpt-rotate" ||
@@ -2686,32 +2702,36 @@ export class AgentSession {
 					"Hosted persistent mode requires the clock tool. Allow clock or start a new session without Persistent.",
 				);
 			}
-			// A delegating wrapper and a credential retry both prepare the same request.
+			// A credential retry prepares the same request, not a new renewal.
 			if (persistent) renew ??= this.sessionManager.consumePersistentRenewal(model);
 			const refreshClient = client && renew;
 			if (refreshClient) {
 				renewPersistentBudget(this.sessionManager);
 				renew = false;
 			}
+			const clockMode = client ? "client" : "none";
 			const options = this._runSystemPromptOptions;
 			if (
 				options &&
 				(refreshClient ||
-					client !== !!options.sections.persistent_mode ||
+					clockMode !== this._runPersistentClockMode ||
 					(selected && (options.model?.id !== model.id || options.model.provider !== model.provider)))
 			) {
-				this._reconcilePersistentPrompt(model, context, transcript, options, client ? "client" : "none");
+				this._reconcilePersistentPrompt(model, context, transcript, options, clockMode);
 			}
 			return renew ?? false;
 		};
 		if (persistent && model.provider === "openai") {
-			this._modelRuntime.preparePersistentRequest(transcript, (signIn) => {
-				this._preparedOpenAI = { model, signIn };
+			const release = this._modelRuntime.preparePersistentRequest(transcript, (signIn) => {
+				this._openAIRequest = { kind: "prepared", model, signIn };
 				if (model === this.model) this._syncPersistentClock();
 				return prepare();
 			});
-			// Only the SDK stream guarantees it will run the post-auth callback.
 			if (runtimeStreamFunctions.get(this.agent.streamFunction) === this._modelRuntime) return { persistent };
+			// A wrapper can supply its own credentials. Pass the renewal intent without deciding its route.
+			const pending = this.sessionManager.hasPersistentRenewal(model);
+			this._openAIRequest = { kind: "custom", model, renew: pending, release };
+			return { persistent, renewPersistentDeadline: pending };
 		}
 		return { persistent, renewPersistentDeadline: prepare() };
 	}
@@ -2736,6 +2756,7 @@ export class AgentSession {
 			}
 		}
 		context.tools = tools;
+		this._runPersistentClockMode = clockMode;
 		options.selectedTools = tools.map((tool) => tool.name);
 		options.model = { provider: model.provider, id: model.id, name: model.name };
 		if (!this._persistentPromptOverridden) {
@@ -3196,8 +3217,13 @@ export class AgentSession {
 		// The tool list and rules must match the declarations the request carries.
 		options.hiddenTools = [...this._hiddenDeclarations];
 		this._baseSystemPromptOptions.hiddenTools = [...this._hiddenDeclarations];
-		if (!this._persistentPromptOverridden && options.forceSystemPrompt === undefined)
+		const clockMode = this.persistent && this.persistentProtocol === "codex" ? "client" : "none";
+		if (
+			!this._persistentPromptOverridden &&
+			(options.forceSystemPrompt === undefined || clockMode !== this._runPersistentClockMode)
+		)
 			refreshPersistentPrompt(options, this);
+		this._runPersistentClockMode = clockMode;
 		// The model may have changed since the options were built (setModel, cycleModel, extensions).
 		options.model = this._promptModel();
 		const sections = diffSystemPromptSections(
@@ -3477,6 +3503,7 @@ export class AgentSession {
 			if (this._agentRunAbortRequested) this._finishCancelledRetry();
 			this._failedResponse = undefined;
 			this._runSystemPromptOptions = undefined;
+			this._runPersistentClockMode = "none";
 			this._persistentPromptOverridden = false;
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
@@ -3504,7 +3531,7 @@ export class AgentSession {
 			(this.persistent || this._requiresHostedMode(this.model)) &&
 			runtimeStreamFunctions.get(this.agent.streamFunction) !== this._modelRuntime
 		) {
-			await this._modelRuntime.resolveChatGPTSignIn(this._agentRunAbortController?.signal);
+			await this._modelRuntime.refreshChatGPTSignIn(this.model);
 		}
 		this._syncPersistentClock();
 		const baseOptions = this._currentBaseSystemPromptOptions();

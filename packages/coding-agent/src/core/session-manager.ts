@@ -2676,8 +2676,12 @@ export class SessionManager {
 		this.appendCustomEntry("pi.persistent-renewal", renewalTarget(model));
 	}
 
+	hasPersistentRenewal(model: Model<Api>): boolean {
+		return this._getActiveBranch().settings.persistentRenewal === renewalTarget(model);
+	}
+
 	consumePersistentRenewal(model: Model<Api>): boolean {
-		if (this._getActiveBranch().settings.persistentRenewal !== renewalTarget(model)) return false;
+		if (!this.hasPersistentRenewal(model)) return false;
 		this.appendCustomEntry("pi.persistent-renewal", null);
 		return true;
 	}

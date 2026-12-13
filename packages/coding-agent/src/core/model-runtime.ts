@@ -872,19 +872,14 @@ export class ModelRuntime implements Models {
 		}
 	}
 
-	/** Custom streams need the current clock before they can decide whether to delegate to this runtime. */
-	async resolveChatGPTSignIn(signal?: AbortSignal): Promise<void> {
-		const resolution = await this.models.getAuth("openai", { signal });
-		this.openAIRoute = chatGPTSignInRoute(resolution?.auth.apiKey, resolution?.auth.baseUrl);
-	}
-
 	usesChatGPTSignIn(model: Model<Api>): boolean {
 		return this.openAIRoute?.(model) ?? false;
 	}
 
-	/** Finalize one session request after auth (including a command refresh), before fitting its transcript. */
-	preparePersistentRequest(transcript: TranscriptContext, prepare: (signIn: boolean) => boolean): void {
+	/** Finalize after auth. The returned function releases a request the custom stream never delegated. */
+	preparePersistentRequest(transcript: TranscriptContext, prepare: (signIn: boolean) => boolean): () => boolean {
 		this.persistentRequests.set(transcript, { transcript, prepare });
+		return () => this.persistentRequests.delete(transcript);
 	}
 
 	isUsingSubscription(providerId: string): boolean {
@@ -1335,7 +1330,7 @@ export class ModelRuntime implements Models {
 		options?: ModelsSimpleStreamOptions,
 		onPrepared?: (model: Model<Api>, options: SimpleStreamOptions) => void,
 	): AssistantMessageEventStream {
-		const persistent = this.persistentRequests.get(context);
+		const persistent = model.provider === "openai" ? this.persistentRequests.get(context) : undefined;
 		if (persistent) this.persistentRequests.delete(context);
 		const transcript = persistent?.transcript ?? normalizeContext(context);
 		if (isVirtualModel(model)) {
@@ -1381,7 +1376,7 @@ export class ModelRuntime implements Models {
 						),
 					onPrepared,
 					(preparedModel, preparedOptions) => {
-						if (persistent && preparedModel.provider === "openai") {
+						if (persistent) {
 							preparedOptions.renewPersistentDeadline = persistent.prepare(
 								isChatGPTSignIn(preparedModel, preparedOptions.apiKey),
 							);
