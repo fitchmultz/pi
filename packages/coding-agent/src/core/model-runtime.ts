@@ -872,6 +872,12 @@ export class ModelRuntime implements Models {
 		}
 	}
 
+	/** Custom streams need the current clock before they can decide whether to delegate to this runtime. */
+	async resolveChatGPTSignIn(signal?: AbortSignal): Promise<void> {
+		const resolution = await this.models.getAuth("openai", { signal });
+		this.openAIRoute = chatGPTSignInRoute(resolution?.auth.apiKey, resolution?.auth.baseUrl);
+	}
+
 	usesChatGPTSignIn(model: Model<Api>): boolean {
 		return this.openAIRoute?.(model) ?? false;
 	}
@@ -1375,7 +1381,7 @@ export class ModelRuntime implements Models {
 						),
 					onPrepared,
 					(preparedModel, preparedOptions) => {
-						if (persistent) {
+						if (persistent && preparedModel.provider === "openai") {
 							preparedOptions.renewPersistentDeadline = persistent.prepare(
 								isChatGPTSignIn(preparedModel, preparedOptions.apiKey),
 							);

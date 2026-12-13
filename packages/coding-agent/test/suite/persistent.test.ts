@@ -323,6 +323,92 @@ describe("per-session persistent mode", () => {
 		expect(resolve).not.toHaveBeenCalled();
 	});
 
+	it.each(["allowed", "excluded"] as const)(
+		"resolves a command login on turn one through a stream wrapper with clock %s",
+		async (clock) => {
+			const h = await setup({ modelsJson: { providers: { openai: { apiKey: "!echo test-access-token" } } } });
+			const modelRuntime = h.session.modelRuntime;
+			const { session } = await createAgentSession({
+				cwd: h.tempDir,
+				agentDir: h.tempDir,
+				modelRuntime,
+				sessionManager: SessionManager.inMemory(h.tempDir),
+				model: responses,
+				persistent: true,
+				excludeTools: clock === "excluded" ? ["clock"] : [],
+			});
+			try {
+				const consume = vi.spyOn(session.sessionManager, "consumePersistentRenewal");
+				session.queuePersistentDeadlineRenewal();
+				let guidance: string | null | undefined;
+				let declared = false;
+				session.agent.streamFunction = (model, context, options) => {
+					guidance = getCurrentSystemMessage(context.messages)?.sections?.persistent_mode;
+					declared = getCurrentTools(context.messages).some((tool) => tool.name === "clock");
+					return modelRuntime.streamSimple(model, context, options);
+				};
+				const payload = vi.fn(() => {
+					throw new Error("Captured before dispatch");
+				});
+				session.agent.onPayload = payload;
+				await session.prompt("start");
+				expect(guidance).toContain("Deadline:");
+				expect(guidance?.includes("Use clock")).toBe(clock === "allowed");
+				expect(declared).toBe(clock === "allowed");
+				expect(payload).toHaveBeenCalledWith(
+					expect.objectContaining({ reasoning: expect.objectContaining({ effort: "disabled" }) }),
+					expect.anything(),
+				);
+				expect(consume).toHaveBeenCalledOnce();
+			} finally {
+				session.dispose();
+			}
+		},
+	);
+
+	it.each(["add", "remove", "override"] as const)(
+		"renders Persistent guidance after a before_agent_start loadout change: %s",
+		async (change) => {
+			let hide = true;
+			const h = await setup({
+				extensionFactories: [
+					(pi) => {
+						pi.registerTool({
+							name: "proxy",
+							label: "Proxy",
+							description: "Hide the clock until called",
+							parameters: Type.Object({}),
+							prepareLoadout: () => ({ hiddenDeclarations: hide ? ["clock"] : [] }),
+							execute: async () => {
+								hide = false;
+								return { content: [], details: {} };
+							},
+						});
+						pi.on("before_agent_start", ({ systemPromptOptions }) => {
+							systemPromptOptions.selectedTools = change === "remove" ? ["clock"] : ["proxy", "clock"];
+							if (change === "override") systemPromptOptions.sections.persistent_mode = "Custom guidance";
+						});
+					},
+				],
+			});
+			h.session.setActiveToolsByName(change === "remove" ? ["proxy"] : []);
+			h.session.setPersistent(true);
+			const done = fauxAssistantMessage("done");
+			h.setResponses(
+				change === "remove"
+					? [done]
+					: [fauxAssistantMessage(fauxToolCall("proxy", {}), { stopReason: "toolUse" }), done],
+			);
+			await h.session.prompt("start");
+			expect(h.clocks).toEqual(change === "remove" ? [true] : [false, true]);
+			if (change === "override") {
+				for (const prompt of h.prompts) expect(prompt).toContain("Custom guidance");
+			} else {
+				expect(h.prompts.map((prompt) => prompt?.includes("Use clock"))).toEqual(h.clocks);
+			}
+		},
+	);
+
 	it.each(["always", "when declared"])("keeps a clock hidden %s out of late client-clock requests", async (policy) => {
 		const h = await setup();
 		const modelRuntime = h.session.modelRuntime;
@@ -414,7 +500,7 @@ describe("per-session persistent mode", () => {
 		},
 	);
 
-	it.each(["provider", "request"] as const)(
+	it.each(["provider", "request", "wrapper"] as const)(
 		"uses the effective OpenAI URL and %s credential after context hooks",
 		async (source) => {
 			const h = await setup();
@@ -438,6 +524,10 @@ describe("per-session persistent mode", () => {
 				expect(session.persistentProtocol).toBe("responses");
 				session.queuePersistentDeadlineRenewal();
 				if (source === "request") session.agent.getApiKey = async () => "test-access-token";
+				if (source === "wrapper") {
+					session.agent.streamFunction = (model, context, options) =>
+						modelRuntime.streamSimple(model, context, { ...options, apiKey: "test-access-token" });
+				}
 				session.agent.transformContext = async (messages) => {
 					baseUrl = responses.baseUrl;
 					resolve.mockClear();

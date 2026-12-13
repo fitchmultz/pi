@@ -714,6 +714,7 @@ export class AgentSession {
 	private _baseSystemPromptOptions!: NormalizedBuildSystemPromptOptions;
 	/** Prompt options after before_agent_start mutations for the active run. */
 	private _runSystemPromptOptions?: NormalizedBuildSystemPromptOptions;
+	private _persistentPromptOverridden = false;
 	private _contextUsageCache?: { sessionId: string; leaf: SessionEntry; value: ContextUsage };
 
 	constructor(config: AgentSessionConfig) {
@@ -1883,11 +1884,9 @@ export class AgentSession {
 				...runOptions,
 				model: this._promptModel(),
 				selectedTools: this.getActiveToolNames(),
-				hiddenTools: baseOptions.hiddenTools,
 				toolSnippets: { ...baseOptions.toolSnippets, ...runOptions.toolSnippets },
 				toolGuidelines: { ...baseOptions.toolGuidelines, ...runOptions.toolGuidelines },
 			});
-			refreshPersistentPrompt(options, this);
 			const updateMessage = this._preparePromptAndToolLoadout(options, nextContext.messages);
 			// Keep session.systemPrompt and ctx.getSystemPrompt() in step with what the provider sees.
 			this._runSystemPromptOptions = options;
@@ -2687,7 +2686,7 @@ export class AgentSession {
 					"Hosted persistent mode requires the clock tool. Allow clock or start a new session without Persistent.",
 				);
 			}
-			// A command credential refresh retries the same request, not a new renewal.
+			// A delegating wrapper and a credential retry both prepare the same request.
 			if (persistent) renew ??= this.sessionManager.consumePersistentRenewal(model);
 			const refreshClient = client && renew;
 			if (refreshClient) {
@@ -2705,17 +2704,14 @@ export class AgentSession {
 			}
 			return renew ?? false;
 		};
-		if (
-			persistent &&
-			model.provider === "openai" &&
-			runtimeStreamFunctions.get(this.agent.streamFunction) === this._modelRuntime
-		) {
+		if (persistent && model.provider === "openai") {
 			this._modelRuntime.preparePersistentRequest(transcript, (signIn) => {
 				this._preparedOpenAI = { model, signIn };
 				if (model === this.model) this._syncPersistentClock();
 				return prepare();
 			});
-			return { persistent };
+			// Only the SDK stream guarantees it will run the post-auth callback.
+			if (runtimeStreamFunctions.get(this.agent.streamFunction) === this._modelRuntime) return { persistent };
 		}
 		return { persistent, renewPersistentDeadline: prepare() };
 	}
@@ -2742,8 +2738,10 @@ export class AgentSession {
 		context.tools = tools;
 		options.selectedTools = tools.map((tool) => tool.name);
 		options.model = { provider: model.provider, id: model.id, name: model.name };
-		if (clockMode === "client") refreshPersistentPrompt(options, this);
-		else delete options.sections.persistent_mode;
+		if (!this._persistentPromptOverridden) {
+			if (clockMode === "client") refreshPersistentPrompt(options, this);
+			else delete options.sections.persistent_mode;
+		}
 		const current = getCurrentSystemMessage(transcript.messages);
 		const desired = buildSystemPromptSections(options);
 		const sections: Record<string, string | null> = {};
@@ -3198,6 +3196,8 @@ export class AgentSession {
 		// The tool list and rules must match the declarations the request carries.
 		options.hiddenTools = [...this._hiddenDeclarations];
 		this._baseSystemPromptOptions.hiddenTools = [...this._hiddenDeclarations];
+		if (!this._persistentPromptOverridden && options.forceSystemPrompt === undefined)
+			refreshPersistentPrompt(options, this);
 		// The model may have changed since the options were built (setModel, cycleModel, extensions).
 		options.model = this._promptModel();
 		const sections = diffSystemPromptSections(
@@ -3477,6 +3477,7 @@ export class AgentSession {
 			if (this._agentRunAbortRequested) this._finishCancelledRetry();
 			this._failedResponse = undefined;
 			this._runSystemPromptOptions = undefined;
+			this._persistentPromptOverridden = false;
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
 			await this._emitAgentSettled();
@@ -3498,14 +3499,21 @@ export class AgentSession {
 			await this._checkCompaction(lastAssistant, false);
 		}
 
-		if (this.model && runtimeStreamFunctions.get(this.agent.streamFunction) !== this._modelRuntime)
-			await this._modelRuntime.refreshChatGPTSignIn(this.model);
+		if (
+			this.model?.provider === "openai" &&
+			(this.persistent || this._requiresHostedMode(this.model)) &&
+			runtimeStreamFunctions.get(this.agent.streamFunction) !== this._modelRuntime
+		) {
+			await this._modelRuntime.resolveChatGPTSignIn(this._agentRunAbortController?.signal);
+		}
 		this._syncPersistentClock();
 		const baseOptions = this._currentBaseSystemPromptOptions();
 		const prompt = { ...baseOptions, sections: { ...baseOptions.sections } };
 		refreshPersistentPrompt(prompt, this);
+		const generatedGuidance = prompt.sections.persistent_mode;
 		const selectedToolsBefore = baseOptions.selectedTools;
 		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, prompt);
+		this._persistentPromptOverridden = result.systemPromptOptions.sections.persistent_mode !== generatedGuidance;
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
 		// which updates the live loadout instead. An explicit edit wins; otherwise the live
 		// loadout is authoritative, so a setActiveTools() call is not undone here.
