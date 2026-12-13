@@ -37,6 +37,7 @@ import {
 	type ImageModel,
 	type ImagesContext,
 	type ImagesOptions,
+	isChatGPTSignIn,
 	type LoginOptions,
 	lazyStream,
 	type Message,
@@ -829,6 +830,14 @@ export class ModelRuntime implements Models {
 
 	isUsingOAuth(providerId: string): boolean {
 		return this.snapshot.auth.get(providerId)?.type === "oauth";
+	}
+
+	/** A CLI access-token override has API-key storage but still uses the ChatGPT transport. */
+	usesChatGPTSignIn(model: Model<Api>): boolean {
+		return (
+			(model.provider === "openai" && this.isUsingOAuth(model.provider)) ||
+			isChatGPTSignIn(model, this.credentials.getRuntimeApiKey(model.provider))
+		);
 	}
 
 	isUsingSubscription(providerId: string): boolean {

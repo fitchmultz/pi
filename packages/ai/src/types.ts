@@ -680,6 +680,8 @@ export interface ProviderSummary {
  */
 export interface SystemMessage {
 	role: "system";
+	/** Hosted windows retained by compaction, even when the deadline itself was summarized. */
+	hostedPersistentModels?: Pick<AssistantMessage, "provider" | "api" | "model">[];
 	/** Instruction text. On the leading message this is the base prompt; later, additional instructions. */
 	content: string | TextContent[];
 	/**

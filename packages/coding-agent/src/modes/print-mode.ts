@@ -6,7 +6,7 @@
  * - `pi --mode json "prompt"` - JSON event stream
  */
 
-import type { AssistantMessage, ImageContent } from "@earendil-works/pi-ai";
+import { type AssistantMessage, type ImageContent, isPersistentDeadlineExceeded } from "@earendil-works/pi-ai";
 import { notifyCliReady } from "../cli/restart-protocol.ts";
 import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
 import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../core/output-guard.ts";
@@ -176,7 +176,8 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 
 		if (mode === "text") {
 			const state = session.state;
-			const lastMessage = state.messages[state.messages.length - 1];
+			// Deadline-expired calls end in synthetic error results, not another assistant turn.
+			const lastMessage = state.messages.findLast((message) => message.role !== "toolResult");
 
 			if (lastMessage?.role === "assistant") {
 				const assistantMsg = lastMessage as AssistantMessage;
@@ -191,7 +192,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 					}
 					if (assistantMsg.stopReason === "length") {
 						console.error(
-							assistantMsg.rawStopReason === "incomplete.reasoning_deadline_exceeded"
+							isPersistentDeadlineExceeded(assistantMsg)
 								? "Persistent deadline reached. Run /persistent renew to continue."
 								: "Response was truncated: the model reached its output token limit.",
 						);

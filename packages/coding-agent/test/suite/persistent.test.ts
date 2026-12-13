@@ -6,6 +6,7 @@ import {
 	fauxAssistantMessage,
 	fauxToolCall,
 	getCurrentSystemMessage,
+	getCurrentTools,
 	OPENAI_PERSISTENT_BUDGET_MS,
 	OPENAI_PERSISTENT_REFRESH_MS,
 	type SimpleStreamOptions,
@@ -23,16 +24,17 @@ import type {
 import { createAgentSession } from "../../src/core/sdk.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import persistentExtension from "../../src/extensions/persistent/index.ts";
-import { createHarness, type Harness } from "./harness.ts";
+import { createHarness, type Harness, type HarnessOptions } from "./harness.ts";
 
 const codex = getModel("openai-codex", "gpt-6.3-astra");
 const responses = getModel("openai", "gpt-6.3-astra");
 const harnesses: Harness[] = [];
 
-async function setup() {
+async function setup(options?: HarnessOptions) {
 	const h = await createHarness({
 		extensionFactories: [persistentExtension],
 		models: [{ id: "regular", reasoning: true }],
+		...options,
 	});
 	harnesses.push(h);
 	const { session } = h;
@@ -41,12 +43,26 @@ async function setup() {
 	session.setThinkingLevel("high");
 	const requests: SimpleStreamOptions[] = [];
 	const prompts: (string | null | undefined)[] = [];
+	const clocks: boolean[] = [];
 	session.agent.streamFunction = (_, context, options) => {
 		requests.push(options ?? {});
+		clocks.push(getCurrentTools(context.messages).some((tool) => tool.name === "clock"));
 		prompts.push(getCurrentSystemMessage(context.messages)?.sections?.persistent_mode);
 		return session.modelRuntime.streamSimple(h.getModel(), context, options);
 	};
-	return { ...h, requests, prompts };
+	return { ...h, requests, prompts, clocks };
+}
+
+function hostedReply() {
+	return {
+		...fauxAssistantMessage("hosted"),
+		provider: responses.provider,
+		model: responses.id,
+		api: responses.api,
+		persistent: true,
+		providerThinkingLevel: "persistent",
+		persistentDeadline: { deadline: "2026-12-13T09:00:00Z", reason: "activated" as const },
+	};
 }
 
 afterEach(() => {
@@ -55,6 +71,246 @@ afterEach(() => {
 });
 
 describe("per-session persistent mode", () => {
+	it("rejects both stale SDK writes after an in-memory fork reuses its manager", async () => {
+		const { session, sessionManager } = await setup();
+		session.setPersistent(true);
+		const entry = sessionManager.appendMessage(fauxAssistantMessage("saved"));
+		session.dispose();
+		sessionManager.createBranchedSession(entry);
+		const leaf = sessionManager.getLeafId();
+		expect(() => session.queuePersistentDeadlineRenewal()).toThrow(/disposed/);
+		expect(() => session.setPersistent(false)).toThrow(/disposed/);
+		expect(sessionManager.getLeafId()).toBe(leaf);
+		expect(sessionManager.getPersistent()).toBe(true);
+	});
+
+	it.each(["agent_start", "transformContext"])("keeps the clock, prompt and mode together at %s", async (hook) => {
+		const h = await setup();
+		const { session } = h;
+		const toggle = () => session.setPersistent(!session.persistent);
+		if (hook === "agent_start") {
+			session.subscribe((event) => {
+				if (event.type === "agent_start") toggle();
+			});
+		} else {
+			session.agent.transformContext = async (messages) => {
+				toggle();
+				return messages;
+			};
+		}
+		h.setResponses([fauxAssistantMessage("on"), fauxAssistantMessage("off")]);
+		await session.prompt("on");
+		await session.prompt("off");
+		expect(h.requests.map((opts) => !!opts.persistent)).toEqual([true, false]);
+		expect(h.clocks).toEqual([true, false]);
+		expect(h.prompts.map(Boolean)).toEqual([true, false]);
+	});
+
+	it("never applies a late switch to Astra to an already routed Gemini request", async () => {
+		const h = await setup();
+		const { session } = h;
+		const astra = session.model!;
+		const gemini = getModel("google", "gemini-4-carbon");
+		await session.modelRuntime.setRuntimeApiKey("google", "test");
+		await session.setModel(gemini);
+		session.agent.transformContext = async (messages) => {
+			await session.setModel(astra);
+			session.setPersistent(true);
+			return messages;
+		};
+		const dispatch = vi.spyOn(session.agent, "streamFunction");
+		h.setResponses([fauxAssistantMessage("fixed"), fauxAssistantMessage("on")]);
+		await session.prompt("first");
+		await session.prompt("second");
+		expect(dispatch.mock.calls.map(([model]) => model.id)).toEqual([gemini.id, astra.id]);
+		expect(h.requests.map((r) => !!r.persistent)).toEqual([false, true]);
+		expect(h.clocks).toEqual([false, true]);
+		expect(h.prompts.map(Boolean)).toEqual([false, true]);
+	});
+
+	it("restores a client clock after the last recorded declaration removed it", async () => {
+		const h = await setup();
+		h.setResponses([fauxAssistantMessage("on"), fauxAssistantMessage("off"), fauxAssistantMessage("on")]);
+		h.session.setPersistent(true);
+		await h.session.prompt("on");
+		h.session.setPersistent(false);
+		await h.session.prompt("off");
+		h.session.setPersistent(true);
+		const leaf = h.sessionManager.getLeafId()!;
+		await h.session.prompt("on again");
+		await h.session.navigateTree(leaf);
+		expect(h.session.getActiveToolNames()).toContain("clock");
+		h.session.dispose();
+		const { session } = await createAgentSession({
+			cwd: h.tempDir,
+			agentDir: h.tempDir,
+			sessionManager: h.sessionManager,
+			model: codex,
+		});
+		try {
+			expect(session.persistent).toBe(true);
+			expect(session.getActiveToolNames()).toContain("clock");
+		} finally {
+			session.dispose();
+		}
+	});
+
+	it("restores hosted mode on resume and tree navigation even after an unsupported selection", async () => {
+		const h = await setup();
+		const { session, sessionManager } = h;
+		await session.modelRuntime.setRuntimeApiKey("openai", "sk-test");
+		await session.setModel(responses);
+		session.setPersistent(true);
+		sessionManager.appendMessage(hostedReply());
+		session.refreshContext();
+		const oldLeaf = sessionManager.getLeafId();
+		await expect(session.setModel({ ...responses, compat: { supportsPersistentMode: false } })).rejects.toThrow(
+			/hosted/,
+		);
+		expect(session.model).toBe(responses);
+		expect(sessionManager.getLeafId()).toBe(oldLeaf);
+		await session.setModel(h.getModel());
+		const target = sessionManager.appendMessage(fauxAssistantMessage("fixed"));
+		session.refreshContext();
+		expect(session.persistent).toBe(false);
+		await session.setModel(responses);
+		await session.navigateTree(target);
+		expect(session.persistent).toBe(true);
+		session.dispose();
+		const { session: resumed } = await createAgentSession({
+			cwd: h.tempDir,
+			agentDir: h.tempDir,
+			model: responses,
+			sessionManager,
+		});
+		try {
+			expect(resumed.persistent).toBe(true);
+		} finally {
+			resumed.dispose();
+		}
+	});
+
+	it("retains the hosted marker while compaction keeps conversation but not across new_context", async () => {
+		const { session, sessionManager } = await setup();
+		await session.modelRuntime.setRuntimeApiKey("openai", "sk-test");
+		await session.setModel(responses);
+		session.setPersistent(true);
+		sessionManager.appendMessage({ role: "system", content: "test", timestamp: 1 });
+		sessionManager.appendMessage(hostedReply());
+		const tail = sessionManager.appendMessage({ role: "user", content: "continue", timestamp: 2 });
+		sessionManager.appendCompaction("summary", tail, 100);
+		session.refreshContext();
+		expect(() => session.setPersistent(false)).toThrow(/\/new/);
+		sessionManager.appendCompaction("clean", null, 100);
+		session.refreshContext();
+		expect(() => session.setPersistent(false)).not.toThrow();
+	});
+
+	it("uses a client clock for runtime ChatGPT access tokens and refreshes the protocol before the next turn", async () => {
+		const h = await setup();
+		const { session } = h;
+		await session.modelRuntime.setRuntimeApiKey("openai", "test-access-token");
+		await session.setModel(responses);
+		session.setPersistent(true);
+		expect(session.persistentProtocol).toBe("codex");
+		expect(session.getActiveToolNames()).toContain("clock");
+		await session.modelRuntime.setRuntimeApiKey("openai", "sk-test");
+		h.setResponses([fauxAssistantMessage("fresh")]);
+		await session.prompt("first");
+		expect(h.clocks).toEqual([false]);
+		expect(h.prompts.map(Boolean)).toEqual([false]);
+	});
+
+	it("activates the client clock when the first fixed in-flight response starts a tool continuation", async () => {
+		const h = await setup();
+		const { session } = h;
+		await session.modelRuntime.setRuntimeApiKey("openai", "sk-test");
+		await session.setModel(responses);
+		const stream = session.agent.streamFunction;
+		let dispatched = false;
+		session.agent.streamFunction = (model, context, options) => {
+			if (dispatched) return stream(model, context, options);
+			dispatched = true;
+			session.setPersistent(true);
+			const first = createAssistantMessageEventStream();
+			first.push({
+				type: "done",
+				reason: "toolUse",
+				message: {
+					...fauxAssistantMessage(fauxToolCall("noop", {}), { stopReason: "toolUse" }),
+					provider: model.provider,
+					model: model.id,
+					api: model.api,
+				},
+			});
+			return first;
+		};
+		h.setResponses([fauxAssistantMessage("continued")]);
+		await session.prompt("first");
+		expect(h.requests[0]?.persistent).toBe(true);
+		expect(h.prompts[0]).toContain("Use clock");
+		expect(h.clocks).toEqual([true]);
+	});
+
+	it.each([{ excludedToolNames: ["clock", "background_command"] }, { allowedToolNames: [] }])(
+		"respects tool restrictions in the request and guidance: %o",
+		async (options) => {
+			const h = await setup(options);
+			h.session.setPersistent(true);
+			h.setResponses([fauxAssistantMessage("client")]);
+			await h.session.prompt("first");
+			expect(h.prompts[0]).toContain("Deadline:");
+			expect(h.prompts[0]).not.toMatch(/clock|background_command/);
+			expect(h.clocks[0]).toBe(false);
+			await h.session.setModel({ ...responses, provider: h.getModel().provider });
+			await h.session.prompt("hosted");
+			expect(h.session.messages.at(-1)).toMatchObject({
+				stopReason: "error",
+				errorMessage: expect.stringMatching(/requires.*clock/),
+			});
+			expect(h.requests).toHaveLength(1);
+		},
+	);
+
+	it("binds a pending hosted renewal to its branch and restores it once after a working-session save", async () => {
+		const h = await setup();
+		const { session, sessionManager } = h;
+		await session.modelRuntime.setRuntimeApiKey("openai", "sk-test");
+		await session.setModel(responses);
+		session.setPersistent(true);
+		const target = sessionManager.appendMessage(hostedReply());
+		session.refreshContext();
+		session.queuePersistentDeadlineRenewal();
+		await session.navigateTree(target);
+		h.setResponses([fauxAssistantMessage("branch"), fauxAssistantMessage("renewed"), fauxAssistantMessage("next")]);
+		await session.prompt("branch");
+		expect(h.requests[0].renewPersistentDeadline).not.toBe(true);
+		session.dispose();
+		const opts = { cwd: h.tempDir, agentDir: h.tempDir, modelRuntime: session.modelRuntime };
+		const { session: original } = await createAgentSession({
+			...opts,
+			model: responses,
+			persistent: true,
+			sessionManager: SessionManager.inMemory(h.tempDir),
+		});
+		original.queuePersistentDeadlineRenewal();
+		const hold = await original.acquireWorkingSession();
+		await hold.release();
+		original.dispose();
+		const { session: restored } = await createAgentSession({
+			modelRuntime: opts.modelRuntime,
+			workingSession: hold.state,
+		});
+		try {
+			restored.agent.streamFunction = session.agent.streamFunction;
+			await restored.prompt("after restore");
+			await restored.prompt("next");
+			expect(h.requests.slice(1).map((r) => !!r.renewPersistentDeadline)).toEqual([true, false]);
+		} finally {
+			restored.dispose();
+		}
+	});
+
 	it("allows cross-host fixtures to omit Persistent while the runner supplies it", async () => {
 		const { session } = await setup();
 		const runner = session.extensionRunner;
@@ -235,7 +491,7 @@ describe("per-session persistent mode", () => {
 			refresh: "test-refresh",
 			expires: Date.now() + 3_600_000,
 		}));
-		await session.modelRuntime.setRuntimeApiKey(model.provider, "test-key");
+		await session.modelRuntime.setRuntimeApiKey(model.provider, "sk-test");
 		await session.setModel(model);
 		session.setPersistent(true);
 		session.setPersistent(false);
@@ -280,7 +536,7 @@ describe("per-session persistent mode", () => {
 			await run;
 		}
 		expect(session.isStreaming).toBe(false);
-		expect(() => session.setPersistent(false)).toThrow(/\/compact/);
+		expect(() => session.setPersistent(false)).toThrow(/\/new/);
 		expect(sessionManager.getPersistent()).toBe(true);
 		expect(() => session.queuePersistentDeadlineRenewal()).not.toThrow();
 	});
@@ -321,11 +577,11 @@ describe("per-session persistent mode", () => {
 			persistentDeadline: { deadline: "2026-12-13T09:00:00Z", reason: "turn_start" },
 		});
 		session.refreshContext();
-		expect(() => session.setPersistent(false)).toThrow(/\/compact/);
+		expect(() => session.setPersistent(false)).toThrow(/\/new/);
 		expect(session.persistent).toBe(true);
 		const warning = vi.spyOn(console, "error").mockImplementation(() => {});
 		await session.prompt("/persistent off");
-		expect(warning).toHaveBeenCalledWith(expect.stringContaining("/compact"));
+		expect(warning).toHaveBeenCalledWith(expect.stringContaining("/new"));
 	});
 
 	it("restores the selected branch, journal, fork and managed snapshot, but starts new sessions off", async () => {

@@ -171,6 +171,32 @@ describe("Azure OpenAI Responses parity with OpenAI Responses", () => {
 			.join("");
 	}
 
+	it("does not write a clock to the shared Azure model or opt it into mid-conversation effort updates", async () => {
+		const tools = [{ type: "web_search" }];
+		const model = { ...getModel("azure", "gpt-6.3-astra"), samplingParams: { tools } };
+		const payloads: unknown[] = [];
+		const send = async (messages: Message[], persistent: boolean) =>
+			streamAzureOpenAIResponses(model, normalizeContext({ messages }), {
+				apiKey: "azure-test-key",
+				env: { AZURE_OPENAI_BASE_URL: "https://example.openai.azure.com/openai/v1" },
+				fetch: async () => new Response(sseBody("resp"), { headers: { "content-type": "text/event-stream" } }),
+				onPayload: (body) => {
+					payloads.push(body);
+				},
+				persistent,
+			}).result();
+		const user: Message = { role: "user", content: "hi", timestamp: 0 };
+		await send([user], true);
+		expect(payloads[0]).toMatchObject({ tools: [{ type: "web_search" }, { type: "clock" }] });
+		expect(tools).toEqual([{ type: "web_search" }]);
+		const fixed = await send([user], false);
+		await send([user, fixed, user], true);
+		expect(payloads[2]).toMatchObject({ reasoning: { effort: "disabled" } });
+		expect(payloads[2]).not.toMatchObject({
+			input: expect.arrayContaining([expect.objectContaining({ type: "configuration_update" })]),
+		});
+	});
+
 	it("emits configuration_update for mid-convo effort changes and records providerThinkingLevel", async () => {
 		const baseModel = getModel("azure", "gpt-6.2-sol");
 		const model: Model<"azure-openai-responses"> = {

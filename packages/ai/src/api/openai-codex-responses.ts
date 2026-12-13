@@ -655,7 +655,7 @@ function buildRequestBody(
 			supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
 			toolSupport,
 			toolOptions: { strict: null, supportsStrictMode, supportsOpenAIGrammarTools },
-			configurationUpdateEffort,
+			configurationUpdateEffort: model.compat?.supportsMidConvoEffort ? configurationUpdateEffort : undefined,
 			effortBaseline: "initial",
 			summaryBlock: getOpenAIProviderSummaryBlock(model, context.messages),
 			compactionTrigger: options?.providerSummary !== undefined,
@@ -691,6 +691,7 @@ function buildRequestBody(
 
 	const effort =
 		requestEffortBaseline ??
+		configurationUpdateEffort ??
 		(options?.reasoningEffort !== undefined ? resolveReasoningEffort(model, options.reasoningEffort) : undefined);
 	if (effort !== undefined) {
 		if (effort !== null) {

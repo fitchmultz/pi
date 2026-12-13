@@ -1,13 +1,16 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
+	type Api,
 	type AssistantMessage,
 	getCurrentSystemMessage,
 	getCurrentTools,
 	getInitialSystemMessage,
 	getNetToolChanges,
 	type ImageContent,
+	isHostedPersistentReply,
 	type JsonObject,
 	type Message,
+	type Model,
 	type SystemMessage,
 	type TextContent,
 	type Tool,
@@ -505,13 +508,25 @@ function pathFromLeaf(index: ReadonlyMap<string, SessionEntry>, leaf: SessionEnt
 	return path;
 }
 
-type SessionContextSettings = Pick<SessionContext, "thinkingLevel" | "model"> & { persistent: boolean };
+type SessionContextSettings = Pick<SessionContext, "thinkingLevel" | "model"> & {
+	persistent: boolean;
+	persistentRenewal?: string;
+};
+
+function renewalTarget(model: Model<Api>): string {
+	return `${model.provider}\0${model.api}\0${model.id}`;
+}
 
 function applySessionContextSettings(settings: SessionContextSettings, entry: SessionEntry): void {
 	if (entry.type === "thinking_level_change") {
 		settings.thinkingLevel = entry.thinkingLevel;
 	} else if (entry.type === "custom" && entry.customType === "pi.persistent") {
 		settings.persistent = entry.data === true;
+		if (!settings.persistent) settings.persistentRenewal = undefined;
+	} else if (entry.type === "custom" && entry.customType === "pi.persistent-renewal") {
+		settings.persistentRenewal = typeof entry.data === "string" ? entry.data : undefined;
+	} else if (entry.type === "compaction" && entry.firstKeptEntryId === entry.id) {
+		settings.persistentRenewal = undefined;
 	} else if (entry.type === "model_change") {
 		settings.model = { provider: entry.provider, modelId: entry.modelId };
 	} else if (entry.type === "message" && entry.message.role === "assistant") {
@@ -2656,6 +2671,17 @@ export class SessionManager {
 		return this.appendCustomEntry("pi.persistent", enabled);
 	}
 
+	/** Keep a queued renewal on the selected path, including across working-session restores. */
+	queuePersistentRenewal(model: Model<Api>): void {
+		this.appendCustomEntry("pi.persistent-renewal", renewalTarget(model));
+	}
+
+	consumePersistentRenewal(model: Model<Api>): boolean {
+		if (this._getActiveBranch().settings.persistentRenewal !== renewalTarget(model)) return false;
+		this.appendCustomEntry("pi.persistent-renewal", null);
+		return true;
+	}
+
 	/** Append a thinking level change as child of current leaf, then advance leaf. Returns entry id. */
 	appendThinkingLevelChange(thinkingLevel: string): string {
 		const entry: ThinkingLevelChangeEntry = {
@@ -2753,6 +2779,22 @@ export class SessionManager {
 						...(providerSummary ? { providerSummary } : {}),
 					}),
 		};
+		// A retained tail belongs to the original hosted window, even if the first kept
+		// item is a user message. A retain-none reset deliberately starts a new window.
+		const kept = projection.entries.findLastIndex((item) => item.sourceEntry.id === firstKeptEntryId);
+		if (kept >= 0 && projection.entries.slice(kept).some((item) => item.messages.some((m) => m.role !== "system"))) {
+			const windows = [...(getInitialSystemMessage(projection.messages)?.hostedPersistentModels ?? [])];
+			for (const message of projection.messages) {
+				if (message.role !== "assistant" || !isHostedPersistentReply(message)) continue;
+				const { provider, api, model } = message;
+				if (!windows.some((w) => w.provider === provider && w.api === api && w.model === model))
+					windows.push({ provider, api, model });
+			}
+			if (windows.length) {
+				entry.systemMessage ??= { role: "system", content: "", timestamp: Date.parse(timestamp) };
+				entry.systemMessage.hostedPersistentModels = windows;
+			}
+		}
 		this._appendEntry(entry);
 		return entry.id;
 	}

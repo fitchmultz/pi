@@ -71,10 +71,16 @@ export function refreshPersistentPrompt(sections: Record<string, string>, sessio
 		start = now;
 		manager.appendCustomEntry(budgetEntry, now);
 	}
-	sections.persistent_mode = `Persistent mode: rolling ${OPENAI_PERSISTENT_DEADLINE} budget, refreshed every ${OPENAI_PERSISTENT_REFRESH_MS / 3_600_000}h. Deadline: ${new Date(start + OPENAI_PERSISTENT_BUDGET_MS).toISOString()}.
-Question assumptions, test alternative approaches and verify thoroughly before answering. Respect user stop conditions; finish when done.
-Use background_command for long local builds or monitors; completion wakes this session. Use clock (curr_time or sleep) for time checks and external polling.
-<current_time_reminder>${new Date(start).toISOString()} at last refresh</current_time_reminder>`;
+	const tools = session.getActiveToolNames();
+	const guidance = [
+		`Persistent mode: rolling ${OPENAI_PERSISTENT_DEADLINE} budget, refreshed every ${OPENAI_PERSISTENT_REFRESH_MS / 3_600_000}h. Deadline: ${new Date(start + OPENAI_PERSISTENT_BUDGET_MS).toISOString()}.`,
+		"Question assumptions, test alternative approaches and verify thoroughly before answering. Respect user stop conditions; finish when done.",
+	];
+	if (tools.includes("background_command"))
+		guidance.push("Use background_command for long local builds or monitors; completion wakes this session.");
+	if (tools.includes("clock")) guidance.push("Use clock (curr_time or sleep) for time checks and external polling.");
+	guidance.push(`<current_time_reminder>${new Date(start).toISOString()} at last refresh</current_time_reminder>`);
+	sections.persistent_mode = guidance.join("\n");
 }
 
 function status(ctx: ExtensionContext): string {

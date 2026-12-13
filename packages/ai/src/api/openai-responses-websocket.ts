@@ -1021,7 +1021,11 @@ export async function* streamOpenAIResponsesWebSocket(
 				model,
 				normalizeContext({ messages: [output] }),
 				OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
-				{ grammarToolInputProperties, toolSupport: "none" },
+				{
+					grammarToolInputProperties,
+					toolSupport: "none",
+					hostedClock: output.providerThinkingLevel === "persistent" ? "output" : false,
+				},
 			);
 			recordWebSocketContinuationState(lease.entry, fullBody, responseId, responseItems);
 		}

@@ -1,7 +1,7 @@
 import OpenAI from "openai";
 import { APIConnectionError, APIError } from "openai/error";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
-import { clampThinkingLevel, getMidConvoToolSupport } from "../models.ts";
+import { clampThinkingLevel, getMidConvoToolSupport, isChatGPTSignIn } from "../models.ts";
 import type {
 	Api,
 	AssistantMessage,
@@ -62,19 +62,6 @@ const OPENAI_RESPONSES_MIN_OUTPUT_TOKENS = 16;
 const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
 const CHATGPT_WORKSPACE_LIMIT_HINT =
 	"You've reached your ChatGPT workspace's usage limit. Ask your workspace admin to increase it at admin.openai.com → Workspace → Usage limits.";
-
-/**
- * OpenAI API keys start with `sk-`; a different credential sent directly to OpenAI
- * is a Sign in with ChatGPT access token.
- */
-function isChatGPTSignIn(model: Model<"openai-responses">, apiKey: string | undefined): boolean {
-	return (
-		model.provider === "openai" &&
-		model.baseUrl === "https://api.openai.com/v1" &&
-		apiKey !== undefined &&
-		!apiKey.startsWith("sk-")
-	);
-}
 
 function getClientApiKey(provider: string, apiKey: string | undefined, headers: ProviderHeaders | undefined): string {
 	if (apiKey) return apiKey;

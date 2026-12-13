@@ -9,10 +9,12 @@ import {
 	EventStream,
 	getCurrentTools,
 	getToolStateChanges,
+	isPersistentDeadlineExceeded,
 	mergeClientIdentity,
 	normalizeContext,
 	PI_ATTRIBUTION,
 	type SystemMessage,
+	supportsPersistentMode,
 	type ToolResultMessage,
 	type ToolStateChanges,
 	validateToolArguments,
@@ -282,12 +284,10 @@ async function runLoop(
 		const toolResults: ToolResultMessage[] = [];
 		let hasMoreToolCalls = false;
 		if (toolCalls.length > 0) {
-			// A "length" stop means the output was cut off by the token limit, so
-			// every tool call in the message may carry truncated arguments. Fail
-			// them all instead of executing potentially borked calls.
+			// A token limit or deadline can interrupt arguments mid-call.
 			const executedToolBatch =
 				message.stopReason === "length"
-					? await failToolCallsFromTruncatedMessage(toolCalls, emit)
+					? await failToolCallsFromTruncatedMessage(message, toolCalls, emit)
 					: await executeToolCalls(currentContext, message, config, signal, emit);
 			toolResults.push(...executedToolBatch.messages);
 			hasMoreToolCalls = !executedToolBatch.terminate;
@@ -307,7 +307,7 @@ async function runLoop(
 		const decision = await config.finishTurn?.(lastCompletedTurn, signal);
 		await emit({ type: "turn_end", message, toolResults });
 
-		if (decision?.action === "end") break;
+		if (decision?.action === "end" || isPersistentDeadlineExceeded(message)) break;
 		// Natural work satisfies this turn's continuation; it never adds a later request.
 		pendingMessages = (await config.getSteeringMessages?.()) || [];
 		if (hasMoreToolCalls || pendingMessages.length > 0) continue;
@@ -398,8 +398,10 @@ async function streamAssistantResponse(
 	const resolvedApiKey =
 		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
 
-	const { getPersistentOptions, ...options } = config;
-	const { persistent, renewPersistentDeadline } = getPersistentOptions?.() ?? options;
+	const { getPersistentOptions, persistent: requested, renewPersistentDeadline: renewal, ...options } = config;
+	const live = getPersistentOptions?.(config.model, context, llmContext);
+	const persistent = (live?.persistent ?? requested) && supportsPersistentMode(config.model);
+	const renewPersistentDeadline = live?.renewPersistentDeadline ?? renewal;
 	const response = await streamFunction(config.model, llmContext, {
 		...options,
 		...(persistent ? { persistent: true, reasoning: undefined, renewPersistentDeadline } : {}),
@@ -476,12 +478,13 @@ async function streamAssistantResponse(
 
 /**
  * Fail all tool calls from an assistant message that was truncated by the
- * output token limit. Streamed tool-call arguments are finalized with a
+ * output token limit or deadline. Streamed tool-call arguments are finalized with a
  * best-effort JSON salvage parser, so a truncated message can yield tool calls
  * whose arguments parse and validate but are silently incomplete. None of them
  * are safe to execute; report each as an error so the model can re-issue them.
  */
 async function failToolCallsFromTruncatedMessage(
+	message: AssistantMessage,
 	toolCalls: AgentToolCall[],
 	emit: AgentEventSink,
 ): Promise<ExecutedToolCallBatch> {
@@ -496,7 +499,9 @@ async function failToolCallsFromTruncatedMessage(
 		const finalized: FinalizedToolCallOutcome = {
 			toolCall,
 			result: createErrorToolResult(
-				`Tool call "${toolCall.name}" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.`,
+				isPersistentDeadlineExceeded(message)
+					? `Tool call "${toolCall.name}" was not executed: the persistent deadline expired. Renew before retrying.`
+					: `Tool call "${toolCall.name}" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.`,
 			),
 			isError: true,
 		};

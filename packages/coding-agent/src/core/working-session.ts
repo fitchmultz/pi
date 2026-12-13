@@ -67,6 +67,7 @@ export interface WorkingSession {
 	leafId: string | null;
 	model?: { provider: string; id: string };
 	thinkingLevel: ThinkingLevel;
+	/** Active mode. Pending deadline renewals live on the selected journal path, not the process. */
 	persistent?: boolean;
 	scopedModels: Array<{ provider: string; id: string; thinkingLevel?: ThinkingLevel }>;
 	activeTools: string[];

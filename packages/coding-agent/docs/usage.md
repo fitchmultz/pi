@@ -47,6 +47,7 @@ Type `/` to search the available commands. The commands you will use most often 
 
 - `/model` selects a model. Press `Ctrl+L` to open the same selector.
 - `/thinking` selects how much reasoning the current model uses. Press `Shift+Tab` to cycle through supported levels.
+- `/persistent` toggles [Persistent reasoning](cli.md#persistent-reasoning) on GPT-6.3 Astra. Use `/persistent status` to see the active clock and deadline.
 - `/login` and `/logout` manage provider access.
 - `/settings` changes common preferences.
 

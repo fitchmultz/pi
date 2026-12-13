@@ -170,7 +170,12 @@ export function isContextOverflow(message: AssistantMessage, contextWindow?: num
 	// Case 3: Length-stop overflow (Xiaomi MiMo style) - server truncates oversized input
 	// to fit the context window, leaving no room for output. Returns stopReason "length"
 	// with output=0 and input+cacheRead filling the context window.
-	if (contextWindow && message.stopReason === "length" && message.usage.output === 0) {
+	if (
+		contextWindow &&
+		message.stopReason === "length" &&
+		!isPersistentDeadlineExceeded(message) &&
+		message.usage.output === 0
+	) {
 		const inputTokens = message.usage.input + message.usage.cacheRead;
 		if (inputTokens >= contextWindow * 0.99) {
 			return true;
@@ -178,6 +183,11 @@ export function isContextOverflow(message: AssistantMessage, contextWindow?: num
 	}
 
 	return false;
+}
+
+/** An expired hosted deadline needs explicit renewal rather than a truncation retry. */
+export function isPersistentDeadlineExceeded(message: AssistantMessage): boolean {
+	return message.rawStopReason === "incomplete.reasoning_deadline_exceeded";
 }
 
 /**
@@ -191,7 +201,7 @@ export function isRecoverableLength(message: AssistantMessage, desiredMaxOutput:
 		message.stopReason === "length" &&
 		message.rawStopReason !== "CONTINUATION" &&
 		message.rawStopReason !== "requires_continuation" &&
-		message.rawStopReason !== "incomplete.reasoning_deadline_exceeded" &&
+		!isPersistentDeadlineExceeded(message) &&
 		desiredMaxOutput > 0 &&
 		message.usage.output < desiredMaxOutput
 	);

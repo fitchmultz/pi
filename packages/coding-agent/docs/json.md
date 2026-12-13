@@ -121,7 +121,8 @@ Use `toolCallId` to correlate the lifecycle. `partialResult` is the latest parti
 | `queue_update` | `steering`, `followUp` | The pending steering or follow-up queue changed. Both fields contain the complete current queue. |
 | `entry_appended` | `entry` | A session entry was appended, such as a custom entry, usage record, context edit or compaction summary. |
 | `session_info_changed` | `name` | The session display name changed. An absent `name` means it was cleared. |
-| `thinking_level_changed` | `level` | The active thinking level changed. |
+| `thinking_level_changed` | `level` | The fixed thinking level changed. |
+| `persistent_changed` | `enabled` | [Persistent reasoning](cli.md#persistent-reasoning) turned on or off for this session. |
 
 The `entry` value uses a persisted [session entry type](session-format.md#entry-types).
 

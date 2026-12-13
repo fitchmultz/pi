@@ -1,4 +1,4 @@
-import type { AssistantMessage, ImageContent } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ImageContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionShutdownEvent } from "../src/index.ts";
 import { runPrintMode } from "../src/modes/print-mode.ts";
@@ -13,7 +13,7 @@ type FakeExtensionRunner = {
 type FakeSession = {
 	sessionManager: { getHeader: () => object | undefined };
 	agent: { waitForIdle: () => Promise<void>; subscribe: ReturnType<typeof vi.fn> };
-	state: { messages: AssistantMessage[] };
+	state: { messages: (AssistantMessage | ToolResultMessage)[] };
 	extensionRunner: FakeExtensionRunner;
 	bindExtensions: ReturnType<typeof vi.fn>;
 	bindWorkingSessionHost: ReturnType<typeof vi.fn>;
@@ -157,6 +157,26 @@ describe("runPrintMode", () => {
 
 		expect(exitCode).toBe(1);
 		expect(errorSpy).toHaveBeenCalled();
+	});
+
+	it("reports an expired deadline even when a rejected tool call ends the transcript", async () => {
+		const runtimeHost = createRuntimeHost({
+			...createAssistantMessage({ stopReason: "length" }),
+			rawStopReason: "incomplete.reasoning_deadline_exceeded",
+			content: [{ type: "toolCall", name: "read", id: "call", arguments: {} }],
+		});
+		runtimeHost.session.state.messages.push({
+			role: "toolResult",
+			toolCallId: "call",
+			toolName: "read",
+			isError: true,
+			content: [],
+			timestamp: Date.now(),
+		});
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const code = await runPrintMode(runtimeHost as unknown as Parameters<typeof runPrintMode>[0], { mode: "text" });
+		expect(code).toBe(1);
+		expect(error).toHaveBeenCalledWith(expect.stringContaining("/persistent renew"));
 	});
 
 	// A signal during the final disposal used to hit no handler and kill pi mid-dispose.
