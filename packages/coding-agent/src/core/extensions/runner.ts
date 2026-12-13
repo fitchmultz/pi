@@ -1492,7 +1492,7 @@ export class ExtensionRunner {
 	/** Handoff helpers belong to the runner that supplied them, even when reload reuses the session. */
 	createReplacedSessionContext(
 		actions: Pick<ReplacedSessionContext, "sendMessage" | "sendUserMessage">,
-	): ReplacedSessionContext {
+	): ReplacedSessionContext & RunnerCommandContext {
 		const helpers: typeof actions = {
 			sendMessage: async (message, options) => {
 				this.assertActive();

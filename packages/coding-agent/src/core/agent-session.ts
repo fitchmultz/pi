@@ -123,7 +123,6 @@ import {
 	type MessageStartEvent,
 	type MessageUpdateEvent,
 	type RegisteredTool,
-	type ReplacedSessionContext,
 	type SessionBeforeCompactResult,
 	type SessionBeforeTreeResult,
 	type SessionBoundaryDraft,
@@ -6557,7 +6556,7 @@ export class AgentSession {
 	// Extension System
 	// =========================================================================
 
-	createReplacedSessionContext(): ReplacedSessionContext {
+	createReplacedSessionContext(): ReturnType<ExtensionRunner["createReplacedSessionContext"]> {
 		return this._extensionRunner.createReplacedSessionContext({
 			sendMessage: (message, options) => this.sendCustomMessage(message, options),
 			sendUserMessage: (content, options) => this.sendUserMessage(content, options),

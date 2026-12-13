@@ -54,6 +54,7 @@ describe("per-session persistent mode", () => {
 		const runner = session.extensionRunner;
 		const tool = runner.createToolContext("test", undefined);
 		const command = runner.createCommandContext();
+		const replacement = session.createReplacedSessionContext();
 		const { persistent, persistentProtocol, ...base } = runner.createContext();
 
 		const toolFixture: ExtensionToolContext = {
@@ -75,16 +76,18 @@ describe("per-session persistent mode", () => {
 		expect(toolFixture).not.toHaveProperty("persistent");
 		expect(commandFixture).not.toHaveProperty("setPersistent");
 
-		for (const ctx of [{ persistent, persistentProtocol }, tool, command]) {
+		for (const ctx of [{ persistent, persistentProtocol }, tool, command, replacement]) {
 			expectTypeOf(ctx.persistent).toEqualTypeOf<boolean>();
 			expectTypeOf(ctx.persistentProtocol).toEqualTypeOf<"codex" | "responses">();
 			expect(ctx.persistent).toBe(false);
 			expect(ctx.persistentProtocol).toBe("codex");
 		}
-		expectTypeOf(command.setPersistent).toEqualTypeOf<(enabled: boolean) => void>();
-		expectTypeOf(command.queuePersistentDeadlineRenewal).toEqualTypeOf<() => void>();
-		expect(command.setPersistent).toBeTypeOf("function");
-		expect(command.queuePersistentDeadlineRenewal).toBeTypeOf("function");
+		for (const ctx of [command, replacement]) {
+			expectTypeOf(ctx.setPersistent).toEqualTypeOf<(enabled: boolean) => void>();
+			expectTypeOf(ctx.queuePersistentDeadlineRenewal).toEqualTypeOf<() => void>();
+			expect(ctx.setPersistent).toBeTypeOf("function");
+			expect(ctx.queuePersistentDeadlineRenewal).toBeTypeOf("function");
+		}
 	});
 
 	it("toggles the command without affecting other sessions, settings or the saved effort", async () => {
