@@ -266,7 +266,11 @@ describe("TuiAltScreen", () => {
 		const terminal = new RecordingTerminal(30, 4);
 		const tui = new TuiAltScreen(terminal, true, undefined, { scrollToEndIndicator: () => "Jump" });
 		const dense = "the latest visible message";
-		const transcript = new ScrollView(new Text(`\n${dense}\n${dense}\ntail`, 0, 0), { primary: true, follow: "end" });
+		const transcript = new ScrollView(new Text(`\n${dense}\n${dense}\n${dense}\ntail`, 0, 0), {
+			primary: true,
+			follow: "end",
+			scrollbar: "auto",
+		});
 		let separator = "";
 		tui.setLayoutRoot(
 			new VStack([
@@ -282,6 +286,10 @@ describe("TuiAltScreen", () => {
 		assert.ok(tui.getScreenLines()[2]!.includes(dense));
 		assert.ok(tui.getScreenLines()[3]!.includes("Jump"));
 		separator = CURSOR_MARKER;
+		tui.renderNow();
+		assert.ok(tui.getScreenLines()[0]!.includes("Jump"));
+		assert.ok(tui.getScreenLines()[2]!.includes(dense));
+		tui.scrollBy(1);
 		tui.renderNow();
 		assert.ok(tui.getScreenLines()[2]!.includes("Jump"));
 		assert.ok(!tui.getScreenLines()[3]!.includes("Jump"));

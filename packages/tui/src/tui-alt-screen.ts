@@ -2050,18 +2050,20 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const text = truncateToWidth(label, availableWidth, "");
 		const textWidth = visibleWidth(text);
 		if (textWidth === 0) return screen;
-		// Keep the target within one row of the transcript's bottom, even on dense wheel frames.
+		// Anchor Jump near the bottom. Only slice the last two text rows, regardless of viewport height.
 		const bottom = clip.y + clip.height - 1;
 		let row: number | undefined;
-		for (const y of [bottom, bottom - 1, bottom + 1]) {
+		for (const y of [bottom, bottom - 1, bottom + 1, bottom - 2]) {
 			const line = screen[y];
 			if (y < clip.y || line === undefined || layout.sixelRows?.has(y) || isImageLine(line)) continue;
-			if (y > bottom) {
-				// Only borrow an empty separator below the transcript, never the input row.
-				if (line.includes(CURSOR_MARKER) || stripTerminalSequences(line).trim()) continue;
-			} else {
+			if (y === bottom || y === bottom - 1) {
 				row ??= y;
 				if (stripTerminalSequences(sliceByColumn(line, column, textWidth)).trim()) continue;
+			} else {
+				// A separator can have a trailing scrollbar, but never borrow the editor's row.
+				if (line.includes(CURSOR_MARKER)) continue;
+				const firstText = stripTerminalSequences(line).search(/\S/);
+				if (firstText !== -1 && (y > bottom || firstText !== scrollbarColumn)) continue;
 			}
 			row = y;
 			break;
@@ -2341,8 +2343,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				if (isImageLine(preparedKittyScreen.lines[row] ?? "")) continue;
 				buffer += `\x1b[${row + 1};1H${preparedKittyScreen.lines[row] ?? ""}`;
 			}
-			// tmux forwards SIXEL immediately but holds dirty text rows until sync ends.
-			// Flush those erases before the image, still in the same terminal write.
+			// tmux 3.8a can forward SIXEL before pending erases when one synchronized frame
+			// spans multiple PTY reads. Flush text first, as tmux 264e749 does itself.
 			if (flushBeforeImages) buffer += END_SYNCHRONIZED_OUTPUT;
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;

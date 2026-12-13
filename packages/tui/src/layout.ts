@@ -344,7 +344,8 @@ function paintScrollbar(box: LayoutBox, frame: LayoutFrame): void {
 	for (let offset = 0; offset < geometry.trackHeight; offset++) {
 		const row = geometry.trackTop + offset;
 		if (row < box.clip.y || row >= box.clip.y + box.clip.height || row < 0 || row >= screen.length) continue;
-		// Even clearing a track to the right of a SIXEL can become a whole-row erase in tmux.
+		// tmux 3.8a can flush two spaces beside a SIXEL as CR + EL, erasing the outer terminal's
+		// whole image row. Unreleased tmux 264e749 forwards only the spaces.
 		if (frame.sixelRows?.has(row)) continue;
 		const isThumb = row >= geometry.thumbTop && row < geometry.thumbTop + geometry.thumbHeight;
 		const replacement = isThumb
