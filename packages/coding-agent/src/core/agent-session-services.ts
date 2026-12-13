@@ -67,6 +67,7 @@ export interface CreateAgentSessionFromServicesOptions {
 	workingSession?: CreateAgentSessionOptions["workingSession"];
 	model?: Model<any>;
 	thinkingLevel?: ThinkingLevel;
+	persistent?: boolean;
 	scopedModels?: Array<{ model: Model<any>; thinkingLevel?: ThinkingLevel }>;
 	tools?: string[];
 	excludeTools?: CreateAgentSessionOptions["excludeTools"];
@@ -246,6 +247,7 @@ export async function createSessionFromPreparedServices(
 			sessionManager: options.sessionManager,
 			model: options.model,
 			thinkingLevel: options.thinkingLevel,
+			persistent: options.persistent,
 			scopedModels: options.scopedModels,
 			tools: options.tools,
 			excludeTools: options.excludeTools,

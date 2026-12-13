@@ -191,6 +191,7 @@ export function isRecoverableLength(message: AssistantMessage, desiredMaxOutput:
 		message.stopReason === "length" &&
 		message.rawStopReason !== "CONTINUATION" &&
 		message.rawStopReason !== "requires_continuation" &&
+		message.rawStopReason !== "incomplete.reasoning_deadline_exceeded" &&
 		desiredMaxOutput > 0 &&
 		message.usage.output < desiredMaxOutput
 	);

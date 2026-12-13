@@ -407,6 +407,9 @@ export interface ExtensionContext {
 	 *  the `/scoped-models` command shows. Empty when no scoping is
 	 *  configured (all available models are usable). Read-only snapshot. */
 	scopedModels: readonly ScopedModel[];
+	/** Persistent reasoning is active for this session and selected model. */
+	readonly persistent: boolean;
+	readonly persistentProtocol: "codex" | "responses";
 	/** Current thinking level, when provided by the session runtime. */
 	thinkingLevel?: ThinkingLevel;
 	/** Whether the agent is idle (not streaming) */
@@ -507,6 +510,9 @@ export interface ExtensionToolContext extends ExtensionContext {
  * Includes session control methods only safe in user-initiated commands.
  */
 export interface ExtensionCommandContext extends ExtensionContext {
+	setPersistent(enabled: boolean): void;
+	queuePersistentDeadlineRenewal(): void;
+
 	/** Get the current base system-prompt construction options. */
 	getSystemPromptOptions(): BuildSystemPromptOptions;
 
@@ -2406,6 +2412,10 @@ export interface ExtensionActions {
  * Required by all modes.
  */
 export interface ExtensionContextActions {
+	persistentSession?: Pick<
+		ExtensionCommandContext,
+		"persistent" | "persistentProtocol" | "setPersistent" | "queuePersistentDeadlineRenewal"
+	>;
 	getModel: () => Model<any> | undefined;
 	getScopedModels: () => readonly ScopedModel[];
 	getPendingTools?: () => readonly string[];

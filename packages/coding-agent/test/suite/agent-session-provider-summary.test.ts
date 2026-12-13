@@ -543,6 +543,37 @@ describe("AgentSession provider summary block", () => {
 		expect(harness.session.getLastAssistantText()).toBe("completed response");
 	});
 
+	it("keeps the hosted clock on summary requests for prefixes with a server deadline", async () => {
+		const harness = await createHarness({
+			extensionFactories: [compactAtTurns([1], { providerSummary: {} })],
+		});
+		harnesses.push(harness);
+		const requests = useSummaryModel(harness);
+		const model = { ...getModel("openai", "gpt-6.3-astra"), provider: harness.getModel().provider };
+		await harness.session.setModel(model);
+		harness.session.setThinkingLevel("high");
+		harness.sessionManager.appendMessage({ role: "system", content: "Test", timestamp: 1 });
+		harness.sessionManager.appendMessage({ role: "user", content: "First", timestamp: 2 });
+		harness.sessionManager.appendMessage({
+			...fauxAssistantMessage("prior"),
+			provider: model.provider,
+			model: model.id,
+			api: model.api,
+			persistentDeadline: { deadline: "2026-12-14T08:33:20.123456789Z", reason: "activated" },
+		});
+		harness.session.refreshContext();
+		harness.setResponses([fauxAssistantMessage("kept"), blockReply(harness)]);
+		await harness.session.prompt("next");
+		const summary = requests.find((request) => request.options?.providerSummary);
+		expect(summary?.options?.persistent).toBe(true);
+		expect(summary?.options?.reasoning).toBeUndefined();
+		expect(summary?.messages).toContainEqual(
+			expect.objectContaining({
+				persistentDeadline: expect.objectContaining({ deadline: "2026-12-14T08:33:20.123456789Z" }),
+			}),
+		);
+	});
+
 	it("asks for the block at the thinking level of the first kept turn after the level changed", async () => {
 		const harness = await createHarness({
 			models: [{ id: "faux-1", reasoning: true }],

@@ -92,6 +92,7 @@ function createMutableAgentState(initialState?: AgentInitialState): MutableAgent
 		},
 		model: initialState?.model ?? DEFAULT_MODEL,
 		thinkingLevel: initialState?.thinkingLevel ?? "off",
+		persistent: initialState?.persistent ?? false,
 		get tools() {
 			return tools;
 		},
@@ -188,6 +189,7 @@ class PendingMessageQueue {
 }
 
 type ActiveRun = {
+	hasPendingPersistentRequest: boolean;
 	promise: Promise<void>;
 	resolve: () => void;
 	abortController: AbortController;
@@ -208,6 +210,7 @@ export class Agent {
 	private readonly listeners = new Set<(event: AgentEvent, signal: AbortSignal) => Promise<void> | void>();
 	private readonly steeringQueue: PendingMessageQueue;
 	private readonly followUpQueue: PendingMessageQueue;
+	private steeringWakeup?: AbortController;
 
 	public convertToLlm: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
 	public transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
@@ -298,6 +301,25 @@ export class Agent {
 		return this._state;
 	}
 
+	/** True from persistent request dispatch until the assistant reply enters the transcript. */
+	get hasPendingPersistentRequest(): boolean {
+		return this.activeRun?.hasPendingPersistentRequest ?? false;
+	}
+
+	private renewPersistentDeadline = false;
+
+	setPersistent(enabled: boolean): void {
+		this.beforeMutation?.();
+		this._state.persistent = enabled;
+		if (!enabled) this.renewPersistentDeadline = false;
+	}
+
+	queuePersistentDeadlineRenewal(): void {
+		this.beforeMutation?.();
+		if (!this._state.persistent) throw new Error("Persistent mode is off");
+		this.renewPersistentDeadline = true;
+	}
+
 	/** Controls how queued steering messages are drained. */
 	set steeringMode(mode: QueueMode) {
 		this.beforeMutation?.();
@@ -318,10 +340,20 @@ export class Agent {
 		return this.followUpQueue.mode;
 	}
 
+	/** Only steering is delivered between tool turns. Follow-ups wait for the run to finish. */
+	get steeringSignal(): AbortSignal {
+		if (this.steeringQueue.hasItems()) return AbortSignal.abort();
+		this.steeringWakeup ??= new AbortController();
+		return this.steeringWakeup.signal;
+	}
+
 	/** Queue a message to be injected after the current assistant turn finishes. */
 	steer(message: AgentMessage): void {
 		this.beforeMutation?.();
 		this.steeringQueue.enqueue(message);
+		const wakeup = this.steeringWakeup;
+		this.steeringWakeup = undefined;
+		wakeup?.abort();
 	}
 
 	/** Queue a message to run only after the agent would otherwise stop. */
@@ -511,6 +543,13 @@ export class Agent {
 		return {
 			model: this._state.model,
 			reasoning: this._state.thinkingLevel === "off" ? undefined : this._state.thinkingLevel,
+			getPersistentOptions: () => {
+				const persistent = this._state.persistent;
+				if (this.activeRun) this.activeRun.hasPendingPersistentRequest = persistent;
+				const renewPersistentDeadline = this.renewPersistentDeadline;
+				this.renewPersistentDeadline = false;
+				return { persistent, renewPersistentDeadline };
+			},
 			sessionId: this.sessionId,
 			onPayload: this.onPayload,
 			onResponse: this.onResponse,
@@ -557,7 +596,7 @@ export class Agent {
 		const promise = new Promise<void>((resolve) => {
 			resolvePromise = resolve;
 		});
-		this.activeRun = { promise, resolve: resolvePromise, abortController };
+		this.activeRun = { promise, resolve: resolvePromise, abortController, hasPendingPersistentRequest: false };
 
 		this._state.isStreaming = true;
 		this._state.streamingMessage = undefined;
@@ -619,6 +658,8 @@ export class Agent {
 			case "message_end":
 				this._state.streamingMessage = undefined;
 				this._state.messages.push(event.message);
+				if (event.message.role === "assistant" && this.activeRun)
+					this.activeRun.hasPendingPersistentRequest = false;
 				break;
 
 			case "tool_execution_start": {

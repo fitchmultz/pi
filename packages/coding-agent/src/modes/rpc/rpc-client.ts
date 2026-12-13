@@ -281,9 +281,12 @@ export class RpcClient {
 		return this.getData<{ models: ModelInfo[] }>(response).models;
 	}
 
-	/**
-	 * Set thinking level.
-	 */
+	/** Set persistent reasoning for this session only. */
+	async setPersistent(enabled: boolean): Promise<void> {
+		const response = await this.send({ type: "set_persistent", enabled });
+		this.getData<void>(response);
+	}
+
 	async setThinkingLevel(level: ThinkingLevel): Promise<void> {
 		await this.send({ type: "set_thinking_level", level });
 	}

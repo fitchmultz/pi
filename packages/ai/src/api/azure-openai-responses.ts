@@ -1,7 +1,15 @@
 import { AzureOpenAI } from "openai";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { clampThinkingLevel, getMidConvoToolSupport } from "../models.ts";
-import type { Api, AssistantMessage, Model, SimpleStreamOptions, StreamFunction, TranscriptContext } from "../types.ts";
+import type {
+	Api,
+	AssistantMessage,
+	Model,
+	PersistentOptions,
+	SimpleStreamOptions,
+	StreamFunction,
+	TranscriptContext,
+} from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { headersToRecord } from "../utils/headers.ts";
@@ -18,13 +26,15 @@ import {
 	resolveOpenAICacheRetention,
 } from "./openai-prompt-cache.ts";
 import {
+	applyPersistentReasoning,
 	getOpenAIProviderSummaryBlock,
 	OPENAI_CONFIGURATION_UPDATE_REQUEST_EFFORT,
 	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+	type PersistentRoute,
 	prepareResponsesPrompt,
 	processResponsesStream,
-	resolveOpenAIConfigurationUpdateEffort,
 	resolveOpenAIResponsesContext,
+	resolveResponsesReasoning,
 } from "./openai-responses-shared.ts";
 import { sendsTemperature } from "./openai-temperature.ts";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
@@ -37,7 +47,7 @@ function formatAzureOpenAIError(error: unknown): string {
 }
 
 // Azure OpenAI Responses-specific options
-export interface AzureOpenAIResponsesOptions extends AzureEndpointOptions {
+export interface AzureOpenAIResponsesOptions extends AzureEndpointOptions, PersistentOptions {
 	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 	toolChoice?: ResponseCreateParamsStreaming["tool_choice"];
 	reasoningSummary?: "auto" | "detailed" | "concise" | null;
@@ -61,19 +71,19 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 	// Start async processing
 	(async () => {
 		const deploymentName = resolveDeploymentName(model, options);
-		const configurationUpdateEffort = resolveOpenAIConfigurationUpdateEffort(
+		const { persistentRoute, configurationUpdateEffort, metadata } = resolveResponsesReasoning(
 			model,
-			options?.reasoningEffort,
-			model.compat?.supportsMidConvoEffort === true,
+			normalizedContext,
+			options,
+			false,
 		);
-
 		const output: AssistantMessage = {
 			role: "assistant",
 			content: [],
 			api: "azure-openai-responses" as Api,
 			provider: model.provider,
 			model: model.id,
-			...(configurationUpdateEffort === undefined ? {} : { providerThinkingLevel: configurationUpdateEffort }),
+			...metadata,
 			usage: {
 				input: 0,
 				output: 0,
@@ -106,6 +116,7 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 				deploymentName,
 				grammarToolInputProperties,
 				configurationUpdateEffort,
+				persistentRoute,
 			);
 			const nextParams = await options?.onPayload?.(params, model);
 			if (nextParams !== undefined) {
@@ -216,6 +227,7 @@ function buildParams(
 		model.compat?.supportsOpenAIGrammarTools ?? false,
 	),
 	configurationUpdateEffort?: string,
+	persistentRoute?: PersistentRoute,
 ) {
 	const toolSupport = getMidConvoToolSupport(model);
 	const { input, requestTools } = prepareResponsesPrompt(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
@@ -227,6 +239,7 @@ function buildParams(
 			supportsOpenAIGrammarTools: model.compat?.supportsOpenAIGrammarTools ?? false,
 		},
 		configurationUpdateEffort,
+		hostedClock: persistentRoute === "hosted",
 		summaryBlock: getOpenAIProviderSummaryBlock(model, context.messages),
 		compactionTrigger: options?.providerSummary !== undefined,
 	});
@@ -258,7 +271,7 @@ function buildParams(
 	}
 
 	const reasoningEffort = options?.reasoningEffort ?? (options?.reasoningSummary ? "medium" : undefined);
-	if (model.reasoning) {
+	if (!persistentRoute && model.reasoning) {
 		if (reasoningEffort) {
 			const requestedEffort = options?.reasoningEffort
 				? (model.thinkingLevelMap?.[options.reasoningEffort] ?? options.reasoningEffort)
@@ -284,6 +297,7 @@ function buildParams(
 	if (samplingParams) {
 		Object.assign(params, samplingParams);
 	}
+	if (persistentRoute) applyPersistentReasoning(params, input, persistentRoute, options);
 
 	// A configuration_update item, when sent, sets the effort of this reply.
 	if (

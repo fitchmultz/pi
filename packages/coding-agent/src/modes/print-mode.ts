@@ -190,7 +190,11 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 						}
 					}
 					if (assistantMsg.stopReason === "length") {
-						console.error("Response was truncated: the model reached its output token limit.");
+						console.error(
+							assistantMsg.rawStopReason === "incomplete.reasoning_deadline_exceeded"
+								? "Persistent deadline reached. Run /persistent renew to continue."
+								: "Response was truncated: the model reached its output token limit.",
+						);
 						exitCode = 1;
 					}
 				}

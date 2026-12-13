@@ -1339,6 +1339,48 @@ export function hasApi<TApi extends Api>(model: AnyModel, api: TApi): model is M
 	return isModelType(model, "chat") && model.api === api;
 }
 
+/** Hosted and client clocks use the same rolling window. */
+export const OPENAI_PERSISTENT_DEADLINE = "24h" as const;
+export const OPENAI_PERSISTENT_BUDGET_MS = 86_400_000;
+export const OPENAI_PERSISTENT_REFRESH_MS = 43_200_000;
+
+/** Whether the selected Responses route supports persistent reasoning. */
+export function supportsPersistentMode(model: Model<Api>): boolean {
+	return (
+		(hasApi(model, "openai-responses") ||
+			hasApi(model, "openai-codex-responses") ||
+			hasApi(model, "azure-openai-responses")) &&
+		model.compat?.supportsPersistentMode === true
+	);
+}
+
+/** A hosted clock can only be introduced before the first reply and cannot be removed mid-window. */
+export function persistentHistory(
+	model: Model<Api>,
+	messages: readonly { role: string }[],
+): "fresh" | "fixed" | "hosted" {
+	let fixed = false;
+	for (const message of messages) {
+		if (message.role !== "assistant") continue;
+		const reply = message as AssistantMessage;
+		if (
+			reply.provider !== model.provider ||
+			reply.api !== model.api ||
+			reply.model !== model.id ||
+			reply.stopReason === "error" ||
+			reply.stopReason === "aborted"
+		)
+			continue;
+		if (
+			reply.persistentDeadline ||
+			reply.openaiResponsesReplay?.timingItems.some(({ item }) => item.type === "reasoning_deadline")
+		)
+			return "hosted";
+		fixed = true;
+	}
+	return fixed ? "fixed" : "fresh";
+}
+
 /**
  * How a chat model accepts mid-conversation tool changes without rewriting the leading
  * request-level tool list and invalidating the prompt prefix cache:

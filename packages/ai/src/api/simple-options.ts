@@ -3,6 +3,7 @@ import type {
 	Api,
 	Model,
 	ModelThinkingLevel,
+	PersistentOptions,
 	SamplingParams,
 	SimpleStreamOptions,
 	StreamOptions,
@@ -55,7 +56,7 @@ export function buildBaseOptions(
 	context: TranscriptContext,
 	options?: SimpleStreamOptions,
 	apiKey?: string,
-): StreamOptions {
+): StreamOptions & PersistentOptions {
 	const samplingParams = resolveSamplingParams(model, options?.reasoning ?? "off", options?.samplingParams);
 	return {
 		temperature: options?.temperature,
@@ -70,6 +71,9 @@ export function buildBaseOptions(
 		sessionId: options?.sessionId,
 		disableContinuation: options?.disableContinuation,
 		cacheWarm: options?.cacheWarm,
+		...(!options?.cacheWarm && (options?.persistent !== undefined || options?.renewPersistentDeadline !== undefined)
+			? { persistent: options.persistent, renewPersistentDeadline: options.renewPersistentDeadline }
+			: {}),
 		providerSummary: options?.providerSummary,
 		headers: options?.headers,
 		identity: options?.identity,

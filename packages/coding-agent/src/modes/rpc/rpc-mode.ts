@@ -463,6 +463,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				const state: RpcSessionState = {
 					model: session.model,
 					thinkingLevel: session.thinkingLevel,
+					persistent: session.persistent,
 					isStreaming: session.isStreaming,
 					isCompacting: session.isCompacting,
 					steeringMode: session.steeringMode,
@@ -515,6 +516,12 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			// =================================================================
 			// Thinking
 			// =================================================================
+
+			case "set_persistent": {
+				if (typeof command.enabled !== "boolean") return error(id, "set_persistent", "enabled must be a boolean");
+				session.setPersistent(command.enabled);
+				return success(id, "set_persistent");
+			}
 
 			case "set_thinking_level": {
 				session.setThinkingLevel(command.level);

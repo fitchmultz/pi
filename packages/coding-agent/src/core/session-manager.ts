@@ -505,11 +505,13 @@ function pathFromLeaf(index: ReadonlyMap<string, SessionEntry>, leaf: SessionEnt
 	return path;
 }
 
-type SessionContextSettings = Pick<SessionContext, "thinkingLevel" | "model">;
+type SessionContextSettings = Pick<SessionContext, "thinkingLevel" | "model"> & { persistent: boolean };
 
 function applySessionContextSettings(settings: SessionContextSettings, entry: SessionEntry): void {
 	if (entry.type === "thinking_level_change") {
 		settings.thinkingLevel = entry.thinkingLevel;
+	} else if (entry.type === "custom" && entry.customType === "pi.persistent") {
+		settings.persistent = entry.data === true;
 	} else if (entry.type === "model_change") {
 		settings.model = { provider: entry.provider, modelId: entry.modelId };
 	} else if (entry.type === "message" && entry.message.role === "assistant") {
@@ -518,7 +520,7 @@ function applySessionContextSettings(settings: SessionContextSettings, entry: Se
 }
 
 function getSessionContextSettings(path: SessionEntry[]): SessionContextSettings {
-	const settings: SessionContextSettings = { thinkingLevel: "off", model: null };
+	const settings: SessionContextSettings = { thinkingLevel: "off", model: null, persistent: false };
 	for (const entry of path) applySessionContextSettings(settings, entry);
 	return settings;
 }
@@ -2644,6 +2646,14 @@ export class SessionManager {
 		};
 		this._appendEntry(entry);
 		return entry.id;
+	}
+
+	getPersistent(): boolean {
+		return this._getActiveBranch().settings.persistent;
+	}
+
+	appendPersistentChange(enabled: boolean): string {
+		return this.appendCustomEntry("pi.persistent", enabled);
 	}
 
 	/** Append a thinking level change as child of current leaf, then advance leaf. Returns entry id. */

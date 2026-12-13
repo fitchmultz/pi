@@ -2933,6 +2933,8 @@ export class InteractiveMode {
 			model: this.session.model,
 			scopedModels: this.session.scopedModels,
 			thinkingLevel: this.session.thinkingLevel,
+			persistent: this.session.persistent,
+			persistentProtocol: this.session.persistentProtocol,
 			isIdle: () => this.session.isIdle,
 			isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
 			signal: this.session.agent.signal,
@@ -4193,6 +4195,7 @@ export class InteractiveMode {
 				this.ui.requestRender();
 				break;
 
+			case "persistent_changed":
 			case "thinking_level_changed":
 				this.footer.invalidate();
 				this.updateEditorBorderColor();
@@ -5782,7 +5785,7 @@ export class InteractiveMode {
 		} else {
 			this.footer.invalidate();
 			this.updateEditorBorderColor();
-			this.showStatus(`Thinking level: ${newLevel}`);
+			this.showThinkingStatus(newLevel, false);
 		}
 	}
 
@@ -6473,12 +6476,22 @@ export class InteractiveMode {
 		this.selectThinkingLevel(level, false);
 	}
 
+	private showThinkingStatus(level: ThinkingLevel, persist: boolean): void {
+		this.showStatus(
+			this.session.persistent
+				? `Persistent mode is on (fixed thinking paused until /persistent off; fallback set to ${level})`
+				: persist
+					? `Default thinking level: ${level}`
+					: `Thinking level: ${level}`,
+		);
+	}
+
 	private selectThinkingLevel(level: ThinkingLevel, persist: boolean): void {
 		try {
 			this.session.setThinkingLevel(level, { persist });
 			this.footer.invalidate();
 			this.updateEditorBorderColor();
-			this.showStatus(persist ? `Default thinking level: ${level}` : `Thinking level: ${level}`);
+			this.showThinkingStatus(level, persist);
 		} catch (error) {
 			this.showError(error instanceof Error ? error.message : String(error));
 		}

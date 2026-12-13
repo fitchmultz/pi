@@ -34,7 +34,10 @@ export function assistantPresentation(
 	let notice: string | undefined;
 	// A length stop can truncate a tool call. Other tool errors appear on the tool rows.
 	if (message.stopReason === "length") {
-		notice = "Response was truncated before completion.";
+		notice =
+			message.rawStopReason === "incomplete.reasoning_deadline_exceeded"
+				? "Persistent deadline reached. Run /persistent renew to continue."
+				: "Response was truncated before completion.";
 	} else if (!hasToolCalls && message.stopReason === "aborted") {
 		notice =
 			message.errorMessage && message.errorMessage !== "Request was aborted"

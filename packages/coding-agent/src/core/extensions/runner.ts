@@ -468,6 +468,7 @@ export class ExtensionRunner {
 	private sessionManager: SessionManager;
 	private modelRegistry: ModelRegistry;
 	private errorListeners: Set<ExtensionErrorListener> = new Set();
+	private persistentSession: ExtensionContextActions["persistentSession"];
 	private getModel: () => Model<any> | undefined = () => undefined;
 	private getScopedModels: () => readonly ScopedModel[] = () => [];
 	private getPendingTools: () => readonly string[] = () => [];
@@ -569,6 +570,7 @@ export class ExtensionRunner {
 		);
 
 		// Context actions (required)
+		this.persistentSession = contextActions.persistentSession;
 		this.getModel = contextActions.getModel;
 		this.getScopedModels = contextActions.getScopedModels;
 		this.getPendingTools = contextActions.getPendingTools ?? (() => []);
@@ -1374,6 +1376,14 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return getScopedModels();
 			},
+			get persistent() {
+				runner.assertActive();
+				return runner.persistentSession?.persistent ?? false;
+			},
+			get persistentProtocol() {
+				runner.assertActive();
+				return runner.persistentSession?.persistentProtocol ?? "responses";
+			},
 			get thinkingLevel() {
 				runner.assertActive();
 				return runner.runtime.getThinkingLevel();
@@ -1498,6 +1508,16 @@ export class ExtensionRunner {
 			{},
 			Object.getOwnPropertyDescriptors(this.createContext()),
 		) as ExtensionCommandContext;
+		context.setPersistent = (enabled) => {
+			this.assertActive();
+			if (!this.persistentSession) throw new Error("Persistent mode unavailable");
+			this.persistentSession.setPersistent(enabled);
+		};
+		context.queuePersistentDeadlineRenewal = () => {
+			this.assertActive();
+			if (!this.persistentSession) throw new Error("Persistent mode unavailable");
+			this.persistentSession.queuePersistentDeadlineRenewal();
+		};
 		context.getSystemPromptOptions = () => {
 			this.assertActive();
 			return this.getSystemPromptOptionsFn();

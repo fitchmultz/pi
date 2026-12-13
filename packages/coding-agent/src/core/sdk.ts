@@ -113,6 +113,8 @@ export interface CreateAgentSessionOptions {
 	model?: Model<any>;
 	/** Thinking level. Default: from settings, else 'medium' (clamped to model capabilities) */
 	thinkingLevel?: ThinkingLevel;
+	/** Override this branch's persistent reasoning mode for this session only. */
+	persistent?: boolean;
 	/** Models available for cycling (Ctrl+P in interactive mode) */
 	scopedModels?: Array<{ model: Model<any>; thinkingLevel?: ThinkingLevel }>;
 
@@ -655,6 +657,7 @@ export async function createAgentSessionWithDiagnostics(
 			systemPrompt: "",
 			model,
 			thinkingLevel,
+			persistent: saved?.persistent ?? sessionManager.getPersistent(),
 			tools: [],
 			messages: existingSession.messages,
 		},
@@ -739,6 +742,7 @@ export async function createAgentSessionWithDiagnostics(
 		runtimeTrigger: options.runtimeTrigger,
 	});
 	sessionRef.current = session;
+	if (!saved && options.persistent !== undefined) session.setPersistent(options.persistent);
 
 	if (getWorkingSessionResources)
 		session.workingSessionLaunch = { agentDir, ...getWorkingSessionResources.call(resourceLoader) };

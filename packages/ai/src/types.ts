@@ -1,4 +1,12 @@
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
+import type {
+	ResponseClockCall,
+	ResponseClockCallOutput,
+	ResponseCurrentTimeReminder,
+	ResponseOutputMessage,
+	ResponseOutputText,
+	ResponseReasoningDeadline,
+} from "openai/resources/responses/responses.js";
 import type { AnthropicOptions } from "./api/anthropic-messages.ts";
 import type { AzureOpenAIResponsesOptions } from "./api/azure-openai-responses.ts";
 import type { BedrockOptions } from "./api/bedrock-converse-stream.ts";
@@ -424,8 +432,15 @@ export interface ImagesOptions extends ProviderRequestOptions<ImageModel<ImageAp
 
 export type ProviderImagesOptions = ImagesOptions & Record<string, unknown>;
 
+export interface PersistentOptions {
+	/** Use persistent reasoning instead of a fixed effort for this request. */
+	persistent?: boolean;
+	/** Request a fresh server deadline on this request only. */
+	renewPersistentDeadline?: boolean;
+}
+
 // Unified options with reasoning passed to streamSimple() and completeSimple()
-export interface SimpleStreamOptions extends StreamOptions {
+export interface SimpleStreamOptions extends StreamOptions, PersistentOptions {
 	/** Provider-neutral tool selection for simple requests. When omitted, adapters use provider-specific behavior. */
 	toolChoice?: ToolChoice;
 	reasoning?: ThinkingLevel;
@@ -693,7 +708,34 @@ export interface UserMessage {
 	timestamp: number; // Unix timestamp in milliseconds
 }
 
+export interface OpenAIResponsesReplay {
+	accountFingerprint?: string;
+	contentLength: number;
+	timingItems: Array<{
+		beforeContentIndex: number;
+		item: ResponseReasoningDeadline | ResponseCurrentTimeReminder | ResponseClockCall | ResponseClockCallOutput;
+	}>;
+	/** Non-default message structure, indexed by portable text block. Lengths are UTF-16 code units. */
+	messages?: Record<
+		number,
+		{
+			textHash: string;
+			status: ResponseOutputMessage["status"];
+			parts: Array<
+				| { type: "output_text"; length: number; annotations: ResponseOutputText["annotations"] }
+				| { type: "refusal"; length: number }
+			>;
+		}
+	>;
+	/** Only function calls whose original JSON spelling differs from the portable encoding. */
+	rawToolArguments?: Record<string, { raw: string; argumentsHash: string }>;
+}
+
 export interface AssistantMessage {
+	persistent?: boolean;
+	persistentDeadline?: { deadline: string; reason: "activated" | "turn_start" | "updated" };
+	/** Sparse hosted activity and wire details not represented by portable content. */
+	openaiResponsesReplay?: OpenAIResponsesReplay;
 	role: "assistant";
 	content: (TextContent | ThinkingContent | ToolCall)[];
 	api: Api;

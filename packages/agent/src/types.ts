@@ -191,6 +191,8 @@ export type PrepareRequest = (
 export interface PrepareNextTurnContext extends AgentTurnContext {}
 
 export interface AgentLoopConfig extends SimpleStreamOptions {
+	/** Live session mode, sampled once immediately before each provider call. */
+	getPersistentOptions?: () => Pick<SimpleStreamOptions, "persistent" | "renewPersistentDeadline">;
 	model: Model<any>;
 
 	/**
@@ -389,6 +391,8 @@ export interface AgentState {
 	readonly systemPrompt: string;
 	/** Active model used for future turns. */
 	model: Model<any>;
+	/** Pause fixed thinking while this session uses persistent reasoning. */
+	persistent: boolean;
 	/** Requested reasoning level for future turns. */
 	thinkingLevel: ThinkingLevel;
 	/**
