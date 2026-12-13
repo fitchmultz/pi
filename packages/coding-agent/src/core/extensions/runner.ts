@@ -456,6 +456,12 @@ const noOpUIContext: ExtensionUIContext = {
 	setToolsExpanded: () => {},
 };
 
+type PersistentState = Required<Pick<ExtensionContext, "persistent" | "persistentProtocol">>;
+type RunnerToolContext = ExtensionToolContext & PersistentState;
+type RunnerCommandContext = ExtensionCommandContext &
+	PersistentState &
+	Required<Pick<ExtensionCommandContext, "setPersistent" | "queuePersistentDeadlineRenewal">>;
+
 export class ExtensionRunner {
 	private readonly extensionUIContexts = new WeakMap<ExtensionUIContext, Map<Extension, ExtensionUIContext>>();
 	private extensions: Extension[];
@@ -1326,7 +1332,7 @@ export class ExtensionRunner {
 	 * Context values are resolved at call time, so changes via bindCore/bindUI are reflected.
 	 * `signal` overrides `ctx.signal` for work that belongs to a call other than the current run.
 	 */
-	createContext(signal?: AbortSignal, requestModel?: Model<Api>): ExtensionContext {
+	createContext(signal?: AbortSignal, requestModel?: Model<Api>): ExtensionContext & PersistentState {
 		const runner = this;
 		const getModel = this.getModel;
 		const getScopedModels = this.getScopedModels;
@@ -1445,10 +1451,10 @@ export class ExtensionRunner {
 	 * Create the context for executing the tool call `toolCallId`: the extension context plus
 	 * `tools`, `executeTool()`, and `runInBackground()`. `signal` is the default signal of nested calls.
 	 */
-	createToolContext(toolCallId: string, signal: AbortSignal | undefined): ExtensionToolContext {
+	createToolContext(toolCallId: string, signal: AbortSignal | undefined): RunnerToolContext {
 		const runner = this;
 		// createContext() returns a fresh object, so adding properties does not affect other contexts.
-		return Object.defineProperties(this.createContext(signal) as ExtensionToolContext, {
+		return Object.defineProperties(this.createContext(signal) as RunnerToolContext, {
 			tools: {
 				get() {
 					runner.assertActive();
@@ -1500,14 +1506,14 @@ export class ExtensionRunner {
 		return Object.assign(this.createCommandContext(), helpers);
 	}
 
-	createCommandContext(): ExtensionCommandContext {
+	createCommandContext(): RunnerCommandContext {
 		// Use property descriptors instead of object spread so the guarded getters from
 		// createContext() stay lazy. A spread would eagerly read them once and freeze the
 		// old values into the returned object, bypassing stale-instance checks.
 		const context = Object.defineProperties(
 			{},
 			Object.getOwnPropertyDescriptors(this.createContext()),
-		) as ExtensionCommandContext;
+		) as RunnerCommandContext;
 		context.setPersistent = (enabled) => {
 			this.assertActive();
 			if (!this.persistentSession) throw new Error("Persistent mode unavailable");

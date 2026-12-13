@@ -11,7 +11,7 @@ import {
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import { getModel } from "@earendil-works/pi-ai/compat";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { parseArgs } from "../../src/cli/args.ts";
 import type { ExtensionCommandContext, ExtensionToolContext } from "../../src/core/extensions/types.ts";
 import { createAgentSession } from "../../src/core/sdk.ts";
@@ -76,9 +76,13 @@ describe("per-session persistent mode", () => {
 		expect(commandFixture).not.toHaveProperty("setPersistent");
 
 		for (const ctx of [{ persistent, persistentProtocol }, tool, command]) {
+			expectTypeOf(ctx.persistent).toEqualTypeOf<boolean>();
+			expectTypeOf(ctx.persistentProtocol).toEqualTypeOf<"codex" | "responses">();
 			expect(ctx.persistent).toBe(false);
 			expect(ctx.persistentProtocol).toBe("codex");
 		}
+		expectTypeOf(command.setPersistent).toEqualTypeOf<(enabled: boolean) => void>();
+		expectTypeOf(command.queuePersistentDeadlineRenewal).toEqualTypeOf<() => void>();
 		expect(command.setPersistent).toBeTypeOf("function");
 		expect(command.queuePersistentDeadlineRenewal).toBeTypeOf("function");
 	});
