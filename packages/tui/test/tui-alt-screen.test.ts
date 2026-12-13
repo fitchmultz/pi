@@ -2025,13 +2025,120 @@ describe("TuiAltScreen", () => {
 		assert.ok(!writes.includes("\x1b[2J"), "ED 2 would free uploaded Kitty image data");
 	});
 
+	it("refreshes cached image dimensions when a resized terminal reports a different cell size", (t) => {
+		setCapabilities({ images: "sixel", trueColor: true, hyperlinks: false });
+		setCellDimensions({ widthPx: 8, heightPx: 20 });
+		setSixelEncoder(({ widthPx, heightPx }) => `\x1bP0;1q"1;1;${widthPx};${heightPx}#0~~~\x1b\\`);
+		t.after(() => {
+			resetCapabilitiesCache();
+			setCellDimensions({ widthPx: 9, heightPx: 18 });
+			setSixelEncoder(undefined);
+		});
+		const terminal = new RecordingTerminal(40, 10);
+		const tui = new TuiAltScreen(terminal);
+		const image = new Image(
+			"AAAA",
+			"image/png",
+			{ fallbackColor: (s) => s },
+			{ maxWidthCells: 10 },
+			{ widthPx: 80, heightPx: 80 },
+		);
+		tui.setLayoutRoot(new ScrollView(image));
+		tui.start();
+		t.after(() => tui.stop({ preserveScreen: true }));
+		tui.renderNow();
+		assert.ok(terminal.writesFrom().includes('"1;1;80;80'));
+		const beforeResize = terminal.events.length;
+		terminal.resize(42, 10);
+		tui.renderNow();
+		assert.ok(terminal.writesFrom(beforeResize).includes("\x1b[16t"));
+		const invalidate = t.mock.method(image, "invalidate");
+		terminal.sendInput("\x1b[6;32;16t");
+		tui.renderNow();
+		assert.ok(terminal.writesFrom(beforeResize).includes('"1;1;160;160'));
+		terminal.sendInput("\x1b[6;32;16t");
+		assert.strictEqual(invalidate.mock.callCount(), 1);
+	});
+
+	it("keeps the auto scrollbar off whole and clipped Sixel rows after scrolling settles", (t) => {
+		setCapabilities({ images: "sixel", trueColor: true, hyperlinks: false });
+		t.after(resetCapabilitiesCache);
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const terminal = new RecordingTerminal(30, 5);
+		const tui = new TuiAltScreen(terminal, false, undefined, { sixelScrollSettleMs: 0 });
+		const image = '\x1bP0;1q"1;1;18;54#0AA-BB-CC-DD-EE-FF-GG-HH-II\x1b\\';
+		const transcript = new ScrollView(
+			{ render: () => ["one", "two", "three", image, "", "", "four", "five", "six", "seven"], invalidate() {} },
+			{ primary: true, scrollbar: "auto" },
+		);
+		tui.setLayoutRoot(transcript);
+		tui.start();
+		t.after(() => tui.stop({ preserveScreen: true }));
+		tui.renderNow();
+		for (const [scrollTop, first, last] of [
+			[2, 2, 4],
+			[4, 1, 2],
+			[0, 4, 5],
+		] as const) {
+			const beforeScroll = terminal.events.length;
+			transcript.scrollTo(scrollTop);
+			tui.renderNow();
+			assert.ok(terminal.writesFrom(beforeScroll).includes("\x1bP"));
+			assert.ok(transcript.isScrollbarVisible);
+			const beforeHide = terminal.events.length;
+			t.mock.timers.tick(1000);
+			tui.renderNow();
+			const writes = terminal.writesFrom(beforeHide);
+			assert.ok(!transcript.isScrollbarVisible);
+			assert.ok(writes.includes("\x1b[2K"), "clear the track on text rows");
+			assert.ok(!writes.includes("\x1bP"), "do not resend the image");
+			for (let row = first; row <= last; row++) {
+				// tmux can turn even a right-margin space into erase-to-end from column 1.
+				assert.ok(!writes.includes(`\x1b[${row};`), `wrote to image row ${row} at scrollTop ${scrollTop}`);
+			}
+		}
+	});
+
+	it("keeps the jump button clickable in free space above a Sixel and flashes off its rows", (t) => {
+		setCapabilities({ images: "sixel", trueColor: true, hyperlinks: false });
+		t.after(resetCapabilitiesCache);
+		const terminal = new RecordingTerminal(30, 5);
+		const tui = new TuiAltScreen(terminal, false, undefined, {
+			sixelScrollSettleMs: 0,
+			scrollToEndIndicator: () => "Jump",
+		});
+		const image = '\x1bP0;1q"1;1;18;54#0AA-BB-CC-DD-EE-FF-GG-HH-II\x1b\\';
+		const transcript = new ScrollView(
+			{ render: () => ["", "leave this whole line intact", image, "", "", "tail", "end"], invalidate() {} },
+			{ primary: true, follow: "end" },
+		);
+		tui.setLayoutRoot(transcript);
+		tui.start();
+		t.after(() => tui.stop({ preserveScreen: true }));
+		tui.renderNow();
+		tui.scrollToTop();
+		tui.renderNow();
+		assert.ok(terminal.writesFrom().includes("leave this whole line intact"));
+		terminal.sendInput("\x1b[<0;15;1M");
+		terminal.sendInput("\x1b[<0;15;1m");
+		assert.ok(transcript.isFollowingEnd);
+		tui.renderNow();
+		const beforeFlash = terminal.events.length;
+		tui.flash("Copied");
+		tui.renderNow();
+		const flash = terminal.writesFrom(beforeFlash);
+		assert.ok(flash.includes("Copied"));
+		assert.ok(!flash.includes("\x1bP"));
+		assert.ok(flash.includes("\x1b[4;1H"));
+	});
+
 	it("suppresses Sixel while scrolling, then paints the settled viewport once", async (t) => {
 		setCapabilities({ images: "sixel", trueColor: true, hyperlinks: false });
 		t.after(resetCapabilitiesCache);
 		const terminal = new RecordingTerminal(20, 3);
 		const tui = new TuiAltScreen(terminal, false, undefined, { sixelScrollSettleMs: 100 });
 		const anchor = '\x1bP0;1q"1;1;18;18#0~~~\x1b\\';
-		tui.addChild({ render: () => ["before", anchor, "gap", anchor, "tail", "end"], invalidate() {} });
+		tui.addChild({ render: () => ["before", ` ${anchor} `, "gap", anchor, "tail", "end"], invalidate() {} });
 		tui.start();
 		t.after(() => tui.stop({ preserveScreen: true }));
 		tui.renderNow();

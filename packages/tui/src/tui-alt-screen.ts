@@ -32,6 +32,7 @@ import {
 	getScrollViewsAt,
 	type LayoutBox,
 	type LayoutFrame,
+	type LayoutRenderCache,
 	renderLayoutFrame,
 	type ScrollbarGeometry,
 } from "./layout.ts";
@@ -1446,7 +1447,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private getScrollbarTargetAt(x: number, y: number, includeHiddenAuto = false): ScrollbarTarget | undefined {
-		if (this.hasOverlay() || !this.currentLayout) return undefined;
+		if (this.hasOverlay() || !this.currentLayout || this.currentLayout.sixelRows?.has(y)) return undefined;
 		for (const scrollView of getScrollViewsAt(this.currentLayout, x, y)) {
 			const box = getScrollViewBox(this.currentLayout, scrollView);
 			const geometry = box ? getScrollbarGeometry(box, includeHiddenAuto) : undefined;
@@ -2034,8 +2035,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const box = getScrollViewBox(layout, scrollView);
 		const clip = box?.clip;
 		if (!clip || clip.width <= 0 || clip.height <= 0) return screen;
-		const row = clip.y + clip.height - 1;
-		if (row >= screen.length || isImageLine(screen[row] ?? "")) return screen;
 		const scrollbarColumn = box ? getScrollbarGeometry(box)?.column : undefined;
 		const label = truncateToWidth(this.scrollToEndIndicator(), clip.width, "");
 		const labelWidth = visibleWidth(label);
@@ -2045,19 +2044,34 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const text = truncateToWidth(label, availableWidth, "");
 		const textWidth = visibleWidth(text);
 		if (textWidth === 0) return screen;
+		// Prefer empty space near the bottom, but keep the button reachable in dense text.
+		let row: number | undefined;
+		for (let y = clip.y + clip.height - 1; y >= clip.y; y--) {
+			const line = screen[y] ?? "";
+			if (layout.sixelRows?.has(y) || isImageLine(line)) continue;
+			row ??= y;
+			if (!stripTerminalSequences(sliceByColumn(line, column, textWidth)).trim()) {
+				row = y;
+				break;
+			}
+		}
+		if (row === undefined) return screen;
 		const result = [...screen];
 		result[row] = compositeTuiLine(result[row] ?? "", text, column, textWidth, width);
 		this.scrollToEndIndicatorRect = { row, column, width: textWidth };
 		return result;
 	}
 
-	private compositeFlashes(screen: string[], width: number, height: number): string[] {
-		const flashLines = this.flashes.render(width).slice(-height);
+	private compositeFlashes(screen: string[], layout: LayoutFrame): string[] {
+		const { width, height, sixelRows } = layout;
+		const flashLines = this.flashes.render(width);
 		if (flashLines.length === 0) return screen;
 		const result = [...screen];
 		while (result.length < height) result.push("");
-		for (let row = 0; row < flashLines.length; row++) {
-			const line = flashLines[row]!;
+		let index = Math.max(0, flashLines.length - height + (sixelRows?.size ?? 0));
+		for (let row = 0; row < height && index < flashLines.length; row++) {
+			if (sixelRows?.has(row)) continue;
+			const line = flashLines[index++]!;
 			const flashWidth = visibleWidth(line);
 			if (flashWidth === 0) continue;
 			result[row] = compositeTuiLine(result[row] ?? "", line, width - flashWidth, flashWidth, width);
@@ -2169,15 +2183,17 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const width = Math.max(1, this.terminal.columns);
 		const height = Math.max(1, this.terminal.rows);
 		const root = this.layoutRoot ?? this.implicitScrollView;
-		const requestViewRender = () => this.requestViewRender();
+		const sixel = this.sixelScrollTimer ? "defer" : "paint";
+		const layout = (cache?: LayoutRenderCache) =>
+			renderLayoutFrame(root, width, height, () => this.requestViewRender(), cache, sixel);
 		const reusableOutput = this.contentChanged ? undefined : this.currentLayout?.renderCache;
 		this.contentChanged = false;
-		let nextLayout = renderLayoutFrame(root, width, height, requestViewRender, reusableOutput);
+		let nextLayout = layout(reusableOutput);
 		if (this.refreshSearch(nextLayout)) {
-			nextLayout = renderLayoutFrame(root, width, height, requestViewRender, nextLayout.renderCache);
+			nextLayout = layout(nextLayout.renderCache);
 		}
 		if (this.refillLiveViewport(nextLayout)) {
-			nextLayout = renderLayoutFrame(root, width, height, requestViewRender);
+			nextLayout = layout();
 		}
 		// Decide against this frame's wrapping and viewport, including a resize on the way to the end.
 		const view = nextLayout.primaryScrollView;
@@ -2193,7 +2209,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			if (result !== "defer") this.pendingScrollbackTrim = undefined;
 			if (result === "trimmed") {
 				this.resetTextSelection();
-				nextLayout = renderLayoutFrame(root, width, height, requestViewRender);
+				nextLayout = layout();
 			}
 		}
 		// Activate visible images that deferred their encoding/persistence during the
@@ -2206,8 +2222,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		screen = this.compositeOverlays(screen, width, height);
 		if (screen.length > height) screen = screen.slice(screen.length - height);
 		screen = this.applySelection(screen, nextLayout);
-		screen = this.compositeFlashes(screen, width, height);
-		if (this.sixelScrollTimer) {
+		screen = this.compositeFlashes(screen, nextLayout);
+		// Overlay lines bypass layout, where scrolling replaces transcript images before cropping.
+		if (sixel === "defer" && this.hasOverlay()) {
 			screen = screen.map((line) => (isSixelImageLine(line) ? stripImageSequences(line) || "[Image]" : line));
 		}
 
