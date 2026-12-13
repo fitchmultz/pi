@@ -14,7 +14,12 @@ import { getModel } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { parseArgs } from "../../src/cli/args.ts";
 import type { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
-import type { ExtensionCommandContext, ExtensionToolContext } from "../../src/core/extensions/types.ts";
+import type {
+	ExtensionCommandContext,
+	ExtensionContext,
+	ExtensionToolContext,
+	ReplacedSessionContext,
+} from "../../src/core/extensions/types.ts";
 import { createAgentSession } from "../../src/core/sdk.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import persistentExtension from "../../src/extensions/persistent/index.ts";
@@ -53,10 +58,23 @@ describe("per-session persistent mode", () => {
 	it("allows cross-host fixtures to omit Persistent while the runner supplies it", async () => {
 		const { session } = await setup();
 		const runner = session.extensionRunner;
+		const context = runner.createContext();
 		const tool = runner.createToolContext("test", undefined);
 		const command = runner.createCommandContext();
 		const replacement = session.createReplacedSessionContext();
-		type Handoff = ((ctx: typeof replacement) => Promise<void>) | undefined;
+		expectTypeOf(context).toEqualTypeOf<ExtensionContext>();
+		expectTypeOf(tool).toEqualTypeOf<ExtensionToolContext>();
+		expectTypeOf(command).toEqualTypeOf<ExtensionCommandContext>();
+		expectTypeOf(runner.createReplacedSessionContext).returns.toEqualTypeOf<ReplacedSessionContext>();
+		expectTypeOf(replacement).toEqualTypeOf<ReplacedSessionContext>();
+
+		type State = "persistent" | "persistentProtocol";
+		expectTypeOf<Omit<ExtensionContext, State>>().toMatchTypeOf<ExtensionContext>();
+		expectTypeOf<
+			Omit<ExtensionCommandContext, State | "setPersistent" | "queuePersistentDeadlineRenewal">
+		>().toMatchTypeOf<ExtensionCommandContext>();
+
+		type Handoff = ((ctx: ReplacedSessionContext) => Promise<void>) | undefined;
 		type NewOptions = NonNullable<Parameters<AgentSessionRuntime["newSession"]>[0]>;
 		type ForkOptions = NonNullable<Parameters<AgentSessionRuntime["fork"]>[1]>;
 		type SwitchOptions = NonNullable<Parameters<AgentSessionRuntime["switchSession"]>[1]>;
@@ -64,36 +82,11 @@ describe("per-session persistent mode", () => {
 		expectTypeOf<ForkOptions["withSession"]>().toEqualTypeOf<Handoff>();
 		expectTypeOf<SwitchOptions["withSession"]>().toEqualTypeOf<Handoff>();
 
-		const { persistent, persistentProtocol, ...base } = runner.createContext();
-
-		const toolFixture: ExtensionToolContext = {
-			...base,
-			tools: tool.tools,
-			executeTool: tool.executeTool,
-			runInBackground: tool.runInBackground,
-		};
-		const commandFixture: ExtensionCommandContext = {
-			...base,
-			getSystemPromptOptions: command.getSystemPromptOptions,
-			waitForIdle: command.waitForIdle,
-			newSession: command.newSession,
-			fork: command.fork,
-			navigateTree: command.navigateTree,
-			switchSession: command.switchSession,
-			reload: command.reload,
-		};
-		expect(toolFixture).not.toHaveProperty("persistent");
-		expect(commandFixture).not.toHaveProperty("setPersistent");
-
-		for (const ctx of [{ persistent, persistentProtocol }, tool, command, replacement]) {
-			expectTypeOf(ctx.persistent).toEqualTypeOf<boolean>();
-			expectTypeOf(ctx.persistentProtocol).toEqualTypeOf<"codex" | "responses">();
+		for (const ctx of [context, tool, command, replacement]) {
 			expect(ctx.persistent).toBe(false);
 			expect(ctx.persistentProtocol).toBe("codex");
 		}
 		for (const ctx of [command, replacement]) {
-			expectTypeOf(ctx.setPersistent).toEqualTypeOf<(enabled: boolean) => void>();
-			expectTypeOf(ctx.queuePersistentDeadlineRenewal).toEqualTypeOf<() => void>();
 			expect(ctx.setPersistent).toBeTypeOf("function");
 			expect(ctx.queuePersistentDeadlineRenewal).toBeTypeOf("function");
 		}

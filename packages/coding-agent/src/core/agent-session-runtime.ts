@@ -6,6 +6,7 @@ import type { AgentSession } from "./agent-session.ts";
 import type { AgentSessionRuntimeDiagnostic, AgentSessionServices } from "./agent-session-services.ts";
 import type {
 	ProjectTrustContext,
+	ReplacedSessionContext,
 	SessionShutdownEvent,
 	SessionStartEvent,
 	ShutdownDisposition,
@@ -102,7 +103,7 @@ type RuntimeParts = Pick<
 /** Torn-down parts retain the journal and credential writes, but receive no further lifecycle events. */
 type RuntimeState = { kind: "live" | "tornDown"; parts: RuntimeParts };
 
-type SessionHandoff = (ctx: ReturnType<AgentSession["createReplacedSessionContext"]>) => Promise<void>;
+type SessionHandoff = (ctx: ReplacedSessionContext) => Promise<void>;
 
 /**
  * How long an ordinary quit waits for the turn it interrupts to settle, so that a tool that ignores
