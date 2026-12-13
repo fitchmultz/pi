@@ -32,6 +32,7 @@ import {
 	getScrollViewsAt,
 	type LayoutBox,
 	type LayoutFrame,
+	type LayoutRenderCache,
 	renderLayoutFrame,
 	type ScrollbarGeometry,
 } from "./layout.ts";
@@ -89,9 +90,11 @@ const ENTER_ALT_SCREEN = "\x1b[?1049h";
 const EXIT_ALT_SCREEN = "\x1b[?1049l";
 const DISABLE_AUTOWRAP = "\x1b[?7l";
 const ENABLE_AUTOWRAP = "\x1b[?7h";
-const ENABLE_BUTTON_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1004h\x1b[?1006h";
-const ENABLE_ALL_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1b[?1006h";
-const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
+const ENABLE_BUTTON_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+const ENABLE_ALL_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
+const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
+const ENABLE_FOCUS_REPORTING = "\x1b[?1004h";
+const DISABLE_FOCUS_REPORTING = "\x1b[?1004l";
 const FOCUS_IN = "\x1b[I";
 const FOCUS_OUT = "\x1b[O";
 const BEGIN_SYNCHRONIZED_OUTPUT = "\x1b[?2026h";
@@ -312,6 +315,10 @@ function terminalPastesOnRightClick(): boolean {
 	return termProgram !== undefined && RIGHT_CLICK_PASTING_TERMINALS.has(termProgram);
 }
 
+function inTmux(): boolean {
+	return Boolean(process.env.TMUX || process.env.TERM?.startsWith("tmux"));
+}
+
 // Missing text cells and explicit unstyled spaces have the same screen contents.
 function imageCellSlice(line: string, start: number, columns: number): string {
 	const text = line.replace(/\x1b\[0m\x1b\]8;;\x07$/, "");
@@ -344,6 +351,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private sixelScrollTimer?: NodeJS.Timeout;
 	private kittyPlaceholders = false;
 	private tmuxPassthrough = false;
+	private reportFocus = false;
 	private terminalFocused = false;
 	private visiblePaneUploadRetries?: Set<number>;
 	private readonly listTmuxClients: () => Promise<string>;
@@ -493,7 +501,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.tmuxClientTracking = this.visiblePaneUploadRetries && capabilities.tmuxPassthroughAll ? {} : undefined;
 		if (this.tmuxClientTracking) this.refreshTmuxClients(this.tmuxClientTracking);
 		this.uploadedKittyImages.clear();
-		if (capabilities.images === "iterm2" && !process.env.TMUX && !process.env.TERM?.startsWith("tmux")) {
+		if (capabilities.images === "iterm2" && !inTmux()) {
 			// OSC 1337 placements cannot be cropped. Prefer native Kitty graphics when available.
 			this.savedCapabilities = capabilities;
 			this.imageProtocol = iTermSupportsKitty() ? "kitty" : "sixel";
@@ -517,7 +525,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			term.startsWith("screen")
 				? ENABLE_BUTTON_MOTION_MOUSE
 				: ENABLE_ALL_MOTION_MOUSE;
-		const inputModes = this.mouseEnabled ? mouseSequence : this.visiblePaneUploadRetries ? "\x1b[?1004h" : "";
+		// A focus change can require new image dimensions or uploads even without mouse capture.
+		this.reportFocus = this.mouseEnabled || this.tmuxPassthrough || (this.imageProtocol !== null && inTmux());
+		const inputModes = (this.mouseEnabled ? mouseSequence : "") + (this.reportFocus ? ENABLE_FOCUS_REPORTING : "");
 		this.terminal.write(`${ENTER_ALT_SCREEN}${DISABLE_AUTOWRAP}${inputModes}\x1b[2J\x1b[H\x1b[?25l`);
 	}
 
@@ -607,7 +617,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private disableInputModes(): string {
-		return this.mouseEnabled ? DISABLE_MOUSE : this.visiblePaneUploadRetries ? "\x1b[?1004l" : "";
+		return (this.reportFocus ? DISABLE_FOCUS_REPORTING : "") + (this.mouseEnabled ? DISABLE_MOUSE : "");
 	}
 
 	private refreshTmuxClients(tracking: TmuxClientTracking): void {
@@ -1064,6 +1074,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		if (data === FOCUS_IN) {
 			if (!this.terminalFocused) {
+				// A replacement client can keep the same grid and never trigger a resize.
+				if (inTmux()) this.queryCellSize();
 				if (this.tmuxClientTracking) this.refreshTmuxClients(this.tmuxClientTracking);
 				// Visible-pane passthrough does not acknowledge which writes reached the outer terminal.
 				else this.retryVisiblePaneUploads();
@@ -1446,7 +1458,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private getScrollbarTargetAt(x: number, y: number, includeHiddenAuto = false): ScrollbarTarget | undefined {
-		if (this.hasOverlay() || !this.currentLayout) return undefined;
+		if (this.hasOverlay() || !this.currentLayout || this.currentLayout.sixelRows?.has(y)) return undefined;
 		for (const scrollView of getScrollViewsAt(this.currentLayout, x, y)) {
 			const box = getScrollViewBox(this.currentLayout, scrollView);
 			const geometry = box ? getScrollbarGeometry(box, includeHiddenAuto) : undefined;
@@ -2034,8 +2046,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const box = getScrollViewBox(layout, scrollView);
 		const clip = box?.clip;
 		if (!clip || clip.width <= 0 || clip.height <= 0) return screen;
-		const row = clip.y + clip.height - 1;
-		if (row >= screen.length || isImageLine(screen[row] ?? "")) return screen;
 		const scrollbarColumn = box ? getScrollbarGeometry(box)?.column : undefined;
 		const label = truncateToWidth(this.scrollToEndIndicator(), clip.width, "");
 		const labelWidth = visibleWidth(label);
@@ -2045,19 +2055,41 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const text = truncateToWidth(label, availableWidth, "");
 		const textWidth = visibleWidth(text);
 		if (textWidth === 0) return screen;
+		// Anchor Jump near the bottom. Only slice the last two text rows, regardless of viewport height.
+		const bottom = clip.y + clip.height - 1;
+		let row: number | undefined;
+		for (const y of [bottom, bottom - 1, bottom + 1, bottom - 2]) {
+			const line = screen[y];
+			if (y < clip.y || line === undefined || layout.sixelRows?.has(y) || isImageLine(line)) continue;
+			if (y === bottom || y === bottom - 1) {
+				row ??= y;
+				if (stripTerminalSequences(sliceByColumn(line, column, textWidth)).trim()) continue;
+			} else {
+				// A separator can have a trailing scrollbar, but never borrow the editor's row.
+				if (line.includes(CURSOR_MARKER)) continue;
+				const firstText = stripTerminalSequences(line).search(/\S/);
+				if (firstText !== -1 && (y > bottom || firstText !== scrollbarColumn)) continue;
+			}
+			row = y;
+			break;
+		}
+		if (row === undefined) return screen;
 		const result = [...screen];
 		result[row] = compositeTuiLine(result[row] ?? "", text, column, textWidth, width);
 		this.scrollToEndIndicatorRect = { row, column, width: textWidth };
 		return result;
 	}
 
-	private compositeFlashes(screen: string[], width: number, height: number): string[] {
-		const flashLines = this.flashes.render(width).slice(-height);
+	private compositeFlashes(screen: string[], layout: LayoutFrame): string[] {
+		const { width, height, sixelRows } = layout;
+		const flashLines = this.flashes.render(width);
 		if (flashLines.length === 0) return screen;
 		const result = [...screen];
 		while (result.length < height) result.push("");
-		for (let row = 0; row < flashLines.length; row++) {
-			const line = flashLines[row]!;
+		let index = Math.max(0, flashLines.length - height + (sixelRows?.size ?? 0));
+		for (let row = 0; row < height && index < flashLines.length; row++) {
+			if (sixelRows?.has(row)) continue;
+			const line = flashLines[index++]!;
 			const flashWidth = visibleWidth(line);
 			if (flashWidth === 0) continue;
 			result[row] = compositeTuiLine(result[row] ?? "", line, width - flashWidth, flashWidth, width);
@@ -2169,15 +2201,17 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const width = Math.max(1, this.terminal.columns);
 		const height = Math.max(1, this.terminal.rows);
 		const root = this.layoutRoot ?? this.implicitScrollView;
-		const requestViewRender = () => this.requestViewRender();
+		const sixel = this.sixelScrollTimer ? "defer" : "paint";
+		const layout = (cache?: LayoutRenderCache) =>
+			renderLayoutFrame(root, width, height, () => this.requestViewRender(), cache, sixel);
 		const reusableOutput = this.contentChanged ? undefined : this.currentLayout?.renderCache;
 		this.contentChanged = false;
-		let nextLayout = renderLayoutFrame(root, width, height, requestViewRender, reusableOutput);
+		let nextLayout = layout(reusableOutput);
 		if (this.refreshSearch(nextLayout)) {
-			nextLayout = renderLayoutFrame(root, width, height, requestViewRender, nextLayout.renderCache);
+			nextLayout = layout(nextLayout.renderCache);
 		}
 		if (this.refillLiveViewport(nextLayout)) {
-			nextLayout = renderLayoutFrame(root, width, height, requestViewRender);
+			nextLayout = layout();
 		}
 		// Decide against this frame's wrapping and viewport, including a resize on the way to the end.
 		const view = nextLayout.primaryScrollView;
@@ -2193,7 +2227,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			if (result !== "defer") this.pendingScrollbackTrim = undefined;
 			if (result === "trimmed") {
 				this.resetTextSelection();
-				nextLayout = renderLayoutFrame(root, width, height, requestViewRender);
+				nextLayout = layout();
 			}
 		}
 		// Activate visible images that deferred their encoding/persistence during the
@@ -2206,8 +2240,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		screen = this.compositeOverlays(screen, width, height);
 		if (screen.length > height) screen = screen.slice(screen.length - height);
 		screen = this.applySelection(screen, nextLayout);
-		screen = this.compositeFlashes(screen, width, height);
-		if (this.sixelScrollTimer) {
+		screen = this.compositeFlashes(screen, nextLayout);
+		// Overlay lines bypass layout, where scrolling replaces transcript images before cropping.
+		if (sixel === "defer" && this.hasOverlay()) {
 			screen = screen.map((line) => (isSixelImageLine(line) ? stripImageSequences(line) || "[Image]" : line));
 		}
 
@@ -2301,6 +2336,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		// (Kitty, Ghostty) render the same result; text-only frames keep the interleaved output.
 		const drawImagesLast =
 			redrawImages && (this.imageProtocol === "kitty" || this.imageProtocol === "sixel") && screen.some(isImageLine);
+		const flushBeforeImages =
+			drawImagesLast && this.imageProtocol === "sixel" && inTmux() && screen.some(isSixelImageLine);
 		if (drawImagesLast) {
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
@@ -2311,6 +2348,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				if (isImageLine(preparedKittyScreen.lines[row] ?? "")) continue;
 				buffer += `\x1b[${row + 1};1H${preparedKittyScreen.lines[row] ?? ""}`;
 			}
+			// tmux 3.8a can forward SIXEL before pending erases when one synchronized frame
+			// spans multiple PTY reads. Flush text first, as tmux 264e749 does itself.
+			if (flushBeforeImages) buffer += END_SYNCHRONIZED_OUTPUT;
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
 				if (!isImageLine(preparedKittyScreen.lines[row] ?? "")) continue;
@@ -2345,7 +2385,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		) {
 			if (cursorPos) buffer += `\x1b[${cursorPos.row + 1};${cursorPos.col + 1}H`;
 			buffer += cursorVisible ? "\x1b[?25h" : "\x1b[?25l";
-			this.terminal.write(`${BEGIN_SYNCHRONIZED_OUTPUT}${buffer}${END_SYNCHRONIZED_OUTPUT}`);
+			if (!flushBeforeImages) buffer += END_SYNCHRONIZED_OUTPUT;
+			this.terminal.write(BEGIN_SYNCHRONIZED_OUTPUT + buffer);
 			this.previousCursor = { position: cursorPos, visible: cursorVisible };
 		}
 

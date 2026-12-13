@@ -23,6 +23,7 @@ import {
 } from "./terminal-colors.ts";
 import {
 	getCapabilities,
+	getCellDimensions,
 	getImageLineExtent,
 	getMaxImageRows,
 	isImageLine,
@@ -1094,7 +1095,11 @@ export abstract class TuiBase extends Container implements TUI {
 		this.beforeTerminalStart();
 		this.terminal.start(
 			(data) => this.dispatchInput(data),
-			() => this.requestRender(),
+			() => {
+				// A tmux client change can resize both the grid and the pixels in each cell.
+				this.queryCellSize();
+				this.requestRender();
+			},
 		);
 		this.afterTerminalStart();
 		this.hideTerminalCursor();
@@ -1150,7 +1155,7 @@ export abstract class TuiBase extends Container implements TUI {
 		else process.off("SIGTSTP", this.suspendSignalListener);
 	}
 
-	private queryCellSize(): void {
+	protected queryCellSize(): void {
 		// Only query if terminal supports images (cell size is only used for image rendering)
 		if (!getCapabilities().images) {
 			return;
@@ -1400,6 +1405,8 @@ export abstract class TuiBase extends Container implements TUI {
 			return true;
 		}
 
+		const current = getCellDimensions();
+		if (widthPx === current.widthPx && heightPx === current.heightPx) return true;
 		setCellDimensions({ widthPx, heightPx });
 		// Invalidate all components so images re-render with correct dimensions.
 		this.invalidate();

@@ -8,7 +8,7 @@ import type { TerminalColorMode } from "./colors.ts";
 import { parseExifOrientation, parseWebpExifOrientation } from "./exif-orientation.ts";
 import { MAX_ENCODED_IMAGE_ENTRIES, sixelEncoding } from "./image-encoding.ts";
 import { deleteKittyUnicodeImage, encodeKittyChunks } from "./kitty-unicode.ts";
-import { visibleWidth } from "./utils.ts";
+import { stripTerminalSequences, visibleWidth } from "./utils.ts";
 
 export type ImageProtocol = "kitty" | "iterm2" | "sixel" | null;
 
@@ -667,9 +667,7 @@ export function getMaxImageRows(): number {
 	return Math.max(maxKittyImageRows, maxSixelImageRows);
 }
 
-function parseSixelRasterDimensions(sequence: string): ImageDimensions | undefined {
-	const span = findSixelSequence(sequence);
-	if (!span) return undefined;
+function parseSixelRasterDimensions(sequence: string, span: SixelSequenceSpan): ImageDimensions | undefined {
 	const bodyHead = sequence.slice(span.bodyStart, Math.min(span.bodyEnd, span.bodyStart + 64));
 	const match = /^"\d+;\d+;(\d+);(\d+)/.exec(bodyHead);
 	if (!match) return undefined;
@@ -679,9 +677,8 @@ function parseSixelRasterDimensions(sequence: string): ImageDimensions | undefin
 }
 
 function ensureSixelRasterAttributes(sequence: string, widthPx: number, heightPx: number): string {
-	if (parseSixelRasterDimensions(sequence)) return sequence;
 	const span = findSixelSequence(sequence);
-	if (!span) return sequence;
+	if (!span || parseSixelRasterDimensions(sequence, span)) return sequence;
 	return `${sequence.slice(0, span.bodyStart)}"1;1;${widthPx};${heightPx}${sequence.slice(span.bodyStart)}`;
 }
 
@@ -735,9 +732,12 @@ function measureSixelBandDimensions(sequence: string): { widthPx: number; height
 
 export function getSixelImageMetadata(line: string): SixelImageMetadata | undefined {
 	const span = findSixelSequence(line);
-	if (!span) return undefined;
-	const sequence = line.slice(span.start, span.end);
-	const raster = parseSixelRasterDimensions(sequence) ?? measureSixelBandDimensions(sequence);
+	return span && sixelMetadata(line, span);
+}
+
+function sixelMetadata(line: string, span: SixelSequenceSpan): SixelImageMetadata | undefined {
+	const raster =
+		parseSixelRasterDimensions(line, span) ?? measureSixelBandDimensions(line.slice(span.start, span.end));
 	if (!raster) return undefined;
 	const dims = getCellDimensions();
 	const rows = Math.max(1, Math.ceil(raster.heightPx / dims.heightPx));
@@ -796,22 +796,23 @@ function parseSixelBands(sequence: string): ParsedSixelBands | undefined {
 
 /** Crop a Sixel image line vertically by slicing its 6-pixel bands in O(bands) time. */
 export function cropSixelImageLine(line: string, hiddenRows: number, visibleRows: number): string {
-	const metadata = getSixelImageMetadata(line);
 	const span = findSixelSequence(line);
-	if (!metadata || !span || hiddenRows < 0 || hiddenRows >= metadata.rows || visibleRows <= 0) return line;
+	if (!span) return line;
+	const metadata = sixelMetadata(line, span);
+	if (!metadata || hiddenRows < 0 || hiddenRows >= metadata.rows || visibleRows <= 0) return line;
 	const croppedRows = Math.min(visibleRows, metadata.rows - hiddenRows);
 	if (hiddenRows === 0 && croppedRows === metadata.rows) return line;
 	const sequence = line.slice(span.start, span.end);
 	const parsed = parseSixelBands(sequence);
 	if (!parsed || parsed.bands.length === 0) return line;
 
-	const totalBands = parsed.bands.length;
-	const startBand = Math.min(totalBands - 1, Math.floor((hiddenRows * totalBands) / metadata.rows));
-	const endBand = Math.max(
-		startBand + 1,
-		Math.min(totalBands, Math.ceil(((hiddenRows + croppedRows) * totalBands) / metadata.rows)),
-	);
-	const croppedHeightPx = Math.max(1, (endBand - startBand) * 6);
+	// A terminal may paint every encoded band, even past the declared raster height.
+	// Fit whole bands to the visible cells rather than rounding into the next text row.
+	const { heightPx } = getCellDimensions();
+	const startBand = Math.min(parsed.bands.length - 1, Math.floor((hiddenRows * heightPx) / 6));
+	const maxHeightPx = croppedRows * heightPx;
+	const endBand = Math.min(parsed.bands.length, startBand + Math.max(1, Math.floor(maxHeightPx / 6)));
+	const croppedHeightPx = Math.min(maxHeightPx, metadata.heightPx - startBand * 6, (endBand - startBand) * 6);
 	const firstBand = parsed.bands[startBand] ?? "";
 	const inheritedColor = startBand > 0 ? parsed.bandStartColors[startBand] : undefined;
 	const colorPrefix = inheritedColor !== undefined && !firstBand.startsWith("#") ? `#${inheritedColor}` : "";
@@ -819,9 +820,53 @@ export function cropSixelImageLine(line: string, hiddenRows: number, visibleRows
 	return `${line.slice(0, span.start)}${croppedSequence}${line.slice(span.end)}`;
 }
 
-/** Return metadata for any top-anchored croppable image (Kitty or Sixel). */
-export function getCroppableImageMetadata(line: string): (ImageCellSize & ImageDimensions) | undefined {
-	return getKittyImageMetadata(line) ?? getSixelImageMetadata(line);
+interface LayoutSixel {
+	kind: "sixel";
+	line: string;
+	rows: number;
+	cellHeight: number;
+	span: SixelSequenceSpan;
+	placeholder?: string;
+}
+
+export type LayoutImage = LayoutSixel | { kind: "kitty"; line: string; rows: number };
+
+// Scroll frames reuse the document's line array. Key by array and row, never by a megabyte raster.
+const layoutSixels = new WeakMap<readonly string[], Map<number, LayoutSixel>>();
+
+/** Resolve only placements the viewport encounters, without splitting the image into bands. */
+export function getLayoutImage(lines: readonly string[], row: number): LayoutImage | undefined {
+	const line = lines[row];
+	if (!line?.includes("\x1b")) return undefined;
+	if (line.startsWith(KITTY_PREFIX) || !isSixelImageLine(line)) {
+		const kitty = getKittyImageMetadata(line);
+		return kitty && { kind: "kitty", rows: kitty.rows, line };
+	}
+	const cellHeight = getCellDimensions().heightPx;
+	let placements = layoutSixels.get(lines);
+	const cached = placements?.get(row);
+	if (cached?.line === line && cached.cellHeight === cellHeight) return cached;
+	const span = findSixelSequence(line);
+	if (!span) return undefined;
+	const metadata = sixelMetadata(line, span);
+	if (!metadata) return undefined;
+	if (!placements) {
+		placements = new Map();
+		layoutSixels.set(lines, placements);
+	}
+	const placement: LayoutSixel = { kind: "sixel", line, span, rows: metadata.rows, cellHeight };
+	placements.set(row, placement);
+	return placement;
+}
+
+/** Keep side text, or show a marker even if the image is wrapped in styled padding. */
+export function deferredSixelLine(image: LayoutSixel): string {
+	if (image.placeholder === undefined) {
+		const { line, span } = image;
+		const text = stripImageSequences(line.slice(0, span.start) + line.slice(span.end));
+		image.placeholder = stripTerminalSequences(text).trim() ? text : "[Image]";
+	}
+	return image.placeholder;
 }
 
 /** Crop any top-anchored image line (Kitty or Sixel) to a vertical slice of rows. */

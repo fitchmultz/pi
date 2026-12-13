@@ -1587,6 +1587,14 @@ describe("Sixel image protocol", () => {
 		assert.deepStrictEqual(getImageLineExtent(`  ${raw}`), { firstRow: 0, lastRow: 1, startCol: 2, endCol: 5 });
 	});
 
+	it("fits cropped Sixel bands inside cells whose height is not a multiple of six", () => {
+		setCellDimensions({ widthPx: 9, heightPx: 23 });
+		const line = '\x1bP0;1q"1;1;9;69#0AAA-BBB-CCC-DDD-EEE-FFF-GGG-HHH-III-JJJ-KKK-LLL\x1b\\';
+		const cropped = cropSixelImageLine(line, 1, 2);
+		assert.strictEqual(cropped, '\x1bP0;1q"1;1;9;42#0DDD-EEE-FFF-GGG-HHH-III-JJJ\x1b\\');
+		assert.strictEqual(getSixelImageMetadata(cropped)?.rows, 2);
+	});
+
 	it("swaps width and height in getJpegDimensions for EXIF orientations 5-8", () => {
 		// Minimal JPEG: SOI + APP1(EXIF little-endian orientation=6) + SOF0(width=200, height=100) + EOI
 		const exifPayload = Buffer.from([

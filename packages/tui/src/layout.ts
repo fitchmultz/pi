@@ -3,7 +3,14 @@ import type { ScrollView } from "./components/scroll-view.ts";
 import { allocateStackSizes, visibleStackEntries } from "./components/stack.ts";
 import { hasChildLayout, withDeferredScrollLayout } from "./image-visibility.ts";
 import { getLayoutNode } from "./layout-node.ts";
-import { cropImageLine, getCroppableImageMetadata, getMaxImageRows, isImageLine } from "./terminal-image.ts";
+import {
+	cropImageLine,
+	deferredSixelLine,
+	getLayoutImage,
+	getMaxImageRows,
+	isImageLine,
+	type LayoutImage,
+} from "./terminal-image.ts";
 import { type Component, CURSOR_MARKER, compositeTuiLine } from "./tui.ts";
 import {
 	extractAnsiCode,
@@ -43,6 +50,9 @@ export interface LayoutFrame {
 	width: number;
 	height: number;
 	lines: string[];
+	sixel: "paint" | "defer";
+	/** Includes reservation rows below each visible SIXEL anchor, even when cropped. */
+	sixelRows?: Set<number>;
 	primaryScrollView?: ScrollView;
 	/** Output of every component this frame rendered; pass it to a later frame whose content did not change. */
 	renderCache: LayoutRenderCache;
@@ -326,13 +336,17 @@ export function getScrollbarGeometry(box: LayoutBox, includeHiddenAuto = false):
 	};
 }
 
-function paintScrollbar(box: LayoutBox, screen: string[], totalWidth: number): void {
+function paintScrollbar(box: LayoutBox, frame: LayoutFrame): void {
 	const geometry = getScrollbarGeometry(box);
 	if (!geometry || !box.scrollView) return;
+	const { lines: screen, width: totalWidth } = frame;
 
 	for (let offset = 0; offset < geometry.trackHeight; offset++) {
 		const row = geometry.trackTop + offset;
 		if (row < box.clip.y || row >= box.clip.y + box.clip.height || row < 0 || row >= screen.length) continue;
+		// tmux 3.8a can flush two spaces beside a SIXEL as CR + EL, erasing the outer terminal's
+		// whole image row. Unreleased tmux 264e749 forwards only the spaces.
+		if (frame.sixelRows?.has(row)) continue;
 		const isThumb = row >= geometry.thumbTop && row < geometry.thumbTop + geometry.thumbHeight;
 		const replacement = isThumb
 			? box.scrollView.scrollbarThumbStyle(box.scrollView.isScrollbarActive ? "█" : "┃")
@@ -345,21 +359,33 @@ function paintScrollbar(box: LayoutBox, screen: string[], totalWidth: number): v
 	}
 }
 
-function paintBox(box: LayoutBox, screen: string[], totalWidth: number): void {
+function visibleImageLine(frame: LayoutFrame, clip: LayoutRect, image: LayoutImage, anchor: number): string {
+	const { line, rows } = image;
+	const top = Math.max(clip.y, anchor);
+	const bottom = Math.min(clip.y + clip.height, anchor + rows);
+	if (image.kind === "sixel") {
+		frame.sixelRows ??= new Set();
+		for (let row = top; row < bottom; row++) frame.sixelRows.add(row);
+		if (frame.sixel === "defer") return deferredSixelLine(image);
+	}
+	return bottom - top < rows ? cropImageLine(line, top - anchor, bottom - top) : line;
+}
+
+function paintBox(box: LayoutBox, frame: LayoutFrame, scrollbars: LayoutBox[]): void {
+	const { lines: screen, width: totalWidth } = frame;
 	if (box.lines) {
 		const offset = box.lineOffset ?? 0;
 		const firstRow = Math.max(box.rect.y, box.clip.y, 0);
 		const lastRow = Math.min(box.rect.y + box.rect.height, box.clip.y + box.clip.height, screen.length);
 		for (let row = firstRow; row < lastRow; row++) {
-			const sourceLine = box.lines[offset + row - box.rect.y];
+			const index = offset + row - box.rect.y;
+			const sourceLine = box.lines[index];
 			if (sourceLine === undefined) continue;
-			let line = sourceLine.replace(OSC133_ZONE_PREFIX, "");
-			const imageMetadata = getCroppableImageMetadata(line);
-			if (imageMetadata) {
-				const clipBottom = Math.min(screen.length, box.clip.y + box.clip.height);
-				const visibleRows = Math.min(imageMetadata.rows, clipBottom - row);
-				if (visibleRows < imageMetadata.rows) line = cropImageLine(line, 0, visibleRows);
-			}
+			const image = getLayoutImage(box.lines, index);
+			const line = (image ? visibleImageLine(frame, box.clip, image, row) : sourceLine).replace(
+				OSC133_ZONE_PREFIX,
+				"",
+			);
 			// Fast path: a full-width box painting onto an untouched row can use the
 			// source line reference directly. Compositing here would rebuild the row
 			// string through ANSI/grapheme segmentation every frame; padding is
@@ -372,30 +398,26 @@ function paintBox(box: LayoutBox, screen: string[], totalWidth: number): void {
 			}
 		}
 	}
-	for (const child of box.children) paintBox(child, screen, totalWidth);
+	for (const child of box.children) paintBox(child, frame, scrollbars);
 
-	if (box.scrollView && box.scrollContentLines && box.scrollView.scrollTop > 0 && box.rect.height > 0) {
+	if (box.scrollView && box.scrollContentLines && box.scrollView.scrollTop > 0 && box.clip.height > 0) {
 		// Find the nearest image line above the viewport. Placeholder rows below an
 		// image line may contain padding, borders, or side-by-side text, so the search
 		// is bounded by the tallest registered image instead of by row content.
 		const scrollTop = box.scrollView.scrollTop;
 		const minRow = Math.max(0, scrollTop - getMaxImageRows());
 		for (let imageRow = scrollTop - 1; imageRow >= minRow; imageRow--) {
-			const imageLine = box.scrollContentLines[imageRow] ?? "";
-			if (!isImageLine(imageLine)) continue;
-			const metadata = getCroppableImageMetadata(imageLine);
-			if (!metadata) continue;
-			const hiddenRows = scrollTop - imageRow;
-			if (hiddenRows < metadata.rows) {
-				const visibleRows = Math.min(box.rect.height, metadata.rows - hiddenRows);
-				const cropped = cropImageLine(imageLine, hiddenRows, visibleRows);
-				if (box.rect.x === 0 && box.rect.width >= totalWidth) screen[box.rect.y] = cropped;
+			const image = getLayoutImage(box.scrollContentLines, imageRow);
+			if (!image) continue;
+			const anchor = box.rect.y + imageRow - scrollTop;
+			if (anchor + image.rows > box.clip.y && box.rect.x === 0 && box.rect.width >= totalWidth) {
+				screen[box.clip.y] = visibleImageLine(frame, box.clip, image, anchor);
 			}
 			break;
 		}
 	}
 
-	paintScrollbar(box, screen, totalWidth);
+	if (box.scrollView?.isScrollbarVisible) scrollbars.push(box);
 }
 
 /**
@@ -412,6 +434,7 @@ export function renderLayoutFrame(
 	height: number,
 	requestRender: () => void,
 	reusableOutput?: LayoutRenderCache,
+	sixel: LayoutFrame["sixel"] = "paint",
 ): LayoutFrame {
 	const safeWidth = Math.max(1, Math.floor(width));
 	const safeHeight = Math.max(1, Math.floor(height));
@@ -429,16 +452,20 @@ export function renderLayoutFrame(
 		width: safeWidth,
 		height: safeHeight,
 	});
-	const lines = Array.from({ length: safeHeight }, () => "");
-	paintBox(rootBox, lines, safeWidth);
-	return {
+	const frame: LayoutFrame = {
 		root: rootBox,
 		width: safeWidth,
 		height: safeHeight,
-		lines,
+		lines: Array.from({ length: safeHeight }, () => ""),
+		sixel,
 		...(context.primaryScrollView === undefined ? {} : { primaryScrollView: context.primaryScrollView }),
 		renderCache,
 	};
+	// An image in a later sibling can cover the same terminal rows as an earlier scrollbar.
+	const scrollbars: LayoutBox[] = [];
+	paintBox(rootBox, frame, scrollbars);
+	for (const box of scrollbars) paintScrollbar(box, frame);
+	return frame;
 }
 
 function containsPoint(rect: LayoutRect, x: number, y: number): boolean {
