@@ -1,5 +1,4 @@
 import {
-	type Api,
 	type ClientIdentity,
 	createInitialSystemMessage,
 	getCurrentSystemMessage,
@@ -10,7 +9,6 @@ import {
 	type SimpleStreamOptions,
 	type TextContent,
 	type ThinkingBudgets,
-	type TranscriptContext,
 	type Transport,
 	toToolDeclaration,
 } from "@earendil-works/pi-ai";
@@ -191,7 +189,7 @@ class PendingMessageQueue {
 }
 
 type ActiveRun = {
-	persistentRequest?: { readonly model: Model<Api>; readonly messages: TranscriptContext["messages"] };
+	hasPendingPersistentRequest: boolean;
 	promise: Promise<void>;
 	resolve: () => void;
 	abortController: AbortController;
@@ -303,9 +301,9 @@ export class Agent {
 		return this._state;
 	}
 
-	/** The persistent request dispatched to the provider but not yet committed to the transcript. */
-	get pendingPersistentRequest(): ActiveRun["persistentRequest"] {
-		return this.activeRun?.persistentRequest;
+	/** True from persistent request dispatch until the assistant reply enters the transcript. */
+	get hasPendingPersistentRequest(): boolean {
+		return this.activeRun?.hasPendingPersistentRequest ?? false;
 	}
 
 	private renewPersistentDeadline = false;
@@ -545,13 +543,12 @@ export class Agent {
 		return {
 			model: this._state.model,
 			reasoning: this._state.thinkingLevel === "off" ? undefined : this._state.thinkingLevel,
-			getPersistentOptions: (model, context) => {
-				if (this._state.persistent && this.activeRun) {
-					this.activeRun.persistentRequest = { model, messages: context.messages };
-				}
+			getPersistentOptions: () => {
+				const persistent = this._state.persistent;
+				if (this.activeRun) this.activeRun.hasPendingPersistentRequest = persistent;
 				const renewPersistentDeadline = this.renewPersistentDeadline;
 				this.renewPersistentDeadline = false;
-				return { persistent: this._state.persistent, renewPersistentDeadline };
+				return { persistent, renewPersistentDeadline };
 			},
 			sessionId: this.sessionId,
 			onPayload: this.onPayload,
@@ -599,7 +596,7 @@ export class Agent {
 		const promise = new Promise<void>((resolve) => {
 			resolvePromise = resolve;
 		});
-		this.activeRun = { promise, resolve: resolvePromise, abortController };
+		this.activeRun = { promise, resolve: resolvePromise, abortController, hasPendingPersistentRequest: false };
 
 		this._state.isStreaming = true;
 		this._state.streamingMessage = undefined;
@@ -661,7 +658,8 @@ export class Agent {
 			case "message_end":
 				this._state.streamingMessage = undefined;
 				this._state.messages.push(event.message);
-				if (event.message.role === "assistant" && this.activeRun) this.activeRun.persistentRequest = undefined;
+				if (event.message.role === "assistant" && this.activeRun)
+					this.activeRun.hasPendingPersistentRequest = false;
 				break;
 
 			case "tool_execution_start": {

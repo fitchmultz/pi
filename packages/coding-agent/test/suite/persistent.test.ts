@@ -125,6 +125,7 @@ describe("per-session persistent mode", () => {
 		const run = session.prompt("wait");
 		try {
 			await vi.waitFor(() => expect(h.eventsOfType("tool_execution_start")).toHaveLength(1));
+			expect(session.agent.hasPendingPersistentRequest).toBe(false);
 			await session.followUp("after the run");
 			// Let an incorrectly interrupted timer settle before steering.
 			await new Promise<void>((resolve) => setImmediate(resolve));
@@ -181,9 +182,16 @@ describe("per-session persistent mode", () => {
 		).toHaveLength(3);
 	});
 
-	it("refuses to switch off from dispatch until the hosted deadline is in history", async () => {
-		const { session, sessionManager, getModel } = await setup();
-		const model = { ...responses, provider: getModel().provider };
+	it("keeps the dispatched request locked across credential and model changes until its deadline is in history", async () => {
+		const { session, sessionManager, getModel, authStorage } = await setup();
+		const model = responses;
+		await authStorage.modify(model.provider, async () => ({
+			type: "oauth",
+			access: "test-access",
+			refresh: "test-refresh",
+			expires: Date.now() + 3_600_000,
+		}));
+		await session.modelRuntime.setRuntimeApiKey(model.provider, "test-key");
 		await session.setModel(model);
 		session.setPersistent(true);
 		session.setPersistent(false);
@@ -202,12 +210,15 @@ describe("per-session persistent mode", () => {
 			// No first stream event yet. A model switch must not implicitly journal "off" either.
 			const leaf = sessionManager.getLeafId();
 			expect(session.isStreaming).toBe(true);
+			expect(session.persistentProtocol).toBe("responses");
+			await session.modelRuntime.removeRuntimeApiKey(model.provider);
+			expect(session.modelRuntime.isUsingOAuth(model.provider)).toBe(true);
 			expect(() => session.setPersistent(false)).toThrow(/Wait for the active persistent turn/);
 			await expect(session.setModel(getModel())).rejects.toThrow(/Wait for the active persistent turn/);
 			expect(session.model).toBe(model);
 			expect(session.persistent).toBe(true);
 			expect(sessionManager.getLeafId()).toBe(leaf);
-			await session.setModel({ ...codex, provider: model.provider });
+			await session.setModel({ ...codex, provider: getModel().provider });
 			expect(() => session.setPersistent(false)).toThrow(/Wait for the active persistent turn/);
 			await session.setModel(model);
 		} finally {

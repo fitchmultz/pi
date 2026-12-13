@@ -2563,25 +2563,18 @@ export class AgentSession {
 	}
 
 	get persistentProtocol(): "codex" | "responses" {
-		return this._persistentProtocolFor(this.model, this.messages);
-	}
-
-	private _persistentProtocolFor(
-		model: Model<Api> | undefined,
-		messages: readonly AgentMessage[],
-	): "codex" | "responses" {
+		const model = this.model;
 		return model &&
 			(model.api === "openai-codex-responses" ||
 				(model.provider === "openai" && this._modelRuntime.isUsingOAuth(model.provider)) ||
 				model.provider === "chatgpt-rotate" ||
-				persistentHistory(model, messages) === "fixed")
+				persistentHistory(model, this.messages) === "fixed")
 			? "codex"
 			: "responses";
 	}
 
-	private _assertNoPendingHostedDeadline(): void {
-		const request = this.agent.pendingPersistentRequest;
-		if (request && this._persistentProtocolFor(request.model, request.messages) === "responses") {
+	private _assertNoPendingPersistentRequest(): void {
+		if (this.agent.hasPendingPersistentRequest) {
 			throw new Error("Wait for the active persistent turn to finish or abort it before /persistent off.");
 		}
 	}
@@ -2596,7 +2589,7 @@ export class AgentSession {
 				"OpenAI requires persistent mode in this context. Run /compact or start a fresh session before /persistent off.",
 			);
 		}
-		if (!enabled) this._assertNoPendingHostedDeadline();
+		if (!enabled) this._assertNoPendingPersistentRequest();
 		if (enabled === this.persistentRequested) return;
 		this.sessionManager.appendPersistentChange(enabled);
 		this.agent.setPersistent(enabled);
@@ -4216,7 +4209,7 @@ export class AgentSession {
 
 	private _selectModel(model: Model<Api>): void {
 		// A switch that would implicitly disable persistent mode must fail before changing the model or journal.
-		if (this.persistentRequested && !supportsPersistentMode(model)) this._assertNoPendingHostedDeadline();
+		if (this.persistentRequested && !supportsPersistentMode(model)) this._assertNoPendingPersistentRequest();
 		this.agent.state.model = model;
 	}
 

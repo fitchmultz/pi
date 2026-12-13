@@ -399,7 +399,7 @@ async function streamAssistantResponse(
 		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
 
 	const { getPersistentOptions, ...options } = config;
-	const { persistent, renewPersistentDeadline } = getPersistentOptions?.(config.model, llmContext) ?? options;
+	const { persistent, renewPersistentDeadline } = getPersistentOptions?.() ?? options;
 	const response = await streamFunction(config.model, llmContext, {
 		...options,
 		...(persistent ? { persistent: true, reasoning: undefined, renewPersistentDeadline } : {}),
