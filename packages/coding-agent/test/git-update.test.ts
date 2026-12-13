@@ -132,6 +132,47 @@ describe("DefaultPackageManager git update", () => {
 		settingsManager.setPackages([gitSource]);
 	}
 
+	describe("update notifications", () => {
+		it("queries the checkout once and checks the tracked origin branch afresh", async () => {
+			setupRemoteAndInstall();
+			git(["branch", "release/stable"], remoteDir);
+			git(["fetch", "origin"], installedDir);
+			git(["branch", "--set-upstream-to=origin/release/stable"], installedDir);
+			createCommit(remoteDir, "extension.ts", "// v2", "Advance only the default branch");
+
+			const trace = join(tempDir, "git.trace");
+			vi.stubEnv("GIT_TRACE2_EVENT", trace);
+			expect(await packageManager.checkForAvailableUpdates()).toEqual([]);
+			expect(readFileSync(trace, "utf8").match(/"event":"start".*"rev-parse"/g)).toHaveLength(1);
+
+			git(["branch", "-f", "release/stable", "main"], remoteDir);
+			expect(await packageManager.checkForAvailableUpdates()).toMatchObject([{ source: gitSource }]);
+			expect(getFileContent(installedDir, "extension.ts")).toBe("// v1");
+		});
+
+		it.each(["detached", "unset", "other remote", "deleted remote branch"])(
+			"checks origin HEAD when the upstream is %s",
+			async (state) => {
+				setupRemoteAndInstall();
+				if (state === "detached") {
+					git(["checkout", "--detach"], installedDir);
+				} else if (state === "unset") {
+					git(["branch", "--unset-upstream"], installedDir);
+				} else {
+					const remote = state === "other remote" ? "mirror" : "origin";
+					if (remote === "mirror") git(["remote", "add", remote, remoteDir], installedDir);
+					git(["branch", "stable"], remoteDir);
+					git(["fetch", remote], installedDir);
+					git(["branch", `--set-upstream-to=${remote}/stable`], installedDir);
+					if (remote === "origin") git(["branch", "-d", "stable"], remoteDir);
+				}
+				expect(await packageManager.checkForAvailableUpdates()).toEqual([]);
+				createCommit(remoteDir, "extension.ts", "// v2", "Advance origin HEAD");
+				expect(await packageManager.checkForAvailableUpdates()).toMatchObject([{ source: gitSource }]);
+			},
+		);
+	});
+
 	describe("normal updates (no force-push)", () => {
 		it("should skip reset, clean, and install when already up to date", async () => {
 			mkdirSync(remoteDir, { recursive: true });
