@@ -59,6 +59,7 @@
 
 ### Changed
 
+- Reduced startup work by keeping the Google SDK out of the initial CLI imports and parsing the bundled model catalog as JSON.
 - Reduced CLI startup and extension load latency: pure `--version`/`-v` and short-lived non-session commands (`--build-info`, `--help`, `--list-models`, `auth`, `install`, `remove`, `uninstall`, `update`, `list`, `config`, `mcp`) now run in-process without spawning a child worker (preserving supervised `--max-semi-space-size=8` workers for interactive, `--mode`, `-p`, `--export`, and `--working-session` runs), bundled `pi-virtual:` modules split into lazy `dist/bundle/virtual/*.js` shims (exposing `@earendil-works/pi-ai/providers/openai` without eagerly evaluating `providers/all`), and Node extension loading uses native ESM/TypeScript import first with `.js`→`.ts` resolution and `jiti` fallback. Each extension finishes initializing before the next import. On `/reload` and repeated SDK discovery, extensions share refreshed relative imports, `file:` imports, and local CommonJS dependencies; imports by package name keep their identity.
 - Capped concurrent `sharp` lossless WebP encodes in `encodeLosslessWebp()` to leave at least two libuv worker threads free so parallel `read` bursts on large PNGs no longer stall interactive display PNG resizing.
 - Retained `ToolExecutionComponent` `Image` instances across compact-view collapse/re-expand so re-expanding an image reuses its Kitty image ID and encoded PNG without re-uploading or writing duplicate `.kimg` cache files.
