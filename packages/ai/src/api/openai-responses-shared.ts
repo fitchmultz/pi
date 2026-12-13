@@ -32,6 +32,7 @@ import type {
 	ImageContent,
 	JsonObject,
 	Model,
+	OpenAIResponsesReplay,
 	PersistentOptions,
 	StopReason,
 	StreamOptions,
@@ -523,26 +524,24 @@ function renderResponsesTranscript<TApi extends Api>(
 			const isSameProviderAndApi = assistantMsg.provider === model.provider && assistantMsg.api === model.api;
 			const isSameModel = isSameProviderAndApi && assistantMsg.model === model.id;
 			const isDifferentModel = isSameProviderAndApi && assistantMsg.model !== model.id;
-			const replay = msg.openaiResponsesReplay;
-			if (
+			const replay =
 				isSameModel &&
-				replay &&
 				!(options?.hostedClock === false && msg.persistentDeadline) &&
-				replay.contentHash === shortHash(JSON.stringify(msg.content))
-			) {
-				if (options?.hostedClock && msg.persistentDeadline?.reason === "updated")
-					messages.push(persistentRenewal());
-				// Native items preserve exact argument spelling, phase, encrypted reasoning and hosted clock activity.
-				output.push(...(replay.items as ResponseInputItem[]));
-				for (const block of msg.content) {
-					if (block.type !== "toolCall") continue;
-					const video = getRecordedVideoCall(block);
-					if (video) pendingVideoCalls.set(block.id, video.type);
-				}
-			}
+				msg.openaiResponsesReplay?.contentLength === msg.content.length
+					? msg.openaiResponsesReplay
+					: undefined;
+			if (replay && options?.hostedClock && msg.persistentDeadline?.reason === "updated")
+				messages.push(persistentRenewal());
+			let timingIndex = 0;
 			let textBlockIndex = 0;
 
-			for (const block of output.length ? [] : msg.content) {
+			// The current tool declarations determine the wire encoding of both calls and results.
+			for (let i = 0; i <= msg.content.length; i++) {
+				while (replay?.timingItems[timingIndex]?.beforeContentIndex === i) {
+					output.push(replay.timingItems[timingIndex++].item);
+				}
+				if (i === msg.content.length) break;
+				const block = msg.content[i];
 				if (block.type === "thinking") {
 					if (block.thinkingSignature) {
 						const reasoningItem = JSON.parse(block.thinkingSignature) as ResponseReasoningItem;
@@ -615,10 +614,12 @@ function renderResponsesTranscript<TApi extends Api>(
 							),
 						});
 					} else {
+						const encoded = JSON.stringify(toolCall.arguments);
+						const saved = replay?.rawToolArguments?.[toolCall.id];
 						output.push({
 							type: "function_call",
 							...replayedCall,
-							arguments: JSON.stringify(toolCall.arguments),
+							arguments: saved && saved.argumentsHash === shortHash(encoded) ? saved.raw : encoded,
 						});
 					}
 				}
@@ -752,28 +753,17 @@ export async function processResponsesStream<TApi extends Api>(
 ): Promise<void> {
 	let sawTerminalResponseEvent = false;
 	const outputSlots = new Map<number, ResponsesOutputSlot>();
-	// A done event may precede an earlier slot's completion. Some transports only supply terminal output.
-	const completed = new Map<number, ResponseOutputItem | VideoCallItem>();
-	const capture = supportsPersistentMode(model);
-	const recordItem = (index: number, item: ResponseOutputItem | VideoCallItem): void => {
-		if (item.type === "reasoning_deadline") {
-			output.persistentDeadline = { deadline: item.deadline, reason: item.reason };
-			output.persistent = true;
-			output.providerThinkingLevel = "persistent";
-		}
-		if (
-			capture &&
-			(item.type === "reasoning_deadline" ||
-				item.type === "current_time_reminder" ||
-				item.type === "clock_call" ||
-				item.type === "clock_call_output" ||
-				item.type === "reasoning" ||
-				item.type === "message" ||
-				item.type === "function_call" ||
-				item.type === "custom_tool_call" ||
-				isVideoCallItem(item))
-		) {
-			completed.set(index, item);
+	// Timing items have no portable block. Anchor them by wire index, independent of completion order.
+	const contentOutputIndices: number[] = [];
+	const timing = new Map<number, OpenAIResponsesReplay["timingItems"][number]["item"]>();
+	let rawToolArguments: OpenAIResponsesReplay["rawToolArguments"];
+	const recordTiming = (item: ResponseOutputItem | VideoCallItem, index: number): void => {
+		switch (item.type) {
+			case "reasoning_deadline":
+			case "current_time_reminder":
+			case "clock_call":
+			case "clock_call_output":
+				timing.set(index, item);
 		}
 	};
 	// Tool calls whose output_item.done has not arrived yet.
@@ -800,11 +790,15 @@ export async function processResponsesStream<TApi extends Api>(
 			partial: output,
 		});
 	};
+	const registerSlot = (outputIndex: number, slot: ResponsesOutputSlot): void => {
+		contentOutputIndices[slot.contentIndex] = outputIndex;
+		outputSlots.set(outputIndex, slot);
+	};
 	const startToolCall = (outputIndex: number, block: ToolCall, input: ToolCallInput): ToolCallOutputSlot => {
 		output.content.push(block);
 		unfinishedToolCalls.add(block);
 		const slot = { type: "toolCall", block, contentIndex: output.content.length - 1, input } as const;
-		outputSlots.set(outputIndex, slot);
+		registerSlot(outputIndex, slot);
 		stream.push({ type: "toolcall_start", contentIndex: slot.contentIndex, partial: output });
 		return slot;
 	};
@@ -830,7 +824,7 @@ export async function processResponsesStream<TApi extends Api>(
 				block,
 				contentIndex: output.content.length - 1,
 			} satisfies ResponsesOutputSlot;
-			outputSlots.set(outputIndex, slot);
+			registerSlot(outputIndex, slot);
 			stream.push({ type: "thinking_start", contentIndex: slot.contentIndex, partial: output });
 			return slot;
 		}
@@ -839,7 +833,7 @@ export async function processResponsesStream<TApi extends Api>(
 			const block: TextContent = { type: "text", text: "" };
 			output.content.push(block);
 			const slot = { type: "text", block, contentIndex: output.content.length - 1 } satisfies ResponsesOutputSlot;
-			outputSlots.set(outputIndex, slot);
+			registerSlot(outputIndex, slot);
 			stream.push({ type: "text_start", contentIndex: slot.contentIndex, partial: output });
 			return slot;
 		}
@@ -921,13 +915,25 @@ export async function processResponsesStream<TApi extends Api>(
 	): void => {
 		sawTerminalResponseEvent = true;
 		backfillReasoningSignatures(response?.output ?? []);
-		response?.output?.forEach((item, index) => {
-			if (!completed.has(index) || (item.type === "reasoning" && item.encrypted_content)) recordItem(index, item);
-		});
-		if (completed.size) {
+		// Some transports only include hosted items in the terminal response.
+		response?.output?.forEach(recordTiming);
+		if (timing.size) {
+			let beforeContentIndex = 0;
+			const timingItems: OpenAIResponsesReplay["timingItems"] = [];
+			for (const [index, item] of [...timing].sort(([a], [b]) => a - b)) {
+				while (beforeContentIndex < contentOutputIndices.length && contentOutputIndices[beforeContentIndex] < index)
+					beforeContentIndex++;
+				timingItems.push({ beforeContentIndex, item });
+				if (item.type === "reasoning_deadline") {
+					output.persistentDeadline = { deadline: item.deadline, reason: item.reason };
+					output.persistent = true;
+					output.providerThinkingLevel = "persistent";
+				}
+			}
 			output.openaiResponsesReplay = {
-				contentHash: shortHash(JSON.stringify(output.content)),
-				items: [...completed].sort(([a], [b]) => a - b).map(([, item]) => item),
+				contentLength: output.content.length,
+				timingItems,
+				...(rawToolArguments ? { rawToolArguments } : {}),
 			};
 		}
 		if (!output.providerSummary) {
@@ -1058,7 +1064,7 @@ export async function processResponsesStream<TApi extends Api>(
 			pushToolCallDelta(slot, closeCustomInput(slot.block, slot.input, event.input));
 		} else if (event.type === "response.output_item.done") {
 			const item = event.item as ResponseOutputItem | VideoCallItem;
-			recordItem(event.output_index, item);
+			recordTiming(item, event.output_index);
 			applyMessagePhaseStopReason(item);
 			const slot = getOrCreateSlot(event.output_index, item);
 
@@ -1088,6 +1094,14 @@ export async function processResponsesStream<TApi extends Api>(
 			} else if (item.type === "function_call" && slot?.type === "toolCall" && slot.input.kind === "json") {
 				if (item.arguments) slot.input.arguments.replace(item.arguments);
 				Object.assign(slot.block, slot.input.arguments.finish());
+				if (output.providerThinkingLevel === "persistent" && item.arguments && !slot.block.argumentsError) {
+					// Whitespace and escaping count toward the prefix bound to encrypted reasoning.
+					const encoded = JSON.stringify(slot.block.arguments);
+					if (encoded !== item.arguments) {
+						rawToolArguments ??= {};
+						rawToolArguments[slot.block.id] = { raw: item.arguments, argumentsHash: shortHash(encoded) };
+					}
+				}
 				if (item.namespace !== undefined) slot.block.namespace = item.namespace;
 				finishToolCall(event.output_index, slot);
 			} else if (item.type === "custom_tool_call" && slot?.type === "toolCall" && slot.input.kind === "custom") {

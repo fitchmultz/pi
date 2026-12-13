@@ -1368,9 +1368,7 @@ export function persistentHistory(
 			continue;
 		if (
 			reply.persistentDeadline ||
-			reply.openaiResponsesReplay?.items.some(
-				(item) => typeof item === "object" && item !== null && "type" in item && item.type === "reasoning_deadline",
-			)
+			reply.openaiResponsesReplay?.timingItems.some(({ item }) => item.type === "reasoning_deadline")
 		)
 			return "hosted";
 		fixed = true;

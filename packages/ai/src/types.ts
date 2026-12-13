@@ -1,4 +1,10 @@
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
+import type {
+	ResponseClockCall,
+	ResponseClockCallOutput,
+	ResponseCurrentTimeReminder,
+	ResponseReasoningDeadline,
+} from "openai/resources/responses/responses.js";
 import type { AnthropicOptions } from "./api/anthropic-messages.ts";
 import type { AzureOpenAIResponsesOptions } from "./api/azure-openai-responses.ts";
 import type { BedrockOptions } from "./api/bedrock-converse-stream.ts";
@@ -701,15 +707,20 @@ export interface UserMessage {
 }
 
 export interface OpenAIResponsesReplay {
-	contentHash: string;
 	accountFingerprint?: string;
-	items: unknown[];
+	contentLength: number;
+	timingItems: Array<{
+		beforeContentIndex: number;
+		item: ResponseReasoningDeadline | ResponseCurrentTimeReminder | ResponseClockCall | ResponseClockCallOutput;
+	}>;
+	/** Only function calls whose original JSON spelling differs from the portable encoding. */
+	rawToolArguments?: Record<string, { raw: string; argumentsHash: string }>;
 }
 
 export interface AssistantMessage {
 	persistent?: boolean;
 	persistentDeadline?: { deadline: string; reason: "activated" | "turn_start" | "updated" };
-	/** Native Responses output in wire order, including hosted clock activity. */
+	/** Hosted clock activity interleaved with the portable content on Responses replay. */
 	openaiResponsesReplay?: OpenAIResponsesReplay;
 	role: "assistant";
 	content: (TextContent | ThinkingContent | ToolCall)[];

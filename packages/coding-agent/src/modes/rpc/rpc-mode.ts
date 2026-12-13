@@ -518,6 +518,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			// =================================================================
 
 			case "set_persistent": {
+				if (typeof command.enabled !== "boolean") return error(id, "set_persistent", "enabled must be a boolean");
 				session.setPersistent(command.enabled);
 				return success(id, "set_persistent");
 			}

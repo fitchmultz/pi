@@ -1,3 +1,4 @@
+import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { streamSimple as codex } from "../src/api/openai-codex-responses.ts";
 import { streamSimple as responses } from "../src/api/openai-responses.ts";
@@ -17,20 +18,31 @@ const answer = {
 	status: "completed",
 	content: [{ type: "output_text", text: "Done", annotations: [] }],
 };
-const items = [
+const timing = [
 	{ type: "reasoning_deadline", id: "rd_1", ...deadline },
 	{ type: "current_time_reminder", id: "time_1", current_time: "2026-12-13T08:33:20Z" },
-	{ type: "clock_call", id: "cc_1", call_id: "call_1", action: { type: "curr_time" } },
+	{ type: "clock_call", id: "cc_1", call_id: "call_1" },
 	{ type: "clock_call_output", id: "co_1", call_id: "call_1", output: "2026-12-13T08:33:20Z" },
-	{ type: "reasoning", id: "rs_a", summary: [], encrypted_content: "exact" },
-	answer,
 ];
+const reasoning = { type: "reasoning", id: "rs_a", summary: [], encrypted_content: "exact" };
+const items = [...timing, reasoning, answer];
 const experimental = { persistent: { deadline: "24h" } };
 const token = `test.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "test" } })).toString("base64url")}.test`;
 interface Payload {
 	reasoning?: { effort?: string };
 	tools?: { type: string }[];
 	input: { type?: string }[];
+}
+
+function toolResult(toolName: string, toolCallId: string): Message {
+	return {
+		role: "toolResult",
+		toolName,
+		toolCallId,
+		isError: false,
+		content: [{ type: "text", text: "ok" }],
+		timestamp: 1,
+	};
 }
 
 async function request(
@@ -92,12 +104,15 @@ describe("Astra persistent reasoning", () => {
 			rawStopReason: "incomplete.reasoning_deadline_exceeded",
 		});
 		expect(first.message.content.map((block) => block.type)).toEqual(["thinking", "text"]);
-		expect(first.message.openaiResponsesReplay?.items).toEqual(items);
+		expect(first.message.openaiResponsesReplay).toEqual({
+			contentLength: 2,
+			timingItems: timing.map((item) => ({ beforeContentIndex: 0, item })),
+		});
 		expect(isRecoverableLength(first.message, 128000)).toBe(false);
 		const next = await request([user, first.message, user], { persistent: true, renewPersistentDeadline: true });
 		expect(next.payload.input.slice(1, -2)).toEqual(items);
 		expect(next.payload.input.at(-1)).toEqual({ type: "configuration_update", reasoning: { experimental } });
-		const renewedItems = [{ ...items[0], reason: "updated" }, answer];
+		const renewedItems = [{ ...timing[0], reason: "updated" }, answer];
 		const renewed = await request(
 			[user, first.message, user],
 			{ persistent: true, renewPersistentDeadline: true },
@@ -111,6 +126,68 @@ describe("Astra persistent reasoning", () => {
 		const summary = await request([user, first.message], { providerSummary: {} });
 		expect(summary.payload.reasoning).toEqual({ experimental, summary: "auto" });
 		expect(summary.payload.input.at(-1)).toEqual({ type: "compaction_trigger" });
+	});
+
+	it("anchors only hosted timing items around portable blocks and retains noncanonical argument spelling", async () => {
+		const call = {
+			type: "function_call",
+			id: "fc_1",
+			call_id: "read_1",
+			name: "read",
+			status: "completed",
+			arguments: '{ "n": 1 }',
+		};
+		const output = [timing[0], reasoning, timing[1], answer, timing[2], call, timing[3]];
+		const { message } = await request([user], { persistent: true }, output);
+		expect(message.openaiResponsesReplay).toEqual({
+			contentLength: 3,
+			timingItems: timing.map((item, beforeContentIndex) => ({ beforeContentIndex, item })),
+			rawToolArguments: { "read_1|fc_1": { raw: call.arguments, argumentsHash: expect.any(String) } },
+		});
+		const result = toolResult("read", "read_1|fc_1");
+		const { payload } = await request([user, message, result], { persistent: true });
+		expect(payload.input.slice(1, -1)).toEqual(output);
+		const block = message.content.at(-1);
+		if (block?.type !== "toolCall") throw new Error("Missing call");
+		block.arguments.n = 2;
+		const edited = await request([user, message, result], { persistent: true });
+		expect(edited.payload.input).toContainEqual({ ...call, arguments: '{"n":2}' });
+	});
+
+	it("uses the same encoding for a deactivated grammar tool and its result", async () => {
+		const system: Message = {
+			role: "system",
+			content: "",
+			timestamp: 0,
+			toolsAdded: [
+				{
+					name: "query",
+					description: "Query",
+					parameters: Type.Object({ code: Type.String() }),
+					constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /[a-z]+/" } },
+				},
+			],
+		};
+		const call = {
+			type: "custom_tool_call",
+			id: "ctc_1",
+			call_id: "query_1",
+			name: "query",
+			status: "completed",
+			input: "test",
+		};
+		const { message } = await request([system, user], { persistent: true }, [timing[0], call]);
+		const result = toolResult("query", "query_1|ctc_1");
+		const active = await request([system, user, message, result], { persistent: true });
+		expect(active.payload.input.slice(-2)).toEqual([
+			call,
+			expect.objectContaining({ type: "custom_tool_call_output", call_id: "query_1" }),
+		]);
+		const inactive = await request([user, message, result], { persistent: true });
+		expect(inactive.payload.input.slice(-2)).toMatchObject([
+			{ type: "function_call", call_id: "query_1", arguments: '{"code":"test"}' },
+			{ type: "function_call_output", call_id: "query_1" },
+		]);
 	});
 
 	it("falls back to portable blocks on edit or provenance mismatch", async () => {
@@ -130,6 +207,7 @@ describe("Astra persistent reasoning", () => {
 
 	it("disables effort on OAuth and uses an update for API keys with fixed history", async () => {
 		const fixed = await request([user], { reasoning: "high" });
+		expect(fixed.message).not.toHaveProperty("openaiResponsesReplay");
 		const mid = await request([user, fixed.message, user], { persistent: true });
 		expect(mid.payload.tools).toBeUndefined();
 		expect(mid.payload.input.at(-1)).toEqual({ type: "configuration_update", reasoning: { effort: "disabled" } });
@@ -154,6 +232,7 @@ describe("Astra persistent reasoning", () => {
 			);
 			expect(payload.reasoning?.effort).toBe("high");
 			expect(message.providerThinkingLevel).toBe(persistent ? "disabled" : "high");
+			expect(message).not.toHaveProperty("openaiResponsesReplay");
 			const changes = payload.input.filter((item) => item.type === "configuration_update");
 			expect(changes).toEqual(
 				["disabled", "high"]

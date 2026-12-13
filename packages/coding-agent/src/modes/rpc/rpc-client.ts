@@ -283,7 +283,8 @@ export class RpcClient {
 
 	/** Set persistent reasoning for this session only. */
 	async setPersistent(enabled: boolean): Promise<void> {
-		await this.send({ type: "set_persistent", enabled });
+		const response = await this.send({ type: "set_persistent", enabled });
+		this.getData<void>(response);
 	}
 
 	async setThinkingLevel(level: ThinkingLevel): Promise<void> {

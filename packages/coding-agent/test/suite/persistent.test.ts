@@ -77,6 +77,31 @@ describe("per-session persistent mode", () => {
 		expect(a.settingsManager.getSettings()).toEqual(settings);
 	});
 
+	it("applies the destination thinking preference and clamps it when leaving persistent mode", async () => {
+		const { session, getModel, settingsManager } = await setup();
+		const destination = getModel();
+		const astra = session.model!;
+		settingsManager.setModelThinkingLevel(destination.provider, destination.id, "low");
+		session.setPersistent(true);
+		await session.setModel(destination);
+		expect(session.persistentRequested).toBe(false);
+		expect(session.thinkingLevel).toBe("low");
+
+		await session.setModel(astra);
+		session.setThinkingLevel("high");
+		session.setPersistent(true);
+		await session.setModel({ ...destination, reasoning: false });
+		expect(session.thinkingLevel).toBe("off");
+
+		await session.setModel(astra);
+		session.setThinkingLevel("high");
+		session.setPersistent(true);
+		session.setScopedModels([{ model: destination, thinkingLevel: "medium" }]);
+		await session.cycleModel();
+		expect(session.persistent).toBe(false);
+		expect(session.thinkingLevel).toBe("medium");
+	});
+
 	it("keeps client prompt bytes stable until refresh and cancels an in-flight sleep", async () => {
 		const h = await setup();
 		const { session } = h;

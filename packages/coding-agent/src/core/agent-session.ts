@@ -4190,12 +4190,8 @@ export class AgentSession {
 		source: "set" | "cycle",
 		thinkingLevel: ThinkingLevel,
 	): Promise<void> {
-		// Leaving persistent mode restores its fixed fallback, not the global default.
-		if (this.persistentRequested && !this.persistent) {
-			this.setPersistent(false);
-		} else {
-			this.setThinkingLevel(thinkingLevel);
-		}
+		if (this.persistentRequested && !this.persistent) this.setPersistent(false);
+		this.setThinkingLevel(thinkingLevel);
 		if (
 			!this.persistent &&
 			supportsPersistentMode(nextModel) &&
