@@ -1696,30 +1696,22 @@ export class Markdown implements Component {
 					const linkText = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
 					this.renderingLinkText = false;
 					const styledLink = this.theme.link(this.theme.underline(linkText));
-					if (getCapabilities().hyperlinks) {
-						// OSC 8: render as a clickable hyperlink. The URL is not printed inline,
-						// so we always show only the link text regardless of whether it matches href.
-						result += hyperlink(styledLink, token.href) + stylePrefix;
-					} else {
-						// Fallback: print URL in parentheses when text differs from href.
-						// Compare raw token.text (not styled) against href for the equality check.
-						// For mailto: links strip the prefix (autolinked emails use text="foo@bar.com"
-						// but href="mailto:foo@bar.com").
-						const hrefForComparison = token.href.startsWith("mailto:") ? token.href.slice(7) : token.href;
-						if (token.text === token.href || token.text === hrefForComparison) {
-							result += styledLink + stylePrefix;
-						} else {
-							const raw = source?.raw(token);
-							const start = raw?.text.lastIndexOf(token.href) ?? -1;
-							const url =
-								source && raw && contentSource
-									? start >= 0
-										? source.annotate(token.href, raw.slice(start, start + token.href.length))
-										: source.atomic(token.href, contentSource, "generated")
-									: token.href;
-							result += styledLink + this.theme.linkUrl(` (${url})`) + stylePrefix;
-						}
+					const { hyperlinks, inlineUrls } = getCapabilities();
+					result += hyperlinks ? hyperlink(styledLink, token.href) : styledLink;
+					// Autolinked emails omit the mailto: prefix in their label.
+					const sameText = token.text === token.href || `mailto:${token.text}` === token.href;
+					if ((!hyperlinks || inlineUrls) && !sameText) {
+						const raw = source?.raw(token);
+						const start = raw?.text.lastIndexOf(token.href) ?? -1;
+						const url =
+							source && raw && contentSource
+								? start >= 0
+									? source.annotate(token.href, raw.slice(start, start + token.href.length))
+									: source.atomic(token.href, contentSource, "generated")
+								: token.href;
+						result += this.theme.linkUrl(` (${hyperlinks ? hyperlink(url, token.href) : url})`);
 					}
+					result += stylePrefix;
 					break;
 				}
 

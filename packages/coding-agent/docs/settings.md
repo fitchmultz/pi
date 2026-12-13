@@ -165,7 +165,7 @@ See [Compaction Reference](compaction.md) for trigger, summarization, and valida
 | `terminal.imageWidthCells` | number | `60` | Preferred inline image width in terminal cells. |
 | `terminal.clearOnShrink` | boolean | `false` | Clear empty rows when rendered content shrinks. When unset, `PI_CLEAR_ON_SHRINK=1` enables it. |
 | `terminal.showTerminalProgress` | boolean | `false` | Show OSC 9;4 progress in the terminal tab. |
-| `terminal.hyperlinks` | `boolean \| "auto"` | `"auto"` | Override OSC 8 hyperlink detection. |
+| `terminal.hyperlinks` | `boolean \| "auto" \| "inline"` | `"auto"` | Override OSC 8 hyperlink detection. `"inline"` enables links, keeps Markdown URLs visible, and lets the terminal open them even in fullscreen mode. |
 | `terminal.images` | `"kitty" \| "iterm2" \| "sixel" \| "auto" \| false` | `"auto"` | Override inline-image protocol detection. |
 | `terminal.trueColor` | `boolean \| "auto"` | `"auto"` | Override true-color detection. |
 | `images.autoResize` | boolean | `true` | Resize images to at most 2000 by 2000 pixels before sending them to a model. Independent of this setting, ingested static 8-bit PNGs >= 1 KiB are losslessly encoded as `image/webp` when strictly smaller (via optional `sharp`, preserving exact pixels and transparency). |

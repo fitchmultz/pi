@@ -41,7 +41,7 @@ import {
 	TuiAltScreen,
 } from "../src/tui-alt-screen.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
-import { stripTerminalSequences, visibleWidth } from "../src/utils.ts";
+import { getOsc8LinkAtColumn, stripTerminalSequences, visibleWidth } from "../src/utils.ts";
 import { defaultEditorTheme, defaultMarkdownTheme } from "./test-themes.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
@@ -2645,6 +2645,43 @@ describe("TuiAltScreen", () => {
 		} finally {
 			resetCapabilitiesCache();
 		}
+	});
+
+	it("leaves both rows of a visible wrapped URL clickable on the client without opening it on the host", async (t) => {
+		setCapabilities({ images: null, trueColor: true, hyperlinks: true, inlineUrls: true });
+		t.after(resetCapabilitiesCache);
+		const terminal = new RecordingTerminal(62, 3);
+		const openedUrls: string[] = [];
+		const tui = new TuiAltScreen(terminal, false, undefined, { openUrl: (url) => openedUrls.push(url) });
+		const url = "https://github.com/fitchmultz/dotfiles/blob/main/docs/terminal-performance.md";
+		const markdown = new Markdown(
+			`The [performance ledger and benchmarks](${url}) are merged.`,
+			2,
+			0,
+			defaultMarkdownTheme,
+		);
+		tui.addChild(markdown);
+		tui.start();
+		t.after(() => tui.stop());
+		await terminal.waitForRender();
+
+		assert.deepStrictEqual(
+			terminal.getViewport().map((line) => line.trim()),
+			[
+				"The performance ledger and benchmarks",
+				"(https://github.com/fitchmultz/dotfiles/blob/main/docs/ter",
+				"minal-performance.md) are merged.",
+			],
+		);
+		const rows = tui.getScreenLines();
+		assert.strictEqual(getOsc8LinkAtColumn(rows[0], 7), url);
+		assert.strictEqual(getOsc8LinkAtColumn(rows[1], 59), url);
+		assert.strictEqual(getOsc8LinkAtColumn(rows[2], 2), url);
+		assert.strictEqual(getOsc8LinkAtColumn(rows[2], 22), undefined);
+		terminal.sendInput("\x1b[<0;4;3M");
+		terminal.sendInput("\x1b[<0;4;3m");
+		await terminal.waitForRender();
+		assert.deepStrictEqual(openedUrls, []);
 	});
 
 	it("opens an OSC 8 hyperlink with specific or generic release codes, but not on drag", async () => {

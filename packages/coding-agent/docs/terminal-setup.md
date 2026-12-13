@@ -87,6 +87,8 @@ This sends a raw linefeed, which Pi cannot distinguish from `Ctrl+J`. Remove the
 
 Links remain clickable in fullscreen mode, but Ghostty does not show its normal hover underline or URL preview while Pi captures mouse input. Hold `Shift+Command` on macOS or `Shift+Ctrl` on Linux to use Ghostty's native link handling.
 
+If Ghostty opens only the first line of a wrapped URL, set `terminal.hyperlinks` to [`"inline"`](#override-detected-capabilities) in `settings.json`.
+
 ## WezTerm
 
 WezTerm normally reports `Shift+Enter` through xterm extended keys. To enable the Kitty keyboard protocol explicitly, create `~/.wezterm.lua`:
@@ -233,9 +235,11 @@ Pi automatically detects OSC 8 hyperlinks, inline image protocols, and truecolor
 
 With hyperlinks enabled, Markdown links, URLs in inline code, and absolute or `~/` file paths with at least two segments are OSC 8 links, so they stay clickable after wrapping. Paths open as `file://` URLs without any `:line` suffix.
 
+For remote sessions, set `"terminal": { "hyperlinks": "inline" }` in `settings.json`. This enables OSC 8 and keeps Markdown URLs visible for clients that read plain text. In fullscreen mode, use your terminal's link shortcut to open links locally. Pi won't open them on the remote host.
+
 | Capability | Environment variable | Setting |
 |---|---|---|
-| Hyperlinks | `PI_HYPERLINKS=1\|0\|auto` | `terminal.hyperlinks: true\|false\|"auto"` |
+| Hyperlinks | `PI_HYPERLINKS=1\|0\|auto` | `terminal.hyperlinks: true\|false\|"auto"\|"inline"` |
 | Inline images | `PI_IMAGE_PROTOCOL=kitty\|iterm2\|sixel\|none\|auto` | `terminal.images: "kitty"\|"iterm2"\|"sixel"\|false\|"auto"` |
 | Truecolor | `PI_TRUE_COLOR=1\|0\|auto` | `terminal.trueColor: true\|false\|"auto"` |
 
