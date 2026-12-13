@@ -109,7 +109,7 @@ describe("per-session persistent mode", () => {
 		expect(session.thinkingLevel).toBe("medium");
 	});
 
-	it("wakes a 12-hour clock sleep for steering without cancelling the run", async () => {
+	it("wakes a 12-hour clock sleep for steering only, then lets follow-ups wait until the run would stop", async () => {
 		const h = await setup();
 		const { session } = h;
 		session.setPersistent(true);
@@ -117,20 +117,29 @@ describe("per-session persistent mode", () => {
 		expect(clock?.parameters).toMatchObject({ properties: { seconds: { maximum: 43_200 } } });
 		h.setResponses([
 			fauxAssistantMessage(fauxToolCall("clock", { action: "sleep", seconds: 43_200 }), { stopReason: "toolUse" }),
+			fauxAssistantMessage(fauxToolCall("clock", { action: "sleep", seconds: 0 }), { stopReason: "toolUse" }),
 			fauxAssistantMessage("steering handled"),
+			fauxAssistantMessage("follow-up handled"),
 		]);
 		const run = session.prompt("wait");
 		try {
 			await vi.waitFor(() => expect(h.eventsOfType("tool_execution_start")).toHaveLength(1));
+			await session.followUp("after the run");
+			// Let an incorrectly interrupted timer settle before steering.
+			await new Promise<void>((resolve) => setImmediate(resolve));
 			expect(h.eventsOfType("tool_execution_end")).toHaveLength(0);
 			await session.steer("change direction");
-			await vi.waitFor(() => expect(h.eventsOfType("tool_execution_end")).toHaveLength(1));
+			await vi.waitFor(() => expect(h.eventsOfType("tool_execution_end")).toHaveLength(2));
 			await run;
 			expect(h.eventsOfType("tool_execution_end")[0]).toMatchObject({
 				isError: false,
 				result: { content: [{ type: "text", text: expect.stringMatching(/Z \(woke early: new input queued\)$/) }] },
 			});
-			expect(session.getLastAssistantText()).toBe("steering handled");
+			expect(h.eventsOfType("tool_execution_end")[1]).toMatchObject({
+				isError: false,
+				result: { content: [{ type: "text", text: expect.stringMatching(/Z$/) }] },
+			});
+			expect(session.getLastAssistantText()).toBe("follow-up handled");
 			expect(h.eventsOfType("agent_settled")).toEqual([{ type: "agent_settled", aborted: false }]);
 		} finally {
 			if (session.isStreaming) await session.abort();

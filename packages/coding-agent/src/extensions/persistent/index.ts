@@ -33,13 +33,13 @@ export function createPersistentClock(session: AgentSession): ToolDefinition<typ
 			let notice = "";
 			if (params.action === "sleep") {
 				if (params.seconds === undefined) throw new Error("sleep requires seconds");
-				const queued = session.agent.queuedMessageSignal;
+				const steering = session.agent.steeringSignal;
 				try {
 					await sleep(params.seconds * 1000, undefined, {
-						signal: signal ? AbortSignal.any([signal, queued]) : queued,
+						signal: signal ? AbortSignal.any([signal, steering]) : steering,
 					});
 				} catch (error) {
-					if (signal?.aborted || !queued.aborted) throw error;
+					if (signal?.aborted || !steering.aborted) throw error;
 					notice = " (woke early: new input queued)";
 				}
 			}

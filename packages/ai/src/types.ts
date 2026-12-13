@@ -3,6 +3,8 @@ import type {
 	ResponseClockCall,
 	ResponseClockCallOutput,
 	ResponseCurrentTimeReminder,
+	ResponseOutputMessage,
+	ResponseOutputText,
 	ResponseReasoningDeadline,
 } from "openai/resources/responses/responses.js";
 import type { AnthropicOptions } from "./api/anthropic-messages.ts";
@@ -713,6 +715,18 @@ export interface OpenAIResponsesReplay {
 		beforeContentIndex: number;
 		item: ResponseReasoningDeadline | ResponseCurrentTimeReminder | ResponseClockCall | ResponseClockCallOutput;
 	}>;
+	/** Non-default message structure, indexed by portable text block. Lengths are UTF-16 code units. */
+	messages?: Record<
+		number,
+		{
+			textHash: string;
+			status: ResponseOutputMessage["status"];
+			parts: Array<
+				| { type: "output_text"; length: number; annotations: ResponseOutputText["annotations"] }
+				| { type: "refusal"; length: number }
+			>;
+		}
+	>;
 	/** Only function calls whose original JSON spelling differs from the portable encoding. */
 	rawToolArguments?: Record<string, { raw: string; argumentsHash: string }>;
 }
@@ -720,7 +734,7 @@ export interface OpenAIResponsesReplay {
 export interface AssistantMessage {
 	persistent?: boolean;
 	persistentDeadline?: { deadline: string; reason: "activated" | "turn_start" | "updated" };
-	/** Hosted clock activity interleaved with the portable content on Responses replay. */
+	/** Sparse hosted activity and wire details not represented by portable content. */
 	openaiResponsesReplay?: OpenAIResponsesReplay;
 	role: "assistant";
 	content: (TextContent | ThinkingContent | ToolCall)[];

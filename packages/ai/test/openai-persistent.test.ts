@@ -26,6 +26,14 @@ const timing = [
 ];
 const reasoning = { type: "reasoning", id: "rs_a", summary: [], encrypted_content: "exact" };
 const items = [...timing, reasoning, answer];
+const spacedCall = {
+	type: "function_call",
+	id: "fc_1",
+	call_id: "read_1",
+	name: "read",
+	status: "completed",
+	arguments: '{ "n": 1 }',
+};
 const experimental = { persistent: { deadline: "24h" } };
 const token = `test.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "test" } })).toString("base64url")}.test`;
 interface Payload {
@@ -129,20 +137,12 @@ describe("Astra persistent reasoning", () => {
 	});
 
 	it("anchors only hosted timing items around portable blocks and retains noncanonical argument spelling", async () => {
-		const call = {
-			type: "function_call",
-			id: "fc_1",
-			call_id: "read_1",
-			name: "read",
-			status: "completed",
-			arguments: '{ "n": 1 }',
-		};
-		const output = [timing[0], reasoning, timing[1], answer, timing[2], call, timing[3]];
+		const output = [timing[0], reasoning, timing[1], answer, timing[2], spacedCall, timing[3]];
 		const { message } = await request([user], { persistent: true }, output);
 		expect(message.openaiResponsesReplay).toEqual({
 			contentLength: 3,
 			timingItems: timing.map((item, beforeContentIndex) => ({ beforeContentIndex, item })),
-			rawToolArguments: { "read_1|fc_1": { raw: call.arguments, argumentsHash: expect.any(String) } },
+			rawToolArguments: { "read_1|fc_1": { raw: spacedCall.arguments, argumentsHash: expect.any(String) } },
 		});
 		const result = toolResult("read", "read_1|fc_1");
 		const { payload } = await request([user, message, result], { persistent: true });
@@ -151,7 +151,56 @@ describe("Astra persistent reasoning", () => {
 		if (block?.type !== "toolCall") throw new Error("Missing call");
 		block.arguments.n = 2;
 		const edited = await request([user, message, result], { persistent: true });
-		expect(edited.payload.input).toContainEqual({ ...call, arguments: '{"n":2}' });
+		expect(edited.payload.input).toContainEqual({ ...spacedCall, arguments: '{"n":2}' });
+	});
+
+	it("keeps noncanonical arguments when a hosted continuation emits only a function call", async () => {
+		const first = await request([user], { persistent: true }, items);
+		const history = [user, first.message, user];
+		const { message } = await request(history, { persistent: true }, [spacedCall]);
+		const result = toolResult("read", "read_1|fc_1");
+		const { payload } = await request([...history, message, result], { persistent: true });
+		expect(payload.input.at(-2)).toEqual(spacedCall);
+	});
+
+	it("reconstructs incomplete annotated text and refusal parts without storing a second copy of their text", async () => {
+		const annotations = [{ type: "file_citation", file_id: "file_1", filename: "test.md", index: 1 }];
+		const item = {
+			...answer,
+			status: "incomplete",
+			content: [
+				{ type: "output_text", text: "A𠮷", annotations },
+				{ type: "refusal", refusal: "No." },
+			],
+		};
+		const first = await request([user], { persistent: true }, items);
+		const history = [user, first.message, user];
+		const { message } = await request(history, { persistent: true }, [reasoning, item], true);
+		expect(message.openaiResponsesReplay).toEqual({
+			contentLength: 2,
+			timingItems: [],
+			messages: {
+				1: {
+					textHash: expect.any(String),
+					status: "incomplete",
+					parts: [
+						{ type: "output_text", length: 3, annotations },
+						{ type: "refusal", length: 3 },
+					],
+				},
+			},
+		});
+		const block = message.content[1];
+		if (block.type !== "text") throw new Error("Missing text");
+		expect(block.text).toBe("A𠮷No.");
+		const next = await request([...history, message, user], { persistent: true });
+		expect(next.payload.input.at(-2)).toEqual(item);
+		block.text = "edited";
+		const edited = await request([...history, message, user], { persistent: true });
+		expect(edited.payload.input.at(-2)).toEqual({
+			...answer,
+			content: [{ type: "output_text", text: "edited", annotations: [] }],
+		});
 	});
 
 	it("uses the same encoding for a deactivated grammar tool and its result", async () => {

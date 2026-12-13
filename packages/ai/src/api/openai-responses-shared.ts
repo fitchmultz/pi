@@ -186,6 +186,28 @@ function parseTextSignature(
 	return { id: signature };
 }
 
+function replayMessageText(
+	text: string,
+	shape: NonNullable<OpenAIResponsesReplay["messages"]>[number] | undefined,
+): Pick<ResponseOutputMessage, "status" | "content"> {
+	if (!shape || shape.textHash !== shortHash(text)) {
+		return {
+			status: "completed",
+			content: [{ type: "output_text", text: sanitizeSurrogates(text), annotations: [] }],
+		};
+	}
+
+	let offset = 0;
+	const content = shape.parts.map((part): ResponseOutputMessage["content"][number] => {
+		const value = sanitizeSurrogates(text.slice(offset, offset + part.length));
+		offset += part.length;
+		return part.type === "refusal"
+			? { type: "refusal", refusal: value }
+			: { type: "output_text", text: value, annotations: part.annotations };
+	});
+	return { status: shape.status, content };
+}
+
 type VideoCallOutputItem = { execution: "client"; call_id: string; output: string | JsonObject } & (
 	| { type: "video_metadata_call_output" }
 	| { type: "video_read_call_output"; status: "completed" }
@@ -566,8 +588,7 @@ function renderResponsesTranscript<TApi extends Api>(
 					output.push({
 						type: "message",
 						role: "assistant",
-						content: [{ type: "output_text", text: sanitizeSurrogates(textBlock.text), annotations: [] }],
-						status: "completed",
+						...replayMessageText(textBlock.text, replay?.messages?.[i]),
 						id: msgId,
 						phase: parsedSignature?.phase,
 					} satisfies ResponseOutputMessage);
@@ -760,6 +781,7 @@ export async function processResponsesStream<TApi extends Api>(
 	const contentOutputIndices: number[] = [];
 	const timing = new Map<number, OpenAIResponsesReplay["timingItems"][number]["item"]>();
 	let rawToolArguments: OpenAIResponsesReplay["rawToolArguments"];
+	let messageShapes: OpenAIResponsesReplay["messages"];
 	const recordTiming = (item: ResponseOutputItem | VideoCallItem, index: number): void => {
 		switch (item.type) {
 			case "reasoning_deadline":
@@ -920,7 +942,7 @@ export async function processResponsesStream<TApi extends Api>(
 		backfillReasoningSignatures(response?.output ?? []);
 		// Some transports only include hosted items in the terminal response.
 		response?.output?.forEach(recordTiming);
-		if (timing.size) {
+		if (timing.size || rawToolArguments || messageShapes) {
 			let beforeContentIndex = 0;
 			const timingItems: OpenAIResponsesReplay["timingItems"] = [];
 			for (const [index, item] of [...timing].sort(([a], [b]) => a - b)) {
@@ -937,6 +959,7 @@ export async function processResponsesStream<TApi extends Api>(
 				contentLength: output.content.length,
 				timingItems,
 				...(rawToolArguments ? { rawToolArguments } : {}),
+				...(messageShapes ? { messages: messageShapes } : {}),
 			};
 		}
 		if (!output.providerSummary) {
@@ -1087,6 +1110,24 @@ export async function processResponsesStream<TApi extends Api>(
 			} else if (item.type === "message" && slot?.type === "text") {
 				slot.block.text = item.content?.map((c) => (c.type === "output_text" ? c.text : c.refusal)).join("") || "";
 				slot.block.textSignature = encodeTextSignatureV1(item.id, item.phase ?? undefined);
+				if (
+					output.providerThinkingLevel === "persistent" &&
+					(item.status !== "completed" ||
+						item.content.length !== 1 ||
+						item.content[0].type !== "output_text" ||
+						item.content[0].annotations.length > 0)
+				) {
+					messageShapes ??= {};
+					messageShapes[slot.contentIndex] = {
+						textHash: shortHash(slot.block.text),
+						status: item.status,
+						parts: item.content.map((part) =>
+							part.type === "refusal"
+								? { type: "refusal", length: part.refusal.length }
+								: { type: "output_text", length: part.text.length, annotations: part.annotations },
+						),
+					};
+				}
 				stream.push({
 					type: "text_end",
 					contentIndex: slot.contentIndex,
