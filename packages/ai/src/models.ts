@@ -1339,6 +1339,11 @@ export function hasApi<TApi extends Api>(model: AnyModel, api: TApi): model is M
 	return isModelType(model, "chat") && model.api === api;
 }
 
+/** Hosted and client clocks use the same rolling window. */
+export const OPENAI_PERSISTENT_DEADLINE = "24h" as const;
+export const OPENAI_PERSISTENT_BUDGET_MS = 86_400_000;
+export const OPENAI_PERSISTENT_REFRESH_MS = 43_200_000;
+
 /** Whether the selected Responses route supports persistent reasoning. */
 export function supportsPersistentMode(model: Model<Api>): boolean {
 	return (

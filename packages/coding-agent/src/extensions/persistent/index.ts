@@ -1,32 +1,52 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { StringEnum } from "@earendil-works/pi-ai";
+import {
+	OPENAI_PERSISTENT_BUDGET_MS,
+	OPENAI_PERSISTENT_DEADLINE,
+	OPENAI_PERSISTENT_REFRESH_MS,
+	StringEnum,
+} from "@earendil-works/pi-ai";
 import { Type } from "typebox";
+import type { AgentSession } from "../../core/agent-session.ts";
 import type { ExtensionContext, ExtensionFactory, ToolDefinition } from "../../core/extensions/types.ts";
 import { isStdoutTakenOver, writeRawStdout } from "../../core/output-guard.ts";
 import type { ReadonlySessionManager, SessionManager } from "../../core/session-manager.ts";
 
 const budgetEntry = "pi.persistent-budget";
-const day = 86_400_000;
+const maxSleepSeconds = OPENAI_PERSISTENT_REFRESH_MS / 1000;
 
 const schema = Type.Object({
 	action: StringEnum(["curr_time", "sleep"] as const),
-	seconds: Type.Optional(Type.Number({ minimum: 0, maximum: 3600 })),
+	seconds: Type.Optional(Type.Number({ minimum: 0, maximum: maxSleepSeconds })),
 });
 
-export const persistentClock: ToolDefinition<typeof schema> = {
-	name: "clock",
-	label: "Clock",
-	description: "Read UTC time or sleep for up to 3600 seconds. Sleep requires seconds.",
-	parameters: schema,
-	exposure: "hidden",
-	async execute(_id, params, signal) {
-		if (params.action === "sleep") {
-			if (params.seconds === undefined) throw new Error("sleep requires seconds");
-			await sleep(params.seconds * 1000, undefined, { signal });
-		}
-		return { content: [{ type: "text", text: new Date().toISOString() }], details: {} };
-	},
-};
+/** The clock belongs to the session, including SDK hosts that don't load CLI commands. */
+export function createPersistentClock(session: AgentSession): ToolDefinition<typeof schema> {
+	return {
+		name: "clock",
+		label: "Clock",
+		description: `Read UTC time or sleep for up to ${maxSleepSeconds} seconds. Sleep requires seconds.`,
+		parameters: schema,
+		get exposure(): "direct" | "hidden" {
+			return session.persistent && session.persistentProtocol === "codex" ? "direct" : "hidden";
+		},
+		async execute(_id, params, signal) {
+			let notice = "";
+			if (params.action === "sleep") {
+				if (params.seconds === undefined) throw new Error("sleep requires seconds");
+				const queued = session.agent.queuedMessageSignal;
+				try {
+					await sleep(params.seconds * 1000, undefined, {
+						signal: signal ? AbortSignal.any([signal, queued]) : queued,
+					});
+				} catch (error) {
+					if (signal?.aborted || !queued.aborted) throw error;
+					notice = " (woke early: new input queued)";
+				}
+			}
+			return { content: [{ type: "text", text: new Date().toISOString() + notice }], details: {} };
+		},
+	};
+}
 
 export function renewPersistentBudget(manager: SessionManager): void {
 	manager.appendCustomEntry(budgetEntry, Date.now());
@@ -39,18 +59,19 @@ function lastRefresh(manager: ReadonlySessionManager): number | undefined {
 	return entry?.type === "custom" && typeof entry.data === "number" ? entry.data : undefined;
 }
 
-export function refreshPersistentPrompt(
-	sections: Record<string, string>,
-	manager: ReadonlySessionManager,
-	append: (type: string, data: number) => void,
-): void {
+export function refreshPersistentPrompt(sections: Record<string, string>, session: AgentSession): void {
+	if (!session.persistent || session.persistentProtocol !== "codex") {
+		delete sections.persistent_mode;
+		return;
+	}
+	const manager = session.sessionManager;
 	const now = Date.now();
 	let start = lastRefresh(manager);
-	if (start === undefined || now - start >= day / 2) {
+	if (start === undefined || now - start >= OPENAI_PERSISTENT_REFRESH_MS) {
 		start = now;
-		append(budgetEntry, now);
+		manager.appendCustomEntry(budgetEntry, now);
 	}
-	sections.persistent_mode = `Persistent mode: rolling 24h budget, refreshed every 12h. Deadline: ${new Date(start + day).toISOString()}.
+	sections.persistent_mode = `Persistent mode: rolling ${OPENAI_PERSISTENT_DEADLINE} budget, refreshed every ${OPENAI_PERSISTENT_REFRESH_MS / 3_600_000}h. Deadline: ${new Date(start + OPENAI_PERSISTENT_BUDGET_MS).toISOString()}.
 Question assumptions, test alternative approaches and verify thoroughly before answering. Respect user stop conditions; finish when done.
 Use background_command for long local builds or monitors; completion wakes this session. Use clock (curr_time or sleep) for time checks and external polling.
 <current_time_reminder>${new Date(start).toISOString()} at last refresh</current_time_reminder>`;
@@ -68,7 +89,7 @@ function status(ctx: ExtensionContext): string {
 	let deadline: string | undefined;
 	if (ctx.persistent && protocol === "codex") {
 		const start = lastRefresh(ctx.sessionManager);
-		if (start !== undefined) deadline = new Date(start + day).toISOString();
+		if (start !== undefined) deadline = new Date(start + OPENAI_PERSISTENT_BUDGET_MS).toISOString();
 	} else if (ctx.persistent) {
 		for (const message of ctx.sessionManager.buildSessionProjection().messages) {
 			if (
@@ -84,13 +105,6 @@ function status(ctx: ExtensionContext): string {
 }
 
 const persistentExtension: ExtensionFactory = (pi) => {
-	pi.registerTool(persistentClock);
-	pi.on("before_agent_start", (event, ctx) => {
-		if (ctx.persistent && ctx.persistentProtocol === "codex")
-			refreshPersistentPrompt(event.systemPromptOptions.sections, ctx.sessionManager, (type, data) =>
-				pi.appendEntry(type, data),
-			);
-	});
 	pi.registerCommand("persistent", {
 		description: "Toggle per-session persistent mode on supported models: on, off, status, or renew",
 		getArgumentCompletions: (prefix) =>
@@ -125,7 +139,5 @@ const persistentExtension: ExtensionFactory = (pi) => {
 		},
 	});
 };
-
-export const persistentBuiltin = { name: "persistent", factory: persistentExtension, builtin: true } as const;
 
 export default persistentExtension;

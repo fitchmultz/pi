@@ -209,6 +209,7 @@ export class Agent {
 	private readonly listeners = new Set<(event: AgentEvent, signal: AbortSignal) => Promise<void> | void>();
 	private readonly steeringQueue: PendingMessageQueue;
 	private readonly followUpQueue: PendingMessageQueue;
+	private queueWakeup?: AbortController;
 
 	public convertToLlm: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
 	public transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
@@ -333,16 +334,31 @@ export class Agent {
 		return this.followUpQueue.mode;
 	}
 
+	/** Aborts when input is waiting, without cancelling the active run or consuming a message. */
+	get queuedMessageSignal(): AbortSignal {
+		if (this.hasQueuedMessages()) return AbortSignal.abort();
+		this.queueWakeup ??= new AbortController();
+		return this.queueWakeup.signal;
+	}
+
+	private wakeQueueWaiters(): void {
+		const wakeup = this.queueWakeup;
+		this.queueWakeup = undefined;
+		wakeup?.abort();
+	}
+
 	/** Queue a message to be injected after the current assistant turn finishes. */
 	steer(message: AgentMessage): void {
 		this.beforeMutation?.();
 		this.steeringQueue.enqueue(message);
+		this.wakeQueueWaiters();
 	}
 
 	/** Queue a message to run only after the agent would otherwise stop. */
 	followUp(message: AgentMessage): void {
 		this.beforeMutation?.();
 		this.followUpQueue.enqueue(message);
+		this.wakeQueueWaiters();
 	}
 
 	/** Remove all queued steering messages. */

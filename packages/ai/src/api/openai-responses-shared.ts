@@ -16,7 +16,7 @@ import type {
 	ResponseStreamEvent,
 	ResponseToolSearchOutputItemParam,
 } from "openai/resources/responses/responses.js";
-import { calculateCost, persistentHistory, supportsPersistentMode } from "../models.ts";
+import { calculateCost, OPENAI_PERSISTENT_DEADLINE, persistentHistory, supportsPersistentMode } from "../models.ts";
 import {
 	getRecordedVideoCall,
 	isVideoCallName,
@@ -127,7 +127,10 @@ export function resolveResponsesReasoning(
 }
 
 function persistentRenewal(): ResponseConfigurationUpdateItemParam {
-	return { type: "configuration_update", reasoning: { experimental: { persistent: { deadline: "24h" } } } };
+	return {
+		type: "configuration_update",
+		reasoning: { experimental: { persistent: { deadline: OPENAI_PERSISTENT_DEADLINE } } },
+	};
 }
 
 export function applyPersistentReasoning(
@@ -139,7 +142,7 @@ export function applyPersistentReasoning(
 	const summary = options?.reasoningSummary === undefined ? "auto" : options.reasoningSummary;
 	params.include = ["reasoning.encrypted_content"];
 	if (route === "hosted") {
-		const experimental = { persistent: { deadline: "24h" as const } };
+		const experimental = { persistent: { deadline: OPENAI_PERSISTENT_DEADLINE } };
 		params.reasoning = { experimental, ...(summary ? { summary } : {}) };
 		params.tools ??= [];
 		if (!params.tools.some((tool) => tool.type === "clock")) params.tools.push({ type: "clock" });

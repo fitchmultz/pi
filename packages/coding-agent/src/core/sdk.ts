@@ -5,7 +5,6 @@ import type { Api, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, type Message, type Model, streamSimple } from "@earendil-works/pi-ai/compat";
 import { isModelType } from "@earendil-works/pi-ai/utils/model-operations";
 import { getAgentDir } from "../config.ts";
-import { persistentBuiltin } from "../extensions/persistent/index.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { AgentSession, markRuntimeStreamFunction } from "./agent-session.ts";
 import type { AgentSessionRuntimeDiagnostic } from "./agent-session-services.ts";
@@ -356,7 +355,6 @@ export async function createAgentSessionWithDiagnostics(
 	let resourceReloadPromise: Promise<void> = Promise.resolve();
 	if (!resourceLoader) {
 		resourceLoader = new DefaultResourceLoader({
-			extensionFactories: [persistentBuiltin],
 			cwd,
 			agentDir,
 			settingsManager,

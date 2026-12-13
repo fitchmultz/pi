@@ -1,7 +1,14 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage, getCurrentSystemMessage, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import {
+	fauxAssistantMessage,
+	fauxToolCall,
+	getCurrentSystemMessage,
+	OPENAI_PERSISTENT_BUDGET_MS,
+	OPENAI_PERSISTENT_REFRESH_MS,
+	type SimpleStreamOptions,
+} from "@earendil-works/pi-ai";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseArgs } from "../../src/cli/args.ts";
@@ -102,6 +109,34 @@ describe("per-session persistent mode", () => {
 		expect(session.thinkingLevel).toBe("medium");
 	});
 
+	it("wakes a 12-hour clock sleep for steering without cancelling the run", async () => {
+		const h = await setup();
+		const { session } = h;
+		session.setPersistent(true);
+		const clock = session.state.tools.find((tool) => tool.name === "clock");
+		expect(clock?.parameters).toMatchObject({ properties: { seconds: { maximum: 43_200 } } });
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("clock", { action: "sleep", seconds: 43_200 }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("steering handled"),
+		]);
+		const run = session.prompt("wait");
+		try {
+			await vi.waitFor(() => expect(h.eventsOfType("tool_execution_start")).toHaveLength(1));
+			expect(h.eventsOfType("tool_execution_end")).toHaveLength(0);
+			await session.steer("change direction");
+			await vi.waitFor(() => expect(h.eventsOfType("tool_execution_end")).toHaveLength(1));
+			await run;
+			expect(h.eventsOfType("tool_execution_end")[0]).toMatchObject({
+				isError: false,
+				result: { content: [{ type: "text", text: expect.stringMatching(/Z \(woke early: new input queued\)$/) }] },
+			});
+			expect(session.getLastAssistantText()).toBe("steering handled");
+			expect(h.eventsOfType("agent_settled")).toEqual([{ type: "agent_settled", aborted: false }]);
+		} finally {
+			if (session.isStreaming) await session.abort();
+		}
+	});
+
 	it("keeps client prompt bytes stable until refresh and cancels an in-flight sleep", async () => {
 		const h = await setup();
 		const { session } = h;
@@ -109,7 +144,7 @@ describe("per-session persistent mode", () => {
 		session.setPersistent(true);
 		const clock = session.state.tools.find((tool) => tool.name === "clock")!;
 		const controller = new AbortController();
-		const sleeping = clock.execute("id", { action: "sleep", seconds: 3600 }, controller.signal);
+		const sleeping = clock.execute("id", { action: "sleep", seconds: 43_200 }, controller.signal);
 		controller.abort();
 		await expect(sleeping).rejects.toMatchObject({ name: "AbortError" });
 		expect(await clock.execute("now", { action: "curr_time" })).toMatchObject({
@@ -119,18 +154,18 @@ describe("per-session persistent mode", () => {
 		await session.prompt("first");
 		const first = h.prompts.at(-1);
 		expect(first).toContain("<persistent_mode>");
-		expect(first).toContain(new Date(Date.now() + 86_400_000).toISOString());
-		time.mockReturnValue(Date.now() + 43_199_999);
+		expect(first).toContain(new Date(Date.now() + OPENAI_PERSISTENT_BUDGET_MS).toISOString());
+		time.mockReturnValue(Date.now() + OPENAI_PERSISTENT_REFRESH_MS - 1);
 		await session.prompt("second");
 		expect(h.prompts.at(-1)).toBe(first);
 		time.mockReturnValue(Date.now() + 1);
 		await session.prompt("third");
-		expect(h.prompts.at(-1)).toContain(new Date(Date.now() + 86_400_000).toISOString());
+		expect(h.prompts.at(-1)).toContain(new Date(Date.now() + OPENAI_PERSISTENT_BUDGET_MS).toISOString());
 		expect(h.prompts.at(-1)).not.toBe(first);
 		time.mockReturnValue(Date.now() + 1000);
 		session.queuePersistentDeadlineRenewal();
 		await session.prompt("fourth");
-		expect(h.prompts.at(-1)).toContain(new Date(Date.now() + 86_400_000).toISOString());
+		expect(h.prompts.at(-1)).toContain(new Date(Date.now() + OPENAI_PERSISTENT_BUDGET_MS).toISOString());
 		expect(
 			h.sessionManager.getBranch().filter((e) => e.type === "custom" && e.customType === "pi.persistent-budget"),
 		).toHaveLength(3);

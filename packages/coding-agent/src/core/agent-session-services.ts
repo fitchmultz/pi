@@ -2,7 +2,6 @@ import { join } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import { getAgentDir } from "../config.ts";
-import { persistentBuiltin } from "../extensions/persistent/index.ts";
 import { resolvePath } from "../utils/paths.ts";
 import type { SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
 import { applyProviderRegistrations } from "./extensions/provider-registrations.ts";
@@ -172,9 +171,7 @@ export async function createAgentSessionServices(
 	if (saved) settingsManager.restoreWorkingSession(saved.settings, saved.settingsLayers);
 	const reloadOptions = saved ? { workingSession: saved } : options.resourceLoaderReloadOptions;
 	const resourceLoader = new DefaultResourceLoader({
-		...options.resourceLoaderOptions,
-		// Builtins are keyed by name. A host-supplied persistent factory wins.
-		extensionFactories: [persistentBuiltin, ...(options.resourceLoaderOptions?.extensionFactories ?? [])],
+		...(options.resourceLoaderOptions ?? {}),
 		cwd,
 		agentDir,
 		settingsManager,

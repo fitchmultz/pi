@@ -72,7 +72,11 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { setTimeout as sleep } from "timers/promises";
-import { persistentClock, refreshPersistentPrompt, renewPersistentBudget } from "../extensions/persistent/index.ts";
+import {
+	createPersistentClock,
+	refreshPersistentPrompt,
+	renewPersistentBudget,
+} from "../extensions/persistent/index.ts";
 import type { ToolSearchToolDetails } from "../extensions/tool-search/tool.ts";
 import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
@@ -677,6 +681,7 @@ export class AgentSession {
 
 	// Tool registry for extension getTools/setTools
 	private _toolRegistry: Map<string, AgentTool> = new Map();
+	private readonly _persistentClock = createPersistentClock(this);
 	/** Created on the first `ctx.executeTool()` call or background run. */
 	private _nestedToolCalls: NestedToolCallRunner | undefined;
 	/**
@@ -1868,13 +1873,7 @@ export class AgentSession {
 				toolSnippets: { ...baseOptions.toolSnippets, ...runOptions.toolSnippets },
 				toolGuidelines: { ...baseOptions.toolGuidelines, ...runOptions.toolGuidelines },
 			});
-			if (this.persistent && this.persistentProtocol === "codex") {
-				refreshPersistentPrompt(options.sections, this.sessionManager, (type, data) =>
-					this.sessionManager.appendCustomEntry(type, data),
-				);
-			} else {
-				delete options.sections.persistent_mode;
-			}
+			refreshPersistentPrompt(options.sections, this);
 			const updateMessage = this._preparePromptAndToolLoadout(options, nextContext.messages);
 			// Keep session.systemPrompt and ctx.getSystemPrompt() in step with what the provider sees.
 			this._runSystemPromptOptions = options;
@@ -2598,8 +2597,23 @@ export class AgentSession {
 		else this.agent.queuePersistentDeadlineRenewal();
 	}
 
+	private _registerPersistentClock(): AgentTool | undefined {
+		if (
+			!this.model ||
+			!supportsPersistentMode(this.model) ||
+			this._toolRegistry.has("clock") ||
+			!this._isAllowedTool("clock")
+		)
+			return undefined;
+		return this._applyRegisteredTool({
+			definition: this._persistentClock,
+			sourceInfo: createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}clock`, { source: "builtin" }),
+		});
+	}
+
 	private _syncPersistentClock(): void {
-		if (this._toolDefinitions.get("clock")?.definition.execute !== persistentClock.execute) return;
+		this._registerPersistentClock();
+		if (this._toolDefinitions.get("clock")?.definition !== this._persistentClock) return;
 		const names = this.getActiveToolNames();
 		const active = this._isActivatedOnRegistration("clock");
 		if (names.includes("clock") !== active) {
@@ -3327,6 +3341,7 @@ export class AgentSession {
 		}
 
 		const baseOptions = this._currentBaseSystemPromptOptions();
+		refreshPersistentPrompt(baseOptions.sections, this);
 		const selectedToolsBefore = baseOptions.selectedTools;
 		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, baseOptions);
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
@@ -5430,19 +5445,7 @@ export class AgentSession {
 	private _applyRegisteredTool(entry: RegisteredTool): AgentTool {
 		const { definition, sourceInfo } = entry;
 		const { name } = definition;
-		// A loader can be shared across sessions. Keep the clock's exposure local to this registry.
-		if (definition === persistentClock) {
-			const session = this;
-			const clock: ToolDefinition = {
-				...definition,
-				get exposure(): ToolExposure {
-					return session.persistent && session.persistentProtocol === "codex" ? "direct" : "hidden";
-				},
-			};
-			this._toolDefinitions.set(name, { definition: clock, sourceInfo });
-		} else {
-			this._toolDefinitions.set(name, { definition, sourceInfo });
-		}
+		this._toolDefinitions.set(name, { definition, sourceInfo });
 		if (isMcpToolName(name) && !isMcpInputSchemaDeclarable(definition.parameters)) {
 			this._nonDeclarableMcpTools.add(name);
 		} else {
@@ -5495,6 +5498,8 @@ export class AgentSession {
 				}),
 			);
 		}
+		const clock = this._registerPersistentClock();
+		if (clock) wrappedExtensionTools.push(clock);
 		return wrappedExtensionTools;
 	}
 
