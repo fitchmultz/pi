@@ -261,6 +261,7 @@ async function runLoop(
 
 		// Stream assistant response
 		const message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction);
+		if (config.renewPersistentDeadline) config = { ...config, renewPersistentDeadline: false };
 		newMessages.push(message);
 
 		if (message.stopReason === "error" || message.stopReason === "aborted") {
@@ -397,14 +398,21 @@ async function streamAssistantResponse(
 	const resolvedApiKey =
 		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
 
+	const { getPersistentOptions, ...options } = config;
+	const { persistent, renewPersistentDeadline } = getPersistentOptions?.() ?? options;
 	const response = await streamFunction(config.model, llmContext, {
-		...config,
+		...options,
+		...(persistent ? { persistent: true, reasoning: undefined, renewPersistentDeadline } : {}),
 		apiKey: resolvedApiKey,
 		identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
 		signal,
 	});
 	// Record the requested level, whichever stream function answered.
-	const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+	const result = async () =>
+		Object.assign(await response.result(), {
+			thinkingLevel: config.reasoning ?? "off",
+			...(persistent ? { persistent: true } : {}),
+		});
 
 	let partialMessage: AssistantMessage | null = null;
 	let addedPartial = false;

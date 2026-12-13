@@ -92,6 +92,7 @@ function createMutableAgentState(initialState?: AgentInitialState): MutableAgent
 		},
 		model: initialState?.model ?? DEFAULT_MODEL,
 		thinkingLevel: initialState?.thinkingLevel ?? "off",
+		persistent: initialState?.persistent ?? false,
 		get tools() {
 			return tools;
 		},
@@ -296,6 +297,20 @@ export class Agent {
 	 */
 	get state(): AgentState {
 		return this._state;
+	}
+
+	private renewPersistentDeadline = false;
+
+	setPersistent(enabled: boolean): void {
+		this.beforeMutation?.();
+		this._state.persistent = enabled;
+		if (!enabled) this.renewPersistentDeadline = false;
+	}
+
+	queuePersistentDeadlineRenewal(): void {
+		this.beforeMutation?.();
+		if (!this._state.persistent) throw new Error("Persistent mode is off");
+		this.renewPersistentDeadline = true;
 	}
 
 	/** Controls how queued steering messages are drained. */
@@ -511,6 +526,11 @@ export class Agent {
 		return {
 			model: this._state.model,
 			reasoning: this._state.thinkingLevel === "off" ? undefined : this._state.thinkingLevel,
+			getPersistentOptions: () => {
+				const renewPersistentDeadline = this.renewPersistentDeadline;
+				this.renewPersistentDeadline = false;
+				return { persistent: this._state.persistent, renewPersistentDeadline };
+			},
 			sessionId: this.sessionId,
 			onPayload: this.onPayload,
 			onResponse: this.onResponse,

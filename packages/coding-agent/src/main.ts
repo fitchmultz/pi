@@ -1086,6 +1086,16 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			isInitialRuntime ? saved : undefined,
 		);
 		diagnostics.push(...created.diagnostics);
+		if (isInitialRuntime && !saved && parsed.persistent) {
+			try {
+				created.session.setPersistent(true);
+			} catch (error) {
+				diagnostics.push({
+					type: "error",
+					message: `--persistent: ${error instanceof Error ? error.message : error}`,
+				});
+			}
+		}
 		created.session.setWorkingSessionReady(false);
 		const cliThinkingOverride = parsed.thinking !== undefined || cliThinkingFromModel;
 		if (!launchedFromRestore && created.session.model && cliThinkingOverride) {

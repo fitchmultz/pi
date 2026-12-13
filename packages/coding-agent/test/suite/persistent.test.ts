@@ -1,0 +1,186 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fauxAssistantMessage, getCurrentSystemMessage, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { getModel } from "@earendil-works/pi-ai/compat";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseArgs } from "../../src/cli/args.ts";
+import { createAgentSession } from "../../src/core/sdk.ts";
+import { SessionManager } from "../../src/core/session-manager.ts";
+import persistentExtension from "../../src/extensions/persistent/index.ts";
+import { createHarness, type Harness } from "./harness.ts";
+
+const codex = getModel("openai-codex", "gpt-6.3-astra");
+const responses = getModel("openai", "gpt-6.3-astra");
+const harnesses: Harness[] = [];
+
+async function setup() {
+	const h = await createHarness({
+		extensionFactories: [persistentExtension],
+		models: [{ id: "regular", reasoning: true }],
+	});
+	harnesses.push(h);
+	const { session } = h;
+	const model = { ...codex, provider: h.getModel().provider };
+	await session.setModel(model);
+	session.setThinkingLevel("high");
+	const requests: SimpleStreamOptions[] = [];
+	const prompts: (string | null | undefined)[] = [];
+	session.agent.streamFunction = (_, context, options) => {
+		requests.push(options ?? {});
+		prompts.push(getCurrentSystemMessage(context.messages)?.sections?.persistent_mode);
+		return session.modelRuntime.streamSimple(h.getModel(), context, options);
+	};
+	return { ...h, requests, prompts };
+}
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	while (harnesses.length) harnesses.pop()?.cleanup();
+});
+
+describe("per-session persistent mode", () => {
+	it("toggles the command without affecting other sessions, settings or the saved effort", async () => {
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		const a = await setup();
+		const b = await setup();
+		const settings = structuredClone(a.settingsManager.getSettings());
+		const { session } = a;
+		const ctx = session.extensionRunner.createContext();
+		const clock = () => session.getAllTools().find((tool) => tool.name === "clock")?.exposure;
+		expect(clock()).toBe("hidden");
+		await session.prompt("/persistent");
+		expect(log).toHaveBeenCalledWith("Persistent mode: on (this session only)");
+		expect(ctx.persistent).toBe(true);
+		expect(clock()).toBe("direct");
+		expect(b.session.persistent).toBe(false);
+		expect(b.session.getActiveToolNames()).not.toContain("clock");
+		await session.prompt("/persistent status");
+		expect(log).toHaveBeenCalledWith(expect.stringMatching(/on \(codex\).*elapsed.*UTC deadline: .*Z/));
+		a.setResponses([fauxAssistantMessage("ok"), fauxAssistantMessage("fixed")]);
+		await session.prompt("test");
+		expect(a.requests[0].reasoning).toBeUndefined();
+		expect(a.requests[0].persistent).toBe(true);
+		expect(session.messages.at(-1)).toMatchObject({ persistent: true });
+		session.setThinkingLevel("medium");
+		await session.prompt("/persistent off");
+		expect(ctx.persistent).toBe(false);
+		expect(clock()).toBe("hidden");
+		expect(session.getActiveToolNames()).not.toContain("clock");
+		await session.prompt("test fixed");
+		expect(a.requests[1].reasoning).toBe("medium");
+		session.setPersistent(true);
+		await session.setModel(a.getModel());
+		expect(session.persistentRequested).toBe(false);
+		expect(session.thinkingLevel).toBe("medium");
+		expect(() => session.setPersistent(true)).toThrow(/does not support/);
+		expect(a.settingsManager.getSettings()).toEqual(settings);
+	});
+
+	it("keeps client prompt bytes stable until refresh and cancels an in-flight sleep", async () => {
+		const h = await setup();
+		const { session } = h;
+		const time = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+		session.setPersistent(true);
+		const clock = session.state.tools.find((tool) => tool.name === "clock")!;
+		const controller = new AbortController();
+		const sleeping = clock.execute("id", { action: "sleep", seconds: 3600 }, controller.signal);
+		controller.abort();
+		await expect(sleeping).rejects.toMatchObject({ name: "AbortError" });
+		expect(await clock.execute("now", { action: "curr_time" })).toMatchObject({
+			content: [{ text: expect.stringMatching(/Z$/) }],
+		});
+		h.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("ok")));
+		await session.prompt("first");
+		const first = h.prompts.at(-1);
+		expect(first).toContain("<persistent_mode>");
+		expect(first).toContain(new Date(Date.now() + 86_400_000).toISOString());
+		time.mockReturnValue(Date.now() + 43_199_999);
+		await session.prompt("second");
+		expect(h.prompts.at(-1)).toBe(first);
+		time.mockReturnValue(Date.now() + 1);
+		await session.prompt("third");
+		expect(h.prompts.at(-1)).toContain(new Date(Date.now() + 86_400_000).toISOString());
+		expect(h.prompts.at(-1)).not.toBe(first);
+		time.mockReturnValue(Date.now() + 1000);
+		session.queuePersistentDeadlineRenewal();
+		await session.prompt("fourth");
+		expect(h.prompts.at(-1)).toContain(new Date(Date.now() + 86_400_000).toISOString());
+		expect(
+			h.sessionManager.getBranch().filter((e) => e.type === "custom" && e.customType === "pi.persistent-budget"),
+		).toHaveLength(3);
+	});
+
+	it("does not expose the client tool on a hosted window, renews once and refuses to drop the server clock", async () => {
+		const h = await setup();
+		const { session, sessionManager } = h;
+		const model = { ...responses, provider: h.getModel().provider };
+		await session.setModel(model);
+		session.setPersistent(true);
+		expect(session.getActiveToolNames()).not.toContain("clock");
+		session.queuePersistentDeadlineRenewal();
+		h.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("next")]);
+		await session.prompt("first");
+		await session.prompt("next");
+		expect(h.requests.map((request) => !!request.renewPersistentDeadline)).toEqual([true, false]);
+		sessionManager.appendMessage({
+			...fauxAssistantMessage("reply"),
+			api: model.api,
+			provider: model.provider,
+			model: model.id,
+			persistentDeadline: { deadline: "2026-12-13T09:00:00Z", reason: "turn_start" },
+		});
+		session.refreshContext();
+		expect(() => session.setPersistent(false)).toThrow(/\/compact/);
+		expect(session.persistent).toBe(true);
+		const warning = vi.spyOn(console, "error").mockImplementation(() => {});
+		await session.prompt("/persistent off");
+		expect(warning).toHaveBeenCalledWith(expect.stringContaining("/compact"));
+	});
+
+	it("restores the selected branch, journal, fork and managed snapshot, but starts new sessions off", async () => {
+		const cwd = mkdtempSync(join(tmpdir(), "persistent-"));
+		const manager = SessionManager.create(cwd, cwd);
+		const options = { cwd, agentDir: cwd, model: codex, thinkingLevel: "high" as const };
+		const sessions = [];
+		try {
+			expect(parseArgs(["--persistent"]).persistent).toBe(true);
+			const { session } = await createAgentSession({ ...options, sessionManager: manager, persistent: true });
+			sessions.push(session);
+			expect(session.getActiveToolNames()).toContain("clock");
+			const leaf = manager.appendMessage({
+				...fauxAssistantMessage("saved"),
+				api: codex.api,
+				provider: codex.provider,
+				model: codex.id,
+			});
+			session.refreshContext();
+			const file = manager.getSessionFile()!;
+			const fork = SessionManager.forkFrom(file, cwd, cwd);
+			expect(fork.getPersistent()).toBe(true);
+			const resumed = await createAgentSession({ ...options, sessionManager: SessionManager.open(file) });
+			sessions.push(resumed.session);
+			expect(resumed.session.persistent).toBe(true);
+			const fixed = await createAgentSession({ ...options, sessionManager: fork, persistent: false });
+			sessions.push(fixed.session);
+			expect(fixed.session.persistent).toBe(false);
+			const hold = await session.acquireWorkingSession();
+			await hold.release();
+			expect(hold.state.persistent).toBe(true);
+			const restored = await createAgentSession({ workingSession: hold.state, modelRuntime: session.modelRuntime });
+			sessions.push(restored.session);
+			expect(restored.session.persistent).toBe(true);
+			session.setPersistent(false);
+			manager.branch(leaf);
+			session.refreshContext();
+			expect(session.persistent).toBe(true);
+			const fresh = await createAgentSession({ ...options, sessionManager: SessionManager.inMemory(cwd) });
+			sessions.push(fresh.session);
+			expect(fresh.session.persistent).toBe(false);
+			expect(existsSync(join(cwd, "settings.json"))).toBe(false);
+		} finally {
+			for (const session of sessions) session.dispose();
+			rmSync(cwd, { recursive: true, force: true });
+		}
+	});
+});

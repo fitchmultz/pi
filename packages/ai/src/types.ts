@@ -424,8 +424,15 @@ export interface ImagesOptions extends ProviderRequestOptions<ImageModel<ImageAp
 
 export type ProviderImagesOptions = ImagesOptions & Record<string, unknown>;
 
+export interface PersistentOptions {
+	/** Use persistent reasoning instead of a fixed effort for this request. */
+	persistent?: boolean;
+	/** Request a fresh server deadline on this request only. */
+	renewPersistentDeadline?: boolean;
+}
+
 // Unified options with reasoning passed to streamSimple() and completeSimple()
-export interface SimpleStreamOptions extends StreamOptions {
+export interface SimpleStreamOptions extends StreamOptions, PersistentOptions {
 	/** Provider-neutral tool selection for simple requests. When omitted, adapters use provider-specific behavior. */
 	toolChoice?: ToolChoice;
 	reasoning?: ThinkingLevel;
@@ -693,7 +700,17 @@ export interface UserMessage {
 	timestamp: number; // Unix timestamp in milliseconds
 }
 
+export interface OpenAIResponsesReplay {
+	contentHash: string;
+	accountFingerprint?: string;
+	items: unknown[];
+}
+
 export interface AssistantMessage {
+	persistent?: boolean;
+	persistentDeadline?: { deadline: string; reason: "activated" | "turn_start" | "updated" };
+	/** Native Responses output in wire order, including hosted clock activity. */
+	openaiResponsesReplay?: OpenAIResponsesReplay;
 	role: "assistant";
 	content: (TextContent | ThinkingContent | ToolCall)[];
 	api: Api;

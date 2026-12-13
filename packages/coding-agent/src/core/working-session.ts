@@ -67,6 +67,7 @@ export interface WorkingSession {
 	leafId: string | null;
 	model?: { provider: string; id: string };
 	thinkingLevel: ThinkingLevel;
+	persistent?: boolean;
 	scopedModels: Array<{ provider: string; id: string; thinkingLevel?: ThinkingLevel }>;
 	activeTools: string[];
 	pendingTools: string[];
@@ -438,6 +439,7 @@ function validateWorkingSession(value: unknown, wire = false): WorkingSession {
 		if (!["all", "one-at-a-time"].includes(String(value[name]))) fail(name);
 	const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 	if (!levels.includes(String(value.thinkingLevel))) fail("thinkingLevel");
+	if (value.persistent !== undefined && typeof value.persistent !== "boolean") fail("persistent");
 	if (typeof value.usesDefaultTools !== "boolean") fail("usesDefaultTools");
 	const model = (item: unknown, path: string): void => {
 		if (!record(item)) fail(path);

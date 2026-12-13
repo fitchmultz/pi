@@ -7,6 +7,7 @@ import type {
 	AssistantMessage,
 	Model,
 	OpenAIResponsesCompat,
+	PersistentOptions,
 	ProviderHeaders,
 	SimpleStreamOptions,
 	StreamFunction,
@@ -31,15 +32,17 @@ import {
 	resolveOpenAICacheRetention,
 } from "./openai-prompt-cache.ts";
 import {
+	applyPersistentReasoning,
 	applyServiceTierPricing,
 	getOpenAIProviderSummaryBlock,
 	OPENAI_CONFIGURATION_UPDATE_REQUEST_EFFORT,
 	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 	type OpenAIResponsesStreamOptions,
+	type PersistentRoute,
 	prepareResponsesPrompt,
 	processResponsesStream,
-	resolveOpenAIConfigurationUpdateEffort,
 	resolveOpenAIResponsesContext,
+	resolveResponsesReasoning,
 } from "./openai-responses-shared.ts";
 import {
 	OpenAIResponsesWebSocketServerError,
@@ -97,23 +100,13 @@ function getCompat(model: Model<"openai-responses">): Required<OpenAIResponsesCo
 		supportsExplicitPromptCacheMode: model.compat?.supportsExplicitPromptCacheMode ?? false,
 		supportsMaxOutputTokens: model.compat?.supportsMaxOutputTokens ?? true,
 		supportsMidConvoEffort: model.compat?.supportsMidConvoEffort ?? false,
+		supportsPersistentMode: model.compat?.supportsPersistentMode ?? false,
 		supportsTemperature: model.compat?.supportsTemperature ?? true,
 	};
 }
 
-/** Effort to send in configuration_update items, or undefined to send it as reasoning.effort. */
-function getConfigurationUpdateEffort(
-	model: Model<"openai-responses">,
-	options: OpenAIResponsesOptions | undefined,
-	compat: Required<OpenAIResponsesCompat>,
-): string | undefined {
-	// Sign in with ChatGPT rejects configuration_update items.
-	const enabled = compat.supportsMidConvoEffort && !isChatGPTSignIn(model, options?.apiKey);
-	return resolveOpenAIConfigurationUpdateEffort(model, options?.reasoningEffort, enabled);
-}
-
 // OpenAI Responses-specific options
-export interface OpenAIResponsesOptions extends StreamOptions {
+export interface OpenAIResponsesOptions extends StreamOptions, PersistentOptions {
 	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 	reasoningSummary?: "auto" | "detailed" | "concise" | null;
 	serviceTier?: ResponseCreateParamsStreaming["service_tier"];
@@ -134,14 +127,19 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 
 	// Start async processing
 	(async () => {
-		const configurationUpdateEffort = getConfigurationUpdateEffort(model, options, compat);
+		const { persistentRoute, configurationUpdateEffort, metadata } = resolveResponsesReasoning(
+			model,
+			normalizedContext,
+			options,
+			isChatGPTSignIn(model, options?.apiKey),
+		);
 		const output: AssistantMessage = {
 			role: "assistant",
 			content: [],
 			api: model.api as Api,
 			provider: model.provider,
 			model: model.id,
-			...(configurationUpdateEffort === undefined ? {} : { providerThinkingLevel: configurationUpdateEffort }),
+			...metadata,
 			usage: {
 				input: 0,
 				output: 0,
@@ -182,6 +180,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				compat,
 				grammarToolInputProperties,
 				configurationUpdateEffort,
+				persistentRoute,
 			);
 			const nextParams = await options?.onPayload?.(params, model);
 			if (nextParams !== undefined) {
@@ -398,6 +397,7 @@ function buildParams(
 	compat: Required<OpenAIResponsesCompat>,
 	grammarToolInputProperties: ReadonlyMap<string, string>,
 	configurationUpdateEffort: string | undefined,
+	persistentRoute?: PersistentRoute,
 ) {
 	const toolSupport = getMidConvoToolSupport(model, compat);
 	const { input, requestTools } = prepareResponsesPrompt(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
@@ -409,6 +409,7 @@ function buildParams(
 			supportsOpenAIGrammarTools: compat.supportsOpenAIGrammarTools,
 		},
 		configurationUpdateEffort,
+		hostedClock: persistentRoute === "hosted",
 		summaryBlock: getOpenAIProviderSummaryBlock(model, context.messages),
 		compactionTrigger: options?.providerSummary !== undefined,
 	});
@@ -448,7 +449,7 @@ function buildParams(
 	}
 
 	const reasoningEffort = options?.reasoningEffort ?? (options?.reasoningSummary ? "medium" : undefined);
-	if (model.reasoning) {
+	if (!persistentRoute && model.reasoning) {
 		if (reasoningEffort) {
 			const requestedEffort = options?.reasoningEffort
 				? (model.thinkingLevelMap?.[options.reasoningEffort] ?? options.reasoningEffort)
@@ -475,6 +476,7 @@ function buildParams(
 	if (samplingParams) {
 		Object.assign(params, samplingParams);
 	}
+	if (persistentRoute) applyPersistentReasoning(params, input, persistentRoute, options);
 
 	// After reasoning: the final effort decides whether GPT-5.1+ and GPT-6 accept temperature.
 	// A configuration_update item, when sent, sets the effort of this reply.

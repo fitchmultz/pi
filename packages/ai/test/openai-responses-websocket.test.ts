@@ -230,6 +230,38 @@ describe("openai-responses WebSocket mode", () => {
 		vi.restoreAllMocks();
 	});
 
+	it("keeps hosted deadline items in the WebSocket baseline and sends renewal only in the delta", async () => {
+		const model = createOpenAIModel({ id: "gpt-6.3-astra", compat: { supportsPersistentMode: true } });
+		const options = { sessionId: "ws-persistent", apiKey: "sk-test-key", persistent: true };
+		const item = {
+			type: "reasoning_deadline",
+			id: "rd_1",
+			reason: "activated",
+			deadline: "2026-12-12T01:00:00.112233445Z",
+		};
+		harness.onSend((socket) => {
+			socket.emitMessage({ type: "response.output_item.done", output_index: 0, item });
+			socket.emitMessage({
+				type: "response.completed",
+				response: { id: "resp_first", status: "completed", output: [item] },
+			});
+		});
+		harness.onSend((socket) => emitSimpleReply(socket, "resp_second", "msg_2", "done"));
+		const prompt = { role: "user" as const, content: "continue", timestamp: 1 };
+		const first = await streamOpenAIResponses(model, normalizeContext({ messages: [prompt] }), options).result();
+		expect(first.persistentDeadline?.deadline).toBe(item.deadline);
+		const second = await streamOpenAIResponses(model, normalizeContext({ messages: [prompt, first, prompt] }), {
+			...options,
+			renewPersistentDeadline: true,
+		}).result();
+		expect(second.stopReason).toBe("stop");
+		expect(harness.sent[1].payload.previous_response_id).toBe("resp_first");
+		expect(harness.sent[1].payload.input).toEqual([
+			{ role: "user", content: [{ type: "input_text", text: "continue" }] },
+			{ type: "configuration_update", reasoning: { experimental: { persistent: { deadline: "24h" } } } },
+		]);
+	});
+
 	// #12444: the current output limit must travel with the delta without invalidating its baseline.
 	it("reuses one session socket across turns when reasoning effort and the output limit change", async () => {
 		const model = createOpenAIModel();

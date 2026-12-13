@@ -6,11 +6,12 @@ import type {
 	ResponseInput,
 	ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
-import { clampThinkingLevel, getMidConvoToolSupport } from "../models.ts";
+import { clampThinkingLevel, getMidConvoToolSupport, supportsPersistentMode } from "../models.ts";
 import type {
 	Api,
 	AssistantMessage,
 	Model,
+	PersistentOptions,
 	ProviderHeaders,
 	SimpleStreamOptions,
 	StreamFunction,
@@ -82,7 +83,7 @@ const CODEX_RESPONSE_STATUSES = new Set<CodexResponseStatus>([
 // Types
 // ============================================================================
 
-export interface OpenAICodexResponsesOptions extends StreamOptions {
+export interface OpenAICodexResponsesOptions extends StreamOptions, PersistentOptions {
 	reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 	reasoningSummary?: "auto" | "concise" | "detailed" | "off" | "on" | null;
 	serviceTier?: ResponseCreateParamsStreaming["service_tier"];
@@ -271,7 +272,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 	);
 
 	(async () => {
-		const configurationUpdateEffort = getConfigurationUpdateEffort(model, options);
+		const persistent = options?.persistent && !options.cacheWarm && supportsPersistentMode(model);
+		const configurationUpdateEffort = persistent ? "disabled" : getConfigurationUpdateEffort(model, options);
 		const output: AssistantMessage = {
 			role: "assistant",
 			content: [],
@@ -279,6 +281,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			provider: model.provider,
 			model: model.id,
 			...(configurationUpdateEffort === undefined ? {} : { providerThinkingLevel: configurationUpdateEffort }),
+			...(persistent ? { persistent: true } : {}),
 			usage: {
 				input: 0,
 				output: 0,
@@ -686,10 +689,12 @@ function buildRequestBody(
 
 	if (requestTools.length > 0) body.tools = requestTools;
 
-	if (options?.reasoningEffort !== undefined) {
-		const effort = requestEffortBaseline ?? resolveReasoningEffort(model, options.reasoningEffort);
+	const effort =
+		requestEffortBaseline ??
+		(options?.reasoningEffort !== undefined ? resolveReasoningEffort(model, options.reasoningEffort) : undefined);
+	if (effort !== undefined) {
 		if (effort !== null) {
-			const summary = options.reasoningSummary === undefined ? "auto" : options.reasoningSummary;
+			const summary = options?.reasoningSummary === undefined ? "auto" : options.reasoningSummary;
 			body.reasoning = {
 				effort,
 				...(summary !== null ? { summary } : {}),

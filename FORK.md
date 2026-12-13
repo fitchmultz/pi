@@ -10,6 +10,7 @@ Default source paths below are relative to `packages/coding-agent/src/` unless a
 
 | Feature | Owner | Docs |
 | --- | --- | --- |
+| GPT-6.3 Astra `/persistent [on\|off\|status\|renew]` and `--persistent`: branch-local reasoning with a hosted or client clock, preserving fixed thinking as fallback. Run `/compact` or start a fresh context to leave a server deadline behind. | `extensions/persistent/`, `core/agent-session.ts`, `packages/ai/src/api/` | — |
 | Bedrock Converse combines adjacent same-role messages, keeping block order and trailing cache points, and preserves upstream `originalStatusCode` in `bedrock_response_failure` diagnostics | `packages/ai/src/api/bedrock-converse-stream.ts` | — |
 | Foreground `bash`/`powershell` default 300 s timeout when `timeout` is omitted | `core/tools/{bash,local-shell}.ts` | [Background commands](packages/coding-agent/docs/background-command.md) |
 | Managed restart (`pi restart`, `/restart`): journal-attested working-session handoff, startup progress watchdog + one-shot rollback, `managedHost`/`disposition`, disk settings refresh, and `httpProxy` env sync | `cli/{launcher,restart-protocol}.ts`, `extensions/restart/`, `core/{working-session,settings-manager,http-dispatcher}.ts` | [Restart](packages/coding-agent/docs/restart.md) |

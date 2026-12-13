@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added per-agent persistent reasoning and one-shot deadline renewal. Fixed thinking resumes at its saved level when persistent mode ends.
+
 ### Changed
 
 - Reuse normalized tool definitions during native agent-loop comparisons.

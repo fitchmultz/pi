@@ -743,7 +743,7 @@ describe("Native working sessions", () => {
 			});
 			expect(mcpFactories).toBe(disabled ? 0 : 1);
 			expect(services.resourceLoader.getExtensions().extensions.map(({ path }) => path)).toEqual(
-				disabled ? [] : ["builtin:mcp"],
+				disabled ? ["builtin:persistent"] : ["builtin:persistent", "builtin:mcp"],
 			);
 			await services.resourceLoader.reload();
 			expect(mcpFactories).toBe(disabled ? 0 : 2);

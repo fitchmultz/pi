@@ -64,12 +64,15 @@ import {
 	isRecoverableLength,
 	isRetryableAssistantError,
 	modelsAreEqual,
+	persistentHistory,
 	prepareApiProviderReload,
 	type RetryCallbacks,
 	streamSimple,
+	supportsPersistentMode,
 } from "@earendil-works/pi-ai/compat";
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { setTimeout as sleep } from "timers/promises";
+import { persistentClock, refreshPersistentPrompt, renewPersistentBudget } from "../extensions/persistent/index.ts";
 import type { ToolSearchToolDetails } from "../extensions/tool-search/tool.ts";
 import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
@@ -265,6 +268,7 @@ export type AgentSessionEvent =
 	| { type: "entry_appended"; entry: SessionEntry }
 	| { type: "session_info_changed"; name: string | undefined }
 	| { type: "thinking_level_changed"; level: ThinkingLevel }
+	| { type: "persistent_changed"; enabled: boolean }
 	| {
 			type: "compaction_end";
 			reason: "manual" | "threshold" | "overflow";
@@ -734,6 +738,10 @@ export class AgentSession {
 		this._installHiddenDeclarationsProjection();
 		this._installAgentForcedPromptProjection();
 
+		if (this.persistentRequested && !this.persistent) {
+			this.agent.setPersistent(false);
+			this.sessionManager.appendPersistentChange(false);
+		}
 		this._buildRuntime({
 			activeToolNames: this._initialActiveToolNames,
 			includeAllExtensionTools: true,
@@ -914,6 +922,7 @@ export class AgentSession {
 				leafId: this.sessionManager.getLeafId(),
 				model: this.model ? { provider: this.model.provider, id: this.model.id } : undefined,
 				thinkingLevel: this.thinkingLevel,
+				persistent: this.persistent,
 				scopedModels: this._scopedModels.map(({ model, thinkingLevel }) => ({
 					provider: model.provider,
 					id: model.id,
@@ -1859,6 +1868,13 @@ export class AgentSession {
 				toolSnippets: { ...baseOptions.toolSnippets, ...runOptions.toolSnippets },
 				toolGuidelines: { ...baseOptions.toolGuidelines, ...runOptions.toolGuidelines },
 			});
+			if (this.persistent && this.persistentProtocol === "codex") {
+				refreshPersistentPrompt(options.sections, this.sessionManager, (type, data) =>
+					this.sessionManager.appendCustomEntry(type, data),
+				);
+			} else {
+				delete options.sections.persistent_mode;
+			}
 			const updateMessage = this._preparePromptAndToolLoadout(options, nextContext.messages);
 			// Keep session.systemPrompt and ctx.getSystemPrompt() in step with what the provider sees.
 			this._runSystemPromptOptions = options;
@@ -1888,6 +1904,12 @@ export class AgentSession {
 			for (const message of entry.messages) this._entryIdsByMessage.set(message, entry.sourceEntry.id);
 		}
 		this.agent.state.messages = projection.messages;
+		const enabled = this.sessionManager.getPersistent() && !!this.model && supportsPersistentMode(this.model);
+		if (enabled !== this.persistentRequested) {
+			this.agent.setPersistent(enabled);
+			this._emit({ type: "persistent_changed", enabled });
+		}
+		this._syncPersistentClock();
 	}
 
 	private _applyBoundaryDrafts(
@@ -2530,6 +2552,59 @@ export class AgentSession {
 	/** Current model (may be undefined if not yet selected) */
 	get model(): Model<any> | undefined {
 		return this.agent.state.model;
+	}
+
+	get persistentRequested(): boolean {
+		return this.agent.state.persistent;
+	}
+
+	get persistent(): boolean {
+		return this.persistentRequested && this.model !== undefined && supportsPersistentMode(this.model);
+	}
+
+	get persistentProtocol(): "codex" | "responses" {
+		const model = this.model;
+		return model &&
+			(model.api === "openai-codex-responses" ||
+				(model.provider === "openai" && this._modelRuntime.isUsingOAuth(model.provider)) ||
+				model.provider === "chatgpt-rotate" ||
+				persistentHistory(model, this.messages) === "fixed")
+			? "codex"
+			: "responses";
+	}
+
+	setPersistent(enabled: boolean): void {
+		this.workingSessionGate.beforeMutation();
+		if (enabled && (!this.model || !supportsPersistentMode(this.model))) {
+			throw new Error("The selected model does not support persistent mode");
+		}
+		if (!enabled && this.model && persistentHistory(this.model, this.messages) === "hosted") {
+			throw new Error(
+				"OpenAI requires persistent mode in this context. Run /compact or start a fresh session before /persistent off.",
+			);
+		}
+		if (enabled === this.persistentRequested) return;
+		this.sessionManager.appendPersistentChange(enabled);
+		this.agent.setPersistent(enabled);
+		if (enabled && this.persistentProtocol === "codex") renewPersistentBudget(this.sessionManager);
+		this._syncPersistentClock();
+		this._emit({ type: "persistent_changed", enabled });
+	}
+
+	queuePersistentDeadlineRenewal(): void {
+		this.workingSessionGate.beforeMutation();
+		if (!this.persistent) throw new Error("Persistent mode is off");
+		if (this.persistentProtocol === "codex") renewPersistentBudget(this.sessionManager);
+		else this.agent.queuePersistentDeadlineRenewal();
+	}
+
+	private _syncPersistentClock(): void {
+		if (this._toolDefinitions.get("clock")?.definition.execute !== persistentClock.execute) return;
+		const names = this.getActiveToolNames();
+		const active = this._isActivatedOnRegistration("clock");
+		if (names.includes("clock") !== active) {
+			this._setActiveTools(active ? [...names, "clock"] : names.filter((name) => name !== "clock"));
+		}
 	}
 
 	/** Current thinking level */
@@ -4109,11 +4184,26 @@ export class AgentSession {
 	// Model Management
 	// =========================================================================
 
-	private async _emitModelSelect(
+	private async _finishModelSwitch(
 		nextModel: Model<any>,
 		previousModel: Model<any> | undefined,
-		source: "set" | "cycle" | "restore",
+		source: "set" | "cycle",
+		thinkingLevel: ThinkingLevel,
 	): Promise<void> {
+		// Leaving persistent mode restores its fixed fallback, not the global default.
+		if (this.persistentRequested && !this.persistent) {
+			this.setPersistent(false);
+		} else {
+			this.setThinkingLevel(thinkingLevel);
+		}
+		if (
+			!this.persistent &&
+			supportsPersistentMode(nextModel) &&
+			persistentHistory(nextModel, this.messages) === "hosted"
+		) {
+			this.setPersistent(true);
+		}
+		this._syncPersistentClock();
 		if (modelsAreEqual(previousModel, nextModel)) return;
 		await this._extensionRunner.emit({
 			type: "model_select",
@@ -4147,12 +4237,7 @@ export class AgentSession {
 			this._addPersistedDefaultToNonEmptyScope(model);
 		}
 
-		// Apply thinking level for the new model.
-		// Per-model thinking level overrides take priority over the global default.
-		// Model persistence does not implicitly rewrite the global thinking default.
-		this.setThinkingLevel(thinkingLevel);
-
-		await this._emitModelSelect(model, previousModel, "set");
+		await this._finishModelSwitch(model, previousModel, "set", thinkingLevel);
 	}
 
 	private _addPersistedDefaultToNonEmptyScope(model: Model<any>): void {
@@ -4210,14 +4295,7 @@ export class AgentSession {
 			this._addPersistedDefaultToNonEmptyScope(next.model);
 		}
 
-		// Apply thinking level for the new model.
-		// - Explicit scoped model thinking level overrides defaults
-		// - Per-model thinking level overrides take priority over the global default
-		// setThinkingLevel clamps to model capabilities.
-		// Model persistence does not implicitly rewrite the global thinking default.
-		this.setThinkingLevel(thinkingLevel);
-
-		await this._emitModelSelect(next.model, currentModel, "cycle");
+		await this._finishModelSwitch(next.model, currentModel, "cycle", thinkingLevel);
 
 		return { model: next.model, thinkingLevel: this.thinkingLevel, isScoped: true };
 	}
@@ -4241,11 +4319,7 @@ export class AgentSession {
 			this._addPersistedDefaultToNonEmptyScope(nextModel);
 		}
 
-		// Apply thinking level for the new model.
-		// Model persistence does not implicitly rewrite the global thinking default.
-		this.setThinkingLevel(thinkingLevel);
-
-		await this._emitModelSelect(nextModel, currentModel, "cycle");
+		await this._finishModelSwitch(nextModel, currentModel, "cycle", thinkingLevel);
 
 		return { model: nextModel, thinkingLevel: this.thinkingLevel, isScoped: false };
 	}
@@ -4652,8 +4726,10 @@ export class AgentSession {
 			const pinServiceTier =
 				serviceTier !== undefined &&
 				(codex || model.api === "openai-responses" || model.api === "azure-openai-responses");
+			const persistent = persistentHistory(model, summarized) === "hosted" || (sameModel && firstKept.persistent);
 			const stream = await agent.streamFunction(model, context, {
-				reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
+				...(persistent ? { persistent: true } : {}),
+				reasoning: persistent || thinkingLevel === "off" ? undefined : thinkingLevel,
 				...(serviceTier !== undefined && serviceTier !== "default" ? { serviceTier } : {}),
 				sessionId: agent.sessionId,
 				onPayload: pinServiceTier
@@ -5199,7 +5275,8 @@ export class AgentSession {
 		}
 
 		this.agent.state.model = refreshedModel;
-		this.setThinkingLevel(this.thinkingLevel);
+		if (this.persistentRequested && !this.persistent) this.setPersistent(false);
+		else this.setThinkingLevel(this.thinkingLevel);
 	}
 
 	private _bindExtensionCore(runner: ExtensionRunner): void {
@@ -5284,6 +5361,7 @@ export class AgentSession {
 				setThinkingLevel: (level) => this.setThinkingLevel(level),
 			},
 			{
+				persistentSession: this,
 				getModel: () => this.model,
 				getScopedModels: () => this._scopedModels,
 				getPendingTools: () => this._pendingTools(),
@@ -5356,7 +5434,19 @@ export class AgentSession {
 	private _applyRegisteredTool(entry: RegisteredTool): AgentTool {
 		const { definition, sourceInfo } = entry;
 		const { name } = definition;
-		this._toolDefinitions.set(name, { definition, sourceInfo });
+		// A loader can be shared across sessions. Keep the clock's exposure local to this registry.
+		if (definition === persistentClock) {
+			const session = this;
+			const clock: ToolDefinition = {
+				...definition,
+				get exposure(): ToolExposure {
+					return session.persistent && session.persistentProtocol === "codex" ? "direct" : "hidden";
+				},
+			};
+			this._toolDefinitions.set(name, { definition: clock, sourceInfo });
+		} else {
+			this._toolDefinitions.set(name, { definition, sourceInfo });
+		}
 		if (isMcpToolName(name) && !isMcpInputSchemaDeclarable(definition.parameters)) {
 			this._nonDeclarableMcpTools.add(name);
 		} else {

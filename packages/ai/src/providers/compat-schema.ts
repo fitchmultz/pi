@@ -400,6 +400,10 @@ export const OpenAICompletionsCompatSchema = openObject(OpenAICompletionsCompatP
 });
 
 const OpenAIResponsesCompatProperties = {
+	supportsPersistentMode: optionalCompatBoolean({
+		description: "Whether this model supports persistent reasoning instead of fixed effort.",
+		default: false,
+	}),
 	supportsDeveloperRole: optionalCompatBoolean({
 		description: "Whether the provider supports the developer role instead of system.",
 		default: true,

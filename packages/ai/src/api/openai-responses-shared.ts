@@ -16,7 +16,7 @@ import type {
 	ResponseStreamEvent,
 	ResponseToolSearchOutputItemParam,
 } from "openai/resources/responses/responses.js";
-import { calculateCost } from "../models.ts";
+import { calculateCost, persistentHistory, supportsPersistentMode } from "../models.ts";
 import {
 	getRecordedVideoCall,
 	isVideoCallName,
@@ -32,6 +32,7 @@ import type {
 	ImageContent,
 	JsonObject,
 	Model,
+	PersistentOptions,
 	StopReason,
 	StreamOptions,
 	SystemMessage,
@@ -87,18 +88,73 @@ export const OPENAI_RESPONSES_TOOL_CALL_PROVIDERS: ReadonlySet<string> = new Set
 	"zai",
 ]);
 
+export type PersistentRoute = "hosted" | "disabled" | "update";
+
+/** A hosted clock belongs to the entire public Responses window, including compaction.
+ * Sign in with ChatGPT rejects both hosted clocks and configuration_update.
+ */
+export function resolveResponsesReasoning(
+	model: Model<"openai-responses" | "azure-openai-responses">,
+	context: TranscriptContext,
+	options:
+		| (StreamOptions &
+				PersistentOptions & { reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" })
+		| undefined,
+	signIn: boolean,
+): {
+	persistentRoute?: PersistentRoute;
+	configurationUpdateEffort?: string;
+	metadata: Pick<AssistantMessage, "persistent" | "providerThinkingLevel">;
+} {
+	if (!options?.cacheWarm && supportsPersistentMode(model)) {
+		const history = signIn ? undefined : persistentHistory(model, context.messages);
+		if (history === "hosted" || (history === "fresh" && options?.persistent)) {
+			return { persistentRoute: "hosted", metadata: { persistent: true, providerThinkingLevel: "persistent" } };
+		}
+		if (options?.persistent) {
+			return {
+				persistentRoute: signIn ? "disabled" : "update",
+				configurationUpdateEffort: signIn ? undefined : "disabled",
+				metadata: { persistent: true, providerThinkingLevel: "disabled" },
+			};
+		}
+	}
+	const level = options?.reasoningEffort;
+	if (!level || !model.compat?.supportsMidConvoEffort || signIn) return { metadata: {} };
+	const effort = model.thinkingLevelMap?.[level] ?? level;
+	return { configurationUpdateEffort: effort, metadata: { providerThinkingLevel: effort } };
+}
+
+function persistentRenewal(): ResponseConfigurationUpdateItemParam {
+	return { type: "configuration_update", reasoning: { experimental: { persistent: { deadline: "24h" } } } };
+}
+
+export function applyPersistentReasoning(
+	params: ResponseCreateParamsStreaming,
+	input: ResponseInput,
+	route: PersistentRoute,
+	options?: PersistentOptions & { reasoningSummary?: "auto" | "concise" | "detailed" | null },
+): void {
+	const summary = options?.reasoningSummary === undefined ? "auto" : options.reasoningSummary;
+	params.include = ["reasoning.encrypted_content"];
+	if (route === "hosted") {
+		const experimental = { persistent: { deadline: "24h" as const } };
+		params.reasoning = { experimental, ...(summary ? { summary } : {}) };
+		params.tools ??= [];
+		if (!params.tools.some((tool) => tool.type === "clock")) params.tools.push({ type: "clock" });
+		if (options?.renewPersistentDeadline) input.push(persistentRenewal());
+	} else {
+		// Sign in with ChatGPT accepts disabled only at request level, outside the public SDK enum.
+		const effort = route === "update" ? OPENAI_CONFIGURATION_UPDATE_REQUEST_EFFORT : "disabled";
+		params.reasoning = {
+			effort: effort as NonNullable<typeof params.reasoning>["effort"],
+			...(summary ? { summary } : {}),
+		};
+	}
+}
+
 /** Fixed `reasoning.effort` while `configuration_update` items carry the effective thinking level. */
 export const OPENAI_CONFIGURATION_UPDATE_REQUEST_EFFORT = "medium";
-
-/** Effort to send in `configuration_update` items, or `undefined` to send it in `reasoning.effort`. */
-export function resolveOpenAIConfigurationUpdateEffort(
-	model: Pick<Model<Api>, "thinkingLevelMap">,
-	reasoningEffort: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | undefined,
-	enabled: boolean,
-): string | undefined {
-	if (!enabled || !reasoningEffort) return undefined;
-	return model.thinkingLevelMap?.[reasoningEffort] ?? reasoningEffort;
-}
 
 function encodeTextSignatureV1(id: string, phase?: TextSignatureV1["phase"]): string {
 	const payload: TextSignatureV1 = { v: 1, id };
@@ -238,6 +294,8 @@ export function resolveOpenAIResponsesContext(
 }
 
 export interface ConvertResponsesMessagesOptions {
+	/** Stateless requests must reconstruct earlier renewals. WebSocket response baselines contain only output. */
+	hostedClock?: boolean;
 	grammarToolInputProperties?: ReadonlyMap<string, string>;
 	/** Whether later system messages are sent in place; otherwise they are folded into the leading prompt. */
 	supportsMidConvoSystemMessages?: boolean;
@@ -465,9 +523,26 @@ function renderResponsesTranscript<TApi extends Api>(
 			const isSameProviderAndApi = assistantMsg.provider === model.provider && assistantMsg.api === model.api;
 			const isSameModel = isSameProviderAndApi && assistantMsg.model === model.id;
 			const isDifferentModel = isSameProviderAndApi && assistantMsg.model !== model.id;
+			const replay = msg.openaiResponsesReplay;
+			if (
+				isSameModel &&
+				replay &&
+				!(options?.hostedClock === false && msg.persistentDeadline) &&
+				replay.contentHash === shortHash(JSON.stringify(msg.content))
+			) {
+				if (options?.hostedClock && msg.persistentDeadline?.reason === "updated")
+					messages.push(persistentRenewal());
+				// Native items preserve exact argument spelling, phase, encrypted reasoning and hosted clock activity.
+				output.push(...(replay.items as ResponseInputItem[]));
+				for (const block of msg.content) {
+					if (block.type !== "toolCall") continue;
+					const video = getRecordedVideoCall(block);
+					if (video) pendingVideoCalls.set(block.id, video.type);
+				}
+			}
 			let textBlockIndex = 0;
 
-			for (const block of msg.content) {
+			for (const block of output.length ? [] : msg.content) {
 				if (block.type === "thinking") {
 					if (block.thinkingSignature) {
 						const reasoningItem = JSON.parse(block.thinkingSignature) as ResponseReasoningItem;
@@ -552,7 +627,8 @@ function renderResponsesTranscript<TApi extends Api>(
 			if (
 				options?.configurationUpdateEffort !== undefined &&
 				isSameModel &&
-				msg.providerThinkingLevel !== undefined
+				msg.providerThinkingLevel !== undefined &&
+				msg.providerThinkingLevel !== "persistent"
 			) {
 				pushConfigurationUpdate(msg.providerThinkingLevel);
 			}
@@ -597,12 +673,14 @@ function renderResponsesTranscript<TApi extends Api>(
 // Tool conversion
 // =============================================================================
 
-export function convertResponsesTools(tools: readonly Tool[], options?: ConvertResponsesToolsOptions): OpenAITool[] {
+type DeclaredTool = Extract<OpenAITool, { type: "function" | "custom" }>;
+
+export function convertResponsesTools(tools: readonly Tool[], options?: ConvertResponsesToolsOptions): DeclaredTool[] {
 	const defaultStrict = options?.strict === undefined ? false : options.strict;
 	const supportsStrictMode = options?.supportsStrictMode ?? true;
 	const supportsOpenAIGrammarTools = options?.supportsOpenAIGrammarTools ?? false;
 
-	const declarations: OpenAITool[] = [];
+	const declarations: DeclaredTool[] = [];
 	for (const tool of tools) {
 		const grammar = resolveGrammarConstrainedSampling(tool, supportsOpenAIGrammarTools);
 		if (grammar) {
@@ -634,7 +712,7 @@ export function convertResponsesTools(tools: readonly Tool[], options?: ConvertR
 		if (supportsStrictMode) {
 			functionTool.strict = strict;
 		}
-		declarations.push(functionTool as OpenAITool);
+		declarations.push(functionTool as DeclaredTool);
 	}
 	return declarations;
 }
@@ -674,6 +752,30 @@ export async function processResponsesStream<TApi extends Api>(
 ): Promise<void> {
 	let sawTerminalResponseEvent = false;
 	const outputSlots = new Map<number, ResponsesOutputSlot>();
+	// A done event may precede an earlier slot's completion. Some transports only supply terminal output.
+	const completed = new Map<number, ResponseOutputItem | VideoCallItem>();
+	const capture = supportsPersistentMode(model);
+	const recordItem = (index: number, item: ResponseOutputItem | VideoCallItem): void => {
+		if (item.type === "reasoning_deadline") {
+			output.persistentDeadline = { deadline: item.deadline, reason: item.reason };
+			output.persistent = true;
+			output.providerThinkingLevel = "persistent";
+		}
+		if (
+			capture &&
+			(item.type === "reasoning_deadline" ||
+				item.type === "current_time_reminder" ||
+				item.type === "clock_call" ||
+				item.type === "clock_call_output" ||
+				item.type === "reasoning" ||
+				item.type === "message" ||
+				item.type === "function_call" ||
+				item.type === "custom_tool_call" ||
+				isVideoCallItem(item))
+		) {
+			completed.set(index, item);
+		}
+	};
 	// Tool calls whose output_item.done has not arrived yet.
 	const unfinishedToolCalls = new Set<ToolCall>();
 	const reasoningBlocksById = new Map<string, ThinkingContent>();
@@ -819,6 +921,15 @@ export async function processResponsesStream<TApi extends Api>(
 	): void => {
 		sawTerminalResponseEvent = true;
 		backfillReasoningSignatures(response?.output ?? []);
+		response?.output?.forEach((item, index) => {
+			if (!completed.has(index) || (item.type === "reasoning" && item.encrypted_content)) recordItem(index, item);
+		});
+		if (completed.size) {
+			output.openaiResponsesReplay = {
+				contentHash: shortHash(JSON.stringify(output.content)),
+				items: [...completed].sort(([a], [b]) => a - b).map(([, item]) => item),
+			};
+		}
 		if (!output.providerSummary) {
 			for (const item of response?.output ?? []) {
 				recordCompactionBlock(item);
@@ -947,6 +1058,7 @@ export async function processResponsesStream<TApi extends Api>(
 			pushToolCallDelta(slot, closeCustomInput(slot.block, slot.input, event.input));
 		} else if (event.type === "response.output_item.done") {
 			const item = event.item as ResponseOutputItem | VideoCallItem;
+			recordItem(event.output_index, item);
 			applyMessagePhaseStopReason(item);
 			const slot = getOrCreateSlot(event.output_index, item);
 
@@ -1097,7 +1209,7 @@ function mapStopReason(
 		case "completed":
 			return { stopReason: "stop" };
 		case "incomplete":
-			if (incompleteReason === "max_output_tokens") {
+			if (incompleteReason === "max_output_tokens" || incompleteReason === "reasoning_deadline_exceeded") {
 				return { stopReason: "length" };
 			}
 			return {
