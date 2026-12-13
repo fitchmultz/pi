@@ -86,9 +86,11 @@ export function getCurrentSystemMessage(messages: TranscriptMessages): SystemMes
 	}
 	const tools = getCurrentTools(messages);
 	if (timestamp === undefined && tools.length === 0) return undefined;
+	const hostedPersistentModels = getInitialSystemMessage(messages)?.hostedPersistentModels;
 	return {
 		role: "system",
 		content: content.join("\n\n"),
+		...(hostedPersistentModels ? { hostedPersistentModels } : {}),
 		...(sections.size > 0 ? { sections: Object.fromEntries(sections) } : {}),
 		...(tools.length > 0 ? { toolsAdded: tools } : {}),
 		timestamp: timestamp ?? 0,

@@ -7,6 +7,7 @@ import {
 	type Message,
 	type Model,
 	type SimpleStreamOptions,
+	supportsPersistentMode,
 	type TextContent,
 	type ThinkingBudgets,
 	type Transport,
@@ -229,6 +230,7 @@ export class Agent {
 	) => Promise<AfterToolCallResult | undefined>;
 	public finishTurn?: FinishTurn;
 	public prepareRequest?: PrepareRequest;
+	public preparePersistentRequest?: AgentLoopConfig["getPersistentOptions"];
 	public prepareNextTurn?: (
 		signal?: AbortSignal,
 	) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
@@ -543,12 +545,13 @@ export class Agent {
 		return {
 			model: this._state.model,
 			reasoning: this._state.thinkingLevel === "off" ? undefined : this._state.thinkingLevel,
-			getPersistentOptions: () => {
-				const persistent = this._state.persistent;
+			getPersistentOptions: (model, context, transcript) => {
+				const prepared = this.preparePersistentRequest?.(model, context, transcript);
+				const persistent = (prepared?.persistent ?? this._state.persistent) && supportsPersistentMode(model);
 				if (this.activeRun) this.activeRun.hasPendingPersistentRequest = persistent;
-				const renewPersistentDeadline = this.renewPersistentDeadline;
-				this.renewPersistentDeadline = false;
-				return { persistent, renewPersistentDeadline };
+				const renewPersistentDeadline = prepared?.renewPersistentDeadline || this.renewPersistentDeadline;
+				if (persistent) this.renewPersistentDeadline = false;
+				return { ...prepared, persistent, renewPersistentDeadline };
 			},
 			sessionId: this.sessionId,
 			onPayload: this.onPayload,

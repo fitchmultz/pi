@@ -98,6 +98,7 @@ interface SystemMessage {
   role: "system";
   content: string | TextContent[];
   sections?: Record<string, string | null>;
+  hostedPersistentModels?: { provider: string; api: string; model: string }[];
   toolsAdded?: Tool[];
   toolsRemoved?: ToolReference[];
   timestamp: number;
@@ -130,6 +131,9 @@ interface AssistantMessage {
   cacheIdentity?: string;
   providerThinkingLevel?: string;
   thinkingLevel?: ModelThinkingLevel;
+  persistent?: boolean;
+  persistentDeadline?: { deadline: string; reason: "activated" | "turn_start" | "updated" };
+  openaiResponsesReplay?: OpenAIResponsesReplay;
   diagnostics?: AssistantMessageDiagnostic[];
   usage: Usage;
   stopReason: "pending" | "stop" | "length" | "toolUse" | "error" | "aborted" | "deferred";
@@ -142,6 +146,10 @@ interface AssistantMessage {
 ```
 
 `responseModel` records the concrete model reported by the provider, when the provider reports one. It may equal the requested model. `responseId`, `providerThinkingLevel`, `thinkingLevel`, `diagnostics`, and `rawStopReason` preserve provider or runtime details.
+
+With `persistent: true`, `thinkingLevel` is the fixed fallback. `providerThinkingLevel` is `"persistent"` for hosted Responses or `"disabled"` for client-managed effort. `persistentDeadline` records a hosted UTC cutoff when the provider emits one; continuations need not repeat it. `hostedPersistentModels` on a compaction checkpoint preserves the window even when the deadline was summarized. Expiration has `stopReason: "length"` and `rawStopReason: "incomplete.reasoning_deadline_exceeded"`.
+
+Preserve `openaiResponsesReplay` and thinking signatures when replaying the original conversation. The replay record holds native timing items, nonstandard message parts and original tool argument spelling needed to reproduce the signed prefix. Omit these provider fields and deadlines when constructing a separate, flattened conversation.
 
 `cacheIdentity` is optional, non-secret, provider-scoped metadata identifying the credential or cache owner. Providers that know this identity keep it stable across responses and change it when the owner changes. It is not a request cache key. Cache notices compare two known identities to label an account transition. Missing identities remain unknown.
 

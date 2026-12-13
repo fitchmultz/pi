@@ -1,7 +1,7 @@
 import OpenAI from "openai";
 import { APIConnectionError, APIError } from "openai/error";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
-import { clampThinkingLevel, getMidConvoToolSupport } from "../models.ts";
+import { clampThinkingLevel, getMidConvoToolSupport, isChatGPTSignIn } from "../models.ts";
 import type {
 	Api,
 	AssistantMessage,
@@ -63,19 +63,6 @@ const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
 const CHATGPT_WORKSPACE_LIMIT_HINT =
 	"You've reached your ChatGPT workspace's usage limit. Ask your workspace admin to increase it at admin.openai.com → Workspace → Usage limits.";
 
-/**
- * OpenAI API keys start with `sk-`; a different credential sent directly to OpenAI
- * is a Sign in with ChatGPT access token.
- */
-function isChatGPTSignIn(model: Model<"openai-responses">, apiKey: string | undefined): boolean {
-	return (
-		model.provider === "openai" &&
-		model.baseUrl === "https://api.openai.com/v1" &&
-		apiKey !== undefined &&
-		!apiKey.startsWith("sk-")
-	);
-}
-
 function getClientApiKey(provider: string, apiKey: string | undefined, headers: ProviderHeaders | undefined): string {
 	if (apiKey) return apiKey;
 	if (hasCredentialHeader(headers)) return "unused";
@@ -123,23 +110,15 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 ): AssistantMessageEventStream => {
 	const stream = new AssistantMessageEventStream();
 	const compat = getCompat(model);
-	const normalizedContext = resolveOpenAIResponsesContext(model, context, compat.supportsMidConvoSystemMessages);
 
 	// Start async processing
 	(async () => {
-		const { persistentRoute, configurationUpdateEffort, metadata } = resolveResponsesReasoning(
-			model,
-			normalizedContext,
-			options,
-			isChatGPTSignIn(model, options?.apiKey),
-		);
 		const output: AssistantMessage = {
 			role: "assistant",
 			content: [],
 			api: model.api as Api,
 			provider: model.provider,
 			model: model.id,
-			...metadata,
 			usage: {
 				input: 0,
 				output: 0,
@@ -153,11 +132,23 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 		};
 
 		try {
-			// Create OpenAI client
 			const apiKey = getClientApiKey(model.provider, options?.apiKey, options?.headers);
-			if (options?.providerSummary !== undefined && isChatGPTSignIn(model, options.apiKey)) {
+			const signIn = isChatGPTSignIn(model, options?.apiKey);
+			if (options?.providerSummary !== undefined && signIn) {
 				throw new Error("Sign in with ChatGPT does not support OpenAI compaction_trigger");
 			}
+			if (options?.preparePersistent && !options.cacheWarm) {
+				const { preparePersistent, ...rest } = options;
+				options = { ...rest, renewPersistentDeadline: preparePersistent(signIn, context) };
+			}
+			const normalizedContext = resolveOpenAIResponsesContext(model, context, compat.supportsMidConvoSystemMessages);
+			const { persistentRoute, configurationUpdateEffort, metadata } = resolveResponsesReasoning(
+				model,
+				normalizedContext,
+				options,
+				signIn,
+			);
+			Object.assign(output, metadata);
 			const cacheRetention = resolveOpenAICacheRetention(options?.cacheRetention, options?.env);
 			const cacheSessionId = cacheRetention === "none" ? undefined : options?.sessionId;
 			const grammarToolInputProperties = createGrammarToolInputProperties(
@@ -339,6 +330,7 @@ export const streamSimple: StreamFunction<"openai-responses", SimpleStreamOption
 
 	const base = {
 		...buildBaseOptions(model, context, options, options?.apiKey),
+		preparePersistent: options?.preparePersistent,
 		toolChoice: options?.toolChoice,
 	} satisfies OpenAIResponsesOptions;
 	const clampedReasoning = options?.reasoning ? clampThinkingLevel(model, options.reasoning) : undefined;

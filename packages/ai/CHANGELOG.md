@@ -40,6 +40,7 @@
 
 ### Fixed
 
+- Fixed Codex reusing another member's WebSocket and response continuation when switching logins in the same ChatGPT workspace.
 - Omitted native OpenAI video frame and audio bytes, including failed reads and payloads split across text blocks, when replaying a conversation on a different model. Video metadata, error diagnostics, and ordinary tool results are preserved.
 - Fixed Google Interactions dropping continuation anchors after full replays whose `onPayload` hook appends admitted media (such as native video attachments) to a `function_result` (while full replays still refuse anchors when a hook appends non-media notices such as budget omissions), and retained successful client `tool_search` results across intervening user-shaped messages (such as extension metadata) until consumed so mid-loop tool loads stay chained without folding top-level tools.
 - Fixed `openai-codex-responses` sending `temperature`, which the ChatGPT Codex backend rejects at every reasoning effort ([#11063](https://github.com/earendil-works/pi/issues/11063))

@@ -485,6 +485,7 @@ export class ExtensionRunner {
 	private getExecutionCwdFn: () => string = () => this.cwd;
 	private getSystemPromptOptionsFn: () => BuildSystemPromptOptions = () =>
 		normalizeBuildSystemPromptOptions({ cwd: this.cwd });
+	private getEffectiveSystemPromptOptionsFn: ExtensionContextActions["getEffectiveSystemPromptOptions"];
 	private executeToolFn: ExtensionContextActions["executeTool"];
 	private runInBackgroundFn: ExtensionContextActions["runInBackground"];
 	private getCallableToolsFn: () => readonly AgentTool[] = () => [];
@@ -587,6 +588,7 @@ export class ExtensionRunner {
 		this.getExecutionCwdFn = contextActions.getExecutionCwd ?? (() => this.cwd);
 		this.getSystemPromptOptionsFn =
 			contextActions.getSystemPromptOptions ?? (() => normalizeBuildSystemPromptOptions({ cwd: this.cwd }));
+		this.getEffectiveSystemPromptOptionsFn = contextActions.getEffectiveSystemPromptOptions;
 		this.executeToolFn = contextActions.executeTool;
 		this.runInBackgroundFn = contextActions.runInBackground;
 		this.getCallableToolsFn = contextActions.getCallableTools ?? (() => []);
@@ -1440,6 +1442,13 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return runner.getSystemPromptFn();
 			},
+			getEffectiveSystemPromptOptions: () => {
+				runner.assertActive();
+				return (
+					runner.getEffectiveSystemPromptOptionsFn?.() ??
+					normalizeBuildSystemPromptOptions(runner.getSystemPromptOptionsFn())
+				);
+			},
 		};
 	}
 
@@ -2027,6 +2036,11 @@ export class ExtensionRunner {
 		ctx.getSystemPrompt = () => {
 			this.assertActive();
 			return renderCurrentSystemPrompt();
+		};
+		ctx.getEffectiveSystemPromptOptions = () => {
+			this.assertActive();
+			syncLiveModelIfSwitched();
+			return normalizeBuildSystemPromptOptions(currentOptions);
 		};
 		const messages: NonNullable<BeforeAgentStartEventResult["message"]>[] = [];
 

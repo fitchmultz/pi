@@ -437,6 +437,11 @@ export interface PersistentOptions {
 	persistent?: boolean;
 	/** Request a fresh server deadline on this request only. */
 	renewPersistentDeadline?: boolean;
+	/**
+	 * When present, call with the effective ChatGPT sign-in decision before building the request.
+	 * Updates the transcript's clock policy and declarations. Returns whether to renew the hosted deadline.
+	 */
+	preparePersistent?: (signIn: boolean, transcript: TranscriptContext) => boolean;
 }
 
 // Unified options with reasoning passed to streamSimple() and completeSimple()
@@ -680,6 +685,8 @@ export interface ProviderSummary {
  */
 export interface SystemMessage {
 	role: "system";
+	/** Hosted windows retained by compaction, even when the deadline itself was summarized. */
+	hostedPersistentModels?: Pick<AssistantMessage, "provider" | "api" | "model">[];
 	/** Instruction text. On the leading message this is the base prompt; later, additional instructions. */
 	content: string | TextContent[];
 	/**

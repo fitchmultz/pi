@@ -72,10 +72,20 @@ See [Choose a Model](models.md) for model selection and [Providers](providers.md
   Uses a non-persistent API-key override. It requires a model selected through `--model` or `--models`. It does not choose between providers that offer the same model.
 - `--thinking <level>`<br>
   Sets `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. It overrides a `--model` suffix and is clamped to the model's capabilities.
+- `--persistent`<br>
+  Enables [Persistent reasoning](#persistent-reasoning) for the initial session on a supported model. It does not change defaults.
 - `--models <patterns>`<br>
   Sets a comma-separated scope for startup and cycling. It accepts exact IDs, fuzzy matches, case-insensitive globs, and optional `:<thinking>` suffixes. A model offered by several providers is added for each, with a warning.
 - `--list-models [search]`<br>
   Lists available models, optionally filtered by a fuzzy search, then exits.
+
+### Persistent reasoning
+
+Start with `pi --model openai/gpt-6.3-astra --persistent` or use `/persistent [on|off|status|renew]`. With no argument the command toggles the mode. Fixed thinking is paused; changing it sets the fallback. The choice follows the selected branch through resume, fork and restart. `/new` starts off.
+
+Fresh public Responses windows use a hosted `clock` and a 24-hour UTC deadline. Keep `clock` allowed for this route. After a final answer, a new user turn starts another 24 hours. `/persistent renew` requests a fresh deadline on the next request. Ordinary compaction can retain a hosted window: use `/new` or reset the entire context before switching back to fixed thinking.
+
+Codex, ChatGPT sign-in and conversations that already have fixed-effort replies use a client deadline. Pi refreshes its 24-hour budget after 12 hours on the next request. The local `clock` can read UTC or sleep when allowed by your tool selection. Switching to an unsupported model turns Persistent off; returning to a retained hosted window restores it.
 
 <a id="session-options"></a>
 

@@ -13,7 +13,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { chmod, cp, mkdtemp, rename, rm, symlink } from "node:fs/promises";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, normalize, relative, sep } from "node:path";
 import { threadId } from "node:worker_threads";
 import { spawnProcessSync } from "./child-process.ts";
 
@@ -35,15 +35,13 @@ export function supportsGitExchange(): boolean {
 	);
 }
 
-function ownedBy(dir: string, live: string): boolean {
+function checkoutOwner(dir: string): string | undefined {
+	if (!generationName.test(basename(dir))) return undefined;
 	const state = `${dir}.state`;
-	return (
-		generationName.test(basename(dir)) &&
-		lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === true &&
-		lstatSync(state, { throwIfNoEntry: false })?.isDirectory() === true &&
-		existsSync(join(state, "owner")) &&
-		readFileSync(join(state, "owner"), "utf8") === basename(live)
-	);
+	if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return undefined;
+	if (!lstatSync(state, { throwIfNoEntry: false })?.isDirectory()) return undefined;
+	const owner = join(state, "owner");
+	return existsSync(owner) ? readFileSync(owner, "utf8") : undefined;
 }
 
 /** Only follow Pi's own sibling selectors, never an arbitrary link into another checkout. */
@@ -52,7 +50,23 @@ export function selectedGitCheckout(live: string): string | undefined {
 	const link = readlinkSync(live);
 	if (!generationName.test(link)) return undefined;
 	const dir = join(dirname(live), link);
-	return ownedBy(dir, live) ? dir : undefined;
+	return checkoutOwner(dir) === basename(live) ? dir : undefined;
+}
+
+/** Map a pinned Git package path to the live install for a new process, even after an update. */
+export function resolveGitPackagePath(filePath: string): string {
+	if (!filePath.includes(GIT_STAGE_PREFIX)) return filePath;
+	try {
+		for (let dir = normalize(filePath); dir !== dirname(dir); dir = dirname(dir)) {
+			const owner = checkoutOwner(dir);
+			if (!owner || owner !== basename(owner) || owner === "." || owner === "..") continue;
+			const live = join(dirname(dir), owner);
+			return selectedGitCheckout(live) ? join(live, relative(dir, filePath)) : filePath;
+		}
+	} catch {
+		// Removal or pruning can retire the selector or its metadata during lookup.
+	}
+	return filePath;
 }
 
 const pins = new Set<string>();
@@ -167,7 +181,7 @@ export function* ownedGitCheckouts(live: string): Generator<string> {
 	for (const name of readdirSync(dirname(live))) {
 		if (!generationName.test(name)) continue;
 		const dir = join(dirname(live), name);
-		if (ownedBy(dir, live)) yield dir;
+		if (checkoutOwner(dir) === basename(live)) yield dir;
 	}
 }
 

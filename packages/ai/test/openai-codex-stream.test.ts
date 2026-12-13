@@ -33,12 +33,17 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-function mockToken(accountId = "acc_test"): string {
+function mockToken(accountId = "acc_test", memberId: string | null = "member_test", signature = "bbb"): string {
 	const payload = Buffer.from(
-		JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } }),
+		JSON.stringify({
+			"https://api.openai.com/auth": {
+				chatgpt_account_id: accountId,
+				chatgpt_account_user_id: memberId ?? undefined,
+			},
+		}),
 		"utf8",
-	).toString("base64");
-	return `aaa.${payload}.bbb`;
+	).toString("base64url");
+	return `aaa.${payload}.${signature}`;
 }
 
 function decodeCodexRequestBody(body: RequestInit["body"] | undefined): Record<string, unknown> | null {
@@ -2783,6 +2788,33 @@ describe("openai-codex streaming", () => {
 				},
 			};
 		}
+
+		it.each([
+			{
+				scope: "workspace members",
+				first: mockToken("work", "alice"),
+				other: mockToken("work", "bob"),
+				back: mockToken("work", "alice", "refreshed"),
+			},
+			{
+				scope: "credentials without a member claim",
+				first: mockToken("work", null),
+				other: mockToken("work", null, "other"),
+				back: mockToken("work", null),
+			},
+		])("isolates sockets and continuations across $scope", async ({ first, other, back }) => {
+			const server = stubCodexWebSockets();
+			const options = cachedOptions("shared-workspace");
+			const reply = await streamOpenAICodexResponses(model, firstContext, { ...options, apiKey: first }).result();
+			const context = continueContext(reply);
+			await streamOpenAICodexResponses(model, context, { ...options, apiKey: other }).result();
+			await streamOpenAICodexResponses(model, context, { ...options, apiKey: back }).result();
+
+			expect(server.sockets.map((socket) => socket.requests.map((request) => request.previous_response_id))).toEqual(
+				[[undefined, "resp_1_1"], [undefined]],
+			);
+			expect(options.fetch).not.toHaveBeenCalled();
+		});
 
 		it("gives a concurrent request its own one-shot websocket while the cached one is leased", async () => {
 			const server = stubCodexWebSockets();

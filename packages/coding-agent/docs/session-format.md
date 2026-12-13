@@ -118,7 +118,7 @@ Sessions created before system messages existed have no leading system message; 
 {"type":"message","id":"c3d4e5f6","parentId":"b2c3d4e5","timestamp":"2024-12-03T14:00:03.000Z","message":{"role":"toolResult","toolCallId":"call_123","toolName":"bash","content":[{"type":"text","text":"output"}],"isError":false,"timestamp":1733234403000}}
 ```
 
-Assistant messages name the model that produced them. Newer messages also record `thinkingLevel`, the Pi thinking level requested for that response.
+Assistant messages name the model that produced them. `thinkingLevel` records the fixed level, which is the fallback during [Persistent reasoning](cli.md#persistent-reasoning). Custom entries `pi.persistent`, `pi.persistent-budget` and `pi.persistent-renewal` track the selected branch's mode, client budget and one-shot hosted renewal. Preserve the [assistant replay fields](message-types.md#assistantmessage) on resume.
 
 When Pi writes a tool result to the session journal, it omits a string at `message.details.truncation.content` only if a displayed text block already contains that string. Pi keeps unique truncation text and all other metadata, and leaves live tool results unchanged.
 

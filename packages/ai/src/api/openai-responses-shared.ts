@@ -113,9 +113,10 @@ export function resolveResponsesReasoning(
 			return { persistentRoute: "hosted", metadata: { persistent: true, providerThinkingLevel: "persistent" } };
 		}
 		if (options?.persistent) {
+			const update = !signIn && model.compat?.supportsMidConvoEffort;
 			return {
-				persistentRoute: signIn ? "disabled" : "update",
-				configurationUpdateEffort: signIn ? undefined : "disabled",
+				persistentRoute: update ? "update" : "disabled",
+				configurationUpdateEffort: update ? "disabled" : undefined,
 				metadata: { persistent: true, providerThinkingLevel: "disabled" },
 			};
 		}
@@ -144,11 +145,12 @@ export function applyPersistentReasoning(
 	if (route === "hosted") {
 		const experimental = { persistent: { deadline: OPENAI_PERSISTENT_DEADLINE } };
 		params.reasoning = { experimental, ...(summary ? { summary } : {}) };
-		params.tools ??= [];
-		if (!params.tools.some((tool) => tool.type === "clock")) params.tools.push({ type: "clock" });
+		// A shallow sampling override can supply an array shared by other sessions.
+		if (!params.tools?.some((tool) => tool.type === "clock"))
+			params.tools = [...(params.tools ?? []), { type: "clock" }];
 		if (options?.renewPersistentDeadline) input.push(persistentRenewal());
 	} else {
-		// Sign in with ChatGPT accepts disabled only at request level, outside the public SDK enum.
+		// Transports without effort updates use request-level disabled, outside the public SDK enum.
 		const effort = route === "update" ? OPENAI_CONFIGURATION_UPDATE_REQUEST_EFFORT : "disabled";
 		params.reasoning = {
 			effort: effort as NonNullable<typeof params.reasoning>["effort"],
@@ -313,15 +315,57 @@ export function resolveOpenAIResponsesContext(
 	context: TranscriptContext,
 	supportsMidConvoSystemMessages: boolean | undefined,
 ): TranscriptContext {
+	if (supportsMidConvoSystemMessages && supportsPersistentMode(model)) context = omitWithdrawnClock(context);
 	if (supportsMidConvoSystemMessages && getOpenAIProviderSummaryBlock(model, context.messages) !== undefined) {
 		return context;
 	}
 	return resolveTranscript(context, supportsMidConvoSystemMessages);
 }
 
+/** A mode turned on and back off before any reply must not declare a clock on the wire.
+ * Apply the same fold on full replay, never across an assistant's signed prefix. */
+function omitWithdrawnClock(context: TranscriptContext): TranscriptContext {
+	let messages = context.messages;
+	let pending: { index: number; message: SystemMessage } | undefined;
+	let active = false;
+	for (let index = 0; index < messages.length; index++) {
+		const message = messages[index];
+		if (message.role === "assistant") {
+			if (pending) active = true;
+			pending = undefined;
+		}
+		if (message.role !== "system" || message.sections?.persistent_mode === undefined) continue;
+		if (message.sections.persistent_mode !== null) {
+			pending = { index, message };
+			continue;
+		}
+		if (pending) {
+			if (messages === context.messages) messages = messages.slice();
+			const before = pending.message;
+			const cancelClock =
+				before.toolsAdded?.some((t) => t.name === "clock") && message.toolsRemoved?.some((t) => t.name === "clock");
+			const { persistent_mode: _old, ...sections } = before.sections ?? {};
+			messages[pending.index] = {
+				...before,
+				sections,
+				...(cancelClock ? { toolsAdded: before.toolsAdded?.filter((t) => t.name !== "clock") } : {}),
+			};
+			const { persistent_mode: _off, ...rest } = message.sections;
+			messages[index] = {
+				...message,
+				sections: active ? message.sections : rest,
+				...(cancelClock ? { toolsRemoved: message.toolsRemoved?.filter((t) => t.name !== "clock") } : {}),
+			};
+		}
+		pending = undefined;
+		active = false;
+	}
+	return messages === context.messages ? context : { ...context, messages };
+}
+
 export interface ConvertResponsesMessagesOptions {
-	/** Stateless requests must reconstruct earlier renewals. WebSocket response baselines contain only output. */
-	hostedClock?: boolean;
+	/** A WebSocket baseline includes hosted output but not the renewal that requested it. */
+	hostedClock?: boolean | "output";
 	grammarToolInputProperties?: ReadonlyMap<string, string>;
 	/** Whether later system messages are sent in place; otherwise they are folded into the leading prompt. */
 	supportsMidConvoSystemMessages?: boolean;
@@ -550,19 +594,17 @@ function renderResponsesTranscript<TApi extends Api>(
 			const isSameModel = isSameProviderAndApi && assistantMsg.model === model.id;
 			const isDifferentModel = isSameProviderAndApi && assistantMsg.model !== model.id;
 			const replay =
-				isSameModel &&
-				!(options?.hostedClock === false && msg.persistentDeadline) &&
-				msg.openaiResponsesReplay?.contentLength === msg.content.length
+				isSameModel && msg.openaiResponsesReplay?.contentLength === msg.content.length
 					? msg.openaiResponsesReplay
 					: undefined;
-			if (replay && options?.hostedClock && msg.persistentDeadline?.reason === "updated")
+			if (replay && options?.hostedClock === true && msg.persistentDeadline?.reason === "updated")
 				messages.push(persistentRenewal());
 			let timingIndex = 0;
 			let textBlockIndex = 0;
 
 			// The current tool declarations determine the wire encoding of both calls and results.
 			for (let i = 0; i <= msg.content.length; i++) {
-				while (replay?.timingItems[timingIndex]?.beforeContentIndex === i) {
+				while (options?.hostedClock && replay?.timingItems[timingIndex]?.beforeContentIndex === i) {
 					output.push(replay.timingItems[timingIndex++].item);
 				}
 				if (i === msg.content.length) break;
@@ -1111,7 +1153,7 @@ export async function processResponsesStream<TApi extends Api>(
 				slot.block.text = item.content?.map((c) => (c.type === "output_text" ? c.text : c.refusal)).join("") || "";
 				slot.block.textSignature = encodeTextSignatureV1(item.id, item.phase ?? undefined);
 				if (
-					output.providerThinkingLevel === "persistent" &&
+					output.persistent &&
 					(item.status !== "completed" ||
 						item.content.length !== 1 ||
 						item.content[0].type !== "output_text" ||
@@ -1138,7 +1180,7 @@ export async function processResponsesStream<TApi extends Api>(
 			} else if (item.type === "function_call" && slot?.type === "toolCall" && slot.input.kind === "json") {
 				if (item.arguments) slot.input.arguments.replace(item.arguments);
 				Object.assign(slot.block, slot.input.arguments.finish());
-				if (output.providerThinkingLevel === "persistent" && item.arguments && !slot.block.argumentsError) {
+				if (output.persistent && item.arguments && !slot.block.argumentsError) {
 					// Whitespace and escaping count toward the prefix bound to encrypted reasoning.
 					const encoded = JSON.stringify(slot.block.arguments);
 					if (encoded !== item.arguments) {

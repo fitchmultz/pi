@@ -43,6 +43,22 @@ describe("skillExposure setting in agent session", () => {
 		};
 	}
 
+	it("detaches skill provenance from prompt snapshots across loadout rebuilds", async () => {
+		const skill = createSkillFixture("review", "Review the change.");
+		const h = await createHarness({
+			resourceLoader: { ...createTestResourceLoader(), getSkills: () => ({ skills: [skill], diagnostics: [] }) },
+			settings: { skillExposure: { "mcp:*": "manual" } },
+		});
+		harnesses.push(h);
+		const snapshot = h.session.getEffectiveSystemPromptOptions();
+		snapshot.skills![0].sourceInfo.source = "mcp";
+		expect(h.session.getEffectiveSystemPromptOptions().skills![0].sourceInfo.source).toBe("local");
+		h.session.setActiveToolsByName(["read"]);
+		expect(skill.sourceInfo.source).toBe("local");
+		expect(h.session.getEffectiveSystemPromptOptions().skills![0].sourceInfo.source).toBe("local");
+		expect(h.session.systemPrompt).toContain(skill.filePath);
+	});
+
 	it("omits manual skills from the model prompt while keeping /skill:<name> expansion working", async () => {
 		const manualSkill = createSkillFixture("deploy-prod", "Follow the production deploy checklist.");
 		const directSkill = createSkillFixture("code-review", "Review code thoroughly.");

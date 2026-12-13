@@ -52,6 +52,7 @@ import type {
 	ProviderRequestOptions,
 	ProviderStreams,
 	SimpleStreamOptions,
+	SystemMessage,
 	TranscriptContext,
 	Usage,
 } from "./types.ts";
@@ -1344,6 +1345,18 @@ export const OPENAI_PERSISTENT_DEADLINE = "24h" as const;
 export const OPENAI_PERSISTENT_BUDGET_MS = 86_400_000;
 export const OPENAI_PERSISTENT_REFRESH_MS = 43_200_000;
 
+/** Keep only the route decision for synchronous controls, never the credential. */
+export function chatGPTSignInRoute(apiKey: string | undefined, baseUrl?: string): (model: Model<Api>) => boolean {
+	const accessToken = apiKey !== undefined && !apiKey.startsWith("sk-");
+	return (model) =>
+		accessToken && model.provider === "openai" && (baseUrl || model.baseUrl) === "https://api.openai.com/v1";
+}
+
+/** Direct OpenAI requests with non-sk credentials use Sign in with ChatGPT. */
+export function isChatGPTSignIn(model: Model<Api>, apiKey: string | undefined): boolean {
+	return chatGPTSignInRoute(apiKey)(model);
+}
+
 /** Whether the selected Responses route supports persistent reasoning. */
 export function supportsPersistentMode(model: Model<Api>): boolean {
 	return (
@@ -1354,6 +1367,17 @@ export function supportsPersistentMode(model: Model<Api>): boolean {
 	);
 }
 
+/** Continuations do not necessarily repeat the deadline item that started the hosted window. */
+export function isHostedPersistentReply(reply: AssistantMessage): boolean {
+	return (
+		reply.stopReason !== "error" &&
+		reply.stopReason !== "aborted" &&
+		(reply.providerThinkingLevel === "persistent" ||
+			reply.persistentDeadline !== undefined ||
+			reply.openaiResponsesReplay?.timingItems.some(({ item }) => item.type === "reasoning_deadline") === true)
+	);
+}
+
 /** A hosted clock can only be introduced before the first reply and cannot be removed mid-window. */
 export function persistentHistory(
 	model: Model<Api>,
@@ -1361,6 +1385,11 @@ export function persistentHistory(
 ): "fresh" | "fixed" | "hosted" {
 	let fixed = false;
 	for (const message of messages) {
+		if (message.role === "system") {
+			const windows = (message as SystemMessage).hostedPersistentModels;
+			if (windows?.some((w) => w.provider === model.provider && w.api === model.api && w.model === model.id))
+				return "hosted";
+		}
 		if (message.role !== "assistant") continue;
 		const reply = message as AssistantMessage;
 		if (
@@ -1371,11 +1400,7 @@ export function persistentHistory(
 			reply.stopReason === "aborted"
 		)
 			continue;
-		if (
-			reply.persistentDeadline ||
-			reply.openaiResponsesReplay?.timingItems.some(({ item }) => item.type === "reasoning_deadline")
-		)
-			return "hosted";
+		if (isHostedPersistentReply(reply)) return "hosted";
 		fixed = true;
 	}
 	return fixed ? "fixed" : "fresh";

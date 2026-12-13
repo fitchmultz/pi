@@ -300,7 +300,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				throw new Error(`No API key for provider: ${model.provider}`);
 			}
 
-			const accountId = extractAccountId(apiKey);
+			const { accountId, memberId } = extractCodexAccount(apiKey);
 			const grammarToolInputProperties = createGrammarToolInputProperties(
 				getDeclaredTools(normalizedContext.messages),
 				model.compat?.supportsOpenAIGrammarTools ?? false,
@@ -364,6 +364,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			const transport = options?.transport || "auto";
 			let startEmitted = false;
 			if (transport !== "sse" && options?.providerSummary === undefined) {
+				// A workspace ID is shared. Only keep a socket across token refreshes for a known member.
+				const websocketIdentity = memberId ? JSON.stringify([accountId, memberId]) : await tokenFingerprint(apiKey);
 				let websocketStarted = false;
 				let websocketUrl: string | undefined;
 				let retriedWebSocketConnectionLimit = false;
@@ -389,7 +391,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 							httpTimeoutMs,
 							websocketConnectTimeoutMs,
 							cacheSessionId,
-							accountId,
+							websocketIdentity,
 							grammarToolInputProperties,
 							options,
 						);
@@ -448,7 +450,12 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 							throw error;
 						}
 						if (websocketUrl) {
-							codexWebSocketPool.deferOpen(cacheSessionId, websocketUrl, accountId, websocketConnectTimeoutMs);
+							codexWebSocketPool.deferOpen(
+								cacheSessionId,
+								websocketUrl,
+								websocketIdentity,
+								websocketConnectTimeoutMs,
+							);
 						}
 						break;
 					}
@@ -655,7 +662,7 @@ function buildRequestBody(
 			supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
 			toolSupport,
 			toolOptions: { strict: null, supportsStrictMode, supportsOpenAIGrammarTools },
-			configurationUpdateEffort,
+			configurationUpdateEffort: model.compat?.supportsMidConvoEffort ? configurationUpdateEffort : undefined,
 			effortBaseline: "initial",
 			summaryBlock: getOpenAIProviderSummaryBlock(model, context.messages),
 			compactionTrigger: options?.providerSummary !== undefined,
@@ -691,6 +698,7 @@ function buildRequestBody(
 
 	const effort =
 		requestEffortBaseline ??
+		configurationUpdateEffort ??
 		(options?.reasoningEffort !== undefined ? resolveReasoningEffort(model, options.reasoningEffort) : undefined);
 	if (effort !== undefined) {
 		if (effort !== null) {
@@ -1051,7 +1059,7 @@ async function processWebSocketStream(
 	idleTimeoutMs: number | undefined,
 	websocketConnectTimeoutMs: number | undefined,
 	cacheSessionId: string | undefined,
-	accountId: string,
+	websocketIdentity: string,
 	grammarToolInputProperties: ReadonlyMap<string, string>,
 	options?: OpenAICodexResponsesOptions,
 ): Promise<void> {
@@ -1060,7 +1068,7 @@ async function processWebSocketStream(
 		url,
 		headers: wsHeaders,
 		sessionId: cacheSessionId,
-		identity: accountId,
+		identity: websocketIdentity,
 		signal: options?.signal,
 		connectTimeoutMs: websocketConnectTimeoutMs,
 		maxRetries: options?.maxRetries,
@@ -1198,17 +1206,24 @@ function parseErrorResponse(
 // Auth & Headers
 // ============================================================================
 
-function extractAccountId(token: string): string {
+function extractCodexAccount(token: string): { accountId: string; memberId: string | undefined } {
 	try {
 		const parts = token.split(".");
 		if (parts.length !== 3) throw new Error("Invalid token");
-		const payload = JSON.parse(atob(parts[1]));
-		const accountId = payload?.[JWT_CLAIM_PATH]?.chatgpt_account_id;
-		if (!accountId) throw new Error("No account ID in token");
-		return accountId;
+		const payload = JSON.parse(atob(parts[1].replaceAll("-", "+").replaceAll("_", "/")));
+		const auth = payload?.[JWT_CLAIM_PATH];
+		const accountId = auth?.chatgpt_account_id;
+		const memberId = auth?.chatgpt_account_user_id;
+		if (typeof accountId !== "string" || !accountId) throw new Error("No account ID in token");
+		return { accountId, memberId: typeof memberId === "string" ? memberId : undefined };
 	} catch {
 		throw new Error("Failed to extract accountId from token");
 	}
+}
+
+async function tokenFingerprint(token: string): Promise<string> {
+	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+	return btoa(String.fromCharCode(...new Uint8Array(digest)));
 }
 
 function buildBaseCodexHeaders(

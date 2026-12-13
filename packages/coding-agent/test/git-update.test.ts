@@ -21,7 +21,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearExtensionCache, loadExtensions } from "../src/core/extensions/loader.ts";
@@ -29,6 +29,7 @@ import { findStaleSources } from "../src/core/loaded-sources.ts";
 import { DefaultPackageManager, parsePackageSource } from "../src/core/package-manager.ts";
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { resolveGitPackagePath } from "../src/index.ts";
 import type { GitSource } from "../src/utils/git.ts";
 import * as gitCheckout from "../src/utils/git-checkout.ts";
 import { allowNetwork } from "./test-network-env.ts";
@@ -304,6 +305,29 @@ require("./extensions/${name}.js");`,
 			expect(getFileContent(old, "extensions/legacy.js")).toContain("legacy");
 		});
 
+		it("resolves a pinned worker path through updates, but stays pinned after removal", async () => {
+			await installFresh();
+			const first = realpathSync(installedDir);
+			const live = join(dirname(first), basename(installedDir));
+			const entry = join(live, "extensions/index.js");
+			const pinned = gitCheckout.pinGitImport(entry);
+			expect(resolveGitPackagePath(first)).toBe(live);
+			expect(resolveGitPackagePath(pinned)).toBe(entry);
+			expect(resolveGitPackagePath(entry)).toBe(entry);
+
+			createCommit(remoteDir, "extensions/index.js", "// updated", "Update worker");
+			await packageManager.update();
+			expect(realpathSync(installedDir)).not.toBe(first);
+			expect(resolveGitPackagePath(pinned)).toBe(entry);
+			expect(readFileSync(resolveGitPackagePath(pinned), "utf8")).toBe("// updated");
+
+			await packageManager.removeAndPersist(gitSource);
+			expect(existsSync(pinned)).toBe(true);
+			expect(resolveGitPackagePath(pinned)).toBe(pinned);
+			symlinkSync(remoteDir, live);
+			expect(resolveGitPackagePath(pinned)).toBe(pinned);
+		});
+
 		it("tracks the public path for list, stale detection and reload while protecting lazy imports", async () => {
 			await installFresh();
 			const loader = new DefaultResourceLoader({ cwd: tempDir, agentDir, settingsManager });
@@ -487,6 +511,7 @@ require("./extensions/${name}.js");`,
 				expect(existsSync(join(installedDir, ".local"))).toBe(false);
 			}
 			expect(releases.map((path) => existsSync(path))).toEqual([false, true, true]);
+			expect(resolveGitPackagePath(join(first, "late.mjs"))).toBe(join(first, "late.mjs"));
 			await packageManager.removeAndPersist(gitSource);
 			expect(releases.some((path) => existsSync(path))).toBe(false);
 			expect(getFileContent(first, ".local")).toBe("keep");
@@ -524,6 +549,7 @@ require("./extensions/${name}.js");`,
 			mkdirSync(`${unrelated}.state`);
 			writeFileSync(`${unrelated}.state/owner`, "other");
 			gitCheckout.pinGitImport(join(unrelated, "extension.js"));
+			expect(resolveGitPackagePath(unrelated)).toBe(unrelated);
 			expect(readdirSync(`${unrelated}.state`)).toEqual(["owner"]);
 			await packageManager.removeAndPersist(gitSource);
 			expect(existsSync(dir)).toBe(false);

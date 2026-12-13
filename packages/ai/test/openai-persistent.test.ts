@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { streamSimple as codex } from "../src/api/openai-codex-responses.ts";
 import { streamSimple as responses } from "../src/api/openai-responses.ts";
 import { buildBaseOptions } from "../src/api/simple-options.ts";
-import { getModel, supportsPersistentMode } from "../src/compat.ts";
+import { getModel, persistentHistory, supportsPersistentMode } from "../src/compat.ts";
 import type { Message, SimpleStreamOptions } from "../src/types.ts";
 import { isRecoverableLength } from "../src/utils/overflow.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
@@ -100,6 +100,75 @@ async function request(
 }
 
 describe("Astra persistent reasoning", () => {
+	it("never sends an unsent clock and prompt withdrawn by a dispatch hook, including on full replay", async () => {
+		const initial: Message = {
+			role: "system",
+			content: "base",
+			sections: { persistent_mode: "<persistent_mode>stale</persistent_mode>" },
+			toolsAdded: [{ name: "clock", description: "Client clock", parameters: Type.Object({}) }],
+			timestamp: 0,
+		};
+		const correction: Message = {
+			role: "system",
+			content: "",
+			sections: { persistent_mode: null },
+			toolsRemoved: [{ name: "clock" }],
+			timestamp: 1,
+		};
+		const messages = [initial, user, correction];
+		const options = { apiKey: token, reasoning: "high" as const };
+		const first = await request(messages, options);
+		expect(first.payload.input).toEqual([
+			{ role: "developer", content: "base" },
+			{ role: "user", content: [{ type: "input_text", text: "Continue" }] },
+		]);
+		const next = await request([...messages, first.message, user], options);
+		expect(next.payload.input.slice(0, 2)).toEqual(first.payload.input);
+	});
+
+	it("does not add the hosted clock to a shared sampling override", async () => {
+		const tools = [{ type: "web_search" }];
+		const samplingParams = { tools };
+		const first = await request([user], { samplingParams, persistent: true, sessionId: "a" });
+		expect(first.payload.tools).toEqual([{ type: "web_search" }, { type: "clock" }]);
+		expect(tools).toEqual([{ type: "web_search" }]);
+		const other = await request([user], { samplingParams, reasoning: "high", sessionId: "b" });
+		expect(other.payload.tools).toEqual([{ type: "web_search" }]);
+	});
+
+	it("keeps a hosted tail without its original deadline and omits all timing on non-hosted requests", async () => {
+		const first = await request([user], { persistent: true }, items);
+		const tail = await request([user, first.message, user], { persistent: true }, [...timing.slice(1), answer]);
+		const retained = [tail.message, user];
+		expect(persistentHistory(getModel("openai", "gpt-6.3-astra"), retained)).toBe("hosted");
+		const hosted = await request(retained, { persistent: true });
+		expect(hosted.payload.tools).toEqual([{ type: "clock" }]);
+		expect(hosted.payload.input.slice(0, -1)).toEqual([...timing.slice(1), answer]);
+		for (const options of [{ cacheWarm: true }, { apiKey: token }]) {
+			const other = await request([user, first.message, ...retained], { persistent: true, ...options });
+			expect(other.payload.input.some((item) => timing.some((native) => native.type === item.type))).toBe(false);
+		}
+	});
+
+	it.each(["openai-codex", "openai"] as const)(
+		"replays disabled-effort %s calls and refusals verbatim",
+		async (provider) => {
+			const options = { persistent: true, apiKey: token };
+			const refusal = { ...answer, content: [{ type: "refusal", refusal: "No." }] };
+			const output = [reasoning, refusal, spacedCall];
+			const { message } = await request([user], options, output, false, provider);
+			expect(message.providerThinkingLevel).toBe("disabled");
+			const { payload } = await request(
+				[user, message, toolResult("read", "read_1|fc_1")],
+				options,
+				[answer],
+				false,
+				provider,
+			);
+			expect(payload.input.slice(1, -1)).toEqual(output);
+		},
+	);
+
 	it("uses the hosted clock without an effort and replays native activity in wire order after expiration", async () => {
 		const first = await request([user], { persistent: true, reasoning: "high" }, items, true);
 		expect(first.payload.reasoning).toEqual({ experimental, summary: "auto" });

@@ -453,7 +453,7 @@ function withConfiguredAuth(
 	return { ...auth, headers: mergedHeaders };
 }
 
-function configuredApiKey(
+export function configuredApiKey(
 	config: ModelsJsonProvider | undefined,
 	extension: ProviderConfigInput | undefined,
 ): string | undefined {

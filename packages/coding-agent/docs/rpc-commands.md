@@ -169,6 +169,7 @@ Response:
   "data": {
     "model": {...},
     "thinkingLevel": "medium",
+    "persistent": false,
     "isStreaming": false,
     "isCompacting": false,
     "steeringMode": "all",
@@ -272,6 +273,17 @@ Response contains an array of full [Model](#model-object) objects:
 ```
 
 ## Thinking
+
+### set_persistent
+
+Set [Persistent reasoning](cli.md#persistent-reasoning) on the current session branch. `enabled` must be a boolean. `get_state.data.persistent` reports the active mode; `thinkingLevel` remains the fixed fallback while it is on.
+
+```json
+{"type":"set_persistent","enabled":true}
+{"type":"response","command":"set_persistent","success":true}
+```
+
+Enabling it on an unsupported model or disabling it during a Persistent request or in a retained hosted window returns an error.
 
 ### set_thinking_level
 

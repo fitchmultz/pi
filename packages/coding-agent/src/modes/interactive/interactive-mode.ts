@@ -5798,8 +5798,11 @@ export class InteractiveMode {
 			} else {
 				this.footer.invalidate();
 				this.updateEditorBorderColor();
-				const thinkingStr =
-					result.model.reasoning && result.thinkingLevel !== "off" ? ` (thinking: ${result.thinkingLevel})` : "";
+				const thinkingStr = this.session.persistent
+					? " (persistent)"
+					: result.model.reasoning && result.thinkingLevel !== "off"
+						? ` (thinking: ${result.thinkingLevel})`
+						: "";
 				this.showStatus(`Switched to ${result.model.name || result.model.id}${thinkingStr}`);
 				void this.maybeWarnAboutAnthropicSubscriptionAuth(result.model);
 			}
