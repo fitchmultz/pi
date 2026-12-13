@@ -262,6 +262,31 @@ describe("TuiAltScreen", () => {
 		tui.stop();
 	});
 
+	it("keeps jump-to-end near dense text, preferring a blank separator but leaving the editor alone", (t) => {
+		const terminal = new RecordingTerminal(30, 4);
+		const tui = new TuiAltScreen(terminal, true, undefined, { scrollToEndIndicator: () => "Jump" });
+		const dense = "the latest visible message";
+		const transcript = new ScrollView(new Text(`\n${dense}\n${dense}\ntail`, 0, 0), { primary: true, follow: "end" });
+		let separator = "";
+		tui.setLayoutRoot(
+			new VStack([
+				{ component: transcript, basis: 3 },
+				{ component: { render: () => [separator], invalidate() {} }, basis: 1 },
+			]),
+		);
+		tui.start();
+		t.after(() => tui.stop({ preserveScreen: true }));
+		tui.renderNow();
+		tui.scrollToTop();
+		tui.renderNow();
+		assert.ok(tui.getScreenLines()[2]!.includes(dense));
+		assert.ok(tui.getScreenLines()[3]!.includes("Jump"));
+		separator = CURSOR_MARKER;
+		tui.renderNow();
+		assert.ok(tui.getScreenLines()[2]!.includes("Jump"));
+		assert.ok(!tui.getScreenLines()[3]!.includes("Jump"));
+	});
+
 	it("keeps the jump-to-end indicator centered as the auto scrollbar hides and reappears", async () => {
 		// Regression test for #9136: auto scrollbar visibility must not move the indicator.
 		const terminal = new VirtualTerminal(80, 6);

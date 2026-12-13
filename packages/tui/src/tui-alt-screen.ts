@@ -2050,31 +2050,23 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const text = truncateToWidth(label, availableWidth, "");
 		const textWidth = visibleWidth(text);
 		if (textWidth === 0) return screen;
-		// Stay near the bottom even on dense transcripts. Never scan the full viewport on a wheel event.
+		// Keep the target within one row of the transcript's bottom, even on dense wheel frames.
 		const bottom = clip.y + clip.height - 1;
 		let row: number | undefined;
-		for (let y = bottom; y >= Math.max(clip.y, bottom - 1); y--) {
-			const line = screen[y] ?? "";
-			if (layout.sixelRows?.has(y) || isImageLine(line)) continue;
-			row ??= y;
-			if (!stripTerminalSequences(sliceByColumn(line, column, textWidth)).trim()) {
-				row = y;
-				break;
+		for (const y of [bottom, bottom - 1, bottom + 1]) {
+			const line = screen[y];
+			if (y < clip.y || line === undefined || layout.sixelRows?.has(y) || isImageLine(line)) continue;
+			if (y > bottom) {
+				// Only borrow an empty separator below the transcript, never the input row.
+				if (line.includes(CURSOR_MARKER) || stripTerminalSequences(line).trim()) continue;
+			} else {
+				row ??= y;
+				if (stripTerminalSequences(sliceByColumn(line, column, textWidth)).trim()) continue;
 			}
+			row = y;
+			break;
 		}
-		if (row === undefined) {
-			// A tall image can fill the transcript. Only borrow an empty separator, never the input row.
-			const separator = screen[bottom + 1];
-			if (
-				separator === undefined ||
-				layout.sixelRows?.has(bottom + 1) ||
-				isImageLine(separator) ||
-				separator.includes(CURSOR_MARKER) ||
-				stripTerminalSequences(separator).trim()
-			)
-				return screen;
-			row = bottom + 1;
-		}
+		if (row === undefined) return screen;
 		const result = [...screen];
 		result[row] = compositeTuiLine(result[row] ?? "", text, column, textWidth, width);
 		this.scrollToEndIndicatorRect = { row, column, width: textWidth };
