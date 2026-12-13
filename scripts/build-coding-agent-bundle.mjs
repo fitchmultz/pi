@@ -219,6 +219,22 @@ const cliResult = await build({
 	splitting: false,
 });
 
+// Keep the validated model data in the bundle without compiling a megabyte of
+// object literals at startup. Node parses the same JSON as the unbundled build.
+const modelCatalogPlugin = {
+	name: "model-catalog-json",
+	setup(build) {
+		const dataDir = join(aiDistDir, "providers", "data");
+		build.onLoad({ filter: /\.json$/ }, ({ path }) => {
+			if (dirname(path) !== dataDir) return;
+			return {
+				contents: `export default JSON.parse(${JSON.stringify(readFileSync(path, "utf8"))})`,
+				loader: "js",
+			};
+		});
+	},
+};
+
 const mainBuildOptions = commonBuildOptions();
 const mainResult = await build({
 	...mainBuildOptions,
@@ -231,7 +247,7 @@ const mainResult = await build({
 	},
 	outdir: bundleDir,
 	chunkNames: "chunks/[name]-[hash]",
-	plugins: [...mainBuildOptions.plugins, virtualShimsPlugin],
+	plugins: [...mainBuildOptions.plugins, virtualShimsPlugin, modelCatalogPlugin],
 	splitting: true,
 });
 

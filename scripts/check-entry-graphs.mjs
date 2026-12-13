@@ -153,6 +153,8 @@ const BUDGETS = {
 		},
 	},
 	"packages/coding-agent": {
+		// Looking up a transcript's Google Interactions thread must not start the provider SDK.
+		"./src/cli.ts": { forbidExternal: ["@google/genai"] },
 		// Standalone supervisor and detached background-job processes must stay off TypeBox, settings, and TUI.
 		// Includes cli/agent-dir-arg.ts so the launcher parses --agent-dir identically to the worker.
 		"./src/cli-launcher.ts": {
@@ -277,7 +279,7 @@ for (const [pkgDir, budgets] of Object.entries(BUDGETS)) {
 			}
 			const { seen, externals } = walk(source);
 			const graph = [...seen].map((file) => relative(ROOT, file).split(sep).join("/"));
-			if (graph.length > limits.maxFiles) {
+			if (limits.maxFiles !== undefined && graph.length > limits.maxFiles) {
 				console.error(
 					`${pkgDir} export "${name}" reaches ${graph.length} files, budget ${limits.maxFiles}\n` +
 						graph.map((file) => `    ${file}`).join("\n"),

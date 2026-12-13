@@ -4,6 +4,25 @@ Offline source-owner benchmark harness (`scripts/performance/run.mjs`) and froze
 
 ## Key measured deltas
 
+### First interactive frame (2026-12-13)
+
+Compared `226813226` with the same Node release build after moving Google Interactions thread lookup off the SDK import path and bundling the generated catalogs as JSON strings. Static worker imports went from 51 files (7.15 MB) to 43 (6.12 MB). All 1,869 built-in model records across 44 providers compared equal. A separate Fold8 CPU profile attributed 97 ms to Google SDK initialization before the change and none afterward; catalog evaluation fell from 181 to 103 ms. A first Google request still loads its SDK.
+
+First complete editor frame, ms, medians (range) across alternating pairs. Cold means an empty Node compile cache, not a cold OS.
+
+| Host | Cache | Pairs | Before | After |
+| --- | --- | ---: | ---: | ---: |
+| Fold8, native Termux, Node 26.14 | Cold | 10 | 2,390 (1,862–2,804) | 2,072 (1,543–2,472) |
+| Fold8 | Warm | 30 | 2,099 (936–2,226) | 1,933 (842–2,113) |
+| M5 Max, Node 26.15 | Cold | 34 | 1,833 (755–4,185) | 1,788 (621–4,002) |
+| M5 Max | Warm | 14 | 1,826 (1,440–2,592) | 1,887 (1,361–2,618) |
+
+The Fold8 SSH process had four allowed CPUs and a 176/1024 utilization clamp. The new build won 9/10 cold and 23/30 warm pairs. Warm first-key latency was 36 vs 35 ms and subsequent keys 2.7 ms on both. The Mac ran concurrent builds: no clear wall-time result, though process-tree CPU through exit fell in 32/34 cold pairs (median 496 to 473 ms). In five separate pairs on each host, both builds preserved text sent 100 ms after launch. This is an isolated core workload without a configured model, not a configured desktop or foreground Android session.
+
+Before and after use the same pinned model snapshot and package lock. From each checkout: `npm ci --ignore-scripts`, `npm --prefix packages/ai run hydrate-model-data -- --from-snapshot`, then `npm run build:offline -- coding-agent`. Use the resulting `packages/coding-agent/dist/bundle/cli.js` with the matching package.json and built-in themes. Run `npm run check:entry-graphs` to verify that the interactive entry stays off the Google client.
+
+For timing, alternate the two bundles on fresh 114×32 PTYs, using the host's Node binary and a temporary home, working directory and agent directory. Set `TERM=xterm-256color`, `COLORTERM=truecolor`, `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1` and no keys. Set `tuiMode` to `fullscreen`, `theme` to `dark`, `quietStartup` to true and `shellPath` to the local Bash path. Use a separate `NODE_COMPILE_CACHE` per variant and prime once; for cold trials use an empty cache each time. Start the clock before spawning `node <cli.js> --offline --no-session -ne`. Stop on the first completed synchronized frame containing the editor on row 29 and the no-model footer, not on the screen switch. Then send `qzvju` one key at a time, waiting for the growing draft on the same editor row with its cursor before sending the next key. Clear the draft and quit without submitting. This measures PTY delivery, not terminal graphics, provider latency, or extension activation.
+
 ### Long interactive sessions
 
 Chat formats prompt markers, empty image rows and gutters inside the `Box` row cache. A change in the editor no longer scans each transcript line for image sequences. Fullscreen scrollback covers the active branch. When the reader returns to live output, rows older than the previous compaction can go back into deferred history without rebuilding retained components. Regular mode leaves printed scrollback in place.
