@@ -78,7 +78,7 @@ Use background_command for long local builds or monitors; completion wakes this 
 }
 
 function status(ctx: ExtensionContext): string {
-	const protocol = ctx.persistentProtocol;
+	const protocol = ctx.persistentProtocol ?? "responses";
 	const activation = ctx.sessionManager
 		.getBranch({ images: "defer" })
 		.findLast((entry) => entry.type === "custom" && entry.customType === "pi.persistent");
@@ -124,10 +124,12 @@ const persistentExtension: ExtensionFactory = (pi) => {
 					case "status":
 						return notify(status(ctx));
 					case "renew":
+						if (!ctx.queuePersistentDeadlineRenewal) throw new Error("Persistent mode unavailable");
 						ctx.queuePersistentDeadlineRenewal();
 						return notify("Persistent deadline renewal queued");
 					case "on":
 					case "off":
+						if (!ctx.setPersistent) throw new Error("Persistent mode unavailable");
 						ctx.setPersistent(action === "on");
 						return notify(ctx.persistent ? "Persistent mode: on (this session only)" : "Persistent mode: off");
 					default:

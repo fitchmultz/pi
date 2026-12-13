@@ -13,6 +13,7 @@ import {
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseArgs } from "../../src/cli/args.ts";
+import type { ExtensionCommandContext, ExtensionToolContext } from "../../src/core/extensions/types.ts";
 import { createAgentSession } from "../../src/core/sdk.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import persistentExtension from "../../src/extensions/persistent/index.ts";
@@ -48,6 +49,40 @@ afterEach(() => {
 });
 
 describe("per-session persistent mode", () => {
+	it("allows cross-host fixtures to omit Persistent while the runner supplies it", async () => {
+		const { session } = await setup();
+		const runner = session.extensionRunner;
+		const tool = runner.createToolContext("test", undefined);
+		const command = runner.createCommandContext();
+		const { persistent, persistentProtocol, ...base } = runner.createContext();
+
+		const toolFixture: ExtensionToolContext = {
+			...base,
+			tools: tool.tools,
+			executeTool: tool.executeTool,
+			runInBackground: tool.runInBackground,
+		};
+		const commandFixture: ExtensionCommandContext = {
+			...base,
+			getSystemPromptOptions: command.getSystemPromptOptions,
+			waitForIdle: command.waitForIdle,
+			newSession: command.newSession,
+			fork: command.fork,
+			navigateTree: command.navigateTree,
+			switchSession: command.switchSession,
+			reload: command.reload,
+		};
+		expect(toolFixture).not.toHaveProperty("persistent");
+		expect(commandFixture).not.toHaveProperty("setPersistent");
+
+		for (const ctx of [{ persistent, persistentProtocol }, tool, command]) {
+			expect(ctx.persistent).toBe(false);
+			expect(ctx.persistentProtocol).toBe("codex");
+		}
+		expect(command.setPersistent).toBeTypeOf("function");
+		expect(command.queuePersistentDeadlineRenewal).toBeTypeOf("function");
+	});
+
 	it("toggles the command without affecting other sessions, settings or the saved effort", async () => {
 		const log = vi.spyOn(console, "log").mockImplementation(() => {});
 		const a = await setup();
