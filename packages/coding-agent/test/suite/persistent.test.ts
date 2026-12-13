@@ -58,10 +58,22 @@ describe("per-session persistent mode", () => {
 	it("allows cross-host fixtures to omit Persistent while the runner supplies it", async () => {
 		const { session } = await setup();
 		const runner = session.extensionRunner;
+		const context = runner.createContext();
 		const tool = runner.createToolContext("test", undefined);
 		const command = runner.createCommandContext();
 		const replacement = session.createReplacedSessionContext();
+		expectTypeOf(context).toEqualTypeOf<ExtensionContext>();
+		expectTypeOf(tool).toEqualTypeOf<ExtensionToolContext>();
+		expectTypeOf(command).toEqualTypeOf<ExtensionCommandContext>();
+		expectTypeOf(runner.createReplacedSessionContext).returns.toEqualTypeOf<ReplacedSessionContext>();
 		expectTypeOf(replacement).toEqualTypeOf<ReplacedSessionContext>();
+
+		type State = "persistent" | "persistentProtocol";
+		expectTypeOf<Omit<ExtensionContext, State>>().toMatchTypeOf<ExtensionContext>();
+		expectTypeOf<
+			Omit<ExtensionCommandContext, State | "setPersistent" | "queuePersistentDeadlineRenewal">
+		>().toMatchTypeOf<ExtensionCommandContext>();
+
 		type Handoff = ((ctx: ReplacedSessionContext) => Promise<void>) | undefined;
 		type NewOptions = NonNullable<Parameters<AgentSessionRuntime["newSession"]>[0]>;
 		type ForkOptions = NonNullable<Parameters<AgentSessionRuntime["fork"]>[1]>;
@@ -70,7 +82,6 @@ describe("per-session persistent mode", () => {
 		expectTypeOf<ForkOptions["withSession"]>().toEqualTypeOf<Handoff>();
 		expectTypeOf<SwitchOptions["withSession"]>().toEqualTypeOf<Handoff>();
 
-		const context = runner.createContext();
 		for (const ctx of [context, tool, command, replacement]) {
 			expect(ctx.persistent).toBe(false);
 			expect(ctx.persistentProtocol).toBe("codex");
@@ -79,34 +90,6 @@ describe("per-session persistent mode", () => {
 			expect(ctx.setPersistent).toBeTypeOf("function");
 			expect(ctx.queuePersistentDeadlineRenewal).toBeTypeOf("function");
 		}
-
-		const { persistent: _persistent, persistentProtocol: _protocol, ...base } = context;
-		const toolFixture: ExtensionToolContext = {
-			...base,
-			tools: tool.tools,
-			executeTool: tool.executeTool,
-			runInBackground: tool.runInBackground,
-		};
-		const commandFixture: ExtensionCommandContext = {
-			...base,
-			getSystemPromptOptions: command.getSystemPromptOptions,
-			waitForIdle: command.waitForIdle,
-			newSession: command.newSession,
-			fork: command.fork,
-			navigateTree: command.navigateTree,
-			switchSession: command.switchSession,
-			reload: command.reload,
-		};
-		vi.spyOn(runner, "createContext").mockImplementation((): ExtensionContext => base);
-		vi.spyOn(runner, "createToolContext").mockImplementation((): ExtensionToolContext => toolFixture);
-		vi.spyOn(runner, "createCommandContext").mockImplementation((): ExtensionCommandContext => commandFixture);
-		vi.spyOn(runner, "createReplacedSessionContext").mockImplementation(
-			(actions): ReplacedSessionContext => ({ ...commandFixture, ...actions }),
-		);
-		expect(runner.createContext()).not.toHaveProperty("persistent");
-		expect(runner.createToolContext("test", undefined)).not.toHaveProperty("persistent");
-		expect(runner.createCommandContext()).not.toHaveProperty("setPersistent");
-		expect(session.createReplacedSessionContext()).not.toHaveProperty("setPersistent");
 	});
 
 	it("toggles the command without affecting other sessions, settings or the saved effort", async () => {
