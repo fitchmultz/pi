@@ -741,7 +741,7 @@ pi.on("agent_settled", async (event, ctx) => {
 });
 ```
 
-If the run is aborted while `agent_before_settle` handlers are running, valid returned entries are still committed, but requested continuation is suppressed. Work requested from `agent_settled` is deferred until every settled handler completes, so notification dispatch is non-reentrant.
+If the run is aborted while `agent_before_settle` handlers are running, valid returned entries are still committed, but requested continuation is suppressed. When a Persistent deadline expires, Pi also runs these handlers and commits their entries without starting another request. Work requested from `agent_settled` is deferred until every settled handler completes, so notification dispatch is non-reentrant.
 
 In Fitch Pi, a same-session reload preserves deferred turns, including the end of a batch that a running `agent_settled` handler is still delivering. They run after reload finishes. A session switch or quit does not transfer them to another session.
 
@@ -1422,6 +1422,10 @@ const contextPaths = options.contextFiles?.map((file) => file.path) ?? [];
 This has the same shape and mutability as `before_agent_start` `event.systemPromptOptions`: custom or forced prompt, active tools, tool snippets, per-tool and custom rules, custom sections, appended prompt text, cwd, host environment metadata, active model ID, loaded context files, and loaded skills. It may include full context file contents, so treat it as sensitive extension-local data and avoid exposing it through command lists, logs, or autocomplete metadata.
 
 This reports the current base prompt inputs. It does not include per-turn `before_agent_start` chained system-prompt changes, later `context` event message mutations, or `before_provider_request` payload rewrites.
+
+### ctx.getEffectiveSystemPromptOptions?.()
+
+On Fitch Pi, any extension context can read a copy of the current run's prompt inputs, including `before_agent_start` changes, a forced prompt, Persistent guidance, and the tool selection and hidden declarations for the current turn. Between runs it returns a copy of the base inputs. Later message and provider payload rewrites are not included. Use optional chaining for hosts without this method.
 
 ### ctx.waitForIdle()
 

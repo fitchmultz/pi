@@ -22,6 +22,7 @@ import {
 	type Credential,
 	type CredentialInfo,
 	type CredentialStore,
+	chatGPTSignInRoute,
 	clampThinkingLevel,
 	countLeadingSystemMessages,
 	createModels,
@@ -66,6 +67,7 @@ import {
 	resolveProviderSummary,
 	type SimpleStreamOptions,
 	type StreamOptions,
+	supportsPersistentMode,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { resolveGoogleInteractionsThreadAnchor } from "@earendil-works/pi-ai/api/google-interactions-steps";
@@ -358,6 +360,14 @@ export class ModelRuntime implements Models {
 	private authCheckErrors: ReadonlyMap<string, Error> = new Map();
 	private readonly credentialOperations = new Map<string, Promise<unknown>>();
 	private readonly requestImageFitCache = createRequestImageFitCache();
+	private openAIRoute?: ReturnType<typeof chatGPTSignInRoute>;
+	private readonly persistentRequests = new WeakMap<
+		Context,
+		{
+			transcript: TranscriptContext;
+			prepare: (signIn: boolean) => boolean;
+		}
+	>();
 
 	private constructor(
 		credentials: RuntimeCredentials,
@@ -832,12 +842,25 @@ export class ModelRuntime implements Models {
 		return this.snapshot.auth.get(providerId)?.type === "oauth";
 	}
 
-	/** A CLI access-token override has API-key storage but still uses the ChatGPT transport. */
+	/** Prime the synchronous session controls without retaining any resolved credentials. */
+	async refreshChatGPTSignIn(model?: Model<Api>): Promise<void> {
+		if (model && (model.provider !== "openai" || !supportsPersistentMode(model))) return;
+		try {
+			const resolution = await this.models.getAuth("openai");
+			this.openAIRoute = chatGPTSignInRoute(resolution?.auth.apiKey, resolution?.auth.baseUrl);
+		} catch {
+			// A model can be selected while offline. The request reports the actual auth failure.
+			this.openAIRoute = undefined;
+		}
+	}
+
 	usesChatGPTSignIn(model: Model<Api>): boolean {
-		return (
-			(model.provider === "openai" && this.isUsingOAuth(model.provider)) ||
-			isChatGPTSignIn(model, this.credentials.getRuntimeApiKey(model.provider))
-		);
+		return this.openAIRoute?.(model) ?? false;
+	}
+
+	/** Finalize one session request after auth (including a command refresh), before fitting its transcript. */
+	preparePersistentRequest(transcript: TranscriptContext, prepare: (signIn: boolean) => boolean): void {
+		this.persistentRequests.set(transcript, { transcript, prepare });
 	}
 
 	isUsingSubscription(providerId: string): boolean {
@@ -910,6 +933,7 @@ export class ModelRuntime implements Models {
 			if (result.aborted) signal.throwIfAborted();
 			const refreshError = result.errors.get(providerId);
 			if (refreshError) throw refreshError;
+			if (providerId === "openai" && this.openAIRoute) await this.refreshChatGPTSignIn();
 		} catch (cause) {
 			throw new CredentialSynchronizationError(providerId, operation, credential, { cause });
 		}
@@ -996,6 +1020,9 @@ export class ModelRuntime implements Models {
 			effectiveBaseUrl !== configuredModel.baseUrl
 				? { ...configuredModel, baseUrl: effectiveBaseUrl }
 				: configuredModel;
+		if (model.provider === "openai" && !providerOptions.apiKey && !providerOptions.env) {
+			this.openAIRoute = chatGPTSignInRoute(resolution.auth.apiKey, resolution.auth.baseUrl);
+		}
 		const sessionId =
 			"sessionId" in providerOptions && typeof providerOptions.sessionId === "string"
 				? providerOptions.sessionId
@@ -1284,7 +1311,9 @@ export class ModelRuntime implements Models {
 		options?: ModelsSimpleStreamOptions,
 		onPrepared?: (model: Model<Api>, options: SimpleStreamOptions) => void,
 	): AssistantMessageEventStream {
-		const transcript = normalizeContext(context);
+		const persistent = this.persistentRequests.get(context);
+		if (persistent) this.persistentRequests.delete(context);
+		const transcript = persistent?.transcript ?? normalizeContext(context);
 		if (isVirtualModel(model)) {
 			// Requests outside the agent loop are routed here. Callers sized them before routing, so
 			// cap the output budget to the routed model.
@@ -1327,8 +1356,14 @@ export class ModelRuntime implements Models {
 								: prepared.options) as SimpleStreamOptions,
 						),
 					onPrepared,
-					(preparedModel, preparedOptions) =>
-						this.prepareStreamContext(preparedModel, transcript, preparedOptions),
+					(preparedModel, preparedOptions) => {
+						if (persistent) {
+							preparedOptions.renewPersistentDeadline = persistent.prepare(
+								isChatGPTSignIn(preparedModel, preparedOptions.apiKey),
+							);
+						}
+						return this.prepareStreamContext(preparedModel, transcript, preparedOptions);
+					},
 				);
 			},
 			undefined,

@@ -28,10 +28,6 @@ export class RuntimeCredentials implements CredentialStore {
 		return this.overrides.has(providerId);
 	}
 
-	getRuntimeApiKey(providerId: string): string | undefined {
-		return this.overrides.get(providerId);
-	}
-
 	async read(providerId: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
 		options?.signal?.throwIfAborted();
 		const override = this.overrides.get(providerId);

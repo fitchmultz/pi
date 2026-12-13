@@ -178,6 +178,7 @@ import {
 import type { SlashCommandInfo } from "./slash-commands.ts";
 import { BUILTIN_PATH_PREFIX, createSyntheticSourceInfo, isSyntheticPath, type SourceInfo } from "./source-info.ts";
 import {
+	type BuildSystemPromptOptions,
 	buildSystemPrompt,
 	buildSystemPromptSections,
 	diffSystemPromptSections,
@@ -686,6 +687,7 @@ export class AgentSession {
 	// Tool registry for extension getTools/setTools
 	private _toolRegistry: Map<string, AgentTool> = new Map();
 	private readonly _persistentClock = createPersistentClock(this);
+	private _preparedOpenAI?: { model: Model<Api>; signIn: boolean };
 	/** Created on the first `ctx.executeTool()` call or background run. */
 	private _nestedToolCalls: NestedToolCallRunner | undefined;
 	/**
@@ -2242,8 +2244,10 @@ export class AgentSession {
 			if (event.message.role === "assistant") {
 				const assistantMsg = event.message as AssistantMessage;
 				this._lastAssistantMessage = assistantMsg;
+				const prepared = this._preparedOpenAI;
+				this._preparedOpenAI = undefined;
 				// Enabling during a fixed first reply can change the clock route once that reply lands.
-				if (this.persistent && !assistantMsg.persistent) this._syncPersistentClock();
+				if (this.persistent && (prepared || !assistantMsg.persistent)) this._syncPersistentClock();
 				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
 					this._overflowRecoveryAttempted = false;
 				}
@@ -2582,9 +2586,13 @@ export class AgentSession {
 	}
 
 	private _persistentProtocol(model: Model<Api>, messages: readonly { role: string }[]): "codex" | "responses" {
+		const signIn =
+			this._preparedOpenAI?.model === model
+				? this._preparedOpenAI.signIn
+				: this._modelRuntime.usesChatGPTSignIn(model);
 		return model.api === "openai-codex-responses" ||
 			model.provider === "chatgpt-rotate" ||
-			(model.provider === "openai" && this._modelRuntime.usesChatGPTSignIn(model)) ||
+			signIn ||
 			persistentHistory(model, messages) === "fixed"
 			? "codex"
 			: "responses";
@@ -2670,24 +2678,45 @@ export class AgentSession {
 		const persistent =
 			supportsPersistentMode(model) &&
 			((selected && this.persistent) || persistentHistory(model, transcript.messages) === "hosted");
-		const client = persistent && this._persistentProtocol(model, transcript.messages) === "codex";
-		if (persistent && !client && !this._allowsHostedClock()) {
-			throw new Error(
-				"Hosted persistent mode requires the clock tool. Allow clock or start a new session without Persistent.",
-			);
-		}
-		const options = this._runSystemPromptOptions;
-		if (
-			options &&
-			(client !== !!options.sections.persistent_mode ||
-				(selected && (options.model?.id !== model.id || options.model.provider !== model.provider)))
-		) {
-			this._reconcilePersistentPrompt(model, context, transcript, options, client ? "client" : "none");
-		}
-		return {
-			persistent,
-			renewPersistentDeadline: persistent && !client && this.sessionManager.consumePersistentRenewal(model),
+		let renew: boolean | undefined;
+		const prepare = () => {
+			const client = persistent && this._persistentProtocol(model, transcript.messages) === "codex";
+			if (persistent && !client && !this._allowsHostedClock()) {
+				throw new Error(
+					"Hosted persistent mode requires the clock tool. Allow clock or start a new session without Persistent.",
+				);
+			}
+			// A command credential refresh retries the same request, not a new renewal.
+			if (persistent) renew ??= this.sessionManager.consumePersistentRenewal(model);
+			const refreshClient = client && renew;
+			if (refreshClient) {
+				renewPersistentBudget(this.sessionManager);
+				renew = false;
+			}
+			const options = this._runSystemPromptOptions;
+			if (
+				options &&
+				(refreshClient ||
+					client !== !!options.sections.persistent_mode ||
+					(selected && (options.model?.id !== model.id || options.model.provider !== model.provider)))
+			) {
+				this._reconcilePersistentPrompt(model, context, transcript, options, client ? "client" : "none");
+			}
+			return renew ?? false;
 		};
+		if (
+			persistent &&
+			model.provider === "openai" &&
+			runtimeStreamFunctions.get(this.agent.streamFunction) === this._modelRuntime
+		) {
+			this._modelRuntime.preparePersistentRequest(transcript, (signIn) => {
+				this._preparedOpenAI = { model, signIn };
+				if (model === this.model) this._syncPersistentClock();
+				return prepare();
+			});
+			return { persistent };
+		}
+		return { persistent, renewPersistentDeadline: prepare() };
 	}
 
 	private _reconcilePersistentPrompt(
@@ -2697,12 +2726,18 @@ export class AgentSession {
 		options: NormalizedBuildSystemPromptOptions,
 		clockMode: "client" | "none",
 	): void {
-		const ownsClock = this._toolDefinitions.get("clock")?.definition === this._persistentClock;
-		const tools = this.state.tools.filter((tool) => tool.name !== "clock" || !ownsClock || clockMode === "client");
+		// Context hooks can change the next loadout. Only reconcile Pi's clock on this request's snapshot.
+		let tools = context.tools ?? this.state.tools;
+		if (this._toolDefinitions.get("clock")?.definition === this._persistentClock) {
+			const clock = this._toolRegistry.get("clock");
+			if (clockMode === "none") tools = tools.filter((tool) => tool.execute !== clock?.execute);
+			else if (clock && !tools.some((tool) => tool.name === "clock") && this._isActivatedOnRegistration("clock"))
+				tools = [...tools, clock];
+		}
 		context.tools = tools;
 		options.selectedTools = tools.map((tool) => tool.name);
 		options.model = { provider: model.provider, id: model.id, name: model.name };
-		if (clockMode === "client") refreshPersistentPrompt(options.sections, this);
+		if (clockMode === "client") refreshPersistentPrompt(options.sections, this, options.selectedTools);
 		else delete options.sections.persistent_mode;
 		const current = getCurrentSystemMessage(transcript.messages);
 		const desired = buildSystemPromptSections(options);
@@ -2773,6 +2808,11 @@ export class AgentSession {
 			...(this._runSystemPromptOptions ?? this._currentBaseSystemPromptOptions()),
 			model: this._promptModel(),
 		});
+	}
+
+	/** Snapshot of the current run's prompt inputs, or the base inputs between runs. */
+	getEffectiveSystemPromptOptions(): BuildSystemPromptOptions {
+		return normalizeBuildSystemPromptOptions(this._runSystemPromptOptions ?? this._currentBaseSystemPromptOptions());
 	}
 
 	/** The model section's identity: always the model the next request goes to. */
@@ -3415,18 +3455,16 @@ export class AgentSession {
 		try {
 			await this.agent.prompt(messages);
 			while (!this._agentRunAbortRequested) {
-				if (this._lastAssistantMessage && isPersistentDeadlineExceeded(this._lastAssistantMessage)) {
-					this._lastAssistantMessage = undefined;
-					break;
-				}
-				if (await this._handlePostAgentRun()) {
+				const expired = this._lastAssistantMessage && isPersistentDeadlineExceeded(this._lastAssistantMessage);
+				if (expired) this._lastAssistantMessage = undefined;
+				else if (await this._handlePostAgentRun()) {
 					if (this._agentRunAbortRequested) break;
 					// Only a scheduled retry repeats the request. Cancellation also omits the failed assistant.
 					await this.agent.continue(this._failedResponse ? "auto" : "queued");
 					continue;
 				}
 				if (this._agentRunAbortRequested) break;
-				const mode = await this._runBeforeSettleBoundary();
+				const mode = await this._runBeforeSettleBoundary(expired ? "expired" : "active");
 				if (!mode || this._agentRunAbortRequested) break;
 				await this.agent.continue(mode);
 			}
@@ -3455,11 +3493,14 @@ export class AgentSession {
 			await this._checkCompaction(lastAssistant, false);
 		}
 
+		if (this.model && runtimeStreamFunctions.get(this.agent.streamFunction) !== this._modelRuntime)
+			await this._modelRuntime.refreshChatGPTSignIn(this.model);
 		this._syncPersistentClock();
 		const baseOptions = this._currentBaseSystemPromptOptions();
-		refreshPersistentPrompt(baseOptions.sections, this);
+		const sections = { ...baseOptions.sections };
+		refreshPersistentPrompt(sections, this);
 		const selectedToolsBefore = baseOptions.selectedTools;
-		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, baseOptions);
+		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, { ...baseOptions, sections });
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
 		// which updates the live loadout instead. An explicit edit wins; otherwise the live
 		// loadout is authoritative, so a setActiveTools() call is not undone here.
@@ -3542,15 +3583,20 @@ export class AgentSession {
 		return !this._agentRunAbortRequested && this.agent.hasQueuedMessages();
 	}
 
-	private async _runBeforeSettleBoundary(): Promise<"auto" | "queued" | undefined> {
-		if (this.agent.hasQueuedMessages()) return "queued";
+	private async _runBeforeSettleBoundary(deadline: "active" | "expired"): Promise<"auto" | "queued" | undefined> {
+		if (deadline !== "expired" && this.agent.hasQueuedMessages()) return "queued";
 		if (!this._extensionRunner.hasHandlers("agent_before_settle")) return;
 		const requestedContinue = await this._dispatchBoundary({
 			type: "agent_before_settle",
 			outcome: this._lastActivityOutcome,
 		});
 		this._flushPendingCustomMessages();
-		if (this._agentRunAbortRequested || !(requestedContinue || this.agent.hasQueuedMessages())) return;
+		if (
+			deadline === "expired" ||
+			this._agentRunAbortRequested ||
+			!(requestedContinue || this.agent.hasQueuedMessages())
+		)
+			return;
 		if (!this._buildBoundaryContext([], "agent_before_settle").canContinue) {
 			if (requestedContinue) this._reportInvalidBoundaryContinuation("agent_before_settle");
 			return;
@@ -4333,6 +4379,7 @@ export class AgentSession {
 		source: "set" | "cycle",
 		thinkingLevel: ThinkingLevel,
 	): Promise<void> {
+		await this._modelRuntime.refreshChatGPTSignIn(nextModel);
 		if (this.persistentRequested && !this.persistent) this.setPersistent(false);
 		this.setThinkingLevel(thinkingLevel);
 		if (!this.persistent && this._requiresHostedMode(nextModel)) {
@@ -5540,6 +5587,7 @@ export class AgentSession {
 				getSystemPrompt: () => this.systemPrompt,
 				getExecutionCwd: () => this.executionCwd,
 				getSystemPromptOptions: () => this._currentBaseSystemPromptOptions(),
+				getEffectiveSystemPromptOptions: () => this.getEffectiveSystemPromptOptions(),
 				executeTool: (callerId, name, args, options) => this._executeNestedToolCall(callerId, name, args, options),
 				getCallableTools: () => this._getCallableTools(),
 				runInBackground: (callerId, customType, work) => this._startBackgroundToolRun(callerId, customType, work),

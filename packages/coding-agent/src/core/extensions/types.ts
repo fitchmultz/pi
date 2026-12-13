@@ -436,6 +436,8 @@ export interface ExtensionContext {
 	compact(options?: CompactOptions): void;
 	/** Get the current effective system prompt. */
 	getSystemPrompt(): string;
+	/** Snapshot of the prompt inputs for the current run, including before_agent_start changes. */
+	getEffectiveSystemPromptOptions?: () => BuildSystemPromptOptions;
 }
 
 /** Options for {@link ExtensionToolContext.executeTool}. */
@@ -2431,6 +2433,7 @@ export interface ExtensionContextActions {
 	getSystemPrompt: () => string;
 	getExecutionCwd?: () => string;
 	getSystemPromptOptions?: () => BuildSystemPromptOptions;
+	getEffectiveSystemPromptOptions?: () => BuildSystemPromptOptions;
 	/** Backs `ExtensionToolContext.executeTool()`. Without it, nested calls fail. */
 	executeTool?: (
 		callerId: string,

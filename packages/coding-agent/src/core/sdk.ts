@@ -720,6 +720,7 @@ export async function createAgentSessionWithDiagnostics(
 		sessionManager.appendThinkingLevelChange(thinkingLevel);
 	}
 
+	if (model) await modelRuntime.refreshChatGPTSignIn(model);
 	const session = new AgentSession({
 		agent,
 		sessionManager,

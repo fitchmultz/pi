@@ -59,11 +59,16 @@ function lastRefresh(manager: ReadonlySessionManager): number | undefined {
 	return entry?.type === "custom" && typeof entry.data === "number" ? entry.data : undefined;
 }
 
-export function refreshPersistentPrompt(sections: Record<string, string>, session: AgentSession): void {
+export function refreshPersistentPrompt(
+	sections: Record<string, string>,
+	session: AgentSession,
+	tools?: string[],
+): void {
 	if (!session.persistent || session.persistentProtocol !== "codex") {
 		delete sections.persistent_mode;
 		return;
 	}
+	tools ??= session.getActiveToolNames();
 	const manager = session.sessionManager;
 	const now = Date.now();
 	let start = lastRefresh(manager);
@@ -71,7 +76,6 @@ export function refreshPersistentPrompt(sections: Record<string, string>, sessio
 		start = now;
 		manager.appendCustomEntry(budgetEntry, now);
 	}
-	const tools = session.getActiveToolNames();
 	const guidance = [
 		`Persistent mode: rolling ${OPENAI_PERSISTENT_DEADLINE} budget, refreshed every ${OPENAI_PERSISTENT_REFRESH_MS / 3_600_000}h. Deadline: ${new Date(start + OPENAI_PERSISTENT_BUDGET_MS).toISOString()}.`,
 		"Question assumptions, test alternative approaches and verify thoroughly before answering. Respect user stop conditions; finish when done.",

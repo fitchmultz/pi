@@ -46,7 +46,7 @@ Read current state through `session.messages`, `session.model`, `session.thinkin
 
 For [Persistent reasoning](cli.md#persistent-reasoning), pass `persistent: true` at creation or call `session.setPersistent(true)`. Read `session.persistent` and `session.persistentProtocol` (`"responses"` for the hosted clock, `"codex"` for the client clock). `session.queuePersistentDeadlineRenewal()` renews the client budget or queues one hosted renewal on the selected branch, including across a working-session restore. `session.setPersistent(false)` resumes `session.thinkingLevel` unless a Persistent request is in flight or the current window requires hosted reasoning. Use the replacement session after switching or forking; disposed handles reject both mutations.
 
-`session.systemPrompt` is read-only and returns the current effective system prompt, including changes that have not yet been sent to the model. Tool changes are declared to the model before the next request.
+`session.systemPrompt` is read-only and returns the current effective system prompt, including changes that have not yet been sent to the model. `session.getEffectiveSystemPromptOptions()` returns a copy of the current run's prompt inputs, or the base inputs between runs. Tool changes are declared to the model before the next request.
 
 <a id="sessionmanager-api"></a>
 
