@@ -107,6 +107,9 @@ export interface Terminal {
 	// Write output to terminal
 	write(data: string): void;
 
+	/** The output path preserves scrolling margins (DECSTBM) and insert/delete lines (IL/DL). */
+	readonly supportsInsertDeleteLines?: boolean;
+
 	// Get terminal dimensions
 	get columns(): number;
 	get rows(): number;
@@ -162,6 +165,7 @@ export function resolveEscapeTimeoutMs(env: NodeJS.ProcessEnv = process.env): nu
  * Real terminal using process.stdin/stdout
  */
 export class ProcessTerminal implements Terminal {
+	readonly supportsInsertDeleteLines = true;
 	private wasRaw = false;
 	private inputHandler?: (data: string) => void;
 	private resizeHandler?: () => void;

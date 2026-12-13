@@ -330,6 +330,10 @@ function paintColumns(line: string, row: number, start: number, end: number): st
 	return `\x1b[${row + 1};${start + 1}H${slice}\x1b[0m\x1b]8;;\x07${" ".repeat(Math.max(0, end - start - visibleWidth(slice)))}`;
 }
 
+function clearRow(row: number): string {
+	return `\x1b[${row + 1};1H\x1b[2K`;
+}
+
 /** Alternate-screen TUI with a scrollable, application-owned viewport. */
 export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	readonly mode = "fullscreen" as const;
@@ -339,6 +343,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private lastDocument: string[] = [];
 	private previousScreenWidth = 0;
 	private previousScreenHeight = 0;
+	private previousScrollTop = 0;
 	private previousCursor?: { position: { row: number; col: number } | null; visible: boolean };
 	private layoutRoot: Component | undefined;
 	private currentLayout: LayoutFrame | undefined;
@@ -2196,6 +2201,55 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		});
 	}
 
+	/** Move a stable full-width text viewport and leave only the repairs in changedRows. */
+	private scrollTextRows(layout: LayoutFrame, screen: readonly string[], changedRows: boolean[]): string {
+		const view = layout.primaryScrollView;
+		if (!this.terminal.supportsInsertDeleteLines || !view || view !== this.currentLayout?.primaryScrollView)
+			return "";
+		// Layouts share the mutable ScrollView, so compare with the last painted offset.
+		const delta = view.scrollTop - this.previousScrollTop;
+		if (!delta) return "";
+		const before = getScrollViewBox(this.currentLayout, view)?.clip;
+		const after = getScrollViewBox(layout, view)?.clip;
+		if (
+			!before ||
+			!after ||
+			before.width !== layout.width ||
+			after.width !== layout.width ||
+			before.y !== after.y ||
+			before.height !== after.height ||
+			Math.abs(delta) >= after.height ||
+			screen.some(isImageLine) ||
+			this.previousScreen.some(isImageLine)
+		)
+			return "";
+
+		// IL/DL never append to tmux history, even with alternate-screen off. Keep
+		// the shift and repairs in the same synchronized write to avoid blank rows.
+		// tmux marks the entire region dirty, including any unchanged rows.
+		let top = after.y;
+		let end = top + after.height;
+		while (top < end && !changedRows[top]) top++;
+		while (end > top && !changedRows[end - 1]) end--;
+		if (Math.abs(delta) >= end - top) return "";
+		const move = `\x1b[0m\x1b[${top + 1};${end}r\x1b[${top + 1};1H\x1b[${Math.abs(delta)}${delta > 0 ? "M" : "L"}\x1b[r`;
+		const repairs: boolean[] = [];
+		let saved = 0;
+		for (let row = top; row < end; row++) {
+			const source = row + delta;
+			const repair = source < top || source >= end || screen[row] !== this.previousScreen[source];
+			repairs.push(repair);
+			if (repair && changedRows[row]) continue;
+			const bytes = Buffer.byteLength(screen[row]!) + clearRow(row).length;
+			// Charge the move for each extra dirty row as well as any repair it needs.
+			if (!changedRows[row]) saved -= repair ? 2 * bytes : bytes;
+			else saved += bytes;
+		}
+		if (saved <= move.length) return "";
+		for (let row = top; row < end; row++) changedRows[row] = repairs[row - top]!;
+		return move;
+	}
+
 	private renderFrame(): void {
 		if (this.stopped || !this.altScreenActive) return;
 		const width = Math.max(1, this.terminal.columns);
@@ -2341,7 +2395,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (drawImagesLast) {
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
-				buffer += `\x1b[${row + 1};1H\x1b[2K`;
+				buffer += clearRow(row);
 			}
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
@@ -2357,12 +2411,13 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				buffer += `\x1b[${row + 1};1H${preparedKittyScreen.lines[row] ?? ""}`;
 			}
 		} else {
+			if (!redrawImages) buffer += this.scrollTextRows(nextLayout, screen, changedRows);
 			for (let row = 0; row < height; row++) {
-				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
+				if (!redrawImages && !changedRows[row]) continue;
 				const line = preparedKittyScreen.lines[row] ?? "";
 				const spans = !redrawImages && protectedRows.get(row);
 				if (!spans) {
-					buffer += `\x1b[${row + 1};1H\x1b[2K${line}`;
+					buffer += clearRow(row) + line;
 					continue;
 				}
 				// EL 2 would erase the unchanged pixels. Repaint only the gaps outside their placements.
@@ -2393,6 +2448,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.previousScreen = screen;
 		this.previousScreenWidth = width;
 		this.previousScreenHeight = height;
+		this.previousScrollTop = nextLayout.primaryScrollView?.scrollTop ?? 0;
 		this.currentLayout = nextLayout;
 	}
 }
