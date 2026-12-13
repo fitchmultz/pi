@@ -41,6 +41,8 @@ Pi caches `-e` packages under `~/.pi/agent/tmp/extensions/` and checks them on e
 
 Versioned npm specifications are pinned. Git tags and commits are also pinned; package updates reconcile the checkout but do not move a configured ref.
 
+At interactive startup, Pi checks unpinned Git packages for updates in the background unless you use `--offline`. It compares the installed commit with the tracked branch on `origin`, falling back to `origin`'s default branch for detached checkouts or branches without an upstream on `origin`. Each check queries the remote directly without changing the checkout.
+
 On macOS, Linux, and Android, Pi builds each Git package in its own directory and atomically switches a symlink at the path shown by `pi list`. The build directory never moves, so generated absolute links stay valid. This applies to first installs, targeted and bulk updates, and dependency repairs. A failed build leaves the previous version selected.
 
 Converting an existing physical checkout requires GNU `mv --exchange`. Pi saves the entire original checkout if it has staged or unstaged changes to tracked files. Otherwise it saves only untracked files, except for installed dependencies. Pi reports where it saved your files. Without exchange support, physical checkouts retain the in-place updater. Once converted, switching versions needs only a symlink rename. Windows updates in place.

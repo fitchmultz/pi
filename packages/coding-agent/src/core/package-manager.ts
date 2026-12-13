@@ -2006,21 +2006,29 @@ export class DefaultPackageManager implements PackageManager {
 		}
 
 		try {
-			const localHead = await this.runCommandCapture("git", ["rev-parse", "HEAD"], {
+			// One local Git process per tracked checkout. Detached or untracked branches
+			// make the combined query fail, but still need a comparison with origin HEAD.
+			const revision = await this.runCommandCapture("git", ["rev-parse", "HEAD", "--abbrev-ref", "@{upstream}"], {
 				cwd: installedPath,
 				timeoutMs: NETWORK_TIMEOUT_MS,
-			});
-			const remoteHead = await this.getRemoteGitHead(installedPath);
-			return localHead.trim() !== remoteHead.trim();
+			}).catch(() => this.getGitHead(installedPath));
+			if (!revision) return false;
+			const [localHead, upstream] = revision.split(/\r?\n/);
+			const remoteHead = await this.getRemoteGitHead(installedPath, upstream);
+			return localHead !== remoteHead;
 		} catch {
 			return false;
 		}
 	}
 
-	private async getRemoteGitHead(installedPath: string): Promise<string> {
-		const upstreamRef = await this.getGitUpstreamRef(installedPath);
-		if (upstreamRef) {
-			const remoteHead = await this.runGitRemoteCommand(installedPath, ["ls-remote", "origin", upstreamRef]);
+	private async getRemoteGitHead(installedPath: string, upstream: string | undefined): Promise<string> {
+		const branch = upstream?.startsWith("origin/") ? upstream.slice("origin/".length) : undefined;
+		if (branch) {
+			const remoteHead = await this.runGitRemoteCommand(installedPath, [
+				"ls-remote",
+				"origin",
+				`refs/heads/${branch}`,
+			]);
 			const match = remoteHead.match(/^([0-9a-f]{40})\s+/m);
 			if (match?.[1]) {
 				return match[1];
@@ -2095,23 +2103,6 @@ export class DefaultPackageManager implements PackageManager {
 				head,
 				fetchArgs: ["fetch", "--prune", "--no-tags", "origin", "+HEAD:refs/remotes/origin/HEAD"],
 			};
-		}
-	}
-
-	private async getGitUpstreamRef(installedPath: string): Promise<string | undefined> {
-		try {
-			const upstream = await this.runCommandCapture("git", ["rev-parse", "--abbrev-ref", "@{upstream}"], {
-				cwd: installedPath,
-				timeoutMs: NETWORK_TIMEOUT_MS,
-			});
-			const trimmed = upstream.trim();
-			if (!trimmed.startsWith("origin/")) {
-				return undefined;
-			}
-			const branch = trimmed.slice("origin/".length);
-			return branch ? `refs/heads/${branch}` : undefined;
-		} catch {
-			return undefined;
 		}
 	}
 
