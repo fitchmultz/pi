@@ -176,7 +176,7 @@ export function normalizeBuildSystemPromptOptions(input: BuildSystemPromptOption
 		cwd: input.cwd,
 		host: input.host ? { ...input.host } : undefined,
 		contextFiles: (input.contextFiles ?? []).map((file) => ({ ...file })),
-		skills: (input.skills ?? []).map((skill) => ({ ...skill })),
+		skills: (input.skills ?? []).map((skill) => ({ ...skill, sourceInfo: { ...skill.sourceInfo } })),
 	};
 }
 
@@ -234,13 +234,17 @@ function renderModel({ id, name, provider }: SystemPromptModel): string {
 	return `You are powered by the model ${name} (${details}).`;
 }
 
+/** Only tools declared directly to the model belong in prompt guidance. */
+export function getDeclaredPromptTools(options: NormalizedBuildSystemPromptOptions): string[] {
+	return options.selectedTools.filter((name) => !options.hiddenTools.includes(name));
+}
+
 /** Build the ordered, independently replaceable sections of the structured system prompt. */
 export function buildSystemPromptSections(input: BuildSystemPromptOptions): SystemPromptSections {
 	const options = normalizeBuildSystemPromptOptions(input);
 	const {
 		customPrompt,
 		selectedTools,
-		hiddenTools,
 		toolSnippets,
 		toolGuidelines,
 		promptGuidelines,
@@ -259,7 +263,7 @@ export function buildSystemPromptSections(input: BuildSystemPromptOptions): Syst
 		}
 	}
 
-	const declaredTools = selectedTools.filter((name) => !hiddenTools.includes(name));
+	const declaredTools = getDeclaredPromptTools(options);
 	const gpt62 = isGpt62Model(model?.id);
 	const promptSections: Record<string, string> = {};
 	if (customPrompt) {

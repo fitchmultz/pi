@@ -275,6 +275,102 @@ describe("per-session persistent mode", () => {
 		expect(() => session.setPersistent(false)).not.toThrow();
 	});
 
+	it("does not refresh expiring OpenAI OAuth on startup or model selection", async () => {
+		const h = await setup();
+		const modelRuntime = h.session.modelRuntime;
+		// Finish the harness provider registration before replacing its credentials.
+		await modelRuntime.refresh({ providers: ["openai"], allowNetwork: false });
+		await h.authStorage.modify("openai", async () => ({
+			type: "oauth",
+			access: "test-access",
+			refresh: "test-refresh",
+			expires: Date.now() + 60_000,
+		}));
+		const refresh = vi
+			.spyOn(modelRuntime.getProvider("openai")!.auth.oauth!, "refresh")
+			.mockImplementation(async (credential) => ({ ...credential, expires: Date.now() + 3_600_000 }));
+		const modify = vi.spyOn(h.authStorage, "modify");
+		const { session } = await createAgentSession({
+			cwd: h.tempDir,
+			agentDir: h.tempDir,
+			modelRuntime,
+			sessionManager: SessionManager.inMemory(h.tempDir),
+			model: responses,
+		});
+		try {
+			expect(session.persistent).toBe(false);
+			expect(session.persistentProtocol).toBe("codex");
+			expect(refresh).not.toHaveBeenCalled();
+			await session.setModel(h.getModel());
+			await session.setModel(responses);
+			expect(session.persistentProtocol).toBe("codex");
+			expect(refresh).not.toHaveBeenCalled();
+			expect(modify).not.toHaveBeenCalled();
+			session.agent.onPayload = () => {
+				throw new Error("Captured before dispatch");
+			};
+			await session.prompt("start");
+			expect(refresh).toHaveBeenCalledOnce();
+		} finally {
+			session.dispose();
+		}
+	});
+
+	it("does not run an OpenAI key command to select the model", async () => {
+		const h = await setup({ modelsJson: { providers: { openai: { apiKey: "!echo sk-test" } } } });
+		const resolve = vi.spyOn(h.session.modelRuntime.getProvider("openai")!.auth.apiKey!, "resolve");
+		await h.session.setModel(responses);
+		expect(resolve).not.toHaveBeenCalled();
+	});
+
+	it.each(["always", "when declared"])("keeps a clock hidden %s out of late client-clock requests", async (policy) => {
+		const h = await setup();
+		const modelRuntime = h.session.modelRuntime;
+		await modelRuntime.setRuntimeApiKey("openai", "sk-test");
+		const { session } = await createAgentSession({
+			cwd: h.tempDir,
+			agentDir: h.tempDir,
+			modelRuntime,
+			sessionManager: SessionManager.inMemory(h.tempDir),
+			model: responses,
+			persistent: true,
+			customTools: [
+				{
+					name: "proxy",
+					label: "Proxy",
+					description: "Expose other tools indirectly",
+					parameters: Type.Object({}),
+					prepareLoadout: ({ declared }) => ({
+						hiddenDeclarations:
+							policy === "always" || declared.some((tool) => tool.name === "clock") ? ["clock"] : [],
+					}),
+					execute: async () => ({ content: [], details: {} }),
+				},
+			],
+		});
+		try {
+			expect(session.persistentProtocol).toBe("responses");
+			session.agent.getApiKey = async () => "test-access-token";
+			const dispatch = vi.spyOn(modelRuntime.getProvider("openai")!, "streamSimple");
+			let snapshot: ReturnType<typeof session.getEffectiveSystemPromptOptions> | undefined;
+			session.agent.onPayload = () => {
+				snapshot = session.getEffectiveSystemPromptOptions();
+				throw new Error("Captured before dispatch");
+			};
+			await session.prompt("start");
+			expect(snapshot?.selectedTools).toContain("clock");
+			expect(snapshot?.hiddenTools).toContain("clock");
+			const messages = dispatch.mock.calls[0][1].messages;
+			const sections = getCurrentSystemMessage(messages)?.sections;
+			expect(sections?.persistent_mode).toContain("Deadline:");
+			expect(sections?.persistent_mode).not.toContain("clock");
+			expect(sections?.tools).not.toContain("clock");
+			expect(getCurrentTools(messages).some((tool) => tool.name === "clock")).toBe(false);
+		} finally {
+			session.dispose();
+		}
+	});
+
 	it.each(["environment", "stored"] as const)(
 		"uses the client deadline with a token from %s and an excluded clock",
 		async (source) => {

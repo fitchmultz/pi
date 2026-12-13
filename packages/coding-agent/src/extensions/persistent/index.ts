@@ -10,6 +10,7 @@ import type { AgentSession } from "../../core/agent-session.ts";
 import type { ExtensionContext, ExtensionFactory, ToolDefinition } from "../../core/extensions/types.ts";
 import { isStdoutTakenOver, writeRawStdout } from "../../core/output-guard.ts";
 import type { ReadonlySessionManager, SessionManager } from "../../core/session-manager.ts";
+import { getDeclaredPromptTools, type NormalizedBuildSystemPromptOptions } from "../../core/system-prompt.ts";
 
 const budgetEntry = "pi.persistent-budget";
 const maxSleepSeconds = OPENAI_PERSISTENT_REFRESH_MS / 1000;
@@ -59,16 +60,13 @@ function lastRefresh(manager: ReadonlySessionManager): number | undefined {
 	return entry?.type === "custom" && typeof entry.data === "number" ? entry.data : undefined;
 }
 
-export function refreshPersistentPrompt(
-	sections: Record<string, string>,
-	session: AgentSession,
-	tools?: string[],
-): void {
+export function refreshPersistentPrompt(options: NormalizedBuildSystemPromptOptions, session: AgentSession): void {
+	const { sections } = options;
 	if (!session.persistent || session.persistentProtocol !== "codex") {
 		delete sections.persistent_mode;
 		return;
 	}
-	tools ??= session.getActiveToolNames();
+	const tools = getDeclaredPromptTools(options);
 	const manager = session.sessionManager;
 	const now = Date.now();
 	let start = lastRefresh(manager);

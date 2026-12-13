@@ -1883,10 +1883,11 @@ export class AgentSession {
 				...runOptions,
 				model: this._promptModel(),
 				selectedTools: this.getActiveToolNames(),
+				hiddenTools: baseOptions.hiddenTools,
 				toolSnippets: { ...baseOptions.toolSnippets, ...runOptions.toolSnippets },
 				toolGuidelines: { ...baseOptions.toolGuidelines, ...runOptions.toolGuidelines },
 			});
-			refreshPersistentPrompt(options.sections, this);
+			refreshPersistentPrompt(options, this);
 			const updateMessage = this._preparePromptAndToolLoadout(options, nextContext.messages);
 			// Keep session.systemPrompt and ctx.getSystemPrompt() in step with what the provider sees.
 			this._runSystemPromptOptions = options;
@@ -2731,13 +2732,17 @@ export class AgentSession {
 		if (this._toolDefinitions.get("clock")?.definition === this._persistentClock) {
 			const clock = this._toolRegistry.get("clock");
 			if (clockMode === "none") tools = tools.filter((tool) => tool.execute !== clock?.execute);
-			else if (clock && !tools.some((tool) => tool.name === "clock") && this._isActivatedOnRegistration("clock"))
+			else if (clock && !tools.some((tool) => tool.name === "clock") && this._isActivatedOnRegistration("clock")) {
 				tools = [...tools, clock];
+				// Codemode-only loadouts can first hide the clock when it becomes active.
+				if (this._hiddenDeclarations.has("clock") && !options.hiddenTools.includes("clock"))
+					options.hiddenTools.push("clock");
+			}
 		}
 		context.tools = tools;
 		options.selectedTools = tools.map((tool) => tool.name);
 		options.model = { provider: model.provider, id: model.id, name: model.name };
-		if (clockMode === "client") refreshPersistentPrompt(options.sections, this, options.selectedTools);
+		if (clockMode === "client") refreshPersistentPrompt(options, this);
 		else delete options.sections.persistent_mode;
 		const current = getCurrentSystemMessage(transcript.messages);
 		const desired = buildSystemPromptSections(options);
@@ -2747,7 +2752,7 @@ export class AgentSession {
 				if (current?.sections?.[key] !== desired[key]) sections[key] = desired[key] ?? null;
 			}
 		}
-		const clock = tools.find((tool) => tool.name === "clock");
+		const clock = options.hiddenTools.includes("clock") ? undefined : tools.find((tool) => tool.name === "clock");
 		const declared = current?.toolsAdded?.some((tool) => tool.name === "clock");
 		if (!Object.keys(sections).length && !!clock === !!declared) return;
 		// Persist the same correction we send so a reconnect replays the original signed prefix.
@@ -3497,10 +3502,10 @@ export class AgentSession {
 			await this._modelRuntime.refreshChatGPTSignIn(this.model);
 		this._syncPersistentClock();
 		const baseOptions = this._currentBaseSystemPromptOptions();
-		const sections = { ...baseOptions.sections };
-		refreshPersistentPrompt(sections, this);
+		const prompt = { ...baseOptions, sections: { ...baseOptions.sections } };
+		refreshPersistentPrompt(prompt, this);
 		const selectedToolsBefore = baseOptions.selectedTools;
-		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, { ...baseOptions, sections });
+		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, prompt);
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
 		// which updates the live loadout instead. An explicit edit wins; otherwise the live
 		// loadout is authoritative, so a setActiveTools() call is not undone here.

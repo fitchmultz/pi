@@ -29,6 +29,7 @@ import {
 	type DeferredCancelOptions,
 	type DeferredFetchOptions,
 	type DeferredHandle,
+	defaultProviderAuthContext,
 	type FetchFunction,
 	type GoogleInteractionsOptions,
 	getCurrentSystemMessage,
@@ -100,6 +101,7 @@ import {
 	type AuthStatus,
 	type CompatibilityRequestConfig,
 	composeModelProvider,
+	configuredApiKey,
 	configuredRequestAuthStatus,
 	type ProviderAuthFallback,
 	type ProviderConfigInput,
@@ -114,6 +116,7 @@ import {
 	fitContextImagesToRequestLimit,
 	resolveEffectiveImageRequestLimits,
 } from "./request-image-budget.ts";
+import { isCommandConfigValue, resolveConfigValue } from "./resolve-config-value.ts";
 import { RuntimeCredentials } from "./runtime-credentials.ts";
 import {
 	createVirtualModel,
@@ -842,12 +845,27 @@ export class ModelRuntime implements Models {
 		return this.snapshot.auth.get(providerId)?.type === "oauth";
 	}
 
-	/** Prime the synchronous session controls without retaining any resolved credentials. */
+	/** Preview the clock without OAuth refresh, provider hooks or command execution. Dispatch decides the actual route. */
 	async refreshChatGPTSignIn(model?: Model<Api>): Promise<void> {
 		if (model && (model.provider !== "openai" || !supportsPersistentMode(model))) return;
 		try {
-			const resolution = await this.models.getAuth("openai");
-			this.openAIRoute = chatGPTSignInRoute(resolution?.auth.apiKey, resolution?.auth.baseUrl);
+			const provider = "openai";
+			const credential =
+				this.ignoresStoredCredentials(provider) && !this.credentials.hasRuntimeApiKey(provider)
+					? undefined
+					: await this.credentials.preview(provider);
+			let key: string | undefined;
+			if (credential) {
+				key = credential.type === "oauth" ? credential.access : credential.key;
+			} else {
+				const configured = configuredApiKey(
+					this.config.getProvider(provider),
+					this.extensionProviders.get(provider),
+				);
+				if (configured === undefined) key = await defaultProviderAuthContext().env("OPENAI_API_KEY");
+				else if (!isCommandConfigValue(configured)) key = resolveConfigValue(configured);
+			}
+			this.openAIRoute = chatGPTSignInRoute(key);
 		} catch {
 			// A model can be selected while offline. The request reports the actual auth failure.
 			this.openAIRoute = undefined;

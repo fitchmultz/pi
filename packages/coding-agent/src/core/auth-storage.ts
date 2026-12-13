@@ -430,6 +430,16 @@ export class AuthStorage implements CredentialStore {
 		return { ...credential, key };
 	}
 
+	/** Inspect the last loaded credential without taking a lock or running a key command. */
+	peekCredential(provider: string): Credential | undefined {
+		const credential = this.readState.data[provider];
+		if (credential?.type !== "api_key" || !credential.key) return credential;
+		return {
+			...credential,
+			key: isCommandConfigValue(credential.key) ? undefined : resolveConfigValue(credential.key, credential.env),
+		};
+	}
+
 	hasCachedCommandCredential(provider: string): boolean {
 		const credential = this.readState.data[provider];
 		return credential?.type === "api_key" && credential.key !== undefined && isCommandConfigValue(credential.key);
