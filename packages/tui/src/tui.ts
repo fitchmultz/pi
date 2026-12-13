@@ -1155,7 +1155,7 @@ export abstract class TuiBase extends Container implements TUI {
 		else process.off("SIGTSTP", this.suspendSignalListener);
 	}
 
-	private queryCellSize(): void {
+	protected queryCellSize(): void {
 		// Only query if terminal supports images (cell size is only used for image rendering)
 		if (!getCapabilities().images) {
 			return;

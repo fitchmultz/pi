@@ -313,6 +313,10 @@ function terminalPastesOnRightClick(): boolean {
 	return termProgram !== undefined && RIGHT_CLICK_PASTING_TERMINALS.has(termProgram);
 }
 
+function inTmux(): boolean {
+	return Boolean(process.env.TMUX || process.env.TERM?.startsWith("tmux"));
+}
+
 // Missing text cells and explicit unstyled spaces have the same screen contents.
 function imageCellSlice(line: string, start: number, columns: number): string {
 	const text = line.replace(/\x1b\[0m\x1b\]8;;\x07$/, "");
@@ -494,7 +498,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.tmuxClientTracking = this.visiblePaneUploadRetries && capabilities.tmuxPassthroughAll ? {} : undefined;
 		if (this.tmuxClientTracking) this.refreshTmuxClients(this.tmuxClientTracking);
 		this.uploadedKittyImages.clear();
-		if (capabilities.images === "iterm2" && !process.env.TMUX && !process.env.TERM?.startsWith("tmux")) {
+		if (capabilities.images === "iterm2" && !inTmux()) {
 			// OSC 1337 placements cannot be cropped. Prefer native Kitty graphics when available.
 			this.savedCapabilities = capabilities;
 			this.imageProtocol = iTermSupportsKitty() ? "kitty" : "sixel";
@@ -1065,6 +1069,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		if (data === FOCUS_IN) {
 			if (!this.terminalFocused) {
+				// A replacement client can keep the same grid and never trigger a resize.
+				if (inTmux()) this.queryCellSize();
 				if (this.tmuxClientTracking) this.refreshTmuxClients(this.tmuxClientTracking);
 				// Visible-pane passthrough does not acknowledge which writes reached the outer terminal.
 				else this.retryVisiblePaneUploads();
@@ -2044,9 +2050,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const text = truncateToWidth(label, availableWidth, "");
 		const textWidth = visibleWidth(text);
 		if (textWidth === 0) return screen;
-		// Prefer empty space near the bottom, but keep the button reachable in dense text.
+		// Stay near the bottom even on dense transcripts. Never scan the full viewport on a wheel event.
+		const bottom = clip.y + clip.height - 1;
 		let row: number | undefined;
-		for (let y = clip.y + clip.height - 1; y >= clip.y; y--) {
+		for (let y = bottom; y >= Math.max(clip.y, bottom - 1); y--) {
 			const line = screen[y] ?? "";
 			if (layout.sixelRows?.has(y) || isImageLine(line)) continue;
 			row ??= y;
@@ -2055,7 +2062,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				break;
 			}
 		}
-		if (row === undefined) return screen;
+		if (row === undefined) {
+			// A tall image can fill the transcript. Only borrow an empty separator, never the input row.
+			const separator = screen[bottom + 1];
+			if (
+				separator === undefined ||
+				layout.sixelRows?.has(bottom + 1) ||
+				isImageLine(separator) ||
+				separator.includes(CURSOR_MARKER) ||
+				stripTerminalSequences(separator).trim()
+			)
+				return screen;
+			row = bottom + 1;
+		}
 		const result = [...screen];
 		result[row] = compositeTuiLine(result[row] ?? "", text, column, textWidth, width);
 		this.scrollToEndIndicatorRect = { row, column, width: textWidth };
@@ -2318,6 +2337,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		// (Kitty, Ghostty) render the same result; text-only frames keep the interleaved output.
 		const drawImagesLast =
 			redrawImages && (this.imageProtocol === "kitty" || this.imageProtocol === "sixel") && screen.some(isImageLine);
+		const flushBeforeImages =
+			drawImagesLast && this.imageProtocol === "sixel" && inTmux() && screen.some(isSixelImageLine);
 		if (drawImagesLast) {
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
@@ -2328,6 +2349,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				if (isImageLine(preparedKittyScreen.lines[row] ?? "")) continue;
 				buffer += `\x1b[${row + 1};1H${preparedKittyScreen.lines[row] ?? ""}`;
 			}
+			// tmux forwards SIXEL immediately but holds dirty text rows until sync ends.
+			// Flush those erases before the image, still in the same terminal write.
+			if (flushBeforeImages) buffer += END_SYNCHRONIZED_OUTPUT;
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
 				if (!isImageLine(preparedKittyScreen.lines[row] ?? "")) continue;
@@ -2362,7 +2386,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		) {
 			if (cursorPos) buffer += `\x1b[${cursorPos.row + 1};${cursorPos.col + 1}H`;
 			buffer += cursorVisible ? "\x1b[?25h" : "\x1b[?25l";
-			this.terminal.write(`${BEGIN_SYNCHRONIZED_OUTPUT}${buffer}${END_SYNCHRONIZED_OUTPUT}`);
+			if (!flushBeforeImages) buffer += END_SYNCHRONIZED_OUTPUT;
+			this.terminal.write(BEGIN_SYNCHRONIZED_OUTPUT + buffer);
 			this.previousCursor = { position: cursorPos, visible: cursorVisible };
 		}
 

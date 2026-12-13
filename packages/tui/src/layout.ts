@@ -370,7 +370,7 @@ function visibleImageLine(frame: LayoutFrame, clip: LayoutRect, image: LayoutIma
 	return bottom - top < rows ? cropImageLine(line, top - anchor, bottom - top) : line;
 }
 
-function paintBox(box: LayoutBox, frame: LayoutFrame): void {
+function paintBox(box: LayoutBox, frame: LayoutFrame, scrollbars: LayoutBox[]): void {
 	const { lines: screen, width: totalWidth } = frame;
 	if (box.lines) {
 		const offset = box.lineOffset ?? 0;
@@ -397,7 +397,7 @@ function paintBox(box: LayoutBox, frame: LayoutFrame): void {
 			}
 		}
 	}
-	for (const child of box.children) paintBox(child, frame);
+	for (const child of box.children) paintBox(child, frame, scrollbars);
 
 	if (box.scrollView && box.scrollContentLines && box.scrollView.scrollTop > 0 && box.clip.height > 0) {
 		// Find the nearest image line above the viewport. Placeholder rows below an
@@ -416,7 +416,7 @@ function paintBox(box: LayoutBox, frame: LayoutFrame): void {
 		}
 	}
 
-	paintScrollbar(box, frame);
+	if (box.scrollView?.isScrollbarVisible) scrollbars.push(box);
 }
 
 /**
@@ -460,7 +460,10 @@ export function renderLayoutFrame(
 		...(context.primaryScrollView === undefined ? {} : { primaryScrollView: context.primaryScrollView }),
 		renderCache,
 	};
-	paintBox(rootBox, frame);
+	// An image in a later sibling can cover the same terminal rows as an earlier scrollbar.
+	const scrollbars: LayoutBox[] = [];
+	paintBox(rootBox, frame, scrollbars);
+	for (const box of scrollbars) paintScrollbar(box, frame);
 	return frame;
 }
 
