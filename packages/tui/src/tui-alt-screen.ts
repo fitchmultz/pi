@@ -90,9 +90,11 @@ const ENTER_ALT_SCREEN = "\x1b[?1049h";
 const EXIT_ALT_SCREEN = "\x1b[?1049l";
 const DISABLE_AUTOWRAP = "\x1b[?7l";
 const ENABLE_AUTOWRAP = "\x1b[?7h";
-const ENABLE_BUTTON_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1004h\x1b[?1006h";
-const ENABLE_ALL_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1b[?1006h";
-const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
+const ENABLE_BUTTON_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+const ENABLE_ALL_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
+const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
+const ENABLE_FOCUS_REPORTING = "\x1b[?1004h";
+const DISABLE_FOCUS_REPORTING = "\x1b[?1004l";
 const FOCUS_IN = "\x1b[I";
 const FOCUS_OUT = "\x1b[O";
 const BEGIN_SYNCHRONIZED_OUTPUT = "\x1b[?2026h";
@@ -349,6 +351,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private sixelScrollTimer?: NodeJS.Timeout;
 	private kittyPlaceholders = false;
 	private tmuxPassthrough = false;
+	private reportFocus = false;
 	private terminalFocused = false;
 	private visiblePaneUploadRetries?: Set<number>;
 	private readonly listTmuxClients: () => Promise<string>;
@@ -522,7 +525,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			term.startsWith("screen")
 				? ENABLE_BUTTON_MOTION_MOUSE
 				: ENABLE_ALL_MOTION_MOUSE;
-		const inputModes = this.mouseEnabled ? mouseSequence : this.visiblePaneUploadRetries ? "\x1b[?1004h" : "";
+		// A focus change can require new image dimensions or uploads even without mouse capture.
+		this.reportFocus = this.mouseEnabled || this.tmuxPassthrough || (this.imageProtocol !== null && inTmux());
+		const inputModes = (this.mouseEnabled ? mouseSequence : "") + (this.reportFocus ? ENABLE_FOCUS_REPORTING : "");
 		this.terminal.write(`${ENTER_ALT_SCREEN}${DISABLE_AUTOWRAP}${inputModes}\x1b[2J\x1b[H\x1b[?25l`);
 	}
 
@@ -612,7 +617,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private disableInputModes(): string {
-		return this.mouseEnabled ? DISABLE_MOUSE : this.visiblePaneUploadRetries ? "\x1b[?1004l" : "";
+		return (this.reportFocus ? DISABLE_FOCUS_REPORTING : "") + (this.mouseEnabled ? DISABLE_MOUSE : "");
 	}
 
 	private refreshTmuxClients(tracking: TmuxClientTracking): void {

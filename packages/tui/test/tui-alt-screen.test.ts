@@ -2100,7 +2100,7 @@ describe("TuiAltScreen", () => {
 			setSixelEncoder(undefined);
 		});
 		const terminal = new RecordingTerminal(40, 10);
-		const tui = new TuiAltScreen(terminal);
+		const tui = new TuiAltScreen(terminal, false, undefined, { mouse: false });
 		const image = new Image(
 			"AAAA",
 			"image/png",
@@ -2110,7 +2110,12 @@ describe("TuiAltScreen", () => {
 		);
 		tui.setLayoutRoot(new ScrollView(image));
 		tui.start();
-		t.after(() => tui.stop({ preserveScreen: true }));
+		t.after(() => {
+			tui.stop({ preserveScreen: true });
+			assert.ok(terminal.writesFrom().includes("\x1b[?1004l"));
+		});
+		assert.ok(terminal.writesFrom().includes("\x1b[?1004h"));
+		assert.ok(!terminal.writesFrom().includes("\x1b[?1000h"));
 		tui.renderNow();
 		assert.ok(terminal.writesFrom().includes('"1;1;80;80'));
 		const beforeResize = terminal.events.length;
