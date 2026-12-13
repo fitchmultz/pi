@@ -183,6 +183,19 @@ Validation errors the model sees use pi-schema's messages, such as `- path: miss
 
 Node.js built-ins (`node:fs`, `node:path`, etc.) are also available.
 
+### Starting workers from Git packages
+
+In Fitch Pi, `import.meta.url` points to the build that loaded the extension. To start a worker or daemon from the [currently installed build](packages.md#choose-a-source), resolve its path just before spawning it:
+
+```typescript
+import { fileURLToPath } from "node:url";
+import { resolveGitPackagePath } from "@earendil-works/pi-coding-agent";
+
+const worker = resolveGitPackagePath(fileURLToPath(new URL("./worker.js", import.meta.url)));
+```
+
+If the package was removed or the path isn't managed by Pi, the helper returns the original path. Keep using relative imports for code that must match the running extension.
+
 ## Writing an Extension
 
 An extension exports a default factory function that receives `ExtensionAPI`. The factory can be synchronous or asynchronous:

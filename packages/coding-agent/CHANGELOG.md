@@ -13,6 +13,7 @@
 
 ### Added
 
+- Added `resolveGitPackagePath(filePath)` so extensions can launch workers from the current Git package after an update.
 - Added `/persistent [on|off|status|renew]`, `--persistent`, SDK and RPC controls for GPT-6.3 Astra. The choice follows the session branch through resume, fork and restart without changing settings. A hosted deadline can survive compaction; use `/new` or a full context reset to switch back to fixed effort.
 - `/google-api` switches eligible Gemini conversations on this device between Interactions and GenerateContent on the next request, without changing the selected model or thinking level.
 - Added `change_dir` and `/cwd` to switch the working directory for file and shell tools on the current session branch. Project settings and session storage stay in place. The CLI loads `builtin:change-working-dir` by default. SDK hosts can load `createChangeWorkingDirExtension()` and read `session.executionCwd`. Both skip the standalone `pi-change-working-dir` package when the built-in extension is active. A failed top-level `change_dir` skips later calls in the same batch; a codemode script can catch a failed change and continue.
