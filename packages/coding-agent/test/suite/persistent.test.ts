@@ -46,7 +46,8 @@ async function setup(options?: HarnessOptions) {
 	const requests: SimpleStreamOptions[] = [];
 	const prompts: (string | null | undefined)[] = [];
 	const clocks: boolean[] = [];
-	session.agent.streamFunction = (_, context, options) => {
+	session.agent.streamFunction = (requestModel, context, options) => {
+		options?.preparePersistent?.(session.modelRuntime.usesChatGPTSignIn(requestModel), context);
 		requests.push(options ?? {});
 		clocks.push(getCurrentTools(context.messages).some((tool) => tool.name === "clock"));
 		prompts.push(getCurrentSystemMessage(context.messages)?.sections?.persistent_mode);
@@ -444,26 +445,51 @@ describe("per-session persistent mode", () => {
 		},
 	);
 
-	it("rejects a nonparticipating hosted stream before recording its first assistant event", async () => {
-		const { session } = await setup({ excludedToolNames: ["clock"] });
-		await session.modelRuntime.setRuntimeApiKey("openai", "sk-preview");
-		await session.setModel(responses);
-		session.setPersistent(true);
-		const starts: string[] = [];
-		session.subscribe((event) => {
-			if (event.type === "message_start" && event.message.role === "assistant")
-				starts.push(event.message.stopReason);
-		});
-		session.agent.streamFunction = () => {
-			const stream = createAssistantMessageEventStream();
-			stream.push({ type: "start", partial: hostedReply() });
-			stream.push({ type: "done", reason: "stop", message: hostedReply() });
-			return stream;
-		};
-		await session.prompt("hosted");
-		expect(starts).toEqual(["error"]);
-		expect(session.messages.at(-1)).toMatchObject({ errorMessage: expect.stringMatching(/requires.*clock/) });
-	});
+	it.each(["start", "done"])(
+		"rejects an unprepared custom stream at %s without journaling a prompt correction after dispatch",
+		async (firstEvent) => {
+			const { session, sessionManager } = await setup();
+			await session.modelRuntime.setRuntimeApiKey("openai", "test-access-token");
+			await session.setModel(responses);
+			session.agent.transformContext = async (messages) => {
+				session.setPersistent(true);
+				return messages;
+			};
+			const starts: string[] = [];
+			session.subscribe((event) => {
+				if (event.type === "message_start" && event.message.role === "assistant")
+					starts.push(event.message.stopReason);
+			});
+			let sentAt = 0;
+			session.agent.streamFunction = (model, context) => {
+				expect(getCurrentSystemMessage(context.messages)?.sections?.persistent_mode).toBeFalsy();
+				expect(getCurrentTools(context.messages).some((tool) => tool.name === "clock")).toBe(false);
+				sentAt = sessionManager.getBranch().length;
+				const stream = createAssistantMessageEventStream();
+				const reply = {
+					...fauxAssistantMessage("unsolicited"),
+					provider: model.provider,
+					api: model.api,
+					model: model.id,
+				};
+				if (firstEvent === "start") stream.push({ type: "start", partial: reply });
+				stream.push({ type: "done", reason: "stop", message: reply });
+				return stream;
+			};
+			await session.prompt("client");
+			expect(sentAt).toBeGreaterThan(0);
+			expect(
+				sessionManager
+					.getBranch()
+					.slice(sentAt)
+					.filter((entry) => entry.type === "message" && entry.message.role === "system"),
+			).toHaveLength(0);
+			expect(starts).toEqual(["error"]);
+			expect(session.messages.at(-1)).toMatchObject({
+				errorMessage: expect.stringMatching(/must call options\.preparePersistent/),
+			});
+		},
+	);
 
 	it.each(["direct", "mock"])(
 		"keeps a second renewal queued during a %s request before its first event",
@@ -494,8 +520,10 @@ describe("per-session persistent mode", () => {
 						},
 					});
 				}
-				const stream = createAssistantMessageEventStream();
+				// The mock queues a renewal while resolving credentials, before preparing the first request.
 				inFlight();
+				options?.preparePersistent?.(false, context);
+				const stream = createAssistantMessageEventStream();
 				stream.push({ type: "done", reason: "stop", message: hostedReply() });
 				return stream;
 			};
@@ -1094,7 +1122,8 @@ describe("per-session persistent mode", () => {
 
 		const dispatched = Promise.withResolvers<void>();
 		const stream = createAssistantMessageEventStream();
-		session.agent.streamFunction = () => {
+		session.agent.streamFunction = (_, context, options) => {
+			options?.preparePersistent?.(false, context);
 			dispatched.resolve();
 			return stream;
 		};

@@ -2718,12 +2718,11 @@ export class AgentSession {
 			return renew ?? false;
 		};
 		if (persistent && model.provider === "openai") {
-			const preview = this._modelRuntime.usesChatGPTSignIn(model);
 			return {
 				persistent,
 				renewPersistentDeadline: renewalEntryId !== undefined,
 				preparePersistent: (signIn, dispatch) => {
-					this._openAIRequest = { model, signIn: signIn ?? preview };
+					this._openAIRequest = { model, signIn };
 					if (model === this.model) this._syncPersistentClock();
 					return prepare(dispatch);
 				},

@@ -403,14 +403,20 @@ async function streamAssistantResponse(
 	const persistent = (live?.persistent ?? requested) && supportsPersistentMode(config.model);
 	const renewPersistentDeadline = live?.renewPersistentDeadline ?? renewal;
 	const prepare = persistent && (live?.preparePersistent ?? options.preparePersistent);
-	let fallback = prepare;
+	let unprepared = !!prepare;
+	const requirePrepared = () => {
+		// Preparing after dispatch would journal a different prompt from the one the model saw.
+		if (unprepared)
+			throw new Error("Custom Persistent streams must call options.preparePersistent before sending the request.");
+	};
 	const response = await streamFunction(config.model, llmContext, {
 		...options,
 		...(persistent ? { persistent: true, reasoning: undefined, renewPersistentDeadline } : {}),
 		preparePersistent: prepare
 			? (signIn, transcript) => {
-					fallback = undefined;
-					return prepare(signIn, transcript);
+					const renew = prepare(signIn, transcript);
+					unprepared = false;
+					return renew;
 				}
 			: undefined,
 		apiKey: resolvedApiKey,
@@ -420,8 +426,7 @@ async function streamAssistantResponse(
 	// Record the requested level, whichever stream function answered.
 	const result = async () => {
 		const message = await response.result();
-		if (fallback && message.stopReason !== "error" && message.stopReason !== "aborted")
-			fallback(undefined, llmContext);
+		if (message.stopReason !== "error" && message.stopReason !== "aborted") requirePrepared();
 		return Object.assign(message, {
 			thinkingLevel: config.reasoning ?? "off",
 			...(persistent ? { persistent: true } : {}),
@@ -434,11 +439,7 @@ async function streamAssistantResponse(
 	for await (const event of response) {
 		switch (event.type) {
 			case "start":
-				// Custom transports may bypass both the runtime and pi-ai. Validate before accepting a reply.
-				if (fallback) {
-					fallback(undefined, llmContext);
-					fallback = undefined;
-				}
+				requirePrepared();
 				partialMessage = event.partial;
 				context.messages.push(partialMessage);
 				addedPartial = true;
