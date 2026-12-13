@@ -6,7 +6,6 @@ import type { AgentSession } from "./agent-session.ts";
 import type { AgentSessionRuntimeDiagnostic, AgentSessionServices } from "./agent-session-services.ts";
 import type {
 	ProjectTrustContext,
-	ReplacedSessionContext,
 	SessionShutdownEvent,
 	SessionStartEvent,
 	ShutdownDisposition,
@@ -102,6 +101,8 @@ type RuntimeParts = Pick<
 
 /** Torn-down parts retain the journal and credential writes, but receive no further lifecycle events. */
 type RuntimeState = { kind: "live" | "tornDown"; parts: RuntimeParts };
+
+type SessionHandoff = (ctx: ReturnType<AgentSession["createReplacedSessionContext"]>) => Promise<void>;
 
 /**
  * How long an ordinary quit waits for the turn it interrupts to settle, so that a tool that ignores
@@ -292,7 +293,7 @@ export class AgentSessionRuntime {
 		this.state = this.live(result);
 	}
 
-	private async finishSessionReplacement(withSession?: (ctx: ReplacedSessionContext) => Promise<void>): Promise<void> {
+	private async finishSessionReplacement(withSession?: SessionHandoff): Promise<void> {
 		if (this.rebindSession) {
 			await this.rebindSession(this.session);
 		}
@@ -313,7 +314,7 @@ export class AgentSessionRuntime {
 		sessionPath: string,
 		options?: {
 			cwdOverride?: string;
-			withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+			withSession?: SessionHandoff;
 			projectTrustContextFactory?: (cwd: string) => ProjectTrustContext;
 		},
 	): Promise<{ cancelled: boolean }> {
@@ -324,7 +325,7 @@ export class AgentSessionRuntime {
 		sessionPath: string,
 		options?: {
 			cwdOverride?: string;
-			withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+			withSession?: SessionHandoff;
 			projectTrustContextFactory?: (cwd: string) => ProjectTrustContext;
 		},
 	): Promise<{ cancelled: boolean }> {
@@ -358,7 +359,7 @@ export class AgentSessionRuntime {
 	async newSession(options?: {
 		parentSession?: string;
 		setup?: (sessionManager: SessionManager) => Promise<void>;
-		withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+		withSession?: SessionHandoff;
 	}): Promise<{ cancelled: boolean }> {
 		return this.replaceSession(() => this._newSession(options));
 	}
@@ -366,7 +367,7 @@ export class AgentSessionRuntime {
 	private async _newSession(options?: {
 		parentSession?: string;
 		setup?: (sessionManager: SessionManager) => Promise<void>;
-		withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+		withSession?: SessionHandoff;
 	}): Promise<{ cancelled: boolean }> {
 		const beforeResult = await this.emitBeforeSwitch("new");
 		if (beforeResult.cancelled) {
@@ -410,14 +411,14 @@ export class AgentSessionRuntime {
 
 	async fork(
 		entryId: string,
-		options?: { position?: "before" | "at"; withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+		options?: { position?: "before" | "at"; withSession?: SessionHandoff },
 	): Promise<{ cancelled: boolean; selectedText?: string }> {
 		return this.replaceSession(() => this._fork(entryId, options));
 	}
 
 	private async _fork(
 		entryId: string,
-		options?: { position?: "before" | "at"; withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+		options?: { position?: "before" | "at"; withSession?: SessionHandoff },
 	): Promise<{ cancelled: boolean; selectedText?: string }> {
 		const position = options?.position ?? "before";
 		const beforeResult = await this.emitBeforeFork(entryId, { position });

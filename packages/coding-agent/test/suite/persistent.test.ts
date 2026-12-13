@@ -13,6 +13,7 @@ import {
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { parseArgs } from "../../src/cli/args.ts";
+import type { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
 import type { ExtensionCommandContext, ExtensionToolContext } from "../../src/core/extensions/types.ts";
 import { createAgentSession } from "../../src/core/sdk.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
@@ -55,6 +56,14 @@ describe("per-session persistent mode", () => {
 		const tool = runner.createToolContext("test", undefined);
 		const command = runner.createCommandContext();
 		const replacement = session.createReplacedSessionContext();
+		type Handoff = ((ctx: typeof replacement) => Promise<void>) | undefined;
+		type NewOptions = NonNullable<Parameters<AgentSessionRuntime["newSession"]>[0]>;
+		type ForkOptions = NonNullable<Parameters<AgentSessionRuntime["fork"]>[1]>;
+		type SwitchOptions = NonNullable<Parameters<AgentSessionRuntime["switchSession"]>[1]>;
+		expectTypeOf<NewOptions["withSession"]>().toEqualTypeOf<Handoff>();
+		expectTypeOf<ForkOptions["withSession"]>().toEqualTypeOf<Handoff>();
+		expectTypeOf<SwitchOptions["withSession"]>().toEqualTypeOf<Handoff>();
+
 		const { persistent, persistentProtocol, ...base } = runner.createContext();
 
 		const toolFixture: ExtensionToolContext = {
