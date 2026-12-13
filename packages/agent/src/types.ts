@@ -7,6 +7,7 @@ import type {
 	JsonValue,
 	Message,
 	Model,
+	PersistentOptions,
 	SimpleStreamOptions,
 	TextContent,
 	Tool,
@@ -196,7 +197,7 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 		model: Model<Api>,
 		context: AgentContext,
 		transcript: TranscriptContext,
-	) => Pick<SimpleStreamOptions, "persistent" | "renewPersistentDeadline">;
+	) => PersistentOptions;
 	model: Model<any>;
 
 	/**

@@ -551,7 +551,7 @@ export class Agent {
 				if (this.activeRun) this.activeRun.hasPendingPersistentRequest = persistent;
 				const renewPersistentDeadline = prepared?.renewPersistentDeadline || this.renewPersistentDeadline;
 				if (persistent) this.renewPersistentDeadline = false;
-				return { persistent, renewPersistentDeadline };
+				return { ...prepared, persistent, renewPersistentDeadline };
 			},
 			sessionId: this.sessionId,
 			onPayload: this.onPayload,

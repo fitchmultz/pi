@@ -40,6 +40,7 @@ import {
 	getProviderSummaryStandIn,
 	isPersistentDeadlineExceeded,
 	normalizeContext,
+	type PersistentOptions,
 	type ProviderSummaryRequest,
 	retryDelayMs,
 	supportsProviderSummary,
@@ -687,9 +688,7 @@ export class AgentSession {
 	// Tool registry for extension getTools/setTools
 	private _toolRegistry: Map<string, AgentTool> = new Map();
 	private readonly _persistentClock = createPersistentClock(this);
-	private _openAIRequest?:
-		| { kind: "custom"; model: Model<Api>; renew: boolean; release: () => boolean }
-		| { kind: "prepared"; model: Model<Api>; signIn: boolean };
+	private _openAIRequest?: { model: Model<Api>; signIn: boolean };
 	/** Created on the first `ctx.executeTool()` call or background run. */
 	private _nestedToolCalls: NestedToolCallRunner | undefined;
 	/**
@@ -2214,18 +2213,6 @@ export class AgentSession {
 			}
 		}
 
-		// A non-delegating stream used its own options. Retire its renewal before the reply
-		// or any new renewal queued by a reply handler is recorded on this branch.
-		if (
-			event.type === "message_start" &&
-			event.message.role === "assistant" &&
-			this._openAIRequest?.kind === "custom"
-		) {
-			const request = this._openAIRequest;
-			this._openAIRequest = undefined;
-			if (request.release() && request.renew) this.sessionManager.consumePersistentRenewal(request.model);
-		}
-
 		// Emit to extensions first, then notify public listeners.
 		await this._emitExtensionEvent(event);
 		this._emit(event.type === "agent_end" ? { ...event, willRetry: this._willRetryAfterAgentEnd(event) } : event);
@@ -2262,8 +2249,7 @@ export class AgentSession {
 				const request = this._openAIRequest;
 				this._openAIRequest = undefined;
 				// Enabling during a fixed first reply can change the clock route once that reply lands.
-				if (this.persistent && (request?.kind === "prepared" || !assistantMsg.persistent))
-					this._syncPersistentClock();
+				if (this.persistent && (request || !assistantMsg.persistent)) this._syncPersistentClock();
 				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
 					this._overflowRecoveryAttempted = false;
 				}
@@ -2603,7 +2589,7 @@ export class AgentSession {
 
 	private _persistentProtocol(model: Model<Api>, messages: readonly { role: string }[]): "codex" | "responses" {
 		const signIn =
-			this._openAIRequest?.kind === "prepared" && this._openAIRequest.model === model
+			this._openAIRequest?.model === model
 				? this._openAIRequest.signIn
 				: this._modelRuntime.usesChatGPTSignIn(model);
 		return model.api === "openai-codex-responses" ||
@@ -2689,21 +2675,29 @@ export class AgentSession {
 	}
 
 	/** Finalize against the actual dispatch model, after agent_start and context hooks have settled. */
-	private _preparePersistentRequest(model: Model<Api>, context: AgentContext, transcript: TranscriptContext) {
+	private _preparePersistentRequest(
+		model: Model<Api>,
+		context: AgentContext,
+		transcript: TranscriptContext,
+	): PersistentOptions {
 		const selected = modelsAreEqual(model, this.model) && model.api === this.model?.api;
 		const persistent =
 			supportsPersistentMode(model) &&
 			((selected && this.persistent) || persistentHistory(model, transcript.messages) === "hosted");
+		const renewalEntryId = persistent ? this.sessionManager.pendingPersistentRenewalId(model) : undefined;
 		let renew: boolean | undefined;
-		const prepare = () => {
-			const client = persistent && this._persistentProtocol(model, transcript.messages) === "codex";
+		const prepare = (dispatch: TranscriptContext) => {
+			const client = persistent && this._persistentProtocol(model, dispatch.messages) === "codex";
 			if (persistent && !client && !this._allowsHostedClock()) {
 				throw new Error(
 					"Hosted persistent mode requires the clock tool. Allow clock or start a new session without Persistent.",
 				);
 			}
-			// A credential retry prepares the same request, not a new renewal.
-			if (persistent) renew ??= this.sessionManager.consumePersistentRenewal(model);
+			// Credential retries reuse this request's intent, never a renewal queued while it was pending.
+			if (renewalEntryId !== undefined && renew === undefined) {
+				this.sessionManager.consumePersistentRenewal(model, renewalEntryId);
+				renew = true;
+			}
 			const refreshClient = client && renew;
 			if (refreshClient) {
 				renewPersistentBudget(this.sessionManager);
@@ -2717,23 +2711,25 @@ export class AgentSession {
 					clockMode !== this._runPersistentClockMode ||
 					(selected && (options.model?.id !== model.id || options.model.provider !== model.provider)))
 			) {
-				this._reconcilePersistentPrompt(model, context, transcript, options, clockMode);
+				this._reconcilePersistentPrompt(model, context, dispatch, options, clockMode);
+				// The runtime and direct pi-ai calls normalize their own transcript object.
+				transcript.messages = dispatch.messages;
 			}
 			return renew ?? false;
 		};
 		if (persistent && model.provider === "openai") {
-			const release = this._modelRuntime.preparePersistentRequest(transcript, (signIn) => {
-				this._openAIRequest = { kind: "prepared", model, signIn };
-				if (model === this.model) this._syncPersistentClock();
-				return prepare();
-			});
-			if (runtimeStreamFunctions.get(this.agent.streamFunction) === this._modelRuntime) return { persistent };
-			// A wrapper can supply its own credentials. Pass the renewal intent without deciding its route.
-			const pending = this.sessionManager.hasPersistentRenewal(model);
-			this._openAIRequest = { kind: "custom", model, renew: pending, release };
-			return { persistent, renewPersistentDeadline: pending };
+			const preview = this._modelRuntime.usesChatGPTSignIn(model);
+			return {
+				persistent,
+				renewPersistentDeadline: renewalEntryId !== undefined,
+				preparePersistent: (signIn, dispatch) => {
+					this._openAIRequest = { model, signIn: signIn ?? preview };
+					if (model === this.model) this._syncPersistentClock();
+					return prepare(dispatch);
+				},
+			};
 		}
-		return { persistent, renewPersistentDeadline: prepare() };
+		return { persistent, renewPersistentDeadline: prepare(transcript) };
 	}
 
 	private _reconcilePersistentPrompt(

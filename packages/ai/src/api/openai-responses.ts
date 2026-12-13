@@ -110,23 +110,15 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 ): AssistantMessageEventStream => {
 	const stream = new AssistantMessageEventStream();
 	const compat = getCompat(model);
-	const normalizedContext = resolveOpenAIResponsesContext(model, context, compat.supportsMidConvoSystemMessages);
 
 	// Start async processing
 	(async () => {
-		const { persistentRoute, configurationUpdateEffort, metadata } = resolveResponsesReasoning(
-			model,
-			normalizedContext,
-			options,
-			isChatGPTSignIn(model, options?.apiKey),
-		);
 		const output: AssistantMessage = {
 			role: "assistant",
 			content: [],
 			api: model.api as Api,
 			provider: model.provider,
 			model: model.id,
-			...metadata,
 			usage: {
 				input: 0,
 				output: 0,
@@ -140,11 +132,23 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 		};
 
 		try {
-			// Create OpenAI client
 			const apiKey = getClientApiKey(model.provider, options?.apiKey, options?.headers);
-			if (options?.providerSummary !== undefined && isChatGPTSignIn(model, options.apiKey)) {
+			const signIn = isChatGPTSignIn(model, options?.apiKey);
+			if (options?.providerSummary !== undefined && signIn) {
 				throw new Error("Sign in with ChatGPT does not support OpenAI compaction_trigger");
 			}
+			if (options?.preparePersistent && !options.cacheWarm) {
+				const { preparePersistent, ...rest } = options;
+				options = { ...rest, renewPersistentDeadline: preparePersistent(signIn, context) };
+			}
+			const normalizedContext = resolveOpenAIResponsesContext(model, context, compat.supportsMidConvoSystemMessages);
+			const { persistentRoute, configurationUpdateEffort, metadata } = resolveResponsesReasoning(
+				model,
+				normalizedContext,
+				options,
+				signIn,
+			);
+			Object.assign(output, metadata);
 			const cacheRetention = resolveOpenAICacheRetention(options?.cacheRetention, options?.env);
 			const cacheSessionId = cacheRetention === "none" ? undefined : options?.sessionId;
 			const grammarToolInputProperties = createGrammarToolInputProperties(
@@ -326,6 +330,7 @@ export const streamSimple: StreamFunction<"openai-responses", SimpleStreamOption
 
 	const base = {
 		...buildBaseOptions(model, context, options, options?.apiKey),
+		preparePersistent: options?.preparePersistent,
 		toolChoice: options?.toolChoice,
 	} satisfies OpenAIResponsesOptions;
 	const clampedReasoning = options?.reasoning ? clampThinkingLevel(model, options.reasoning) : undefined;

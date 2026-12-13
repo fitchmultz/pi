@@ -437,6 +437,11 @@ export interface PersistentOptions {
 	persistent?: boolean;
 	/** Request a fresh server deadline on this request only. */
 	renewPersistentDeadline?: boolean;
+	/**
+	 * Finalize clock policy and declarations before dispatch. Returns whether to renew the hosted deadline.
+	 * Pass the effective ChatGPT sign-in decision, or undefined for the agent's custom-stream fallback.
+	 */
+	preparePersistent?: (signIn: boolean | undefined, transcript: TranscriptContext) => boolean;
 }
 
 // Unified options with reasoning passed to streamSimple() and completeSimple()

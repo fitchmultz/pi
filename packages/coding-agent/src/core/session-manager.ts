@@ -510,7 +510,7 @@ function pathFromLeaf(index: ReadonlyMap<string, SessionEntry>, leaf: SessionEnt
 
 type SessionContextSettings = Pick<SessionContext, "thinkingLevel" | "model"> & {
 	persistent: boolean;
-	persistentRenewal?: string;
+	persistentRenewal?: { target: string; entryId: string };
 };
 
 function renewalTarget(model: Model<Api>): string {
@@ -524,7 +524,8 @@ function applySessionContextSettings(settings: SessionContextSettings, entry: Se
 		settings.persistent = entry.data === true;
 		if (!settings.persistent) settings.persistentRenewal = undefined;
 	} else if (entry.type === "custom" && entry.customType === "pi.persistent-renewal") {
-		settings.persistentRenewal = typeof entry.data === "string" ? entry.data : undefined;
+		settings.persistentRenewal =
+			typeof entry.data === "string" ? { target: entry.data, entryId: entry.id } : undefined;
 	} else if (entry.type === "compaction" && entry.firstKeptEntryId === entry.id) {
 		settings.persistentRenewal = undefined;
 	} else if (entry.type === "model_change") {
@@ -2676,12 +2677,14 @@ export class SessionManager {
 		this.appendCustomEntry("pi.persistent-renewal", renewalTarget(model));
 	}
 
-	hasPersistentRenewal(model: Model<Api>): boolean {
-		return this._getActiveBranch().settings.persistentRenewal === renewalTarget(model);
+	pendingPersistentRenewalId(model: Model<Api>): string | undefined {
+		const pending = this._getActiveBranch().settings.persistentRenewal;
+		return pending?.target === renewalTarget(model) ? pending.entryId : undefined;
 	}
 
-	consumePersistentRenewal(model: Model<Api>): boolean {
-		if (!this.hasPersistentRenewal(model)) return false;
+	consumePersistentRenewal(model: Model<Api>, expectedEntryId?: string): boolean {
+		const pending = this.pendingPersistentRenewalId(model);
+		if (pending === undefined || (expectedEntryId !== undefined && pending !== expectedEntryId)) return false;
 		this.appendCustomEntry("pi.persistent-renewal", null);
 		return true;
 	}

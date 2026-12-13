@@ -402,19 +402,31 @@ async function streamAssistantResponse(
 	const live = getPersistentOptions?.(config.model, context, llmContext);
 	const persistent = (live?.persistent ?? requested) && supportsPersistentMode(config.model);
 	const renewPersistentDeadline = live?.renewPersistentDeadline ?? renewal;
+	const prepare = persistent && (live?.preparePersistent ?? options.preparePersistent);
+	let fallback = prepare;
 	const response = await streamFunction(config.model, llmContext, {
 		...options,
 		...(persistent ? { persistent: true, reasoning: undefined, renewPersistentDeadline } : {}),
+		preparePersistent: prepare
+			? (signIn, transcript) => {
+					fallback = undefined;
+					return prepare(signIn, transcript);
+				}
+			: undefined,
 		apiKey: resolvedApiKey,
 		identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
 		signal,
 	});
 	// Record the requested level, whichever stream function answered.
-	const result = async () =>
-		Object.assign(await response.result(), {
+	const result = async () => {
+		const message = await response.result();
+		if (fallback && message.stopReason !== "error" && message.stopReason !== "aborted")
+			fallback(undefined, llmContext);
+		return Object.assign(message, {
 			thinkingLevel: config.reasoning ?? "off",
 			...(persistent ? { persistent: true } : {}),
 		});
+	};
 
 	let partialMessage: AssistantMessage | null = null;
 	let addedPartial = false;
@@ -422,6 +434,11 @@ async function streamAssistantResponse(
 	for await (const event of response) {
 		switch (event.type) {
 			case "start":
+				// Custom transports may bypass both the runtime and pi-ai. Validate before accepting a reply.
+				if (fallback) {
+					fallback(undefined, llmContext);
+					fallback = undefined;
+				}
 				partialMessage = event.partial;
 				context.messages.push(partialMessage);
 				addedPartial = true;

@@ -11,7 +11,8 @@ import {
 	OPENAI_PERSISTENT_REFRESH_MS,
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-import { getModel } from "@earendil-works/pi-ai/compat";
+import { stream as streamOpenAIResponses } from "@earendil-works/pi-ai/api/openai-responses";
+import { getModel, streamSimple } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { parseArgs } from "../../src/cli/args.ts";
@@ -64,6 +65,11 @@ function hostedReply() {
 		providerThinkingLevel: "persistent",
 		persistentDeadline: { deadline: "2026-12-13T09:00:00Z", reason: "activated" as const },
 	};
+}
+
+function completedResponse() {
+	const event = { type: "response.completed", response: { id: "resp_1", status: "completed", output: [] } };
+	return new Response(`data: ${JSON.stringify(event)}\n\n`, { headers: { "content-type": "text/event-stream" } });
 }
 
 afterEach(() => {
@@ -411,6 +417,99 @@ describe("per-session persistent mode", () => {
 			expect.anything(),
 		);
 	});
+
+	it.each(["simple", "responses"])(
+		"validates excluded clocks with the effective credentials before direct pi-ai dispatch (%s)",
+		async (api) => {
+			const { session } = await setup({ excludedToolNames: ["clock"] });
+			await session.modelRuntime.setRuntimeApiKey("openai", "sk-preview");
+			await session.setModel(responses);
+			session.setPersistent(true);
+			const fetch = vi.fn<typeof globalThis.fetch>(async () => completedResponse());
+			const stream = api === "simple" ? streamSimple : streamOpenAIResponses;
+			let apiKey = "sk-direct";
+			session.agent.streamFunction = (_, context, options) =>
+				stream(responses, context, { ...options, apiKey, fetch, transport: "sse", serviceTier: undefined });
+			await session.prompt("hosted");
+			expect(fetch).not.toHaveBeenCalled();
+			expect(session.messages.at(-1)).toMatchObject({ errorMessage: expect.stringMatching(/requires.*clock/) });
+			apiKey = "direct-access-token";
+			await session.prompt("client");
+			expect(fetch).toHaveBeenCalledOnce();
+			expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop", providerThinkingLevel: "disabled" });
+			const body = String(fetch.mock.calls[0][1]?.body);
+			expect(body).toContain("Deadline:");
+			expect(body).not.toContain("Use clock");
+			expect(JSON.parse(body).tools ?? []).not.toContainEqual({ type: "clock" });
+		},
+	);
+
+	it("rejects a nonparticipating hosted stream before recording its first assistant event", async () => {
+		const { session } = await setup({ excludedToolNames: ["clock"] });
+		await session.modelRuntime.setRuntimeApiKey("openai", "sk-preview");
+		await session.setModel(responses);
+		session.setPersistent(true);
+		const starts: string[] = [];
+		session.subscribe((event) => {
+			if (event.type === "message_start" && event.message.role === "assistant")
+				starts.push(event.message.stopReason);
+		});
+		session.agent.streamFunction = () => {
+			const stream = createAssistantMessageEventStream();
+			stream.push({ type: "start", partial: hostedReply() });
+			stream.push({ type: "done", reason: "stop", message: hostedReply() });
+			return stream;
+		};
+		await session.prompt("hosted");
+		expect(starts).toEqual(["error"]);
+		expect(session.messages.at(-1)).toMatchObject({ errorMessage: expect.stringMatching(/requires.*clock/) });
+	});
+
+	it.each(["direct", "mock"])(
+		"keeps a second renewal queued during a %s request before its first event",
+		async (mode) => {
+			const { session, sessionManager } = await setup();
+			await session.modelRuntime.setRuntimeApiKey("openai", "sk-preview");
+			await session.setModel(responses);
+			session.setPersistent(true);
+			session.queuePersistentDeadlineRenewal();
+			const renewals: boolean[] = [];
+			const inFlight = () => {
+				if (renewals.length === 1) session.queuePersistentDeadlineRenewal();
+			};
+			const sent: { input: { type?: string }[] }[] = [];
+			const pending: (string | undefined)[] = [];
+			session.agent.streamFunction = (_, context, options) => {
+				renewals.push(!!options?.renewPersistentDeadline);
+				if (mode === "direct") {
+					return streamSimple(responses, context, {
+						...options,
+						apiKey: "sk-direct",
+						transport: "sse",
+						fetch: async (_, init) => {
+							sent.push(JSON.parse(String(init?.body)));
+							pending.push(sessionManager.pendingPersistentRenewalId(responses));
+							inFlight();
+							return completedResponse();
+						},
+					});
+				}
+				const stream = createAssistantMessageEventStream();
+				inFlight();
+				stream.push({ type: "done", reason: "stop", message: hostedReply() });
+				return stream;
+			};
+			await session.prompt("first");
+			await session.prompt("second");
+			await session.prompt("third");
+			expect(renewals).toEqual([true, true, false]);
+			expect(sessionManager.pendingPersistentRenewalId(responses)).toBeUndefined();
+			if (mode === "direct") {
+				expect(pending).toEqual([undefined, undefined, undefined]);
+				expect(sent.map(({ input }) => input.at(-1)?.type === "configuration_update")).toEqual(renewals);
+			}
+		},
+	);
 
 	it("adds the client clock executor and declaration independently of custom Persistent guidance", async () => {
 		const h = await setup({
