@@ -10,8 +10,8 @@ const help = `Usage:
   node scripts/ci-scope.mjs --event pull_request|push|workflow_dispatch [--base SHA --head SHA]
 
 Compare immutable Git commits (the merge base on pull_request; every change
-since verified main CI on push), print JSON, and write docs-only and test-matrix
-to GITHUB_OUTPUT. Manual dispatch, unknown paths, workspace configuration and
+since verified main CI on push), print JSON, and write docs-only, test-matrix
+and parallel-matrix to GITHUB_OUTPUT. Manual dispatch, unknown paths, workspace configuration and
 missing comparisons run all suites.`;
 
 const ZERO_SHA = "0".repeat(40);
@@ -147,7 +147,15 @@ try {
 		const docsOnly = suites.length === 0;
 		const matrix = testMatrix(suites);
 		if (process.env.GITHUB_OUTPUT) {
-			appendFileSync(process.env.GITHUB_OUTPUT, `docs-only=${docsOnly}\ntest-matrix=${JSON.stringify(matrix)}\n`);
+			// Reuse requires every label, including the independently routed Mac job.
+			const parallel = matrix.include.filter(
+				({ name, node, os }) => !(name === "coding-agent" && node === "26" && os === "macos-latest"),
+			);
+			appendFileSync(process.env.GITHUB_OUTPUT, [
+				`docs-only=${docsOnly}`,
+				`test-matrix=${JSON.stringify(matrix)}`,
+				`parallel-matrix=${JSON.stringify({ include: parallel })}`,
+			].join("\n") + "\n");
 		}
 		if (process.env.GITHUB_STEP_SUMMARY) {
 			appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Test suites: ${docsOnly ? "docs only" : suites.join(", ")}\n`);

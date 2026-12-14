@@ -98,7 +98,15 @@ function assertPlanned(result, suites) {
 	const plan = JSON.parse(result.stdout);
 	const docsOnly = suites.length === 0;
 	assert.equal(plan.docsOnly, docsOnly);
-	assert.equal(result.output, `docs-only=${docsOnly}\ntest-matrix=${JSON.stringify(plan.matrix)}\n`);
+	const outputs = Object.fromEntries(result.output.trim().split("\n").map((line) => line.split("=")));
+	assert.equal(outputs["docs-only"], String(docsOnly));
+	assert.deepEqual(JSON.parse(outputs["test-matrix"]), plan.matrix);
+	const parallel = JSON.parse(outputs["parallel-matrix"]).include;
+	const mac = workflow.jobs["mac-coding-agent"].name;
+	assert.equal(mac, "test (coding-agent / Node 26, macos)");
+	const scheduled = parallel.map((job) => job.label);
+	if (!docsOnly) scheduled.push(mac);
+	assert.deepEqual(scheduled.sort(), plan.matrix.include.map((job) => job.label).sort());
 	const expected = suites.flatMap((name) => {
 		const targets = ["ubuntu-latest/26", "macos-latest/26"];
 		if (name === "coding-agent" || name === "other") targets.push("ubuntu-latest/24");
@@ -390,7 +398,8 @@ test("ci-gate accepts a verified matrix skip but still requires independent push
 	const check = (changes) => spawnSync("bash", ["-c", gate], {
 		env: {
 			SCOPE_RESULT: "success", BUILD_CHECK_RESULT: "success", MCP_RESULT: "success",
-			DOCS_ONLY: "false", SKIP_MATRIX: "true", TEST_RESULT: "skipped", ...changes,
+			DOCS_ONLY: "false", SKIP_MATRIX: "true", TEST_RESULT: "skipped",
+			MAC_CAPACITY_RESULT: "skipped", MAC_TEST_RESULT: "skipped", ...changes,
 		},
 	}).status;
 	assert.equal(check({}), 0);
@@ -398,6 +407,15 @@ test("ci-gate accepts a verified matrix skip but still requires independent push
 		{ SCOPE_RESULT: "failure" }, { BUILD_CHECK_RESULT: "skipped" }, { MCP_RESULT: "failure" },
 		{ SKIP_MATRIX: "false" }, { TEST_RESULT: "cancelled" },
 	]) assert.equal(check(changes), 1);
+
+	const hosted = { SKIP_MATRIX: "false", TEST_RESULT: "success", MAC_TEST_RESULT: "success" };
+	assert.equal(check(hosted), 0);
+	assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "success" }), 0);
+	for (const result of ["failure", "cancelled", "skipped"]) {
+		assert.equal(check({ ...hosted, MAC_TEST_RESULT: result }), 1);
+		assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "success", MAC_TEST_RESULT: result }), 1);
+	}
+	assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "failure" }), 1);
 });
 
 test("every Linux apt-get step in ci.yml and env.yml configures backup DNS resolvers beforehand", () => {

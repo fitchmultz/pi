@@ -21,7 +21,7 @@ jobs:
       actions: read
       pull-requests: read
     outputs:
-      test-matrix: ${{ steps.scope.outputs.test-matrix }}
+      parallel-matrix: ${{ steps.scope.outputs.parallel-matrix }}
       docs-only: ${{ steps.scope.outputs.docs-only }}
       skip-matrix: ${{ steps.scope.outputs.docs-only == 'true' || steps.reuse.outputs.verified == 'true' }}
     steps:
@@ -103,7 +103,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.scope.outputs.test-matrix) }}
+      matrix: ${{ fromJSON(needs.scope.outputs.parallel-matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,10 +135,6 @@ jobs:
 
       - name: Build
         run: |
-          # Exercise a case-aliased checkout without a second install, build and test job.
-          if [ "$RUNNER_OS" = macOS ] && [ "${{ matrix.name }}" = coding-agent ]; then
-            cd "$(dirname "$PWD")/$(basename "$PWD" | tr '[:lower:]' '[:upper:]')"
-          fi
           case "${{ matrix.name }}" in
             coding-agent|durable|chord) node scripts/build.mjs "${{ matrix.name }}" ;;
             *) npm run build ;;
@@ -173,20 +169,77 @@ jobs:
         if: matrix.name == 'other'
         run: npm run build:daemon --workspace packages/env
 
-      - name: macOS restart and process tests
-        if: runner.os == 'macOS' && matrix.name == 'coding-agent'
-        timeout-minutes: 30
-        run: ./test.sh -- scripts/test-suite.sh coding-agent processes
-
       - name: Test
-        # GitHub's macos-latest ARM64 runners default Node 26 V8 old space to ~2 GiB, causing
-        # export-compact.test.ts (MAX_V8_STRING_LENGTH ~512 MiB) to OOM under Vitest's fork pool.
-        run: |
-          if [ "${{ runner.os }}" = "macOS" ] && [ "${{ matrix.name }}" = "coding-agent" ]; then
-            ./test.sh -- env NODE_OPTIONS="--max-old-space-size=4096" scripts/test-suite.sh coding-agent remaining
-          else
-            ./test.sh -- scripts/test-suite.sh "${{ matrix.name }}"
-          fi
+        run: ./test.sh -- scripts/test-suite.sh "${{ matrix.name }}"
+
+  mac-capacity:
+    name: macOS capacity ${{ github.sha }}
+    needs: scope
+    if: >-
+      needs.scope.outputs.skip-matrix == 'false' && vars.PI_MACOS_VM == 'true' &&
+      github.repository == 'fitchmultz/pi' && github.actor == 'fitchmultz' && github.run_attempt == '1' &&
+      ((github.event_name == 'pull_request' && github.base_ref == 'main' &&
+        github.event.pull_request.user.login == 'fitchmultz' && github.event.pull_request.head.repo.full_name == github.repository) ||
+       ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      route: ${{ steps.capacity.outputs.route }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check isolated macOS capacity
+        id: capacity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-mac-capacity.mjs
+
+  # Keep the exact job name used by the merge-tree proof. Only a skipped
+  # capacity check or an explicit hosted route can fall back, never a failure.
+  mac-coding-agent:
+    name: test (coding-agent / Node 26, macos)
+    needs: [scope, mac-capacity]
+    if: >-
+      !cancelled() && needs.scope.outputs.skip-matrix == 'false' &&
+      (needs.mac-capacity.result == 'skipped' ||
+       (needs.mac-capacity.result == 'success' &&
+        (needs.mac-capacity.outputs.route == 'passed' || needs.mac-capacity.outputs.route == 'hosted')))
+    runs-on: ${{ github.run_attempt == '1' && needs.mac-capacity.outputs.route == 'passed' && 'ubuntu-latest' || 'macos-latest' }}
+    steps:
+      - name: Confirm isolated macOS suite passed
+        if: runner.os == 'Linux'
+        env:
+          CAPACITY_RESULT: ${{ needs.mac-capacity.result }}
+          ROUTE: ${{ needs.mac-capacity.outputs.route }}
+        run: test "$CAPACITY_RESULT" = success && test "$ROUTE" = passed
+
+      - name: Checkout
+        if: runner.os == 'macOS'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        if: runner.os == 'macOS'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          check-latest: true
+          cache: npm
+
+      - name: Install system dependencies
+        if: runner.os == 'macOS'
+        run: brew install fd ripgrep tmux coreutils
+
+      - name: Build and test coding-agent
+        if: runner.os == 'macOS'
+        run: scripts/ci-mac-coding-agent.sh
 
   mcp-conformance:
     needs: scope
@@ -213,7 +266,7 @@ jobs:
 
   ci-gate:
     name: ci-gate
-    needs: [scope, build-check, test, mcp-conformance]
+    needs: [scope, build-check, test, mac-capacity, mac-coding-agent, mcp-conformance]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -227,6 +280,8 @@ jobs:
           SKIP_MATRIX: ${{ needs.scope.outputs.skip-matrix }}
           BUILD_CHECK_RESULT: ${{ needs.build-check.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          MAC_CAPACITY_RESULT: ${{ needs.mac-capacity.result }}
+          MAC_TEST_RESULT: ${{ needs.mac-coding-agent.result }}
           MCP_RESULT: ${{ needs.mcp-conformance.result }}
         run: |
           set -euo pipefail
@@ -244,4 +299,6 @@ jobs:
           require_ok "scope" "$SCOPE_RESULT" "false"
           require_ok "build-check" "$BUILD_CHECK_RESULT" "false"
           require_ok "test" "$TEST_RESULT" "$SKIP_MATRIX"
+          require_ok "mac-capacity" "$MAC_CAPACITY_RESULT" "true"
+          require_ok "mac-coding-agent" "$MAC_TEST_RESULT" "$SKIP_MATRIX"
           require_ok "mcp-conformance" "$MCP_RESULT" "$DOCS_ONLY"
