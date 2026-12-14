@@ -7,7 +7,7 @@
 export type { TestedPlugin } from "@earendil-works/chord/plugins";
 export type { ServerError } from "../../server.ts";
 export { BROWSER_SKIP, Browser, DESKTOP, PHONE, SHOTS, type Viewport } from "./testing/browser.ts";
-export { callAnswer } from "./testing/faux-model-provider/contract.ts";
+export { callAnswer, callsAnswer } from "./testing/faux-model-provider/contract.ts";
 export { owner, person } from "./testing/identities.ts";
 export {
 	type Holders,
@@ -59,3 +59,5 @@ export {
 } from "./testing/things-store.ts";
 export { type VaultUnderTest, vaultBackendCases } from "./testing/vault-kit.ts";
 export { within } from "./testing/waits.ts";
+// A target's full address, for a test opening a page there (pages link to targets with `useLinks`, by their ids).
+export { targetPath } from "./web/route.ts";

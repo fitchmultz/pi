@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -281,52 +290,94 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		expect(getMessageText(failedRead)).toContain("Working directory unavailable");
 	});
 
-	it.each([
-		{ spelling: "an @ prefix", formatPath: (path: string) => `@${path}` },
-		{ spelling: "non-breaking spaces", formatPath: (path: string) => path.replaceAll(" ", "\u00a0") },
-	])(
-		"normalizes paths using $spelling for all native file tools after switching directories",
-		async ({ formatPath }) => {
+	it("tries Unicode-space variants only for existing paths and writes the exact spelling after switching directories", async () => {
+		const formatPath = (path: string) => path.replaceAll(" ", "\u00a0");
+		const h = await createHarness({
+			initialActiveToolNames: ["change_dir", "read", "write", "edit", "ls", "grep", "find"],
+			extensionFactories: [createChangeWorkingDirExtension()],
+		});
+		harnesses.push(h);
+
+		const selected = "selected\u00a0directory";
+		const notes = join(h.tempDir, selected, "my notes");
+		mkdirSync(notes, { recursive: true });
+		writeFileSync(join(notes, "seed file.txt"), "seed content\n");
+		writeFileSync(join(notes, "draft file.txt"), "draft content\n");
+
+		h.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("change_dir", { path: selected }),
+					fauxToolCall("read", { path: formatPath("my notes/seed file.txt") }),
+					fauxToolCall("write", { path: formatPath("new notes/created file.txt"), content: "new content\n" }),
+					fauxToolCall("edit", {
+						path: formatPath("my notes/draft file.txt"),
+						edits: [{ oldText: "draft", newText: "edited" }],
+					}),
+					fauxToolCall("ls", { path: formatPath("my notes") }),
+					fauxToolCall("grep", { path: formatPath("my notes"), pattern: "seed content" }),
+					fauxToolCall("find", { path: formatPath("my notes"), pattern: "seed file.txt" }),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("Done"),
+		]);
+		await h.session.prompt("Use the same path spelling in every file tool");
+
+		expect(getMessageText(getToolResult(h, "read"))).toContain("seed content");
+		expect(readFileSync(join(h.tempDir, selected, formatPath("new notes/created file.txt")), "utf8")).toBe(
+			"new content\n",
+		);
+		expect(readFileSync(join(notes, "draft file.txt"), "utf8")).toBe("edited content\n");
+		expect(getMessageText(getToolResult(h, "ls"))).toContain("seed file.txt");
+		expect(getMessageText(getToolResult(h, "grep"))).toContain("seed file.txt:1: seed content");
+		expect(getMessageText(getToolResult(h, "find"))).toBe("seed file.txt");
+		expect(existsSync(join(h.tempDir, selected, "new notes"))).toBe(false);
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"resolves alternate spellings after native symlink/.. traversal",
+		async () => {
 			const h = await createHarness({
-				initialActiveToolNames: ["change_dir", "read", "write", "edit", "ls", "grep", "find"],
+				initialActiveToolNames: ["read", "edit"],
 				extensionFactories: [createChangeWorkingDirExtension()],
 			});
 			harnesses.push(h);
-
-			const selected = "selected\u00a0directory";
-			const notes = join(h.tempDir, selected, "my notes");
-			mkdirSync(notes, { recursive: true });
-			writeFileSync(join(notes, "seed file.txt"), "seed content\n");
-			writeFileSync(join(notes, "draft file.txt"), "draft content\n");
-
+			const nested = join(h.tempDir, "nested");
+			mkdirSync(join(nested, "child"), { recursive: true });
+			symlinkSync(join(nested, "child"), join(h.tempDir, "link"));
+			writeFileSync(join(nested, "my notes"), "native");
+			writeFileSync(join(h.tempDir, "my notes"), "lexical");
+			const path = "link/../my\u00a0notes";
 			h.setResponses([
-				fauxAssistantMessage(
-					[
-						fauxToolCall("change_dir", { path: selected }),
-						fauxToolCall("read", { path: formatPath("my notes/seed file.txt") }),
-						fauxToolCall("write", { path: formatPath("my notes/created file.txt"), content: "new content\n" }),
-						fauxToolCall("edit", {
-							path: formatPath("my notes/draft file.txt"),
-							edits: [{ oldText: "draft", newText: "edited" }],
-						}),
-						fauxToolCall("ls", { path: formatPath("my notes") }),
-						fauxToolCall("grep", { path: formatPath("my notes"), pattern: "seed content" }),
-						fauxToolCall("find", { path: formatPath("my notes"), pattern: "seed file.txt" }),
-					],
-					{ stopReason: "toolUse" },
-				),
+				fauxAssistantMessage(fauxToolCall("read", { path }), { stopReason: "toolUse" }),
+				fauxAssistantMessage(fauxToolCall("edit", { path, edits: [{ oldText: "native", newText: "edited" }] }), {
+					stopReason: "toolUse",
+				}),
 				fauxAssistantMessage("Done"),
 			]);
-			await h.session.prompt("Use the same path spelling in every file tool");
-
-			expect(getMessageText(getToolResult(h, "read"))).toContain("seed content");
-			expect(readFileSync(join(notes, "created file.txt"), "utf8")).toBe("new content\n");
-			expect(readFileSync(join(notes, "draft file.txt"), "utf8")).toBe("edited content\n");
-			expect(getMessageText(getToolResult(h, "ls"))).toContain("seed file.txt");
-			expect(getMessageText(getToolResult(h, "grep"))).toContain("seed file.txt:1: seed content");
-			expect(getMessageText(getToolResult(h, "find"))).toBe("seed file.txt");
+			await h.session.prompt("Read and edit the file via the link");
+			expect(getMessageText(getToolResult(h, "read"))).toBe("native");
+			expect(readFileSync(join(nested, "my notes"), "utf8")).toBe("edited");
+			expect(readFileSync(join(h.tempDir, "my notes"), "utf8")).toBe("lexical");
 		},
 	);
+
+	it("keeps a leading @ literal even when only the unprefixed path exists", async () => {
+		const h = await createHarness({
+			initialActiveToolNames: ["write"],
+			extensionFactories: [createChangeWorkingDirExtension()],
+		});
+		harnesses.push(h);
+		writeFileSync(join(h.tempDir, "notes"), "original");
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("write", { path: "@notes", content: "literal" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("Done"),
+		]);
+		await h.session.prompt("Write the literal path");
+		expect(readFileSync(join(h.tempDir, "@notes"), "utf8")).toBe("literal");
+		expect(readFileSync(join(h.tempDir, "notes"), "utf8")).toBe("original");
+	});
 
 	// Regression from fitchmultz/pi#675.
 	it("prefers literal scoped and Unicode-space paths for native file tools", async () => {

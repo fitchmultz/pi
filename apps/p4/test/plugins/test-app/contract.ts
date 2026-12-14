@@ -13,7 +13,7 @@ export const TestAppApp = testAppPlugin.app("app");
 export const TestNestedApp = testAppPlugin.app("nested");
 /** An app that decides whether the chrome shows (`frame: "app"`), not listed. */
 export const TestKioskApp = testAppPlugin.app("kiosk");
-/** An app that draws the page's top bar and places the account itself (`frame: "own"`), as the coding app, not listed. */
+/** An app that places the chrome's items in the title bar itself (`frame: "own"`), as the coding app, not listed. */
 export const TestOwnApp = testAppPlugin.app("own");
 
 /** A kind whose workspaces open with the app `p4-test-app.app`: it and everything below draw in it. */
@@ -28,7 +28,6 @@ export const TestChild = testAppPlugin.workspace("child", {
 	make: { atLeast: "editor", for: "people" },
 	leaf: false,
 	input: obj({}),
-	views: [testAppPlugin.view("child")],
 });
 
 /** A kind with no views of its own. */

@@ -75,6 +75,7 @@ export function createMermaidMarkdownTransformer(options: MermaidTransformerOpti
 			return markdown;
 		}
 
+		// Skip lexing the entire message on every frame, but keep the lexer's newline normalization.
 		if (!/mermaid/i.test(markdown)) {
 			return markdown.replace(/\r\n|\r/g, "\n");
 		}

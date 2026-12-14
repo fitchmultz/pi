@@ -21,6 +21,7 @@ import {
 	type ThingId,
 	type ThingOrWorkspaceId,
 	type Tx,
+	uuidv7,
 	type ViewId,
 	type WorkspaceId,
 	type WorkspacePath,
@@ -43,7 +44,7 @@ import {
 	THINGS_PLUGIN,
 } from "./contract.ts";
 import { foldName } from "./fold.ts";
-import { type KindInfo, onePerPlace } from "./kind.ts";
+import type { KindInfo } from "./kind.ts";
 import { messages } from "./messages.ts";
 import type { MovedUses } from "./moves.ts";
 import { type InviteId, Invites } from "./people.ts";
@@ -148,7 +149,7 @@ export class TreeWrites {
 		if (root !== undefined) return root;
 		const by: Source = { kind: "plugin", plugin: THINGS_PLUGIN };
 		// Pi's id is made here, once per store.
-		const workspace = crypto.randomUUID() as WorkspaceId;
+		const workspace = uuidv7() as WorkspaceId;
 		const shows = { showsThings: true, private: false };
 		this.#putWorkspace(tx, { workspace, kind: Pi.name, name: ROOT_NAME, by, view: NO_VIEW }, undefined, shows);
 		return workspace;
@@ -367,7 +368,7 @@ export class TreeWrites {
 		const found = await this.one(tx, made.kind, made.by);
 		if (found !== undefined) return found;
 		// A store write: decided here, over the caches as of its turn.
-		makeRefusal(this.#c, made, this.#kinds.kind(made.kind).value);
+		makeRefusal(this.#c, (kind) => this.#kinds.workspaceKind(kind), made, this.#kinds.kind(made.kind).value);
 		await this.make(tx, { ...made, fixed: true });
 		return made.thing;
 	}
@@ -591,19 +592,40 @@ export function mustBeLive(c: Pick<Reads, "workspaces">, workspace: WorkspaceId)
 }
 
 /**
- * Refuses a second thing of kind `info` living in `workspace` when a place holds at most one of it (`onePerPlace`: an
- * `override` kind, or one declared so; target §3, §14 "One here"; decision 75): one keyed read of its things of that
- * kind there (index `ofKind`).
+ * Refuses a second thing of kind `info` living in `workspace` when it is an `override` kind, one per place (target §3,
+ * §14 "One here"; decision 75): one keyed read of its things of that kind there (index `ofKind`).
  */
 function oneHere(c: Pick<Reads, "places">, workspace: WorkspaceId, info: KindInfo): void {
-	if (!onePerPlace(info) || c.places.index("ofKind").get(workspace, info.name).size === 0) return;
+	if (!info.override || c.places.index("ofKind").get(workspace, info.name).size === 0) return;
 	throw invalid("args", `things: one ${info.name} here already`, { message: messages.message("oneHere") });
 }
 
-/** Throws why `thing` may not be made in `workspace` as kind `info` (`TreeWrites.make`'s check): see `make`. */
-export function makeRefusal(c: Reads, { workspace }: Pick<Made, "workspace">, info: KindInfo): void {
-	mustBeLive(c, workspace);
+/**
+ * Throws why `thing` may not be made in `workspace` as kind `info` (`TreeWrites.make`'s check): see `make`; a kind whose
+ * things only shape workspaces made below (`appliesOnlyBelow`) only where workspaces are held (`belowRefusal`).
+ */
+export function makeRefusal(
+	c: Reads,
+	workspaceKind: TreeKinds["workspaceKind"],
+	{ workspace }: Pick<Made, "workspace">,
+	info: KindInfo,
+): void {
+	const line = mustBeLive(c, workspace);
+	belowRefusal(info, workspaceKind(line.kind), workspace);
 	oneHere(c, workspace, info);
+}
+
+/**
+ * Throws, for a thing of kind `info` that only shapes workspaces made below it (`appliesOnlyBelow`), unless workspace
+ * `workspace` of workspace kind `holder` holds workspaces: in a leaf, or a workspace whose kind no plugin registers now
+ * (`undefined`: it may have been a leaf), it would shape nothing. One refusal for a make there, a make with a new
+ * workspace (the things it is made with) and a move there.
+ */
+export function belowRefusal(info: KindInfo, holder: WorkspaceKindInfo | undefined, workspace: WorkspaceId): void {
+	if (!info.appliesOnlyBelow || holder?.leaf === false) return;
+	throw invalid("args", `things: ${info.name} only shapes workspaces made below, and ${workspace} holds none`, {
+		message: messages.message("appliesOnlyBelow"),
+	});
 }
 
 /**
@@ -671,17 +693,20 @@ export function liveRefusal(c: Reads, workspace: WorkspaceId): void {
 
 /**
  * Throws why `thing` may not move from `from` to `workspace` (`TreeWrites.move`'s check): not living at `from`
- * (`notHere`), a fixed thing (`fixedStays`), no live workspace, living there already, a second `override` thing there,
- * a row on it naming a group a workspace manages that `workspace` is not at or below (it would name the group outside
- * its manager's subtree, decision 162: the move is refused, never a row quietly dropped).
+ * (`notHere`), a fixed thing (`fixedStays`), no live workspace, living there already, a thing that only shapes
+ * workspaces made below into one that holds none (`belowRefusal`), a second `override` thing there, a row on it
+ * naming a group a workspace manages that `workspace` is not at or below (it would name the group outside its
+ * manager's subtree, decision 162: the move is refused, never a row quietly dropped).
  */
 export function moveRefusal(c: Reads, kinds: TreeKinds, { workspace, from, thing }: MoveArgs): void {
 	const row = c.things.get({ thing });
 	if (row === undefined || c.places.get({ thing })?.workspace !== from) throw notHere(thing, from);
 	if (row.fixed) throw fixedStays(thing);
-	mustBeLive(c, workspace);
+	const line = mustBeLive(c, workspace);
 	if (workspace === from) throw invalid("args", `things: ${thing} lives in ${workspace} already`);
-	oneHere(c, workspace, kinds.kind(row.kind).value);
+	const info = kinds.kind(row.kind).value;
+	belowRefusal(info, kinds.workspaceKind(line.kind), workspace);
+	oneHere(c, workspace, info);
 	for (const { party } of c.roles.index("here").get(thing).values()) {
 		if (party.kind !== "group") continue;
 		const group = c.groups.get({ group: party.group });

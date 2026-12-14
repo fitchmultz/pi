@@ -1,11 +1,12 @@
-// The MCP server's sign-in flow (`CredentialFlows`, named as the kind: `MCP_FLOW`): OAuth at the authorization server of
-// the HTTP MCP server the attempt is for. Only the kind starts it (`startSignIn`, behind Edit), so the flow reads the
-// server's stored address and last challenge (its resource metadata and scope, `McpConnection`) without checking the
-// person. An address that isn't HTTPS signs in only on this machine (loopback): a token never travels in clear text.
-// The browser returns to Pi's admitted HTTPS origin when started there, or to a loopback listener. In either case
-// the person can paste the return address instead. It answers the credential (`McpCredential`): the address and
-// pi-mcp's OAuth state there. Auth's prompts and notices carry text, not messages. The authorization server's
-// own words, which may echo what was sent, stay out of failures.
+// The MCP server's sign-in flow (`CredentialFlows`, named as the kind: `MCP_FLOW`): OAuth at the authorization server
+// of the HTTP MCP server the attempt is for. Only the kind starts it (`startSignIn`, behind Edit), so the flow reads
+// the server's stored address and last challenge (its resource metadata and scope, `McpConnection`) without checking
+// the person. An address that isn't HTTPS signs in only on this machine (loopback): a token never travels in clear
+// text. The browser returns to Auth's callback on the page's admitted origin when that is HTTPS (`OAUTH_CALLBACK_PATH`,
+// delivered through Auth's `OAuthReturnReceiver`), else to a loopback listener. In either case the person can paste the
+// return address instead. It answers the credential (`McpCredential`): the address and pi-mcp's OAuth state there.
+// Auth's prompts and notices carry text, not messages. The authorization server's own words, which may echo what was
+// sent, stay out of failures.
 
 import {
 	awaitWithContext,
@@ -26,21 +27,28 @@ import {
 	startMcpSignIn,
 	waitForLoopbackSignIn,
 } from "@earendil-works/p4/v1/server";
-import type { CredentialFlow, CredentialInteraction, OAuthReturnHandler } from "@earendil-works/p4/v1/server/auth";
+import {
+	type CredentialFlow,
+	type CredentialInteraction,
+	OAUTH_CALLBACK_PATH,
+	type OAuthReturnHandler,
+} from "@earendil-works/p4/v1/server/auth";
 import { type Challenge, McpConnection } from "./connection.ts";
 import type { McpServerId } from "./contract.ts";
 import { type McpCredential, PI_CLIENT } from "./credential.ts";
 import { messages } from "./messages.ts";
-import { MCP_FLOW, OAUTH, OAUTH_CALLBACK_PATH, OAUTH_LOOPBACK } from "./own.ts";
+import { MCP_FLOW, OAUTH, OAUTH_LOOPBACK } from "./own.ts";
 import { McpStore } from "./store.ts";
 
 /** The MCP server's sign-in flow, with an explicit loopback/paste option for providers that decline HTTPS. */
 export function mcpSignInFlow(returns: () => OAuthReturnHandler | undefined): CredentialFlow {
 	return {
 		flow: MCP_FLOW,
+		// Its failures are its own words, written for the person (`failureOf` below), the server's own kept out.
+		failures: "own",
 		methods: [
-			{ method: OAUTH, label: messages.message("signInBrowser") },
-			{ method: OAUTH_LOOPBACK, label: messages.message("signInLoopback") },
+			{ method: OAUTH, label: messages.message("signInBrowser"), browser: true },
+			{ method: OAUTH_LOOPBACK, label: messages.message("signInLoopback"), browser: true },
 		],
 		run: async (interaction, { thing, method, browserOrigin }, ctx) => {
 			// Only the MCP server kind starts this flow for a thing (`startSignIn`): its own id.
@@ -48,8 +56,9 @@ export function mcpSignInFlow(returns: () => OAuthReturnHandler | undefined): Cr
 			const server = thing as McpServerId;
 			const url = await addressOf(server, ctx);
 			const challenge = await (await ctx.get(McpConnection, { server })).challenge(ctx);
+			// Pi's own return only on an HTTPS page; a page on this machine signs in through a loopback listener.
 			const https =
-				method === OAUTH && browserOrigin !== undefined
+				method === OAUTH && browserOrigin?.startsWith("https://") === true
 					? { returns, redirectUrl: new URL(OAUTH_CALLBACK_PATH, browserOrigin).href }
 					: undefined;
 			const state = await signIn(url, challengeOf(challenge), interaction, https).catch((error: unknown) => {
@@ -67,7 +76,7 @@ async function addressOf(server: McpServerId, ctx: Ctx<P4Principal>): Promise<st
 	const stored = await (await ctx.get(McpStore, {})).servers.get(server, ctx);
 	if (stored?.transport?.kind !== "http") throw new Refusal("Only an MCP server with a web address signs in.");
 	const { url } = stored.transport;
-	if (!secure(new URL(url))) throw new Refusal("A sign-in needs the server's address to start with https://.");
+	if (!secure(new URL(url))) throw new Refusal("Signing in needs the server's address to start with https://.");
 	return url;
 }
 
@@ -129,14 +138,14 @@ async function signIn(
 						promptForRedirectUrl: prompt,
 						signal: interaction.signal,
 					}));
-			interaction.notify({ type: "progress", message: "Finishing the sign-in…" });
+			interaction.notify({ type: "progress", message: "Finishing signing in…" });
 			await completeMcpSignIn({ ...options, authorization: start, response });
 		}
 	} finally {
 		if ("callback" in target) await target.callback.close();
 	}
 	const state = await store.load();
-	if (state?.tokens === undefined) throw new Refusal("The server's sign-in gave Pi no tokens.");
+	if (state?.tokens === undefined) throw new Refusal("Signing in to the server gave Pi no tokens.");
 	return state;
 }
 
@@ -164,7 +173,7 @@ async function waitForHttps(
 				returns.receive({ origin: pastedUrl.origin, path: pastedUrl.pathname, query: pastedUrl.searchParams }) ===
 					"invalid"
 			) {
-				throw new Refusal("Paste the full return address from this sign-in.");
+				throw new Refusal("Paste the whole return address your browser ended on this time.");
 			}
 			return browser.response;
 		});
@@ -173,7 +182,7 @@ async function waitForHttps(
 			withAbortSignal(signal, BACKGROUND_CONTEXT),
 		);
 		if (signal.aborted) throw new McpSignInCancelledError();
-		if (response === null) throw new Refusal("The server refused the sign-in.");
+		if (response === null) throw new Refusal("The server refused to sign you in.");
 		return response;
 	} finally {
 		browser.close();
@@ -191,11 +200,11 @@ class Refusal extends Error {}
  */
 function failureOf(error: unknown, https: boolean): Error {
 	if (error instanceof McpSignInCancelledError || error instanceof Refusal) return error;
-	if (error instanceof OAuthError) return new Error(`The server's sign-in refused it (${error.code}).`);
+	if (error instanceof OAuthError) return new Error(`Signing in to the server failed (${error.code}).`);
 	return new Error(
 		https
-			? "Pi couldn't complete the server's sign-in. You can try again using a local return address instead."
-			: "Pi couldn't complete the server's sign-in. A pasted address must be the whole address your browser ended on.",
+			? "Pi couldn't finish signing in to the server. You can try again using a local return address instead."
+			: "Pi couldn't finish signing in to the server. A pasted address must be the whole address your browser ended on.",
 	);
 }
 

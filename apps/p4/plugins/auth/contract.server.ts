@@ -1,9 +1,13 @@
-// Auth's server contract (`@earendil-works/p4/v1/server/auth`): sign-in flows, per-person attempts and browser returns.
+// Auth's server contract (`@earendil-works/p4/v1/server/auth`): sign-in flows, per-person attempts, the handoff to the
+// vault and browser returns.
 
 import {
 	type AuthEvent,
 	type AuthPrompt,
+	type AuthRedirect,
+	type AuthRedirectRequest,
 	type Ctx,
+	invalid,
 	type JsonValue,
 	type MessageData,
 	method,
@@ -18,7 +22,8 @@ import {
 	union,
 	unknown,
 } from "@earendil-works/p4/v1";
-import { Attempt, AttemptId, FlowName, LoginSource, PromptId } from "./contract.ts";
+import { MAX_SECRET_VALUE_BYTES, Secrets } from "@earendil-works/p4/v1/server/secrets";
+import { Attempt, AttemptId, FlowName, LoginSource, PromptId, SignInWay } from "./contract.ts";
 import { authPlugin } from "./plugin.ts";
 
 /** A browser's returned authorization code and state, with the issuer when the provider sent one. */
@@ -39,21 +44,36 @@ export type OAuthReturnHandler = {
 	}): "invalid" | "denied" | "received";
 };
 
-/** Auth's pending browser returns, shared by the server's consumers and their callback adapters. */
+/**
+ * The route the browser comes back to from a provider's sign-in page (`GET`, public): Auth's one callback, which
+ * delivers every return an `OAuthReturnReceiver` expects; a flow returning the browser to Pi names it on the attempt's
+ * `browserOrigin`.
+ */
+export const OAUTH_CALLBACK_PATH = authPlugin.route("callback");
+
+/** Auth's pending browser returns: its callback delivers them, flows expect them (and deliver a pasted one). */
 export const OAuthReturnReceiver = authPlugin.registry<OAuthReturnHandler, OAuthReturnHandler | undefined>(
 	"oauth-returns",
 	{ version: 1 },
 );
 
-/** What a flow asks and tells the person while it runs (pi-ai's login interaction). */
+/**
+ * What a flow asks and tells the person while it runs (pi-ai's login interaction). An attempt that knows the page's
+ * origin (`browserOrigin`) also catches the browser's redirect (`catchRedirect`) on Pi's own callback route, where the
+ * provider accepts that address: pi-ai's browser flows take it as they are.
+ */
 export type CredentialInteraction = {
 	readonly signal: AbortSignal;
 	prompt(prompt: AuthPrompt): Promise<string>;
 	notify(event: AuthEvent): void;
+	catchRedirect?(request: AuthRedirectRequest): Promise<AuthRedirect | undefined>;
 };
 
-/** One way a flow signs in: its id (`"oauth"`, `"api_key"`) and its label. */
-export type CredentialMethod = { readonly method: string; readonly label: MessageData };
+/**
+ * One way a flow signs in: its id (`"oauth"`, `"api_key"`), its label, and whether it starts by sending the browser
+ * to the provider's page (`browser`: the sign-in form opens a tab as the person presses Sign in).
+ */
+export type CredentialMethod = { readonly method: string; readonly label: MessageData; readonly browser?: true };
 
 /**
  * A sign-in flow: its name (a kind's flow is named as the kind, `flowOf`), how it signs in, and running it by `method`
@@ -61,16 +81,25 @@ export type CredentialMethod = { readonly method: string; readonly label: Messag
  * on the server until a make or a sign-in again adopts it). A person's page starts only a sign-in for no thing; one for
  * a thing is started by its kind's server code (`CredentialSignIns.start`), behind the thing's own tick, so a flow
  * checks no person. An attempt makes nothing: whoever adopts it checks the person may (a make's Make, a tick).
+ * `failures` says whose words its failures are: `own`, written for the person (the MCP server's), shown as they are;
+ * `pi-ai` (the default), pi-ai's login's, written for a terminal and possibly carrying what a provider's server answered,
+ * so Auth passes on only what its table of pi-ai's failures keeps and says any other in general words. The default is
+ * the safe one: a flow that forgets to say loses its wording, never leaks a provider's answer (a token endpoint's body).
  */
 export type CredentialFlow = {
 	readonly flow: FlowName;
 	readonly methods: readonly CredentialMethod[];
+	readonly failures?: "pi-ai" | "own";
 	run(
 		interaction: CredentialInteraction,
 		options: {
 			readonly method: string;
 			readonly thing: ThingId | null;
-			/** The browser's admitted HTTPS origin, trusted by the server code that starts the attempt. */
+			/**
+			 * The origin Chord admitted the starting page's link from (its call's `ctx.admittedOrigin`:
+			 * `http://127.0.0.1:<port>` on this machine, else `https:`), passed by the server code that starts the
+			 * attempt; none for a start no page made.
+			 */
 			readonly browserOrigin?: string;
 		},
 		ctx: Ctx<P4Principal>,
@@ -82,8 +111,8 @@ export const CredentialFlows = authPlugin.registry<
 	readonly CredentialFlow[],
 	ReadonlyMap<FlowName, TableItem<CredentialFlow>>
 >("credential-flows", {
-	// 2: `run` gets the attempt's `thing`.
-	version: 2,
+	// 2: `run` gets the attempt's `thing`; 3: a flow's `failures`.
+	version: 3,
 });
 
 /**
@@ -105,17 +134,22 @@ export const Adopted = obj({
  */
 export const CredentialSignIns = authPlugin.local("credential-sign-ins", {
 	// 2: a sign-in for a thing (`start`'s `thing`, an attempt's); 3: a held sign-in's `source`.
-	// 4: an optional admitted browser origin on the server-only start.
-	version: 4,
+	// 4: an optional admitted browser origin on the server-only start. 5: a choice's `default` (its attempt's prompt).
+	// 6: `start`'s `way`, an attempt's `chose`, its texts said here (`Said`), an ended one's `failure`.
+	version: 6,
 	params: { person: PersonId },
 	members: {
 		/** The person's current sign-in: running, finished (its credential waiting), or ended; `null`: none. */
 		attempt: union([Attempt, nul()]),
 		/**
 		 * Starts a sign-in of `flow` by `method` (for `thing`, when the flow signs in for one: its kind's server code,
-		 * after its tick), ending the unfinished one; answers its id.
+		 * after its tick), ending the unfinished one, the flow's choice of way answered by `way` (left out: by its
+		 * default); answers its id. `browserOrigin`: the starting page's admitted origin.
 		 */
-		start: method(obj({ flow: FlowName, method: str(), thing: opt(ThingId), browserOrigin: opt(str()) }), AttemptId),
+		start: method(
+			obj({ flow: FlowName, method: str(), way: opt(SignInWay), thing: opt(ThingId), browserOrigin: opt(str()) }),
+			AttemptId,
+		),
 		/** Answers the running sign-in's question `prompt`. */
 		answer: method(obj({ prompt: PromptId, value: str({ max: 100_000 }) })),
 		/** Ends sign-in `attempt` (a finished one's credential is dropped). */
@@ -133,3 +167,63 @@ export const CredentialSignIns = authPlugin.local("credential-sign-ins", {
 		hold: method(obj({ flow: FlowName, credential: unknown(), source: opt(LoginSource) }), AttemptId),
 	},
 });
+
+/** The person and flow to claim, and its authorized destination. An unbound attempt was started without a Thing. */
+export type SignInDestination = {
+	readonly person: PersonId;
+	readonly attempt: AttemptId;
+	readonly flow: FlowName;
+	readonly thing: ThingId;
+	readonly binding: "unbound" | "thing";
+};
+
+/**
+ * Takes the finished sign-in once and stores its JSON in Secrets under `thing`. Trusted server code only, after the
+ * consumer's Make or edit permission check. For a new Thing, call from its `making` hook with the ID the hook gets:
+ * Secrets accepts a pending make, not an ID chosen before Make. Calling too early can spend the attempt without saving.
+ * `prepare` chooses the stored value and non-secret facts for selection. It must not retain or log the plaintext.
+ * A mismatch writes nothing and leaves the attempt alone. Once taken, the attempt is spent even if preparation or the
+ * vault write fails. The answer is a candidate, not a selected credential: the consumer commits its token with domain
+ * checks and metadata, and owns recovery and refresh.
+ */
+export async function saveSignInCredential<Metadata>(
+	{ person, attempt, flow, thing, binding }: SignInDestination,
+	prepare: (
+		credential: unknown,
+	) =>
+		| { readonly value: unknown; readonly metadata: Metadata }
+		| Promise<{ readonly value: unknown; readonly metadata: Metadata }>,
+	ctx: Ctx<P4Principal>,
+): Promise<{ readonly token: string; readonly metadata: Metadata; readonly source?: LoginSource }> {
+	const signIns = await ctx.get(CredentialSignIns, { person });
+	const secrets = await ctx.get(Secrets, {});
+	const { credential, source } = await signIns.adopt(
+		{ attempt, flow, thing: binding === "thing" ? thing : null },
+		ctx,
+	);
+	const { value, metadata } = await prepare(credential);
+	ctx.abortSignal?.throwIfAborted();
+	const bytes = credentialBytes(value);
+	try {
+		const token = await secrets.put({ thing, value: bytes }, ctx);
+		return { token, metadata, ...(source === undefined ? {} : { source }) };
+	} finally {
+		bytes.fill(0);
+	}
+}
+
+/** Encodes bounded JSON; the caller wipes the returned bytes after writing. */
+function credentialBytes(value: unknown): Uint8Array {
+	let text: string | undefined;
+	try {
+		text = JSON.stringify(value);
+	} catch {
+		// A serialization error may include parts of a credential.
+		throw invalid("args", "auth: the credential is not JSON");
+	}
+	if (text === undefined) throw invalid("args", "auth: the credential is not JSON");
+	if (Buffer.byteLength(text, "utf8") > MAX_SECRET_VALUE_BYTES) {
+		throw invalid("args", "auth: the credential is too large");
+	}
+	return Buffer.from(text, "utf8");
+}

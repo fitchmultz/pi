@@ -186,7 +186,7 @@ describe("the agent's plugins", () => {
 		const script = await call(chat, "codemode", "return await tools.counter__add({ by: 3 });");
 		assert.match(textOf(script), /The count is/);
 		await until(board.count, (value) => value === 5);
-		assert.match(sections(chat.view.value).codemode ?? "", /## counter\nThe session's shared counter/);
+		assert.match(sections(chat.view.value).codemode ?? "", /^- counter: The session's shared counter/m);
 		// Its pane: a view of its kind, and its web facet in the page's bundle.
 		assert.match(
 			textOf(await call(chat, "codemode", 'return await tools.view__open({ kind: "counter", title: "Counter" });')),

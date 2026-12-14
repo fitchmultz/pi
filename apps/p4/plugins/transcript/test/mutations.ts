@@ -1,9 +1,12 @@
 // The mutation check (testing.md rule 12; `test/mutate.ts`) for the transcript's rules (ERNDL-1267): the rows' identity
-// cache, the live slices notified per key once per frame, the DOM bound, anchoring by hand, the
-// kept heights' bound, a row measured as it is drawn, a row leaving the DOM unobserved, following only the reader's
-// input, the end holding only measured room, and rows memoized; a run's line per step, never per token, a compaction's
-// one marker, an answer of only thinking shown; who sent a message (ERNDL-1485); the session view's
-// composer only with Send; a side entry's route of one type from the entry to its host, parsed by its own shape.
+// cache, the live slices notified per key once per frame, the DOM bound, anchoring by hand, the kept heights' bound, a
+// row measured as it is drawn, a row leaving the DOM unobserved, following only the reader's input (our scroll ending
+// never ending the reader's move), the end holding only measured room, and rows memoized; a run's line per step, never
+// per token, a compaction's one marker, an answer of only thinking shown; who sent a message (ERNDL-1485); the session
+// view's composer only with Send; a side entry's route of one type from the entry to its host, parsed by its own shape;
+// an opened step's lines (nothing after a card's own part, Waiting whatever draws, pictures counting as output); a
+// turn's results under their heading (none in place), the cards' summaries joined, a settled script's calls' among them
+// by their cards and tools' subjects; `PathChip` the path's chip.
 // `AgentConversation`'s rules (images as references, who sends) are the sessions plugin's.
 // Run by hand (through `heavy.sh test`; the page rules with `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`), not by `npm
 // test`:   node --conditions=source --disable-warning=ExperimentalWarning plugins/transcript/test/mutations.ts
@@ -79,9 +82,17 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "only the reader's own input stops following the end",
 		file: `${T}/list/virtual-list.tsx`,
-		find: "s.user &&\n\t\t\ts.glide === undefined &&",
-		replace: "s.glide === undefined &&",
+		find: "if ((s.user || putBack) && s.glide === undefined &&",
+		replace: "if (s.glide === undefined &&",
 		tests: PAGE,
+	},
+	{
+		rule: "our scroll ending doesn't end the reader's move",
+		file: `${T}/list/virtual-list.tsx`,
+		find: "if (!s.ours) s.user = false;",
+		replace: "s.user = false;",
+		tests: PAGE,
+		fails: "the reader's late wheel turn left the end",
 	},
 	{
 		rule: "an unchanged row never renders again (rows memoized)",
@@ -140,16 +151,16 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "following, each layout pins the end",
 		file: `${T}/list/virtual-list.tsx`,
-		find: "\t\tif (s.following && s.glide === undefined) pin();\n\t\telse if (byHand",
-		replace: "\t\tif (false) pin();\n\t\telse if (byHand",
+		find: "\t\t} else if (s.following && s.glide === undefined) pin();\n\t\telse if (byHand",
+		replace: "\t\t} else if (false) pin();\n\t\telse if (byHand",
 		tests: PAGE,
 		fails: "frames short of the end",
 	},
 	{
 		rule: "the end holds only measured room while the agent writes (never a new row's estimate)",
 		file: `${T}/list/virtual-list.tsx`,
-		find: "\tif (!props.holding) s.held = 0;\n",
-		replace: "\ts.held = props.holding ? Math.max(s.held, total) : 0;\n",
+		find: "const held = holding ? state.held : 0;",
+		replace: "const held = holding ? Math.max(state.held, layout.total) : 0;",
 		tests: PAGE,
 		fails: "no room held below the rows",
 	},
@@ -195,8 +206,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "an edit that leaves the refused sends whole keeps their order",
 		file: `${T}/draft.ts`,
-		find: "const after = afterLines(current().value, restored);",
-		replace: "const after = restored.length === 0 ? current().value : undefined;",
+		find: "const after = afterLines(draft.value, draft.restored);",
+		replace: "const after = draft.restored.length === 0 ? draft.value : undefined;",
 		tests: [`${T}/test/composer.test.ts`],
 		fails: "an edit kept the refusals in the order sent",
 	},
@@ -211,8 +222,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "an edit that changed a refused send drops the order kept",
 		file: `${T}/draft.ts`,
-		find: "if (after === undefined) restored = [];",
-		replace: "",
+		find: "const restored = after === undefined ? [] : [...draft.restored];",
+		replace: "const restored = [...draft.restored];",
 		tests: [`${T}/test/composer.test.ts`],
 		fails: "an edited refused send became the person's text",
 	},
@@ -235,8 +246,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a run queued the same way shares one note, on its last",
 		file: `${T}/rows/live-rows.tsx`,
-		find: "const shared = next !== undefined && next.mode === queued.mode && sameAuthor(",
-		replace: "const shared = false && sameAuthor(",
+		find: "\treturn sameAuthor(saidOf(queued.entry, queued.content).author, inputAuthor(next.entry));",
+		replace: "\treturn false;",
 		tests: [`${T}/test/composer.test.ts`],
 		fails: "the run's note only on its last",
 	},
@@ -266,8 +277,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "only code mode's result lists nested calls",
 		file: `${T}/cards.ts`,
-		find: "call.name === CODEMODE_TOOL\n",
-		replace: "true\n",
+		find: "if (call.name !== CODEMODE_TOOL || call.result === undefined) return undefined;",
+		replace: "if (call.result === undefined) return undefined;",
 		tests: [`${T}/test/cards.test.ts`],
 	},
 	{
@@ -288,8 +299,10 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a call known only by its result counts in the generic words",
 		file: `${T}/cards.ts`,
-		find: 'let uncarded = calls.filter((call) => call.kind === "result").length;',
-		replace: "let uncarded = 0;",
+		find: '\t\tconst counts =\n\t\t\tcall.kind === "call" && cards?.get(call.name)?.value.card.summary !== undefined ? carded : uncarded;',
+		// A call known only by its result counted nowhere.
+		replace:
+			'\t\tif (call.kind === "result") continue;\n\t\tconst counts = cards?.get(call.name)?.value.card.summary !== undefined ? carded : uncarded;',
 		tests: [`${T}/test/cards.test.ts`],
 	},
 	{
@@ -346,9 +359,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "an answer is no Message",
 		file: `${T}/rows/answer-row.tsx`,
-		find: '<article ref={root} className={styles.answer} data-transcript-answer={props.final ? "final" : "note"}>',
-		replace:
-			'<article ref={root} className={styles.answer} aria-roledescription="message" data-transcript-answer={props.final ? "final" : "note"}>',
+		find: 'data-transcript-answer={props.final ? "final" : "note"}',
+		replace: 'aria-roledescription="message"\n\t\t\tdata-transcript-answer={props.final ? "final" : "note"}',
 		tests: PAGE,
 		fails: "an answer is no Message",
 	},
@@ -383,10 +395,11 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "the read mark at 1000000",
 	},
 	{
+		// The view's host keys it by its target: the session view keeps no key of its own.
 		rule: "the session view starts over with the workspace",
-		file: `${T}/session-view.tsx`,
-		find: "return <SessionContents key={props.workspace} {...props} />;",
-		replace: "return <SessionContents {...props} />;",
+		file: "plugins/things/hosted-view.tsx",
+		find: "return <shown.entry.component key={key} workspace={target.workspace} route={route} />;",
+		replace: "return <shown.entry.component workspace={target.workspace} route={route} />;",
 		tests: [`${T}/test/session-view.test.ts`],
 		fails: "A's refusal shows on B",
 	},
@@ -457,8 +470,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1485: a queued run is one sender's",
 		file: `${T}/rows/live-rows.tsx`,
-		find: "&& sameAuthor(author, inputAuthor(next.entry))",
-		replace: "",
+		find: "\treturn sameAuthor(saidOf(queued.entry, queued.content).author, inputAuthor(next.entry));",
+		replace: "\treturn true;",
 		tests: PAGE,
 		fails: "a note at the end of each sender's run",
 	},
@@ -520,7 +533,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1496: a sent chip that opens what it names shows its whole label",
 		file: `${T}/mention-chip.module.css`,
-		find: ".open > * {\n\tmax-inline-size: 100%;\n}",
+		find: ".open > *,\n.drag > * {\n\tmax-inline-size: 100%;\n}",
 		replace: "",
 		tests: [`${T}/test/mention-chip.test.ts`],
 		fails: "cut:",
@@ -568,7 +581,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1496: a composer where no session is takes no buttons beside Send",
 		file: `${T}/composer.tsx`,
-		find: "const slots = props.slots ?? (where.session === undefined ? NO_SESSION_SLOTS : ALL_SLOTS);",
+		find: "const slots = props.slots ?? (props.where.session === undefined ? NO_SESSION_SLOTS : ALL_SLOTS);",
 		replace: "const slots = props.slots ?? ALL_SLOTS;",
 		tests: [`${T}/test/composer-buttons.test.ts`],
 		fails: "no button beside Send",
@@ -600,7 +613,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a compaction is one marker from its start to its end",
 		file: `${T}/rows.ts`,
-		find: 'const key = afterKey("cmp", rows[lastIndex(rows)]!.key);',
+		find: 'const key = afterKey("cmp", rows.at(-1)!.key);',
 		replace: 'const key = "m:" + String(entry.id);',
 		tests: PAGE,
 		fails: "the same element",
@@ -612,6 +625,135 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "undefined",
 		tests: [`${T}/test/session-view.test.ts`],
 		fails: "the read mark at 1000000",
+	},
+	{
+		rule: "an opened step adds nothing after a card's own part",
+		file: `${T}/call-step.ts`,
+		find: 'if (output !== "none" || part === "own") return QUIET;',
+		replace: 'if (output !== "none") return QUIET;',
+		tests: [`${T}/test/call-step.test.ts`],
+		fails: "nothing after a call of the run's part",
+	},
+	{
+		rule: "a parked call says it waits, whatever draws it",
+		file: `${T}/call-step.ts`,
+		find: 'case "parked":\n\t\t\treturn WAITING;\n\t\tcase "pending":',
+		replace: 'case "pending":\n\t\tcase "parked":',
+		tests: [`${T}/test/call-step.test.ts`],
+		fails: "a parked call waits",
+	},
+	{
+		rule: "a call's pictures are its output, as its text",
+		file: `${T}/call-step.ts`,
+		find: 'if (output !== null || tool.images.length > 0) return "shown";',
+		replace: 'if (output !== null) return "shown";',
+		tests: [`${T}/test/call-step.test.ts`],
+		fails: "a picture alone is the output",
+	},
+	{
+		rule: "the results after the answer have their heading; one in place has none",
+		file: `${T}/rows/results-row.tsx`,
+		find: "{inline ? null : <Heading results={results} />}",
+		replace: "<Heading results={results} />",
+		tests: [`${T}/test/results-row.test.tsx`],
+		fails: "no heading in place",
+	},
+	{
+		rule: "the results' heading is their cards' summaries, joined",
+		file: `${T}/rows/results-row.tsx`,
+		find: '(parts) => t("joined", parts),',
+		replace: '(parts) => parts[0] ?? "",',
+		tests: [`${T}/test/results-row.test.tsx`],
+		fails: "each tool's summary",
+	},
+	{
+		rule: "PathChip is the chip of what the path reader found the path names",
+		file: `${T}/answer-chips.tsx`,
+		find: "if (mentions === undefined) return written;",
+		replace: "return written;",
+		tests: [`${T}/test/results-row.test.tsx`],
+		// No chip ever comes: the case waits for it until its timeout.
+		fails: "test timed out",
+	},
+	{
+		rule: "a failed call's error is never colored as its output's language",
+		file: "plugins/transcript/call-step.ts",
+		find: "const language = callFailed(tool.status) ? undefined : card?.outputLanguage?.(tool);",
+		replace: "const language = card?.outputLanguage?.(tool);",
+		tests: ["plugins/transcript/test/call-step.test.ts"],
+		fails: "a failure's error in no language",
+	},
+	{
+		rule: "a settled script's calls' results show after the answer at its place",
+		file: `${T}/rows.ts`,
+		find: 'for (const nested of this.#placement.nested(call)) this.#after.push({ kind: "nested", call, nested });',
+		replace: "",
+		tests: [`${T}/test/rows.test.ts`],
+		fails: "a script's calls at its place, in order",
+	},
+	{
+		rule: "a results row is the same while each script's call is",
+		file: `${T}/rows.ts`,
+		find: 'result.kind === "call" ? [result.call] : [result.call, result.nested.toolCall],',
+		replace: "[result.call],",
+		tests: [`${T}/test/rows.test.ts`],
+		fails: "another script's call: another row",
+	},
+	{
+		rule: "a standalone tool's script calls show no result",
+		file: `${T}/cards.ts`,
+		find: "if (card?.result === undefined || card.standalone === true) continue;",
+		replace: "if (card?.result === undefined) continue;",
+		tests: [`${T}/test/cards.test.ts`],
+		fails: "only the calls their cards show a result of",
+	},
+	{
+		rule: "a script's call shows a result as its card's hasResult says",
+		file: `${T}/cards.ts`,
+		find: "if (card.hasResult !== undefined && card.hasResult(nestedToolCall(nested)) === false) continue;",
+		replace: "",
+		tests: [`${T}/test/cards.test.ts`],
+		fails: "only the calls their cards show a result of",
+	},
+	{
+		rule: "a settled script's call has its tool's subject, null when its list kept none",
+		file: `${T}/cards.ts`,
+		find: "subject: listed.subject ?? null,",
+		replace: "subject: listed.subject,",
+		tests: [`${T}/test/cards.test.ts`],
+		fails: "a settled script's call whose list kept none: null",
+	},
+	{
+		rule: "a script's call counts under its own tool in the results' heading",
+		file: `${T}/rows/results-row.tsx`,
+		find: '{ kind: "call" as const, name: result.nested.name }',
+		replace: '{ kind: "call" as const, name: "codemode" }',
+		tests: [`${T}/test/results-row.test.tsx`],
+		fails: "Made 2 charts",
+	},
+	{
+		rule: "ERNDL-1793: a send while the one before is out goes at once (overlap, never busy)",
+		file: `${T}/composer.tsx`,
+		find: "const { overlap } = useAction();",
+		replace: "const { run: overlap } = useAction();",
+		tests: [`${T}/test/composer-sends.test.tsx`],
+		fails: "the second went with the first still out",
+	},
+	{
+		rule: "ERNDL-1793: a pick while the one before is out goes at once (overlap, never busy)",
+		file: `${T}/model-choice.ts`,
+		find: "const { overlap } = useAction();",
+		replace: "const { run: overlap } = useAction();",
+		tests: [`${T}/test/model-choice.stand-ins.test.tsx`],
+		fails: "the second pick went with the first still out",
+	},
+	{
+		rule: "a drive root's file URL is a path",
+		file: "plugins/transcript/answer-mentions.ts",
+		find: "if (isFullPath(bare)) return url || /[\\\\/]./.test(bare) ? bare : undefined;",
+		replace: "if (isFullPath(bare)) return /[\\\\/]./.test(bare) ? bare : undefined;",
+		tests: ["plugins/transcript/test/answer-mentions.test.ts"],
+		fails: "file:///C:/",
 	},
 ];
 

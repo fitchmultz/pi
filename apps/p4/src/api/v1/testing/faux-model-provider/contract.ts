@@ -5,14 +5,14 @@
 // (`server.ts`).
 
 import { arr, editor, type JsonObject, obj, opt, plugin, str } from "@earendil-works/p4/v1";
-import { type ModelId, ModelProviderV1, type ProviderTypeId } from "@earendil-works/p4/v1/providers";
+import { type ModelId, ModelProviderV2, type ProviderTypeId } from "@earendil-works/p4/v1/providers";
 
 /** The maker of the test model provider's names (its plugin name, target §2 "Names"). */
 export const fauxPlugin = plugin("pi.test-model-provider");
 
 /** The test model provider kind. */
 export const FauxModelProvider = fauxPlugin.thing("faux", {
-	implements: ModelProviderV1,
+	implements: ModelProviderV2,
 	version: 1,
 	make: { atLeast: editor, for: "people" },
 	ticks: {},
@@ -49,4 +49,15 @@ export const CALL_PREFIX = "\u0001call ";
 /** A script's answer that calls tool `tool` with `args` (a test's script, for a session's turn that uses a tool). */
 export function callAnswer(tool: string, args: JsonObject): string {
 	return `${CALL_PREFIX}${tool} ${JSON.stringify(args)}`;
+}
+
+/** What starts a script's answer of several tool calls in one message: `callsAnswer` makes it. */
+export const CALLS_PREFIX = "\u0001calls ";
+
+/**
+ * A script's answer that makes several tool calls in one message, in order, each `{ tool, args }` (a test's script
+ * for a round of calls: parallel unless a tool or the settings make it sequential).
+ */
+export function callsAnswer(calls: readonly { readonly tool: string; readonly args: JsonObject }[]): string {
+	return `${CALLS_PREFIX}${JSON.stringify(calls)}`;
 }

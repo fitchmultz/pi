@@ -20,7 +20,7 @@ import Foundation
 
 /// Where the start is.
 enum LocalPiState: Equatable {
-	/// No start yet: the app has not launched.
+	/// No start asked yet: the app is launching, or first decides or makes its move to Applications (AppMove.swift).
 	case idle
 	/// The Pi's socket is asked.
 	case checking
@@ -55,10 +55,26 @@ enum LocalPiFailure: Equatable {
 	case copy
 	/// The copy's Node did not run.
 	case node
+	/// The copy's `p4 start` could not be run at all: the system did not start its process.
+	case notSpawned
 	/// `p4 start` did not end in time.
 	case timedOut
 	/// `p4 start` failed: its last line on standard error, if any, and the log that line names, if any.
 	case p4(line: String?, log: URL?)
+}
+
+extension LocalPiFailure {
+	/// Why the start failed, as the cover says it: the app's own reasons in its words, p4's as p4 said it.
+	var reason: String {
+		switch self {
+		case .copy: String(localized: "Pi's files couldn't be set up.", bundle: .module)
+		case .node: String(localized: "Pi's Node couldn't run.", bundle: .module)
+		case .notSpawned: String(localized: "Pi's start command couldn't be run.", bundle: .module)
+		case .timedOut: String(localized: "Pi took too long to start.", bundle: .module)
+		case .p4(let line?, _): line
+		case .p4(nil, _): String(localized: "Pi stopped while starting, without saying why.", bundle: .module)
+		}
+	}
 }
 
 extension LocalPiState: CustomStringConvertible {
@@ -123,8 +139,7 @@ struct LocalPiMachine: Equatable {
 	/// An event the state does not wait for changes nothing.
 	mutating func take(_ event: Event) -> [Effect] {
 		switch (state, event) {
-		case (.idle, .startAsked), (.attached, .startAsked), (.started, .startAsked), (.failed, .startAsked),
-			(.unavailable, .startAsked):
+		case (_, .startAsked) where !state.isStarting:
 			state = .checking
 			return [.ask]
 		case (.checking, .asked(let answered)):

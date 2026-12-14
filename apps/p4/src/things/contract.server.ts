@@ -12,6 +12,7 @@
 import {
 	type AdmitSelf,
 	arr,
+	type Brand,
 	bool,
 	CallerKey,
 	type Context,
@@ -39,6 +40,7 @@ import {
 	PersonId,
 	PI_WORKSPACE,
 	PluginName,
+	Problem,
 	queries,
 	type RefState,
 	type Self,
@@ -87,7 +89,9 @@ import type { PathAsker } from "./presence-paths.ts";
 import type { RolePlacesSource } from "./role-places.ts";
 import { Role, Rung } from "./rungs.ts";
 import type { Selection } from "./selection-spec.ts";
-import type { WorkspaceKindInfo } from "./workspace.ts";
+import type { TargetThing, TargetWorkspace } from "./target-names.ts";
+import type { TargetThingsSource, TargetWorkspacesSource } from "./target-names-view.ts";
+import type { WorkspaceActivity, WorkspaceKindInfo } from "./workspace.ts";
 import type { Attachment, ChildrenSource, GroupAttachment, ViewSource } from "./world.ts";
 import type { Ref } from "./world-view.ts";
 import type { ViewHold } from "./world-views.ts";
@@ -239,6 +243,8 @@ const MAKE_FIELDS = {
 /** What a make hands over (target §8, server code): see `ThingsStore.make`. */
 export const MakeArgs = obj(MAKE_FIELDS);
 
+const SERVER_MAKE_OPTIONS = { key: opt(str({ min: 1, max: 200 })), fixed: opt(lit(true)) };
+
 /** A committed make whose `made` has not succeeded yet: its thing, how often its hooks failed, the last error. */
 export const MadePending = obj({ thing: ThingOrWorkspaceId, attempts: int(), error: opt(str()) });
 
@@ -299,13 +305,19 @@ export const WorldFacts = obj({
 /** A row's facts as the World holds them (see `WorldFacts`). */
 export type WorldFacts = Static<typeof WorldFacts>;
 
+/** A restore's id (`Things.beginRestore`): what ends it, so a late end of one never ends the next. */
+export type RestoreId = Brand<string, "pi.things.restore">;
+export const RestoreId = str<RestoreId>();
+
 /** The things layer's store: every table's rows as named queries (each a key or index search), and every write. */
 export const ThingsStore = thingsPlugin.local("store", {
 	// 6: `makeWorkspace` takes no starter things. 7: a group member row says whether `removeMember` takes it. 8: the
 	// records plugins bind to things (`records`, `*Record`), each with its owner, for the secrets' own; no `endSignIns`
 	// (the sign-in plugin's `PeopleSignIns.endSignIns`). 9: `checkRecordThing` (named for what it checks). 10:
-	// `renameGroup` and `removeGroup`.
-	version: 10,
+	// `renameGroup` and `removeGroup`. 11: `removeMember` takes the caller, checked at the write's turn. 12: a person's
+	// group row's `home`. 13: `make`'s `key`. 14: `setOwner`. 15: `make`'s `fixed`. 16: `beginRestore`, `endRestore`,
+	// `markRestoreStuck` and `stuckRestore`.
+	version: 16,
 	params: {},
 	members: {
 		things: queries(ThingRow, {
@@ -345,9 +357,11 @@ export const ThingsStore = thingsPlugin.local("store", {
 		 * commit: the thing (with its interface), its place, and its maker's row (`(T, maker, Admin)`); then `made`,
 		 * retried until it succeeds. A commit refused after `making` runs its `deleted`. With `caller`
 		 * (`Workspace.makeThing`'s, not the server), only a kind the caller's `makes` offers in `workspace` at the commit
-		 * (`mayNotMake`), the caller's own rung read there. Answers its id.
+		 * (`mayNotMake`), the caller's own rung read there. With `key` (server code only, no `caller`), its id derives from
+		 * the key (`keyed-make.ts`): a live thing of that id is answered and nothing made. With `fixed: true`, only
+		 * server code, in Pi and without a key: a fresh thing fixed from its first commit. Answers its id.
 		 */
-		make: method(obj({ ...MAKE_FIELDS, caller: opt(Caller) }), ThingId),
+		make: method(obj({ ...MAKE_FIELDS, ...SERVER_MAKE_OPTIONS, caller: opt(Caller) }), ThingId),
 		/**
 		 * Makes a workspace of workspace kind `kind` right below `workspace` (see `make`): its `making`, then one commit:
 		 * its line, its maker's row (`(W, maker, Admin)`), its own agents' row for a kind with a session's agents, Private
@@ -407,6 +421,14 @@ export const ThingsStore = thingsPlugin.local("store", {
 		archivedOf: method(obj({ workspaces: arr(WorkspaceId) }), arr(ArchivedOf)),
 		/** Whether a workspace of workspace kind `kind` exists, not removed (see `Things.hasWorkspaceOfKind`). */
 		hasWorkspaceOfKind: method(obj({ kind: KindName }), bool()),
+		/** Begins a restore by thing kind `kind`, on the store's line (see `Things.beginRestore`); answers its id. */
+		beginRestore: method(obj({ kind: KindName }), obj({ restore: RestoreId })),
+		/** Ends restore `restore` (see `Things.endRestore`). */
+		endRestore: method(obj({ restore: RestoreId })),
+		/** Marks restore `restore` stuck with why (see `Things.markRestoreStuck`). */
+		markRestoreStuck: method(obj({ restore: RestoreId, problem: Problem })),
+		/** Why the restore under way is stuck; `null` while none is (see `Things.stuckRestore`). */
+		stuckRestore: union([Problem, nul()]),
 		/**
 		 * The committed makes whose `made` has not succeeded yet (target §4): per thing, how often its hooks failed and
 		 * the last error.
@@ -482,6 +504,14 @@ export const ThingsStore = thingsPlugin.local("store", {
 		 * checked at the write's turn.
 		 */
 		removePerson: method(obj({ person: PersonId, caller: opt(Caller) })),
+		/**
+		 * Gives person `person` the owner flag (`owner: true`) or takes it (`AllPeople.setOwner`, an owner's; target §10,
+		 * §11), in one commit with their row at Pi: on, `(Pi, person, Admin)` written by the system as the owner,
+		 * replacing any row of theirs there; off, that row removed (their other rows stay). One already so writes nothing.
+		 * Taking it from the machine's owner is refused (`machineOwnerStays`). With `caller`, an owner, checked at the
+		 * write's turn.
+		 */
+		setOwner: method(obj({ person: PersonId, owner: bool(), caller: opt(Caller) })),
 		/** Makes a global group managed by `managedBy`. */
 		makeGroup: method(obj({ name: str({ min: 1, max: 200 }), managedBy: ManagedBy }), GroupId),
 		/**
@@ -492,7 +522,10 @@ export const ThingsStore = thingsPlugin.local("store", {
 			obj({ workspace: WorkspaceId, name: str({ min: 1, max: 200 }), caller: opt(Caller) }),
 			GroupId,
 		),
-		/** Puts a person into a group as `source` did (a second source: a second row). */
+		/**
+		 * Puts a person into a group as `source` did (a second source: a second row); with `caller` (`Group.addMember`):
+		 * the group's manager, to whom the picker offers the person, checked at the write's turn.
+		 */
 		addToGroup: method(obj({ group: GroupId, person: PersonId, source: Source, caller: opt(Caller) })),
 		/**
 		 * Replaces the groups sign-in provider `provider` put `person` in with `groups` (names; a group of the provider
@@ -503,8 +536,9 @@ export const ThingsStore = thingsPlugin.local("store", {
 		removeFromGroup: method(obj({ group: GroupId, person: PersonId, source: Source })),
 		/**
 		 * Takes `person` out of `group`: every row of theirs there but a provider's and a thing's (theirs to rewrite).
+		 * With `caller` (`Group.removeMember`), its manager, checked at the write's turn; refused for no group.
 		 */
-		removeMember: method(obj({ group: GroupId, person: PersonId })),
+		removeMember: method(obj({ group: GroupId, person: PersonId, caller: opt(Caller) })),
 		/**
 		 * Renames group `group` (`Group.renameGroup`); with `caller`, its manager, checked at the write's turn; refused
 		 * for none.
@@ -662,12 +696,17 @@ export const ThingRecords = thingsPlugin.local("thing-records", {
  * gets for a thing now. Trusted: server code only.
  */
 export const Things = thingsPlugin.local("things", {
-	// 2: `remove`, `rename`, `nameOf`, `owner`. 3: `makeWorkspace` takes no starter things. 4: `kindOf`.
-	version: 4,
+	// 2: `remove`, `rename`, `nameOf`, `owner`. 3: `makeWorkspace` takes no starter things. 4: `kindOf`. 5: `make`'s
+	// `key`. 6: `make`'s `fixed`. 7: `beginRestore`, `endRestore`, `markRestoreStuck` and `stuckRestore`.
+	version: 7,
 	params: {},
 	members: {
-		/** Makes a thing (see `ThingsStore.make`); answers its id. */
-		make: method(MakeArgs, obj({ thing: ThingId })),
+		/**
+		 * Makes a thing (see `ThingsStore.make`); answers its id. With `key`, its id derives from the key, so a thing
+		 * deleted and made again comes back under the same id; a live one is answered and nothing made. With
+		 * `fixed: true`, only in Pi and without a key: a fresh thing that cannot be moved or removed.
+		 */
+		make: method(obj({ ...MAKE_FIELDS, ...SERVER_MAKE_OPTIONS }), obj({ thing: ThingId })),
 		/** Makes a workspace (see `ThingsStore.makeWorkspace`); answers its id. */
 		makeWorkspace: method(MakeArgs, obj({ workspace: WorkspaceId })),
 		/**
@@ -703,6 +742,33 @@ export const Things = thingsPlugin.local("things", {
 		 * first that stands: in practice one page and one read. Server code only.
 		 */
 		hasWorkspaceOfKind: method(obj({ kind: KindName }), bool()),
+		/**
+		 * Puts the Pi in a restore by the plugin of thing kind `kind` (target §20, "The backup restores only a new Pi"):
+		 * until `endRestore`, the things layer refuses every write of the things store (makes, before anything of
+		 * theirs runs; removes, moves, renames, roles, people, marks, facts, the records plugins bind to things) and
+		 * every method of a thing but those of kind `kind`, one that only reads too, saying a restore is in progress.
+		 * State and lists stay readable. Begun on the store's transaction line: every write before it has committed
+		 * (what a check read after it sees), every one after it is refused. Answers the restore's id; refused while
+		 * another is under way. Ask it under a context nobody cancels (a caller cancelled before the answer gets the
+		 * gate ended, but an answer lost after it would leave the gate up until the restart), and end it on every path
+		 * but a restart: a restore that ends in a restart is never ended, the process goes with it. Server code only.
+		 */
+		beginRestore: method(obj({ kind: KindName }), obj({ restore: RestoreId })),
+		/**
+		 * Ends restore `restore` (a cancelled or failed one): writes are taken again, and the seeded things refused
+		 * meanwhile are made. One not under way changes nothing.
+		 */
+		endRestore: method(obj({ restore: RestoreId })),
+		/**
+		 * Marks restore `restore` stuck, with why (`problem`, the restoring plugin's words): it failed in a way that
+		 * leaves the Pi as it can't be undone (the backup's staged Pi marked, the mark not removable), so it is never
+		 * ended and its gate stays until the restart. Kept with the gate, in memory, for whichever code of the restoring
+		 * plugin runs now (one reloaded since included): `stuckRestore`. Refused for a restore not under way. Server
+		 * code only.
+		 */
+		markRestoreStuck: method(obj({ restore: RestoreId, problem: Problem })),
+		/** Why the restore under way is stuck (`markRestoreStuck`); `null` while none is under way or it isn't stuck. */
+		stuckRestore: union([Problem, nul()]),
 		/**
 		 * Makes `app` the install's default app (target §21, "Home") only while none is set, in one write: a plugin's
 		 * first start offering its app as home (the home plugin's `pi.home.app`). An owner's choice is
@@ -927,6 +993,21 @@ export type AccessHandle = {
 		context: Context,
 	): Promise<FollowAttachment<readonly RolePlaceRow[]> | undefined>;
 	/**
+	 * Attaches to one `TargetNames` workspaces side (`source`: its chunk's workspace ids, for whom; the World's view of
+	 * them, `target-names-view.ts`), its rows by key; `undefined` once ended.
+	 */
+	targetWorkspaces(
+		source: TargetWorkspacesSource,
+		observer: FollowObserver<unknown>,
+		context: Context,
+	): Promise<FollowAttachment<readonly TargetWorkspace[]> | undefined>;
+	/** Attaches to one `TargetNames` things side (see `targetWorkspaces`). */
+	targetThings(
+		source: TargetThingsSource,
+		observer: FollowObserver<unknown>,
+		context: Context,
+	): Promise<FollowAttachment<readonly TargetThing[]> | undefined>;
+	/**
 	 * Attaches to whether `workspace` is on a path to where `asker` is present (`Workspace`'s inert admission);
 	 * `undefined` once ended.
 	 */
@@ -944,6 +1025,12 @@ export type AccessHandle = {
 		observer: FollowObserver<unknown>,
 		context: Context,
 	): Promise<FollowAttachment<LineInfo | null> | undefined>;
+	/** Attaches to `workspace`'s row facts as `Workspace.activity` shows them (`null`: none); `undefined` once ended. */
+	activity(
+		workspace: WorkspaceId,
+		observer: FollowObserver<unknown>,
+		context: Context,
+	): Promise<FollowAttachment<WorkspaceActivity | null> | undefined>;
 	/**
 	 * Attaches to an archive list (`ArchivedList`), read from the store, the newest archived first; `undefined` once
 	 * ended.

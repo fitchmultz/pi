@@ -39,7 +39,6 @@ import {
 	type ExecutionEnv,
 	LocalExecutionEnv,
 	NodeExecutionEnv,
-	type PromptSection,
 	piEnvDaemons,
 	RemoteExecutionEnv,
 } from "@earendil-works/p4/v1/worker";
@@ -144,7 +143,7 @@ async function giving<T>(
 		async (ctx) => {
 			const held: InterfaceHeld<typeof MachineV1>[] = [];
 			for (const { thing, Kind, granted } of holdings) {
-				const ref = await ctx.get(Kind.contract, { workspace: s1, thing }, { readyTimeout: 500 });
+				const ref = await ctx.get(Kind.contract, { workspace: s1, thing });
 				held.push({
 					// Held as the machine interface: one of its things.
 					thing: ids.thing(thing, MachineV1),
@@ -175,7 +174,8 @@ function rendered(
 	env: ExecutionEnv | undefined,
 	shown: Readonly<Record<string, string>> = {},
 ) {
-	const section = part.prompt as PromptSection;
+	const [section, ...more] = part.prompt ?? [];
+	assert.ok(section !== undefined && more.length === 0, "one section");
 	assert.equal(section.key, "machine");
 	// The section reads only the request's environment and the shown sections of Durable's prompt input.
 	return section.render({ conversationId: conversation as ConversationId, env, shown } as never, context);

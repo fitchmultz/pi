@@ -1,4 +1,4 @@
-// The page's history owner (`src/api/v1/web/page-history.ts`) on a recorded window (`recorded-window.ts`): an idle
+// The page's history owner (`src/api/v1/web/page-history.ts`) on a recorded window (`RecordedWindow`): an idle
 // owner moves at once; a traversal holds the moves asked after it until it committed, then they are made in the order
 // asked; a replace asked during a traversal lands on the entry it goes to, after the replaces asked before it and ahead
 // of a waiting push, also behind a second traversal waiting; two pushes during a traversal are both made; the person's
@@ -10,8 +10,8 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { RecordedWindow, turn } from "../src/api/v1/testing/page/recorded-window.ts";
 import { historyOf, PageHistory } from "../src/api/v1/web/page-history.ts";
-import { RecordedWindow, turn } from "./recorded-window.ts";
 import { collected } from "./until.ts";
 
 const plain = () => ({});
@@ -169,6 +169,27 @@ describe("no two entries in a row show one address", () => {
 		assert.deepEqual(window.entries[1]!.state, { key: "new" }, "the navigation's state: a new screen");
 		history.push("/w/s?app=y", plain);
 		assert.deepEqual(window.urls(), ["/a", "/w/s?app=x", "/w/s?app=y"], "another query is another address");
+	});
+
+	// Page audit round 2 (base-web P6): `[A, A+stack]`, the stack closing, a navigation to A before the close landed was
+	// pushed on A once it landed: `[A, A]`, and the next Back showed A again.
+	it("a navigation asked during a traversal to where it lands renews that entry; one elsewhere is pushed", async () => {
+		const window = new RecordedWindow([{ url: "/a" }, { url: "/a" }]);
+		const history = new PageHistory(window);
+		history.traverse("e0");
+		history.push("/a", () => ({ key: "new" }));
+		await turn();
+		// The stack's entry stays ahead, for Forward (the sheets pass it); no entry is pushed over A.
+		assert.deepEqual(
+			[window.urls(), window.index, window.calls],
+			[["/a", "/a"], 0, ["traverseTo e0", "replaceState"]],
+			"renewed in place, no entry pushed",
+		);
+		assert.deepEqual(window.entries[0]!.state, { key: "new" }, "the navigation's state: a new screen");
+		history.traverse("e0");
+		history.push("/b", plain);
+		await turn();
+		assert.deepEqual(window.urls(), ["/a", "/b"]);
 	});
 
 	it("a replace that repeats the entry below is made, then the page goes back to that entry", async () => {

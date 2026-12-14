@@ -13,7 +13,8 @@
 // thing's stored input (as a delete waits); before the call it reads the thing (or workspace) and the hooks again
 // (gone: it is over, so no hook starts after its `deleted`); a hook that throws is tried again with backoff, its
 // attempts and last error in the run's state (what `madePending` reads); a removal aborts its run (a workspace's at the
-// removal's cut). A run cut off by five crashes in a row starts again carrying the incarnation it crashed in, and in
+// removal's cut). The hook runs counted under what it made and where (`calls.ts`), so a retirement beside it runs again
+// after it. A run cut off by five crashes in a row starts again carrying the incarnation it crashed in, and in
 // that incarnation first waits for new code (`jobs.ts`).
 
 import {
@@ -35,6 +36,7 @@ import {
 	type Watchable,
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
+import type { RunningCalls } from "./calls.ts";
 import type { MadePending as MadePendingSchema } from "./contract.server.ts";
 import { type Source, Source as SourceSchema } from "./contract.ts";
 import type { RegisteredHooks } from "./hooks.ts";
@@ -47,6 +49,7 @@ import {
 	RetryState,
 	retrying,
 } from "./jobs.ts";
+import type { KeyedRun } from "./keyed-make.ts";
 import type { RetireArgs } from "./lifecycle.ts";
 import { thingsPlugin } from "./plugin.ts";
 
@@ -127,6 +130,8 @@ export type PendingMakesStore = {
 	 * commit and sweeps the lines below later: a line alone is no live workspace).
 	 */
 	live(workspace: WorkspaceId): boolean;
+	/** The process's running calls (`calls.ts`): a `made` hook runs counted, as a method of the thing does. */
+	calls(): RunningCalls;
 	/** Whether `make`'s `made` hook can run now (see `MadeNow`). */
 	madeNow(make: PendingMake & { readonly made: MadeAs }): MadeNow;
 	/**
@@ -244,6 +249,11 @@ export class PendingMakesRun {
 		tx.start(this.#made, { ...make, made, by }, { key: make.thing });
 	}
 
+	/** The unsettled runs of both jobs, each keyed by its make's thing (what a keyed make waits on, `keyed-make.ts`). */
+	get runs(): readonly Watchable<readonly KeyedRun[]>[] {
+		return [this.#making.running, this.#made.running];
+	}
+
 	/** The kind of an ordinary Thing whose persisted `making` can still acquire secrets. */
 	makingThingKind(thing: ThingId): KindName | undefined {
 		return this.#underWay.get(thing)?.thingKind;
@@ -351,7 +361,10 @@ export class PendingMakesRun {
 		const signal = make.made.of === "workspace" ? ctx.abortSignal : undefined;
 		if (signal !== undefined) this.#inHook.set(make.thing, signal);
 		try {
-			await made(madeArgsOf(make), ctx);
+			// Counted under what it made and where (a workspace's: the new workspace, once): its writes race a removal as
+			// a method's do, so the thing's or workspace's retirement runs again after it (target §22).
+			const args = madeArgsOf(make);
+			await this.#store.calls().run(args.thing, args.workspace, made, args, ctx);
 		} finally {
 			if (signal !== undefined) this.#inHook.delete(make.thing);
 		}

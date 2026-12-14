@@ -1,8 +1,8 @@
 // The registration's cases' world (`remote.test.ts`, `remote-link.test.ts`, `remote-http.test.ts`,
 // `remote-socket.test.ts`, `remote-sign-in.test.ts`): a fake relay (`fake-relay.ts`) as the Pi's gateway, with the
-// shell it expects, and p4's real server signed in to it through the real plugin, with the probe plugin (who signed
+// shell it expects, and p4's real server connected to it through the real plugin, with the probe plugin (who signed
 // in) and a test plugin of its own (`ECHO_PLUGIN`); with what the cases do there: hold the Radius thing as someone,
-// turn the registration on or off, wait for its link, connect. Its close asserts the server reported no error.
+// turn remote access on or off, wait for its status, bring it online. Its close asserts the server reported no error.
 
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -20,9 +20,10 @@ import {
 } from "@earendil-works/p4/v1";
 import { OneThing, Things } from "@earendil-works/p4/v1/server";
 import { owner as machineOwner, type TestServer, testServer, within } from "@earendil-works/p4/v1/testing";
-import { RadiusAccount, type RemoteLink } from "../contract.ts";
+import { signInRadius } from "../../../test/radius-stand-in.ts";
+import type { RadiusAccessValue } from "../contract.server.ts";
+import { RadiusAccount, type RemoteStatus } from "../contract.ts";
 import { type FakeRelay, SHELL, startRelay } from "./fake-relay.ts";
-import { signInRadius } from "./oauth-stand-in.ts";
 
 const PROBE = fileURLToPath(new URL("../../../test/plugins/probe", import.meta.url));
 
@@ -87,6 +88,8 @@ type Managed = WithTicks<typeof RadiusAccount.contract, ["manage"]>;
 /** The relay, the server (the one a restart gave, once one did), and what the cases do there. */
 export type RemoteWorld = {
 	readonly relay: FakeRelay;
+	/** The initial sign-in, so a case can count bearer lookups. */
+	readonly access: RadiusAccessValue;
 	t: TestServer;
 	/** Runs `fn` with the Radius thing of `server` (the world's) held as `principal` (its owner by default). */
 	managing<T>(
@@ -94,17 +97,17 @@ export type RemoteWorld = {
 		principal?: P4Principal,
 		server?: TestServer,
 	): Promise<T>;
-	/** Turns the registration on or off as the owner. */
+	/** Turns remote access on or off as the owner. */
 	setRemote(on: boolean): Promise<null>;
-	/** Waits until the Radius thing's link passes `done`; the link then. */
-	linkUntil(done: (link: RemoteLink) => boolean, what: string): Promise<RemoteLink>;
-	/** Turns the registration on and waits until the Pi is connected. */
-	connected(): Promise<void>;
+	/** Waits until the Radius thing's remote status passes `done`; the status then. */
+	statusUntil(done: (status: RemoteStatus) => boolean, what: string): Promise<RemoteStatus>;
+	/** Turns remote access on and waits until the Pi is online. */
+	online(): Promise<void>;
 	/** Closes the server and the relay; fails if the server reported an error. */
 	close(): Promise<void>;
 };
 
-/** Starts the relay and a server signed in to it, the registration off. */
+/** Starts the relay and a server connected to it, the registration off. */
 export async function remoteWorld(): Promise<RemoteWorld> {
 	const relay = await startRelay();
 	process.env.P4_RADIUS_GATEWAY = relay.gateway;
@@ -115,9 +118,9 @@ export async function remoteWorld(): Promise<RemoteWorld> {
 	await writeFile(join(echo, "package.json"), JSON.stringify({ name: "relay-echo", private: true, type: "module" }));
 	await writeFile(join(echo, "server.ts"), ECHO_PLUGIN);
 	const t = await testServer({ plugins: [PROBE, echo] }, context);
-	await signInRadius(t.host, context);
 	const world: RemoteWorld = {
 		relay,
+		access: await signInRadius(t.host, context),
 		t,
 		managing: async (fn, principal, server = world.t) => {
 			const as = principal ?? (await machineOwner(server, context));
@@ -138,11 +141,12 @@ export async function remoteWorld(): Promise<RemoteWorld> {
 			);
 		},
 		setRemote: (on) => world.managing((account, ctx) => account.setRemote({ on }, ctx)),
-		linkUntil: (done, what) => world.managing((account, ctx) => until(account.link, done, within(what, ctx))),
-		connected: async () => {
+		statusUntil: (done, what) =>
+			world.managing((account, ctx) => until(account.remoteStatus, done, within(what, ctx))),
+		online: async () => {
 			await world.setRemote(true);
 			await relay.connected();
-			await world.linkUntil((link) => link.status === "connected", "connected");
+			await world.statusUntil((now) => now.status === "online", "online");
 		},
 		close: async () => {
 			// The case's own: what closing the server reports is not.

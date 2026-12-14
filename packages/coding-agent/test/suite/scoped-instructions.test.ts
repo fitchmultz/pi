@@ -123,6 +123,27 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		expect(session.executionCwd).toBe(root);
 	});
 
+	it.each(["native", "unwrapped"])(
+		"checks the selected spelling for %s discovery and edit preflight",
+		async (mode) => {
+			await setup(mode === "native" ? {} : { extensionFactories: [] });
+			const dir = join(repo, "my notes");
+			mkdirSync(dir);
+			writeFileSync(join(dir, "AGENTS.md"), "notes instruction");
+			writeFileSync(join(dir, "file"), "original");
+			const path = "repo/my\u00a0notes";
+			const result = await run(fauxToolCall("ls", { path }));
+			expect(instructions(result)).toContain("notes instruction");
+			writeFileSync(join(dir, "AGENTS.md"), "updated rule");
+			const edit = () =>
+				fauxToolCall("edit", { path: `${path}/file`, edits: [{ oldText: "original", newText: "edited" }] });
+			expect(instructions(await run(edit()))).toContain("updated rule");
+			expect(readFileSync(join(dir, "file"), "utf8")).toBe("original");
+			await run(edit());
+			expect(readFileSync(join(dir, "file"), "utf8")).toBe("edited");
+		},
+	);
+
 	it("observes discarded Codemode calls without changing their typed value, including a later nested directory switch", async () => {
 		await setup();
 		const result = await run(

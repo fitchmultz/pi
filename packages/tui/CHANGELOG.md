@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- `Spacer.render()` returns `readonly string[]`, one array reused across frames. Code that assigns its result to `string[]` or modifies it needs to copy it first ([#13060](https://github.com/earendil-works/pi/pull/13060))
+
 ### Added
 
 - Added `TerminalCapabilities.inlineUrls` to show Markdown destinations alongside linked labels and leave fullscreen link activation to the terminal.
@@ -12,6 +16,8 @@
 - Added Kitty Unicode placeholder images in tmux on Kitty, Ghostty, and iTerm2 3.6.7+ when `allow-passthrough` is enabled. Use `all` to forward uploads from background windows. Direct iTerm2 3.5.6+ now uses native Kitty graphics in fullscreen mode.
 - Added OSC 8 `file://` links for absolute and `~/` paths in Markdown text and inline code, plus OSC 8 links for URLs in inline code, so wrapped paths stay clickable
 - Added display-only `MarkdownOptions.decorators` for styling parsed Markdown spans without changing link targets or the source copied from fullscreen.
+- `AutocompleteItem.trigger`: leading characters of an item's `value` that only opened the completion. `Editor` removes them from the text when the item is applied, and puts them back in the lines it passes to the provider while the cursor stays in the inserted token, so completion continues there. `CombinedAutocompleteProvider` sets it on `@` file items ([#12758](https://github.com/earendil-works/pi/issues/12758))
+- Added `MarkdownTheme.resolveLink` to map link hrefs to URLs a terminal can open, and `MarkdownTheme.showLinkUrls` to print link targets next to clickable links
 
 ### Changed
 
@@ -27,6 +33,9 @@
 - Fullscreen scrolling moves matching text rows instead of writing them again, keeping the transcript and editor updates in a single frame. Custom terminal transports retain ordinary row updates unless they advertise `supportsInsertDeleteLines`.
 - Pass display pixel bounds to registered Kitty PNG transcoders. PNGs already within those bounds pass through unchanged.
 - Fullscreen frames write nothing to the terminal when the rows, images, and cursor are unchanged.
+- `@` file completion inserts selected files and directories as plain paths, without the `@`: models copied the `@` into tool paths. After a directory, the search continues inside it while the cursor stays in that path. An `@` that is part of the name stays (`@types/global.d.ts`). A path that would read as a command at the start of a prompt is written as a path: `./!date`, `"/export"` ([#12758](https://github.com/earendil-works/pi/issues/12758))
+- Markdown links whose href is not an http, https, mailto or file URL (or not resolved by `resolveLink`) now render as plain text followed by the target instead of as a dead clickable link
+- `Box` no longer calls its background function on every render to detect a changed background: it paints again after `setBgFn()` (also with the same function), `invalidate()`, or a change of children, width or padding. A background function whose output changes on its own, such as one reading the current theme, needs `invalidate()`, which pi calls on theme changes ([#13061](https://github.com/earendil-works/pi/pull/13061))
 
 ### Fixed
 
@@ -54,6 +63,14 @@
 - Fixed unused wheel input reaching the primary scroll view when a nested `ScrollView` has `overscroll: "contain"`.
 - Wheel input anywhere over the editor now scrolls open autocomplete or, when the draft overflows, scrolls the editor without moving the caret.
 - Wheel input anywhere over the settings list now scrolls settings without scrolling the background transcript.
+- Fixed accepting an autocomplete item while its list was stale (a key typed before the refreshed list arrived) replacing the wrong range of text: the item now replaces the token as it is, and the list closes without a change when the cursor left the token ([#12758](https://github.com/earendil-works/pi/issues/12758))
+- Fixed long transcripts pinning a core while a message streams: frames that change content now wait twice the median cost of the last five such frames (at least 16 ms, at most 100 ms), so rendering takes at most about half a core. Scrolling, selection and other view changes still render at the minimum interval. Streaming a 30 KB answer into a 4,500-entry session takes 19 s of CPU instead of 30 s ([#7730](https://github.com/earendil-works/pi/issues/7730), [#9549](https://github.com/earendil-works/pi/issues/9549), [#13053](https://github.com/earendil-works/pi/pull/13053))
+- Fixed slow cursor movement and typing in the `Editor` with a long text: every key wrapped the whole text up to four times. Cursor movement and rendering now share one layout, which wraps again only lines that changed, and rendering builds only the visible rows. In a 1,000-line prompt Up takes 0.5 ms instead of 365 ms and typing 0.8 ms instead of 92 ms ([#8029](https://github.com/earendil-works/pi/issues/8029), [#13054](https://github.com/earendil-works/pi/pull/13054))
+- Fixed `Editor` and `Input` undo history growing without bound: each undo step holds a full copy of the text, so typing into a large prompt kept adding copies. The history now keeps the last 1,000 steps. Typing 3,000 words into a 180 KB prompt holds about 200 MB instead of 580 MB ([#13059](https://github.com/earendil-works/pi/pull/13059))
+- Fixed long transcripts doing work for unchanged components on every frame: a container whose children did not change allocates nothing, a child that returns new but equal lines is compared by identity again from the next frame, and `Spacer` returns the same array. A streaming frame of a 4,500-entry session takes about 12 ms instead of 20, and peak memory while streaming drops from about 1 GB to 500-700 MB ([#13060](https://github.com/earendil-works/pi/pull/13060))
+- Fixed every `Box` building a background sample string on every frame: on a long transcript with thousands of tool rows this was about 12% of all allocation while a message streamed ([#13061](https://github.com/earendil-works/pi/pull/13061))
+- Fixed nested containers copying all their lines at every level: a plain `Container` inside another is joined once, by the outermost one. In fullscreen, a streaming frame of a long transcript copies the transcript once instead of twice ([#13064](https://github.com/earendil-works/pi/pull/13064))
+- Fixed `visibleWidth` forgetting the widths of non-ASCII lines before a frame of a long transcript came round to them again: its cache holds 4,096 lines instead of 512 ([#7196](https://github.com/earendil-works/pi/issues/7196), [#13078](https://github.com/earendil-works/pi/pull/13078))
 
 ## [1.10.0] - 2026-12-11
 

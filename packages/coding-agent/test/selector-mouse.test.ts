@@ -480,6 +480,7 @@ describe("fullscreen selector mouse input", () => {
 				terminalTheme: "dark",
 				availableThemes: ["dark", "light"],
 				mermaidRenderingMode: "streaming",
+				showLinkUrls: SETTINGS_DEFAULTS.markdown.showLinkUrls,
 				showHardwareCursor: false,
 				clearOnShrink: false,
 				showTerminalProgress: false,

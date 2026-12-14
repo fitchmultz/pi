@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -85,6 +85,9 @@ export const TEST = BACKGROUND_CONTEXT;
 /** Whether this Node satisfies the TUI sandbox requirement (>=26.13.1). */
 export const TUI_NODE = hasTuiNode();
 
+/** Code mode names the script-only agent in the prompt; `api("agent")` gives its description. */
+export const AGENT_LISTING = /^Tools scripts can call: (?:\w+, )*agent(?:, |$)/m;
+
 /** What `clientHost` connects over: a WebSocket to a p2 server's `/chord` (`ws`'s or the global one). */
 export type ClientSocket = NodeWebSocket | WebSocket;
 
@@ -146,7 +149,8 @@ export async function startFixture(
 		readonly settings?: Readonly<Record<string, unknown>>;
 	} = {},
 ): Promise<Fixture> {
-	const root = mkdtempSync(join(tmpdir(), "p2-test-"));
+	// Chord resolves plugin directories through links, including macOS's /tmp.
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "p2-test-")));
 	const dataDir = join(root, "data");
 	const workspace = join(root, "workspace");
 	mkdirSync(workspace, { recursive: true });

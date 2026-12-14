@@ -1,10 +1,9 @@
 // A sessions server for built-in plugins' tests (the sessions plugin's own wrap it with its server facet as a module,
 // `plugins/sessions/test/sessions.ts`): the sessions plugin's server facet, built as a Pi builds it, beside the things
 // plugin's on a kind server's host (`kindServerOn`), with the base's `ServerRuntime` and `WorkerRunners` as a test sets
-// them: each session's current worker (what the report fence compares with), whether its worker runs (what
-// `followWorker` tells), a work root of the test's own, a runner keeping what a test says it keeps and recording each
-// removal, and the starts the start pass asks (its holds of `SessionStart`, recorded instead of routed: this tier has
-// no session workers).
+// them: each session's current worker (what the report fence compares with), a work root of the test's own, a runner
+// keeping what a test says it keeps and recording each removal, and the starts the start pass asks (its holds of
+// `SessionStart`, recorded instead of routed: this tier has no session workers).
 
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,8 +14,6 @@ import {
 	contribute,
 	defineFacet,
 	type FolderPath,
-	type FollowAttach,
-	type FollowObserver,
 	type Host,
 	type P4Principal,
 	type PluginFacet,
@@ -85,8 +82,6 @@ export type SessionsServer = {
 	readonly n: KindServer<typeof AgentKind> & { readonly world: ThingsHost };
 	/** Each session's current worker's incarnation, as the base records it. */
 	readonly current: Map<SessionId, string>;
-	/** Says whether session `session`'s worker runs now, to the followers of `ServerRuntime.followWorker`. */
-	running(session: SessionId, running: boolean): void;
 	/** The sessions the start pass started, in order. */
 	readonly starts: SessionId[];
 	/** The most starts the start pass had under way at once. */
@@ -101,6 +96,11 @@ export type SessionsServer = {
 	removed(): SessionId[];
 	/** This device's home (the server option's stand-in), in the test's own folder. */
 	readonly home: FolderPath;
+	/**
+	 * A real folder on This device for a location named `name` (`"/a"`, `"/work/p3"`), made in the test's own folder:
+	 * its full path, as the machine spells it, so a write that places it stores it unchanged.
+	 */
+	folder(name: string): Promise<FolderPath>;
 	/** Makes session `name` below `parent` (Pi by default) as server code with `input`, its `made` run; its id. */
 	session(name: string, input?: object, parent?: WorkspaceId): Promise<SessionId>;
 	/** Session `session`'s agent thing. */
@@ -148,15 +148,6 @@ export async function sessionsServer(
 	const home = ids.folder(join(own, "home"));
 	await mkdir(home);
 	const current = new Map<SessionId, string>();
-	const runs = new Map<SessionId, { running: boolean; observers: Set<FollowObserver<unknown>> }>();
-	const runOf = (session: SessionId) => {
-		let run = runs.get(session);
-		if (run === undefined) {
-			run = { running: false, observers: new Set() };
-			runs.set(session, run);
-		}
-		return run;
-	};
 	const starts: SessionId[] = [];
 	let held: Promise<void> | undefined;
 	let underWay = 0;
@@ -217,20 +208,15 @@ export async function sessionsServer(
 		facet: defineFacet((facet) => {
 			facet.serve(ServerRuntime, {
 				// What the sessions, things and environments plugins read of it: the machine, This device's home and Pi's
-				// data directory, the current workers, and the host the start pass starts workers through (recording them).
+				// data and state directories, the current workers, and the host the start pass starts workers through
+				// (recording them).
 				compose: () =>
 					({
 						machine: { user: "ann", hostname: "test" },
 						home,
 						dataDir: join(own, "data"),
+						stateDir: join(own, "state"),
 						currentWorker: (session: SessionId) => current.get(session),
-						followWorker:
-							(session: SessionId): FollowAttach<boolean> =>
-							async (observer) => {
-								const run = runOf(session);
-								run.observers.add(observer);
-								return { value: run.running, detach: () => void run.observers.delete(observer) };
-							},
 						runner,
 						host: recording,
 					}) as unknown as ServerRuntime,
@@ -262,13 +248,6 @@ export async function sessionsServer(
 	return {
 		n,
 		current,
-		running: (session, running) => {
-			const run = runOf(session);
-			run.running = running;
-			for (const observer of run.observers) {
-				observer.advance({ kind: "value", value: running, ops: [["r", running]], retired: false }, context);
-			}
-		},
 		starts,
 		mostAtOnce: () => most,
 		holdStarts: () => {
@@ -283,6 +262,11 @@ export async function sessionsServer(
 		newRunner: () => n.world.reload("pi.server", context),
 		removed: () => runners.flatMap((runner) => runner.removed),
 		home,
+		folder: async (name) => {
+			const folder = join(own, "folders", name);
+			await mkdir(folder, { recursive: true });
+			return ids.folder(folder);
+		},
 		session: async (name, input = {}, parent = n.pi) => {
 			const session = sessionOf(
 				await n.things.makeWorkspace(

@@ -61,6 +61,9 @@ export interface CreateAgentSessionRuntimeResult extends CreateAgentSessionResul
  * The factory closes over process-global fixed inputs, recreates cwd-bound
  * services for the effective cwd, resolves session options against those
  * services, and finally creates the AgentSession.
+ *
+ * When a replacement returns a different model runtime, the previous one is
+ * disposed (`ModelRuntime.dispose()`) and must not be returned again.
  */
 export type CreateAgentSessionRuntimeFactory = (options: {
 	cwd: string;
@@ -147,6 +150,8 @@ export class AgentSessionRuntime {
 	private readonly createRuntime: CreateAgentSessionRuntimeFactory;
 	/** `type\0message` of every diagnostic takeUnreportedDiagnostics() returned so far. */
 	private readonly reportedDiagnosticKeys = new Set<string>();
+	/** Credential writes still in progress on model runtimes that a session replacement retired. */
+	private readonly retiredCredentialWrites = new Set<Promise<void>>();
 	private finalization?: (session: AgentSession) => Promise<void>;
 	private strictFinalization = false;
 
@@ -291,7 +296,14 @@ export class AgentSessionRuntime {
 	}
 
 	private apply(result: CreateAgentSessionRuntimeResult): void {
+		const previousModelRuntime = this.services.modelRuntime;
 		this.state = this.live(result);
+		// A factory may give every session the same model runtime; only a replaced one is retired.
+		if (result.services.modelRuntime !== previousModelRuntime) {
+			const settling = previousModelRuntime.dispose();
+			this.retiredCredentialWrites.add(settling);
+			void settling.finally(() => this.retiredCredentialWrites.delete(settling));
+		}
 	}
 
 	private async finishSessionReplacement(withSession?: SessionHandoff): Promise<void> {
@@ -612,7 +624,7 @@ export class AgentSessionRuntime {
 	 * may already have spent the old single-use refresh token, so exiting before the new one is saved
 	 * would lose the login (#11692). `disposition` is read when the quit event is built; see
 	 * {@link SessionShutdownEvent.disposition}. A torn-down session still runs finalization and
-	 * settles credential writes, without repeating shutdown.
+	 * settles credential writes, including those of retired runtimes, without repeating shutdown.
 	 */
 	async dispose(options: { disposition?: () => ShutdownDisposition | undefined } = {}): Promise<void> {
 		const disposal = this.lifecycle.beginDisposal();
@@ -651,7 +663,7 @@ export class AgentSessionRuntime {
 				session.dispose();
 				this.state = { kind: "tornDown", parts };
 			}
-			await this.services.modelRuntime.settleCredentialWrites();
+			await Promise.all([this.services.modelRuntime.settleCredentialWrites(), ...this.retiredCredentialWrites]);
 		});
 	}
 }

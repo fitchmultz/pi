@@ -7,7 +7,7 @@ import { canonicalizePath, getPathComparisonKey, isPathWithin, pathsEqual } from
 import { stripBom } from "../utils/text.ts";
 import type { CustomMessage } from "./messages.ts";
 import { CONTEXT_FILE_NAMES, type ResourceLoader, type ScopedContextTargets } from "./resource-loader.ts";
-import { resolveReadPath, resolveToCwd } from "./tools/path-utils.ts";
+import { resolveReadPath } from "./tools/path-utils.ts";
 
 const INSTRUCTIONS = "pi.scoped-instructions";
 const instructionNames = new Set(CONTEXT_FILE_NAMES.map((name) => name.toLowerCase()));
@@ -27,11 +27,7 @@ export function discoveryTarget(
 	if (name !== "read" && name !== "ls" && name !== "find" && name !== "grep") return undefined;
 	const path = isRecord(args) && typeof args.path === "string" && args.path !== "" ? args.path : ".";
 	const requested =
-		isRecord(details) && typeof details.workingPath === "string"
-			? details.workingPath
-			: name === "read"
-				? resolveReadPath(path, cwd)
-				: resolveToCwd(path, cwd);
+		isRecord(details) && typeof details.workingPath === "string" ? details.workingPath : resolveReadPath(path, cwd);
 	if (name === "read" && instructionNames.has(basename(requested).toLowerCase())) {
 		// Resolve the directory, not the last symlink: the declaring directory owns this instruction.
 		return { directory: queueTarget(dirname(requested)), instructionPath: requested };

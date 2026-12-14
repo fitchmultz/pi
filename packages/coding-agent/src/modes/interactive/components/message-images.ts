@@ -10,7 +10,7 @@ import {
 	Spacer,
 	type ViewportActivationOptions,
 } from "@earendil-works/pi-tui";
-import { resolveReadPathAsync } from "../../../core/tools/path-utils.ts";
+import { findExisting, localEntry, readCandidates } from "../../../core/tools/path-utils.ts";
 import { ensureImageEncoders } from "../../../utils/image-convert.ts";
 import { detectSupportedImageMimeTypeFromFile } from "../../../utils/mime.ts";
 
@@ -143,7 +143,9 @@ export async function loadLocalImage(rawPath: string, cwd: string): Promise<Load
 	}
 	for (const candidate of candidates) {
 		try {
-			const resolved = await resolveReadPathAsync(candidate, cwd);
+			const lookup = await findExisting(readCandidates(candidate, cwd), localEntry);
+			if (lookup.kind === "failed" || lookup.kind === "missing") continue;
+			const resolved = lookup.candidate.absolutePath;
 			const fileStat = await stat(resolved);
 			if (!fileStat.isFile() || fileStat.size <= 0) {
 				continue;

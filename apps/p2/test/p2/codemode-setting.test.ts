@@ -12,7 +12,7 @@ import { CHAT_PARTICIPANT, Chat } from "../../plugins/chat/contract.ts";
 import { SESSIONS_OWNER, Sessions } from "../../plugins/sessions/contract.ts";
 import { expectGranted } from "../../src/runtime/refs.ts";
 import { validateSettings } from "../../src/runtime/settings.ts";
-import { holdWith, startFixture, until } from "./helpers.ts";
+import { AGENT_LISTING, holdWith, startFixture, until } from "./helpers.ts";
 
 const live = (view: ConversationView | null | undefined) => view?.docs["pi.live"] as LiveState | undefined;
 const codemodeResults = (view: ConversationView | null | undefined): ToolResultMessage[] =>
@@ -75,9 +75,10 @@ test("the codemode setting installs and uninstalls code mode live; the agent too
 	};
 
 	// Default on: scripts run; code mode's section lists the tools scripts call, the agent tool among them.
-	let view = await exchange("codemode");
+	let view = await exchange('codemode return await api("agent");');
 	assert.match(text(codemodeResults(view).at(-1)), /^Script completed/);
-	assert.ok(sections(view).codemode?.includes("Run a one-shot subagent in your cwd"));
+	assert.match(text(codemodeResults(view).at(-1)), /Run a one-shot subagent in your cwd/);
+	assert.match(sections(view).codemode ?? "", AGENT_LISTING);
 	assert.equal(sections(view).agent, undefined);
 
 	// Off: no tool, no listing; the plugin stays loaded and the agent tool installed (only scripts can call it).
@@ -92,7 +93,7 @@ test("the codemode setting installs and uninstalls code mode live; the agent too
 	// On again (an absent setting means on): offered and working, the agent tool listed again.
 	await writeFile(join(fixture.dataDir, "settings.json"), JSON.stringify({}));
 	view = await settle((value) => sections(value).codemode !== undefined);
-	assert.ok(sections(view).codemode?.includes("Run a one-shot subagent in your cwd"));
+	assert.match(sections(view).codemode ?? "", AGENT_LISTING);
 	view = await exchange("codemode");
 	assert.match(text(codemodeResults(view).at(-1)), /^Script completed/);
 });

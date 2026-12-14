@@ -1,5 +1,5 @@
 // The Radius machines' cases' server: p4's real server (`testServer`, every built-in plugin, the Radius plugin among
-// them) whose Radius is the stand-in (`radius.ts`, `P4_RADIUS_GATEWAY`), signed in through the real plugin; with what
+// them) whose Radius is the stand-in (`radius.ts`, `P4_RADIUS_GATEWAY`), connected through the real plugin; with what
 // the cases do there: hold the Radius thing as someone, run a sync pass and wait for it, read the Radius machines
 // living in Pi, delete or rename one by hand as the owner, give a party a role, and hold a Radius machine.
 
@@ -30,12 +30,12 @@ import {
 	thingsStore,
 	within,
 } from "@earendil-works/p4/v1/testing";
+import { signInRadius } from "../../../test/radius-stand-in.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 import { RadiusAccess, type RadiusAccessValue } from "../contract.server.ts";
 import { RadiusAccount, RadiusMachine, type RadiusMachineId } from "../contract.ts";
 import { RadiusStore } from "../store.ts";
 import { RadiusSync } from "../sync.ts";
-import { signInRadius } from "./oauth-stand-in.ts";
 import { type StandInRadius, startRadius } from "./radius.ts";
 
 /** A person's principal. */
@@ -53,7 +53,7 @@ export type RadiusWorld = {
 	readonly radius: StandInRadius;
 	readonly pi: WorkspaceId;
 	readonly owner: Person;
-	/** Signs the Pi in (the owner's command, approved at once): the access then. */
+	/** Connects the Pi (the owner's command, approved at once): the access then. */
 	signIn(): Promise<RadiusAccessValue>;
 	/** Runs `fn` with the Radius thing held as `principal` (the owner by default) with Manage. */
 	managing<T>(fn: (account: Managed, ctx: Ctx<P4Principal>) => Promise<T>, principal?: P4Principal): Promise<T>;
@@ -79,7 +79,7 @@ export type RadiusWorld = {
 	close(): Promise<void>;
 };
 
-/** Starts the stand-in and a server whose Radius it is (signed out). */
+/** Starts the stand-in and a server whose Radius it is (not connected). */
 export async function radiusWorld(): Promise<RadiusWorld> {
 	const radius = await startRadius();
 	process.env.P4_RADIUS_GATEWAY = radius.gateway;

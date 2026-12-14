@@ -1,15 +1,16 @@
-import { constants, statSync } from "node:fs";
-import { access, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { statSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AgentToolResult, ExtensionToolContext } from "../../core/extensions/types.ts";
+import { executeEdit } from "../../core/tools/edit.ts";
 import {
-	createEditToolDefinition,
 	createWriteToolDefinition,
 	type EditToolDetails,
 	type EditToolInput,
 	type WriteToolInput,
 } from "../../core/tools/index.ts";
+import type { PathCandidate } from "../../core/tools/path-utils.ts";
 import { fileTarget, isRecord, queueTarget } from "./native-paths.ts";
 
 export interface DelegatedExecution {
@@ -73,13 +74,13 @@ function editArguments(params: object): EditToolInput {
 
 /** Build the write/edit delegate whose operations stay pinned to the captured directory. */
 export function mutationDelegate(call: {
-	name: string;
+	editCandidates: readonly PathCandidate[] | undefined;
 	cwd: string;
 	path: string;
 	showTarget: (shown?: string) => void;
 	signal: AbortSignal | undefined;
 }): DelegatedExecution {
-	const { name, cwd, path, showTarget, signal } = call;
+	const { editCandidates, cwd, path, showTarget, signal } = call;
 	// Factory execution registers its queue before any asynchronous preparation.
 	const delegatedPath = pathToFileURL(queueTarget(path)).href;
 	const publish = async (_absolutePath: string, content: string): Promise<void> => {
@@ -88,7 +89,7 @@ export function mutationDelegate(call: {
 		showTarget(publishedTarget);
 		await writeFile(publishedTarget, content, "utf8");
 	};
-	if (name === "write") {
+	if (!editCandidates) {
 		const definition = createWriteToolDefinition(cwd, {
 			operations: {
 				mkdir: async () => {
@@ -112,26 +113,13 @@ export function mutationDelegate(call: {
 	} catch {
 		// Missing previews wait for queued validation.
 	}
-	const definition = createEditToolDefinition(cwd, {
-		operations: {
-			access: async () => {
-				const [, , resolved] = await Promise.all([
-					access(path, constants.R_OK | constants.W_OK),
-					stat(path),
-					realpath(path),
-				]);
-				signal?.throwIfAborted();
-				showTarget(resolved);
-			},
-			readFile: async () => readFile(path),
-			writeFile: publish,
-		},
-	});
 	return {
 		delegatedPath,
-		execute: async (id, params, delegateSignal, delegateCtx) => {
-			const input = { ...editArguments(params), path: delegatedPath };
-			return definition.execute(id, input, delegateSignal, undefined, delegateCtx);
-		},
+		execute: (_id, params, delegateSignal) =>
+			executeEdit(editArguments(params), editCandidates, delegateSignal, {
+				kind: "native",
+				queueTarget,
+				showTarget,
+			}),
 	};
 }

@@ -31,7 +31,7 @@ import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { ids, owner as machineOwner, type TestServer, testServer, within } from "@earendil-works/p4/v1/testing";
 import { BackupProbe } from "../../../test/plugins/backup-probe/contract.ts";
 import { eventually } from "../../../test/until.ts";
-import { BackupKind, type TargetChoice } from "../contract.ts";
+import { BackupKind, type BackupTargetId, type TargetChoice } from "../contract.ts";
 import { BackupsList } from "../own.ts";
 import { backupOf, oneOf } from "./backup-world.ts";
 
@@ -50,7 +50,7 @@ const BY = { kind: "plugin", plugin: ids.plugin("p4-test-backup-probe") } as con
 describe("whether the Pi is backed up", () => {
 	it("is kept across a restart", async () => {
 		const first = await testServer({}, context);
-		const dir = await mkdtemp(join(tmpdir(), "p4-backup-restart-"));
+		const dir = await realpath(await mkdtemp(join(tmpdir(), "p4-backup-restart-")));
 		let t = first;
 		try {
 			await asOwner(t, (backup, ctx) => backup.setEnabled(true, ctx));
@@ -126,7 +126,18 @@ describe("a session's backup", () => {
 			const synced = await eventually(
 				() =>
 					owner.root(async (ctx) => {
-						const list = await ctx.get(BackupsList, { workspace: pi, backup, screen: "e2e", state: "synced" });
+						const thing = withTicks(
+							await ctx.get(BackupKind.contract, { workspace: pi, thing: backup }),
+							"manage",
+						);
+						const chosen = thing?.target.value?.target ?? ("" as BackupTargetId);
+						const list = await ctx.get(BackupsList, {
+							workspace: pi,
+							backup,
+							screen: "e2e",
+							target: chosen,
+							state: "synced",
+						});
 						return (await list.list.watch(ctx)).value.rows.map((row) => row.session);
 					}, context),
 				(sessions) => sessions.includes(session),

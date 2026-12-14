@@ -1,24 +1,37 @@
 // A mention's chip, wherever one shows (target §18): the composer's prompt and a sent message's words. Its type's own
 // `Chip`, else the generic one (the type's icon and the label, the type's title in the tooltip). A mention whose type
 // this page doesn't have, or whose subject its type's schema refuses (a type changed since it was sent), shows as its
-// words, `@<label>`, and opens nothing. In a sent message a chip with somewhere to go (a target, or an entry of the
-// session view's side pane where the session shows with one) is a button that opens it, named by the said words, what
-// it is and the warning. A mention the agent couldn't read (or, composing, can't) shows the
-// warning look and says so. The chips of one list (a transcript, a composer) share one registry read and one tooltip
-// (`ChipsProvider`): a long transcript mounts no tooltip per chip. A chip's text, as copied and read aloud, is the
-// said text's `@<label>`.
+// words, `@<label>`, and opens nothing. In a sent message a chip with somewhere to go opens it, named by the said
+// words, what it is and the warning: a target is a link to it (`useLinks().href`: copied, opened in a new tab, read
+// nothing until followed), an entry of the session view's side pane (where the session shows with one) a button. A
+// mention the agent couldn't read (or, composing, can't) shows the warning look and says so. A sent chip drags as its
+// mention (`dragMentions`: dropped on a conversation's view, its chip goes into the composer), carrying its type's
+// `dragText` for other targets, else the address it opens, else `@<label>`; the composer's chips are Elanor's to drag.
+// The chips of one list (a transcript, a composer) share one registry read and one tooltip (`ChipsProvider`): a long
+// transcript mounts no tooltip per chip. A chip's text, as copied and read aloud, is the said text's `@<label>`.
 
 import { Chip, Tooltip, type TooltipHandle } from "@earendil-works/elanor-react";
 import { checkValue, type JsonValue, type TableItem } from "@earendil-works/p4/v1";
-import type { MentionTypeName, MentionWhere } from "@earendil-works/p4/v1/mentions";
-import { useMessages, useMessageText, useRegistry, useViewHost } from "@earendil-works/p4/v1/web";
+import { type MentionTypeName, type MentionWhere, mentionPart } from "@earendil-works/p4/v1/mentions";
+import { useLinks, useMessages, useMessageText, useRegistry } from "@earendil-works/p4/v1/web";
 import {
 	type ChipProps,
+	dragMentions,
 	type MentionOutcome,
 	type MentionTypeEntry,
 	MentionTypes,
 } from "@earendil-works/p4/v1/web/mentions";
-import { cloneElement, createContext, type ReactElement, type ReactNode, use, useMemo, useState } from "react";
+import {
+	cloneElement,
+	createContext,
+	type DragEvent,
+	memo,
+	type ReactElement,
+	type ReactNode,
+	use,
+	useMemo,
+	useState,
+} from "react";
 import { useSessionSide } from "./contract.web.ts";
 import styles from "./mention-chip.module.css";
 import { messages } from "./messages.ts";
@@ -49,18 +62,28 @@ export function ChipsProvider({ children }: { readonly children: ReactNode }) {
 	return (
 		<ChipsContext value={shared}>
 			{children}
-			<Tooltip.Root handle={tooltip}>
-				{({ payload }) => (
-					<Tooltip.Portal>
-						<Tooltip.Positioner>
-							<Tooltip.Popup className={styles.tooltip}>{payload}</Tooltip.Popup>
-						</Tooltip.Positioner>
-					</Tooltip.Portal>
-				)}
-			</Tooltip.Root>
+			<ChipsTooltip handle={tooltip} />
 		</ChipsContext>
 	);
 }
+
+/**
+ * The list's one tooltip. A memo: the provider renders again with its children (each keystroke in a composer), the
+ * tooltip only when its handle changes, which is never.
+ */
+const ChipsTooltip = memo(function ChipsTooltip({ handle }: { readonly handle: TooltipHandle<string> }) {
+	return (
+		<Tooltip.Root handle={handle}>
+			{({ payload }) => (
+				<Tooltip.Portal>
+					<Tooltip.Positioner>
+						<Tooltip.Popup className={styles.tooltip}>{payload}</Tooltip.Popup>
+					</Tooltip.Positioner>
+				</Tooltip.Portal>
+			)}
+		</Tooltip.Root>
+	);
+});
 
 /** The mention types the chips of this list read (`ChipsProvider`'s one read); none outside one, or while loading. */
 export function useMentionTypes(): ChipsShared["types"] {
@@ -80,29 +103,55 @@ export function MentionChipView(props: MentionChipViewProps) {
 function Known(
 	props: Omit<MentionChipViewProps, "subject"> & { readonly entry: MentionTypeEntry; readonly subject: JsonValue },
 ) {
-	const host = useViewHost();
+	const links = useLinks();
 	const side = useSessionSide();
 	const { t } = useMessages(messages);
 	const text = useMessageText();
 	const { entry, subject, label, where, place, outcome } = props;
-	const Own = entry.page.Chip;
+	const Own = entry.page.chip;
 	const chip: ChipProps<JsonValue> = { subject, label, where, place, outcome, WithTooltip };
 	const drawn = Own === undefined ? <GenericChip {...chip} entry={entry} /> : <Own {...chip} />;
-	const at = place === "transcript" ? entry.page.open?.(subject, label, where) : undefined;
+	// The composer's chips are Elanor's to drag and open nothing.
+	if (place === "composer") return drawn;
+	const at = entry.page.open?.(subject, label, where);
+	const drag = (event: DragEvent) => {
+		const address = at?.kind === "target" ? new URL(links.href(at.target, at.to), location.href).href : undefined;
+		const words = entry.page.dragText?.(subject, label) ?? address ?? `@${label}`;
+		const mentions = [mentionPart(entry.type, subject, label)];
+		dragMentions(event.dataTransfer, { from: where.workspace, mentions }, words);
+	};
 	// A side entry opens only where the session shows with a side pane.
-	if (at === undefined || (at.kind === "side" && side === undefined)) return drawn;
+	if (at === undefined || (at.kind === "side" && side === undefined))
+		return (
+			// biome-ignore lint/a11y/noStaticElementInteractions: a drag source for the pointer; `@` is the keyboard's way to mention.
+			<span className={styles.drag} data-mention-drag="" draggable onDragStart={drag}>
+				{drawn}
+			</span>
+		);
 	const what = text(entry.page.describe?.(subject) ?? entry.page.title);
 	const warning = notRead(outcome, place);
+	const name =
+		warning === undefined ? t("mentionOpens", label, what) : t("mentionOpensWarned", label, what, t(warning));
+	if (at.kind === "target")
+		return (
+			<a
+				aria-label={name}
+				className={styles.open}
+				data-mention-open={entry.type.name}
+				href={links.href(at.target, at.to)}
+				onDragStart={drag}
+			>
+				{drawn}
+			</a>
+		);
 	return (
 		<button
-			aria-label={
-				warning === undefined ? t("mentionOpens", label, what) : t("mentionOpensWarned", label, what, t(warning))
-			}
+			aria-label={name}
 			className={styles.open}
 			data-mention-open={entry.type.name}
-			onClick={() =>
-				at.kind === "target" ? host.openTarget(at.target, at.face) : side !== undefined && at.show(side)
-			}
+			draggable
+			onClick={() => side !== undefined && at.show(side)}
+			onDragStart={drag}
 			type="button"
 		>
 			{drawn}
@@ -117,7 +166,7 @@ function Known(
 function GenericChip(props: ChipProps<JsonValue> & { readonly entry: MentionTypeEntry }) {
 	const { t } = useMessages(messages);
 	const text = useMessageText();
-	const { Icon, title, describe } = props.entry.page;
+	const { icon: Icon, title, describe } = props.entry.page;
 	const warning = notRead(props.outcome, props.place);
 	const what = describe?.(props.subject) ?? title;
 	return (

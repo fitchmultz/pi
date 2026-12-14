@@ -2,7 +2,7 @@
 // or Escape, never when the page traverses, so a menu open at the browser's Back or Forward would follow it onto the
 // page it lands on. Browser only.
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 /** A menu's root props (Elanor's `Menu.Root`, `ContextMenu.Root`, the switcher's): its open state. */
 export type Popup = { readonly open: boolean; readonly onOpenChange: (open: boolean) => void };
@@ -12,11 +12,10 @@ export function usePopup(): Popup {
 	const [open, setOpen] = useState(false);
 	useEffect(() => {
 		if (!open) return;
-		const close = (event: NavigationCurrentEntryChangeEvent) => {
-			if (event.navigationType === "traverse") setOpen(false);
-		};
-		navigation.addEventListener("currententrychange", close);
-		return () => navigation.removeEventListener("currententrychange", close);
+		// Every traversal fires `popstate` (WebKit's Back in a cross-origin frame fires nothing else).
+		const popped = () => setOpen(false);
+		window.addEventListener("popstate", popped);
+		return () => window.removeEventListener("popstate", popped);
 	}, [open]);
-	return { open, onOpenChange: setOpen };
+	return useMemo(() => ({ open, onOpenChange: setOpen }), [open]);
 }

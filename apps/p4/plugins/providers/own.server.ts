@@ -5,14 +5,14 @@ import {
 	arr,
 	type Brand,
 	bool,
-	EpochMs,
 	KindName,
 	map,
 	method,
 	nul,
 	obj,
 	oneOf,
-	opt,
+	ordered,
+	PersonId,
 	queries,
 	type Static,
 	str,
@@ -20,17 +20,24 @@ import {
 	unknown,
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
+import { AttemptId, FlowName } from "@earendil-works/p4/v1/auth";
 import {
+	ListedProvider,
 	LoginSource,
+	ModelCatalog,
 	ModelId,
-	ModelInfo,
 	ProviderId,
 	ProviderRows,
 	ProviderTypeId,
 	RequestAuth,
 	SignInMethod,
 } from "./contract.ts";
+import { ModelRows } from "./model-rows.ts";
 import { providersPlugin } from "./plugin.ts";
+import { CredentialChange } from "./stored-credential.ts";
+
+/** A credential used as stored: the source of a row with no variable, and of a model provider with no row. */
+export const STORED: LoginSource = { kind: "stored" };
 
 /**
  * A model provider as its many holders read it: its thing, its pi-ai provider, how it signed in, whether its last
@@ -54,53 +61,57 @@ export type DeviceId = Brand<string, "pi.providers.device">;
 
 export const DeviceId = str<DeviceId>();
 
-/** Provider metadata that may be updated while the row still selects the writer's Secrets token. */
-export const ProviderChange = obj({
-	method: opt(SignInMethod),
-	holder: opt(str()),
-	failedAt: opt(EpochMs),
-	models: opt(union([arr(ModelId), nul()])),
+/** A person's finished, unbound sign-in of the provider kind's flow. */
+const ProviderSignInInput = obj({
+	provider: ProviderId,
+	providerType: ProviderTypeId,
+	person: PersonId,
+	attempt: AttemptId,
+	flow: FlowName,
 });
 
-/** A conditional provider metadata update (see `ProviderChange`). */
-export type ProviderChange = Static<typeof ProviderChange>;
+/** The attempt a Provider Make or Manage operation gives the store. */
+export type ProviderSignIn = Static<typeof ProviderSignInInput>;
 
 /**
- * Every model provider of a built-in kind, keyed by its thing's id: its Secrets token, its account's model
- * ids, and its request auth, refreshed here and only here. Server code of this plugin only: it checks
- * no caller (the things layer admits them).
+ * Every built-in model provider, keyed by thing id: its Secrets token, model ids, and its request auth, refreshed here
+ * and only here. Server code of this plugin only: it checks no caller (the things layer admits them).
  */
 export const ModelProviderStore = providersPlugin.local("model-providers", {
-	// 5: a row's `source`, the variables not followed.
-	version: 5,
+	// 5: a row's `source`, the variables not followed; 6: `create` and `replace` take a finished sign-in's attempt;
+	// 7: `keyChanged` says what failed, `rows.following` the rows following a variable.
+	// 8: Global Radius's own credential and the Radius plugin's provider over it.
+	// 9: model providers' own logins only again.
+	version: 9,
 	params: {},
 	members: {
-		/** The variables whose changes are not picked up now (`EnvLogins.notFollowed`), in memory only. */
+		/** The variables whose changes are not picked up now (`setNotFollowed`), in memory only. */
 		notFollowed: arr(str()),
-		/** Model provider `provider`'s row, without its Secrets token. */
-		rows: queries(ModelProviderRow, { one: obj({ provider: ProviderId }) }),
-		/** Stores a new model provider's credential in Pi's fixed file vault, with its source (none: stored). */
-		create: method(
-			obj({ provider: ProviderId, providerType: ProviderTypeId, credential: unknown(), source: opt(LoginSource) }),
-		),
 		/**
-		 * Selects a new secret of the same provider (a sign-in again; another account allowed), with its source (none:
-		 * stored, which ends the following of a variable).
+		 * Model provider `provider`'s row (`one`) and the rows following an environment variable, by variable then
+		 * provider (`following`, read whole), each without its Secrets token.
 		 */
-		replace: method(
-			obj({ provider: ProviderId, providerType: ProviderTypeId, credential: unknown(), source: opt(LoginSource) }),
-		),
+		rows: queries(ModelProviderRow, { one: obj({ provider: ProviderId }), following: obj({}) }),
+		/** Selects the maker's finished sign-in for a new model provider. */
+		create: method(ProviderSignInInput),
+		/** Selects a finished sign-in of the same provider type, replacing the old secret and its source. */
+		replace: method(ProviderSignInInput),
 		/** Removes a model provider's row. Safe to repeat. */
 		remove: method(obj({ provider: ProviderId })),
 		/** One request's auth for model provider `provider`, refreshed here when it expired (one refresh at a time). */
 		authorize: method(obj({ provider: ProviderId }), RequestAuth),
 		/** Changes metadata only while the row selects `expectedToken`; answers whether it did. */
-		settle: method(obj({ provider: ProviderId, expectedToken: str(), change: ProviderChange }), bool()),
-		/** The environment variables model providers follow (`EnvLogins.variables`). */
-		variables: method(obj({}), arr(str())),
-		/** Variable `variable` now holds `key`: the logins following it take it (`EnvLogins.keyChanged`). */
-		keyChanged: method(obj({ variable: str(), key: str({ min: 1 }) }), bool()),
-		/** Sets the variables whose changes are not picked up now (`EnvLogins.notFollowed`). */
+		settle: method(obj({ provider: ProviderId, expectedToken: str(), change: CredentialChange }), bool()),
+		/**
+		 * Variable `variable` now holds `key`: every login following it that holds another key takes it, at its
+		 * credential's token as a rotation, so a sign-in again meanwhile keeps its own; whether one did (`changed`), and
+		 * whether one still following it could not (`failed`: the vault failed, say).
+		 */
+		keyChanged: method(
+			obj({ variable: str({ min: 1 }), key: str({ min: 1 }) }),
+			obj({ changed: bool(), failed: bool() }),
+		),
+		/** Sets the variables whose changes are not picked up now (the follower's watch failed): all of them. */
 		setNotFollowed: method(obj({ variables: arr(str()) })),
 		/** This Pi's device id, made at its first use (an OAuth sign-in that sends one). */
 		device: method(obj({}), DeviceId),
@@ -109,17 +120,20 @@ export const ModelProviderStore = providersPlugin.local("model-providers", {
 
 /**
  * Model provider `provider`'s account at pi-ai's provider `providerType` (its kind's), the same for every holder: its
- * pi-ai provider, its provider's name, its account's models as pi-ai's definitions (plain JSON) and as summaries;
- * `null` while it has no row of that provider (or its provider is gone). Live once its provider is loaded.
+ * account's models as summaries (`rows`, the rows its `models` list reads; none while it has no row of that provider,
+ * its provider is gone or can't be loaded), whether they can be listed (`catalog`: failed while its provider's module
+ * won't load), and one of them as pi-ai's definition (plain JSON; `null`: it has no such model). Live once its
+ * provider's load settled.
  */
 export const ModelProviderAccount = providersPlugin.local("model-provider-account", {
-	version: 1,
+	// 2: the models an ordered member and a definition by id (they were two parallel arrays, rebuilt at each change),
+	// and a provider that can't be loaded told as data (`catalog`).
+	version: 2,
 	params: { provider: ProviderId, providerType: ProviderTypeId },
 	members: {
-		account: union([
-			nul(),
-			obj({ providerType: ProviderTypeId, providerName: str(), models: arr(unknown()), infos: arr(ModelInfo) }),
-		]),
+		rows: ModelRows,
+		catalog: ModelCatalog,
+		definition: method(obj({ model: ModelId }), unknown()),
 	},
 });
 
@@ -137,13 +151,16 @@ export const ProviderSet = obj({
 /** Which model providers reach some agents (see `ProviderSet`). */
 export type ProviderSet = Static<typeof ProviderSet>;
 
+/** The listed providers in their order, nearest last. */
+export const ListedOrder = ordered(ListedProvider, { key: ["provider"], order: ["at"] });
+
 /**
  * The model providers some agents in `workspace` may Use (`agents`, as `SessionModels` names them): one computation
  * over one view of their answers, for every holder of `SessionModels` with the same params.
  */
 export const SessionModelSet = providersPlugin.local("session-model-set", {
-	// 2: keyed by a workspace and which agents there, the set one member.
-	version: 2,
+	// 2: keyed by a workspace and which agents there, the set one member. 3: the listed providers as an ordered member.
+	version: 3,
 	params: { workspace: WorkspaceId, agents: oneOf("own", "new") },
-	members: { set: ProviderSet },
+	members: { set: ProviderSet, listed: ListedOrder },
 });

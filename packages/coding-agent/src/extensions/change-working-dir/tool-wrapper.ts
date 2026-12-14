@@ -16,8 +16,9 @@ import type {
 	PowerShellToolDetails,
 	ReadToolDetails,
 } from "../../core/tools/index.ts";
+import { firstLocalCandidate, type PathCandidate, readCandidates } from "../../core/tools/path-utils.ts";
 import { type DelegatedExecution, mutationDelegate } from "./mutation-delegate.ts";
-import { assertAvailable, bindPath, isRecord, operationPath, readTarget, searchTarget } from "./native-paths.ts";
+import { assertAvailable, isRecord, placeToolPath, searchTarget } from "./native-paths.ts";
 import type { Selection } from "./selection.ts";
 
 const DEFAULT_PATH_TOOLS = new Set(["ls", "grep", "find"]);
@@ -51,7 +52,7 @@ export type WrappedDetails =
 
 export interface Invocation {
 	cwd: string;
-	readFallback: { bound: string; requested: string } | undefined;
+	edit?: { bound: string; candidates: PathCandidate[] };
 }
 
 type BaseRenderContext = Parameters<NonNullable<ToolDefinition<TSchema, unknown, RenderState>["renderCall"]>>[2];
@@ -80,15 +81,6 @@ export interface ToolBinder {
 interface BinderDeps {
 	admit: (name: string, input: object, ctx: ExtensionContext) => Invocation;
 	renderCalls: Map<string, RenderContext>;
-}
-
-function rebindPath(name: string, input: object, cwd: string): void {
-	if (!PATH_TOOLS.has(name) || !isRecord(input)) {
-		return;
-	}
-	const rawPath = input.path;
-	input.path =
-		DEFAULT_PATH_TOOLS.has(name) && (rawPath === undefined || rawPath === "") ? cwd : bindPath(rawPath, cwd);
 }
 
 function withBoundArgs<T>(args: T, target: string, name: string): T {
@@ -140,58 +132,40 @@ function workingFromDetails(details: unknown): { directory: string; target: stri
 	};
 }
 
-function admitInvocation(
-	deps: BinderDeps,
-	name: string,
-	call: { value: object; ctx: ExtensionToolContext },
-): {
+interface Admitted {
 	cwd: string;
-	path: string | undefined;
-	requestedPath: string | undefined;
-	invocation: Invocation;
-} {
+	path?: string;
+	editCandidates?: PathCandidate[];
+}
+
+function admitInvocation(deps: BinderDeps, name: string, call: { value: object; ctx: ExtensionToolContext }): Admitted {
 	const { value, ctx } = call;
-	if (!isRecord(value)) {
-		throw new Error("Expected tool arguments");
-	}
-	const invocation = deps.admit(name, value, ctx);
-	const requestedPath = PATH_TOOLS.has(name) && typeof value.path === "string" ? value.path : undefined;
-	return {
-		cwd: invocation.cwd,
-		path: requestedPath === undefined ? undefined : operationPath(requestedPath, invocation.cwd),
-		requestedPath,
-		invocation,
-	};
+	if (!isRecord(value)) throw new Error("Expected tool arguments");
+	const { cwd, edit } = deps.admit(name, value, ctx);
+	if (!PATH_TOOLS.has(name) || typeof value.path !== "string") return { cwd };
+	const path = placeToolPath(value.path, cwd);
+	if (name !== "edit") return { cwd, path };
+	// A policy hook may have rewritten the argument after admission.
+	const editCandidates = edit?.bound === value.path ? edit.candidates : readCandidates(value.path, cwd, placeToolPath);
+	return { cwd, path, editCandidates };
 }
 
 async function prepareExecution(
 	definition: { name: string },
-	admitted: {
-		cwd: string;
-		path: string | undefined;
-		requestedPath: string | undefined;
-		invocation: Invocation;
-	},
+	admitted: Admitted,
 	showTarget: (shown?: string) => void,
 	signal: AbortSignal | undefined,
 ): Promise<Prepared> {
-	const { cwd, path, requestedPath, invocation } = admitted;
+	const { cwd, path, editCandidates } = admitted;
 	if (path === undefined) {
 		showTarget();
 		return { delegatedPath: undefined, delegatedExecute: undefined };
 	}
 	if (isMutation(definition.name)) {
-		const delegated = mutationDelegate({ name: definition.name, cwd, path, showTarget, signal });
+		const delegated = mutationDelegate({ cwd, path, editCandidates, showTarget, signal });
 		return { delegatedPath: delegated.delegatedPath, delegatedExecute: delegated.execute };
 	}
-	const fallback = invocation.readFallback;
-	const request =
-		requestedPath === undefined
-			? path
-			: fallback !== undefined && fallback.bound === requestedPath
-				? fallback.requested
-				: requestedPath;
-	const target = definition.name === "read" ? await readTarget(request, cwd) : await searchTarget(path);
+	const target = await searchTarget(path);
 	showTarget(target);
 	return { delegatedPath: pathToFileURL(target).href, delegatedExecute: undefined };
 }
@@ -228,7 +202,7 @@ async function runWrapped<TParams extends TSchema, TDetails extends WrappedDetai
 		const prepared = await prepareExecution(definition, admitted, display.show, signal);
 		const delegatedPath = prepared.delegatedPath;
 		signal?.throwIfAborted();
-		// File URLs bypass host Unicode-space rewriting as well as lexical traversal.
+		// Delegate the canonical name only after native traversal has resolved symlinks and dot segments.
 		const input = delegatedPath === undefined ? call.value : { ...call.value, path: delegatedPath };
 		const executionContext = Object.create(ctx, {
 			cwd: { value: cwd, enumerable: true },
@@ -308,16 +282,22 @@ function bindInvocation(
 	cwd: string,
 ): Invocation {
 	assertAvailable(cwd);
-	const rawPath = isRecord(input) ? input.path : undefined;
-	rebindPath(name, input, cwd);
-	const boundPath = isRecord(input) ? input.path : undefined;
-	const invocation: Invocation = {
-		cwd,
-		readFallback:
-			name === "read" && typeof rawPath === "string" && typeof boundPath === "string"
-				? { bound: boundPath, requested: rawPath }
-				: undefined,
-	};
+	const invocation: Invocation = { cwd };
+	if (PATH_TOOLS.has(name) && isRecord(input)) {
+		const raw = input.path;
+		if (DEFAULT_PATH_TOOLS.has(name) && (raw === undefined || raw === "")) {
+			input.path = cwd;
+		} else if (typeof raw === "string" && raw !== "") {
+			if (name === "write") {
+				input.path = placeToolPath(raw, cwd);
+			} else {
+				const candidates = readCandidates(raw, cwd, placeToolPath);
+				const bound = firstLocalCandidate(candidates).absolutePath;
+				input.path = bound;
+				if (name === "edit") invocation.edit = { bound, candidates };
+			}
+		}
+	}
 	invocations.set(input, invocation);
 	return invocation;
 }
@@ -344,9 +324,13 @@ export function createToolBinder(selection: Selection): ToolBinder {
 			...(localTargets && isMutation(native.name)
 				? {
 						getLocalEditTargets(params: Static<TParams>) {
-							return isRecord(params) && typeof params.path === "string"
-								? { paths: [params.path] }
-								: localTargets(params);
+							if (!isRecord(params) || typeof params.path !== "string") return localTargets(params);
+							const invocation = invocations.get(params);
+							if (native.name === "edit" && invocation && invocation.edit?.bound !== params.path) {
+								const candidates = readCandidates(params.path, invocation.cwd, placeToolPath);
+								return { paths: [firstLocalCandidate(candidates).absolutePath] };
+							}
+							return { paths: [params.path] };
 						},
 					}
 				: {}),
