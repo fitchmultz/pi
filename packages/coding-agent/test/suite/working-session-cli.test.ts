@@ -169,13 +169,17 @@ export default function(pi) {
 		const observed = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
 		observed.push({
 			mcp: pi.getCommands().some(command => command.name === "mcp"),
-			flag: pi.getFlag("saved-choice"), enabled: pi.getFlag("saved-toggle"), offline: process.env.PI_OFFLINE
+			flag: pi.getFlag("saved-choice"), enabled: pi.getFlag("saved-toggle"), once: pi.getFlag("once"), offline: process.env.PI_OFFLINE
 		});
 		writeFileSync(path, JSON.stringify(observed));
 	});
 	pi.registerFlag("saved-choice", {type: "string", default: "new default"});
 	pi.registerFlag("saved-toggle", {type: "boolean", default: ${disabled}});
-	pi.registerCommand("replace", {handler: async (_args, ctx) => {await ctx.newSession();}});
+	pi.registerFlag("once", {type: "boolean", default: false});
+	pi.registerCommand("replace", {handler: async (_args, ctx) => {
+		pi.resetFlag("once");
+		await ctx.newSession();
+	}});
 }`,
 			);
 			state.launch!.extensions = ["builtin:mcp", extension];
@@ -183,6 +187,7 @@ export default function(pi) {
 			state.flags = [
 				["saved-choice", "saved selection"],
 				["saved-toggle", !disabled],
+				["once", true],
 			];
 			if (disabled) state.launch!.disabledBuiltinExtensions = ["mcp"];
 			// Empty native history must not acquire synthetic model/thinking metadata on startup.
@@ -199,8 +204,8 @@ export default function(pi) {
 			expect(result.signal).toBeNull();
 			expect(result.code, result.stderr).toBe(0);
 			expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual([
-				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, offline: "1" },
-				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, offline: "1" },
+				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, once: true, offline: "1" },
+				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, once: false, offline: "1" },
 			]);
 			expect(readFileSync(state.sessionFile, "utf8")).toBe(`${JSON.stringify(state.header)}\n`);
 		} finally {

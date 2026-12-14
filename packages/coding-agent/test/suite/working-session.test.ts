@@ -49,6 +49,41 @@ describe("Native working sessions", () => {
 		while (harnesses.length) harnesses.pop()!.cleanup();
 	});
 
+	it("saves a consumed flag without resetting another extension's launch options (PIF-362)", async () => {
+		let owner!: ExtensionAPI;
+		let other!: ExtensionAPI;
+		const h = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					owner = pi;
+					pi.registerFlag("once", { type: "boolean", default: false });
+					pi.registerFlag("mode", { type: "string" });
+				},
+				(pi) => {
+					other = pi;
+					pi.registerFlag("keep", { type: "string" });
+				},
+			],
+		});
+		harnesses.push(h);
+		const { session } = h;
+		session.extensionRunner.setFlagValue("once", true);
+		session.extensionRunner.setFlagValue("mode", "invalid");
+		session.extensionRunner.setFlagValue("keep", "chosen");
+		expect(() => other.resetFlag("once")).toThrow(/not registered/);
+		expect(owner.getFlag("once")).toBe(true);
+		owner.resetFlag("once");
+		owner.resetFlag("mode");
+		expect(owner.getFlag("once")).toBe(false);
+		expect(owner.getFlag("mode")).toBeUndefined();
+		const saved = await session.acquireWorkingSession();
+		await saved.release();
+		expect(Object.fromEntries(saved.state.flags)).toEqual({ once: false, keep: "chosen" });
+		session.restoreWorkingSession(saved.state);
+		expect(owner.getFlag("once")).toBe(false);
+		expect(other.getFlag("keep")).toBe("chosen");
+	});
+
 	const savedTool = (name: string, exposure: ToolExposure, extra?: { defaultActive?: boolean }) => ({
 		name,
 		label: name,
