@@ -1,6 +1,7 @@
 import type { Terminal as XtermTerminalType } from "@xterm/headless";
 import xterm from "@xterm/headless";
 import type { Terminal } from "../src/terminal.ts";
+import { waitForTerminalRender } from "../src/tui.ts";
 
 // Extract Terminal class from the module
 const XtermTerminal = xterm.Terminal;
@@ -210,10 +211,9 @@ export class VirtualTerminal implements Terminal {
 		};
 	}
 
-	/** Wait for TUI's adaptive render pipeline (up to MAX_RENDER_INTERVAL_MS = 100 ms) to settle. */
+	/** Wait for TUI's render pipeline to settle, then flush pending xterm writes. */
 	async waitForRender(): Promise<void> {
-		await new Promise<void>((resolve) => process.nextTick(resolve));
-		await new Promise<void>((resolve) => setTimeout(resolve, 120));
+		await waitForTerminalRender(this);
 		await this.flush();
 	}
 }
