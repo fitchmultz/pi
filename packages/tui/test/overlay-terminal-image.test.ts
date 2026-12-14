@@ -40,19 +40,19 @@ describe("overlays over terminal images", () => {
 			const image = encodeKitty("AAAA", { columns: 4, rows: 4, imageId: 11584, moveCursor: false });
 			tui.addChild(staticComponent(["top", image, "", "", "", "bottom"]));
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			terminal.writes = "";
 			// Row 3 is the third image row, below the image line itself.
 			const overlay = tui.showOverlay(panel, { row: 3, col: 2, width: 8 } satisfies OverlayOptions);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.writes.includes(deleteKittyImage(11584)), "the covered image is deleted");
 			assert.ok(!terminal.writes.includes("\x1b_Ga=T"), "the covered image is not drawn again");
 			assert.strictEqual(terminal.getViewport()[3]?.trimEnd(), "  PANEL");
 
 			terminal.writes = "";
 			overlay.hide();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.writes.includes(image), "the image is drawn again once uncovered");
 		} finally {
 			tui.stop();
@@ -68,11 +68,11 @@ describe("overlays over terminal images", () => {
 			const image = encodeKitty("AAAA", { columns: 4, rows: 2, imageId: 11585, moveCursor: false });
 			tui.addChild(staticComponent([image, "", "text", "", "", ""]));
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			terminal.writes = "";
 			tui.showOverlay(panel, { row: 4, col: 0, width: 8 });
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(!terminal.writes.includes(deleteKittyImage(11585)));
 			assert.strictEqual(terminal.getViewport()[4]?.trimEnd(), "PANEL");
 		} finally {
@@ -89,7 +89,7 @@ describe("overlays over terminal images", () => {
 			const image = encodeKitty("AAAA", { columns: 4, rows: 4, imageId: 11588, moveCursor: false });
 			tui.addChild(staticComponent(["top", image, "", "", "", "bottom"]));
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			terminal.writes = "";
 			// A sidebar at columns 10-17 next to the image at columns 0-3.
@@ -98,7 +98,7 @@ describe("overlays over terminal images", () => {
 				col: 10,
 				width: 8,
 			});
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			// The main screen redraws an image whenever a row it covers changes, so it may delete it first.
 			assert.ok(
 				terminal.writes.lastIndexOf(image) > terminal.writes.lastIndexOf(deleteKittyImage(11588)),
@@ -124,11 +124,11 @@ describe("overlays over terminal images", () => {
 			registerKittyImageMetadata({ imageId, columns: 4, rows: 3, widthPx: 100, heightPx: 100 });
 			tui.setLayoutRoot(staticComponent(["top", image, "", "", "after", ""]));
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			terminal.writes = "";
 			tui.showOverlay(staticComponent(["SIDE", "SIDE", "SIDE", "SIDE"]), { row: 1, col: 10, width: 8 });
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(!terminal.writes.includes("\x1b_G"), "the sidebar does not touch the image placement");
 			assert.ok(!terminal.writes.includes("\x1b[3;1H\x1b[2K"), "the sidebar must not erase covered cells");
 			assert.strictEqual(terminal.getViewport()[2]?.slice(10).trimEnd(), "SIDE");
@@ -147,11 +147,11 @@ describe("overlays over terminal images", () => {
 			const image = encodeKitty("AAAA", { rows: 2, imageId: 11589, moveCursor: false });
 			tui.addChild(staticComponent(["top", image, "", "", "", ""]));
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			terminal.writes = "";
 			tui.showOverlay(panel, { row: 2, col: 15, width: 5 });
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.writes.includes(deleteKittyImage(11589)));
 		} finally {
 			tui.stop();
@@ -178,12 +178,12 @@ describe("overlays over terminal images", () => {
 			tui.addChild(staticComponent(["", "", "", "", "", ""]));
 			tui.start();
 			tui.showOverlay(staticComponent([image, "", ""]), { row: 0, col: 0, width: 10 });
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.writes.includes(image), "the overlay's own image is drawn");
 
 			terminal.writes = "";
 			tui.showOverlay(panel, { row: 2, col: 0, width: 8 });
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.writes.includes(deleteKittyImage(11587)), "the image under the top overlay is deleted");
 			assert.strictEqual(terminal.getViewport()[2]?.trimEnd(), "PANEL");
 		} finally {
@@ -200,18 +200,18 @@ describe("overlays over terminal images", () => {
 			const image = `\x1b[2A${encodeITerm2("AAAA", { width: 4, height: "auto" })}`;
 			tui.addChild(staticComponent(["top", "", "", image, "", "bottom"]));
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			terminal.writes = "";
 			const overlay = tui.showOverlay(panel, { row: 1, col: 0, width: 8 });
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(!terminal.writes.includes("\x1b]1337;File="), "the covered image is not drawn again");
 			// xterm ignores the iTerm2 sequence but applies its cursor-up prefix, so check writes, not the viewport.
 			assert.ok(terminal.writes.includes("PANEL"));
 
 			terminal.writes = "";
 			overlay.hide();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.writes.includes(image), "the image is drawn again once uncovered");
 		} finally {
 			tui.stop();
@@ -229,18 +229,18 @@ describe("overlays over terminal images", () => {
 			registerKittyImageMetadata({ imageId, columns: 4, rows: 3, widthPx: 100, heightPx: 100 });
 			tui.setLayoutRoot(staticComponent(["top", image, "", "", "after", ""]));
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			terminal.writes = "";
 			const overlay = tui.showOverlay(panel, { row: 2, col: 1, width: 8 });
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.writes.includes("\x1b_Ga=d,d=a,q=2\x1b\\"), "visible placements are deleted");
 			assert.ok(!terminal.writes.includes(`i=${imageId}`), "the covered image is not placed again");
 			assert.strictEqual(terminal.getViewport()[2]?.trimEnd(), " PANEL");
 
 			terminal.writes = "";
 			overlay.hide();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.writes.includes("\x1b_Ga=p,q=2"), "the uploaded image is placed again");
 			assert.ok(!terminal.writes.includes("\x1b_Ga=T"), "the image data is not uploaded again");
 		} finally {
@@ -258,12 +258,12 @@ describe("overlays over terminal images", () => {
 			const sixel = '\x1bP0;1q"1;1;40;54#0;2;100;0;0#0AAA-BBB-CCC\x1b\\';
 			tui.setLayoutRoot(staticComponent(["top", sixel, "", "", "after", ""]));
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.writes.includes(sixel));
 
 			terminal.writes = "";
 			const overlay = tui.showOverlay(panel, { row: 2, col: 1, width: 8 });
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			for (const row of [2, 3, 4]) assert.ok(terminal.writes.includes(`\x1b[${row};1H\x1b[2K`));
 			assert.ok(!terminal.writes.includes("\x1b[2J"), "row erases suffice to clear stale Sixel pixels");
 			assert.ok(!terminal.writes.includes("\x1bP0;1q"), "the covered Sixel image is hidden");
@@ -271,7 +271,7 @@ describe("overlays over terminal images", () => {
 
 			terminal.writes = "";
 			overlay.hide();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.writes.includes(sixel), "the Sixel image redraws once uncovered");
 		} finally {
 			tui.stop();

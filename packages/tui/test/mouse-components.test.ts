@@ -316,12 +316,12 @@ describe("mouse-aware components", () => {
 		overlay.input.setValue("hi");
 		tui.start();
 		tui.showOverlay(overlay, { anchor: "top-left", width: 20 });
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;5;1M");
 		terminal.sendInput("\x1b[<0;5;1m");
 		terminal.sendInput("!");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.strictEqual(overlay.input.getValue(), "hi!");
 		assert.strictEqual(tui.getFocusedComponent(), overlay);
@@ -345,21 +345,21 @@ describe("mouse-aware components", () => {
 		tui.addChild(list);
 		tui.setFocus(list);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\r");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		// Press and release on the submenu's second row selects it and closes the submenu.
 		terminal.sendInput("\x1b[<0;3;2M");
 		terminal.sendInput("\x1b[<0;3;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(changes, [{ id: "theme", value: "second" }]);
 		assert.strictEqual(tui.getFocusedComponent(), list);
 
 		// Keys reach the visible list again instead of the closed submenu.
 		terminal.sendInput("\x1b[B");
 		terminal.sendInput("\r");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(changes, [
 			{ id: "theme", value: "second" },
 			{ id: "other", value: "on" },
@@ -404,12 +404,12 @@ describe("mouse-aware components", () => {
 		editor.setText("hello");
 		tui.addChild(editor);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;3;2M");
 		terminal.sendInput("\x1b[<0;3;2m");
 		terminal.sendInput("X");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.strictEqual(editor.getText(), "heXllo");
 		assert.strictEqual(tui.getFocusedComponent(), editor);
@@ -460,24 +460,24 @@ describe("mouse-aware components", () => {
 		tui.setFocus(editor);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.match(terminal.getViewport()[4], /^44444444/);
 			const top = transcript.scrollTop;
 			const cursor = editor.getCursor();
 
 			terminal.sendInput("\x1b[<64;2;5M");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.match(terminal.getViewport()[4], /^22222222/);
 			assert.strictEqual(transcript.scrollTop, top);
 
 			tui.setWheelScrollLines(1);
 			terminal.sendInput("\x1b[<65;2;5M");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.match(terminal.getViewport()[4], /^33333333/);
 			assert.deepStrictEqual(editor.getCursor(), cursor);
 
 			terminal.sendInput("X");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.match(terminal.getViewport()[4], /^44444444/);
 			assert.match(editor.getText(), /\nlastX$/);
 
@@ -489,11 +489,11 @@ describe("mouse-aware components", () => {
 
 			editor.setText("short");
 			tui.requestRender();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.match(terminal.getViewport()[8], /^short/);
 			const topWithShortEditor = transcript.scrollTop;
 			terminal.sendInput("\x1b[<64;2;9M");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(transcript.scrollTop, topWithShortEditor - 1);
 		} finally {
 			tui.stop();
@@ -513,13 +513,13 @@ describe("mouse-aware components", () => {
 		editor.setText("hello world");
 		tui.addChild(editor);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const cursorBefore = editor.getCursor();
 
 		terminal.sendInput("\x1b[<0;1;2M");
 		terminal.sendInput("\x1b[<32;5;2M");
 		terminal.sendInput("\x1b[<0;5;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.deepStrictEqual(copied, ["hello"]);
 		assert.deepStrictEqual(editor.getCursor(), cursorBefore);

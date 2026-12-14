@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
-import { type Component, CURSOR_MARKER, type TUI } from "../src/tui.ts";
+import { type Component, CURSOR_MARKER } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import {
 	extractSegments,
@@ -107,13 +107,13 @@ describe("tab width accounting", () => {
 
 	it("keeps tab-containing overlays on one physical terminal row", async () => {
 		const terminal = new CapturingVirtualTerminal(16, 3);
-		const tui: TUI = new TuiMainScreen(terminal);
+		const tui = new TuiMainScreen(terminal);
 		tui.addChild(new FullViewportContent());
 		tui.showOverlay(new TabStatusOverlay(), { width: 4, row: 1, col: 4 });
 		tui.start();
 
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.deepStrictEqual(terminal.getViewport(), ["base 0          ", "base   X        ", "base 2          "]);
 			assert.ok(!terminal.getOutput().includes("\t"));
 		} finally {

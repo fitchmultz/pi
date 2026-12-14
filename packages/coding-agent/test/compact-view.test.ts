@@ -332,14 +332,14 @@ describe("compact tool cards", () => {
 		renderer.addChild(new Text("AFTER", 0, 0));
 		renderer.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(renderer);
 			const viewport = terminal.getViewport();
 			const before = viewport.findIndex((line) => line.includes("BEFORE"));
 			expect(before).toBeGreaterThanOrEqual(0);
 			expect(viewport.findIndex((line) => line.includes("AFTER")) - before).toBeLessThanOrEqual(3);
 			terminal.sendInput(`\x1b[<0;3;${before + 2}M`);
 			terminal.sendInput(`\x1b[<0;3;${before + 2}m`);
-			await terminal.waitForRender();
+			await terminal.waitForRender(renderer);
 			expect(terminal.getViewport().join("\n")).toMatch(/full\s+detail/);
 		} finally {
 			renderer.stop();
@@ -952,7 +952,7 @@ describe("compact Activity and messages", () => {
 		renderer.addChild(chat);
 		renderer.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(renderer);
 			expect(renderSpy).toHaveBeenCalledTimes(1);
 			expect(encoded).toContain("visible-img");
 			expect(encoded).not.toContain("offscreen-img");
@@ -995,7 +995,7 @@ describe("compact Activity and messages", () => {
 		renderer.addChild(chat);
 		renderer.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(renderer);
 			await new Promise((resolve) => setTimeout(resolve, 40));
 			expect(loadCount).toBe(0);
 
@@ -1046,7 +1046,7 @@ describe("compact Activity and messages", () => {
 		const { view, terminal } = await createTestInteractiveView(h, { width: 80, height: 12 });
 		const mode = view as unknown as {
 			renderInitialMessages(): void;
-			ui: { start(): void };
+			renderer: ReturnType<typeof createInteractiveTui>;
 			stop(output?: "transcript" | "resume-hint"): Promise<void>;
 		};
 		const writes: string[] = [];
@@ -1057,8 +1057,8 @@ describe("compact Activity and messages", () => {
 		};
 		try {
 			mode.renderInitialMessages();
-			mode.ui.start();
-			await terminal.waitForRender();
+			mode.renderer.start();
+			await terminal.waitForRender(mode.renderer);
 			await new Promise((resolve) => setTimeout(resolve, 40));
 			expect(transcodeCalls).toBe(0);
 

@@ -11,7 +11,7 @@ import { Lexer, type Token } from "marked";
 import { Markdown, type MarkdownTheme } from "../src/components/markdown.ts";
 import { copySelectionSource, renderForSelectionReader } from "../src/selection-source.ts";
 import { resetCapabilitiesCache, setCapabilities } from "../src/terminal-image.ts";
-import type { Component, TUI } from "../src/tui.ts";
+import type { Component } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { getOsc8LinkAtColumn } from "../src/utils.ts";
 import { defaultMarkdownTheme } from "./test-themes.ts";
@@ -630,12 +630,12 @@ describe("Markdown component", () => {
 
 			setCapabilities({ images: null, trueColor: true, hyperlinks: false });
 			const terminal = new VirtualTerminal(30, 10);
-			const tui: TUI = new TuiMainScreen(terminal);
+			const tui = new TuiMainScreen(terminal);
 			tui.addChild(new Markdown("> - alpha beta gamma delta epsilon\n> 1. one two", 0, 0, theme));
 			tui.start();
 
 			try {
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				const viewport = terminal.getViewport();
 				for (const word of ["alpha", "delta", "one"]) {
 					const row = viewport.findIndex((line) => line.includes(word));
@@ -814,12 +814,12 @@ describe("Markdown component", () => {
 				for (const hyperlinks of [true, false]) {
 					setCapabilities({ images: null, trueColor: false, hyperlinks });
 					const terminal = new VirtualTerminal(24, 16);
-					const tui: TUI = new TuiMainScreen(terminal);
+					const tui = new TuiMainScreen(terminal);
 					tui.addChild(new Markdown(source, 0, 0, defaultMarkdownTheme));
 					tui.start();
 
 					try {
-						await terminal.waitForRender();
+						await terminal.waitForRender(tui);
 						const viewport = terminal.getViewport();
 						const row = viewport.findIndex((line) => line.includes("one") && line.includes("norm"));
 						assert.notStrictEqual(row, -1, `Missing wrapped table row: ${JSON.stringify(viewport)}`);
@@ -870,12 +870,12 @@ describe("Markdown component", () => {
 
 			setCapabilities({ images: null, trueColor: true, hyperlinks: true });
 			const terminal = new VirtualTerminal(28, 10);
-			const tui: TUI = new TuiMainScreen(terminal);
+			const tui = new TuiMainScreen(terminal);
 			tui.addChild(new Markdown(source, 0, 0, theme));
 			tui.start();
 
 			try {
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				const viewport = terminal.getViewport();
 				const row = viewport.findIndex((line) => line.includes("one") && line.includes("normal"));
 				assert.notStrictEqual(row, -1, `Missing wrapped blockquote table row: ${JSON.stringify(viewport)}`);
@@ -1769,11 +1769,11 @@ Inline \(A_{sf}\)`,
 			});
 
 			const terminal = new VirtualTerminal(80, 6);
-			const tui: TUI = new TuiMainScreen(terminal);
+			const tui = new TuiMainScreen(terminal);
 			const component = new MarkdownWithInput(markdown);
 			tui.addChild(component);
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			assert.ok(component.markdownLineCount > 0);
 			const inputRow = component.markdownLineCount;
@@ -2326,10 +2326,10 @@ bar`,
 		it("should not leak h1 underline into padding when inline code is the last token", async () => {
 			const markdown = new Markdown("# Important distinction from `open()`", 0, 0, defaultMarkdownTheme);
 			const terminal = new VirtualTerminal(80, 4);
-			const tui: TUI = new TuiMainScreen(terminal);
+			const tui = new TuiMainScreen(terminal);
 			tui.addChild(markdown);
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			const renderedLine = markdown.render(80)[0];
 			assert.ok(renderedLine, "Should render heading line");

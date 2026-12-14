@@ -212,46 +212,40 @@ export class VirtualTerminal implements Terminal {
 	}
 
 	/** Wait for TUI's throttled render pipeline to settle, then flush pending xterm writes. */
-	async waitForRender(tui?: Pick<TuiBase, "whenRenderIdle">, timeoutMs = 2000): Promise<void> {
-		if (tui) {
-			await new Promise<void>((resolve) => setTimeout(resolve, 0));
-			const deadline = performance.now() + timeoutMs;
-			while (true) {
-				const remaining = deadline - performance.now();
-				if (remaining <= 0) {
-					throw new Error(`Timed out waiting for TUI render after ${timeoutMs}ms`);
-				}
-				let timer: NodeJS.Timeout | undefined;
-				try {
-					await Promise.race([
-						tui.whenRenderIdle(),
-						new Promise<never>((_, reject) => {
-							timer = setTimeout(
-								() => reject(new Error(`Timed out waiting for TUI render after ${timeoutMs}ms`)),
-								remaining,
-							);
-						}),
-					]);
-				} finally {
-					if (timer) clearTimeout(timer);
-				}
-				await new Promise<void>((resolve) => process.nextTick(resolve));
-				// Re-check once after nextTick in case a frame synchronously requested another render.
-				let settled = false;
-				const check = tui.whenRenderIdle().then(() => {
-					settled = true;
-				});
-				await Promise.resolve();
-				if (settled) {
-					await check;
-					break;
-				}
+	async waitForRender(tui: Pick<TuiBase, "whenRenderIdle">, timeoutMs = 2000): Promise<void> {
+		await new Promise<void>((resolve) => setTimeout(resolve, 0));
+		const deadline = performance.now() + timeoutMs;
+		while (true) {
+			const remaining = deadline - performance.now();
+			if (remaining <= 0) {
+				throw new Error(`Timed out waiting for TUI render after ${timeoutMs}ms`);
 			}
-			await this.flush();
-			return;
+			let timer: NodeJS.Timeout | undefined;
+			try {
+				await Promise.race([
+					tui.whenRenderIdle(),
+					new Promise<never>((_, reject) => {
+						timer = setTimeout(
+							() => reject(new Error(`Timed out waiting for TUI render after ${timeoutMs}ms`)),
+							remaining,
+						);
+					}),
+				]);
+			} finally {
+				if (timer) clearTimeout(timer);
+			}
+			await new Promise<void>((resolve) => process.nextTick(resolve));
+			// Re-check once after nextTick in case a frame synchronously requested another render.
+			let settled = false;
+			const check = tui.whenRenderIdle().then(() => {
+				settled = true;
+			});
+			await Promise.resolve();
+			if (settled) {
+				await check;
+				break;
+			}
 		}
-		await new Promise<void>((resolve) => process.nextTick(resolve));
-		await new Promise<void>((resolve) => setTimeout(resolve, 20));
 		await this.flush();
 	}
 }

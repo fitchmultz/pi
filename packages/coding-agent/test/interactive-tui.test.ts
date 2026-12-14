@@ -62,7 +62,7 @@ describe("createInteractiveTui", () => {
 		expect(mainTui.mode).toBe("regular");
 		expect(isViewportTUI(mainTui)).toBe(false);
 		mainTui.start();
-		await mainTerminal.waitForRender();
+		await mainTerminal.waitForRender(mainTui);
 		expect(mainTerminal.writes.some((write) => write.includes("\x1b[?1049h"))).toBe(false);
 		mainTui.stop();
 
@@ -76,7 +76,7 @@ describe("createInteractiveTui", () => {
 		expect(altTui.mode).toBe("fullscreen");
 		expect(isViewportTUI(altTui)).toBe(true);
 		altTui.start();
-		await altTerminal.waitForRender();
+		await altTerminal.waitForRender(altTui);
 		expect(altTerminal.writes.some((write) => write.includes("\x1b[?1049h"))).toBe(true);
 		altTui.stop();
 	});
@@ -100,9 +100,9 @@ describe("createInteractiveTui", () => {
 		);
 		ui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(ui);
 			terminal.sendInput("\x1b[<64;1;1M");
-			await terminal.waitForRender();
+			await terminal.waitForRender(ui);
 			expect(terminal.getViewport()[3]).toContain("↓ Jump to latest message · Ctrl+J");
 		} finally {
 			ui.stop();
@@ -165,9 +165,9 @@ describe("createInteractiveTui", () => {
 		};
 
 		renderer.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(context.renderer);
 		expect(switchTuiMode.call(context, "fullscreen", false)).toBe(true);
-		await terminal.waitForRender();
+		await terminal.waitForRender(context.renderer);
 
 		expect(stableUi.mode).toBe("fullscreen");
 		expect(context.renderer.children).toEqual([component]);
@@ -243,9 +243,9 @@ describe("createInteractiveTui", () => {
 
 		try {
 			renderer.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(context.renderer);
 			expect(switchTuiMode.call(context, "fullscreen", false)).toBe(true);
-			await terminal.waitForRender();
+			await terminal.waitForRender(context.renderer);
 
 			expect(indicator.renderInBorder(30)).toBe("1 Working");
 			terminal.sendInput("\x1b[O");
@@ -364,15 +364,15 @@ describe("InteractiveMode copy confirmation", () => {
 
 		ui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(ui);
 			terminal.sendInput("\x1b[<0;1;1M");
 			terminal.sendInput("\x1b[<32;4;2M");
 			terminal.sendInput("\x1b[<0;4;2m");
-			await terminal.waitForRender();
+			await terminal.waitForRender(ui);
 			clipboardMocks.copyToClipboard.mockClear();
 
 			await copyCommandPrototype.handleCopyCommand.call(context, { flashConfirmation: true, preferSelection: true });
-			await terminal.waitForRender();
+			await terminal.waitForRender(ui);
 
 			expect(clipboardMocks.copyToClipboard).toHaveBeenCalledOnce();
 			expect(clipboardMocks.copyToClipboard).toHaveBeenCalledWith("alpha\nbeta");
@@ -406,15 +406,15 @@ describe("InteractiveMode copy confirmation", () => {
 
 		ui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(ui);
 			terminal.sendInput("\x1b[<0;1;1M");
 			terminal.sendInput("\x1b[<32;4;2M");
 			terminal.sendInput("\x1b[<0;4;2m");
-			await terminal.waitForRender();
+			await terminal.waitForRender(ui);
 			clipboardMocks.copyToClipboard.mockClear();
 
 			await copyCommandPrototype.handleCopyCommand.call(context, { flashConfirmation: true, preferSelection: true });
-			await terminal.waitForRender();
+			await terminal.waitForRender(ui);
 
 			expect(clipboardMocks.copyToClipboard).toHaveBeenCalledOnce();
 			expect(clipboardMocks.copyToClipboard).toHaveBeenCalledWith("assistant response");
@@ -446,9 +446,9 @@ describe("InteractiveMode copy confirmation", () => {
 
 		ui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(ui);
 			await copyCommandPrototype.handleCopyCommand.call(context, { flashConfirmation: true, preferSelection: true });
-			await terminal.waitForRender();
+			await terminal.waitForRender(ui);
 
 			expect(clipboardMocks.copyToClipboard).toHaveBeenCalledWith("assistant response");
 			expect(showStatus).not.toHaveBeenCalled();
@@ -506,11 +506,11 @@ describe("InteractiveMode transcript rebuild", () => {
 
 		ui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(ui);
 			terminal.sendInput("\x1b[<0;1;1M");
 			terminal.sendInput("\x1b[<32;4;2M");
 			terminal.sendInput("\x1b[<0;4;2m");
-			await terminal.waitForRender();
+			await terminal.waitForRender(ui);
 			expect(ui.hasActiveSelection()).toBe(true);
 
 			renderSessionEntries.call(context, []);

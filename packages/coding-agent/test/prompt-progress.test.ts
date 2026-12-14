@@ -229,7 +229,8 @@ describe("prompt_progress prefill status", () => {
 		});
 
 		await mode.init();
-		await terminal.waitForRender();
+		const { renderer } = mode as unknown as { renderer: InteractiveMode["renderer"] };
+		await terminal.waitForRender(renderer);
 
 		const promptPromise = runtimeHost.session.prompt("Continue investigation");
 		await requestReceived;
@@ -253,11 +254,11 @@ describe("prompt_progress prefill status", () => {
 
 		// Explicit extension setWorkingMessage takes precedence while set, and falls back to prefill when cleared.
 		setWorkingMessageHook?.("Custom extension status");
-		await terminal.waitForRender();
+		await terminal.waitForRender(renderer);
 		expect(terminal.getViewport().join("\n")).toContain("Custom extension status");
 
 		setWorkingMessageHook?.(undefined);
-		await terminal.waitForRender();
+		await terminal.waitForRender(renderer);
 		expect(terminal.getViewport().join("\n")).toContain("Prefilling 110k/180k (61% · 200 tok/s · ~5m 50s left)");
 
 		// First assistant output delta immediately reverts the status indicator from Prefilling back to Working.
