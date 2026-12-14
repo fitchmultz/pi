@@ -260,6 +260,8 @@ Tools with `codemode` or `deferred` exposure can be reached through either indir
 
 To keep `codemode` active without MCP servers, add `"defaultTools": ["+codemode"]` to [settings](settings.md#tools). To prevent automatic codemode activation, set `"autoEnableCodemode": false` beside `mcpServers`. A project value overrides the user-level value. Pi warns once when neither `codemode` nor `tool_search` is active and non-direct tools cannot be called.
 
+MCP does not turn `codemode` or `tool_search` back on after you remove it from the active tools or disable it with `-name`. This applies on later requests, `/reload`, working-session restore, and resume of a branch that recorded the removal. You can still explicitly [select the tool again](extensions.md#pigetactivetools--pigetalltools--pisetactivetoolsnames).
+
 Text results over 20 KB reach the model with their middle removed around a `…N chars truncated…` marker. The full text is saved to a temporary file named in the result. Codemode scripts receive the complete result and can reduce it before returning output to the model.
 
 When the saved text is one JSON document, `read` can select from it before paging and output limits. For a payload shaped as `{ "rows": [...] }`:

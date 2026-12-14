@@ -651,6 +651,7 @@ export class AgentSession {
 	 * when available unless a selection drops them or a run starts outside a working-session restore.
 	 */
 	private _pendingToolNames = new Set<string>();
+	/** Tools removed from the live or restored selection, including normally inactive extension tools. */
 	private _restoredDeactivatedToolNames = new Set<string>();
 	private _warnedUnavailableSavedMcpTools = false;
 	/** The restored or reloaded loadout that `_pendingToolNames` belongs to. */
@@ -950,7 +951,9 @@ export class AgentSession {
 				activeTools,
 				pendingTools: this._pendingTools(),
 				activatedTools: defaultToolDeltas?.activatedTools,
-				deactivatedTools: defaultToolDeltas?.deactivatedTools,
+				deactivatedTools:
+					defaultToolDeltas?.deactivatedTools ??
+					(this._restoredDeactivatedToolNames.size ? [...this._restoredDeactivatedToolNames] : undefined),
 				allowedTools: this._allowedToolNames ? [...this._allowedToolNames] : undefined,
 				excludedTools: this._excludedToolNames ? [...this._excludedToolNames] : undefined,
 				usesDefaultTools: this._usesDefaultTools,
@@ -1026,9 +1029,7 @@ export class AgentSession {
 		this._defaultToolModifiers = memory.defaultToolModifiers ?? [];
 		this._setToolFilters(memory.allowedTools, memory.excludedTools);
 		this._syncToolRegistry();
-		this._restoredDeactivatedToolNames = new Set(
-			this._usesDefaultTools && !this._allowedTools ? memory.deactivatedTools : undefined,
-		);
+		this._restoredDeactivatedToolNames = new Set(memory.deactivatedTools);
 		const restoredTools = this._resolveRestoredWorkingSessionTools(memory);
 		this._pendingToolNames = new Set(restoredTools);
 		this._restoredToolNames = new Set(restoredTools);
@@ -1052,12 +1053,8 @@ export class AgentSession {
 		const defaultSet = new Set(defaults);
 		const activeSet = new Set(activeTools);
 		const deactivatedTools = new Set(defaults.filter((name) => !activeSet.has(name)));
-		for (const name of this._restoredDeactivatedToolNames) {
-			// A temporary absence from the registry does not undo a saved deactivation.
-			if (this._isToolUnavailable(name) && this._isExpectedUnavailableDefaultTool(name, true)) {
-				deactivatedTools.add(name);
-			}
-		}
+		// Extensions can activate tools outside the defaults. Keep their deselections across saves too.
+		for (const name of this._restoredDeactivatedToolNames) deactivatedTools.add(name);
 		return {
 			activatedTools: activeTools.filter((name) => !defaultSet.has(name)),
 			deactivatedTools: [...deactivatedTools],
@@ -1107,8 +1104,7 @@ export class AgentSession {
 		if (this._getDefaultToolNames().includes(name)) return true;
 		if (configuredExposure === "deferred" || configuredExposure === "codemode") return false;
 		if (!defaultOnRegistration || this._baseToolDefinitions.has(name)) return false;
-		const modifiers = [...this.settingsManager.getDefaultToolModifiers(), ...this._defaultToolModifiers];
-		return applyToolModifiers([name], modifiers).includes(name);
+		return this._enabledByToolModifiers(name);
 	}
 
 	/**
@@ -2888,6 +2884,11 @@ export class AgentSession {
 	 * Get all configured tools with name, description, parameter and output schemas, prompt guidelines, and source metadata.
 	 */
 	getAllTools(): ToolInfo[] {
+		// A -name modifier opts out of automatic activation, not a later explicit selection.
+		const modifiers = this._toolModifiers();
+		const enabled = modifiers.length
+			? new Set([...applyToolModifiers([...this._toolDefinitions.keys()], modifiers), ...this.getActiveToolNames()])
+			: undefined;
 		return Array.from(this._toolDefinitions.values()).map(({ definition, sourceInfo }) => ({
 			name: definition.name,
 			description: definition.description,
@@ -2895,6 +2896,9 @@ export class AgentSession {
 			outputSchema: definition.outputSchema,
 			promptGuidelines: definition.promptGuidelines,
 			exposure: this._getToolExposure(definition.name),
+			...(this._restoredDeactivatedToolNames.has(definition.name) || (enabled && !enabled.has(definition.name))
+				? { deactivated: true as const }
+				: {}),
 			...(definition.callers ? { callers: [...definition.callers] } : {}),
 			...(definition.namespace ? { namespace: definition.namespace } : {}),
 			...(definition.annotations ? { annotations: { ...definition.annotations } } : {}),
@@ -2917,8 +2921,12 @@ export class AgentSession {
 	setActiveToolsByName(toolNames: string[]): void {
 		this.workingSessionGate.beforeMutation();
 		for (const name of this._pendingToolNames) {
-			if (!toolNames.includes(name)) this._pendingToolNames.delete(name);
+			if (!toolNames.includes(name)) {
+				this._pendingToolNames.delete(name);
+				this._restoredDeactivatedToolNames.add(name);
+			}
 		}
+		this._recordToolDeselections(toolNames);
 		this._setActiveTools(toolNames);
 	}
 
@@ -2934,7 +2942,15 @@ export class AgentSession {
 			return;
 		}
 		this.workingSessionGate.beforeMutation();
+		this._recordToolDeselections(toolNames);
 		this._setActiveTools(toolNames);
+	}
+
+	private _recordToolDeselections(toolNames: string[]): void {
+		const selected = new Set(toolNames);
+		for (const name of this.getActiveToolNames()) {
+			if (!selected.has(name)) this._restoredDeactivatedToolNames.add(name);
+		}
 	}
 
 	private _setActiveTools(toolNames: string[]): void {
@@ -2943,7 +2959,6 @@ export class AgentSession {
 		for (const name of this._pendingToolNames) {
 			if (!this._isToolUnavailable(name)) this._pendingToolNames.delete(name);
 		}
-		for (const { name } of tools) this._restoredDeactivatedToolNames.delete(name);
 		this._rebuildSystemPrompt(tools.map((tool) => tool.name));
 	}
 
@@ -3096,6 +3111,7 @@ export class AgentSession {
 		}
 		this._hiddenDeclarationsRaw = hidden;
 		this.agent.state.tools = declared;
+		for (const { name } of declared) this._restoredDeactivatedToolNames.delete(name);
 		return declared;
 	}
 
@@ -3435,6 +3451,8 @@ export class AgentSession {
 			[...getCurrentTools(currentSystemMessages).map((tool) => tool.name), ...newTools],
 			modifiers,
 		);
+		// Replace the previous branch's choices. A tool never mentioned is still eligible for autoactivation.
+		this._restoredDeactivatedToolNames = new Set([...mentioned].filter((name) => !names.includes(name)));
 		// Recorded tools that are unregistered or hidden can activate once available.
 		// Excluded tools never register, so they are not kept pending.
 		this._pendingToolNames = new Set(names.filter((name) => this._isAllowedTool(name)));
@@ -3569,7 +3587,8 @@ export class AgentSession {
 		const handlerEditedTools =
 			result.systemPromptOptions.selectedTools.length !== selectedToolsBefore.length ||
 			result.systemPromptOptions.selectedTools.some((name, index) => name !== selectedToolsBefore[index]);
-		if (!handlerEditedTools) result.systemPromptOptions.selectedTools = this.getActiveToolNames();
+		if (handlerEditedTools) this._recordToolDeselections(result.systemPromptOptions.selectedTools);
+		else result.systemPromptOptions.selectedTools = this.getActiveToolNames();
 
 		const messages: AgentMessage[] = [];
 		if (trigger.messageType === "custom") {
@@ -5769,7 +5788,16 @@ export class AgentSession {
 		}
 		if (!entry) return false;
 
+		// MCP removes declarations when a server moves to indirect exposure. Making the tool
+		// direct again is a new default, unlike reconnecting a temporarily hidden tool.
+		const previousExposure = this._getToolExposure(name);
 		this._applyRegisteredTool(entry);
+		if (
+			(previousExposure === "codemode" || previousExposure === "deferred") &&
+			this._isActivatedOnRegistration(name)
+		) {
+			this._restoredDeactivatedToolNames.delete(name);
+		}
 		return true;
 	}
 
@@ -5864,13 +5892,16 @@ export class AgentSession {
 		return this._enabledByToolModifiers(name);
 	}
 
-	private _enabledByToolModifiers(name: string): boolean {
+	private _toolModifiers(): readonly string[] {
 		// Options that override the setting, such as `--no-builtin-tools`, override its entries too.
-		const modifiers = this._usesDefaultTools
+		return this._usesDefaultTools
 			? [...this.settingsManager.getDefaultToolModifiers(), ...this._defaultToolModifiers]
 			: this._defaultToolModifiers;
+	}
+
+	private _enabledByToolModifiers(name: string): boolean {
 		// The tool joins the default selection, and the entries apply to it in order.
-		return applyToolModifiers([name], modifiers).includes(name);
+		return applyToolModifiers([name], this._toolModifiers()).includes(name);
 	}
 
 	/** Configured default tool names under `usesDefaultTools`, with `defaultToolModifiers` applied. */

@@ -2319,6 +2319,8 @@ export type ToolInfo = Pick<
 	"name" | "description" | "parameters" | "outputSchema" | "promptGuidelines" | "reachesTools" | "callers"
 > & {
 	exposure: ToolExposure;
+	/** Removed from the session's selection, not merely inactive by default. Explicit selection can enable it again. */
+	deactivated?: true;
 	namespace?: ToolNamespace;
 	annotations?: ToolAnnotations;
 	sourceInfo: SourceInfo;
