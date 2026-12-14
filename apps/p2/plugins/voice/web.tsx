@@ -115,15 +115,14 @@ function useVoiceConfig(allowed: boolean): VoiceConfig | undefined {
 	return useReadable(service?.voices) ?? undefined;
 }
 
-/** The composer's engine of the conversation shown (for the sheet's state and samples); none on other pages. */
 /**
- * The conversations whose voice mode is on in this page (`session#conversation`). Leaving a conversation's page (to a
- * subagent, home, another session) suspends its voice mode: the microphone, the room and the audio are released, the
- * conversation's switch (VoiceMode) stays on. Coming back starts it again. Only a tap turning it off forgets it; closing
- * the page forgets everything.
+ * Voice mode on this page (`session#conversation` → microphone muted). Leaving a conversation suspends voice mode:
+ * the microphone, room and audio are released, but the switch stays on. Coming back rejoins with the same mute state.
+ * Turning voice mode off forgets that conversation; closing the page forgets everything.
  */
-const remembered = new Set<string>();
+const remembered = new Map<string, boolean>();
 
+/** The composer's engine of the conversation shown (for the sheet's state and samples); none on other pages. */
 const shown = {
 	engine: undefined as VoiceEngine | undefined,
 	listeners: new Set<() => void>(),
@@ -243,7 +242,8 @@ function VoiceChip() {
 	useEffect(() => {
 		shown.set(engine);
 		// Back on a conversation whose voice mode was on: it starts again (blocked audio asks for a tap on the orb).
-		if (engine && key && remembered.has(key) && !engine.running) void engine.start();
+		const muted = key ? remembered.get(key) : undefined;
+		if (engine && muted !== undefined) void engine.start(muted);
 		return () => {
 			if (shown.engine === engine) shown.set(undefined);
 			// Leaving the conversation suspends its voice mode; it stays remembered and switched on.
@@ -294,7 +294,7 @@ function VoiceChip() {
 	}, [on, engine]);
 
 	const toggle = useCallback(() => {
-		if (!engine) return;
+		if (!engine || !key) return;
 		// The tap the blocked audio waits for.
 		if (engine.running && engine.audioBlocked) {
 			engine.unblock();
@@ -306,16 +306,18 @@ function VoiceChip() {
 			return;
 		}
 		const enabled = !engine.running;
-		if (key) {
-			if (enabled) remembered.add(key);
-			else remembered.delete(key);
+		if (enabled) {
+			const muted = remembered.get(key) ?? false;
+			remembered.set(key, muted);
+			void engine.start(muted);
+		} else {
+			remembered.delete(key);
+			engine.stop();
 		}
-		if (enabled) void engine.start();
-		else engine.stop();
 		void setMode?.(enabled).catch((error: unknown) => console.error("[voice]", error));
 	}, [engine, setMode, key]);
 
-	if (!talker || !config || !engine) return null;
+	if (!talker || !config || !engine || !key) return null;
 	const error = engine.error;
 	const waiting = engine.waiting;
 	const state =
@@ -355,7 +357,10 @@ function VoiceChip() {
 					aria-pressed={muted}
 					aria-label={muted ? "Microphone muted. Unmute" : "Mute microphone"}
 					title={muted ? "Microphone muted" : "Mute microphone"}
-					onClick={() => engine.setMuted(!muted)}
+					onClick={() => {
+						remembered.set(key, !muted);
+						engine.setMuted(!muted);
+					}}
 				>
 					<MicIcon muted={muted} size={16} />
 				</button>
