@@ -199,6 +199,7 @@
 - Fixed cancellation during post-run recovery or pre-settlement being reported as a finished run; `agent_settled.aborted` now remains `true` ([#10607](https://github.com/earendil-works/pi/issues/10607)).
 - Fixed file tools rewriting literal `@` prefixes and Unicode spaces in paths after `change_dir`.
 - Fixed an unrelated `/cwd` command removing `change_dir` when migrating from `pi-change-working-dir`.
+- Fixed Pi repeating the initial working directory and telling the model that a warning was removed when none had been shown.
 - Fixed SDK reload emitting `session_start` before extensions are bound.
 - Fixed `pi --version` ignoring `~` and `file://` paths in `PI_PACKAGE_DIR`.
 - Fixed cache overlap estimates crossing abandoned branches or presenting unknown read prices and expiry as measured facts. Recorded usage and cost totals remain complete.
