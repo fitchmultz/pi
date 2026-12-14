@@ -687,6 +687,22 @@ describe("Large session fixture", () => {
 		];
 		expect(findCutPoint(hugeEntries, 0, hugeEntries.length, 600).firstKeptEntryIndex).toBe(2);
 		expect(findCutPoint(hugeEntries.slice(0, 2), 0, 2, 600).firstKeptEntryIndex).toBe(1);
+
+		// Even when the overflowing signature entry also crosses the visible keepRecentTokens target,
+		// it is still excluded in favor of the later cut point.
+		const hugeBoth: AssistantMessage = {
+			...unsigned,
+			content: [
+				{ type: "thinking", thinking: "", thinkingSignature: "e".repeat(12_000) },
+				{ type: "text", text: "v".repeat(2_800) },
+			],
+		};
+		const hugeBothEntries: SessionEntry[] = [
+			entries[0],
+			{ type: "message", id: "a_both", parentId: "u1", timestamp: "2026-01-01T00:00:01Z", message: hugeBoth },
+			entries[2],
+		];
+		expect(findCutPoint(hugeBothEntries, 0, hugeBothEntries.length, 600).firstKeptEntryIndex).toBe(2);
 	});
 });
 

@@ -505,11 +505,12 @@ export function findCutPoint(
 		const hitContentTarget = accumulatedContentTokens >= keepRecentTokens;
 		const overflowedReplayCeiling = accumulatedReplayTokens > maxReplayTokens;
 		if (hitContentTarget || overflowedReplayCeiling) {
-			// Prefer the closest valid cut point at or after this entry for the visible target.
-			// When replay strictly exceeds the ceiling without hitting the visible target, exclude
-			// the overflowing entry if a later valid cut exists (falling back for indivisible tails).
+			// Preserve inclusive selection for visible-content cuts, but exclude entry i when replay
+			// signatures push the tail strictly past the replay ceiling (even if visible content also
+			// crossed keepRecentTokens) whenever a later valid cut exists.
+			const excludeOverflowingEntry = overflowedReplayCeiling && accumulatedReplayTokens > accumulatedContentTokens;
 			cutIndex =
-				(!hitContentTarget ? cutPoints.find((candidate) => candidate > i) : undefined) ??
+				(excludeOverflowingEntry ? cutPoints.find((candidate) => candidate > i) : undefined) ??
 				cutPoints.find((candidate) => candidate >= i) ??
 				cutPoints[cutPoints.length - 1];
 			break;
@@ -826,8 +827,9 @@ function findProjectedCutPoint(
 		const overflowedReplayCeiling = accumulatedReplayTokens > maxReplayTokens;
 		if (hitContentTarget || overflowedReplayCeiling) {
 			exceededBudget = true;
+			const excludeOverflowingEntry = overflowedReplayCeiling && accumulatedReplayTokens > accumulatedContentTokens;
 			cutIndex =
-				(!hitContentTarget ? cutPoints.find((candidate) => candidate > i) : undefined) ??
+				(excludeOverflowingEntry ? cutPoints.find((candidate) => candidate > i) : undefined) ??
 				cutPoints.find((candidate) => candidate >= i) ??
 				cutPoints[cutPoints.length - 1];
 			break;

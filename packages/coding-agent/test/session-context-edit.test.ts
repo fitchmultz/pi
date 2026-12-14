@@ -354,6 +354,21 @@ describe("session context edits", () => {
 		const preparation = prepareCompaction(session.getBranch(), DEFAULT_COMPACTION_SETTINGS);
 		expect(preparation?.firstKeptEntryId).toBe(nextId);
 		expect(preparation?.tokensBefore).toBe(estimate.tokens);
+
+		// Even when an entry crosses both the visible target and the replay ceiling, exclude it when a later cut exists.
+		const bothSession = SessionManager.inMemory();
+		bothSession.appendMessage({ role: "user", content: "old", timestamp: Date.now() });
+		const bothResponse = assistant("");
+		bothResponse.usage = { ...bothResponse.usage, input: 0, output: 0, totalTokens: 0 };
+		bothResponse.content = [
+			{ type: "thinking", thinking: "", thinkingSignature: "s".repeat(400_000) },
+			{ type: "text", text: "v".repeat(100_000) },
+		];
+		bothSession.appendMessage(bothResponse);
+		const bothNextId = bothSession.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
+		expect(prepareCompaction(bothSession.getBranch(), DEFAULT_COMPACTION_SETTINGS)?.firstKeptEntryId).toBe(
+			bothNextId,
+		);
 	});
 
 	it("does not let ordinary encrypted signatures crowd out recent visible conversation in prepareCompaction", () => {
