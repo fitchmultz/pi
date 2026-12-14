@@ -291,9 +291,9 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 					.map((job) => {
 						const { id, status, exitCode, commandPreview, logFile, error } = summarizeBackgroundCommand(job);
 						const summary = JSON.stringify({ id, status, exitCode, commandPreview, logFile, error });
-						return status === "succeeded"
-							? summary
-							: `${summary}\nOutput tail:\n${backgroundCommandOutputTail(job, { maxLines: 20, maxBytes: 2048 })}`;
+						if (status === "succeeded") return summary;
+						const tail = backgroundCommandOutputTail(job, { maxLines: 20, maxBytes: 2048 });
+						return tail ? `${summary}\nOutput tail:\n${tail}` : summary;
 					})
 					.join("\n\n")}`,
 			};

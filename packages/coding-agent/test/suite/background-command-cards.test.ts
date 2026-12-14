@@ -144,7 +144,7 @@ describe("background-command-complete notice, compact view off", () => {
 });
 
 describe("background_command tool card, compact view off", () => {
-	// Shape of recorded results: the job record with its output tail, also as the JSON text of the result.
+	// The model's start receipt omits the command; details keep the whole job for the card.
 	const record = (command: string, fields: Record<string, unknown>) => {
 		const details = {
 			id,
@@ -157,7 +157,8 @@ describe("background_command tool card, compact view off", () => {
 			...fields,
 			outputTail: "",
 		};
-		return { content: [{ type: "text", text: JSON.stringify(details, null, 2) }], details, isError: false };
+		const receipt = fields.status === "running" ? { ...details, command: undefined } : details;
+		return { content: [{ type: "text", text: JSON.stringify(receipt, null, 2) }], details, isError: false };
 	};
 	const card = async (args: Record<string, unknown>) => {
 		const { tool } = await registered();
@@ -178,6 +179,7 @@ describe("background_command tool card, compact view off", () => {
 		component.setExpanded(true);
 		const expanded = rows(component);
 		expect(expanded.slice(0, script.length)).toEqual([`background start ${script[0]}`, ...script.slice(1)]);
+		expect(expanded.slice(script.length).join("")).toContain('"command": "set -euo pipefail');
 		expect(expanded).toContain('"outputTail": ""');
 		expect(expanded.join("\n")).not.toContain("to expand");
 	});

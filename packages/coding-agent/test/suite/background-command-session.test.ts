@@ -1258,14 +1258,20 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 	});
 	it("stops reporting a job once the model has read its final status", async () => {
 		const h = await harness();
-		const { command, release } = held(h);
+		const heldJob = held(h);
+		const command = `# ${"long script ".repeat(1000)}\n${heldJob.command}`;
+		let receipt: Record<string, unknown> | undefined;
+		let started: unknown;
 		let afterStatus: unknown;
 		h.setResponses([
 			fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command }), {
 				stopReason: "toolUse",
 			}),
-			async () => {
-				await finish(h, release);
+			async (context) => {
+				// PIF-360: the start call already includes the script. Keep the rest of the job intact.
+				started = getToolResult(h, "background_command").details;
+				receipt = JSON.parse(getMessageText(context.messages.at(-1)));
+				await finish(h, heldJob.release);
 				return fauxAssistantMessage(fauxToolCall("background_command", { action: "status", id: jobFrom(h).id }), {
 					stopReason: "toolUse",
 				});
@@ -1276,7 +1282,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			},
 		]);
 		await h.session.prompt("Start");
-		expect(jobFrom(h).status).toBe("failed");
+		expect(receipt).toMatchObject({ status: "running", id: expect.any(String), logFile: expect.any(String) });
+		expect(receipt).not.toHaveProperty("command");
+		expect(started).toEqual({ ...receipt, command });
+		expect(jobFrom(h)).toMatchObject({ status: "failed", command });
 		expect(afterStatus).toEqual([]);
 		expect(notices(h)).toHaveLength(0);
 	});
@@ -1286,6 +1295,17 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		h.session.setActiveToolsByName(["background_command", "codemode"]);
 		return h;
 	}
+	it("preserves the complete start record for scripts (PIF-360)", async () => {
+		const h = await codemodeHarness();
+		const { command } = held(h);
+		const code = `const job = JSON.parse(await tools.background_command(${JSON.stringify({ action: "start", command })})); return job.command;`;
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("codemode", { code }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("Launched"),
+		]);
+		await h.session.prompt("Start");
+		expect(getMessageText(getToolResult(h, "codemode"))).toContain(command);
+	});
 	it("acknowledges just the job shown by codemode, including on resume", async () => {
 		const h = await codemodeHarness();
 		const { command, release } = held(h);
@@ -1432,9 +1452,11 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		await until(() => backgroundCommandFinished(readBackgroundCommand(root, job.id)));
 		expect(readBackgroundCommand(root, job.id).status).toBe("cancelled");
 		await until(() => notices(h).length === 1 && h.session.isIdle);
-		expect(getMessageText(h.session.messages.findLast((message) => message.role === "custom"))).toContain(
-			`"id":"${job.id}","status":"cancelled"`,
-		);
+		const notice = getMessageText(h.session.messages.findLast((message) => message.role === "custom"));
+		expect(notice).toContain(`"id":"${job.id}","status":"cancelled"`);
+		expect(notice).toContain('"error":"aborted"');
+		expect(notice).not.toContain("Output tail:");
+		expect(readFileSync(job.logFile, "utf8")).toBe("");
 		expect(await listWork(h)).toEqual([]);
 	});
 	it("reports nothing while another process owns delivery, or after monitoring has stopped", async () => {

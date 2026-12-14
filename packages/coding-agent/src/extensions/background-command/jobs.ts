@@ -357,7 +357,8 @@ export async function runBackgroundCommandWorker(directory: string): Promise<voi
 		const message = error instanceof Error ? error.message : String(error);
 		const timedOut = error instanceof ShellTimeoutError;
 		const reason = timedOut ? `Command timed out after ${record.job.timeout} seconds` : message;
-		if (log.writable) log.end(`${reason}\n`);
+		// The reason belongs in job state, never in the command's raw stdout/stderr.
+		if (log.writable) log.end();
 		// Report the final state even if the underlying log write is what failed.
 		await closed;
 		save({
