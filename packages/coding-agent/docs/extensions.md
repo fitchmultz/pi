@@ -1746,6 +1746,19 @@ pi.sendMessage({
 - `triggerTurn: true` - If agent is idle, trigger an LLM response immediately. Only applies to `"steer"` and `"followUp"` modes (ignored for `"nextTurn"`). Without it, an idle session stores the message without starting a turn.
 - `triggerTurn: false` while streaming - The message is not steered or queued as a follow-up; it is appended after the current turn ends.
 
+On Fitch Pi, a custom message sent as a follow-up can include a `followUpKey`.
+Use a unique key per result within your `customType`. If a direct tool result
+already shows the complete notice, keep its `toolResultEntryIds` entry from
+`turn_end`. During the next `turn_end`, call
+`event.acknowledgeFollowUp?.(customType, key, toolResultEntryId)`. It returns
+`true` only when it removes one queued follow-up with that type and key. The
+request must have succeeded and included that exact non-error, single-text
+result from the preceding batch, unchanged after context transforms. Pi checks
+the transcript passed to the stream, not provider-specific payload rewrites.
+The extension must verify that the result covers the notice and record its own
+durable receipt. The method cannot remove user messages, steering, or notices
+already delivered. A key survives working-session handoff while queued.
+
 ### pi.sendUserMessage(content, options?)
 
 Send a user message to the agent. Unlike `sendMessage()` which sends custom messages, this sends an actual user message that appears as if typed by the user. It starts or queues a turn unless an `input` handler handles it or, with `expandPromptTemplates: true`, it runs an extension command.

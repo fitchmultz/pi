@@ -48,6 +48,8 @@ export interface BashExecutionMessage {
 export interface CustomMessage<T = unknown> {
 	role: "custom";
 	customType: string;
+	/** Only queued follow-ups with a key can be acknowledged at turn_end. */
+	followUpKey?: string;
 	content: string | (TextContent | ImageContent)[];
 	display: boolean;
 	details?: T;

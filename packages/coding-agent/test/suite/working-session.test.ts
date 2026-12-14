@@ -2088,6 +2088,7 @@ describe("Native working sessions", () => {
 				{
 					role: "custom",
 					customType: "follow-first",
+					followUpKey: "keep-through-handoff",
 					content: "third",
 					display: true,
 					details: { owned: "extension" },

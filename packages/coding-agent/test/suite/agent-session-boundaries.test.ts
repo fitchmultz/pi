@@ -725,6 +725,154 @@ describe("AgentSession actionable boundaries", () => {
 		expect(harness.session.getLastAssistantText()).toBe("recovered");
 	});
 
+	it.each([
+		{ followUpMode: "one-at-a-time", filtered: false },
+		{ followUpMode: "all", filtered: false },
+		{ followUpMode: "one-at-a-time", filtered: true },
+	] as const)(
+		"acknowledges only a submitted report behind other $followUpMode messages, filtered=$filtered (PIF-360)",
+		async ({ followUpMode, filtered }) => {
+			const results: boolean[] = [];
+			let acknowledge: (() => boolean) | undefined;
+			let receipt = "";
+			const harness = await createHarness({
+				tools: [
+					{
+						name: "inspect",
+						label: "Inspect",
+						description: "Read a finished job",
+						parameters: Type.Object({}),
+						execute: async () => ({ content: [{ type: "text", text: "already shown" }], details: {} }),
+					},
+				],
+				extensionFactories: [
+					(pi) => {
+						pi.on("agent_start", () => {
+							const notice = {
+								customType: "finished",
+								content: "already shown",
+								display: true,
+								followUpKey: "job",
+							};
+							pi.sendMessage({ ...notice, followUpKey: "first", content: "first" }, { deliverAs: "followUp" });
+							pi.sendMessage(notice, { deliverAs: "followUp" });
+							pi.sendMessage({ ...notice, customType: "other", content: "second" }, { deliverAs: "followUp" });
+							pi.sendUserMessage("third", { deliverAs: "followUp" });
+							pi.sendMessage({ ...notice, content: "steering" }, { deliverAs: "steer" });
+						});
+						pi.on("turn_end", (event) => {
+							if (event.turnIndex > 1) return;
+							receipt = event.toolResultEntryIds[0] ?? receipt;
+							acknowledge = () => event.acknowledgeFollowUp?.("finished", "job", receipt) ?? false;
+							results.push(acknowledge());
+							if (event.turnIndex === 1) results.push(acknowledge());
+						});
+						if (filtered) {
+							pi.on("context", (event) => {
+								for (const item of event.messages) {
+									if (item.role === "toolResult") item.content = [{ type: "text", text: "redacted" }];
+								}
+							});
+						}
+					},
+				],
+			});
+			harnesses.push(harness);
+			harness.session.agent.followUpMode = followUpMode;
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }),
+				...Array.from({ length: 6 }, () => fauxAssistantMessage("ok")),
+			]);
+			await harness.session.prompt("start");
+			expect(results).toEqual([false, !filtered, false]);
+			expect(harness.faux.state.callCount).toBe(followUpMode === "all" ? 3 : filtered ? 6 : 5);
+			expect(
+				harness.session.messages.filter((m) => m.role === "user" || m.role === "custom").map(getMessageText),
+			).toEqual(["start", "steering", "first", ...(filtered ? ["already shown"] : []), "second", "third"]);
+			harness.session.agent.followUp({
+				role: "custom",
+				customType: "finished",
+				content: "later",
+				display: true,
+				followUpKey: "job",
+				timestamp: 1,
+			});
+			expect(acknowledge?.()).toBe(false);
+			expect(harness.session.agent.hasQueuedMessages()).toBe(true);
+		},
+	);
+
+	it.each(["restore", "mutate", "reuse", "replace", "abort"] as const)(
+		"never acknowledges a tool result without immutable request evidence: %s (PIF-360)",
+		async (scenario) => {
+			const results: boolean[] = [];
+			let receipt = "";
+			let calls = 0;
+			const harness = await createHarness({
+				tools: [
+					{
+						name: "inspect",
+						label: "Inspect",
+						description: "Read a finished job",
+						parameters: Type.Object({}),
+						execute: async () => ({ content: [{ type: "text", text: "report" }], details: { index: ++calls } }),
+					},
+				],
+				extensionFactories: [
+					(pi) => {
+						let restore: (() => void) | undefined;
+						pi.on("agent_start", () => {
+							pi.sendMessage(
+								{ customType: "finished", content: "notice", display: true, followUpKey: "job" },
+								{ deliverAs: "followUp" },
+							);
+						});
+						pi.on("turn_end", (event) => {
+							if (event.turnIndex > (scenario === "reuse" ? 2 : 1)) return;
+							receipt = event.toolResultEntryIds[0] ?? receipt;
+							results.push(event.acknowledgeFollowUp?.("finished", "job", receipt) ?? false);
+							if (scenario === "mutate" && event.toolResults[0]) {
+								event.toolResults[0].content = [{ type: "text", text: "removed" }];
+							}
+						});
+						pi.on("context", (event) => {
+							const latest = event.messages.findLast((m) => m.role === "toolResult");
+							if (latest?.role !== "toolResult") return;
+							if (scenario === "reuse" && calls === 2) return { messages: event.messages.slice(0, -2) };
+							if (scenario === "replace")
+								return { messages: event.messages.map((m) => (m === latest ? { ...m } : m)) };
+							if (scenario === "restore") {
+								const full = latest.content;
+								latest.content = [{ type: "text", text: "removed" }];
+								restore = () => {
+									latest.content = full;
+								};
+							}
+						});
+						pi.on("message_start", () => restore?.());
+						pi.on("message_end", ({ message }) => {
+							if (scenario === "abort" && message.role === "assistant" && message.stopReason === "aborted") {
+								return { message: { ...message, stopReason: "stop" } };
+							}
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			const call = () =>
+				fauxAssistantMessage(fauxToolCall("inspect", {}, { id: "reused" }), { stopReason: "toolUse" });
+			harness.setResponses([
+				call(),
+				...(scenario === "reuse" ? [call()] : []),
+				fauxAssistantMessage("processed", { stopReason: scenario === "abort" ? "aborted" : "stop" }),
+				fauxAssistantMessage("after notice"),
+			]);
+			await harness.session.prompt("start");
+			expect(results).toEqual(scenario === "reuse" ? [false, false, false] : [false, false]);
+			expect(harness.session.messages.filter((m) => m.role === "custom").map(getMessageText)).toEqual(["notice"]);
+		},
+	);
+
 	it("does not let an invalid explicit continuation suppress natural tool continuation", async () => {
 		const tool: AgentTool = {
 			name: "noop",

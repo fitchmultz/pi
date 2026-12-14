@@ -117,7 +117,7 @@ function createMutableAgentState(initialState?: AgentInitialState): MutableAgent
 export interface AgentOptions {
 	initialState?: AgentInitialState;
 	convertToLlm?: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
-	transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
+	transformContext?: AgentLoopConfig["transformContext"];
 	streamFn: StreamFn;
 	getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
 	onPayload?: SimpleStreamOptions["onPayload"];
@@ -158,6 +158,13 @@ class PendingMessageQueue {
 
 	enqueue(message: AgentMessage): void {
 		this.messages.push(message);
+	}
+
+	remove(message: AgentMessage): boolean {
+		const index = this.messages.indexOf(message);
+		if (index < 0) return false;
+		this.messages.splice(index, 1);
+		return true;
 	}
 
 	hasItems(): boolean {
@@ -214,7 +221,7 @@ export class Agent {
 	private steeringWakeup?: AbortController;
 
 	public convertToLlm: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
-	public transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
+	public transformContext?: AgentLoopConfig["transformContext"];
 	public streamFunction: StreamFn;
 	public getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
 	public onPayload?: SimpleStreamOptions["onPayload"];
@@ -362,6 +369,12 @@ export class Agent {
 	followUp(message: AgentMessage): void {
 		this.beforeMutation?.();
 		this.followUpQueue.enqueue(message);
+	}
+
+	/** Withdraw one still-queued follow-up by identity, preserving the order of its siblings. */
+	removeFollowUp(message: AgentMessage): boolean {
+		this.beforeMutation?.();
+		return this.followUpQueue.remove(message);
 	}
 
 	/** Remove all queued steering messages. */
