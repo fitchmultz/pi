@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Container } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
+import { getRestartArgs } from "../../src/cli/launcher.ts";
 import { RESTART_HANDOFF_ENV } from "../../src/cli/restart-protocol.ts";
 import { ENV_AGENT_DIR } from "../../src/config.ts";
 import { createAgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
@@ -207,6 +208,82 @@ export default function(pi) {
 			h.cleanup();
 		}
 	});
+
+	it.each([
+		{ policy: { noTools: "all" as const }, expected: [] },
+		{ policy: { noTools: "builtin" as const }, expected: ["probe"] },
+		{ policy: { tools: ["r*", "probe", "bash"], excludeTools: ["b*"] }, expected: ["probe", "read"] },
+		{ policy: { noTools: "all" as const, tools: ["+read"] }, expected: ["read"] },
+		{ policy: { tools: ["-write"], excludeTools: ["b*"] }, expected: ["edit", "probe", "read"] },
+		{ policy: { excludeTools: ["b*"] }, expected: ["edit", "probe", "read", "write"] },
+		{ policy: { tools: ["read"] }, expected: ["read"], restart: ["--tools", "read"] },
+	])(
+		"uses the saved launch policy, not the active selection, on /new: $policy (PIF-362)",
+		async ({ policy, expected, restart }) => {
+			const h = await createHarness();
+			try {
+				const cwd = h.tempDir;
+				const observation = join(cwd, "tools.txt");
+				const extension = join(cwd, "observe.ts");
+				writeFileSync(
+					extension,
+					`import { appendFileSync } from "node:fs";
+export default function(pi) {
+	pi.registerTool({ name: "probe", label: "Probe", description: "Probe", parameters: { type: "object", properties: {} },
+		execute: async () => ({ content: [], details: {} }) });
+	pi.on("session_start", () => appendFileSync(${JSON.stringify(observation)}, JSON.stringify(pi.getActiveTools().sort()) + "\\n"));
+	pi.registerCommand("replace", { handler: async (_args, ctx) => { await ctx.newSession(); } });
+}`,
+				);
+				const loader = new DefaultResourceLoader({
+					cwd,
+					agentDir: cwd,
+					settingsManager: h.settingsManager,
+					noExtensions: true,
+					additionalExtensionPaths: [extension],
+				});
+				await loader.reload();
+				h.session.modelRuntime.setOffline(true);
+				const { session } = await createAgentSession({
+					cwd,
+					agentDir: cwd,
+					model: h.session.modelRuntime.getModel("anthropic", "claude-haiku-5-5"),
+					modelRuntime: h.session.modelRuntime,
+					settingsManager: h.settingsManager,
+					resourceLoader: loader,
+					sessionManager: SessionManager.inMemory(cwd),
+					...policy,
+				});
+				const statePath = join(cwd, "working-session.json");
+				const env: NodeJS.ProcessEnv = { ...process.env, [ENV_AGENT_DIR]: cwd, PI_OFFLINE: "1" };
+				try {
+					expect(session.getActiveToolNames().sort()).toEqual(expected);
+					session.setActiveToolsByName([]);
+					const hold = await session.acquireWorkingSession();
+					try {
+						writeFileSync(statePath, JSON.stringify(hold.state));
+						if (restart) {
+							env[RESTART_HANDOFF_ENV] = JSON.stringify({
+								sessionId: hold.state.header.id,
+								sessionFile: "",
+								workingSession: statePath,
+							});
+						}
+					} finally {
+						await hold.release();
+					}
+				} finally {
+					session.dispose();
+				}
+				const args = restart ? getRestartArgs(restart) : [];
+				const result = await runCli([...args, "--working-session", statePath, "--print", "/replace"], cwd, env);
+				expect(result.code, result.stderr).toBe(0);
+				expect(readFileSync(observation, "utf8")).toBe(`[]\n${JSON.stringify(expected)}\n`);
+			} finally {
+				h.cleanup();
+			}
+		},
+	);
 
 	it("refuses launch-less artifacts before materializing their missing journal", async () => {
 		const h = await createHarness();

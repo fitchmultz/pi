@@ -110,6 +110,63 @@ describe("Native working sessions", () => {
 		},
 	);
 
+	it("keeps deselected allowlist matches off on reload while activating new matches (PIF-362)", async () => {
+		const h = await createHarness();
+		harnesses.push(h);
+		let updated = false;
+		const createLoader = async () => {
+			const loader = new DefaultResourceLoader({
+				cwd: h.tempDir,
+				agentDir: h.tempDir,
+				settingsManager: h.settingsManager,
+				extensionFactories: [
+					(pi) => {
+						pi.registerTool(savedTool("probe_old", "direct", { defaultActive: false }));
+						pi.registerTool(savedTool("probe_hidden", updated ? "direct" : "hidden"));
+						if (updated) pi.registerTool(savedTool("probe_new", "direct", { defaultActive: false }));
+						pi.on("session_start", () => pi.registerTool(savedTool("probe_late", "direct")));
+					},
+				],
+			});
+			await loader.reload();
+			return loader;
+		};
+		const options = { modelRuntime: h.session.modelRuntime, settingsManager: h.settingsManager };
+		const initial = await createAgentSession({
+			...options,
+			cwd: h.tempDir,
+			agentDir: h.tempDir,
+			model: h.getModel(),
+			sessionManager: SessionManager.inMemory(h.tempDir),
+			resourceLoader: await createLoader(),
+			tools: ["read", "bash", "probe_*"],
+		});
+		expect(initial.session.getActiveToolNames()).toEqual(["read", "bash", "probe_old"]);
+		initial.session.setActiveToolsByName([]);
+		const hold = await initial.session.acquireWorkingSession();
+		await hold.release();
+		initial.session.dispose();
+		const { session } = await createAgentSession({
+			...options,
+			workingSession: hold.state,
+			resourceLoader: await createLoader(),
+		});
+		try {
+			expect(session.getActiveToolNames()).toEqual([]);
+			await session.bindExtensions({});
+			expect(session.getActiveToolNames()).toEqual(["probe_late"]);
+			session.setActiveToolsByName([]);
+			updated = true;
+			await session.reload();
+			expect(session.getActiveToolNames().sort()).toEqual(["probe_hidden", "probe_new"]);
+			session.setActiveToolsByName(["read", "probe_late"]);
+			await session.reload();
+			expect(session.getActiveToolNames()).toEqual(["read", "probe_late"]);
+		} finally {
+			session.dispose();
+		}
+	});
+
 	it("activates saved pending tools already registered at restore without reactivating deselected matches", async () => {
 		const h = await createHarness({
 			allowedToolNames: ["r*", "b*"],

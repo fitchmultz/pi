@@ -760,10 +760,7 @@ export class AgentSession {
 		} else if (this.model && this._requiresHostedMode(this.model)) {
 			this.agent.setPersistent(true);
 		}
-		this._buildRuntime({
-			activeToolNames: this._initialActiveToolNames,
-			includeAllExtensionTools: true,
-		});
+		this._buildRuntime({ activeToolNames: this._initialActiveToolNames });
 		if (this._usesDefaultTools) this._restoreToolsFromTranscript(this._defaultToolModifiers);
 		this._syncPersistentClock();
 		this.agent.beforeMutation = this.workingSessionGate.beforeMutation;
@@ -5773,26 +5770,19 @@ export class AgentSession {
 		return true;
 	}
 
-	private _refreshToolRegistry(options?: {
-		activeToolNames?: string[];
-		includeAllExtensionTools?: boolean;
-		registeredToolName?: string;
-	}): void {
-		if (options?.registeredToolName && !options.activeToolNames && !options.includeAllExtensionTools) {
+	private _refreshToolRegistry(options?: { activeToolNames?: string[]; registeredToolName?: string }): void {
+		if (options?.registeredToolName) {
 			const name = options.registeredToolName;
 			const wasActivatedOnRegistration = this._toolRegistry.has(name) && this._isActivatedOnRegistration(name);
 			const wasActive = this.agent.state.tools.some((tool) => tool.name === name);
 			if (!this._syncSingleTool(name)) {
 				return;
 			}
-			const allowedTools = this._allowedTools;
 			const shouldActivate =
 				this._pendingToolNames.has(name) ||
-				(allowedTools
-					? allowedTools(name) && this._isDeclarable(name)
-					: !wasActivatedOnRegistration &&
-						!this._restoredDeactivatedToolNames.has(name) &&
-						this._isActivatedOnRegistration(name));
+				(!wasActivatedOnRegistration &&
+					!this._restoredDeactivatedToolNames.has(name) &&
+					this._isActivatedOnRegistration(name));
 			if (!wasActive && !shouldActivate) {
 				// Active tool list is unchanged (e.g., batch codemode/deferred MCP tool registrations).
 				// Coalesce `prepareLoadout` + system prompt rebuild into a single microtask flush.
@@ -5814,31 +5804,29 @@ export class AgentSession {
 			[...this._toolRegistry.keys()].filter((name) => this._isActivatedOnRegistration(name)),
 		);
 		const previousActiveToolNames = this.getActiveToolNames();
-		const allowedTools = this._allowedTools;
 		const wrappedExtensionTools = this._syncToolRegistry();
 
-		const nextActiveToolNames = (
-			options?.activeToolNames ? [...options.activeToolNames] : [...previousActiveToolNames]
-		).filter((name) => this._isAllowedTool(name));
-
-		if (allowedTools) {
-			for (const toolName of this._toolRegistry.keys()) {
-				// Naming or matching a tool activates it even when it is not active by default. MCP tools
-				// kept registered without being named stay inactive.
-				if (allowedTools(toolName) && this._isDeclarable(toolName)) {
-					nextActiveToolNames.push(toolName);
-				}
+		// Tools registered in session_start are absent during the rebuild. Remember deselections
+		// until they register again; the selected ones are already pending.
+		for (const name of previousActivatedOnRegistration) {
+			if (!this._toolRegistry.has(name) && !this._pendingToolNames.has(name)) {
+				this._restoredDeactivatedToolNames.add(name);
 			}
-		} else if (options?.includeAllExtensionTools || !options?.activeToolNames) {
-			const candidates = options?.includeAllExtensionTools ? wrappedExtensionTools : this._toolRegistry.values();
-			for (const { name } of candidates) {
-				if (
-					!previousActivatedOnRegistration.has(name) &&
-					!this._restoredDeactivatedToolNames.has(name) &&
-					this._isActivatedOnRegistration(name)
-				) {
-					nextActiveToolNames.push(name);
-				}
+		}
+
+		const nextActiveToolNames = (options?.activeToolNames ?? previousActiveToolNames).filter((name) =>
+			this._isAllowedTool(name),
+		);
+		// Without an allowlist the supplied selection already accounts for built-ins.
+		const candidates =
+			options?.activeToolNames && !this._allowedTools ? wrappedExtensionTools : this._toolRegistry.values();
+		for (const { name } of candidates) {
+			if (
+				!previousActivatedOnRegistration.has(name) &&
+				!this._restoredDeactivatedToolNames.has(name) &&
+				this._isActivatedOnRegistration(name)
+			) {
+				nextActiveToolNames.push(name);
 			}
 		}
 		// Retry pending tools against the refreshed registrations and exposure.
@@ -5859,9 +5847,10 @@ export class AgentSession {
 	 * the `defaultTools` setting or of `--tools`, which apply in that order, keeps the tool inactive.
 	 */
 	private _isActivatedOnRegistration(name: string): boolean {
-		if (!this._isDeclarable(name) || this._toolDefinitions.get(name)?.definition.defaultActive === false)
-			return false;
-		return this._enabledByToolModifiers(name);
+		if (!this._isDeclarable(name)) return false;
+		// Explicit matches include normally inactive tools, but not unmatched MCP tools kept for scripts.
+		if (this._allowedTools) return this._allowedTools(name);
+		return this._toolDefinitions.get(name)?.definition.defaultActive !== false && this._enabledByToolModifiers(name);
 	}
 
 	private _enabledByToolModifiers(name: string): boolean {
@@ -5904,11 +5893,7 @@ export class AgentSession {
 		);
 	}
 
-	private _buildRuntime(options: {
-		activeToolNames?: string[];
-		flagValues?: Map<string, boolean | string>;
-		includeAllExtensionTools?: boolean;
-	}): void {
+	private _buildRuntime(options: { activeToolNames?: string[]; flagValues?: Map<string, boolean | string> }): void {
 		const autoResizeImages = this.settingsManager.getImageAutoResize();
 		const shellCommandPrefix = this.settingsManager.getShellCommandPrefix();
 		const shellPath = this.settingsManager.getShellPath();
@@ -5966,10 +5951,7 @@ export class AgentSession {
 			? Object.keys(this._baseToolsOverride)
 			: ["read", "bash", "edit", "write"];
 		const baseActiveToolNames = options.activeToolNames ?? defaultActiveToolNames;
-		this._refreshToolRegistry({
-			activeToolNames: baseActiveToolNames,
-			includeAllExtensionTools: options.includeAllExtensionTools,
-		});
+		this._refreshToolRegistry({ activeToolNames: baseActiveToolNames });
 	}
 
 	async reload(options?: ReloadOptions, owner?: symbol): Promise<void> {
@@ -6009,7 +5991,7 @@ export class AgentSession {
 		const previousDefaultTools = new Set(this._getDefaultToolNames());
 		// Whether a new session declares the tool unasked. Built-in tools follow `defaultTools`.
 		const isDeclaredByDefault = (name: string) =>
-			this._baseToolDefinitions.has(name)
+			!this._allowedTools && this._baseToolDefinitions.has(name)
 				? this._getDefaultToolNames().includes(name) &&
 					this._supportsModelCaller(name) &&
 					this._getToolExposure(name) !== "hidden"
@@ -6049,7 +6031,6 @@ export class AgentSession {
 		this._buildRuntime({
 			activeToolNames: [...this.getActiveToolNames(), ...addedDefaultTools, ...newlyDeclaredByDefault],
 			flagValues: previousFlagValues,
-			includeAllExtensionTools: true,
 		});
 		await this._modelRuntime.refresh({ allowNetwork: false });
 
