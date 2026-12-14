@@ -1,4 +1,4 @@
-import type { AnyModel, Api, Model, ModelCost, ModelCostTier } from "../types.ts";
+import type { AnyModel, Api, Model, ModelCost, ModelCostRates, ModelCostTier } from "../types.ts";
 import { isModelType } from "../utils/model-operations.ts";
 
 /** OpenAI's API long-context input threshold above which API keys pay 2x input / 1.5x output. */
@@ -8,13 +8,25 @@ function roundCost(value: number): number {
 	return Number(value.toFixed(6));
 }
 
+/** Canonical OpenAI API >272K long-context tier (2x input/cache, 1.5x output). */
+export function openAILongContextTier(cost: ModelCostRates): ModelCostTier {
+	return {
+		inputTokensAbove: OPENAI_LONG_CONTEXT_INPUT_THRESHOLD,
+		input: roundCost(cost.input * 2),
+		output: roundCost(cost.output * 1.5),
+		cacheRead: roundCost(cost.cacheRead * 2),
+		cacheWrite: roundCost(cost.cacheWrite * 2),
+	};
+}
+
 function isDefaultOpenAILongContextTier(cost: ModelCost, tier: ModelCostTier): boolean {
+	const expected = openAILongContextTier(cost);
 	return (
-		tier.inputTokensAbove === OPENAI_LONG_CONTEXT_INPUT_THRESHOLD &&
-		tier.input === roundCost(cost.input * 2) &&
-		tier.output === roundCost(cost.output * 1.5) &&
-		tier.cacheRead === roundCost(cost.cacheRead * 2) &&
-		tier.cacheWrite === roundCost(cost.cacheWrite * 2)
+		tier.inputTokensAbove === expected.inputTokensAbove &&
+		tier.input === expected.input &&
+		tier.output === expected.output &&
+		tier.cacheRead === expected.cacheRead &&
+		tier.cacheWrite === expected.cacheWrite
 	);
 }
 
