@@ -1,5 +1,6 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { createMcpToolName } from "@earendil-works/pi-mcp";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { createToolDefinitionFromAgentTool } from "../src/core/tools/tool-definition-wrapper.ts";
@@ -363,8 +364,13 @@ describe("tool_search with similarly named MCP servers", () => {
 	const requested = "mcp__ledger_east__balance";
 	const other = "mcp__ledger_west__balance";
 	const differentAccount = "mcp__ledger_East__balance";
+	const longPrefix = `ledger_prod_${"a".repeat(38)}`;
+	const east = createMcpToolName(`${longPrefix}east`, "balance");
+	const west = createMcpToolName(`${longPrefix}west`, "balance");
 	it.each([
 		{ query: requested, registered: [other], loaded: [] },
+		{ query: east, registered: [west], loaded: [] },
+		{ query: east, registered: [west, east], loaded: [east] },
 		{ query: requested, registered: [], loaded: [] },
 		{ query: requested, registered: [other, requested], loaded: [requested] },
 		{ query: "mcp__ledger-east__balance", registered: [requested], loaded: [requested] },
@@ -373,6 +379,7 @@ describe("tool_search with similarly named MCP servers", () => {
 		{ query: differentAccount, registered: [requested], loaded: [], scriptOnly: true },
 		{ query: requested, registered: [requested], loaded: [], scriptOnly: true, inline: [requested] },
 		{ query: "ledger balance", registered: [other], loaded: [other] },
+		{ query: "mcp__ledger_west", registered: [other], loaded: [other] },
 	])(
 		"looks up $query with $registered registered (case %#)",
 		async ({ query, registered, loaded, scriptOnly, inline }) => {

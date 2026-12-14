@@ -359,7 +359,10 @@ interface ToolSearchOutcome {
  */
 function searchCandidates(tools: ToolInfo[], query: string): ToolInfo[] {
 	const name = query.trim().replace(SERVER_EDGES, "");
-	if (!/^mcp__[a-z0-9_-]+__[a-z0-9_-]+$/i.test(name)) return tools;
+	const qualified = /^mcp__[a-z0-9_-]+__[a-z0-9_-]+$/i.test(name);
+	// createMcpToolName can truncate a long server name before the second `__`.
+	const shortened = name.length === 64 && /^mcp__[a-z0-9_-]+_[0-9a-f]{8}$/i.test(name);
+	if (!qualified && !shortened) return tools;
 	const exact = tools.find((tool) => tool.name === name);
 	if (exact) return [exact];
 	// Script identifiers use `_` for `-`, but server and tool names are case-sensitive.
