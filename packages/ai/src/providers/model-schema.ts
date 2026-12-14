@@ -144,13 +144,8 @@ export type ModelInputModality = Static<typeof ModelInputModalitySchema>;
 export type CacheRetention = Static<typeof CacheRetentionSchema>;
 export type ModelPromptCache = Static<typeof ModelPromptCacheSchema>;
 export type ModelCostRates = Static<typeof ModelCostRatesSchema>;
-export type ModelCostTier = Static<typeof ModelCostTierSchema> & {
-	/** Set at runtime catalog ingestion for inherited OpenAI API >272K tiers that do not apply to ChatGPT sign-in. */
-	inheritedOpenAILongContext?: true;
-};
-export type ModelCost = Omit<Static<typeof ModelCostSchema>, "tiers"> & {
-	tiers?: ModelCostTier[];
-};
+export type ModelCostTier = Static<typeof ModelCostTierSchema>;
+export type ModelCost = Static<typeof ModelCostSchema>;
 export type ModelImageResizeOptions = Static<typeof ModelImageResizeOptionsSchema>;
 export type ModelImageInputLimits = Static<typeof ModelImageInputLimitsSchema>;
 export type ModelInputLimits = Static<typeof ModelInputLimitsSchema>;

@@ -185,8 +185,8 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					returned ?? (requested === "ultrafast" ? undefined : requested),
 				grammarToolInputProperties,
 				applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
-				// Sign in with ChatGPT has no >272K long-context surcharge; preserve any explicit custom tiers.
-				ignoreDefaultLongContextTier: signIn,
+				// Sign in with ChatGPT has no >=272K long-context surcharge; preserve any lower custom tiers.
+				ignoreLongContextTiers: signIn,
 			};
 
 			const transport = options?.transport ?? "auto";

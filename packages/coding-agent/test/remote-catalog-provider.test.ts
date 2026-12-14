@@ -192,7 +192,7 @@ describe("remote catalog provider", () => {
 		}
 	});
 
-	it("preserves inherited >272K tier provenance across base-only models.json overrides and clears it on explicit tier overrides", async () => {
+	it("skips >=272K tiers across base-only models.json overrides on Sign in with ChatGPT while preserving lower custom tiers", async () => {
 		const events = [
 			{ type: "response.created", response: { id: "resp_override" } },
 			{
@@ -215,15 +215,6 @@ describe("remote catalog provider", () => {
 
 		const dir = mkdtempSync(join(tmpdir(), "pi-openai-override-"));
 		try {
-			// Seed the explicit tier override from a serialized built-in catalog tier (still carrying
-			// `inheritedOpenAILongContext: true`) to prove models.json strips inherited provenance on replacement.
-			const catalogGpt62 = openaiProvider()
-				.getModels()
-				.find((candidate) => candidate.id === "gpt-6.2-astra");
-			const copiedCatalogTier = JSON.parse(JSON.stringify(catalogGpt62?.cost.tiers?.[0])) as Record<string, unknown>;
-			expect(copiedCatalogTier.inheritedOpenAILongContext).toBe(true);
-			copiedCatalogTier.input = 18;
-
 			const modelsPath = join(dir, "models.json");
 			writeFileSync(
 				modelsPath,
@@ -235,7 +226,9 @@ describe("remote catalog provider", () => {
 								"gpt-6.2-astra": {
 									cost: {
 										input: 7,
-										tiers: [copiedCatalogTier],
+										tiers: [
+											{ inputTokensAbove: 128000, input: 12, output: 50, cacheRead: 0.6, cacheWrite: 15 },
+										],
 									},
 								},
 							},
@@ -254,14 +247,13 @@ describe("remote catalog provider", () => {
 			const baseOverrideModel = composed
 				.getModels()
 				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.3-astra");
-			const explicitTierModel = composed
+			const lowerTierModel = composed
 				.getModels()
 				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.2-astra");
 			expect(baseOverrideModel).toBeDefined();
-			expect(explicitTierModel).toBeDefined();
-			expect(explicitTierModel?.cost.tiers?.[0]?.inheritedOpenAILongContext).toBeUndefined();
+			expect(lowerTierModel).toBeDefined();
 
-			// Base-only override on Sign in with ChatGPT omits the inherited >272K tier and uses input=7:
+			// Base-only override on Sign in with ChatGPT skips >=272K tiers and uses input=7:
 			// 30k * 7 + 10k * 40 + 300k * 0.4 + 20k * 10 = $0.93.
 			const signInBaseResult = await responsesStream(baseOverrideModel!, normalizeContext({ messages: [] }), {
 				apiKey: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig",
@@ -271,7 +263,7 @@ describe("remote catalog provider", () => {
 			expect(signInBaseResult.usage.cost.input).toBeCloseTo(0.21, 10);
 			expect(signInBaseResult.usage.cost.total).toBeCloseTo(0.93, 10);
 
-			// Same base-only override on an API key keeps the inherited >272K tier ($1.72).
+			// Same base-only override on an API key keeps the >272K API tier ($1.72).
 			const apiKeyBaseResult = await responsesStream(baseOverrideModel!, normalizeContext({ messages: [] }), {
 				apiKey: "sk-proj-test",
 				fetch: makeFetch(),
@@ -279,18 +271,14 @@ describe("remote catalog provider", () => {
 			}).result();
 			expect(apiKeyBaseResult.usage.cost.total).toBeCloseTo(1.72, 10);
 
-			// Explicit cost.tiers override copied from a serialized catalog tier is honored on Sign in with ChatGPT:
-			// 30k * 18 + 10k * 60 + 300k * 0.8 + 20k * 20 = $1.78.
-			const signInExplicitTierResult = await responsesStream(
-				explicitTierModel!,
-				normalizeContext({ messages: [] }),
-				{
-					apiKey: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig",
-					fetch: makeFetch(),
-					transport: "sse",
-				},
-			).result();
-			expect(signInExplicitTierResult.usage.cost.total).toBeCloseTo(1.78, 10);
+			// Lower custom tier (<272K) is honored on Sign in with ChatGPT:
+			// 30k * 12 + 10k * 50 + 300k * 0.6 + 20k * 15 = $1.34.
+			const signInLowerTierResult = await responsesStream(lowerTierModel!, normalizeContext({ messages: [] }), {
+				apiKey: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig",
+				fetch: makeFetch(),
+				transport: "sse",
+			}).result();
+			expect(signInLowerTierResult.usage.cost.total).toBeCloseTo(1.34, 10);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
