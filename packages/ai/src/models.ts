@@ -1247,10 +1247,11 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 	getChatModels[IMMUTABLE_MODEL_LIST_FN] = true;
 	getChatModels[MODEL_LOOKUP_FN] = (id: string): Model<TApi> | undefined => {
 		if (chatModelIndex === undefined) {
-			chatModelIndex = new Map();
+			const index = new Map<string, Model<TApi>>();
 			for (const model of getChatModels()) {
-				if (!chatModelIndex.has(model.id)) chatModelIndex.set(model.id, model);
+				if (!index.has(model.id)) index.set(model.id, model);
 			}
+			chatModelIndex = index;
 		}
 		return chatModelIndex.get(id);
 	};

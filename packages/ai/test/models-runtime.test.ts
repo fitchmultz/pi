@@ -1625,4 +1625,33 @@ describe("Models runtime", () => {
 		expect(models.getModel("wrapped", "custom-model")).toBeUndefined();
 		expect(models.getModel("wrapped", "custom-model-2")?.id).toBe("custom-model-2");
 	});
+
+	it("retries lazy provider model loading on getModel() after a transient thunk error", () => {
+		let attempts = 0;
+		const provider = createProvider({
+			id: "flaky-lazy",
+			auth: { apiKey: envKeyAuth(undefined) },
+			models: () => {
+				attempts++;
+				if (attempts === 1) throw new Error("transient catalog load failure");
+				return [testModel("flaky-lazy", "recovered")];
+			},
+			api: {
+				stream: () => new AssistantMessageEventStream(),
+				streamSimple: () => new AssistantMessageEventStream(),
+			},
+		});
+		const models = createModels();
+		models.setProvider(provider);
+
+		expect(models.getModel("flaky-lazy", "recovered")).toBeUndefined();
+		expect(attempts).toBe(1);
+
+		expect(models.getModel("flaky-lazy", "recovered")?.id).toBe("recovered");
+		expect(attempts).toBe(2);
+
+		// Once loaded successfully, subsequent lookups reuse the cached index.
+		expect(models.getModel("flaky-lazy", "recovered")?.id).toBe("recovered");
+		expect(attempts).toBe(2);
+	});
 });
