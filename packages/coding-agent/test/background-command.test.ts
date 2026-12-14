@@ -134,6 +134,20 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 			await expect(start("sleep 600", { timeout })).rejects.toThrow("Invalid timeout");
 		expect(listBackgroundCommands(jobs)).toEqual([]);
 	});
+	// PIF-360: a real diagnostic may even be identical to the worker's reason.
+	it.each(["cancel", "timeout"])("keeps the %s reason out of unterminated output", async (kind) => {
+		const error = kind === "cancel" ? "aborted" : "Command timed out after 2 seconds";
+		const job = await start(`printf %s ${quote(error)}; exec sleep 600`, kind === "timeout" ? { timeout: 2 } : {});
+		if (kind === "cancel") {
+			await until(() => readFileSync(job.logFile, "utf8").length > 0);
+			await cancelBackgroundCommand(jobs, job.id);
+		}
+		await until(() => backgroundCommandFinished(readBackgroundCommand(jobs, job.id)));
+		const done = readBackgroundCommand(jobs, job.id);
+		expect(done).toMatchObject({ status: kind === "cancel" ? "cancelled" : "timed_out", error });
+		expect(readFileSync(done.logFile, "utf8")).toBe(error);
+		expect(backgroundCommandOutputTail(done)).toBe(error);
+	});
 	it("records an immediate startup abort without launching a worker", async () => {
 		const controller = new AbortController();
 		const marker = join(root, "shell-launched");

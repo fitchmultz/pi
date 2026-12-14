@@ -25,6 +25,8 @@ Use it for long tests, builds and watches; do not add `&` or repeatedly poll for
 | `activeOnly` | Status lists only: include starting/running jobs; default `false` |
 | `offset` | Nonnegative integer offset after filtering; default `0` |
 
+The model's `start` receipt includes the job ID and `logFile` without repeating the command. The expanded card, `codemode` result and status by ID still include the full command.
+
 Status with an ID returns a readable output tail capped at 16KB/100 lines. Without an ID, it lists at most 20 jobs newest first, with `total` and `nextOffset`. Read the returned absolute `logFile` for full output. Status is a snapshot, not a wait.
 
 If `status` or `cancel` cannot find the ID in this session, run `status` without an ID to list this session's jobs.
@@ -41,7 +43,7 @@ In [compact view](settings.md#compact-view), the tool card takes at most two row
 
 ## Completion and lifetime
 
-Completion notices enter after the entire foreground tool batch, during idle or after resume. They include the job ID, status, exit code when available, command preview and `logFile`. Success omits output; other outcomes include up to 2KB/20 lines.
+Completion notices enter after the entire foreground tool batch, during idle or after resume. They include the job ID, status, exit code when available, command preview and `logFile`. Success omits output; other outcomes include up to 2KB/20 lines if available. Pi reports timeout and cancellation reasons in `error` without appending them to the command's output.
 
 After starting a job, do not sleep in `bash` or poll its log. Do independent work, or end the turn when nothing else is left: the completion notice wakes the session, and ending the turn does not end the task. A steering message enters only after the current tool calls return, so a session that sleeps in `bash` cannot be steered until the sleep ends. To look at progress once, call `status` with the job ID.
 

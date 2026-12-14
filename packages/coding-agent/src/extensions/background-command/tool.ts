@@ -67,6 +67,8 @@ export function createBackgroundCommandTool(
 				: ["Print-mode runs can exit before a job finishes; use bash when that run needs the result."]),
 		],
 		parameters: schema,
+		// Scripts receive the complete job as a JSON string, even for a shortened start receipt.
+		outputSchema: Type.String(),
 		prepareArguments(input) {
 			// Normalize just this placeholder before schema validation; all other arguments are unchanged.
 			const args = input as BackgroundCommandInput;
@@ -176,7 +178,11 @@ export function createBackgroundCommandTool(
 						: {}),
 				};
 			}
-			const block = { type: "text" as const, text: JSON.stringify(details, null, 2) };
+			const structuredContent = JSON.stringify(details, null, 2);
+			// The model already has the command in its start call. Status by ID still identifies the command.
+			const text =
+				params.action === "start" ? JSON.stringify({ ...details, command: undefined }, null, 2) : structuredContent;
+			const block = { type: "text" as const, text };
 			if (
 				params.action !== "start" &&
 				"id" in details &&
@@ -185,7 +191,7 @@ export function createBackgroundCommandTool(
 			) {
 				markTerminalReplies(callId, block, [details.id]);
 			}
-			return { content: [block], details };
+			return { content: [block], details, structuredContent };
 		},
 		renderCall(args, theme, context) {
 			const target = args.command ?? args.id?.slice(0, 8) ?? "";
@@ -203,6 +209,9 @@ export function createBackgroundCommandTool(
 		},
 		renderResult(result, { expanded }, theme, context) {
 			const detail = result.details;
+			if (expanded && detail && !context.isError && context.args.action === "start") {
+				return new Text(JSON.stringify(detail, null, 2), 0, 0);
+			}
 			// An error is shown in full, like an error of the built-in read tool.
 			if (expanded || !detail || context.isError)
 				return new Text(
