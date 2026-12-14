@@ -573,7 +573,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 	// - any other object: its fields as one line of JSON, except each string field with a line break (a command's
 	//   output), which follows under its name as it is, and the bytes of an image block in the image field.
 	//   Keep the image's metadata in the JSON and show the bytes as an image, leaving the settled value intact.
-	function describeResult(value, lines, images) {
+	function describeResult(value, lines, images, verifiedImage) {
 		if (typeof value === "string") {
 			lines.push(value);
 		} else if (isBlock(value, "image")) {
@@ -595,9 +595,8 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 			const texts = [];
 			for (const key of Object.keys(value)) {
 				let field = value[key];
-				if (key === "image" && isBlock(field, "image") && typeof field.data === "string" && field.data !== "" &&
-					typeof field.mimeType === "string" && field.mimeType.startsWith("image/") && field.image_url === undefined) {
-					images.push(field);
+				if (key === "image" && verifiedImage !== undefined && field?.data === verifiedImage) {
+					images.push({ type: "image", data: verifiedImage });
 					const { data, ...metadata } = field;
 					field = metadata;
 				}
@@ -634,16 +633,14 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 			const images = [];
 			if (result.status === "rejected") lines.push(failure(result.reason));
 			else if (call && call.display !== undefined) lines.push(call.display);
-			else describeResult(result.value, lines, images);
+			else describeResult(result.value, lines, images, call?.verifiedImage);
 			if (lines.length > 0) output("text", lines.join("\\n"));
 			for (const block of images) {
 				// An image that image() rejects must not end the script and lose the results after it.
 				try {
 					image(block);
 				} catch (error) {
-					// A structured image's data was left out of its JSON in favor of the image.
-					const omitted = result.value?.image === block ? "\\nimage.data: " + stringify(block.data) : "";
-					output("text", failure(error) + omitted);
+					output("text", failure(error));
 				}
 			}
 		});
@@ -690,7 +687,9 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 				entry.reject(error);
 				return;
 			}
-			if (display !== undefined) entry.call.display = display;
+			// Keep the exact verified bytes. Scripts can mutate the result before showing the promise.
+			if (display === true) entry.call.verifiedImage = value?.image?.data;
+			else if (display !== undefined) entry.call.display = display;
 			entry.resolve(value);
 		},
 		run(fn) {

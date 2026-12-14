@@ -72,8 +72,8 @@ export type HostToWorkerMessage =
 		id: number;
 		ok: boolean;
 		payload: string | undefined;
-		/** When `ok`, text `show()` prints instead of formatting the result. */
-		display?: string;
+		/** When `ok`, replacement text for `show()`, or true for a verified image field. */
+		display?: string | true;
 		seq?: number;
 		now?: number;
 		/** Deterministic mode, `ok: false`: a JSON object whose properties the script's `Error` gets. */

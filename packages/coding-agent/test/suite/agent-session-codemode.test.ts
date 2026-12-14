@@ -12,6 +12,7 @@ import {
 	getCurrentTools,
 	type ImageModel,
 	type ImagesContext,
+	type JsonValue,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { ToolResultMessage, Usage } from "@earendil-works/pi-ai/compat";
@@ -770,44 +771,94 @@ return errors;
 		expect(result.content[2]).toEqual({ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" });
 	});
 
-	it("sends a structured screenshot from show() to the model as an image, not base64 text", async () => {
+	it("only sends decodable screenshots from show() to the model, even on replay", async () => {
 		const image = { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" } as const;
+		const png = Buffer.from(image.data, "base64");
+		const captures = [png.subarray(0, 8), png.subarray(0, 45), png.subarray(0, -1), png].map((bytes) => ({
+			...image,
+			data: bytes.toString("base64"),
+		}));
 		const harness = await setup([
 			(pi) => {
 				pi.registerTool({
-					...createToolDefinitionFromAgentTool(screenshotTool),
 					name: "capture",
+					label: "Capture",
+					description: "Return a structured screenshot.",
 					outputSchema: Type.Object({
 						summary: Type.String(),
 						image: Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String() }),
 					}),
-					execute: async () => ({
-						content: [image],
-						details: {},
-						structuredContent: { summary: "captured", image },
-					}),
+					parameters: Type.Object({ index: Type.Integer() }),
+					execute: async (_id, { index }) => {
+						const capture = captures[index];
+						return {
+							content: [capture],
+							details: {},
+							structuredContent: { summary: "captured", image: capture },
+						};
+					},
 				});
 			},
 		]);
-		let received: ToolResultMessage | undefined;
+		const received: ToolResultMessage[] = [];
+		const record = (context: TranscriptContext) => {
+			received.push(...context.messages.filter((message) => message.role === "toolResult"));
+			return fauxAssistantMessage("done");
+		};
+		const code = `const results = await show([0, 1, 2, 3].map(index => tools.capture({ index })));
+			return results.map(result => result.value.image.data.length);`;
 		harness.setResponses([
-			fauxAssistantMessage([fauxToolCall("codemode", { code: "await show(tools.capture({}));" })], {
-				stopReason: "toolUse",
-			}),
-			(context: TranscriptContext) => {
-				received = context.messages.find((message) => message.role === "toolResult");
-				return fauxAssistantMessage("done");
-			},
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			record,
+			record,
 		]);
 		await harness.session.prompt("go");
-		expect(checkSavedImages(resultText(codemodeResult(harness)))).toContain("<saved>\n<image>");
-		expect(received?.content).toEqual([
-			expect.objectContaining({ type: "text" }),
-			{ type: "text", text: expect.stringContaining("captured") },
-			image,
+		await harness.session.prompt("continue");
+		const result = codemodeResult(harness);
+		expect(result.content.filter((block) => block.type === "image")).toEqual([image]);
+		const text = checkSavedImages(resultText(result));
+		expect(text).toContain("<saved>\n<image>");
+		expect(text).toContain(JSON.stringify(captures.map((capture) => capture.data.length)));
+		expect(text.match(/could not decode/g)).toHaveLength(3);
+		expect(received).toHaveLength(2);
+		for (const message of received) {
+			expect(message.content.filter((block) => block.type === "image")).toEqual([image]);
+			const texts = message.content.filter((block) => block.type === "text").map((block) => block.text);
+			expect(texts.join("")).toContain("captured");
+			for (const capture of captures) expect(texts.join("")).not.toContain(capture.data);
+		}
+	});
+
+	it("keeps ordinary image metadata and unrelated fields as text", async () => {
+		const image = { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" };
+		const records: JsonValue[] = [
+			{ image: { type: "image", data: image.data } },
+			{ image: { type: "image", mimeType: image.mimeType, path: "capture.png" } },
+			{ image: { ...image, mimeType: "text/plain" } },
+			{ image: { ...image, type: "file" } },
+			{ image: { ...image, image_url: "preview" } },
+			{ preview: image },
+		];
+		const harness = await setup([
+			(pi) => {
+				pi.registerTool({
+					name: "metadata",
+					label: "Metadata",
+					description: "Return a record with image metadata.",
+					parameters: Type.Object({ index: Type.Integer() }),
+					outputSchema: Type.Object({}),
+					execute: async (_id, { index }) => ({ content: [], details: {}, structuredContent: records[index] }),
+				});
+			},
 		]);
-		const texts = received?.content.filter((block) => block.type === "text");
-		expect(texts?.map((block) => block.text).join("")).not.toContain(TINY_PNG_BASE64);
+		const code = `await show(Array.from({length: ${records.length}}, (_, index) => tools.metadata({ index })));`;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		const text = resultText(codemodeResult(harness));
+		for (const record of records) expect(text).toContain(JSON.stringify(record));
 	});
 
 	it("marks where each text item starts and puts console lines last in one text block", async () => {

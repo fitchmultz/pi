@@ -754,40 +754,35 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 		});
 
 		it("shows a structured image field without changing the settled value or hiding metadata", async () => {
-			const image = { type: "image", data: PNG, mimeType: "image/png", width: 1 };
+			const data =
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+			const image = { type: "image", data, mimeType: "image/png", width: 1 };
 			const capture = { image, summary: "one\ntwo", isError: false };
-			const sandbox = createSandbox([{ name: "capture", execute: () => capture }]);
+			const sandbox = createSandbox([
+				{
+					name: "capture",
+					execute: (_args, context) => {
+						context.showImageField?.();
+						return capture;
+					},
+				},
+			]);
 			const result = await sandbox.execute("return await show(tools.capture());");
 			expect(result.output).toEqual([
 				{
 					type: "text",
 					text: 'capture\n{"image":{"type":"image","mimeType":"image/png","width":1},"isError":false}\nsummary:\none\ntwo',
 				},
-				{ type: "image", data: PNG, mimeType: "image/png" },
+				{ type: "image", data, mimeType: "image/png" },
 			]);
 			expect(result).toMatchObject({ ok: true, value: [{ status: "fulfilled", value: capture }] });
-		});
 
-		it("keeps image-like fields as JSON and continues past a malformed image", async () => {
-			const records = [
-				{ image: { type: "image", data: PNG } },
-				{ image: { type: "image", mimeType: "image/png", path: "capture.png" } },
-				{ image: { type: "image", data: PNG, mimeType: "text/plain" } },
-				{ image: { type: "file", data: PNG, mimeType: "image/png" } },
-				{ image: { type: "image", data: PNG, mimeType: "image/png", image_url: "preview" } },
-				{ preview: { type: "image", data: PNG, mimeType: "image/png" } },
-			];
-			const sandbox = createSandbox([
-				{ name: "broken", execute: () => ({ image: { type: "image", data: "AAAA", mimeType: "image/png" } }) },
-			]);
-			const result = await sandbox.execute(`await show(${JSON.stringify(records)}, tools.broken(), "after");`);
-			expect(result.ok).toBe(true);
-			expect(result.output).toEqual([
-				...records.map((record) => ({ type: "text", text: JSON.stringify(record) })),
-				{ type: "text", text: 'broken\n{"image":{"type":"image","mimeType":"image/png"}}' },
-				{ type: "text", text: expect.stringMatching(/^FAILED: invalid image output.*\nimage\.data: "AAAA"$/) },
-				{ type: "text", text: "after" },
-			]);
+			const changed = await sandbox.execute(`
+				const call = tools.capture();
+				(await call).image.data = "${PNG}";
+				await show(call, { image: { type: "image", data: "${PNG}", mimeType: "image/png" } });
+			`);
+			expect(changed.output).toEqual(Array(2).fill({ type: "text", text: expect.stringContaining(PNG) }));
 		});
 
 		it("preserves own __proto__ properties and omits empty text before unlabelled image blocks", async () => {

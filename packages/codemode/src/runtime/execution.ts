@@ -419,11 +419,14 @@ class Execution {
 					? this.executors.pending
 					: undefined;
 			const args: unknown = message.args === undefined ? undefined : JSON.parse(message.args);
-			let display: string | undefined;
+			let display: HostToWorkerMessage["display"];
 			const context = {
 				signal: pending.controller.signal,
 				setDisplay: (text: string) => {
 					display = text;
+				},
+				showImageField: () => {
+					display = true;
 				},
 			};
 			let value: unknown;

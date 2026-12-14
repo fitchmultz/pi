@@ -8,6 +8,8 @@ export interface CodemodeToolContext {
 	signal: AbortSignal;
 	/** Sets the text `show()` prints for this call's promise. The promise still resolves to the full value. */
 	setDisplay?(text: string): void;
+	/** Show the result's `image` block separately from its metadata. Call only after decoding the image successfully. */
+	showImageField?(): void;
 }
 
 /** A JSON Schema document. Only used to render declarations; values are not validated against it. */

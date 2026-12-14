@@ -197,6 +197,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 	const early = new Map<number, HostToWorkerMessage>();
 	const apply = (message: HostToWorkerMessage): void => {
 		vm.withScope(() => {
+			const { display } = message;
 			vm.callFunction(
 				settle,
 				api,
@@ -204,7 +205,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 				message.ok ? vm.true : vm.false,
 				message.payload === undefined ? vm.undefined : vm.newString(message.payload),
 				message.properties === undefined ? vm.undefined : vm.newString(message.properties),
-				message.display === undefined ? vm.undefined : vm.newString(message.display),
+				display === true ? vm.true : display === undefined ? vm.undefined : vm.newString(display),
 			);
 		});
 		drain();

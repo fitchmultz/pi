@@ -10,6 +10,7 @@ import type {
 	ImageContent,
 	ImagesContext,
 	ImagesOptions,
+	JsonValue,
 	ModelType,
 	ModelTypeMap,
 	TextContent,
@@ -22,6 +23,7 @@ import {
 	CodemodeSandbox,
 	type CodemodeSourceOptions,
 	type CodemodeTool,
+	type CodemodeToolContext,
 	findToolNamed,
 	loadQuickJSWasm,
 	MAX_STORE_TOTAL_CHARS,
@@ -38,6 +40,7 @@ import {
 	namedNamespaces,
 	scopedNamespaces,
 } from "@earendil-works/pi-codemode/discovery";
+import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
 import type { ExtensionToolContext, PendingNamespace, ToolNamespace } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
@@ -596,12 +599,56 @@ async function truncateOutput(
  * as MCP results with `isError`); any other tool resolves to its text content. Other failures
  * reject with the tool's error text.
  */
-function toScriptValue(tool: AgentTool<any>, outcome: AgentToolCallOutcome): unknown {
+function toScriptValue(tool: AgentTool<any>, outcome: AgentToolCallOutcome): JsonValue {
 	const { result } = outcome;
 	if (tool.outputSchema && result.structuredContent !== undefined) return result.structuredContent;
 	const text = textOf(result);
 	if (outcome.isError) throw new Error(text || `Tool "${tool.name}" failed`);
 	return text;
+}
+
+let imageDecoder: ReturnType<typeof createNodePiImages> | undefined;
+
+/** Verify a structured screenshot before show() can turn it into a provider image. */
+async function prepareImageField(value: JsonValue, context: CodemodeToolContext): Promise<void> {
+	if (!context.showImageField || !value || typeof value !== "object" || !("image" in value)) return;
+	// show() already renders direct images and MCP content blocks independently of the object formatter.
+	if (value.type === "image" || (Array.isArray(value.content) && value.content.length > 0)) return;
+	const { image } = value;
+	if (
+		!image ||
+		typeof image !== "object" ||
+		!("type" in image) ||
+		image.type !== "image" ||
+		typeof image.data !== "string" ||
+		!image.data ||
+		typeof image.mimeType !== "string" ||
+		!image.mimeType.startsWith("image/") ||
+		image.image_url !== undefined
+	) {
+		return;
+	}
+	// A valid header is not enough. Let the shared worker check the entire image, without imposing resize limits.
+	const bytes = Buffer.from(image.data, "base64");
+	try {
+		imageDecoder ??= createNodePiImages();
+		const decoder = await imageDecoder;
+		const decoded = await decoder.prepare(bytes, image.mimeType, {
+			maxWidth: Infinity,
+			maxHeight: Infinity,
+			maxBytes: Infinity,
+		});
+		if (decoded && bytes.toString("base64") === image.data.replace(/\s+/g, "")) {
+			context.showImageField();
+			return;
+		}
+	} catch {
+		// A host without the decoder must still return the tool's result to the script.
+	}
+	const metadata = { ...value, image: { ...image, data: `[${bytes.length} bytes omitted]` } };
+	context.setDisplay?.(
+		`[Image omitted: could not decode image.data; the settled value retains it.]\n${JSON.stringify(metadata)}`,
+	);
 }
 
 function formatCommitFailure(
@@ -725,7 +772,8 @@ function startScript(
 			publish();
 			return { record, startedAt: performance.now() };
 		},
-		run: async ({ record, startedAt: rowStartedAt }, tool, args, callSignal, setDisplay) => {
+		run: async ({ record, startedAt: rowStartedAt }, tool, args, context) => {
+			const { signal: callSignal, setDisplay } = context;
 			// Only tools from ctx.tools are callable, so ctx is set here.
 			if (!ctx) throw new Error("Tool calls need a session");
 			record.name = tool.name;
@@ -751,6 +799,8 @@ function startScript(
 				}
 				const shown = textOf(outcome.result);
 				if (shown.length > 0 && value.length > shown.length) setDisplay?.(shown);
+			} else {
+				await prepareImageField(value, context);
 			}
 			return value;
 		},
@@ -809,8 +859,7 @@ function startScript(
 			const sandboxTools: CodemodeTool[] = callable.map((tool) => ({
 				name: tool.name,
 				description: samples.get(tool.name),
-				execute: (args, { signal: callSignal, setDisplay }) =>
-					rows.run(rows.start(tool.name, args), tool, args, callSignal, setDisplay),
+				execute: (args, context) => rows.run(rows.start(tool.name, args), tool, args, context),
 			}));
 			const pending = createPendingCalls(ctx, options, rows);
 			const { searchTool, globals } = createDiscovery(callable, samples, pending, options, sessionTools?.all);
@@ -947,13 +996,7 @@ interface NestedRow {
 /** The rows of the script's nested calls: one starts running, then runs its tool or fails before the tool ran. */
 interface NestedRows {
 	start(name: string, args: unknown): NestedRow;
-	run(
-		row: NestedRow,
-		tool: AgentTool<any>,
-		args: unknown,
-		signal: AbortSignal,
-		setDisplay?: (text: string) => void,
-	): Promise<unknown>;
+	run(row: NestedRow, tool: AgentTool<any>, args: unknown, context: CodemodeToolContext): Promise<unknown>;
 	fail(row: NestedRow, error: unknown, signal: AbortSignal): void;
 }
 
@@ -968,11 +1011,7 @@ interface ScriptPending {
 	/** Their names: the script calls their tools by name (`CodemodeExecuteOptions.pendingNamespaces`). */
 	names: string[];
 	/** Runs a call to one of their tools (`CodemodeExecuteOptions.executePending`). */
-	execute(
-		name: string,
-		args: unknown,
-		context: { signal: AbortSignal; setDisplay?(text: string): void },
-	): Promise<unknown>;
+	execute(name: string, args: unknown, context: CodemodeToolContext): Promise<unknown>;
 	/** Waits until each of the namespaces `names` names stopped being pending, a minute at most. */
 	waitFor(names: readonly string[], signal: AbortSignal): Promise<void>;
 	/** Those still pending. */
@@ -1033,7 +1072,8 @@ function createPendingCalls(
 				? getCodemodeCallableTools(ctx.tools).filter((tool) => pendingNamespaceOf(tool.name, names) !== undefined)
 				: [],
 		settled: () => outcomes.size,
-		execute: async (name, args, { signal, setDisplay }) => {
+		execute: async (name, args, context) => {
+			const { signal } = context;
 			// The sandbox calls only under one of `names`, by the namespace's name and the rest as the script wrote it.
 			const entry = named([pendingNamespaceOf(name, names)!])[0]!;
 			const row = rows.start(name, args);
@@ -1046,7 +1086,7 @@ function createPendingCalls(
 				rows.fail(row, error, signal);
 				throw error;
 			}
-			return rows.run(row, tool, args, signal, setDisplay);
+			return rows.run(row, tool, args, context);
 		},
 	};
 }

@@ -108,7 +108,7 @@ src/retry.ts:12: export function retry(
 - The label is the tool's name and the call's arguments as JSON, cut after 200 characters.
 - A failed call prints `FAILED:` and its error text. `show()` does not throw for it, and the other calls are not affected.
 - A string result is printed as it is unless the call supplies shorter display text, such as the page from `read`. An image block is shown with `image()` after its `note`. An MCP result prints its content blocks, after a `FAILED:` line when `isError` is set. Other objects print as one line of JSON. A string field with a line break, such as the `output` of `bash`, follows under its name as it is.
-- If a structured result has an `image` field containing an image block (`{ type: "image", data, mimeType }`), `show()` prints its metadata and shows the image instead of printing the base64 data. The settled value still contains the data.
+- For the original tool promise, `show()` displays a structured result’s `image` block (`{ type: "image", data, mimeType }`) separately from its metadata. If Pi cannot decode the image, it prints a diagnostic and keeps the result as text. The settled value still contains the data.
 - `show()` resolves to the `Promise.allSettled()` results of the calls, so the script can still branch on them: `settled[1].status === "rejected"`.
 
 The calls are already running when `show()` receives them, so they run concurrently. Use it for look-ups. Make calls that must run in order, and calls that change state, one after the other with `await`.
