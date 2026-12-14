@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { convertResponsesMessages } from "../src/api/openai-responses-shared.ts";
+import { prepareResponsesPrompt, recordSignedToolOutputs } from "../src/api/openai-responses-shared.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 import type { AssistantMessage, ToolResultMessage, Usage } from "../src/types.ts";
 
@@ -25,7 +25,7 @@ function toolResult(toolCallId: string, toolName: string, content: ToolResultMes
 
 describe("OpenAI Responses tool call replay", () => {
 	const model = getModel("openai-codex", "gpt-6.2-sol");
-	function replay(content: ToolResultMessage["content"], target = model) {
+	function prepare(content: ToolResultMessage["content"], target = model, ...replies: AssistantMessage[]) {
 		const assistant: AssistantMessage = {
 			role: "assistant",
 			content: [
@@ -45,12 +45,17 @@ describe("OpenAI Responses tool call replay", () => {
 				assistant,
 				toolResult("call_1|fc_1", "read", content),
 				toolResult("call_2|ctc_2", "codemode", content),
+				...replies,
 			],
 		});
 
-		return convertResponsesMessages(target, context, new Set(["openai-codex"]), {
+		return prepareResponsesPrompt(target, context, new Set(["openai-codex"]), {
 			grammarToolInputProperties: new Map([["codemode", "code"]]),
 		});
+	}
+
+	function replay(...args: Parameters<typeof prepare>) {
+		return prepare(...args).input;
 	}
 
 	// #12367: OpenAI returns tool calls with status "completed". Replaying them without it changes the input
@@ -80,6 +85,52 @@ describe("OpenAI Responses tool call replay", () => {
 	const second = { type: "image", mimeType: "image/jpeg", data: "Yg==" } as const;
 	const firstImage = { type: "input_image", detail: "auto", image_url: "data:image/png;base64,YQ==" };
 	const secondImage = { type: "input_image", detail: "auto", image_url: "data:image/jpeg;base64,Yg==" };
+
+	function sign(content: ToolResultMessage["content"]): AssistantMessage {
+		const thinkingSignature = JSON.stringify({
+			type: "reasoning",
+			id: "rs_example",
+			summary: [],
+			encrypted_content: "signed",
+		});
+		const reply: AssistantMessage = {
+			role: "assistant",
+			api: model.api,
+			model: model.id,
+			provider: model.provider,
+			usage,
+			stopReason: "stop",
+			timestamp: Date.now(),
+			content: [{ type: "thinking", thinking: "", thinkingSignature }],
+		};
+		recordSignedToolOutputs(reply, prepare(content).interleavedToolOutputs);
+		return reply;
+	}
+
+	it("replays the layout that signed each prefix, even when independent histories reuse call IDs", () => {
+		const caption = { type: "text", text: "After" } as const;
+		const mixed = [first, caption, second];
+		const ordered = replay(mixed);
+		const grouped = replay([caption, first, second]);
+		const prior = sign([caption, first, second]);
+		const current = sign(mixed);
+		expect(prior.openaiResponsesReplay).toBeUndefined();
+		expect(replay(mixed, model, prior).slice(0, grouped.length)).toEqual(grouped);
+		expect(replay(mixed, model, current).slice(0, ordered.length)).toEqual(ordered);
+		expect(replay(mixed, model, prior, current).slice(0, grouped.length)).toEqual(grouped);
+		expect(replay(mixed, model, { ...prior, model: "other" })).toEqual(ordered);
+		expect(replay(mixed, model, { ...prior, content: [] })).toEqual(ordered);
+		expect(prepare(mixed, model, current).interleavedToolOutputs).toBeUndefined();
+		const edited = [first, { ...caption, text: "Edited" }, second];
+		expect(replay(edited, model, current).slice(0, ordered.length)).toEqual(replay(edited));
+	});
+
+	it("keeps the signed prefix stable when filtering an empty block would change a joined caption", () => {
+		const mixed = [{ type: "text" as const, text: "Before" }, first, { type: "text" as const, text: "" }];
+		const initial = replay(mixed);
+		expect(initial.at(-1)).toMatchObject({ output: [{ type: "input_text", text: "Before" }, firstImage] });
+		expect(replay(mixed, model, sign(mixed)).slice(0, initial.length)).toEqual(initial);
+	});
 
 	// PIF-360: the caption and the image it describes must stay together on full replay.
 	it.each(["function_call_output", "custom_tool_call_output"] as const)("keeps captions in place in %s", (type) => {
