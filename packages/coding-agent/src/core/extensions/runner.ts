@@ -1885,9 +1885,20 @@ export class ExtensionRunner {
 	 * only and Pi restores the prompt and tool state after each; `context_with_system`
 	 * handlers then see the full transcript and their output is used as returned.
 	 */
-	async emitContext(messages: AgentMessage[]): Promise<AgentMessage[]> {
+	async emitContext(
+		messages: AgentMessage[],
+		receiptCopies?: Map<AgentMessage, AgentMessage>,
+	): Promise<AgentMessage[]> {
 		const ctx = this.createContext();
 		let currentMessages = structuredClone(messages);
+		// Associate only the host's isolation copies, never replacements returned by handlers.
+		if (receiptCopies) {
+			for (const source of receiptCopies.keys()) {
+				const index = messages.lastIndexOf(source);
+				if (index >= 0) receiptCopies.set(source, currentMessages[index]);
+				else receiptCopies.delete(source);
+			}
+		}
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "context")) {
 			for (const handler of handlers) {

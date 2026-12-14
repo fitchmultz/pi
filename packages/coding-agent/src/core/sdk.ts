@@ -693,10 +693,10 @@ export async function createAgentSessionWithDiagnostics(
 		onResponse: handleProviderResponse,
 		onProviderStreamEvent: handleProviderStreamEvent,
 		sessionId: cacheSessionId,
-		transformContext: async (messages) => {
+		transformContext: async (messages, _signal, receiptCopies) => {
 			const runner = extensionRunnerRef.current;
 			if (!runner) return messages;
-			return runner.emitContext(messages);
+			return runner.emitContext(messages, receiptCopies);
 		},
 		steeringMode: settingsManager.getSteeringMode(),
 		followUpMode: settingsManager.getFollowUpMode(),

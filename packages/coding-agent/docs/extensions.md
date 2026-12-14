@@ -1752,8 +1752,8 @@ already shows the complete notice, keep its `toolResultEntryIds` entry from
 `turn_end`. During the next `turn_end`, call
 `event.acknowledgeFollowUp?.(customType, key, toolResultEntryId)`. It returns
 `true` only when it removes one queued follow-up with that type and key. The
-request must have succeeded and included the non-error journaled tool result
-with matching call ID, name and full content after context transforms. Pi checks
+request must have succeeded and included that exact non-error, single-text
+result from the preceding batch, unchanged after context transforms. Pi checks
 the transcript passed to the stream, not provider-specific payload rewrites.
 The extension must verify that the result covers the notice and record its own
 durable receipt. The method cannot remove user messages, steering, or notices

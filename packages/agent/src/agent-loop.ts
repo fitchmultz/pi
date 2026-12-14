@@ -10,7 +10,6 @@ import {
 	getCurrentTools,
 	getToolStateChanges,
 	isPersistentDeadlineExceeded,
-	type Message,
 	mergeClientIdentity,
 	normalizeContext,
 	PI_ATTRIBUTION,
@@ -201,6 +200,7 @@ async function runLoop(
 	let currentContext = initialContext;
 	let config = initialConfig;
 	let lastCompletedTurn: PrepareNextTurnContext | undefined;
+	let receipts: ResultReceipt[] = [];
 	// Check for steering messages at start (user may have typed while waiting)
 	let pendingMessages: AgentMessage[] = (await config.getSteeringMessages?.()) || [];
 
@@ -263,12 +263,13 @@ async function runLoop(
 		}
 
 		// Stream assistant response
-		const { message, requestMessages } = await streamAssistantResponse(
+		const { message, submittedToolResults } = await streamAssistantResponse(
 			currentContext,
 			config,
 			signal,
 			emit,
 			streamFunction,
+			receipts,
 		);
 		if (config.renewPersistentDeadline) config = { ...config, renewPersistentDeadline: false };
 		newMessages.push(message);
@@ -276,7 +277,6 @@ async function runLoop(
 		if (message.stopReason === "error" || message.stopReason === "aborted") {
 			lastCompletedTurn = {
 				message,
-				requestMessages,
 				toolResults: [],
 				context: currentContext,
 				newMessages,
@@ -306,9 +306,17 @@ async function runLoop(
 			}
 		}
 
+		// Boundary handlers can edit the original objects. Retain only the immutable
+		// text and identity of this batch, never a copy of the request or tool details.
+		receipts = toolResults.flatMap((source) => {
+			const { content, toolCallId, toolName } = source;
+			return !source.isError && content.length === 1 && content[0].type === "text"
+				? [{ source, toolCallId, toolName, text: content[0].text }]
+				: [];
+		});
 		lastCompletedTurn = {
 			message,
-			requestMessages,
+			submittedToolResults,
 			toolResults,
 			context: currentContext,
 			newMessages,
@@ -381,6 +389,13 @@ function withToolChanges(message: SystemMessage, { toolsAdded, toolsRemoved }: T
 	};
 }
 
+interface ResultReceipt {
+	source: ToolResultMessage;
+	toolCallId: string;
+	toolName: string;
+	text: string;
+}
+
 /**
  * Stream an assistant response from the LLM.
  * This is where AgentMessage[] gets transformed to Message[] for the LLM.
@@ -391,11 +406,15 @@ async function streamAssistantResponse(
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
-): Promise<{ message: AssistantMessage; requestMessages: readonly Message[] }> {
+	receipts: ResultReceipt[],
+): Promise<{ message: AssistantMessage; submittedToolResults: ToolResultMessage[] }> {
 	// Apply context transform if configured (AgentMessage[] → AgentMessage[])
 	let messages = context.messages;
+	const copies = receipts.length
+		? new Map<AgentMessage, AgentMessage>(receipts.map(({ source }) => [source, source]))
+		: undefined;
 	if (config.transformContext) {
-		messages = await config.transformContext(messages, signal);
+		messages = await config.transformContext(messages, signal, copies);
 	}
 
 	// Convert to LLM-compatible messages (AgentMessage[] → Message[])
@@ -422,6 +441,21 @@ async function streamAssistantResponse(
 		requestAbort.abort(error);
 		throw error;
 	};
+	// The transform can filter, replace, or later mutate its own copy. Record
+	// inclusion by identity and value now, before streaming any events.
+	const submitted = receipts.flatMap(({ source, toolCallId, toolName, text }) => {
+		const copy = copies?.get(source);
+		return copy?.role === "toolResult" &&
+			!copy.isError &&
+			copy.toolCallId === toolCallId &&
+			copy.toolName === toolName &&
+			copy.content.length === 1 &&
+			copy.content[0].type === "text" &&
+			copy.content[0].text === text &&
+			llmMessages.lastIndexOf(copy) >= 0
+			? [source]
+			: [];
+	});
 	const response = await streamFunction(config.model, llmContext, {
 		...options,
 		...(persistent ? { persistent: true, reasoning: undefined, renewPersistentDeadline } : {}),
@@ -438,8 +472,11 @@ async function streamAssistantResponse(
 			requestAbort && signal ? AbortSignal.any([signal, requestAbort.signal]) : (requestAbort?.signal ?? signal),
 	});
 	// Record the requested level, whichever stream function answered.
+	let submittedToolResults: ToolResultMessage[] = [];
 	const result = async () => {
 		const message = await response.result();
+		// A message_end replacement cannot turn a provider failure into proof of receipt.
+		if (message.stopReason === "stop" || message.stopReason === "toolUse") submittedToolResults = submitted;
 		if (message.stopReason !== "error" && message.stopReason !== "aborted") requirePrepared();
 		return Object.assign(message, {
 			thinkingLevel: config.reasoning ?? "off",
@@ -492,7 +529,7 @@ async function streamAssistantResponse(
 					await emit({ type: "message_start", message: { ...finalMessage } });
 				}
 				await emit({ type: "message_end", message: finalMessage });
-				return { message: finalMessage, requestMessages: llmMessages };
+				return { message: finalMessage, submittedToolResults };
 			}
 		}
 	}
@@ -505,7 +542,7 @@ async function streamAssistantResponse(
 		await emit({ type: "message_start", message: { ...finalMessage } });
 	}
 	await emit({ type: "message_end", message: finalMessage });
-	return { message: finalMessage, requestMessages: llmMessages };
+	return { message: finalMessage, submittedToolResults };
 }
 
 /**

@@ -16,7 +16,6 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { isDeepStrictEqual } from "node:util";
 import {
 	type AfterToolCallContext,
 	type AfterToolCallResult,
@@ -1825,7 +1824,7 @@ export class AgentSession {
 	private async _dispatchTurnEndBoundary(
 		message: AssistantMessage,
 		toolResults: ToolResultMessage[],
-		requestMessages?: readonly Message[],
+		submittedToolResults?: readonly ToolResultMessage[],
 	): Promise<boolean> {
 		this._lastActivityOutcome =
 			message.stopReason === "aborted" ? "aborted" : message.stopReason === "error" ? "error" : "completed";
@@ -1843,7 +1842,7 @@ export class AgentSession {
 			const entryId = this._findPersistedMessageEntryId(result);
 			return entryId ? [entryId] : [];
 		});
-		let submitted = requestMessages;
+		let submitted = submittedToolResults;
 		let shouldContinue: boolean;
 		try {
 			shouldContinue = await this._dispatchBoundary({
@@ -1857,20 +1856,7 @@ export class AgentSession {
 				acknowledgeFollowUp: (customType, key, toolResultEntryId) => {
 					if (!submitted || !key || (message.stopReason !== "stop" && message.stopReason !== "toolUse"))
 						return false;
-					const entry = this.sessionManager.getEntry(toolResultEntryId);
-					if (entry?.type !== "message" || entry.message.role !== "toolResult" || entry.message.isError)
-						return false;
-					const result = entry.message;
-					const sent = submitted.findLast(
-						(item) => item.role === "toolResult" && item.toolCallId === result.toolCallId,
-					);
-					if (
-						sent?.role !== "toolResult" ||
-						sent.toolName !== result.toolName ||
-						sent.isError ||
-						!isDeepStrictEqual(sent.content, result.content)
-					)
-						return false;
+					if (!submitted.some((result) => this.getMessageEntryId(result) === toolResultEntryId)) return false;
 					const notice = this.agent
 						.getQueuedMessages()
 						.followUp.find(
@@ -1897,7 +1883,7 @@ export class AgentSession {
 			const extensionContinue = await this._dispatchTurnEndBoundary(
 				turn.message,
 				turn.toolResults,
-				turn.requestMessages,
+				turn.submittedToolResults,
 			);
 			const previousDecision = await previousFinishTurn?.(turn, signal);
 			if (previousDecision?.action === "end") return previousDecision;
@@ -3281,8 +3267,10 @@ export class AgentSession {
 	 */
 	private _installHiddenDeclarationsProjection(): void {
 		const previousTransformContext = this.agent.transformContext;
-		this.agent.transformContext = async (messages, signal) => {
-			const transformed = previousTransformContext ? await previousTransformContext(messages, signal) : messages;
+		this.agent.transformContext = async (messages, signal, receiptCopies) => {
+			const transformed = previousTransformContext
+				? await previousTransformContext(messages, signal, receiptCopies)
+				: messages;
 			const hidden = this._hiddenDeclarations;
 			if (hidden.size === 0) return transformed;
 			return transformed.map((message) => {
@@ -3301,8 +3289,10 @@ export class AgentSession {
 
 	private _installAgentForcedPromptProjection(): void {
 		const previousTransformContext = this.agent.transformContext;
-		this.agent.transformContext = async (messages, signal) => {
-			const transformed = previousTransformContext ? await previousTransformContext(messages, signal) : messages;
+		this.agent.transformContext = async (messages, signal, receiptCopies) => {
+			const transformed = previousTransformContext
+				? await previousTransformContext(messages, signal, receiptCopies)
+				: messages;
 			const forced = this._runSystemPromptOptions?.forceSystemPrompt;
 			if (forced === undefined) return transformed;
 			const current = getCurrentSystemMessage(transformed);

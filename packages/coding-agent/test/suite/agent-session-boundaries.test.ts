@@ -802,6 +802,77 @@ describe("AgentSession actionable boundaries", () => {
 		},
 	);
 
+	it.each(["restore", "mutate", "reuse", "replace", "abort"] as const)(
+		"never acknowledges a tool result without immutable request evidence: %s (PIF-360)",
+		async (scenario) => {
+			const results: boolean[] = [];
+			let receipt = "";
+			let calls = 0;
+			const harness = await createHarness({
+				tools: [
+					{
+						name: "inspect",
+						label: "Inspect",
+						description: "Read a finished job",
+						parameters: Type.Object({}),
+						execute: async () => ({ content: [{ type: "text", text: "report" }], details: { index: ++calls } }),
+					},
+				],
+				extensionFactories: [
+					(pi) => {
+						let restore: (() => void) | undefined;
+						pi.on("agent_start", () => {
+							pi.sendMessage(
+								{ customType: "finished", content: "notice", display: true, followUpKey: "job" },
+								{ deliverAs: "followUp" },
+							);
+						});
+						pi.on("turn_end", (event) => {
+							if (event.turnIndex > (scenario === "reuse" ? 2 : 1)) return;
+							receipt = event.toolResultEntryIds[0] ?? receipt;
+							results.push(event.acknowledgeFollowUp?.("finished", "job", receipt) ?? false);
+							if (scenario === "mutate" && event.toolResults[0]) {
+								event.toolResults[0].content = [{ type: "text", text: "removed" }];
+							}
+						});
+						pi.on("context", (event) => {
+							const latest = event.messages.findLast((m) => m.role === "toolResult");
+							if (latest?.role !== "toolResult") return;
+							if (scenario === "reuse" && calls === 2) return { messages: event.messages.slice(0, -2) };
+							if (scenario === "replace")
+								return { messages: event.messages.map((m) => (m === latest ? { ...m } : m)) };
+							if (scenario === "restore") {
+								const full = latest.content;
+								latest.content = [{ type: "text", text: "removed" }];
+								restore = () => {
+									latest.content = full;
+								};
+							}
+						});
+						pi.on("message_start", () => restore?.());
+						pi.on("message_end", ({ message }) => {
+							if (scenario === "abort" && message.role === "assistant" && message.stopReason === "aborted") {
+								return { message: { ...message, stopReason: "stop" } };
+							}
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			const call = () =>
+				fauxAssistantMessage(fauxToolCall("inspect", {}, { id: "reused" }), { stopReason: "toolUse" });
+			harness.setResponses([
+				call(),
+				...(scenario === "reuse" ? [call()] : []),
+				fauxAssistantMessage("processed", { stopReason: scenario === "abort" ? "aborted" : "stop" }),
+				fauxAssistantMessage("after notice"),
+			]);
+			await harness.session.prompt("start");
+			expect(results).toEqual(scenario === "reuse" ? [false, false, false] : [false, false]);
+			expect(harness.session.messages.filter((m) => m.role === "custom").map(getMessageText)).toEqual(["notice"]);
+		},
+	);
+
 	it("does not let an invalid explicit continuation suppress natural tool continuation", async () => {
 		const tool: AgentTool = {
 			name: "noop",

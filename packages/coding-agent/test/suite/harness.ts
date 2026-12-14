@@ -222,10 +222,10 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 				headers: response.headers,
 			});
 		},
-		transformContext: async (messages: AgentMessage[]) => {
+		transformContext: async (messages: AgentMessage[], _signal, receiptCopies) => {
 			const runner = extensionRunnerRef.current;
 			if (!runner) return messages;
-			return runner.emitContext(messages);
+			return runner.emitContext(messages, receiptCopies);
 		},
 	});
 	const eventBus = options.extensionFactories ? createEventBus() : undefined;

@@ -136,8 +136,8 @@ export interface AfterToolCallContext {
 export interface AgentTurnContext {
 	/** The assistant message that completed the turn. */
 	message: AssistantMessage;
-	/** Messages supplied to the stream after context transforms and conversion, when available. */
-	requestMessages?: readonly Message[];
+	/** Original single-text results from the preceding batch included intact in a successful request. */
+	submittedToolResults?: readonly ToolResultMessage[];
 	/** Tool result messages emitted for the completed turn. */
 	toolResults: ToolResultMessage[];
 	/** Current agent context after the turn's assistant message and tool results have been appended. */
@@ -250,7 +250,12 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 * }
 	 * ```
 	 */
-	transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
+	transformContext?: (
+		messages: AgentMessage[],
+		signal?: AbortSignal,
+		/** A host making an isolation copy may associate tracked source messages with their exact clones. */
+		receiptCopies?: Map<AgentMessage, AgentMessage>,
+	) => Promise<AgentMessage[]>;
 
 	/**
 	 * Resolves an API key dynamically for each LLM call.
