@@ -420,7 +420,7 @@ function answerApi(catalog: DiscoveryCatalog, args: readonly unknown[], beforeWa
 type Detail = "summary" | "hit" | "full";
 
 /** A search hit's description up to this many characters is shown whole. */
-const HIT_DESCRIPTION_CHARS = 600;
+export const HIT_DESCRIPTION_CHARS = 600;
 
 /** One `api()` answer: its blocks, the namespace headers already shown, and the named types it declares. */
 class Answer {
@@ -597,7 +597,7 @@ function brief(tool: DiscoveryTool): string {
 }
 
 /** The first sentence: up to the first period followed by whitespace, or the first line. "e.g." does not end it. */
-function firstSentence(text: string): string {
+export function firstSentence(text: string): string {
 	return (/^(?:[^.\n]|\.(?=\S))*\.?/.exec(text)?.[0] ?? text).trim();
 }
 

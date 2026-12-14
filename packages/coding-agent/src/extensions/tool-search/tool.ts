@@ -17,7 +17,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { getMidConvoToolSupport } from "@earendil-works/pi-ai";
 import type { CodemodeJsonSchema } from "@earendil-works/pi-codemode";
 import { renderToolSample, toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
-import { tokenize, toolSearchText } from "@earendil-works/pi-codemode/discovery";
+import { firstSentence, HIT_DESCRIPTION_CHARS, tokenize, toolSearchText } from "@earendil-works/pi-codemode/discovery";
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { type Static, Type } from "typebox";
 import type {
@@ -29,6 +29,7 @@ import type {
 } from "../../core/extensions/types.ts";
 import { resolveRequestModel } from "../../core/google-api.ts";
 import { allowsModelCaller } from "../../core/tool-callers.ts";
+import { sliceHead } from "../../core/tools/truncate.ts";
 
 export const TOOL_SEARCH_TOOL_NAME = "tool_search";
 const CODEMODE_TOOL_NAME = "codemode";
@@ -463,9 +464,12 @@ async function searchAndLoad(
 	return { loaded, inline, closest, active: [...new Set(active)], notOffered, unknown: [...new Set(unknown)] };
 }
 
-/** The first line of a tool's description. */
-function summary(tool: ToolInfo): string {
-	return tool.description.trim().split(/\r?\n/)[0];
+/** Only loaded tools get a full declaration in the next request. Keep the first line for other matches. */
+function summary(tool: ToolInfo, status: "loaded" | "listed"): string {
+	const line = tool.description.trim().split(/\r?\n/, 1)[0];
+	if (status === "listed") return line;
+	const first = firstSentence(line);
+	return first.length > HIT_DESCRIPTION_CHARS ? `${sliceHead(first, HIT_DESCRIPTION_CHARS - 1).trimEnd()}…` : first;
 }
 
 /** Render a matched tool's description and TypeScript `tools.<name>` declaration for `codemode`. */
@@ -514,12 +518,12 @@ function describeOutcome({ loaded, inline, closest, active, notOffered, unknown 
 	if (loaded.length > 0) {
 		lines.push(
 			`Loaded ${loaded.length} tool${loaded.length === 1 ? "" : "s"}. They are available from your next call:`,
-			...loaded.map((tool) => `- ${tool.name}: ${summary(tool)}`),
+			...loaded.map((tool) => `- ${tool.name}: ${summary(tool, "loaded")}`),
 		);
 	} else if (inline.length === 0 && closest.length > 0) {
 		lines.push(
 			"No tool is a close match, so none was loaded. Closest matches; search for an exact name to use one:",
-			...closest.map((match) => `- ${match.tool.name}: ${match.active ? "already active" : summary(match.tool)}`),
+			...closest.map(({ tool, active }) => `- ${tool.name}: ${active ? "already active" : summary(tool, "listed")}`),
 		);
 	} else if (inline.length === 0 && lines.length === 0) {
 		lines.push("No matching tools found.");
