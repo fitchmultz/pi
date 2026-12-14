@@ -29,6 +29,8 @@ on:
       - 'packages/ai/src/**'
       - 'scripts/update-model-catalog-pin.mjs'
       - 'scripts/build.mjs'
+      - 'scripts/compile.mjs'
+      - 'scripts/run-script.mjs'
       - 'scripts/pack-nix-packages.mjs'
       - 'scripts/package-artifacts.mjs'
       - 'scripts/npm-command.mjs'

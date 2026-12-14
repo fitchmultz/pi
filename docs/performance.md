@@ -4,6 +4,21 @@ Offline source-owner benchmark harness (`scripts/performance/run.mjs`) and froze
 
 ## Key measured deltas
 
+### Workspace builds
+
+`npm run build` starts schema and telemetry first so AI and Chord can start sooner. The scheduler runs the package commands in the configured shell instead of starting npm for each one. AI, Chord, Durable and the coding agent use TypeScript's incremental checker. TypeScript alone considers a build current even if an output was deleted, so `scripts/compile.mjs` checks the build info against the JavaScript, declarations and their maps before reuse. Removing `.artifacts/tsc` forces a full compile. The catalog checks, asset copies and CLI bundling still run every time.
+
+Elapsed seconds, median (range), Apple M5 Max, Node 26.15.0, npm 12.2.3. Compare `59115de3f` with the same source and dependencies using the new build scripts. Alternate before and after five times per command. For each side remove the eleven runtime `dist` directories and `.artifacts/tsc`, time the whole command through exit, then time it again without edits. Use `npm ci --ignore-scripts` and the pinned snapshot (`npm --prefix packages/ai run hydrate-model-data -- --from-snapshot` for offline builds) before timing. Compare the relative paths, modes and SHA-256 hashes of every `dist` file after each run.
+
+| Command | Build | Before | After |
+| --- | --- | ---: | ---: |
+| `npm run build` | Clean | 3.36 (3.20–3.96) | 2.49 (2.44–3.01) |
+| `npm run build` | Repeat | 3.29 (3.19–3.46) | 1.50 (1.47–1.65) |
+| `npm run build:offline` | Clean | 3.07 (2.94–5.27) | 2.41 (2.31–3.35) |
+| `npm run build:offline` | Repeat | 2.96 (2.94–4.62) | 1.55 (1.36–2.11) |
+
+The first five clean offline pairs overlapped other work and were inconclusive (3.10 vs 3.05 s). The clean offline row includes ten more alternating pairs (3.07 vs 2.40 s); the new build won 13 of 15 overall. All 60 builds produced the same 5,095 files, bytes and modes. The timings exclude installation and packaging.
+
 ### First interactive frame (2026-12-13)
 
 Compared `226813226` with the same Node release build after moving Google Interactions thread lookup off the SDK import path and bundling the generated catalogs as JSON strings. Static worker imports went from 51 files (7.15 MB) to 43 (6.12 MB). All 1,869 built-in model records across 44 providers compared equal. A separate Fold8 CPU profile attributed 97 ms to Google SDK initialization before the change and none afterward; catalog evaluation fell from 181 to 103 ms. A first Google request still loads its SDK.

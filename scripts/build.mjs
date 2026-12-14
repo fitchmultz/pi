@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
-import { spawn } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { runScript } from "./run-script.mjs";
 
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
@@ -29,9 +29,10 @@ Exit codes: 0 success, 1 invalid options, otherwise the failed build's exit code
 }
 
 const root = realpathSync.native(fileURLToPath(new URL("../", import.meta.url)));
+// Start both prerequisites of AI and Chord first. Durable and the CLI wait on both branches.
 const packages = new Map([
-	"schema", "chord", "tui", "telemetry", "codemode", "mcp", "ai", "durable",
-	"env", "agent", "coding-agent",
+	"schema", "telemetry", "ai", "chord", "codemode", "durable", "agent", "tui", "mcp",
+	"coding-agent", "env",
 ].map((name) => [name, JSON.parse(readFileSync(join(root, "packages", name, "package.json"), "utf8"))]));
 const byPackageName = new Map([...packages].map(([dir, pkg]) => [pkg.name, dir]));
 const selectedDirs = new Set();
@@ -55,7 +56,7 @@ if (positionals.length === 0) {
 }
 
 const localNames = new Set([...selectedDirs].map((dir) => packages.get(dir).name));
-const pending = new Map([...selectedDirs].map((dir) => [dir, packages.get(dir)]));
+const pending = new Map([...packages].filter(([dir]) => selectedDirs.has(dir)));
 const finished = new Set();
 const running = new Map();
 while (pending.size > 0 || running.size > 0) {
@@ -67,16 +68,7 @@ while (pending.size > 0 || running.size > 0) {
 		pending.delete(name);
 		const cwd = join(root, "packages", name);
 		const script = name === "ai" && values.offline ? "build:offline" : "build";
-		running.set(name, new Promise((resolve) => {
-			// Go's os.Getwd honors inherited PWD, even when its casing differs from native realpath.
-			const child = spawn("npm", ["run", script], {
-				cwd,
-				env: { ...process.env, PWD: cwd },
-				stdio: "inherit",
-			});
-			child.once("error", (error) => console.error(error.message));
-			child.once("close", (code) => resolve({ name, code: code ?? 1 }));
-		}));
+		running.set(name, runScript(cwd, pkg.scripts[script]).then((code) => ({ name, code })));
 	}
 	if (running.size === 0) throw new Error("Cannot resolve runtime build dependencies");
 	const { name, code } = await Promise.race(running.values());
