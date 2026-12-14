@@ -718,6 +718,13 @@ export abstract class TuiBase extends Container implements TUI {
 		return false;
 	}
 
+	protected handleTerminalResize(): void {
+		// A tmux client change can change capabilities and resize both the grid and the pixels in each cell.
+		this.refreshTerminalCapabilities(false);
+		this.queryCellSize();
+		this.requestRender();
+	}
+
 	protected beforeTerminalStart(): void {}
 
 	protected afterTerminalStart(): void {}
@@ -1123,12 +1130,7 @@ export abstract class TuiBase extends Container implements TUI {
 		this.beforeTerminalStart();
 		this.terminal.start(
 			(data) => this.dispatchInput(data),
-			() => {
-				// A tmux client change can change capabilities and resize both the grid and the pixels in each cell.
-				this.refreshTerminalCapabilities(false);
-				this.queryCellSize();
-				this.requestRender();
-			},
+			() => this.handleTerminalResize(),
 		);
 		this.afterTerminalStart();
 		this.hideTerminalCursor();

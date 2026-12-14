@@ -4580,4 +4580,105 @@ describe("TuiAltScreen", () => {
 		}
 		assert.ok(clearIntervalSpy.mock.callCount() >= 1, "clears client poll timer on stop()");
 	});
+
+	it("serializes in-flight tmux polls with FOCUS_IN and resize so stale snapshots never revert to Sixel", async (t) => {
+		const originalEnv = process.env;
+		process.env = {
+			...originalEnv,
+			TMUX: "/tmp/tmux-501/default,1234,26",
+			TMUX_PANE: "%42",
+			TERM: "tmux-256color",
+		};
+		delete process.env.TERM_PROGRAM;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.ITERM_SESSION_ID;
+		delete process.env.LC_TERMINAL;
+		delete process.env.POCKETMUX;
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		setSixelEncoder(({ widthPx, heightPx }) => `\x1bP0;1q"1;1;${widthPx};${heightPx}#0;2;0;0;0#0~~~\x1b\\`);
+		resetCapabilitiesCache();
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		t.after(() => {
+			process.env = originalEnv;
+			setSixelEncoder(undefined);
+			resetCapabilitiesCache();
+		});
+
+		const iTermSixel = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-256color\tiTerm2 3.5.5\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8\t/dev/ttys001\t100",
+			].join("\n"),
+		);
+		const ghostty = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t200",
+			].join("\n"),
+		);
+
+		let probeCalls = 0;
+		let resolveDeferredPoll!: (value: ReturnType<typeof parseTmuxProbeOutput>) => void;
+		const deferredPoll = new Promise<ReturnType<typeof parseTmuxProbeOutput>>((resolve) => {
+			resolveDeferredPoll = resolve;
+		});
+		const terminal = new RecordingTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			sixelScrollSettleMs: 0,
+			probeTmuxCapabilities: () => {
+				probeCalls++;
+				// Call 1: sync startup seed (iTerm2 Sixel).
+				if (probeCalls === 1) return iTermSixel;
+				// Call 2: in-flight poll that captured old Sixel state before Ghostty attached.
+				if (probeCalls === 2) return deferredPoll;
+				// Call 3+: coalesced follow-up refresh observes Ghostty.
+				return ghostty;
+			},
+		});
+		tui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 104, maxWidthCells: 4, maxHeightCells: 2, filename: "race.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.strictEqual(getCapabilities().images, "sixel");
+			assert.strictEqual(probeCalls, 1);
+
+			// Start an in-flight poll that will return the stale iTerm2 Sixel snapshot.
+			t.mock.timers.tick(2000);
+			await Promise.resolve();
+			assert.strictEqual(probeCalls, 2, "poll started in background");
+
+			// While poll #2 is in flight, Ghostty attaches and fires both FOCUS_IN and resize.
+			terminal.sendInput("\x1b[I");
+			terminal.resize(48, 8);
+			assert.strictEqual(
+				probeCalls,
+				2,
+				"focus and resize coalesce behind the in-flight poll without launching a duplicate",
+			);
+
+			// Now resolve the stale poll with the old iTerm2 Sixel snapshot: it must be dropped and followed by Ghostty.
+			const beforeResolve = terminal.events.length;
+			resolveDeferredPoll(iTermSixel);
+			await terminal.waitForRender();
+			const afterOut = terminal.writesFrom(beforeResolve);
+			assert.strictEqual(probeCalls, 3, "exactly one coalesced follow-up refresh ran");
+			assert.strictEqual(getCapabilities().images, "kitty", "stale Sixel snapshot must not overwrite Ghostty");
+			assert.strictEqual(getCapabilities().kittyPlaceholders, true);
+			assert.ok(!isSixelImageLine(afterOut), "must never emit Sixel DCS after stale poll resolves");
+			assert.ok(afterOut.includes("\u{10eeee}"), "must render Ghostty Kitty Unicode placeholders");
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+	});
 });
