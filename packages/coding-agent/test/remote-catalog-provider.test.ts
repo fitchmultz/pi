@@ -260,12 +260,34 @@ describe("remote catalog provider", () => {
 			);
 			const modelConfig = await ModelConfig.load(modelsPath);
 			expect(modelConfig.getError()).toBeUndefined();
-			const composed = composeModelProvider(
-				"openai",
-				withRemoteCatalog(openaiProvider(), "https://pi.dev", 0),
-				modelConfig,
-				undefined,
-			);
+
+			// Seed an unmarked cached remote OpenAI overlay entry for gpt-6.3-astra (mirroring raw pi.dev JSON)
+			// so this test proves withRemoteCatalog tags remote overlays on both restored and fetched publish paths.
+			const builtinGpt63 = openaiProvider()
+				.getModels()
+				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.3-astra");
+			expect(builtinGpt63).toBeDefined();
+			const unmarkedOverlayGpt63: Model<"openai-responses"> = {
+				...builtinGpt63!,
+				name: "Published GPT-6.3 Astra",
+				cost: {
+					input: 8,
+					output: 40,
+					cacheRead: 0.4,
+					cacheWrite: 10,
+					tiers: [{ inputTokensAbove: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+				},
+			};
+			const store = new InMemoryModelsStore();
+			await store.write("openai", {
+				models: [unmarkedOverlayGpt63],
+				checkedAt: Date.now(),
+				lastModified: Date.parse("Thu, 15 Oct 2026 00:00:00 GMT"),
+			});
+			const remoteProvider = withRemoteCatalog(openaiProvider(), "https://pi.dev", 0);
+			await refreshProvider(remoteProvider, store, { allowNetwork: false });
+
+			const composed = composeModelProvider("openai", remoteProvider, modelConfig, undefined);
 			const baseOverrideModel = composed
 				.getModels()
 				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.3-astra");
@@ -275,14 +297,15 @@ describe("remote catalog provider", () => {
 			const formulaMatchingTierModel = composed
 				.getModels()
 				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6-astra");
-			expect(baseOverrideModel).toBeDefined();
+			expect(baseOverrideModel?.name).toBe("Published GPT-6.3 Astra");
+			expect(baseOverrideModel?.cost.tiers?.[0]?.inheritedOpenAILongContext).toBe(true);
 			expect(explicitTierModel).toBeDefined();
 			expect(formulaMatchingTierModel).toBeDefined();
 			expect(explicitTierModel?.cost.tiers?.[0]?.inheritedOpenAILongContext).toBeUndefined();
 			expect(formulaMatchingTierModel?.cost.tiers?.[0]?.inheritedOpenAILongContext).toBeUndefined();
 
-			// Base-only override on Sign in with ChatGPT omits the inherited >272K tier and uses input=7:
-			// 30k * 7 + 10k * 40 + 300k * 0.4 + 20k * 10 = $0.93.
+			// Base-only override on restored remote overlay + Sign in with ChatGPT omits the inherited >272K tier
+			// and uses input=7: 30k * 7 + 10k * 40 + 300k * 0.4 + 20k * 10 = $0.93.
 			const signInBaseResult = await responsesStream(baseOverrideModel!, normalizeContext({ messages: [] }), {
 				apiKey: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig",
 				fetch: makeFetch(),
@@ -298,6 +321,29 @@ describe("remote catalog provider", () => {
 				transport: "sse",
 			}).result();
 			expect(apiKeyBaseResult.usage.cost.total).toBeCloseTo(1.72, 10);
+
+			// Fetched unmarked overlay is also tagged once on publish.
+			vi.spyOn(globalThis, "fetch").mockResolvedValue(
+				new Response(JSON.stringify([{ ...unmarkedOverlayGpt63, name: "Fetched GPT-6.3 Astra" }]), {
+					headers: { "last-modified": "Fri, 16 Oct 2026 00:00:00 GMT" },
+				}),
+			);
+			await refreshProvider(remoteProvider, store, { force: true });
+			const fetchedBaseOverrideModel = composed
+				.getModels()
+				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.3-astra");
+			expect(fetchedBaseOverrideModel?.name).toBe("Fetched GPT-6.3 Astra");
+			expect(fetchedBaseOverrideModel?.cost.tiers?.[0]?.inheritedOpenAILongContext).toBe(true);
+			const fetchedSignInResult = await responsesStream(
+				fetchedBaseOverrideModel!,
+				normalizeContext({ messages: [] }),
+				{
+					apiKey: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig",
+					fetch: makeFetch(),
+					transport: "sse",
+				},
+			).result();
+			expect(fetchedSignInResult.usage.cost.total).toBeCloseTo(0.93, 10);
 
 			// Explicit cost.tiers override copied from a serialized catalog tier is honored on Sign in with ChatGPT:
 			// 30k * 18 + 10k * 60 + 300k * 0.8 + 20k * 20 = $1.78.

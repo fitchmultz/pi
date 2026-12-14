@@ -38,9 +38,7 @@ function mergeModels(baseline: readonly AnyModel[], dynamic: readonly AnyModel[]
 	const merged = new Map<string, AnyModel>();
 	for (const model of [...baseline, ...dynamic]) {
 		const normalized = normalizeZaiModel(
-			tagInheritedOpenAILongContextTiers(
-				normalizeOpenAIModel(normalizeGoogleModel(restoreKimiK3CacheWriteCost(normalizeCloudflareModel(model)))),
-			),
+			normalizeOpenAIModel(normalizeGoogleModel(restoreKimiK3CacheWriteCost(normalizeCloudflareModel(model)))),
 		);
 		merged.set(`${getModelType(normalized)}\0${normalized.id}`, normalized);
 	}
@@ -135,7 +133,9 @@ export function withRemoteCatalog(
 		refreshModelsAuth: "configured",
 		refreshModels: async (context) => {
 			const stored = context.stored;
-			const restored = remoteModels(stored, localGeneratedAt).filter((model) => model.provider === provider.id);
+			const restored = remoteModels(stored, localGeneratedAt)
+				.filter((model) => model.provider === provider.id)
+				.map(tagInheritedOpenAILongContextTiers);
 			if (
 				!(await context.publish({
 					update: () => {
@@ -190,7 +190,7 @@ export function withRemoteCatalog(
 			const catalog = await readCatalog(provider.id, response);
 			if (context.signal.aborted) return;
 			const entry: ModelsStoreEntry = { ...catalog, checkedAt };
-			const published = remoteModels(entry, localGeneratedAt);
+			const published = remoteModels(entry, localGeneratedAt).map(tagInheritedOpenAILongContextTiers);
 			await context.publish({
 				persist: entry,
 				update: () => {
