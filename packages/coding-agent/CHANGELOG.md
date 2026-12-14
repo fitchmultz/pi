@@ -132,6 +132,7 @@
 - Fixed boolean extension flags such as `--fast=off` and `--overseer=false` turning on when explicitly disabled.
 - Fixed `/new` enabling disabled extension flags such as `--overseer` after a restart or working-session restore.
 - Fixed an empty `defaultTools` list inheriting tools from user settings and `+name` or `-name` project entries re-enabling built-in defaults after you opted out with `[]`.
+- Fixed `/new`, `/resume`, and `/fork` dropping tool restrictions after `--working-session` restore, and `/reload` turning deselected tools back on just because they matched `--tools`.
 - Fixed in-memory sessions losing track of running and completed background jobs on filesystems where directory creation time changes with metadata, including Termux.
 - Fixed `--no-session` (`SessionManager.inMemory`) `background_command` jobs creating `./background-commands/<sessionId>/` inside `process.cwd()` by routing in-memory job storage to a private directory under `os.tmpdir()`, and routed `/bug` (`Export as Zip`) and `AgentSession.executeBash()` through `resolveActiveSessionCwd()`.
 - Fixed `/export` (`.jsonl`/`.json`), `/share`, and `/bug` transcript serialization losing cross-branch labels or resurrecting cleared labels by sharing `SessionManager.getNormalizedBranch()` with `createBranchedSession()`, and fixed `session_compact` emitting the first matching compaction entry instead of the newly appended `CompactionEntry` when `summary` repeats.
