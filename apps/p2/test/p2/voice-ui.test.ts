@@ -196,15 +196,19 @@ describe("voice mode in the browser", { skip: !browserTests }, () => {
 		})()`);
 		const muted = () =>
 			browser.evaluate<string>('document.querySelector(".voice-mute").getAttribute("aria-pressed")');
+		// The composer can move as the chat loads. Activate the actual buttons, not their previous coordinates.
+		const toggleVoice = () => browser.evaluate('document.querySelector(".voice-chip").click()');
+		const toggleMute = () => browser.evaluate('document.querySelector(".voice-mute").click()');
 		const start = async () => {
+			await browser.wait('document.querySelector(".voice-chip[aria-pressed=false]")');
 			const before = speech.received.length;
-			await browser.click(".voice-chip");
+			await toggleVoice();
 			await poll(() => speech.received.length > before, "audio from a fresh start");
 			assert.equal(await muted(), "false");
 		};
 		await start();
 		const commands = speech.commands.length;
-		await browser.click(".voice-mute");
+		await toggleMute();
 		await poll(() => speech.commands.slice(commands).some(({ command }) => command.type === "reset"), "mute");
 		const heard = speech.received.length;
 		await browser.evaluate(
@@ -217,19 +221,19 @@ describe("voice mode in the browser", { skip: !browserTests }, () => {
 		await browser.wait(`window.micClock.currentTime > ${now + 0.5}`);
 		assert.equal(speech.received.length, heard, "no microphone frames on rejoin");
 		assert.equal(await muted(), "true");
-		await browser.click(".voice-mute");
+		await toggleMute();
 		await poll(() => speech.received.length > heard, "audio after explicit unmute");
 		// Muting the first conversation again must not mute the second one's first start.
-		await browser.click(".voice-mute");
+		await toggleMute();
+		await browser.wait('document.querySelector(".voice-mute[aria-pressed=true]")');
 		await browser.evaluate("(history.forward(), true)");
-		await browser.wait('document.querySelector(".voice-chip[aria-pressed=false]")');
 		await start();
 		// Turning voice mode off, unlike leaving the conversation, forgets the mute.
-		await browser.click(".voice-mute");
-		await browser.click(".voice-chip");
-		await browser.wait('!document.querySelector(".voice-mute")');
+		await toggleMute();
+		await browser.wait('document.querySelector(".voice-mute[aria-pressed=true]")');
+		await toggleVoice();
 		await start();
-		await browser.click(".voice-chip");
+		await toggleVoice();
 		await browser.evaluate("window.micClock.close()");
 	});
 
