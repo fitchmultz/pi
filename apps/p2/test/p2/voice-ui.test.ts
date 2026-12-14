@@ -178,6 +178,61 @@ describe("voice mode in the browser", { skip: !browserTests }, () => {
 		mode.release();
 	});
 
+	it("PIF-362: a muted conversation rejoins silently until unmuted, without muting another conversation", async () => {
+		const sessions = await holdWith(fixture.browser(), Sessions, {}, ...SESSIONS_OWNER);
+		const first = await sessions.create({ cwd: fixture.workspace }, BACKGROUND_CONTEXT);
+		const second = await sessions.create({ cwd: fixture.workspace }, BACKGROUND_CONTEXT);
+		sessions.release();
+		await browser.open(`http://127.0.0.1:${fixture.server.port}/s/${first.id}`);
+		// A continuous tone, with a fresh track for each start. Observe the input clock even when nothing is sent.
+		await browser.evaluate(`(() => {
+			const audio = new AudioContext();
+			const tone = audio.createOscillator();
+			const mic = audio.createMediaStreamDestination();
+			tone.connect(mic);
+			tone.start();
+			navigator.mediaDevices.getUserMedia = async () => mic.stream.clone();
+			window.micClock = audio;
+		})()`);
+		const muted = () =>
+			browser.evaluate<string>('document.querySelector(".voice-mute").getAttribute("aria-pressed")');
+		const start = async () => {
+			const before = speech.received.length;
+			await browser.click(".voice-chip");
+			await poll(() => speech.received.length > before, "audio from a fresh start");
+			assert.equal(await muted(), "false");
+		};
+		await start();
+		const commands = speech.commands.length;
+		await browser.click(".voice-mute");
+		await poll(() => speech.commands.slice(commands).some(({ command }) => command.type === "reset"), "mute");
+		const heard = speech.received.length;
+		await browser.evaluate(
+			`(history.pushState(null, "", "/s/${second.id}"), dispatchEvent(new PopStateEvent("popstate")), true)`,
+		);
+		await browser.wait('document.querySelector(".voice-chip[aria-pressed=false]")');
+		await browser.evaluate("(history.back(), true)");
+		await browser.wait('document.querySelector(".voice-orb.listening")');
+		const now = await browser.evaluate<number>("window.micClock.currentTime");
+		await browser.wait(`window.micClock.currentTime > ${now + 0.5}`);
+		assert.equal(speech.received.length, heard, "no microphone frames on rejoin");
+		assert.equal(await muted(), "true");
+		await browser.click(".voice-mute");
+		await poll(() => speech.received.length > heard, "audio after explicit unmute");
+		// Muting the first conversation again must not mute the second one's first start.
+		await browser.click(".voice-mute");
+		await browser.evaluate("(history.forward(), true)");
+		await browser.wait('document.querySelector(".voice-chip[aria-pressed=false]")');
+		await start();
+		// Turning voice mode off, unlike leaving the conversation, forgets the mute.
+		await browser.click(".voice-mute");
+		await browser.click(".voice-chip");
+		await browser.wait('!document.querySelector(".voice-mute")');
+		await start();
+		await browser.click(".voice-chip");
+		await browser.evaluate("window.micClock.close()");
+	});
+
 	it("a start turned off while it waits leaves nothing open and no error; the next start owns voice mode", async () => {
 		const session = await (await holdWith(fixture.browser(), Sessions, {}, ...SESSIONS_OWNER)).create(
 			{ cwd: fixture.workspace },

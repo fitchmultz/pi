@@ -251,7 +251,7 @@ export class VoiceEngine {
 	readonly #members = new Map<string, RoomMember>();
 	readonly #talking = new Set<string>();
 	#me: string | undefined;
-	/** The microphone is muted (each start begins unmuted). */
+	/** The microphone is muted, including while rejoining a muted conversation. */
 	#muted = false;
 	/** This person's pause before an utterance ends (seconds), sent to the room. */
 	#pause: number | undefined;
@@ -370,14 +370,14 @@ export class VoiceEngine {
 		return this.#transcripts.waiting;
 	}
 
-	/** Starts listening; call from a user gesture (microphone permission, audio playback). */
-	async start(): Promise<void> {
+	/** Start from a tap, or rejoin with the conversation's mute state before opening the microphone. */
+	async start(muted: boolean): Promise<void> {
 		if (this.#running) return;
 		const run = {};
 		this.#running = run;
 		this.error = undefined;
 		this.audioBlocked = false;
-		this.#muted = false;
+		this.#muted = muted;
 		this.#set("connecting");
 		this.#baseline = undefined;
 		this.#skip.clear();
