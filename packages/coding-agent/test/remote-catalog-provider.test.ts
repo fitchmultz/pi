@@ -189,6 +189,7 @@ describe("remote catalog provider", () => {
 			expect(codexModel?.name).toBe("Published GPT-6.3 Astra");
 			expect(codexModel?.cost).toEqual({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 });
 			expect(codexModel?.cost.tiers).toBeUndefined();
+			expect(candidate.getModels()[0]).toBe(codexModel);
 		}
 	});
 
