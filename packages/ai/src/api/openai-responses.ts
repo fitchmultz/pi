@@ -42,6 +42,7 @@ import {
 	type PersistentRoute,
 	prepareResponsesPrompt,
 	processResponsesStream,
+	recordSignedToolOutputs,
 	resolveOpenAIResponsesContext,
 	resolveResponsesReasoning,
 } from "./openai-responses-shared.ts";
@@ -165,7 +166,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				options?.fetch,
 				cacheSessionId,
 			);
-			let params = buildParams(
+			let { params, interleavedToolOutputs } = buildParams(
 				model,
 				normalizedContext,
 				options,
@@ -300,6 +301,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				throw new Error(output.errorMessage || "An unknown error occurred");
 			}
 
+			recordSignedToolOutputs(output, interleavedToolOutputs);
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {
@@ -396,7 +398,7 @@ function buildParams(
 	persistentRoute?: PersistentRoute,
 ) {
 	const toolSupport = getMidConvoToolSupport(model, compat);
-	const { input, requestTools } = prepareResponsesPrompt(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
+	const prompt = prepareResponsesPrompt(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
 		grammarToolInputProperties,
 		supportsMidConvoSystemMessages: compat.supportsMidConvoSystemMessages,
 		toolSupport,
@@ -409,6 +411,7 @@ function buildParams(
 		summaryBlock: getOpenAIProviderSummaryBlock(model, context.messages),
 		compactionTrigger: options?.providerSummary !== undefined,
 	});
+	const { input, requestTools } = prompt;
 
 	const cacheRetention = resolveOpenAICacheRetention(options?.cacheRetention, options?.env);
 	const sendPromptCacheKey = cacheRetention !== "none" && compat.promptCacheKeyMode !== "disabled";
@@ -485,5 +488,5 @@ function buildParams(
 		params.temperature = options.temperature;
 	}
 
-	return params;
+	return { params, interleavedToolOutputs: prompt.interleavedToolOutputs };
 }

@@ -41,6 +41,7 @@ import {
 	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 	prepareResponsesPrompt,
 	processResponsesStream,
+	recordSignedToolOutputs,
 	resolveOpenAIResponsesContext,
 } from "./openai-responses-shared.ts";
 import {
@@ -308,7 +309,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			);
 			const cacheSessionId = options?.cacheRetention === "none" ? undefined : options?.sessionId;
 			const codexSessionId = clampOpenAIPromptCacheKey(cacheSessionId);
-			let body = buildRequestBody(
+			let { body, interleavedToolOutputs } = buildRequestBody(
 				model,
 				normalizedContext,
 				options,
@@ -407,6 +408,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 							throw new Error("Request was aborted");
 						}
 						assertSuccessfulOutput(output);
+						recordSignedToolOutputs(output, interleavedToolOutputs);
 						stream.push({
 							type: "done",
 							reason: output.stopReason,
@@ -578,6 +580,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				}
 
 				assertSuccessfulOutput(output);
+				recordSignedToolOutputs(output, interleavedToolOutputs);
 				stream.push({ type: "done", reason: output.stopReason, message: output });
 				stream.end();
 				return;
@@ -653,7 +656,7 @@ function buildRequestBody(
 	cacheSessionId: string | undefined,
 	grammarToolInputProperties: ReadonlyMap<string, string>,
 	configurationUpdateEffort: string | undefined,
-): RequestBody {
+) {
 	const supportsStrictMode = model.compat?.supportsStrictMode ?? true;
 	const supportsOpenAIGrammarTools = model.compat?.supportsOpenAIGrammarTools ?? false;
 	const toolSupport = getMidConvoToolSupport(model);
@@ -661,7 +664,7 @@ function buildRequestBody(
 	// appends instructions after input, preventing cache reuse across turns (#12273).
 	// On the Codex backend, medium + a high update can reason less than request-level high (#12361).
 	// Pin the initial effort instead. The public OpenAI Responses API was not implicated.
-	const { input, requestTools, requestEffortBaseline } = prepareResponsesPrompt(
+	const { input, interleavedToolOutputs, requestTools, requestEffortBaseline } = prepareResponsesPrompt(
 		model,
 		context,
 		OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
@@ -730,7 +733,7 @@ function buildRequestBody(
 		delete body.temperature;
 	}
 
-	return body;
+	return { body, interleavedToolOutputs };
 }
 
 function resolveCodexServiceTier(

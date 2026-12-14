@@ -205,6 +205,31 @@ describe("Astra persistent reasoning", () => {
 		expect(summary.payload.input.at(-1)).toEqual({ type: "compaction_trigger" });
 	});
 
+	it("keeps hosted timing and a signed image layout together on replay", async () => {
+		const { message: call } = await request([user], { persistent: true }, [spacedCall]);
+		const result: Message = {
+			role: "toolResult",
+			toolCallId: "read_1|fc_1",
+			toolName: "read",
+			isError: false,
+			timestamp: 1,
+			content: [
+				{ type: "text", text: "Before" },
+				{ type: "image", mimeType: "image/png", data: "YQ==" },
+				{ type: "text", text: "After" },
+			],
+		};
+		const history = [user, call, result];
+		const signed = await request(history, { persistent: true }, items);
+		expect(signed.message.openaiResponsesReplay).toMatchObject({
+			interleavedToolOutputs: ["read_1|fc_1"],
+			timingItems: timing.map((item) => ({ beforeContentIndex: 0, item })),
+		});
+		const next = await request([...history, signed.message, user], { persistent: true }, items);
+		expect(next.payload.input.slice(0, -1)).toEqual([...signed.payload.input, ...items]);
+		expect(next.message.openaiResponsesReplay?.interleavedToolOutputs).toBeUndefined();
+	});
+
 	it("anchors only hosted timing items around portable blocks and retains noncanonical argument spelling", async () => {
 		const output = [timing[0], reasoning, timing[1], answer, timing[2], spacedCall, timing[3]];
 		const { message } = await request([user], { persistent: true }, output);

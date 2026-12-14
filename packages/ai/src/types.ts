@@ -736,6 +736,8 @@ export interface OpenAIResponsesReplay {
 	>;
 	/** Only function calls whose original JSON spelling differs from the portable encoding. */
 	rawToolArguments?: Record<string, { raw: string; argumentsHash: string }>;
+	/** Calls with text after images in the input since the previous signed reasoning item. */
+	interleavedToolOutputs?: string[];
 }
 
 export interface AssistantMessage {
