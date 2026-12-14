@@ -358,6 +358,49 @@ describe("schema references in the search text", () => {
 	});
 });
 
+// PIF-356
+describe("tool_search with similarly named MCP servers", () => {
+	const requested = "mcp__ledger_east__balance";
+	const other = "mcp__ledger_west__balance";
+	it.each([
+		{ query: requested, registered: [other], loaded: [] },
+		{ query: requested, registered: [], loaded: [] },
+		{ query: requested, registered: [other, requested], loaded: [requested] },
+		{ query: "mcp__ledger-east__balance", registered: [requested], loaded: [requested] },
+		{ query: requested, registered: ["mcp__ledger_east__Balance", requested], loaded: [requested] },
+		{ query: requested, registered: ["mcp__ledger_east__Balance", "mcp__ledger_east__BALANCE"], loaded: [] },
+		{ query: "ledger balance", registered: [other], loaded: [other] },
+	])("looks up $query with $registered registered", async ({ query, registered, loaded }) => {
+		const harness = await createHarness({
+			initialActiveToolNames: ["tool_search"],
+			extensionFactories: [
+				createToolSearchExtension(),
+				(pi) => {
+					for (const name of registered) {
+						pi.registerTool({
+							...createToolDefinitionFromAgentTool(tool(name, "Check the balance.")),
+							exposure: "deferred",
+						});
+					}
+				},
+			],
+		});
+		try {
+			harness.setResponses([
+				fauxAssistantMessage([fauxToolCall("tool_search", { query, limit: 1 })], { stopReason: "toolUse" }),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("look up the balance tool");
+			expect(harness.session.getActiveToolNames()).toEqual(["tool_search", ...loaded]);
+			expect(getToolResult(harness, "tool_search").details).toEqual(
+				loaded.length ? { loaded } : { loaded, unavailable: [requested] },
+			);
+		} finally {
+			harness.cleanup();
+		}
+	});
+});
+
 describe("tool_search with provider-incompatible input schemas", () => {
 	it.each([true, false])("does not promote a non-declarable schema (codemode active: %s)", async (codemodeActive) => {
 		const name = "mcp__docs__vector";

@@ -252,6 +252,7 @@
 - Idle background commands now release the delivery lock and recovery timer when their completion notice is recorded before the session journal exists.
 - Managed restart failures report the last startup step reached by the replacement and, if it also fails, the previous worker.
 - Fixed every request failing when an MCP tool with `direct` exposure has a parameter name providers reject (`$vectorSearch`); such a tool is reached from codemode instead, including when settings, explicit activation, or a restored session request a direct declaration
+- Searching for a full MCP tool name with `tool_search` no longer loads a similar tool from another server when the requested tool is missing (PIF-356).
 
 ### Removed
 
