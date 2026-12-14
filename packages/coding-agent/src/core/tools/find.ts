@@ -213,6 +213,10 @@ export function createFindToolDefinition(
 						if (effectivePattern.endsWith("/") && effectivePattern !== path.parse(effectivePattern).root) {
 							args.push("--type", "directory");
 							effectivePattern = effectivePattern.replace(/\/+$/, "");
+							// In a POSIX glob an odd final backslash escaped the slash; pairs are literal.
+							if (/(?:^|[^\\])(?:\\\\)*\\$/.test(effectivePattern)) {
+								effectivePattern = effectivePattern.slice(0, -1);
+							}
 						}
 						// fd's smart case: an all-lowercase pattern matches case-insensitively.
 						const ignoreCase = effectivePattern === effectivePattern.toLowerCase();

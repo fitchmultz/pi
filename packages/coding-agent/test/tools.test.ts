@@ -1617,6 +1617,16 @@ describe("Coding Agent Tools", () => {
 			expect(getTextOutput(anchored)).toBe("build-cache/");
 		});
 
+		it.runIf(process.platform !== "win32")("drops only the escape belonging to a trailing slash", async () => {
+			mkdirSync(join(testDir, "src"));
+			mkdirSync(join(testDir, "src\\"));
+			const find = createFindTool(testDir);
+			const escaped = await find.execute("escaped-slash", { pattern: String.raw`src\/` });
+			const literal = await find.execute("literal-backslash", { pattern: String.raw`src\\/` });
+			expect(getTextOutput(escaped)).toBe("src/");
+			expect(getTextOutput(literal)).toBe("src\\/");
+		});
+
 		it("should include hidden files that are not gitignored", async () => {
 			const hiddenDir = join(testDir, ".secret");
 			mkdirSync(hiddenDir);
