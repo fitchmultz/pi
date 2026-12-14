@@ -1724,11 +1724,6 @@ describe("AgentSession MCP tools after resume and reload", () => {
 
 	it("reactivates a tool made direct again after an exposure change (PIF-362)", async () => {
 		let api!: ExtensionAPI;
-		const { harness } = await setup(undefined, [
-			(pi) => {
-				api = pi;
-			},
-		]);
 		const tool = {
 			name: "mcp__other__lookup",
 			label: "Lookup",
@@ -1736,12 +1731,32 @@ describe("AgentSession MCP tools after resume and reload", () => {
 			parameters: Type.Object({}),
 			execute: async () => ({ content: [], details: undefined }),
 		};
+		const { harness } = await setup(undefined, [
+			(pi) => {
+				api = pi;
+				pi.on("session_start", () => pi.registerTool(tool));
+			},
+		]);
+		const defer = () => {
+			expect(api.getActiveTools()).toContain(tool.name);
+			api.registerTool({ ...tool, exposure: "deferred" });
+			api.setActiveTools(api.getActiveTools().filter((name) => name !== tool.name));
+			expect(api.getActiveTools()).not.toContain(tool.name);
+		};
+		harness.setResponses([fauxAssistantMessage("direct"), fauxAssistantMessage("deferred")]);
+		await harness.session.prompt("direct");
+		defer();
+		await harness.session.prompt("deferred");
+		const resumed = await setup(harness.sessionManager, [
+			(pi) => {
+				pi.on("session_start", () => pi.registerTool(tool));
+			},
+		]);
+		expect(resumed.harness.session.getActiveToolNames()).toContain(tool.name);
+		api.registerTool({ ...tool, exposure: "hidden" });
 		api.registerTool(tool);
-		expect(harness.session.getActiveToolNames()).toContain(tool.name);
-		api.registerTool({ ...tool, exposure: "deferred" });
-		api.setActiveTools(api.getActiveTools().filter((name) => name !== tool.name));
-		expect(api.getActiveTools()).not.toContain(tool.name);
-		api.registerTool(tool);
+		defer();
+		await harness.session.reload();
 		expect(api.getActiveTools()).toContain(tool.name);
 	});
 
@@ -1776,6 +1791,7 @@ describe("AgentSession MCP tools after resume and reload", () => {
 	it("keeps tool_search off on reload and on the branch that removed it (PIF-362)", async () => {
 		const { harness } = await setup();
 		const { session } = harness;
+		const blank = harness.sessionManager.appendCustomEntry("blank", {});
 		harness.setResponses([fauxAssistantMessage("on"), fauxAssistantMessage("off")]);
 		await session.prompt("on");
 		const on = harness.sessionManager.getLeafId()!;
@@ -1787,6 +1803,10 @@ describe("AgentSession MCP tools after resume and reload", () => {
 		expect(session.getActiveToolNames()).toEqual(withoutSearch);
 		const resumed = await setup(harness.sessionManager);
 		expect(resumed.harness.session.getActiveToolNames()).toEqual(withoutSearch);
+		await resumed.harness.session.navigateTree(blank);
+		resumed.harness.setResponses([fauxAssistantMessage("fresh branch")]);
+		await resumed.harness.session.prompt("fresh");
+		expect(resumed.harness.session.getActiveToolNames()).toContain("tool_search");
 		await resumed.harness.session.navigateTree(on);
 		expect(resumed.harness.session.getActiveToolNames()).toContain("tool_search");
 	});

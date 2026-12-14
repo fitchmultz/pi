@@ -2949,7 +2949,11 @@ export class AgentSession {
 	private _recordToolDeselections(toolNames: string[]): void {
 		const selected = new Set(toolNames);
 		for (const name of this.getActiveToolNames()) {
-			if (!selected.has(name)) this._restoredDeactivatedToolNames.add(name);
+			if (selected.has(name)) continue;
+			// MCP withdraws declarations after demoting tools to indirect exposure. That cleanup
+			// isn't a request to keep them off if the server later offers them directly again.
+			if (isMcpToolName(name) && !this._isDeclarable(name)) continue;
+			this._restoredDeactivatedToolNames.add(name);
 		}
 	}
 
@@ -3434,9 +3438,10 @@ export class AgentSession {
 	 * set, so the transcript's declarations are the whole loadout.
 	 * @param modifiers `+name`/`-name` entries applied to the restored loadout.
 	 */
-	private _restoreToolsFromTranscript(modifiers: readonly string[] = []): void {
+	private _restoreToolsFromTranscript(modifiers: readonly string[]): void {
 		this._pendingToolNames.clear();
 		this._restoredToolNames.clear();
+		this._restoredDeactivatedToolNames.clear();
 		const { currentSystemMessages, mentioned } = this._getBranchToolTranscript();
 		// No recorded loadout: keep the current tools.
 		if (currentSystemMessages.length === 0) return;
@@ -3451,11 +3456,15 @@ export class AgentSession {
 			[...getCurrentTools(currentSystemMessages).map((tool) => tool.name), ...newTools],
 			modifiers,
 		);
-		// Replace the previous branch's choices. A tool never mentioned is still eligible for autoactivation.
-		this._restoredDeactivatedToolNames = new Set([...mentioned].filter((name) => !names.includes(name)));
 		// Recorded tools that are unregistered or hidden can activate once available.
 		// Excluded tools never register, so they are not kept pending.
 		this._pendingToolNames = new Set(names.filter((name) => this._isAllowedTool(name)));
+		for (const name of mentioned) {
+			// Unlike discovery tools, an MCP server's tools can disappear from the journal
+			// simply because the server was disabled or changed exposure.
+			if (isMcpToolName(name) || this._pendingToolNames.has(name) || !this._isAllowedTool(name)) continue;
+			this._restoredDeactivatedToolNames.add(name);
+		}
 		this._restoredToolNames = new Set(
 			applyToolModifiers(
 				getCurrentTools(currentSystemMessages).map((tool) => tool.name),
@@ -5788,16 +5797,7 @@ export class AgentSession {
 		}
 		if (!entry) return false;
 
-		// MCP removes declarations when a server moves to indirect exposure. Making the tool
-		// direct again is a new default, unlike reconnecting a temporarily hidden tool.
-		const previousExposure = this._getToolExposure(name);
 		this._applyRegisteredTool(entry);
-		if (
-			(previousExposure === "codemode" || previousExposure === "deferred") &&
-			this._isActivatedOnRegistration(name)
-		) {
-			this._restoredDeactivatedToolNames.delete(name);
-		}
 		return true;
 	}
 
@@ -6528,7 +6528,7 @@ export class AgentSession {
 
 			// Update finalized context from the canonical session projection.
 			this._refreshFinalizedContext();
-			this._restoreToolsFromTranscript();
+			this._restoreToolsFromTranscript(this._defaultToolModifiers);
 			this._syncPersistentClock();
 
 			// The selected context is installed; session_tree handlers may now prompt or navigate again.

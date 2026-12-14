@@ -660,6 +660,21 @@ describe("defaultTools setting", () => {
 			session.dispose();
 		});
 
+		it("keeps launch modifiers when returning to a branch that removed the tool (PIF-362)", async () => {
+			const manager = createRecordedSession(["inactive_tool"]);
+			const on = manager.getLeafId()!;
+			const off = recordLoadoutChange(manager, [], ["inactive_tool"]);
+			const session = await resume(manager, { noTools: "all", tools: ["+inactive_tool"] });
+			try {
+				expect(session.getActiveToolNames()).toEqual(["inactive_tool"]);
+				await session.navigateTree(on);
+				await session.navigateTree(off);
+				expect(session.getActiveToolNames()).toEqual(["inactive_tool"]);
+			} finally {
+				session.dispose();
+			}
+		});
+
 		it("uses the default tools when the transcript records no loadout", async () => {
 			const sessionManager = SessionManager.inMemory(tempDir);
 			sessionManager.appendMessage({ role: "user", content: "hi", timestamp: Date.now() });

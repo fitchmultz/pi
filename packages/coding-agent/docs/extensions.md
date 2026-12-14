@@ -2085,6 +2085,8 @@ pi.setActiveTools(["read", "bash"]); // Select read and bash among registered to
 
 Check `tool.deactivated` before turning a tool on automatically. It is `true` when the session removed the tool from its selection or a `-name` modifier keeps it off. A tool that merely starts inactive has no such marker. Explicitly selecting the tool again with `pi.setActiveTools()` clears the marker.
 
+On journal resume, Pi does not infer deactivation for individual MCP server tools or MCP resource tools. Their declarations can disappear when a server is disabled or changes exposure. A working session retains explicit deselections separately.
+
 Typical `sourceInfo` values:
 - `source: "builtin"` for tools shipped with Pi: core tools (`path: "builtin:<tool>"`) and tools registered by built-in extensions such as `builtin:mcp` (`path: "builtin:<extension>"`)
 - `source: "sdk"` for tools passed via `createAgentSession({ customTools })`
