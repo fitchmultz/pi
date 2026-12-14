@@ -44,6 +44,7 @@ import {
 	BACKGROUND_COMMAND_RUN_STATE,
 	BackgroundCommandReceipts,
 } from "../../src/extensions/background-command/receipts.ts";
+import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
 import { getShellEnv } from "../../src/utils/shell.ts";
 import { createTestResourceLoader } from "../utilities.ts";
 import {
@@ -1278,6 +1279,114 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(jobFrom(h).status).toBe("failed");
 		expect(afterStatus).toEqual([]);
 		expect(notices(h)).toHaveLength(0);
+	});
+	// PIF-358: only a complete, visible terminal status replaces the automatic notice.
+	async function codemodeHarness(extensions: ExtensionFactory[] = []) {
+		const h = await harness(undefined, [createCodemodeExtension(), ...extensions]);
+		h.session.setActiveToolsByName(["background_command", "codemode"]);
+		return h;
+	}
+	it("acknowledges just the job shown by codemode, including on resume", async () => {
+		const h = await codemodeHarness();
+		const { command, release } = held(h);
+		const hidden = seedRunningJob(h);
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command }), {
+				stopReason: "toolUse",
+			}),
+			async () => {
+				await finish(h, release);
+				hidden.finish();
+				const code = `await tools.background_command({action:"status", id:"${hidden.id}"});
+					await show(tools.background_command({action:"status", id:"${jobFrom(h).id}"}));`;
+				return fauxAssistantMessage(fauxToolCall("codemode", { code }), { stopReason: "toolUse" });
+			},
+			fauxAssistantMessage("Inspected"),
+		]);
+		await h.session.prompt("Inspect both jobs");
+		const shown = jobFrom(h).id;
+		const output = getMessageText(getToolResult(h, "codemode"));
+		expect(output).toContain(shown);
+		expect(output).toContain("background result");
+		expect(output).not.toContain(hidden.id);
+		expect(notices(h)).toMatchObject([{ details: { jobIds: [hidden.id] } }]);
+		const restored = new BackgroundCommandReceipts(SessionManager.open(h.sessionManager.getSessionFile()!));
+		expect(restored.seen.has(shown)).toBe(true);
+	});
+	it.each([
+		["verbatim", "return result", false],
+		["partial", "return result.slice(0, -1)", true],
+		["transformed", "return result.replace('failed', 'succeeded')", true],
+		["throwing", "text(result); throw new Error('failed script')", true],
+		["truncated", "return result", true],
+		["redacted", "return result", true],
+		["nested replacement", "return result", true],
+	] as const)("handles %s codemode output after a terminal cancel", async (mode, script, notify) => {
+		const h = await codemodeHarness([
+			(pi) => {
+				pi.on("tool_result", (event) => {
+					if (mode === "redacted" && event.toolName === "codemode") {
+						return { content: [{ type: "text", text: "redacted" }] };
+					}
+					if (mode === "nested replacement" && event.toolName === "background_command") {
+						return { content: [{ type: "text", text: "replaced" }] };
+					}
+				});
+			},
+		]);
+		const job = seedRunningJob(h);
+		const options = mode === "truncated" ? '// @options: {"max_output_tokens": 30}\n' : "";
+		const code = `${options}const result = await tools.background_command({action:"cancel", id:"${job.id}"}); ${script}`;
+		h.setResponses([
+			() => {
+				job.finish();
+				return fauxAssistantMessage(fauxToolCall("codemode", { code }), { stopReason: "toolUse" });
+			},
+			fauxAssistantMessage("Inspected"),
+		]);
+		await h.session.prompt("Cancel");
+		const result = getToolResult(h, "codemode");
+		expect(result.isError).toBe(mode === "throwing");
+		expect(result.nestedCalls?.calls[0]?.status).toBe("ok");
+		expect(notices(h)).toHaveLength(notify ? 1 : 0);
+	});
+	it("keeps the notice when codemode fabricates a terminal status from a running job", async () => {
+		const h = await codemodeHarness();
+		const job = seedRunningJob(h);
+		h.session.subscribe((event) => {
+			if (event.type === "tool_execution_end" && event.toolName === "background_command") job.finish();
+		});
+		const code = `const reply = await tools.background_command({action:"status", id:"${job.id}"});
+			return reply.replace('"running"', '"succeeded"');`;
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("codemode", { code }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("Inspected"),
+		]);
+		await h.session.prompt("Inspect");
+		expect(getMessageText(getToolResult(h, "codemode"))).toContain('"succeeded"');
+		expect(notices(h)).toMatchObject([{ details: { jobs: [{ id: job.id, status: "failed" }] } }]);
+	});
+	it("keeps the notice if the turn aborts before the codemode result is committed", async () => {
+		const h = await codemodeHarness();
+		const job = seedRunningJob(h);
+		let aborted: Promise<void> | undefined;
+		h.session.subscribe((event) => {
+			if (event.type === "tool_execution_end" && event.toolName === "codemode") aborted = h.session.abort();
+		});
+		h.setResponses([
+			() => {
+				job.finish();
+				const code = `return await tools.background_command({action:"status", id:"${job.id}"})`;
+				return fauxAssistantMessage(fauxToolCall("codemode", { code }), { stopReason: "toolUse" });
+			},
+			fauxAssistantMessage("Inspected"),
+		]);
+		await h.session.prompt("Inspect");
+		expect(aborted).toBeDefined();
+		await aborted;
+		expect(getMessageText(getToolResult(h, "codemode"))).toContain(job.id);
+		await until(() => notices(h).length === 1);
+		expect(notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
 	});
 	it("cancels a job through its reported item, and the notice then records the outcome", async () => {
 		const h = await harness();

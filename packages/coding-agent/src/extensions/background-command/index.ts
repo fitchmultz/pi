@@ -468,8 +468,16 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 		});
 		pi.on("turn_end", boundary);
 		pi.on("agent_before_settle", boundary);
-		pi.on("message_end", ({ message }) => {
+		pi.on("message_end", ({ message }, ctx) => {
 			if (message.role === "user") clearWakeSuppression();
+			// An abort can land after the script returns but before its result is committed.
+			if (message.role === "toolResult" && message.toolName === "codemode" && ctx.signal?.aborted) {
+				const details = message.details;
+				if (details && typeof details === "object" && "backgroundCommandReceipt" in details) {
+					const { backgroundCommandReceipt: _receipt, ...rest } = details;
+					return { message: { ...message, details: rest } };
+				}
+			}
 			// Pi emits message_end before persistence. Read the committed entries on the next loop turn.
 			if (
 				(message.role === "toolResult" && message.toolName === "background_command") ||
