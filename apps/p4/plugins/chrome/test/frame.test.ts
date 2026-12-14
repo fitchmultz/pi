@@ -1,10 +1,12 @@
 // The frame (`frame.tsx`) in a browser: the page host asked once, the bar around the main area, the view keeping its
-// place, inset as the bar is (a whole-page view and an app drawing its own bar to the window's edges), at both widths;
-// `/me` and an unknown path the chrome's own; home without an app says there is nothing yet, its address as it is; the
-// things plugin's page hold of the install's default app is held from the page's start, whatever the address (the
-// page's holds across navigations: `workspace-switcher.test.ts`, `hold-boundary.test.ts`). The page's view host is
-// bound to the chrome's own pages too: a page-level open pending on `/me` is dropped at Back, and its refusal shows
-// there until the next move; one owner binds it, so another reader of the page, mounted or gone, changes nothing. In an
+// place, inset as the bar is (a whole-page view and an app placing the chrome's items to the window's edges), at both
+// widths (`/me` and an unknown path the chrome's own, home without an app saying there is nothing yet, the default app
+// held once from the page's start: `frame.test.tsx`, ERNDL-1768; the page's holds across navigations:
+// `workspace-switcher.test.tsx`, `hold-boundary.test.ts`). The page's view host is
+// bound to the chrome's own pages too: an open from `/me` pushes the target's arrival address, Back returns to `/me`
+// while its read is out (the late answer moves nothing), and a refusal shows Not available at the arrival address; one
+// owner binds it, so another reader of the page, mounted or gone, changes nothing. A thing's Settings face below the
+// title row starts the edit of the name in it from its Rename row, at both widths (one `ThingTitleScope`). In an
 // app (ERNDL-1209) the bar, the desktop's and the phone's, keeps to the titlebar area: at its top, its height but at
 // least a touch target's, its content inside it and centred in it, marked for dragging; a whole-page view's area starts
 // at the area's top; in a browser the bar is full width at its own height. The main area's scrolling (ERNDL-1186):
@@ -13,8 +15,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
-import { BROWSER_SKIP, DESKTOP, ids, type OpenedPage, openPage, PHONE, SHOTS } from "@earendil-works/p4/v1/testing";
+import { BROWSER_SKIP, DESKTOP, ids, type OpenedPage, PHONE, SHOTS } from "@earendil-works/p4/v1/testing";
 import {
 	gatedFrames,
 	gateFrames,
@@ -22,73 +23,47 @@ import {
 	recordFrames,
 	releaseFrames,
 	sentFrames,
-	sentHolds,
 } from "../../../test/page-tools.ts";
+import { TagKind } from "../../../test/plugins/chrome-kinds/contract.ts";
 import { TestKioskApp } from "../../../test/plugins/test-app/contract.ts";
-import { WITHOUT_APPS } from "../../../test/support.ts";
 import { setTitlebarArea, titlebarAreas, token } from "../../../test/titlebar-area.ts";
 import { eventually } from "../../../test/until.ts";
-import { at, chromePage, PAINTED, pathTo } from "./chrome-page.ts";
+import { at, chromePage, PAINTED, pathTo, personOf } from "./chrome-page.ts";
 
 describe("the frame", { skip: BROWSER_SKIP }, () => {
-	it("shows the bar around the page's view", async () => {
-		await chromePage("anna", async (page, { pi, A, C }) => {
-			await page.open(`/w/${pi}/${A}/${C}?app=p4-test-app.app`);
-			await page.browser.wait(`document.querySelector("[data-top-bar]") !== null`);
-			await page.browser.wait(`document.querySelector("[data-app] [data-items]") !== null`);
-			assert.equal(await page.browser.evaluate(`document.querySelector("[data-frame]").dataset.frame`), "app");
+	for (const [width, viewport] of [
+		["desktop", DESKTOP],
+		["phone", PHONE],
+	] as const) {
+		it(`starts the edit of a thing's name in its title row from its Settings face's Rename row (${width})`, async () => {
+			await chromePage(
+				"anna",
+				async (page, tree, writes) => {
+					const place = ids.workspace(await writes.workspace("Place", tree.pi));
+					await writes.role(personOf(tree, "anna"), "editor", { workspace: place });
+					const tag = await writes.thing("Red", { kind: TagKind.name, workspace: place });
+					await page.open(pathTo([tree.pi, place], `/t/${tag}/settings`));
+					const field = "[data-target-title] [data-things-rename]";
+					await page.browser.click("[data-things-manage] [data-things-rename-start]");
+					await page.browser.wait(`document.activeElement?.matches(${JSON.stringify(field)}) === true`);
+					assert.equal(
+						await page.browser.evaluate(`document.querySelector(${JSON.stringify(field)}).value`),
+						"Red",
+					);
+					await page.browser.escape();
+					await page.browser.wait(`document.querySelector(${JSON.stringify(field)}) === null`);
+				},
+				{ viewport, plugins: ["test/plugins/chrome-kinds"] },
+			);
 		});
-	});
-
-	it("draws /me and an unknown path itself", async () => {
-		await chromePage("anna", async (page) => {
-			await page.open("/me");
-			await page.browser.wait(`document.querySelector("[data-me]") !== null`);
-			await page.open("/me/elsewhere");
-			await page.browser.wait(`document.querySelector("[data-note='notFound']") !== null`);
-			await at(page, "/me/elsewhere");
-		});
-	});
-
-	it("holds the install's default app from the page's start, whatever the address", async () => {
-		await chromePage("anna", async (page, { pi, A }) => {
-			await recordFrames(page);
-			await page.open(`/w/${pi}/${A}?view=p4-test-app.wide`);
-			await page.browser.wait(`document.querySelector("[data-wide]") !== null`);
-			const holds = (await sentHolds(page)).filter(({ contract }) => contract === "pi.things.default-app");
-			assert.equal(holds.length, 1);
-		});
-	});
-
-	it("says there is nothing yet at home when no app is registered", async () => {
-		const page = await openPage(
-			{
-				plugins: [],
-				// No app registered: the built-in apps left out.
-				leaveOut: WITHOUT_APPS,
-				as: { kind: "person", person: ids.person("anna"), name: "anna" },
-				viewport: DESKTOP,
-			},
-			context,
-		);
-		try {
-			await page.open("/");
-			await page.browser.wait(`document.querySelector("[data-note='nothingToShow']") !== null`);
-			assert.equal(await page.browser.evaluate(`document.querySelector("[data-frame]").dataset.frame`), "nothing");
-			// No app to pin: the address stays as it is.
-			assert.equal(await page.browser.evaluate("location.pathname + location.search"), "/");
-			assert.deepEqual(page.browser.errors, []);
-		} finally {
-			await page.close(context);
-		}
-	});
+	}
 
 	// b1311's real-frame screenshots, ERNDL-1271 round 2: main-area views sat flush against the window's edge.
 	for (const [width, viewport] of [
 		["desktop", DESKTOP],
 		["phone", PHONE],
 	] as const) {
-		it(`insets a main-area view as the bar is, a whole-page view and an app drawing its own bar not at all (${width})`, async () => {
+		it(`insets a main-area view as the bar is, a whole-page view and an app placing the chrome's items not at all (${width})`, async () => {
 			await chromePage(
 				"anna",
 				async (page, { pi, A }) => {
@@ -119,7 +94,11 @@ describe("the frame", { skip: BROWSER_SKIP }, () => {
 					await page.open("/?app=p4-test-app.own");
 					await page.browser.wait(`document.querySelector("[data-own-bar] [data-switcher]") !== null`);
 					const own = await page.browser.evaluate<{ inline: string; end: string; block: string }>(padding);
-					assert.deepEqual([own.inline, own.end, own.block], ["0px", "0px", "0px"], "an app's own bar");
+					assert.deepEqual(
+						[own.inline, own.end, own.block],
+						["0px", "0px", "0px"],
+						"an app placing the chrome's items",
+					);
 				},
 				{ viewport },
 			);
@@ -279,7 +258,7 @@ describe("the page's view host on the chrome's own pages", { skip: BROWSER_SKIP 
 	}
 
 	// Astra, round 2: on `/me` nothing bound the page's host to the screen, so Back lost to the late answer.
-	it("drops a page-level open pending on /me at Back to another chrome page: its late answer moves nothing", async () => {
+	it("an open from /me arriving, Back returns to /me: the arrival's late answer moves nothing", async () => {
 		await chromePage(
 			"anna",
 			async (page, { N }) => {
@@ -294,8 +273,9 @@ describe("the page's view host on the chrome's own pages", { skip: BROWSER_SKIP 
 				await gatedFrames(page);
 				const [pending] = await heldFrames(page);
 				if (pending?.kind !== "hold") throw new Error("the gate holds no Locate hold first");
+				// The open pushed the arrival address; Back returns to /me while its Locate is held back.
 				await page.browser.back();
-				await page.browser.wait(NOT_FOUND);
+				await page.browser.wait(ME);
 				await releaseFrames(page);
 				await eventually(
 					() => sentFrames(page),
@@ -307,14 +287,14 @@ describe("the page's view host on the chrome's own pages", { skip: BROWSER_SKIP 
 				await page.browser.evaluate(
 					"new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))",
 				);
-				assert.equal(await page.browser.evaluate("location.pathname"), "/no-such-screen");
+				assert.equal(await page.browser.evaluate("location.pathname"), "/me");
 			},
 			{ plugins: ["test/plugins/page-opener"] },
 		);
 	});
 
 	// Astra, round 2: a refusal on `/me` showed nothing.
-	it("shows a page-level open's refusal on /me as Not available in place, until the next move", async () => {
+	it("shows an open's refusal from /me as Not available at the arrival address, Back returning to /me", async () => {
 		await chromePage(
 			"anna",
 			async (page) => {
@@ -323,11 +303,9 @@ describe("the page's view host on the chrome's own pages", { skip: BROWSER_SKIP 
 				const before = await page.browser.history();
 				await open(page, "missing-id");
 				await page.browser.wait(`document.querySelector("[data-things-not-available]") !== null`);
-				await at(page, "/me");
-				assert.deepEqual((await page.browser.history()).urls, before.urls);
-				// The next move (Me again: no new entry, the entry renewed, a new screen) shows the page.
-				await page.browser.click("[data-account-menu]");
-				await page.browser.click("[data-account-me]");
+				await at(page, "/at/w/missing-id");
+				assert.equal((await page.browser.history()).urls.length, before.urls.length + 1, "one step");
+				await page.browser.back();
 				await page.browser.wait(ME);
 				assert.equal(
 					await page.browser.evaluate(`document.querySelector("[data-things-not-available]") === null`),

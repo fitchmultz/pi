@@ -1308,7 +1308,7 @@ async function loadExtensionsInternal(
 
 	for (const extPath of paths) {
 		try {
-			const resolvedPath = resolvePath(extPath, resolvedCwd, { normalizeUnicodeSpaces: true });
+			const resolvedPath = resolvePath(extPath, resolvedCwd);
 			const factory = await loadExtensionModule(resolvedPath, generation, cacheToken, wrapImport);
 			time(`${extPath} module import`, "extensions");
 			if (!factory) {
@@ -1479,7 +1479,7 @@ export async function discoverAndLoadExtensions(
 
 	// 3. Explicitly configured paths
 	for (const p of configuredPaths) {
-		const resolved = resolvePath(p, resolvedCwd, { normalizeUnicodeSpaces: true });
+		const resolved = resolvePath(p, resolvedCwd);
 		if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
 			// Check for package.json with pi manifest or index.ts
 			const entries = resolveExtensionEntries(resolved);

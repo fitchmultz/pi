@@ -61,11 +61,11 @@ describe("source-aware fullscreen selection", () => {
 		tui.addChild({ render: (width) => ["before", `e\u0301${image.render(width)[0]}fin`, "after"], invalidate() {} });
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			terminal.sendInput("\x1b[<0;1;1M");
 			terminal.sendInput("\x1b[<32;5;3M");
 			terminal.sendInput("\x1b[<0;5;3m");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.equal(copied, "before\ne\u0301fin\nafter");
 		} finally {
 			tui.stop();
@@ -91,7 +91,7 @@ describe("source-aware fullscreen selection", () => {
 		tui.addChild(box);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const lines = terminal.getViewport();
 			const firstRow = lines.findIndex((line) => line.includes("Yes—I’d switch"));
 			const lastRow = lines.findIndex((line) => line.includes("No settings changed yet."));
@@ -99,7 +99,7 @@ describe("source-aware fullscreen selection", () => {
 			terminal.sendInput(`\x1b[<0;1;${firstRow + 1}M`);
 			terminal.sendInput(`\x1b[<32;70;${lastRow + 1}M`);
 			terminal.sendInput(`\x1b[<0;70;${lastRow + 1}m`);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.equal(copied, response);
 		} finally {
 			tui.stop();
@@ -474,7 +474,7 @@ describe("source-aware fullscreen selection", () => {
 			tui.addChild(new Markdown(markdown, 2, 0, defaultMarkdownTheme));
 			tui.start();
 			try {
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				if (collect) {
 					setFlagsFromString("--expose-gc");
 					const gc = runInNewContext("gc") as () => void;
@@ -491,7 +491,7 @@ describe("source-aware fullscreen selection", () => {
 				terminal.sendInput(`\x1b[<0;${start + 1};${firstRow + 1}M`);
 				terminal.sendInput(`\x1b[<32;${end + 1};${lastRow + 1}M`);
 				terminal.sendInput(`\x1b[<0;${end + 1};${lastRow + 1}m`);
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				assert.equal(copied, expected);
 			} finally {
 				tui.stop();
@@ -515,13 +515,13 @@ describe("source-aware fullscreen selection", () => {
 		tui.addChild(new Text(`\x1b[32m${output}\x1b[0m`, 2, 0));
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			terminal.resize(34, 8);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			tui.scrollToTop();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			tui.scrollToBottom();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(tui.viewportTop > 0);
 			const lines = terminal.getViewport();
 			const firstRow = lines.findIndex((line) => line.includes("Keep this"));
@@ -530,7 +530,7 @@ describe("source-aware fullscreen selection", () => {
 			terminal.sendInput(`\x1b[<0;1;${firstRow + 1}M`);
 			terminal.sendInput(`\x1b[<32;34;${lastRow + 1}M`);
 			terminal.sendInput(`\x1b[<0;34;${lastRow + 1}m`);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.equal(copied, undefined);
 			assert.equal(await tui.copyActiveSelectionToClipboard(), true);
 			assert.equal(copied, output);
@@ -560,12 +560,12 @@ describe("source-aware fullscreen selection", () => {
 			);
 			tui.start();
 			try {
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				assert.equal(terminal.getViewport()[0], "left right");
 				terminal.sendInput("\x1b[<0;1;1M");
 				terminal.sendInput("\x1b[<32;10;1M");
 				terminal.sendInput("\x1b[<0;10;1m");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				assert.equal(copied, "left right");
 			} finally {
 				tui.stop();
@@ -623,14 +623,14 @@ describe("source-aware fullscreen selection", () => {
 		);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const row = terminal.getViewport()[0];
 			assert.ok(row.includes("overlay"), row);
 			// Select inside the truncated ASCII overlay (cols 4..10 = "overlay")
 			terminal.sendInput("\x1b[<0;5;1M");
 			terminal.sendInput("\x1b[<32;11;1M");
 			terminal.sendInput("\x1b[<0;11;1m");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.equal(copied, "**overlay**");
 
 			// Select base text to the right of the overlay (cols 15..20 = "fghij0")
@@ -638,7 +638,7 @@ describe("source-aware fullscreen selection", () => {
 			terminal.sendInput("\x1b[<0;16;1M");
 			terminal.sendInput("\x1b[<32;21;1M");
 			terminal.sendInput("\x1b[<0;21;1m");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.equal(copied, "fghij0");
 		} finally {
 			tui.stop();
@@ -679,7 +679,7 @@ describe("source-aware fullscreen selection", () => {
 			tui.addChild(new Markdown(markdown, 1, 0, defaultMarkdownTheme, undefined, { transform }));
 			tui.start();
 			try {
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				const lines = terminal.getViewport();
 				const firstRow = lines.findIndex((line) => line.includes(first));
 				const lastRow = lines.findIndex((line, index) => index >= firstRow && line.includes(last));
@@ -689,7 +689,7 @@ describe("source-aware fullscreen selection", () => {
 				terminal.sendInput(`\x1b[<0;${start + 1};${firstRow + 1}M`);
 				terminal.sendInput(`\x1b[<32;${end + 1};${lastRow + 1}M`);
 				terminal.sendInput(`\x1b[<0;${end + 1};${lastRow + 1}m`);
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				return copied;
 			} finally {
 				tui.stop();
@@ -895,7 +895,7 @@ describe("selection sources outside the fullscreen renderer", () => {
 		// Select in the displayed frame after a caller outside it, such as an extension measuring the component,
 		// rendered the same components. The frame's sources must outlive that render.
 		const copy = async (first: string, last: string) => {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.deepEqual(markdown.render(60), [
 				`Before. \x1b[1mUse Balanced as the default.\x1b[22m After.${" ".repeat(17)}`,
 			]);

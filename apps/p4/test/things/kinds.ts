@@ -55,7 +55,6 @@ const label = (key: string) => ({ namespace: "test", key, params: [] });
  */
 export const Board = testNames.thing("board", {
 	version: 1,
-	views: [ids.view("test.board"), ids.view("test.board.full")],
 	make: { atLeast: editor },
 	state: { title: str(), notes: obj({ text: str() }) },
 	methods: {
@@ -206,13 +205,11 @@ export const Defaults = testNames.thing("defaults", {
 });
 
 /**
- * A kind one per place, stacking (instructions' shape): every one on the path applies, a place holds at most one; made
- * as Defaults is.
+ * An additive kind (instructions' shape): every one on the path applies, any number per place; made as Defaults is.
  */
 export const Guide = testNames.thing("guide", {
 	version: 1,
 	make: { atLeast: { people: editor, agents: admin } },
-	onePerPlace: true,
 	ticks: { use: { label: label("use"), atLeast: viewer } },
 });
 

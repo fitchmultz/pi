@@ -365,6 +365,8 @@ export class ModelRuntime implements Models {
 	private readonly credentialOperations = new Map<string, Promise<unknown>>();
 	private readonly requestImageFitCache = createRequestImageFitCache();
 	private openAIRoute?: ReturnType<typeof chatGPTSignInRoute>;
+	/** Aborted by dispose(), so a replaced runtime starts no new OAuth refresh. */
+	private readonly lifetime = new AbortController();
 
 	private constructor(
 		credentials: RuntimeCredentials,
@@ -888,8 +890,10 @@ export class ModelRuntime implements Models {
 		providerOrModel: string | AnyModel,
 		overrides: ModelRuntimeAuthOverrides = {},
 	): Promise<AuthResult | undefined> {
-		if (typeof providerOrModel === "string") return this.models.getAuth(providerOrModel, overrides);
-		const resolution = await this.models.getAuth(providerOrModel, overrides);
+		// Auth resolution refreshes an expiring OAuth token, so it stops with the runtime.
+		const resolutionOverrides = { ...overrides, signal: this.withLifetime(overrides.signal) };
+		if (typeof providerOrModel === "string") return this.models.getAuth(providerOrModel, resolutionOverrides);
+		const resolution = await this.models.getAuth(providerOrModel, resolutionOverrides);
 		if (!resolution) return undefined;
 		const configuredHeaders = resolveConfiguredModelHeaders(
 			providerOrModel,
@@ -973,6 +977,21 @@ export class ModelRuntime implements Models {
 	 */
 	settleCredentialWrites(): Promise<void> {
 		return this.credentials.settled();
+	}
+
+	/**
+	 * Retire this runtime when a session replaces it: its catalog refreshes and auth resolution stop,
+	 * so it starts no new OAuth refresh. Resolves when credential writes in progress have finished. pi-ai
+	 * finishes and saves an OAuth refresh whose token request has started even when it is aborted, so
+	 * exiting after this does not lose a rotated refresh token (#11692).
+	 */
+	dispose(): Promise<void> {
+		this.lifetime.abort();
+		return this.credentials.settled();
+	}
+
+	private withLifetime(signal: AbortSignal | undefined): AbortSignal {
+		return signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
 	}
 
 	/** An extension can register a provider that must not authenticate with its saved credential. */
@@ -1607,7 +1626,10 @@ export class ModelRuntime implements Models {
 	}
 
 	refresh(options: ModelsRefreshOptions = {}): Promise<ModelsRefreshResult> {
-		return this.startRefresh(options, options.providers === undefined);
+		return this.startRefresh(
+			{ ...options, signal: this.withLifetime(options.signal) },
+			options.providers === undefined,
+		);
 	}
 
 	private startRefresh(options: ModelsRefreshOptions, tolerateAuthFailure: boolean): Promise<ModelsRefreshResult> {

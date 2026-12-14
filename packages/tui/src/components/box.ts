@@ -12,7 +12,6 @@ import { flattenLines, visibleWidth } from "../utils.ts";
 type RenderCache = {
 	childLines: readonly string[];
 	width: number;
-	bgSample: string | undefined;
 	lines: string[];
 };
 
@@ -53,9 +52,13 @@ export class Box implements Component {
 		this.invalidateCache();
 	}
 
+	/**
+	 * Set the background function and paint the lines again, like Text.setCustomBgFn(). A function whose output changes
+	 * without being set again, such as one reading the theme, needs invalidate().
+	 */
 	setBgFn(bgFn?: (text: string) => string): void {
 		this.bgFn = bgFn;
-		// Don't invalidate here - we'll detect bgFn changes by sampling output
+		this.cache = undefined;
 	}
 
 	setPaddingX(paddingX: number): void {
@@ -94,27 +97,25 @@ export class Box implements Component {
 		}
 
 		const contentWidth = Math.max(1, width - this.paddingX * 2);
-		const leftPad = " ".repeat(this.paddingX);
 
 		// Keep the child lines unpadded: unchanged children keep their line array, so the cache check
 		// below is one identity comparison. Padding here would create new strings every frame.
 		this.childLines = renderChildLines(this.children, contentWidth, this.childLines);
-		const childLines = this.childLines.lines;
+		const childLines = this.childLines.joinLines();
 
 		if (childLines.length === 0) {
 			return [];
 		}
 
-		// Check if bgFn output changed by sampling
-		const bgSample = this.bgFn ? this.bgFn("test") : undefined;
-
-		// Check cache validity
+		// Calling bgFn here to detect a theme change cost a string per box per frame, which added up over the tool rows of
+		// a long transcript; theme changes invalidate() instead.
 		const cache = this.cache;
-		if (cache?.childLines === childLines && cache.width === width && cache.bgSample === bgSample) {
+		if (cache?.childLines === childLines && cache.width === width) {
 			return cache.lines;
 		}
 
 		// Apply background and padding
+		const leftPad = " ".repeat(this.paddingX);
 		const result: string[] = [];
 
 		// Top padding
@@ -122,8 +123,8 @@ export class Box implements Component {
 			result.push(this.renderPaddedLine("", width));
 		}
 
-		// A styled callback can change content despite an unchanged sample. Keep its full-frame behavior.
-		const rowCache = !this.bgFn && cache?.width === width && cache.bgSample === bgSample ? cache : undefined;
+		// A background function can depend on other rows, so repaint the whole styled box on a cache miss.
+		const rowCache = !this.bgFn && cache?.width === width ? cache : undefined;
 
 		// Content: unchanged rows at the same index already have the correct padding.
 		for (let i = 0; i < childLines.length; i++) {
@@ -142,18 +143,13 @@ export class Box implements Component {
 
 		// Update cache
 		flattenLines(result);
-		this.cache = { childLines, width, bgSample, lines: result };
+		this.cache = { childLines, width, lines: result };
 
 		return result;
 	}
 
 	[CHILD_LAYOUT](): ChildLayoutNode | undefined {
-		if (!this.childLines) return undefined;
-		return {
-			paddingTop: this.paddingY,
-			children: this.childLines.children,
-			heights: this.childLines.parts.map((p) => p.length),
-		};
+		return this.childLines?.layout(this.paddingY);
 	}
 
 	/** Format one cache miss. Overrides must depend only on the line, width and box styling. */

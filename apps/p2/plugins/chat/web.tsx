@@ -1256,6 +1256,7 @@ function SessionChat({ sessionId, conversationId }: { sessionId: string; convers
 			...(replying ? { replyTo: replying } : {}),
 			item: outgoingItem(id, text, author ?? (owner ? OWNER_AUTHOR : undefined)),
 		});
+		fileCompletion.reset();
 		setDraft("");
 		setFiles([]);
 		setReplyTo(undefined);
@@ -1271,6 +1272,7 @@ function SessionChat({ sessionId, conversationId }: { sessionId: string; convers
 		lightTap();
 		setStopped(undefined);
 		const picked = referencedFiles(text, files);
+		fileCompletion.reset();
 		setDraft("");
 		setFiles([]);
 		setReplyTo(undefined);

@@ -171,12 +171,12 @@ describe("TuiAltScreen", () => {
 		});
 
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const eventCount = terminal.events.length;
 
 		terminal.sendInput("\x1b[<0;5;1M");
 		terminal.sendInput("\x1b[<32;7;1M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		const output = terminal.events
 			.slice(eventCount)
@@ -195,7 +195,7 @@ describe("TuiAltScreen", () => {
 		const text = new Text(Array.from({ length: 10 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0);
 		tui.addChild(text);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trimEnd()),
@@ -204,7 +204,7 @@ describe("TuiAltScreen", () => {
 		assert.strictEqual(tui.isFollowingOutput, true);
 
 		terminal.sendInput("\x1b[<64;1;1M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trimEnd()),
 			["line 6", "line 7", "line 8", "line 9"],
@@ -214,7 +214,7 @@ describe("TuiAltScreen", () => {
 
 		text.setText(Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n"));
 		tui.requestRender();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trimEnd()),
 			["line 6", "line 7", "line 8", "line 9"],
@@ -239,11 +239,11 @@ describe("TuiAltScreen", () => {
 			]),
 		);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(!terminal.getViewport().some((line) => line.includes("Jump to end")));
 
 		terminal.sendInput("\x1b[<64;1;1M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(transcript.isFollowingEnd, false);
 		assert.strictEqual(terminal.getViewport()[3], "line 7  ↓ Jump to end         ");
 		assert.strictEqual(terminal.getViewport()[4]?.trimEnd(), "editor");
@@ -251,12 +251,12 @@ describe("TuiAltScreen", () => {
 		// Pressing next to the label starts a selection instead of jumping.
 		terminal.sendInput("\x1b[<0;2;4M");
 		terminal.sendInput("\x1b[<0;2;4m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(transcript.isFollowingEnd, false);
 
 		terminal.sendInput("\x1b[<0;15;4M");
 		terminal.sendInput("\x1b[<0;15;4m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(transcript.isFollowingEnd, true);
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trimEnd()),
@@ -312,11 +312,11 @@ describe("TuiAltScreen", () => {
 		tui.setLayoutRoot(transcript);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			// Scrolling over the track keeps the scrollbar visible until the pointer leaves.
 			terminal.sendInput("\x1b[<64;80;1M");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(transcript.isScrollbarVisible, true);
 			assert.strictEqual(transcript.isFollowingEnd, false);
 			const scrollTop = transcript.scrollTop;
@@ -324,13 +324,13 @@ describe("TuiAltScreen", () => {
 
 			// Leaving the track lets the auto-hide timer expire without changing the content.
 			terminal.sendInput("\x1b[<35;79;1M");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(transcript.isScrollbarVisible, false);
 			assert.strictEqual(transcript.scrollTop, scrollTop);
 			const hiddenColumn = terminal.getViewport()[5].indexOf(label);
 
 			terminal.sendInput("\x1b[<35;80;1M");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(transcript.isScrollbarVisible, true);
 			assert.strictEqual(transcript.scrollTop, scrollTop);
 			const revealedColumn = terminal.getViewport()[5].indexOf(label);
@@ -358,17 +358,17 @@ describe("TuiAltScreen", () => {
 			]),
 		);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<64;1;1M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(transcript.isFollowingEnd, false);
 
 		// The indicator must not intercept a press on the scrollbar's last column.
 		assert.strictEqual(terminal.getViewport()[3], `${"↓".repeat(29)}┃`);
 		terminal.sendInput("\x1b[<0;30;4M");
 		terminal.sendInput("\x1b[<0;30;4m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(transcript.isFollowingEnd, false);
 		tui.stop();
 	});
@@ -381,7 +381,7 @@ describe("TuiAltScreen", () => {
 		const transcript = new ScrollView(new Text("one\ntwo\nthree\nfour\nfive", 0, 0), { primary: true });
 		tui.setLayoutRoot(transcript);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.strictEqual(transcript.isFollowingEnd, false);
 		assert.ok(!terminal.getViewport().some((line) => line.includes("Jump to end")));
@@ -401,7 +401,7 @@ describe("TuiAltScreen", () => {
 			]),
 		);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trimEnd()),
@@ -411,7 +411,7 @@ describe("TuiAltScreen", () => {
 		// Wheel over the dock falls back to the primary transcript scroll view.
 		const beforeWheel = terminal.events.length;
 		terminal.sendInput("\x1b[<64;1;6M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const wheel = terminal.writesFrom(beforeWheel);
 		assert.deepEqual(wheel.match(/\x1b\[\?2026[hl]/g), ["\x1b[?2026h", "\x1b[?2026l"]);
 		assert.match(wheel, /^\x1b\[\?2026h.*\x1b\[1;4r.*\x1b\[1L.*\x1b\[r.*line 4.*\x1b\[\?2026l$/);
@@ -424,14 +424,14 @@ describe("TuiAltScreen", () => {
 
 		transcriptText.setText(Array.from({ length: 10 }, (_, index) => `line ${index + 1}`).join("\n"));
 		tui.requestRender();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trimEnd()),
 			["line 4", "line 5", "line 6", "line 7", "editor", "footer"],
 		);
 
 		tui.scrollToBottom();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trimEnd()),
 			["line 7", "line 8", "line 9", "line 10", "editor", "footer"],
@@ -543,10 +543,10 @@ describe("TuiAltScreen", () => {
 			]),
 		);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<64;15;1M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(left.scrollTop, 3);
 		assert.strictEqual(right.scrollTop, 2);
 		assert.deepStrictEqual(
@@ -571,13 +571,13 @@ describe("TuiAltScreen", () => {
 		};
 		tui.setLayoutRoot(new ScrollView(counted, { follow: "end", primary: true }));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const initialRenders = renders;
 
 		terminal.sendInput("\x1b[<64;1;1M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		tui.scrollBy(-1);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(renders, initialRenders);
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trimEnd()),
@@ -586,7 +586,7 @@ describe("TuiAltScreen", () => {
 
 		text.setText("changed");
 		tui.requestRender();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(renders > initialRenders);
 		assert.strictEqual(terminal.getViewport()[0]?.trimEnd(), "changed");
 		tui.stop();
@@ -598,12 +598,12 @@ describe("TuiAltScreen", () => {
 		const text = new Text(Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0);
 		tui.addChild(text);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(tui.viewportTop, 8);
 
 		// Alt modifier sets bit 8 on the wheel button (72 = 64 + 8).
 		terminal.sendInput("\x1b[<72;1;1M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(tui.viewportTop, 3);
 		tui.stop();
 	});
@@ -636,11 +636,11 @@ describe("TuiAltScreen", () => {
 			]),
 		);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;15;1M");
 		terminal.sendInput("\x1b[<0;15;1m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(selections, 0);
 		tui.stop();
 	});
@@ -741,12 +741,12 @@ describe("TuiAltScreen", () => {
 		tui.setLayoutRoot(scrollView);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(scrollView.isScrollbarVisible, false);
 
 			for (const input of ["\x1b[<35;9;3M", "\x1b[O"]) {
 				terminal.sendInput("\x1b[<35;10;3M");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				assert.strictEqual(scrollView.isScrollbarVisible, true);
 				assert.strictEqual(scrollView.isScrollbarActive, true);
 				assert.ok(terminal.getViewport().some((line) => /[│█]/.test(line)));
@@ -754,7 +754,7 @@ describe("TuiAltScreen", () => {
 				terminal.sendInput(input);
 				assert.strictEqual(scrollView.isScrollbarActive, false);
 				await new Promise((resolve) => setTimeout(resolve, 40));
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				assert.strictEqual(scrollView.isScrollbarVisible, false);
 			}
 		} finally {
@@ -771,19 +771,19 @@ describe("TuiAltScreen", () => {
 		);
 		tui.setLayoutRoot(scrollView);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(scrollView.scrollTop, 0);
 
 		terminal.sendInput("\x1b[<0;10;6M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(scrollView.scrollTop, 20);
 
 		terminal.sendInput("\x1b[<32;10;10M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(scrollView.scrollTop, 40);
 
 		terminal.sendInput("\x1b[<0;10;10m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(terminal.events.every((event) => event.type !== "write" || !event.data.includes("\x1b]52;c;")));
 		tui.stop();
 	});
@@ -798,21 +798,21 @@ describe("TuiAltScreen", () => {
 		tui.setLayoutRoot(scrollView);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			terminal.sendInput("\x1b[<0;30;6M");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			// The search panel opens while the drag is held, and the drag is released over it.
 			terminal.sendInput("\x1b[102;6u");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.getViewport().some((line) => line.includes("Find in transcript")));
 			terminal.sendInput("\x1b[<32;10;2M");
 			terminal.sendInput("\x1b[<0;10;2m");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const releasedTop = scrollView.scrollTop;
 
 			// Pointer motion without a pressed button must not keep dragging the scrollbar.
 			terminal.sendInput("\x1b[<35;5;9M");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(scrollView.scrollTop, releasedTop);
 		} finally {
 			tui.stop();
@@ -833,7 +833,7 @@ describe("TuiAltScreen", () => {
 		);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			terminal.sendInput("\x1b[<64;1;1M");
 			tui.setWheelScrollLines(2);
 			terminal.sendInput("\x1b[<65;1;1M");
@@ -856,15 +856,15 @@ describe("TuiAltScreen", () => {
 			tui.setLayoutRoot(outer);
 			tui.start();
 			try {
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 
 				terminal.sendInput("\x1b[<65;1;1M");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				assert.strictEqual(inner.scrollTop, 3);
 				assert.strictEqual(outer.scrollTop, 0);
 
 				terminal.sendInput("\x1b[<65;1;1M");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				assert.strictEqual(inner.scrollTop, 4);
 				assert.strictEqual(outer.scrollTop, overscroll === "chain" ? 2 : 0);
 			} finally {
@@ -878,11 +878,11 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text(Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[57421u");
 		terminal.sendInput("\x1b[57421;1:3u");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trimEnd()),
 			["line 1", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7", "line 8"],
@@ -890,21 +890,21 @@ describe("TuiAltScreen", () => {
 
 		terminal.sendInput("\x1b[57422u");
 		terminal.sendInput("\x1b[57422;1:3u");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trimEnd()),
 			["line 5", "line 6", "line 7", "line 8", "line 9", "line 10", "line 11", "line 12"],
 		);
 
 		terminal.sendInput("\x1b[7^");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trimEnd()),
 			["line 1", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7", "line 8"],
 		);
 
 		terminal.sendInput("\x1b[8^");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trimEnd()),
 			["line 5", "line 6", "line 7", "line 8", "line 9", "line 10", "line 11", "line 12"],
@@ -991,11 +991,11 @@ describe("TuiAltScreen", () => {
 		});
 		tui.addChild(new Text("needle one\nmiddle\nneedle two\nend", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[102;6u");
 		terminal.sendInput("needle");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		let viewport = terminal.getViewport();
 		assert.ok(viewport.some((line) => line.includes("1/2")));
 		assert.ok(viewport.some((line) => line.includes("↑ Shift+Enter · ↓ Enter")));
@@ -1005,14 +1005,14 @@ describe("TuiAltScreen", () => {
 		assert.ok(arrowRow >= 0 && arrowColumn >= 0);
 		const hoverEventCount = terminal.events.length;
 		terminal.sendInput(`\x1b[<35;${arrowColumn + 1};${arrowRow + 1}M`);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(
 			terminal.events
 				.slice(hoverEventCount)
 				.some((event) => event.type === "write" && event.data.includes("\x1b[45m↓ Enter\x1b[49m")),
 		);
 		terminal.sendInput(`\x1b[<0;${arrowColumn + 1};${arrowRow + 1}M`);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		viewport = terminal.getViewport();
 		assert.ok(viewport.some((line) => line.includes("2/2")));
 		assert.ok(viewport.some((line) => line.includes("↑ Shift+Enter · ↓ Enter")));
@@ -1021,12 +1021,12 @@ describe("TuiAltScreen", () => {
 		arrowColumn = (viewport[arrowRow]?.indexOf("Shift+Enter") ?? -3) + 3;
 		assert.ok(arrowRow >= 0 && arrowColumn >= 0);
 		terminal.sendInput(`\x1b[<0;${arrowColumn + 1};${arrowRow + 1}M`);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(terminal.getViewport().some((line) => line.includes("1/2")));
 		assert.ok(terminal.getViewport().some((line) => line.includes("↑ Shift+Enter · ↓ Enter")));
 
 		terminal.sendInput("\x1b[102;6u");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(!terminal.getViewport().some((line) => line.includes("↑ Shift+Enter · ↓ Enter")));
 		tui.stop();
 	});
@@ -1051,11 +1051,11 @@ describe("TuiAltScreen", () => {
 			),
 		);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[102;6u");
 		terminal.sendInput("needle");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		let viewport = terminal.getViewport();
 		assert.ok(viewport.some((line) => line.includes("1/2")));
 		assert.ok(!viewport.some((line) => line.includes("2/2")));
@@ -1063,7 +1063,7 @@ describe("TuiAltScreen", () => {
 		const boxBottomRow = viewport.findIndex((line) => line.startsWith("└"));
 		assert.ok(boxBottomRow >= 0);
 		terminal.sendInput(`\x1b[<0;24;${boxBottomRow + 1}M`);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		viewport = terminal.getViewport();
 		assert.ok(viewport.some((line) => line.includes("1/2")));
@@ -1079,11 +1079,11 @@ describe("TuiAltScreen", () => {
 		});
 		tui.addChild(new Text("needle first\nmiddle\nneedle second\nend", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[102;6u");
 		terminal.sendInput("needle");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.ok(
 			terminal.events.some((event) => event.type === "write" && event.data.includes("\x1b[42mneedle\x1b[49m")),
@@ -1103,26 +1103,26 @@ describe("TuiAltScreen", () => {
 		const transcript = new ScrollView(transcriptText, { follow: "end", primary: true });
 		tui.setLayoutRoot(transcript);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[102;6u");
 		terminal.sendInput("needle");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(terminal.getViewport().some((line) => line.includes("1/1")));
 
 		for (let index = 0; index < 3; index++) terminal.sendInput("\x1b[<65;1;4M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const scrolledTop = transcript.scrollTop;
 		assert.ok(scrolledTop > 0);
 
 		lines[10] = "line 11 needle two";
 		transcriptText.setText(lines.join("\n"));
 		tui.requestRender();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(terminal.getViewport().some((line) => line.includes("1/2")));
 
 		terminal.sendInput("\x1b[103;6u");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(terminal.getViewport().some((line) => line.includes("2/2")));
 		assert.ok(terminal.getViewport().some((line) => line.includes("line 11 needle two")));
 		tui.stop();
@@ -1156,11 +1156,11 @@ describe("TuiAltScreen", () => {
 		);
 		tui.setFocus(editor);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[102;6u");
 		terminal.sendInput("needle");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(transcript.isFollowingEnd, false);
 		assert.ok(terminal.getViewport().some((line) => line.includes("2/2")));
 		assert.ok(terminal.getViewport().some((line) => line.includes("↑ Shift+Enter · ↓ Enter")));
@@ -1171,23 +1171,23 @@ describe("TuiAltScreen", () => {
 		);
 
 		for (let index = 0; index < 6; index++) terminal.sendInput("\x1b[<64;1;4M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(transcript.scrollTop, 0);
 		assert.ok(terminal.getViewport().some((line) => line.includes("needle") && line.includes("2/2")));
 
 		terminal.sendInput("\x07");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(terminal.getViewport().some((line) => line.includes("1/2")));
 		assert.ok(terminal.getViewport().some((line) => line.includes("line 5 needle one")));
 
 		terminal.sendInput("\x1b[103;6u");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(terminal.getViewport().some((line) => line.includes("2/2")));
 		assert.ok(terminal.getViewport().some((line) => line.includes("line 10 needle two")));
 
 		terminal.sendInput("\x1b");
 		terminal.sendInput("x");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(!terminal.getViewport().some((line) => line.includes("↑ Shift+Enter · ↓ Enter")));
 		assert.deepStrictEqual(editorInputs, ["x"]);
 
@@ -1207,15 +1207,15 @@ describe("TuiAltScreen", () => {
 		try {
 			tui.addChild(new Text(Array.from({ length: 30 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0));
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(tui.viewportTop, 20);
 
 			terminal.sendInput("\x15");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(tui.viewportTop, 15);
 
 			terminal.sendInput("\x04");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(tui.viewportTop, 20);
 		} finally {
 			tui.stop();
@@ -1236,15 +1236,15 @@ describe("TuiAltScreen", () => {
 		try {
 			tui.addChild(new Text(Array.from({ length: 30 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0));
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(tui.viewportTop, 20);
 
 			terminal.sendInput("\x19");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(tui.viewportTop, 19);
 
 			terminal.sendInput("\x05");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(tui.viewportTop, 20);
 		} finally {
 			tui.stop();
@@ -1274,7 +1274,7 @@ describe("TuiAltScreen", () => {
 		);
 		tui.setFocus(editor);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		const bottom = transcript.scrollTop;
 		assert.ok(bottom > 0);
@@ -1282,26 +1282,26 @@ describe("TuiAltScreen", () => {
 		// #10314: unmodified Home/End belong to the editor in every UI mode.
 		const editorKeys = ["\x1bOH", "\x1b[F", "\x1b[57423u", "\x1b[5;5~", "\x1b[6;5~"];
 		for (const input of editorKeys) terminal.sendInput(input);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(transcript.scrollTop, bottom);
 		assert.deepStrictEqual(editorInputs, editorKeys);
 
 		terminal.sendInput("\x1b[1;5H");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(transcript.scrollTop, 0);
 
 		terminal.sendInput("\x1b[1;5F");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(transcript.scrollTop, bottom);
 		assert.strictEqual(transcript.isFollowingEnd, true);
 
 		terminal.sendInput("\x1b[57423;5u");
 		terminal.sendInput("\x1b[57423;5:3u");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(transcript.scrollTop, 0);
 
 		terminal.sendInput("\x1b[6~");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(transcript.scrollTop, 1);
 		assert.deepStrictEqual(editorInputs, editorKeys);
 
@@ -1319,28 +1319,28 @@ describe("TuiAltScreen", () => {
 			),
 		);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(tui.viewportTop, 5);
 
 		terminal.sendInput("\x1b[57419;6u");
 		terminal.sendInput("\x1b[57419;6:3u");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(tui.viewportTop, 4);
 		assert.strictEqual(terminal.getViewport()[0]?.trimEnd(), "message 3");
 
 		terminal.sendInput("\x1b[1;6A");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(tui.viewportTop, 2);
 		assert.strictEqual(terminal.getViewport()[0]?.trimEnd(), "message 2");
 
 		terminal.sendInput("\x1b[57420;6u");
 		terminal.sendInput("\x1b[57420;6:3u");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(tui.viewportTop, 4);
 		assert.strictEqual(terminal.getViewport()[0]?.trimEnd(), "message 3");
 
 		terminal.sendInput("\x1b[1;6B");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(tui.viewportTop, 5);
 		assert.strictEqual(terminal.getViewport()[1]?.trimEnd(), "message 4");
 		assert.strictEqual(tui.isFollowingOutput, true);
@@ -1369,7 +1369,7 @@ describe("TuiAltScreen", () => {
 					),
 				);
 				tui.start();
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				assert.equal(getCapabilities().images, "kitty");
 				assert.ok(terminal.writesFrom().includes("\x1b_Ga=T,"));
 				assert.ok(!terminal.writesFrom().includes("\x1b]1337;File="));
@@ -1395,13 +1395,13 @@ describe("TuiAltScreen", () => {
 				invalidate: () => {},
 			});
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			tui.scrollToTop();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const eventCount = terminal.events.length;
 
 			tui.scrollBy(1);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(
 				terminal.events.slice(eventCount).some((event) => event.type === "write" && event.data.includes("\x1b[2J")),
 			);
@@ -1422,7 +1422,7 @@ describe("TuiAltScreen", () => {
 			invalidate: () => {},
 		});
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.strictEqual(tui.viewportTop, 3);
 		assert.ok(
@@ -1454,7 +1454,7 @@ describe("TuiAltScreen", () => {
 			);
 			tui.addChild(box);
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(getCapabilities().images, "sixel");
 			assert.ok(
 				terminal.events.some((event) => event.type === "write" && event.data.includes('\x1bP0;1q"1;1;40;36')),
@@ -1495,7 +1495,7 @@ describe("TuiAltScreen", () => {
 			);
 			shortTui.addChild(shortBox);
 			shortTui.start();
-			await shortTerminal.waitForRender();
+			await shortTerminal.waitForRender(shortTui);
 			const shortStopStart = shortTerminal.events.length;
 			shortTui.stop();
 			const shortStopDump = shortTerminal.events
@@ -1537,7 +1537,7 @@ describe("TuiAltScreen", () => {
 			);
 			tui.addChild(box);
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			const firstFrame = terminal.events
 				.filter((event) => event.type === "write")
@@ -1561,7 +1561,7 @@ describe("TuiAltScreen", () => {
 			bg = "\x1b[48;5;238m";
 			box.invalidate();
 			tui.requestRender();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const diffFrame = terminal.events
 				.slice(diffStart)
 				.filter((event) => event.type === "write")
@@ -1596,7 +1596,7 @@ describe("TuiAltScreen", () => {
 			);
 			shortTui.addChild(shortBox);
 			shortTui.start();
-			await shortTerminal.waitForRender();
+			await shortTerminal.waitForRender(shortTui);
 			const shortFrame = shortTerminal.events
 				.filter((event) => event.type === "write")
 				.map((event) => event.data)
@@ -1630,7 +1630,7 @@ describe("TuiAltScreen", () => {
 				invalidate: () => {},
 			});
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			assert.strictEqual(tui.viewportTop, 3);
 			const writes = terminal.events
@@ -1663,7 +1663,7 @@ describe("TuiAltScreen", () => {
 		tui.addChild(box);
 		tui.addChild({ render: () => ["after", "end"], invalidate: () => {} });
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.strictEqual(tui.viewportTop, 3);
 		assert.ok(
@@ -1685,7 +1685,7 @@ describe("TuiAltScreen", () => {
 		tui.addChild({ render: () => ["before", imageLine, "   | side", "   | side"], invalidate: () => {} });
 		tui.addChild({ render: () => ["after", "end"], invalidate: () => {} });
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.strictEqual(tui.viewportTop, 3);
 		assert.ok(
@@ -1717,7 +1717,7 @@ describe("TuiAltScreen", () => {
 		);
 		tui.addChild(image);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.equal(tui.viewportTop, 5);
 		const first = terminal.writesFrom();
 		const upload = "\x1bPtmux;\x1b\x1b_Ga=T,U=1";
@@ -1729,21 +1729,21 @@ describe("TuiAltScreen", () => {
 
 		let from = terminal.events.length;
 		tui.scrollBy(-1);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const scroll = terminal.writesFrom(from);
 		assert.ok(scroll.includes(`${cell}\u0312\u0305\u030e`));
 		assert.ok(!scroll.includes("\x1b_G") && !scroll.includes("\x1b[2J"));
 
 		from = terminal.events.length;
 		tui.requestRender(true);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const redraw = terminal.writesFrom(from);
 		assert.equal(redraw.split(upload).length - 1, 1);
 		assert.ok(redraw.indexOf(upload) < redraw.indexOf(cell));
 
 		from = terminal.events.length;
 		const overlay = tui.showOverlay(new Text("X", 0, 0), { width: 1, row: 1, col: 1 });
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const diff = terminal.writesFrom(from);
 		assert.ok(diff.includes("X"));
 		assert.equal(diff.split("\x1b[2K").length - 1, 1);
@@ -1773,7 +1773,7 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal, undefined, undefined, { mouse: false });
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			terminal.sendInput("\x1b[O");
 			tui.addChild(
 				new Image(
@@ -1785,11 +1785,11 @@ describe("TuiAltScreen", () => {
 				),
 			);
 			tui.requestRender();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.writesFrom().includes("i=91;AAAA"));
 			const from = terminal.events.length;
 			terminal.sendInput("\x1b[I");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const focused = terminal.writesFrom(from);
 			assert.ok(focused.includes("i=91;AAAA"));
 			assert.ok(!focused.includes("\x1b[2J"));
@@ -1835,19 +1835,19 @@ describe("TuiAltScreen", () => {
 		});
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.equal(queries, 1, "seed known clients on start");
 			assert.ok(terminal.writesFrom().includes("\x1b[?1004h"));
 
 			activeSnapshot = snapshotOf(originalClient);
 			terminal.sendInput("\x1b[I");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.equal(queries, 2, "track attaches before displaying the first image");
 			tui.addChild(
 				new Image("AAAA", "image/png", { fallbackColor: String }, { imageId: 91 }, { widthPx: 9, heightPx: 18 }),
 			);
 			tui.requestRender();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.writesFrom().includes("i=91;AAAA"));
 			for (const { snapshot, uploads, reason } of [
 				{ snapshot: snapshotOf(originalClient), uploads: 0, reason: "Cmd+Tab in the original client" },
@@ -1871,7 +1871,7 @@ describe("TuiAltScreen", () => {
 				const previousQueries = queries;
 				terminal.sendInput("\x1b[O");
 				terminal.sendInput("\x1b[I");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				assert.equal(queries, previousQueries + 1, reason);
 				const focused = terminal.writesFrom(from);
 				assert.equal(focused.split("i=91;AAAA").length - 1, uploads, reason);
@@ -1912,7 +1912,7 @@ describe("TuiAltScreen", () => {
 		});
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.equal(queries, 1, "seed known clients on start");
 			// No images yet -> timer should not poll.
 			t.mock.timers.tick(6000);
@@ -1926,7 +1926,7 @@ describe("TuiAltScreen", () => {
 				new Image("AAAA", "image/png", { fallbackColor: String }, { imageId: 92 }, { widthPx: 9, heightPx: 18 }),
 			);
 			tui.requestRender();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.writesFrom().includes("i=92;AAAA"));
 			assert.equal(setIntervalSpy.mock.callCount(), 1, "creates one poll timer once an image is uploaded");
 			const pollTimer = setIntervalSpy.mock.calls[0]?.result;
@@ -1936,7 +1936,7 @@ describe("TuiAltScreen", () => {
 			activeSnapshot = parseTmuxProbeOutput(["PANE\t$1\t1\t9x18\tall", pocketmuxClient, nativeClient].join("\n"));
 			const from = terminal.events.length;
 			t.mock.timers.tick(2000);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.equal(terminal.writesFrom(from).split("i=92;AAAA").length - 1, 1);
 
 			// Subsequent ticks with the same clients do not re-upload.
@@ -1992,15 +1992,15 @@ describe("TuiAltScreen", () => {
 			),
 		);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		for (let i = 1; i < images.length; i++) {
 			tui.scrollBy(1);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 		}
 		assert.ok(terminal.writesFrom().includes("\x1bPtmux;\x1b\x1b_Ga=d,d=I,i=500,q=2\x1b\x1b\\\x1b\\"));
 		const from = terminal.events.length;
 		tui.scrollToTop();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(terminal.writesFrom(from).includes("U=1,f=100,q=2,c=1,r=1,i=500;"));
 		const exitFrom = terminal.events.length;
 		tui.stop({ preserveScreen: true });
@@ -2034,15 +2034,15 @@ describe("TuiAltScreen", () => {
 		let image = makeImage("AAAA");
 		tui.addChild({ render: (width) => image.render(width), invalidate() {} });
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(terminal.writesFrom().includes("i=73;AAAA"));
 		let from = terminal.events.length;
 		tui.requestRender();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(!terminal.writesFrom(from).includes("U=1"));
 		image = makeImage("BBBB");
 		tui.requestRender();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(terminal.writesFrom(from).includes("i=73;BBBB"));
 		from = terminal.events.length;
 		tui.stop();
@@ -2072,11 +2072,11 @@ describe("TuiAltScreen", () => {
 		);
 		tui.addChild({ render: (width) => images.flatMap((im) => im.render(width)), invalidate() {} });
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const from = terminal.events.length;
 		images = [];
 		tui.requestRender();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const writes = terminal.writesFrom(from);
 		const deleteEnvelopes = writes
 			.split("\x1bPtmux;")
@@ -2386,12 +2386,12 @@ describe("TuiAltScreen", () => {
 				invalidate: () => {},
 			});
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const eventCount = terminal.events.length;
 
 			coveredLine = "changed";
 			tui.requestRender();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const redrawWrites = terminal.events
 				.slice(eventCount)
 				.filter((event): event is { type: "write"; data: string } => event.type === "write")
@@ -2421,12 +2421,12 @@ describe("TuiAltScreen", () => {
 			tui = new TuiAltScreen(terminal);
 			tui.setLayoutRoot({ render: () => lines, invalidate: () => {} });
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.events.some((event) => event.type === "write" && event.data.includes("\x1b_Ga=T")));
 			const eventCount = terminal.events.length;
 
 			terminal.resize(20, 8);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const redrawWrites = terminal.events
 				.slice(eventCount)
 				.filter((event): event is { type: "write"; data: string } => event.type === "write")
@@ -2441,7 +2441,7 @@ describe("TuiAltScreen", () => {
 			const shrinkEventCount = terminal.events.length;
 			lines = [imageLine, "", "", "new text"];
 			terminal.resize(20, 5);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const shrinkWrites = terminal.events
 				.slice(shrinkEventCount)
 				.filter((event): event is { type: "write"; data: string } => event.type === "write")
@@ -2473,7 +2473,7 @@ describe("TuiAltScreen", () => {
 			tui = new TuiAltScreen(terminal);
 			tui.setLayoutRoot({ render: () => ["before", imageLine, "", "", "after"], invalidate: () => {} });
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			const writes = terminal.events
 				.filter((event): event is { type: "write"; data: string } => event.type === "write")
@@ -2513,14 +2513,14 @@ describe("TuiAltScreen", () => {
 				]),
 			);
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.events.some((event) => event.type === "write" && event.data.includes("\x1b_Ga=T")));
 
 			const eventCount = terminal.events.length;
 			label.setText("changed");
 			header.setText("header\nsecond");
 			tui.requestRender();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const redrawWrites = terminal.events
 				.slice(eventCount)
 				.filter((event): event is { type: "write"; data: string } => event.type === "write")
@@ -2556,14 +2556,14 @@ describe("TuiAltScreen", () => {
 				),
 			);
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(terminal.events.some((event) => event.type === "write" && event.data.includes("\x1b_Ga=T")));
 
 			const eventCount = terminal.events.length;
 			tui.scrollBy(1);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			tui.scrollBy(-1);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const reentryWrites = terminal.events
 				.slice(eventCount)
 				.filter((event): event is { type: "write"; data: string } => event.type === "write")
@@ -2600,10 +2600,10 @@ describe("TuiAltScreen", () => {
 				),
 			);
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			for (let index = 1; index < imageLines.length; index++) {
 				tui.scrollBy(1);
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 			}
 			assert.ok(
 				terminal.events.some(
@@ -2613,7 +2613,7 @@ describe("TuiAltScreen", () => {
 
 			const eventCount = terminal.events.length;
 			tui.scrollToTop();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const reentryWrites = terminal.events
 				.slice(eventCount)
 				.filter((event): event is { type: "write"; data: string } => event.type === "write")
@@ -2651,10 +2651,10 @@ describe("TuiAltScreen", () => {
 				),
 			);
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			for (let index = 1; index < imageLines.length; index++) {
 				tui.scrollBy(1);
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 			}
 			assert.ok(
 				terminal.events.some(
@@ -2683,7 +2683,7 @@ describe("TuiAltScreen", () => {
 		tui.addChild(markdown);
 		tui.start();
 		t.after(() => tui.stop());
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trim()),
@@ -2700,7 +2700,7 @@ describe("TuiAltScreen", () => {
 		assert.strictEqual(getOsc8LinkAtColumn(rows[2], 22), undefined);
 		terminal.sendInput("\x1b[<0;4;3M");
 		terminal.sendInput("\x1b[<0;4;3m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(openedUrls, []);
 	});
 
@@ -2721,27 +2721,27 @@ describe("TuiAltScreen", () => {
 			),
 		);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;2;1M");
 		terminal.sendInput("\x1b[<3;2;1m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(openedUrls, [url]);
 
 		terminal.sendInput("\x1b[<0;2;2M");
 		terminal.sendInput("\x1b[<0;2;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(openedUrls, [url, belUrl]);
 
 		terminal.sendInput("\x1b[<0;2;3M");
 		terminal.sendInput("\x1b[<0;2;3m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(openedUrls, [url, belUrl, emojiUrl]);
 
 		terminal.sendInput("\x1b[<0;2;1M");
 		terminal.sendInput("\x1b[<32;4;1M");
 		terminal.sendInput("\x1b[<0;4;1m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(openedUrls, [url, belUrl, emojiUrl]);
 
 		tui.stop();
@@ -2752,12 +2752,12 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text("\x1b[1mal\x1b[0mpha\nbeta\ngamma\ndelta", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<32;4;2M");
 		terminal.sendInput("\x1b[<3;4;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		const expectedClipboardSequence = `\x1b]52;c;${Buffer.from("alpha\nbeta").toString("base64")}\x07`;
 		const clipboardWrites = terminal.events.filter(
@@ -2782,12 +2782,12 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text(`> ${renderFakeCursor("a")}bcd`, 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<32;6;1M");
 		terminal.sendInput("\x1b[<3;6;1m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.ok(
 			terminal.events.some((event) => event.type === "write" && event.data.includes("\x1b[27m\x1b[7mbcd")),
@@ -2808,12 +2808,12 @@ describe("TuiAltScreen", () => {
 		});
 		tui.addChild(new Text("alpha\nbeta\ngamma\ndelta", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<32;4;2M");
 		terminal.sendInput("\x1b[<0;4;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.deepStrictEqual(copied, ["alpha\nbeta"]);
 		assert.ok(
@@ -2837,12 +2837,12 @@ describe("TuiAltScreen", () => {
 		});
 		tui.addChild(new Text("alpha\nbeta\ngamma\ndelta", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<32;4;2M");
 		terminal.sendInput("\x1b[<0;4;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.deepStrictEqual(copied, []);
 		assert.strictEqual(tui.hasActiveSelection(), true);
@@ -2868,19 +2868,19 @@ describe("TuiAltScreen", () => {
 		);
 		tui.start();
 		t.after(() => tui.stop());
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(terminal.getViewport()[0].startsWith("### ▶ Done heading"));
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<32;7;1M");
 		terminal.sendInput("\x1b[<0;7;1m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(copied, ["D"]);
 
 		terminal.sendInput("\x1b[<0;5;1M");
 		terminal.sendInput("\x1b[<32;6;1M");
 		terminal.sendInput("\x1b[<0;6;1m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.equal(await tui.copyActiveSelectionToClipboard(), false);
 		assert.deepStrictEqual(copied, ["D"]);
 	});
@@ -2947,7 +2947,7 @@ describe("TuiAltScreen", () => {
 		tui.addChild(markdown);
 		tui.start();
 		t.after(() => tui.stop());
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const viewport = terminal.getViewport();
 		const row = viewport.findIndex((line) => line.includes("+ Cause: Done next"));
 		assert.ok(row >= 0);
@@ -2956,13 +2956,13 @@ describe("TuiAltScreen", () => {
 		terminal.sendInput(`\x1b[<0;1;${y}M`);
 		terminal.sendInput(`\x1b[<32;4;${y}M`);
 		terminal.sendInput(`\x1b[<0;4;${y}m`);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(copied, ["Ca"]);
 
 		terminal.sendInput(`\x1b[<0;${pill + 2};${y}M`);
 		terminal.sendInput(`\x1b[<32;${pill + 3};${y}M`);
 		terminal.sendInput(`\x1b[<0;${pill + 3};${y}m`);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(copied, ["Ca", "[[Completed]]"]);
 	});
 
@@ -2977,7 +2977,7 @@ describe("TuiAltScreen", () => {
 		});
 		tui.addChild(new Text("alpha\nbeta\ngamma\ndelta", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.strictEqual(tui.hasActiveSelection(), false);
 		assert.strictEqual(await tui.copyActiveSelectionToClipboard(), false);
@@ -2985,14 +2985,14 @@ describe("TuiAltScreen", () => {
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<32;4;2M");
 		terminal.sendInput("\x1b[<0;4;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.deepStrictEqual(copied, ["alpha\nbeta"]);
 		assert.strictEqual(tui.hasActiveSelection(), true);
 
 		copied.length = 0;
 		assert.strictEqual(await tui.copyActiveSelectionToClipboard(), true);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.deepStrictEqual(copied, ["alpha\nbeta"]);
 		assert.ok(terminal.getViewport().some((line) => line.includes("Copied!")));
@@ -3007,12 +3007,12 @@ describe("TuiAltScreen", () => {
 		});
 		tui.addChild(new Text("alpha\nbeta\ngamma\ndelta", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<32;4;2M");
 		terminal.sendInput("\x1b[<0;4;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.ok(terminal.getViewport().some((line) => line.includes("Copy failed")));
 		assert.ok(
@@ -3038,14 +3038,14 @@ describe("TuiAltScreen", () => {
 		};
 		tui.addChild(new Text("alpha\nbeta\ngamma\ndelta", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<32;4;2M");
 		terminal.sendInput("\x1b[<0;4;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(await tui.copyActiveSelectionToClipboard(), false);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.ok(terminal.getViewport().some((line) => line.includes("Clipboard unavailable: install wl-clipboard")));
 		assert.ok(terminal.getViewport().every((line) => !line.includes("Copy failed")));
@@ -3058,12 +3058,12 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text("foo  bar", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<0;1;1m");
 		terminal.sendInput("\x1b[<0;3;1M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.ok(terminal.events.some((event) => event.type === "write" && event.data.includes("foo\x1b[27m")));
 		tui.stop();
@@ -3087,14 +3087,14 @@ describe("TuiAltScreen", () => {
 			});
 			tui.addChild(new Text(line, 0, 0));
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			const oneBasedClickColumn = line.indexOf(needle) + 1;
 			terminal.sendInput(`\x1b[<0;${oneBasedClickColumn};1M`);
 			terminal.sendInput(`\x1b[<0;${oneBasedClickColumn};1m`);
 			terminal.sendInput(`\x1b[<0;${oneBasedClickColumn};1M`);
 			terminal.sendInput(`\x1b[<0;${oneBasedClickColumn};1m`);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			assert.deepStrictEqual(copied, [line]);
 			tui.stop();
@@ -3106,13 +3106,13 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text("foo  bar", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<0;1;1m");
 		terminal.sendInput("\x1b[<0;2;1M");
 		terminal.sendInput("\x1b[<32;4;1M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.ok(terminal.events.some((event) => event.type === "write" && event.data.includes("foo  \x1b[27m")));
 		tui.stop();
@@ -3123,14 +3123,14 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text("zero alpha beta\ngamma delta", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		// The second click lands on a different character in alpha.
 		terminal.sendInput("\x1b[<0;6;1M");
 		terminal.sendInput("\x1b[<0;6;1m");
 		terminal.sendInput("\x1b[<0;10;1M");
 		terminal.sendInput("\x1b[<0;10;1m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const alpha = `\x1b]52;c;${Buffer.from("alpha").toString("base64")}\x07`;
 		assert.ok(terminal.events.some((event) => event.type === "write" && event.data.includes(alpha)));
 
@@ -3140,7 +3140,7 @@ describe("TuiAltScreen", () => {
 		terminal.sendInput("\x1b[<0;14;1M");
 		terminal.sendInput("\x1b[<32;3;2M");
 		terminal.sendInput("\x1b[<0;3;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const words = `\x1b]52;c;${Buffer.from("beta\ngamma").toString("base64")}\x07`;
 		assert.ok(terminal.events.some((event) => event.type === "write" && event.data.includes(words)));
 
@@ -3150,7 +3150,7 @@ describe("TuiAltScreen", () => {
 		terminal.sendInput("\x1b[<0;9;2m");
 		terminal.sendInput("\x1b[<0;11;2M");
 		terminal.sendInput("\x1b[<0;11;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const line = `\x1b]52;c;${Buffer.from("gamma delta").toString("base64")}\x07`;
 		assert.ok(terminal.events.some((event) => event.type === "write" && event.data.includes(line)));
 
@@ -3162,7 +3162,7 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text("alpha\nbeta\ngamma\ndelta", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		const writeCount = () => terminal.events.filter((event) => event.type === "write").length;
 		const clipboardWriteCount = () =>
@@ -3171,7 +3171,7 @@ describe("TuiAltScreen", () => {
 		const idleWriteCount = writeCount();
 		terminal.sendInput("\x1b[O");
 		terminal.sendInput("\x1b[I");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(writeCount(), idleWriteCount);
 
 		// A completed click leaves a zero-width anchor, but later orphaned drag/release events must not extend it.
@@ -3179,20 +3179,20 @@ describe("TuiAltScreen", () => {
 		terminal.sendInput("\x1b[<0;1;1m");
 		terminal.sendInput("\x1b[<32;4;2M");
 		terminal.sendInput("\x1b[<0;4;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(clipboardWriteCount(), 0);
 
 		// Losing focus after a press without a drag cancels the press without repainting.
 		terminal.sendInput("\x1b[<0;1;3M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const pressedWriteCount = writeCount();
 		terminal.sendInput("\x1b[O");
 		terminal.sendInput("\x1b[I");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(writeCount(), pressedWriteCount);
 		terminal.sendInput("\x1b[<32;4;2M");
 		terminal.sendInput("\x1b[<0;4;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(clipboardWriteCount(), 0);
 		assert.ok(terminal.events.some((event) => event.type === "write" && event.data.includes("\x1b[?1004h")));
 
@@ -3205,15 +3205,15 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text("alpha\nbeta\ngamma\ndelta", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<32;4;2M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const focusLossEventCount = terminal.events.length;
 		terminal.sendInput("\x1b[O");
 		terminal.sendInput("\x1b[I");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const focusLossWrites = terminal.events
 			.slice(focusLossEventCount)
 			.filter((event): event is { type: "write"; data: string } => event.type === "write")
@@ -3225,7 +3225,7 @@ describe("TuiAltScreen", () => {
 
 		terminal.sendInput("\x1b[<32;4;2M");
 		terminal.sendInput("\x1b[<0;4;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(terminal.events.every((event) => event.type !== "write" || !event.data.includes("\x1b]52;c;")));
 		tui.stop();
 	});
@@ -3235,16 +3235,16 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text("alpha\nbeta\ngamma\ndelta", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<32;4;2M");
 		terminal.sendInput("\x1b[<0;4;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const completedWriteCount = terminal.events.filter((event) => event.type === "write").length;
 		terminal.sendInput("\x1b[O");
 		terminal.sendInput("\x1b[I");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(terminal.events.filter((event) => event.type === "write").length, completedWriteCount);
 
 		const redrawEventCount = terminal.events.length;
@@ -3292,7 +3292,7 @@ describe("TuiAltScreen", () => {
 			tui.addChild(new Text(lines, 0, 0));
 			tui.start();
 			try {
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				const initialTop = tui.viewportTop;
 				terminal.sendInput("\x1b[<0;1;3M");
 				terminal.sendInput("\x1b[<32;1;1M");
@@ -3303,7 +3303,7 @@ describe("TuiAltScreen", () => {
 				await new Promise((resolve) => setTimeout(resolve, 130));
 				assert.strictEqual(tui.viewportTop, interruptedTop, name);
 				terminal.sendInput("\x1b[<0;1;1m");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				assert.deepStrictEqual(copied, [], name);
 			} finally {
 				tui.stop();
@@ -3318,12 +3318,12 @@ describe("TuiAltScreen", () => {
 			scrollbarTui.setLayoutRoot(scrollView);
 			scrollbarTui.start();
 			try {
-				await scrollbarTerminal.waitForRender();
+				await scrollbarTerminal.waitForRender(scrollbarTui);
 				scrollbarTerminal.sendInput("\x1b[<0;10;6M");
 				const pressedTop = scrollView.scrollTop;
 				await interrupt(scrollbarTui, scrollbarTerminal);
 				// A restart drops the layout; render again so a surviving drag could reach the scrollbar.
-				await scrollbarTerminal.waitForRender();
+				await scrollbarTerminal.waitForRender(scrollbarTui);
 				scrollbarTerminal.sendInput("\x1b[<32;10;10M");
 				scrollbarTerminal.sendInput("\x1b[<0;10;10m");
 				assert.strictEqual(scrollView.scrollTop, pressedTop, name);
@@ -3345,7 +3345,7 @@ describe("TuiAltScreen", () => {
 			});
 			componentTui.start();
 			try {
-				await componentTerminal.waitForRender();
+				await componentTerminal.waitForRender(componentTui);
 				componentTerminal.sendInput("\x1b[<0;1;1M");
 				await interrupt(componentTui, componentTerminal);
 				componentTerminal.sendInput("\x1b[<32;5;3M");
@@ -3362,17 +3362,17 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text("one\ntwo\nthree\nfour", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		tui.flash("First", 80);
 		tui.flash("Second", 500);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		let viewport = terminal.getViewport();
 		assert.ok(viewport[0]?.endsWith(" First "));
 		assert.ok(viewport[1]?.endsWith(" Second "));
 
 		await new Promise((resolve) => setTimeout(resolve, 100));
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		viewport = terminal.getViewport();
 		assert.ok(viewport[0]?.endsWith(" Second "));
 		assert.ok(!viewport.some((line) => line.includes("First")));
@@ -3385,18 +3385,18 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text(Array.from({ length: 10 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(tui.viewportTop, 6);
 
 		terminal.sendInput("\x1b[<0;1;3M");
 		terminal.sendInput("\x1b[<32;1;1M");
 		await new Promise((resolve) => setTimeout(resolve, 130));
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		const selectionTop = tui.viewportTop;
 		assert.ok(selectionTop < 6, `expected auto-scroll above row 6, got ${selectionTop}`);
 		terminal.sendInput("\x1b[<0;1;1m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		// The release stops auto-scrolling, so the completed selection stops growing.
 		await new Promise((resolve) => setTimeout(resolve, 130));
 		assert.strictEqual(tui.viewportTop, selectionTop);
@@ -3417,7 +3417,7 @@ describe("TuiAltScreen", () => {
 		tui.addChild(new Text(Array.from({ length: 40 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0));
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const initialTop = tui.viewportTop;
 			terminal.sendInput("\x1b[<0;1;3M");
 			terminal.sendInput("\x1b[<32;1;1M");
@@ -3437,7 +3437,7 @@ describe("TuiAltScreen", () => {
 				},
 				{ anchor: "top-left", width: 10 },
 			);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			terminal.sendInput("\x1b[<0;1;1m");
 			assert.deepStrictEqual(overlayEvents, ["release"]);
 			const releasedTop = tui.viewportTop;
@@ -3459,7 +3459,7 @@ describe("TuiAltScreen", () => {
 		tui.addChild(new Text(Array.from({ length: 40 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0));
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			terminal.sendInput("\x1b[<0;1;3M");
 			terminal.sendInput("\x1b[<32;1;1M");
 			await new Promise((resolve) => setTimeout(resolve, 130));
@@ -3484,13 +3484,13 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text("A界🙂éZ", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		const wideSelection = `\x1b]52;c;${Buffer.from("界🙂").toString("base64")}\x07`;
 		terminal.sendInput("\x1b[<0;3;1M");
 		terminal.sendInput("\x1b[<32;4;1M");
 		terminal.sendInput("\x1b[<0;4;1m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(
 			terminal.events.filter((event) => event.type === "write" && event.data.includes(wideSelection)).length,
 			1,
@@ -3499,7 +3499,7 @@ describe("TuiAltScreen", () => {
 		terminal.sendInput("\x1b[<0;5;1M");
 		terminal.sendInput("\x1b[<32;2;1M");
 		terminal.sendInput("\x1b[<0;2;1m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(
 			terminal.events.filter((event) => event.type === "write" && event.data.includes(wideSelection)).length,
 			2,
@@ -3509,7 +3509,7 @@ describe("TuiAltScreen", () => {
 		terminal.sendInput("\x1b[<0;6;1M");
 		terminal.sendInput("\x1b[<32;7;1M");
 		terminal.sendInput("\x1b[<0;7;1m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(terminal.events.some((event) => event.type === "write" && event.data.includes(combiningSelection)));
 
 		tui.stop();
@@ -3520,11 +3520,11 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text(Array.from({ length: 8 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<66;1;1M");
 		terminal.sendInput("\x1b[<67;1;1M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(tui.viewportTop, 4);
 		assert.deepStrictEqual(
 			terminal.getViewport().map((line) => line.trimEnd()),
@@ -3546,17 +3546,17 @@ describe("TuiAltScreen", () => {
 			}),
 		);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;2;1M");
 		terminal.sendInput("\x1b[<0;2;1m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(clicks, 1);
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<32;4;2M");
 		terminal.sendInput("\x1b[<0;4;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(clicks, 1);
 		assert.ok(terminal.events.some((event) => event.type === "write" && event.data.includes("\x1b]52;c;")));
 		tui.stop();
@@ -3569,14 +3569,14 @@ describe("TuiAltScreen", () => {
 		tui.addChild(new Text(Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0));
 		const overlay = new InputOverlay();
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const topBefore = tui.viewportTop;
 		tui.showOverlay(overlay, { anchor: "top-left", width: 10 });
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(overlay.focused, true);
 
 		terminal.sendInput("\x1b[<64;3;1M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(tui.viewportTop < topBefore);
 		assert.deepStrictEqual(overlay.inputs, []);
 		tui.stop();
@@ -3596,12 +3596,12 @@ describe("TuiAltScreen", () => {
 		};
 		tui.addChild(component);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<32;5;2M");
 		terminal.sendInput("\x1b[<0;5;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.deepStrictEqual(events, ["press", "drag", "release"]);
 		assert.strictEqual(tui.getFocusedComponent(), component);
@@ -3609,7 +3609,7 @@ describe("TuiAltScreen", () => {
 		// The release ended the capture, so a later press below the component no longer reaches it.
 		terminal.sendInput("\x1b[<0;5;2M");
 		terminal.sendInput("\x1b[<0;5;2m");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(events, ["press", "drag", "release"]);
 		tui.stop();
 	});
@@ -3631,13 +3631,13 @@ describe("TuiAltScreen", () => {
 			},
 		});
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		for (let count = 0; count < 3; count++) {
 			terminal.sendInput("\x1b[<0;1;1M");
 			terminal.sendInput("\x1b[<0;1;1m");
 		}
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(clickCounts, [1, 2, 3]);
 		tui.stop();
 	});
@@ -3655,12 +3655,12 @@ describe("TuiAltScreen", () => {
 			handleMouse: (event) => (event.type === "move" ? { handled: true } : undefined),
 		});
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const renderedBeforeMotion = renderCount;
 		const writesBeforeMotion = terminal.events.filter((event) => event.type === "write").length;
 
 		terminal.sendInput("\x1b[<35;1;1M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(renderCount, renderedBeforeMotion);
 		assert.strictEqual(terminal.events.filter((event) => event.type === "write").length, writesBeforeMotion);
 		tui.stop();
@@ -3681,11 +3681,11 @@ describe("TuiAltScreen", () => {
 			),
 		);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const viewportTop = tui.viewportTop;
 
 		terminal.sendInput("\x1b[<64;1;1M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(wheelEvents, 1);
 		assert.strictEqual(tui.viewportTop, viewportTop);
 		tui.stop();
@@ -3696,7 +3696,7 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text("first\nsecond\nthird\nfourth\nfifth\nsixth", 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		tui.stop();
 
 		const startIndex = terminal.events.findIndex((event) => event.type === "start");
@@ -3733,23 +3733,23 @@ describe("TuiAltScreen", () => {
 		tui.addChild(new Text(Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0));
 		const overlay = new InputOverlay();
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const topBefore = tui.viewportTop;
 		const handle = tui.showOverlay(overlay);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(overlay.focused, true);
 
 		const keys = ["\x1b[5~", "\x1b[6~", "\x1bOH", "\x1bOF"];
 		for (const key of keys) terminal.sendInput(key);
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		assert.deepStrictEqual(overlay.inputs, keys);
 		assert.strictEqual(tui.viewportTop, topBefore);
 
 		handle.hide();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		terminal.sendInput("\x1b[5~");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(tui.viewportTop < topBefore);
 		tui.stop();
 	});
@@ -3761,7 +3761,7 @@ describe("TuiAltScreen", () => {
 		tui.addChild(new Text(Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0));
 		tui.setFocus(editor);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const topBefore = tui.viewportTop;
 
 		const hidden = tui.showOverlay(new InputOverlay());
@@ -3771,13 +3771,13 @@ describe("TuiAltScreen", () => {
 		const unfocused = new InputOverlay();
 		const unfocusedHandle = tui.showOverlay(unfocused);
 		unfocusedHandle.unfocus();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(nonCapturing.focused, false);
 		assert.strictEqual(unfocused.focused, false);
 
 		terminal.sendInput("\x1b[5~");
 		terminal.sendInput("\x1b[<64;10;3M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(tui.viewportTop < topBefore);
 		assert.deepStrictEqual(nonCapturing.inputs, []);
 		assert.deepStrictEqual(unfocused.inputs, []);
@@ -3789,16 +3789,16 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal);
 		tui.addChild(new Text(Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0));
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const topBefore = tui.viewportTop;
 
 		terminal.sendInput("\x1b[102;6u");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(terminal.getViewport().some((line) => line.includes("↑ ↓")));
 
 		terminal.sendInput("\x1b[5~");
 		terminal.sendInput("\x1b[<64;1;4M");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(tui.viewportTop < topBefore);
 		assert.ok(terminal.getViewport().some((line) => line.includes("↑ ↓")));
 		tui.stop();
@@ -3822,12 +3822,12 @@ describe("TuiAltScreen", () => {
 		tui.addChild(list);
 		tui.setFocus(list);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		const topBefore = tui.viewportTop;
 
 		terminal.sendInput("\x1b[6~"); // PageDown
 		terminal.sendInput("\x1b[1;5H"); // Ctrl+Home
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(list.getSelectedItem()?.value, "item-3");
 		assert.strictEqual(tui.viewportTop, topBefore);
 		tui.stop();
@@ -3859,24 +3859,24 @@ describe("TuiAltScreen", () => {
 		tui.addChild(editor);
 		tui.setFocus(editor);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		terminal.sendInput("/");
 		await new Promise((resolve) => setImmediate(resolve));
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(editor.isShowingAutocomplete(), true);
 		const topWithMenu = tui.viewportTop;
 		terminal.sendInput("\x1b[6~"); // PageDown pages the menu
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(tui.viewportTop, topWithMenu);
 
 		terminal.sendInput("\r");
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.strictEqual(submitted, "/command-5");
 		assert.strictEqual(editor.isShowingAutocomplete(), false);
 		const topWithoutMenu = tui.viewportTop;
 		terminal.sendInput("\x1b[5~"); // PageUp scrolls the transcript again
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		assert.ok(tui.viewportTop < topWithoutMenu);
 		tui.stop();
 	});
@@ -3888,13 +3888,13 @@ describe("TuiAltScreen", () => {
 		tui.addChild(status);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			terminal.sendInput("\x1b[O");
 
 			for (const frame of ["frame-1", "frame-2", "frame-3"]) {
 				status.setText(frame);
 				tui.requestRender();
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				assert.strictEqual(terminal.getViewport()[0]?.trimEnd(), frame);
 			}
 		} finally {
@@ -3919,20 +3919,20 @@ describe("TuiAltScreen", () => {
 		tui.addChild(loader);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(terminal.getViewport()[1]?.trim(), "1 Working");
 			terminal.sendInput("\x1b[O");
 
 			for (const frame of ["2 Working", "3 Working"]) {
 				t.mock.timers.tick(25);
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				assert.strictEqual(terminal.getViewport()[1]?.trim(), frame);
 			}
 
 			loader.stop();
 			terminal.sendInput("\x1b[I");
 			t.mock.timers.tick(25);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(terminal.getViewport()[1]?.trim(), "3 Working");
 		} finally {
 			loader.stop();
@@ -3958,14 +3958,14 @@ describe("TuiAltScreen", () => {
 		tui.addChild(container);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			scrollView.scrollBy(-3);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			// Select "line-11" on visible row 0 (col 1..8 in 1-based SGR mouse coordinates).
 			terminal.sendInput("\x1b[<0;1;1M");
 			terminal.sendInput("\x1b[<32;8;1M");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			const added = tui.prependScrollViewContent(scrollView, () => {
 				const earlier: Text[] = [];
@@ -3977,7 +3977,7 @@ describe("TuiAltScreen", () => {
 			assert.strictEqual(added, 10);
 
 			terminal.sendInput("\x1b[<0;8;1m");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(copied, "line-11");
 		} finally {
 			tui.stop();
@@ -4011,7 +4011,7 @@ describe("TuiAltScreen", () => {
 		tui.addChild(transcript);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.deepStrictEqual(encoded, ["opaque-jpeg"]);
 		} finally {
 			tui.stop({ preserveScreen: true });
@@ -4056,7 +4056,7 @@ describe("TuiAltScreen", () => {
 
 		tui.addChild(container);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		// With follow-end and viewport height 10, only the bottom images are visible.
 		// Offscreen images above should NOT have triggered async encoding.
@@ -4076,7 +4076,7 @@ describe("TuiAltScreen", () => {
 		const beforeCount = encodedKeys.length;
 		tui.scrollToTop();
 		tui.renderNow();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		// New images at the top should now be encoded.
 		assert.ok(
@@ -4129,7 +4129,7 @@ describe("TuiAltScreen", () => {
 
 		tui.addChild(container);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		await new Promise((resolve) => setTimeout(resolve, 30));
 		assert.strictEqual(transcodeCalls, 1, "only the visible bottom image should encode");
 
@@ -4138,7 +4138,7 @@ describe("TuiAltScreen", () => {
 		const eventsBeforeScroll = terminal.events.length;
 		tui.scrollToTop();
 		tui.renderNow();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		await new Promise((resolve) => setTimeout(resolve, 30));
 		assert.strictEqual(transcodeCalls, 1, "duplicate image must reuse cached PNG without re-encoding");
 		const scrollWrites = terminal.events
@@ -4193,7 +4193,7 @@ describe("TuiAltScreen", () => {
 
 		tui.addChild(container);
 		tui.start();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 
 		// Let async .kimg writes complete.
 		await new Promise((resolve) => setTimeout(resolve, 100));
@@ -4218,7 +4218,7 @@ describe("TuiAltScreen", () => {
 		// Scroll to top to bring offscreen images into view.
 		tui.scrollToTop();
 		tui.renderNow();
-		await terminal.waitForRender();
+		await terminal.waitForRender(tui);
 		await new Promise((resolve) => setTimeout(resolve, 100));
 
 		const afterScrollFiles = listKimgFiles();
@@ -4273,7 +4273,7 @@ describe("TuiAltScreen", () => {
 		tui.addChild(outer);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(renderCount, 1);
 			assert.ok(encoded.includes("nested-visible"), `expected visible nested image to encode, got ${encoded}`);
 			assert.ok(
@@ -4322,7 +4322,7 @@ describe("TuiAltScreen", () => {
 		tui.addChild(doc);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(transcodeCalls, 0, "offscreen image should remain deferred while scrolled at bottom");
 
 			writes.length = 0;
@@ -4399,7 +4399,7 @@ describe("TuiAltScreen", () => {
 		);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(getCapabilities().images, "sixel");
 			assert.ok(isSixelImageLine(terminal.writesFrom()), "initial frame in iTerm2 3.5.5 emits Sixel DCS");
 
@@ -4407,7 +4407,7 @@ describe("TuiAltScreen", () => {
 			activeTmux = ghostty;
 			const beforeGhostty = terminal.events.length;
 			terminal.sendInput("\x1b[I");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const ghosttyOut = terminal.writesFrom(beforeGhostty);
 			assert.strictEqual(getCapabilities().images, "kitty");
 			assert.strictEqual(getCapabilities().kittyPlaceholders, true);
@@ -4420,7 +4420,7 @@ describe("TuiAltScreen", () => {
 			const beforePlain = terminal.events.length;
 			terminal.sendInput("\x1b[O");
 			terminal.sendInput("\x1b[I");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const plainOut = terminal.writesFrom(beforePlain);
 			assert.strictEqual(getCapabilities().images, null);
 			assert.ok(!isSixelImageLine(plainOut), "must never emit Sixel DCS to plain client");
@@ -4478,7 +4478,7 @@ describe("TuiAltScreen", () => {
 		);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const startOut = terminal.writesFrom();
 			assert.strictEqual(getCapabilities().images, null, "detached pane starts without Sixel");
 			assert.ok(startOut.includes("\x1b[?1004h"), "detached tmux pane still enables focus reporting");
@@ -4488,7 +4488,7 @@ describe("TuiAltScreen", () => {
 			activeTmux = ghostty;
 			const beforeResize = terminal.events.length;
 			terminal.resize(50, 8);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const resizeOut = terminal.writesFrom(beforeResize);
 			assert.strictEqual(getCapabilities().images, "kitty");
 			assert.strictEqual(getCapabilities().kittyPlaceholders, true);
@@ -4562,7 +4562,7 @@ describe("TuiAltScreen", () => {
 		);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(getCapabilities().images, "sixel");
 			assert.ok(isSixelImageLine(terminal.writesFrom()), "starts on Sixel when only iTerm2 3.5.5 is attached");
 
@@ -4570,7 +4570,7 @@ describe("TuiAltScreen", () => {
 			activeTmux = mixedClients;
 			const beforeMixed = terminal.events.length;
 			t.mock.timers.tick(2000);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const mixedOut = terminal.writesFrom(beforeMixed);
 			assert.strictEqual(getCapabilities().images, null, "mixed client set disables Sixel without focus/resize");
 			assert.ok(!isSixelImageLine(mixedOut), "mixed client set must never emit Sixel DCS");
@@ -4580,7 +4580,7 @@ describe("TuiAltScreen", () => {
 			activeTmux = ghosttyOnly;
 			const beforeGhostty = terminal.events.length;
 			t.mock.timers.tick(2000);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const ghosttyOut = terminal.writesFrom(beforeGhostty);
 			assert.strictEqual(
 				getCapabilities().images,
@@ -4665,7 +4665,7 @@ describe("TuiAltScreen", () => {
 		);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(getCapabilities().images, "sixel");
 			assert.strictEqual(probeCalls, 1);
 
@@ -4684,14 +4684,14 @@ describe("TuiAltScreen", () => {
 				"focus and resize coalesce behind the in-flight poll without launching a duplicate",
 			);
 			// Let the resize frame paint BEFORE resolving either snapshot: SIXEL must be suppressed while probe is pending.
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const duringPendingOut = terminal.writesFrom(beforeResizeFrame);
 			assert.ok(!isSixelImageLine(duringPendingOut), "resize frame must not repaint SIXEL while probe is pending");
 
 			// Now resolve the stale poll with the old iTerm2 Sixel snapshot: it must be dropped and followed by Ghostty.
 			const beforeResolve = terminal.events.length;
 			resolveDeferredPoll(iTermSixel);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const afterOut = terminal.writesFrom(beforeResolve);
 			assert.strictEqual(probeCalls, 3, "exactly one coalesced follow-up refresh ran");
 			assert.strictEqual(getCapabilities().images, "kitty", "stale Sixel snapshot must not overwrite Ghostty");
@@ -4756,11 +4756,11 @@ describe("TuiAltScreen", () => {
 		);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(startupCalls, 1, "invoked async startup probe once");
 			const beforeResolve = terminal.events.length;
 			resolveStartup(ghostty);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(startupCalls, 1, "applied first async startup snapshot without waiting for a second probe");
 			assert.strictEqual(getCapabilities().images, "kitty");
 			assert.strictEqual(getCapabilities().kittyPlaceholders, true);
@@ -4778,7 +4778,7 @@ describe("TuiAltScreen", () => {
 		});
 		tui2.start();
 		try {
-			await terminal2.waitForRender();
+			await terminal2.waitForRender(tui2);
 		} finally {
 			tui2.stop({ preserveScreen: true });
 		}
@@ -4838,13 +4838,13 @@ describe("TuiAltScreen", () => {
 		);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.ok(isSixelImageLine(terminal.writesFrom()), "starts on Sixel");
 
 			// Resize triggers a probe that times out: SIXEL must stay suppressed (text fallback only).
 			const beforeResize = terminal.events.length;
 			terminal.resize(46, 7);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(probeCalls, 2);
 			assert.ok(
 				!isSixelImageLine(terminal.writesFrom(beforeResize)),
@@ -4854,7 +4854,7 @@ describe("TuiAltScreen", () => {
 			// Subsequent poll succeeds confirming client still supports SIXEL -> SIXEL repaints cleanly.
 			const beforeRetry = terminal.events.length;
 			t.mock.timers.tick(2000);
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			assert.strictEqual(probeCalls, 3);
 			assert.ok(
 				isSixelImageLine(terminal.writesFrom(beforeRetry)),
@@ -4890,10 +4890,10 @@ describe("TuiAltScreen", () => {
 		);
 		stopTui.addChild(stopBox);
 		stopTui.start();
-		await stopTerminal.waitForRender();
+		await stopTerminal.waitForRender(stopTui);
 		assert.ok(isSixelImageLine(stopTerminal.writesFrom()), "starts on Sixel before failed resize");
 		stopTerminal.resize(46, 7);
-		await stopTerminal.waitForRender();
+		await stopTerminal.waitForRender(stopTui);
 		const beforeStop = stopTerminal.events.length;
 		stopTui.stop();
 		const stopDump = stopTerminal.writesFrom(beforeStop);
@@ -4927,9 +4927,9 @@ describe("TuiAltScreen", () => {
 		);
 		overlayTui.start();
 		try {
-			await overlayTerminal.waitForRender();
+			await overlayTerminal.waitForRender(overlayTui);
 			overlayTerminal.resize(42, 6);
-			await overlayTerminal.waitForRender();
+			await overlayTerminal.waitForRender(overlayTui);
 			const row1 = stripTerminalSequences(overlayTui.getScreenLines()[1] ?? "");
 			assert.ok(!isSixelImageLine(overlayTui.getScreenLines()[1] ?? ""), "deferred overlay emits no SIXEL");
 			assert.ok(

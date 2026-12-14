@@ -78,29 +78,29 @@ describe.each(["regular", "fullscreen"] as const)("%s chat background boundary",
 			};
 			renderer.start();
 			try {
-				await terminal.waitForRender();
+				await terminal.waitForRender(renderer);
 				assertFrame();
 				tools[35].updateResult({
 					content: [{ type: "text", text: "Final output\nSecond detail" }],
 					isError: false,
 				});
 				renderer.requestRender();
-				await terminal.waitForRender();
+				await terminal.waitForRender(renderer);
 				assertFrame();
 				expect(terminal.getViewport().join("\n")).toContain("AFTER CARDS");
 				if (renderer instanceof TuiAltScreen) {
 					renderer.scrollToTop();
-					await terminal.waitForRender();
+					await terminal.waitForRender(renderer);
 					assertFrame();
 					renderer.scrollToBottom();
-					await terminal.waitForRender();
+					await terminal.waitForRender(renderer);
 					assertFrame();
 				}
 				terminal.resize(52, 24);
-				await terminal.waitForRender();
+				await terminal.waitForRender(renderer);
 				assertFrame();
 				terminal.resize(100, 60);
-				await terminal.waitForRender();
+				await terminal.waitForRender(renderer);
 				assertFrame();
 			} finally {
 				renderer.stop();
@@ -142,10 +142,10 @@ describe.each([false, "hybrid"] as const)("chat gutter protocol compatibility (c
 		renderer.addChild(chat);
 		renderer.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(renderer);
 			const top = renderer.viewportTop;
 			terminal.sendInput("\x1b[1;6A");
-			await terminal.waitForRender();
+			await terminal.waitForRender(renderer);
 			expect(renderer.viewportTop).toBeLessThan(top);
 			expect(terminal.output).not.toContain("\x1b]133;");
 		} finally {
@@ -191,7 +191,7 @@ describe.each([false, "hybrid"] as const)("chat gutter protocol compatibility (c
 		renderer.addChild(chat);
 		renderer.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(renderer);
 			expect(renderer.viewportTop).toBeGreaterThan(anchor + 1);
 			expect(terminal.output).toContain(png);
 		} finally {

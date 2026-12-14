@@ -1,7 +1,8 @@
 // The `Person` object (`person-object.ts`; target §10): a person holds themself with the tick `rename`
-// (`renamePerson`), an owner holds anyone without it, everyone else (another member, a session's agent, the server) is
-// denied; a removed person denies every holder, live. Its info follows the person's row (a rename included); its
-// groups come whole, one row per source in the one row shape (an outside group too), and follow memberships live.
+// (`renamePerson`), an owner holds anyone without it (live as the flag is given or taken), everyone else (another
+// member, a session's agent, the server) is denied; a removed person denies every holder, live. Its info follows the
+// person's row (a rename included); its groups come whole, one row per source in the one row shape (an outside group
+// too), each with its home (its managing workspace, else Pi), and follow memberships live.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -18,6 +19,7 @@ import {
 } from "@earendil-works/p4/v1";
 import { ids, refused, within } from "@earendil-works/p4/v1/testing";
 import { ThingsStore } from "../../src/things/contract.server.ts";
+import { NO_PARENT } from "../../src/things/tables.ts";
 import { type World, world } from "./world.ts";
 
 const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
@@ -87,6 +89,36 @@ describe("who holds a person", () => {
 				"notGiven",
 			);
 		}
+	});
+
+	it("admits a person made an owner, live, and denies their hold once the flag is taken", async () => {
+		const leo = await person("Leo");
+		const kim = await person("Kim");
+		await refused(
+			holding(kim, leo.person, async () => null),
+			"forbidden",
+		);
+		await store.setOwner({ person: kim.person, owner: true }, context);
+		await holding(kim, leo.person, async (ref, ctx) => {
+			assert.equal(ref.granted.has("rename"), false);
+			assert.equal(ref.info.value.name, "Leo");
+			await store.setOwner({ person: kim.person, owner: false }, context);
+			await until(
+				ref.state,
+				(state) => state.kind === "failed" && state.cause.kind === "denied",
+				within("the former owner's hold denied", ctx),
+			);
+		});
+	});
+
+	it("follows the person's own owner flag in their info", async () => {
+		const leo = await person("Leo");
+		await holding(leo, leo.person, async (ref, ctx) => {
+			await store.setOwner({ person: leo.person, owner: true }, context);
+			await until(ref.info, (info) => info.owner, within("made an owner", ctx));
+			await store.setOwner({ person: leo.person, owner: false }, context);
+			await until(ref.info, (info) => !info.owner, within("removed as owner", ctx));
+		});
 	});
 
 	it("denies every holder once the person is removed, live", async () => {
@@ -169,6 +201,30 @@ describe("a person's groups", () => {
 				ref.groups,
 				(list) => !list.rows.some(({ group }) => group === groups[0]),
 				within("out of g0", ctx),
+			);
+		});
+	});
+
+	// Astra, ERNDL-1723 round 1 (must 3): a member present nowhere opens their group at its home, Pi's id included.
+	it("gives each group row its home: its managing workspace, else Pi's id", async () => {
+		const leo = await person("Leo");
+		const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
+		const managers = [
+			{ kind: "people" },
+			{ kind: "workspace", workspace: ids.workspace("w1") },
+			{ kind: "provider", name: "radius" },
+			{ kind: "plugin", plugin: ids.plugin("acme.polls") },
+		] as const;
+		for (const managedBy of managers) {
+			const group = await store.makeGroup({ name: managedBy.kind, managedBy }, context);
+			await store.addToGroup({ group, person: leo.person, source: BY }, context);
+		}
+		await holding(leo, leo.person, async (ref, ctx) => {
+			await until(ref.groups, (list) => list.rows.length === managers.length, within("the groups", ctx));
+			assert.deepEqual(
+				Object.fromEntries(ref.groups.value.rows.map((row) => [row.name, row.home])),
+				{ people: pi, workspace: ids.workspace("w1"), provider: pi, plugin: pi },
+				"a group row's home is its managing workspace, else Pi",
 			);
 		});
 	});

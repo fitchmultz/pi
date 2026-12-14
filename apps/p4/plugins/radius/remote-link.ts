@@ -1,8 +1,8 @@
 // The host link: this Pi as a server at Radius's relay (relay protocol v5, `remote-protocol.ts`), one outbound
 // WebSocket at a time to `wss://<gateway>/v1/servers/<server id>/connect` with the owner's bearer (fresh at each
 // connect), its name and `bridge=pi-host`, kept up until its context aborts (the switch turned off, a sign-out, a
-// sign-in to another account). Each loss closes its channels and is retried after 1 s, doubling to 30 s (reset once a
-// connect held); a refused handshake says why from its status (401 the sign-in, 403 the account lacks Radius's
+// sign-in to another account). Each loss closes its channels and is retried after 1 s, doubling to 30 s (reset once
+// a connect held); a refused handshake says why from its status (401 the bearer, 403 the account lacks Radius's
 // `pi_shell`, 409 another host holds the server, 429 too many connects: retried after its `Retry-After`). It connects
 // replacing a host left behind (`replace=1`: the relay keeps a lost host until its own heartbeat expires, and refuses
 // another meanwhile), except after another host with this server id replaced it (1012 "Server host replaced"): then it
@@ -11,19 +11,26 @@
 // keeps its own heartbeat on the wall clock (a machine that slept finds its socket stale at once): a ping after 20 s
 // without a message from the relay, the socket given up after 60 s. Channels: the owner's to p4's own page, an HTTP
 // one on the host socket (`remote-http.ts`), a WebSocket one on a socket of its own (`remote-socket.ts`), both to p4 on
-// loopback marked as relayed (`remote-mark.ts`); every other is refused with 1008 (the browser sees 403): anyone else
-// (a member, a guest), a forward or a stream, and a Pi client's channel (no request).
+// loopback marked as relayed (`remote-mark.ts`); one naming a forward of this device, to that forward's program as
+// `remote-forward.ts` says (the owner's, a public forward's visitors'), a visitor's ended once its forward is closed or
+// no longer public; every other is refused with 1008 (the browser sees 403): anyone else (a member, a guest) on p4's
+// page, a stream, and a Pi client's channel (no request). The relay's upgrade answer names the forwards' origins
+// (`relay-origins.ts`), read at each connect. `channel_tickets=1` asks for a single-use ticket on each WebSocket
+// channel, so pairing it need not authenticate the owner again.
 
 import { setTimeout as sleep } from "node:timers/promises";
-import { type Context, type Problem, reportError } from "@earendil-works/p4/v1";
+import { type Context, type Problem, reportError, type Watchable, withAbortSignal } from "@earendil-works/p4/v1";
 import { WebSocket } from "@earendil-works/p4/v1/server";
 import type { RadiusAccessValue } from "./contract.server.ts";
-import type { RemoteLink } from "./contract.ts";
+import type { RemoteStatus } from "./contract.ts";
+import type { StoredForward } from "./device-forwards.ts";
+import type { Principal } from "./identity.ts";
 import { messages } from "./messages.ts";
-import { type Principal, principalOf } from "./oauth.ts";
 import { problemOf, redacted } from "./problems.ts";
+import { originsOf, type RemoteOrigins } from "./relay-origins.ts";
 import type { Channel, ChannelSink } from "./remote-channel.ts";
-import { httpChannel } from "./remote-http.ts";
+import { type ForwardCaller, forwardRoute, type LinkForward } from "./remote-forward.ts";
+import { httpChannel, textAnswer } from "./remote-http.ts";
 import type { RemoteMark } from "./remote-mark.ts";
 import {
 	type ChannelOpen,
@@ -36,12 +43,13 @@ import {
 	parseRelayMessage,
 	type RelayMessage,
 	type RelayPrincipal,
+	type RequestHead,
 } from "./remote-protocol.ts";
-import { MESSAGE_MAX_BYTES, socketChannel } from "./remote-socket.ts";
+import { MESSAGE_MAX_BYTES, type SocketOpen, socketChannel } from "./remote-socket.ts";
 
 /** What the link works with besides its context. */
 export type LinkParts = {
-	/** The owner's Radius sign-in it connects with. */
+	/** The owner's sign-in to Radius it connects with. */
 	readonly access: RadiusAccessValue;
 	readonly mark: RemoteMark;
 	/** The Radius shell that may frame the page (`undefined`: none). */
@@ -52,30 +60,31 @@ export type LinkParts = {
 	port(): number | undefined;
 	/** The server id this Pi is registered as for `owner` at the access's gateway. */
 	serverOf(owner: Principal, context: Context): Promise<string>;
-	/** Shows how the link stands. */
-	show(link: RemoteLink): void;
+	/** Shows how remote access stands. */
+	show(status: RemoteStatus): void;
+	/** This device's forwards, live. */
+	readonly forwards: Watchable<readonly StoredForward[]>;
+	/** Takes the forwards' origins the relay named at a connect. */
+	origins(origins: RemoteOrigins): void;
 };
 
 const RETRY_MIN_MS = 1_000;
 
 const RETRY_MAX_MS = 30_000;
 
-const CONNECTING: RemoteLink = { status: "connecting" };
+const CONNECTING: RemoteStatus = { status: "connecting" };
 
 /** Keeps the host link up until `context` aborts (see the file's head); resolves then. */
 export async function keepLink(parts: LinkParts, context: Context): Promise<void> {
 	const signal = context.abortSignal ?? NEVER;
 	let backoff = RETRY_MIN_MS;
 	let claim: Claim = "replace";
-	// Whom the access is: the same for the sign-in's life, asked once it connected.
-	let owner: Principal | undefined;
-	const ownerOf = async (bearer: string) => {
-		owner ??= await principalOf(parts.access.gateway, bearer, signal);
-		return owner;
-	};
+	// Whom the access is: the principal its sign-in verified, pinned for the sign-in's life (every bearer it answers
+	// is that principal's).
+	const owner: Principal = { principal: parts.access.principal, organization: parts.access.organization };
 	parts.show(CONNECTING);
 	for (;;) {
-		const ended: Ended = await connectOnce(parts, claim, ownerOf, context).catch(
+		const ended: Ended = await connectOnce(parts, claim, owner, context).catch(
 			(error: unknown): Ended => ({ kind: "failed", problem: problemOf(error, FAILED), waitMs: 0 }),
 		);
 		if (signal.aborted) return;
@@ -84,7 +93,7 @@ export async function keepLink(parts: LinkParts, context: Context): Promise<void
 			// Once it held the server, a host left behind is its own; replaced, the server is the other's until it leaves.
 			claim = ended.kind === "replaced" ? "wait" : "replace";
 		}
-		parts.show({ status: "retrying", problem: ended.problem });
+		parts.show({ status: "offline", problem: ended.problem });
 		const waitMs = ended.kind === "failed" ? Math.max(backoff, ended.waitMs) : backoff;
 		await sleep(waitMs, undefined, { signal }).catch(() => {});
 		if (signal.aborted) return;
@@ -116,20 +125,15 @@ const HANDSHAKE_MS = 30_000;
 /** A data frame's envelope, which the relay's limit on a message leaves room for. */
 const FRAME_HEADER_BYTES = 18;
 
-/** One connection: a fresh bearer, whom it is, the server id, then the host socket until it closes. */
-async function connectOnce(
-	parts: LinkParts,
-	claim: Claim,
-	ownerOf: (bearer: string) => Promise<Principal>,
-	context: Context,
-): Promise<Ended> {
+/** One connection as `owner`: a fresh bearer, the server id, then the host socket until it closes. */
+async function connectOnce(parts: LinkParts, claim: Claim, owner: Principal, context: Context): Promise<Ended> {
 	const bearer = await parts.access.token(context);
-	const owner = await ownerOf(bearer);
 	const server = await parts.serverOf(owner, context);
 	context.abortSignal?.throwIfAborted();
 	const url = relayUrl(parts.access.gateway, `/v1/servers/${server}/connect`);
 	if (parts.name !== "") url.searchParams.set("name", parts.name);
 	url.searchParams.set("bridge", "pi-host");
+	url.searchParams.set("channel_tickets", "1");
 	if (claim === "replace") url.searchParams.set("replace", "1");
 	const socket = new WebSocket(url, HOST_SUBPROTOCOL, {
 		headers: { authorization: `Bearer ${bearer}` },
@@ -166,6 +170,14 @@ class HostLink implements ChannelSink {
 	readonly #parts: LinkParts;
 	readonly #context: Context;
 	readonly #channels = new Map<string, Channel>();
+	/** The open channels naming a forward: which, and whether a visitor's (counted in `#visitors`). */
+	readonly #forwarded = new Map<string, Forwarded>();
+	readonly #visitors = { http: 0, ws: 0 };
+	/** The forwards by id, made from `#seen` (the forwards' last value) when it changes. */
+	#byId: ReadonlyMap<string, LinkForward> = new Map();
+	#seen: readonly StoredForward[] | undefined;
+	/** Ends what the socket follows (the forwards) once it closed. */
+	readonly #followed = new AbortController();
 	#heard = Date.now();
 	#pinged = 0;
 	/** Why it ends, when known before the close: a refusal, a failure, a heartbeat lost. */
@@ -189,12 +201,14 @@ class HostLink implements ChannelSink {
 			else socket.terminate();
 			ended.resolve({ kind: "closed", problem: lost("ended") });
 		};
+		void this.#followForwards();
 		context.abortSignal?.addEventListener("abort", stop, { once: true });
+		socket.on("upgrade", (response) => parts.origins(originsOf(response.headers)));
 		socket.on("open", () => {
 			this.#opened = true;
 			this.#heard = Date.now();
 			beat = setInterval(() => this.#beat(), BEAT_MS);
-			parts.show({ status: "connected", url: this.#shellUrl() });
+			parts.show({ status: "online", url: this.#shellUrl() });
 		});
 		// With this listener `ws` leaves a refused handshake open: its status says why, its body goes to the log.
 		socket.on("unexpected-response", (_request, response) => {
@@ -221,6 +235,7 @@ class HostLink implements ChannelSink {
 		});
 		socket.on("close", (code, reason) => {
 			clearInterval(beat);
+			this.#followed.abort();
 			context.abortSignal?.removeEventListener("abort", stop);
 			this.#closeAll();
 			const said = reason.toString("utf8");
@@ -248,6 +263,10 @@ class HostLink implements ChannelSink {
 
 	ended(channel: string): void {
 		this.#channels.delete(channel);
+		const forwarded = this.#forwarded.get(channel);
+		if (forwarded === undefined) return;
+		this.#forwarded.delete(channel);
+		if (forwarded.visitor) this.#visitors[forwarded.kind]--;
 	}
 
 	/** Pings after 20 s without a message from the relay; gives the socket up after 60 s. */
@@ -305,19 +324,31 @@ class HostLink implements ChannelSink {
 		}
 	}
 
-	/** Opens the owner's channel to p4's own page; refuses every other with 1008, one p4 can't take now with 1011. */
+	/**
+	 * Opens the owner's channel to p4's own page, or a forward's (`#openForward`); refuses every other with 1008, one p4
+	 * can't take now with 1011.
+	 */
 	#open(message: ChannelOpen): void {
 		const id = message.connection_id;
-		const { request: head, public_origin: origin } = message;
+		const { request: head, public_origin: origin, kind, channel_ticket: ticket } = message;
 		if (
 			this.#channels.has(id) ||
-			message.kind === "stream" ||
-			message.forward !== undefined ||
+			kind === "stream" ||
 			head === undefined ||
 			origin === undefined ||
-			!isOrigin(origin) ||
-			!this.#isOwner(message.principal)
+			!isOrigin(origin)
 		) {
+			this.#refuse(id, 1008);
+			return;
+		}
+		if (message.forward !== undefined) {
+			this.#openForward(
+				{ id, kind, head, origin, forward: message.forward, window: message.window, ticket },
+				message.principal,
+			);
+			return;
+		}
+		if (!this.#isOwner(message.principal)) {
 			this.#refuse(id, 1008);
 			return;
 		}
@@ -326,30 +357,96 @@ class HostLink implements ChannelSink {
 			this.#refuse(id, 1011);
 			return;
 		}
-		const { owner, server } = this.#connected;
+		const { owner } = this.#connected;
 		const marks = { publicOrigin: origin, principal: owner.principal, organization: owner.organization };
 		const headers = this.#parts.mark.headers(head, marks, `127.0.0.1:${port}`, this.#parts.shell);
-		const access = this.#parts.access;
+		const target = { host: "127.0.0.1", port } as const;
 		try {
 			const channel =
-				message.kind === "http"
-					? httpChannel({ id, head, headers, port, window: message.window ?? WINDOW_BYTES }, this)
-					: socketChannel(
-							{
-								id,
-								head,
-								headers,
-								port,
-								url: relayUrl(access.gateway, `/v1/servers/${server}/channels/${id}`),
-								bearer: (context) => access.token(context),
-							},
-							this,
-							this.#context,
-						);
+				kind === "http"
+					? httpChannel({ id, head, headers, target, window: message.window ?? WINDOW_BYTES, pass: PAGE }, this)
+					: this.#socketTo({ id, head, headers, target, ticket });
 			this.#channels.set(id, channel);
 		} catch {
 			// The browser's subprotocols may be no tokens: the loopback WebSocket refuses them at once.
 			this.#refuse(id, 1011);
+		}
+	}
+
+	/** Opens a channel naming a forward of this device as `remote-forward.ts` says, or answers it. */
+	#openForward(open: ForwardOpen, principal: RelayPrincipal | undefined): void {
+		const { id, kind, head, origin, forward } = open;
+		const caller: ForwardCaller =
+			principal === undefined ? "anonymous" : this.#isOwner(principal) ? "owner" : "other";
+		const route = forwardRoute({
+			kind,
+			head,
+			publicOrigin: origin,
+			caller,
+			forward: this.#forwardOf(forward),
+			ownPort: this.#parts.port(),
+			visitors: this.#visitors[kind],
+		});
+		if (route.kind === "answer") {
+			if (kind === "http") textAnswer(id, route.status, route.text, this);
+			else this.#refuse(id, 1008);
+			return;
+		}
+		const { target, headers, visitor } = route;
+		try {
+			const channel =
+				kind === "http"
+					? httpChannel(
+							{
+								id,
+								head,
+								headers,
+								target,
+								window: open.window ?? WINDOW_BYTES,
+								pass: { kind: "forward", origin },
+							},
+							this,
+						)
+					: this.#socketTo({ id, head, headers, target, ticket: open.ticket });
+			this.#channels.set(id, channel);
+			this.#forwarded.set(id, { forward, kind, visitor });
+			if (visitor) this.#visitors[kind]++;
+		} catch {
+			// The browser's subprotocols may be no tokens: the loopback WebSocket refuses them at once.
+			this.#refuse(id, 1011);
+		}
+	}
+
+	/** A WebSocket channel to `open.target`, paired on the relay's socket for it. */
+	#socketTo(open: Pick<SocketOpen, "id" | "head" | "headers" | "target" | "ticket">): Channel {
+		const access = this.#parts.access;
+		const url = relayUrl(access.gateway, `/v1/servers/${this.#connected.server}/channels/${open.id}`);
+		return socketChannel({ ...open, url, bearer: (context) => access.token(context) }, this, this.#context);
+	}
+
+	/** Forward `forward` of this device as the link routes it, `undefined` for none. */
+	#forwardOf(forward: string): LinkForward | undefined {
+		const now = this.#parts.forwards.value;
+		if (now !== this.#seen) {
+			this.#seen = now;
+			this.#byId = new Map(now.map((row) => [row.forward, { port: row.port, public: row.public }]));
+		}
+		return this.#byId.get(forward);
+	}
+
+	/** Follows the forwards while the socket lives: a visitor's channel ends once its forward is gone or private. */
+	async #followForwards(): Promise<void> {
+		try {
+			const watch = await this.#parts.forwards.watch(withAbortSignal(this.#followed.signal, this.#context));
+			watch.start(async () => {
+				for (const [id, { forward, visitor }] of [...this.#forwarded]) {
+					if (!visitor || this.#forwardOf(forward)?.public === true) continue;
+					this.#refuse(id, 1008);
+					this.#channels.get(id)?.close();
+				}
+			});
+		} catch {
+			// The socket closed, or the link ended, before the watch began.
 		}
 	}
 
@@ -382,6 +479,23 @@ class HostLink implements ChannelSink {
 	}
 }
 
+/** A channel naming a forward: its id, kind, head, public origin, the forward's id and the relay's window or ticket. */
+type ForwardOpen = {
+	readonly id: string;
+	readonly kind: "http" | "ws";
+	readonly head: RequestHead;
+	readonly origin: string;
+	readonly forward: string;
+	readonly window: number | undefined;
+	readonly ticket: string | undefined;
+};
+
+/** An open channel naming a forward: which, its kind, and whether a visitor's. */
+type Forwarded = { readonly forward: string; readonly kind: "http" | "ws"; readonly visitor: boolean };
+
+/** How p4's page's responses pass on. */
+const PAGE = { kind: "page" } as const;
+
 /** The relay's window of an HTTP channel when its `connection_open` names none: Radius's default. */
 const WINDOW_BYTES = 256 * 1024;
 
@@ -409,7 +523,7 @@ function lost(details: string): Problem {
 /** A refused handshake's problem, from its status alone. */
 function refusal(status: number): Problem {
 	const details = `Radius answered ${status}`;
-	if (status === 401) return { message: messages.message("signInRefused"), details };
+	if (status === 401) return { message: messages.message("sessionEnded"), details };
 	if (status === 403) return { message: messages.message("remoteNotEnabled"), details };
 	if (status === 409) return { message: messages.message("remoteTaken"), details };
 	if (status === 429) return { message: messages.message("remoteRateLimited"), details };

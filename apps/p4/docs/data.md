@@ -24,6 +24,16 @@ A brand changes nothing stored: `str<ThingId>()` is `str()` in the fingerprint, 
 `tx.get`, `update`, `delete` or a cache lookup, a condition such as `eq` or `inArray`): a swapped or plain id there
 doesn't compile. Renaming a column changes the fingerprint: an `evolveTable` step.
 
+A stored column (a `json(...)` cell's schema too) carries no pattern and no bounds: the wire's schemas check what is
+written, so a changed rule there changes nothing stored. The location columns show why: their version 1 kept
+`FolderPath`'s `^/`, so taking a Windows folder (`C:\Users\anna`) needed a version and a `migrate` per table; from
+version 2 they store `{ machine: str<MachineId>(), folder: FolderColumn }` (`plugins/sessions/tables.ts`,
+`StoredLocationOrNull`).
+
+Ids are opaque too: a new id format is no stored-data change. New UUID ids are UUIDv7s (`uuidv7()`, `/v1`), whose
+mint order gives new keys locality in their index; the UUIDv4s stored before stay as they are (target §2, "Typed
+ids").
+
 A name is stored data too: a table's or a document's name is its SQL table's, a kind's name is in its things' rows, a
 mark's and a Selection's in theirs, and a plugin's declared name in the rows it made or manages (`madeBy`, `managedBy`).
 Renaming one (a new short name, or another `plugin("<name>")`) is a new table, document or kind: its data does not
@@ -119,10 +129,12 @@ apply v2   the server's store and each session's store record the table at versi
 revert v1  every one of them refuses: "the store has version 2, newer than the code's 1"
 ```
 
-The only way back is restoring a backup of the whole Pi taken with the old version (an automatic restore point before
-an update: [ERNDL-1712 Roll back a plugin update that migrated stored data: an automatic restore point before the
-update](https://linear.app/earendil/issue/ERNDL-1712), planned). Until then, a broken step is fixed forward
-("A patch that threw").
+p4 has no rollback. A broken migration is fixed forward ("A patch that threw"), or the whole Pi is restored by hand
+from a copy taken with the old version: stop it, set its data directory aside, and bring back a copy of the data
+directory made before the update while the Pi was stopped. The backup plugin's backup follows the stores as they
+change, so it holds the migrated data too. (An automatic restore point before such an update was prototyped and
+parked: [ERNDL-1712 Roll back a plugin update that migrated stored data: an automatic restore point before the
+update](https://linear.app/earendil/issue/ERNDL-1712).)
 
 ## A `json` column or a document
 

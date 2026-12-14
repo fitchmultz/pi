@@ -28,7 +28,7 @@ import type {
 import type { AccessRules, GroupMeeting, Who } from "./access-rules.ts";
 import { type AllGroupsSource, allGroups } from "./all-groups.ts";
 import { type AllPeopleSource, allPeople } from "./all-people.ts";
-import type { Caches, PersonLine, RoleLine, ThingLine } from "./caches.ts";
+import type { Caches, GroupLine, PersonLine, RoleLine, ThingLine } from "./caches.ts";
 import { type Caller, NO_KIND, type Party, partyKey, partyOf, type Source } from "./contract.ts";
 import { type AllLinksSource, allInviteLinks, type InviteLinksSource, inviteLinks } from "./invite-links.ts";
 import { labelled, labelOf } from "./labels.ts";
@@ -51,7 +51,7 @@ import type { LocateSource, PlaceSource } from "./located.ts";
 import type { Kinds } from "./lookup.ts";
 import { type PickerSource, pickerList } from "./picker.ts";
 import type { RoleAnswer } from "./role-at.ts";
-import { type Answer, GONE, type ThingHere, type WorkspaceAccess } from "./rules.ts";
+import type { Answer, ThingHere, WorkspaceAccess } from "./rules.ts";
 import { NO_PARENT } from "./tables.ts";
 import type { Computed, RowKey, RowsSpec } from "./world-rows.ts";
 
@@ -68,6 +68,10 @@ export type ListReads = {
 	/** Counts one seek of an archive list's read (`archived-lists.ts`). */
 	readonly archivedSeek: () => void;
 	readonly now: () => number;
+	/** The machine's owner (`WorldSources.machineOwner`). */
+	readonly machineOwner: () => PersonId;
+	/** Pi's id (an owner's share row is their row there). */
+	readonly pi: () => WorkspaceId;
 };
 
 /** Which things a list shows: of a kind or an interface (`NO_KIND`: any), from here, from above, or both (`""`). */
@@ -85,10 +89,13 @@ export type Here = {
 
 /** `caller` in `workspace`: `undefined` when they aren't present there (no list of it is theirs). */
 export function hereOf(r: ListReads, workspace: WorkspaceId, caller: Caller): Here | undefined {
+	return hereAs(r, workspace, r.rules.who(caller));
+}
+
+/** `hereOf` for a caller read already as `who`. */
+export function hereAs(r: ListReads, workspace: WorkspaceId, who: Who): Here | undefined {
 	const access = r.rules.accessOf(workspace);
-	if (access === GONE || access.own === undefined) return undefined;
-	const who = r.rules.who(caller);
-	const own = r.rules.ownAnswer(workspace, who);
+	const own = r.rules.ownAnswer(workspace, access.own, who);
 	if (own === undefined) return undefined;
 	return { workspace, access, who, own, depths: r.rules.depths(workspace) };
 }
@@ -408,13 +415,17 @@ export function shareEntry(
 	const party = partyOf(key);
 	// A person's row read once: their name and their owner flag.
 	const person = personOf(r.c, party);
+	const owner = isOwner(person);
 	const label = party.kind === "person" ? labelled(person) : labelOf(r, party, here.who);
 	if (label === undefined) return undefined;
 	const target: ThingOrWorkspaceId = on?.thing ?? here.workspace;
-	const decided = r.c.roles.get({
-		at: role.decided.at as ThingOrWorkspaceId,
-		partyKey: role.decided.partyKey as PartyKey,
-	});
+	// An owner's row is their Admin row at Pi, the one the flag writes (things-decisions 219, 267), whatever nearer
+	// Admin row of theirs (a maker's, a group's) gives the same rung: its place and who set it. The rows stay as stored,
+	// so one taken off as owner shows that nearer row again.
+	const deciding = owner
+		? { at: r.pi(), partyKey: key }
+		: { at: role.decided.at as ThingOrWorkspaceId, partyKey: role.decided.partyKey as PartyKey };
+	const decided = r.c.roles.get(deciding);
 	// The deciding row's own rung (a None row decides no listed row: an Admin's passes it).
 	const set = decided === undefined || decided.role === "none" ? role.role : decided.role;
 	const row: ShareRow = {
@@ -424,7 +435,7 @@ export function shareEntry(
 		unnamed: label.unnamed,
 		role: role.role,
 		extras: [...role.extras],
-		from: role.decided.at === target ? null : (role.decided.at as WorkspaceId),
+		from: deciding.at === target ? null : (deciding.at as WorkspaceId),
 		by: whyOf(r, decided, here.who),
 		set,
 		rowHere: r.c.roles.get({ at: target, partyKey: key }) !== undefined,
@@ -433,7 +444,7 @@ export function shareEntry(
 		whenPrivate: on === undefined ? r.rules.whenPrivateRole(parties, here.workspace, undefined).role : null,
 		// A workspace's list names parties with a row of their own on its path, present there: their pages open (no walk).
 		opens: party.kind !== "agent" && (on === undefined || opensHere(r, here, party)),
-		owner: isOwner(person),
+		owner,
 	};
 	return { row, named: setterOf(decided?.by) };
 }
@@ -559,18 +570,45 @@ export function memberThrough(
 
 /**
  * Whether `party`'s page opens for the caller of `here` from its workspace (`Locate`'s rule, `locatedOf`): a person or
- * a group present there by a row of its own on the path, or a person present only through a group whose members the
- * caller may see (`memberThrough`); a session's agents have no page.
+ * a group present there by a row of its own on the path, a person present only through a group whose members the
+ * caller may see (`memberThrough`), or a group at its home for its manager, a member or an owner (`groupAtHome`); a
+ * session's agents have no page.
  */
 export function opensHere(r: ListReads, here: Here, party: Party): boolean {
 	if (party.kind === "agent") return false;
 	const key = partyKey(party);
 	// A row of its own on the path: present by who wins there (an own None removes it, group rows below included).
-	for (const at of here.depths.keys())
-		if (r.c.roles.get({ at, partyKey: key }) !== undefined)
-			return r.rules.shareRole(r.rules.partiesOfKey(key), here.workspace, undefined).role !== "none";
-	return party.kind === "person" && memberThrough(r, here, party.person) !== undefined;
+	for (const at of here.depths.keys()) {
+		if (r.c.roles.get({ at, partyKey: key }) === undefined) continue;
+		if (r.rules.shareRole(r.rules.partiesOfKey(key), here.workspace, undefined).role !== "none") return true;
+		break;
+	}
+	return party.kind === "person"
+		? memberThrough(r, here, party.person) !== undefined
+		: groupAtHome(r, here.workspace, party.group, here.who) !== undefined;
 }
+
+/**
+ * Group `group`'s row when `workspace` is its home (its managing workspace; Pi for a group the people, a provider or a
+ * plugin manage) and `who` sees it there as its manager, a member or an owner (`groupAccess` with no meeting: the
+ * route through a place where both are present is that place's people list); else `undefined`. Where `Locate` places
+ * a group with no people row (`located.ts`), and Share's `opens` for one. Keyed reads; the workspace's line is the
+ * caller's to have found live.
+ */
+export function groupAtHome(r: ListReads, workspace: WorkspaceId, group: GroupId, who: Who): GroupLine | undefined {
+	const row = r.c.groups.get({ group });
+	if (row === undefined) return undefined;
+	const { managedBy } = row;
+	// The root is the one line with no parent (an empty id has no line: no home).
+	const home =
+		managedBy.kind === "workspace"
+			? managedBy.workspace === workspace
+			: r.c.workspaces.get({ workspace })?.parent === NO_PARENT;
+	return home && r.rules.groupAccess(group, who, NO_MEETING) !== "none" ? row : undefined;
+}
+
+/** Its manager, a member or an owner. */
+const NO_MEETING: GroupMeeting = { kind: "none" };
 
 /**
  * A keyed value's source as its object names it: where one target sits (`Locate`), or where one thing lives for its

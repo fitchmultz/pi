@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { type AutocompleteProvider, CombinedAutocompleteProvider } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import { CancellableLoader } from "../../tui/src/components/cancellable-loader.ts";
-import { type Component, Container, type Focusable, type OverlayHandle, type TUI } from "../../tui/src/tui.ts";
+import { type Component, Container, type Focusable, type OverlayHandle } from "../../tui/src/tui.ts";
 import { TuiMainScreen } from "../../tui/src/tui-main-screen.ts";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { AutocompleteProviderFactory, ExtensionUIContext } from "../src/core/extensions/types.ts";
@@ -55,10 +55,10 @@ class TestFocusableComponent implements Component, Focusable {
 	invalidate(): void {}
 }
 
-async function flushTui(tui: TUI, terminal: VirtualTerminal): Promise<void> {
+async function flushTui(tui: TuiMainScreen, terminal: VirtualTerminal): Promise<void> {
 	tui.requestRender(true);
 	await Promise.resolve();
-	await terminal.waitForRender();
+	await terminal.waitForRender(tui);
 }
 
 function normalizeRenderedOutput(container: Container, width = 220): string {
@@ -349,7 +349,7 @@ describe("InteractiveMode.showExtensionCustom", () => {
 			showTopExtensionDialog(): void;
 		};
 		const terminal = new VirtualTerminal(80, 24);
-		const ui: TUI = new TuiMainScreen(terminal);
+		const ui = new TuiMainScreen(terminal);
 		const editorContainer = new Container();
 		const editor = new TestFocusableComponent("EDITOR");
 		const lifetime = new AbortController();

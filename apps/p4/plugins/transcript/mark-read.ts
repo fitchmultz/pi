@@ -2,20 +2,16 @@
 // newest answer shown. The mark only rises: a lower value (another device read further) is refused with the message
 // key `markBelow`, which is done, not a failure.
 
-import {
-	type Context,
-	type EpochMs,
-	isChordError,
-	type MyMarks,
-	type Reference,
-	type SessionId,
-} from "@earendil-works/p4/v1";
+import { type Context, type EpochMs, isChordError, type MyMarks, type SessionId } from "@earendil-works/p4/v1";
 import { ReadAt } from "@earendil-works/p4/v1/sessions";
-import { messageOf } from "@earendil-works/p4/v1/web";
+import { messageOf, type PlainAccess } from "@earendil-works/p4/v1/web";
 
-/** Sets the reader's read mark on `session` to `answeredAt` through `marks`; a refusal for being lower is done. */
+/**
+ * Sets the reader's read mark on `session` to `answeredAt` through `marks` (the `set` of the reader's held `MyMarks`,
+ * `held.plain`: given by no tick); a refusal for being lower is done.
+ */
 export async function markRead(
-	marks: Reference<typeof MyMarks>,
+	marks: Pick<PlainAccess<typeof MyMarks>, "set">,
 	session: SessionId,
 	answeredAt: EpochMs,
 	context: Context,

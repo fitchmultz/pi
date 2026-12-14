@@ -1,23 +1,21 @@
 // The copies of the app's payload the Pi runs from (ERNDL-1375): Node and p4, which the app carries in
 // `Contents/Resources/runtime/`, never run from the bundle (ERNDL-1197, Q7: an update swaps the bundle while the Pi
 // runs). The payload is copied into `<root>/<key>/`, the key being the sha256 of its manifest (`MANIFEST`, written by
-// `scripts/sign-app.sh`: one line `<sha256> <size> <path>` per file), so an unchanged payload is never copied twice and
-// the lifecycle and the updater name a copy by its key. The root is the caller's (ERNDL-1197:
-// `~/Library/Application Support/Pi/Runtime/`, kept out of Time Machine: the bundle makes a copy again); besides the
-// copies it holds the updater's `Current` link and records, and the lock below. A copy touches nothing there but its
-// own staging folders and its key's folder.
+// `scripts/sign-app.sh`: one line `<sha256> <size> <path>` per file), so an unchanged payload is never copied twice.
+// The root is the caller's (ERNDL-1197: `~/Library/Application Support/Pi/Runtime/`, kept out of Time Machine: the
+// bundle makes a copy again); besides the copies it holds the lock below. A copy touches nothing there but its own
+// staging folders and its key's folder. The app's own updates (Sparkle) replace the bundle and use no copy.
 //
 // The copy is a clone of the payload's folder: one `clonefile`, under 1 s for p4's 28,000 files on an M2, where cloning
 // them one by one took 12 s. Across volumes, where APFS cannot clone, it is copied file by file instead (`copyItem`:
 // 97 s from the app's mounted, compressed DMG on an M2, measured before the payload carried pi-env's daemons), and then
 // every file's hash is checked too: a copy file by file is no snapshot of a folder an update may replace meanwhile. It
 // is made in a staging folder, checked (every file the manifest lists, with its size, and nothing else) and renamed
-// into place, under a lock (`<root>/.lock`, `flock`; the updater's switch takes it too, `withRuntimeLock`), so two app
-// instances make one copy, and a folder under a key is always a complete copy: the rename is the copy's last step, and
-// a removal renames a copy away before it deletes it. What a crash leaves (a staging folder, half copied or half
-// deleted) the next copy clears. The check of a clone reads no file's bytes (6 s for the payload's 380 MiB before
-// pi-env's daemons; about 420 MiB with them): the bundle's signature covers them, and the clone shares them. The smoke
-// test checks the hashes. The copy's executables carry no quarantine (`unquarantine`).
+// into place, under a lock (`<root>/.lock`, `flock`), so two app instances make one copy, and a folder under a key is
+// always a complete copy: the rename is the copy's last step. What a crash leaves (a half copied staging folder) the
+// next copy clears. The check of a clone reads no file's bytes (6 s for the payload's 380 MiB before pi-env's daemons;
+// about 420 MiB with them): the bundle's signature covers them, and the clone shares them. The smoke test checks the
+// hashes. The copy's executables carry no quarantine (`unquarantine`, on Quarantine.swift).
 
 import CryptoKit
 import Darwin
@@ -30,33 +28,35 @@ private let nodePath = "node/bin/node"
 private let p4Path = "p4/node_modules/@earendil-works/p4/dist/p4.js"
 
 /// A copy of the payload, ready to run.
-public struct RuntimeCopy: Sendable, Equatable {
+struct RuntimeCopy: Sendable, Equatable {
 	/// The sha256 of the payload's manifest, in hex: the name of the copy's folder.
-	public let key: String
+	let key: String
 	/// The copy's folder.
-	public let directory: URL
+	let directory: URL
 	/// The build the copy holds (its `build.json`).
-	public let build: RuntimeBuild
+	///
+	/// Nothing in the app reads it yet: it waits for the copies' lifecycle (ERNDL-1385).
+	let build: RuntimeBuild
 
 	/// The copy's Node.
-	public var node: URL { directory.appending(path: nodePath, directoryHint: .notDirectory) }
+	var node: URL { directory.appending(path: nodePath, directoryHint: .notDirectory) }
 
 	/// The copy's p4 command, which the copy's Node runs.
-	public var p4: URL { directory.appending(path: p4Path, directoryHint: .notDirectory) }
+	var p4: URL { directory.appending(path: p4Path, directoryHint: .notDirectory) }
 }
 
 /// Which build a payload is, as `scripts/payload.sh` writes it into its `build.json`.
-public struct RuntimeBuild: Sendable, Equatable, Decodable {
+struct RuntimeBuild: Sendable, Equatable, Decodable {
 	/// The commit the app and its p4 were built from, with `-dirty` when the checkout had changes.
-	public let commit: String
+	let commit: String
 	/// When that commit was made, UTC.
-	public let committedAt: Date
+	let committedAt: Date
 	/// Node's version (`v26.13.1`).
-	public let node: String
+	let node: String
 }
 
 /// Why a payload was not copied.
-public enum RuntimeCopyError: Error, Equatable {
+enum RuntimeCopyError: Error, Equatable {
 	/// The payload has no manifest, or one that is not readable.
 	case noManifest(URL)
 	/// A line of the manifest is not `<sha256> <size> <path>` with a relative path inside the payload, listed once
@@ -72,8 +72,6 @@ public enum RuntimeCopyError: Error, Equatable {
 	case unlisted(String)
 	/// The copy's `build.json` is not readable.
 	case noBuild
-	/// A key to remove is not 64 lowercase hex digits.
-	case notAKey(String)
 	/// The payload changed while it was copied (the app was replaced under it): the copy is dropped, and the next
 	/// call copies the payload as it is then.
 	case changed
@@ -87,32 +85,32 @@ public enum RuntimeCopyError: Error, Equatable {
 /// folder that keeps the copies (made when missing, and kept out of Time Machine).
 ///
 /// It blocks: about 1 s for p4's payload on an M2, and longer while another process copies; never call it on
-/// the main actor.
-public func copyRuntime(from payload: URL, into root: URL) throws -> RuntimeCopy {
-	let manifestURL = payload.appending(path: "MANIFEST", directoryHint: .notDirectory)
-	guard let manifest = try? Data(contentsOf: manifestURL) else { throw RuntimeCopyError.noManifest(manifestURL) }
-	return try copyRuntime(manifest: manifest, from: payload, into: root)
+/// the main actor. Read whole, the manifest is a 4.3 MB block that malloc keeps dirty once freed (measured), so the key
+/// is hashed in pieces and the manifest is read whole only to make a copy.
+func copyRuntime(from payload: URL, into root: URL) throws -> RuntimeCopy {
+	let manifest = payload.appending(path: "MANIFEST", directoryHint: .notDirectory)
+	guard let key = try? sha256(of: manifest) else { throw RuntimeCopyError.noManifest(manifest) }
+	return try copyRuntime(key: key, from: payload, into: root)
 }
 
-/// `copyRuntime(from:into:)` with the payload's manifest as read before the lock: what the key is made of.
-func copyRuntime(manifest: Data, from payload: URL, into root: URL) throws -> RuntimeCopy {
-	let key = SHA256.hash(data: manifest).map { String(format: "%02x", $0) }.joined()
+/// `copyRuntime(from:into:)` with the sha256 of the payload's manifest as read before the lock: the copy's key.
+func copyRuntime(key: SHA256.Digest, from payload: URL, into root: URL) throws -> RuntimeCopy {
 	try makeRoot(root)
 	let lock = try RuntimeLock(root)
 	defer { lock.release() }
 	// Also when the copy is there: a crashed copy of another payload would otherwise stay as long as this one is used.
 	removeStaging(in: root)
-	let directory = root.appending(path: key, directoryHint: .isDirectory)
+	let directory = root.appending(path: key.hex, directoryHint: .isDirectory)
 	if !FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) {
-		let entries = try manifestEntries(manifest)
 		let staging = stagingFolder(in: root)
 		do {
 			let cloned = try clone(payload, to: staging)
 			// The key comes from the manifest read before the clone: an app replaced in between (an update) would put
 			// another build under it. The staged manifest is the one the check holds the copy to.
-			guard (try? Data(contentsOf: staging.appending(path: "MANIFEST"))) == manifest else {
-				throw RuntimeCopyError.changed
-			}
+			guard let manifest = try? Data(contentsOf: staging.appending(path: "MANIFEST")),
+				SHA256.hash(data: manifest) == key
+			else { throw RuntimeCopyError.changed }
+			let entries = try manifestEntries(manifest)
 			let executables = try check(staging, against: entries)
 			// Its bytes are right, but a Node that lost its mode would be reused under the key and never start.
 			guard executables.contains(nodePath) else { throw RuntimeCopyError.notExecutable(nodePath) }
@@ -125,49 +123,7 @@ func copyRuntime(manifest: Data, from payload: URL, into root: URL) throws -> Ru
 			throw error
 		}
 	}
-	return RuntimeCopy(key: key, directory: directory, build: try runtimeBuild(in: directory))
-}
-
-/// Removes the copy `key` from `root`, if there, under the lock.
-///
-/// For the updater's pruning (ERNDL-1197); inside `withRuntimeLock`, use the `removeCopy` it hands its body.
-public func removeRuntimeCopy(_ key: String, from root: URL) throws {
-	try checkKey(key)
-	guard FileManager.default.fileExists(atPath: root.path(percentEncoded: false)) else { return }
-	try withRuntimeLock(root) { removeCopy in try removeCopy(key) }
-}
-
-/// Runs `body` holding the lock of the copies in `root` (made when missing), which `copyRuntime` takes too: the
-/// updater's switch writes its `Current` link and records and prunes under it, so no copy is made or cleared
-/// halfway through (ERNDL-1197).
-///
-/// `body` gets `removeCopy`, which removes a copy by its key and, as a parameter, cannot outlive the lock. It blocks
-/// until the lock is free, and is not reentrant: `body` must not call `withRuntimeLock`, `copyRuntime` or
-/// `removeRuntimeCopy` for the same root, which would wait for the lock it holds.
-public func withRuntimeLock<T>(
-	_ root: URL, _ body: (_ removeCopy: (_ key: String) throws -> Void) throws -> T
-) throws -> T {
-	try makeRoot(root)
-	let lock = try RuntimeLock(root)
-	defer { lock.release() }
-	return try body { key in try removeCopy(key, from: root) }
-}
-
-/// Removes the copy `key` from `root`, if there, its lock held: renamed away, which removes it (no folder under a key
-/// is ever half deleted), then deleted as far as it can be (what stays, the next copy clears).
-private func removeCopy(_ key: String, from root: URL) throws {
-	try checkKey(key)
-	let directory = root.appending(path: key, directoryHint: .isDirectory)
-	guard FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) else { return }
-	let away = stagingFolder(in: root)
-	try FileManager.default.moveItem(at: directory, to: away)
-	removeStagingFolder(away)
-}
-
-/// Refuses a key that is not 64 lowercase hex digits: never a path, since the updater reads keys from a file of its
-/// own, and `../Backups` would remove another folder.
-private func checkKey(_ key: String) throws {
-	guard key.count == 64, key.allSatisfy(\.isLowercaseHexDigit) else { throw RuntimeCopyError.notAKey(key) }
+	return RuntimeCopy(key: key.hex, directory: directory, build: try runtimeBuild(in: directory))
 }
 
 /// `root`, made when missing and kept out of Time Machine: about 420 MiB a copy (with pi-env's daemons, 2026-12-08),
@@ -278,23 +234,35 @@ private func check(_ copy: URL, against entries: [String: ManifestEntry]) throws
 }
 
 /// Checks every file of `entries` in `copy` against its sha256: for a copy made file by file (6 s for p4's payload).
-///
-/// Each file is read in pieces of 1 MiB, so the largest (Node, 140 MiB) never sits in memory whole.
 private func checkHashes(_ copy: URL, against entries: [String: ManifestEntry]) throws {
 	for (path, entry) in entries {
-		let file = try FileHandle(forReadingFrom: copy.appending(path: path))
-		defer { try? file.close() }
-		var hasher = SHA256()
-		// Each piece in a pool of its own: without it, the pieces Foundation reads stay until the walk ends (a peak
-		// footprint of 330 MiB for the payload, 4.5 MiB with it; measured).
-		while try autoreleasepool(invoking: {
-			guard let piece = try file.read(upToCount: 1 << 20), !piece.isEmpty else { return false }
-			hasher.update(data: piece)
-			return true
-		}) {}
-		let hash = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-		guard hash == entry.sha256 else { throw RuntimeCopyError.differs(path) }
+		guard try sha256(of: copy.appending(path: path)).hex == entry.sha256 else {
+			throw RuntimeCopyError.differs(path)
+		}
 	}
+}
+
+/// The size of the pieces a file is hashed in: no file sits in memory whole, not Node (140 MiB), not the manifest.
+let hashPieceSize = 64 << 10
+
+/// The sha256 of the file at `url`, read in pieces of `hashPieceSize`.
+private func sha256(of url: URL) throws -> SHA256.Digest {
+	let file = try FileHandle(forReadingFrom: url)
+	defer { try? file.close() }
+	var hasher = SHA256()
+	// Each piece in a pool of its own: without it, the pieces Foundation reads stay until the caller's pool drains
+	// (for the check of every hash, a peak footprint of 330 MiB for the payload without it; measured).
+	while try autoreleasepool(invoking: {
+		guard let piece = try file.read(upToCount: hashPieceSize), !piece.isEmpty else { return false }
+		hasher.update(data: piece)
+		return true
+	}) {}
+	return hasher.finalize()
+}
+
+extension SHA256.Digest {
+	/// The digest in lowercase hex.
+	fileprivate var hex: String { map { String(format: "%02x", $0) }.joined() }
 }
 
 /// Takes the quarantine off the files `paths` of `copy`.
@@ -306,20 +274,15 @@ private func checkHashes(_ copy: URL, against entries: [String: ManifestEntry]) 
 /// 2026-12-08): Gatekeeper assesses what is executed, and taking it off every file cost 4 s (measured).
 private func unquarantine(_ paths: [String], in copy: URL) throws {
 	for path in paths {
-		let file = copy.appending(path: path).path(percentEncoded: false)
-		if removexattr(file, "com.apple.quarantine", XATTR_NOFOLLOW) == 0 || errno == ENOATTR { continue }
-		// A file without its owner's write bit (`0555`) keeps its attributes too: write it for the removal, then
-		// give it its mode back.
-		var status = stat()
-		guard errno == EACCES || errno == EPERM, lstat(file, &status) == 0,
-			chmod(file, (status.st_mode & 0o7777) | S_IWUSR) == 0
-		else { throw RuntimeCopyError.quarantined(path) }
-		let removed = removexattr(file, "com.apple.quarantine", XATTR_NOFOLLOW) == 0 || errno == ENOATTR
-		guard chmod(file, status.st_mode & 0o7777) == 0, removed else { throw RuntimeCopyError.quarantined(path) }
+		do {
+			try Quarantine.remove(at: copy.appending(path: path).path(percentEncoded: false))
+		} catch {
+			throw RuntimeCopyError.quarantined(path)
+		}
 	}
 }
 
-/// Removes the staging folders a crashed copy or removal left in `root`, as far as it can (`removeStagingFolder`).
+/// Removes the staging folders a crashed copy left in `root`, as far as it can (`removeStagingFolder`).
 private func removeStaging(in root: URL) {
 	guard let names = try? FileManager.default.contentsOfDirectory(atPath: root.path(percentEncoded: false)) else {
 		return

@@ -1,15 +1,12 @@
-// The move to Applications at launch (AppMove.swift): from a writable volume the start comes at once, nothing offered;
-// from a read-only one the person is asked first: Not Now goes on with the start; Move copies the app into
-// Applications, has the moved app start once this one quit, and quits, starting nothing here (the windows' covers
-// say it moves meanwhile); a move that fails is told, and the start goes on from where the app is, also one that finds
-// another app at its place (p2's `Pi.app`), which is left as it is.
+// The move to Applications at launch (AppMove.swift), with the phase it is in at each step, on an app in a temporary
+// folder and actions the test records.
 
 import Foundation
 import Testing
 
 @testable import PiKit
 
-@Suite(.timeLimit(.minutes(1))) @MainActor struct AppMoveTests {
+@Suite(.timeLimit(.minutes(1))) @MainActor final class AppMoveTests {
 	/// An app in a temporary folder and an Applications folder beside it, removed by `done`; what the person was
 	/// asked and told, and what the move did.
 	@MainActor private final class Fixture {
@@ -19,6 +16,8 @@ import Testing
 		var applications: URL { folder.appending(path: "Applications", directoryHint: .isDirectory) }
 		var happened: [String] = []
 		var accepts = true
+		/// Whether the relaunch throws `RelaunchRefused`.
+		var relaunchFails = false
 
 		init() throws {
 			try FileManager.default.createDirectory(
@@ -27,19 +26,52 @@ import Testing
 		}
 
 		func move() -> AppMove {
+			weak var made: AppMove?
+			// Each action records the phase it was called in, so a phase set after its action shows.
 			let actions = AppMove.Actions(
 				offer: { [self] in
-					happened.append("offered")
+					happened.append("offered while \(Self.phase(of: made))")
 					return accepts
 				},
-				tellFailed: { [self] in happened.append("told: \($0)") },
+				tellFailed: { [self] failure in
+					happened.append("told while \(Self.phase(of: made)): \(failure.title) \(failure.detail)")
+				},
 				relaunch: { [self] app, diskImage in
 					happened.append(
 						"relaunch \(app.lastPathComponent) from \(app.deletingLastPathComponent().lastPathComponent)"
-							+ (diskImage.map { ", ejecting \($0.path)" } ?? ""))
+							+ (diskImage.map { ", ejecting \($0.path)" } ?? "") + " while \(Self.phase(of: made))")
+					if relaunchFails { throw RelaunchRefused() }
 				},
-				quit: { [self] in happened.append("quit") })
-			return AppMove(actions: actions, folder: { [applications] in applications })
+				quit: { [self] in happened.append("quit while \(Self.phase(of: made))") })
+			let move = AppMove(actions: actions, folder: { [applications] in applications })
+			made = move
+			return move
+		}
+
+		/// The phase `move` is in, by its case's name, and why the app stays by its case's name alone.
+		private static func phase(of move: AppMove?) -> String {
+			switch move?.phase {
+			case nil: "no move"
+			case .idle: "idle"
+			case .moving: "moving"
+			case .relaunching: "relaunching"
+			case .staying(let stay)?: "staying, \(name(of: stay))"
+			}
+		}
+
+		/// Why the app stays, by its case's name alone.
+		static func name(of stay: AppMove.Stay) -> String {
+			switch stay {
+			case .notNeeded: "not needed"
+			case .declined: "declined"
+			case .failed(.move): "move failed"
+			case .failed(.relaunch): "relaunch failed"
+			}
+		}
+
+		/// What `atLaunch` goes on with: the launch, and why the app stays.
+		func goOn(_ stay: AppMove.Stay) {
+			happened.append("go on, \(Self.name(of: stay))")
 		}
 
 		func done() {
@@ -47,72 +79,105 @@ import Testing
 		}
 	}
 
-	@Test func fromAWritableVolumeTheStartComesAtOnceNothingOffered() throws {
-		let fixture = try Fixture()
-		defer { fixture.done() }
-		fixture.move().atLaunch(fixture.app, readOnly: false) { fixture.happened.append("start") }
-		#expect(fixture.happened == ["start"])
+	private let fixture: Fixture
+
+	init() throws {
+		fixture = try Fixture()
 	}
 
-	@Test func notNowGoesOnWithTheStart() throws {
-		let fixture = try Fixture()
-		defer { fixture.done() }
+	isolated deinit {
+		fixture.done()
+	}
+
+	/// A relaunch that did not happen.
+	private struct RelaunchRefused: LocalizedError {
+		var errorDescription: String? { "the relaunch was refused" }
+	}
+
+	@Test func `from a writable volume the launch goes on at once, nothing offered`() throws {
+		let move = fixture.move()
+		#expect(move.phase == .idle)
+		move.atLaunch(fixture.app, readOnly: false, then: fixture.goOn)
+		#expect(fixture.happened == ["go on, not needed"])
+		#expect(move.phase == .staying(.notNeeded))
+	}
+
+	@Test func `Not Now goes on with the launch`() throws {
 		fixture.accepts = false
-		fixture.move().atLaunch(fixture.app, readOnly: true) { fixture.happened.append("start") }
-		#expect(fixture.happened == ["offered", "start"])
+		let move = fixture.move()
+		move.atLaunch(fixture.app, readOnly: true, then: fixture.goOn)
+		#expect(fixture.happened == ["offered while idle", "go on, declined"])
+		#expect(move.phase == .staying(.declined))
 	}
 
 	@Test func moveCopiesTheAppHasItStartOnceThisOneQuitAndQuits() async throws {
-		let fixture = try Fixture()
-		defer { fixture.done() }
 		let move = fixture.move()
-		move.atLaunch(fixture.app, readOnly: true) { fixture.happened.append("start") }
-		#expect(move.moving, "the covers say it moves")
-		try await until("the app quit") { fixture.happened.last == "quit" }
-		#expect(fixture.happened == ["offered", "relaunch Pi.app from Applications", "quit"])
+		move.atLaunch(fixture.app, readOnly: true, then: fixture.goOn)
+		#expect(move.phase == .moving)
+		#expect(move.phase.isMoving, "the covers say it moves")
+		try await until("the app quit") { fixture.happened.last?.hasPrefix("quit") == true }
+		#expect(
+			fixture.happened == [
+				"offered while idle", "relaunch Pi.app from Applications while relaunching",
+				"quit while relaunching",
+			])
+		#expect(move.phase == .relaunching)
+		#expect(move.phase.isMoving, "the covers say it moves until the app quit")
 		#expect(
 			FileManager.default.fileExists(
 				atPath: fixture.applications.appending(path: "Pi.app").path(percentEncoded: false)))
 	}
 
-	@Test func aMoveThatFailsIsToldAndTheStartGoesOn() async throws {
-		let fixture = try Fixture()
-		defer { fixture.done() }
+	@Test func `a move that fails is told, and the launch goes on`() async throws {
 		// A folder that cannot be written to: the copy fails.
 		try #require(chmod(fixture.applications.path(percentEncoded: false), 0o555) == 0)
 		defer { chmod(fixture.applications.path(percentEncoded: false), 0o755) }
 		let move = fixture.move()
-		move.atLaunch(fixture.app, readOnly: true) { fixture.happened.append("start") }
-		try await until("the start") { fixture.happened.last == "start" }
-		try #require(fixture.happened.count == 3)
-		#expect(fixture.happened.first == "offered")
-		#expect(fixture.happened[1].hasPrefix("told: "))
-		#expect(!move.moving)
-	}
-
-	@Test func anotherAppAtItsPlaceIsToldLeftAsItIsAndTheStartGoesOn() async throws {
-		// p2's Pi.app (com.earendil.pi) went to the Trash (session cf681da5).
-		let fixture = try Fixture()
-		defer { fixture.done() }
-		try Self.info(at: fixture.app, bundleID: "com.earendil.pi.dev")
-		let p2 = fixture.applications.appending(path: "Pi.app", directoryHint: .isDirectory)
-		try Self.info(at: p2, bundleID: "com.earendil.pi")
-		let move = fixture.move()
-		move.atLaunch(fixture.app, readOnly: true) { fixture.happened.append("start") }
-		try await until("the start") { fixture.happened.last == "start" }
+		move.atLaunch(fixture.app, readOnly: true, then: fixture.goOn)
+		try await until("the launch goes on") { fixture.happened.last?.hasPrefix("go on") == true }
+		guard case .staying(.failed(.move(let reason))) = move.phase else {
+			Issue.record("the move did not fail: \(move.phase)")
+			return
+		}
+		#expect(reason.hasPrefix("ditto: "), "ditto's last line: \(reason)")
 		#expect(
 			fixture.happened == [
-				"offered", "told: Another app is at \(p2.path(percentEncoded: false)). It was left as it is.", "start",
+				"offered while idle",
+				"told while staying, move failed: Pi couldn't be moved to Applications. \(reason)",
+				"go on, move failed",
 			])
-		#expect(AppLocation.bundleID(of: p2) == "com.earendil.pi", "left as it is")
+		#expect(!move.phase.isMoving)
 	}
 
-	/// Writes an app's `Contents/Info.plist` at `app`, naming `bundleID`.
-	private static func info(at app: URL, bundleID: String) throws {
-		let contents = app.appending(path: "Contents", directoryHint: .isDirectory)
-		try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
-		let plist = try PropertyListSerialization.data(
-			fromPropertyList: ["CFBundleIdentifier": bundleID], format: .xml, options: 0)
-		try plist.write(to: contents.appending(path: "Info.plist"))
+	@Test func `a relaunch that fails is told as its own failure, the app does not quit, and the launch goes on`()
+		async throws
+	{
+		fixture.relaunchFails = true
+		let relaunch = AppMove.Failure.relaunch
+		let move = fixture.move()
+		move.atLaunch(fixture.app, readOnly: true, then: fixture.goOn)
+		try await until("the launch goes on") { fixture.happened.last?.hasPrefix("go on") == true }
+		#expect(
+			fixture.happened == [
+				"offered while idle", "relaunch Pi.app from Applications while relaunching",
+				"told while staying, relaunch failed: \(relaunch.title) \(relaunch.detail)",
+				"go on, relaunch failed",
+			])
+		#expect(move.phase == .staying(.failed(.relaunch)))
+	}
+
+	@Test(arguments: [
+		(
+			AppMove.Failure.move(reason: "ditto: No space left on device"), "Pi couldn't be moved to Applications.",
+			"ditto: No space left on device"
+		),
+		(
+			.relaunch, "Pi was moved to Applications, but couldn't reopen automatically.",
+			"Pi keeps running from where it is now. Next time, open Pi from Applications."
+		),
+	])
+	func `each failure's alert says it in its own words`(failure: AppMove.Failure, title: String, detail: String) {
+		#expect(failure.title == title)
+		#expect(failure.detail == detail)
 	}
 }

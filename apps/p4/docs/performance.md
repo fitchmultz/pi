@@ -19,7 +19,11 @@ profile or the counts that show it ([process.md](process.md), "Who decides").
 The benches on main, each with a header saying what it measures and how: `skeleton` (launch, worker start, apply,
 idle memory), `runner` (20 workers, rollouts), `apply`, `harness` (the worker's memory test), `codemode`, `things`
 (the access index, heap per held thing), `lists`, `archive`, `move`, `sessions`, `session-lists`, `environments`,
-`providers`, `route`, `backup` and `transcript` (in a browser).
+`providers`, `route`, `backup`, `deletion` (what counting the calls running on a thing costs per awaited call, in
+time and heap, against the call unwrapped: about 95 ns, within its 150 ns budget, and about 360 bytes, the reaction
+ending the count and the id's map entry, repeating one thing or going round many; deletes beside calls; with `things`'
+heap per held thing, about 380 bytes per held object for the method wrappers of a 6-method kind) and `transcript` (in
+a browser).
 
 On a running Pi the server's and the workers' hosts are made with no telemetry adapter (`startServer` in
 `src/server.ts`, `open` in `src/worker.ts`), so Chord's NOOP adapter records nothing there. Counters are read only where
@@ -47,7 +51,7 @@ await results.write();
 ```
 
 - Names carry no counts, so a quick run (`P4_BENCH_QUICK=1`, about 10 samples) and a full run match.
-- Default thresholds: `ms` and `bytes` +10 %, `ops/s` -10 %, `MiB` +0.5, `bytes/op` +8, `count` any increase. A
+- Default thresholds: `ms`, `ns` and `bytes` +10 %, `ops/s` -10 %, `MiB` +0.5, `bytes/op` +8, `count` any increase. A
   bench declares its own only with the same-commit spread that justifies it (`SERVER_USS_THRESHOLD`, 12 MiB: glibc's
   arena moves the server's USS by 5 to 10 MiB between runs of the same code; `bench/support/memory.ts`).
 - Time each phase at the boundary its name says, in the order a Pi meets them. Every start rebuilds the plugins: the
@@ -125,6 +129,7 @@ one action, through `count(name)` of `kindServer`, `world` (`test/things/world.t
 | `chord.backpressure.wait` (histogram) | how long an origin's state waited for a slot of its window |
 | `pi.things.world-attaches`, `-asks`, `-computes`, `-lists`, `-patches`, `-paths` (`thingsPlugin.id("world-attaches")`) | the World's views attached and asked, answers and lists computed, facts patched by key, paths to presence |
 | `…world-archived`, `…archived-seeks`, `…picker-reads` | archive lists read, and their seeks; the picker's reads |
+| `pi.things.cleanup-reruns` | a removed thing's retirement or a gone workspace's telling run again because a call ran beside it (target §22) |
 
 ```ts
 // test/things/admission.test.ts
@@ -150,7 +155,7 @@ fixture: pin it at two sizes when the rule is "constant".
 - **Request waves.** On a phone a round trip costs far more than the server's work, so an open's latency is the
   requests it sends one after another. `test/open-request-waves.test.ts` delays the page's link 80 ms each way and
   counts each open's waves (its header lists the numbers it pins); its counter is local to it. A hold names the
-  members it reads (`follow`) so its first answer carries them ([page.md](page.md)); in a plugin's own test, a
+  members it reads (`read`: its hold follows them) so its first answer carries them ([page.md](page.md)); in a plugin's own test, a
   `follow` frame after its hold (`sentFrames`, testing.md "UI tests") is the extra wave.
 - **The flow window.** Per origin on a link, at most two of a host's own `bound` and `state` messages wait
   unacknowledged (`WINDOW = 2`, `packages/chord/src/remote/provider.ts`); changes made meanwhile wait and leave
@@ -162,11 +167,19 @@ fixture: pin it at two sizes when the rule is "constant".
   renders per row against the frames drawn:
 
 ```ts
-// plugins/transcript/test/transcript-view.test.ts: "a streamed answer renders its own row once per frame at most"
-				const others = Object.entries(renders).filter(([key]) => key !== streamed && before.has(key));
-				assert.deepEqual(others, [], `no committed row rendered: ${JSON.stringify(renders)}`);
+// plugins/transcript/test/transcript-view.test.ts: "a streamed answer renders its own row once per frame at most, and
+// no committed row" (excerpt); a row mounted again meanwhile updates as its parts mount: not a render of a row drawn
+// all along
+				const others = Object.entries(updates).filter(
+					([key]) => key !== streamed && before.has(key) && mounts[key] === undefined,
+				);
+				assert.deepEqual(others, [], `no committed row rendered: ${JSON.stringify(updates)}`);
 				assert.ok(renders[streamed]! <= drawn + 2, `${renders[streamed]} renders in ${drawn} frames`);
 ```
+
+  On page stand-ins the same hook counts in milliseconds: `rendered(name)` answers each render of a component since the
+  last read, by key (`plugins/notes/test/notes-view.test.tsx`: an add renders only its row); a count that needs the
+  production build or frames stays in the browser.
 
 ## Rules
 
@@ -249,13 +262,11 @@ after a start, whichever comes first: time them in the order a Pi meets them.
 
 ## Don't copy
 
-- `plugins/notes/test/notes-view.test.ts` (its `vm` module loader): renders counted in a `vm` with a stubbed page API,
-  not on the page.
 - `plugins/coding/test/rail-data.test.ts`: a second copy of the DevTools render counter; use `COUNT_RENDERS`.
 
 ## Where to read next
 
-- [testing.md](testing.md): the tiers, `count`, the frame recorder. [page.md](page.md): holds, follow sets, the first
+- [testing.md](testing.md): the tiers, `count`, the frame recorder. [page.md](page.md): holds and what they read, the first
   wave. [plugins.md](plugins.md) §7: lists and indexes.
 - Chord: design §29 (telemetry, `CHORD_TELEMETRY_SCHEMA` in `packages/chord/src/telemetry.ts`), §30 (the cost model);
   `src/remote/provider.ts` (the window).

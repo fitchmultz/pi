@@ -43,11 +43,11 @@ describe("source selection in native renderers", () => {
 		);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			terminal.sendInput("\x1b[<0;1;1M");
 			terminal.sendInput("\x1b[<32;40;3M");
 			terminal.sendInput("\x1b[<0;40;3m");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			expect(copied).toBe("┌───┐    ┌───┐\n│ A ├───▶│ B │\n└───┘    └───┘");
 		} finally {
 			tui.stop();
@@ -76,7 +76,7 @@ describe("source selection in native renderers", () => {
 		tui.addChild(container);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			setFlagsFromString("--expose-gc");
 			const gc = runInNewContext("gc") as () => void;
 			await new Promise((resolve) => setImmediate(resolve));
@@ -84,7 +84,7 @@ describe("source selection in native renderers", () => {
 			terminal.sendInput("\x1b[<0;1;1M");
 			terminal.sendInput("\x1b[<32;24;4M");
 			terminal.sendInput("\x1b[<0;24;4m");
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			expect(copied).toBe("$ ls\na-long-filename-that-wraps.txt\n... more");
 		} finally {
 			tui.stop();
@@ -120,11 +120,11 @@ describe("source selection in native renderers", () => {
 		tui.addChild(compactShell);
 		tui.start();
 		try {
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			expect(preview.render(40)).toEqual([`tool   output${" ".repeat(27)}`]);
 			for (const line of [...shell.render(40), ...compactShell.render(40)]) expect(line).not.toContain("\x1b]pi:");
 			tui.requestRender();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 			const copy = (first: string) => {
 				const lines = terminal.getViewport();
 				const row = lines.findIndex((line) => line.includes(first));

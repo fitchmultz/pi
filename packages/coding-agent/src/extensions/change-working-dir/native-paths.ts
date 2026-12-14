@@ -1,17 +1,9 @@
-import {
-	accessSync,
-	constants,
-	existsSync,
-	lstatSync,
-	readlinkSync,
-	realpathSync,
-	type Stats,
-	statSync,
-} from "node:fs";
-import { access, realpath, stat } from "node:fs/promises";
+import { accessSync, constants, lstatSync, readlinkSync, realpathSync, type Stats, statSync } from "node:fs";
+import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveReadPath } from "../../core/tools/path-utils.ts";
 import { normalizePath } from "../../utils/paths.ts";
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -73,21 +65,9 @@ export function operationPath(path: string, cwd: string): string {
 	return isAbsolute(expanded) ? expanded : `${cwd}${sep}${expanded}`;
 }
 
-function fallbackToolPath(path: string, cwd: string): string {
-	const [scope] = path.startsWith("@") ? path.split(sep === "\\" ? /[\\/]/ : "/", 1) : [];
-	// A real scope directory still owns the path when the tool is creating a new file beneath it.
-	const stripAtPrefix = scope !== undefined && (scope === path || !existsSync(operationPath(scope, cwd)));
-	return normalizePath(path, { normalizeUnicodeSpaces: true, stripAtPrefix, expandTilde: false });
-}
-
-/** Bind a raw tool path argument to the selected directory; other values pass through. */
-export function bindPath(path: unknown, cwd: string): unknown {
-	if (typeof path !== "string" || path === "") return path;
-	const literal = operationPath(normalizePath(path, { expandTilde: false }), cwd);
-	const fallback = operationPath(fallbackToolPath(path, cwd), cwd);
-	if (literal === fallback || readLinkInfo(literal)) return literal;
-	// Don't move a new file from a literal directory to a different, normalized directory.
-	return dirname(literal) !== dirname(fallback) && existsSync(dirname(literal)) ? literal : fallback;
+/** Preserve POSIX traversal while varying only the argument, never the selected directory. */
+export function placeToolPath(path: string, cwd: string): string {
+	return operationPath(normalizePath(path, { expandTilde: false }), cwd);
 }
 
 /** The canonical target of a path, validated by native traversal before canonicalization. */
@@ -134,55 +114,13 @@ export async function searchTarget(path: string): Promise<string> {
 		return await existingTarget(path);
 	} catch (error) {
 		const missing = await missingTarget(path, error);
-		if (missing === undefined) {
+		// The host sees an absolute file URL and would vary the selected directory too. Never
+		// let a missing relative path reach a file in a differently spelled directory.
+		if (missing === undefined || resolveReadPath(missing, dirname(missing)) !== missing) {
 			throw error;
 		}
 		return missing;
 	}
-}
-
-/** The spellings the read-path helper tries for one path, in its order. */
-function readVariants(path: string): string[] {
-	const nfd = path.normalize("NFD");
-	return [
-		path,
-		path.replace(/ (AM|PM)\./gi, "\u202f$1."),
-		nfd,
-		path.replace(/'/g, "\u2019"),
-		nfd.replace(/'/g, "\u2019"),
-	];
-}
-
-/** Whether the host would read an existing file of another spelling in place of a missing target. */
-async function readsAnotherFile(missing: string): Promise<boolean> {
-	const others = readVariants(missing).filter((variant) => variant !== missing);
-	const found = await Promise.all(
-		others.map(async (variant) =>
-			access(variant).then(
-				() => true,
-				() => false,
-			),
-		),
-	);
-	return found.includes(true);
-}
-
-export async function readTarget(requested: string, cwd: string): Promise<string> {
-	const literal = normalizePath(requested, { expandTilde: false });
-	const variants = new Set([literal, ...readVariants(fallbackToolPath(requested, cwd))]);
-	let failure: unknown;
-	for (const variant of variants) {
-		try {
-			return await existingTarget(operationPath(variant, cwd));
-		} catch (error) {
-			failure ??= error;
-		}
-	}
-	const missing = await missingTarget(operationPath(literal, cwd), failure);
-	if (missing === undefined || (await readsAnotherFile(missing))) {
-		throw failure instanceof Error ? failure : new Error(`No readable variant of: ${requested}`);
-	}
-	return missing;
 }
 
 export function fileTarget(path: string): string {

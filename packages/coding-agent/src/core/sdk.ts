@@ -45,6 +45,7 @@ import {
 	createReadTool,
 	createWriteTool,
 	withFileMutationQueue,
+	withFileMutationQueues,
 } from "./tools/index.ts";
 import { getBranchSelection } from "./virtual-models.ts";
 import {
@@ -198,6 +199,7 @@ export type { Tool } from "./tools/index.ts";
 
 export {
 	withFileMutationQueue,
+	withFileMutationQueues,
 	// Tool factories (for custom cwd)
 	createCodingTools,
 	createReadOnlyTools,

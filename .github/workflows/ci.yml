@@ -161,6 +161,19 @@ jobs:
         if: matrix.name == 'coding-agent'
         run: ./test.sh -- node scripts/smoke-test-background-command-bundle.mjs packages/coding-agent/dist/bundle/cli.js
 
+      # p4 and its shared dependencies select "other". Reuse its full build on Node 26.
+      - name: p4 repository checks
+        if: matrix.name == 'other' && matrix.node == '26'
+        working-directory: apps/p4
+        run: >-
+          ../../test.sh -- node --conditions=source --disable-warning=ExperimentalWarning --test --test-concurrency=1
+          test/api-surface.test.ts test/mutation-paths.test.ts test/assert-operands.test.ts
+          plugins/translations-de/test/catalogs.test.ts test/entry-points.test.ts
+
+      - name: p4 page tests
+        if: matrix.name == 'other' && matrix.node == '26'
+        run: ./test.sh -- npm --prefix apps/p4 run test:page
+
       - name: Build the pi-env daemon
         if: matrix.name == 'other'
         run: npm run build:daemon --workspace packages/env

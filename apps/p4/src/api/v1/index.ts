@@ -2,13 +2,13 @@
 // pins, one instance per process (a plugin's build leaves this module out and each process passes its own in). Chord's
 // root less its definers of names, `plugin()` (the one way a plugin makes a name: target §2, "Names"), pi-schema's root
 // whole, pi-ai's types of providers, `defineFacet` typed with p4's principals, p4's host kinds and ids, the helpers for
-// plugins (`withTicks`, `checkValue`, `described`, `contribute`, `until`, `reportError`), the page's sign-in constants
-// and the base's own addresses (`SIGN_OUT_PATH`, `INVITE_PATH`), and the things layer's shared names (target §3-§11:
-// kinds, interfaces, workspaces, roles and ticks, marks, selections, the lists and objects it serves). A built-in
-// plugin's API is its contract files, `@earendil-works/p4/v1/<plugin>` and `/v1/<facet>/<plugin>` (`package.json`'s
-// patterns), never this module. Browser-safe: no Node module. The things layer's modules import this one in turn: what
-// they use of it at their top level is Chord's (a re-export, evaluated first) or `plugin()`, never another name this
-// module defines itself.
+// plugins (`withTicks`, `checkValue`, `described`, `contribute`, `until`, `reportError`, `reportWarning`), the page's
+// sign-in constants and the base's own addresses (`SIGN_OUT_PATH`, `INVITE_PATH`), and the things layer's shared names
+// (target §3-§11: kinds, interfaces, workspaces, roles and ticks, marks, selections, the lists and objects it serves).
+// A built-in plugin's API is its contract files, `@earendil-works/p4/v1/<plugin>` and `/v1/<facet>/<plugin>`
+// (`package.json`'s patterns), never this module. Browser-safe: no Node module. The things layer's modules import this
+// one in turn: what they use of it at their top level is Chord's (a re-export, evaluated first) or `plugin()`, never
+// another name this module defines itself.
 
 import type { TableDefinition } from "@earendil-works/chord";
 import {
@@ -438,6 +438,7 @@ export {
 	union,
 	unknown,
 	untilAborted,
+	uuidv7,
 	type Watchable,
 	WebScripts,
 	type WebSocketLike,
@@ -468,6 +469,9 @@ export type {
 	AuthContext,
 	AuthEvent,
 	AuthPrompt,
+	AuthRedirect,
+	AuthRedirectAccepts,
+	AuthRedirectRequest,
 	AuthResult,
 	Credential,
 	CredentialStore,
@@ -623,18 +627,40 @@ export {
 	type SummaryField,
 	type SummaryFieldRef,
 } from "../../things/summary.ts";
+export { TARGET_NAMES_CHUNK, TargetNames, TargetThing, TargetWorkspace } from "../../things/target-names.ts";
 export { ThingPlace } from "../../things/thing-place.ts";
 export type { ThingValue, ThingValueAt, ThingValueOptions } from "../../things/thing-value.ts";
 export { NAME_MAX, Pi, Workspace, type WorkspaceKind } from "../../things/workspace.ts";
 export { agentKind, agentTool, kindOfAgent, toolOfAgent } from "./shared/agent-names.ts";
 export { checkValue } from "./shared/check-value.ts";
 export { described } from "./shared/described.ts";
+// Full paths on a machine by its system's rules (POSIX, Windows): taken apart, joined, shortened alike everywhere.
+export {
+	appendedPath,
+	FULL_PATH_PATTERN,
+	fileUrlPath,
+	fromHome,
+	isFullPath,
+	lastName,
+	lastSeparator,
+	type PathParts,
+	type PathRules,
+	PLACED_PATH_PATTERN,
+	parentPath,
+	pathBelow,
+	pathOf,
+	pathParts,
+	pathSegments,
+	resolvedPath,
+	segmentsPath,
+} from "./shared/full-paths.ts";
 export {
 	CallerKey,
 	EpochMs,
 	epochNow,
 	epochOf,
 	epochPlus,
+	FolderColumn,
 	FolderPath,
 	GroupId,
 	ItemKey,
@@ -652,6 +678,7 @@ export {
 	SourceKey,
 	ThingId,
 	ThingOrWorkspaceId,
+	TypedPath,
 	VIEW_ID_PATTERN,
 	ViewId,
 	WorkspaceId,
@@ -745,6 +772,16 @@ export async function until<T>(source: NativeWatchable<T>, done: (value: T) => b
  */
 export function reportError(what: string, error: unknown, _context: Context): void {
 	console.error(`${new Date().toISOString()} ${what}: ${errorLine(error)}`);
+}
+
+/**
+ * Reports `what`, a warning about code that works but costs or misleads ("p4: NotesScreen reads \"order\" but never uses
+ * it: …"), in `context`'s work: for now one `console.warn` line, `<time> warning: <what>` (the page's test helpers fail
+ * a test on it); with the telemetry package (ERNDL-715) a warning event on `context`'s telemetry, call sites as they
+ * are. It never throws.
+ */
+export function reportWarning(what: string, _context: Context): void {
+	console.warn(`${new Date().toISOString()} warning: ${what}`);
 }
 
 /**

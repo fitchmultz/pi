@@ -63,11 +63,10 @@ final class TitlebarDrag {
 		.otherMouseUp, .mouseEntered, .mouseExited, .keyDown,
 	]
 
-	/// Drags `window` from the free parts of its titlebar area, the page told of the pointer through `send` (which
-	/// returns the number it gave it).
-	init(window: NSWindow, send: @escaping (CGPoint?) -> Int) {
+	/// Drags `window` from the free parts of its titlebar area, the page told of the pointer through `pointer`.
+	init(window: NSWindow, pointer: PagePointer) {
 		self.window = window
-		pointer = PagePointer(send: send)
+		self.pointer = pointer
 		pointerNow = { [weak window] in
 			guard let window, !window.styleMask.contains(.fullScreen) else { return nil }
 			return window.pagePoint(ofScreen: NSEvent.mouseLocation)
@@ -87,26 +86,26 @@ final class TitlebarDrag {
 		self.tracking = tracking
 		// A window moved, or resized at its top edge (its origin is its bottom-left corner: Astra, review round 14),
 		// moves the page under a pointer at rest.
-		for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
-			observers.observe(name, object: window) { $0.followPointer() }
+		for notification in [WindowNotification.didMove, .didResize] {
+			observers.observe(notification, of: window) { $0.followPointer() }
 		}
-		observers.observe(NSMenu.didBeginTrackingNotification, object: nil) { drag in
+		observers.observe(.menuDidBeginTracking) { drag in
 			// A menu takes the pointer's moves: the visit ends, and the pointer where the last menu left it is a new
 			// one (Astra, review rounds 9 to 11).
 			drag.menus += 1
 			drag.followPointer()
 		}
-		observers.observe(NSMenu.didEndTrackingNotification, object: nil) { drag in
+		observers.observe(.menuDidEndTracking) { drag in
 			drag.menus = max(0, drag.menus - 1)
 			drag.followPointer()
 		}
 		// The sheet is not attached yet as it begins (measured); as one ends, the one left under it is (Astra, review
 		// round 25: a count missed one already there under a critical one).
-		observers.observe(NSWindow.willBeginSheetNotification, object: window) { drag in
+		observers.observe(.willBeginSheet, of: window) { drag in
 			drag.hasSheet = true
 			drag.followPointer()
 		}
-		observers.observe(NSWindow.didEndSheetNotification, object: window) { drag in
+		observers.observe(.didEndSheet, of: window) { drag in
 			drag.hasSheet = drag.window?.attachedSheet != nil
 			drag.followPointer()
 		}

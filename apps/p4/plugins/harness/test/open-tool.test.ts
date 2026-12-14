@@ -1,13 +1,19 @@
 // The agents' `open` tool (`open-tool.ts`) on a real session's worker with a faux model, called from a script (it is
 // behind code mode): a thing in the session is shown to the person whose message started the turn, named; its call's
-// details (written before it answers) name the thing, where it lives and the author of the run's first entry; a
-// thing elsewhere the agents can't reach is refused with the one refusal (gone alike); a turn another session's agent
-// started has nobody to show it to. Mutation rules: `test/mutations.ts` (`open-tool`).
+// details (written before it answers) name the thing and the author of the run's first entry; a thing at a place
+// elsewhere where the agents have a role is shown too; one they can't reach is refused with the one refusal (gone
+// alike), and so is one hidden in the session (a hidden row is no way in) whose home they have no role at; a turn
+// another session's agent started has nobody to show it to. Mutation rules: `test/mutations.ts` (`open-tool`).
 
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, type SessionId, sessionOf, type WorkspaceId } from "@earendil-works/p4/v1";
+import {
+	BACKGROUND_CONTEXT as context,
+	type SessionId,
+	sessionOf,
+	uuidv7,
+	type WorkspaceId,
+} from "@earendil-works/p4/v1";
 import { NotesKind } from "@earendil-works/p4/v1/notes";
 import { makeThing, makeWorkspace, Things } from "@earendil-works/p4/v1/server";
 import {
@@ -88,7 +94,7 @@ describe("open from a script", () => {
 		});
 	});
 
-	it("writes its details before answering: the thing, where it lives, the asker (read from the run's first entry)", async () => {
+	it("writes its details before answering: the thing and the asker (read from the run's first entry)", async () => {
 		const plan = await notebook(h.workspace, "Details");
 		const extension = await thingsExtension(h.host, context);
 		const tool = extension.tools!.find(({ name }) => name === OPEN_TOOL)!;
@@ -109,7 +115,7 @@ describe("open from a script", () => {
 			structuredOutput: unknown;
 			details: unknown;
 		};
-		const details = { thing: plan, workspace: h.workspace, to: { person: owner.person, name: "Ann" } };
+		const details = { thing: plan, to: { person: owner.person, name: "Ann" } };
 		assert.deepEqual(
 			[answer.structuredOutput, answer.details, written],
 			[{ opened: true, for: "Ann" }, details, [details]],
@@ -141,7 +147,7 @@ describe("open from a script", () => {
 		assert.equal(gone, elsewhere.replace(hidden, "t_nothing"));
 	});
 
-	it("shows a thing at a place elsewhere where the agents have a role, naming that place", async () => {
+	it("shows a thing at a place elsewhere where the agents have a role", async () => {
 		const shared = await t.host.root(
 			async (ctx) =>
 				(
@@ -167,9 +173,29 @@ describe("open from a script", () => {
 			details: async () => {},
 		};
 		const answer = (await tool.execute({ thing: there } as never, api as never, withChordHost(h.host, context))) as {
-			details: { workspace: WorkspaceId };
+			structuredOutput: unknown;
+			details: unknown;
 		};
-		assert.equal(answer.details.workspace, shared);
+		assert.deepEqual(
+			[answer.structuredOutput, answer.details],
+			[
+				{ opened: true, for: "Ann" },
+				{ thing: there, to: { person: owner.person, name: "Ann" } },
+			],
+		);
+	});
+
+	it("refuses a thing hidden in the session whose home the agents have no role at", async () => {
+		// The agents are Admin of the session, so they hold Hide there and its row shows; a hidden row is no way in.
+		const agents = { kind: "agent", session: sessionOf(h.workspace) } as const;
+		const hidden = await notebook(pi, "Hidden");
+		await store.setRole({ workspace: h.workspace, party: agents, role: "admin", source: by(), by: by() }, context);
+		await store.setSwitch({ workspace: h.workspace, item: { kind: "thing", thing: hidden }, shown: false }, context);
+		const { isError, text } = await script(
+			`return await tools.pi__things__workspace__open({ thing: "${hidden}" }).catch((e) => e.message);`,
+		);
+		assert.equal(isError, false, text);
+		assert.match(text, new RegExp(`${hidden} is no thing you can reach`));
 	});
 
 	it("has nobody to show it to in a turn another session's agent started", async () => {
@@ -177,7 +203,7 @@ describe("open from a script", () => {
 		scripted(`return await tools.pi__things__workspace__open({ thing: "${plan}" }).catch((e) => e.message);`);
 		const harness = await h.harness(context);
 		const author = { kind: "agent", session: "s-other" as SessionId, name: "Other" } as const;
-		const id = await harness.submit(undefined, { text: "go", requestId: randomUUID(), author }, context);
+		const id = await harness.submit(undefined, { text: "go", requestId: uuidv7(), author }, context);
 		assert.equal((await (await harness.durable.submission(id, context))!.wait(context)).status, "done");
 		const { text } = h
 			.results()

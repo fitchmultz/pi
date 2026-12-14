@@ -9,6 +9,26 @@ import { type Mutation, mutate } from "../../../test/mutate.ts";
 const P = "plugins/providers";
 const A = "plugins/auth";
 
+const SELECT_SIGN_IN = `				if (!allowed(await read(provider, context))) throw refused();
+				const { token, metadata, source } = await saveSignInCredential(
+					{ person, attempt, flow, thing: provider, binding: "unbound" },
+					// The matched provider flow supplies pi-ai's credential, including account-specific fields.
+					async (credential) => ({
+						value: credential,
+						metadata: await signedIn(providerType, credential as Credential),
+					}),
+					context,
+				);
+				const selected = await self.tx(async (tx) => {
+					const row = await tx.get(rows, { provider });
+					if (!allowed(row)) return false;
+					const updated = { token, ...metadata, variable: variableOf(source) };
+					if (mode === "create") tx.put(rows, { provider, providerType, ...updated });
+					else tx.update(rows, { provider }, updated);
+					// The displaced token is the one we saw in this transaction, not the one before the vault write.
+					return { previous: row?.token };
+				}, context);`;
+
 const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1612: models list the newest first among equal matches",
@@ -87,10 +107,11 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "an attempt of another flow makes nothing",
-		file: `${P}/model-provider.ts`,
-		find: "if (found.flow !== flow) {",
-		replace: "if (false) {",
+		file: `${A}/credential-sign-ins.ts`,
+		find: "flow !== undefined && found.flow !== flow",
+		replace: "false && flow !== undefined && found.flow !== flow",
 		tests: [`${P}/test/model-provider.test.ts`],
+		fails: "✖ refuses used, foreign and wrong-flow attempts",
 	},
 	{
 		rule: "an attempt is adopted once",
@@ -102,15 +123,15 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "sign-in selects a new secret",
 		file: `${P}/model-provider-store.ts`,
-		find: "tx.update(rows, { provider }, { token, ...change });",
-		replace: "tx.update(rows, { provider }, change);",
+		find: "else tx.update(rows, { provider }, updated);",
+		replace: "else tx.update(rows, { provider }, { ...metadata, variable: variableOf(source) });",
 		tests: [`${P}/test/model-provider.test.ts`],
 		fails: "sign-in again reused the old secret",
 	},
 	{
 		rule: "sign-in removes its displaced secret",
 		file: `${P}/model-provider-store.ts`,
-		find: "await secrets.remove({ thing: provider, token: previous }, ctx).catch(() => {});",
+		find: "await secrets.remove({ thing: provider, token: selected.previous }, context).catch(() => undefined);",
 		replace: "",
 		tests: [`${P}/test/model-provider.test.ts`],
 		fails: "sign-in retained the displaced secret",
@@ -118,9 +139,11 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "concurrent sign-ins remove the token displaced by their own commit",
 		file: `${P}/model-provider-store.ts`,
-		find: '\t\t\t\treplace: async ({ provider, providerType, credential }, ctx) => {\n\t\t\t\t\tconst saved = credential as Credential;\n\t\t\t\t\tconst change = await signedIn(providerType, saved);\n\t\t\t\t\tif ((await read(provider, ctx))?.providerType !== providerType) {\n\t\t\t\t\t\tthrow invalid("args", "providers: this model provider cannot sign in again");\n\t\t\t\t\t}\n\t\t\t\t\tconst token = await writeCredential(saved, (value) => secrets.put({ thing: provider, value }, ctx));\n\t\t\t\t\t// The selected token and its metadata commit together. Read the displaced token inside\n\t\t\t\t\t// this transaction: another sign-in may have won while the new secret was being created.\n\t\t\t\t\tconst previous = await self.tx(async (tx) => {\n\t\t\t\t\t\tconst row = await tx.get(rows, { provider });\n\t\t\t\t\t\tif (row?.providerType !== providerType) return undefined;\n\t\t\t\t\t\ttx.update(rows, { provider }, { token, ...change });\n\t\t\t\t\t\treturn row.token;\n\t\t\t\t\t}, ctx);\n',
-		replace:
-			'\t\t\t\treplace: async ({ provider, providerType, credential }, ctx) => {\n\t\t\t\t\tconst saved = credential as Credential;\n\t\t\t\t\tconst change = await signedIn(providerType, saved);\n\t\t\t\t\tconst before = await read(provider, ctx);\n\t\t\t\t\tif (before?.providerType !== providerType) {\n\t\t\t\t\t\tthrow invalid("args", "providers: this model provider cannot sign in again");\n\t\t\t\t\t}\n\t\t\t\t\tconst token = await writeCredential(saved, (value) => secrets.put({ thing: provider, value }, ctx));\n\t\t\t\t\t// The selected token and its metadata commit together. Read the displaced token inside\n\t\t\t\t\t// this transaction: another sign-in may have won while the new secret was being created.\n\t\t\t\t\tconst previous = await self.tx(async (tx) => {\n\t\t\t\t\t\tconst row = await tx.get(rows, { provider });\n\t\t\t\t\t\tif (row?.providerType !== providerType) return undefined;\n\t\t\t\t\t\ttx.update(rows, { provider }, { token, ...change });\n\t\t\t\t\t\treturn before.token;\n\t\t\t\t\t}, ctx);\n',
+		find: SELECT_SIGN_IN,
+		replace: SELECT_SIGN_IN.replace(
+			"if (!allowed(await read(provider, context)))",
+			"const before = await read(provider, context);\n\t\t\t\tif (!allowed(before))",
+		).replace("return { previous: row?.token };", "return { previous: before?.token };"),
 		tests: [`${P}/test/model-provider-store.test.ts`],
 		fails: "concurrent sign-ins retained a displaced secret",
 	},
@@ -150,31 +173,39 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a refresh leases only the token its authorization selected",
-		file: `${P}/model-provider-store.ts`,
-		find: 'if (row?.token !== expectedToken) return { kind: "changed" } as const;',
-		replace: 'if (row === undefined) return { kind: "changed" } as const;',
+		file: `${P}/stored-credential.ts`,
+		find: 'if (found?.token !== token) return { answer: { kind: "changed" } };',
+		replace: 'if (found === undefined) return { answer: { kind: "changed" } };',
 		tests: [`${P}/test/model-provider-store.test.ts`],
 		fails: "the old authorization refreshed the new secret",
 	},
 	{
-		rule: "a stale rotation cannot settle new credential metadata",
+		rule: "version 3's rows that were no login go as the store opens",
 		file: `${P}/model-provider-store.ts`,
-		find: "if ((await tx.get(rows, { provider }))?.token !== expectedToken) return false;",
-		replace: "if ((await tx.get(rows, { provider })) === undefined) return false;",
+		find: 'if (token === "") noLogins.push(provider);',
+		replace: 'if (token === "") continue;',
+		tests: [`${P}/test/model-provider-store.test.ts`],
+		fails: "a linked provider's row goes",
+	},
+	{
+		rule: "a stale rotation cannot settle new credential metadata",
+		file: `${P}/stored-credential.ts`,
+		find: "(found?.token === token ? { change, answer: true } : { answer: false })",
+		replace: "(found !== undefined ? { change, answer: true } : { answer: false })",
 		tests: [`${P}/test/model-provider-store.test.ts`],
 		fails: "a superseded rotation returned authorization",
 	},
 	{
 		rule: "a superseded refresh cannot release a new lease across reload",
-		file: `${P}/model-provider-store.ts`,
-		find: "if ((await tx.get(rows, { provider }))?.token !== expectedToken) return false;",
-		replace: "if ((await tx.get(rows, { provider })) === undefined) return false;",
+		file: `${P}/stored-credential.ts`,
+		find: "(found?.token === token ? { change, answer: true } : { answer: false })",
+		replace: "(found !== undefined ? { change, answer: true } : { answer: false })",
 		tests: [`${P}/test/reload.test.ts`],
 		fails: "stale refresh released the new lease",
 	},
 	{
 		rule: "an unreadable credential requires sign-in again",
-		file: `${P}/model-provider-store.ts`,
+		file: `${P}/stored-credential.ts`,
 		find: 'error.code === "pi.secrets.item-unreadable" ||',
 		replace: "",
 		tests: [`${P}/test/model-provider-store.test.ts`],
@@ -182,7 +213,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a vault access refusal does not require sign-in again",
-		file: `${P}/model-provider-store.ts`,
+		file: `${P}/stored-credential.ts`,
 		find: 'error.code === "pi.secrets.item-unreadable" ||',
 		replace: 'error.code === "pi.secrets.item-unreadable" || error.code === "pi.secrets.access-denied" ||',
 		tests: [`${P}/test/model-provider-store.test.ts`],
@@ -190,16 +221,16 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "only an unreadable credential still selected needs sign-in again",
-		file: `${P}/model-provider-store.ts`,
-		find: "authorization.needsSignIn = await settle(\n\t\t\t\t\t\t\t\tselected.provider,\n\t\t\t\t\t\t\t\tselected.token,\n\t\t\t\t\t\t\t\t{ failedAt: epochNow() },\n\t\t\t\t\t\t\t\tcontext,\n\t\t\t\t\t\t\t);",
+		file: `${P}/stored-credential.ts`,
+		find: "authorization.needsSignIn = await settleStored(row, token, { failedAt: epochNow() }, context);",
 		replace:
-			"await settle(selected.provider, selected.token, { failedAt: epochNow() }, context);\n\t\t\t\t\t\t\tauthorization.needsSignIn = true;",
+			"await settleStored(row, token, { failedAt: epochNow() }, context);\n\t\t\t\t\tauthorization.needsSignIn = true;",
 		tests: [`${P}/test/model-provider-store.test.ts`],
 		fails: "✖ does not mark a newer sign-in failed when an older credential is unreadable",
 	},
 	{
 		rule: "a failed refresh refuses at once for a while",
-		file: `${P}/model-provider-store.ts`,
+		file: `${P}/stored-credential.ts`,
 		find: "return failedAt > 0 && Date.now() - failedAt < RETRY_AFTER_MS;",
 		replace: "return false;",
 		tests: [`${P}/test/model-provider-store.test.ts`],
@@ -207,7 +238,7 @@ const MUTATIONS: readonly Mutation[] = [
 
 	{
 		rule: "no provider text in the log",
-		file: `${P}/model-provider-store.ts`,
+		file: `${P}/stored-credential.ts`,
 		find: "its request auth failed`, nameOf(error), ctx);",
 		replace: "its request auth failed`, error, ctx);",
 		tests: [`${P}/test/model-provider-store.test.ts`],
@@ -301,7 +332,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a model requirement asks for the model, not only its provider",
 		file: `${P}/list-offers.ts`,
-		find: "const offered = rows.value.some((info) => info.model === model.model);",
+		find: "const offered = rows.value.rows.some((info) => info.model === model.model);",
 		replace: "const offered = true;",
 		tests: ["test/things/requires.test.ts"],
 	},
@@ -313,11 +344,25 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${P}/test/credential-sign-ins.test.ts`],
 	},
 	{
-		rule: "the page keeps only the current references' rows",
+		rule: "a model unchanged keeps its listed object: a change renders only its own row",
+		file: `${P}/model-picker.tsx`,
+		find: "listed: listedProviders(models, listing.listed)",
+		replace: "listed: listedProviders(models)",
+		tests: [`${P}/test/model-picker.test.tsx`],
+	},
+	{
+		rule: "a provider joining is left out while its hold loads: the rows shown stay, an open list stays open",
 		file: `${P}/contract.web.ts`,
-		find: "return new Map([...before].filter(([ref]) => current.has(ref)));",
-		replace: "return before;",
-		tests: [`${P}/test/contract.web.test.ts`],
+		find: "const shown = (complete && settled) || answered === of;",
+		replace: "const shown = complete && settled;",
+		tests: [`${P}/test/contract.web.test.tsx`, `${P}/test/model-picker.test.tsx`],
+	},
+	{
+		rule: "a session's model rows are named as its list names them",
+		file: `${P}/contract.web.ts`,
+		find: "rows.push({ provider, name, providerName, models: models.rows });",
+		replace: "rows.push({ provider, name: providerName, providerName, models: models.rows });",
+		tests: [`${P}/test/contract.web.test.tsx`],
 	},
 	{
 		rule: "the search folds as names are",
@@ -336,9 +381,92 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "an account has its account's models only",
 		file: `${P}/model-provider-account.ts`,
-		find: "if (has !== undefined && !has.has(model.id)) continue;",
-		replace: "",
+		find: "if (has === null || has.has(model.id)) infos.push",
+		replace: "infos.push",
 		tests: [`${P}/test/model-provider-account.test.ts`],
+		fails: "the account's cut only",
+	},
+	{
+		rule: "an account defines no model outside its cut",
+		file: `${P}/model-provider-account.ts`,
+		find: "model === undefined || (has !== null && !has.has(id))",
+		replace: "model === undefined",
+		tests: [`${P}/test/model-provider-account.test.ts`],
+		fails: "cut away",
+	},
+	{
+		rule: "an account whose provider won't load says so as data",
+		file: `${P}/model-provider-account.ts`,
+		find: "? now.catalog\n\t\t\t\t\t: LISTED;",
+		replace: "? LISTED\n\t\t\t\t\t: LISTED;",
+		tests: [`${P}/test/model-provider-account.test.ts`],
+		fails: "the failed load",
+	},
+	{
+		rule: "a provider whose hold fails is left out of a session's list, never waited for",
+		file: `${P}/session-models.ts`,
+		find: "\t\tthis.#followState(held, ref.state);\n",
+		replace: "",
+		tests: [`${P}/test/session-models.test.ts`],
+		fails: "the list without the broken one",
+	},
+	{
+		rule: "a provider whose rows fail after it was listed leaves a session's list until they work again",
+		file: `${P}/session-models.ts`,
+		find: "held.models !== undefined && !this.#failing(thing)",
+		replace: "held.models !== undefined",
+		tests: [`${P}/test/session-models.test.ts`],
+		fails: "the failing provider left out",
+	},
+	{
+		rule: "a kind's models after a failure are told whole, also the same rows",
+		file: `${P}/model-rows.ts`,
+		find: 'const ops = failed ? [["r", next] as const] : sortedSplices(shown, next, ModelRows);',
+		replace: "const ops = sortedSplices(shown, next, ModelRows);",
+		tests: [`${P}/test/model-rows.test.ts`],
+		fails: "the value after the failure",
+	},
+	{
+		rule: "a provider's models after a failure are told whole, also the same rows",
+		file: `${P}/model-provider-models.ts`,
+		find: 'const ops = failed ? [["r", after] as const] : sortedSplices(before, after, ModelRows);',
+		replace: "const ops = sortedSplices(before, after, ModelRows);",
+		tests: [`${P}/test/model-provider-models.test.ts`],
+		fails: "the provider's value after the failure",
+	},
+	{
+		rule: "at most one attach waits for a provider's first models",
+		file: `${P}/model-provider-models.ts`,
+		find: "waiting?.();\n\t\t\t\tconst { context: lifetime, cancel } = withCancel(ctx);",
+		replace: "const { context: lifetime, cancel } = withCancel(ctx);",
+		tests: [`${P}/test/model-provider-models.test.ts`],
+		fails: "the waits don't grow",
+	},
+	{
+		rule: "a provider whose place is denied (removed, or archived) lists no models",
+		file: `${P}/model-provider-models.ts`,
+		find: "\t\t\t\t\t\tgiven.set(false);\n",
+		replace: "",
+		tests: [`${P}/test/model-provider-models.test.ts`],
+		fails: "the rows gone with the place archived",
+	},
+	{
+		rule: "the place's hold of an open given up before its first answer is let go",
+		file: `${P}/model-provider-models.ts`,
+		find: "\t\t\t\t\tplace.release();\n\t\t\t\t\tthrow error;",
+		replace: "\t\t\t\t\tthrow error;",
+		tests: [`${P}/test/model-provider-models.test.ts`],
+		fails: "the place let go",
+	},
+	{
+		rule: "a provider given again (restored, or remade under its id) lists its models again",
+		file: `${P}/model-provider-models.ts`,
+		find: "rows: self.ordered(given, async (isGiven, observer, ctx) => {",
+		// The rows no longer attach again when `given` changes: they read it once, at their attach.
+		replace:
+			"rows: self.ordered(self.writable(true), async (_input, observer, ctx) => {\n\t\t\t\tconst isGiven = given.value;",
+		tests: [`${P}/test/model-provider-models.test.ts`],
+		fails: "models restored under the same key",
 	},
 	{
 		rule: "an account is of its kind's provider only",
@@ -404,7 +532,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${P}/model-picker.tsx`,
 		find: "thinking: value?.thinking ?? DEFAULT_LEVEL",
 		replace: "thinking: DEFAULT_LEVEL",
-		tests: [`${P}/test/model-picker.test.ts`],
+		tests: [`${P}/test/model-picker.test.tsx`],
 		fails: '"a/haiku/high"',
 	},
 	{
@@ -412,7 +540,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${P}/model-picker.tsx`,
 		find: "onChange({ ...value, thinking: next });",
 		replace: "onChange({ ...value });",
-		tests: [`${P}/test/model-picker.test.ts`],
+		tests: [`${P}/test/model-picker.test.tsx`],
 		fails: '"a/sonnet/high"',
 	},
 	{
@@ -436,7 +564,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${P}/model-picker.tsx`,
 		find: "\t\tif (!same)\n\t\t\tonChange(",
 		replace: "\t\tif (true)\n\t\t\tonChange(",
-		tests: [`${P}/test/model-picker.test.ts`],
+		tests: [`${P}/test/model-picker.test.tsx`],
 		fails: "a reselect reported no change",
 	},
 	{
@@ -444,7 +572,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${P}/model-picker.tsx`,
 		find: "if (next === null || next === value.thinking) return;",
 		replace: "if (next === null) return;",
-		tests: [`${P}/test/model-picker.test.ts`],
+		tests: [`${P}/test/model-picker.test.tsx`],
 		fails: "a reselect reported no change",
 	},
 	{
@@ -452,7 +580,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${P}/model-picker.tsx`,
 		find: 'return variant === "field"\n\t\t? ({ variant: "default", density: "default" } as const)',
 		replace: 'return false\n\t\t? ({ variant: "default", density: "default" } as const)',
-		tests: [`${P}/test/model-picker.test.ts`],
+		tests: [`${P}/test/model-picker.test.tsx`],
 		fails: "a form's field trigger",
 	},
 	{
@@ -517,7 +645,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${P}/messages.ts`,
 		find: 'noneFound: "No models found.",',
 		replace: 'noneFound: "No model matches.",',
-		tests: [`${P}/test/model-picker.test.ts`],
+		tests: [`${P}/test/model-picker.test.tsx`],
 		fails: "nothing matches: No models found.",
 	},
 	{
@@ -535,6 +663,14 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "ranks[rank].unshift(model);",
 		tests: [`${P}/test/model-list.test.ts`],
 		fails: "equal ranks in the groups' order",
+	},
+	{
+		rule: "pi-ai's OAuth refusal outside a refresh asks for a sign-in again",
+		file: `${P}/stored-credential.ts`,
+		find: "if (isOAuthRefusal(error) && (await settleStored(row, stored.token, { failedAt: epochNow() }, ctx))) {",
+		replace: "if (false) {",
+		tests: [`${P}/test/model-provider-store.test.ts`],
+		fails: "refused as needing a sign-in",
 	},
 ];
 

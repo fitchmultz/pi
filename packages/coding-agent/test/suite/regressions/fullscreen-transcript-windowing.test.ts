@@ -1,5 +1,5 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { type ScrollView, Text, type TUI, TuiAltScreen } from "@earendil-works/pi-tui";
+import { type ScrollView, Text, TuiAltScreen } from "@earendil-works/pi-tui";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
@@ -95,16 +95,16 @@ async function openInteractiveSession(
 	);
 	await mode.init();
 	onTestFinished(() => mode.stop("resume-hint"));
-	await terminal.waitForRender();
 	const internals = mode as unknown as {
 		chatContainer: ChatContainer;
-		renderer: TUI;
+		renderer: InteractiveMode["renderer"];
 		transcriptScrollView: ScrollView;
 		rebuildChatFromMessages(): void;
 		defaultEditor: { handleInput(data: string): void; getText(): string };
 		switchTuiMode(mode: "regular" | "fullscreen"): boolean;
 		showExtensionError(path: string, error: string, stack?: string): void;
 	};
+	await terminal.waitForRender(internals.renderer);
 	return {
 		harness,
 		mode,
@@ -122,7 +122,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage(fauxAssistantMessage("start"));
 		for (let i = 1; i <= 120; i++) sm.appendCustomMessageEntry("card", `card ${i}`, true);
 		let cards = 0;
-		const { harness, terminal, chatText } = await openInteractiveSession(
+		const { harness, internals, terminal, chatText } = await openInteractiveSession(
 			sm.getSessionFile()!,
 			"fullscreen",
 			[
@@ -140,7 +140,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(cards).toBe(page.filter((entry) => entry.type === "custom_message").length);
 		expect(chatText()).toContain("card 120");
 		terminal.sendInput(SCROLL_TO_TOP);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(cards).toBe(120);
 		expect(chatText()).toMatch(/\bcard 1\b/);
 	});
@@ -174,7 +174,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(viewportText()).toContain(compactView === true ? "Activity" : "progress 120");
 		expect(rendered.length).toBeLessThanOrEqual(20);
 		terminal.sendInput(SCROLL_TO_TOP);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		if (compactView === true) internals.chatContainer.setExpanded(true);
 		expect(chatText()).toContain("earlier reply");
 		expect(chatText().match(/Cache warmed \(same\)/g)).toHaveLength(2);
@@ -201,13 +201,13 @@ describe("fullscreen progressive transcript hydration", () => {
 		} else {
 			sm.appendMessage(fauxAssistantMessage("tall reply\n\n".repeat(30)));
 		}
-		const { chatText, terminal } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [], {
+		const { chatText, internals, terminal } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [], {
 			notices: { cacheWarming: true },
 		});
 		expect(chatText()).not.toContain("earlier reply");
 		expect(chatText()).toContain("Cache warmed (same): $0.020");
 		terminal.sendInput(SCROLL_TO_TOP);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(chatText()).toContain("earlier reply");
 		expect(chatText().match(/Cache warmed/g)).toHaveLength(1);
 		expect(chatText()).toContain("Cache warmed (same): $0.020");
@@ -227,7 +227,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		}
 		if (phase === "scroll") sm.appendMessage(fauxAssistantMessage("later reply\n\n".repeat(30)));
 		const rendered: string[] = [];
-		const { terminal, chatText } = await openInteractiveSession(
+		const { internals, terminal, chatText } = await openInteractiveSession(
 			sm.getSessionFile()!,
 			"fullscreen",
 			[
@@ -243,7 +243,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		if (phase === "scroll") {
 			expect(chatText()).toContain("Cache warmed (same): $0.010");
 			terminal.sendInput(SCROLL_TO_TOP);
-			await terminal.waitForRender();
+			await terminal.waitForRender(internals.renderer);
 		}
 		expect(chatText()).toContain("Cache warmed (same): $0.030");
 		expect(chatText().match(/Cache warmed/g)).toHaveLength(1);
@@ -315,7 +315,7 @@ describe("fullscreen progressive transcript hydration", () => {
 			timestamp: 1,
 		});
 		for (let i = 0; i < 18; i++) sm.appendCustomEntry("audit", i);
-		const { terminal, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
+		const { internals, terminal, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
 			(pi) => {
 				pi.registerEntryRenderer("progress", () => new Text("hook card\n".repeat(24), 0, 0));
 			},
@@ -324,7 +324,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(chatText()).toContain("first output");
 		expect(chatText()).toContain("saved output");
 		terminal.sendInput(SCROLL_TO_TOP);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(chatText()).not.toContain("No result provided");
 		expect(chatText()).toContain("saved output");
 	});
@@ -336,12 +336,12 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage(reply);
 		const usage = { ...reply.usage, cost: { ...reply.usage.cost, total: 0.01 } };
 		for (let i = 0; i < 50; i++) sm.appendUsage("cache_warm", reply.provider, reply.model, usage, "same");
-		const { terminal, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [], {
+		const { internals, terminal, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [], {
 			notices: { cacheWarming: true },
 		});
 		expect(chatText()).toContain("Cache warmed (same): $0.500");
 		terminal.sendInput(SCROLL_TO_TOP);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(chatText().match(/Cache warmed/g)).toHaveLength(1);
 		expect(chatText()).toContain("Cache warmed (same): $0.500");
 	});
@@ -407,12 +407,12 @@ describe("fullscreen progressive transcript hydration", () => {
 		const recent = internals.chatContainer.children.at(-1);
 		expect(chatText()).toContain("archived prompt");
 		expect(internals.switchTuiMode("fullscreen")).toBe(true);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(viewportText()).toContain("recent row");
 		expect(chatText()).not.toContain("archived prompt");
 		expect(internals.chatContainer.children.at(-1)).toBe(recent);
 		terminal.sendInput(SCROLL_TO_TOP);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(viewportText()).toContain("archived prompt");
 		expect(chatText().match(/archived reply/g)).toHaveLength(1);
 	});
@@ -439,16 +439,16 @@ describe("fullscreen progressive transcript hydration", () => {
 		await harness.session.prompt("after diagnostic");
 		await harness.session.prompt("last prompt");
 		expect(internals.switchTuiMode("fullscreen")).toBe(true);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		for (let i = 0; i < 2; i++) {
 			expect(chatText()).not.toContain("before diagnostic");
 			terminal.sendInput(SCROLL_TO_TOP);
-			await terminal.waitForRender();
+			await terminal.waitForRender(internals.renderer);
 			const text = chatText();
 			expect(text).toMatch(/first reply.*render failed.*at example.ts:12.*check output.*after diagnostic/s);
 			expect(text.match(/render failed/g)).toHaveLength(1);
 			terminal.sendInput(SCROLL_TO_BOTTOM);
-			await terminal.waitForRender();
+			await terminal.waitForRender(internals.renderer);
 		}
 	});
 
@@ -457,7 +457,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		const sm = SessionManager.create(seed.tempDir);
 		sm.appendMessage({ role: "user", content: "earlier turn", timestamp: 1 });
 		sm.appendMessage(fauxAssistantMessage("before hooks"));
-		const { harness, terminal, chatText } = await openInteractiveSession(
+		const { harness, internals, terminal, chatText } = await openInteractiveSession(
 			sm.getSessionFile()!,
 			"fullscreen",
 			[
@@ -490,14 +490,14 @@ describe("fullscreen progressive transcript hydration", () => {
 			fauxAssistantMessage("live output\n\n".repeat(30)),
 		]);
 		await harness.session.prompt("triggering prompt");
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		const order = /triggering prompt.*broken user hook.*triggering reply.*broken assistant hook.*\[compaction\]/s;
 		expect(chatText()).toMatch(order);
 		await harness.session.prompt("next prompt");
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(chatText()).not.toContain("triggering reply");
 		terminal.sendInput(SCROLL_TO_TOP);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(chatText()).toMatch(order);
 	});
 
@@ -506,40 +506,44 @@ describe("fullscreen progressive transcript hydration", () => {
 		const sm = SessionManager.create(seed.tempDir);
 		sm.appendMessage({ role: "user", content: "before hook", timestamp: 1 });
 		sm.appendMessage(fauxAssistantMessage("original reply"));
-		const { harness, terminal, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
-			(pi) => {
-				let compactions = 0;
-				pi.on("session_before_compact", ({ preparation }) => ({
-					compaction: {
-						summary: "checkpoint",
-						firstKeptEntryId: preparation.firstKeptEntryId,
-						tokensBefore: preparation.tokensBefore,
-					},
-				}));
-				pi.on("session_compact", () => {
-					if (++compactions === 1) throw new Error("first hook failed");
-				});
-			},
-		]);
+		const { harness, internals, terminal, chatText } = await openInteractiveSession(
+			sm.getSessionFile()!,
+			"fullscreen",
+			[
+				(pi) => {
+					let compactions = 0;
+					pi.on("session_before_compact", ({ preparation }) => ({
+						compaction: {
+							summary: "checkpoint",
+							firstKeptEntryId: preparation.firstKeptEntryId,
+							tokensBefore: preparation.tokensBefore,
+						},
+					}));
+					pi.on("session_compact", () => {
+						if (++compactions === 1) throw new Error("first hook failed");
+					});
+				},
+			],
+		);
 		harness.setResponses([
 			fauxAssistantMessage("live row\n\n".repeat(30)),
 			fauxAssistantMessage("more output\n\n".repeat(30)),
 		]);
 		await harness.session.compact();
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(chatText()).toMatch(/original reply.*\[compaction\].*first hook failed/s);
 		for (const prompt of ["second turn", "third turn"]) {
 			await harness.session.prompt(prompt);
 			await harness.session.compact();
-			await terminal.waitForRender();
+			await terminal.waitForRender(internals.renderer);
 			expect(chatText()).not.toContain("before hook");
 			terminal.sendInput(SCROLL_TO_TOP);
-			await terminal.waitForRender();
+			await terminal.waitForRender(internals.renderer);
 			const text = chatText();
 			expect(text).toMatch(/original reply.*\[compaction\].*first hook failed.*second turn/s);
 			expect(text.match(/first hook failed/g)).toHaveLength(1);
 			terminal.sendInput(SCROLL_TO_BOTTOM);
-			await terminal.waitForRender();
+			await terminal.waitForRender(internals.renderer);
 		}
 	});
 
@@ -548,47 +552,51 @@ describe("fullscreen progressive transcript hydration", () => {
 		const sm = SessionManager.create(seed.tempDir);
 		sm.appendMessage({ role: "user", content: "original question", timestamp: 1 });
 		sm.appendMessage(fauxAssistantMessage("original reply"));
-		const { harness, terminal, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
-			(pi) => {
-				let checkpoint = 0;
-				pi.registerEntryRenderer("hook", ({ data }) => new Text(String(data), 0, 0));
-				pi.on("session_before_compact", ({ preparation }) => {
-					pi.appendEntry("hook", `before checkpoint ${++checkpoint}`);
-					return {
-						compaction: {
-							summary: "checkpoint",
-							firstKeptEntryId: preparation.firstKeptEntryId,
-							tokensBefore: preparation.tokensBefore,
-						},
-					};
-				});
-				pi.on("session_compact", () => {
-					pi.appendEntry("hook", `after checkpoint ${checkpoint}`);
-					pi.appendEntry("hook", `second card ${checkpoint}`);
-				});
-			},
-		]);
+		const { harness, internals, terminal, chatText } = await openInteractiveSession(
+			sm.getSessionFile()!,
+			"fullscreen",
+			[
+				(pi) => {
+					let checkpoint = 0;
+					pi.registerEntryRenderer("hook", ({ data }) => new Text(String(data), 0, 0));
+					pi.on("session_before_compact", ({ preparation }) => {
+						pi.appendEntry("hook", `before checkpoint ${++checkpoint}`);
+						return {
+							compaction: {
+								summary: "checkpoint",
+								firstKeptEntryId: preparation.firstKeptEntryId,
+								tokensBefore: preparation.tokensBefore,
+							},
+						};
+					});
+					pi.on("session_compact", () => {
+						pi.appendEntry("hook", `after checkpoint ${checkpoint}`);
+						pi.appendEntry("hook", `second card ${checkpoint}`);
+					});
+				},
+			],
+		);
 		harness.setResponses([
 			fauxAssistantMessage("recent row\n\n".repeat(30)),
 			fauxAssistantMessage("more output\n\n".repeat(30)),
 		]);
 		await harness.session.compact();
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(chatText()).toMatch(/before checkpoint 1.*\[compaction\].*after checkpoint 1.*second card 1/s);
 		for (const prompt of ["two", "three"]) {
 			await harness.session.prompt(prompt);
 			await harness.session.compact();
-			await terminal.waitForRender();
+			await terminal.waitForRender(internals.renderer);
 			expect(chatText()).not.toContain("original question");
 			terminal.sendInput(SCROLL_TO_TOP);
-			await terminal.waitForRender();
+			await terminal.waitForRender(internals.renderer);
 			expect(chatText().match(/after checkpoint 1/g)).toHaveLength(1);
 			expect(chatText().match(/\[compaction\]/g)).toHaveLength(prompt === "two" ? 2 : 3);
 			expect(chatText()).toMatch(
 				/before checkpoint 1.*\[compaction\].*after checkpoint 1.*second card 1.*before checkpoint 2/s,
 			);
 			terminal.sendInput(SCROLL_TO_BOTTOM);
-			await terminal.waitForRender();
+			await terminal.waitForRender(internals.renderer);
 		}
 	});
 
@@ -599,7 +607,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage(fauxAssistantMessage("early reply"));
 		sm.appendCompaction("first summary", null, 100);
 		sm.appendMessage(fauxAssistantMessage("later reply\n\n".repeat(30)));
-		const { harness, terminal } = await openInteractiveSession(sm.getSessionFile()!, "regular", [
+		const { harness, internals, terminal } = await openInteractiveSession(sm.getSessionFile()!, "regular", [
 			(pi) => {
 				pi.on("turn_end", () => ({
 					entries: [{ type: "compaction", summary: "rollover", firstKeptEntryId: null }],
@@ -611,7 +619,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(terminal.getViewport().join("\n")).not.toContain("printed before compaction");
 		harness.setResponses([fauxAssistantMessage("next reply")]);
 		await harness.session.prompt("next prompt");
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(scrollback().match(/\[compaction\]/g)).toHaveLength(2);
 		expect(scrollback()).toContain("printed before compaction");
 	});
@@ -650,7 +658,7 @@ describe("fullscreen progressive transcript hydration", () => {
 			terminal.sendInput("\x1b[<0;1;1M");
 			terminal.sendInput("\x1b[<32;4;2M");
 			terminal.sendInput("\x1b[<0;4;2m");
-			await terminal.waitForRender();
+			await terminal.waitForRender(internals.renderer);
 			expect(renderer.hasActiveSelection()).toBe(true);
 		};
 		await selectRows();
@@ -658,37 +666,37 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(renderer.hasActiveSelection()).toBe(true);
 		expect(chatText()).not.toContain("Prompt marker 151");
 		terminal.sendInput(SCROLL_TO_TOP);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(chatText()).toContain("Prompt marker 001");
 		expect(chatText()).toContain("Prompt marker 150");
 		expect(chatText()).toContain("Prompt marker 151");
 		expect(chatText().match(/\[compaction\]/g)).toHaveLength(2);
 
 		await harness.session.prompt("next prompt");
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		const retained = internals.chatContainer.children.at(-1);
 		internals.transcriptScrollView.scrollToEnd();
 		internals.transcriptScrollView.scrollBy(-10);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		const top = internals.transcriptScrollView.scrollTop;
 		const anchor = viewportText().match(/anchor row \d+/)?.[0];
 		expect(anchor).toBeDefined();
 		await selectRows();
 		await harness.session.compact();
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(renderer.hasActiveSelection()).toBe(true);
 		expect(internals.transcriptScrollView.scrollTop).toBe(top);
 		expect(internals.transcriptScrollView.isFollowingEnd).toBe(false);
 		expect(viewportText().match(/anchor row \d+/)?.[0]).toBe(anchor);
 		renderer.resetTextSelection();
 		terminal.sendInput(SCROLL_TO_BOTTOM);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(chatText()).not.toContain("Prompt marker");
 		expect(chatText()).not.toContain("last reply");
 		expect(chatText().match(/\[compaction\]/g)).toHaveLength(2);
 		expect(internals.chatContainer.children.includes(retained!)).toBe(true);
 		terminal.sendInput(SCROLL_TO_TOP);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(viewportText()).toContain("Prompt marker 001");
 		expect(chatText().match(/last reply/g)).toHaveLength(1);
 		expect(chatText().match(/\[compaction\]/g)).toHaveLength(3);
@@ -700,7 +708,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage({ role: "user", content: "still in view", timestamp: 1 });
 		sm.appendMessage(fauxAssistantMessage("earlier reply"));
 		sm.appendCompaction("first summary", null, 100);
-		const { harness, terminal, viewportText, chatText } = await openInteractiveSession(
+		const { harness, internals, terminal, viewportText, chatText } = await openInteractiveSession(
 			sm.getSessionFile()!,
 			"fullscreen",
 			[
@@ -717,14 +725,14 @@ describe("fullscreen progressive transcript hydration", () => {
 		);
 		harness.setResponses([fauxAssistantMessage("current reply"), fauxAssistantMessage("more output\n\n".repeat(60))]);
 		await harness.session.prompt("next");
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(viewportText()).toContain("still in view");
 		expect(viewportText().match(/\[compaction\]/g)).toHaveLength(2);
 		await harness.session.prompt("continue");
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(chatText()).not.toContain("still in view");
 		terminal.sendInput(SCROLL_TO_TOP);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(viewportText()).toContain("still in view");
 	});
 
@@ -752,11 +760,11 @@ describe("fullscreen progressive transcript hydration", () => {
 			);
 			expect(viewportText()).not.toContain("visible when wide");
 			terminal.sendInput(SCROLL_TO_TOP);
-			await terminal.waitForRender();
+			await terminal.waitForRender(internals.renderer);
 			expect(viewportText()).toContain("older reply 0");
 			if (phase === "during") terminal.resize(240, 54);
 			terminal.sendInput(SCROLL_TO_BOTTOM);
-			await terminal.waitForRender();
+			await terminal.waitForRender(internals.renderer);
 			if (phase === "after") {
 				expect(chatText()).not.toContain("visible when wide");
 				const { renderer } = internals;
@@ -764,7 +772,7 @@ describe("fullscreen progressive transcript hydration", () => {
 				const measure = vi.spyOn(renderer, "prependScrollViewContent");
 				const document = vi.spyOn(internals.transcriptScrollView, "renderDocumentLines");
 				terminal.resize(240, 54);
-				await terminal.waitForRender();
+				await terminal.waitForRender(internals.renderer);
 				expect(measure).not.toHaveBeenCalled();
 				// Two pages with one visible card each, then the older prompt. No scans for empty pages.
 				expect(document.mock.calls.length).toBeLessThanOrEqual(3);
@@ -789,22 +797,22 @@ describe("fullscreen progressive transcript hydration", () => {
 		);
 		expect(chatText()).not.toContain("overnight-500-prompt");
 		terminal.sendInput(PAGE_UP);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(chatText()).toContain("overnight-500-prompt");
 		expect(chatText()).not.toContain("overnight-1-prompt");
 		terminal.sendInput(SCROLL_TO_TOP);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(viewportText()).toContain("overnight-1-prompt");
 		expect(chatText().match(/\[compaction\]/g)).toHaveLength(6);
 		terminal.sendInput(SCROLL_TO_BOTTOM);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(viewportText()).toContain("overnight-600-reply");
 		expect(chatText()).not.toContain("overnight-1-prompt");
 		internals.rebuildChatFromMessages();
 		terminal.sendInput(OPEN_SEARCH);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		terminal.sendInput("overnight-1-prompt");
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(viewportText()).toContain("overnight-1-prompt");
 		expect(chatText().match(/overnight-\d+-prompt/g)).toHaveLength(600);
 	});
@@ -840,7 +848,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		for (let i = 0; i < 85; i++) {
 			fullscreen.terminal.sendInput(PAGE_UP);
 		}
-		await fullscreen.terminal.waitForRender();
+		await fullscreen.terminal.waitForRender(fullscreen.internals.renderer);
 		const midHydratedText = fullscreen.chatText();
 		expect(midHydratedText).toContain("[compaction]");
 		expect(midHydratedText).toContain("Prompt marker 150");
@@ -848,7 +856,7 @@ describe("fullscreen progressive transcript hydration", () => {
 
 		// Jump-to-top hydrates the remainder and matches the non-windowed transcript byte-for-byte.
 		fullscreen.terminal.sendInput(SCROLL_TO_TOP);
-		await fullscreen.terminal.waitForRender();
+		await fullscreen.terminal.waitForRender(fullscreen.internals.renderer);
 		expect(fullscreen.viewportText()).toContain("Prompt marker 001");
 		expect(fullscreen.chatText()).toContain("Archived image: YWJj");
 		expect(fullscreen.chatText()).toBe(fullRegularText);
@@ -863,7 +871,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		for (let i = 0; i < 260; i++) {
 			promptNav.terminal.sendInput(PREVIOUS_PROMPT);
 		}
-		await promptNav.terminal.waitForRender();
+		await promptNav.terminal.waitForRender(promptNav.internals.renderer);
 		expect(promptNav.chatText()).toContain("Prompt marker 180");
 		expect(promptNav.chatText()).not.toContain("Prompt marker 001");
 
@@ -871,9 +879,9 @@ describe("fullscreen progressive transcript hydration", () => {
 		const searchable = await openInteractiveSession(sessionFile, "fullscreen");
 		expect(searchable.chatText()).not.toContain("Prompt marker 001");
 		searchable.terminal.sendInput(OPEN_SEARCH);
-		await searchable.terminal.waitForRender();
+		await searchable.terminal.waitForRender(searchable.internals.renderer);
 		searchable.terminal.sendInput("Prompt marker 001");
-		await searchable.terminal.waitForRender();
+		await searchable.terminal.waitForRender(searchable.internals.renderer);
 		expect(searchable.viewportText()).toContain("Prompt marker 001");
 
 		// Switching from fullscreen to regular mode also materializes the full branch.
@@ -932,7 +940,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(calls).toBeLessThanOrEqual(2 * Math.ceil(height / 3));
 		const measure = vi.spyOn(internals.transcriptScrollView, "renderDocumentLines");
 		terminal.sendInput(PREVIOUS_PROMPT);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		// Measure before and after one prepend, regardless of how many pages the turn spans.
 		expect(measure).toHaveBeenCalledTimes(2);
 		expect(chatText()).toContain("Long single-turn tool loop");
@@ -962,17 +970,17 @@ describe("fullscreen progressive transcript hydration", () => {
 		);
 		expect(chatText()).not.toContain("Final reply");
 		internals.transcriptScrollView.scrollTo(0);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		const measure = vi.spyOn(internals.transcriptScrollView, "renderDocumentLines");
 		terminal.sendInput(PREVIOUS_PROMPT);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(viewportText()).toContain("Final reply");
 		expect(measure).toHaveBeenCalledTimes(2);
 		expect(chatText()).not.toContain("Long single-turn tool loop");
 		expect(chatText()).not.toContain("round-120");
 		expect(chatText()).not.toContain("Activity · 120 calls");
 		terminal.sendInput(PREVIOUS_PROMPT);
-		await terminal.waitForRender();
+		await terminal.waitForRender(internals.renderer);
 		expect(viewportText()).toContain("Long single-turn tool loop");
 		expect(measure).toHaveBeenCalledTimes(4);
 	});
@@ -982,7 +990,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		const fullscreen = await openInteractiveSession(buildToolLoop(seed.tempDir), "fullscreen");
 		expect(fullscreen.chatText()).not.toContain("No result provided");
 		fullscreen.terminal.sendInput(SCROLL_TO_TOP);
-		await fullscreen.terminal.waitForRender();
+		await fullscreen.terminal.waitForRender(fullscreen.internals.renderer);
 		expect(fullscreen.chatText()).not.toContain("No result provided");
 		expect(fullscreen.chatText()).toContain("Long single-turn tool loop");
 	});

@@ -11,8 +11,9 @@ import { Lexer, type Token } from "marked";
 import { Markdown, type MarkdownTheme } from "../src/components/markdown.ts";
 import { copySelectionSource, renderForSelectionReader } from "../src/selection-source.ts";
 import { resetCapabilitiesCache, setCapabilities } from "../src/terminal-image.ts";
-import type { Component, TUI } from "../src/tui.ts";
+import type { Component } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
+import { getOsc8LinkAtColumn } from "../src/utils.ts";
 import { defaultMarkdownTheme } from "./test-themes.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
@@ -629,12 +630,12 @@ describe("Markdown component", () => {
 
 			setCapabilities({ images: null, trueColor: true, hyperlinks: false });
 			const terminal = new VirtualTerminal(30, 10);
-			const tui: TUI = new TuiMainScreen(terminal);
+			const tui = new TuiMainScreen(terminal);
 			tui.addChild(new Markdown("> - alpha beta gamma delta epsilon\n> 1. one two", 0, 0, theme));
 			tui.start();
 
 			try {
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				const viewport = terminal.getViewport();
 				for (const word of ["alpha", "delta", "one"]) {
 					const row = viewport.findIndex((line) => line.includes(word));
@@ -813,12 +814,12 @@ describe("Markdown component", () => {
 				for (const hyperlinks of [true, false]) {
 					setCapabilities({ images: null, trueColor: false, hyperlinks });
 					const terminal = new VirtualTerminal(24, 16);
-					const tui: TUI = new TuiMainScreen(terminal);
+					const tui = new TuiMainScreen(terminal);
 					tui.addChild(new Markdown(source, 0, 0, defaultMarkdownTheme));
 					tui.start();
 
 					try {
-						await terminal.waitForRender();
+						await terminal.waitForRender(tui);
 						const viewport = terminal.getViewport();
 						const row = viewport.findIndex((line) => line.includes("one") && line.includes("norm"));
 						assert.notStrictEqual(row, -1, `Missing wrapped table row: ${JSON.stringify(viewport)}`);
@@ -869,12 +870,12 @@ describe("Markdown component", () => {
 
 			setCapabilities({ images: null, trueColor: true, hyperlinks: true });
 			const terminal = new VirtualTerminal(28, 10);
-			const tui: TUI = new TuiMainScreen(terminal);
+			const tui = new TuiMainScreen(terminal);
 			tui.addChild(new Markdown(source, 0, 0, theme));
 			tui.start();
 
 			try {
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				const viewport = terminal.getViewport();
 				const row = viewport.findIndex((line) => line.includes("one") && line.includes("normal"));
 				assert.notStrictEqual(row, -1, `Missing wrapped blockquote table row: ${JSON.stringify(viewport)}`);
@@ -1768,11 +1769,11 @@ Inline \(A_{sf}\)`,
 			});
 
 			const terminal = new VirtualTerminal(80, 6);
-			const tui: TUI = new TuiMainScreen(terminal);
+			const tui = new TuiMainScreen(terminal);
 			const component = new MarkdownWithInput(markdown);
 			tui.addChild(component);
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			assert.ok(component.markdownLineCount > 0);
 			const inputRow = component.markdownLineCount;
@@ -2325,10 +2326,10 @@ bar`,
 		it("should not leak h1 underline into padding when inline code is the last token", async () => {
 			const markdown = new Markdown("# Important distinction from `open()`", 0, 0, defaultMarkdownTheme);
 			const terminal = new VirtualTerminal(80, 4);
-			const tui: TUI = new TuiMainScreen(terminal);
+			const tui = new TuiMainScreen(terminal);
 			tui.addChild(markdown);
 			tui.start();
-			await terminal.waitForRender();
+			await terminal.waitForRender(tui);
 
 			const renderedLine = markdown.render(80)[0];
 			assert.ok(renderedLine, "Should render heading line");
@@ -2567,6 +2568,53 @@ bar`,
 				"Should contain OSC 8 open with mailto URL",
 			);
 			assert.ok(joined.includes("\x1b]8;;\x1b\\"), "Should contain OSC 8 close sequence");
+		});
+
+		it("should render links without an openable target as plain text with the target", () => {
+			setCapabilities({ images: null, trueColor: false, hyperlinks: true });
+			const theme = { ...defaultMarkdownTheme, link: (text: string) => `<${text}>` };
+			const output = new Markdown("[notes](_trash/notes.md) and [\u2026](\u2026)", 0, 0, theme).render(80).join("");
+
+			assert.ok(!output.includes("\x1b]8;;"), "Should not emit a hyperlink");
+			assert.ok(!output.includes("<"), "Should not style as link");
+			assert.strictEqual(stripAnsi(output).trimEnd(), "notes (_trash/notes.md) and \u2026");
+		});
+
+		it("should hyperlink the URL returned by resolveLink", () => {
+			setCapabilities({ images: null, trueColor: false, hyperlinks: true });
+			const theme = { ...defaultMarkdownTheme, resolveLink: (href: string) => `file:///repo/${href}` };
+			const output = new Markdown("[notes](notes.md)", 0, 0, theme).render(80).join("");
+
+			assert.ok(output.includes("\x1b]8;;file:///repo/notes.md\x1b\\"));
+			assert.strictEqual(stripAnsi(output.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, "")).trimEnd(), "notes");
+		});
+
+		it("opens the resolved URL from the inline target but copies its original Markdown path", () => {
+			setCapabilities({ images: null, trueColor: false, hyperlinks: true, inlineUrls: true });
+			const theme = {
+				...defaultMarkdownTheme,
+				resolveLink: (href: string) => `file:///repo/${href}`,
+				showLinkUrls: false,
+			};
+			const markdown = new Markdown("[notes](notes.md)", 0, 0, theme);
+			const lines = renderForSelectionReader(() => markdown.render(80));
+
+			// notes (notes.md)
+			assert.strictEqual(getOsc8LinkAtColumn(lines[0]!, 1), "file:///repo/notes.md");
+			assert.strictEqual(getOsc8LinkAtColumn(lines[0]!, 8), "file:///repo/notes.md");
+			assert.strictEqual(copySelectionSource(lines, [{ row: 0, start: 7, end: 15 }]), "notes.md");
+		});
+
+		it("should print link targets next to clickable links when showLinkUrls is set", () => {
+			setCapabilities({ images: null, trueColor: false, hyperlinks: true });
+			const theme = { ...defaultMarkdownTheme, showLinkUrls: true };
+			const output = new Markdown("[Pi](https://pi.dev/) https://example.com", 0, 0, theme).render(80).join("");
+
+			assert.ok(output.includes("\x1b]8;;https://pi.dev/\x1b\\"));
+			assert.strictEqual(
+				stripAnsi(output.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, "")).trimEnd(),
+				"Pi (https://pi.dev/) https://example.com",
+			);
 		});
 
 		it("should use OSC 8 for bare URLs when terminal supports hyperlinks", () => {

@@ -2,8 +2,8 @@
 //
 // What the window shows is one explicit state machine (WindowState.swift, ERNDL-1474's "The window's states" with
 // ERNDL-1185's "Recovery"), which the model moves with what happens and whose effects it runs: the ones done at once in
-// `apply` (a load, the app's `hello` through the bridge, HostBridge.swift, the pointer given again), the ones that take
-// time in the current run's task group, which brings their results back as events (with no run going on they are
+// `apply` (a load, the app's `hello` through the bridge, BridgeOutbox.swift, the pointer given again), the ones that
+// take time in the current run's task group, which brings their results back as events (with no run going on they are
 // dropped, and a load waits: the next run starts a sign-in step over and the load). A result of a sign-in before, or of
 // a run given up, belongs to no window any more and is dropped. So the model signs in (asks the Pi's command channel
 // for its origin, every second while no Pi answers: the window starts none, the app's start is LocalPi.swift's, whose
@@ -42,12 +42,14 @@
 //   query and fragment: its history's current entry's, not a load's not yet committed.
 // - The bridge's scripts: the latest `hello` that ran, or can no longer fail (the bridge fell silent with it on its
 //   way, or said none), is `delivered`; a script sent since the latest `hello` that failed is `scriptFailed`
-//   (HostBridge.swift), unless the web view has no address then: the page's process ended, which is `crashed` alone.
+//   (BridgeOutbox.swift), unless the web view has no address then: the page's process ended, which is `crashed` alone.
 //   WebKit fails the scripts under way, and any sent until a new process starts, before WebPage reports the end
 //   (measured): taken as `scriptFailed`, a covered page's script and its fresh `hello` gave the fallback `notReady`
 //   before the crash could reload the page (CI, 2026-12-09).
 // - The page's bridge: `hello`, a `hello` in another version, `bye`, `ready` and `signedOut` (a page with no sign-in,
-//   to the capability `signIn`) are the table's events of those names.
+//   to the capability `signIn`) are the table's events of those names. A shown page's `drag` and its answers to the
+//   app's asks for a file's address (`fileDrag`) go to the window's drag of files (FileDrag.swift), which a `hello` or
+//   `bye` starts over.
 // - `slow`: 8 s after the window entered `loading`, while it stays there.
 // - SwiftUI starting the window's task again (`run`) is `runStarted`: the run before is given up, with its effects,
 //   and the window picks up where it is (`run()`).
@@ -86,6 +88,11 @@ final class PiWindowModel {
 	@ObservationIgnored private let storeID: UUID
 	@ObservationIgnored private let channel: CommandChannel
 	@ObservationIgnored private let bridge: HostBridge
+	/// The files a drag carries out of the page (the bridge's `fileDrag`).
+	@ObservationIgnored private let fileDrag: FileDrag
+	/// The pointer in the titlebar area as the page hears of it: one for the page's life, so its numbers never start
+	/// again (the window's drag uses it while the window is attached).
+	@ObservationIgnored private let pointer: PagePointer
 	@ObservationIgnored private let navigation: PageNavigation
 	@ObservationIgnored let dialogs = PageDialogs()
 	@ObservationIgnored private let tracker = ChromeTracker()
@@ -93,7 +100,8 @@ final class PiWindowModel {
 	@ObservationIgnored private(set) var drag: TitlebarDrag?
 	@ObservationIgnored private(set) var keyboard: PageKeyboard?
 	@ObservationIgnored private weak var window: NSWindow?
-	@ObservationIgnored private var closing: NSObjectProtocol?
+	/// The window's close, followed while it is attached.
+	@ObservationIgnored private var closing: Observers<PiWindowModel>?
 
 	isolated deinit {
 		follower?.cancel()
@@ -139,14 +147,18 @@ final class PiWindowModel {
 		store = WKWebsiteDataStore(forIdentifier: storeID)
 		configuration.websiteDataStore = store
 		bridge = HostBridge(configuration: &configuration)
+		pointer = PagePointer { [outbox = bridge.outbox] at, ask in outbox.sendPointer(at: at, ask: ask) }
+		fileDrag = FileDrag(
+			outbox: bridge.outbox, origin: { [outbox = bridge.outbox] in outbox.origin },
+			isPage: { [store] in $0.configuration.websiteDataStore === store })
 		navigation = PageNavigation(open: open)
 		page = WebPage(configuration: configuration, navigationDecider: navigation, dialogPresenter: dialogs)
 		// In every configuration while the app is a developer's (`com.earendil.pi.dev`); the packaged app ties it to
 		// its build configuration (ERNDL-1087).
 		page.isInspectable = true
-		bridge.page = page
+		bridge.outbox.page = page
 		bridge.onMessage = { [weak self] message in self?.received(message) }
-		bridge.onScript = { [weak self] outcome in self?.scriptEnded(outcome) }
+		bridge.outbox.onScript = { [weak self] outcome in self?.scriptEnded(outcome) }
 		tracker.onChange = { [weak self] areas in self?.measured(areas) }
 		follower = Self.follow(page, for: self)
 		self.localPi = localPi
@@ -174,7 +186,8 @@ final class PiWindowModel {
 	func attach(to window: NSWindow) {
 		// The view that hands the window over may be moved into it again (SwiftUI re-hosting it): attached once.
 		guard self.window !== window else { return }
-		if self.window != nil { detach() }
+		// By the attachment, not the window, which is held weakly: one released without closing left its parts in.
+		if closing != nil { detach() }
 		self.window = window
 		// No window tabs: any tabs are the page's (ERNDL-1107), and a tab bar would grow the bar the titlebar area is
 		// measured from (Opus, review round 25). The app turns automatic tabbing off before its first window
@@ -186,20 +199,21 @@ final class PiWindowModel {
 		// opaque over a full-screen window, also in the transparent mode (measured, 2026-11-28). The cover hides the
 		// window until the page is ready.
 		forwarder = FullScreenClickForwarder(window: window)
-		drag = TitlebarDrag(window: window) { [bridge] point in bridge.pointer(point) }
+		drag = TitlebarDrag(window: window, pointer: pointer)
 		// The page's web view by its data store, the Pi's own.
 		keyboard = PageKeyboard(window: window) { [store] in $0.configuration.websiteDataStore === store }
+		fileDrag.window = window
 		// Its first measurement comes as a change (`measured`).
 		tracker.attach(window)
 		followCover()
-		closing = NotificationCenter.default.addObserver(
-			forName: NSWindow.willCloseNotification, object: window, queue: .main
-		) {
-			[weak self] _ in MainActor.assumeIsolated { self?.detach() }
-		}
+		let closing = Observers(self)
+		closing.observe(.willClose, of: window) { $0.detach() }
+		self.closing = closing
 	}
 
 	private func detach() {
+		fileDrag.window = nil
+		fileDrag.reset()
 		forwarder?.stop()
 		drag?.stop()
 		keyboard?.stop()
@@ -211,7 +225,7 @@ final class PiWindowModel {
 		keyboard = nil
 		dialogs.window = nil
 		tracker.detach()
-		if let closing { NotificationCenter.default.removeObserver(closing) }
+		closing?.removeAll()
 		closing = nil
 		window = nil
 	}
@@ -461,7 +475,7 @@ final class PiWindowModel {
 		forwarder?.area = areas.titlebarArea
 		// The values before the drag's area (`apply` follows the cover): the page's answers come from its new layout
 		// (Opus, review round 28).
-		bridge.update(areas)
+		bridge.outbox.update(areas)
 		// No run, no route loaded (a closed window's late measurement): the next run loads it. The geometry follows all
 		// the same (Astra, review round 53).
 		if case .measuring = state, pending == nil { return }
@@ -473,7 +487,7 @@ final class PiWindowModel {
 		let before = state
 		var next = machine
 		let effects = next.take(event)
-		// Each new state in the system log (Logger+Pi.swift), its debug line public: what scripts/measure.swift times,
+		// Each new state in the system log (Logger+Pi.swift), its debug line public: what AppTests' LaunchTests times,
 		// and what whoever develops the app reads
 		// (`log stream --level info --predicate 'subsystem == "com.earendil.pi"'`).
 		if next.state != before { Logger.window.info("window: \(next.state.description, privacy: .public)") }
@@ -504,9 +518,8 @@ final class PiWindowModel {
 				// With no run going on (the window gone, its model still held) a load waits for the next run (Astra,
 				// review round 53); a sign-in's starts over then anyway.
 				if pending == nil { deferredLoad = effect } else { start(effect) }
-			// None before the window was measured (the route loads only then; a hello owed meanwhile is sent then).
-			// One the silent bridge does not say cannot fail: it leaves no retry asking (Astra, review round 42).
-			case .hello: apply(bridge.hello().map { .said(hello: $0) } ?? .delivered)
+			// `said`, or `delivered` for one the app did not say: it leaves no retry asking.
+			case .hello: if let next = bridge.outbox.execute(effect) { apply(next) }
 			case .giveAgain: drag?.giveAgain()
 			case .wait:
 				waits += 1
@@ -577,7 +590,7 @@ final class PiWindowModel {
 		let trusted = state.trustedOrigin
 		// Set only when it changes: each setting drops the bridge's messages on their way (a sign-in anew).
 		if bridge.origin != trusted { bridge.origin = trusted }
-		bridge.speaks = state.speaksBridge
+		bridge.outbox.speak(as: state)
 		if dialogs.origin != trusted { dialogs.origin = trusted }
 		navigation.allowed = state.navigations
 	}
@@ -637,7 +650,7 @@ final class PiWindowModel {
 
 	/// Tells the state how a bridge script ended; a failure while the web view has no address is the page's process's
 	/// end, which `crashed` tells (WebKit clears the address before it fails the scripts).
-	private func scriptEnded(_ outcome: ScriptOutcome) {
+	private func scriptEnded(_ outcome: BridgeOutbox.ScriptOutcome) {
 		switch outcome {
 		case .delivered: apply(.delivered)
 		case .failed where page.url == nil: break
@@ -687,16 +700,22 @@ final class PiWindowModel {
 	private func received(_ message: PageMessage) {
 		switch message {
 		case .hello(let preference):
+			// A document's bridge starts: what the one before offered or was asked goes with it.
+			fileDrag.reset()
 			follow(preference)
 			apply(.hello)
 		case .foreignHello: apply(.foreignHello)
 		case .appearance(let preference): follow(preference)
-		case .bye: apply(.bye)
+		case .bye:
+			fileDrag.reset()
+			apply(.bye)
 		case .ready(let sequence): apply(.ready(sequence: sequence))
 		case .pointer(let sequence, let ask, let control):
 			if state.takesAnswers(sequence) { drag?.take(PointerAnswer(ask: ask, control: control)) }
 		case .signedOut(let sequence): apply(.signedOut(sequence: sequence))
 		case .route: break
+		case .drag(let files): if state.isShown { fileDrag.offered(files) }
+		case .download(let ask, let url): fileDrag.answered(ask: ask, url: url)
 		}
 	}
 

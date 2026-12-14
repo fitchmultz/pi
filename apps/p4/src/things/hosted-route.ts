@@ -2,11 +2,35 @@
 // onPiece)` parses `piece` with the view's `shape` and hands the view a `ViewRoute` whose changes go back to its host
 // through `onPiece` (a push or a replace); the host keeps the piece where it lives (the address, a stored tab, an app's
 // `inner`). A malformed piece, and any piece for a view with no shape, is replaced by the view's start, which renders
-// meanwhile; nothing throws. The route is the same object while the piece is unchanged (compared segment by segment).
-// Hooks only, in the base's page code (`/v1/web`).
+// meanwhile; nothing throws. A page only still drawn while the next address loads (`PageCurrent` false around it, the
+// page host's rendering) leaves the address to the next page, so its host drops such a replace; the correction is asked
+// again once that page is the address's again (`PageCurrent` turning true), if its piece is still malformed. The route
+// is the same object while the piece is unchanged (compared segment by segment). Hooks and a context's provider, in the
+// base's page code (`/v1/web`).
 
 import type { OnPiece, RouteShape, ViewRoute } from "@earendil-works/p4/v1/web";
-import { useEffect, useMemo, useRef } from "react";
+import {
+	createContext,
+	createElement,
+	type ReactNode,
+	useContext,
+	useEffect,
+	useInsertionEffect,
+	useMemo,
+	useRef,
+} from "react";
+
+const CurrentContext = createContext(true);
+
+/**
+ * Says whether the page `children` draw is the one decided for the address now (`current`; `false`: only still drawn
+ * while the next address loads): `PageView`'s implementation draws its page inside it, the same element either way, so
+ * what it draws stays mounted, and a replacement of `PageView` does the same. Read by every hosted route below it (see
+ * the file's head).
+ */
+export function PageCurrent({ current, children }: { readonly current: boolean; readonly children: ReactNode }) {
+	return createElement(CurrentContext.Provider, { value: current }, children);
+}
 
 /** The view's route over `piece` (see the file's head); `shape` `undefined`: a view with no segments of its own. */
 export function useHostedRoute<R>(
@@ -15,14 +39,27 @@ export function useHostedRoute<R>(
 	onPiece: OnPiece,
 ): ViewRoute<R> {
 	const same = useSamePiece(piece);
-	// The latest host callback, so the route object stays while only the host re-rendered.
+	// The latest committed host callback, so the route object stays while only the host re-rendered; written at commit,
+	// before any layout effect (a view mounting under a host that stayed corrects its piece with this commit's host), so
+	// a render React abandons never hands its callback to the committed route.
 	const latest = useRef(onPiece);
-	latest.current = onPiece;
+	useInsertionEffect(() => {
+		latest.current = onPiece;
+	});
 	const parsed = useMemo(() => parsePiece(shape, same), [shape, same]);
 	const malformed = parsed.malformed;
+	const current = useContext(CurrentContext);
+	// Asked once as the piece turns malformed (a host keeping its piece elsewhere corrects at once), and once more as the
+	// page turns current if it was asked only while still drawn (a host writing the address dropped it); never twice in
+	// one commit. A piece parsed anew is a new array: asked anew.
+	const asked = useRef<{ readonly piece: readonly string[]; readonly current: boolean } | undefined>(undefined);
 	useEffect(() => {
-		if (malformed !== undefined) latest.current(malformed, "replace");
-	}, [malformed]);
+		if (malformed === undefined) return;
+		const last = asked.current;
+		if (last?.piece === malformed && (last.current || !current)) return;
+		asked.current = { piece: malformed, current };
+		latest.current(malformed, "replace");
+	}, [malformed, current]);
 	return useMemo(() => {
 		const format = (value: R) => (shape === undefined ? [] : shape.format(value));
 		return {
@@ -52,11 +89,17 @@ export function parsePiece<R>(shape: RouteShape<R> | undefined, piece: readonly 
 	return { ...start, malformed: [...shape.format(start.value), ...start.inner] };
 }
 
-/** `piece`, or the array of the last render when it holds the same segments (so memos keyed on it stay). */
+/**
+ * `piece`, or the array of the last committed render when it holds the same segments (so memos keyed on it stay); a
+ * render React abandons keeps nothing (its piece never becomes the one the next render compares with).
+ */
 export function useSamePiece(piece: readonly string[]): readonly string[] {
 	const last = useRef(piece);
-	if (!sameSegments(last.current, piece)) last.current = piece;
-	return last.current;
+	const same = sameSegments(last.current, piece) ? last.current : piece;
+	useInsertionEffect(() => {
+		last.current = same;
+	});
+	return same;
 }
 
 /** Whether two pieces hold the same segments, in order. */

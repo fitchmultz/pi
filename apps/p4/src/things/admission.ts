@@ -2,7 +2,10 @@
 // workspace and caller that follows the store's World through the handle the store contributes
 // (`AccessHandles`, decision 84). A held thing's admission runs no query of its own for a person or an agent: it
 // reads its caller's answer for the thing from `Gives` and grants the answer's ticks (Chord takes their closure and
-// adds the members they give, decision 172), with the thing's name, or denies with a message the person sees.
+// adds the members they give, decision 172), or denies with a message the person sees. The thing's name is no part of
+// it: a rename would change the admission, and Chord rebuilds an object whose admission changed (its factory again, its
+// holders re-bound with fresh values, calls not committed refused); the object's `name` follows the same sources
+// instead (`thingName`).
 
 import {
 	type Admission,
@@ -13,6 +16,8 @@ import {
 	deny,
 	type FacetHost,
 	type P4Principal,
+	PI_WORKSPACE,
+	type Reference,
 	type Static,
 	type ThingId,
 	ticksOf,
@@ -27,21 +32,21 @@ import { messages } from "./messages.ts";
 import type { Answer } from "./rules.ts";
 import type { Answers } from "./world.ts";
 
-/** What a thing's object is admitted with: its kind's ticks granted, who calls, and the thing's name. */
-export type ThingAdmitted = { readonly granted: string[]; readonly caller: Caller; readonly name: string };
+/** What a thing's object is admitted with: its kind's ticks granted, and who calls. */
+export type ThingAdmitted = { readonly granted: string[]; readonly caller: Caller };
 
 /** One decision of the admission: `allow` of an admitted value, or a denial. */
 type Decision = Admission<ThingAdmitted>;
 
 /**
  * The admission of a kind's object (contract `contract`):
- * - the server is granted every tick of the contract while the thing exists (target §22: a gone thing's row denies
- *   server code that holds an old reference);
+ * - the server is granted every tick of the contract while the thing and the workspace it is held in exist (target
+ *   §22: a gone thing's row, or a gone holder workspace's line, denies server code that holds an old reference);
  * - anyone else what their answer for the thing in the workspace gives (through `Gives`, live), or denied with
  *   `notGiven` when they get nothing there or the thing is of another kind (an id held under the wrong contract);
  * - while the index reads the thing at another version of the kind than this contract's (its plugin just reloaded),
  *   the names would mean something else: denied with `catchingUp` until its answer is read anew.
- * A re-derive whose decision is equal to the last (the same ticks, caller and name) re-admits nobody: Chord
+ * A re-derive whose decision is equal to the last (the same ticks and caller: a rename is one) re-admits nobody: Chord
  * compares it.
  */
 export function admitThing(contract: Contract) {
@@ -52,23 +57,39 @@ export function admitThing(contract: Contract) {
 		self: AdmitSelf,
 	): Watchable<Decision> => {
 		if (principal.kind === "server") {
-			return self.derive([serverRow(thing, self)], ([found]) =>
-				serverDecision(found, contract, ({ name }) => allow({ granted: all, caller: SERVER, name })),
+			const store = self.get(ThingsStore, {});
+			return self.derive([serverRow(store, thing, self), holderLine(store, workspace, self)], ([found, holder]) =>
+				holder ? serverDecision(found, contract, () => allow({ granted: all, caller: SERVER })) : DENIED,
 			);
 		}
 		const caller = callerOfPrincipal(principal);
 		return self.derive([givesOf(workspace, principal, self)], ([answers]) => {
 			const mine = admissible(answers[thing], contract);
 			if (mine.kind === "denied") return mine.decision;
-			return allow({ granted: [...mine.answer.ticks], caller, name: mine.answer.name });
+			return allow({ granted: [...mine.answer.ticks], caller });
 		});
 	};
 }
 
 /** The server's admission reads the thing's row (target §22: a gone thing's row denies server code that holds it). */
-function serverRow(thing: ThingId, self: AdmitSelf): Watchable<Static<typeof ThingRow> | undefined> {
-	const row = self.liveQuery(self.get(ThingsStore, {}).things.one, { thing }, { first: 1 });
+function serverRow(
+	store: Reference<typeof ThingsStore>,
+	thing: ThingId,
+	self: AdmitSelf,
+): Watchable<Static<typeof ThingRow> | undefined> {
+	const row = self.liveQuery(store.things.one, { thing }, { first: 1 });
 	return self.derive([row], ([{ rows }]) => rows[0]);
+}
+
+/**
+ * Whether the workspace a server reference is held in still has its line (target §22: once it is gone, its kinds were
+ * told and its cleanup ran; a reference held there to a thing that lives on elsewhere starts no call writing for it).
+ */
+function holderLine(store: Reference<typeof ThingsStore>, workspace: WorkspaceId, self: AdmitSelf): Watchable<boolean> {
+	// Pi's alias names no stored line, and Pi is never removed.
+	if (workspace === PI_WORKSPACE) return constant(true);
+	const line = self.liveQuery(store.workspaces.one, { workspace }, { first: 1 });
+	return self.derive([line], ([{ rows }]) => rows.length > 0);
 }
 
 /**
@@ -140,4 +161,19 @@ export function serveGives(host: FacetHost<P4Principal>): void {
 			) as Watchable<Answers>,
 		};
 	});
+}
+
+/**
+ * The name of thing `thing` as `principal` holds it, live, from what its admission reads already (the server: the
+ * thing's row; anyone else: their answer for it in `Gives`, which a rename patches): `""` once it is gone (the
+ * admission denies it then). Made once per object attempt (`thingServer`'s factory): one watchable per object.
+ */
+export function thingName(
+	{ workspace, thing }: { readonly workspace: WorkspaceId; readonly thing: ThingId },
+	principal: P4Principal,
+	self: AdmitSelf,
+): Watchable<string> {
+	if (principal.kind === "server")
+		return self.derive([serverRow(self.get(ThingsStore, {}), thing, self)], ([found]) => found?.name ?? "");
+	return self.derive([givesOf(workspace, principal, self)], ([answers]) => answers[thing]?.name ?? "");
 }

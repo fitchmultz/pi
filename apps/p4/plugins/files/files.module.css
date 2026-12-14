@@ -116,22 +116,18 @@
 	color: var(--semantic-color-text-negative);
 }
 
+.note,
+.error:not([role="treeitem"] *) {
+	-webkit-user-select: text;
+	user-select: text;
+}
+
 /* The File pane at a folder: what it is, and the button that opens it in the Files pane. */
 .folderNote {
 	display: flex;
 	flex-direction: column;
 	align-items: flex-start;
 	gap: var(--semantic-dimension-space-gap-small);
-}
-
-/* A tool card's path. */
-.link {
-	align-self: flex-start;
-	overflow-wrap: anywhere;
-}
-
-.linkText {
-	overflow-wrap: anywhere;
 }
 
 /* The device's file picker: opened by "Upload here…", never shown itself. */

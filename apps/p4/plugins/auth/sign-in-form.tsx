@@ -1,407 +1,266 @@
 // The sign-in form (its token is `SignInForm` from `/v1/web/auth`): one flow's sign-in on the person's own page, over
-// `CredentialSignIn`, as rows. It picks the method (one choice row per method, the chosen one checked),
-// starts the person's attempt (or resumes their running one of this flow, thing and method, after a reload or on
-// another device), and shows what the flow sends in the order it sends it, its steps numbered as they come: an address to open
-// (a row opening it in a new tab, never navigating the page), a device code (its row with Copy, then the address), a
-// question (a row with its field typed in place: text, a secret masked with Show, a pasted code; a choice as rows),
-// progress and notes (muted lines, with their links). It hands the finished attempt's id on. An ended attempt shows
-// its message with Try again. Leaving the form while the attempt runs cancels it. The credential is never in the page.
+// `CredentialSignIn`, as rows. It picks the method (one choice row per method the form offers, the chosen one checked)
+// and starts nothing until the person presses Sign in (a button, or a row among rows). The press starts the person's
+// attempt over the page's link (one for no thing through `CredentialSignIn`, one for a thing through the thing; the
+// server reads the page's origin from Chord's admission of the link, so a browser sign-in comes back to Pi itself) and,
+// for a browser method, opens the provider's page in a new tab (`provider-tab.ts`). The flow's choice of way (pi-ai's
+// "browser or a code") is answered by the start's way (`SignInWay`, on the server as the flow asks it, so no page
+// answers it however many show the attempt): by its default (the press), by an option ("Doesn't work?"'s other way,
+// `doesnt-work.tsx`; Try again after a failure the same way may survive, an old or wrong paste or time running out,
+// repeating the way the attempt was answered, its `chose`), or asked of the person (Try again after any other failure,
+// and Sign in another way). Where this browser comes back to the flow's address
+// (`browser-return.ts`: Pi's page on a loopback origin for a loopback-only flow, or the address on the page's own
+// origin), the return finishes it and "Doesn't work?" also takes the address the browser ended on; where it can't (a
+// phone or another computer sent to its own `localhost`), pasting that address is a numbered step of its own from the
+// start. Whatever is pasted for an address (the address, its query, `code#state`, a bare code) goes to the flow as that
+// address. The steps (`attempt-steps.tsx`) show what the flow sends, its texts as the server said them (`Said`);
+// Cancel ends a running attempt. It resumes the person's running attempt of this flow and thing by a method it offers
+// (after a reload or on another device; one by another method its press replaces), and hands the finished attempt's id
+// on. Leaving the form while the attempt runs cancels it. The credential is never in the page.
 
-import { Button, CopyButton, Input, Text } from "@earendil-works/elanor-react";
-import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/p4/v1";
+import { Button, Text } from "@earendil-works/elanor-react";
+import type { Context } from "@earendil-works/p4/v1";
 import {
 	ActionRow,
 	CheckIcon,
 	ChoiceList,
 	ChoiceRow,
 	ErrorLine,
+	NotAvailable,
 	RowList,
-	RowNote,
 	useAction,
 	useHeld,
 	useMessages,
 	useMessageText,
-	useNarrowViewport,
-	useWatch,
-	ValueRow,
 } from "@earendil-works/p4/v1/web";
-import { type ComponentType, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { type Attempt, type AttemptId, CredentialSignIn, type Notice, type Prompt, type PromptId } from "./contract.ts";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { AttemptSteps } from "./attempt-steps.tsx";
+import { pastedReturn, reachesReturn } from "./browser-return.ts";
+import { type AttemptId, CredentialSignIn, type PromptId, type SignInWay } from "./contract.ts";
 import type { SignInFormProps } from "./contract.web.ts";
+import { DoesntWork } from "./doesnt-work.tsx";
 import { messages } from "./messages.ts";
+import { useProviderTab } from "./provider-tab.ts";
 import styles from "./sign-in-form.module.css";
 
+/** The ways a start answers the flow's choice of way by: its default (a press), asking the person. */
+const BY_DEFAULT: SignInWay = { kind: "default" };
+const ASK: SignInWay = { kind: "ask" };
+
+/** What the form reads of the person's sign-ins: the flows offered and their attempt. */
+const SIGN_IN = ["flows", "attempt"] as const;
+
 /** The form: see the file's head. */
-export function SignInFormView({ flow, name: providerName, onDone, onUndone, forThing }: SignInFormProps) {
+export function SignInFormView({
+	flow,
+	name: providerName,
+	methods: only,
+	label,
+	press = "button",
+	secondary,
+	onDone,
+	onUndone,
+	forThing,
+}: SignInFormProps) {
 	const { t } = useMessages(messages);
 	const text = useMessageText();
-	const sign = useHeld(CredentialSignIn, {});
-	const flows = useWatch(sign?.flows);
-	const attempt = useWatch(sign?.attempt);
-	const action = useAction();
+	const hold = useHeld(CredentialSignIn, {}, SIGN_IN);
+	const held = hold.kind === "ready" ? hold.held : undefined;
+	// Its calls: one object per grant, so the callbacks and effects over them stay while the attempt changes.
+	const sign = held?.plain;
+	const flows = held?.data.flows;
+	const attempt = held?.data.attempt;
+	const action = useAction(held);
+	const cancelling = useAction(held);
 	const methods = flows
 		?.find((offered) => offered.flow === flow)
-		?.methods.filter(({ method }) => forThing?.methods?.includes(method) ?? true);
-	// The person's attempt of this flow for this thing, if any (a running one is resumed, whichever method it runs).
+		?.methods.filter(({ method }) => only?.includes(method) ?? true);
+	// The person's attempt of this flow for this thing by a method this form offers, if any (a running one is resumed,
+	// whichever of those methods it runs). One by another method is not this form's: its press replaces it.
 	const mine =
-		attempt !== null && attempt !== undefined && attempt.flow === flow && attempt.thing === (forThing?.thing ?? null)
+		attempt !== null &&
+		attempt !== undefined &&
+		attempt.flow === flow &&
+		attempt.thing === (forThing?.thing ?? null) &&
+		methods?.some(({ method }) => method === attempt.method) === true
 			? attempt
 			: undefined;
 	const [method, setMethod] = useState<string | undefined>(undefined);
 	const chosen = method ?? mine?.method ?? methods?.[0]?.method;
-	// A sign-in for a thing starts through the thing; one for none through the person's own sign-ins.
-	const startBy = useCallback(
-		(by: string, context: Context) =>
-			forThing === undefined ? sign!.start({ flow, method: by }, context) : forThing.start(by, context),
-		[sign, flow, forThing],
-	);
-	const start = (next: string) => {
-		setMethod(next);
-		if (sign !== undefined) action.run((ctx) => startBy(next, ctx));
+	const shown = mine !== undefined && mine.method === chosen ? mine : undefined;
+	const tab = useProviderTab(shown);
+	// Whether the form is still shown: a start that answers once it went cancels the attempt it started.
+	const mounted = useRef(false);
+	// A sign-in for a thing starts through the thing, one for none through the person's sign-ins.
+	// (A thing's flow, the MCP server's, asks no choice of way.)
+	const startBy = (by: string, way: SignInWay, context: Context): Promise<AttemptId> =>
+		forThing !== undefined ? forThing.start(by, context) : sign!.start({ flow, method: by, way }, context);
+	// Starts `by`'s attempt, its choice of way answered by `way`; the tab opened for it, if any, follows it.
+	const begin = (by: string, way: SignInWay) => {
+		setMethod(by);
+		action.run(async (ctx) => {
+			try {
+				const started = await startBy(by, way, ctx);
+				// Left between the press and its answer (Back, Escape): nothing shows the attempt, so it ends now.
+				if (!mounted.current) {
+					tab.drop();
+					await sign!.cancel({ attempt: started }, ctx);
+					return;
+				}
+				tab.waitFor(started);
+			} catch (error) {
+				tab.drop();
+				throw error;
+			}
+		});
 	};
-	// A running attempt is cancelled when the form goes (Cancel, Escape, Back); a finished one stays for the make.
-	const running = useRef<{ readonly attempt: Attempt | undefined; readonly cancel: (id: AttemptId) => void }>(
-		undefined,
-	);
-	running.current = {
-		attempt: mine,
-		// The cancel at unmount outlives the component: no context of its own.
-		cancel: (id) => void sign?.cancel({ attempt: id }, BACKGROUND_CONTEXT).catch(() => undefined),
+	// A tab for a browser method, opened in the click itself: a popup blocker allows one only there.
+	const openTab = (by: string) => {
+		if (methods?.some((offered) => offered.method === by && offered.browser === true)) tab.open();
 	};
-	useEffect(
-		() => () => {
-			const now = running.current;
-			if (now?.attempt?.status === "working") now.cancel(now.attempt.attempt);
-		},
-		[],
-	);
-	// Starts this method's attempt unless the person's running or finished one of this flow and method is shown.
-	const started = useRef(false);
+	// Sign in: the default way, a tab for a browser method.
+	const signIn = (by: string) => {
+		openTab(by);
+		begin(by, BY_DEFAULT);
+	};
+	// Try again where the failure lets the same way work again: the ended attempt's answer to its choice repeated (a tab
+	// when that was the default). Else (and Sign in another way) the person picks the way: a tab only where the ended
+	// attempt asked no choice (a flow without one: the tab closes if a choice comes first).
+	const retry = (by: string, again: "same" | "choose") => {
+		const made = shown?.chose ?? null;
+		if (again === "same" && made !== null) {
+			if (made.option === made.default) openTab(by);
+			return begin(by, { kind: "option", option: made.option });
+		}
+		if (made === null) openTab(by);
+		begin(by, ASK);
+	};
+	// "Doesn't work?"'s other way: the attempt again, its choice answered with `other`.
+	const startOther = (by: string, other: string) => begin(by, { kind: "option", option: other });
+	// Cancel runs its own calls: pressed while a start or an answer is out, it still goes.
+	const cancel = (id: AttemptId) => cancelling.run((ctx) => sign!.cancel({ attempt: id }, ctx));
+	const asked = shown?.status === "working" ? shown.prompt : null;
+	// The person's answer: a paste for an address goes as one.
+	const answer = (prompt: PromptId, value: string) => {
+		const returnTo = asked?.prompt === prompt && asked.type === "manual_code" ? asked.returnTo : undefined;
+		const sent = returnTo === undefined ? value : pastedReturn(value, returnTo);
+		return action.run((ctx) => sign!.answer({ prompt, value: sent }, ctx));
+	};
+	// A running attempt is cancelled when the form goes (Cancel, Escape, Back); a finished one stays for the make. The
+	// action's call outlives the component (`run` holds its own context, and its answer sets nothing shown).
+	const cancelRunning = useEffectEvent(() => {
+		const running = mine?.status === "working" ? mine.attempt : undefined;
+		if (running !== undefined) void cancelling.run((ctx) => sign!.cancel({ attempt: running }, ctx));
+	});
 	useEffect(() => {
-		if (started.current || sign === undefined || chosen === undefined || attempt === undefined) return;
-		started.current = true;
-		if (mine !== undefined && mine.method === chosen && mine.status !== "ended") return;
-		action.run((ctx) => startBy(chosen, ctx));
-	}, [sign, chosen, attempt, mine, startBy, action]);
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+			cancelRunning();
+		};
+	}, []);
 	// The finished attempt handed on last: only the one shown counts (its method the chosen one).
 	const handed = useRef<AttemptId | undefined>(undefined);
-	const finished = mine?.status === "done" && mine.method === chosen ? mine.attempt : undefined;
+	const finished = shown?.status === "done" ? shown.attempt : undefined;
 	useEffect(() => {
 		if (handed.current === finished) return;
 		handed.current = finished;
 		if (finished === undefined) onUndone?.();
 		else onDone(finished);
 	}, [finished, onDone, onUndone]);
+	// The person's sign-ins can't be held (refused, failed): said so, never "Signing in…" for good.
+	if (hold.kind === "unavailable") return <NotAvailable />;
+	if (hold.kind === "failed") return <ErrorLine text={hold.error} />;
 	if (methods === undefined) return <Text>{flows === undefined ? t("working") : t("noSignIn")}</Text>;
+	const ours = shown?.chose ?? undefined;
+	const waiting = shown?.status === "working" && shown.notices.some((notice) => notice.type === "auth_url");
+	// Off the default way (a way the person or "Doesn't work?" picked), a pasted code is the step itself: asked in place.
+	const offDefault = ours !== undefined && ours.option !== ours.default;
+	const pasted = asked?.type === "manual_code" ? asked : undefined;
+	// The address the browser goes back to, where this browser can't reach it: pasting it is the step itself too.
+	const address = waiting ? pasted?.returnTo : undefined;
+	const stranded = address !== undefined && !reachesReturn(address, location.origin) ? address : undefined;
+	const paste = pasted !== undefined && !offDefault && stranded === undefined ? pasted : undefined;
+	const inPlace = paste !== undefined ? null : asked;
+	const others = ours?.others ?? [];
+	const words = label ?? t("signIn");
 	return (
 		<div className={styles.form} data-providers-sign-in={flow}>
 			{methods.length > 1 && chosen !== undefined ? (
 				<ChoiceList>
-					{methods.map(({ method: id, label }) => (
+					{methods.map(({ method: id, label: name }) => (
 						<ChoiceRow
 							current={id === chosen}
 							data={{ "data-providers-method-item": id }}
 							end={id === chosen ? <CheckIcon /> : undefined}
 							Icon={undefined}
 							key={id}
-							name={text(label)}
+							name={text(name)}
 							onChoose={() => {
-								if (id !== chosen) start(id);
+								if (id === chosen) return;
+								if (shown?.status === "working") cancel(shown.attempt);
+								setMethod(id);
 							}}
 						/>
 					))}
 				</ChoiceList>
 			) : null}
-			{mine === undefined || mine.method !== chosen ? null : (
+			{shown === undefined || chosen === undefined ? null : (
 				<AttemptSteps
-					attempt={mine}
-					onAnswer={(prompt, value) => action.run((ctx) => sign!.answer({ prompt, value }, ctx))}
-					onRetry={() => start(mine.method)}
+					asking={inPlace}
+					attempt={shown}
+					onAnswer={answer}
+					onRetry={(again) => retry(shown.method, again)}
+					pending={action.pending}
 					providerName={providerName}
+					repeatable={ours !== undefined}
+					unreachable={stranded === undefined ? undefined : new URL(stranded).host}
 				/>
 			)}
-			<ErrorLine text={action.error} />
-		</div>
-	);
-}
-
-/** A step's number in a row's icon column, one component per number (made once, kept). */
-const numbers = new Map<number, ComponentType>();
-function numberIcon(n: number): ComponentType {
-	let Icon = numbers.get(n);
-	if (Icon === undefined) {
-		const shown = n;
-		Icon = () => <span className={styles.number}>{shown}</span>;
-		numbers.set(n, Icon);
-	}
-	return Icon;
-}
-
-/** How many numbered rows a notice takes: an address one, a device code two (the code, then its address). */
-function stepsOf(notice: Notice): number {
-	return notice.type === "auth_url" ? 1 : notice.type === "device_code" ? 2 : 0;
-}
-
-/**
- * The attempt's steps as rows, numbered as they came: its notices, its question, its end. A note (information, an
- * address's instructions) the open question repeats shows once, as the question.
- */
-function AttemptSteps({
-	attempt,
-	providerName,
-	onAnswer,
-	onRetry,
-}: {
-	readonly attempt: Attempt;
-	readonly providerName: string;
-	readonly onAnswer: (prompt: PromptId, value: string) => void;
-	readonly onRetry: () => void;
-}) {
-	const { t } = useMessages(messages);
-	const text = useMessageText();
-	const asking = attempt.status === "working" ? attempt.prompt : null;
-	// Each notice's first number, in the order they came.
-	let next = 1;
-	const firsts = attempt.notices.map((notice) => {
-		const first = next;
-		next += stepsOf(notice);
-		return first;
-	});
-	return (
-		<div data-providers-attempt={attempt.status}>
-			<RowList>
-				{attempt.notices.map((notice, at) => (
-					<NoticeRows
-						first={firsts[at] ?? 1}
-						// biome-ignore lint/suspicious/noArrayIndexKey: notices only ever append, so a place is a notice's identity.
-						key={at}
-						notice={notice}
-						providerName={providerName}
-						repeated={(note) => asking !== null && repeats(note, asking.message)}
-					/>
-				))}
-				{asking === null ? null : <PromptRows key={asking.prompt} n={next} onAnswer={onAnswer} prompt={asking} />}
-				{attempt.status === "ended" ? (
-					<>
-						<li className={styles.note}>
-							<ErrorLine text={text(attempt.message)} />
-						</li>
-						<ActionRow data={{ "data-providers-retry": "" }} label={t("tryAgain")} onChoose={onRetry} />
-					</>
-				) : null}
-			</RowList>
-			{/* Signing in, unless the flow's own progress says what it waits for. */}
-			{attempt.status === "working" && asking === null && attempt.notices.at(-1)?.type !== "progress" ? (
-				<RowNote>{t("working")}</RowNote>
-			) : null}
-			{attempt.status === "done" ? <RowNote data={{ "data-providers-done": "" }}>{t("done")}</RowNote> : null}
-		</div>
-	);
-}
-
-/** Whether `question` repeats `note`: the same opening words up to the first stop (".", ",", ":", ";"), any case. */
-function repeats(note: string, question: string): boolean {
-	const opening = (said: string) =>
-		said
-			.toLowerCase()
-			.split(/[.,:;!?]/)[0]
-			?.trim() ?? "";
-	return opening(note) !== "" && opening(note) === opening(question);
-}
-
-/** A muted note between the steps. */
-function NoteRow({ children }: { readonly children: ReactNode }) {
-	return (
-		<li className={styles.note}>
-			<RowNote>{children}</RowNote>
-		</li>
-	);
-}
-
-/**
- * One thing the flow told, as rows from number `first`: the provider's address (a row opening it in a new tab, its
- * instructions under it), a device code (its row with Copy, then the address's), information with its links, progress
- * (muted lines). A note `repeated` by the open question is left out.
- */
-function NoticeRows({
-	notice,
-	providerName,
-	first,
-	repeated,
-}: {
-	readonly notice: Notice;
-	readonly providerName: string;
-	readonly first: number;
-	readonly repeated: (note: string) => boolean;
-}) {
-	const { t } = useMessages(messages);
-	switch (notice.type) {
-		case "info":
-			return repeated(notice.message) ? null : (
-				<NoteRow>
-					{notice.message}
-					{notice.links?.map(({ url, label }) => (
-						<a className={styles.link} href={url} key={url} rel="noopener" target="_blank">
-							{label ?? url}
-						</a>
-					))}
-				</NoteRow>
-			);
-		case "auth_url":
-			return (
+			{shown !== undefined || chosen === undefined ? null : press === "row" ? (
 				<>
-					<StepLink
-						data={{ "data-providers-open": "" }}
-						label={t("openProvider", providerName)}
-						n={first}
-						url={notice.url}
-					/>
-					{notice.instructions === undefined || repeated(notice.instructions) ? null : (
-						<NoteRow>{notice.instructions}</NoteRow>
-					)}
+					<RowList>
+						<ActionRow
+							data={{ "data-providers-start": "" }}
+							disabled={action.pending}
+							label={words}
+							onChoose={() => signIn(chosen)}
+						/>
+					</RowList>
+					{secondary === undefined ? null : <div className={styles.actions}>{secondary}</div>}
 				</>
-			);
-		case "device_code":
-			return (
-				<>
-					<ValueRow
-						control={<CopyButton aria-label={t("copy")} copiedLabel={t("copied")} value={notice.userCode} />}
-						Icon={numberIcon(first)}
-						label={
-							<code className={styles.code} data-providers-device-code>
-								{notice.userCode}
-							</code>
-						}
-					/>
-					<StepLink
-						data={{ "data-providers-verify": "" }}
-						label={t("openProvider", providerName)}
-						n={first + 1}
-						url={notice.verificationUri}
-					/>
-				</>
-			);
-		case "progress":
-			return <NoteRow>{notice.message}</NoteRow>;
-	}
-}
-
-/**
- * A step opening `url` in a new tab (never navigating the page): its number, its words in the link colour wrapping as
- * long as they are, an arrow after them. A link, not a script's `window.open`: it can be copied and opened as the
- * person likes, and opens in the browser in every host (docs/page.md, "Back and history").
- */
-function StepLink({
-	n,
-	label,
-	url,
-	data,
-}: {
-	readonly n: number;
-	readonly label: string;
-	readonly url: string;
-	readonly data: Readonly<Record<`data-${string}`, string>>;
-}) {
-	const StepNumber = numberIcon(n);
-	return (
-		<li className={styles.stepItem}>
-			<a className={styles.step} href={url} rel="noopener" target="_blank" {...data}>
-				<StepNumber />
-				<span className={styles.stepLabel}>
-					{label}
-					<span aria-hidden className={styles.out}>
-						↗
-					</span>
-				</span>
-			</a>
-		</li>
-	);
-}
-
-/**
- * A question, number `n`: a choice its message then its options as rows (a tap answers); text, a secret (masked, with
- * Show) or a pasted code one block: its message as a muted line, the field across the width, then Continue (across
- * the width on a phone); Enter answers too (a secret never blank).
- */
-function PromptRows({
-	prompt,
-	n,
-	onAnswer,
-}: {
-	readonly prompt: Prompt;
-	readonly n: number;
-	readonly onAnswer: (prompt: PromptId, value: string) => void;
-}) {
-	const { t } = useMessages(messages);
-	const narrow = useNarrowViewport();
-	const [value, setValue] = useState("");
-	const [shown, setShown] = useState(false);
-	const StepNumber = numberIcon(n);
-	if (prompt.type === "select")
-		return (
-			<>
-				<NoteRow>{prompt.message}</NoteRow>
-				{prompt.options.map(({ option, label, description }) => (
-					<ValueRow
-						data={{ "data-providers-option": option }}
-						key={option}
-						label={label}
-						onChoose={() => onAnswer(prompt.prompt, option)}
-						value={description}
-					/>
-				))}
-			</>
-		);
-	const secret = prompt.type === "secret";
-	// The flow decides what a text answer may be (Copilot's blank enterprise address means github.com); a secret is
-	// never blank.
-	const ready = !secret || value.length > 0;
-	return (
-		<li className={styles.prompt} data-providers-question={prompt.type}>
-			<span className={styles.promptNumber}>
-				<StepNumber />
-			</span>
-			<form
-				className={styles.promptBody}
-				onSubmit={(event) => {
-					event.preventDefault();
-					if (ready) onAnswer(prompt.prompt, value);
-				}}
-			>
-				<Text className={styles.promptMessage}>{prompt.message}</Text>
-				<div className={styles.field}>
-					<Input
-						aria-label={prompt.message}
-						autoComplete="off"
-						autoFocus
-						data-providers-prompt={prompt.type}
-						onChange={(event) => setValue(event.currentTarget.value)}
-						placeholder={prompt.placeholder}
-						type={secret && !shown ? "password" : "text"}
-						value={value}
-					/>
-					{secret ? (
-						<Button
-							data-providers-show
-							density="compact"
-							hierarchy="tertiary"
-							onClick={() => setShown(!shown)}
-							type="button"
-						>
-							{shown ? t("hide") : t("show")}
-						</Button>
-					) : null}
+			) : (
+				<div className={styles.actions}>
+					<Button data-providers-start="" disabled={action.pending} onClick={() => signIn(chosen)}>
+						{words}
+					</Button>
+					{secondary}
 				</div>
-				<Button
-					className={narrow ? styles.wide : undefined}
-					data-providers-submit
-					disabled={!ready}
-					hierarchy="secondary"
-					type="submit"
-				>
-					{t("submit")}
-				</Button>
-			</form>
-		</li>
+			)}
+			{shown?.status !== "working" ? null : (
+				<div className={styles.actions}>
+					{waiting && !offDefault && (paste !== undefined || others.length > 0) ? (
+						<DoesntWork
+							onAnswer={answer}
+							onOther={(other) => startOther(shown.method, other)}
+							others={others}
+							paste={paste}
+							pending={action.pending}
+							providerName={providerName}
+						/>
+					) : null}
+					<Button
+						data-providers-cancel=""
+						density="compact"
+						hierarchy="tertiary"
+						onClick={() => cancel(shown.attempt)}
+						type="button"
+					>
+						{t("cancel")}
+					</Button>
+				</div>
+			)}
+			<ErrorLine text={action.error ?? cancelling.error} />
+		</div>
 	);
 }

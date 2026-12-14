@@ -118,7 +118,7 @@ test("a session's code mode scripts call MCP tools, and tool_search loads them w
 	assert.equal(listing.mcp_servers, undefined);
 	assert.match(
 		listing.codemode ?? "",
-		/## mcp__files\nFiles of the fixture\.\nTools of the MCP server "files" \(find them with searchTools\(\)\)\.\n\n## mcp__lint\nTools of the MCP server "lint"/,
+		/^- mcp__files: Files of the fixture\. Tools of the MCP server "files" \(find them with searchTools\(\)\)\.\n- mcp__lint: Tools of the MCP server "lint"/m,
 	);
 	// The deferred MCP tools are never declared inline.
 	assert.doesNotMatch(listing.codemode ?? "", /mcp__files__echo/);
@@ -155,7 +155,7 @@ test("a session's code mode scripts call MCP tools, and tool_search loads them w
 	);
 	assert.equal(await echo("still here"), "echo: still here");
 	const main = sections(await until(chat.view, Boolean)).codemode ?? "";
-	assert.match(main, /## mcp__files\n/);
+	assert.match(main, /^- mcp__files: Files of the fixture\./m);
 	assert.doesNotMatch(main, /mcp__lint/);
 	const unreachable = await call("codemode return await tools.mcp__lint__echo({ text: 'x' });");
 	assert.equal(unreachable.isError, true);

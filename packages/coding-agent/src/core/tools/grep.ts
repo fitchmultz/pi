@@ -5,7 +5,7 @@ import { type Static, Type } from "typebox";
 import { spawnSearchTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { localMissingPathLookup, withMissingPathHint } from "./missing-path.ts";
-import { resolveToCwd, targetsGitPath } from "./path-utils.ts";
+import { findExisting, isAbsence, localEntry, lookupFailure, readCandidates, targetsGitPath } from "./path-utils.ts";
 import { grepRenderers } from "./renderers/grep.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import {
@@ -57,7 +57,10 @@ export interface GrepToolDetails {
  * The search itself always runs the local ripgrep; to search a remote system, override the tool's execute().
  */
 export interface GrepOperations {
-	/** Check if path is a directory. Throws if path does not exist. */
+	/**
+	 * Check if path is a directory. Throws if path does not exist, with an error whose `code` is `ENOENT`: only then
+	 * does the tool try the path's other spellings (Unicode spaces, macOS screenshot names).
+	 */
 	isDirectory: (absolutePath: string) => Promise<boolean> | boolean;
 	/**
 	 * @deprecated Ignored. Context lines come directly from ripgrep. Override the tool's execute() for remote search.
@@ -149,22 +152,52 @@ export function createGrepToolDefinition(
 						fn();
 					}
 				};
+				// Before each step that asks the file system: an abort since the last one rejects and ends the search.
+				const stoppedByAbort = (): boolean => {
+					if (!signal?.aborted) return false;
+					settle(() => reject(new Error("Operation aborted")));
+					return true;
+				};
 
 				(async () => {
 					try {
-						const searchPath = resolveToCwd(searchDir || ".", ctx?.cwd || cwd);
 						const ops = customOps ?? defaultGrepOperations;
-						let isDirectory: boolean;
-						try {
-							isDirectory = await ops.isDirectory(searchPath);
-						} catch {
-							// Custom operations cannot list a directory, so their error stays as it is.
-							const notFound = `Path not found: ${searchPath}`;
-							const message = customOps
-								? notFound
-								: await withMissingPathHint(notFound, searchPath, localMissingPathLookup);
-							settle(() => reject(new Error(message)));
+						// Custom `isDirectory` rejects with ENOENT for a path that names nothing; the lookup keeps its
+						// answer. Locally the entry is found by lstat and then asked.
+						const lookup = await findExisting<boolean | "entry">(
+							readCandidates(searchDir || ".", ctx?.cwd || cwd),
+							customOps ? (candidate) => ops.isDirectory(candidate) : localEntry,
+							signal,
+						);
+						if (stoppedByAbort()) return;
+						const searchPath = lookup.candidate.absolutePath;
+						const notFound = async () => {
+							const message = `Path not found: ${searchPath}`;
+							return new Error(
+								customOps ? message : await withMissingPathHint(message, searchPath, localMissingPathLookup),
+							);
+						};
+						if (lookup.kind === "missing") {
+							const error = await notFound();
+							settle(() => reject(error));
 							return;
+						}
+						if (lookup.kind === "failed") {
+							settle(() => reject(lookupFailure(lookup.candidate, lookup.error)));
+							return;
+						}
+						let isDirectory: boolean;
+						if (lookup.kind === "found" && lookup.answer !== "entry") {
+							isDirectory = lookup.answer;
+						} else {
+							try {
+								isDirectory = await ops.isDirectory(searchPath);
+							} catch (error) {
+								const failure = isAbsence(error) ? await notFound() : lookupFailure(lookup.candidate, error);
+								settle(() => reject(failure));
+								return;
+							}
+							if (stoppedByAbort()) return;
 						}
 
 						// Clamp so String() never yields exponent notation, which rg rejects.

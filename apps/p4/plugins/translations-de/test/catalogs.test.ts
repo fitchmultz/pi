@@ -27,10 +27,12 @@ import { messages as environments } from "@earendil-works/p4/v1/environments";
 import { messages as files } from "@earendil-works/p4/v1/files";
 import { messages as harness } from "@earendil-works/p4/v1/harness";
 import { messages as home } from "@earendil-works/p4/v1/home";
+import { messages as htmlPages } from "@earendil-works/p4/v1/html-pages";
 import { messages as loginImport } from "@earendil-works/p4/v1/login-import";
 import { messages as mcp } from "@earendil-works/p4/v1/mcp";
 import { messages as mentions } from "@earendil-works/p4/v1/mentions";
 import { messages as notes } from "@earendil-works/p4/v1/notes";
+import { messages as ports } from "@earendil-works/p4/v1/ports";
 import { messages as preferences } from "@earendil-works/p4/v1/preferences";
 import { messages as prompt } from "@earendil-works/p4/v1/prompt";
 import { messages as providers } from "@earendil-works/p4/v1/providers";
@@ -65,6 +67,8 @@ const pluginSources: Record<string, Messages<string, Catalog>> = {
 	"mcp/messages.ts": mcp,
 	"mentions/messages.ts": mentions,
 	"notes/messages.ts": notes,
+	"html-pages/messages.ts": htmlPages,
+	"ports/messages.ts": ports,
 	"preferences/messages.ts": preferences,
 	"prompt/messages.ts": prompt,
 	"providers/messages.ts": providers,

@@ -13,6 +13,7 @@
 
 ### Added
 
+- Re-exported `withFileMutationQueues` from `@earendil-works/pi-coding-agent` and `@earendil-works/pi-coding-agent/sdk` so multi-file edit extensions can reserve target path sets atomically alongside built-in `edit` without deadlocking, and made empty path lists execute immediately.
 - [Nested tool records](docs/message-types.md#toolresultmessage) now preserve Bash exit codes and distinguish cancelled calls from other errors even when the error preview is truncated.
 - Trusted sessions now pick up [directory instructions](docs/configuration.md#directory-instructions-during-a-session) on local file and directory calls, including calls inside Codemode. Edits pause for new instructions before writing. Extensions can report local paths with `getLocalEditTargets`.
 - Set `terminal.hyperlinks` to `"inline"` to keep Markdown URLs visible and clickable across wrapped rows. In fullscreen mode the terminal opens links on the device you're using.
@@ -64,6 +65,8 @@
 - Added `ToolDefinition.callers` to distinguish tools the model can call from tools that scripts and other tools can call. Tool search respects those routes, and codemode explains failures to call known model-only or inactive tools. See [Tool exposure](docs/extensions.md#tool-exposure).
 - Added `pi.registerMarkdownRenderDecorator()` to style assistant replies during the cached Markdown render, without reparsing terminal styling. See [Markdown render decorators](docs/extensions.md#piregistermarkdownrenderdecoratorcreatedecorator).
 - `models.json` `compat.supportsTemperature` accepts `"effort-none"`, which sends `temperature` only when the request's reasoning effort is `none` on `openai-completions`, `openai-responses`, and `azure-openai-responses`, and means `false` on other APIs. See [models-configuration.md](docs/models-configuration.md)
+- Added the `markdown.showLinkUrls` setting ("Show link URLs" in `/settings`) to print link targets next to clickable links
+- Added `ModelRuntime.dispose()`, which stops a model runtime's catalog refreshes and auth resolution and resolves when its credential writes in progress have finished. `AgentSessionRuntime` calls it on a model runtime that a session replacement retires; a factory that gives every session the same model runtime keeps it usable, and must not return a retired one again ([#11692](https://github.com/earendil-works/pi/issues/11692))
 
 ### Changed
 
@@ -119,6 +122,9 @@
 - Managed restarts no longer print the fullscreen transcript to shell scrollback before reopening it. Normal quits still follow `fullscreenExitOutput`.
 - Stale-extension checks reuse Git's answer for an unchanged package checkout instead of starting Git on every check. This includes linked worktrees and reftable checkouts.
 - The `codemode` description is fixed across sessions, and tells the model to look up APIs with `api()` before first use. The tools scripts can call move to a `codemode` system prompt section, which names them and lists their namespaces one line each, including the namespaces of deferred tools; connected MCP servers with script-callable tools listed in that section appear there with their summary instead of in `mcp_servers`. `codemode.inlineBudget` defaults to 0 (was 3000); tools that `"mode": "only"` hides from the model are still listed with their declarations and guidelines. See [Find tools](docs/codemode.md#find-tools)
+- `@` file completion in the editor inserts selected files and folders as plain paths, without the `@` ([#12758](https://github.com/earendil-works/pi/issues/12758))
+- The `powershell` tool sets `POWERSHELL_TELEMETRY_OPTOUT=1` unless the environment already sets it: PowerShell 7 (`pwsh`) skips its startup telemetry, which saves ~25 ms of the ~330 ms each `pwsh` command takes to start
+- Extension and resource paths (settings, `--extension`, package manifests) no longer have their Unicode spaces replaced with ASCII spaces, so `my　extension.ts` (U+3000) loads; leading and trailing whitespace is still trimmed as before. The `normalizeUnicodeSpaces` option of the internal path helpers is removed
 
 ### Fixed
 
@@ -277,6 +283,16 @@
 - Managed restart failures report the last startup step reached by the replacement and, if it also fails, the previous worker.
 - Fixed every request failing when an MCP tool with `direct` exposure has a parameter name providers reject (`$vectorSearch`); such a tool is reached from codemode instead, including when settings, explicit activation, or a restored session request a direct declaration
 - Searching for a full MCP tool name with `tool_search` no longer loads a similar tool from another server when the requested tool is missing (PIF-356).
+- Fixed the `powershell` and `bash` tools on Windows looking their shell up before every command, which started `where.exe` (and for Git outside `Program Files` also `git var`) and blocked pi for ~100 to 250 ms each time: they keep the shell found, including a Store (MSIX) `pwsh.exe`, and look again only once its file is gone (a `pwsh` command took ~456 ms, now ~331 ms). Linux and macOS are unchanged
+- Fixed file tools dropping a leading `@` from paths: `read` of `@types/global.d.ts` failed on `types/global.d.ts`, and `write` created a new `types/` directory. Tools now use the path as given; custom tools no longer need to strip a leading `@` ([#12758](https://github.com/earendil-works/pi/issues/12758))
+- Fixed file tools turning Unicode spaces in a path into plain ones, so a file whose name holds one could not be read or written: `会議　メモ.md` (U+3000) became `会議 メモ.md`. `write` takes the path as written; `read`, `edit`, `ls`, `grep` and `find` try it as written first, then the macOS variants (U+202F before AM/PM, NFD, a curly apostrophe), then the path with plain spaces and its variants, varying only the spelling given (a `file://` URL's decoded path), never the cwd. An entry named as written (also a read-only file, a folder, a dangling link, or a file where a folder was expected) always wins, so the tool reports why it can't open it, on the spelling it happened on, instead of using another file; on a match by another spelling, `edit`'s message and patch name it. With custom operations, `access` (`read`, `edit`) and `isDirectory` (`grep`) report a path that names nothing by rejecting with code `ENOENT`, and `exists` (`ls`, `find`) by answering `false`; an `edit` keeps its place in the file mutation queue while it looks its file up
+- Fixed the Mermaid Markdown transformer lexing a streaming message's whole text on every frame even when it contained no diagram: text without the word "mermaid" is returned unchanged. Streaming a 30 KB answer takes 12 to 18% less CPU ([#6665](https://github.com/earendil-works/pi/issues/6665), [#13056](https://github.com/earendil-works/pi/pull/13056) by [@petrroll](https://github.com/petrroll))
+- Fixed Markdown links to relative or absolute file paths being styled as clickable but doing nothing; existing files now open as `file://` links (resolved against the session cwd, line suffixes dropped) and other unopenable links render as plain text with their target
+- Fixed self-rendered tool rows (the `edit` tool) building their lines again on every frame, which made the whole transcript compare and copy them: an unchanged row returns the same lines ([#13060](https://github.com/earendil-works/pi/pull/13060))
+- Fixed cached colors going stale after a theme change in an editor or dialog that was hidden at the time (restored after `/settings` or a covered extension dialog), after previewing a theme that fails to load, and when the theme file changes while a `session_start` dialog is open ([#13061](https://github.com/earendil-works/pi/pull/13061))
+- Fixed the footer walking every session entry on every frame to find the session name: the lookup keeps its answer and walks only entries appended since ([#11567](https://github.com/earendil-works/pi/issues/11567), [#13078](https://github.com/earendil-works/pi/pull/13078))
+- Fixed an OAuth login still being lost when pi exits during an OAuth token refresh after `/new`, `/resume`, `/fork` or an RPC `new_session`: exit waited only for the current session's credential writes. A replaced session's model runtime now starts no new OAuth refresh, and exit waits for the refreshes it already started ([#11692](https://github.com/earendil-works/pi/issues/11692))
+- Fixed the startup update check for git packages installed over ssh drawing ssh's passphrase prompt over the TUI when no ssh agent holds the key: git commands whose output pi reads now run ssh with `BatchMode=yes` unless `GIT_SSH_COMMAND` is set ([#8417](https://github.com/earendil-works/pi/issues/8417), [#13081](https://github.com/earendil-works/pi/pull/13081))
 
 ### Removed
 

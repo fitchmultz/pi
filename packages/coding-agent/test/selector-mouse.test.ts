@@ -44,7 +44,7 @@ async function withSelector(
 	create: (
 		tui: TUI,
 	) => { component: Component; focus?: Component } | Promise<{ component: Component; focus?: Component }>,
-	run: (terminal: VirtualTerminal) => Promise<void>,
+	run: (terminal: VirtualTerminal, tui: TuiAltScreen) => Promise<void>,
 	columns = 50,
 ): Promise<void> {
 	const terminal = new VirtualTerminal(columns, 42);
@@ -61,8 +61,8 @@ async function withSelector(
 	tui.setFocus(focus);
 	tui.start();
 	try {
-		await terminal.waitForRender();
-		await run(terminal);
+		await terminal.waitForRender(tui);
+		await run(terminal, tui);
 	} finally {
 		tui.stop();
 	}
@@ -91,12 +91,17 @@ function tap(terminal: VirtualTerminal, row: number, column = 3): void {
 	release(terminal, row, column);
 }
 
-async function prependInInput(terminal: VirtualTerminal, value: string, prefix: string): Promise<number> {
+async function prependInInput(
+	terminal: VirtualTerminal,
+	tui: TuiAltScreen,
+	value: string,
+	prefix: string,
+): Promise<number> {
 	terminal.sendInput(value);
-	await terminal.waitForRender();
+	await terminal.waitForRender(tui);
 	tap(terminal, findRow(terminal, `> ${value}`));
 	terminal.sendInput(prefix);
-	await terminal.waitForRender();
+	await terminal.waitForRender(tui);
 	return findRow(terminal, `> ${prefix}${value}`);
 }
 
@@ -153,26 +158,26 @@ describe("fullscreen selector mouse input", () => {
 		const component = new ExtensionSelectorComponent("Pick a fruit", ["Apple", "Banana"], select, vi.fn());
 		await withSelector(
 			() => ({ component }),
-			async (terminal) => {
+			async (terminal, tui) => {
 				const header = findRow(terminal, "Pick a fruit");
 				wheel(terminal, header, "up");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "Transcript 50");
 				findRow(terminal, "→ Apple");
 				wheel(terminal, header, "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→ Banana");
 				// A leaked down-wheel would be invisible with the transcript already at the newest line.
 				wheel(terminal, findRow(terminal, "Transcript 50"), "up");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				const olderLine = terminal.getViewport()[0];
 				wheel(terminal, header, "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→ Banana");
 				expect(terminal.getViewport()[0]).toBe(olderLine);
 				const apple = findRow(terminal, "Apple");
 				press(terminal, apple);
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→ Apple");
 				expect(select).not.toHaveBeenCalled();
 				release(terminal, apple);
@@ -195,9 +200,9 @@ describe("fullscreen selector mouse input", () => {
 					vi.fn(),
 				),
 			}),
-			async (terminal) => {
+			async (terminal, tui) => {
 				wheel(terminal, findRow(terminal, "Sign in"), "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				const row = findRow(terminal, `→ ${radius}`);
 				tap(terminal, row);
 				expect(select).toHaveBeenCalledExactlyOnceWith(radius);
@@ -220,18 +225,18 @@ describe("fullscreen selector mouse input", () => {
 			(tui) => ({
 				component: new ModelSelectorComponent(tui, undefined, runtime as ModelRuntime, [], select, vi.fn()),
 			}),
-			async (terminal) => {
-				const search = await prependInInput(terminal, "od", "m");
+			async (terminal, tui) => {
+				const search = await prependInInput(terminal, tui, "od", "m");
 				wheel(terminal, search, "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→   model-b");
 				wheel(terminal, search, "up");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→   model-a");
 				const continuation = findRow(terminal, "BrightContinuation");
 				expect(continuation).toBeGreaterThan(findRow(terminal, "model-b (A"));
 				press(terminal, continuation);
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→   model-b");
 				expect(select).not.toHaveBeenCalled();
 				release(terminal, continuation);
@@ -251,14 +256,14 @@ describe("fullscreen selector mouse input", () => {
 		);
 		await withSelector(
 			() => ({ component }),
-			async (terminal) => {
-				await prependInInput(terminal, "od", "m");
+			async (terminal, tui) => {
+				await prependInInput(terminal, tui, "od", "m");
 				wheel(terminal, findRow(terminal, "Model Configuration"), "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→ ✓ model-b");
 				const row = findRow(terminal, "model-a");
 				press(terminal, row);
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→ ✓ model-a");
 				expect(onChange).not.toHaveBeenCalled();
 				release(terminal, row);
@@ -285,32 +290,32 @@ describe("fullscreen selector mouse input", () => {
 					{ renameSession, keybindings },
 				),
 			}),
-			async (terminal) => {
-				const search = await prependInInput(terminal, "eave", "w");
+			async (terminal, tui) => {
+				const search = await prependInInput(terminal, tui, "eave", "w");
 				wheel(terminal, search, "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "› Weave Beta");
 				terminal.sendInput("\x1b[100;5u"); // Ctrl+D
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				wheel(terminal, findRow(terminal, "> weave"), "up");
 				tap(terminal, findRow(terminal, "Weave Alpha"));
 				expect(select).not.toHaveBeenCalled();
 				terminal.sendInput("\x1b");
 				terminal.sendInput("\x1b[114;5u"); // Ctrl+R
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				const renameRow = findRow(terminal, "Rename Session");
 				const beforeRenameWheel = terminal.getViewport()[0];
 				wheel(terminal, renameRow, "up");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				expect(terminal.getViewport()[0]).not.toBe(beforeRenameWheel);
 				tap(terminal, findRow(terminal, "> Weave Beta"));
 				terminal.sendInput("New ");
 				terminal.sendInput("\r");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				expect(renameSession).toHaveBeenCalledExactlyOnceWith("/tmp/b.jsonl", "New Weave Beta");
 				const row = findRow(terminal, "Weave Alpha");
 				press(terminal, row);
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "› Weave Alpha");
 				expect(select).not.toHaveBeenCalled();
 				release(terminal, row);
@@ -327,26 +332,26 @@ describe("fullscreen selector mouse input", () => {
 		const component = new TreeSelectorComponent([root], "b", 30, select, vi.fn(), label, "a");
 		await withSelector(
 			() => ({ component }),
-			async (terminal) => {
+			async (terminal, tui) => {
 				wheel(terminal, findRow(terminal, "Type to search:"), "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				const selected = findRow(terminal, "Second message");
 				expect(terminal.getViewport()[selected - 1]).toMatch(/^› /);
 				terminal.sendInput("L");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				const labelRow = findRow(terminal, "> Name");
 				const beforeLabelWheel = terminal.getViewport()[0];
 				wheel(terminal, labelRow, "up");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				expect(terminal.getViewport()[0]).not.toBe(beforeLabelWheel);
 				tap(terminal, labelRow, 6);
 				terminal.sendInput("X");
 				terminal.sendInput("\r");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				expect(label).toHaveBeenCalledExactlyOnceWith("b", "NXame");
 				const row = findRow(terminal, "First message");
 				press(terminal, row);
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				expect(terminal.getViewport()[row - 1]).toMatch(/^› /);
 				expect(select).not.toHaveBeenCalled();
 				release(terminal, row);
@@ -364,13 +369,13 @@ describe("fullscreen selector mouse input", () => {
 		const component = new UserMessageSelectorComponent(messages, select, vi.fn(), "message-1");
 		await withSelector(
 			() => ({ component, focus: component.getMessageList() }),
-			async (terminal) => {
+			async (terminal, tui) => {
 				wheel(terminal, findRow(terminal, "Fork from Message"), "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "› A message 2");
 				const row = findRow(terminal, "Message 9 of 13");
 				press(terminal, row);
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "› A message 9");
 				expect(findRow(terminal, "Message 9 of 13")).not.toBe(row);
 				expect(select).not.toHaveBeenCalled();
@@ -393,19 +398,19 @@ describe("fullscreen selector mouse input", () => {
 		);
 		await withSelector(
 			() => ({ component }),
-			async (terminal) => {
-				const search = await prependInInput(terminal, "cme", "a");
+			async (terminal, tui) => {
+				const search = await prependInInput(terminal, tui, "cme", "a");
 				wheel(terminal, search, "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→ Acme Beta");
 				terminal.sendInput("zzz");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "No matching providers");
 				wheel(terminal, search, "up");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "Transcript 50");
 				for (let i = 0; i < 3; i++) terminal.sendInput("\x7f");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				tap(terminal, findRow(terminal, "Acme Beta"));
 				expect(select).toHaveBeenCalledExactlyOnceWith("beta", "oauth");
 			},
@@ -423,9 +428,9 @@ describe("fullscreen selector mouse input", () => {
 		});
 		await withSelector(
 			() => ({ component }),
-			async (terminal) => {
+			async (terminal, tui) => {
 				wheel(terminal, findRow(terminal, "Saved decision:"), "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→   Trust parent folder");
 				tap(terminal, findRow(terminal, "Do not trust"));
 				expect(onSelect).toHaveBeenCalledExactlyOnceWith(
@@ -440,11 +445,11 @@ describe("fullscreen selector mouse input", () => {
 		const component = new ThinkingSelectorComponent("off", ["off", "low", "high"], select, vi.fn());
 		await withSelector(
 			() => ({ component }),
-			async (terminal) => {
-				const search = await prependInInput(terminal, "ea", "r");
+			async (terminal, tui) => {
+				const search = await prependInInput(terminal, tui, "ea", "r");
 				wheel(terminal, search, "down");
 				wheel(terminal, search, "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→   high");
 				tap(terminal, findRow(terminal, "Light reasoning"));
 				expect(select).toHaveBeenCalledExactlyOnceWith("low");
@@ -480,6 +485,7 @@ describe("fullscreen selector mouse input", () => {
 				terminalTheme: "dark",
 				availableThemes: ["dark", "light"],
 				mermaidRenderingMode: "streaming",
+				showLinkUrls: SETTINGS_DEFAULTS.markdown.showLinkUrls,
 				showHardwareCursor: false,
 				clearOnShrink: false,
 				showTerminalProgress: false,
@@ -488,29 +494,29 @@ describe("fullscreen selector mouse input", () => {
 		);
 		await withSelector(
 			() => ({ component, focus: component.getSettingsList() }),
-			async (terminal) => {
+			async (terminal, tui) => {
 				const search = findRow(terminal, ">");
 				wheel(terminal, search - 1, "up");
 				wheel(terminal, search, "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "Transcript 50");
 				findRow(terminal, "  Auto-compact");
 				tap(terminal, findRow(terminal, "Auto-compact"));
 				expect(onAutoCompactChange).toHaveBeenCalledExactlyOnceWith(false);
 				// Open Theme submenu, scroll over the frame, and verify keyboard focus remains on SettingsList.
 				terminal.sendInput("Theme");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				terminal.sendInput("\r");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→ ✓ dark");
 				wheel(terminal, findRow(terminal, "Select a theme"), "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→   light");
 				terminal.sendInput("\x1b[A");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→ ✓ dark");
 				terminal.sendInput("\r");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				expect(onThemeChange).toHaveBeenCalledExactlyOnceWith("dark");
 			},
 		);
@@ -555,15 +561,15 @@ describe("fullscreen selector mouse input", () => {
 		);
 		await withSelector(
 			() => ({ component: select }),
-			async (terminal) => {
+			async (terminal, tui) => {
 				terminal.sendInput("\r");
-				await terminal.waitForRender();
-				await prependInInput(terminal, "n", "o");
+				await terminal.waitForRender(tui);
+				await prependInInput(terminal, tui, "n", "o");
 				wheel(terminal, findRow(terminal, "First step"), "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→ On Beta");
 				tap(terminal, findRow(terminal, "On Beta"));
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "Second step");
 				expect(selected).not.toHaveBeenCalled();
 				tap(terminal, findRow(terminal, "Two"));
@@ -590,9 +596,9 @@ describe("fullscreen selector mouse input", () => {
 				}));
 				return { component: view };
 			},
-			async (terminal) => {
+			async (terminal, tui) => {
 				wheel(terminal, findRow(terminal, "MCP servers"), "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→ Second server");
 				tap(terminal, findRow(terminal, "First server"));
 				await expect(menu).resolves.toBe("First server");
@@ -601,8 +607,8 @@ describe("fullscreen selector mouse input", () => {
 					"https://example.invalid/login",
 					new AbortController().signal,
 				);
-				await terminal.waitForRender();
-				await prependInInput(terminal, "example.invalid/redirect", "https://");
+				await terminal.waitForRender(tui);
+				await prependInInput(terminal, tui, "example.invalid/redirect", "https://");
 				terminal.sendInput("\r");
 				await expect(redirect).resolves.toBe("https://example.invalid/redirect");
 			},
@@ -631,17 +637,17 @@ describe("fullscreen selector mouse input", () => {
 				});
 				return { component: await mounted.promise };
 			},
-			async (terminal) => {
+			async (terminal, tui) => {
 				wheel(terminal, findRow(terminal, "llama.cpp menu"), "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→ Second option");
 				tap(terminal, findRow(terminal, "First option"));
 				await expect(menu).resolves.toBe("First option");
-				await terminal.waitForRender();
-				const input = await prependInInput(terminal, "rg", "o");
+				await terminal.waitForRender(tui);
+				const input = await prependInInput(terminal, tui, "rg", "o");
 				await vi.waitFor(() => findRow(terminal, "→ org/first-gguf"));
 				wheel(terminal, input, "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→ org/second-gguf");
 				tap(terminal, findRow(terminal, "org/first-gguf"));
 				await expect(search).resolves.toBe("org/first-gguf");
@@ -654,9 +660,9 @@ describe("fullscreen selector mouse input", () => {
 		const images = new ShowImagesSelectorComponent(true, image, vi.fn());
 		await withSelector(
 			() => ({ component: images, focus: images.getSelectList() }),
-			async (terminal) => {
+			async (terminal, tui) => {
 				wheel(terminal, findRow(terminal, "Yes") - 1, "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				findRow(terminal, "→ No");
 				tap(terminal, findRow(terminal, "Yes"));
 				expect(image).toHaveBeenCalledExactlyOnceWith(true);
@@ -666,10 +672,10 @@ describe("fullscreen selector mouse input", () => {
 		const themes = new ThemeSelectorComponent("dark", select, vi.fn(), vi.fn());
 		await withSelector(
 			() => ({ component: themes, focus: themes.getSelectList() }),
-			async (terminal) => {
+			async (terminal, tui) => {
 				const before = themes.getSelectList().getSelectedItem()?.value;
 				wheel(terminal, findRow(terminal, "──────────"), "down");
-				await terminal.waitForRender();
+				await terminal.waitForRender(tui);
 				expect(themes.getSelectList().getSelectedItem()?.value).not.toBe(before);
 				tap(terminal, findRow(terminal, "(current)"));
 				expect(select).toHaveBeenCalledExactlyOnceWith("dark");

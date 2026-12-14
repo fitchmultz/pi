@@ -777,6 +777,13 @@ export interface MarkdownTheme {
 	highlightCode?: (code: string, lang?: string) => string[];
 	/** Prefix applied to each rendered code block line (default: "  ") */
 	codeBlockIndent?: string;
+	/**
+	 * URL a terminal can open for a link href, or undefined when the link points nowhere and renders as plain text
+	 * (default: keeps http, https, mailto and file URLs).
+	 */
+	resolveLink?: (href: string) => string | undefined;
+	/** Print link targets after the link text also when the terminal makes links clickable (default: false). */
+	showLinkUrls?: boolean;
 }
 
 export interface MarkdownOptions {
@@ -856,6 +863,11 @@ interface RenderedBlock {
 	/** Highlighted lines of the block's code, keyed by language and source; they survive a resize or new spacing. */
 	highlightedCode: Map<string, string[]>;
 	source?: MarkdownSource;
+}
+
+/** Keeps hrefs a terminal can open; relative paths and placeholders need a resolver that knows the base. */
+function defaultLinkUrl(href: string): string | undefined {
+	return /^(https?|mailto|file):/i.test(href) ? href : undefined;
 }
 
 export class Markdown implements Component {
@@ -1695,21 +1707,24 @@ export class Markdown implements Component {
 					this.renderingLinkText = true;
 					const linkText = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
 					this.renderingLinkText = false;
-					const styledLink = this.theme.link(this.theme.underline(linkText));
+					const url = this.theme.resolveLink ? this.theme.resolveLink(token.href) : defaultLinkUrl(token.href);
 					const { hyperlinks, inlineUrls } = getCapabilities();
-					result += hyperlinks ? hyperlink(styledLink, token.href) : styledLink;
+					const clickable = url !== undefined && hyperlinks;
+					// Link styling would promise a click that leads nowhere for an unresolved target.
+					const label = url === undefined ? linkText : this.theme.link(this.theme.underline(linkText));
+					result += clickable ? hyperlink(label, url) : label;
 					// Autolinked emails omit the mailto: prefix in their label.
 					const sameText = token.text === token.href || `mailto:${token.text}` === token.href;
-					if ((!hyperlinks || inlineUrls) && !sameText) {
+					if ((!clickable || inlineUrls || this.theme.showLinkUrls) && !sameText) {
 						const raw = source?.raw(token);
 						const start = raw?.text.lastIndexOf(token.href) ?? -1;
-						const url =
+						const target =
 							source && raw && contentSource
 								? start >= 0
 									? source.annotate(token.href, raw.slice(start, start + token.href.length))
 									: source.atomic(token.href, contentSource, "generated")
 								: token.href;
-						result += this.theme.linkUrl(` (${hyperlinks ? hyperlink(url, token.href) : url})`);
+						result += this.theme.linkUrl(` (${clickable ? hyperlink(target, url) : target})`);
 					}
 					result += stylePrefix;
 					break;

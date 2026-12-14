@@ -4099,7 +4099,9 @@ From `research/chord-on-durable-objects.md`, adopted for the Chord v2 kernel bec
   never ships a superseded facet and gives its plugin a retry mark, builds and records are retired per facet; a
   directory replaced in place dirties what was used beneath it; a plugin whose build fails stays dirty until an apply
   ships a successful build; plugins never overlap. The no-identity rule stays too: it holds for every copy of a contract
-  file, copied by relative path or bundled from a pinned dependency.
+  file, copied by relative path or bundled from a pinned dependency. (**Superseded in part** by "One file watcher:
+  changed is what differs from what runs": changes made during a build and a directory replaced in place are compared
+  with what runs, not latched.)
 
 - **A resolve that completes while its address is still suspended serves nobody; a rollout recovers (ERNDL-1293;
   decided by the main session, reversible; D47, D100, D112, D120, D131):** the problem: a stop asked while an
@@ -4176,7 +4178,10 @@ From `research/chord-on-durable-objects.md`, adopted for the Chord v2 kernel bec
   their marks, a revert never cleared, unverified entries committed); each fix added state. Taken: (C) (D172): correct
   by construction and less code; an apply is a person's action that already builds (3 to 100 ms per plugin), and its
   cost is stated (the page's 251 base files and 20 plugins about 9 ms with their discovery again, 3,000 files about 62
-  ms; `benchmarks.md`). Reversible to (B) should that cost matter. What is tracked: each file a build used (with each
+  ms; `benchmarks.md`). Reversible to (B) should that cost matter.
+  (**Superseded in part** by "One file watcher: changed is what differs from what runs": scans between applies trust a
+  stamp unless it is racy, the (B) rule; an apply still reads every compared file whatever its stamp.) What is tracked:
+  each file a build used (with each
   reader's hash: every facet that read it; a discovery's `package.json` with the hash of the bytes discovery parsed),
   the recorded base files (each record's hash), and the directories of the watched trees with their entries (a link
   entry's own inode) and their own inode; nothing under `node_modules` (a build records no package file, a base record
@@ -5113,3 +5118,383 @@ a page's base code is a chunk of its own, fetched at the first call.
 - **Rejected:** lazy modules built separately like plugin facets and evaluated with the base's `require` map (keeps the
   IIFE, but a second module system for the base, and each lazy module's shared imports wired by hand); a route of the
   app's own serving engine files (its own CSP, caching, restart and release handling).
+
+## A call that committed answers through a change of its admission (ERNDL-1721, 2026-12-11; approved by the owner for another allowed value and a failed source; the denial path approved the same day, below)
+
+Refines slice 14's seal ("Slice 14, second part" (3): "calls rejected `unavailable`, or `forbidden/revoked` for a
+denial").
+
+- **Problem:** a change of an admission seals the attempt and rejected every running call, also one whose write
+  already went through. Kim may make one kind in a session (Session defaults, one per place); her `makeThing` commits
+  the thing, which takes her `make` tick; her `Workspace` hold is readmitted in that commit's flush and her call answers
+  `unavailable: its admission changed`. The thing is stored; a page that retries on `unavailable` makes a second one.
+- **Rule:** a call is committed once a commit under it passed the seal fence (it entered the store's step, or it
+  adopted in memory; a transaction that changed nothing commits nothing). A commit of a call it made on this host
+  counts as its own: the transaction's context names its call chain, and the documents' owner marks every call of it
+  (`DocumentsOwner.committed`, `CallNode.commit`; the walk stops at a call marked already). Another allowed value, or
+  no decision (a failed source), does not cut a committed call: its caller gets what its handler returns, and the new
+  admission holds from the next call on. A call that did not commit is rejected `unavailable` as before.
+- **How:** an admitted attempt gives each call an abort of its own (`withOwnAbortSignal`, linked to the caller's
+  signal), not a link to the attempt's signal: its end aborts them all (their origin the attempt's signal, so a
+  transaction its own end cancelled is still not reported); `Attempt.sealReadmitted` passes by the committed ones. A
+  committed call's ctx stays unaborted, so the calls it waits on (the store's `make`) answer; its own object's
+  transactions after the seal are refused `released` (the fence); the teardown's drain waits for it. Attempts without
+  an admission are unchanged. Over a link nothing changes: a rebuild shows `loading`, which keeps the hold's calls in
+  flight, each answered by the instance it runs on.
+- **The exception is the readmission's alone** (code review round 1, Astra; its recheck): an admitted call stays on its
+  attempt's list until its answer settles, and the object keeps its sealed attempts with such calls until then. Three
+  transitions every path passes end them, hooked there and not per call site (two rechecks found paths that skipped a
+  per-site call): the object's end (`#seal`), a reload's commit (`ChordObject.reload`, for a restart and a retry alike,
+  at once: new code replaces the call's; also while its sealed attempt still drains, its successor parked or waiting for
+  that drain, so a call that would still have answered then answers `released`; a call a readmission spares on a
+  restart's draining old attempt drains with it and ends at its seal; letting a call still in its drain run to that
+  drain's end was a backlog question, done the same day, below), and a denial shown (`#disallow`, which every denial
+  passes: a rebuild's, a parked successor's, one met in a successor's admission parking, a failed object's that follows
+  its admission; superseded the same day: a denial ends nothing of it, "A call that committed answers through a denial"
+  below). A failure of the successor (its factory, a live failure) retires none of the call's code, so it answers, over
+  a link too (Astra's second recheck: a provider's unbind rejected every call of the hold, also a committed one on the
+  previous instance): a served call is a node of the call chain (`ServedCall`), so a commit under it marks it, and an
+  unbind for a failure that is no denial (`Provider.unboundByFailure`) leaves a committed call to answer from its
+  instance; a denial (superseded the same day, below: it leaves it too), a removal and a link's end still reject them
+  all. A seal after an earlier one ends them from a signal its token knows as its own end, so a transaction it cancels
+  is not reported. The link to the caller is released when the answer settles, not at the drain's cleanup: a caller can
+  still cancel a spared call whose handler outlasts the drain. An abort's first cause stays final (`abortFrom` does
+  nothing on an aborted signal): a caller letting go after the seal no longer made a transaction the seal cut look
+  cancelled by its caller (`transaction_cancelled`).
+- **A limit, stated:** a spared call that waits on its own object waits for the successor, whose factory waits for
+  the sealed attempt's drain, which waits for the call: it stalls until `closeTimeout` and fails `released`. A
+  reload routes old work to the old attempt to avoid this; a readmission has no such routing, and no p4 call needs it
+  (`makeThing`'s work after its commit is on the store). A handler answers without waiting on its own object after a
+  write that may change its own access.
+- **The point is the seal fence, not the adoption:** a commit in its SQL step when the admission changed for someone
+  else's reason is durable all the same; its call now answers too (with the step's own refusal, if a step check
+  refuses it).
+- **Not covered, stated:** a denial still rejects a committed call `forbidden/revoked`, here and over a link (the
+  provider rejects the denied hold's calls), as the owner's rule of 2026-11-15 says ("every call made before its
+  caller learnt of the denial"); changing it was a question for the owner (superseded the same day: "A call that
+  committed answers through a denial", below). A commit made for a call on another host does not mark it: the call
+  chain stops at the link.
+- **Rejected:** letting every call of a readmitted attempt run on (a call that did not commit would go on to write
+  elsewhere after its caller was told `unavailable`); marking before the commit's fence (a refused commit would count);
+  one attempt-wide signal with committed calls unlinked from it later (a call's nested contexts captured the signal
+  already). (Design §6, "Admission", "The seal fence".)
+
+## A reload fate is decided when it starts; one fate never stops another (ERNDL-1725; approved by the owner, 2026-12-11)
+
+An apply on a p4 server stopped at its server step with `Cannot read properties of undefined (reading 'beginDrain')`,
+and every object restarted before the throw in that commit stayed draining with its gate closed and no successor
+until the process restarted. Staging decided each object's fate from its state then (live: restart, else retry), and
+the restart cast the object's state to live when its fate started. The fates before it can move it in between, in
+the same synchronous commit: an `end` fate that removes the source an admitted object's admission reads makes it
+readmit, which rebuilds it (`activating`) or, while it lingers, ends it. The restart of an ended object threw; the
+restart of a rebuilt one treated its fresh attempt as the old one.
+
+- **Decided when it starts:** staging plans an end (type removed) or a reload (with the new factory's recorded
+  requests); `ChordObject.reload` decides from the state it finds: live restarts, ended starts nothing (reported
+  `ended`; the next object of the identity starts on the new code), anything else is retried. The cast is gone.
+- **App code inside the start:** a restart stops the old attempt's routines, a retry seals an activating attempt, and
+  both tell the holders; abort listeners and holders are app code, and one may release the last hold, which ends the
+  object. The fate is taken again after them, from where the object stands (ended: nothing starts). A restart
+  registers its old attempt's end, and the release of the old attempt's references (after that end and the
+  successor's bind, or once the successor was abandoned unrun: an abandoned attempt settles its first check), before
+  any holder is told, so each old native closes exactly once.
+- **One owner per teardown:** design §21's table names, for each step of a restart and a retry, who
+  owns the old attempt's drain, its close, and its references and readiness bindings, and what an app callback that
+  moves the object takes over. The fate re-checks after each callback that the object still has the attempt it acted
+  on (not merely that it is not ended) before it replaces it or registers a teardown: a readmission's rebuild during a
+  retry's seal owns the old attempt's close, and its new attempt (on the new code) is the retry. A restart stops the
+  routines before it takes the old attempt over, and `beginDrain` only routes old work: an attempt's close skips its
+  running calls only once `drainCalls` waited for them, so an end that takes the attempt over drains them first.
+- **The handover:** a restart's old references and readiness bindings, and a replaced parked attempt's references,
+  are released once what they belong to ended and the object's current attempt took its own requests (its factory's
+  requests bound, or it was denied or failed) or the object ended, not when the first successor settles, and not at
+  its first dependency check (an admission parked on a loading source settles that before the factory bound
+  anything): a successor replaced before it bound (two reloads while the first one's old attempt drains) passes them
+  on, so the dependency they hold never ends in between. Both were already wrong before this item; it is the same
+  ownership rule.
+  A handover waits for the identity's endings, never the other way round: an attempt waits for those endings before
+  its factory, so an ending that waited for the handover would wait for itself (a parked attempt replaced twice while
+  the first restart's old attempt drained left its successor failing at `readyTimeout`). A replaced parked attempt's
+  close and detach are its ending; only its references wait for the handover.
+- **Contained:** each fate's start and each restart's successor start runs in its own `try`. A throw that reaches it
+  is a fault in Chord (no factory or setup runs there; the app code that does is behind Chord's own catch), and the
+  commit stands, so it must not skip what follows: it is reported (`object_failed`, `broken`) and the fate reported
+  `ended`; a restarted or retried object is removed (holders bind its next object at the commit's wake), an end
+  fate's removal, the step that threw, is not run again; a throw in that removal is reported too. The guarantee is
+  that the other fates and their successors start, not that the failing object is clean. A removal schedules its
+  teardown whatever dropping its column sets does. A readiness released before it started resolves `ready`, so a
+  removed half-restarted object's old attempt ends at once instead of at the drain bound.
+- **Rejected:** keeping the staged fate and checking it at the start only (the rebuilt object would still be drained
+  as if live); deciding by reference counts whether a callback ended the object (host-lifetime objects, job runs and
+  linger have their own rules: the state says it); no containment, relying on the first fix alone (the repo's rule
+  against defensive code; but a fault in this one place takes objects down until a restart: the owner chose
+  containment, 2026-12-11); a `failed` kind in the report (another member every consumer of the report and the
+  workers' crossed report would handle; the owner kept `ended` with `object_failed`, 2026-12-11).
+- **Deferred, then done otherwise:** a throw after the commit began outside the fates (the undeclared-registry
+  report, starting host-lifetime objects of new types, the unbound wake) still rejected the reload plainly; making it
+  reject with `details.committed` so that p4's apply says "restart needed" went to the backlog (the owner,
+  2026-12-11). The owner then chose to contain those steps instead: [ERNDL-1726 Chord: a reload never rejects halfway
+  after its commit: the steps after the fates are contained](https://linear.app/earendil/issue/ERNDL-1726), the next
+  entry.
+
+## A reload never rejects halfway after its commit (ERNDL-1726, 2026-12-11; the owner chose containing the steps over reporting "restart needed", and approved the new `onError` kind)
+
+After ERNDL-1725 contained each fate, three steps of a reload still ran after its commit outside any containment:
+reporting the registries with contributions and no provider, starting the host-lifetime objects of new types, and
+waking the requests waiting for the names the reload serves. A throw in one of them rejected the reload after its
+commit with the steps after it undone: requests taken out of the unbound index never woken, host-lifetime objects
+never started, and p4's apply showed the server step as plainly stopped while the host ran half reloaded.
+
+- **Contained per item** (`ChordHost.#containedStep`), as the fates are: each registry's report, each new
+  host-lifetime object's start, each woken request. A throw that reaches one is a fault in Chord (the app code inside
+  is behind Chord's own catch: `#place` refuses a binding whose bind threw, a hold's start refuses itself), and the
+  next item runs.
+- **What it reports:** a new host-lifetime object whose start threw reports `object_failed { broken }`, as a contained
+  fate does: the same event (an object starting on the new code in a reload threw, and it was removed), which the
+  owner kept under `object_failed` (ERNDL-1725). The report of an undeclared registry and the wake of a request,
+  which no existing kind fits, report the new kind `reload_step_failed { step, name, error }` (`step`: `undeclared`,
+  `wake`; `name` the registry or the name the request waited for): approved by the owner, 2026-12-11 ("onError is
+  fine").
+- **What a throw leaves:** a new host-lifetime object made before the throw is removed, since it may have no attempt.
+  Nothing requests a host-lifetime object (it runs for its contributions and routines), so it stays absent until a
+  request starts it afresh, the next reload starts it (a reload starts every host-lifetime type it serves that has no
+  object), or the process restarts; `onError` has the fault. A request whose wake threw is already out of the index,
+  so it would wait for no one: it lets go of any object its wake took and ends with the error, as a release does with
+  that error (`wakeFailed`: a reference unholds its target; a hold releases its object, is forgotten with the fault
+  and sends `gone` once), so presence lists it on neither side. A registry's missed report is a missed diagnostic
+  only. A throw in that recovery is reported too.
+- **No object waits without an attempt:** `#object` removes the exact instance it made when its first attempt throws,
+  then rethrows that fault (load and bind propagate as before); a throw in that removal is reported apart
+  (`object_failed`), never in place of the first attempt's fault. A new host-lifetime object can be first made by a restart's
+  readiness, before the eager start: the removal is where it is made, not only around the eager start.
+- **A close from `onError`:** an `onError` may close the host during the steps; the eager start stops then, so no
+  object starts that the close would not tear down. A reload asked for from `onError` queues behind this one.
+- **Each wake on its own:** a woken request's wait leaves the clock right before its own wake, inside its step
+  (`UnboundIndex.wakeTaken`): a throw there ends that request only, and a wait its check starts again stays on the
+  clock. A request that ends because its wake threw (`UnboundIndex.endTaken`) has its wait taken off the clock
+  whatever happened before, so an ended request is never reported `unbound_long`.
+- **The waking:** `UnboundIndex.wake(names)` became `take(names)`, which takes the requests out of the index with the
+  names they waited for; the host wakes each, contained.
+- **Not contained:** the commit's batch itself (the served types switching, registries and contributions replaced)
+  is the commit: a throw inside it leaves no consistent state to go on from, and it rejects as before. `load` is not
+  contained either, a decision: a throw after its publication rejects `load` and leaves the host unloaded (`reload`
+  refuses to run), a failed start (p4 closes the host and fails its start). Nothing goes on running half published,
+  which is what the reload's containment exists for.
+- **Rejected:** rejecting with `details.committed` so that p4's apply says "restart needed" (the backlog proposal):
+  the owner preferred that a reload finish what it committed; one new kind for all three steps (a host-lifetime
+  object's start is a contained fate's event, and consumers filtering `object_failed`, p2's terminal worker among
+  them, would miss it); `registry_failed` or `activation_failed` for the others (none fits a woken request, and their
+  meanings would stretch).
+
+## A call that committed answers through a denial (ERNDL-1721, 2026-12-11; the owner approved it)
+
+Refines "A call that committed answers through a change of its admission" above, and the owner's rule of 2026-11-15
+("every call made before its caller learnt of the denial is `forbidden/revoked`").
+
+- **Problem:** a manager's `removeGroup` of the group that gave them Share commits the removal, which denies their own
+  hold of the workspace; the call answered `forbidden/revoked` for a removal that went through.
+- **Rule:** a call that committed answers with its result whatever the change of its admission, a denial included.
+  A call that did not commit is rejected as before: `forbidden/revoked` for a denial, wherever it was. A denial no
+  longer ends the calls an earlier readmission spared: they committed.
+- **How:** a denial seals the attempt as another value does (`Attempt.sealReadmitted` with the `forbidden/revoked`
+  error), and the object keeps the sealed attempt while answers are owed. Over a link a denied hold's unbind leaves a
+  committed served call to its instance (`Provider.unboundByFailure`, which now takes every failure of the object);
+  only a removal of its type and a link's end still reject every call (`Provider.unbound`). The consumer rejects only
+  the calls still waiting for a slot, which never ran. Same host and link answer alike.
+- **A spared call may finish its drain across a reload** (the backlog question of the entry above; the owner asked for
+  it, 2026-12-11): a reload's commit retires the spared calls (`Attempt.retire`) instead of ending them; each ends
+  `released` once its sealed attempt's drain is over (`closeTimeout`), at once when it is (always for a restart: a live
+  object's attempt ran its factory only after that drain), so a call that finishes within the drain answers with its
+  result. Retiring the call adds no wait to the reload commit: the retirement is a step at the sealed attempt's own
+  drain end, which waits only for its handlers. A retry's report still waits for its dependency check, which can follow
+  the old drain. The drain waits for no successor (ERNDL-1725's rule holds). A readmission that app code inside the
+  reload's fate makes (a routine's stop listener, as the ownership table allows) spares calls after the commit's
+  retirement pass: an attempt whose code the reload replaced already (its served type is not the object's) is retired as
+  it is spared (code review round 2, Astra). The object's end still ends them at once.
+- **Not changed:** a route's own admission denial (`RelayedHold.withheld`) still rejects its relayed calls: the relay
+  cannot see whether the call committed upstream. A host's revocation of a principal ends its objects
+  `forbidden/revoked` as before (not an admission change). (Design §6 "A call that committed answers", "What a denial
+  keeps", the watch table; §22.)
+
+## A running worker's own close of its link is a lost link (ERNDL-1786, 2026-12-13; the owner approved it)
+
+Refines "A lost worker link is recovered from" above.
+
+- **Problem:** that decision names the child closing its own link a lost link, but only a child that then lived on
+  past the grace counted as one. A child whose heartbeat closes its parent link (the server stalled past `close`, as
+  under memory pressure) gets the channel's `disconnect`, `workerMain` shuts down and exits 0: the component read that
+  exit as a crash (`worker exited (code 0)`) and failed the address until `retry` or a rollout. p4's runner, built the
+  same way, left a session unopenable on its live server that way.
+- **Rule:** a `running` child's exit with code 0 that no stop asked for is a lost link (`worker_link_lost`, recovered
+  from once a minute), whether or not its link's close was told before its exit: a server that stalled handles both
+  at once, in either order. The rule cannot tell why a child exited 0, so it also takes the other exits 0 nobody here
+  asked for: a `SIGTERM` or `SIGINT` someone sent the child (`workerMain` handles them and exits 0) and the app's own
+  `process.exit(0)`; each is recovered from the same way, once a minute. A non-zero exit, or an exit by a signal the
+  child did not handle, stays a crash; a child exiting before `ready` stays a failed start.
+- **The minute holds across holders** (Astra, code review round 1): the address's record, which keeps its last
+  recovery, went with its last holder, so a new hold within the minute recovered again. The record now stays for the
+  minute after a recovery (one unreferenced timer per recovered address), then goes as before.
+- **How:** `#exited` records the lost link's cause before it reads what the child's events recorded; `#recovers` keeps
+  the address for the minute (`node/workers/workers.ts`). Design §23 "Workers".
+
+## A watch waits through a first failure (ERNDL-1797, 2026-12-13; the owner approved it, and kept natives' first-failure rejection)
+
+Replaces the rule of "Followed members" (ERNDL-1242) that a watch on a source with no value rejects with its first
+failure, and the shared-hold join's "a watch on it rejects with its error".
+
+- **Problem:** a watch can only start at a value, so `watch()` on a source failed before its first value (a list whose
+  first run failed, a member failed or not granted at a join) rejected. A UI binding took the rejection for "no more
+  changes" (`watchStore`: `() => {}`): it was told neither the list's recovery nor any change after it, and a list it
+  alone followed paused when the rejected watch let go and never retried. In p4 a held list stayed "failed" after it
+  healed, or "loading" until something unrelated rendered. The binding cannot fix it alone: a rejection does not say
+  whether the source ended or will recover, and asking again rejects again at once (a hot loop, or polling).
+- **Rule:** `watch()` on a JSON source with nothing to start at (start `none`, or a failure with no last good value)
+  follows it until a watch can start (a value, or a failure after one) and opens there; a failure before that is
+  waited through, as a reference's first values already were (`firstValues`). It rejects only when the source ends (its
+  end's error) or the context aborts.
+- **How:** `openWhenValued` keeps one waiting subscriber, a follower (so a followed list stays followed and its backoff
+  runs). It wakes on each frame of the source, on its end, and on `Subscriber.recheck`; after each wake it opens if
+  the source is `startable`, else waits again: nothing polls. Both callers (`Source.watch`, `Binding.watch`) ask
+  `startable` instead of `valueless`; `Source.watch` checks for reentrancy before it waits (a watch inside a commit or
+  a compute throws `invalid/reentrant`, as before). `watchStore`, `useWatch` and `TuiScope.watch` are unchanged. No
+  cost on the commit path.
+  - **Ends:** a source that ended before the call never tells a new subscriber, and its start looks like a live
+    failure (its value throws the end's error), so each source that can end says so from its own state (`Source.ended`:
+    a reference's source, a derive or framed source detached, a replica or a running list ended, a follow over, a
+    document whose object ended); an ended source opens at once (throwing), with no waiter registered. A reference's
+    member rejects with its reference's end, `released` for a release while a watch waited, not the member's failure
+    a read keeps (Astra, code review round 1). One forwarding directly to an ended reference's member (a re-exposure,
+    chains too) is ended too, with that reference's end; a kept value still opens. A reference's end lets go of the
+    follow of each subscriber it drops, as `Source.endWatches` does.
+  - **A failure gaining a last value** (Astra, round 1): a failure after a failure sends no call (its subscribers were
+    told one), also when the second has a last good value (a value and a failure in one batch, a derive read
+    mid-batch, a re-bind to a member failed after a value). A waiting watch would then wait while a new one opened at
+    once. Framed sources, derives and reference members tell their subscribers `recheck` in exactly that case: their
+    frame marker keeps apart a failure told with no last value (`TOLD_NO_LAST`) and one told with a last value
+    (`TOLD`), so only a failure that gained a last value in the batch calls it, and a repeated failure, with or
+    without a last value, walks no subscriber (Astra, round 2: 50 open watches across 20 repeated failures were
+    walked 1,000 times when the check was "has a last value"). Only the waiting subscriber takes it, so open watches,
+    holds over a link and routines get no second failure. No second registry of waiters, no new field per source.
+  - **A move onto an ended chain** (Astra, round 2): a reference's member re-bound (a facade reloaded) onto a member
+    that forwards to a reference ended before the move tells the waiting subscriber nothing (it was passed along after
+    the end), so the move's frame tells `recheck` when it makes the member ended too; the waiter finds it ended and
+    rejects with that end. No failure call, no end of other subscribers; a derive between them is still no end.
+  - **`self.follow` before its attachment** (Astra, round 1): a watch asked for then throws its `not_ready` at once, as
+    before: a use before the attachment is an activation-order error (an opener awaiting it would wait for its own
+    activation), not a first failure.
+- **Not covered:**
+  - A failure arriving while a watch waits is not pushed to it (a watch starts at a value: `WatchHandle.value` is `T`;
+    a watch that starts with no value would change every consumer); only a read of the member shows it, `ref.state`
+    being the object's state.
+  - **Native sources keep their first-failure rejection, as the owner decided:** a `NativeWatchable`'s `watch` with a
+    failure and no last value (a registry whose first `compose` threw) rejects. A native has no followed member behind
+    it that a watch's follow would make run, and a registry's readers wait for a usable value through `host.registry`
+    before they watch.
+  - The direct keyed opens (`ref.member.watch(key, ctx)`, `ref.member.at(key).watch(ctx)`) and document handles call
+    `openWatch` and reject with nothing to start at. A key is loaded before it is watched, but an older reader's key
+    is read through a version mapping that can fail with no last value (Astra, round 1); the same key re-exposed as a
+    member waits. Aligning the keyed API would be a decision of its own.
+  - A live derive over a dependency that ended before it ever had a value fails with no last value but is not ended
+    itself: a new watch on it waits until its context aborts. A derive computes on what its sources give and stays
+    live (section 7); inferring an end through it would end a member its object still serves.
+  - `on` routines keep their own first-value wait (`routines.ts`), not `watch`: a routine waits for a value, while a
+    watch also opens at a failure with a last good value, which a routine must not call with, and a source's end ends
+    a routine quietly where a watch rejects. A source that ended before a routine started tells its subscriber
+    nothing, so the routine waits until its owner's context aborts, as before this change.
+- **Rejected:** a retry in `watchStore` (it cannot tell an ended source from a failed one: a hot loop on an ended
+  source, or polling); a watch that opens with no value (an API change for every consumer); waking a waiting watch on
+  every change of its source as a dependent (it would wake on every repeated failure).
+- (Design §7 "Followed members on a reference" and the shared-hold join, §11 "Availability", "A source with nothing to
+  start a watch at", "Watchables".)
+
+## A call reads the origin its link was admitted from (2026-12-14; the owner: "fix that now")
+
+- **Problem:** server code that must know where a page is (p4's sign-ins: can this browser come back to Pi's callback
+  on a loopback port or on an allowed https host) learned it only from an HTTP request's `request.origin`. A page that
+  starts its sign-in through its link had no origin, so p4 kept a second start route over HTTP beside the link for that
+  one fact, and an MCP start smuggled the origin into a method's `Context` by hand.
+- **Rule:** `host.accept(link, { principal, admittedOrigin })`: the entry point says which web origin it admitted the
+  link from (the HTTP links endpoint: the upgrade's `request.origin`), and every call on a hold arriving on that link
+  reads it as `ctx.admittedOrigin`. Like the principal it is the link's, stamped by Chord, never sent by the peer. It
+  is not part of the principal or its key (one person's tabs on two origins share their objects, each call seeing its
+  own link's), not in a reference's sharing key and not carried by `ctx.get`; it never travels: a hold relayed to a
+  worker has none there. Any other call has none (this host's own, a local object's handler, a parent or route link, a
+  root, a routine, a job).
+- **Rejected:** the origin in the app's principal (p4's principal is identity only, and the principal key would split
+  objects per origin); a context value set on the link's context (an object activated by a hold keeps that context, so
+  its routines would read their first holder's origin); carrying it on relayed holds (a wire field for a fact only the
+  host with the entry point has: workers get it as data).
+- **How:** `AcceptOptions.admittedOrigin` → `HostLink.admittedOrigin` → the provider side's link `Caller` →
+  `CallContext.admittedOrigin` (`SpanCtx` passes it on); `node/http/upgrades.ts` passes the admitted origin. Design §3,
+  §4 "The admitted origin", §8, §23 "HTTP".
+
+## One file watcher: changed is what differs from what runs (ERNDL-1781, 2026-12-13; approved by the owner)
+
+- **Problem:** the plugins' watcher latched a plugin's mark on any file event naming a file its builds used or its
+  folder held, and only an apply cleared it. An event says only that something about an entry changed, and on Windows
+  libuv asks `ReadDirectoryChangesW` for last-access changes, so a read is an event: a p4 server's own start build
+  marked every plugin ("32 changes to apply", nothing edited), and the indexer and antivirus kept marking more (libuv's
+  fix is in no release Node 24 or 26 ships). On every system a `touch`, a `chmod`, a checkout, a save of the same bytes
+  or an edit and its revert latched a mark and rebuilt for nothing. Per-directory watches also kept plugin folders from
+  being renamed on Windows (a watch on a directory blocks renaming its ancestors, measured). Filtering events against
+  the last build's record (the draft before this) needed more bookkeeping for edits during a build (an edit to a file a
+  build reads first, a revert during a build, a build never rolled out).
+- **Rule:** "changed" is computed by comparing disk with what runs, for plugins as for base code. One file watcher
+  (`src/node/files/`) keeps what is on disk under its targets (trees and directories alone): each entry's kind and stamp
+  (device, inode, size, modification time), each link's target, each directory's names, and the hash of each file
+  someone compares. An event, of any kind and with any name or none, only asks for a debounced rescan of what it
+  concerns; event kinds are never trusted. A facet's running record is the build that runs (the kind's first set, then
+  what a rollout shipped to every host): the bytes its build read, the targets of the links its imports and its facet
+  file went through (every link of a chain), the listings of the directories its copied files lie in (and of the parent
+  for an `index.*` file) and its folder's files, those as the watcher's layout showed them when the build started and
+  still shows after a rescan of them at its end. A part the start did not show, or that changed while the build ran
+  (also one that came back: names sets and link targets are compared by identity, a commit making a new one for every
+  change), counts as differing: at most one extra rebuild, never a resolution blessed that the build did not make. What
+  lies in `node_modules` or `.git` is no part of a view. A plugin is dirty while a record differs from disk, was built
+  as another plugin record, or is missing once its kind's first set exists (before it nothing runs, so a start shows no
+  changes), and while it still runs (a kind's current set, a running record) though discovery no longer has it (a
+  removal to deliver: every rollout ships it again until one delivers it to every host of its kinds; its records go
+  then); every file in a plugin folder counts, `node_modules` and `.git` aside (plugin folders never nest: discovery
+  refuses overlapping plugins, so a folder's files are its plugin's alone). What disk cannot show stays latched, with
+  one counter for latched marks only (none for edits): a failed build (until a successful one runs, as before), a facet
+  superseded at a rollout, a copy of a removed plugin directory's file (marked at every discovery, built unnamed until
+  the mark clears; also by a build made before the directory went that runs after), an install's rebuild (also of a
+  build started before the install that runs after); a mark clears once every running facet of its plugin, of each kind
+  whose set exists, comes from a build started after it. A plugin whose newer build was shipped but is not known to run
+  everywhere (failed on a host, a rollout stopped after shipping it, a copy of a build rolled out, a host reloaded
+  alone) is dirty until a rollout ships a known build of it everywhere, or its removal reaches every host (a facet that
+  never ran everywhere included, when a host took it). Installs are computed from the package's bytes against what was
+  installed (discovery's bytes, through links followed component by component, until a scan asked for at that discovery
+  read them whatever their stamps; an install counts what its discovery read at once, whatever its caller does next; a
+  top no plugin has any more is forgotten); `set` stays latched (raised by an entry where discovery looks, the
+  repositories linked into a root included, or a changed `package.json`, each of a group, cleared by a discovery after
+  it). Base code is compared as before, on the same watcher.
+- **Stamps, and the verify:** a rescan stats first and reads a compared file only when its stamp changed or while it is
+  racy: its modification time within 5 s of the moment its hash was taken (git's rule tied to the hash's time, so a
+  quick same-size rewrite that kept the stamp is read again whatever the timing of events: measured, 19 of 20 such
+  rewrites kept the stamp on Windows and all of them on Linux; 5 s covers FAT's 2 s resolution and Windows' lazy
+  modification times). An apply's sweep (and `changedBase`'s) verifies instead: it reads every file a record names
+  whatever its stamp, keeping the guarantee that every save completed before an apply counts without trusting a
+  timestamp, since an apply is rare and is the one moment a miss ships stale code (about 20 µs per file read; for p4,
+  20 to 30 ms). Between applies the marks trust a stamp unless it is racy; what they cannot see is a deliberate rewrite
+  that keeps size, inode and modification time (`cp -p` of a same-size file in place), which the next apply's verify
+  reads. A rescan of p4's built-in plugins (1,663 files) costs about 10 ms (measured on Windows and Linux runners).
+- **How it watches:** Windows and macOS: one recursive watch per tree (plugin folders stay renamable on Windows); Linux
+  and Android: one watch per directory, managed by the watcher (Node's recursive watch there walks `node_modules` too
+  and adds its watches asynchronously); every target's ancestors alone, so a target removed or made again is seen; a
+  watch named by an event is made anew (a directory made again at once can keep its inode and birth time), and a watch
+  made asks for a scan of what it serves (on macOS once more 500 ms later: the FSEvents stream goes live after
+  `fs.watch` returns). On Windows the ancestors of every watched tree and directory cannot be renamed while the server
+  runs (the checkout and the roots, as before). A watch that cannot be made is reported once; the verify still sees
+  every save.
+- **Limits:** a change undone again between two scans (within one debounce, seen by esbuild alone) is not seen by a
+  build's view: the build ships, and the marks compare with the start's layout. Modelling esbuild's resolution instead
+  was rejected (its resolver's rules would be copied and drift). Files newly wanted by a rollout (new imports) are
+  unknown until the next scan, about 50 ms; the next apply verifies them. A scan may read a file between its truncation
+  and its write: the plugin flickers dirty for one debounce. A copied file's folder that lies outside every target (the
+  app's API package elsewhere) is no part of a build's view: its bytes are compared, a listing change there is not.
+- **Supersedes** the latched marks and their generations of "Builds staying current" (changes kept while builds run,
+  a directory replaced in place dirtying what was used beneath it), the event rules of the watcher's marks, and the
+  sweep's no-timestamps rule of "A base change answers restart needed" for scans between applies (an apply still reads
+  every compared file). Rejected: filtering events against the last build's record (the holes above); polling (it
+  costs while nothing changes); trusting event kinds (Windows reports reads).

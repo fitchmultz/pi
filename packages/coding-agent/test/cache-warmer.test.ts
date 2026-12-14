@@ -49,7 +49,7 @@ const adaptiveModel: Model<Api> = {
 };
 const budgetModel: Model<Api> = claudeSonnet45;
 const openaiModel: Model<Api> = {
-	...getBuiltinModel("openai", "gpt-5"),
+	...getBuiltinModel("openai", "gpt-5.4"),
 	promptCache: { short: 300, long: 86_400 },
 };
 const unknownModel: Model<Api> = { ...adaptiveModel, promptCache: undefined };

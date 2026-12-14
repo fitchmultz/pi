@@ -15,11 +15,12 @@ import { SubagentTitleView } from "./subagent-title.tsx";
 import { SubagentsBarView } from "./subagents-bar.tsx";
 
 export default defineFacet((_host, self) => {
-	pluginTitle(self, { plugin: subagentsPlugin.name, title: messages.message("plugin"), Icon: SmartToyIcon });
+	pluginTitle(self, { plugin: subagentsPlugin.name, title: messages.message("plugin"), icon: SmartToyIcon });
 	thingPage(self, SubagentToolsKind, {
 		title: messages.message("kindTitle"),
-		Icon: SmartToyIcon,
+		icon: SmartToyIcon,
 		views: [],
+		configuration: true,
 		hiddenLine: messages.message("hiddenLine"),
 	});
 	self.contribute(Components, [
