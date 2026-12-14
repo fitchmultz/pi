@@ -22,7 +22,12 @@ import {
 	summarizeBackgroundCommand,
 } from "./jobs.ts";
 import { backgroundCommandOutputTail } from "./output-tail.ts";
-import { BACKGROUND_COMMAND_NOTICE, BACKGROUND_COMMAND_RUN_STATE, BackgroundCommandReceipts } from "./receipts.ts";
+import {
+	BACKGROUND_COMMAND_NOTICE,
+	BACKGROUND_COMMAND_RECEIPT,
+	BACKGROUND_COMMAND_RUN_STATE,
+	BackgroundCommandReceipts,
+} from "./receipts.ts";
 import { createBackgroundCommandTool } from "./tool.ts";
 import { BackgroundCommandWatch } from "./watch.ts";
 
@@ -391,6 +396,10 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			if (event.type === "turn_end" && event.outcome === "error") return;
 			const current = resume(ctx);
 			if (!current) return;
+			if (event.type === "turn_end") {
+				const ids = current.receipts.codemodeReceipts(event.toolResults);
+				if (ids.length) pi.appendEntry(BACKGROUND_COMMAND_RECEIPT, ids);
+			}
 			const notice = await completion(current, ctx, reconcile(current, ctx));
 			if (signal?.aborted) suppressWake();
 			if (notice)
@@ -468,16 +477,8 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 		});
 		pi.on("turn_end", boundary);
 		pi.on("agent_before_settle", boundary);
-		pi.on("message_end", ({ message }, ctx) => {
+		pi.on("message_end", ({ message }) => {
 			if (message.role === "user") clearWakeSuppression();
-			// An abort can land after the script returns but before its result is committed.
-			if (message.role === "toolResult" && message.toolName === "codemode" && ctx.signal?.aborted) {
-				const details = message.details;
-				if (details && typeof details === "object" && "backgroundCommandReceipt" in details) {
-					const { backgroundCommandReceipt: _receipt, ...rest } = details;
-					return { message: { ...message, details: rest } };
-				}
-			}
 			// Pi emits message_end before persistence. Read the committed entries on the next loop turn.
 			if (
 				(message.role === "toolResult" && message.toolName === "background_command") ||

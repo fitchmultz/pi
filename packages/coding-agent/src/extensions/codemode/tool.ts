@@ -46,7 +46,6 @@ import type { CodemodeMode } from "../../core/settings-manager.ts";
 import type { NormalizedBuildSystemPromptOptions } from "../../core/system-prompt.ts";
 import { allowsModelCaller, allowsToolCaller } from "../../core/tool-callers.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "../../core/tools/tool-definition-wrapper.ts";
-import type { BackgroundCommandReceipt } from "../background-command/receipts.ts";
 import { loadCodemodeExecutor } from "./execute.lazy.ts";
 import { codemodeRenderers } from "./renderer.ts";
 
@@ -132,8 +131,6 @@ export interface CodemodeNestedCall {
 
 export interface CodemodeToolDetails {
 	calls: CodemodeNestedCall[];
-	/** Complete terminal replies shown by this script, for background command delivery. */
-	backgroundCommandReceipt?: BackgroundCommandReceipt;
 	/** Set on the receipt of a background script: the run whose completion carries the result. */
 	background?: { runId: string };
 	/** Temp file with the full text output, when the output was truncated. */

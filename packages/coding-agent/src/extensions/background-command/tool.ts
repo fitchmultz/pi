@@ -20,7 +20,7 @@ import {
 	summarizeBackgroundCommand,
 } from "./jobs.ts";
 import { backgroundCommandOutputTail } from "./output-tail.ts";
-import { terminalReplies } from "./receipts.ts";
+import { markTerminalReplies } from "./receipts.ts";
 
 const schema = Type.Object({
 	action: StringEnum(["start", "status", "cancel"] as const),
@@ -183,7 +183,7 @@ export function createBackgroundCommandTool(
 				details.status !== "unknown" &&
 				backgroundCommandFinished(details)
 			) {
-				terminalReplies.set(block, { callId, jobId: details.id, text: block.text });
+				markTerminalReplies(callId, block, [details.id]);
 			}
 			return { content: [block], details };
 		},

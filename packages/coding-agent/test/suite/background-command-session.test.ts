@@ -1366,28 +1366,52 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(getMessageText(getToolResult(h, "codemode"))).toContain('"succeeded"');
 		expect(notices(h)).toMatchObject([{ details: { jobs: [{ id: job.id, status: "failed" }] } }]);
 	});
-	it("keeps the notice if the turn aborts before the codemode result is committed", async () => {
-		const h = await codemodeHarness();
-		const job = seedRunningJob(h);
-		let aborted: Promise<void> | undefined;
-		h.session.subscribe((event) => {
-			if (event.type === "tool_execution_end" && event.toolName === "codemode") aborted = h.session.abort();
-		});
-		h.setResponses([
-			() => {
-				job.finish();
-				const code = `return await tools.background_command({action:"status", id:"${job.id}"})`;
-				return fauxAssistantMessage(fauxToolCall("codemode", { code }), { stopReason: "toolUse" });
-			},
-			fauxAssistantMessage("Inspected"),
-		]);
-		await h.session.prompt("Inspect");
-		expect(aborted).toBeDefined();
-		await aborted;
-		expect(getMessageText(getToolResult(h, "codemode"))).toContain(job.id);
-		await until(() => notices(h).length === 1);
-		expect(notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
-	});
+	it.each(["tool_execution_end", "message_end"] as const)(
+		"keeps the notice if a later %s handler aborts before codemode delivery",
+		async (phase) => {
+			let aborted = false;
+			const h = await codemodeHarness([
+				(pi) => {
+					pi.on("tool_execution_end", (event, ctx) => {
+						if (phase === "tool_execution_end" && event.toolName === "codemode") {
+							aborted = true;
+							ctx.abort();
+						}
+					});
+					pi.on("message_end", ({ message }, ctx) => {
+						if (phase === "message_end" && message.role === "toolResult" && message.toolName === "codemode") {
+							aborted = true;
+							ctx.abort();
+						}
+					});
+				},
+			]);
+			const { command, release } = held(h);
+			h.setResponses([
+				fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command }), {
+					stopReason: "toolUse",
+				}),
+				async () => {
+					await finish(h, release);
+					const code = `return await tools.background_command({action:"status", id:"${jobFrom(h).id}"})`;
+					return fauxAssistantMessage(fauxToolCall("codemode", { code }), { stopReason: "toolUse" });
+				},
+				fauxAssistantMessage("Inspected"),
+			]);
+			await h.session.prompt("Inspect");
+			expect(aborted).toBe(true);
+			expect(getMessageText(getToolResult(h, "codemode"))).toContain('"exitCode": 7');
+			await vi.waitFor(() => expect(notices(h)).toHaveLength(1));
+			const restored = SessionManager.open(h.sessionManager.getSessionFile()!);
+			expect(restored.getEntries()).toContainEqual(
+				expect.objectContaining({
+					type: "custom_message",
+					customType: BACKGROUND_COMMAND_NOTICE,
+					details: expect.objectContaining({ jobIds: [jobFrom(h).id] }),
+				}),
+			);
+		},
+	);
 	it("cancels a job through its reported item, and the notice then records the outcome", async () => {
 		const h = await harness();
 		const { command } = held(h);

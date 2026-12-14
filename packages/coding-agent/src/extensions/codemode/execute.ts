@@ -46,7 +46,7 @@ import { formatSize, sliceHead, sliceTail } from "../../core/tools/truncate.ts";
 import { combineUsage } from "../../core/usage-totals.ts";
 import { raceWithAbortSignal } from "../../utils/abort.ts";
 import { writeOutputFile } from "../../utils/output-files.ts";
-import { terminalReplies, visibleStatusReceipt } from "../background-command/receipts.ts";
+import { markTerminalReplies, shownJobIds } from "../background-command/receipts.ts";
 import {
 	Bm25Ranker,
 	createToolSearchDocument,
@@ -714,10 +714,10 @@ function startScript(
 			if (!outcome.isError && typeof value === "string") {
 				if (!sourceOptions.background && tool.name === "background_command" && !callSignal.aborted) {
 					const block = outcome.result.content[0];
-					const reply = block?.type === "text" ? terminalReplies.get(block) : undefined;
-					if (reply?.callId === record.id && reply.text === value) {
+					const id = block?.type === "text" && block.text === value && shownJobIds(record.id, block)[0];
+					if (id) {
 						finalStatuses ??= new Map();
-						finalStatuses.set(reply.jobId, value);
+						finalStatuses.set(id, value);
 					}
 				}
 				const shown = textOf(outcome.result);
@@ -875,15 +875,18 @@ function startScript(
 		const wallTime = ((performance.now() - startedAt) / 1000).toFixed(1);
 		const header = `${result.ok ? "Script completed" : "Script failed"}\nWall time ${wallTime} seconds\nOutput:\n`;
 		const details = snapshot();
-		const content: (TextContent | ImageContent)[] = [{ type: "text", text: header }, ...output];
 		if (result.ok && !signal?.aborted && finalStatuses) {
-			const receipt = visibleStatusReceipt(finalStatuses, content);
-			if (receipt) details.backgroundCommandReceipt = receipt;
+			for (const block of output) {
+				if (block.type !== "text") continue;
+				const ids: string[] = [];
+				for (const [id, text] of finalStatuses) if (block.text.includes(text)) ids.push(id);
+				if (ids.length) markTerminalReplies(toolCallId, block, ids);
+			}
 		}
 		if (truncated.fullOutputPath) details.fullOutputPath = truncated.fullOutputPath;
 		if (truncated.omittedOutputPath) details.omittedOutputPath = truncated.omittedOutputPath;
 		return {
-			content,
+			content: [{ type: "text", text: header }, ...output],
 			details,
 			...(modelUsage ? { usage: modelUsage } : {}),
 			...(result.ok ? {} : { isError: true }),
