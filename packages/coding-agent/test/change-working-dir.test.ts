@@ -493,6 +493,17 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		expect(messages).toContainEqual(expect.objectContaining({ role: "user", content: `<cwd>\n${sub}\n</cwd>` }));
 	});
 
+	function compactWithProviderSummary(h: Harness, kept: string): void {
+		const model = h.getModel();
+		h.sessionManager.appendCompaction("summary", kept, 100, undefined, true, undefined, {
+			provider: model.provider,
+			api: model.api,
+			model: model.id,
+			seconds: 1,
+			block: { type: "summary" },
+		});
+	}
+
 	it("replays unmarked directory snapshots byte-for-byte before signed replies on resume", async () => {
 		const h = await createHarness({ extensionFactories: [createChangeWorkingDirExtension()] });
 		harnesses.push(h);
@@ -508,7 +519,7 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		manager.appendMessage({ role: "user", content: "start", timestamp: 2 });
 		manager.appendCustomEntry("change-working-dir", { dir: sub });
 		manager.appendCustomMessageEntry("change-working-dir:context", "", false, { cwd: sub });
-		manager.appendMessage(
+		const kept = manager.appendMessage(
 			fauxAssistantMessage([
 				{ type: "thinking", thinking: "", thinkingSignature: '{"type":"reasoning","id":"rs_prior"}' },
 			]),
@@ -521,6 +532,12 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 			`Updated system prompt section "cwd":\n\n<cwd>\n${sub}\n</cwd>\n\nRemoved system prompt section "change-working-dir".`,
 			`Updated system prompt section "cwd":\n\n<cwd>\n${h.tempDir}\n</cwd>`,
 		]);
+
+		// Only the new reset survives the cut. No historical warning removal belongs after the summary.
+		compactWithProviderSummary(h, kept);
+		const compacted = await h.session.extensionRunner.emitContext(manager.buildSessionProjection().messages);
+		expect(compacted.filter((message) => message.role === "system").slice(1)).toEqual([patches[1]]);
+		expect(compacted.at(-1)?.role).toBe("compactionSummary");
 	});
 
 	it.each(["reset", "clear warning", "repeat warning"])(
@@ -528,8 +545,7 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		async (change) => {
 			const h = await createHarness({ extensionFactories: [createChangeWorkingDirExtension()] });
 			harnesses.push(h);
-			const model = h.getModel();
-			await h.session.setModel({ ...model, compat: { supportsMidConvoSystemMessages: true } });
+			await h.session.setModel({ ...h.getModel(), compat: { supportsMidConvoSystemMessages: true } });
 			h.setResponses([fauxAssistantMessage("started")]);
 			await h.session.prompt("start");
 			const manager = h.sessionManager;
@@ -550,13 +566,7 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 				content: "",
 				timestamp: Date.parse(manager.getEntry(snapshot)!.timestamp),
 			});
-			manager.appendCompaction("summary", kept, 100, undefined, true, undefined, {
-				provider: model.provider,
-				api: model.api,
-				model: model.id,
-				seconds: 1,
-				block: { type: "summary" },
-			});
+			compactWithProviderSummary(h, kept);
 			const after = await project();
 			const boundary = after.findIndex((message) => message.role === "compactionSummary");
 			expect(after[boundary - 1]).toEqual(original);

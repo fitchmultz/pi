@@ -220,11 +220,19 @@ function present(messages: Messages, carried: Carried, mode: Presentation, sessi
 			first.providerSummary !== undefined
 				? later.findLastIndex((message) => message.role === "compactionSummary") + 1
 				: 0;
-		// Diff the kept snapshots against the same state as before compaction. Never
-		// insert a carried update into the provider's signed prefix.
-		const pending = render(carried.update);
+		const kept = later.splice(0, keptEnd);
+		// A retained delta proves this cut was made by a delta-aware host. Reconcile
+		// the carried state against the visible head, even if the snapshot predates
+		// deltas. Older cuts must still replay their historical text verbatim.
+		const pending = render(
+			carried.update.presentation === "full" && kept.some((message) => updateOf(message)?.presentation === "delta")
+				? { ...carried.update, presentation: "delta" }
+				: carried.update,
+		);
+		// Diff the kept snapshots against the state at the cut. Only restore missing
+		// fields after the summary, outside the provider's signed prefix.
 		let keptUserUpdate = false;
-		for (const message of later.splice(0, keptEnd)) {
+		for (const message of kept) {
 			const rendered = presentMessage(message);
 			result.push(rendered);
 			if (pending.role === "system" && rendered.role === "system" && rendered.sections) {
