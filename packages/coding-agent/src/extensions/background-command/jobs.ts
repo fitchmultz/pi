@@ -62,7 +62,12 @@ export function findBackgroundCommandDirectory(owner: JobOwner): string | undefi
 	const root = ephemeralSessionRoots.get(id);
 	if (!root) return;
 	const stat = lstatSync(root.path, { bigint: true, throwIfNoEntry: false });
-	if (stat?.isDirectory() && stat.dev === root.dev && stat.ino === root.ino && existsSync(root.marker)) {
+	if (
+		stat?.isDirectory() &&
+		stat.dev === root.dev &&
+		stat.ino === root.ino &&
+		lstatSync(root.marker, { throwIfNoEntry: false })?.isFile()
+	) {
 		return root.path;
 	}
 	ephemeralSessionRoots.delete(id);

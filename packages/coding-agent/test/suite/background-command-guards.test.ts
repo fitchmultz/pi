@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type * as fs from "node:fs";
-import { lstatSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -77,6 +77,24 @@ describe("background shell permission guards", () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"keeps the job directory through a temporary marker lookup failure",
+		async () => {
+			h = await createHarness({ extensionFactories: [backgroundCommand] });
+			const owner = h.sessionManager;
+			const root = backgroundCommandDirectory(owner);
+			try {
+				chmodSync(root, 0o600);
+				expect(() => findBackgroundCommandDirectory(owner)).toThrow(/EACCES/);
+				chmodSync(root, 0o700);
+				expect(findBackgroundCommandDirectory(owner)).toBe(root);
+			} finally {
+				chmodSync(root, 0o700);
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("rejects a replacement even if the filesystem reuses the directory identity", async () => {
 		h = await createHarness({ extensionFactories: [backgroundCommand] });
