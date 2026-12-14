@@ -45,7 +45,9 @@ Completion notices enter after the entire foreground tool batch, during idle or 
 
 After starting a job, do not sleep in `bash` or poll its log. Do independent work, or end the turn when nothing else is left: the completion notice wakes the session, and ending the turn does not end the task. A steering message enters only after the current tool calls return, so a session that sleeps in `bash` cannot be steered until the sleep ends. To look at progress once, call `status` with the job ID.
 
-Persisted notices and terminal status results acknowledge jobs across reload/resume. One process at a time owns delivery for a shared session. Pi releases the filesystem lease once no active or unacknowledged jobs remain. After a delivery-owner crash, the lease normally expires in about 10 seconds before another process can take over.
+Persisted notices and terminal status results acknowledge jobs across reload/resume. A successful foreground `codemode` script also acknowledges a job when it shows the complete, unchanged `status` or `cancel` reply for that job ID after the job finishes. Reading a result without showing it, printing a summary, or cutting off part of the reply leaves the automatic notice in place.
+
+One process at a time owns delivery for a shared session. Pi releases the filesystem lease once no active or unacknowledged jobs remain. After a delivery-owner crash, the lease normally expires in about 10 seconds before another process can take over.
 
 Cancelling the agent leaves jobs running and records completions without waking the model. New user input clears wake suppression. Cancelling the job stops its shell process tree. `waitForIdle()` does not wait for detached jobs. Session shutdown stops monitoring without stopping jobs. The monitor listens for new jobs and state changes. It runs a periodic recovery check while there is active or unacknowledged work, or while a required filesystem watch is unavailable.
 

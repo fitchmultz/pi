@@ -20,6 +20,7 @@ import {
 	summarizeBackgroundCommand,
 } from "./jobs.ts";
 import { backgroundCommandOutputTail } from "./output-tail.ts";
+import { markTerminalReplies } from "./receipts.ts";
 
 const schema = Type.Object({
 	action: StringEnum(["start", "status", "cancel"] as const),
@@ -75,7 +76,7 @@ export function createBackgroundCommandTool(
 			}
 			return args;
 		},
-		async execute(_id, params, signal, _update, ctx) {
+		async execute(callId, params, signal, _update, ctx) {
 			signal?.throwIfAborted();
 			if ((params.offset ?? 0) < 0) throw new Error("offset must be >= 0");
 			let details: Details;
@@ -175,7 +176,16 @@ export function createBackgroundCommandTool(
 						: {}),
 				};
 			}
-			return { content: [{ type: "text", text: JSON.stringify(details, null, 2) }], details };
+			const block = { type: "text" as const, text: JSON.stringify(details, null, 2) };
+			if (
+				params.action !== "start" &&
+				"id" in details &&
+				details.status !== "unknown" &&
+				backgroundCommandFinished(details)
+			) {
+				markTerminalReplies(callId, block, [details.id]);
+			}
+			return { content: [block], details };
 		},
 		renderCall(args, theme, context) {
 			const target = args.command ?? args.id?.slice(0, 8) ?? "";

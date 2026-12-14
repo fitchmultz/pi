@@ -1,9 +1,26 @@
 import { open } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { type FileEntry, parseSessionEntries, type ReadonlySessionManager } from "../../core/session-manager.ts";
+import type { ImageContent, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
+import { parseSessionEntries } from "../../core/journal-entries.ts";
+import type { FileEntry, ReadonlySessionManager } from "../../core/session-manager.ts";
 
 export const BACKGROUND_COMMAND_NOTICE = "background-command-complete";
 export const BACKGROUND_COMMAND_RUN_STATE = "background-command-run-state";
+export const BACKGROUND_COMMAND_RECEIPT = "background-command-receipt";
+
+/** Only the built-in tool can identify a terminal reply. Never infer one from script-written JSON. */
+const terminalReplies = new WeakMap<TextContent, { callId: string; jobIds: string[]; text: string }>();
+
+export function markTerminalReplies(callId: string, block: TextContent, jobIds: string[]): void {
+	terminalReplies.set(block, { callId, jobIds, text: block.text });
+}
+
+/** A replacement or an in-place edit by an extension invalidates the original block. */
+export function shownJobIds(callId: string, block: TextContent | ImageContent): string[] {
+	if (block.type !== "text") return [];
+	const reply = terminalReplies.get(block);
+	return reply?.callId === callId && reply.text === block.text ? reply.jobIds : [];
+}
 
 /** Index journal receipts without copying the full session tree after every append. */
 export class BackgroundCommandReceipts {
@@ -25,6 +42,20 @@ export class BackgroundCommandReceipts {
 			}
 		}
 		this.wakeAllowedOnBind = wakeAllowed;
+	}
+
+	/** Check the final blocks after all message_end handlers, including any that abort the turn. */
+	codemodeReceipts(results: ToolResultMessage[]): string[] {
+		const ids = new Set<string>();
+		for (const result of results) {
+			if (result.toolName !== "codemode" || result.isError) continue;
+			for (const block of result.content) {
+				for (const id of shownJobIds(result.toolCallId, block)) {
+					if (!this.seen.has(id)) ids.add(id);
+				}
+			}
+		}
+		return [...ids];
 	}
 
 	/** Follow only new entries, even when the session switches to a different branch. */
@@ -81,6 +112,9 @@ export class BackgroundCommandReceipts {
 				this.seen.add(id);
 				if (source === "journal") this.pending.delete(id);
 			}
+		}
+		if (entry.type === "custom" && entry.customType === BACKGROUND_COMMAND_RECEIPT && Array.isArray(entry.data)) {
+			for (const id of entry.data) if (typeof id === "string") this.seen.add(id);
 		}
 		if (
 			entry.type === "message" &&

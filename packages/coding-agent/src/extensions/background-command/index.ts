@@ -22,7 +22,12 @@ import {
 	summarizeBackgroundCommand,
 } from "./jobs.ts";
 import { backgroundCommandOutputTail } from "./output-tail.ts";
-import { BACKGROUND_COMMAND_NOTICE, BACKGROUND_COMMAND_RUN_STATE, BackgroundCommandReceipts } from "./receipts.ts";
+import {
+	BACKGROUND_COMMAND_NOTICE,
+	BACKGROUND_COMMAND_RECEIPT,
+	BACKGROUND_COMMAND_RUN_STATE,
+	BackgroundCommandReceipts,
+} from "./receipts.ts";
 import { createBackgroundCommandTool } from "./tool.ts";
 import { BackgroundCommandWatch } from "./watch.ts";
 
@@ -391,6 +396,10 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			if (event.type === "turn_end" && event.outcome === "error") return;
 			const current = resume(ctx);
 			if (!current) return;
+			if (event.type === "turn_end") {
+				const ids = current.receipts.codemodeReceipts(event.toolResults);
+				if (ids.length) pi.appendEntry(BACKGROUND_COMMAND_RECEIPT, ids);
+			}
 			const notice = await completion(current, ctx, reconcile(current, ctx));
 			if (signal?.aborted) suppressWake();
 			if (notice)

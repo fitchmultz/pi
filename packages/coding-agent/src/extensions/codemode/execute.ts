@@ -46,6 +46,7 @@ import { formatSize, sliceHead, sliceTail } from "../../core/tools/truncate.ts";
 import { combineUsage } from "../../core/usage-totals.ts";
 import { raceWithAbortSignal } from "../../utils/abort.ts";
 import { writeOutputFile } from "../../utils/output-files.ts";
+import { markTerminalReplies, shownJobIds } from "../background-command/receipts.ts";
 import {
 	Bm25Ranker,
 	createToolSearchDocument,
@@ -671,6 +672,7 @@ function startScript(
 ): ScriptRun {
 	const startedAt = performance.now();
 	const calls: CodemodeNestedCall[] = [];
+	let finalStatuses: Map<string, string> | undefined;
 	// Usage of the script's `models.*` calls. Nested tool calls report theirs through the session.
 	let modelUsage: Usage | undefined;
 	// Images returned by `models.generateImages()`, to notice a script that never shows them.
@@ -710,6 +712,14 @@ function startScript(
 			publish();
 			const value = toScriptValue(tool, outcome);
 			if (!outcome.isError && typeof value === "string") {
+				if (!sourceOptions.background && tool.name === "background_command" && !callSignal.aborted) {
+					const block = outcome.result.content[0];
+					const id = block?.type === "text" && block.text === value && shownJobIds(record.id, block)[0];
+					if (id) {
+						finalStatuses ??= new Map();
+						finalStatuses.set(id, value);
+					}
+				}
 				const shown = textOf(outcome.result);
 				if (shown.length > 0 && value.length > shown.length) setDisplay?.(shown);
 			}
@@ -865,6 +875,14 @@ function startScript(
 		const wallTime = ((performance.now() - startedAt) / 1000).toFixed(1);
 		const header = `${result.ok ? "Script completed" : "Script failed"}\nWall time ${wallTime} seconds\nOutput:\n`;
 		const details = snapshot();
+		if (result.ok && !signal?.aborted && finalStatuses) {
+			for (const block of output) {
+				if (block.type !== "text") continue;
+				const ids: string[] = [];
+				for (const [id, text] of finalStatuses) if (block.text.includes(text)) ids.push(id);
+				if (ids.length) markTerminalReplies(toolCallId, block, ids);
+			}
+		}
 		if (truncated.fullOutputPath) details.fullOutputPath = truncated.fullOutputPath;
 		if (truncated.omittedOutputPath) details.omittedOutputPath = truncated.omittedOutputPath;
 		return {
