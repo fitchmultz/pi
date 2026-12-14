@@ -38,11 +38,19 @@ import {
 	namedNamespaces,
 	scopedNamespaces,
 } from "@earendil-works/pi-codemode/discovery";
+import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
 import type { ExtensionToolContext, PendingNamespace, ToolNamespace } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import { allowsToolCaller } from "../../core/tool-callers.ts";
-import { formatSize, sliceHead, sliceTail } from "../../core/tools/truncate.ts";
+import {
+	DEFAULT_MAX_BYTES,
+	formatSize,
+	STRUCTURED_MAX_BYTES,
+	sliceHead,
+	sliceTail,
+	splitLinesForCounting,
+} from "../../core/tools/truncate.ts";
 import { combineUsage } from "../../core/usage-totals.ts";
 import { raceWithAbortSignal } from "../../utils/abort.ts";
 import { writeOutputFile } from "../../utils/output-files.ts";
@@ -456,7 +464,16 @@ function joinAdjacentText(items: (TextContent | ImageContent)[]): (TextContent |
 
 function formatCallSummary(calls: readonly CodemodeNestedCall[]): string {
 	if (calls.length === 0) return "No tool calls were made.";
-	return `Tool calls made before the failure (they are not undone): ${calls.map((call) => `${call.name} (${call.status})`).join(", ")}`;
+	const runs: string[] = [];
+	for (let start = 0; start < calls.length; ) {
+		const { name, status } = calls[start];
+		let end = start + 1;
+		while (end < calls.length && calls[end].name === name && calls[end].status === status) end++;
+		const count = end - start;
+		runs.push(`${name} (${status})${count > 1 ? ` ×${count}` : ""}`);
+		start = end;
+	}
+	return `Tool calls made before the failure (they are not undone): ${runs.join(", ")}`;
 }
 
 function formatError(result: Extract<CodemodeResult, { ok: false }>, calls: readonly CodemodeNestedCall[]): string {
@@ -524,6 +541,19 @@ async function saveImages(items: (TextContent | ImageContent)[]): Promise<(TextC
 	return result.flat();
 }
 
+/** A paged read can never return a line larger than its byte cap, even with limit: 1. */
+function describeSpill(text: string): { lineCount: number; hint: string } {
+	const lines = splitLinesForCounting(text);
+	let hint = "read with offset/limit";
+	if (lines.some((line) => Buffer.byteLength(line) > DEFAULT_MAX_BYTES)) {
+		hint =
+			Buffer.byteLength(text) <= STRUCTURED_MAX_BYTES
+				? "long lines: in codemode, slice the result of await tools.read({ path }) without limit"
+				: "long lines: use bash to extract a byte range";
+	}
+	return { lineCount: lines.length, hint };
+}
+
 /**
  * Apply the token budget: when the combined text exceeds it, the text items become one
  * item that keeps the start and end of the text, and images follow it. The full text is written to
@@ -544,15 +574,16 @@ async function truncateOutput(
 	const head = sliceHead(combined, headChars);
 	const tail = sliceTail(combined, tailChars);
 	const omitted = combined.slice(head.length, combined.length - tail.length);
-	let text = `Warning: truncated output (original token count: ${Math.ceil(combined.length / CHARS_PER_TOKEN)})\nTotal output lines: ${combined.split("\n").length}\n\n${head}…${Math.ceil(omitted.length / CHARS_PER_TOKEN)} tokens truncated…${tail}`;
+	const full = describeSpill(combined);
+	let text = `Warning: truncated output (original token count: ${Math.ceil(combined.length / CHARS_PER_TOKEN)})\nTotal output lines: ${full.lineCount}\n\n${head}…${Math.ceil(omitted.length / CHARS_PER_TOKEN)} tokens truncated…${tail}`;
 	const [spilled, recovery] = await Promise.all([spillOutput(combined), spillOutput(omitted, "pi-codemode-omitted")]);
 	text +=
 		"path" in recovery
-			? `\n\n[Omitted output: ${recovery.path} (read this to recover only the missing middle; use offset/limit to page)]`
+			? `\n\n[Omitted output: ${recovery.path} (only the missing middle; ${describeSpill(omitted).hint})]`
 			: `\n\n[Could not save the omitted output: ${recovery.error}]`;
 	text +=
 		"path" in spilled
-			? `\n\n[Full output: ${spilled.path} (read with offset/limit)]`
+			? `\n\n[Full output: ${spilled.path} (${full.hint})]`
 			: `\n\n[Could not save the full output: ${spilled.error}]`;
 	return {
 		items: [{ type: "text", text }, ...items.filter((item) => item.type === "image")],
@@ -573,6 +604,28 @@ function toScriptValue(tool: AgentTool<any>, outcome: AgentToolCallOutcome): unk
 	const text = textOf(result);
 	if (outcome.isError) throw new Error(text || `Tool "${tool.name}" failed`);
 	return text;
+}
+
+let imageDecoder: ReturnType<typeof createNodePiImages> | undefined;
+
+/** Only show() emits these fields. Decode the exact bytes it sent before permitting a model attachment. */
+async function prepareImageField({ data, mimeType }: { data: string; mimeType: string }): Promise<CodemodeOutputItem> {
+	const bytes = Buffer.from(data, "base64");
+	imageDecoder ??= createNodePiImages();
+	const decoder = await imageDecoder;
+	const decoded = await decoder.prepare(bytes, mimeType, {
+		// The fitter takes unsigned 32-bit dimensions. Infinity becomes zero and shrinks conversions to 1×1.
+		maxWidth: 0xffffffff,
+		maxHeight: 0xffffffff,
+		maxBytes: Infinity,
+	});
+	if (decoded && (decoded.data === data || bytes.toString("base64") === data.replace(/\s+/g, ""))) {
+		return { type: "image", data: decoded.data, mimeType: decoded.mimeType };
+	}
+	return {
+		type: "text",
+		text: `[Image omitted: could not decode image.data (${bytes.length} bytes); the settled value retains it.]`,
+	};
 }
 
 function formatCommitFailure(
@@ -839,6 +892,7 @@ function startScript(
 				store,
 				pendingNamespaces: pending.names,
 				executePending: pending.execute,
+				prepareImageField,
 			});
 		} finally {
 			await sandbox?.close();

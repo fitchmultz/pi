@@ -19,6 +19,8 @@ export interface VmStartData {
 	globals: { name: string; spread: boolean }[];
 	/** Namespaces whose tools may arrive while the script runs: their undeclared members call by name. */
 	pendingNamespaces: string[];
+	/** The host can decode a structured result's image field when show() emits it. */
+	prepareImageFields?: boolean;
 	memoryLimitBytes: number | undefined;
 	/** Snapshot for `load()`: key to JSON text. */
 	store: Record<string, string>;
@@ -45,7 +47,7 @@ export type ScriptErrorJson = string;
 
 export type WorkerToHostMessage =
 	| { type: "call"; id: number; target: "tool" | "global"; name: string; args: string | undefined }
-	| { type: "output"; item: CodemodeOutputItem }
+	| { type: "output"; item: CodemodeOutputItem | { type: "imageField"; data: string; mimeType: string } }
 	/**
 	 * `writes` is a JSON array of `[key, json]` for `store()` and `[key]` for deletions. Deterministic mode: `during`
 	 * is the result the VM was processing when the script finished (0: its first run) and the calls issued by then.

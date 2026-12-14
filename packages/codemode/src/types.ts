@@ -263,6 +263,8 @@ export interface CodemodeRun {
 
 export interface CodemodeExecuteOptions {
 	signal?: AbortSignal;
+	/** Decode a structured result's image field only when show() prints it. Without a decoder it remains JSON. */
+	prepareImageField?(image: { data: string; mimeType: string }): Promise<CodemodeOutputItem>;
 	/**
 	 * Namespaces whose tools may arrive while the script runs, such as those of an MCP server that is still connecting.
 	 * A member under one that the script's tools lack (`tools.mcp__docs__search`, `tools.mcp__docs.search`,

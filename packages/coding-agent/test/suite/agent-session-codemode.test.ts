@@ -12,6 +12,7 @@ import {
 	getCurrentTools,
 	type ImageModel,
 	type ImagesContext,
+	type JsonValue,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { ToolResultMessage, Usage } from "@earendil-works/pi-ai/compat";
@@ -36,6 +37,7 @@ import {
 	type CodemodeToolDetails,
 	createCodemodeTool,
 } from "../../src/extensions/codemode/tool.ts";
+import { getPngBytesDimensions } from "../../src/utils/mime.ts";
 import { createHarness, getToolResult, type Harness, type HarnessOptions } from "./harness.ts";
 
 const TINY_PNG_BASE64 =
@@ -118,16 +120,16 @@ const TINY_PNG_LABEL = /^\[Image saved to (\S+\.png) \(image\/png, \d+B\)\]$/;
 
 /**
  * Replace the `[Image saved to ...]` labels in `text` with `<saved>` after checking that each file
- * holds the tiny PNG, and remove the files.
+ * holds the expected PNG, and remove the files.
  */
-function checkSavedImages(text: string): string {
+function checkSavedImages(text: string, expected = TINY_PNG_BASE64): string {
 	return text
 		.split("\n")
 		.map((line) => {
 			const path = TINY_PNG_LABEL.exec(line)?.[1];
 			if (!path) return line;
 			try {
-				expect(readFileSync(path).toString("base64")).toBe(TINY_PNG_BASE64);
+				expect(readFileSync(path).toString("base64")).toBe(expected);
 			} finally {
 				rmSync(path, { force: true });
 			}
@@ -770,6 +772,96 @@ return errors;
 		expect(result.content[2]).toEqual({ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" });
 	});
 
+	it("only sends decodable screenshots from show() to the model, even on replay", async () => {
+		const image = { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" } as const;
+		const png = Buffer.from(image.data, "base64");
+		const captures = [png.subarray(0, 8), png.subarray(0, 45), png.subarray(0, -1), png].map((bytes) => ({
+			...image,
+			data: bytes.toString("base64"),
+		}));
+		const harness = await setup([
+			(pi) => {
+				pi.registerTool({
+					name: "capture",
+					label: "Capture",
+					description: "Return a structured screenshot.",
+					outputSchema: Type.Object({
+						summary: Type.String(),
+						image: Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String() }),
+					}),
+					parameters: Type.Object({ index: Type.Integer() }),
+					execute: async (_id, { index }) => {
+						const capture = captures[index];
+						return {
+							content: [capture],
+							details: {},
+							structuredContent: { summary: "captured", image: capture },
+						};
+					},
+				});
+			},
+		]);
+		const received: ToolResultMessage[] = [];
+		const record = (context: TranscriptContext) => {
+			received.push(...context.messages.filter((message) => message.role === "toolResult"));
+			return fauxAssistantMessage("done");
+		};
+		const code = `const results = await show([0, 1, 2, 3].map(index => tools.capture({ index })));
+			return results.map(result => result.value.image.data.length);`;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			record,
+			record,
+		]);
+		await harness.session.prompt("go");
+		await harness.session.prompt("continue");
+		const result = codemodeResult(harness);
+		expect(result.content.filter((block) => block.type === "image")).toEqual([image]);
+		const text = checkSavedImages(resultText(result));
+		expect(text).toContain("<saved>\n<image>");
+		expect(text).toContain(JSON.stringify(captures.map((capture) => capture.data.length)));
+		expect(text.match(/could not decode/g)).toHaveLength(3);
+		expect(received).toHaveLength(2);
+		for (const message of received) {
+			expect(message.content.filter((block) => block.type === "image")).toEqual([image]);
+			const texts = message.content.filter((block) => block.type === "text").map((block) => block.text);
+			expect(texts.join("")).toContain("captured");
+			for (const capture of captures) expect(texts.join("")).not.toContain(capture.data);
+		}
+	});
+
+	it("keeps ordinary image metadata and unrelated fields as text", async () => {
+		const image = { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" };
+		const records: JsonValue[] = [
+			{ image: { type: "image", data: image.data } },
+			{ image: { type: "image", mimeType: image.mimeType, path: "capture.png" } },
+			{ image: { ...image, mimeType: "text/plain" } },
+			{ image: { ...image, type: "file" } },
+			{ image: { ...image, image_url: "preview" } },
+			{ preview: image },
+		];
+		const harness = await setup([
+			(pi) => {
+				pi.registerTool({
+					name: "metadata",
+					label: "Metadata",
+					description: "Return a record with image metadata.",
+					parameters: Type.Object({ index: Type.Integer() }),
+					outputSchema: Type.Object({}),
+					execute: async (_id, { index }) => ({ content: [], details: {}, structuredContent: records[index] }),
+				});
+			},
+		]);
+		const code = `await show(Array.from({length: ${records.length}}, (_, index) => tools.metadata({ index })));`;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		const text = resultText(codemodeResult(harness));
+		for (const record of records) expect(text).toContain(JSON.stringify(record));
+	});
+
 	it("marks where each text item starts and puts console lines last in one text block", async () => {
 		const harness = await setup();
 		harness.setResponses([
@@ -858,6 +950,76 @@ describe("codemode options and store", () => {
 
 	const increment = `const next = (load("count") ?? 0) + 1;\nstore("count", next);\nreturn next;`;
 
+	function setupCapture(structuredContent: JsonValue) {
+		return setup([
+			(pi) => {
+				pi.registerTool({
+					name: "capture",
+					label: "Capture",
+					description: "Return a structured screenshot.",
+					parameters: Type.Object({}),
+					outputSchema: Type.Object({ image: Type.Object({}) }),
+					execute: async () => ({ content: [], details: {}, structuredContent }),
+				});
+			},
+		]);
+	}
+
+	it("shows the verified image even if the tool replaces its shared result during decoding", async () => {
+		const original = { type: "image", mimeType: "image/png", data: TINY_PNG_BASE64 };
+		const truncated = { ...original, data: "iVBORw0KGgo=" };
+		let current = original;
+		const harness = await setupCapture({
+			get image() {
+				// Replace the shared field at the first asynchronous boundary after it was read.
+				queueMicrotask(() => {
+					current = truncated;
+				});
+				return current;
+			},
+		});
+		const result = await run(
+			harness,
+			"const [shot] = await show(tools.capture({})); return shot.value.image.data.length;",
+		);
+		expect(current).toBe(truncated);
+		expect(result.content.filter((block) => block.type === "image")).toEqual([original]);
+		expect(checkSavedImages(resultText(result)).split("\n").at(-1)).toBe(String(original.data.length));
+	});
+
+	it("shows a converted BMP as PNG while the settled value retains the original BMP", async () => {
+		// 2×3 red, 24-bit BMP.
+		const data =
+			"Qk1OAAAAAAAAADYAAAAoAAAAAgAAAAMAAAABABgAAAAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AAD/AAAAAP8AAP8AAAAA/wAA/wAA";
+		const harness = await setupCapture({ image: { type: "image", mimeType: "image/bmp", data } });
+		const result = await run(
+			harness,
+			`const [shot] = await show(tools.capture({})); return shot.value.image.data === "${data}";`,
+		);
+		const image = result.content.find((block) => block.type === "image");
+		if (!image) throw new Error("Missing converted screenshot");
+		const text = checkSavedImages(resultText(result), image.data);
+		expect(image.mimeType).toBe("image/png");
+		expect(getPngBytesDimensions(Buffer.from(image.data, "base64"))).toEqual({ width: 2, height: 3 });
+		expect(text).toMatch(/<saved>\n<image>\n==> text 2\/2 <==\ntrue$/);
+		expect(text).not.toContain(data);
+	});
+
+	it("counts consecutive calls with the same status without hiding intervening failures or the script error", async () => {
+		const harness = await setup([(pi) => pi.registerTool(createToolDefinitionFromAgentTool(echoTool))]);
+		const result = await run(
+			harness,
+			`for (let i = 0; i < 5; i++) await tools.echo(i === 2 ? {} : { text: String(i) }).catch(() => {});
+			throw new Error("original error");`,
+		);
+		expect(result.isError).toBe(true);
+		const text = resultText(result);
+		expect(text).toContain("Script error:\nError: original error");
+		expect(text).toMatch(/echo \(ok\) ×2, echo \(error\), echo \(ok\) ×2$/);
+		const { calls } = result.details as unknown as CodemodeToolDetails;
+		expect(calls.map((call) => call.status)).toEqual(["ok", "ok", "error", "ok", "ok"]);
+	});
+
 	it("applies the timeout_ms option and rejects invalid options", async () => {
 		const harness = await setup();
 		const timedOut = await run(harness, '// @options: {"timeout_ms": 200}\nwhile (true) {}');
@@ -941,6 +1103,60 @@ describe("codemode options and store", () => {
 		const small = await run(harness, "return { ok: true };");
 		expect((small.details as unknown as CodemodeToolDetails).fullOutputPath).toBeUndefined();
 		expect((small.details as unknown as CodemodeToolDetails).omittedOutputPath).toBeUndefined();
+	});
+
+	it.each([
+		["line\n".repeat(6000), 6000],
+		["\nfirst\nlast\n\n", 4],
+		["\nfirst\nlast", 3],
+	])("counts real lines in a truncated output file ($#)", async (source, lines) => {
+		const harness = await setup();
+		const result = await run(harness, `// @options: {"max_output_tokens": 1}\ntext(${JSON.stringify(source)});`);
+		const { fullOutputPath, omittedOutputPath } = result.details as unknown as CodemodeToolDetails;
+		try {
+			expect(resultText(result)).toContain(`Total output lines: ${lines}\n`);
+		} finally {
+			if (omittedOutputPath) rmSync(omittedOutputPath, { force: true });
+			if (fullOutputPath) rmSync(fullOutputPath, { force: true });
+		}
+	});
+
+	it("points to unpaged codemode reads for spill lines that no page can return", async () => {
+		const harness = await setup();
+		const result = await run(harness, `text("x".repeat(113531));`);
+		const { fullOutputPath, omittedOutputPath } = result.details as unknown as CodemodeToolDetails;
+		try {
+			const text = resultText(result);
+			expect(text).not.toContain("offset/limit");
+			expect(text).toContain("await tools.read({ path })");
+			expect(text).toContain("without limit");
+			harness.session.setActiveToolsByName(["codemode", "read"]);
+			const recovery = await run(
+				harness,
+				`const path = ${JSON.stringify(omittedOutputPath)};
+				return [(await tools.read({ path, limit: 1 })).includes("exceeds"), (await tools.read({ path })).length];`,
+			);
+			expect(resultText(recovery)).toBe("[true,89531]");
+		} finally {
+			if (omittedOutputPath) rmSync(omittedOutputPath, { force: true });
+			if (fullOutputPath) rmSync(fullOutputPath, { force: true });
+		}
+	});
+
+	it("checks UTF-8 line and file sizes separately for the full and omitted spill files", async () => {
+		const harness = await setup();
+		const result = await run(harness, `text("é".repeat(530000));`);
+		const { fullOutputPath, omittedOutputPath } = result.details as unknown as CodemodeToolDetails;
+		try {
+			const text = resultText(result);
+			expect(text).toContain(`[Omitted output: ${omittedOutputPath} (`);
+			expect(text).toMatch(/\[Omitted output: .*await tools\.read.*without limit/);
+			expect(text).toMatch(/\[Full output: .*bash.*byte range/);
+			expect(text).not.toContain("offset/limit");
+		} finally {
+			if (omittedOutputPath) rmSync(omittedOutputPath, { force: true });
+			if (fullOutputPath) rmSync(fullOutputPath, { force: true });
+		}
 	});
 
 	// #10678: joining the text items was quadratic, about 10 s here for the item limit.

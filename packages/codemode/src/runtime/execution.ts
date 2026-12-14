@@ -187,6 +187,7 @@ interface ExecutionOptions {
 		tools: ReadonlyMap<string, CodemodeTool>;
 		globals: ReadonlyMap<string, CodemodeTool>;
 		pending?: CodemodeExecuteOptions["executePending"];
+		prepareImageField?: CodemodeExecuteOptions["prepareImageField"];
 	};
 	timeoutMs: number;
 	signal: AbortSignal | undefined;
@@ -212,6 +213,9 @@ class Execution {
 	private readonly signal: AbortSignal | undefined;
 	private readonly timer: ReturnType<typeof setTimeout> | undefined;
 	private readonly output: CodemodeOutputItem[] = [];
+	private readonly preparing: Promise<void>[] = [];
+	/** End the wait for presentation when the deadline, an abort, or a reentrant close cuts decoding short. */
+	private endPresentation?: () => void;
 	private readonly calls: CodemodeCall[] = [];
 	private readonly pending = new Map<number, PendingCall>();
 	/** Whether the execution has its outcome. */
@@ -259,6 +263,7 @@ class Execution {
 				: {}),
 			globals: options.globals.map((global) => ({ name: global.name, spread: global.spread === true })),
 			pendingNamespaces: [...options.pendingNamespaces],
+			...(options.executors.prepareImageField ? { prepareImageFields: true } : {}),
 			memoryLimitBytes: options.memoryLimitBytes,
 			store: options.store,
 			...(options.deterministic ? { deterministic: options.deterministic } : {}),
@@ -357,9 +362,27 @@ class Execution {
 		if (this.finished) return;
 		if (!isWorkerToHostMessage(message)) throw new BridgeError("unknown message from the worker");
 		switch (message.type) {
-			case "output":
-				this.output.push(message.item);
+			case "output": {
+				const { item } = message;
+				if (item.type !== "imageField") {
+					this.output.push(item);
+					break;
+				}
+				const prepare = this.executors.prepareImageField;
+				if (!prepare) throw new BridgeError("unexpected image field");
+				// Reserve the image's position. On a decoder failure or cancellation, keep the diagnostic.
+				const index = this.output.length;
+				this.output.push({ type: "text", text: "[Image omitted: decoding failed or was interrupted.]" });
+				this.preparing.push(
+					Promise.resolve()
+						.then(() => prepare({ data: item.data, mimeType: item.mimeType }))
+						.then((prepared) => {
+							if (!this.finished || this.endPresentation) this.output[index] = prepared;
+						})
+						.catch(() => undefined),
+				);
 				break;
+			}
 			case "call":
 				if (this.pending.has(message.id)) throw new BridgeError(`duplicate call id ${message.id}`);
 				if (this.control) this.forwardCall(message, this.control);
@@ -459,10 +482,18 @@ class Execution {
 		writes?: CodemodeStoreWrites,
 		during?: CodemodeDuring,
 	): void {
-		if (this.finished) return;
+		if (this.finished) {
+			if (error?.kind === "timeout" || error?.kind === "aborted") {
+				this.endPresentation?.();
+				this.endPresentation = undefined;
+			}
+			return;
+		}
 		this.finished = true;
-		clearTimeout(this.timer);
-		this.signal?.removeEventListener("abort", this.onAbort);
+		// An unawaited tool's abort listener can synchronously close this sandbox. Install the gate first.
+		const interrupted =
+			this.preparing.length > 0 && (!error || error.kind === "script") ? Promise.withResolvers<void>() : undefined;
+		this.endPresentation = interrupted?.resolve;
 
 		const now = performance.now();
 		for (const pending of this.pending.values()) {
@@ -483,14 +514,17 @@ class Execution {
 					storeWrites: writes ?? { set: {}, delete: [] },
 					...ended,
 				};
-		if (!this.channel) {
-			this.resolveResult(result);
-			return;
-		}
-		this.channel
-			.stop()
-			.catch(() => undefined)
-			.then(() => this.resolveResult(result));
+		// The first terminal event owns the result and stops the VM. Presentation gets only the remaining time.
+		const stopped = this.channel?.stop().catch(() => undefined);
+		const publish = () => {
+			this.endPresentation = undefined;
+			clearTimeout(this.timer);
+			this.signal?.removeEventListener("abort", this.onAbort);
+			if (stopped) void stopped.then(() => this.resolveResult(result));
+			else this.resolveResult(result);
+		};
+		if (interrupted) void Promise.race([interrupted.promise, Promise.all(this.preparing)]).then(publish);
+		else publish();
 	}
 }
 
@@ -555,7 +589,12 @@ export class CodemodeSandboxBase {
 			nonCallable: this.nonCallable,
 			globals: [...this.globalsByName.values()],
 			pendingNamespaces: options.pendingNamespaces ?? [],
-			executors: { tools, globals: this.globalsByName, pending: options.executePending },
+			executors: {
+				tools,
+				globals: this.globalsByName,
+				pending: options.executePending,
+				prepareImageField: options.prepareImageField,
+			},
 			timeoutMs: options.timeoutMs ?? this.timeoutMs,
 			signal: options.signal,
 			memoryLimitBytes: this.memoryLimitBytes,
