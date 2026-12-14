@@ -49,7 +49,7 @@ import type {
 } from "../types.ts";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
-import { shortHash } from "../utils/hash.ts";
+import { Cyrb64Hasher, shortHash } from "../utils/hash.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import {
@@ -447,41 +447,6 @@ function isReasoningInputItem(item: unknown): item is { type: "reasoning"; id?: 
 	return typeof item === "object" && item !== null && (item as { type?: unknown }).type === "reasoning";
 }
 
-/** Incremental 64-bit rolling digest over serialized non-reasoning input items (O(N) total). */
-class RollingPrefixHash {
-	private h1: number;
-	private h2: number;
-
-	constructor(h1 = 0xdeadbeef, h2 = 0x41c6ce57) {
-		this.h1 = h1;
-		this.h2 = h2;
-	}
-
-	clone(): RollingPrefixHash {
-		return new RollingPrefixHash(this.h1, this.h2);
-	}
-
-	update(item: unknown): void {
-		const serialized = JSON.stringify(item);
-		this.mix(serialized.length);
-		for (let i = 0; i < serialized.length; i++) {
-			this.mix(serialized.charCodeAt(i));
-		}
-		this.mix(0x1f);
-	}
-
-	private mix(value: number): void {
-		this.h1 = Math.imul(this.h1 ^ value, 2654435761);
-		this.h2 = Math.imul(this.h2 ^ value, 1597334677);
-	}
-
-	snapshot(): string {
-		const h1 = Math.imul(this.h1 ^ (this.h1 >>> 16), 2246822507) ^ Math.imul(this.h2 ^ (this.h2 >>> 13), 3266489909);
-		const h2 = Math.imul(this.h2 ^ (this.h2 >>> 16), 2246822507) ^ Math.imul(this.h1 ^ (this.h1 >>> 13), 3266489909);
-		return (h2 >>> 0).toString(36) + (h1 >>> 0).toString(36);
-	}
-}
-
 /**
  * Compute the non-reasoning prefix hash preceding each replayed `reasoning` item in `input` in a single O(N) pass.
  * Excluding reasoning items from the hashed prefix ensures that evicting one dead reasoning item
@@ -490,14 +455,14 @@ class RollingPrefixHash {
 export function computeReasoningPrefixHashes(input: ResponseInput | string | undefined): ReadonlyMap<string, string> {
 	const hashes = new Map<string, string>();
 	if (!Array.isArray(input)) return hashes;
-	const rolling = new RollingPrefixHash();
+	const rolling = new Cyrb64Hasher();
 	for (const item of input) {
 		if (isReasoningInputItem(item)) {
 			if (typeof item.id === "string" && item.id.length > 0) {
-				hashes.set(item.id, rolling.snapshot());
+				hashes.set(item.id, rolling.shortHash());
 			}
 		} else {
-			rolling.update(item);
+			rolling.updateFramed(JSON.stringify(item));
 		}
 	}
 	return hashes;
@@ -607,13 +572,13 @@ function renderResponsesTranscript<TApi extends Api>(
 	const hasHashedRejections =
 		removedReasoning !== undefined &&
 		[...removedReasoning.values()].some((rejection) => rejection.prefixHashes.size > 0);
-	const rollingPrefix = hasHashedRejections ? new RollingPrefixHash() : undefined;
+	const rollingPrefix = hasHashedRejections ? new Cyrb64Hasher() : undefined;
 	let hashedMessagesIndex = 0;
 	const syncRollingPrefix = (): void => {
 		if (!rollingPrefix) return;
 		while (hashedMessagesIndex < messages.length) {
 			const item = messages[hashedMessagesIndex++];
-			if (!isReasoningInputItem(item)) rollingPrefix.update(item);
+			if (!isReasoningInputItem(item)) rollingPrefix.updateFramed(JSON.stringify(item));
 		}
 	};
 	const toolSupport = options?.toolSupport ?? "none";
@@ -764,17 +729,17 @@ function renderResponsesTranscript<TApi extends Api>(
 				msg.providerThinkingLevel !== "persistent"
 					? planConfigurationUpdate(msg.providerThinkingLevel)
 					: undefined;
-			let turnPrefix: RollingPrefixHash | undefined;
+			let turnPrefix: Cyrb64Hasher | undefined;
 			if (rollingPrefix) {
 				syncRollingPrefix();
 				turnPrefix = rollingPrefix.clone();
-				if (pendingEffortUpdate?.item) turnPrefix.update(pendingEffortUpdate.item);
+				if (pendingEffortUpdate?.item) turnPrefix.updateFramed(JSON.stringify(pendingEffortUpdate.item));
 			}
 			let timingIndex = 0;
 			let textBlockIndex = 0;
 			const pushOutputItem = (item: ResponseInputItem | VideoCallItem): void => {
 				output.push(item);
-				if (turnPrefix && !isReasoningInputItem(item)) turnPrefix.update(item);
+				if (turnPrefix && !isReasoningInputItem(item)) turnPrefix.updateFramed(JSON.stringify(item));
 			};
 
 			// The current tool declarations determine the wire encoding of both calls and results.
@@ -792,7 +757,7 @@ function renderResponsesTranscript<TApi extends Api>(
 							rejection !== undefined &&
 							((turnPrefix !== undefined &&
 								rejection.prefixHashes.size > 0 &&
-								rejection.prefixHashes.has(turnPrefix.snapshot())) ||
+								rejection.prefixHashes.has(turnPrefix.shortHash())) ||
 								(rejection.legacyCompactionOnly && options?.summaryBlock !== undefined));
 						if (!evicted) {
 							pushOutputItem(reasoningItem);
