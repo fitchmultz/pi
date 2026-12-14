@@ -6,6 +6,7 @@ import {
 	fauxAssistantMessage,
 	fauxToolCall,
 	getCurrentSystemPrompt,
+	renderSystemMessageUpdate,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { ToolResultMessage } from "@earendil-works/pi-ai/compat";
@@ -429,6 +430,78 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		expect(h.session.executionCwd).toBe(dirB);
 	});
 
+	function directoryUpdates(context: TranscriptContext): string[] {
+		return context.messages
+			.slice(1)
+			.flatMap((message) =>
+				message.role === "system" &&
+				(message.sections?.cwd !== undefined || message.sections?.["change-working-dir"] !== undefined)
+					? [renderSystemMessageUpdate(message)]
+					: [],
+			);
+	}
+
+	it("does not repeat a directory selected before the first prompt, but reports a later reset", async () => {
+		const h = await createHarness({ extensionFactories: [createChangeWorkingDirExtension()] });
+		harnesses.push(h);
+		await h.session.setModel({ ...h.getModel(), compat: { supportsMidConvoSystemMessages: true } });
+		const sub = makeDir();
+		await h.session.prompt(`/cwd ${sub}`);
+		const requests: TranscriptContext[] = [];
+		h.setResponses([
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage("started");
+			},
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage("reset");
+			},
+		]);
+		await h.session.prompt("start");
+		await h.session.prompt("/cwd -");
+		await h.session.prompt("continue");
+
+		expect(getCurrentSystemPrompt(requests[0].messages)).toContain(`<cwd>\n${sub}\n</cwd>`);
+		expect(directoryUpdates(requests[0])).toEqual([]);
+		expect(directoryUpdates(requests[1])).toEqual([
+			`Updated system prompt section "cwd":\n\n<cwd>\n${h.tempDir}\n</cwd>`,
+		]);
+	});
+
+	it("carries a real restore warning across compaction and clears it exactly once at the same directory", async () => {
+		const h = await createHarness({ extensionFactories: [createChangeWorkingDirExtension()] });
+		harnesses.push(h);
+		await h.session.setModel({ ...h.getModel(), compat: { supportsMidConvoSystemMessages: true } });
+		h.setResponses([fauxAssistantMessage("started")]);
+		await h.session.prompt("start");
+		const gone = makeDir();
+		await h.session.prompt(`/cwd ${gone}`);
+		rmSync(gone, { recursive: true });
+		await h.session.extensionRunner.emit({ type: "session_start", reason: "resume" });
+		expect(h.session.executionCwd).toBe(h.tempDir);
+		h.sessionManager.appendCompaction("summary", null, 100);
+		await h.session.prompt("/cwd -");
+		const next = makeDir();
+		await h.session.prompt(`/cwd ${next}`);
+		const requests: TranscriptContext[] = [];
+		h.setResponses([
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage("continued");
+			},
+		]);
+		await h.session.prompt("continue");
+		expect(directoryUpdates(requests[0])).toEqual([
+			expect.stringContaining(
+				`Saved working directory unavailable or unsupported; using the session directory: ${gone}`,
+			),
+			'Removed system prompt section "change-working-dir".',
+			`Updated system prompt section "cwd":\n\n<cwd>\n${next}\n</cwd>`,
+		]);
+		expect(getCurrentSystemPrompt(requests[0].messages)).not.toContain(gone);
+	});
+
 	it("presents <cwd> updates as system sections on mid-convo-system models and user messages otherwise", async () => {
 		const capturedContexts: TranscriptContext[] = [];
 		const h = await createHarness({
@@ -463,6 +536,9 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		await h.session.prompt("check system update");
 
 		const systemModeMessages = capturedContexts.at(-1)!.messages;
+		expect(directoryUpdates(capturedContexts.at(-1)!)).toEqual([
+			`Updated system prompt section "cwd":\n\n<cwd>\n${sub}\n</cwd>`,
+		]);
 		expect(getCurrentSystemPrompt(systemModeMessages)).toContain(`<cwd>\n${sub}\n</cwd>`);
 		expect(systemModeMessages[0]?.role).toBe("system");
 		expect(systemModeMessages[0]).toEqual(capturedContexts[0]?.messages[0]);
