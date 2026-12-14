@@ -371,6 +371,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private imageProtocol: ImageProtocol = null;
 	private readonly sixelScrollSettleMs: number;
 	private sixelScrollTimer?: NodeJS.Timeout;
+	private suppressSixelOnStop = false;
 	private kittyPlaceholders = false;
 	private tmuxPassthrough = false;
 	private tmuxPassthroughAll = false;
@@ -612,6 +613,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			capabilities = getCapabilities();
 		}
 		this.terminalFocused = false;
+		this.suppressSixelOnStop = false;
 		this.visiblePaneUploadRetries = undefined;
 		this.stopTmuxClientPoll();
 		this.tmuxClientTracking = undefined;
@@ -648,6 +650,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	protected override beforeTerminalStop(_options: TuiStopOptions): void {
+		this.suppressSixelOnStop = this.tmuxClientTracking?.deferSixel === true;
 		this.stopTmuxClientPoll();
 		this.tmuxClientTracking = undefined;
 		clearTimeout(this.sixelScrollTimer);
@@ -664,6 +667,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	protected override afterTerminalStop(options: TuiStopOptions): void {
+		const suppressSixel = this.suppressSixelOnStop;
+		this.suppressSixelOnStop = false;
 		if (!this.altScreenActive) return;
 		this.altScreenActive = false;
 		if (this.savedCapabilities && this.imageProtocol === "kitty") {
@@ -676,8 +681,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		} else {
 			const width = Math.max(1, this.terminal.columns);
 			// Render like a frame, so components reuse their cached lines; applyLineResets removes the markers.
-			const documentLines = this.resolveFakeCursors(renderForSelectionReader(() => this.render(width))).map((line) =>
-				line.replace(OSC133_ZONE_PREFIX, ""),
+			const documentLines = this.resolveFakeCursors(renderForSelectionReader(() => this.render(width))).map(
+				(line) => {
+					const cleaned = line.replace(OSC133_ZONE_PREFIX, "");
+					return suppressSixel && isSixelImageLine(cleaned) ? stripImageSequences(cleaned) || "[Image]" : cleaned;
+				},
 			);
 			this.lastDocument = this.applyLineResets(documentLines.map((line) => line.replaceAll(CURSOR_MARKER, ""))).map(
 				(line) => (isImageLine(line) || visibleWidth(line) <= width ? line : sliceByColumn(line, 0, width, true)),

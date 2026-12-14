@@ -4863,5 +4863,39 @@ describe("TuiAltScreen", () => {
 		} finally {
 			tui.stop({ preserveScreen: true });
 		}
+
+		// Leaving fullscreen via stop() (main-screen transcript dump) while a resize probe has failed
+		// must also suppress SIXEL and write the text fallback instead.
+		resetCapabilitiesCache();
+		let stopProbeCalls = 0;
+		const stopTerminal = new RecordingTerminal(40, 6);
+		const stopTui = new TuiAltScreen(stopTerminal, undefined, undefined, {
+			mouse: false,
+			sixelScrollSettleMs: 0,
+			probeTmuxCapabilities: () => {
+				stopProbeCalls++;
+				if (stopProbeCalls === 1) return iTermSixel;
+				return Promise.reject(new Error("tmux timed out"));
+			},
+		});
+		stopTui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 107, maxWidthCells: 4, maxHeightCells: 2, filename: "stop-fallback.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		stopTui.start();
+		await stopTerminal.waitForRender();
+		assert.ok(isSixelImageLine(stopTerminal.writesFrom()), "starts on Sixel before failed resize");
+		stopTerminal.resize(46, 7);
+		await stopTerminal.waitForRender();
+		const beforeStop = stopTerminal.events.length;
+		stopTui.stop();
+		const stopDump = stopTerminal.writesFrom(beforeStop);
+		assert.ok(!isSixelImageLine(stopDump), "main-screen stop dump must not emit SIXEL after failed probe");
+		assert.ok(stopDump.includes("[Image]"), "main-screen stop dump writes text fallback");
 	});
 });
