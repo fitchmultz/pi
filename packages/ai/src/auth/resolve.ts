@@ -94,7 +94,10 @@ async function resolveProviderAuthWithSignal(
 
 function overlayEnvAuthContext(base: AuthContext, env: ProviderEnv): AuthContext {
 	return {
-		env: async (name) => env[name] || (await base.env(name)),
+		env: async (name) => {
+			const scoped = env[name];
+			return scoped === undefined ? base.env(name) : scoped || undefined;
+		},
 		fileExists: (path) => base.fileExists(path),
 	};
 }

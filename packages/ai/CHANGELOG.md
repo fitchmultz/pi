@@ -91,6 +91,7 @@
 - Fixed retained Codex payload objects mutating the cached continuation baseline.
 - Fixed failed Responses streams losing terminal usage, response IDs, and error details.
 - Fixed `NO_PROXY` exclusions not matching trailing DNS root dots.
+- Fixed empty provider `env` overrides inheriting ambient settings such as long cache retention, a cloud region, or a proxy (PIF-362).
 - Fixed fractional and overflowed zero retry delays becoming 60-second delays.
 - Fixed context estimates omitting thinking and tool-call signatures.
 - Fixed model switches reducing the next response's output allowance for foreign reasoning that is omitted from replay.

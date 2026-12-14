@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { findEnvKeys, getEnvApiKey } from "../src/env-api-keys.ts";
 
 const originalCopilotGitHubToken = process.env.COPILOT_GITHUB_TOKEN;
@@ -10,6 +10,7 @@ const originalAnthropicOauthToken = process.env.ANTHROPIC_OAUTH_TOKEN;
 const originalAnthropicApiKey = process.env.ANTHROPIC_API_KEY;
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	if (originalCopilotGitHubToken === undefined) {
 		delete process.env.COPILOT_GITHUB_TOKEN;
 	} else {
@@ -54,6 +55,17 @@ afterEach(() => {
 });
 
 describe("environment API keys", () => {
+	it("keeps an empty scoped Vertex path separate from ambient file detection (PIF-362)", () => {
+		// Only existence is checked. Use this file as the ambient path and exclude any real home directory.
+		vi.stubEnv("HOME", import.meta.filename);
+		vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", import.meta.filename);
+		vi.stubEnv("GOOGLE_CLOUD_API_KEY", undefined);
+		const env = { GOOGLE_CLOUD_PROJECT: "project", GOOGLE_CLOUD_LOCATION: "us-central1" };
+		expect(getEnvApiKey("google-vertex", env)).toBe("<authenticated>");
+		expect(getEnvApiKey("google-vertex", { ...env, GOOGLE_APPLICATION_CREDENTIALS: "" })).toBeUndefined();
+		expect(getEnvApiKey("google-vertex", env)).toBe("<authenticated>");
+	});
+
 	it("does not treat generic GitHub tokens as GitHub Copilot credentials", () => {
 		delete process.env.COPILOT_GITHUB_TOKEN;
 		process.env.GH_TOKEN = "gh-token";

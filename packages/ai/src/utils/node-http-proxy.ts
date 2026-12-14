@@ -13,13 +13,11 @@ const DEFAULT_PROXY_PORTS: Record<string, number> = {
 function getProxyEnv(key: string, env?: ProviderEnv): string {
 	const lowercaseKey = key.toLowerCase();
 	const uppercaseKey = key.toUpperCase();
-	return (
-		env?.[lowercaseKey] ||
-		env?.[uppercaseKey] ||
-		getProviderEnvValue(lowercaseKey) ||
-		getProviderEnvValue(uppercaseKey) ||
-		""
-	);
+	// Either scoped alias shadows both process aliases. Within a scope, prefer the first non-empty value.
+	const lower = env?.[lowercaseKey];
+	const upper = env?.[uppercaseKey];
+	if (lower !== undefined || upper !== undefined) return lower || upper || "";
+	return getProviderEnvValue(lowercaseKey) || getProviderEnvValue(uppercaseKey) || "";
 }
 
 function parseProxyTargetUrl(targetUrl: string | URL): URL | undefined {

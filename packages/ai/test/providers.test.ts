@@ -607,10 +607,14 @@ describe("builtin providers", () => {
 		expect(result?.auth).toEqual({});
 		expect(result?.source).toContain("application default");
 
+		// PIF-362: a scoped empty location must not silently select the ambient region.
+		expect(await configured.getAuth(model.provider, { env: { GOOGLE_CLOUD_LOCATION: "" } })).toBeUndefined();
+
 		// ADC without project/location is not configured
 		const partial = createModels({ authContext: fakeAuthContext({ GOOGLE_CLOUD_PROJECT: "proj" }, [adc]) });
 		partial.setProvider(googleVertexProvider());
 		expect(await partial.getAuth(model.provider)).toBeUndefined();
+		expect(await partial.getAuth(model.provider, { env: { GOOGLE_CLOUD_LOCATION: "europe-west1" } })).toEqual(result);
 
 		// explicit key wins over ADC
 		const keyed = createModels({ authContext: fakeAuthContext({ GOOGLE_CLOUD_API_KEY: "vertex-key" }) });
