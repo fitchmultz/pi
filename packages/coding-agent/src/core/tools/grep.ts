@@ -12,6 +12,7 @@ import {
 	DEFAULT_MAX_BYTES,
 	formatSize,
 	GREP_MAX_LINE_LENGTH,
+	sliceTail,
 	type TruncationResult,
 	truncateHead,
 	truncateLine,
@@ -72,6 +73,28 @@ function decodeRgText(data: { text?: string; bytes?: string } | undefined): stri
 	if (typeof data?.text === "string") return data.text;
 	if (typeof data?.bytes === "string") return Buffer.from(data.bytes, "base64").toString("utf-8");
 	return "";
+}
+
+interface RgLine {
+	lines: { text?: string; bytes?: string };
+	submatches?: { start: number; end: number }[];
+}
+
+/** Keep the first hit visible even on a minified line. Context lines retain their prefix. */
+function previewLine(data: RgLine): { text: string; wasTruncated: boolean } {
+	const line = decodeRgText(data.lines).replace(/\r?\n?$/, "");
+	const hit = data.submatches?.[0];
+	if (line.length <= GREP_MAX_LINE_LENGTH || !hit || hit.end <= GREP_MAX_LINE_LENGTH) return truncateLine(line);
+
+	// rg reports byte offsets into the original line, including for non-UTF-8 input.
+	const bytes = data.lines.bytes ? Buffer.from(data.lines.bytes, "base64") : Buffer.from(line);
+	const start = bytes.toString("utf8", 0, hit.start).length;
+	const length = bytes.toString("utf8", hit.start, hit.end).length;
+	if (start + length <= GREP_MAX_LINE_LENGTH) return truncateLine(line);
+	const before = Math.max(0, Math.floor((GREP_MAX_LINE_LENGTH - length) / 2));
+	const skip = Math.min(start - before, line.length - GREP_MAX_LINE_LENGTH);
+	const window = sliceTail(line, line.length - skip);
+	return { text: `... ${truncateLine(window).text}`, wasTruncated: true };
 }
 
 export interface GrepToolOptions {
@@ -224,13 +247,10 @@ export function createGrepToolDefinition(
 							done = true;
 							stopChild(true);
 						};
-						const pushLine = (filePath: string, lineNumber: number, lineText: string, isMatch: boolean) => {
+						const pushLine = (filePath: string, lineNumber: number, data: RgLine, isMatch: boolean) => {
 							lastFile = filePath;
 							const relativePath = formatPath(filePath);
-							// Strip only the line terminator: a lone CR inside a line is content, as in the read tool.
-							const sanitized = lineText.replace(/\r?\n?$/, "");
-							// Truncate long lines so grep output stays compact.
-							const { text: truncatedText, wasTruncated } = truncateLine(sanitized);
+							const { text: truncatedText, wasTruncated } = previewLine(data);
 							if (wasTruncated) linesTruncated = true;
 							const line = isMatch
 								? `${relativePath}:${lineNumber}: ${truncatedText}`
@@ -255,9 +275,8 @@ export function createGrepToolDefinition(
 							const filePath = decodeRgText(event.data?.path);
 							const lineNumber = event.data?.line_number;
 							if (!filePath || typeof lineNumber !== "number") return;
-							const lineText = decodeRgText(event.data?.lines);
 							if (!limitHit) {
-								pushLine(filePath, lineNumber, lineText, isMatch);
+								pushLine(filePath, lineNumber, event.data, isMatch);
 								if (!isMatch) return;
 								matchCount++;
 								if (matchCount >= effectiveLimit) {
@@ -268,7 +287,7 @@ export function createGrepToolDefinition(
 							}
 							const inWindow = filePath === lastFile && lineNumber <= trailingContextEnd;
 							// A match inside the last match's trailing context is shown as context.
-							if (inWindow) pushLine(filePath, lineNumber, lineText, false);
+							if (inWindow) pushLine(filePath, lineNumber, event.data, false);
 							// Only another match proves that the limit cut results off.
 							if (isMatch) matchLimitReached = true;
 							if (matchLimitReached && !(inWindow && lineNumber < trailingContextEnd)) finish();
