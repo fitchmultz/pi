@@ -7,8 +7,10 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.event_name == 'push' && format('push-{0}', github.sha) || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  # Keep one main run active and replace its pending successor. A retry of an
+  # old SHA or an explicit full run must never displace a fresh push or PR.
+  group: ci-${{ github.event_name }}-${{ github.run_attempt == '1' && github.event_name != 'workflow_dispatch' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   scope:
@@ -38,6 +40,7 @@ jobs:
       - name: Select affected test suites
         id: scope
         env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -215,7 +218,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Verify required CI scope results
+      # Successful push attempts with this step certify cumulative coverage.
+      # Older green runs only checked the last push and cannot serve as a base.
+      - name: Verify cumulative CI through ${{ github.sha }}
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs-only }}

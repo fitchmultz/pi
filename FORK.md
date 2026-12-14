@@ -103,7 +103,9 @@ npm run check
 
 Open a PR to `fitchmultz/pi`, pass CI (`scripts/ci-scope.mjs` selects affected suites on Linux and macOS; manual runs cover every suite), merge, fast-forward canonical `main`, roll out per [Install and activate](#install-and-activate), and remove the clean worktree.
 
-On `main`, CI always builds, checks and tests package installs. It reuses matrix jobs only when a successful same-repository PR run covered the same base, merge tree and all required lanes. The `scope` job records the [tested PR merge commit](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) in its `Checkout <sha>` step name; the run's `head_sha` is only the PR branch tip. Missing or ambiguous evidence runs the selected suites again.
+On `main`, [Actions concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) keeps one push running and replaces the pending push as new ones queue. PRs cancel superseded runs per PR; manual runs and retries have separate groups. Each main run builds, checks and tests package installs. It covers every first-parent change since the last verified main run, including merges and later reversions. CI checks one page of successful main pushes and the nearest eligible ancestor's [job attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt). Only a successful `ci-gate` with `Verify cumulative CI through <sha>` proves coverage. Missing proof or history selects every suite.
+
+CI reuses matrix jobs only when a successful same-repository PR run covered the same immediate base, merge tree and **all** lanes required by the cumulative range. The `scope` job records the [tested PR merge commit](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) in its `Checkout <sha>` step name; the run's `head_sha` is only the PR branch tip. Missing or ambiguous evidence runs the selected suites again.
 
 ## Install and activate
 
