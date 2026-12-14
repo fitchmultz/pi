@@ -215,6 +215,15 @@ describe("remote catalog provider", () => {
 
 		const dir = mkdtempSync(join(tmpdir(), "pi-openai-override-"));
 		try {
+			// Seed the explicit tier override from a serialized built-in catalog tier (still carrying
+			// `inheritedOpenAILongContext: true`) to prove models.json strips inherited provenance on replacement.
+			const catalogGpt62 = openaiProvider()
+				.getModels()
+				.find((candidate) => candidate.id === "gpt-6.2-astra");
+			const copiedCatalogTier = JSON.parse(JSON.stringify(catalogGpt62?.cost.tiers?.[0])) as Record<string, unknown>;
+			expect(copiedCatalogTier.inheritedOpenAILongContext).toBe(true);
+			copiedCatalogTier.input = 18;
+
 			const modelsPath = join(dir, "models.json");
 			writeFileSync(
 				modelsPath,
@@ -226,9 +235,7 @@ describe("remote catalog provider", () => {
 								"gpt-6.2-astra": {
 									cost: {
 										input: 7,
-										tiers: [
-											{ inputTokensAbove: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 },
-										],
+										tiers: [copiedCatalogTier],
 									},
 								},
 							},
@@ -252,6 +259,7 @@ describe("remote catalog provider", () => {
 				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.2-astra");
 			expect(baseOverrideModel).toBeDefined();
 			expect(explicitTierModel).toBeDefined();
+			expect(explicitTierModel?.cost.tiers?.[0]?.inheritedOpenAILongContext).toBeUndefined();
 
 			// Base-only override on Sign in with ChatGPT omits the inherited >272K tier and uses input=7:
 			// 30k * 7 + 10k * 40 + 300k * 0.4 + 20k * 10 = $0.93.
@@ -271,7 +279,8 @@ describe("remote catalog provider", () => {
 			}).result();
 			expect(apiKeyBaseResult.usage.cost.total).toBeCloseTo(1.72, 10);
 
-			// Explicit cost.tiers override on Sign in with ChatGPT is honored ($1.72).
+			// Explicit cost.tiers override copied from a serialized catalog tier is honored on Sign in with ChatGPT:
+			// 30k * 18 + 10k * 60 + 300k * 0.8 + 20k * 20 = $1.78.
 			const signInExplicitTierResult = await responsesStream(
 				explicitTierModel!,
 				normalizeContext({ messages: [] }),
@@ -281,7 +290,7 @@ describe("remote catalog provider", () => {
 					transport: "sse",
 				},
 			).result();
-			expect(signInExplicitTierResult.usage.cost.total).toBeCloseTo(1.72, 10);
+			expect(signInExplicitTierResult.usage.cost.total).toBeCloseTo(1.78, 10);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

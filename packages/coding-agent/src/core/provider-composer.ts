@@ -15,6 +15,7 @@ import {
 	lazyStream,
 	type Model,
 	type ModelAuth,
+	type ModelCostTier,
 	type OAuthAuth,
 	type OAuthCredentials,
 	type OAuthLoginCallbacks,
@@ -227,6 +228,10 @@ function mergeSamplingParamsByThinkingLevel(
 	return merged;
 }
 
+function stripExplicitCostTierProvenance(tiers: readonly ModelCostTier[]): ModelCostTier[] {
+	return tiers.map(({ inheritedOpenAILongContext: _inherited, ...tier }) => tier);
+}
+
 function applyModelOverride(model: Model<Api>, override: ModelsJsonModelOverride): Model<Api> {
 	return {
 		...model,
@@ -244,7 +249,7 @@ function applyModelOverride(model: Model<Api>, override: ModelsJsonModelOverride
 					cacheRead: override.cost.cacheRead ?? model.cost.cacheRead,
 					cacheWrite: override.cost.cacheWrite ?? model.cost.cacheWrite,
 					imageOutput: override.cost.imageOutput ?? model.cost.imageOutput,
-					tiers: override.cost.tiers ?? model.cost.tiers,
+					tiers: override.cost.tiers ? stripExplicitCostTierProvenance(override.cost.tiers) : model.cost.tiers,
 				}
 			: model.cost,
 		promptCache: override.promptCache ? { ...model.promptCache, ...override.promptCache } : model.promptCache,
@@ -291,7 +296,12 @@ function modelFromJson(
 		thinkingLevelMap: definition.thinkingLevelMap,
 		input: (definition.input ?? ["text"]) as ("text" | "image")[],
 		inputLimits: mergeInputLimits(providerConfig.inputLimits, definition.inputLimits),
-		cost: definition.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		cost: definition.cost
+			? {
+					...definition.cost,
+					...(definition.cost.tiers ? { tiers: stripExplicitCostTierProvenance(definition.cost.tiers) } : {}),
+				}
+			: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		promptCache: definition.promptCache,
 		contextWindow: definition.contextWindow ?? 128000,
 		maxTokens: definition.maxTokens ?? 16384,
