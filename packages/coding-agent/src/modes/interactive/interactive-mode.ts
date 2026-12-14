@@ -162,6 +162,7 @@ import {
 } from "../../utils/changelog.ts";
 import { copyToClipboard, readClipboardFilePaths, readClipboardText } from "../../utils/clipboard.ts";
 import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipboard-image.ts";
+import { isOfflineModeEnabled } from "../../utils/env-flags.ts";
 import { flushStdout } from "../../utils/flush-stdout.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { ensureImageEncoders } from "../../utils/image-convert.ts";
@@ -1632,7 +1633,7 @@ export class InteractiveMode {
 		if (this.isShuttingDown) return;
 		await this.options?.managedRestart?.ready();
 
-		if (!process.env.PI_OFFLINE) {
+		if (!isOfflineModeEnabled("nonempty")) {
 			const controller = new AbortController();
 			const timeout = setTimeout(() => controller.abort(), 15_000);
 			void refreshModelCatalogs(this.session.modelRuntime, controller.signal)
@@ -1761,7 +1762,7 @@ export class InteractiveMode {
 	}
 
 	private async checkForPackageUpdates(): Promise<string[]> {
-		if (process.env.PI_OFFLINE) {
+		if (isOfflineModeEnabled("nonempty")) {
 			return [];
 		}
 

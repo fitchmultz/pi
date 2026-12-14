@@ -44,6 +44,7 @@ Default source paths below are relative to `packages/coding-agent/src/` unless a
 
 Keep these active fixes until upstream ships equivalent behavior:
 
+- **Offline mode:** Honor explicit false values for `PI_OFFLINE` across startup, catalog and update checks, `/bug`, and restart capture, and for `PI_SKIP_VERSION_CHECK` during automatic version checks. Ignore literal `--offline` in prompt text and option values (`main.ts`, `utils/env-flags.ts`).
 - **Search tools:** `grep` treats match-all globs as no filter so ripgrep honors ignore files, and names the `read` byte cap for long lines. `find` translates a trailing slash into a directory filter before limiting results (`core/tools/{grep,find}.ts`).
 - **Tool validation:** Keep every schema error and field path, but omit the repeated argument object when its formatted JSON exceeds 4,000 characters (`packages/ai/src/utils/validation.ts`).
 - **Tool discovery:** Keep `mcp__` searchable without letting the protocol prefix alone count as a tool or server name on partial matches (`extensions/tool-search/tool.ts`).
