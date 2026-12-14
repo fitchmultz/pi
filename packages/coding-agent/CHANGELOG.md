@@ -13,6 +13,7 @@
 
 ### Added
 
+- [Nested tool records](docs/message-types.md#toolresultmessage) now preserve Bash exit codes and distinguish cancelled calls from other errors even when the error preview is truncated.
 - Trusted sessions now pick up [directory instructions](docs/configuration.md#directory-instructions-during-a-session) on local file and directory calls, including calls inside Codemode. Edits pause for new instructions before writing. Extensions can report local paths with `getLocalEditTargets`.
 - Set `terminal.hyperlinks` to `"inline"` to keep Markdown URLs visible and clickable across wrapped rows. In fullscreen mode the terminal opens links on the device you're using.
 - Added `getEffectiveSystemPromptOptions()` on sessions and extension contexts to inspect a snapshot of the current run’s prompt inputs, including extension changes and tool updates.
