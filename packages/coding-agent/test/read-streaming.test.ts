@@ -28,7 +28,8 @@ vi.mock("util", async (importOriginal) => {
  */
 function referencePageOffsets(allLines: string[], start: number): number[] | undefined {
 	const offsets: number[] = [];
-	for (let line = start; line < allLines.length; ) {
+	const total = allLines.at(-1) === "" && allLines.length > 1 ? allLines.length - 1 : allLines.length;
+	for (let line = start; line < total; ) {
 		const page = truncateHead(allLines.slice(line).join("\n"));
 		if (page.firstLineExceedsLimit || offsets.length === 5) return undefined;
 		offsets.push(line + 1);
@@ -73,16 +74,16 @@ function referenceRead(
 	},
 ): { text: string; details: { truncation: TruncationResult } | undefined } {
 	const allLines = textContent.split("\n");
-	const totalFileLines = allLines.length;
+	const totalFileLines = textContent.endsWith("\n") ? allLines.length - 1 : allLines.length;
 	const startLine = offset ? Math.max(0, offset - 1) : 0;
 	const startLineDisplay = startLine + 1;
 	const { usualRange } = call;
 	if (startLine >= allLines.length) {
 		// The last `limit` lines, or the last 100 without a usable limit, read without a limit.
-		const tailStart = Math.max(0, allLines.length - (usualRange && limit !== undefined ? limit : 100));
-		const note = `[Offset ${offset} is past the end: the file has ${allLines.length} lines.`;
+		const tailStart = Math.max(0, totalFileLines - (usualRange && limit !== undefined ? limit : 100));
+		const note = `[Offset ${offset} is past the end: the file has ${totalFileLines} lines.`;
 		// A limit of 0 asks for no lines.
-		if (tailStart === allLines.length) return { text: `${note}]`, details: undefined };
+		if (tailStart === totalFileLines) return { text: `${note}]`, details: undefined };
 		const tail = referenceRead(textContent, path, tailStart + 1, undefined, call);
 		return {
 			text: `${note} Reading from line ${tailStart + 1} instead.]\n\n${tail.text}`,
@@ -113,20 +114,23 @@ function referenceRead(
 		const byteLimit = truncation.truncatedBy === "lines" ? "" : ` (${formatSize(DEFAULT_MAX_BYTES)} limit)`;
 		const shown = `Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}${byteLimit}.`;
 		const notice =
-			offsets === undefined
-				? `${shown} ${remaining} lines remain. Use offset=${nextOffset} to continue.`
-				: offsets.length > 1 || call.limit !== undefined
-					? `${shown} ${remaining} lines remain: to read them all, ${referenceReadCalls(offsets, call.limit)}. For a part, use offset=${nextOffset} and a limit.`
-					: `${shown} Use offset=${nextOffset} to continue.`;
+			remaining === 0
+				? `${shown} Only the final newline was omitted.`
+				: offsets === undefined
+					? `${shown} ${remaining} lines remain. Use offset=${nextOffset} to continue.`
+					: offsets.length > 1 || call.limit !== undefined
+						? `${shown} ${remaining} lines remain: to read them all, ${referenceReadCalls(offsets, call.limit)}. For a part, use offset=${nextOffset} and a limit.`
+						: `${shown} Use offset=${nextOffset} to continue.`;
 		outputText = `${truncation.content}\n\n[${notice}]`;
 		details = { truncation };
-	} else if (userLimitedLines !== undefined && startLine + userLimitedLines < allLines.length) {
-		const remaining = allLines.length - (startLine + userLimitedLines);
+	} else if (userLimitedLines !== undefined && startLine + userLimitedLines < totalFileLines) {
+		const remaining = totalFileLines - (startLine + userLimitedLines);
+		const more = remaining === 1 ? "1 more line" : `${remaining} more lines`;
 		const nextOffset = startLine + userLimitedLines + 1;
 		const offsets = usualRange ? referencePageOffsets(allLines, nextOffset - 1) : undefined;
 		const notice = offsets
-			? `${remaining} more lines in file: to read them all, ${referenceReadCalls(offsets, call.limit)}. For a part, use offset=${nextOffset} and a limit.`
-			: `${remaining} more lines in file. Use offset=${nextOffset} to continue.`;
+			? `${more} in file: to read them all, ${referenceReadCalls(offsets, call.limit)}. For a part, use offset=${nextOffset} and a limit.`
+			: `${more} in file. Use offset=${nextOffset} to continue.`;
 		outputText = `${truncation.content}\n\n[${notice}]`;
 	} else {
 		outputText = truncation.content;
@@ -192,6 +196,7 @@ const TEXT_CASES: Record<string, string> = {
 	empty: "",
 	"no trailing newline": "alpha\nbeta\ngamma",
 	"trailing newline": "alpha\nbeta\n",
+	"terminated blank line": "alpha\n\n",
 	CRLF: "alpha\r\nbeta\r\n\r\ngamma\r\n",
 	"multi-byte characters and UTF-8 byte order mark": "\uFEFFé€😀\nñ\u{10348}字\n😀😀😀",
 	"2001 lines": lines(2001, (i) => `line ${i}`),
@@ -378,7 +383,7 @@ describe("read tool streaming", () => {
 		const result = await tool.execute("call", { path, limit: 1 }, undefined, undefined, undefined as never);
 		expect(result.content[0]).toEqual({
 			type: "text",
-			text: "head\n\n[1 more lines in file. Use offset=2 to continue.]",
+			text: "head\n\n[1 more line in file. Use offset=2 to continue.]",
 		});
 	});
 

@@ -262,11 +262,13 @@ describe("Coding Agent Tools", () => {
 		it.each([
 			{ source: "", input: {}, expected: "" },
 			{ source: "one\n", input: { offset: 2 }, expected: "" },
+			{ source: "one\n", input: { limit: 1 }, expected: "one" },
+			{ source: "one\r\ntwo\r\n", input: { offset: 2, limit: 1 }, expected: "two\r" },
 			{ source: "one\r\ntwo\rthree\n", input: { offset: 2 }, expected: "two\rthree\n" },
 			{
 				source: "one\ntwo\nthree\nfour\n",
 				input: { offset: 2.5, limit: 1.5 },
-				expected: "two\nthree\n\n[2 more lines in file. Use offset=4 to continue.]",
+				expected: "two\nthree\n\n[1 more line in file. Use offset=4 to continue.]",
 			},
 			{
 				source: "one\ntwo\nthree\nfour",
@@ -288,7 +290,7 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(testFile, `skip\n${line}\nlast\n`);
 			const result = await readTool.execute("read-bytes", { path: testFile, offset: 2 });
 			expect(getTextOutput(result)).toBe(
-				`${line}\n\n[Showing lines 2-2 of 4 (50.0KB limit). Use offset=3 to continue.]`,
+				`${line}\n\n[Showing lines 2-2 of 3 (50.0KB limit). Use offset=3 to continue.]`,
 			);
 			expect(result.details?.truncation).toMatchObject({
 				content: line,
@@ -323,9 +325,7 @@ describe("Coding Agent Tools", () => {
 			pending.resolve(Buffer.from("after\n"));
 			await rejected;
 			const result = await tool.execute("read-after-abort", { path: "remote.txt", limit: 1 });
-			expect(getTextOutput(result)).toBe(
-				"after\n\n[1 more lines in file: to read them all, call read at offset 2 with no limit. For a part, use offset=2 and a limit.]",
-			);
+			expect(getTextOutput(result)).toBe("after");
 		});
 
 		it("should detect image MIME type from file magic (not extension)", async () => {
@@ -1131,6 +1131,20 @@ describe("Coding Agent Tools", () => {
 	});
 
 	describe("grep tool", () => {
+		it("keeps the first match visible on long lines, using ripgrep's byte offsets", async () => {
+			const file = join(testDir, "wide.txt");
+			const prefix = "😀é".repeat(301);
+			writeFileSync(file, `${prefix}needle42${"z".repeat(700)}\n${"a".repeat(498)}needle17\n`);
+			const result = await grepTool.execute("grep-wide", { path: file, pattern: "needle\\d+" });
+			const [middle, end] = getTextOutput(result).split("\n");
+			expect(middle).toContain("needle42");
+			expect(middle).not.toContain("\uFFFD");
+			expect(middle.isWellFormed()).toBe(true);
+			expect(middle.length).toBeLessThan(550);
+			expect(end).toMatch(/needle17$/);
+			expect(result.details?.linesTruncated).toBe(true);
+		});
+
 		it("should include filename when searching a single file", async () => {
 			const testFile = join(testDir, "example.txt");
 			writeFileSync(testFile, "first line\nmatch line\nlast line");

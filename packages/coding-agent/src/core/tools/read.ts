@@ -145,9 +145,10 @@ function toReadOutput(content: (TextContent | ImageContent)[]): ReadToolOutput {
 	return image ? { type: "image", data: image.data, mimeType: image.mimeType, note: text } : text;
 }
 
-/** The lines a read shows, with the file's line count; line counts follow `text.split("\n")`. */
+/** A final newline terminates the last line; it doesn't create another page to read. */
 interface SelectedLines {
 	totalFileLines: number;
+	endsWithNewline: boolean;
 	truncation: TruncationResult;
 	/** Bytes of the first selected line, for the notice when it alone exceeds the byte limit. */
 	firstLineBytes: number;
@@ -194,8 +195,6 @@ function remainingPageOffsets(
 			pageBytes = joinedBytes;
 			continue;
 		}
-		// truncateHead does not count an empty last line: it stays on a page that has room for its newline.
-		if (line === totalFileLines - 1 && size === 0 && pageBytes < DEFAULT_MAX_BYTES) break;
 		if (offsets.length === MAX_NAMED_PAGES) return undefined;
 		offsets.push(line + 1);
 		pageLines = 1;
@@ -242,12 +241,14 @@ function selectLinesFromBuffer(
 ): SelectedLines {
 	const text = buffer.toString("utf-8");
 	const allLines = (json === undefined ? text : extractReadJson(text, json)).split("\n");
+	const endsWithNewline = allLines.length > 1 && allLines.at(-1) === "";
 	const endLine = limit === undefined ? undefined : Math.min(startLine + limit, allLines.length);
 	const selected = allLines.slice(startLine, endLine).join("\n");
 	const truncation = truncateHead(selected);
 	const firstLineBytes = truncation.firstLineExceedsLimit ? Buffer.byteLength(allLines[startLine], "utf-8") : 0;
 	return {
-		totalFileLines: allLines.length,
+		totalFileLines: endsWithNewline ? allLines.length - 1 : allLines.length,
+		endsWithNewline,
 		truncation,
 		firstLineBytes,
 		lineBytes: (line) => Buffer.byteLength(allLines[line], "utf-8"),
@@ -280,6 +281,7 @@ async function selectLinesFromStream(
 	let storedBytes = 0;
 	let storedPastCaps = false;
 	let line = 0;
+	let endsWithNewline = false;
 	let selectedLines = 0;
 	let selectedBytes = 0;
 	let firstLineBytes = 0;
@@ -329,6 +331,7 @@ async function selectLinesFromStream(
 		lineHasText = false;
 	};
 	const select = (text: string) => {
+		if (text.length > 0) endsWithNewline = text.endsWith("\n");
 		let position = 0;
 		// Start of the selected text in this piece, measured as a whole: the joined lines' size.
 		let selectionStart = -1;
@@ -370,7 +373,8 @@ async function selectLinesFromStream(
 		totalBytes: selectedBytes,
 	};
 	return {
-		totalFileLines: line + 1,
+		totalFileLines: endsWithNewline ? line : line + 1,
+		endsWithNewline,
 		truncation,
 		firstLineBytes,
 		lineBytes: (index) => lineSizes[index - startLine],
@@ -477,7 +481,8 @@ export function createReadToolDefinition(
 								);
 								if (aborted) return;
 								let pastEndNote = "";
-								if (startLine >= selection.totalFileLines) {
+								// Keep an explicit read immediately after the final newline empty (the split's last slot).
+								if (startLine >= selection.totalFileLines + Number(selection.endsWithNewline)) {
 									// An offset past the end is answered with the end of the file: the last `limit` lines,
 									// which covered 285 of 293 measured retries. An error would also end a codemode script
 									// and lose its other calls.
@@ -529,7 +534,9 @@ export function createReadToolDefinition(
 									const shown = `Showing ${json === undefined ? "" : "JSON selection "}lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}${byteLimit}.`;
 									const next = `Use offset=${nextOffset}${continuation} to continue.`;
 									let notice: string;
-									if (offsets === undefined) {
+									if (remaining === 0) {
+										notice = `${shown} Only the final newline was omitted.`;
+									} else if (offsets === undefined) {
 										notice = `${shown} ${remaining} lines remain. ${next}`;
 									} else if (offsets.length === 1 && limit === undefined) {
 										// The next offset already returns everything that is left.
@@ -544,11 +551,12 @@ export function createReadToolDefinition(
 								} else if (userLimitedLines !== undefined && startLine + userLimitedLines < totalFileLines) {
 									// User-specified limit stopped early, but the file still has more content.
 									const remaining = totalFileLines - (startLine + userLimitedLines);
+									const more = `${remaining} more ${remaining === 1 ? "line" : "lines"} in ${source}`;
 									const nextOffset = startLine + userLimitedLines + 1;
 									const offsets = pageOffsets(nextOffset);
 									const notice = offsets
-										? `${remaining} more lines in ${source}: to read them all, ${readCallsAt(offsets, qualifiers)}. For a part, use offset=${nextOffset} and a limit${continuation}.`
-										: `${remaining} more lines in ${source}. Use offset=${nextOffset}${continuation} to continue.`;
+										? `${more}: to read them all, ${readCallsAt(offsets, qualifiers)}. For a part, use offset=${nextOffset} and a limit${continuation}.`
+										: `${more}. Use offset=${nextOffset}${continuation} to continue.`;
 									outputText = `${truncation.content}\n\n[${notice}]`;
 								} else {
 									// No truncation and no remaining user-limited content.
