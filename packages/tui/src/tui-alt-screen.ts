@@ -794,22 +794,20 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					if (retryVisibleFocus) tracking.retryOnVisibleFocus = true;
 					continue;
 				}
-				const wasDeferringSixel = tracking.deferSixel;
-				tracking.deferSixel = false;
-				if (failed || snapshot === undefined) {
-					if (wasDeferringSixel && this.imageProtocol === "sixel") this.requestViewRender();
-					break;
-				}
+				// Keep SIXEL suppressed across failed probes until a fresh snapshot confirms client capabilities.
+				if (failed || snapshot === undefined) break;
 
 				const clients = collectTrackedNativeTmuxClients(snapshot);
+				const wasDeferringSixel = tracking.deferSixel;
 				let capabilitiesChanged = false;
 				if (!isSeed && this.canRefreshTmuxCapabilities()) {
+					tracking.deferSixel = false;
 					capabilitiesChanged = this.applyTmuxCapabilitiesSnapshot(snapshot);
 				}
 				const known = tracking.knownTmuxClients;
 				tracking.knownTmuxClients = clients;
 				if (capabilitiesChanged) break;
-				if (wasDeferringSixel && this.imageProtocol === "sixel") {
+				if (wasDeferringSixel && !tracking.deferSixel && this.imageProtocol === "sixel") {
 					this.requestViewRender();
 				}
 				if (retryVisibleFocus && this.tmuxPassthrough && !this.tmuxPassthroughAll) {
@@ -829,9 +827,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				if (tracking.queued) {
 					tracking.inFlight = true;
 					void this.drainTmuxClientRefresh(tracking);
-				} else if (tracking.deferSixel) {
-					tracking.deferSixel = false;
-					if (this.imageProtocol === "sixel") this.requestViewRender();
 				}
 			}
 		}

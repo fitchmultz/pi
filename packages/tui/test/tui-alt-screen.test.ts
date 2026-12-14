@@ -4783,4 +4783,85 @@ describe("TuiAltScreen", () => {
 			tui2.stop({ preserveScreen: true });
 		}
 	});
+
+	it("keeps SIXEL suppressed across a failed resize probe until a subsequent retry succeeds", async (t) => {
+		const originalEnv = process.env;
+		process.env = {
+			...originalEnv,
+			TMUX: "/tmp/tmux-501/default,1234,26",
+			TMUX_PANE: "%42",
+			TERM: "tmux-256color",
+		};
+		delete process.env.TERM_PROGRAM;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.ITERM_SESSION_ID;
+		delete process.env.LC_TERMINAL;
+		delete process.env.POCKETMUX;
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		setSixelEncoder(({ widthPx, heightPx }) => `\x1bP0;1q"1;1;${widthPx};${heightPx}#0;2;0;0;0#0~~~\x1b\\`);
+		resetCapabilitiesCache();
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		t.after(() => {
+			process.env = originalEnv;
+			setSixelEncoder(undefined);
+			resetCapabilitiesCache();
+		});
+
+		const iTermSixel = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-256color\tiTerm2 3.5.5\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8\t/dev/ttys001\t100",
+			].join("\n"),
+		);
+		let probeCalls = 0;
+		const terminal = new RecordingTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			sixelScrollSettleMs: 0,
+			probeTmuxCapabilities: () => {
+				probeCalls++;
+				if (probeCalls === 1) return iTermSixel;
+				if (probeCalls === 2) return Promise.reject(new Error("tmux timed out"));
+				return Promise.resolve(iTermSixel);
+			},
+		});
+		tui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 106, maxWidthCells: 4, maxHeightCells: 2, filename: "retry.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.ok(isSixelImageLine(terminal.writesFrom()), "starts on Sixel");
+
+			// Resize triggers a probe that times out: SIXEL must stay suppressed (text fallback only).
+			const beforeResize = terminal.events.length;
+			terminal.resize(46, 7);
+			await terminal.waitForRender();
+			assert.strictEqual(probeCalls, 2);
+			assert.ok(
+				!isSixelImageLine(terminal.writesFrom(beforeResize)),
+				"failed resize probe must keep SIXEL suppressed",
+			);
+
+			// Subsequent poll succeeds confirming client still supports SIXEL -> SIXEL repaints cleanly.
+			const beforeRetry = terminal.events.length;
+			t.mock.timers.tick(2000);
+			await terminal.waitForRender();
+			assert.strictEqual(probeCalls, 3);
+			assert.ok(
+				isSixelImageLine(terminal.writesFrom(beforeRetry)),
+				"successful retry clears suppression and repaints SIXEL",
+			);
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+	});
 });
