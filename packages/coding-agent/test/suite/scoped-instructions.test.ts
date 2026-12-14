@@ -179,6 +179,45 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		expect(instructions(await run(fauxToolCall("read", { path, limit: 1 })))).toContain("different second rule");
 	});
 
+	it("remembers the version delivered by a direct read after a revert or deletion", async () => {
+		await setup();
+		const path = join(sub, "CLAUDE.MD");
+		await run(fauxToolCall("ls", { path: sub }));
+		writeFileSync(path, "direct version");
+		await run(fauxToolCall("read", { path }));
+		writeFileSync(path, "child instruction");
+		const reverted = await run(fauxToolCall("write", { path: join(sub, "new"), content: "no" }));
+		expect(existsSync(join(sub, "new"))).toBe(false);
+		expect(instructions(reverted).match(/child instruction/g)).toHaveLength(2);
+		const sibling = join(root, "other");
+		mkdirSync(sibling);
+		const other = join(sibling, "AGENTS.md");
+		writeFileSync(other, "removed after reading");
+		await run(fauxToolCall("read", { path: other }));
+		rmSync(other);
+		expect(instructions(await run(fauxToolCall("ls", { path: sibling })))).toContain("no longer apply");
+	});
+
+	it.each(["ls", "read"])("keeps sibling instruction scopes distinct after %s of a shared target", async (tool) => {
+		await setup();
+		const shared = join(root, "shared");
+		writeFileSync(shared, "shared rule");
+		for (const name of ["a", "b"]) {
+			mkdirSync(join(root, name));
+			symlinkSync(shared, join(root, name, "AGENTS.md"));
+		}
+		const first = tool === "ls" ? "a" : "a/AGENTS.md";
+		const result = await run(fauxToolCall(tool, { path: first }), fauxToolCall("ls", { path: "b" }));
+		expect(
+			result.messages
+				.map(getMessageText)
+				.join("")
+				.match(/shared rule/g),
+		).toHaveLength(2);
+		if (tool === "ls") expect(instructions(result)).toContain(join(root, "a", "AGENTS.md"));
+		expect(instructions(result)).toContain(join(root, "b", "AGENTS.md"));
+	});
+
 	it("withdraws removed files and loads a newly exposed fallback", async () => {
 		await setup();
 		const list = () => run(fauxToolCall("ls", { path: sub }));

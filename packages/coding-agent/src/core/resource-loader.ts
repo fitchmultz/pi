@@ -268,9 +268,10 @@ function resolvePromptInput(input: string | undefined, description: string): str
 	return input;
 }
 
+export const CONTEXT_FILE_NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] as const;
+
 function loadContextFileFromDir(dir: string, allow?: (path: string) => boolean): ContextFile | null {
-	const candidates = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
-	for (const filename of candidates) {
+	for (const filename of CONTEXT_FILE_NAMES) {
 		const filePath = join(dir, filename);
 		if (existsSync(filePath)) {
 			try {
@@ -404,7 +405,9 @@ function loadScopedFiles(targets: ScopedContextTargets, cwd: string, agentDir: s
 			if (!file) missing.add(getPathComparisonKey(dir));
 			return file;
 		};
-		for (const file of loadContextFiles(directory, null, load)) files.set(getResourcePathKey(file.path), file);
+		// Sibling scopes may deliberately link to one shared file. Each still needs its own scope label.
+		for (const file of loadContextFiles(directory, null, load))
+			files.set(getPathComparisonKey(dirname(file.path)), file);
 	}
 	return { files: [...files.values()], missing };
 }

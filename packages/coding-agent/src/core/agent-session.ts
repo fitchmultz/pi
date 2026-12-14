@@ -158,7 +158,7 @@ import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts
 import { clearConfigValueCache } from "./resolve-config-value.ts";
 import { DefaultResourceLoader, type ResourceExtensionPaths, type ResourceLoader } from "./resource-loader.ts";
 import { describeRuntime, RUNTIME_RECORD_ENTRY, type RuntimeRecordData } from "./runtime-record.ts";
-import { discoveryDirectory, InstructionTargets, scopedInstructionMessages } from "./scoped-instructions.ts";
+import { discoveryTarget, InstructionTargets, scopedInstructionMessages } from "./scoped-instructions.ts";
 import { resolveActiveSessionCwd, resolveSessionExecutionCwd } from "./session-cwd.ts";
 import { exportSessionToDataFile, exportSessionToJsonl, parseExportTarget } from "./session-export.ts";
 import {
@@ -1388,31 +1388,38 @@ export class AgentSession {
 			: undefined;
 
 		const content = hookResult?.content ?? result.content ?? [];
+		let details: unknown = hookResult?.details ?? result.details;
 		if (
 			!(hookResult?.isError ?? isError) &&
 			this._resourceLoader.loadScopedContextFiles &&
 			!this._baseToolsOverride
 		) {
 			const entry = this._toolDefinitions.get(toolCall.name);
-			const directory =
+			const target =
 				toolCall.name === "change_dir"
-					? this.executionCwd
+					? { directory: this.executionCwd }
 					: entry?.sourceInfo.source === "builtin"
-						? discoveryDirectory(toolCall.name, args, result.details, this._cwd)
+						? discoveryTarget(toolCall.name, args, result.details, this._cwd)
 						: undefined;
-			if (directory) this._instructionTargets(parentToolCallId).discover(directory, this.executionCwd);
+			if (target) {
+				const targets = this._instructionTargets(parentToolCallId);
+				targets.discover(target.directory, this.executionCwd);
+				if (parentToolCallId === undefined && content.length === 1 && content[0].type === "text") {
+					details = targets.readDetails(this._resourceLoader, target, content[0].text, details);
+				}
+			}
 		}
 		// Runs after the extension hook so images injected or replaced by extensions are normalized too.
 		const normalizedContent = await this._normalizeImages(content);
 
-		if (!hookResult && normalizedContent === content) {
+		if (!hookResult && normalizedContent === content && details === result.details) {
 			return undefined;
 		}
 
 		// The hook result already dropped structured content that replaced content no longer matches.
 		return {
 			content: normalizedContent,
-			details: hookResult?.details,
+			details,
 			structuredContent: hookResult ? hookResult.structuredContent : result.structuredContent,
 			isError: hookResult?.isError ?? isError,
 			usage: hookResult?.usage,

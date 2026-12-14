@@ -1,35 +1,55 @@
 /** Local tool targets and the directory instructions still missing from this branch's context. */
 import { statSync } from "node:fs";
-import { dirname, isAbsolute } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { isRecord, queueTarget } from "../extensions/change-working-dir/native-paths.ts";
-import { canonicalizePath, getPathComparisonKey, isPathWithin } from "../utils/paths.ts";
+import { canonicalizePath, getPathComparisonKey, isPathWithin, pathsEqual } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import type { CustomMessage } from "./messages.ts";
-import type { ResourceLoader, ScopedContextTargets } from "./resource-loader.ts";
-import { getResourcePathKey } from "./source-info.ts";
+import { CONTEXT_FILE_NAMES, type ResourceLoader, type ScopedContextTargets } from "./resource-loader.ts";
 import { resolveReadPath, resolveToCwd } from "./tools/path-utils.ts";
 
 const INSTRUCTIONS = "pi.scoped-instructions";
+const instructionNames = new Set(CONTEXT_FILE_NAMES.map((name) => name.toLowerCase()));
+
+interface DiscoveryTarget {
+	directory: string;
+	instructionPath?: string;
+}
 
 /** Called only for successful local tools. The directory wrapper records the actual resolved target. */
-export function discoveryDirectory(name: string, args: unknown, details: unknown, cwd: string): string | undefined {
+export function discoveryTarget(
+	name: string,
+	args: unknown,
+	details: unknown,
+	cwd: string,
+): DiscoveryTarget | undefined {
 	if (name !== "read" && name !== "ls" && name !== "find" && name !== "grep") return undefined;
 	const path = isRecord(args) && typeof args.path === "string" && args.path !== "" ? args.path : ".";
+	const requested =
+		isRecord(details) && typeof details.workingPath === "string"
+			? details.workingPath
+			: name === "read"
+				? resolveReadPath(path, cwd)
+				: resolveToCwd(path, cwd);
+	if (name === "read" && instructionNames.has(basename(requested).toLowerCase())) {
+		// Resolve the directory, not the last symlink: the declaring directory owns this instruction.
+		return { directory: queueTarget(dirname(requested)), instructionPath: requested };
+	}
 	const target =
 		isRecord(details) && typeof details.workingTarget === "string"
 			? details.workingTarget
-			: canonicalizePath(name === "read" ? resolveReadPath(path, cwd) : resolveToCwd(path, cwd));
-	if (name === "read") return dirname(target);
+			: canonicalizePath(requested);
+	if (name === "read") return { directory: dirname(target) };
 	if (name === "grep") {
 		// The target may disappear or become inaccessible after ripgrep succeeds.
 		try {
-			return statSync(target).isDirectory() ? target : dirname(target);
+			return { directory: statSync(target).isDirectory() ? target : dirname(target) };
 		} catch {
 			return undefined;
 		}
 	}
-	return target;
+	return { directory: target };
 }
 
 /** One turn or detached run collects only explicit paths, never command or script text. */
@@ -38,12 +58,24 @@ export class InstructionTargets extends Map<string, "read" | "work"> {
 		if (this.get(directory) !== "work") this.set(directory, isPathWithin(executionCwd, directory) ? "work" : "read");
 	}
 
+	/** Stamp only complete direct reads. The receipt itself preserves the version the model saw. */
+	readDetails(loader: ResourceLoader, target: DiscoveryTarget, text: string, details: unknown): unknown {
+		if (!target.instructionPath || !loader.loadScopedContextFiles || (details !== undefined && !isRecord(details)))
+			return details;
+		const { directory, instructionPath } = target;
+		const { files } = loader.loadScopedContextFiles(new Map([[directory, this.get(directory)!]]));
+		const file = files.find((candidate) => pathsEqual(dirname(candidate.path), directory));
+		if (!file || stripBom(text) !== file.content || !pathsEqual(queueTarget(file.path), queueTarget(instructionPath)))
+			return details;
+		return { ...details, scopedInstructionPath: file.path };
+	}
+
 	edit(paths: readonly string[], executionCwd: string, preview?: boolean): InstructionTargets {
 		const call = new InstructionTargets();
 		for (const path of paths) {
 			if (!isAbsolute(path)) throw new Error("getLocalEditTargets must return absolute local paths.");
 			const directory = dirname(queueTarget(path));
-			if (preview) this.discover(directory, executionCwd);
+			if (preview === true) this.discover(directory, executionCwd);
 			else {
 				this.set(directory, "work");
 				call.set(directory, "work");
@@ -78,14 +110,11 @@ export function scopedInstructionMessages(
 	if (!targets.size || !loader.loadScopedContextFiles) return [];
 	const { files, missing } = loader.loadScopedContextFiles(targets);
 	if (!files.length && !missing.size) return [];
-	// The native read receipt carries the filesystem's spelling (CLAUDE.MD can match CLAUDE.md).
-	const byTarget = new Map(files.map((file) => [queueTarget(file.path), file]));
 	const visible = new Map<string, { path: string; content: CustomMessage["content"] }>();
-	const startup = new Map<string, string>();
 	for (const file of loader.getAgentsFiles().agentsFiles) {
-		startup.set(getResourcePathKey(file.path), file.content);
-		const scope = getResourcePathKey(dirname(file.path));
-		if (missing.has(scope)) visible.set(scope, file);
+		const directory = canonicalizePath(dirname(file.path));
+		const path = join(directory, basename(file.path));
+		visible.set(getPathComparisonKey(directory), { path, content: instructionMessage(path, file.content).content });
 	}
 	for (const message of messages) {
 		if (message === before) break;
@@ -101,14 +130,12 @@ export function scopedInstructionMessages(
 			isRecord(message.details)
 		) {
 			// A full, visible direct read already supplies the text. Nested reads have no such receipt in context.
-			const target = message.details.workingTarget;
-			if (typeof target !== "string") continue;
-			const file = byTarget.get(target);
+			const path = message.details.scopedInstructionPath;
 			const [block] = message.content;
-			if (file && block?.type === "text" && stripBom(block.text) === file.content) {
-				visible.set(getPathComparisonKey(dirname(file.path)), {
-					path: file.path,
-					content: instructionMessage(file.path, file.content).content,
+			if (typeof path === "string" && block?.type === "text") {
+				visible.set(getPathComparisonKey(dirname(path)), {
+					path,
+					content: instructionMessage(path, stripBom(block.text)).content,
 				});
 			}
 		}
@@ -117,7 +144,6 @@ export function scopedInstructionMessages(
 	for (const { path, content } of files) {
 		const scope = getPathComparisonKey(dirname(path));
 		const last = visible.get(scope);
-		if (!last && startup.get(getResourcePathKey(path)) === content) continue;
 		const update = instructionMessage(path, content);
 		if (last?.content !== update.content) updates.push(update);
 	}
