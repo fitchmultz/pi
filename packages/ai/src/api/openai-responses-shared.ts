@@ -255,29 +255,35 @@ function convertVideoCallOutput(name: VideoCallName, callId: string, result: Too
 
 type ToolResultOutputContent = Array<ResponseInputText | ResponseInputImage>;
 
-function convertToolResultOutput<TApi extends Api>(
-	model: Model<TApi>,
-	content: readonly (TextContent | ImageContent)[],
-): string | ToolResultOutputContent {
-	const textResult = contentText(content);
-	const images = content.filter((c): c is ImageContent => c.type === "image");
-	const hasText = textResult.trim().length > 0;
-
-	if (images.length === 0 || !model.input.includes("image")) {
-		return sanitizeSurrogates(hasText ? textResult : images.length > 0 ? "(see attached image)" : "(no tool output)");
+function convertToolResultOutput(content: readonly (TextContent | ImageContent)[]): string | ToolResultOutputContent {
+	// transformMessages has already replaced images for models that cannot see them.
+	if (!content.some((block) => block.type === "image")) {
+		const text = sanitizeSurrogates(contentText(content));
+		return text.trim() ? text : "(no tool output)";
 	}
 
+	// Join adjacent text as on prior requests, but never move a caption across an image.
 	const output: ToolResultOutputContent = [];
-	if (hasText) {
-		output.push({ type: "input_text", text: sanitizeSurrogates(textResult) });
-	}
-	for (const image of images) {
+	const parts: string[] = [];
+	const flushText = () => {
+		if (parts.length === 0) return;
+		const text = sanitizeSurrogates(parts.join("\n"));
+		if (text.trim()) output.push({ type: "input_text", text });
+		parts.length = 0;
+	};
+	for (const block of content) {
+		if (block.type === "text") {
+			parts.push(block.text);
+			continue;
+		}
+		flushText();
 		output.push({
 			type: "input_image",
 			detail: "auto",
-			image_url: `data:${image.mimeType};base64,${image.data}`,
+			image_url: `data:${block.mimeType};base64,${block.data}`,
 		});
 	}
+	flushText();
 	return output;
 }
 
@@ -851,7 +857,7 @@ function renderResponsesTranscript<TApi extends Api>(
 				msgIndex++;
 				continue;
 			}
-			const output = convertToolResultOutput(model, msg.content);
+			const output = convertToolResultOutput(msg.content);
 
 			if (options?.grammarToolInputProperties?.has(msg.toolName)) {
 				messages.push({
