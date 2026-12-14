@@ -451,6 +451,7 @@ export class Agent {
 		this._state.streamingMessage = undefined;
 		this._state.pendingToolCalls = new Set<string>();
 		this._state.errorMessage = undefined;
+		this.renewPersistentDeadline = false;
 		this.clearFollowUpQueue();
 		this.clearSteeringQueue();
 	}
@@ -562,7 +563,7 @@ export class Agent {
 				const prepared = this.preparePersistentRequest?.(model, context, transcript);
 				const persistent = (prepared?.persistent ?? this._state.persistent) && supportsPersistentMode(model);
 				if (this.activeRun) this.activeRun.hasPendingPersistentRequest = persistent;
-				const renewPersistentDeadline = prepared?.renewPersistentDeadline || this.renewPersistentDeadline;
+				const renewPersistentDeadline = prepared?.renewPersistentDeadline ?? this.renewPersistentDeadline;
 				if (persistent) this.renewPersistentDeadline = false;
 				return { ...prepared, persistent, renewPersistentDeadline };
 			},

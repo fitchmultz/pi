@@ -78,14 +78,64 @@ it("does not suppress fixed reasoning or mark a reply persistent on an unsupport
 	expect(agent.state.messages.at(-1)).not.toHaveProperty("persistent");
 });
 
-it("stops instead of retrying truncated calls under an expired deadline", async () => {
+function persistentAgent() {
 	const faux = fauxProvider();
 	const models = createModels();
 	models.setProvider(faux.provider);
+	const requests: SimpleStreamOptions[] = [];
 	const agent = new Agent({
 		initialState: { model: getModel("openai", "gpt-6.3-astra"), persistent: true },
-		streamFn: (_model, context, options) => models.streamSimple(faux.getModel(), context, options),
+		streamFn(_model, context, options) {
+			requests.push(options ?? {});
+			return models.streamSimple(faux.getModel(), context, options);
+		},
 	});
+	return { agent, faux, requests };
+}
+
+it("clears a queued renewal on reset without disabling persistent mode", async () => {
+	const { agent, faux, requests } = persistentAgent();
+	faux.setResponses([fauxAssistantMessage("done")]);
+	agent.queuePersistentDeadlineRenewal();
+	agent.reset();
+	await agent.prompt("new conversation");
+	expect(requests).toMatchObject([{ persistent: true, renewPersistentDeadline: false }]);
+});
+
+it("consumes a queued renewal even when preparation explicitly declines it", async () => {
+	const { agent, faux, requests } = persistentAgent();
+	faux.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+	agent.queuePersistentDeadlineRenewal();
+	agent.preparePersistentRequest = () => ({ renewPersistentDeadline: false });
+	await agent.prompt("first");
+	agent.preparePersistentRequest = undefined;
+	await agent.prompt("second");
+	expect(requests.map((request) => request.renewPersistentDeadline)).toEqual([false, false]);
+});
+
+it("keeps a renewal through preparation failure but consumes it on a failed provider request", async () => {
+	const { agent, faux, requests } = persistentAgent();
+	faux.setResponses([
+		fauxAssistantMessage("", { stopReason: "error", errorMessage: "provider failed" }),
+		fauxAssistantMessage("done"),
+	]);
+	agent.queuePersistentDeadlineRenewal();
+	agent.preparePersistentRequest = () => {
+		throw new Error("preparation failed");
+	};
+	await agent.prompt("start");
+	expect(agent.state.errorMessage).toBe("preparation failed");
+	expect(requests).toHaveLength(0);
+	agent.preparePersistentRequest = () => ({});
+	await agent.prompt("retry");
+	expect(agent.state.errorMessage).toBe("provider failed");
+	await agent.prompt("retry again");
+	expect(agent.state.errorMessage).toBeUndefined();
+	expect(requests.map((request) => request.renewPersistentDeadline)).toEqual([true, false]);
+});
+
+it("stops instead of retrying truncated calls under an expired deadline", async () => {
+	const { agent, faux } = persistentAgent();
 	faux.setResponses([
 		{
 			...fauxAssistantMessage(fauxToolCall("noop", {}), { stopReason: "length" }),
