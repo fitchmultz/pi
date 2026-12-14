@@ -72,7 +72,9 @@ Extensions can read `ctx.getPendingTools?.()` in `session_start` or `before_agen
 
 `ctx.getPendingMcpTools?.()` returns only pending MCP tools after a working-session restore. If any are still pending after `before_agent_start`, Pi warns once outside model context and continues with the available tools. Other pending tools do not hold up the run or trigger this warning.
 
-Restoration waits for new native input. It does not replay a provider action, tool batch, retry, consumed startup prompt or old low-level loop. Accepted native TUI/print buffers remain paused until an explicit new submission; extension reconstruction uses normal `session_start` behavior. CLI `--api-key` stays transient and is never serialized.
+Restoration waits for new native input. It does not replay a provider action, tool batch, retry, consumed startup prompt or old low-level loop. Accepted native TUI/print buffers remain paused until an explicit new submission. CLI `--api-key` stays transient and is never serialized.
+
+Pi adds `restoredFromWorkingSession: true` to the initial [`session_start`](extensions.md#session_start) event without changing its reason or other SDK-supplied fields. Ordinary journal resume, `/new` and `/reload` do not set it.
 
 ## Conditional local control
 

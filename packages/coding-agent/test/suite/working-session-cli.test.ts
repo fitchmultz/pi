@@ -242,9 +242,10 @@ export default function(pi) {
 				`import {existsSync, readFileSync, writeFileSync} from "node:fs";
 export default function(pi) {
 	const path = ${JSON.stringify(observation)};
-	pi.on("session_start", () => {
+	pi.on("session_start", (event) => {
 		const observed = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
 		observed.push({
+			event,
 			mcp: pi.getCommands().some(command => command.name === "mcp"),
 			flag: pi.getFlag("saved-choice"), enabled: pi.getFlag("saved-toggle"), offline: process.env.PI_OFFLINE
 		});
@@ -275,9 +276,10 @@ export default function(pi) {
 			);
 			expect(result.signal).toBeNull();
 			expect(result.code, result.stderr).toBe(0);
+			const flags = { mcp: !disabled, flag: "saved selection", enabled: !disabled, offline: "1" };
 			expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual([
-				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, offline: "1" },
-				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, offline: "1" },
+				{ ...flags, event: { type: "session_start", reason: "startup", restoredFromWorkingSession: true } },
+				{ ...flags, event: { type: "session_start", reason: "new", previousSessionFile: state.sessionFile } },
 			]);
 			expect(readFileSync(state.sessionFile, "utf8")).toBe(`${JSON.stringify(state.header)}\n`);
 		} finally {
