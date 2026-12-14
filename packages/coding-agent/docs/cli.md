@@ -219,7 +219,7 @@ The result tells the model what to do next:
 
 | Case | Result |
 | --- | --- |
-| Good matches | `Loaded 2 tools. They are available from your next call:` followed by names and short descriptions for loaded tools. For script matches, the result shows an inline declaration and says to call it through `codemode`. |
+| Good matches | `Loaded 2 tools. They are available from your next call:` followed by each loaded tool’s name and first sentence (up to 600 characters). The next request includes the full tool declaration. For script matches, the result shows an inline declaration and says to call it through `codemode`. |
 | No good match | `No tool is a close match, so none was loaded. Closest matches; search for an exact name to use one:` followed by the best `limit` matches. |
 | A good match, or a tool the query names, is already declared | `<name> is already active; call it directly.` The search does not load the next best tool instead. |
 | The query names a registered tool that `tool_search` does not search, for example a `hidden` tool or a deselected built-in tool | `<name> is not available in this session; tool_search cannot load it.` |

@@ -195,6 +195,9 @@ function registerCallerTool(
 	});
 }
 
+const reportDescription = `Fetch a report. ${"Detailed usage notes. ".repeat(300).trimEnd()}`;
+const chartDescription = `${"x".repeat(598)}📊${"x".repeat(1000)}`;
+
 /** Tools as a session with MCP servers has them: some loadable by `tool_search`, one active, one unreachable. */
 function searchCatalogExtension(pi: ExtensionAPI): void {
 	const register = (name: string, description: string, exposure?: "deferred" | "hidden") =>
@@ -209,6 +212,8 @@ function searchCatalogExtension(pi: ExtensionAPI): void {
 	register("tracker_list_issues", "List the issues of a project.\nSupports paging.", "deferred");
 	register("tracker_save_issue", "Create or update an issue.", "deferred");
 	register("metrics_query", "Query metrics. Set start and end to choose the command interval.", "deferred");
+	register("fetch_report", reportDescription, "deferred");
+	register("render_chart", chartDescription, "deferred");
 	// Their descriptions hold the words of names they do not have: `board_status`, and the built-in `write`.
 	register("sprint_report", "Write the status of each board to a report.", "deferred");
 	register("team_digest", "Summarize the board status of a team.", "deferred");
@@ -239,7 +244,7 @@ describe("tool_search", () => {
 		const results = harness.session.messages
 			.filter((message): message is ToolResultMessage => message.role === "toolResult")
 			.map((message) => ({ text: (message.content[0] as { text: string }).text, details: message.details }));
-		return { results, active: harness.session.getActiveToolNames() };
+		return { results, active: harness.session.getActiveToolNames(), messages: harness.session.messages };
 	}
 
 	it("lists the closest tools without loading them when none is a good match, and loads one by its name", async () => {
@@ -256,13 +261,26 @@ describe("tool_search", () => {
 			details: { loaded: [], listed: ["metrics_query"] },
 		});
 		expect(results[1]).toEqual({
-			text: [
-				"Loaded 1 tool. They are available from your next call:",
-				"- metrics_query: Query metrics. Set start and end to choose the command interval.",
-			].join("\n"),
+			text: ["Loaded 1 tool. They are available from your next call:", "- metrics_query: Query metrics."].join("\n"),
 			details: { loaded: ["metrics_query"] },
 		});
 		expect(active).toEqual(["tool_search", "board_status", "metrics_query"]);
+	});
+
+	// PIF-358
+	it("shortens only loaded previews and keeps the full descriptions in the next request", async () => {
+		const { results, messages } = await search(
+			{ query: "usage missing unrelated", limit: 1 },
+			{ query: "fetch_report" },
+			{ query: "render_chart" },
+		);
+		expect(results[0].details).toEqual({ loaded: [], listed: ["fetch_report"] });
+		expect(results[0].text).toContain(reportDescription);
+		expect(results[1].text.split("\n").at(-1)).toBe("- fetch_report: Fetch a report.");
+		expect(results[2].text.split("\n").at(-1)).toBe(`- render_chart: ${"x".repeat(598)}…`);
+		const declared = messages.flatMap((message) => (message.role === "system" ? (message.toolsAdded ?? []) : []));
+		expect(declared.find((tool) => tool.name === "fetch_report")?.description).toBe(reportDescription);
+		expect(declared.find((tool) => tool.name === "render_chart")?.description).toBe(chartDescription);
 	});
 
 	it("loads the tools that match most of the query, within the names a +word requires", async () => {
@@ -377,6 +395,7 @@ describe("tool_search", () => {
 		const searchText = (results[0]?.content[0] as { text: string }).text;
 		expect(searchText).toContain("codemode");
 		expect(searchText).toContain("declare const tools: { metrics_query(");
+		expect(searchText).toContain("Query metrics. Set start and end to choose the command interval.");
 		expect(searchText).toContain("top-level tool declarations were not modified");
 		expect(getMessageText(results[1])).toContain("metrics_query");
 		expect(harness.session.getActiveToolNames()).toEqual(["codemode", "tool_search", "board_status"]);
