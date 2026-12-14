@@ -3,47 +3,23 @@
 import {
 	GPT_6_NO_NONE_EFFORT_MODEL_IDS,
 	OPENAI_LONG_CONTEXT_INPUT_THRESHOLD,
+	OPENAI_STANDARD_COSTS,
+	openAILongContextTier,
 	openAiTemperatureSupport,
 	stripOpenAiPrefix,
 } from "../../src/api/openai-catalog.ts";
 import type { Api, Model, ModelCost } from "../../src/types.ts";
 import { type ChatModel, mergeCompat, mergeThinking } from "../define.ts";
-import { roundCost } from "../sources/models-dev.ts";
 
-export { OPENAI_LONG_CONTEXT_INPUT_THRESHOLD };
+export { OPENAI_LONG_CONTEXT_INPUT_THRESHOLD, OPENAI_STANDARD_COSTS };
 
 /** OpenAI bills prompts above 272K input tokens at 2x input and 1.5x output rates. */
 export function withOpenAiLongContextPricing(cost: ModelCost): ModelCost {
 	return {
 		...cost,
-		tiers: [
-			{
-				inputTokensAbove: OPENAI_LONG_CONTEXT_INPUT_THRESHOLD,
-				input: roundCost(cost.input * 2),
-				output: roundCost(cost.output * 1.5),
-				cacheRead: roundCost(cost.cacheRead * 2),
-				cacheWrite: roundCost(cost.cacheWrite * 2),
-			},
-		],
+		tiers: [openAILongContextTier(cost)],
 	};
 }
-
-// Keep current OpenAI prices authoritative until models.dev and passthrough
-// catalogs catch up.
-// https://developers.openai.com/api/docs/pricing
-export const OPENAI_STANDARD_COSTS: Record<string, ModelCost> = {
-	"gpt-5.6-luna": { input: 0.2, output: 1.2, cacheRead: 0.02, cacheWrite: 0.25 },
-	"gpt-5.6-sol": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 },
-	"gpt-5.6-terra": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2.5 },
-	"gpt-6-astra": { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
-	"gpt-6-luna": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
-	"gpt-6-sol": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
-	"gpt-6.1-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
-	"gpt-6.1-terra": { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },
-	"gpt-6.2-astra": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
-	"gpt-6.2-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
-	"gpt-6.3-astra": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
-};
 
 /**
  * GPT-6 Luna on the Decisions API bills input tokens only, with the same long-context multiplier as

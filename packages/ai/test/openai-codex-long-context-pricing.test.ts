@@ -191,7 +191,7 @@ describe("OpenAI Codex & ChatGPT subscription >272K pricing", () => {
 		expect(baseOverrideSignInResult.usage.cost.input).toBeCloseTo(0.21, 10);
 		expect(baseOverrideSignInResult.usage.cost.total).toBeCloseTo(0.93, 10);
 
-		// Lower custom tiers (e.g. 128K) still apply on Sign in with ChatGPT while >=272K tiers are ignored.
+		// Explicit custom tiers (both <272K and custom >=272K rates) still apply on Sign in with ChatGPT.
 		const customTierOpenAi: Model<"openai-responses"> = {
 			...openaiAstra,
 			cost: {
@@ -211,8 +211,28 @@ describe("OpenAI Codex & ChatGPT subscription >272K pricing", () => {
 			transport: "sse",
 		}).result();
 		expect(customSignInResult.stopReason).toBe("stop");
-		// 30k * 12 + 10k * 50 + 300k * 0.6 + 20k * 15 = 0.36 + 0.50 + 0.18 + 0.30 = 1.34
+		// Default >272K tier is stripped; 128K custom tier applies: 30k * 12 + 10k * 50 + 300k * 0.6 + 20k * 15 = 1.34
 		expect(customSignInResult.usage.cost.total).toBeCloseTo(1.34, 10);
+
+		// Explicit custom >=272K tier with non-default rates (e.g. input=18) is honored on Sign in with ChatGPT.
+		const custom272kOpenAi: Model<"openai-responses"> = {
+			...openaiAstra,
+			cost: {
+				input: 7,
+				output: 40,
+				cacheRead: 0.4,
+				cacheWrite: 10,
+				tiers: [{ inputTokensAbove: 272000, input: 18, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+			},
+		};
+		const custom272kSignInResult = await responsesStream(custom272kOpenAi, normalizeContext({ messages: [] }), {
+			apiKey: CHATGPT_SIGN_IN_TOKEN,
+			fetch: makeSseFetch(),
+			transport: "sse",
+		}).result();
+		expect(custom272kSignInResult.stopReason).toBe("stop");
+		// 30k * 18 + 10k * 60 + 300k * 0.8 + 20k * 20 = 1.78
+		expect(custom272kSignInResult.usage.cost.total).toBeCloseTo(1.78, 10);
 
 		// Standard pay-as-you-go OpenAI API key keeps >272K long-context pricing.
 		const apiKeyResult = await responsesStream(openaiAstra, normalizeContext({ messages: [] }), {

@@ -192,7 +192,7 @@ describe("remote catalog provider", () => {
 		}
 	});
 
-	it("skips >=272K tiers across base-only models.json overrides on Sign in with ChatGPT while preserving lower custom tiers", async () => {
+	it("strips default >272K tiers across base-only models.json overrides on Sign in with ChatGPT while preserving explicit custom tiers", async () => {
 		const events = [
 			{ type: "response.created", response: { id: "resp_override" } },
 			{
@@ -227,7 +227,15 @@ describe("remote catalog provider", () => {
 									cost: {
 										input: 7,
 										tiers: [
-											{ inputTokensAbove: 128000, input: 12, output: 50, cacheRead: 0.6, cacheWrite: 15 },
+											{ inputTokensAbove: 272000, input: 18, output: 60, cacheRead: 0.8, cacheWrite: 20 },
+										],
+									},
+								},
+								"gpt-6.2-sol": {
+									cost: {
+										input: 2,
+										tiers: [
+											{ inputTokensAbove: 128000, input: 3, output: 15, cacheRead: 0.2, cacheWrite: 4 },
 										],
 									},
 								},
@@ -247,15 +255,20 @@ describe("remote catalog provider", () => {
 			const baseOverrideModel = composed
 				.getModels()
 				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.3-astra");
-			const lowerTierModel = composed
+			const custom272kModel = composed
 				.getModels()
 				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.2-astra");
+			const lowerTierModel = composed
+				.getModels()
+				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.2-sol");
 			expect(baseOverrideModel).toBeDefined();
+			expect(custom272kModel).toBeDefined();
 			expect(lowerTierModel).toBeDefined();
 
-			// Base-only override on Sign in with ChatGPT skips >=272K tiers and uses input=7:
-			// 30k * 7 + 10k * 40 + 300k * 0.4 + 20k * 10 = $0.93.
-			const signInBaseResult = await responsesStream(baseOverrideModel!, normalizeContext({ messages: [] }), {
+			// Base-only override on Sign in with ChatGPT strips the inherited default >272K tier and uses input=7:
+			// 30k * 7 + 10k * 40 + 300k * 0.4 + 20k * 10 = $0.93 (including across JSON round-trips).
+			const serializedBaseOverride = JSON.parse(JSON.stringify(baseOverrideModel)) as Model<"openai-responses">;
+			const signInBaseResult = await responsesStream(serializedBaseOverride, normalizeContext({ messages: [] }), {
 				apiKey: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig",
 				fetch: makeFetch(),
 				transport: "sse",
@@ -271,14 +284,23 @@ describe("remote catalog provider", () => {
 			}).result();
 			expect(apiKeyBaseResult.usage.cost.total).toBeCloseTo(1.72, 10);
 
-			// Lower custom tier (<272K) is honored on Sign in with ChatGPT:
-			// 30k * 12 + 10k * 50 + 300k * 0.6 + 20k * 15 = $1.34.
+			// Explicit custom >=272K tier (input=18) is honored on Sign in with ChatGPT:
+			// 30k * 18 + 10k * 60 + 300k * 0.8 + 20k * 20 = $1.78.
+			const signInCustom272kResult = await responsesStream(custom272kModel!, normalizeContext({ messages: [] }), {
+				apiKey: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig",
+				fetch: makeFetch(),
+				transport: "sse",
+			}).result();
+			expect(signInCustom272kResult.usage.cost.total).toBeCloseTo(1.78, 10);
+
+			// Explicit lower custom tier (<272K) is also honored on Sign in with ChatGPT:
+			// 30k * 3 + 10k * 15 + 300k * 0.2 + 20k * 4 = $0.38.
 			const signInLowerTierResult = await responsesStream(lowerTierModel!, normalizeContext({ messages: [] }), {
 				apiKey: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig",
 				fetch: makeFetch(),
 				transport: "sse",
 			}).result();
-			expect(signInLowerTierResult.usage.cost.total).toBeCloseTo(1.34, 10);
+			expect(signInLowerTierResult.usage.cost.total).toBeCloseTo(0.38, 10);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
