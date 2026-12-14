@@ -169,17 +169,13 @@ export default function(pi) {
 		const observed = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
 		observed.push({
 			mcp: pi.getCommands().some(command => command.name === "mcp"),
-			flag: pi.getFlag("saved-choice"), enabled: pi.getFlag("saved-toggle"), once: pi.getFlag("once"), offline: process.env.PI_OFFLINE
+			flag: pi.getFlag("saved-choice"), enabled: pi.getFlag("saved-toggle"), offline: process.env.PI_OFFLINE
 		});
 		writeFileSync(path, JSON.stringify(observed));
 	});
 	pi.registerFlag("saved-choice", {type: "string", default: "new default"});
 	pi.registerFlag("saved-toggle", {type: "boolean", default: ${disabled}});
-	pi.registerFlag("once", {type: "boolean", default: false});
-	pi.registerCommand("replace", {handler: async (_args, ctx) => {
-		pi.resetFlag("once");
-		await ctx.newSession();
-	}});
+	pi.registerCommand("replace", {handler: async (_args, ctx) => {await ctx.newSession();}});
 }`,
 			);
 			state.launch!.extensions = ["builtin:mcp", extension];
@@ -187,7 +183,6 @@ export default function(pi) {
 			state.flags = [
 				["saved-choice", "saved selection"],
 				["saved-toggle", !disabled],
-				["once", true],
 			];
 			if (disabled) state.launch!.disabledBuiltinExtensions = ["mcp"];
 			// Empty native history must not acquire synthetic model/thinking metadata on startup.
@@ -204,10 +199,39 @@ export default function(pi) {
 			expect(result.signal).toBeNull();
 			expect(result.code, result.stderr).toBe(0);
 			expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual([
-				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, once: true, offline: "1" },
-				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, once: false, offline: "1" },
+				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, offline: "1" },
+				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, offline: "1" },
 			]);
 			expect(readFileSync(state.sessionFile, "utf8")).toBe(`${JSON.stringify(state.header)}\n`);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("does not replay a consumed launch flag on /new (PIF-362)", async () => {
+		const h = await createHarness();
+		try {
+			const extension = join(h.tempDir, "once.ts");
+			const observations = join(h.tempDir, "values");
+			writeFileSync(
+				extension,
+				`import { appendFileSync } from "node:fs";
+export default function(pi) {
+	pi.registerFlag("once", {type: "boolean", default: false});
+	pi.on("session_start", () => appendFileSync(${JSON.stringify(observations)}, String(pi.getFlag("once")) + "\\n"));
+	pi.registerCommand("replace", {handler: async (_args, ctx) => {
+		pi.resetFlag("once");
+		await ctx.newSession();
+	}});
+}`,
+			);
+			const result = await runCli(["-e", extension, "--once", "--print", "/replace"], h.tempDir, {
+				...process.env,
+				[ENV_AGENT_DIR]: h.tempDir,
+				PI_OFFLINE: "1",
+			});
+			expect(result.code, result.stderr).toBe(0);
+			expect(readFileSync(observations, "utf8")).toBe("true\nfalse\n");
 		} finally {
 			h.cleanup();
 		}
