@@ -7,8 +7,10 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.event_name == 'push' && format('push-{0}', github.sha) || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  # Keep one main run active and replace its pending successor. A retry of an
+  # old SHA or an explicit full run must never displace a fresh push or PR.
+  group: ci-${{ github.event_name }}-${{ github.run_attempt == '1' && github.event_name != 'workflow_dispatch' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   scope:
@@ -19,7 +21,9 @@ jobs:
       actions: read
       pull-requests: read
     outputs:
-      test-matrix: ${{ steps.scope.outputs.test-matrix }}
+      linux-matrix: ${{ steps.scope.outputs.linux-matrix }}
+      mac-matrix: ${{ steps.scope.outputs.mac-matrix }}
+      mac-suites: ${{ steps.scope.outputs.mac-suites }}
       docs-only: ${{ steps.scope.outputs.docs-only }}
       skip-matrix: ${{ steps.scope.outputs.docs-only == 'true' || steps.reuse.outputs.verified == 'true' }}
     steps:
@@ -38,6 +42,7 @@ jobs:
       - name: Select affected test suites
         id: scope
         env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -90,17 +95,15 @@ jobs:
       - name: Check released changelog sections
         run: npm run check:released-changelogs
 
-  # Tests are split across parallel jobs so the slowest suites do not run back to back. macOS runs the same suites
-  # through test.sh, as a local run there does (isolated home, a deep TMPDIR): file watching (FSEvents), socket path
-  # limits and timing differ from Linux and catch macOS-only regressions.
+  # Linux runs in parallel with macOS capacity selection.
   test:
     name: ${{ matrix.label }}
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.skip-matrix != 'true' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.scope.outputs.test-matrix) }}
+      matrix: ${{ fromJSON(needs.scope.outputs.linux-matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -113,29 +116,21 @@ jobs:
           cache: npm
 
       - name: Configure Linux backup DNS resolvers
-        if: runner.os == 'Linux' && matrix.name != 'durable' && matrix.name != 'chord'
+        if: matrix.name != 'durable' && matrix.name != 'chord'
         uses: fitchmultz/.github/.github/actions/setup-linux-dns@508d2e23c75cab8fdd28bc62fc7fed2a9a0d1cca # main
 
       # fd and ripgrep are used by coding-agent tools tests and tui autocomplete tests.
       - name: Install system dependencies
-        if: runner.os == 'Linux' && matrix.name != 'durable' && matrix.name != 'chord'
+        if: matrix.name != 'durable' && matrix.name != 'chord'
         run: |
           bash scripts/ci-apt-get.sh --no-install-recommends fd-find ripgrep tmux lsof procps
           sudo ln -s "$(command -v fdfind)" /usr/local/bin/fd
-
-      - name: Install system dependencies (macOS)
-        if: runner.os == 'macOS' && matrix.name != 'durable' && matrix.name != 'chord'
-        run: brew install fd ripgrep tmux
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
       - name: Build
         run: |
-          # Exercise a case-aliased checkout without a second install, build and test job.
-          if [ "$RUNNER_OS" = macOS ] && [ "${{ matrix.name }}" = coding-agent ]; then
-            cd "$(dirname "$PWD")/$(basename "$PWD" | tr '[:lower:]' '[:upper:]')"
-          fi
           case "${{ matrix.name }}" in
             coding-agent|durable|chord) node scripts/build.mjs "${{ matrix.name }}" ;;
             *) npm run build ;;
@@ -143,19 +138,19 @@ jobs:
 
       # Fork: guard request-time extension dependency resolution in the standalone CLI.
       - name: Setup Bun
-        if: runner.os == 'Linux' && matrix.name == 'coding-agent' && matrix.node == '26'
+        if: matrix.name == 'coding-agent' && matrix.node == '26'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
 
       - name: Build standalone CLI
-        if: runner.os == 'Linux' && matrix.name == 'coding-agent' && matrix.node == '26'
+        if: matrix.name == 'coding-agent' && matrix.node == '26'
         run: |
           ./scripts/build-binaries.sh --skip-install --skip-build --no-archive \
             --platform linux-x64 --out "$RUNNER_TEMP/pi-compiled"
 
       - name: Compiled extension packages
-        if: runner.os == 'Linux' && matrix.name == 'coding-agent' && matrix.node == '26'
+        if: matrix.name == 'coding-agent' && matrix.node == '26'
         env:
           PI_TEST_COMPILED_CLI: ${{ runner.temp }}/pi-compiled/linux-x64/pi
         run: |
@@ -170,20 +165,81 @@ jobs:
         if: matrix.name == 'other'
         run: npm run build:daemon --workspace packages/env
 
-      - name: macOS restart and process tests
-        if: runner.os == 'macOS' && matrix.name == 'coding-agent'
-        timeout-minutes: 30
-        run: ./test.sh -- scripts/test-suite.sh coding-agent processes
-
       - name: Test
-        # GitHub's macos-latest ARM64 runners default Node 26 V8 old space to ~2 GiB, causing
-        # export-compact.test.ts (MAX_V8_STRING_LENGTH ~512 MiB) to OOM under Vitest's fork pool.
-        run: |
-          if [ "${{ runner.os }}" = "macOS" ] && [ "${{ matrix.name }}" = "coding-agent" ]; then
-            ./test.sh -- env NODE_OPTIONS="--max-old-space-size=4096" scripts/test-suite.sh coding-agent remaining
-          else
-            ./test.sh -- scripts/test-suite.sh "${{ matrix.name }}"
-          fi
+        run: ./test.sh -- scripts/test-suite.sh "${{ matrix.name }}"
+
+  mac-capacity:
+    name: macOS capacity ${{ github.sha }}
+    needs: scope
+    if: >-
+      needs.scope.outputs.skip-matrix == 'false' && vars.PI_MACOS_VM == 'true' &&
+      github.repository == 'fitchmultz/pi' && github.actor == 'fitchmultz' && github.run_attempt == '1' &&
+      ((github.event_name == 'pull_request' && github.base_ref == 'main' &&
+        github.event.pull_request.user.login == 'fitchmultz' && github.event.pull_request.head.repo.full_name == github.repository) ||
+       ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      route: ${{ steps.capacity.outputs.route }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 'Check isolated macOS capacity: ${{ needs.scope.outputs.mac-suites }}'
+        id: capacity
+        env:
+          MAC_SUITES: ${{ needs.scope.outputs.mac-suites }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-mac-capacity.mjs
+
+  # Keep the exact job names used by the merge-tree proof. Only a skipped
+  # capacity check or an explicit hosted route can fall back, never a failure.
+  test-mac:
+    name: ${{ matrix.label }}
+    needs: [scope, mac-capacity]
+    if: >-
+      !cancelled() && needs.scope.outputs.skip-matrix == 'false' &&
+      (needs.mac-capacity.result == 'skipped' ||
+       (needs.mac-capacity.result == 'success' &&
+        (needs.mac-capacity.outputs.route == 'passed' || needs.mac-capacity.outputs.route == 'hosted')))
+    runs-on: ${{ github.run_attempt == '1' && needs.mac-capacity.outputs.route == 'passed' && 'ubuntu-latest' || 'macos-latest' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.scope.outputs.mac-matrix) }}
+    steps:
+      - name: Confirm isolated macOS suites passed
+        if: runner.os == 'Linux'
+        env:
+          CAPACITY_RESULT: ${{ needs.mac-capacity.result }}
+          ROUTE: ${{ needs.mac-capacity.outputs.route }}
+        run: test "$CAPACITY_RESULT" = success && test "$ROUTE" = passed
+
+      - name: Checkout
+        if: runner.os == 'macOS'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        if: runner.os == 'macOS'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+          check-latest: true
+          cache: npm
+
+      - name: Install system dependencies
+        if: runner.os == 'macOS' && matrix.name != 'durable' && matrix.name != 'chord'
+        run: brew install fd ripgrep tmux coreutils
+
+      - name: Build and test
+        if: runner.os == 'macOS'
+        run: scripts/ci-mac.sh "${{ matrix.name }}"
 
   mcp-conformance:
     needs: scope
@@ -210,18 +266,22 @@ jobs:
 
   ci-gate:
     name: ci-gate
-    needs: [scope, build-check, test, mcp-conformance]
+    needs: [scope, build-check, test, mac-capacity, test-mac, mcp-conformance]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Verify required CI scope results
+      # Successful push attempts with this step certify cumulative coverage.
+      # Older green runs only checked the last push and cannot serve as a base.
+      - name: Verify cumulative CI through ${{ github.sha }}
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs-only }}
           SKIP_MATRIX: ${{ needs.scope.outputs.skip-matrix }}
           BUILD_CHECK_RESULT: ${{ needs.build-check.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          MAC_CAPACITY_RESULT: ${{ needs.mac-capacity.result }}
+          MAC_TEST_RESULT: ${{ needs.test-mac.result }}
           MCP_RESULT: ${{ needs.mcp-conformance.result }}
         run: |
           set -euo pipefail
@@ -239,4 +299,6 @@ jobs:
           require_ok "scope" "$SCOPE_RESULT" "false"
           require_ok "build-check" "$BUILD_CHECK_RESULT" "false"
           require_ok "test" "$TEST_RESULT" "$SKIP_MATRIX"
+          require_ok "mac-capacity" "$MAC_CAPACITY_RESULT" "true"
+          require_ok "test-mac" "$MAC_TEST_RESULT" "$SKIP_MATRIX"
           require_ok "mcp-conformance" "$MCP_RESULT" "$DOCS_ONLY"

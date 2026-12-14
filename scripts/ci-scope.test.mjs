@@ -10,6 +10,18 @@ import { verifiedRun } from "./ci-reuse.mjs";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const scriptPath = join(repoRoot, "scripts/ci-scope.mjs");
+const workflow = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/ci.yml"), "utf8"));
+const repoName = "fitchmultz/pi";
+
+function successfulPush(sha) {
+	const run = {
+		id: 72, run_attempt: 2, event: "push", conclusion: "success", path: ".github/workflows/ci.yml",
+		head_branch: "main", head_sha: sha, head_repository: { full_name: repoName },
+	};
+	const step = workflow.jobs["ci-gate"].steps[0].name.replace("${{ github.sha }}", sha);
+	const gate = { name: "ci-gate", conclusion: "success", steps: [{ name: step, conclusion: "success" }] };
+	return { runs: [run], jobs: [gate], total_count: 1 };
+}
 
 function createRepoFixture(t) {
 	const root = mkdtempSync(join(tmpdir(), "pi-ci-scope-"));
@@ -40,8 +52,15 @@ function createRepoFixture(t) {
 	write("README.md", "# pi\n");
 	const base = commit("initial");
 
+	writeFileSync(join(root, "gh"), `#!/bin/sh
+case "$2" in
+  'repos/${repoName}/actions/workflows/ci.yml/runs?event=push&branch=main&status=success') echo "$RUNS";;
+  'repos/${repoName}/actions/runs/72/attempts/2/jobs?per_page=100') echo "$JOBS";;
+  *) echo private-error >&2; exit 1;;
+esac
+`, { mode: 0o755 });
 	let callId = 0;
-	const invoke = (args) => {
+	const invoke = (args, ci = {}) => {
 		callId += 1;
 		const outputFile = join(root, `output-${callId}.txt`);
 		const summaryFile = join(root, `summary-${callId}.md`);
@@ -50,6 +69,10 @@ function createRepoFixture(t) {
 			encoding: "utf8",
 			env: {
 				...process.env,
+				PATH: `${root}:${process.env.PATH}`,
+				GITHUB_REPOSITORY: repoName,
+				RUNS: JSON.stringify({ workflow_runs: ci.runs }),
+				JOBS: JSON.stringify({ jobs: ci.jobs, total_count: ci.total_count }),
 				GITHUB_OUTPUT: outputFile,
 				GITHUB_STEP_SUMMARY: summaryFile,
 			},
@@ -63,7 +86,9 @@ function createRepoFixture(t) {
 		};
 	};
 
-	return { repo, git, write, remove, commit, base, invoke };
+	const push = (before, head, ci = successfulPush(before)) =>
+		invoke(["--event", "push", "--base", before, "--head", head], ci);
+	return { repo, git, write, remove, commit, base, invoke, push };
 }
 
 const all = ["coding-agent", "other", "durable", "chord"];
@@ -73,7 +98,15 @@ function assertPlanned(result, suites) {
 	const plan = JSON.parse(result.stdout);
 	const docsOnly = suites.length === 0;
 	assert.equal(plan.docsOnly, docsOnly);
-	assert.equal(result.output, `docs-only=${docsOnly}\ntest-matrix=${JSON.stringify(plan.matrix)}\n`);
+	const outputs = Object.fromEntries(result.output.trim().split("\n").map((line) => line.split("=")));
+	assert.equal(outputs["docs-only"], String(docsOnly));
+	assert.deepEqual(JSON.parse(outputs["test-matrix"]), plan.matrix);
+	const linux = JSON.parse(outputs["linux-matrix"]).include;
+	const mac = JSON.parse(outputs["mac-matrix"]).include;
+	assert.deepEqual(linux, plan.matrix.include.filter((job) => job.os === "ubuntu-latest"));
+	assert.deepEqual(mac, plan.matrix.include.filter((job) => job.os === "macos-latest"));
+	assert.deepEqual(mac.map((job) => job.label), suites.map((name) => `test (${name} / Node 26, macos)`));
+	assert.equal(outputs["mac-suites"], suites.join(","));
 	const expected = suites.flatMap((name) => {
 		const targets = ["ubuntu-latest/26", "macos-latest/26"];
 		if (name === "coding-agent" || name === "other") targets.push("ubuntu-latest/24");
@@ -81,6 +114,19 @@ function assertPlanned(result, suites) {
 	});
 	assert.deepEqual(plan.matrix.include.map(({ name, os, node }) => `${name}/${os}/${node}`).sort(), expected.sort());
 }
+
+test("PIF-365: the capacity request and the hosted matrix use the same selected Mac suites", () => {
+	const capacity = workflow.jobs["mac-capacity"];
+	assert.equal(capacity.name, "macOS capacity ${{ github.sha }}");
+	const step = capacity.steps.find(({ id }) => id === "capacity");
+	assert.equal(step.env.MAC_SUITES, "${{ needs.scope.outputs.mac-suites }}");
+	assert.equal(step.name, `Check isolated macOS capacity: ${step.env.MAC_SUITES}`);
+	for (const [id, platform] of [["test", "linux"], ["test-mac", "mac"]]) {
+		const job = workflow.jobs[id];
+		assert.equal(job.name, "${{ matrix.label }}");
+		assert.equal(job.strategy.matrix, "${{ fromJSON(needs.scope.outputs." + platform + "-matrix) }}");
+	}
+});
 
 test("restricts the matrix only when all changed paths are classified", (t) => {
 	const f = createRepoFixture(t);
@@ -105,7 +151,7 @@ test("restricts the matrix only when all changed paths are classified", (t) => {
 		f.write("FORK.md", path);
 		f.write(path);
 		const head = f.commit();
-		assertPlanned(f.invoke(["--event", "push", "--base", base, "--head", head]), suites);
+		assertPlanned(f.push(base, head), suites);
 		base = head;
 	}
 	f.remove("packages/coding-agent/src/cli.ts");
@@ -129,7 +175,7 @@ test("scoped changes still test every consuming workspace, including private and
 	for (const changed of workspaces) {
 		f.write(`packages/${changed.dir}/src/change.ts`);
 		const head = f.commit();
-		const result = f.invoke(["--event", "push", "--base", base, "--head", head]);
+		const result = f.push(base, head);
 		const jobs = JSON.parse(result.stdout).matrix.include;
 		const affected = new Set([changed]);
 		for (const dependency of affected) {
@@ -181,12 +227,65 @@ test("pull_request compares against merge-base so concurrent main runtime commit
 	assertPlanned(f.invoke(["--event", "pull_request", "--base", mainHead, "--head", prHead]), ["coding-agent", "other", "durable"]);
 });
 
+test("PIF-365: coalesced pushes cover every first-parent change since verified main, including reverts and merges", (t) => {
+	const f = createRepoFixture(t);
+	f.write("scripts/unrelated.mjs");
+	const baseline = f.commit();
+	f.git("checkout", "-q", "-b", "topic");
+	f.write("packages/ai/src/a.ts");
+	f.write("packages/coding-agent/src/b.ts");
+	const topic = f.commit();
+	f.git("checkout", "-q", baseline);
+	f.git("merge", "--no-ff", "-q", "-m", "merge topic", topic);
+	f.remove("packages/ai/src/a.ts");
+	const before = f.commit("revert");
+	f.write("README.md", "docs");
+	const head = f.commit();
+
+	const ci = successfulPush(baseline);
+	// GitHub order is not proof of ancestry. Neither an older green run nor a
+	// green second parent may replace the nearest successful main baseline.
+	ci.runs.unshift({ ...ci.runs[0], head_sha: f.base }, { ...ci.runs[0], head_sha: topic });
+	const result = f.push(before, head, ci);
+	assertPlanned(result, ["coding-agent", "other", "durable"]);
+	assert.deepEqual(JSON.parse(result.stdout).files.sort(), ["README.md", "packages/ai/src/a.ts", "packages/coding-agent/src/b.ts"]);
+	assert.match(result.summary, new RegExp(baseline));
+	assertPlanned(f.push(before, head), []);
+	assertPlanned(f.push(topic, head, ci), all);
+	assertPlanned(f.push(baseline, head, successfulPush(before)), all);
+});
+
+test("PIF-365: a green subset, stale proof, incomplete jobs or missing API access never starts a narrower range", (t) => {
+	const f = createRepoFixture(t);
+	f.write("README.md", "docs");
+	const head = f.commit();
+	const ci = successfulPush(f.base);
+	const [run] = ci.runs;
+	const [gate] = ci.jobs;
+	for (const mismatch of [
+		{ runs: [] }, { runs: [{ ...run, head_sha: head }] },
+		{ runs: [{ ...run, event: "pull_request" }] }, { runs: [{ ...run, head_branch: "other" }] },
+		{ runs: [{ ...run, path: ".github/workflows/env.yml" }] },
+		{ runs: [{ ...run, head_repository: { full_name: "fork/pi" } }] },
+		{ runs: [{ ...run, conclusion: "cancelled" }] }, { runs: [{ ...run, run_attempt: 1 }] },
+		{ total_count: 2 }, { jobs: [gate, gate], total_count: 2 },
+		{ jobs: [{ ...gate, conclusion: "failure" }] },
+		{ jobs: [{ ...gate, steps: [{ name: "Verify required CI scope results", conclusion: "success" }] }] },
+		{ jobs: [{ ...gate, steps: [{ ...gate.steps[0], conclusion: "skipped" }] }] },
+		{ jobs: successfulPush(head).jobs },
+	]) {
+		const result = f.push(f.base, head, { ...ci, ...mismatch });
+		assertPlanned(result, all);
+		assert.doesNotMatch(result.stdout + result.stderr + result.summary, /private-error/);
+	}
+});
+
 test("fails closed on workflow_dispatch, empty diffs, initial-branch pushes, and missing base commits, and rejects invalid arguments", (t) => {
 	const f = createRepoFixture(t);
 	assertPlanned(f.invoke(["--event", "workflow_dispatch", "--base", "", "--head", f.base]), all);
 
 	const emptyCommit = f.commit("empty");
-	assertPlanned(f.invoke(["--event", "push", "--base", f.base, "--head", emptyCommit]), all);
+	assertPlanned(f.push(f.base, emptyCommit), all);
 	assertPlanned(f.invoke(["--event", "push", "--base", "0".repeat(40), "--head", emptyCommit]), all);
 	assertPlanned(f.invoke(["--event", "push", "--base", "a".repeat(40), "--head", emptyCommit]), all);
 	assertPlanned(f.invoke(["--event", "pull_request", "--base", "a".repeat(40), "--head", emptyCommit]), all);
@@ -208,13 +307,14 @@ test("fails closed on workflow_dispatch, empty diffs, initial-branch pushes, and
 
 test("PEA-245: only reuse a green same-repo PR matrix for the exact push base, tree and required lanes", (t) => {
 	const f = createRepoFixture(t);
+	f.write("packages/ai/src/pending.ts");
+	const base = f.commit("untested main change");
 	f.write("packages/coding-agent/src/reuse.ts");
 	const head = f.commit();
-	const { matrix } = JSON.parse(f.invoke(["--event", "push", "--base", f.base, "--head", head]).stdout);
+	const { matrix } = JSON.parse(f.push(base, head).stdout);
 	const labels = matrix.include.map((job) => job.label);
-	const repo = "fitchmultz/pi";
-	const local = { full_name: repo };
-	const push = { repo, head, base: f.base, tree: f.git("rev-parse", "HEAD^{tree}"), labels };
+	const local = { full_name: repoName };
+	const push = { repo: repoName, head, base, tree: f.git("rev-parse", "HEAD^{tree}") };
 	const pr = {
 		merged_at: "2026-12-11T21:28:27Z", merge_commit_sha: head,
 		base: { ref: "main", repo: local }, head: { sha: "tip", repo: local },
@@ -223,15 +323,14 @@ test("PEA-245: only reuse a green same-repo PR matrix for the exact push base, t
 		id: 42, run_attempt: 2, event: "pull_request", conclusion: "success",
 		path: ".github/workflows/ci.yml", head_sha: "tip", head_repository: local,
 	};
-	const merge = { sha: "a".repeat(40), parents: [{ sha: f.base }, { sha: "tip" }], tree: { sha: push.tree } };
-	const workflow = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/ci.yml"), "utf8"));
+	const merge = { sha: "a".repeat(40), parents: [{ sha: base }, { sha: "tip" }], tree: { sha: push.tree } };
 	const step = workflow.jobs.scope.steps.find(({ uses }) => uses?.startsWith("actions/checkout@"));
 	const checkout = { name: step.name.replace("${{ github.sha }}", merge.sha), conclusion: "success" };
 	const post = { name: `Post ${checkout.name}`, conclusion: "success" };
 	const scope = { name: "scope", conclusion: "success", steps: [checkout, post] };
 	const jobs = ["ci-gate", "test (coding-agent / Node 24)", "test (coding-agent / Node 26)", "test (coding-agent / Node 26, macos)"]
 		.map((name) => ({ name, conclusion: "success" }));
-	const verify = ({ pulls = [pr], runs = [run], commit = merge, lanes = jobs, scopes = [scope] } = {}) => {
+	const verify = ({ pulls = [pr], runs = [run], commit = merge, lanes = jobs, scopes = [scope], required = labels } = {}) => {
 		const attempt = [...scopes, ...lanes];
 		const responses = {
 			[`commits/${head}/pulls`]: pulls,
@@ -239,9 +338,15 @@ test("PEA-245: only reuse a green same-repo PR matrix for the exact push base, t
 			[`git/commits/${merge.sha}`]: commit,
 			"actions/runs/42/attempts/2/jobs?per_page=100": { total_count: attempt.length, jobs: attempt },
 		};
-		return verifiedRun(push, (path) => responses[path]);
+		return verifiedRun({ ...push, labels: required }, (path) => responses[path]);
 	};
 	assert.deepEqual(verify(), { kind: "reuse", id: 42 });
+	const cumulative = JSON.parse(f.push(base, head, successfulPush(f.base)).stdout).matrix.include;
+	const required = cumulative.map((job) => job.label);
+	assert.deepEqual(verify({ required }), { kind: "rerun", reason: "missing PR job: test (other / Node 24)" });
+	assert.deepEqual(verify({ required, lanes: [jobs[0], ...required.map((name) => ({ name, conclusion: "success" }))] }), {
+		kind: "reuse", id: 42,
+	});
 	assert.deepEqual(verify({ lanes: [...jobs, { name: "other", conclusion: "success" }] }), { kind: "reuse", id: 42 });
 	for (const steps of [
 		undefined, [], [post], [checkout, checkout], [checkout, { ...checkout, name: `Checkout ${head}` }],
@@ -269,7 +374,7 @@ test("PEA-245: only reuse a green same-repo PR matrix for the exact push base, t
 		{ commit: { ...merge, sha: head } },
 		{ commit: { ...merge, tree: { sha: "different" } } },
 		{ commit: { ...merge, parents: [{ sha: "stale" }, { sha: "tip" }] } },
-		{ commit: { ...merge, parents: [{ sha: f.base }, { sha: "other" }] } },
+		{ commit: { ...merge, parents: [{ sha: base }, { sha: "other" }] } },
 		{ lanes: jobs.slice(1) }, { lanes: [...jobs, jobs[1]] },
 	]) assert.equal(verify(mismatch).kind, "rerun");
 });
@@ -302,12 +407,12 @@ test("matrix fallback writes one summary reason without exposing GitHub command 
 });
 
 test("ci-gate accepts a verified matrix skip but still requires independent push checks", () => {
-	const { jobs } = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/ci.yml"), "utf8"));
-	const gate = jobs["ci-gate"].steps[0].run;
+	const gate = workflow.jobs["ci-gate"].steps[0].run;
 	const check = (changes) => spawnSync("bash", ["-c", gate], {
 		env: {
 			SCOPE_RESULT: "success", BUILD_CHECK_RESULT: "success", MCP_RESULT: "success",
-			DOCS_ONLY: "false", SKIP_MATRIX: "true", TEST_RESULT: "skipped", ...changes,
+			DOCS_ONLY: "false", SKIP_MATRIX: "true", TEST_RESULT: "skipped",
+			MAC_CAPACITY_RESULT: "skipped", MAC_TEST_RESULT: "skipped", ...changes,
 		},
 	}).status;
 	assert.equal(check({}), 0);
@@ -315,6 +420,15 @@ test("ci-gate accepts a verified matrix skip but still requires independent push
 		{ SCOPE_RESULT: "failure" }, { BUILD_CHECK_RESULT: "skipped" }, { MCP_RESULT: "failure" },
 		{ SKIP_MATRIX: "false" }, { TEST_RESULT: "cancelled" },
 	]) assert.equal(check(changes), 1);
+
+	const hosted = { SKIP_MATRIX: "false", TEST_RESULT: "success", MAC_TEST_RESULT: "success" };
+	assert.equal(check(hosted), 0);
+	assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "success" }), 0);
+	for (const result of ["failure", "cancelled", "skipped"]) {
+		assert.equal(check({ ...hosted, MAC_TEST_RESULT: result }), 1);
+		assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "success", MAC_TEST_RESULT: result }), 1);
+	}
+	assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "failure" }), 1);
 });
 
 test("every Linux apt-get step in ci.yml and env.yml configures backup DNS resolvers beforehand", () => {

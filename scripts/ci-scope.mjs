@@ -4,13 +4,15 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { verifiedBaseline } from "./ci-reuse.mjs";
 
 const help = `Usage:
   node scripts/ci-scope.mjs --event pull_request|push|workflow_dispatch [--base SHA --head SHA]
 
-Compare immutable Git commits (the merge base on pull_request), print JSON,
-and write docs-only and test-matrix to GITHUB_OUTPUT. Manual dispatch,
-unknown paths, workspace configuration and missing comparisons run all suites.`;
+Compare immutable Git commits (the merge base on pull_request; every change
+since verified main CI on push), print JSON, and write the scope and platform
+matrices to GITHUB_OUTPUT. Manual dispatch, unknown paths, workspace configuration
+and missing comparisons run all suites.`;
 
 const ZERO_SHA = "0".repeat(40);
 const SHA_PATTERN = /^[a-f0-9]{40}$/;
@@ -54,7 +56,7 @@ function selectSuites(files) {
 		if (pkg !== "coding-agent" && pkg !== "evals") suites.add("other");
 		if (pkg === "ai" || pkg === "codemode") suites.add("durable");
 	}
-	return [...suites];
+	return allSuites.filter((suite) => suites.has(suite));
 }
 
 function testMatrix(suites) {
@@ -81,6 +83,31 @@ function hasCommit(sha) {
 	return spawnSync("git", ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`], { timeout: 30_000 }).status === 0;
 }
 
+function pushPaths(base, head) {
+	const repo = process.env.GITHUB_REPOSITORY;
+	if (!repo) return [];
+	try {
+		const [checkout, ...parents] = git("rev-list", "--first-parent", "HEAD").trim().split("\n");
+		const previous = parents.indexOf(base);
+		if (checkout !== head || previous === -1) return [];
+		const baseline = verifiedBaseline(repo, parents.slice(previous));
+		if (!baseline) return [];
+		// Include merges, deletions and changes later reverted. An endpoint diff
+		// can turn a skipped code change followed by a revert into a docs-only run.
+		const paths = git(
+			"log", "--first-parent", "--diff-merges=first-parent", "--no-renames",
+			"--format=", "--name-only", "-z", `${baseline}..${head}`, "--",
+		);
+		if (process.env.GITHUB_STEP_SUMMARY) {
+			appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Cumulative changes since verified main CI at ${baseline}.\n`);
+		}
+		return [...new Set(paths.split("\0").filter(Boolean))];
+	} catch {
+		// Missing history or API proof must select every lane. Never log API output.
+		return [];
+	}
+}
+
 function changedPaths({ event, base, head }) {
 	if (event === "workflow_dispatch") return [];
 	if (event !== "pull_request" && event !== "push") {
@@ -91,15 +118,12 @@ function changedPaths({ event, base, head }) {
 	assertShaFormat("base", base);
 	if (base === ZERO_SHA || !hasCommit(base)) return [];
 
-	let before = base;
-	if (event === "pull_request") {
-		const mergeBase = spawnSync("git", ["merge-base", base, head], { encoding: "utf8", timeout: 30_000 });
-		if (mergeBase.status !== 0) return [];
-		before = mergeBase.stdout.trim();
-	}
+	if (event === "push") return pushPaths(base, head);
+	const mergeBase = spawnSync("git", ["merge-base", base, head], { encoding: "utf8", timeout: 30_000 });
+	if (mergeBase.status !== 0) return [];
 
 	// Keep deletions and both sides of renames, even for filenames containing newlines.
-	return git("diff", "--name-only", "-z", "--no-renames", before, head, "--").split("\0").filter(Boolean);
+	return git("diff", "--name-only", "-z", "--no-renames", mergeBase.stdout.trim(), head, "--").split("\0").filter(Boolean);
 }
 
 try {
@@ -123,7 +147,15 @@ try {
 		const docsOnly = suites.length === 0;
 		const matrix = testMatrix(suites);
 		if (process.env.GITHUB_OUTPUT) {
-			appendFileSync(process.env.GITHUB_OUTPUT, `docs-only=${docsOnly}\ntest-matrix=${JSON.stringify(matrix)}\n`);
+			// Reuse requires every label, even though the platforms run independently.
+			const platform = (os) => JSON.stringify({ include: matrix.include.filter((lane) => lane.os === os) });
+			appendFileSync(process.env.GITHUB_OUTPUT, [
+				`docs-only=${docsOnly}`,
+				`test-matrix=${JSON.stringify(matrix)}`,
+				`linux-matrix=${platform("ubuntu-latest")}`,
+				`mac-matrix=${platform("macos-latest")}`,
+				`mac-suites=${suites.join(",")}`,
+			].join("\n") + "\n");
 		}
 		if (process.env.GITHUB_STEP_SUMMARY) {
 			appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Test suites: ${docsOnly ? "docs only" : suites.join(", ")}\n`);

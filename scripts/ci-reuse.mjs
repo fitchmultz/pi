@@ -1,8 +1,34 @@
-// A push may reuse matrix jobs only from the successful CI run for the exact PR merge tree.
+// Proofs for cumulative main coverage and exact PR merge-tree reuse.
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 
 const rerun = (reason) => ({ kind: "rerun", reason });
+
+function api(repo, path) {
+	return JSON.parse(execFileSync("gh", ["api", `repos/${repo}/${path}`], {
+		encoding: "utf8", stdio: "pipe", timeout: 30_000,
+	}));
+}
+
+// One page and one attempt suffice: if the nearest candidate lacks proof,
+// bootstrap a new baseline with a full matrix rather than walking old runs.
+export function verifiedBaseline(repo, ancestors) {
+	const { workflow_runs } = api(repo, "actions/workflows/ci.yml/runs?event=push&branch=main&status=success");
+	const candidates = new Map(workflow_runs.map((run) => [run.head_sha, run]));
+	const run = candidates.get(ancestors.find((sha) => candidates.has(sha)));
+	if (!run?.id || !run.run_attempt || run.head_repository?.full_name !== repo) return;
+	if (run.path !== ".github/workflows/ci.yml" || run.event !== "push" || run.head_branch !== "main") return;
+	if (run.conclusion !== "success") return;
+
+	// Only this gate verifies the cumulative plan (including any exact PR reuse).
+	// A successful pre-coalescing push may have skipped an earlier failed suite.
+	const { jobs, total_count } = api(repo, `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
+	if (jobs.length !== total_count) return;
+	const gates = jobs.filter((job) => job.name === "ci-gate");
+	if (gates.length !== 1 || gates[0].conclusion !== "success") return;
+	const proof = gates[0].steps?.filter((step) => step.name === `Verify cumulative CI through ${run.head_sha}`);
+	if (proof?.length === 1 && proof[0].conclusion === "success") return run.head_sha;
+}
 
 export function verifiedRun({ repo, head, base, tree, labels }, get) {
 	const pulls = get(`commits/${head}/pulls`, "associated pull requests");
@@ -64,9 +90,7 @@ function checkPush(repo) {
 		const labels = JSON.parse(TEST_MATRIX).include.map((job) => job.label);
 		return verifiedRun({ repo, head, base, tree, labels }, (path, resource) => {
 			source = `GitHub API: ${resource}`;
-			return JSON.parse(execFileSync("gh", ["api", `repos/${repo}/${path}`], {
-				encoding: "utf8", stdio: "pipe", timeout: 30_000,
-			}));
+			return api(repo, path);
 		});
 	} catch {
 		return rerun(`could not read ${source}`);
