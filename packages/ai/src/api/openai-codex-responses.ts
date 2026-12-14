@@ -783,7 +783,6 @@ async function processStream(
 			grammarToolInputProperties,
 			resolveServiceTier: resolveCodexServiceTier,
 			applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
-			ignoreCostTiers: true,
 			failedResponseError: codexFailedResponseError,
 		},
 	);
@@ -1136,7 +1135,6 @@ async function processWebSocketStream(
 				grammarToolInputProperties,
 				resolveServiceTier: resolveCodexServiceTier,
 				applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
-				ignoreCostTiers: true,
 				failedResponseError: codexFailedResponseError,
 			},
 		);

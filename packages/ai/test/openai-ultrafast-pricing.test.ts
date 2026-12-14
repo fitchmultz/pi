@@ -120,12 +120,10 @@ describe.each(["responses", "codex-sse", "codex-websocket"] as const)("Ultrafast
 					);
 		const result = await stream.result();
 		expect(result.stopReason).toBe("stop");
-		// API-key Responses honors request-wide input tiers; Codex subscription/extra-credit usage uses flat base rates.
-		const tierFactor = transport === "responses" ? 2 : 1;
-		expect(result.usage.cost.input).toBeCloseTo(0.00003 * tierFactor * multiplier, 10);
-		expect(result.usage.cost.output).toBeCloseTo(0.000021 * tierFactor * multiplier, 10);
-		expect(result.usage.cost.cacheRead).toBeCloseTo(0.000002 * tierFactor * multiplier, 10);
-		expect(result.usage.cost.cacheWrite).toBeCloseTo(0.000012 * tierFactor * multiplier, 10);
-		expect(result.usage.cost.total).toBeCloseTo(0.000065 * tierFactor * multiplier, 10);
+		expect(result.usage.cost.input).toBeCloseTo(0.00006 * multiplier, 10);
+		expect(result.usage.cost.output).toBeCloseTo(0.000042 * multiplier, 10);
+		expect(result.usage.cost.cacheRead).toBeCloseTo(0.000004 * multiplier, 10);
+		expect(result.usage.cost.cacheWrite).toBeCloseTo(0.000024 * multiplier, 10);
+		expect(result.usage.cost.total).toBeCloseTo(0.00013 * multiplier, 10);
 	});
 });

@@ -96,13 +96,15 @@ describe("OpenAI Codex & ChatGPT subscription >272K pricing", () => {
 		}
 	});
 
-	it("strips remote overlay cost.tiers on openai-codex while preserving them on openai", () => {
+	it("strips remote overlay default >272K tier on openai-codex while preserving explicit custom tiers and openai tiers", () => {
+		const defaultTier = { inputTokensAbove: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 };
+		const customTier = { inputTokensAbove: 128000, input: 12, output: 50, cacheRead: 0.6, cacheWrite: 15 };
 		const tieredCost = {
 			input: 8,
 			output: 40,
 			cacheRead: 0.4,
 			cacheWrite: 10,
-			tiers: [{ inputTokensAbove: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+			tiers: [defaultTier],
 		};
 
 		const codexOverlay: Model<"openai-codex-responses"> = {
@@ -121,6 +123,13 @@ describe("OpenAI Codex & ChatGPT subscription >272K pricing", () => {
 		expect(normalizedCodex.cost).toEqual({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 });
 		expect(normalizedCodex.cost.tiers).toBeUndefined();
 
+		const codexWithCustomTier: Model<"openai-codex-responses"> = {
+			...codexOverlay,
+			cost: { ...tieredCost, tiers: [customTier, defaultTier] },
+		};
+		const normalizedCodexCustom = normalizeOpenAIModel(codexWithCustomTier);
+		expect(normalizedCodexCustom.cost.tiers).toEqual([customTier]);
+
 		const openaiOverlay: Model<"openai-responses"> = {
 			id: "gpt-6.3-astra",
 			name: "GPT-6.3 Astra",
@@ -134,10 +143,10 @@ describe("OpenAI Codex & ChatGPT subscription >272K pricing", () => {
 			maxTokens: 128000,
 		};
 		const normalizedOpenAi = normalizeOpenAIModel(openaiOverlay);
-		expect(normalizedOpenAi.cost.tiers).toEqual(tieredCost.tiers);
+		expect(normalizedOpenAi.cost.tiers).toEqual([defaultTier]);
 	});
 
-	it("skips >272K tiers for Sign in with ChatGPT on openai-responses while keeping them for API keys and gateways", async () => {
+	it("skips inherited >272K tier for Sign in with ChatGPT while honoring explicit custom tiers, API keys, and gateways", async () => {
 		const openaiAstra = getModel("openai", "gpt-6.3-astra")!;
 		expect(openaiAstra.cost.tiers).toBeDefined();
 
@@ -153,6 +162,26 @@ describe("OpenAI Codex & ChatGPT subscription >272K pricing", () => {
 		expect(subscriptionResult.usage.cost.cacheRead).toBeCloseTo(0.12, 10);
 		expect(subscriptionResult.usage.cost.cacheWrite).toBeCloseTo(0.2, 10);
 		expect(subscriptionResult.usage.cost.total).toBeCloseTo(0.96, 10);
+
+		// Explicit user models.json custom tier still applies on Sign in with ChatGPT.
+		const customTierOpenAi: Model<"openai-responses"> = {
+			...openaiAstra,
+			cost: {
+				input: 8,
+				output: 40,
+				cacheRead: 0.4,
+				cacheWrite: 10,
+				tiers: [{ inputTokensAbove: 128000, input: 12, output: 50, cacheRead: 0.6, cacheWrite: 15 }],
+			},
+		};
+		const customSignInResult = await responsesStream(customTierOpenAi, normalizeContext({ messages: [] }), {
+			apiKey: CHATGPT_SIGN_IN_TOKEN,
+			fetch: makeSseFetch(),
+			transport: "sse",
+		}).result();
+		expect(customSignInResult.stopReason).toBe("stop");
+		// 30k * 12 + 10k * 50 + 300k * 0.6 + 20k * 15 = 0.36 + 0.50 + 0.18 + 0.30 = 1.34
+		expect(customSignInResult.usage.cost.total).toBeCloseTo(1.34, 10);
 
 		// Standard pay-as-you-go OpenAI API key keeps >272K long-context pricing.
 		const apiKeyResult = await responsesStream(openaiAstra, normalizeContext({ messages: [] }), {
@@ -183,31 +212,39 @@ describe("OpenAI Codex & ChatGPT subscription >272K pricing", () => {
 	});
 
 	it.each(["sse", "websocket"] as const)(
-		"ignores >272K tiers on openai-codex-responses (%s) even if custom model config specifies tiers",
+		"prices built-in openai-codex flat above 272K (%s) while honoring explicit custom modelOverrides.cost.tiers",
 		async (transport) => {
 			if (transport === "websocket") vi.stubGlobal("WebSocket", OfflineWebSocket);
-			const customTieredCodexModel: Model<"openai-codex-responses"> = {
-				...getModel("openai-codex", "gpt-6.3-astra")!,
-				cost: {
-					input: 8,
-					output: 40,
-					cacheRead: 0.4,
-					cacheWrite: 10,
-					tiers: [{ inputTokensAbove: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
-				},
-			};
-			const result = await codexStream(customTieredCodexModel, normalizeContext({ messages: [] }), {
+			const builtinCodex = getModel("openai-codex", "gpt-6.3-astra")!;
+			const flatResult = await codexStream(builtinCodex, normalizeContext({ messages: [] }), {
 				apiKey: CODEX_TOKEN,
 				fetch: makeSseFetch(),
 				transport,
 				env: {},
 			}).result();
-			expect(result.stopReason).toBe("stop");
-			expect(result.usage.cost.input).toBeCloseTo(0.24, 10);
-			expect(result.usage.cost.output).toBeCloseTo(0.4, 10);
-			expect(result.usage.cost.cacheRead).toBeCloseTo(0.12, 10);
-			expect(result.usage.cost.cacheWrite).toBeCloseTo(0.2, 10);
-			expect(result.usage.cost.total).toBeCloseTo(0.96, 10);
+			expect(flatResult.stopReason).toBe("stop");
+			expect(flatResult.usage.cost.total).toBeCloseTo(0.96, 10);
+
+			// Explicit custom tier (e.g. models.json modelOverrides.cost.tiers at 128K) still applies unchanged.
+			const customTieredCodex: Model<"openai-codex-responses"> = {
+				...getModel("openai-codex", "gpt-6.2-sol")!,
+				cost: {
+					input: 2,
+					output: 10,
+					cacheRead: 0.1,
+					cacheWrite: 2.5,
+					tiers: [{ inputTokensAbove: 128000, input: 3, output: 15, cacheRead: 0.2, cacheWrite: 4 }],
+				},
+			};
+			const customResult = await codexStream(customTieredCodex, normalizeContext({ messages: [] }), {
+				apiKey: CODEX_TOKEN,
+				fetch: makeSseFetch(),
+				transport,
+				env: {},
+			}).result();
+			expect(customResult.stopReason).toBe("stop");
+			// 30k * 3 + 10k * 15 + 300k * 0.2 + 20k * 4 = 0.09 + 0.15 + 0.06 + 0.08 = 0.38
+			expect(customResult.usage.cost.total).toBeCloseTo(0.38, 10);
 		},
 	);
 });

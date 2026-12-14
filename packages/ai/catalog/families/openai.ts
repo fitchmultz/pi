@@ -2,6 +2,7 @@
 
 import {
 	GPT_6_NO_NONE_EFFORT_MODEL_IDS,
+	OPENAI_LONG_CONTEXT_INPUT_THRESHOLD,
 	openAiTemperatureSupport,
 	stripOpenAiPrefix,
 } from "../../src/api/openai-catalog.ts";
@@ -9,7 +10,7 @@ import type { Api, Model, ModelCost } from "../../src/types.ts";
 import { type ChatModel, mergeCompat, mergeThinking } from "../define.ts";
 import { roundCost } from "../sources/models-dev.ts";
 
-export const OPENAI_LONG_CONTEXT_INPUT_THRESHOLD = 272000;
+export { OPENAI_LONG_CONTEXT_INPUT_THRESHOLD };
 
 /** OpenAI bills prompts above 272K input tokens at 2x input and 1.5x output rates. */
 export function withOpenAiLongContextPricing(cost: ModelCost): ModelCost {

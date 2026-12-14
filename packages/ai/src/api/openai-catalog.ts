@@ -1,5 +1,22 @@
-import type { AnyModel, Api, Model } from "../types.ts";
+import type { AnyModel, Api, Model, ModelCost, ModelCostTier } from "../types.ts";
 import { isModelType } from "../utils/model-operations.ts";
+
+/** OpenAI's API long-context input threshold above which API keys pay 2x input / 1.5x output. */
+export const OPENAI_LONG_CONTEXT_INPUT_THRESHOLD = 272000;
+
+function roundCost(value: number): number {
+	return Number(value.toFixed(6));
+}
+
+function isDefaultOpenAILongContextTier(cost: ModelCost, tier: ModelCostTier): boolean {
+	return (
+		tier.inputTokensAbove === OPENAI_LONG_CONTEXT_INPUT_THRESHOLD &&
+		tier.input === roundCost(cost.input * 2) &&
+		tier.output === roundCost(cost.output * 1.5) &&
+		tier.cacheRead === roundCost(cost.cacheRead * 2) &&
+		tier.cacheWrite === roundCost(cost.cacheWrite * 2)
+	);
+}
 
 /**
  * GPT-6 models that reject `reasoning.effort: "none"`, so `off` thinking is unavailable.
@@ -43,11 +60,19 @@ export const OPENAI_RESPONSES_INPUT_LIMITS = {
 	images: { maxPerRequest: 1500 },
 } as const;
 
-/** Return `model` without request-wide input pricing tiers, or `model` unchanged when it has none. */
-export function withoutOpenAICostTiers<TModel extends Model<Api>>(model: TModel): TModel {
-	if (model.cost.tiers === undefined) return model;
-	const { tiers: _tiers, ...cost } = model.cost;
-	return { ...model, cost };
+/**
+ * Return `model` without OpenAI's inherited >272K long-context tier (2x input/cache, 1.5x output),
+ * preserving any explicit custom tiers configured by the user.
+ */
+export function withoutOpenAIDefaultLongContextTier<TModel extends Model<Api>>(model: TModel): TModel {
+	const tiers = model.cost.tiers;
+	if (!tiers?.some((tier) => isDefaultOpenAILongContextTier(model.cost, tier))) return model;
+	const remaining = tiers.filter((tier) => !isDefaultOpenAILongContextTier(model.cost, tier));
+	const { tiers: _tiers, ...flatCost } = model.cost;
+	return {
+		...model,
+		cost: remaining.length > 0 ? { ...flatCost, tiers: remaining } : flatCost,
+	};
 }
 
 export function normalizeOpenAIModel<TModel extends AnyModel>(model: TModel): TModel {
@@ -56,15 +81,15 @@ export function normalizeOpenAIModel<TModel extends AnyModel>(model: TModel): TM
 	const isCodex = model.provider === "openai-codex" && model.api === "openai-codex-responses";
 	if (!isDirectOpenAI && !isCodex) return model;
 
-	// ChatGPT Codex subscription and extra-credit usage never apply OpenAI API >272K long-context tiers,
-	// even when an upstream pi.dev overlay still ships them.
-	const stripCodexTiers = isCodex && model.cost.tiers !== undefined;
-	const needsPromptCache = isDirectOpenAI && model.cost.cacheWrite > 0 && model.promptCache === undefined;
-	const supportsImages = model.input.includes("image");
-	const needsBytes = supportsImages && model.inputLimits?.maxRequestBytes === undefined;
-	const needsImages = supportsImages && model.inputLimits?.images?.maxPerRequest === undefined;
-	if (!stripCodexTiers && !needsPromptCache && !needsBytes && !needsImages) return model;
-	const baseModel = stripCodexTiers ? withoutOpenAICostTiers(model) : model;
+	// ChatGPT Codex subscription and extra-credit usage never apply OpenAI API's inherited >272K
+	// long-context tier, even when an upstream pi.dev overlay still ships it.
+	const baseModel = isCodex ? withoutOpenAIDefaultLongContextTier(model) : model;
+	const strippedCodexTier = baseModel !== model;
+	const needsPromptCache = isDirectOpenAI && baseModel.cost.cacheWrite > 0 && baseModel.promptCache === undefined;
+	const supportsImages = baseModel.input.includes("image");
+	const needsBytes = supportsImages && baseModel.inputLimits?.maxRequestBytes === undefined;
+	const needsImages = supportsImages && baseModel.inputLimits?.images?.maxPerRequest === undefined;
+	if (!strippedCodexTier && !needsPromptCache && !needsBytes && !needsImages) return model;
 	return {
 		...baseModel,
 		...(needsPromptCache ? { promptCache: { ...OPENAI_EXPLICIT_PROMPT_CACHE_TTL } } : {}),
