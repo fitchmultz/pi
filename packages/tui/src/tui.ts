@@ -737,49 +737,6 @@ export function isViewportTUI(tui: TUI): tui is ViewportTUI {
 	return (tui as Partial<ViewportTUI>)[VIEWPORT_TUI] === true;
 }
 
-/** Active TUI instances per terminal, used by test harnesses to await scheduled frame settlement. */
-const terminalTuis = new WeakMap<Terminal, Set<TuiBase>>();
-
-export async function waitForTerminalRender(terminal: Terminal, timeoutMs = 2000): Promise<void> {
-	// Yield a 0ms macrotask so nextTick render scheduling and 0ms UI timers (e.g. auto-hide) enqueue first.
-	await new Promise<void>((resolve) => setTimeout(resolve, 0));
-	const deadline = performance.now() + timeoutMs;
-	while (true) {
-		const instances = terminalTuis.get(terminal);
-		const pending = instances ? [...instances].filter((tui) => tui.isRenderPendingForTest()) : [];
-		if (pending.length === 0) return;
-		const remaining = deadline - performance.now();
-		if (remaining <= 0) {
-			throw new Error(`Timed out waiting for TUI render after ${timeoutMs}ms`);
-		}
-		await new Promise<void>((resolve, reject) => {
-			let done = false;
-			let left = pending.length;
-			const onSettled = () => {
-				if (done) return;
-				left -= 1;
-				if (left === 0) {
-					done = true;
-					clearTimeout(timer);
-					resolve();
-				}
-			};
-			const timer = setTimeout(() => {
-				if (done) return;
-				done = true;
-				for (const tui of pending) {
-					tui.removeRenderSettledWaiterForTest(onSettled);
-				}
-				reject(new Error(`Timed out waiting for TUI render after ${timeoutMs}ms`));
-			}, remaining);
-			for (const tui of pending) {
-				tui.addRenderSettledWaiterForTest(onSettled);
-			}
-		});
-		await new Promise<void>((resolve) => process.nextTick(resolve));
-	}
-}
-
 export abstract class TuiBase extends Container implements TUI {
 	abstract readonly mode: TuiMode;
 	public terminal: Terminal;
@@ -806,7 +763,7 @@ export abstract class TuiBase extends Container implements TUI {
 	protected contentChanged = true;
 	private immediateRenderScheduled = false;
 	private renderTimer: NodeJS.Timeout | undefined;
-	private renderSettledWaiters = new Set<() => void>();
+	private renderIdle: PromiseWithResolvers<void> | undefined;
 	private lastRenderAt = 0;
 	private static readonly MIN_RENDER_INTERVAL_MS = 16;
 	// Frames that change content wait twice the median cost of the last five, so rendering a long transcript takes at
@@ -1284,12 +1241,6 @@ export abstract class TuiBase extends Container implements TUI {
 
 	start(): void {
 		this.stopped = false;
-		let instances = terminalTuis.get(this.terminal);
-		if (!instances) {
-			instances = new Set();
-			terminalTuis.set(this.terminal, instances);
-		}
-		instances.add(this);
 		process.off("exit", this.exitRestoreHandler);
 		process.on("exit", this.exitRestoreHandler);
 		this.ownsTerminal = true;
@@ -1365,11 +1316,10 @@ export abstract class TuiBase extends Container implements TUI {
 
 	stop(options: TuiStopOptions = {}): void {
 		this.stopped = true;
-		terminalTuis.get(this.terminal)?.delete(this);
 		process.off("exit", this.exitRestoreHandler);
 		this.cancelRenderTimer();
 		this.renderRequested = false;
-		this.notifyRenderSettled();
+		this.resolveRenderIdle();
 		if (this.terminalColorSchemeNotificationsEnabled) {
 			this.terminal.write("\x1b[?2031l");
 		}
@@ -1389,7 +1339,15 @@ export abstract class TuiBase extends Container implements TUI {
 		this.renderRequested = false;
 		this.cancelRenderTimer();
 		this.renderMeasuredFrame();
-		this.notifyRenderSettled();
+		this.resolveRenderIdle();
+	}
+
+	whenRenderIdle(): Promise<void> {
+		if (this.stopped || (!this.renderRequested && !this.renderTimer)) {
+			return Promise.resolve();
+		}
+		this.renderIdle ??= Promise.withResolvers<void>();
+		return this.renderIdle.promise;
 	}
 
 	requestRender(force = false): void {
@@ -1452,7 +1410,7 @@ export abstract class TuiBase extends Container implements TUI {
 		process.nextTick(() => {
 			this.immediateRenderScheduled = false;
 			if (this.stopped || !this.renderRequested) {
-				this.notifyRenderSettled();
+				this.resolveRenderIdle();
 				return;
 			}
 			// A previously queued scheduleRender() can create a timer before this
@@ -1460,7 +1418,7 @@ export abstract class TuiBase extends Container implements TUI {
 			this.cancelRenderTimer();
 			this.renderRequested = false;
 			this.renderMeasuredFrame();
-			this.notifyRenderSettled();
+			this.resolveRenderIdle();
 		});
 	}
 
@@ -1470,35 +1428,16 @@ export abstract class TuiBase extends Container implements TUI {
 		this.renderTimer = undefined;
 	}
 
-	/** @internal */
-	isRenderPendingForTest(): boolean {
-		return !this.stopped && (this.renderRequested || this.renderTimer !== undefined);
-	}
-
-	/** @internal */
-	addRenderSettledWaiterForTest(waiter: () => void): void {
-		if (!this.isRenderPendingForTest()) {
-			waiter();
-			return;
-		}
-		this.renderSettledWaiters.add(waiter);
-	}
-
-	/** @internal */
-	removeRenderSettledWaiterForTest(waiter: () => void): void {
-		this.renderSettledWaiters.delete(waiter);
-	}
-
-	private notifyRenderSettled(): void {
-		if (this.isRenderPendingForTest() || this.renderSettledWaiters.size === 0) return;
-		const waiters = [...this.renderSettledWaiters];
-		this.renderSettledWaiters.clear();
-		for (const waiter of waiters) waiter();
+	private resolveRenderIdle(): void {
+		if (!this.renderIdle || (!this.stopped && (this.renderRequested || this.renderTimer))) return;
+		const idle = this.renderIdle;
+		this.renderIdle = undefined;
+		idle.resolve();
 	}
 
 	private scheduleRender(): void {
 		if (this.stopped || this.renderTimer || !this.renderRequested) {
-			this.notifyRenderSettled();
+			this.resolveRenderIdle();
 			return;
 		}
 		const elapsed = performance.now() - this.lastRenderAt;
@@ -1506,7 +1445,7 @@ export abstract class TuiBase extends Container implements TUI {
 		this.renderTimer = setTimeout(() => {
 			this.renderTimer = undefined;
 			if (this.stopped || !this.renderRequested) {
-				this.notifyRenderSettled();
+				this.resolveRenderIdle();
 				return;
 			}
 			this.renderRequested = false;
@@ -1514,7 +1453,7 @@ export abstract class TuiBase extends Container implements TUI {
 			if (this.renderRequested) {
 				this.scheduleRender();
 			} else {
-				this.notifyRenderSettled();
+				this.resolveRenderIdle();
 			}
 		}, delay);
 	}

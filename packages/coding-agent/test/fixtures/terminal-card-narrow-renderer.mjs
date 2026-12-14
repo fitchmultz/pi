@@ -43,14 +43,14 @@ chat.addChild(assistant);
 renderer.addChild(chat);
 renderer.start();
 try {
-	await terminal.waitForRender();
+	await terminal.waitForRender(renderer);
 	console.log("initial frame settled");
 	const nextMessage = assistantMessage(`- ${item}\n  - ${item}\n    - ${item}`);
 	if (operation === "update") assistant.updateContent(nextMessage, true);
 	else if (operation === "append") chat.addChild(new AssistantMessageComponent(nextMessage));
 	else throw new Error(`Unknown operation: ${operation}`);
 	renderer.requestRender();
-	await terminal.waitForRender();
+	await terminal.waitForRender(renderer);
 	assert.ok(terminal.getScrollBuffer().join("\n").includes(item), "updated content reached the terminal");
 	console.log("narrow renderer lifecycle completed");
 } finally {

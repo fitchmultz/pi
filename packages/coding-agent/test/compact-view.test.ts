@@ -380,7 +380,7 @@ describe("compact Activity and messages", () => {
 			const calls = assistants.map((assistant) => vi.spyOn(assistant, "render"));
 			const documents = vi.spyOn(chat, "render");
 			const frame = async () => {
-				await terminal.waitForRender();
+				await terminal.waitForRender(renderer);
 				expect(documents).toHaveBeenCalledTimes(1);
 				for (const call of calls) expect(call).toHaveBeenCalledTimes(1);
 				const lines = documents.mock.results[0].value as string[];
