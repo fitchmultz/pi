@@ -10,6 +10,7 @@ import { grepRenderers } from "./renderers/grep.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import {
 	DEFAULT_MAX_BYTES,
+	formatCountLimit,
 	formatSize,
 	GREP_MAX_LINE_LENGTH,
 	sliceTail,
@@ -334,9 +335,7 @@ export function createGrepToolDefinition(
 							// Build actionable notices for truncation and match limits.
 							const notices: string[] = [];
 							if (matchLimitReached) {
-								notices.push(
-									`${effectiveLimit} matches limit reached. Use limit=${effectiveLimit * 2} for more, or refine pattern`,
-								);
+								notices.push(formatCountLimit("matches", effectiveLimit, truncation));
 								details.matchLimitReached = effectiveLimit;
 							}
 							if (truncation.truncated) {

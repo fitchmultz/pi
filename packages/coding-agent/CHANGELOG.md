@@ -117,6 +117,7 @@
 
 ### Fixed
 
+- `grep`, `find`, and `ls` no longer suggest increasing the result count when the byte limit already cuts the output short.
 - `grep` keeps the first match in view on long lines. `read` no longer prompts for an empty page after a final newline.
 - OpenAI provider-summary requests keep the recorded service tier of the first retained reply when an extension changes the current tier.
 - After cancellation, background commands started by an extension can wake the session without re-enabling wakes from older jobs.
