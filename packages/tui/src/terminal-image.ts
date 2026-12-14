@@ -66,18 +66,47 @@ export interface SixelEncodeRequest {
  */
 export type SixelImageEncoder = (request: SixelEncodeRequest) => string | null;
 
+export interface TmuxClientCapabilities {
+	termname: string;
+	termtype: string;
+	features: readonly string[];
+	flags: readonly string[];
+}
+
 export interface TmuxCapabilities {
 	hyperlinks: boolean;
 	sixel: boolean;
 	passthrough?: boolean;
 	passthroughAll?: boolean;
 	cellDimensions?: CellDimensions;
+	/** Clients attached to this pane's tmux session (empty when detached). */
+	clients?: readonly TmuxClientCapabilities[];
 }
 
 export type TmuxCapabilityProbe = () => boolean | TmuxCapabilities;
 
-let cachedCapabilities: TerminalCapabilities | null = null;
+export interface RefreshCapabilitiesOptions {
+	force?: boolean;
+	minIntervalMs?: number;
+	tmuxProbe?: TmuxCapabilityProbe;
+}
+
+export interface RefreshCapabilitiesResult {
+	capabilities: TerminalCapabilities;
+	changed: boolean;
+	cellDimensionsChanged: boolean;
+}
+
+type CapabilitiesCache =
+	| { kind: "empty" }
+	| { kind: "detected"; value: TerminalCapabilities; lastRefreshedAt?: number }
+	| { kind: "manual"; value: TerminalCapabilities };
+
+const DEFAULT_TMUX_REFRESH_MIN_INTERVAL_MS = 200;
+
+let capabilitiesCache: CapabilitiesCache = { kind: "empty" };
 let capabilityOverrides: Partial<TerminalCapabilities> = {};
+const capabilitiesChangeListeners = new Set<(capabilities: TerminalCapabilities) => void>();
 
 // Default cell dimensions - updated by TUI when terminal responds to query
 let cellDimensions: CellDimensions = { widthPx: 9, heightPx: 18 };
@@ -90,6 +119,31 @@ export function setCellDimensions(dims: CellDimensions): void {
 	cellDimensions = dims;
 }
 
+export function isTmuxEnvironment(): boolean {
+	const term = process.env.TERM?.toLowerCase() || "";
+	return Boolean(process.env.TMUX || term.startsWith("tmux"));
+}
+
+/** Subscribe to dynamic terminal capability changes (e.g. tmux client switch on focus/resize). */
+export function onCapabilitiesChange(listener: (capabilities: TerminalCapabilities) => void): () => void {
+	capabilitiesChangeListeners.add(listener);
+	return () => {
+		capabilitiesChangeListeners.delete(listener);
+	};
+}
+
+function capabilitiesEqual(a: TerminalCapabilities, b: TerminalCapabilities): boolean {
+	return (
+		a.images === b.images &&
+		a.kittyPlaceholders === b.kittyPlaceholders &&
+		a.tmuxPassthrough === b.tmuxPassthrough &&
+		a.tmuxPassthroughAll === b.tmuxPassthroughAll &&
+		a.trueColor === b.trueColor &&
+		a.hyperlinks === b.hyperlinks &&
+		a.inlineUrls === b.inlineUrls
+	);
+}
+
 /**
  * Register the encoder used for DEC Sixel terminals (including tmux 3.4+ with Sixel support).
  * Without one, Sixel-capable terminals render text fallbacks.
@@ -99,45 +153,109 @@ export function setSixelEncoder(encoder: SixelImageEncoder | undefined): void {
 	sixelEncoding.reset();
 }
 
+function isTmuxDisplayClient(client: TmuxClientCapabilities): boolean {
+	return !client.flags.includes("control-mode") && !client.flags.includes("no-output");
+}
+
+function resolveTmuxTarget(): string[] {
+	if (process.env.TMUX_PANE) return ["-t", process.env.TMUX_PANE];
+	// Fallback when TMUX_PANE is unset: $TMUX has the form "<socket>,<pid>,<session_id>".
+	const sessionMatch = /,(\d+)$/.exec(process.env.TMUX ?? "");
+	return sessionMatch ? ["-t", `$${sessionMatch[1]}`] : [];
+}
+
 /**
- * Queries the attached tmux client in a single call for OSC 8 hyperlink forwarding,
- * image passthrough, native Sixel support, and current cell pixel dimensions.
+ * Parses combined output of `tmux display-message ... ; list-clients ...` scoped to the pane's session.
+ * Clients belonging to other sessions or non-display control-mode/no-output clients are excluded.
+ */
+export function parseTmuxProbeOutput(output: string): TmuxCapabilities {
+	let paneSessionId = "";
+	let sixelSupport = false;
+	let passthrough = false;
+	let passthroughAll = false;
+	let dims: CellDimensions | undefined;
+	const clients: TmuxClientCapabilities[] = [];
+
+	for (const rawLine of output.split(/\r?\n/)) {
+		if (!rawLine) continue;
+		const parts = rawLine.split("\t");
+		const recordType = parts[0];
+		if (recordType === "PANE") {
+			const [, sessionIdRaw = "", sixelSupportRaw = "", cellSizeRaw = "", passthroughRaw = ""] = parts;
+			paneSessionId = sessionIdRaw.trim();
+			sixelSupport = sixelSupportRaw.trim() !== "0";
+			const cellMatch = /^(\d+)x(\d+)$/.exec(cellSizeRaw.trim());
+			const widthPx = cellMatch ? Number.parseInt(cellMatch[1]!, 10) : 0;
+			const heightPx = cellMatch ? Number.parseInt(cellMatch[2]!, 10) : 0;
+			dims = widthPx > 0 && heightPx > 0 ? { widthPx, heightPx } : undefined;
+			const trimmedPassthrough = passthroughRaw.trim();
+			passthrough = ["on", "all", "1"].includes(trimmedPassthrough);
+			passthroughAll = trimmedPassthrough === "all";
+		} else if (recordType === "CLIENT") {
+			const [, sessionIdRaw = "", termnameRaw = "", termtypeRaw = "", featuresRaw = "", flagsRaw = ""] = parts;
+			const clientSessionId = sessionIdRaw.trim();
+			if (paneSessionId && clientSessionId && clientSessionId !== paneSessionId) continue;
+			clients.push({
+				termname: termnameRaw.trim(),
+				termtype: termtypeRaw.trim(),
+				features: featuresRaw
+					.split(",")
+					.map((feature) => feature.trim())
+					.filter(Boolean),
+				flags: flagsRaw
+					.split(",")
+					.map((flag) => flag.trim())
+					.filter(Boolean),
+			});
+		}
+	}
+
+	const displayClients = clients.filter(isTmuxDisplayClient);
+	const hyperlinks =
+		displayClients.length > 0 && displayClients.every((client) => client.features.includes("hyperlinks"));
+	const sixel =
+		sixelSupport && displayClients.length > 0 && displayClients.every((client) => client.features.includes("sixel"));
+	return {
+		hyperlinks,
+		sixel,
+		passthrough,
+		passthroughAll,
+		...(dims ? { cellDimensions: dims } : {}),
+		clients,
+	};
+}
+
+/**
+ * Queries this pane's tmux options and the client(s) attached to its session in a single call
+ * for OSC 8 hyperlink forwarding, image passthrough, outer client identity, native Sixel support,
+ * and current cell pixel dimensions.
  */
 function probeTmuxCapabilities(): TmuxCapabilities {
 	try {
-		// Without -t, tmux may report the selected pane's option while Pi runs in a different pane.
-		const target = process.env.TMUX_PANE ? ["-t", process.env.TMUX_PANE] : [];
+		// Scope both queries to this pane/session so detached panes never inherit another session's client.
+		const target = resolveTmuxTarget();
 		const output = execFileSync(
 			"tmux",
 			[
 				"display-message",
 				"-p",
 				...target,
-				"#{sixel_support}\t#{client_termfeatures}\t#{window_cell_width}x#{window_cell_height}\t#{allow-passthrough}",
+				"PANE\t#{session_id}\t#{sixel_support}\t#{window_cell_width}x#{window_cell_height}\t#{allow-passthrough}",
+				";",
+				"list-clients",
+				...target,
+				"-F",
+				"CLIENT\t#{session_id}\t#{client_termname}\t#{client_termtype}\t#{client_termfeatures}\t#{client_flags}",
 			],
 			{
 				encoding: "utf8",
 				timeout: 250,
 				stdio: ["ignore", "pipe", "ignore"],
 			},
-		).trimEnd();
-		const [sixelSupportRaw = "", termfeaturesRaw = "", cellSizeRaw = "", passthrough = ""] = output.split("\t");
-		const features = termfeaturesRaw.split(",").map((feature) => feature.trim());
-		const hyperlinks = features.includes("hyperlinks");
-		const sixel = sixelSupportRaw.trim() !== "0" && features.includes("sixel");
-		const cellMatch = /^(\d+)x(\d+)$/.exec(cellSizeRaw.trim());
-		const widthPx = cellMatch ? Number.parseInt(cellMatch[1]!, 10) : 0;
-		const heightPx = cellMatch ? Number.parseInt(cellMatch[2]!, 10) : 0;
-		const dims = widthPx > 0 && heightPx > 0 ? { widthPx, heightPx } : undefined;
-		return {
-			hyperlinks,
-			sixel,
-			passthrough: ["on", "all", "1"].includes(passthrough.trim()),
-			passthroughAll: passthrough.trim() === "all",
-			...(dims ? { cellDimensions: dims } : {}),
-		};
+		);
+		return parseTmuxProbeOutput(output);
 	} catch {
-		return { hyperlinks: false, sixel: false };
+		return { hyperlinks: false, sixel: false, clients: [] };
 	}
 }
 
@@ -182,10 +300,52 @@ function iTermSupportsKittyPlaceholders(): boolean {
 	return iTermVersionAtLeast("3.6.7", false);
 }
 
-function tmuxOuterSupportsPlaceholders(termProgram: string, term: string): boolean {
+function tmuxOuterSupportsPlaceholdersFromEnv(termProgram: string, term: string): boolean {
 	if (process.env.POCKETMUX === "1" || termProgram === "pocketmux" || isKittyOrGhostty(termProgram, term)) return true;
 	const iTerm = process.env.ITERM_SESSION_ID || process.env.LC_TERMINAL?.toLowerCase() === "iterm2";
 	return (Boolean(iTerm) || termProgram === "iterm.app") && iTermSupportsKittyPlaceholders();
+}
+
+function tmuxClientSupportsPlaceholders(client: TmuxClientCapabilities, termProgram: string): boolean {
+	const termtype = client.termtype.toLowerCase();
+	const termname = client.termname.toLowerCase();
+	if (
+		termtype.startsWith("ghostty") ||
+		termname.includes("ghostty") ||
+		termtype.startsWith("kitty") ||
+		termname.includes("kitty") ||
+		termtype.startsWith("pocketmux") ||
+		termname.includes("pocketmux")
+	) {
+		return true;
+	}
+	if (termtype.startsWith("xterm.js") && (process.env.POCKETMUX === "1" || termProgram === "pocketmux")) {
+		return true;
+	}
+	const iTermMatch = /^iterm2\b(.*)$/i.exec(client.termtype);
+	if (iTermMatch) {
+		const version = iTermMatch[1]?.trim();
+		if (version) {
+			const parsed = semver.coerce(version);
+			return parsed ? semver.gte(parsed, "3.6.7") : false;
+		}
+		return iTermSupportsKittyPlaceholders();
+	}
+	return false;
+}
+
+function tmuxOuterSupportsPlaceholders(
+	termProgram: string,
+	term: string,
+	clients?: readonly TmuxClientCapabilities[],
+): boolean {
+	if (clients !== undefined) {
+		const displayClients = clients.filter(isTmuxDisplayClient);
+		if (displayClients.length > 0) {
+			return displayClients.every((client) => tmuxClientSupportsPlaceholders(client, termProgram));
+		}
+	}
+	return tmuxOuterSupportsPlaceholdersFromEnv(termProgram, term);
 }
 
 function detectCapabilitiesFromEnvironment(
@@ -200,20 +360,29 @@ function detectCapabilitiesFromEnvironment(
 	const hasTrueColorHint = colorTerm === "truecolor" || colorTerm === "24bit" || term.endsWith("-direct");
 	const isWindowsConsole = process.platform === "win32";
 
-	// Query tmux for hyperlink forwarding, native Sixel graphics, and cell pixel size.
+	// Query tmux for hyperlink forwarding, attached client identity, native Sixel graphics, and cell pixel size.
 	if (process.env.TMUX || term.startsWith("tmux")) {
-		const placeholderClient =
-			(images === undefined || images === "kitty") && tmuxOuterSupportsPlaceholders(termProgram, term);
+		const envPlaceholderClient =
+			(images === undefined || images === "kitty") && tmuxOuterSupportsPlaceholdersFromEnv(termProgram, term);
 		const tmux =
-			hyperlinks !== undefined && images !== undefined && !placeholderClient
+			hyperlinks !== undefined && images !== undefined && !envPlaceholderClient
 				? { hyperlinks, sixel: images === "sixel" }
 				: normalizeTmuxCapabilities(tmuxProbe());
 		if (tmux.cellDimensions) {
 			setCellDimensions(tmux.cellDimensions);
 		}
-		const kitty = placeholderClient && tmux.passthrough;
+		const placeholderClient =
+			(images === undefined || images === "kitty") && tmuxOuterSupportsPlaceholders(termProgram, term, tmux.clients);
+		const kitty = placeholderClient && Boolean(tmux.passthrough);
+		const displayClients = tmux.clients?.filter(isTmuxDisplayClient);
+		// Never emit Sixel unless every attached display client actually advertises `sixel`
+		// (emitting Sixel without client support makes tmux render `SIXEL IMAGE (WxH)+++...`).
+		const sixel =
+			tmux.sixel &&
+			(displayClients === undefined ||
+				(displayClients.length > 0 && displayClients.every((client) => client.features.includes("sixel"))));
 		return {
-			images: kitty ? "kitty" : tmux.sixel ? "sixel" : null,
+			images: kitty ? "kitty" : sixel ? "sixel" : null,
 			...(kitty ? { kittyPlaceholders: true, tmuxPassthrough: true } : {}),
 			...(kitty && tmux.passthroughAll ? { tmuxPassthroughAll: true } : {}),
 			trueColor: hasTrueColorHint,
@@ -341,8 +510,55 @@ export function detectCapabilities(tmuxProbe: TmuxCapabilityProbe = probeTmuxCap
 }
 
 export function getCapabilities(): TerminalCapabilities {
-	cachedCapabilities ??= detectWithOverrides(probeTmuxCapabilities, capabilityOverrides);
-	return cachedCapabilities;
+	if (capabilitiesCache.kind === "empty") {
+		capabilitiesCache = {
+			kind: "detected",
+			value: detectWithOverrides(probeTmuxCapabilities, capabilityOverrides),
+		};
+	}
+	return capabilitiesCache.value;
+}
+
+/**
+ * Re-probes dynamic tmux client capabilities (throttled for rapid resize bursts unless `force` is true).
+ * Returns whether the effective terminal capabilities or tmux-reported cell pixel dimensions changed.
+ */
+export function refreshCapabilities(options: RefreshCapabilitiesOptions = {}): RefreshCapabilitiesResult {
+	const { force = false, minIntervalMs = DEFAULT_TMUX_REFRESH_MIN_INTERVAL_MS, tmuxProbe } = options;
+	if (capabilitiesCache.kind === "manual" && !tmuxProbe) {
+		return { capabilities: capabilitiesCache.value, changed: false, cellDimensionsChanged: false };
+	}
+	if (!isTmuxEnvironment() && !tmuxProbe) {
+		return { capabilities: getCapabilities(), changed: false, cellDimensionsChanged: false };
+	}
+	const now = Date.now();
+	if (
+		!force &&
+		capabilitiesCache.kind === "detected" &&
+		capabilitiesCache.lastRefreshedAt !== undefined &&
+		now - capabilitiesCache.lastRefreshedAt < minIntervalMs
+	) {
+		return { capabilities: capabilitiesCache.value, changed: false, cellDimensionsChanged: false };
+	}
+	const previous = capabilitiesCache.kind === "empty" ? undefined : capabilitiesCache.value;
+	const previousCell = getCellDimensions();
+	const next = detectWithOverrides(tmuxProbe ?? probeTmuxCapabilities, capabilityOverrides);
+	const nextCell = getCellDimensions();
+	// Only throttle subsequent re-probes after the initial detection seed.
+	capabilitiesCache = {
+		kind: "detected",
+		value: next,
+		...(previous !== undefined ? { lastRefreshedAt: now } : {}),
+	};
+	const changed = previous !== undefined && !capabilitiesEqual(previous, next);
+	const cellDimensionsChanged =
+		previousCell.widthPx !== nextCell.widthPx || previousCell.heightPx !== nextCell.heightPx;
+	if (changed) {
+		for (const listener of capabilitiesChangeListeners) {
+			listener(next);
+		}
+	}
+	return { capabilities: next, changed, cellDimensionsChanged };
 }
 
 export function getTerminalColorMode(capabilities: TerminalCapabilities = getCapabilities()): TerminalColorMode {
@@ -350,7 +566,7 @@ export function getTerminalColorMode(capabilities: TerminalCapabilities = getCap
 }
 
 export function resetCapabilitiesCache(): void {
-	cachedCapabilities = null;
+	capabilitiesCache = { kind: "empty" };
 }
 
 /** Override selected auto-detected capabilities. */
@@ -367,12 +583,12 @@ export function setCapabilityOverrides(overrides: Partial<TerminalCapabilities>)
 		return;
 	}
 	capabilityOverrides = { ...overrides };
-	cachedCapabilities = null;
+	capabilitiesCache = { kind: "empty" };
 }
 
 /** Override the cached capabilities. Useful in tests to exercise both code paths. */
 export function setCapabilities(caps: TerminalCapabilities): void {
-	cachedCapabilities = caps;
+	capabilitiesCache = { kind: "manual", value: caps };
 }
 
 const KITTY_PREFIX = "\x1b_G";

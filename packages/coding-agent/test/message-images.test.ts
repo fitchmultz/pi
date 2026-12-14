@@ -445,4 +445,43 @@ describe("inline images in UserMessageComponent and AssistantMessageComponent", 
 		await resyncLoaded;
 		expect(resynced.render(80).some(isImageLine)).toBe(true);
 	});
+
+	it("re-syncs local file images when terminal image capabilities change dynamically", async () => {
+		const shotPath = join(tempDir, "dynamic-cap.png");
+		writeFileSync(shotPath, PNG_1X1_BYTES);
+
+		// Start detached (no image protocol): plain text stays clean with no images loaded.
+		setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+		let resolveLoaded!: () => void;
+		const loadedPromise = new Promise<void>((resolve) => {
+			resolveLoaded = resolve;
+		});
+		const container = new MessageImagesContainer(String, {
+			cwd: tempDir,
+			showImages: true,
+			onImageLoaded: () => resolveLoaded(),
+		});
+		container.sync(`See [plan](file://${shotPath})`, [], true);
+		expect(container.hasImages()).toBe(false);
+		expect(container.render(80)).toEqual([]);
+
+		// Attach from Ghostty (Kitty Unicode placeholders): invalidate/render triggers image load.
+		setCapabilities({
+			images: "kitty",
+			kittyPlaceholders: true,
+			tmuxPassthrough: true,
+			trueColor: true,
+			hyperlinks: true,
+		});
+		container.invalidate();
+		await loadedPromise;
+		expect(container.hasImages()).toBe(true);
+		expect(container.render(80).some((line) => line.includes("\u{10eeee}"))).toBe(true);
+
+		// Detach / switch to a text-only terminal: clears file-loaded images cleanly.
+		setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+		container.invalidate();
+		expect(container.hasImages()).toBe(false);
+		expect(container.render(80)).toEqual([]);
+	});
 });

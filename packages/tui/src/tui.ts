@@ -27,8 +27,12 @@ import {
 	getImageLineExtent,
 	getMaxImageRows,
 	isImageLine,
+	isTmuxEnvironment,
+	refreshCapabilities,
 	setCellDimensions,
 	stripImageSequences,
+	type TerminalCapabilities,
+	type TmuxCapabilityProbe,
 } from "./terminal-image.ts";
 import { extractSegments, normalizeTerminalOutput, sliceByColumn, sliceWithWidth, visibleWidth } from "./utils.ts";
 
@@ -690,6 +694,30 @@ export abstract class TuiBase extends Container implements TUI {
 
 	protected resetRenderState(): void {}
 
+	protected getTmuxCapabilityProbe(): TmuxCapabilityProbe | undefined {
+		return undefined;
+	}
+
+	protected onCapabilitiesChanged(_capabilities: TerminalCapabilities): void {
+		this.invalidate();
+		this.resetRenderState();
+	}
+
+	protected refreshTerminalCapabilities(force: boolean): boolean {
+		const tmuxProbe = this.getTmuxCapabilityProbe();
+		if (!isTmuxEnvironment() && !tmuxProbe) return false;
+		const { capabilities, changed, cellDimensionsChanged } = refreshCapabilities({ force, tmuxProbe });
+		if (changed) {
+			this.onCapabilitiesChanged(capabilities);
+			return true;
+		}
+		if (cellDimensionsChanged) {
+			this.invalidate();
+			this.requestRender();
+		}
+		return false;
+	}
+
 	protected beforeTerminalStart(): void {}
 
 	protected afterTerminalStart(): void {}
@@ -1096,7 +1124,8 @@ export abstract class TuiBase extends Container implements TUI {
 		this.terminal.start(
 			(data) => this.dispatchInput(data),
 			() => {
-				// A tmux client change can resize both the grid and the pixels in each cell.
+				// A tmux client change can change capabilities and resize both the grid and the pixels in each cell.
+				this.refreshTerminalCapabilities(false);
 				this.queryCellSize();
 				this.requestRender();
 			},

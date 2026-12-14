@@ -27,6 +27,8 @@ import {
 	encodeKitty,
 	getCapabilities,
 	hyperlink,
+	isSixelImageLine,
+	parseTmuxProbeOutput,
 	registerKittyImageMetadata,
 	renderImage,
 	resetCapabilitiesCache,
@@ -4316,6 +4318,168 @@ describe("TuiAltScreen", () => {
 		} finally {
 			setAsyncImageTranscoder(undefined);
 			resetCapabilitiesCache();
+		}
+	});
+
+	it("re-probes tmux client capabilities on FOCUS_IN, switches away from Sixel to Ghostty Kitty placeholders, and invalidates image cache", async (t) => {
+		const originalEnv = process.env;
+		process.env = {
+			...originalEnv,
+			TMUX: "/tmp/tmux-501/default,1234,26",
+			TMUX_PANE: "%42",
+			TERM: "tmux-256color",
+		};
+		delete process.env.TERM_PROGRAM;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.ITERM_SESSION_ID;
+		delete process.env.LC_TERMINAL;
+		delete process.env.POCKETMUX;
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		setSixelEncoder(({ widthPx, heightPx }) => `\x1bP0;1q"1;1;${widthPx};${heightPx}#0;2;0;0;0#0~~~\x1b\\`);
+		resetCapabilitiesCache();
+		t.after(() => {
+			process.env = originalEnv;
+			setSixelEncoder(undefined);
+			resetCapabilitiesCache();
+		});
+
+		const iTermSixel = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-256color\tiTerm2 3.5.5\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8",
+			].join("\n"),
+		);
+		const ghostty = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8",
+			].join("\n"),
+		);
+		const plainClient = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-256color\tApple_Terminal\t256,title\tattached,focused,UTF-8",
+			].join("\n"),
+		);
+		let activeTmux = iTermSixel;
+		const terminal = new RecordingTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			sixelScrollSettleMs: 0,
+			listTmuxClients: async () => "",
+			probeTmuxCapabilities: () => activeTmux,
+		});
+		tui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 101, maxWidthCells: 4, maxHeightCells: 2, filename: "install-plan.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.strictEqual(getCapabilities().images, "sixel");
+			assert.ok(isSixelImageLine(terminal.writesFrom()), "initial frame in iTerm2 3.5.5 emits Sixel DCS");
+
+			// Client switches to Ghostty 1.4.0 (no `sixel`, supports Kitty placeholders) and focuses the pane.
+			activeTmux = ghostty;
+			const beforeGhostty = terminal.events.length;
+			terminal.sendInput("\x1b[I");
+			await terminal.waitForRender();
+			const ghosttyOut = terminal.writesFrom(beforeGhostty);
+			assert.strictEqual(getCapabilities().images, "kitty");
+			assert.strictEqual(getCapabilities().kittyPlaceholders, true);
+			assert.ok(!isSixelImageLine(ghosttyOut), "must never emit Sixel DCS after switching to Ghostty");
+			assert.ok(ghosttyOut.includes("\x1bPtmux;\x1b\x1b_Ga=T,U=1,"), "must upload Kitty image via tmux passthrough");
+			assert.ok(ghosttyOut.includes("\u{10eeee}"), "must draw Kitty Unicode placeholders");
+
+			// Client switches to plain Terminal.app (no `sixel`, no placeholders) -> clean text fallback.
+			activeTmux = plainClient;
+			const beforePlain = terminal.events.length;
+			terminal.sendInput("\x1b[O");
+			terminal.sendInput("\x1b[I");
+			await terminal.waitForRender();
+			const plainOut = terminal.writesFrom(beforePlain);
+			assert.strictEqual(getCapabilities().images, null);
+			assert.ok(!isSixelImageLine(plainOut), "must never emit Sixel DCS to plain client");
+			assert.ok(!plainOut.includes("\u{10eeee}"), "must not emit Kitty placeholders to plain client");
+			assert.ok(plainOut.includes("install-plan.png"), "must render text fallback for plain client");
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+	});
+
+	it("re-probes tmux client capabilities on resize and transitions detached panes to Ghostty placeholders", async (t) => {
+		const originalEnv = process.env;
+		process.env = {
+			...originalEnv,
+			TMUX: "/tmp/tmux-501/default,1234,2",
+			TMUX_PANE: "%2",
+			TERM: "tmux-256color",
+		};
+		delete process.env.TERM_PROGRAM;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.POCKETMUX;
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		setSixelEncoder(({ widthPx, heightPx }) => `\x1bP0;1q"1;1;${widthPx};${heightPx}#0;2;0;0;0#0~~~\x1b\\`);
+		resetCapabilitiesCache();
+		t.after(() => {
+			process.env = originalEnv;
+			setSixelEncoder(undefined);
+			resetCapabilitiesCache();
+		});
+
+		const detached = parseTmuxProbeOutput("PANE\t$2\t1\t9x18\tall\n");
+		const ghostty = parseTmuxProbeOutput(
+			[
+				"PANE\t$2\t1\t9x18\tall",
+				"CLIENT\t$2\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8",
+			].join("\n"),
+		);
+		let activeTmux = detached;
+		const terminal = new RecordingTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			sixelScrollSettleMs: 0,
+			listTmuxClients: async () => "",
+			probeTmuxCapabilities: () => activeTmux,
+		});
+		tui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 102, maxWidthCells: 4, maxHeightCells: 2, filename: "reboot.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			const startOut = terminal.writesFrom();
+			assert.strictEqual(getCapabilities().images, null, "detached pane starts without Sixel");
+			assert.ok(startOut.includes("\x1b[?1004h"), "detached tmux pane still enables focus reporting");
+			assert.ok(!isSixelImageLine(startOut), "detached pane must never emit Sixel DCS");
+
+			// Ghostty attaches and resizes the pane (even without FOCUS_IN).
+			activeTmux = ghostty;
+			const beforeResize = terminal.events.length;
+			terminal.resize(50, 8);
+			await terminal.waitForRender();
+			const resizeOut = terminal.writesFrom(beforeResize);
+			assert.strictEqual(getCapabilities().images, "kitty");
+			assert.strictEqual(getCapabilities().kittyPlaceholders, true);
+			assert.ok(!isSixelImageLine(resizeOut), "resize into Ghostty must never emit Sixel DCS");
+			assert.ok(resizeOut.includes("\u{10eeee}"), "resize into Ghostty draws Kitty Unicode placeholders");
+		} finally {
+			tui.stop({ preserveScreen: true });
 		}
 	});
 });

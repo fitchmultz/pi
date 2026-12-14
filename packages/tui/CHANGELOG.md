@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- Fixed tmux image capability detection latching SIXEL from unrelated or previously attached clients (causing `SIXEL IMAGE (WxH)+++...` fallback grids in Ghostty): probe the pane's own session clients via `tmux list-clients`, recognize Kitty-placeholder-capable outer clients even when outer terminal environment variables are absent, require all attached display clients to advertise `sixel` before selecting SIXEL, re-probe capabilities dynamically on focus-in, resize, and client changes, and invalidate cached image render state on protocol changes.
 - Fixed fullscreen SIXEL images disappearing when tmux clears the scrollbar. Scrolling skips unnecessary image crops, and the jump-to-end button prefers empty space.
 - Fixed stale image sizes after resizing the terminal or reattaching tmux from a different display.
 - Fixed `ansiCodeLength()` swallowing visible text after non-`m`/`G`/`K`/`H`/`J` CSI sequences (such as `\x1b[2A` or `\x1b[?25l`) by parsing ECMA-48 CSI parameter (`0x30..0x3F`), intermediate (`0x20..0x2F`), and final (`0x40..0x7E`) bytes, and extracted `TAB_WIDTH = 3` across width and truncation helpers.

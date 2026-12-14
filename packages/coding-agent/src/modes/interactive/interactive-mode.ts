@@ -43,6 +43,7 @@ import {
 	Markdown,
 	matchesKey,
 	onAsyncImageReady,
+	onCapabilitiesChange,
 	Spacer,
 	setCapabilityOverrides,
 	setKeybindings,
@@ -1358,6 +1359,8 @@ export class InteractiveMode {
 
 		this.unsubscribeImageReady?.();
 		this.unsubscribeImageReady = undefined;
+		this.unsubscribeCapabilitiesChange?.();
+		this.unsubscribeCapabilitiesChange = undefined;
 		previousUi.stop({ preserveScreen: true });
 		previousUi.setFocus(null);
 		previousUi.clear();
@@ -2627,10 +2630,12 @@ export class InteractiveMode {
 	}
 
 	private unsubscribeImageReady?: () => void;
+	private unsubscribeCapabilitiesChange?: () => void;
 
 	/** Lets extension and UI images use the protocol's image encoder; tool results also register lazily. */
 	private ensureImageEncoders(): void {
 		this.unsubscribeImageReady ??= onAsyncImageReady(() => this.ui.requestRender());
+		this.unsubscribeCapabilitiesChange ??= onCapabilitiesChange(() => this.ensureImageEncoders());
 		ensureImageEncoders(() => {
 			this.ui.invalidate();
 			this.ui.requestRender();
@@ -8648,6 +8653,8 @@ export class InteractiveMode {
 		this.unsubscribeHighlightLanguages = undefined;
 		this.unsubscribeImageReady?.();
 		this.unsubscribeImageReady = undefined;
+		this.unsubscribeCapabilitiesChange?.();
+		this.unsubscribeCapabilitiesChange = undefined;
 		this.disposeActiveSelector();
 		if (this.settingsManager.getShowTerminalProgress()) {
 			this.ui.terminal.setProgress(false);

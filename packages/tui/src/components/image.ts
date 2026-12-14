@@ -43,11 +43,18 @@ export class Image implements Component {
 	private theme: ImageTheme;
 	private options: ImageOptions;
 	private imageId?: number;
+	private cachedRenderMode?: string;
 	private encodingGeneration?: number;
-	private encoded?: { key: string; value: string | null };
+	private encoded?: { format: "png" | "sixel"; key: string; value: string | null };
 	private contentKey?: string;
-	private readonly imageReady = (key: string, value: string | null): void => {
-		this.encoded = { key, value };
+	private readonly pngReady = (key: string, value: string | null): void => {
+		if (getCapabilities().images !== "kitty") return;
+		this.encoded = { format: "png", key, value };
+		this.invalidate();
+	};
+	private readonly sixelReady = (key: string, value: string | null): void => {
+		if (getCapabilities().images !== "sixel") return;
+		this.encoded = { format: "sixel", key, value };
 		this.invalidate();
 	};
 
@@ -92,8 +99,10 @@ export class Image implements Component {
 
 	render(width: number): readonly string[] {
 		const caps = getCapabilities();
+		const renderMode = `${caps.images ?? "none"}:${caps.kittyPlaceholders ? 1 : 0}:${caps.tmuxPassthrough ? 1 : 0}`;
 		const generation = caps.images === "sixel" ? sixelEncoding.generation : pngEncoding.generation;
-		if (this.encodingGeneration !== generation) {
+		if (this.cachedRenderMode !== renderMode || this.encodingGeneration !== generation) {
+			this.cachedRenderMode = renderMode;
 			this.encodingGeneration = generation;
 			this.encoded = undefined;
 			this.pendingEncode = undefined;
@@ -164,26 +173,26 @@ export class Image implements Component {
 			const key = `${this.contentKey}\0${targetMaxW}x${targetMaxH}`;
 
 			// Check cache first.
-			if (this.encoded?.key === key) {
+			if (this.encoded?.format === "png" && this.encoded.key === key) {
 				// Already have it — fall through.
 			} else {
 				const cached = pngEncoding.peek(key);
 				if (cached !== undefined) {
-					this.encoded = { key, value: cached };
+					this.encoded = { format: "png", key, value: cached };
 				} else if (isDeferredScrollLayout() && pngEncoding.async) {
 					// Defer the async encode until the viewport walk activates this image.
 					this.pendingEncode = () => {
 						// A sibling may have populated the cache since we deferred.
 						const nowCached = pngEncoding.peek(key);
 						if (nowCached !== undefined) {
-							this.encoded = { key, value: nowCached };
+							this.encoded = { format: "png", key, value: nowCached };
 							this.invalidate();
 							notifyAsyncImageReady();
 							return;
 						}
 						pngEncoding.encode(
 							key,
-							this.imageReady,
+							this.pngReady,
 							this.base64Data,
 							this.mimeType,
 							targetMaxW,
@@ -195,7 +204,7 @@ export class Image implements Component {
 				} else {
 					const png = pngEncoding.encode(
 						key,
-						this.imageReady,
+						this.pngReady,
 						this.base64Data,
 						this.mimeType,
 						targetMaxW,
@@ -203,7 +212,7 @@ export class Image implements Component {
 						this.contentKey,
 					);
 					if (png === undefined) return this.placeholder(width, size.rows);
-					this.encoded = { key, value: png };
+					this.encoded = { format: "png", key, value: png };
 				}
 			}
 
@@ -258,10 +267,10 @@ export class Image implements Component {
 		const result = renderSixelImage(this.base64Data, this.mimeType, dimensions, size, (request) => {
 			this.contentKey ??= createImageContentKey(request.base64Data);
 			const key = `${this.contentKey}\0${request.widthPx}x${request.heightPx}`;
-			if (this.encoded?.key === key) return this.encoded.value;
+			if (this.encoded?.format === "sixel" && this.encoded.key === key) return this.encoded.value;
 			const cached = sixelEncoding.peek(key);
 			if (cached !== undefined) {
-				this.encoded = { key, value: cached };
+				this.encoded = { format: "sixel", key, value: cached };
 				return cached;
 			}
 			if (isDeferredScrollLayout() && sixelEncoding.async) {
@@ -269,18 +278,18 @@ export class Image implements Component {
 				this.pendingEncode = () => {
 					const nowCached = sixelEncoding.peek(key);
 					if (nowCached !== undefined) {
-						this.encoded = { key, value: nowCached };
+						this.encoded = { format: "sixel", key, value: nowCached };
 						this.invalidate();
 						notifyAsyncImageReady();
 						return;
 					}
-					sixelEncoding.encode(key, this.imageReady, request);
+					sixelEncoding.encode(key, this.sixelReady, request);
 				};
 				return null;
 			}
-			const value = sixelEncoding.encode(key, this.imageReady, request);
+			const value = sixelEncoding.encode(key, this.sixelReady, request);
 			if (value === undefined) pending = true;
-			else this.encoded = { key, value };
+			else this.encoded = { format: "sixel", key, value };
 			return value ?? null;
 		});
 		if (!result) return this.placeholder(width, pending ? size.rows : 1);

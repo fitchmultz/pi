@@ -218,6 +218,12 @@ export {
 	imageFallback,
 	isImageLine,
 	isSixelImageLine,
+	isTmuxEnvironment,
+	onCapabilitiesChange,
+	parseTmuxProbeOutput,
+	type RefreshCapabilitiesOptions,
+	type RefreshCapabilitiesResult,
+	refreshCapabilities,
 	renderImage,
 	resetCapabilitiesCache,
 	type SixelEncodeRequest,
@@ -231,6 +237,7 @@ export {
 	type TerminalCapabilities,
 	type TmuxCapabilities,
 	type TmuxCapabilityProbe,
+	type TmuxClientCapabilities,
 } from "./terminal-image.ts";
 export {
 	type Component,
