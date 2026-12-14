@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
 	createModels,
 	createProvider,
@@ -9,9 +12,14 @@ import {
 	type Provider,
 	type RefreshModelsContext,
 } from "@earendil-works/pi-ai";
+import { stream as responsesStream } from "@earendil-works/pi-ai/api/openai-responses";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
+import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VERSION } from "../src/config.ts";
+import { ModelConfig } from "../src/core/model-config.ts";
+import { composeModelProvider } from "../src/core/provider-composer.ts";
 import {
 	type PersonalizeCatalog,
 	REMOTE_CATALOG_MODEL_TYPES,
@@ -181,6 +189,101 @@ describe("remote catalog provider", () => {
 			expect(codexModel?.name).toBe("Published GPT-6.3 Astra");
 			expect(codexModel?.cost).toEqual({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 });
 			expect(codexModel?.cost.tiers).toBeUndefined();
+		}
+	});
+
+	it("preserves inherited >272K tier provenance across base-only models.json overrides and clears it on explicit tier overrides", async () => {
+		const events = [
+			{ type: "response.created", response: { id: "resp_override" } },
+			{
+				type: "response.completed",
+				response: {
+					id: "resp_override",
+					status: "completed",
+					usage: {
+						input_tokens: 350_000,
+						output_tokens: 10_000,
+						total_tokens: 360_000,
+						input_tokens_details: { cached_tokens: 300_000, cache_write_tokens: 20_000 },
+					},
+				},
+			},
+		];
+		const sseBody = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+		const makeFetch = (): typeof globalThis.fetch => async () =>
+			new Response(sseBody, { headers: { "content-type": "text/event-stream" } });
+
+		const dir = mkdtempSync(join(tmpdir(), "pi-openai-override-"));
+		try {
+			const modelsPath = join(dir, "models.json");
+			writeFileSync(
+				modelsPath,
+				JSON.stringify({
+					providers: {
+						openai: {
+							modelOverrides: {
+								"gpt-6.3-astra": { cost: { input: 7 } },
+								"gpt-6.2-astra": {
+									cost: {
+										input: 7,
+										tiers: [
+											{ inputTokensAbove: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 },
+										],
+									},
+								},
+							},
+						},
+					},
+				}),
+			);
+			const modelConfig = await ModelConfig.load(modelsPath);
+			expect(modelConfig.getError()).toBeUndefined();
+			const composed = composeModelProvider(
+				"openai",
+				withRemoteCatalog(openaiProvider(), "https://pi.dev", 0),
+				modelConfig,
+				undefined,
+			);
+			const baseOverrideModel = composed
+				.getModels()
+				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.3-astra");
+			const explicitTierModel = composed
+				.getModels()
+				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.2-astra");
+			expect(baseOverrideModel).toBeDefined();
+			expect(explicitTierModel).toBeDefined();
+
+			// Base-only override on Sign in with ChatGPT omits the inherited >272K tier and uses input=7:
+			// 30k * 7 + 10k * 40 + 300k * 0.4 + 20k * 10 = $0.93.
+			const signInBaseResult = await responsesStream(baseOverrideModel!, normalizeContext({ messages: [] }), {
+				apiKey: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig",
+				fetch: makeFetch(),
+				transport: "sse",
+			}).result();
+			expect(signInBaseResult.usage.cost.input).toBeCloseTo(0.21, 10);
+			expect(signInBaseResult.usage.cost.total).toBeCloseTo(0.93, 10);
+
+			// Same base-only override on an API key keeps the inherited >272K tier ($1.72).
+			const apiKeyBaseResult = await responsesStream(baseOverrideModel!, normalizeContext({ messages: [] }), {
+				apiKey: "sk-proj-test",
+				fetch: makeFetch(),
+				transport: "sse",
+			}).result();
+			expect(apiKeyBaseResult.usage.cost.total).toBeCloseTo(1.72, 10);
+
+			// Explicit cost.tiers override on Sign in with ChatGPT is honored ($1.72).
+			const signInExplicitTierResult = await responsesStream(
+				explicitTierModel!,
+				normalizeContext({ messages: [] }),
+				{
+					apiKey: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig",
+					fetch: makeFetch(),
+					transport: "sse",
+				},
+			).result();
+			expect(signInExplicitTierResult.usage.cost.total).toBeCloseTo(1.72, 10);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 

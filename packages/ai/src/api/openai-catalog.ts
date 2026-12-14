@@ -4,6 +4,17 @@ import { isModelType } from "../utils/model-operations.ts";
 /** OpenAI's API long-context input threshold above which API keys pay 2x input / 1.5x output. */
 export const OPENAI_LONG_CONTEXT_INPUT_THRESHOLD = 272000;
 
+const INHERITED_OPENAI_LONG_CONTEXT_TIERS_KEY = Symbol.for("pi.ai.inheritedOpenAILongContextTiers");
+const inheritedOpenAILongContextTiers: WeakSet<ModelCostTier> = (() => {
+	const store = globalThis as Record<symbol, WeakSet<ModelCostTier> | undefined>;
+	let set = store[INHERITED_OPENAI_LONG_CONTEXT_TIERS_KEY];
+	if (!set) {
+		set = new WeakSet<ModelCostTier>();
+		store[INHERITED_OPENAI_LONG_CONTEXT_TIERS_KEY] = set;
+	}
+	return set;
+})();
+
 function roundCost(value: number): number {
 	return Number(value.toFixed(6));
 }
@@ -16,6 +27,14 @@ function isDefaultOpenAILongContextTier(cost: ModelCost, tier: ModelCostTier): b
 		tier.cacheRead === roundCost(cost.cacheRead * 2) &&
 		tier.cacheWrite === roundCost(cost.cacheWrite * 2)
 	);
+}
+
+function markInheritedOpenAILongContextTiers(cost: ModelCost): void {
+	for (const tier of cost.tiers ?? []) {
+		if (isDefaultOpenAILongContextTier(cost, tier)) {
+			inheritedOpenAILongContextTiers.add(tier);
+		}
+	}
 }
 
 /**
@@ -61,10 +80,21 @@ export const OPENAI_RESPONSES_INPUT_LIMITS = {
 } as const;
 
 /**
- * Return `model` without OpenAI's inherited >272K long-context tier (2x input/cache, 1.5x output),
- * preserving any explicit custom tiers configured by the user.
+ * Return `model` without OpenAI's inherited catalog >272K long-context tier, preserving any
+ * explicit custom `cost.tiers` configured by the user (even when base rates were overridden).
  */
-export function withoutOpenAIDefaultLongContextTier<TModel extends Model<Api>>(model: TModel): TModel {
+export function withoutInheritedOpenAILongContextTier<TModel extends Model<Api>>(model: TModel): TModel {
+	const tiers = model.cost.tiers;
+	if (!tiers?.some((tier) => inheritedOpenAILongContextTiers.has(tier))) return model;
+	const remaining = tiers.filter((tier) => !inheritedOpenAILongContextTiers.has(tier));
+	const { tiers: _tiers, ...flatCost } = model.cost;
+	return {
+		...model,
+		cost: remaining.length > 0 ? { ...flatCost, tiers: remaining } : flatCost,
+	};
+}
+
+function withoutCatalogDefaultLongContextTier<TModel extends Model<Api>>(model: TModel): TModel {
 	const tiers = model.cost.tiers;
 	if (!tiers?.some((tier) => isDefaultOpenAILongContextTier(model.cost, tier))) return model;
 	const remaining = tiers.filter((tier) => !isDefaultOpenAILongContextTier(model.cost, tier));
@@ -81,9 +111,14 @@ export function normalizeOpenAIModel<TModel extends AnyModel>(model: TModel): TM
 	const isCodex = model.provider === "openai-codex" && model.api === "openai-codex-responses";
 	if (!isDirectOpenAI && !isCodex) return model;
 
+	// Tag OpenAI's inherited >272K tier on the unmodified catalog model so Sign in with ChatGPT can
+	// omit it even after a base-rate-only models.json override, while honoring explicit cost.tiers.
+	if (isDirectOpenAI) {
+		markInheritedOpenAILongContextTiers(model.cost);
+	}
 	// ChatGPT Codex subscription and extra-credit usage never apply OpenAI API's inherited >272K
 	// long-context tier, even when an upstream pi.dev overlay still ships it.
-	const baseModel = isCodex ? withoutOpenAIDefaultLongContextTier(model) : model;
+	const baseModel = isCodex ? withoutCatalogDefaultLongContextTier(model) : model;
 	const strippedCodexTier = baseModel !== model;
 	const needsPromptCache = isDirectOpenAI && baseModel.cost.cacheWrite > 0 && baseModel.promptCache === undefined;
 	const supportsImages = baseModel.input.includes("image");

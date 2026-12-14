@@ -72,7 +72,7 @@ import {
 	resolveGrammarConstrainedSampling,
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
-import { withoutOpenAIDefaultLongContextTier } from "./openai-catalog.ts";
+import { withoutInheritedOpenAILongContextTier } from "./openai-catalog.ts";
 import { transformMessages } from "./transform-messages.ts";
 
 export { OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "../openai-responses-video.ts";
@@ -1034,7 +1034,7 @@ export async function processResponsesStream<TApi extends Api>(
 			};
 		}
 		calculateCost(
-			options?.ignoreDefaultLongContextTier ? withoutOpenAIDefaultLongContextTier(model) : model,
+			options?.ignoreDefaultLongContextTier ? withoutInheritedOpenAILongContextTier(model) : model,
 			output.usage,
 		);
 		const serviceTier = options?.resolveServiceTier

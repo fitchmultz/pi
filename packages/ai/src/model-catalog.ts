@@ -1,4 +1,5 @@
 import { normalizeGoogleModel } from "./api/google-catalog.ts";
+import { normalizeOpenAIModel } from "./api/openai-catalog.ts";
 import type {
 	Api,
 	ClassifierApi,
@@ -87,6 +88,8 @@ export function flattenChatModelCatalog<const TProvider extends ProviderId, cons
 	const models = flattenModelCatalog(groups, "chat") as Record<string, Model<Api>>;
 	if (provider === "google") {
 		for (const [id, model] of Object.entries(models)) models[id] = normalizeGoogleModel(model) as Model<Api>;
+	} else if (provider === "openai" || provider === "openai-codex") {
+		for (const [id, model] of Object.entries(models)) models[id] = normalizeOpenAIModel(model) as Model<Api>;
 	}
 	return models as ChatModelCatalog<TGroups, TProvider>;
 }
