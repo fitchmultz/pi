@@ -243,7 +243,7 @@
 - `tool_search` now previews each loaded tool in one short sentence instead of repeating long descriptions that the next request already includes in full (PIF-358).
 - Fixed `tools.tool_search({ query })` failing inside codemode. It now returns the same ranked matches as `searchTools(query)` without changing which tools are declared to the model.
 - Fixed `codemode` scripts printing screenshot bytes as text through `show()` and repeating every identical tool status on failure. Consecutive calls with the same name and status now show a count, without changing the recorded calls.
-- Fixed `codemode` suggesting paged reads for truncated output files with lines too large for a page. The notice now recommends an unpaged read or a byte range, depending on the file size.
+- Fixed `codemode` suggesting paged reads for truncated output files with lines too large for a page. The notice now recommends an unpaged read or a byte range, depending on the file size, and no longer counts a trailing newline as another line.
 - Fixed the working spinner freezing and streamed output updating in bursts when a fullscreen terminal loses focus.
 - Kept trailing diagnoses, such as shell timeouts and exit codes, in long codemode tool-error previews.
 - `background_command` now treats `id: "null"` as omitted for `status` only and explains how to use the current directory when a start with `cwd: "null"` cannot find that directory.

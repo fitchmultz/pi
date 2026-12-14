@@ -758,16 +758,17 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
 			const image = { type: "image", data, mimeType: "image/png", width: 1 };
 			const capture = { image, summary: "one\ntwo", isError: false };
-			const sandbox = createSandbox([
-				{
-					name: "capture",
-					execute: (_args, context) => {
-						context.showImageField?.();
-						return capture;
-					},
-				},
-			]);
-			const result = await sandbox.execute("return await show(tools.capture());");
+			const sandbox = createSandbox([{ name: "capture", execute: () => capture }]);
+			const prepared: string[] = [];
+			const prepareImageField = async (field: { data: string; mimeType: string }) => {
+				prepared.push(field.data);
+				if (field.data !== data) throw new Error("invalid");
+				return { type: "image" as const, data: field.data, mimeType: field.mimeType };
+			};
+			const result = await sandbox.execute("await tools.capture(); return await show(tools.capture());", {
+				prepareImageField,
+			});
+			expect(prepared).toEqual([data]);
 			expect(result.output).toEqual([
 				{
 					type: "text",
@@ -777,12 +778,44 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			]);
 			expect(result).toMatchObject({ ok: true, value: [{ status: "fulfilled", value: capture }] });
 
-			const changed = await sandbox.execute(`
+			const changed = await sandbox.execute(
+				`
 				const call = tools.capture();
 				(await call).image.data = "${PNG}";
-				await show(call, { image: { type: "image", data: "${PNG}", mimeType: "image/png" } });
-			`);
-			expect(changed.output).toEqual(Array(2).fill({ type: "text", text: expect.stringContaining(PNG) }));
+				await show(call, "after");`,
+				{ prepareImageField },
+			);
+			expect(prepared).toEqual([data, PNG]);
+			expect(changed.output).toEqual([
+				{ type: "text", text: expect.stringContaining("capture") },
+				{ type: "text", text: expect.stringContaining("Image omitted") },
+				{ type: "text", text: "after" },
+			]);
+			const noDecoder = await sandbox.execute("await show(tools.capture());");
+			expect(noDecoder.output).toEqual([{ type: "text", text: expect.stringContaining(data) }]);
+		});
+
+		it("cancels unawaited tool calls before waiting for displayed images", async () => {
+			const cancelled = Promise.withResolvers<void>();
+			const sandbox = createSandbox([
+				{ name: "capture", execute: () => ({ image: { type: "image", data: PNG, mimeType: "image/png" } }) },
+				{
+					name: "pending",
+					execute: (_args, { signal }) => {
+						signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
+						return cancelled.promise;
+					},
+				},
+			]);
+			const code = 'tools.pending(); await show(tools.capture()); throw new Error("boom");';
+			const result = await sandbox.execute(code, {
+				prepareImageField: async () => {
+					await cancelled.promise;
+					return { type: "text", text: "invalid image" };
+				},
+			});
+			expect(result).toMatchObject({ ok: false, error: { kind: "script", message: "boom" } });
+			expect(result.output.at(-1)).toEqual({ type: "text", text: "invalid image" });
 		});
 
 		it("preserves own __proto__ properties and omits empty text before unlabelled image blocks", async () => {

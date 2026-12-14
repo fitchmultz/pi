@@ -12,7 +12,7 @@
 
 ### Fixed
 
-- Fixed `show()` printing base64 for a structured result’s `image` field when the executor verifies the image with `context.showImageField?.()`. It keeps the image metadata in the text and the complete block in the settled result.
+- Fixed `show()` printing base64 for a structured result’s `image` field when the host supplies `prepareImageField` to `execute()`. It keeps the image metadata in the text and the complete block in the settled result.
 - Fixed `CodemodeSandbox` worker startup failing with `ENOENT: process.cwd failed` on Node after the main thread's launch directory is deleted while `process.cwd()` remains cached; `workerLauncher()` now detects a missing kernel cwd via `realpathSync.native(".")`, resolves relative string `workerUrl` values on Node before changing directories, and re-attaches a recreated path or falls back to the filesystem root (`tmpdir()` / `homedir()` if unavailable).
 
 ## [1.10.0] - 2026-12-11

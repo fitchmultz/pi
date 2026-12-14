@@ -22,7 +22,7 @@
  * JSON text passed in as `storeJson`, and the keys the script wrote are reported
  * with a successful "done".
  *
- * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson, pendingJson, nonCallableJson) => { settle, run, stalled }`.
+ * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson, pendingJson, nonCallableJson, prepareImageFields) => { settle, run, stalled }`.
  * `settle(id, ok, payload, propertiesJson, display)` settles call `id`. A successful call keeps `display` for
  * `show()`; a rejection's `Error` gets the own properties of `propertiesJson` except `name`, `message`, and `stack`.
  * `toolsJson` lists `{ name, jsName, description }`: `tools[jsName]` and `tools[name]` call the
@@ -39,8 +39,8 @@
  * `stalled()` reports a script that has not finished while no host call is pending: with no timers
  * or I/O in the VM, nothing can ever resume it.
  * `globalsJson` lists `{ name, spread }`; `a.b` names are grouped into a frozen `a` object.
- * `bridge(kind, a, b, c)` with kind "call" or "global" (id, name, argsJson),
- * "output" ("text", "console", or "image", data, length), or "done" (ok, valueJsonOrErrorJson, writesJson).
+ * `bridge(kind, a, b, c, d)` with kind "call" or "global" (id, name, argsJson),
+ * "output" ("text", "console", "image" or "imageField", data, length, mimeType?), or "done" (ok, valueJsonOrErrorJson, writesJson).
  * Output returns true on success, false on overflow, or an image validation error message.
  *
  * Before anything else the prelude freezes the built-ins and makes the built-in globals read-only.
@@ -68,7 +68,7 @@ const SHOW_LABEL_ARGS_CHARS = 200;
 const IMAGE_HELPER_EXPECTS =
 	'image expects a non-empty image URL string, an object with image_url, or an image block { type: "image", data, mimeType }';
 
-export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson, storeJson, pendingJson, nonCallableJson) {
+export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson, storeJson, pendingJson, nonCallableJson, prepareImageFields) {
 	"use strict";
 
 	// Freeze every object reachable from the built-in globals, plus the intrinsics that are only
@@ -478,9 +478,9 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 
 	// Past the output limits the script fails: done() reports the error, so catching it does not
 	// resume output, and the host ends the script.
-	function output(kind, data) {
+	function output(kind, data, mimeType) {
 		if (finished) return;
-		const result = bridge("output", kind, data, data.length);
+		const result = bridge("output", kind, data, data.length, mimeType);
 		if (typeof result === "string") throw new TypeErrorCtor(result);
 		if (!result) {
 			const error = new RangeErrorCtor(
@@ -573,7 +573,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 	// - any other object: its fields as one line of JSON, except each string field with a line break (a command's
 	//   output), which follows under its name as it is, and the bytes of an image block in the image field.
 	//   Keep the image's metadata in the JSON and show the bytes as an image, leaving the settled value intact.
-	function describeResult(value, lines, images, verifiedImage) {
+	function describeResult(value, lines, images, toolCall) {
 		if (typeof value === "string") {
 			lines.push(value);
 		} else if (isBlock(value, "image")) {
@@ -595,9 +595,11 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 			const texts = [];
 			for (const key of Object.keys(value)) {
 				let field = value[key];
-				if (key === "image" && verifiedImage !== undefined && field?.data === verifiedImage) {
-					images.push({ type: "image", data: verifiedImage });
+				if (prepareImageFields && toolCall && key === "image" && isBlock(field, "image") &&
+					typeof field.data === "string" && field.data !== "" && typeof field.mimeType === "string" &&
+					field.mimeType.startsWith("image/") && field.image_url === undefined) {
 					const { data, ...metadata } = field;
+					images.push({ type: "imageField", data, mimeType: metadata.mimeType });
 					field = metadata;
 				}
 				if (typeof field === "string" && field.includes("\\n")) texts.push(key + ":\\n" + field);
@@ -633,12 +635,13 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 			const images = [];
 			if (result.status === "rejected") lines.push(failure(result.reason));
 			else if (call && call.display !== undefined) lines.push(call.display);
-			else describeResult(result.value, lines, images, call?.verifiedImage);
+			else describeResult(result.value, lines, images, call !== undefined);
 			if (lines.length > 0) output("text", lines.join("\\n"));
 			for (const block of images) {
 				// An image that image() rejects must not end the script and lose the results after it.
 				try {
-					image(block);
+					if (block.type === "imageField") output("imageField", block.data, block.mimeType);
+					else image(block);
 				} catch (error) {
 					output("text", failure(error));
 				}
@@ -687,9 +690,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 				entry.reject(error);
 				return;
 			}
-			// Keep the exact verified bytes. Scripts can mutate the result before showing the promise.
-			if (display === true) entry.call.verifiedImage = value?.image?.data;
-			else if (display !== undefined) entry.call.display = display;
+			if (display !== undefined) entry.call.display = display;
 			entry.resolve(value);
 		},
 		run(fn) {

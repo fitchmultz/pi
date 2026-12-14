@@ -36,7 +36,6 @@
  * after each drain, so the host can check a replay step by step.
  */
 import { Intrinsics, JSException, type JSValueHandle, MAX_STACK_SIZE, QuickJS } from "quickjs-wasi";
-import type { CodemodeOutputItem } from "../types.ts";
 import type { CodemodeWasmModule } from "../wasm.ts";
 import { MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS, PRELUDE_SOURCE } from "./prelude-source.ts";
 import type { HostToWorkerMessage, VmStartData, WorkerToHostMessage } from "./protocol.ts";
@@ -197,7 +196,6 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 	const early = new Map<number, HostToWorkerMessage>();
 	const apply = (message: HostToWorkerMessage): void => {
 		vm.withScope(() => {
-			const { display } = message;
 			vm.callFunction(
 				settle,
 				api,
@@ -205,7 +203,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 				message.ok ? vm.true : vm.false,
 				message.payload === undefined ? vm.undefined : vm.newString(message.payload),
 				message.properties === undefined ? vm.undefined : vm.newString(message.properties),
-				display === true ? vm.true : display === undefined ? vm.undefined : vm.newString(display),
+				message.display === undefined ? vm.undefined : vm.newString(message.display),
 			);
 		});
 		drain();
@@ -269,8 +267,8 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 		const invalidImage = vm.newString("invalid image output. The image data is not a PNG, JPEG, GIF, or WebP image");
 		let outputChars = 0;
 		let outputItems = 0;
-		const output = (kind: string, value: JSValueHandle, length: number): JSValueHandle => {
-			let item: CodemodeOutputItem | undefined;
+		const output = (kind: string, value: JSValueHandle, length: number, mime?: JSValueHandle): JSValueHandle => {
+			let item: Extract<WorkerToHostMessage, { type: "output" }>["item"] | undefined;
 			if (kind === "image") {
 				const raw = value.toString();
 				// quickjs-wasi returns "<null>" when UTF-8 extraction fails. A literal "<null>" has no exception.
@@ -286,6 +284,9 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 				const signature = IMAGE_SIGNATURES.find(([, pattern]) => pattern.test(head));
 				if (!signature) return invalidImage;
 				item = { type: "image", data, mimeType: signature[0] };
+			} else if (kind === "imageField" && mime) {
+				// This is not an image attachment until the host decodes these exact bytes.
+				item = { type: "imageField", data: value.toString(), mimeType: mime.toString() };
 			}
 			// Check text length before copying an oversized string out of the VM.
 			outputChars += item?.type === "image" ? item.data.length : length;
@@ -300,7 +301,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 		};
 
 		// Called from the prelude with primitives only.
-		const bridge = vm.newFunction("bridge", (kind, a, b, c) => {
+		const bridge = vm.newFunction("bridge", (kind, a, b, c, d) => {
 			switch (kind.toString()) {
 				case "call":
 				case "global":
@@ -314,7 +315,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 					});
 					break;
 				case "output":
-					return output(a.toString(), b, c.toNumber());
+					return output(a.toString(), b, c.toNumber(), d);
 				case "done": {
 					// The host stops the VM on `done`, so the `idle` of this drain never arrives: report its numbers here.
 					const during = clock ? { during: { seq: current, issued } } : {};
@@ -347,6 +348,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 					vm.newString(JSON.stringify(data.store)),
 					vm.newString(JSON.stringify(data.pendingNamespaces)),
 					vm.newString(JSON.stringify(data.nonCallable ?? [])),
+					data.prepareImageFields ? vm.true : vm.false,
 				),
 			),
 		);

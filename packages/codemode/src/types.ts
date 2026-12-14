@@ -8,8 +8,6 @@ export interface CodemodeToolContext {
 	signal: AbortSignal;
 	/** Sets the text `show()` prints for this call's promise. The promise still resolves to the full value. */
 	setDisplay?(text: string): void;
-	/** Show the result's `image` block separately from its metadata. Call only after decoding the image successfully. */
-	showImageField?(): void;
 }
 
 /** A JSON Schema document. Only used to render declarations; values are not validated against it. */
@@ -265,6 +263,8 @@ export interface CodemodeRun {
 
 export interface CodemodeExecuteOptions {
 	signal?: AbortSignal;
+	/** Decode a structured result's image field only when show() prints it. Without a decoder it remains JSON. */
+	prepareImageField?(image: { data: string; mimeType: string }): Promise<CodemodeOutputItem>;
 	/**
 	 * Namespaces whose tools may arrive while the script runs, such as those of an MCP server that is still connecting.
 	 * A member under one that the script's tools lack (`tools.mcp__docs__search`, `tools.mcp__docs.search`,

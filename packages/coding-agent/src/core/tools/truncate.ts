@@ -49,7 +49,7 @@ export interface TruncationOptions {
 	maxBytes?: number;
 }
 
-function splitLinesForCounting(content: string): string[] {
+export function splitLinesForCounting(content: string): string[] {
 	if (content.length === 0) {
 		return [];
 	}

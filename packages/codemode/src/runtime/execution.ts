@@ -187,6 +187,7 @@ interface ExecutionOptions {
 		tools: ReadonlyMap<string, CodemodeTool>;
 		globals: ReadonlyMap<string, CodemodeTool>;
 		pending?: CodemodeExecuteOptions["executePending"];
+		prepareImageField?: CodemodeExecuteOptions["prepareImageField"];
 	};
 	timeoutMs: number;
 	signal: AbortSignal | undefined;
@@ -212,6 +213,7 @@ class Execution {
 	private readonly signal: AbortSignal | undefined;
 	private readonly timer: ReturnType<typeof setTimeout> | undefined;
 	private readonly output: CodemodeOutputItem[] = [];
+	private readonly preparing: Promise<void>[] = [];
 	private readonly calls: CodemodeCall[] = [];
 	private readonly pending = new Map<number, PendingCall>();
 	/** Whether the execution has its outcome. */
@@ -259,6 +261,7 @@ class Execution {
 				: {}),
 			globals: options.globals.map((global) => ({ name: global.name, spread: global.spread === true })),
 			pendingNamespaces: [...options.pendingNamespaces],
+			...(options.executors.prepareImageField ? { prepareImageFields: true } : {}),
 			memoryLimitBytes: options.memoryLimitBytes,
 			store: options.store,
 			...(options.deterministic ? { deterministic: options.deterministic } : {}),
@@ -357,9 +360,27 @@ class Execution {
 		if (this.finished) return;
 		if (!isWorkerToHostMessage(message)) throw new BridgeError("unknown message from the worker");
 		switch (message.type) {
-			case "output":
-				this.output.push(message.item);
+			case "output": {
+				const { item } = message;
+				if (item.type !== "imageField") {
+					this.output.push(item);
+					break;
+				}
+				const prepare = this.executors.prepareImageField;
+				if (!prepare) throw new BridgeError("unexpected image field");
+				// Reserve the image's position. On a decoder failure or cancellation, keep the diagnostic.
+				const index = this.output.length;
+				this.output.push({ type: "text", text: "[Image omitted: decoding failed or was interrupted.]" });
+				this.preparing.push(
+					Promise.resolve()
+						.then(() => prepare({ data: item.data, mimeType: item.mimeType }))
+						.then((prepared) => {
+							if (!this.finished) this.output[index] = prepared;
+						})
+						.catch(() => undefined),
+				);
 				break;
+			}
 			case "call":
 				if (this.pending.has(message.id)) throw new BridgeError(`duplicate call id ${message.id}`);
 				if (this.control) this.forwardCall(message, this.control);
@@ -372,7 +393,11 @@ class Execution {
 				this.control?.onIdle?.(message.seq, message.issued);
 				break;
 			case "done":
-				this.handleDone(message);
+				if (this.preparing.length > 0) {
+					// The script ended. Cancel its unawaited calls now, not when the images finish decoding.
+					this.cancelPending();
+					void Promise.all(this.preparing.splice(0)).then(() => this.receive(message));
+				} else this.handleDone(message);
 				break;
 			case "crash":
 				this.finish({ kind: "sandbox", message: message.message });
@@ -419,14 +444,11 @@ class Execution {
 					? this.executors.pending
 					: undefined;
 			const args: unknown = message.args === undefined ? undefined : JSON.parse(message.args);
-			let display: HostToWorkerMessage["display"];
+			let display: string | undefined;
 			const context = {
 				signal: pending.controller.signal,
 				setDisplay: (text: string) => {
 					display = text;
-				},
-				showImageField: () => {
-					display = true;
 				},
 			};
 			let value: unknown;
@@ -456,6 +478,16 @@ class Execution {
 		this.post(reply);
 	}
 
+	private cancelPending(): void {
+		const now = performance.now();
+		for (const pending of this.pending.values()) {
+			if (pending.record) pending.record.durationMs = now - pending.startedAt;
+			pending.controller.abort();
+		}
+		this.pending.clear();
+		this.unsent = [];
+	}
+
 	private finish(
 		error: CodemodeError | undefined,
 		value?: unknown,
@@ -467,13 +499,7 @@ class Execution {
 		clearTimeout(this.timer);
 		this.signal?.removeEventListener("abort", this.onAbort);
 
-		const now = performance.now();
-		for (const pending of this.pending.values()) {
-			if (pending.record) pending.record.durationMs = now - pending.startedAt;
-			pending.controller.abort();
-		}
-		this.pending.clear();
-		this.unsent = [];
+		this.cancelPending();
 
 		const ended = during === undefined ? {} : { during: { seq: during.seq, issued: during.issued } };
 		const result: CodemodeResult = error
@@ -558,7 +584,12 @@ export class CodemodeSandboxBase {
 			nonCallable: this.nonCallable,
 			globals: [...this.globalsByName.values()],
 			pendingNamespaces: options.pendingNamespaces ?? [],
-			executors: { tools, globals: this.globalsByName, pending: options.executePending },
+			executors: {
+				tools,
+				globals: this.globalsByName,
+				pending: options.executePending,
+				prepareImageField: options.prepareImageField,
+			},
 			timeoutMs: options.timeoutMs ?? this.timeoutMs,
 			signal: options.signal,
 			memoryLimitBytes: this.memoryLimitBytes,
