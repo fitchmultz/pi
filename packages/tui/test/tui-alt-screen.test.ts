@@ -4482,4 +4482,102 @@ describe("TuiAltScreen", () => {
 			tui.stop({ preserveScreen: true });
 		}
 	});
+
+	it("tracks same-size tmux client attach/detach across sixel, null, and kitty without FOCUS_IN or resize", async (t) => {
+		const originalEnv = process.env;
+		process.env = {
+			...originalEnv,
+			TMUX: "/tmp/tmux-501/default,1234,26",
+			TMUX_PANE: "%42",
+			TERM: "tmux-256color",
+		};
+		delete process.env.TERM_PROGRAM;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.ITERM_SESSION_ID;
+		delete process.env.LC_TERMINAL;
+		delete process.env.POCKETMUX;
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		setSixelEncoder(({ widthPx, heightPx }) => `\x1bP0;1q"1;1;${widthPx};${heightPx}#0;2;0;0;0#0~~~\x1b\\`);
+		resetCapabilitiesCache();
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		const clearIntervalSpy = t.mock.method(globalThis, "clearInterval");
+		t.after(() => {
+			process.env = originalEnv;
+			setSixelEncoder(undefined);
+			resetCapabilitiesCache();
+		});
+
+		const iTermOnly = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-256color\tiTerm2 3.5.5\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8\t/dev/ttys001\t100",
+			].join("\n"),
+		);
+		const mixedClients = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-256color\tiTerm2 3.5.5\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8\t/dev/ttys001\t100",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,UTF-8\t/dev/ttys002\t200",
+			].join("\n"),
+		);
+		const ghosttyOnly = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t200",
+			].join("\n"),
+		);
+		let activeTmux = iTermOnly;
+		const terminal = new RecordingTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			sixelScrollSettleMs: 0,
+			probeTmuxCapabilities: () => activeTmux,
+		});
+		tui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 103, maxWidthCells: 4, maxHeightCells: 2, filename: "same-size.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.strictEqual(getCapabilities().images, "sixel");
+			assert.ok(isSixelImageLine(terminal.writesFrom()), "starts on Sixel when only iTerm2 3.5.5 is attached");
+
+			// Ghostty attaches at the exact same grid size while iTerm2 holds pane focus (no FOCUS_IN, no resize).
+			activeTmux = mixedClients;
+			const beforeMixed = terminal.events.length;
+			t.mock.timers.tick(2000);
+			await terminal.waitForRender();
+			const mixedOut = terminal.writesFrom(beforeMixed);
+			assert.strictEqual(getCapabilities().images, null, "mixed client set disables Sixel without focus/resize");
+			assert.ok(!isSixelImageLine(mixedOut), "mixed client set must never emit Sixel DCS");
+			assert.ok(mixedOut.includes("same-size.png"), "mixed client set falls back to text");
+
+			// iTerm2 detaches while Ghostty stays attached at the same size (watcher must stay alive while images === null).
+			activeTmux = ghosttyOnly;
+			const beforeGhostty = terminal.events.length;
+			t.mock.timers.tick(2000);
+			await terminal.waitForRender();
+			const ghosttyOut = terminal.writesFrom(beforeGhostty);
+			assert.strictEqual(
+				getCapabilities().images,
+				"kitty",
+				"restores Kitty placeholders once incompatible client leaves",
+			);
+			assert.strictEqual(getCapabilities().kittyPlaceholders, true);
+			assert.ok(!isSixelImageLine(ghosttyOut), "must never emit Sixel DCS to Ghostty");
+			assert.ok(ghosttyOut.includes("\x1bPtmux;\x1b\x1b_Ga=T,U=1,"), "uploads Kitty image via tmux passthrough");
+			assert.ok(ghosttyOut.includes("\u{10eeee}"), "renders Kitty Unicode placeholders");
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+		assert.ok(clearIntervalSpy.mock.callCount() >= 1, "clears client poll timer on stop()");
+	});
 });

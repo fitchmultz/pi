@@ -1,5 +1,3 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import {
 	AltScreenSearchComponent,
 	AltScreenSearchIndex,
@@ -50,14 +48,17 @@ import {
 	getSixelImageMetadata,
 	type ImageLineExtent,
 	type ImageProtocol,
+	isAutoDetectedCapabilities,
 	isImageLine,
 	isSixelImageLine,
 	isTmuxEnvironment,
 	iTermSupportsKitty,
+	probeTmuxCapabilitiesAsync,
 	refreshCapabilities,
 	setCapabilities,
 	stripImageSequences,
 	type TerminalCapabilities,
+	type TmuxCapabilities,
 	type TmuxCapabilityProbe,
 } from "./terminal-image.ts";
 import {
@@ -236,20 +237,9 @@ interface SearchHighlightRange {
 
 interface TmuxClientTracking {
 	knownTmuxClients?: Set<string>;
-	knownAllClients?: Set<string>;
 	pending?: Promise<void>;
 	inFlight?: boolean;
 	timer?: ReturnType<typeof setInterval>;
-}
-
-async function listTmuxClients(): Promise<string> {
-	const pane = process.env.TMUX_PANE;
-	const { stdout } = await promisify(execFile)(
-		"tmux",
-		["list-clients", ...(pane ? ["-t", pane] : []), "-F", "#{client_name}\t#{client_created}\t#{client_termtype}"],
-		{ timeout: 250, encoding: "utf8" },
-	);
-	return stdout;
 }
 
 export interface TuiAltScreenOptions {
@@ -358,10 +348,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private sixelScrollTimer?: NodeJS.Timeout;
 	private kittyPlaceholders = false;
 	private tmuxPassthrough = false;
+	private tmuxPassthroughAll = false;
 	private reportFocus = false;
 	private terminalFocused = false;
 	private visiblePaneUploadRetries?: Set<number>;
-	private readonly listTmuxClients: () => Promise<string>;
+	private readonly customListTmuxClients?: () => Promise<string>;
 	private readonly probeTmuxCapabilities?: TmuxCapabilityProbe;
 	private tmuxClientTracking?: TmuxClientTracking;
 	private savedCapabilities?: TerminalCapabilities;
@@ -418,7 +409,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.sixelScrollSettleMs = options.sixelScrollSettleMs ?? 100;
 		this.wheelScroll = new WheelScrollAccelerator(options.wheelScrollLines ?? 1);
 		this.mouseEnabled = options.mouse ?? true;
-		this.listTmuxClients = options.listTmuxClients ?? listTmuxClients;
+		this.customListTmuxClients = options.listTmuxClients;
 		this.probeTmuxCapabilities = options.probeTmuxCapabilities;
 		this.searchMatchStyle = options.searchMatchStyle ?? ((text) => `\x1b[4m${text}\x1b[24m`);
 		this.searchCurrentMatchStyle = options.searchCurrentMatchStyle ?? ((text) => `\x1b[1;7m${text}\x1b[22;27m`);
@@ -500,20 +491,38 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return this.probeTmuxCapabilities;
 	}
 
+	private canRefreshTmuxCapabilities(): boolean {
+		return this.probeTmuxCapabilities !== undefined || (isTmuxEnvironment() && isAutoDetectedCapabilities());
+	}
+
+	private shouldTrackTmuxClients(): boolean {
+		return this.canRefreshTmuxCapabilities() || (this.tmuxPassthrough && this.tmuxPassthroughAll);
+	}
+
+	private shouldPollTmuxClients(): boolean {
+		if (!this.tmuxClientTracking) return false;
+		return (
+			this.canRefreshTmuxCapabilities() ||
+			(this.tmuxPassthrough && this.tmuxPassthroughAll && this.uploadedKittyImages.size > 0)
+		);
+	}
+
 	private applyCapabilities(capabilities: TerminalCapabilities, startClientTracking: boolean): void {
 		this.imageProtocol = capabilities.images;
 		this.kittyPlaceholders = this.imageProtocol === "kitty" && capabilities.kittyPlaceholders === true;
 		this.tmuxPassthrough = this.kittyPlaceholders && capabilities.tmuxPassthrough === true;
+		this.tmuxPassthroughAll = this.tmuxPassthrough && capabilities.tmuxPassthroughAll === true;
 		if (this.imageProtocol !== "sixel") {
 			clearTimeout(this.sixelScrollTimer);
 			this.sixelScrollTimer = undefined;
 		}
 		this.visiblePaneUploadRetries = this.tmuxPassthrough ? (this.visiblePaneUploadRetries ?? new Set()) : undefined;
-		if (this.tmuxPassthrough && capabilities.tmuxPassthroughAll) {
+		if (this.shouldTrackTmuxClients()) {
 			if (!this.tmuxClientTracking) {
 				this.tmuxClientTracking = {};
 				if (startClientTracking) this.refreshTmuxClients(this.tmuxClientTracking);
 			}
+			if (startClientTracking) this.syncTmuxClientPoll();
 		} else {
 			this.stopTmuxClientPoll();
 			this.tmuxClientTracking = undefined;
@@ -660,37 +669,74 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return (this.reportFocus ? DISABLE_FOCUS_REPORTING : "") + (this.mouseEnabled ? DISABLE_MOUSE : "");
 	}
 
+	private applyTmuxCapabilitiesSnapshot(snapshot: TmuxCapabilities): boolean {
+		const { capabilities, changed, cellDimensionsChanged } = refreshCapabilities({
+			force: true,
+			tmuxProbe: () => snapshot,
+		});
+		if (changed) {
+			this.onCapabilitiesChanged(capabilities);
+			return true;
+		}
+		if (cellDimensionsChanged) {
+			this.invalidate();
+			this.requestRender();
+		}
+		return false;
+	}
+
 	private refreshTmuxClients(tracking: TmuxClientTracking): void {
 		tracking.inFlight = true;
 		// A focus event can arrive before the startup query returns. Compare snapshots in order.
 		const next = (tracking.pending ?? Promise.resolve())
 			.then(async () => {
 				if (this.tmuxClientTracking !== tracking) return;
-				let output: string;
-				try {
-					output = await this.listTmuxClients();
-				} catch {
-					return;
-				}
-				if (this.tmuxClientTracking !== tracking) return;
-
 				const clients = new Set<string>();
-				const allClients = new Set<string>();
-				for (const line of output.split("\n")) {
-					const [name, created, termtype = ""] = line.split("\t");
-					if (!name || !created) continue;
-					allClients.add(`${name}\t${created}\t${termtype}`);
-					// PocketMux fills missing images from the binary cache.
-					if (!/^(?:xterm\.js|pocketmux)/i.test(termtype)) clients.add(`${name}\t${created}`);
+				const isSeed = tracking.knownTmuxClients === undefined;
+				let capabilitiesChanged = false;
+
+				if (!this.customListTmuxClients && !this.probeTmuxCapabilities) {
+					let snapshot: TmuxCapabilities;
+					try {
+						snapshot = await probeTmuxCapabilitiesAsync();
+					} catch {
+						return;
+					}
+					if (this.tmuxClientTracking !== tracking) return;
+					for (const client of snapshot.clients ?? []) {
+						if (client.flags.includes("control-mode") || client.flags.includes("no-output")) continue;
+						// PocketMux fills missing images from the binary cache.
+						if (client.name && client.created && !/^(?:xterm\.js|pocketmux)/i.test(client.termtype)) {
+							clients.add(`${client.name}\t${client.created}`);
+						}
+					}
+					if (!isSeed && this.canRefreshTmuxCapabilities()) {
+						capabilitiesChanged = this.applyTmuxCapabilitiesSnapshot(snapshot);
+					}
+				} else {
+					if (this.customListTmuxClients) {
+						let output: string;
+						try {
+							output = await this.customListTmuxClients();
+						} catch {
+							return;
+						}
+						if (this.tmuxClientTracking !== tracking) return;
+						for (const line of output.split("\n")) {
+							const [name, created, termtype = ""] = line.split("\t");
+							// PocketMux fills missing images from the binary cache.
+							if (name && created && !/^(?:xterm\.js|pocketmux)/i.test(termtype))
+								clients.add(`${name}\t${created}`);
+						}
+					}
+					if (!isSeed && this.canRefreshTmuxCapabilities()) {
+						capabilitiesChanged = this.refreshTerminalCapabilities(true);
+					}
 				}
+
 				const known = tracking.knownTmuxClients;
-				const knownAll = tracking.knownAllClients;
 				tracking.knownTmuxClients = clients;
-				tracking.knownAllClients = allClients;
-				if (!known || !knownAll) return;
-				const clientSetChanged =
-					allClients.size !== knownAll.size || [...allClients].some((client) => !knownAll.has(client));
-				if (clientSetChanged && this.refreshTerminalCapabilities(true)) return;
+				if (!known || capabilitiesChanged || !this.tmuxPassthrough || !this.tmuxPassthroughAll) return;
 				for (const client of clients) {
 					if (known.has(client)) continue;
 					this.retryVisiblePaneUploads();
@@ -705,12 +751,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private syncTmuxClientPoll(): void {
 		const tracking = this.tmuxClientTracking;
-		if (!tracking || this.uploadedKittyImages.size === 0) {
+		if (!tracking || !this.shouldPollTmuxClients()) {
 			this.stopTmuxClientPoll();
 			return;
 		}
 		if (tracking.timer) return;
-		// tmux suppresses focus-in when another client already holds pane focus; poll lightly while images exist.
+		// tmux suppresses focus-in when another client already holds pane focus; poll lightly while active.
 		const timer = setInterval(() => {
 			if (this.tmuxClientTracking !== tracking) {
 				clearInterval(timer);
@@ -1126,9 +1172,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				const capabilitiesChanged = this.refreshTerminalCapabilities(true);
 				if (isTmuxEnvironment()) this.queryCellSize();
 				if (!capabilitiesChanged) {
-					if (this.tmuxClientTracking) this.refreshTmuxClients(this.tmuxClientTracking);
-					// Visible-pane passthrough does not acknowledge which writes reached the outer terminal.
-					else this.retryVisiblePaneUploads();
+					if (this.tmuxPassthrough && !this.tmuxPassthroughAll) {
+						// Visible-pane passthrough does not acknowledge which writes reached the outer terminal.
+						this.retryVisiblePaneUploads();
+					} else if (this.tmuxClientTracking) {
+						this.refreshTmuxClients(this.tmuxClientTracking);
+					}
 				}
 			}
 			this.terminalFocused = true;

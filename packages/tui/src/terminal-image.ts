@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { LRUCache } from "lru-cache";
 import semver from "semver";
 import type { TerminalColorMode } from "./colors.ts";
@@ -71,6 +72,8 @@ export interface TmuxClientCapabilities {
 	termtype: string;
 	features: readonly string[];
 	flags: readonly string[];
+	name?: string;
+	created?: string;
 }
 
 export interface TmuxCapabilities {
@@ -122,6 +125,11 @@ export function setCellDimensions(dims: CellDimensions): void {
 export function isTmuxEnvironment(): boolean {
 	const term = process.env.TERM?.toLowerCase() || "";
 	return Boolean(process.env.TMUX || term.startsWith("tmux"));
+}
+
+/** True when capabilities are auto-detected rather than manually pinned via `setCapabilities()`. */
+export function isAutoDetectedCapabilities(): boolean {
+	return capabilitiesCache.kind !== "manual";
 }
 
 /** Subscribe to dynamic terminal capability changes (e.g. tmux client switch on focus/resize). */
@@ -192,9 +200,20 @@ export function parseTmuxProbeOutput(output: string): TmuxCapabilities {
 			passthrough = ["on", "all", "1"].includes(trimmedPassthrough);
 			passthroughAll = trimmedPassthrough === "all";
 		} else if (recordType === "CLIENT") {
-			const [, sessionIdRaw = "", termnameRaw = "", termtypeRaw = "", featuresRaw = "", flagsRaw = ""] = parts;
+			const [
+				,
+				sessionIdRaw = "",
+				termnameRaw = "",
+				termtypeRaw = "",
+				featuresRaw = "",
+				flagsRaw = "",
+				nameRaw = "",
+				createdRaw = "",
+			] = parts;
 			const clientSessionId = sessionIdRaw.trim();
 			if (paneSessionId && clientSessionId && clientSessionId !== paneSessionId) continue;
+			const name = nameRaw.trim();
+			const created = createdRaw.trim();
 			clients.push({
 				termname: termnameRaw.trim(),
 				termtype: termtypeRaw.trim(),
@@ -206,6 +225,8 @@ export function parseTmuxProbeOutput(output: string): TmuxCapabilities {
 					.split(",")
 					.map((flag) => flag.trim())
 					.filter(Boolean),
+				...(name ? { name } : {}),
+				...(created ? { created } : {}),
 			});
 		}
 	}
@@ -225,6 +246,24 @@ export function parseTmuxProbeOutput(output: string): TmuxCapabilities {
 	};
 }
 
+function buildTmuxProbeArgs(): string[] {
+	// Scope both queries to this pane/session so detached panes never inherit another session's client.
+	const target = resolveTmuxTarget();
+	return [
+		"display-message",
+		"-p",
+		...target,
+		"PANE\t#{session_id}\t#{sixel_support}\t#{window_cell_width}x#{window_cell_height}\t#{allow-passthrough}",
+		";",
+		"list-clients",
+		...target,
+		"-F",
+		"CLIENT\t#{session_id}\t#{client_termname}\t#{client_termtype}\t#{client_termfeatures}\t#{client_flags}\t#{client_name}\t#{client_created}",
+	];
+}
+
+const execFileAsync = promisify(execFile);
+
 /**
  * Queries this pane's tmux options and the client(s) attached to its session in a single call
  * for OSC 8 hyperlink forwarding, image passthrough, outer client identity, native Sixel support,
@@ -232,31 +271,24 @@ export function parseTmuxProbeOutput(output: string): TmuxCapabilities {
  */
 function probeTmuxCapabilities(): TmuxCapabilities {
 	try {
-		// Scope both queries to this pane/session so detached panes never inherit another session's client.
-		const target = resolveTmuxTarget();
-		const output = execFileSync(
-			"tmux",
-			[
-				"display-message",
-				"-p",
-				...target,
-				"PANE\t#{session_id}\t#{sixel_support}\t#{window_cell_width}x#{window_cell_height}\t#{allow-passthrough}",
-				";",
-				"list-clients",
-				...target,
-				"-F",
-				"CLIENT\t#{session_id}\t#{client_termname}\t#{client_termtype}\t#{client_termfeatures}\t#{client_flags}",
-			],
-			{
-				encoding: "utf8",
-				timeout: 250,
-				stdio: ["ignore", "pipe", "ignore"],
-			},
-		);
+		const output = execFileSync("tmux", buildTmuxProbeArgs(), {
+			encoding: "utf8",
+			timeout: 250,
+			stdio: ["ignore", "pipe", "ignore"],
+		});
 		return parseTmuxProbeOutput(output);
 	} catch {
 		return { hyperlinks: false, sixel: false, clients: [] };
 	}
+}
+
+/** Async single-invocation pane-scoped tmux capability & attached-client snapshot. */
+export async function probeTmuxCapabilitiesAsync(): Promise<TmuxCapabilities> {
+	const { stdout } = await execFileAsync("tmux", buildTmuxProbeArgs(), {
+		encoding: "utf8",
+		timeout: 250,
+	});
+	return parseTmuxProbeOutput(stdout);
 }
 
 function normalizeTmuxCapabilities(result: boolean | TmuxCapabilities): TmuxCapabilities {
