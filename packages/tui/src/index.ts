@@ -216,8 +216,17 @@ export {
 	type ImageProtocol,
 	type ImageRenderOptions,
 	imageFallback,
+	isAutoDetectedCapabilities,
 	isImageLine,
 	isSixelImageLine,
+	isTmuxDisplayClient,
+	isTmuxEnvironment,
+	onCapabilitiesChange,
+	parseTmuxProbeOutput,
+	probeTmuxCapabilitiesAsync,
+	type RefreshCapabilitiesOptions,
+	type RefreshCapabilitiesResult,
+	refreshCapabilities,
 	renderImage,
 	resetCapabilitiesCache,
 	type SixelEncodeRequest,
@@ -231,6 +240,7 @@ export {
 	type TerminalCapabilities,
 	type TmuxCapabilities,
 	type TmuxCapabilityProbe,
+	type TmuxClientCapabilities,
 } from "./terminal-image.ts";
 export {
 	type Component,
@@ -259,7 +269,7 @@ export {
 	type TuiStopOptions,
 	type ViewportTUI,
 } from "./tui.ts";
-export { TuiAltScreen, type TuiAltScreenOptions } from "./tui-alt-screen.ts";
+export { type AsyncTmuxCapabilityProbe, TuiAltScreen, type TuiAltScreenOptions } from "./tui-alt-screen.ts";
 export { TuiMainScreen, type TuiMainScreenRenderState } from "./tui-main-screen.ts";
 // Utilities
 export {

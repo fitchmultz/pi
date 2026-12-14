@@ -57,6 +57,9 @@ import {
 	imageFallback,
 	isImageLine,
 	isSixelImageLine,
+	onCapabilitiesChange,
+	parseTmuxProbeOutput,
+	refreshCapabilities,
 	registerKittyImageMetadata,
 	renderImage,
 	resetCapabilitiesCache,
@@ -630,6 +633,251 @@ describe("detectCapabilities", () => {
 		withEnv({ TERM: "xterm-direct" }, () => {
 			assert.strictEqual(detectCapabilities(() => false).trueColor, true);
 		});
+	});
+
+	it("detects Ghostty, Kitty, PocketMux, and iTerm2 3.6.7+ placeholders from pane-scoped tmux clients even with empty env", () => {
+		const baseEnv = { TMUX: "/tmp/tmux-501/default,1234,26", TMUX_PANE: "%42", TERM: "tmux-256color" };
+		const ghosttyOutput = [
+			"PANE\t$26\t1\t16x36\tall",
+			"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,bpaste,clipboard,hyperlinks,extkeys,focus,RGB,sync,title\tattached,focused,UTF-8",
+		].join("\n");
+		const ghosttyCaps = withEnv(baseEnv, () => detectCapabilities(() => parseTmuxProbeOutput(ghosttyOutput)));
+		assert.deepStrictEqual(ghosttyCaps, {
+			images: "kitty",
+			kittyPlaceholders: true,
+			tmuxPassthrough: true,
+			tmuxPassthroughAll: true,
+			trueColor: false,
+			hyperlinks: true,
+		});
+
+		const kittyOutput = [
+			"PANE\t$26\t1\t10x20\ton",
+			"CLIENT\t$26\txterm-kitty\tkitty(0.40.1)\t256,hyperlinks,RGB\tattached,focused,UTF-8",
+		].join("\n");
+		assert.deepStrictEqual(
+			withEnv(baseEnv, () => detectCapabilities(() => parseTmuxProbeOutput(kittyOutput))),
+			{
+				images: "kitty",
+				kittyPlaceholders: true,
+				tmuxPassthrough: true,
+				trueColor: false,
+				hyperlinks: true,
+			},
+		);
+
+		const iTermNewOutput = [
+			"PANE\t$26\t1\t10x20\tall",
+			"CLIENT\t$26\txterm-256color\tiTerm2 3.7.9\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8",
+		].join("\n");
+		assert.equal(
+			withEnv(baseEnv, () => detectCapabilities(() => parseTmuxProbeOutput(iTermNewOutput))).images,
+			"kitty",
+		);
+
+		// iTerm2 3.6.6 does not support Kitty virtual placeholders; falls back to Sixel only because client advertises sixel.
+		const iTermOldOutput = [
+			"PANE\t$26\t1\t10x20\tall",
+			"CLIENT\t$26\txterm-256color\tiTerm2 3.6.6\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8",
+		].join("\n");
+		assert.equal(
+			withEnv(baseEnv, () => detectCapabilities(() => parseTmuxProbeOutput(iTermOldOutput))).images,
+			"sixel",
+		);
+
+		// Ghostty with allow-passthrough off must fall back to null, NEVER sixel (no `sixel` feature).
+		const ghosttyNoPassthrough = [
+			"PANE\t$26\t1\t16x36\toff",
+			"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8",
+		].join("\n");
+		assert.equal(
+			withEnv(baseEnv, () => detectCapabilities(() => parseTmuxProbeOutput(ghosttyNoPassthrough))).images,
+			null,
+		);
+
+		// WezTerm does not support Kitty Unicode placeholders; uses Sixel only when advertised, else null.
+		const weztermNoSixel = [
+			"PANE\t$26\t1\t10x20\tall",
+			"CLIENT\t$26\twezterm\tWezTerm 20240203\t256,hyperlinks,RGB\tattached,focused,UTF-8",
+		].join("\n");
+		assert.equal(withEnv(baseEnv, () => detectCapabilities(() => parseTmuxProbeOutput(weztermNoSixel))).images, null);
+		const weztermWithSixel = [
+			"PANE\t$26\t1\t10x20\tall",
+			"CLIENT\t$26\twezterm\tWezTerm 20240203\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8",
+		].join("\n");
+		assert.equal(
+			withEnv(baseEnv, () => detectCapabilities(() => parseTmuxProbeOutput(weztermWithSixel))).images,
+			"sixel",
+		);
+	});
+
+	it("excludes foreign-session clients, control-mode watchers, mixed non-sixel clients, and stale outer env vars", () => {
+		const baseEnv = { TMUX: "/tmp/tmux-501/default,1234,2", TMUX_PANE: "%2", TERM: "tmux-256color" };
+
+		// Detached pane $2 must ignore another session's ($26) Sixel-capable client.
+		const foreignClientOutput = [
+			"PANE\t$2\t1\t16x32\tall",
+			"CLIENT\t$26\txterm-256color\tiTerm2 3.5.5\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8",
+		].join("\n");
+		const detachedCaps = withEnv(baseEnv, () => detectCapabilities(() => parseTmuxProbeOutput(foreignClientOutput)));
+		assert.strictEqual(detachedCaps.images, null);
+		assert.strictEqual(detachedCaps.hyperlinks, false);
+
+		// PocketMux hidden control-mode / no-output watcher must not block Ghostty Kitty placeholders.
+		const ghosttyWithControlWatcher = [
+			"PANE\t$2\t1\t16x36\tall",
+			"CLIENT\t$2\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8",
+			"CLIENT\t$2\t\t\t\tattached,control-mode,ignore-size,no-output,UTF-8",
+		].join("\n");
+		const ghosttyWatchedCaps = withEnv(baseEnv, () =>
+			detectCapabilities(() => parseTmuxProbeOutput(ghosttyWithControlWatcher)),
+		);
+		assert.strictEqual(ghosttyWatchedCaps.images, "kitty");
+		assert.strictEqual(ghosttyWatchedCaps.kittyPlaceholders, true);
+
+		// Multiple display clients where one lacks `sixel` and one lacks Kitty placeholders must fall back to null.
+		const mixedClients = [
+			"PANE\t$2\t1\t16x36\tall",
+			"CLIENT\t$2\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8",
+			"CLIENT\t$2\txterm-256color\tiTerm2 3.5.5\t256,hyperlinks,sixel,RGB\tattached,UTF-8",
+		].join("\n");
+		assert.strictEqual(
+			withEnv(baseEnv, () => detectCapabilities(() => parseTmuxProbeOutput(mixedClients))).images,
+			null,
+		);
+
+		// Stale GHOSTTY_RESOURCES_DIR in pane env must not override an attached non-capable client (e.g. Terminal.app).
+		const terminalAppOutput = [
+			"PANE\t$2\t1\t10x20\tall",
+			"CLIENT\t$2\txterm-256color\tApple_Terminal\t256,title\tattached,focused,UTF-8",
+		].join("\n");
+		assert.strictEqual(
+			withEnv({ ...baseEnv, GHOSTTY_RESOURCES_DIR: "/ghostty", TERM_PROGRAM: "ghostty" }, () =>
+				detectCapabilities(() => parseTmuxProbeOutput(terminalAppOutput)),
+			).images,
+			null,
+		);
+	});
+
+	it("never emits Sixel for a detached real tmux pane with empty outer env", (t) => {
+		const version = spawnSync("tmux", ["-V"], { encoding: "utf8" }).stdout?.match(/tmux (\d+)\.(\d+)/);
+		if (!version || Number(version[1]) < 3 || (Number(version[1]) === 3 && Number(version[2]) < 4)) {
+			t.skip("tmux 3.4+ required");
+			return;
+		}
+		const server = ["-L", `pi-tui-detached-${randomUUID()}`, "-f", "/dev/null"];
+		const socket = execFileSync("tmux", [...server, "new-session", "-d", "-P", "-F", "#{socket_path},#{pid},0"], {
+			encoding: "utf8",
+		}).trim();
+		try {
+			execFileSync("tmux", [...server, "set-option", "-g", "allow-passthrough", "all"]);
+			const caps = withEnv({ TMUX: socket, TMUX_PANE: "%0", TERM: "tmux-256color" }, () => detectCapabilities());
+			assert.strictEqual(caps.images, null);
+		} finally {
+			execFileSync("tmux", [...server, "kill-server"]);
+		}
+	});
+
+	it("refreshes tmux capabilities dynamically with resize throttling and change listeners", (t) => {
+		const iTermSixel = parseTmuxProbeOutput(
+			[
+				"PANE\t$2\t1\t10x20\tall",
+				"CLIENT\t$2\txterm-256color\tiTerm2 3.5.5\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8",
+			].join("\n"),
+		);
+		const ghostty = parseTmuxProbeOutput(
+			[
+				"PANE\t$2\t1\t16x36\tall",
+				"CLIENT\t$2\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8",
+			].join("\n"),
+		);
+		let current = iTermSixel;
+		let probeCalls = 0;
+		const probe = () => {
+			probeCalls++;
+			return current;
+		};
+		const observed: Array<string | null> = [];
+		const unsubscribe = onCapabilitiesChange((caps) => observed.push(caps.images));
+		resetCapabilitiesCache();
+		t.after(() => {
+			unsubscribe();
+			resetCapabilitiesCache();
+		});
+
+		withEnv({ TMUX: "/tmp/tmux-501/default,1234,2", TMUX_PANE: "%2", TERM: "tmux-256color" }, () => {
+			const seeded = refreshCapabilities({ force: true, tmuxProbe: probe });
+			assert.strictEqual(seeded.capabilities.images, "sixel");
+			assert.strictEqual(seeded.changed, false);
+			assert.strictEqual(probeCalls, 1);
+
+			// First non-forced refresh right after startup is not blocked by throttle.
+			current = ghostty;
+			const switched = refreshCapabilities({ force: false, minIntervalMs: 5000, tmuxProbe: probe });
+			assert.strictEqual(switched.changed, true);
+			assert.strictEqual(switched.cellDimensionsChanged, true);
+			assert.strictEqual(switched.capabilities.images, "kitty");
+			assert.strictEqual(switched.capabilities.kittyPlaceholders, true);
+			assert.strictEqual(probeCalls, 2);
+			assert.deepStrictEqual(observed, ["kitty"]);
+
+			// Immediate burst non-forced refresh is throttled.
+			current = iTermSixel;
+			const throttled = refreshCapabilities({ force: false, minIntervalMs: 5000, tmuxProbe: probe });
+			assert.strictEqual(throttled.changed, false);
+			assert.strictEqual(probeCalls, 2);
+
+			// Forced refresh (e.g. FOCUS_IN) bypasses throttle.
+			const forced = refreshCapabilities({ force: true, minIntervalMs: 5000, tmuxProbe: probe });
+			assert.strictEqual(forced.changed, true);
+			assert.strictEqual(forced.capabilities.images, "sixel");
+			assert.strictEqual(probeCalls, 3);
+			assert.deepStrictEqual(observed, ["kitty", "sixel"]);
+		});
+	});
+
+	it("invalidates Image cached lines and encoded payload when image protocol changes at the same width", (t) => {
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		setSixelEncoder(() => '\x1bP0;1q"1;1;9;18#0;2;0;0;0#0~\x1b\\');
+		t.after(() => {
+			setSixelEncoder(undefined);
+			resetCapabilitiesCache();
+		});
+
+		const image = new Image(
+			base64Png,
+			"image/png",
+			{ fallbackColor: String },
+			{ imageId: 77, filename: "plan.png" },
+			{ widthPx: 9, heightPx: 18 },
+		);
+
+		setCapabilities({ images: "sixel", trueColor: true, hyperlinks: true });
+		const sixelLines = image.render(40);
+		assert.ok(sixelLines.some(isSixelImageLine), "renders Sixel DCS initially");
+
+		// Switch to Kitty placeholders at the exact same width without calling invalidate().
+		setCapabilities({
+			images: "kitty",
+			kittyPlaceholders: true,
+			tmuxPassthrough: true,
+			trueColor: true,
+			hyperlinks: true,
+		});
+		const kittyLines = image.render(40);
+		assert.ok(!kittyLines.some(isSixelImageLine), "must not return cached Sixel DCS after switching to Kitty");
+		assert.ok(
+			kittyLines.some((line) => line.includes("\u{10eeee}")),
+			"must re-render Kitty Unicode placeholders",
+		);
+
+		// Switch to non-image terminal -> clean text fallback, zero Sixel DCS or placeholders.
+		setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+		const fallbackLines = image.render(40);
+		assert.ok(!fallbackLines.some(isSixelImageLine), "must not emit Sixel DCS on text-only terminal");
+		assert.ok(!fallbackLines.some((line) => line.includes("\u{10eeee}")), "must not emit Kitty placeholders");
+		assert.ok(fallbackLines[0]?.includes("plan.png"), "must render text fallback");
 	});
 });
 

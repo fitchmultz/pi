@@ -27,8 +27,14 @@ import {
 	getImageLineExtent,
 	getMaxImageRows,
 	isImageLine,
+	isSixelImageLine,
+	isTmuxEnvironment,
+	refreshCapabilities,
 	setCellDimensions,
+	sixelFallbackLine,
 	stripImageSequences,
+	type TerminalCapabilities,
+	type TmuxCapabilityProbe,
 } from "./terminal-image.ts";
 import { extractSegments, normalizeTerminalOutput, sliceByColumn, sliceWithWidth, visibleWidth } from "./utils.ts";
 
@@ -690,6 +696,37 @@ export abstract class TuiBase extends Container implements TUI {
 
 	protected resetRenderState(): void {}
 
+	protected getTmuxCapabilityProbe(): TmuxCapabilityProbe | undefined {
+		return undefined;
+	}
+
+	protected onCapabilitiesChanged(_capabilities: TerminalCapabilities): void {
+		this.invalidate();
+		this.resetRenderState();
+	}
+
+	protected refreshTerminalCapabilities(force: boolean): boolean {
+		const tmuxProbe = this.getTmuxCapabilityProbe();
+		if (!isTmuxEnvironment() && !tmuxProbe) return false;
+		const { capabilities, changed, cellDimensionsChanged } = refreshCapabilities({ force, tmuxProbe });
+		if (changed) {
+			this.onCapabilitiesChanged(capabilities);
+			return true;
+		}
+		if (cellDimensionsChanged) {
+			this.invalidate();
+			this.requestRender();
+		}
+		return false;
+	}
+
+	protected handleTerminalResize(): void {
+		// A tmux client change can change capabilities and resize both the grid and the pixels in each cell.
+		this.refreshTerminalCapabilities(false);
+		this.queryCellSize();
+		this.requestRender();
+	}
+
 	protected beforeTerminalStart(): void {}
 
 	protected afterTerminalStart(): void {}
@@ -1095,11 +1132,7 @@ export abstract class TuiBase extends Container implements TUI {
 		this.beforeTerminalStart();
 		this.terminal.start(
 			(data) => this.dispatchInput(data),
-			() => {
-				// A tmux client change can resize both the grid and the pixels in each cell.
-				this.queryCellSize();
-				this.requestRender();
-			},
+			() => this.handleTerminalResize(),
 		);
 		this.afterTerminalStart();
 		this.hideTerminalCursor();
@@ -1553,7 +1586,12 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	/** Composite all overlays into content lines (sorted by focusOrder, higher = on top). */
-	protected compositeOverlays(lines: string[], termWidth: number, termHeight: number): string[] {
+	protected compositeOverlays(
+		lines: string[],
+		termWidth: number,
+		termHeight: number,
+		sixel: "paint" | "defer" = "paint",
+	): string[] {
 		if (this.overlayStack.length === 0) {
 			this.renderedOverlayLayouts = [];
 			return lines;
@@ -1577,6 +1615,9 @@ export abstract class TuiBase extends Container implements TUI {
 
 			// Render component at calculated width
 			let overlayLines = this.resolveFakeCursors(component.render(width));
+			if (sixel === "defer") {
+				overlayLines = overlayLines.map((line) => (isSixelImageLine(line) ? sixelFallbackLine(line) : line));
+			}
 
 			// Apply maxHeight if specified
 			if (maxHeight !== undefined && overlayLines.length > maxHeight) {

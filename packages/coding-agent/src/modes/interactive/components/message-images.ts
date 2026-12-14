@@ -2,7 +2,14 @@ import { readFile, stat } from "node:fs/promises";
 import { extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { Container, getCapabilities, Image, Spacer, type ViewportActivationOptions } from "@earendil-works/pi-tui";
+import {
+	Container,
+	getCapabilities,
+	Image,
+	type ImageProtocol,
+	Spacer,
+	type ViewportActivationOptions,
+} from "@earendil-works/pi-tui";
 import { resolveReadPathAsync } from "../../../core/tools/path-utils.ts";
 import { ensureImageEncoders } from "../../../utils/image-convert.ts";
 import { detectSupportedImageMimeTypeFromFile } from "../../../utils/mime.ts";
@@ -172,6 +179,7 @@ export class MessageImagesContainer extends Container {
 	private lastText = "";
 	private lastAttached: readonly ImageContent[] = [];
 	private lastAllowFileLoad = false;
+	private lastImageProtocol?: ImageProtocol;
 	private lastExtractSource?: { text: string; hasAttached: boolean };
 	private cachedCandidatePaths: string[] = [];
 	private lastLoadedPathsKey?: string;
@@ -245,10 +253,36 @@ export class MessageImagesContainer extends Container {
 		this.rebuildChildren();
 	}
 
+	private syncImageProtocol(): void {
+		const protocol = getCapabilities().images;
+		if (this.lastImageProtocol === undefined || this.lastImageProtocol === protocol) return;
+		const previous = this.lastImageProtocol;
+		this.lastImageProtocol = protocol;
+		if ((previous === null) !== (protocol === null)) {
+			this.sync(this.lastText, this.lastAttached, this.lastAllowFileLoad);
+		} else if (this.imageComponents.length > 0) {
+			ensureImageEncoders(() => {
+				this.invalidate();
+				this.onImageLoaded?.();
+			});
+		}
+	}
+
+	override invalidate(): void {
+		this.syncImageProtocol();
+		super.invalidate();
+	}
+
+	override render(width: number): readonly string[] {
+		this.syncImageProtocol();
+		return super.render(width);
+	}
+
 	sync(text: string, attachedImages: readonly ImageContent[], allowFileLoad: boolean): void {
 		this.lastText = text;
 		this.lastAttached = attachedImages;
 		this.lastAllowFileLoad = allowFileLoad;
+		this.lastImageProtocol = getCapabilities().images;
 
 		if (!this.showImages) {
 			this.loadGeneration += 1;

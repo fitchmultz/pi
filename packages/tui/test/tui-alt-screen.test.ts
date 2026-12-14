@@ -27,6 +27,8 @@ import {
 	encodeKitty,
 	getCapabilities,
 	hyperlink,
+	isSixelImageLine,
+	parseTmuxProbeOutput,
 	registerKittyImageMetadata,
 	renderImage,
 	resetCapabilitiesCache,
@@ -1809,18 +1811,26 @@ describe("TuiAltScreen", () => {
 			hyperlinks: true,
 		});
 		t.after(resetCapabilitiesCache);
-		const originalClient = "/dev/ttys001\t100\tiTerm2 3.7.9";
-		const reattachedClient = "/dev/ttys001\t200\tiTerm2 3.7.9";
-		const webClients = "/dev/ttys002\t201\txterm.js(6.0.0)\n/dev/ttys003\t202\tPocketMux";
-		let clients: string | undefined = webClients;
+		const makeClientLine = (name: string, created: string, termtype: string, flags = "attached,focused,UTF-8") =>
+			`CLIENT\t$1\txterm-256color\t${termtype}\t256,hyperlinks,RGB\t${flags}\t${name}\t${created}`;
+		const snapshotOf = (...clientLines: string[]) =>
+			parseTmuxProbeOutput(["PANE\t$1\t1\t9x18\tall", ...clientLines].join("\n"));
+		const originalClient = makeClientLine("/dev/ttys001", "100", "iTerm2 3.7.9");
+		const reattachedClient = makeClientLine("/dev/ttys001", "200", "iTerm2 3.7.9");
+		const webClients = [
+			makeClientLine("/dev/ttys002", "201", "xterm.js(6.0.0)"),
+			makeClientLine("/dev/ttys003", "202", "PocketMux"),
+			makeClientLine("/dev/ttys004", "203", "iTerm2 3.7.9", "attached,control-mode,no-output,UTF-8"),
+		];
+		let activeSnapshot: ReturnType<typeof parseTmuxProbeOutput> | undefined = snapshotOf(...webClients);
 		let queries = 0;
 		const terminal = new RecordingTerminal(20, 3);
 		const tui = new TuiAltScreen(terminal, undefined, undefined, {
 			mouse: false,
-			listTmuxClients: async () => {
+			probeTmuxCapabilities: async () => {
 				queries++;
-				if (clients === undefined) throw new Error("tmux list-clients timed out");
-				return clients;
+				if (activeSnapshot === undefined) throw new Error("tmux probe timed out");
+				return activeSnapshot;
 			},
 		});
 		tui.start();
@@ -1829,7 +1839,7 @@ describe("TuiAltScreen", () => {
 			assert.equal(queries, 1, "seed known clients on start");
 			assert.ok(terminal.writesFrom().includes("\x1b[?1004h"));
 
-			clients = originalClient;
+			activeSnapshot = snapshotOf(originalClient);
 			terminal.sendInput("\x1b[I");
 			await terminal.waitForRender();
 			assert.equal(queries, 2, "track attaches before displaying the first image");
@@ -1840,15 +1850,23 @@ describe("TuiAltScreen", () => {
 			await terminal.waitForRender();
 			assert.ok(terminal.writesFrom().includes("i=91;AAAA"));
 			for (const { snapshot, uploads, reason } of [
-				{ snapshot: originalClient, uploads: 0, reason: "Cmd+Tab in the original client" },
-				{ snapshot: reattachedClient, uploads: 1, reason: "same tty, new iTerm2 client" },
-				{ snapshot: `${reattachedClient}\n${webClients}`, uploads: 0, reason: "PocketMux clients attach" },
+				{ snapshot: snapshotOf(originalClient), uploads: 0, reason: "Cmd+Tab in the original client" },
+				{ snapshot: snapshotOf(reattachedClient), uploads: 1, reason: "same tty, new iTerm2 client" },
+				{
+					snapshot: snapshotOf(reattachedClient, ...webClients),
+					uploads: 0,
+					reason: "PocketMux and control-mode clients attach",
+				},
 				{ snapshot: undefined, uploads: 0, reason: "tmux query fails" },
-				{ snapshot: reattachedClient, uploads: 0, reason: "same native client after the failed query" },
-				{ snapshot: webClients, uploads: 0, reason: "native client detaches" },
-				{ snapshot: reattachedClient, uploads: 1, reason: "native client is new to this session again" },
+				{ snapshot: snapshotOf(reattachedClient), uploads: 0, reason: "same native client after the failed query" },
+				{ snapshot: snapshotOf(...webClients), uploads: 0, reason: "native client detaches" },
+				{
+					snapshot: snapshotOf(reattachedClient),
+					uploads: 1,
+					reason: "native client is new to this session again",
+				},
 			]) {
-				clients = snapshot;
+				activeSnapshot = snapshot;
 				const from = terminal.events.length;
 				const previousQueries = queries;
 				terminal.sendInput("\x1b[O");
@@ -1878,16 +1896,18 @@ describe("TuiAltScreen", () => {
 		t.mock.timers.enable({ apis: ["setInterval"] });
 		const setIntervalSpy = t.mock.method(globalThis, "setInterval");
 		const clearIntervalSpy = t.mock.method(globalThis, "clearInterval");
-		const pocketmuxClient = "/dev/ttys002\t100\txterm.js(6.0.0)";
-		const nativeClient = "/dev/ttys009\t200\tiTerm2 3.7.9";
-		let clients = pocketmuxClient;
+		const pocketmuxClient =
+			"CLIENT\t$1\txterm-256color\txterm.js(6.0.0)\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t100";
+		const nativeClient =
+			"CLIENT\t$1\txterm-256color\tiTerm2 3.7.9\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys009\t200";
+		let activeSnapshot = parseTmuxProbeOutput(["PANE\t$1\t1\t9x18\tall", pocketmuxClient].join("\n"));
 		let queries = 0;
 		const terminal = new RecordingTerminal(20, 3);
 		const tui = new TuiAltScreen(terminal, undefined, undefined, {
 			mouse: false,
-			listTmuxClients: async () => {
+			probeTmuxCapabilities: async () => {
 				queries++;
-				return clients;
+				return activeSnapshot;
 			},
 		});
 		tui.start();
@@ -1913,7 +1933,7 @@ describe("TuiAltScreen", () => {
 			assert.ok(pollTimer, "captured poll timer handle");
 
 			// A native iTerm2 client attaches while PocketMux still keeps the pane focused (no FOCUS_OUT/FOCUS_IN).
-			clients = `${pocketmuxClient}\n${nativeClient}`;
+			activeSnapshot = parseTmuxProbeOutput(["PANE\t$1\t1\t9x18\tall", pocketmuxClient, nativeClient].join("\n"));
 			const from = terminal.events.length;
 			t.mock.timers.tick(2000);
 			await terminal.waitForRender();
@@ -4316,6 +4336,613 @@ describe("TuiAltScreen", () => {
 		} finally {
 			setAsyncImageTranscoder(undefined);
 			resetCapabilitiesCache();
+		}
+	});
+
+	it("re-probes tmux client capabilities on FOCUS_IN, switches away from Sixel to Ghostty Kitty placeholders, and invalidates image cache", async (t) => {
+		const originalEnv = process.env;
+		process.env = {
+			...originalEnv,
+			TMUX: "/tmp/tmux-501/default,1234,26",
+			TMUX_PANE: "%42",
+			TERM: "tmux-256color",
+		};
+		delete process.env.TERM_PROGRAM;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.ITERM_SESSION_ID;
+		delete process.env.LC_TERMINAL;
+		delete process.env.POCKETMUX;
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		setSixelEncoder(({ widthPx, heightPx }) => `\x1bP0;1q"1;1;${widthPx};${heightPx}#0;2;0;0;0#0~~~\x1b\\`);
+		resetCapabilitiesCache();
+		t.after(() => {
+			process.env = originalEnv;
+			setSixelEncoder(undefined);
+			resetCapabilitiesCache();
+		});
+
+		const iTermSixel = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-256color\tiTerm2 3.5.5\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8",
+			].join("\n"),
+		);
+		const ghostty = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8",
+			].join("\n"),
+		);
+		const plainClient = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-256color\tApple_Terminal\t256,title\tattached,focused,UTF-8",
+			].join("\n"),
+		);
+		let activeTmux = iTermSixel;
+		const terminal = new RecordingTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			sixelScrollSettleMs: 0,
+			probeTmuxCapabilities: () => activeTmux,
+		});
+		tui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 101, maxWidthCells: 4, maxHeightCells: 2, filename: "install-plan.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.strictEqual(getCapabilities().images, "sixel");
+			assert.ok(isSixelImageLine(terminal.writesFrom()), "initial frame in iTerm2 3.5.5 emits Sixel DCS");
+
+			// Client switches to Ghostty 1.4.0 (no `sixel`, supports Kitty placeholders) and focuses the pane.
+			activeTmux = ghostty;
+			const beforeGhostty = terminal.events.length;
+			terminal.sendInput("\x1b[I");
+			await terminal.waitForRender();
+			const ghosttyOut = terminal.writesFrom(beforeGhostty);
+			assert.strictEqual(getCapabilities().images, "kitty");
+			assert.strictEqual(getCapabilities().kittyPlaceholders, true);
+			assert.ok(!isSixelImageLine(ghosttyOut), "must never emit Sixel DCS after switching to Ghostty");
+			assert.ok(ghosttyOut.includes("\x1bPtmux;\x1b\x1b_Ga=T,U=1,"), "must upload Kitty image via tmux passthrough");
+			assert.ok(ghosttyOut.includes("\u{10eeee}"), "must draw Kitty Unicode placeholders");
+
+			// Client switches to plain Terminal.app (no `sixel`, no placeholders) -> clean text fallback.
+			activeTmux = plainClient;
+			const beforePlain = terminal.events.length;
+			terminal.sendInput("\x1b[O");
+			terminal.sendInput("\x1b[I");
+			await terminal.waitForRender();
+			const plainOut = terminal.writesFrom(beforePlain);
+			assert.strictEqual(getCapabilities().images, null);
+			assert.ok(!isSixelImageLine(plainOut), "must never emit Sixel DCS to plain client");
+			assert.ok(!plainOut.includes("\u{10eeee}"), "must not emit Kitty placeholders to plain client");
+			assert.ok(plainOut.includes("install-plan.png"), "must render text fallback for plain client");
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+	});
+
+	it("re-probes tmux client capabilities on resize and transitions detached panes to Ghostty placeholders", async (t) => {
+		const originalEnv = process.env;
+		process.env = {
+			...originalEnv,
+			TMUX: "/tmp/tmux-501/default,1234,2",
+			TMUX_PANE: "%2",
+			TERM: "tmux-256color",
+		};
+		delete process.env.TERM_PROGRAM;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.POCKETMUX;
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		setSixelEncoder(({ widthPx, heightPx }) => `\x1bP0;1q"1;1;${widthPx};${heightPx}#0;2;0;0;0#0~~~\x1b\\`);
+		resetCapabilitiesCache();
+		t.after(() => {
+			process.env = originalEnv;
+			setSixelEncoder(undefined);
+			resetCapabilitiesCache();
+		});
+
+		const detached = parseTmuxProbeOutput("PANE\t$2\t1\t9x18\tall\n");
+		const ghostty = parseTmuxProbeOutput(
+			[
+				"PANE\t$2\t1\t9x18\tall",
+				"CLIENT\t$2\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8",
+			].join("\n"),
+		);
+		let activeTmux = detached;
+		const terminal = new RecordingTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			sixelScrollSettleMs: 0,
+			probeTmuxCapabilities: () => activeTmux,
+		});
+		tui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 102, maxWidthCells: 4, maxHeightCells: 2, filename: "reboot.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			const startOut = terminal.writesFrom();
+			assert.strictEqual(getCapabilities().images, null, "detached pane starts without Sixel");
+			assert.ok(startOut.includes("\x1b[?1004h"), "detached tmux pane still enables focus reporting");
+			assert.ok(!isSixelImageLine(startOut), "detached pane must never emit Sixel DCS");
+
+			// Ghostty attaches and resizes the pane (even without FOCUS_IN).
+			activeTmux = ghostty;
+			const beforeResize = terminal.events.length;
+			terminal.resize(50, 8);
+			await terminal.waitForRender();
+			const resizeOut = terminal.writesFrom(beforeResize);
+			assert.strictEqual(getCapabilities().images, "kitty");
+			assert.strictEqual(getCapabilities().kittyPlaceholders, true);
+			assert.ok(!isSixelImageLine(resizeOut), "resize into Ghostty must never emit Sixel DCS");
+			assert.ok(resizeOut.includes("\u{10eeee}"), "resize into Ghostty draws Kitty Unicode placeholders");
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+	});
+
+	it("tracks same-size tmux client attach/detach across sixel, null, and kitty without FOCUS_IN or resize", async (t) => {
+		const originalEnv = process.env;
+		process.env = {
+			...originalEnv,
+			TMUX: "/tmp/tmux-501/default,1234,26",
+			TMUX_PANE: "%42",
+			TERM: "tmux-256color",
+		};
+		delete process.env.TERM_PROGRAM;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.ITERM_SESSION_ID;
+		delete process.env.LC_TERMINAL;
+		delete process.env.POCKETMUX;
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		setSixelEncoder(({ widthPx, heightPx }) => `\x1bP0;1q"1;1;${widthPx};${heightPx}#0;2;0;0;0#0~~~\x1b\\`);
+		resetCapabilitiesCache();
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		const clearIntervalSpy = t.mock.method(globalThis, "clearInterval");
+		t.after(() => {
+			process.env = originalEnv;
+			setSixelEncoder(undefined);
+			resetCapabilitiesCache();
+		});
+
+		const iTermOnly = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-256color\tiTerm2 3.5.5\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8\t/dev/ttys001\t100",
+			].join("\n"),
+		);
+		const mixedClients = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-256color\tiTerm2 3.5.5\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8\t/dev/ttys001\t100",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,UTF-8\t/dev/ttys002\t200",
+			].join("\n"),
+		);
+		const ghosttyOnly = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t200",
+			].join("\n"),
+		);
+		let activeTmux = iTermOnly;
+		const terminal = new RecordingTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			sixelScrollSettleMs: 0,
+			probeTmuxCapabilities: () => activeTmux,
+		});
+		tui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 103, maxWidthCells: 4, maxHeightCells: 2, filename: "same-size.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.strictEqual(getCapabilities().images, "sixel");
+			assert.ok(isSixelImageLine(terminal.writesFrom()), "starts on Sixel when only iTerm2 3.5.5 is attached");
+
+			// Ghostty attaches at the exact same grid size while iTerm2 holds pane focus (no FOCUS_IN, no resize).
+			activeTmux = mixedClients;
+			const beforeMixed = terminal.events.length;
+			t.mock.timers.tick(2000);
+			await terminal.waitForRender();
+			const mixedOut = terminal.writesFrom(beforeMixed);
+			assert.strictEqual(getCapabilities().images, null, "mixed client set disables Sixel without focus/resize");
+			assert.ok(!isSixelImageLine(mixedOut), "mixed client set must never emit Sixel DCS");
+			assert.ok(mixedOut.includes("same-size.png"), "mixed client set falls back to text");
+
+			// iTerm2 detaches while Ghostty stays attached at the same size (watcher must stay alive while images === null).
+			activeTmux = ghosttyOnly;
+			const beforeGhostty = terminal.events.length;
+			t.mock.timers.tick(2000);
+			await terminal.waitForRender();
+			const ghosttyOut = terminal.writesFrom(beforeGhostty);
+			assert.strictEqual(
+				getCapabilities().images,
+				"kitty",
+				"restores Kitty placeholders once incompatible client leaves",
+			);
+			assert.strictEqual(getCapabilities().kittyPlaceholders, true);
+			assert.ok(!isSixelImageLine(ghosttyOut), "must never emit Sixel DCS to Ghostty");
+			assert.ok(ghosttyOut.includes("\x1bPtmux;\x1b\x1b_Ga=T,U=1,"), "uploads Kitty image via tmux passthrough");
+			assert.ok(ghosttyOut.includes("\u{10eeee}"), "renders Kitty Unicode placeholders");
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+		assert.ok(clearIntervalSpy.mock.callCount() >= 1, "clears client poll timer on stop()");
+	});
+
+	it("serializes in-flight tmux polls with FOCUS_IN and resize so stale snapshots never revert to Sixel", async (t) => {
+		const originalEnv = process.env;
+		process.env = {
+			...originalEnv,
+			TMUX: "/tmp/tmux-501/default,1234,26",
+			TMUX_PANE: "%42",
+			TERM: "tmux-256color",
+		};
+		delete process.env.TERM_PROGRAM;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.ITERM_SESSION_ID;
+		delete process.env.LC_TERMINAL;
+		delete process.env.POCKETMUX;
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		setSixelEncoder(({ widthPx, heightPx }) => `\x1bP0;1q"1;1;${widthPx};${heightPx}#0;2;0;0;0#0~~~\x1b\\`);
+		resetCapabilitiesCache();
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		t.after(() => {
+			process.env = originalEnv;
+			setSixelEncoder(undefined);
+			resetCapabilitiesCache();
+		});
+
+		const iTermSixel = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-256color\tiTerm2 3.5.5\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8\t/dev/ttys001\t100",
+			].join("\n"),
+		);
+		const ghostty = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t200",
+			].join("\n"),
+		);
+
+		let probeCalls = 0;
+		let resolveDeferredPoll!: (value: ReturnType<typeof parseTmuxProbeOutput>) => void;
+		const deferredPoll = new Promise<ReturnType<typeof parseTmuxProbeOutput>>((resolve) => {
+			resolveDeferredPoll = resolve;
+		});
+		const terminal = new RecordingTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			sixelScrollSettleMs: 0,
+			probeTmuxCapabilities: () => {
+				probeCalls++;
+				// Call 1: sync startup seed (iTerm2 Sixel).
+				if (probeCalls === 1) return iTermSixel;
+				// Call 2: in-flight poll that captured old Sixel state before Ghostty attached.
+				if (probeCalls === 2) return deferredPoll;
+				// Call 3+: coalesced follow-up refresh observes Ghostty.
+				return ghostty;
+			},
+		});
+		tui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 104, maxWidthCells: 4, maxHeightCells: 2, filename: "race.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.strictEqual(getCapabilities().images, "sixel");
+			assert.strictEqual(probeCalls, 1);
+
+			// Start an in-flight poll that will return the stale iTerm2 Sixel snapshot.
+			t.mock.timers.tick(2000);
+			await Promise.resolve();
+			assert.strictEqual(probeCalls, 2, "poll started in background");
+
+			// While poll #2 is in flight, Ghostty attaches and fires both FOCUS_IN and resize.
+			const beforeResizeFrame = terminal.events.length;
+			terminal.sendInput("\x1b[I");
+			terminal.resize(48, 8);
+			assert.strictEqual(
+				probeCalls,
+				2,
+				"focus and resize coalesce behind the in-flight poll without launching a duplicate",
+			);
+			// Let the resize frame paint BEFORE resolving either snapshot: SIXEL must be suppressed while probe is pending.
+			await terminal.waitForRender();
+			const duringPendingOut = terminal.writesFrom(beforeResizeFrame);
+			assert.ok(!isSixelImageLine(duringPendingOut), "resize frame must not repaint SIXEL while probe is pending");
+
+			// Now resolve the stale poll with the old iTerm2 Sixel snapshot: it must be dropped and followed by Ghostty.
+			const beforeResolve = terminal.events.length;
+			resolveDeferredPoll(iTermSixel);
+			await terminal.waitForRender();
+			const afterOut = terminal.writesFrom(beforeResolve);
+			assert.strictEqual(probeCalls, 3, "exactly one coalesced follow-up refresh ran");
+			assert.strictEqual(getCapabilities().images, "kitty", "stale Sixel snapshot must not overwrite Ghostty");
+			assert.strictEqual(getCapabilities().kittyPlaceholders, true);
+			assert.ok(!isSixelImageLine(afterOut), "must never emit Sixel DCS after stale poll resolves");
+			assert.ok(afterOut.includes("\u{10eeee}"), "must render Ghostty Kitty Unicode placeholders");
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+	});
+
+	it("consumes async startup probeTmuxCapabilities snapshots and handles startup rejections safely", async (t) => {
+		const originalEnv = process.env;
+		process.env = {
+			...originalEnv,
+			TMUX: "/tmp/tmux-501/default,1234,26",
+			TMUX_PANE: "%42",
+			TERM: "tmux-256color",
+		};
+		delete process.env.TERM_PROGRAM;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.ITERM_SESSION_ID;
+		delete process.env.LC_TERMINAL;
+		delete process.env.POCKETMUX;
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		resetCapabilitiesCache();
+		t.after(() => {
+			process.env = originalEnv;
+			resetCapabilitiesCache();
+		});
+
+		const ghostty = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t200",
+			].join("\n"),
+		);
+
+		let startupCalls = 0;
+		let resolveStartup!: (value: ReturnType<typeof parseTmuxProbeOutput>) => void;
+		const startupPromise = new Promise<ReturnType<typeof parseTmuxProbeOutput>>((resolve) => {
+			resolveStartup = resolve;
+		});
+		const terminal = new RecordingTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			probeTmuxCapabilities: () => {
+				startupCalls++;
+				return startupPromise;
+			},
+		});
+		tui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 105, maxWidthCells: 4, maxHeightCells: 2, filename: "async-start.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.strictEqual(startupCalls, 1, "invoked async startup probe once");
+			const beforeResolve = terminal.events.length;
+			resolveStartup(ghostty);
+			await terminal.waitForRender();
+			assert.strictEqual(startupCalls, 1, "applied first async startup snapshot without waiting for a second probe");
+			assert.strictEqual(getCapabilities().images, "kitty");
+			assert.strictEqual(getCapabilities().kittyPlaceholders, true);
+			assert.ok(terminal.writesFrom(beforeResolve).includes("\u{10eeee}"), "rendered Ghostty placeholders");
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+
+		// A rejected async startup probe must be caught cleanly with zero unhandled rejection.
+		resetCapabilitiesCache();
+		const terminal2 = new RecordingTerminal(40, 6);
+		const tui2 = new TuiAltScreen(terminal2, undefined, undefined, {
+			mouse: false,
+			probeTmuxCapabilities: () => Promise.reject(new Error("tmux unavailable")),
+		});
+		tui2.start();
+		try {
+			await terminal2.waitForRender();
+		} finally {
+			tui2.stop({ preserveScreen: true });
+		}
+	});
+
+	it("keeps SIXEL suppressed across a failed resize probe until a subsequent retry succeeds", async (t) => {
+		const originalEnv = process.env;
+		process.env = {
+			...originalEnv,
+			TMUX: "/tmp/tmux-501/default,1234,26",
+			TMUX_PANE: "%42",
+			TERM: "tmux-256color",
+		};
+		delete process.env.TERM_PROGRAM;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.ITERM_SESSION_ID;
+		delete process.env.LC_TERMINAL;
+		delete process.env.POCKETMUX;
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		setSixelEncoder(({ widthPx, heightPx }) => `\x1bP0;1q"1;1;${widthPx};${heightPx}#0;2;0;0;0#0~~~\x1b\\`);
+		resetCapabilitiesCache();
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		t.after(() => {
+			process.env = originalEnv;
+			setSixelEncoder(undefined);
+			resetCapabilitiesCache();
+		});
+
+		const iTermSixel = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-256color\tiTerm2 3.5.5\t256,hyperlinks,sixel,RGB\tattached,focused,UTF-8\t/dev/ttys001\t100",
+			].join("\n"),
+		);
+		let probeCalls = 0;
+		const terminal = new RecordingTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			sixelScrollSettleMs: 0,
+			probeTmuxCapabilities: () => {
+				probeCalls++;
+				if (probeCalls === 1) return iTermSixel;
+				if (probeCalls === 2) return Promise.reject(new Error("tmux timed out"));
+				return Promise.resolve(iTermSixel);
+			},
+		});
+		tui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 106, maxWidthCells: 4, maxHeightCells: 2, filename: "retry.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.ok(isSixelImageLine(terminal.writesFrom()), "starts on Sixel");
+
+			// Resize triggers a probe that times out: SIXEL must stay suppressed (text fallback only).
+			const beforeResize = terminal.events.length;
+			terminal.resize(46, 7);
+			await terminal.waitForRender();
+			assert.strictEqual(probeCalls, 2);
+			assert.ok(
+				!isSixelImageLine(terminal.writesFrom(beforeResize)),
+				"failed resize probe must keep SIXEL suppressed",
+			);
+
+			// Subsequent poll succeeds confirming client still supports SIXEL -> SIXEL repaints cleanly.
+			const beforeRetry = terminal.events.length;
+			t.mock.timers.tick(2000);
+			await terminal.waitForRender();
+			assert.strictEqual(probeCalls, 3);
+			assert.ok(
+				isSixelImageLine(terminal.writesFrom(beforeRetry)),
+				"successful retry clears suppression and repaints SIXEL",
+			);
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+
+		// Leaving fullscreen via stop() (main-screen transcript dump) while a resize probe has failed
+		// must also suppress SIXEL and write the text fallback instead.
+		resetCapabilitiesCache();
+		let stopProbeCalls = 0;
+		const stopTerminal = new RecordingTerminal(40, 6);
+		const stopTui = new TuiAltScreen(stopTerminal, undefined, undefined, {
+			mouse: false,
+			sixelScrollSettleMs: 0,
+			probeTmuxCapabilities: () => {
+				stopProbeCalls++;
+				if (stopProbeCalls === 1) return iTermSixel;
+				return Promise.reject(new Error("tmux timed out"));
+			},
+		});
+		const stopBox = new Box(1, 1, (s) => `\x1b[48;5;236m${s}\x1b[0m`);
+		stopBox.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 107, maxWidthCells: 4, maxHeightCells: 2, filename: "stop-fallback.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		stopTui.addChild(stopBox);
+		stopTui.start();
+		await stopTerminal.waitForRender();
+		assert.ok(isSixelImageLine(stopTerminal.writesFrom()), "starts on Sixel before failed resize");
+		stopTerminal.resize(46, 7);
+		await stopTerminal.waitForRender();
+		const beforeStop = stopTerminal.events.length;
+		stopTui.stop();
+		const stopDump = stopTerminal.writesFrom(beforeStop);
+		assert.ok(!isSixelImageLine(stopDump), "main-screen stop dump must not emit SIXEL after failed probe");
+		assert.ok(stopDump.includes("[Image]"), "main-screen stop dump writes text fallback");
+
+		// An offset overlay containing a SIXEL image over transcript text beside it must keep the
+		// deferred `[Image]` marker positioned inside the overlay column while preserving side text.
+		resetCapabilitiesCache();
+		let overlayProbeCalls = 0;
+		const overlayTerminal = new RecordingTerminal(40, 6);
+		const overlayTui = new TuiAltScreen(overlayTerminal, undefined, undefined, {
+			mouse: false,
+			sixelScrollSettleMs: 0,
+			probeTmuxCapabilities: () => {
+				overlayProbeCalls++;
+				if (overlayProbeCalls === 1) return iTermSixel;
+				return Promise.reject(new Error("tmux timed out"));
+			},
+		});
+		overlayTui.addChild(new Text("side-text\nside-text\nside-text\nside-text", 0, 0));
+		overlayTui.showOverlay(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 108, maxWidthCells: 4, maxHeightCells: 2, filename: "overlay.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+			{ row: 1, col: 14, width: 12 },
+		);
+		overlayTui.start();
+		try {
+			await overlayTerminal.waitForRender();
+			overlayTerminal.resize(42, 6);
+			await overlayTerminal.waitForRender();
+			const row1 = stripTerminalSequences(overlayTui.getScreenLines()[1] ?? "");
+			assert.ok(!isSixelImageLine(overlayTui.getScreenLines()[1] ?? ""), "deferred overlay emits no SIXEL");
+			assert.ok(
+				row1.startsWith("side-text"),
+				`expected transcript text beside overlay, got ${JSON.stringify(row1)}`,
+			);
+			assert.strictEqual(
+				row1.indexOf("[Image]"),
+				14,
+				`expected [Image] at overlay col 14, got ${JSON.stringify(row1)}`,
+			);
+		} finally {
+			overlayTui.stop({ preserveScreen: true });
 		}
 	});
 });

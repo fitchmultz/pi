@@ -10,6 +10,7 @@ import {
 	getMaxImageRows,
 	isImageLine,
 	isSixelImageLine,
+	type TerminalCapabilities,
 } from "./terminal-image.ts";
 import { SEGMENT_RESET, type TUI, TuiBase, type TuiStopOptions } from "./tui.ts";
 import { visibleWidth } from "./utils.ts";
@@ -188,6 +189,11 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		this.hardwareCursorRow = state.hardwareCursorRow;
 		this.maxLinesRendered = state.maxLinesRendered;
 		this.previousViewportTop = state.previousViewportTop;
+	}
+
+	protected override onCapabilitiesChanged(capabilities: TerminalCapabilities): void {
+		this.uploadedKittyUnicodeImages.clear();
+		super.onCapabilitiesChanged(capabilities);
 	}
 
 	protected override resetRenderState(): void {
