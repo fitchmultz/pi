@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyImageResizeDefaults } from "../catalog/build.ts";
+import { workersAiFlash1214 } from "../catalog/providers/cloudflare-workers-ai.ts";
 import { googleAiUltraModels } from "../catalog/providers/google-ai-ultra.ts";
 import { normalizeCloudflareModel, withCloudflareGatewayDecisionsModels } from "../src/api/cloudflare.ts";
 import { normalizeGoogleModel } from "../src/api/google-catalog.ts";
@@ -105,6 +106,13 @@ export function hydrateModelCatalog(
 				),
 			);
 			entries.push({ ...normalized, type: model.type });
+		}
+		if (provider === "cloudflare-workers-ai" || provider === "cloudflare-ai-gateway") {
+			const flash = workersAiFlash1214(provider);
+			if (!entries.some((entry) => entry.type === "chat" && entry.id === flash.id)) {
+				applyImageResizeDefaults(flash);
+				entries.push({ ...normalizeCloudflareModel(flash), type: "chat" });
+			}
 		}
 		const withForkModels = withFallbackGoogleImageModels(
 			provider,

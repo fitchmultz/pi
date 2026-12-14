@@ -7,7 +7,7 @@ import {
 	normalizeCloudflareModel,
 } from "../../src/api/cloudflare.ts";
 import type { Model } from "../../src/types.ts";
-import { type ChatModel, defineProvider, mergeCompat, modelsDevModels } from "../define.ts";
+import { addMissing, type ChatModel, defineProvider, mergeCompat, modelsDevModels } from "../define.ts";
 import { supportsClaudeMidConvoEffort } from "../families/anthropic.ts";
 import {
 	enableOpenAiGrammarTools,
@@ -15,6 +15,7 @@ import {
 	OPENAI_STANDARD_COSTS,
 	withOpenAiLongContextPricing,
 } from "../families/openai.ts";
+import { WORKERS_AI_COMPAT, workersAiFlash1214 } from "./cloudflare-workers-ai.ts";
 import { OPENAI_DECISIONS_MODELS } from "./openai.ts";
 
 /** models.dev lists gateway models as `<upstream>/<id>`; route each upstream to its passthrough. */
@@ -102,18 +103,14 @@ export default defineProvider({
 			include: (source) => !ids.has(`workers-ai/${source.id}`),
 			map: (model) => ({ ...model, id: `workers-ai/${model.id}` }),
 		});
-		return [...models, ...fable, ...gpt6Passthrough, ...mirrored];
+		return addMissing(
+			[...models, ...fable, ...gpt6Passthrough, ...mirrored],
+			[workersAiFlash1214("cloudflare-ai-gateway")],
+		);
 	},
 	// The /openai passthrough also serves OpenAI's Decisions API.
 	classifiers: () => cloudflareGatewayDecisionsModels(OPENAI_DECISIONS_MODELS),
-	compat: {
-		"openai-completions": {
-			supportsStore: false,
-			supportsReasoningEffort: false,
-			maxTokensField: "max_tokens",
-			supportsLongCacheRetention: false,
-		},
-	},
+	compat: { "openai-completions": WORKERS_AI_COMPAT["cloudflare-ai-gateway"] },
 	finalize: (model) => {
 		if (model.api === "openai-responses") {
 			mergeCompat(model as Model<"openai-responses">, { supportsStrictMode: true });
