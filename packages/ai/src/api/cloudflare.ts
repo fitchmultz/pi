@@ -19,6 +19,12 @@ export const CLOUDFLARE_WORKERS_AI_REST_BASE_URL =
 export const CLOUDFLARE_AI_GATEWAY_COMPAT_BASE_URL =
 	"https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat";
 
+const FLASH_1214_ID = "@cf/deepseek-ai/deepseek-v4.1-flash-1214";
+export const CLOUDFLARE_FLASH_1214_ROUTES = {
+	"cloudflare-workers-ai": { id: FLASH_1214_ID, baseUrl: CLOUDFLARE_WORKERS_AI_BASE_URL },
+	"cloudflare-ai-gateway": { id: `workers-ai/${FLASH_1214_ID}`, baseUrl: CLOUDFLARE_AI_GATEWAY_COMPAT_BASE_URL },
+} as const;
+
 /** AI Gateway → OpenAI passthrough. Used until /compat supports /v1/responses. */
 export const CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL =
 	"https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/openai";
@@ -162,7 +168,36 @@ function normalizeCloudflareInputLimits(model: Model<Api>): Model<Api>["inputLim
 }
 
 export function normalizeCloudflareModel<TModel extends AnyModel>(model: TModel): TModel {
-	if (!isModelType(model, "chat") || model.provider !== "cloudflare-ai-gateway") return model;
+	if (
+		!isModelType(model, "chat") ||
+		(model.provider !== "cloudflare-ai-gateway" && model.provider !== "cloudflare-workers-ai")
+	)
+		return model;
+	// Both Workers AI routes use native reasoning_effort, not DeepSeek's thinking toggle.
+	// Normalize pi.dev overlays too: they replace the generated model with generic family defaults.
+	const flash = CLOUDFLARE_FLASH_1214_ROUTES[model.provider];
+	if (model.api === "openai-completions" && model.id === flash.id && model.baseUrl === flash.baseUrl) {
+		return {
+			...model,
+			inputLimits: normalizeCloudflareInputLimits(model),
+			thinkingLevelMap: {
+				off: "none",
+				minimal: null,
+				low: "low",
+				medium: null,
+				high: "high",
+				xhigh: null,
+				max: "max",
+			},
+			compat: {
+				...model.compat,
+				thinkingFormat: "openai",
+				supportsReasoningEffort: true,
+				requiresReasoningContentOnAssistantMessages: true,
+			},
+		};
+	}
+	if (model.provider !== "cloudflare-ai-gateway") return model;
 	const inputLimits = normalizeCloudflareInputLimits(model);
 	const inputLimitsChanged = inputLimits !== model.inputLimits;
 	if (model.api === "openai-responses" && CLOUDFLARE_AI_GATEWAY_OPENAI_URL_PATTERN.test(model.baseUrl)) {

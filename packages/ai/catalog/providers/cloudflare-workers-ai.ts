@@ -1,6 +1,40 @@
-import { CLOUDFLARE_WORKERS_AI_BASE_URL, CLOUDFLARE_WORKERS_AI_REST_BASE_URL } from "../../src/api/cloudflare.ts";
-import type { ClassifierModel } from "../../src/types.ts";
-import { defineProvider, modelsDevModels } from "../define.ts";
+import {
+	CLOUDFLARE_FLASH_1214_ROUTES,
+	CLOUDFLARE_WORKERS_AI_BASE_URL,
+	CLOUDFLARE_WORKERS_AI_REST_BASE_URL,
+	normalizeCloudflareModel,
+} from "../../src/api/cloudflare.ts";
+import type { ClassifierModel, Model } from "../../src/types.ts";
+import { addMissing, defineProvider, modelsDevModels } from "../define.ts";
+
+// Shared by live generation and hydration of older pinned catalogs.
+export const WORKERS_AI_COMPAT = {
+	"cloudflare-workers-ai": { supportsStore: false, supportsStrictMode: true, supportsLongCacheRetention: false },
+	"cloudflare-ai-gateway": {
+		supportsStore: false,
+		supportsReasoningEffort: false,
+		maxTokensField: "max_tokens",
+		supportsLongCacheRetention: false,
+	},
+} as const;
+
+// Cloudflare launched before models.dev listed either route.
+// https://developers.cloudflare.com/workers-ai/models/deepseek-v4.1-flash-1214/
+export function workersAiFlash1214(provider: keyof typeof CLOUDFLARE_FLASH_1214_ROUTES): Model<"openai-completions"> {
+	return {
+		...CLOUDFLARE_FLASH_1214_ROUTES[provider],
+		name: "DeepSeek V4.1 Flash 1214",
+		provider,
+		api: "openai-completions",
+		input: ["text", "image"],
+		reasoning: true,
+		contextWindow: 1048576,
+		// DeepSeek's /models reports 384 Ki output tokens; Workers AI accepts the same limit.
+		maxTokens: 393216,
+		cost: { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 },
+		compat: { ...WORKERS_AI_COMPAT[provider], sendSessionAffinityHeaders: true },
+	};
+}
 
 function classifier(
 	id: string,
@@ -51,8 +85,8 @@ const NON_NULL_ASSISTANT_CONTENT_MODELS = new Set([
 
 export default defineProvider({
 	id: "cloudflare-workers-ai",
-	models: (ctx) =>
-		modelsDevModels(ctx, "cloudflare-workers-ai", {
+	models: (ctx) => {
+		const models = modelsDevModels(ctx, "cloudflare-workers-ai", {
 			api: "openai-completions",
 			baseUrl: CLOUDFLARE_WORKERS_AI_BASE_URL,
 			compat: { sendSessionAffinityHeaders: true },
@@ -62,13 +96,12 @@ export default defineProvider({
 				}
 				return model;
 			},
-		}),
-	classifiers: () => CLASSIFIER_MODELS,
-	compat: {
-		"openai-completions": {
-			supportsStore: false,
-			supportsStrictMode: true,
-			supportsLongCacheRetention: false,
-		},
+		});
+		return addMissing(models, [workersAiFlash1214("cloudflare-workers-ai")]);
 	},
+	finalize: (model) => {
+		Object.assign(model, normalizeCloudflareModel(model));
+	},
+	classifiers: () => CLASSIFIER_MODELS,
+	compat: { "openai-completions": WORKERS_AI_COMPAT["cloudflare-workers-ai"] },
 });
