@@ -10,9 +10,9 @@ const help = `Usage:
   node scripts/ci-scope.mjs --event pull_request|push|workflow_dispatch [--base SHA --head SHA]
 
 Compare immutable Git commits (the merge base on pull_request; every change
-since verified main CI on push), print JSON, and write docs-only, test-matrix
-and parallel-matrix to GITHUB_OUTPUT. Manual dispatch, unknown paths, workspace configuration and
-missing comparisons run all suites.`;
+since verified main CI on push), print JSON, and write the scope and platform
+matrices to GITHUB_OUTPUT. Manual dispatch, unknown paths, workspace configuration
+and missing comparisons run all suites.`;
 
 const ZERO_SHA = "0".repeat(40);
 const SHA_PATTERN = /^[a-f0-9]{40}$/;
@@ -56,7 +56,7 @@ function selectSuites(files) {
 		if (pkg !== "coding-agent" && pkg !== "evals") suites.add("other");
 		if (pkg === "ai" || pkg === "codemode") suites.add("durable");
 	}
-	return [...suites];
+	return allSuites.filter((suite) => suites.has(suite));
 }
 
 function testMatrix(suites) {
@@ -147,14 +147,14 @@ try {
 		const docsOnly = suites.length === 0;
 		const matrix = testMatrix(suites);
 		if (process.env.GITHUB_OUTPUT) {
-			// Reuse requires every label, including the independently routed Mac job.
-			const parallel = matrix.include.filter(
-				({ name, node, os }) => !(name === "coding-agent" && node === "26" && os === "macos-latest"),
-			);
+			// Reuse requires every label, even though the platforms run independently.
+			const platform = (os) => JSON.stringify({ include: matrix.include.filter((lane) => lane.os === os) });
 			appendFileSync(process.env.GITHUB_OUTPUT, [
 				`docs-only=${docsOnly}`,
 				`test-matrix=${JSON.stringify(matrix)}`,
-				`parallel-matrix=${JSON.stringify({ include: parallel })}`,
+				`linux-matrix=${platform("ubuntu-latest")}`,
+				`mac-matrix=${platform("macos-latest")}`,
+				`mac-suites=${suites.join(",")}`,
 			].join("\n") + "\n");
 		}
 		if (process.env.GITHUB_STEP_SUMMARY) {

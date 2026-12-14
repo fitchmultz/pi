@@ -16,13 +16,13 @@ export function macRoute(statuses, context, now) {
 		return now - Date.parse(receipt.created_at) < LEASE_MS ? "running" : "hosted";
 	}
 	if (receipt.state === "success" && receipt.description === "Hosted fallback") return "hosted";
-	if (receipt.state === "success" && receipt.description === "coding-agent / Node 26 passed on macOS") return "passed";
+	if (receipt.state === "success" && receipt.description === "Selected Node 26 suites passed on macOS") return "passed";
 	throw new Error("Isolated macOS suite failed or returned an invalid result");
 }
 
 async function waitForMac() {
-	const { GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GH_TOKEN } = process.env;
-	const context = `macOS capacity / ${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}`;
+	const { GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GH_TOKEN, MAC_SUITES } = process.env;
+	const context = `macOS capacity / ${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT} / ${MAC_SUITES}`;
 	const url = `https://api.github.com/repos/fitchmultz/pi/commits/${GITHUB_SHA}/statuses?per_page=100`;
 	const hardStop = Date.now() + 60 * 60_000;
 	let deadline = Date.now() + CLAIM_MS;
@@ -39,7 +39,7 @@ async function waitForMac() {
 			const route = macRoute(statuses, context, Date.now());
 			if (route === "passed" || route === "hosted") return route;
 			if (route === "running") {
-				if (!claimed) console.log("An isolated Apple Silicon VM accepted the coding-agent suite.");
+				if (!claimed) console.log(`An isolated Apple Silicon VM accepted: ${MAC_SUITES}.`);
 				claimed = true;
 				deadline = Math.min(hardStop, Date.now() + LEASE_MS);
 			}

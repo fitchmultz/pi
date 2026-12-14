@@ -101,12 +101,12 @@ function assertPlanned(result, suites) {
 	const outputs = Object.fromEntries(result.output.trim().split("\n").map((line) => line.split("=")));
 	assert.equal(outputs["docs-only"], String(docsOnly));
 	assert.deepEqual(JSON.parse(outputs["test-matrix"]), plan.matrix);
-	const parallel = JSON.parse(outputs["parallel-matrix"]).include;
-	const mac = workflow.jobs["mac-coding-agent"].name;
-	assert.equal(mac, "test (coding-agent / Node 26, macos)");
-	const scheduled = parallel.map((job) => job.label);
-	if (!docsOnly) scheduled.push(mac);
-	assert.deepEqual(scheduled.sort(), plan.matrix.include.map((job) => job.label).sort());
+	const linux = JSON.parse(outputs["linux-matrix"]).include;
+	const mac = JSON.parse(outputs["mac-matrix"]).include;
+	assert.deepEqual(linux, plan.matrix.include.filter((job) => job.os === "ubuntu-latest"));
+	assert.deepEqual(mac, plan.matrix.include.filter((job) => job.os === "macos-latest"));
+	assert.deepEqual(mac.map((job) => job.label), suites.map((name) => `test (${name} / Node 26, macos)`));
+	assert.equal(outputs["mac-suites"], suites.join(","));
 	const expected = suites.flatMap((name) => {
 		const targets = ["ubuntu-latest/26", "macos-latest/26"];
 		if (name === "coding-agent" || name === "other") targets.push("ubuntu-latest/24");
@@ -114,6 +114,19 @@ function assertPlanned(result, suites) {
 	});
 	assert.deepEqual(plan.matrix.include.map(({ name, os, node }) => `${name}/${os}/${node}`).sort(), expected.sort());
 }
+
+test("PIF-365: the capacity request and the hosted matrix use the same selected Mac suites", () => {
+	const capacity = workflow.jobs["mac-capacity"];
+	assert.equal(capacity.name, "macOS capacity ${{ github.sha }}");
+	const step = capacity.steps.find(({ id }) => id === "capacity");
+	assert.equal(step.env.MAC_SUITES, "${{ needs.scope.outputs.mac-suites }}");
+	assert.equal(step.name, `Check isolated macOS capacity: ${step.env.MAC_SUITES}`);
+	for (const [id, platform] of [["test", "linux"], ["test-mac", "mac"]]) {
+		const job = workflow.jobs[id];
+		assert.equal(job.name, "${{ matrix.label }}");
+		assert.equal(job.strategy.matrix, "${{ fromJSON(needs.scope.outputs." + platform + "-matrix) }}");
+	}
+});
 
 test("restricts the matrix only when all changed paths are classified", (t) => {
 	const f = createRepoFixture(t);
