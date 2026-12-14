@@ -57,7 +57,8 @@ export default defineProvider({
 				baseUrl: "https://chatgpt.com/backend-api",
 				reasoning: true,
 				input: ["text", "image"],
-				// ChatGPT subscription and Codex extra-credit usage do not carry the API's >272K long-context surcharge.
+				// ChatGPT sign-in / Codex usage does not apply the API's >272K long-context multiplier.
+				// https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing
 				cost: { ...OPENAI_STANDARD_COSTS[id] },
 				contextWindow,
 				maxTokens: 128000,

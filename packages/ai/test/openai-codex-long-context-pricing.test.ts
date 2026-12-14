@@ -83,9 +83,12 @@ describe("OpenAI Codex & ChatGPT subscription >272K pricing", () => {
 
 		for (const provider of ["openai", "azure"] as const) {
 			const apiAstra = getModel(provider, "gpt-6.3-astra");
-			expect(apiAstra?.cost.tiers).toEqual([
+			expect(apiAstra?.cost.tiers).toMatchObject([
 				{ inputTokensAbove: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 },
 			]);
+			if (provider === "openai") {
+				expect(apiAstra?.cost.tiers?.[0]?.inheritedOpenAILongContext).toBe(true);
+			}
 			const apiCost = calculateCost(apiAstra!, structuredClone(usage));
 			// >272K API tier: 2x input/cacheRead/cacheWrite, 1.5x output.
 			expect(apiCost.input).toBeCloseTo(0.48, 10);
@@ -163,12 +166,24 @@ describe("OpenAI Codex & ChatGPT subscription >272K pricing", () => {
 		expect(subscriptionResult.usage.cost.cacheWrite).toBeCloseTo(0.2, 10);
 		expect(subscriptionResult.usage.cost.total).toBeCloseTo(0.96, 10);
 
-		// Base-rate-only models.json override (cost.input = 7, cost.tiers inherited from catalog):
+		// JSON round-trip (e.g. proxy or saved model) must preserve inherited-tier provenance on Sign in with ChatGPT.
+		const serializedAstra = JSON.parse(JSON.stringify(openaiAstra)) as Model<"openai-responses">;
+		const serializedSignInResult = await responsesStream(serializedAstra, normalizeContext({ messages: [] }), {
+			apiKey: CHATGPT_SIGN_IN_TOKEN,
+			fetch: makeSseFetch(),
+			transport: "sse",
+		}).result();
+		expect(serializedSignInResult.stopReason).toBe("stop");
+		expect(serializedSignInResult.usage.cost.total).toBeCloseTo(0.96, 10);
+
+		// Base-rate-only models.json override (cost.input = 7, cost.tiers inherited from catalog), even after JSON round-trip:
 		// Sign in with ChatGPT must still strip the inherited >272K tier and price at the overridden base rate.
-		const baseOverrideOpenAi: Model<"openai-responses"> = {
-			...openaiAstra,
-			cost: { ...openaiAstra.cost, input: 7 },
-		};
+		const baseOverrideOpenAi = JSON.parse(
+			JSON.stringify({
+				...openaiAstra,
+				cost: { ...openaiAstra.cost, input: 7 },
+			}),
+		) as Model<"openai-responses">;
 		const baseOverrideSignInResult = await responsesStream(baseOverrideOpenAi, normalizeContext({ messages: [] }), {
 			apiKey: CHATGPT_SIGN_IN_TOKEN,
 			fetch: makeSseFetch(),
