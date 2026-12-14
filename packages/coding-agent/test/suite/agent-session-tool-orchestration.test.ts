@@ -66,6 +66,69 @@ describe("AgentSession tool orchestration", () => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
 
+	it("PIF-364: journals final nested Bash exits and cancellation independently of the error preview", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-nested-outcomes-"));
+		try {
+			const harness = await createHarness({
+				sessionManager: SessionManager.create(dir, dir),
+				initialActiveToolNames: ["bash", "probe"],
+				extensionFactories: [
+					(pi) => {
+						pi.registerTool({
+							name: "probe",
+							label: "Probe",
+							description: "Call Bash without forwarding its results.",
+							parameters: Type.Object({}),
+							async execute(_id, _params, _signal, _onUpdate, ctx) {
+								await ctx.executeTool("bash", { command: "printf '%0600d' 0; exit 37" });
+								await ctx.executeTool("bash", { command: "exit 0" });
+								await ctx.executeTool("bash", { command: "sleep 2", timeout: 0.05 });
+								await ctx.executeTool("bash", { command: "exit 1" }, { signal: AbortSignal.abort() });
+								await ctx.executeTool("bash", { command: "exit 8" });
+								await ctx.executeTool("bash", { command: "exit 9" });
+								return { content: [], details: {} };
+							},
+						});
+						pi.on("tool_result", (event) => {
+							if (event.toolName !== "bash") return;
+							if (event.input.command === "exit 8") {
+								return { structuredContent: { exit_code: 66, output: "private result body" } };
+							}
+							if (event.input.command === "exit 9") return { content: [{ type: "text", text: "redacted" }] };
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			await harness.session.bindExtensions({});
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall("probe", {}), { stopReason: "toolUse" }),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("go");
+			const persisted = SessionManager.open(harness.sessionManager.getSessionFile()!, dir)
+				.getBranch()
+				.find((entry) => entry.type === "message" && entry.message.role === "toolResult");
+			if (persisted?.type !== "message" || persisted.message.role !== "toolResult")
+				throw new Error("Missing result");
+			const calls = persisted.message.nestedCalls?.calls;
+			expect(calls?.map(({ status, exitCode, cancelled }) => [status, exitCode, cancelled])).toEqual([
+				["error", 37, false],
+				["ok", 0, undefined],
+				["error", undefined, false],
+				["error", undefined, true],
+				["error", 66, false],
+				["error", undefined, false],
+			]);
+			expect(calls?.[0].error).toBe("0".repeat(500));
+			expect(calls?.[2].error).toContain("timed out");
+			expect(calls?.[5].error).toBe("redacted");
+			expect(calls?.[4]).not.toHaveProperty("structuredContent");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("supports tools that call other tools under any name through the extension API", async () => {
 		const toolCalls: string[] = [];
 		const harness = await createHarness({

@@ -796,6 +796,10 @@ export interface NestedToolCallRecord {
 	/** `unfinished`: the call was still running when the calling tool finished. */
 	status: "ok" | "error" | "unfinished";
 	durationMs?: number;
+	/** Integer exit code from the final nested Bash result, including zero when reported. */
+	exitCode?: number;
+	/** For errors, whether the call's signal was aborted at completion. Absent on older records. */
+	cancelled?: boolean;
 	/** Error text, truncated. */
 	error?: string;
 }
