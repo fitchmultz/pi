@@ -188,7 +188,11 @@ export function createGrepToolDefinition(
 						if (literal) args.push("--fixed-strings");
 						// rg never matches a leading "./" ("./src/*.ts" finds nothing), so drop it; "!" negates.
 						const normalizedGlob = glob?.replace(/^(!?)(?:\.\/)+/, "$1");
-						if (normalizedGlob) args.push("--glob", normalizedGlob);
+						// A positive rg glob overrides ignore files. Match-all globs should search the
+						// same files as no filter, not bring generated files back into the results.
+						if (normalizedGlob && !/^(?:\*\*\/)*\*{1,2}$/.test(normalizedGlob)) {
+							args.push("--glob", normalizedGlob);
+						}
 						// Exclude .git directories and worktree/submodule .git files after any user glob,
 						// because rg gives later --glob flags higher precedence.
 						if (!(normalizedGlob && targetsGitPath(normalizedGlob))) {
@@ -344,7 +348,7 @@ export function createGrepToolDefinition(
 							}
 							if (linesTruncated) {
 								notices.push(
-									`Some lines truncated to ${GREP_MAX_LINE_LENGTH} chars. Use read tool to see full lines`,
+									`Lines cut at ${GREP_MAX_LINE_LENGTH} chars. Use read up to ${DEFAULT_MAX_BYTES / 1024} KiB/line, bash for larger lines`,
 								);
 								details.linesTruncated = true;
 							}

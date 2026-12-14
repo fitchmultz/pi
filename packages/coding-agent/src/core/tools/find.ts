@@ -27,7 +27,7 @@ export function relativizeFindResultPath(
 const findSchema = Type.Object({
 	pattern: Type.String({
 		description:
-			"Glob pattern relative to the search directory, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth",
+			"Glob relative to path, e.g. 'src/**/*.ts'. Without '/', '*.ts' matches at any depth. End with '/' for directories only.",
 	}),
 	path: Type.Optional(Type.String({ description: "Directory to search in (default: current directory)" })),
 	limit: Type.Optional(Type.Number({ description: "Maximum number of results (default: 1000)" })),
@@ -208,6 +208,12 @@ export function createFindToolDefinition(
 						// fd --glob matches against the basename unless --full-path is set; in --full-path
 						// mode it matches against the absolute candidate path.
 						const isPathPattern = effectivePattern.includes("/");
+						// fd prints directories with a slash but matches paths without it. Keep the
+						// slash's anchoring effect and filter by type before fd counts results.
+						if (effectivePattern.endsWith("/") && effectivePattern !== path.parse(effectivePattern).root) {
+							args.push("--type", "directory");
+							effectivePattern = effectivePattern.replace(/\/+$/, "");
+						}
 						// fd's smart case: an all-lowercase pattern matches case-insensitively.
 						const ignoreCase = effectivePattern === effectivePattern.toLowerCase();
 						// A relative path pattern is anchored at the search path, like grep's glob (#12066):
