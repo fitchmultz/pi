@@ -162,6 +162,14 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 		fn: (current: string | undefined) => Promise<LockResult<T>>,
 		options?: AuthOperationOptions,
 	): Promise<T> {
+		const { result } = await this.withLockAsyncWithRevision(fn, options);
+		return result;
+	}
+
+	async withLockAsyncWithRevision<T>(
+		fn: (current: string | undefined) => Promise<LockResult<T>>,
+		options?: AuthOperationOptions,
+	): Promise<{ result: T; revision: string | undefined }> {
 		options?.signal?.throwIfAborted();
 		ensureStorageFile(this.authPath);
 
@@ -189,8 +197,9 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 			if (next !== undefined) {
 				atomicWriteFileSync(this.authPath, next);
 			}
+			const revision = getFileRevision(this.authPath);
 			throwIfCompromised();
-			return result;
+			return { result, revision };
 		} finally {
 			if (release) {
 				try {

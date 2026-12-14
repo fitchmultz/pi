@@ -81,24 +81,20 @@ export class FileModelsStore implements ModelsStore {
 	}
 
 	async write(providerId: string, entry: ModelsStoreEntry, options?: ModelsStoreOperationOptions): Promise<void> {
-		let latest: StoredModels | undefined;
-		await this.storage.withLockAsync(async (content) => {
+		const { result: latest, revision } = await this.storage.withLockAsyncWithRevision(async (content) => {
 			const current = this.parse(content);
 			current[providerId] = structuredClone(entry);
-			latest = current;
-			return { result: undefined, next: JSON.stringify(current) };
+			return { result: current, next: JSON.stringify(current) };
 		}, options);
-		if (latest) this.updateReadState(latest, getFileRevision(this.path));
+		this.updateReadState(latest, revision);
 	}
 
 	async delete(providerId: string, options?: ModelsStoreOperationOptions): Promise<void> {
-		let latest: StoredModels | undefined;
-		await this.storage.withLockAsync(async (content) => {
+		const { result: latest, revision } = await this.storage.withLockAsyncWithRevision(async (content) => {
 			const current = this.parse(content);
 			delete current[providerId];
-			latest = current;
-			return { result: undefined, next: JSON.stringify(current) };
+			return { result: current, next: JSON.stringify(current) };
 		}, options);
-		if (latest) this.updateReadState(latest, getFileRevision(this.path));
+		this.updateReadState(latest, revision);
 	}
 }

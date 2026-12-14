@@ -1572,4 +1572,57 @@ describe("Models runtime", () => {
 		expect(providerThunkCalls).toBe(1);
 		expect(catalogLoads).toBe(1);
 	});
+
+	it("reflects in-place array mutations from dynamic providers on getModel()", async () => {
+		const backing = [testModel("inplace", "v1")];
+		const models = createModels();
+		models.setProvider(
+			testProvider({
+				id: "inplace",
+				getModels: () => backing,
+				refreshModels: async (refresh) => {
+					if (!refresh.allowNetwork) return;
+					await refresh.publish({
+						update: () => {
+							backing.splice(0, backing.length, testModel("inplace", "v2"));
+						},
+					});
+				},
+			}),
+		);
+
+		expect(models.getModel("inplace", "v1")?.id).toBe("v1");
+		expect(models.getModel("inplace", "v2")).toBeUndefined();
+
+		const result = await models.refresh({ allowNetwork: true });
+		expect(result.errors.size).toBe(0);
+		expect(models.getModel("inplace", "v1")).toBeUndefined();
+		expect(models.getModel("inplace", "v2")?.id).toBe("v2");
+	});
+
+	it("does not reuse createProvider's lookup index when a wrapper replaces getModels", () => {
+		const base = createProvider({
+			id: "wrapped",
+			auth: { apiKey: envKeyAuth(undefined) },
+			models: [testModel("wrapped", "base-model")],
+			api: {
+				stream: () => new AssistantMessageEventStream(),
+				streamSimple: () => new AssistantMessageEventStream(),
+			},
+		});
+		const replacement = [testModel("wrapped", "custom-model")];
+		const wrapped: Provider = {
+			...base,
+			getModels: () => replacement,
+		};
+		const models = createModels();
+		models.setProvider(wrapped);
+
+		expect(models.getModel("wrapped", "base-model")).toBeUndefined();
+		expect(models.getModel("wrapped", "custom-model")?.id).toBe("custom-model");
+
+		replacement.splice(0, replacement.length, testModel("wrapped", "custom-model-2"));
+		expect(models.getModel("wrapped", "custom-model")).toBeUndefined();
+		expect(models.getModel("wrapped", "custom-model-2")?.id).toBe("custom-model-2");
+	});
 });

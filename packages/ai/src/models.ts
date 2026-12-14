@@ -137,6 +137,13 @@ export type ModelsImagesOptions = ImagesOptions & ModelsRequestTransforms;
 export type ModelsClassifierOptions = ClassifierOptions & ModelsRequestTransforms;
 
 const KNOWN_MODEL_TYPES: Record<ModelType, true> = { chat: true, image: true, classifier: true };
+const IMMUTABLE_MODEL_LIST_FN = Symbol.for("pi.ai.immutableModelListFn");
+const MODEL_LOOKUP_FN = Symbol.for("pi.ai.modelLookupFn");
+
+type IndexedModelListFn<TModel extends AnyModel> = (() => readonly TModel[]) & {
+	[IMMUTABLE_MODEL_LIST_FN]?: true;
+	[MODEL_LOOKUP_FN]?: (id: string) => TModel | undefined;
+};
 
 /** Models from stores and remote sources may have types that only newer versions know. */
 function hasKnownModelType(model: AnyModel): boolean {
@@ -439,7 +446,6 @@ class ModelsImpl implements MutableModels {
 	private refreshGenerations = new Map<string, number>();
 	private refreshControllers = new Map<string, AbortController>();
 	private publicationChains = new Map<string, Promise<unknown>>();
-	private readonly modelIdIndexes = new WeakMap<readonly AnyModel[], Map<string, AnyModel>>();
 
 	constructor(options?: CreateModelsOptions) {
 		this.credentials = options?.credentials ?? new InMemoryCredentialStore();
@@ -525,21 +531,18 @@ class ModelsImpl implements MutableModels {
 		return this.getAllModels(provider).filter((model): model is ModelTypeMap[TType] => isModelType(model, type));
 	}
 
-	private getModelIndex(models: readonly AnyModel[]): Map<string, AnyModel> {
-		let index = this.modelIdIndexes.get(models);
-		if (!index) {
-			index = new Map();
-			for (const model of models) {
-				if (!index.has(model.id)) index.set(model.id, model);
-			}
-			this.modelIdIndexes.set(models, index);
-		}
-		return index;
-	}
-
 	getModel(provider: string, id: string): Model<Api> | undefined {
-		const models = this.getModels(provider);
-		return this.getModelIndex(models).get(id) as Model<Api> | undefined;
+		const entry = this.providers.get(provider);
+		if (!entry) return undefined;
+		const lookup = (entry.getModels as IndexedModelListFn<Model<Api>>)[MODEL_LOOKUP_FN];
+		if (lookup) {
+			try {
+				return lookup(id);
+			} catch {
+				return undefined;
+			}
+		}
+		return this.getModels(provider).find((model) => model.id === id);
 	}
 
 	getModelOfType<TType extends ModelType>(type: TType, provider: string, id: string): ModelTypeMap[TType] | undefined {
@@ -1216,9 +1219,9 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 
 	const modelsSource = input.models;
 	let resolvedBaseline: readonly ProviderModel<TApi>[] | undefined =
-		typeof modelsSource === "function" ? undefined : modelsSource;
+		typeof modelsSource === "function" ? undefined : [...modelsSource];
 	const getBaselineModels = (): readonly ProviderModel<TApi>[] => {
-		resolvedBaseline ??= (modelsSource as () => readonly ProviderModel<TApi>[])();
+		resolvedBaseline ??= [...(modelsSource as () => readonly ProviderModel<TApi>[])()];
 		return resolvedBaseline;
 	};
 	const fetchModels = input.fetchModels;
@@ -1227,17 +1230,29 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 	// Merged once per publish, not per read: getModels() is on hot paths such as Models.getModel() (#12311).
 	let allModels: readonly ProviderModel<TApi>[] | undefined = resolvedBaseline;
 	let chatModels: readonly Model<TApi>[] | undefined = resolvedBaseline ? chatModelsOf(resolvedBaseline) : undefined;
-	const getAllModels = (): readonly ProviderModel<TApi>[] => {
+	let chatModelIndex: Map<string, Model<TApi>> | undefined;
+	const getAllModels: IndexedModelListFn<ProviderModel<TApi>> = (): readonly ProviderModel<TApi>[] => {
 		if (allModels === undefined) {
 			allModels = getBaselineModels();
 		}
 		return allModels;
 	};
-	const getChatModels = (): readonly Model<TApi>[] => {
+	const getChatModels: IndexedModelListFn<Model<TApi>> = (): readonly Model<TApi>[] => {
 		if (chatModels === undefined) {
 			chatModels = chatModelsOf(getAllModels());
 		}
 		return chatModels;
+	};
+	getAllModels[IMMUTABLE_MODEL_LIST_FN] = true;
+	getChatModels[IMMUTABLE_MODEL_LIST_FN] = true;
+	getChatModels[MODEL_LOOKUP_FN] = (id: string): Model<TApi> | undefined => {
+		if (chatModelIndex === undefined) {
+			chatModelIndex = new Map();
+			for (const model of getChatModels()) {
+				if (!chatModelIndex.has(model.id)) chatModelIndex.set(model.id, model);
+			}
+		}
+		return chatModelIndex.get(id);
 	};
 	const setDynamicModels = (dynamicModels: readonly ProviderModel<TApi>[]): void => {
 		const merged = [...getBaselineModels()];
@@ -1259,6 +1274,7 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 		}
 		allModels = merged;
 		chatModels = chatModelsOf(merged);
+		chatModelIndex = undefined;
 	};
 	const apiFor = (model: Model<Api>): ProviderStreams | undefined => single ?? byApi?.[model.api];
 

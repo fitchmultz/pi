@@ -20,6 +20,25 @@ import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 
 const DEFAULT_CATALOG_BASE_URL = "https://pi.dev";
 const REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS = 4_000;
+const IMMUTABLE_MODEL_LIST_FN = Symbol.for("pi.ai.immutableModelListFn");
+const MODEL_LOOKUP_FN = Symbol.for("pi.ai.modelLookupFn");
+
+type IndexedModelListFn<TModel extends AnyModel> = (() => readonly TModel[]) & {
+	[IMMUTABLE_MODEL_LIST_FN]?: true;
+	[MODEL_LOOKUP_FN]?: (id: string) => TModel | undefined;
+};
+
+function hasImmutableModelList(fn: (() => readonly AnyModel[]) | undefined): boolean {
+	return (fn as IndexedModelListFn<AnyModel> | undefined)?.[IMMUTABLE_MODEL_LIST_FN] === true;
+}
+
+function buildModelIndex<TModel extends AnyModel>(models: readonly TModel[]): Map<string, TModel> {
+	const index = new Map<string, TModel>();
+	for (const model of models) {
+		if (!index.has(model.id)) index.set(model.id, model);
+	}
+	return index;
+}
 export const REMOTE_CATALOG_REFRESH_INTERVAL_MS = 4 * 60 * 60 * 1000;
 /**
  * Model types this client can consume. Sent as `?types=` so the catalog server
@@ -131,6 +150,8 @@ export function withRemoteCatalog(
 	catalogBaseUrl: string = DEFAULT_CATALOG_BASE_URL,
 	localGeneratedAt?: number,
 ): Provider {
+	const baselineAllImmutable = hasImmutableModelList(provider.getAllModels ?? provider.getModels);
+	const baselineChatImmutable = hasImmutableModelList(provider.getModels);
 	let dynamicModels: readonly AnyModel[] = [];
 	let cachedAll:
 		| {
@@ -138,14 +159,23 @@ export function withRemoteCatalog(
 				dynamic: readonly AnyModel[];
 				all: readonly AnyModel[];
 				chat: readonly Model<Api>[];
+				chatIndex?: Map<string, Model<Api>>;
 		  }
 		| undefined;
 	let cachedChat:
-		| { baseline: readonly AnyModel[]; dynamic: readonly AnyModel[]; chat: readonly Model<Api>[] }
+		| {
+				baseline: readonly AnyModel[];
+				dynamic: readonly AnyModel[];
+				chat: readonly Model<Api>[];
+				chatIndex?: Map<string, Model<Api>>;
+		  }
 		| undefined;
 
-	const getAllModels = (): readonly AnyModel[] => {
+	const getAllModels: IndexedModelListFn<AnyModel> = (): readonly AnyModel[] => {
 		const baseline = provider.getAllModels?.() ?? provider.getModels();
+		if (!baselineAllImmutable) {
+			return mergeModels(baseline, dynamicModels);
+		}
 		if (cachedAll?.baseline !== baseline || cachedAll.dynamic !== dynamicModels) {
 			const all = mergeModels(baseline, dynamicModels);
 			const chat = all.filter((model): model is Model<Api> => isModelType(model, "chat"));
@@ -154,10 +184,10 @@ export function withRemoteCatalog(
 		return cachedAll.all;
 	};
 
-	const getModels = (): readonly Model<Api>[] => {
+	const getCachedChatEntry = () => {
 		const baseline = provider.getModels();
 		if (cachedAll?.baseline === baseline && cachedAll.dynamic === dynamicModels) {
-			return cachedAll.chat;
+			return cachedAll;
 		}
 		if (cachedChat?.baseline !== baseline || cachedChat.dynamic !== dynamicModels) {
 			const chat = mergeModels(baseline, dynamicModels).filter((model): model is Model<Api> =>
@@ -165,8 +195,29 @@ export function withRemoteCatalog(
 			);
 			cachedChat = { baseline, dynamic: dynamicModels, chat };
 		}
-		return cachedChat.chat;
+		return cachedChat;
 	};
+
+	const getModels: IndexedModelListFn<Model<Api>> = (): readonly Model<Api>[] => {
+		if (!baselineChatImmutable) {
+			return mergeModels(provider.getModels(), dynamicModels).filter((model): model is Model<Api> =>
+				isModelType(model, "chat"),
+			);
+		}
+		return getCachedChatEntry().chat;
+	};
+
+	if (baselineAllImmutable) {
+		getAllModels[IMMUTABLE_MODEL_LIST_FN] = true;
+	}
+	if (baselineChatImmutable) {
+		getModels[IMMUTABLE_MODEL_LIST_FN] = true;
+		getModels[MODEL_LOOKUP_FN] = (id: string): Model<Api> | undefined => {
+			const entry = getCachedChatEntry();
+			entry.chatIndex ??= buildModelIndex(entry.chat);
+			return entry.chatIndex.get(id);
+		};
+	}
 
 	return {
 		...provider,
@@ -273,16 +324,38 @@ export function withPersonalizedCatalog(
 	catalogBaseUrl: string = DEFAULT_CATALOG_BASE_URL,
 	localGeneratedAt?: number,
 ): Provider {
+	const builtinIsImmutable = hasImmutableModelList(provider.getAllModels ?? provider.getModels);
 	let personalModels: readonly AnyModel[] = [];
-	let cachedChat: { source: readonly AnyModel[]; chat: readonly Model<Api>[] } | undefined;
+	let cachedChat:
+		| { source: readonly AnyModel[]; chat: readonly Model<Api>[]; chatIndex?: Map<string, Model<Api>> }
+		| undefined;
 	const builtinModels = (): readonly AnyModel[] => provider.getAllModels?.() ?? provider.getModels();
-	const getAllModels = (): readonly AnyModel[] => (personalModels.length > 0 ? personalModels : builtinModels());
-	const getModels = (): readonly Model<Api>[] => {
+	const getAllModels: IndexedModelListFn<AnyModel> = (): readonly AnyModel[] =>
+		personalModels.length > 0 ? personalModels : builtinModels();
+	const getCachedChatEntry = () => {
 		const source = getAllModels();
 		if (cachedChat?.source !== source) {
 			cachedChat = { source, chat: source.filter((model): model is Model<Api> => isModelType(model, "chat")) };
 		}
-		return cachedChat.chat;
+		return cachedChat;
+	};
+	const getModels: IndexedModelListFn<Model<Api>> = (): readonly Model<Api>[] => {
+		if (personalModels.length === 0 && !builtinIsImmutable) {
+			return builtinModels().filter((model): model is Model<Api> => isModelType(model, "chat"));
+		}
+		return getCachedChatEntry().chat;
+	};
+	if (builtinIsImmutable) {
+		getAllModels[IMMUTABLE_MODEL_LIST_FN] = true;
+		getModels[IMMUTABLE_MODEL_LIST_FN] = true;
+	}
+	getModels[MODEL_LOOKUP_FN] = (id: string): Model<Api> | undefined => {
+		if (personalModels.length === 0 && !builtinIsImmutable) {
+			return getModels().find((model) => model.id === id);
+		}
+		const entry = getCachedChatEntry();
+		entry.chatIndex ??= buildModelIndex(entry.chat);
+		return entry.chatIndex.get(id);
 	};
 
 	return {

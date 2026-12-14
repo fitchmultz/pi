@@ -752,10 +752,7 @@ mod tests {
             accept_poll_timeout_ms(false, Duration::ZERO),
             CHECK_INTERVAL.as_millis() as i32
         );
-        assert_eq!(
-            accept_poll_timeout_ms(false, Duration::from_secs(2)),
-            3000
-        );
+        assert_eq!(accept_poll_timeout_ms(false, Duration::from_secs(2)), 3000);
         assert_eq!(accept_poll_timeout_ms(false, CHECK_INTERVAL), 1);
         assert_eq!(accept_poll_timeout_ms(true, Duration::ZERO), -1);
         assert_eq!(accept_poll_timeout_ms(true, CHECK_INTERVAL), -1);
