@@ -1109,11 +1109,16 @@ export function getLayoutImage(lines: readonly string[], row: number): LayoutIma
 }
 
 /** Keep side text, or show a marker even if the image is wrapped in styled padding. */
+export function sixelFallbackLine(line: string): string {
+	const text = stripImageSequences(line);
+	return stripTerminalSequences(text).trim() ? text : "[Image]";
+}
+
+/** Keep side text, or show a marker even if the image is wrapped in styled padding. */
 export function deferredSixelLine(image: LayoutSixel): string {
 	if (image.placeholder === undefined) {
 		const { line, span } = image;
-		const text = stripImageSequences(line.slice(0, span.start) + line.slice(span.end));
-		image.placeholder = stripTerminalSequences(text).trim() ? text : "[Image]";
+		image.placeholder = sixelFallbackLine(line.slice(0, span.start) + line.slice(span.end));
 	}
 	return image.placeholder;
 }

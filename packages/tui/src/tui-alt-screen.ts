@@ -57,6 +57,7 @@ import {
 	probeTmuxCapabilitiesAsync,
 	refreshCapabilities,
 	setCapabilities,
+	sixelFallbackLine,
 	stripImageSequences,
 	type TerminalCapabilities,
 	type TmuxCapabilities,
@@ -684,7 +685,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			const documentLines = this.resolveFakeCursors(renderForSelectionReader(() => this.render(width))).map(
 				(line) => {
 					const cleaned = line.replace(OSC133_ZONE_PREFIX, "");
-					return suppressSixel && isSixelImageLine(cleaned) ? stripImageSequences(cleaned) || "[Image]" : cleaned;
+					return suppressSixel && isSixelImageLine(cleaned) ? sixelFallbackLine(cleaned) : cleaned;
 				},
 			);
 			this.lastDocument = this.applyLineResets(documentLines.map((line) => line.replaceAll(CURSOR_MARKER, ""))).map(
@@ -2484,7 +2485,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		screen = this.compositeFlashes(screen, nextLayout);
 		// Overlay lines bypass layout, where scrolling replaces transcript images before cropping.
 		if (sixel === "defer" && this.hasOverlay()) {
-			screen = screen.map((line) => (isSixelImageLine(line) ? stripImageSequences(line) || "[Image]" : line));
+			screen = screen.map((line) => (isSixelImageLine(line) ? sixelFallbackLine(line) : line));
 		}
 
 		const cursorPos = this.extractCursorPosition(screen, height);

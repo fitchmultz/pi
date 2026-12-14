@@ -4878,7 +4878,8 @@ describe("TuiAltScreen", () => {
 				return Promise.reject(new Error("tmux timed out"));
 			},
 		});
-		stopTui.addChild(
+		const stopBox = new Box(1, 1, (s) => `\x1b[48;5;236m${s}\x1b[0m`);
+		stopBox.addChild(
 			new Image(
 				base64Png,
 				"image/png",
@@ -4887,6 +4888,7 @@ describe("TuiAltScreen", () => {
 				{ widthPx: 9, heightPx: 18 },
 			),
 		);
+		stopTui.addChild(stopBox);
 		stopTui.start();
 		await stopTerminal.waitForRender();
 		assert.ok(isSixelImageLine(stopTerminal.writesFrom()), "starts on Sixel before failed resize");
