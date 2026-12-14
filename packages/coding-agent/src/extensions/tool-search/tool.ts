@@ -362,9 +362,9 @@ function searchCandidates(tools: ToolInfo[], query: string): ToolInfo[] {
 	if (!/^mcp__[a-z0-9_-]+__[a-z0-9_-]+$/i.test(name)) return tools;
 	const exact = tools.find((tool) => tool.name === name);
 	if (exact) return [exact];
-	// A script identifier can use `_` for `-`. Only accept an unambiguous spelling.
-	const normalized = normalizeName(name);
-	const aliases = tools.filter((tool) => normalizeName(tool.name) === normalized);
+	// Script identifiers use `_` for `-`, but server and tool names are case-sensitive.
+	const identifier = toCodemodeIdentifier(name);
+	const aliases = tools.filter((tool) => toCodemodeIdentifier(tool.name) === identifier);
 	return aliases.length === 1 ? aliases : [];
 }
 
