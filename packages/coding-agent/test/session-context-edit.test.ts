@@ -342,12 +342,17 @@ describe("session context edits", () => {
 				? [{ type, thinking: "", thinkingSignature: signature }]
 				: [{ type, id: "call-1", name: "read", arguments: {}, thoughtSignature: signature }];
 		const signedId = session.appendMessage(response);
-		session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
 
+		// Indivisible tail: no later valid cut exists, so the cut falls back to the overflowing entry itself.
+		const trailingPreparation = prepareCompaction(session.getBranch(), DEFAULT_COMPACTION_SETTINGS);
+		expect(trailingPreparation?.firstKeptEntryId).toBe(signedId);
+
+		const nextId = session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
 		const estimate = estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch());
 		expect(estimate.tokens).toBe(type === "thinking" ? 100_002 : 100_004);
+		// With a later safe user boundary, the overflowing signature entry is excluded from the retained tail.
 		const preparation = prepareCompaction(session.getBranch(), DEFAULT_COMPACTION_SETTINGS);
-		expect(preparation?.firstKeptEntryId).toBe(signedId);
+		expect(preparation?.firstKeptEntryId).toBe(nextId);
 		expect(preparation?.tokensBefore).toBe(estimate.tokens);
 	});
 

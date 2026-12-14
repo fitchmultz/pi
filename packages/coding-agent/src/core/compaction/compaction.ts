@@ -501,12 +501,17 @@ export function findCutPoint(
 		accumulatedContentTokens += contentTokens;
 		accumulatedReplayTokens += replayTokens;
 
-		// Check if we've exceeded the visible target or the replay-aware safety ceiling
-		if (accumulatedContentTokens >= keepRecentTokens || accumulatedReplayTokens >= maxReplayTokens) {
-			// Prefer the closest valid cut point at or after this entry. If trailing
-			// tool results exceed the budget by themselves, keep their preceding
-			// assistant tool call instead of falling back to the first message.
-			cutIndex = cutPoints.find((candidate) => candidate >= i) ?? cutPoints[cutPoints.length - 1];
+		// Check if we've exceeded the visible target or strictly overflowed the replay-aware ceiling
+		const hitContentTarget = accumulatedContentTokens >= keepRecentTokens;
+		const overflowedReplayCeiling = accumulatedReplayTokens > maxReplayTokens;
+		if (hitContentTarget || overflowedReplayCeiling) {
+			// Prefer the closest valid cut point at or after this entry for the visible target.
+			// When replay strictly exceeds the ceiling without hitting the visible target, exclude
+			// the overflowing entry if a later valid cut exists (falling back for indivisible tails).
+			cutIndex =
+				(!hitContentTarget ? cutPoints.find((candidate) => candidate > i) : undefined) ??
+				cutPoints.find((candidate) => candidate >= i) ??
+				cutPoints[cutPoints.length - 1];
 			break;
 		}
 	}
@@ -817,9 +822,14 @@ function findProjectedCutPoint(
 		if (contentTokens === 0 && replayTokens === 0) continue;
 		accumulatedContentTokens += contentTokens;
 		accumulatedReplayTokens += replayTokens;
-		if (accumulatedContentTokens >= keepRecentTokens || accumulatedReplayTokens >= maxReplayTokens) {
+		const hitContentTarget = accumulatedContentTokens >= keepRecentTokens;
+		const overflowedReplayCeiling = accumulatedReplayTokens > maxReplayTokens;
+		if (hitContentTarget || overflowedReplayCeiling) {
 			exceededBudget = true;
-			cutIndex = cutPoints.find((candidate) => candidate >= i) ?? cutPoints[cutPoints.length - 1];
+			cutIndex =
+				(!hitContentTarget ? cutPoints.find((candidate) => candidate > i) : undefined) ??
+				cutPoints.find((candidate) => candidate >= i) ??
+				cutPoints[cutPoints.length - 1];
 			break;
 		}
 	}

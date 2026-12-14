@@ -674,7 +674,8 @@ describe("Large session fixture", () => {
 		const cut = findCutPoint(entries, 0, entries.length, 600);
 		expect(cut.firstKeptEntryIndex).toBe(0);
 
-		// Pathological live signatures exceeding the 4x replay ceiling still move the cut forward.
+		// Pathological live signatures strictly exceeding the 4x replay ceiling are excluded when a later cut exists,
+		// while an indivisible trailing signature still falls back to keeping itself.
 		const hugeSig: AssistantMessage = {
 			...unsigned,
 			content: [{ type: "thinking", thinking: "", thinkingSignature: "e".repeat(12_000) }],
@@ -684,7 +685,8 @@ describe("Large session fixture", () => {
 			{ type: "message", id: "a_huge", parentId: "u1", timestamp: "2026-01-01T00:00:01Z", message: hugeSig },
 			entries[2],
 		];
-		expect(findCutPoint(hugeEntries, 0, hugeEntries.length, 600).firstKeptEntryIndex).toBe(1);
+		expect(findCutPoint(hugeEntries, 0, hugeEntries.length, 600).firstKeptEntryIndex).toBe(2);
+		expect(findCutPoint(hugeEntries.slice(0, 2), 0, 2, 600).firstKeptEntryIndex).toBe(1);
 	});
 });
 
