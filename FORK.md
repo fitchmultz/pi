@@ -40,6 +40,7 @@ Default source paths below are relative to `packages/coding-agent/src/` unless a
 
 Keep these active fixes until upstream ships equivalent behavior:
 
+- **Search tools:** `grep` treats match-all globs as no filter so ripgrep honors ignore files, and names the `read` byte cap for long lines. `find` translates a trailing slash into a directory filter before limiting results (`core/tools/{grep,find}.ts`).
 - **Tool validation:** Keep every schema error and field path, but omit the repeated argument object when its formatted JSON exceeds 4,000 characters (`packages/ai/src/utils/validation.ts`).
 - **Terminal images:** Scope tmux capability probing to the pane's own session clients (`list-clients -t`), detect Kitty-placeholder-capable outer clients even without outer env vars, never select SIXEL unless every attached display client advertises `sixel`, re-probe tmux capabilities dynamically on focus/resize/client switch with image cache invalidation, refresh cell size on terminal resize, and keep transient controls off visible SIXEL rows, including clipped placements. Scroll frames defer raster cropping until the viewport settles (`packages/tui/src/{layout,terminal-image,tui,tui-alt-screen,tui-main-screen,components/image}.ts`, `packages/coding-agent/src/modes/interactive/{interactive-mode,components/message-images}.ts`).
 - **p4:** Keep nested peer groups together in the release lock (`apps/p4/scripts/release-lock.ts`); show live tool calls after answer text in the steps pane (`apps/p4/plugins/transcript/streaming-steps.ts`).

@@ -1154,6 +1154,26 @@ describe("Coding Agent Tools", () => {
 	});
 
 	describe("grep tool", () => {
+		it.each(["*", "**", "**/*", "./**/*"])("respects ignored build output with glob %s", async (glob) => {
+			mkdirSync(join(testDir, ".git"));
+			mkdirSync(join(testDir, "build"));
+			writeFileSync(join(testDir, ".gitignore"), "/build/\n");
+			writeFileSync(join(testDir, "build", "copy.js"), "needle\n".repeat(10));
+			writeFileSync(join(testDir, ".source"), "needle\n");
+
+			const result = await grepTool.execute("grep-all", { path: testDir, pattern: "needle", glob, limit: 1 });
+			expect(getTextOutput(result)).toBe(".source:1: needle");
+		});
+
+		it("distinguishes lines too large for a read page in its truncation advice", async () => {
+			const path = join(testDir, "large.jsonl");
+			writeFileSync(path, `"${"é".repeat(DEFAULT_MAX_BYTES / 2)}needle"\n`);
+			const result = await grepTool.execute("grep-oversize", { path, pattern: "needle" });
+			expect(getTextOutput(result)).toContain("needle");
+			expect(getTextOutput(await readTool.execute("read-oversize", { path }))).toContain("exceeds");
+			expect(getTextOutput(result)).toContain("bash for larger lines");
+		});
+
 		it("keeps the first match visible on long lines, using ripgrep's byte offsets", async () => {
 			const file = join(testDir, "wide.txt");
 			const prefix = "😀é".repeat(301);
@@ -1585,6 +1605,28 @@ describe("Coding Agent Tools", () => {
 	});
 
 	describe("find tool", () => {
+		it("matches only directories for a trailing slash, before applying the result limit", async () => {
+			mkdirSync(join(testDir, "build-cache"));
+			mkdirSync(join(testDir, "src", "cache"), { recursive: true });
+			writeFileSync(join(testDir, "cache.txt"), "");
+			writeFileSync(join(testDir, "src", "cache.log"), "");
+			const find = createFindTool(testDir);
+			const nested = await find.execute("find-dirs", { pattern: "**/*cache*/", limit: 2 });
+			expect(getTextOutput(nested).split("\n").sort()).toEqual(["build-cache/", "src/cache/"]);
+			const anchored = await find.execute("find-root-dirs", { pattern: "*cache*/" });
+			expect(getTextOutput(anchored)).toBe("build-cache/");
+		});
+
+		it.runIf(process.platform !== "win32")("drops only the escape belonging to a trailing slash", async () => {
+			mkdirSync(join(testDir, "src"));
+			mkdirSync(join(testDir, "src\\"));
+			const find = createFindTool(testDir);
+			const escaped = await find.execute("escaped-slash", { pattern: String.raw`src\/` });
+			const literal = await find.execute("literal-backslash", { pattern: String.raw`src\\/` });
+			expect(getTextOutput(escaped)).toBe("src/");
+			expect(getTextOutput(literal)).toBe("src\\/");
+		});
+
 		it("should include hidden files that are not gitignored", async () => {
 			const hiddenDir = join(testDir, ".secret");
 			mkdirSync(hiddenDir);
