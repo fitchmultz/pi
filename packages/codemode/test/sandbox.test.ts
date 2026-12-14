@@ -795,7 +795,7 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			expect(noDecoder.output).toEqual([{ type: "text", text: expect.stringContaining(data) }]);
 		});
 
-		it("cancels unawaited tool calls before waiting for displayed images", async () => {
+		function withPendingCall() {
 			const cancelled = Promise.withResolvers<void>();
 			const sandbox = createSandbox([
 				{ name: "capture", execute: () => ({ image: { type: "image", data: PNG, mimeType: "image/png" } }) },
@@ -807,15 +807,59 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 					},
 				},
 			]);
+			return { sandbox, scriptEnded: cancelled.promise };
+		}
+
+		it("cancels unawaited tool calls before waiting for displayed images", async () => {
+			const { sandbox, scriptEnded } = withPendingCall();
 			const code = 'tools.pending(); await show(tools.capture()); throw new Error("boom");';
 			const result = await sandbox.execute(code, {
 				prepareImageField: async () => {
-					await cancelled.promise;
+					await scriptEnded;
 					return { type: "text", text: "invalid image" };
 				},
 			});
 			expect(result).toMatchObject({ ok: false, error: { kind: "script", message: "boom" } });
 			expect(result.output.at(-1)).toEqual({ type: "text", text: "invalid image" });
+		});
+
+		it("keeps returned values, store writes and script errors when image decoding misses the deadline", async () => {
+			const sandbox = createSandbox([
+				{ name: "capture", execute: () => ({ image: { type: "image", data: PNG, mimeType: "image/png" } }) },
+			]);
+			const late = Promise.withResolvers<{ type: "text"; text: string }>();
+			const run = (ending: string) =>
+				sandbox.execute(`await show(tools.capture()); ${ending}`, {
+					timeoutMs: 1000,
+					prepareImageField: () => late.promise,
+				});
+			const [success, failure] = await Promise.all([
+				run('store("answer", 42); return 42;'),
+				run('throw new Error("original");'),
+			]);
+			expect(success).toMatchObject({ ok: true, value: 42, storeWrites: { set: { answer: 42 } } });
+			expect(failure).toMatchObject({ ok: false, error: { kind: "script", message: "original" } });
+			late.resolve({ type: "text", text: "late image" });
+			await new Promise((resolve) => setImmediate(resolve));
+			for (const result of [success, failure]) {
+				expect(result.output.at(-1)).toEqual({ type: "text", text: expect.stringContaining("Image omitted") });
+			}
+		});
+
+		it("aborts pending presentation without discarding a completed script", async () => {
+			const { sandbox, scriptEnded } = withPendingCall();
+			const controller = new AbortController();
+			const code = 'tools.pending(); await show(tools.capture()); store("saved", true); return 7;';
+			const pending = sandbox.execute(code, {
+				signal: controller.signal,
+				timeoutMs: Infinity,
+				prepareImageField: () => new Promise(() => {}),
+			});
+			await scriptEnded;
+			controller.abort();
+			const result = await pending;
+			expect(result).toMatchObject({ ok: true, value: 7, storeWrites: { set: { saved: true } } });
+			expect(result.output.at(-1)).toEqual({ type: "text", text: expect.stringContaining("Image omitted") });
 		});
 
 		it("preserves own __proto__ properties and omits empty text before unlabelled image blocks", async () => {

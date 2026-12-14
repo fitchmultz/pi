@@ -214,6 +214,8 @@ class Execution {
 	private readonly timer: ReturnType<typeof setTimeout> | undefined;
 	private readonly output: CodemodeOutputItem[] = [];
 	private readonly preparing: Promise<void>[] = [];
+	/** Publish the settled script with whatever images are ready when the deadline or an abort cuts decoding short. */
+	private endPresentation?: () => void;
 	private readonly calls: CodemodeCall[] = [];
 	private readonly pending = new Map<number, PendingCall>();
 	/** Whether the execution has its outcome. */
@@ -375,7 +377,7 @@ class Execution {
 					Promise.resolve()
 						.then(() => prepare({ data: item.data, mimeType: item.mimeType }))
 						.then((prepared) => {
-							if (!this.finished) this.output[index] = prepared;
+							if (!this.finished || this.endPresentation) this.output[index] = prepared;
 						})
 						.catch(() => undefined),
 				);
@@ -393,11 +395,7 @@ class Execution {
 				this.control?.onIdle?.(message.seq, message.issued);
 				break;
 			case "done":
-				if (this.preparing.length > 0) {
-					// The script ended. Cancel its unawaited calls now, not when the images finish decoding.
-					this.cancelPending();
-					void Promise.all(this.preparing.splice(0)).then(() => this.receive(message));
-				} else this.handleDone(message);
+				this.handleDone(message);
 				break;
 			case "crash":
 				this.finish({ kind: "sandbox", message: message.message });
@@ -478,7 +476,18 @@ class Execution {
 		this.post(reply);
 	}
 
-	private cancelPending(): void {
+	private finish(
+		error: CodemodeError | undefined,
+		value?: unknown,
+		writes?: CodemodeStoreWrites,
+		during?: CodemodeDuring,
+	): void {
+		if (this.finished) {
+			if (error?.kind === "timeout" || error?.kind === "aborted") this.endPresentation?.();
+			return;
+		}
+		this.finished = true;
+
 		const now = performance.now();
 		for (const pending of this.pending.values()) {
 			if (pending.record) pending.record.durationMs = now - pending.startedAt;
@@ -486,20 +495,6 @@ class Execution {
 		}
 		this.pending.clear();
 		this.unsent = [];
-	}
-
-	private finish(
-		error: CodemodeError | undefined,
-		value?: unknown,
-		writes?: CodemodeStoreWrites,
-		during?: CodemodeDuring,
-	): void {
-		if (this.finished) return;
-		this.finished = true;
-		clearTimeout(this.timer);
-		this.signal?.removeEventListener("abort", this.onAbort);
-
-		this.cancelPending();
 
 		const ended = during === undefined ? {} : { during: { seq: during.seq, issued: during.issued } };
 		const result: CodemodeResult = error
@@ -512,14 +507,19 @@ class Execution {
 					storeWrites: writes ?? { set: {}, delete: [] },
 					...ended,
 				};
-		if (!this.channel) {
-			this.resolveResult(result);
-			return;
-		}
-		this.channel
-			.stop()
-			.catch(() => undefined)
-			.then(() => this.resolveResult(result));
+		// The first terminal event owns the result and stops the VM. Presentation gets only the remaining time.
+		const stopped = this.channel?.stop().catch(() => undefined);
+		const publish = () => {
+			this.endPresentation = undefined;
+			clearTimeout(this.timer);
+			this.signal?.removeEventListener("abort", this.onAbort);
+			if (stopped) void stopped.then(() => this.resolveResult(result));
+			else this.resolveResult(result);
+		};
+		if (this.preparing.length > 0 && (!error || error.kind === "script") && !this.signal?.aborted) {
+			this.endPresentation = publish;
+			void Promise.all(this.preparing).then(() => this.endPresentation?.());
+		} else publish();
 	}
 }
 
