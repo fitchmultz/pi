@@ -3,6 +3,8 @@ import { getModel, streamSimple } from "../src/compat.ts";
 import type { Context, Model, SimpleStreamOptions } from "../src/types.ts";
 
 interface AnthropicThinkingPayload {
+	betas?: string[];
+	messages: { output_config?: { effort?: string } }[];
 	thinking?: { type: string; budget_tokens?: number; display?: string };
 	output_config?: { effort?: string };
 }
@@ -89,15 +91,35 @@ describe("Anthropic forceAdaptiveThinking compat override", () => {
 		expect(payload.output_config).toEqual({ effort: "xhigh" });
 	});
 
-	it("allows built-in adaptive models to opt out with compat.forceAdaptiveThinking false", async () => {
-		const model: Model<"anthropic-messages"> = {
-			...getModel("anthropic", "claude-opus-4-8"),
-			compat: { forceAdaptiveThinking: false },
-		};
-		const payload = await capturePayload(model, { reasoning: "medium" });
+	// PIF-362: modelOverrides merges compat, so Opus 5 keeps supportsMidConvoEffort.
+	it.each(["claude-opus-4-8", "claude-opus-5"] as const)(
+		"uses a thinking budget and no effort markers or binding betas when %s opts out",
+		async (id) => {
+			const model = getModel("anthropic", id);
+			const proxy = { ...model, compat: { ...model.compat, forceAdaptiveThinking: false } };
+			const payload = await capturePayload(proxy, { reasoning: "low" });
 
-		expect(payload.thinking?.type).toBe("enabled");
-		expect(payload.output_config).toBeUndefined();
+			expect(payload.thinking).toEqual({ type: "enabled", budget_tokens: 2048, display: "summarized" });
+			expect(payload.output_config).toBeUndefined();
+			expect(payload.messages).toHaveLength(1);
+			expect(payload.betas).toEqual(["interleaved-thinking-2025-05-14"]);
+
+			const off = await capturePayload(proxy);
+			expect(off.thinking).toEqual({ type: "disabled" });
+			expect(off.betas ?? []).toEqual([]);
+		},
+	);
+
+	it("preserves the requested per-message effort unless adaptive thinking is explicitly disabled", async () => {
+		for (const model of [getModel("anthropic", "claude-opus-5"), makeCustomModel({ supportsMidConvoEffort: true })]) {
+			const payload = await capturePayload(model, { reasoning: "low" });
+			expect(payload.thinking?.type).toBe("adaptive");
+			expect(payload.messages.at(-1)?.output_config).toEqual({ effort: "low" });
+			expect(payload.betas).toEqual([
+				"mid-conversation-output-config-2026-07-01",
+				"thinking-binding-controls-2026-08-01",
+			]);
+		}
 	});
 
 	it("preserves thinking.type=disabled when reasoning is off regardless of override", async () => {

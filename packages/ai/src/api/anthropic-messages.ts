@@ -1264,6 +1264,13 @@ export function anthropicMessagesStreams(settings: AnthropicMessagesSettings): P
 	};
 }
 
+function getThinkingMode(model: Model<"anthropic-messages">): "budget" | "adaptive" | "managed" {
+	// A proxy can opt out even when the built-in model still advertises per-message effort.
+	if (model.compat?.forceAdaptiveThinking === false) return "budget";
+	if (model.compat?.supportsMidConvoEffort) return "managed";
+	return model.compat?.forceAdaptiveThinking ? "adaptive" : "budget";
+}
+
 function streamSimpleWith(
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
@@ -1289,7 +1296,7 @@ function streamSimpleWith(
 
 	// For models with adaptive thinking: use an effort level.
 	// For older models: use budget-based thinking.
-	if (model.compat?.forceAdaptiveThinking === true) {
+	if (getThinkingMode(model) !== "budget") {
 		const effort = mapThinkingLevelToEffort(model, options.reasoning);
 		return stream(model, context, {
 			...base,
@@ -1494,16 +1501,12 @@ function getBetaFeatures(
 	const features: NonNullable<MessageCreateParamsStreaming["betas"]> = [];
 	if (isOAuthToken) features.push("claude-code-20250219", "oauth-2025-04-20");
 	if (shouldUseFineGrainedToolStreamingBeta(model, context)) features.push(FINE_GRAINED_TOOL_STREAMING_BETA);
-	if (
-		model.reasoning &&
-		thinkingEnabled &&
-		(options?.interleavedThinking ?? true) &&
-		model.compat?.forceAdaptiveThinking !== true
-	) {
+	const thinkingMode = getThinkingMode(model);
+	if (thinkingEnabled && thinkingMode === "budget" && (options?.interleavedThinking ?? true)) {
 		features.push(INTERLEAVED_THINKING_BETA);
 	}
 	if (shouldUseServerSideFallbackBeta(model)) features.push(SERVER_SIDE_FALLBACK_BETA);
-	if (model.compat?.supportsMidConvoEffort === true) {
+	if (thinkingMode === "managed") {
 		features.push(MID_CONVERSATION_OUTPUT_CONFIG_BETA, THINKING_BINDING_CONTROLS_BETA);
 	}
 	if (nativeToolChanges) features.push(INLINE_TOOLS_BETA);
@@ -1567,22 +1570,21 @@ function buildParams(
 		compat.supportsCacheControlOnTools ? cacheControl : undefined,
 	);
 	const maxTokens = options?.maxTokens ?? model.maxTokens;
-	const usesAdaptiveThinking =
-		model.compat?.forceAdaptiveThinking === true || model.compat?.supportsMidConvoEffort === true;
+	const thinkingMode = getThinkingMode(model);
 	const budgetThinkingTokens =
-		model.reasoning && options?.thinkingEnabled && !usesAdaptiveThinking
+		model.reasoning && options?.thinkingEnabled && thinkingMode === "budget"
 			? clampClaudeThinkingBudget(options.thinkingBudgetTokens ?? MIN_THINKING_BUDGET_TOKENS, maxTokens)
 			: undefined;
 	const effectiveThinkingEnabled = Boolean(
-		model.reasoning && options?.thinkingEnabled && (usesAdaptiveThinking || budgetThinkingTokens !== undefined),
+		model.reasoning && options?.thinkingEnabled && (thinkingMode !== "budget" || budgetThinkingTokens !== undefined),
 	);
 	const thinkingDisabled =
 		model.reasoning &&
-		(options?.thinkingEnabled === false ||
-			(options?.thinkingEnabled === true && !usesAdaptiveThinking && budgetThinkingTokens === undefined)) &&
+		options?.thinkingEnabled !== undefined &&
+		!effectiveThinkingEnabled &&
 		model.thinkingLevelMap?.off !== null;
 	// Effort cannot change between messages while thinking is disabled, so "off" sends no effort markers.
-	const effortMessages = model.compat?.supportsMidConvoEffort === true && !thinkingDisabled;
+	const effortMessages = thinkingMode === "managed" && !thinkingDisabled;
 	// The tool changes of system messages before the first kept message restate what the summarized
 	// conversation changed. The block restores those itself (`tool_changes`), and any message between
 	// the block and the first kept message makes Anthropic drop the kept thinking (both measured). So
@@ -1678,7 +1680,7 @@ function buildParams(
 	if (
 		options?.temperature !== undefined &&
 		!effectiveThinkingEnabled &&
-		model.compat?.supportsMidConvoEffort !== true &&
+		thinkingMode !== "managed" &&
 		compat.supportsTemperature
 	) {
 		params.temperature = options.temperature;
@@ -1714,7 +1716,7 @@ function buildParams(
 		// Default to "summarized" so Opus 4.7 and Mythos Preview behave like
 		// older Claude 4 models (whose API default is also "summarized").
 		const display: AnthropicThinkingDisplay = options?.thinkingDisplay ?? "summarized";
-		if (model.compat?.forceAdaptiveThinking === true) {
+		if (thinkingMode === "adaptive") {
 			// Adaptive thinking: Claude decides when and how much to think.
 			params.thinking = { type: "adaptive", display };
 			if (options?.effort) {
