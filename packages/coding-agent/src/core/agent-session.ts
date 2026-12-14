@@ -4939,11 +4939,10 @@ export class AgentSession {
 			const thinkingLevel = firstKept.thinkingLevel ?? agent.state.thinkingLevel;
 			const sameModel = firstKept.provider === model.provider && firstKept.model === model.id;
 			const serviceTier = sameModel ? firstKept.serviceTier : undefined;
+			const codex = model.api === "openai-codex-responses";
 			const pinServiceTier =
 				serviceTier !== undefined &&
-				(model.api === "openai-codex-responses" ||
-					model.api === "openai-responses" ||
-					model.api === "azure-openai-responses");
+				(codex || model.api === "openai-responses" || model.api === "azure-openai-responses");
 			const persistent = persistentHistory(model, summarized) === "hosted" || (sameModel && firstKept.persistent);
 			if (persistent && this._persistentProtocol(model, summarized) === "responses" && !this._allowsHostedClock())
 				return { ...record, seconds: seconds(), reason: "model" };
@@ -4957,9 +4956,9 @@ export class AgentSession {
 							const replacement = await agent.onPayload?.(payload, requestModel);
 							const edited = replacement === undefined ? payload : replacement;
 							if (edited === null || typeof edited !== "object" || Array.isArray(edited)) return edited;
-							// Hooks may change the current tier. Pin only this field on the replay; Standard/default omits it.
+							// Hooks may change the current tier. Pin only this field on the replay; Codex Standard omits it.
 							const { service_tier: _tier, ...rest } = edited as Record<string, unknown>;
-							return serviceTier === "default" ? rest : { ...rest, service_tier: serviceTier };
+							return codex && serviceTier === "default" ? rest : { ...rest, service_tier: serviceTier };
 						}
 					: agent.onPayload,
 				onResponse: agent.onResponse,

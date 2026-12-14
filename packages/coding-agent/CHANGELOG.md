@@ -117,7 +117,7 @@
 
 ### Fixed
 
-- Excluded opaque replay signatures (`thinkingSignature`, `thoughtSignature`, `textSignature`) from `estimateTokens()` compaction retention sizing so encrypted reasoning blobs no longer crowd out recent conversation history, and omitted `service_tier` on Standard (`"default"`) OpenAI provider-summary replays across all OpenAI Responses APIs (including routing providers such as `chatgpt-rotate`).
+- Separated compaction retention cut-point sizing (`estimateContentTokens()` for visible conversation against `keepRecentTokens`) from full replay-signature context accounting (`estimateTokens()` with a 4x replay ceiling in `findCutPoint()` / `findProjectedCutPoint()`), so ordinary encrypted reasoning signatures no longer starve retained conversation history while pathological reasoning-heavy tails still trigger compaction and context-budget checks.
 - OpenAI provider-summary requests keep the recorded service tier of the first retained reply when an extension changes the current tier.
 - After cancellation, background commands started by an extension can wake the session without re-enabling wakes from older jobs.
 - Reject Intel macOS in `pi update --fork` before running subprocesses, and keep `.git` excluded from `find` when a POSIX directory name merely ends in a literal `\.git`.

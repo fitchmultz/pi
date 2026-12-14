@@ -39,6 +39,7 @@ export {
 	collectEntriesForBranchSummary,
 	compact,
 	DEFAULT_COMPACTION_SETTINGS,
+	estimateContentTokens,
 	estimateTokens,
 	type FileOperations,
 	findCutPoint,

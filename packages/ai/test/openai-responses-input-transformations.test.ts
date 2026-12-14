@@ -2,6 +2,7 @@ import type { ResponseStreamEvent } from "openai/resources/responses/responses.j
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { streamSimple as streamOpenAICodexResponses } from "../src/api/openai-codex-responses.ts";
 import {
+	computeReasoningPrefixHashes,
 	convertResponsesMessages,
 	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 	processResponsesStream,
@@ -174,7 +175,7 @@ describe("OpenAI Responses reasoning removals", () => {
 		]);
 	});
 
-	it("evicts reasoning items already reported as prefix_mismatch on later turns while keeping live items and tool calls", () => {
+	it("evicts reasoning items rejected for the same prefix while restoring replay when the original prefix returns", async () => {
 		const deadReasoning = { type: "reasoning", id: "rs_dead", encrypted_content: "enc_dead", summary: [] };
 		const liveReasoning = { type: "reasoning", id: "rs_live", encrypted_content: "enc_live", summary: [] };
 		const orgReasoning = { type: "reasoning", id: "rs_org", encrypted_content: "enc_org", summary: [] };
@@ -189,47 +190,66 @@ describe("OpenAI Responses reasoning removals", () => {
 				{ type: "toolCall", id: "call_1|fc_1", name: "lookup", arguments: { key: "a" } },
 			],
 		};
+		const toolResult = {
+			role: "toolResult" as const,
+			toolCallId: "call_1|fc_1",
+			toolName: "lookup",
+			content: [{ type: "text" as const, text: "1" }],
+			isError: false,
+			timestamp: 2,
+		};
 		const deadOnlyAssistant: AssistantMessage = {
 			...createOutput(),
 			stopReason: "stop",
 			content: [{ type: "thinking", thinking: "", thinkingSignature: JSON.stringify(onlyDeadReasoning) }],
 		};
-		const laterAssistant: AssistantMessage = {
-			...createOutput(),
-			stopReason: "stop",
-			content: [
-				{ type: "thinking", thinking: "", thinkingSignature: JSON.stringify(liveReasoning) },
-				{ type: "text", text: "done" },
-			],
-			diagnostics: [
-				{
-					type: "openai_input_transformations",
-					timestamp: Date.now(),
-					details: {
-						transformations: [
-							{ type: "reasoning", id: "rs_dead", action: "removed", reason: "prefix_mismatch" },
-							{ type: "reasoning", id: "rs_only_dead", action: "removed", reason: "prefix_mismatch" },
-							organizationMismatch,
-						],
-					},
-				},
-			],
-		};
 
-		const input = convertResponsesMessages(
+		// Turn after an edit: compute the exact prefix hashes of the sent request and record prefix_mismatch.
+		const editedHistory = normalizeContext({
+			messages: [
+				{ role: "user", content: "edited start", timestamp: 1 },
+				firstAssistant,
+				toolResult,
+				deadOnlyAssistant,
+				{ role: "user", content: "continue", timestamp: 3 },
+			],
+		});
+		const editedInput = convertResponsesMessages(model, editedHistory, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS);
+		const editedPrefixHashes = computeReasoningPrefixHashes(editedInput);
+		const laterAssistant = createOutput();
+		laterAssistant.content = [
+			{ type: "thinking", thinking: "", thinkingSignature: JSON.stringify(liveReasoning) },
+			{ type: "text", text: "done" },
+		];
+		async function* rejectionEvents(): AsyncIterable<ResponseStreamEvent> {
+			yield {
+				type: "response.completed",
+				sequence_number: 0,
+				response: {
+					id: "resp_reject",
+					status: "completed",
+					output: [],
+					input_transformations: [
+						{ type: "reasoning", id: "rs_dead", action: "removed", reason: "prefix_mismatch" },
+						{ type: "reasoning", id: "rs_only_dead", action: "removed", reason: "prefix_mismatch" },
+						organizationMismatch,
+					],
+				},
+			} as unknown as ResponseStreamEvent;
+		}
+		await processResponsesStream(rejectionEvents(), laterAssistant, new AssistantMessageEventStream(), model, {
+			reasoningPrefixHashes: editedPrefixHashes,
+		});
+
+		// Subsequent turn under the same edited prefix: both rs_dead and rs_only_dead are evicted,
+		// while rs_org (non-prefix_mismatch), rs_live, and the paired fc_1 tool call stay intact.
+		const stillEditedInput = convertResponsesMessages(
 			model,
 			normalizeContext({
 				messages: [
-					{ role: "user", content: "start", timestamp: 1 },
+					{ role: "user", content: "edited start", timestamp: 1 },
 					firstAssistant,
-					{
-						role: "toolResult",
-						toolCallId: "call_1|fc_1",
-						toolName: "lookup",
-						content: [{ type: "text", text: "1" }],
-						isError: false,
-						timestamp: 2,
-					},
+					toolResult,
 					deadOnlyAssistant,
 					{ role: "user", content: "continue", timestamp: 3 },
 					laterAssistant,
@@ -238,13 +258,83 @@ describe("OpenAI Responses reasoning removals", () => {
 			}),
 			OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 		);
-
-		const replayedReasoningIds = input.flatMap((item) => (item.type === "reasoning" ? [item.id] : []));
-		expect(replayedReasoningIds).toEqual(["rs_org", "rs_live"]);
-		// Paired function_call keeps its fc_ ID so post-compaction prefix binding stays intact.
-		expect(input).toContainEqual(
+		expect(stillEditedInput.flatMap((item) => (item.type === "reasoning" ? [item.id] : []))).toEqual([
+			"rs_org",
+			"rs_live",
+		]);
+		expect(stillEditedInput).toContainEqual(
 			expect.objectContaining({ type: "function_call", id: "fc_1", call_id: "call_1", name: "lookup" }),
 		);
+
+		// Edit -> reject -> restore: once the original user message is restored on the same branch,
+		// the prefix hash changes and rs_dead / rs_only_dead are replayed again.
+		const restoredInput = convertResponsesMessages(
+			model,
+			normalizeContext({
+				messages: [
+					{ role: "user", content: "original start", timestamp: 1 },
+					firstAssistant,
+					toolResult,
+					deadOnlyAssistant,
+					{ role: "user", content: "continue", timestamp: 3 },
+					laterAssistant,
+					{ role: "user", content: "next", timestamp: 4 },
+				],
+			}),
+			OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+		);
+		expect(restoredInput.flatMap((item) => (item.type === "reasoning" ? [item.id] : []))).toEqual([
+			"rs_dead",
+			"rs_org",
+			"rs_only_dead",
+			"rs_live",
+		]);
+	});
+
+	it("applies legacy prefix_mismatch diagnostics without prefixHashes only under a compaction summaryBlock", () => {
+		const reasoning = { type: "reasoning", id: "rs_legacy", encrypted_content: "enc_legacy", summary: [] };
+		const firstAssistant: AssistantMessage = {
+			...createOutput(),
+			stopReason: "stop",
+			content: [
+				{ type: "thinking", thinking: "", thinkingSignature: JSON.stringify(reasoning) },
+				{ type: "text", text: "first" },
+			],
+		};
+		const legacyDiagnosticAssistant: AssistantMessage = {
+			...createOutput(),
+			stopReason: "stop",
+			content: [{ type: "text", text: "second" }],
+			diagnostics: [
+				{
+					type: "openai_input_transformations",
+					timestamp: Date.now(),
+					details: {
+						transformations: [
+							{ type: "reasoning", id: "rs_legacy", action: "removed", reason: "prefix_mismatch" },
+						],
+					},
+				},
+			],
+		};
+		const context = normalizeContext({
+			systemPrompt: "sys",
+			messages: [
+				firstAssistant,
+				{ role: "user", content: "next", timestamp: 2 },
+				legacyDiagnosticAssistant,
+				{ role: "user", content: "final", timestamp: 3 },
+			],
+		});
+
+		const withoutSummary = convertResponsesMessages(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS);
+		expect(withoutSummary.flatMap((item) => (item.type === "reasoning" ? [item.id] : []))).toEqual(["rs_legacy"]);
+
+		const withSummary = convertResponsesMessages(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
+			supportsMidConvoSystemMessages: true,
+			summaryBlock: { type: "compaction", id: "cmp_1", encrypted_content: "enc_cmp" },
+		});
+		expect(withSummary.flatMap((item) => (item.type === "reasoning" ? [item.id] : []))).toEqual([]);
 	});
 
 	it("does not evict reasoning items based on diagnostics from another model or errored turns", () => {
@@ -257,6 +347,12 @@ describe("OpenAI Responses reasoning removals", () => {
 				{ type: "text", text: "first" },
 			],
 		};
+		const baseHistory = normalizeContext({
+			messages: [{ role: "user", content: "start", timestamp: 1 }, firstAssistant],
+		});
+		const prefixHash = computeReasoningPrefixHashes(
+			convertResponsesMessages(model, baseHistory, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS),
+		).get("rs_keep");
 		const otherModelDiagnostic: AssistantMessage = {
 			...createOutput(),
 			model: "gpt-6.3-astra",
@@ -268,6 +364,7 @@ describe("OpenAI Responses reasoning removals", () => {
 					timestamp: Date.now(),
 					details: {
 						transformations: [{ type: "reasoning", id: "rs_keep", action: "removed", reason: "prefix_mismatch" }],
+						...(prefixHash ? { prefixHashes: { rs_keep: prefixHash } } : {}),
 					},
 				},
 			],
@@ -282,6 +379,7 @@ describe("OpenAI Responses reasoning removals", () => {
 					timestamp: Date.now(),
 					details: {
 						transformations: [{ type: "reasoning", id: "rs_keep", action: "removed", reason: "prefix_mismatch" }],
+						...(prefixHash ? { prefixHashes: { rs_keep: prefixHash } } : {}),
 					},
 				},
 			],

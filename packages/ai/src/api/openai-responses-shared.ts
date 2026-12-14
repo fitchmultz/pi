@@ -295,6 +295,8 @@ export interface OpenAIResponsesStreamOptions {
 	) => void;
 	/** Strip OpenAI's inherited >272K long-context surcharge while preserving explicit custom tiers. */
 	ignoreDefaultLongContextTier?: boolean;
+	/** Non-reasoning prefix hashes of replayed reasoning items sent on this request, keyed by item ID. */
+	reasoningPrefixHashes?: ReadonlyMap<string, string>;
 	/** Builds the error thrown for a `response.failed` event, after its usage is recorded. Default: a plain `Error`. */
 	failedResponseError?: (event: ResponseFailedEvent) => Error;
 }
@@ -441,16 +443,65 @@ export function prepareResponsesPrompt<TApi extends Api>(
 	return { input, requestTools: convertResponsesTools(requestTools, options?.toolOptions), requestEffortBaseline };
 }
 
+function isReasoningInputItem(item: unknown): item is { type: "reasoning"; id?: unknown } {
+	return typeof item === "object" && item !== null && (item as { type?: unknown }).type === "reasoning";
+}
+
+function hashNonReasoningItems(items: readonly unknown[]): string {
+	return shortHash(JSON.stringify(items));
+}
+
+/**
+ * Compute the non-reasoning prefix hash preceding each replayed `reasoning` item in `input`.
+ * Excluding reasoning items from the hashed prefix ensures that evicting one dead reasoning item
+ * does not perturb the prefix hashes of later dead reasoning items in the same request.
+ */
+export function computeReasoningPrefixHashes(input: ResponseInput | string | undefined): ReadonlyMap<string, string> {
+	const hashes = new Map<string, string>();
+	if (!Array.isArray(input)) return hashes;
+	const nonReasoningPrefix: unknown[] = [];
+	for (const item of input) {
+		if (isReasoningInputItem(item)) {
+			if (typeof item.id === "string" && item.id.length > 0) {
+				hashes.set(item.id, hashNonReasoningItems(nonReasoningPrefix));
+			}
+		} else {
+			nonReasoningPrefix.push(item);
+		}
+	}
+	return hashes;
+}
+
+type PrefixMismatchRejection = {
+	/** Specific non-reasoning prefix hashes under which OpenAI rejected this reasoning ID. */
+	prefixHashes: Set<string>;
+	/** Legacy diagnostic from before prefix hashes were recorded; only applies under a compaction summaryBlock. */
+	legacyCompactionOnly: boolean;
+};
+
 /**
  * Collect reasoning item IDs that this model already removed due to `prefix_mismatch`
- * on an earlier turn in the transcript. Once a prefix diverges before a reasoning item,
- * replaying that same ID on later turns in the same branch is rejected every time.
+ * on an earlier turn in the transcript, scoped to the rejected prefix hash so restoring
+ * an edited prefix re-enables replay of the item.
  */
-function collectPrefixMismatchedReasoningIds<TApi extends Api>(
+function collectPrefixMismatchedReasoning<TApi extends Api>(
 	messages: readonly Message[],
 	model: Model<TApi>,
-): ReadonlySet<string> | undefined {
-	let removed: Set<string> | undefined;
+): ReadonlyMap<string, PrefixMismatchRejection> | undefined {
+	let removed: Map<string, PrefixMismatchRejection> | undefined;
+	const recordRejection = (id: string, prefixHash: string | undefined): void => {
+		removed ??= new Map();
+		let entry = removed.get(id);
+		if (!entry) {
+			entry = { prefixHashes: new Set(), legacyCompactionOnly: false };
+			removed.set(id, entry);
+		}
+		if (prefixHash !== undefined) {
+			entry.prefixHashes.add(prefixHash);
+		} else {
+			entry.legacyCompactionOnly = true;
+		}
+	};
 	for (const msg of messages) {
 		if (msg.role !== "assistant") continue;
 		if (msg.provider !== model.provider || msg.api !== model.api || msg.model !== model.id) continue;
@@ -459,6 +510,11 @@ function collectPrefixMismatchedReasoningIds<TApi extends Api>(
 			if (diagnostic.type !== "openai_input_transformations") continue;
 			const transformations = diagnostic.details?.transformations;
 			if (!Array.isArray(transformations)) continue;
+			const rawPrefixHashes = diagnostic.details?.prefixHashes;
+			const prefixHashes =
+				typeof rawPrefixHashes === "object" && rawPrefixHashes !== null && !Array.isArray(rawPrefixHashes)
+					? (rawPrefixHashes as Record<string, unknown>)
+					: undefined;
 			for (const transformation of transformations) {
 				if (typeof transformation !== "object" || transformation === null) continue;
 				const { type, id, action, reason } = transformation as Record<string, unknown>;
@@ -469,8 +525,8 @@ function collectPrefixMismatchedReasoningIds<TApi extends Api>(
 					typeof id === "string" &&
 					id.length > 0
 				) {
-					removed ??= new Set();
-					removed.add(id);
+					const hash = prefixHashes && typeof prefixHashes[id] === "string" ? prefixHashes[id] : undefined;
+					recordRejection(id, hash);
 				}
 			}
 		}
@@ -516,7 +572,26 @@ function renderResponsesTranscript<TApi extends Api>(
 	};
 
 	const transformedMessages = transformMessages(normalizedContext.messages, model, normalizeToolCallId);
-	const removedReasoningIds = collectPrefixMismatchedReasoningIds(transformedMessages, model);
+	const removedReasoning = collectPrefixMismatchedReasoning(transformedMessages, model);
+	const isReasoningEvicted = (
+		id: string | undefined,
+		priorOutput: readonly (ResponseInputItem | VideoCallItem)[],
+	): boolean => {
+		if (!id || !removedReasoning) return false;
+		const rejection = removedReasoning.get(id);
+		if (!rejection) return false;
+		if (rejection.prefixHashes.size > 0) {
+			const nonReasoningPrefix: unknown[] = [];
+			for (const item of messages) {
+				if (!isReasoningInputItem(item)) nonReasoningPrefix.push(item);
+			}
+			for (const item of priorOutput) {
+				if (!isReasoningInputItem(item)) nonReasoningPrefix.push(item);
+			}
+			if (rejection.prefixHashes.has(hashNonReasoningItems(nonReasoningPrefix))) return true;
+		}
+		return rejection.legacyCompactionOnly && options?.summaryBlock !== undefined;
+	};
 	const toolSupport = options?.toolSupport ?? "none";
 	const transcriptTools = resolveTranscriptTools(normalizedContext.messages, toolSupport);
 	let declaredAdditionalTools = false;
@@ -654,7 +729,7 @@ function renderResponsesTranscript<TApi extends Api>(
 				if (block.type === "thinking") {
 					if (block.thinkingSignature) {
 						const reasoningItem = JSON.parse(block.thinkingSignature) as ResponseReasoningItem;
-						if (!removedReasoningIds?.has(reasoningItem.id)) {
+						if (!isReasoningEvicted(reasoningItem.id, output)) {
 							output.push(reasoningItem);
 						}
 					}
@@ -1053,7 +1128,7 @@ export async function processResponsesStream<TApi extends Api>(
 				recordCompactionBlock(item);
 			}
 		}
-		appendReasoningRemovals(output, response?.input_transformations);
+		appendReasoningRemovals(output, response?.input_transformations, options?.reasoningPrefixHashes);
 		if (response?.id) {
 			output.responseId = response.id;
 		}
@@ -1297,7 +1372,11 @@ export async function processResponsesStream<TApi extends Api>(
  * before GPT-5.6) report every earlier turn's reasoning item on every request. That is their normal
  * behavior, and storing it would grow the session quadratically with the conversation.
  */
-function appendReasoningRemovals(output: AssistantMessage, transformations: Response["input_transformations"]): void {
+function appendReasoningRemovals(
+	output: AssistantMessage,
+	transformations: Response["input_transformations"],
+	reasoningPrefixHashes?: ReadonlyMap<string, string>,
+): void {
 	// Wire input: older servers and proxies omit the field, and Codex tolerates malformed entries too.
 	if (!Array.isArray(transformations)) return;
 	const removals = transformations.filter(
@@ -1307,11 +1386,23 @@ function appendReasoningRemovals(output: AssistantMessage, transformations: Resp
 			transformation.reason !== "turn_boundary",
 	);
 	if (removals.length === 0) return;
+	let prefixHashes: Record<string, string> | undefined;
+	if (reasoningPrefixHashes && reasoningPrefixHashes.size > 0) {
+		for (const removal of removals) {
+			if (removal.reason !== "prefix_mismatch" || typeof removal.id !== "string") continue;
+			const hash = reasoningPrefixHashes.get(removal.id);
+			if (hash !== undefined) {
+				prefixHashes ??= {};
+				prefixHashes[removal.id] = hash;
+			}
+		}
+	}
 	appendAssistantMessageDiagnostic(output, {
 		type: "openai_input_transformations",
 		timestamp: Date.now(),
 		details: {
 			transformations: removals.map(({ type, id, action, reason }) => ({ type, id, action, reason })),
+			...(prefixHashes ? { prefixHashes } : {}),
 		},
 	});
 }
