@@ -72,7 +72,7 @@ import {
 	resolveGrammarConstrainedSampling,
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
-import { withoutOpenAIDefaultLongContextTier } from "./openai-catalog.ts";
+import { withoutInheritedOpenAILongContextTier } from "./openai-catalog.ts";
 import { transformMessages } from "./transform-messages.ts";
 
 export { OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "../openai-responses-video.ts";
@@ -292,7 +292,7 @@ export interface OpenAIResponsesStreamOptions {
 		usage: Usage,
 		serviceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
 	) => void;
-	/** Skip OpenAI's default >272K long-context tier (ChatGPT sign-in has no long-context surcharge). */
+	/** Strip OpenAI's inherited >272K long-context surcharge while preserving explicit custom tiers. */
 	ignoreDefaultLongContextTier?: boolean;
 	/** Builds the error thrown for a `response.failed` event, after its usage is recorded. Default: a plain `Error`. */
 	failedResponseError?: (event: ResponseFailedEvent) => Error;
@@ -1034,7 +1034,7 @@ export async function processResponsesStream<TApi extends Api>(
 			};
 		}
 		calculateCost(
-			options?.ignoreDefaultLongContextTier ? withoutOpenAIDefaultLongContextTier(model) : model,
+			options?.ignoreDefaultLongContextTier ? withoutInheritedOpenAILongContextTier(model) : model,
 			output.usage,
 		);
 		const serviceTier = options?.resolveServiceTier
