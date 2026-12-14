@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	getModelCatalogProviderKey,
 	MODEL_CATALOG_INDEX_KEY,
@@ -105,8 +105,23 @@ describe("model catalog protocol with the current client", () => {
 		await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
 	});
 
+	afterEach(() => vi.restoreAllMocks());
+
 	it("negotiates the catalog for its version and reaches the OpenRouter API", async () => {
 		allowNetwork();
+		const providerRequests: string[] = [];
+		const nativeFetch = globalThis.fetch;
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+			const request = new Request(input, init);
+			const url = new URL(request.url);
+			if (url.origin === catalogBaseUrl) return nativeFetch(request, { redirect: "error" });
+			if (url.origin !== "https://openrouter.ai") throw new Error(`Unexpected origin: ${url.origin}`);
+			providerRequests.push(`${request.method} ${url.pathname}`);
+			// Refresh personalizes the negotiated catalog with the key's allowed models.
+			if (url.pathname === "/api/v1/models/user") return Response.json({ data: [{ id: modelId }] });
+			throw new Error("Provider request captured");
+		});
+
 		const runtime = await ModelRuntime.create({
 			credentials: new InMemoryCredentialStore(),
 			modelsPath: null,
@@ -119,6 +134,7 @@ describe("model catalog protocol with the current client", () => {
 
 		const catalogUrl = "/api/models/providers/openrouter?types=chat%2Cimage%2Cclassifier";
 		expect(requests).toEqual([catalogUrl]);
+		expect(providerRequests).toEqual(["GET /api/v1/models/user"]);
 
 		const expectedModel =
 			selectModelCatalog(index, VERSION)?.revision === legacyRevision ? legacyModel : mixedApiModel;
@@ -126,25 +142,13 @@ describe("model catalog protocol with the current client", () => {
 		expect(model).toMatchObject({ api: expectedModel.api, baseUrl: expectedModel.baseUrl });
 		if (!model) throw new Error(`Missing model: openrouter/${modelId}`);
 
-		let providerUrl: URL | undefined;
-		const nativeFetch = globalThis.fetch;
-		vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-			const request = new Request(input, init);
-			if (new URL(request.url).origin !== "https://openrouter.ai") return nativeFetch(request);
-			providerUrl = new URL(request.url);
-			throw new Error("Provider request captured");
-		});
-		try {
-			await runtime.completeSimple(
-				model,
-				{ messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
-				{ apiKey: "test-key", maxRetries: 0 },
-			);
-		} finally {
-			vi.unstubAllGlobals();
-		}
-		expect(providerUrl?.pathname).toBe(
-			expectedModel.api === "anthropic-messages" ? "/api/v1/messages" : "/api/v1/chat/completions",
+		await runtime.completeSimple(
+			model,
+			{ messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+			{ apiKey: "test-key", maxRetries: 0 },
 		);
+		expect(providerRequests.slice(1)).toEqual([
+			expectedModel.api === "anthropic-messages" ? "POST /api/v1/messages" : "POST /api/v1/chat/completions",
+		]);
 	});
 });
