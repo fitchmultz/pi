@@ -40,13 +40,11 @@ function getBunSandboxEnvValue(name: string): string | undefined {
 
 /**
  * Resolve a provider env value from scoped overrides, normal process.env, then
- * the duplicated Bun sandbox fallback for direct pi-ai consumers.
+ * the duplicated Bun sandbox fallback for direct pi-ai consumers. A scoped
+ * empty string unsets that variable for this request.
  */
 export function getProviderEnvValue(name: string, env?: ProviderEnv): string | undefined {
-	return (
-		env?.[name] ||
-		(typeof process !== "undefined" ? process.env[name] : undefined) ||
-		getBunSandboxEnvValue(name) ||
-		undefined
-	);
+	const scoped = env?.[name];
+	if (scoped !== undefined) return scoped || undefined;
+	return (typeof process !== "undefined" ? process.env[name] : undefined) || getBunSandboxEnvValue(name) || undefined;
 }

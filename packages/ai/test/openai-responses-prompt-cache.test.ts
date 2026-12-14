@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { stream } from "../src/api/openai-responses.ts";
 import { normalizeContext } from "../src/compat.ts";
-import type { Model, OpenAIResponsesCompat } from "../src/types.ts";
+import type { Model, OpenAIResponsesCompat, ProviderEnv } from "../src/types.ts";
 
 const context = normalizeContext({
 	messages: [{ role: "user", content: "hello", timestamp: 1 }],
@@ -25,11 +25,13 @@ function createModel(promptCacheKeyMode?: OpenAIResponsesCompat["promptCacheKeyM
 
 afterEach(() => {
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
 });
 
 async function capturePayload(
 	promptCacheKeyMode?: OpenAIResponsesCompat["promptCacheKeyMode"],
 	cacheRetention?: "none" | "short" | "long",
+	env?: ProviderEnv,
 ): Promise<Record<string, unknown>> {
 	let payload: Record<string, unknown> | undefined;
 	vi.stubGlobal(
@@ -47,6 +49,7 @@ async function capturePayload(
 		apiKey: "test-key",
 		sessionId: "session-123",
 		cacheRetention,
+		env,
 	}).result();
 
 	if (!payload) throw new Error("Expected request payload");
@@ -68,5 +71,15 @@ describe("OpenAI Responses prompt cache key policy", () => {
 
 	it("lets cacheRetention none override enabled mode", async () => {
 		expect((await capturePayload("enabled", "none")).prompt_cache_key).toBeUndefined();
+	});
+
+	it("lets an empty scoped PI_CACHE_RETENTION clear ambient long retention (PIF-362)", async () => {
+		vi.stubEnv("PI_CACHE_RETENTION", "long");
+		const env = { PI_CACHE_RETENTION: "" };
+		expect((await capturePayload()).prompt_cache_retention).toBe("24h");
+		const payload = await capturePayload("auto", undefined, env);
+		expect(payload.prompt_cache_key).toBe("session-123");
+		expect(payload.prompt_cache_retention).toBeUndefined();
+		expect((await capturePayload("auto", "long", env)).prompt_cache_retention).toBe("24h");
 	});
 });

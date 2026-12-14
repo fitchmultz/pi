@@ -35,15 +35,16 @@ export const ANTHROPIC_SERVICE_ACCOUNT_ID_ENV = "ANTHROPIC_SERVICE_ACCOUNT_ID";
 export const ANTHROPIC_IDENTITY_TOKEN_FILE_ENV = "ANTHROPIC_IDENTITY_TOKEN_FILE";
 export const ANTHROPIC_WORKSPACE_ID_ENV = "ANTHROPIC_WORKSPACE_ID";
 
-let cachedVertexAdcCredentialsExists: boolean | null = null;
+let cachedDefaultVertexAdcExists: boolean | null = null;
 
 function hasVertexAdcCredentials(env?: ProviderEnv): boolean {
-	const explicitCredentialsPath = env?.GOOGLE_APPLICATION_CREDENTIALS;
+	// An empty scoped override can hide the process path. Only cache the default location.
+	const explicitCredentialsPath = getProviderEnvValue("GOOGLE_APPLICATION_CREDENTIALS", env);
 	if (explicitCredentialsPath) {
 		return _existsSync ? _existsSync(explicitCredentialsPath) : false;
 	}
 
-	if (cachedVertexAdcCredentialsExists === null) {
+	if (cachedDefaultVertexAdcExists === null) {
 		// If node modules haven't loaded yet (async import race at startup),
 		// return false WITHOUT caching so the next call retries once they're ready.
 		// Only cache false permanently in a browser environment where fs is never available.
@@ -51,23 +52,16 @@ function hasVertexAdcCredentials(env?: ProviderEnv): boolean {
 			const isNode = typeof process !== "undefined" && (process.versions?.node || process.versions?.bun);
 			if (!isNode) {
 				// Definitively in a browser — safe to cache false permanently
-				cachedVertexAdcCredentialsExists = false;
+				cachedDefaultVertexAdcExists = false;
 			}
 			return false;
 		}
 
-		// Check GOOGLE_APPLICATION_CREDENTIALS env var first (standard way)
-		const gacPath = getProviderEnvValue("GOOGLE_APPLICATION_CREDENTIALS", env);
-		if (gacPath) {
-			cachedVertexAdcCredentialsExists = _existsSync(gacPath);
-		} else {
-			// Fall back to default ADC path (lazy evaluation)
-			cachedVertexAdcCredentialsExists = _existsSync(
-				_join(_homedir(), ".config", "gcloud", "application_default_credentials.json"),
-			);
-		}
+		cachedDefaultVertexAdcExists = _existsSync(
+			_join(_homedir(), ".config", "gcloud", "application_default_credentials.json"),
+		);
 	}
-	return cachedVertexAdcCredentialsExists;
+	return cachedDefaultVertexAdcExists;
 }
 
 function getApiKeyEnvVars(provider: string): readonly string[] | undefined {

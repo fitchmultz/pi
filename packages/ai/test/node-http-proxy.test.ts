@@ -75,6 +75,26 @@ describe("node HTTP proxy resolution", () => {
 		).toBe("http://scoped-proxy.example:8080/");
 	});
 
+	it("lets scoped empty proxy aliases clear ambient values without suppressing ALL_PROXY (PIF-362)", () => {
+		resetProxyEnv();
+		const target = "https://api.example.com";
+		process.env.https_proxy = "http://ambient.example";
+		expect(resolveHttpProxyUrlForTarget(target, { HTTPS_PROXY: "" })).toBeUndefined();
+		const scoped = { https_proxy: "", HTTPS_PROXY: "http://scoped.example" };
+		expect(resolveHttpProxyUrlForTarget(target, scoped)?.hostname).toBe("scoped.example");
+
+		process.env.ALL_PROXY = "http://fallback.example";
+		expect(resolveHttpProxyUrlForTarget(target, { HTTPS_PROXY: "" })?.hostname).toBe("fallback.example");
+		expect(resolveHttpProxyUrlForTarget(target, { HTTPS_PROXY: "", all_proxy: "" })).toBeUndefined();
+	});
+
+	it("lets a scoped empty exclusion list clear ambient NO_PROXY (PIF-362)", () => {
+		resetProxyEnv();
+		process.env.HTTPS_PROXY = "http://proxy.example";
+		process.env.NO_PROXY = "*";
+		expect(resolveHttpProxyUrlForTarget("https://api.example.com", { no_proxy: "" })?.hostname).toBe("proxy.example");
+	});
+
 	it("rejects SOCKS and PAC proxy URLs explicitly", () => {
 		resetProxyEnv();
 		process.env.HTTPS_PROXY = "socks5://proxy.example:1080";
