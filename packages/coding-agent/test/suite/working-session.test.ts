@@ -14,6 +14,7 @@ import type {
 	ExtensionAPI,
 	ExtensionContext,
 	ExtensionToolContext,
+	SessionStartEvent,
 	ToolExposure,
 } from "../../src/core/extensions/types.ts";
 import { DefaultResourceLoader, type ResourceLoader } from "../../src/core/resource-loader.ts";
@@ -47,6 +48,48 @@ describe("Native working sessions", () => {
 	const harnesses: Harness[] = [];
 	afterEach(() => {
 		while (harnesses.length) harnesses.pop()!.cleanup();
+	});
+
+	it("marks only the first start after restore and preserves the SDK host's event (PIF-362)", async () => {
+		const starts: SessionStartEvent[] = [];
+		const h = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_start", (event) => {
+						starts.push(event);
+					});
+				},
+			],
+		});
+		harnesses.push(h);
+		await h.session.bindExtensions({});
+		const hold = await h.session.acquireWorkingSession();
+		await hold.release();
+		const sessionStartEvent: SessionStartEvent = {
+			type: "session_start",
+			reason: "resume",
+			previousSessionFile: join(h.tempDir, "previous.jsonl"),
+		};
+		const { session } = await createAgentSession({
+			workingSession: hold.state,
+			sessionStartEvent,
+			modelRuntime: h.session.modelRuntime,
+			resourceLoader: h.session.resourceLoader,
+		});
+		try {
+			await session.bindExtensions({});
+			await session.bindExtensions({});
+			await session.reload();
+			expect(sessionStartEvent).not.toHaveProperty("restoredFromWorkingSession");
+			expect(starts).toStrictEqual([
+				{ type: "session_start", reason: "startup" },
+				{ ...sessionStartEvent, restoredFromWorkingSession: true },
+				sessionStartEvent,
+				{ type: "session_start", reason: "reload" },
+			]);
+		} finally {
+			session.dispose();
+		}
 	});
 
 	const savedTool = (name: string, exposure: ToolExposure, extra?: { defaultActive?: boolean }) => ({

@@ -899,6 +899,8 @@ export interface SessionStartEvent {
 	reason: "startup" | "reload" | "new" | "resume" | "fork";
 	/** Previously active session file. Present for "new", "resume", and "fork". */
 	previousSessionFile?: string;
+	/** Set only on the initial start after a working-session restore, including managed restart. */
+	restoredFromWorkingSession?: true;
 }
 
 /** Fired when the current session metadata changes. */

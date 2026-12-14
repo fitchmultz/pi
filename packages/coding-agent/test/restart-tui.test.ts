@@ -18,6 +18,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { requestRestart } from "../src/cli/restart-protocol.ts";
+import type { SessionStartEvent } from "../src/core/extensions/types.ts";
 import type { TuiMode } from "../src/core/settings-manager.ts";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -35,6 +36,7 @@ function quote(text: string): string {
 
 interface Receipt {
 	event: string;
+	start?: SessionStartEvent;
 	pid: number;
 	version: string;
 	sessionId: string;
@@ -122,9 +124,9 @@ export default function(pi) {
   pi.appendEntry('admitted-work',{completed:true});
   record('admitted-complete',ctx);
  } });
- pi.on('session_start', (_event,ctx) => {
+ pi.on('session_start', (start,ctx) => {
   ${nested ? `writeFileSync(${JSON.stringify(nested.exitPath)},'primary-owned-sentinel',{mode:0o600});` : ""}
-  record('start',ctx,{ppid:process.ppid, owner:ctx.managedHost?.owner.pid ?? null, at:Date.now()});
+  record('start',ctx,{start, ppid:process.ppid, owner:ctx.managedHost?.owner.pid ?? null, at:Date.now()});
   ctx.managedHost?.ready.then((accepted) => record('host-ready',ctx,{accepted}));
   ${
 		probeUrl
@@ -627,6 +629,10 @@ export default function(pi) {
 		f.keys("C-c");
 		f.keys("/restart Slash continuation", "Enter");
 		await f.wait((r) => r.filter((x) => x.event === "settled").length === 2);
+		expect(f.read().flatMap((r) => r.start ?? [])).toEqual([
+			{ type: "session_start", reason: "startup" },
+			{ type: "session_start", reason: "startup", restoredFromWorkingSession: true },
+		]);
 		expect(
 			f
 				.read()

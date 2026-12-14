@@ -5364,12 +5364,16 @@ export class AgentSession {
 			this._extensionErrorListener = bindings.onError;
 		}
 
+		const startEvent: SessionStartEvent =
+			this._restoredWorkingSession && !this._extensionsBound
+				? { ...this._sessionStartEvent, restoredFromWorkingSession: true }
+				: this._sessionStartEvent;
 		this._extensionsBound = true;
 		this._applyExtensionBindings(this._extensionRunner);
 		// Replacement owns rebind. A host binding directly at startup needs the same exclusion.
 		const startup = this.workingSessionGate.lifecycle.acquire();
 		try {
-			await this._startExtensions(this._sessionStartEvent);
+			await this._startExtensions(startEvent);
 		} finally {
 			startup?.release();
 		}

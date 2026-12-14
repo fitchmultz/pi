@@ -490,6 +490,8 @@ See [Session Format](session-format.md) for session storage internals and the Se
 
 Fired when a session is started, loaded, or reloaded.
 
+On a [working-session restore](working-session.md#restore), including a managed restart, only the first `session_start` has `event.restoredFromWorkingSession === true`. The CLI still reports `reason: "startup"`. Saved `pi.getFlag()` values can outlive later changes to shared settings, so check this field before treating a flag as a new request to change a setting.
+
 ```typescript
 pi.on("session_start", async (event, ctx) => {
   // event.reason - "startup" | "reload" | "new" | "resume" | "fork"
