@@ -116,7 +116,8 @@ function applyExtensionFlagValues(
 			continue;
 		}
 		if (flag.type === "boolean") {
-			extensionsResult.runtime.flagValues.set(name, true);
+			// CLI presence enables a switch, but restored sessions and SDK callers also supply explicit false.
+			extensionsResult.runtime.flagValues.set(name, value !== false);
 			continue;
 		}
 		if (typeof value === "string") {

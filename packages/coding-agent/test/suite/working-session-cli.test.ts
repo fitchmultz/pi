@@ -149,7 +149,7 @@ SessionManager.prototype.getEntries = function(...args) {
 		}
 	});
 
-	it.each([true, false])("restores builtin MCP selection instead of new CLI flags; disabled=%s", async (disabled) => {
+	it.each([true, false])("keeps MCP and flags across /new; disabled=%s (PIF-361)", async (disabled) => {
 		const h = await createHarness();
 		try {
 			const hold = await h.session.acquireWorkingSession();
@@ -169,17 +169,21 @@ export default function(pi) {
 		const observed = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
 		observed.push({
 			mcp: pi.getCommands().some(command => command.name === "mcp"),
-			flag: pi.getFlag("saved-choice"), offline: process.env.PI_OFFLINE
+			flag: pi.getFlag("saved-choice"), enabled: pi.getFlag("saved-toggle"), offline: process.env.PI_OFFLINE
 		});
 		writeFileSync(path, JSON.stringify(observed));
 	});
 	pi.registerFlag("saved-choice", {type: "string", default: "new default"});
+	pi.registerFlag("saved-toggle", {type: "boolean", default: ${disabled}});
 	pi.registerCommand("replace", {handler: async (_args, ctx) => {await ctx.newSession();}});
 }`,
 			);
 			state.launch!.extensions = ["builtin:mcp", extension];
 			state.launch!.offline = true;
-			state.flags = [["saved-choice", "saved selection"]];
+			state.flags = [
+				["saved-choice", "saved selection"],
+				["saved-toggle", !disabled],
+			];
 			if (disabled) state.launch!.disabledBuiltinExtensions = ["mcp"];
 			// Empty native history must not acquire synthetic model/thinking metadata on startup.
 			state.entries = [];
@@ -195,8 +199,8 @@ export default function(pi) {
 			expect(result.signal).toBeNull();
 			expect(result.code, result.stderr).toBe(0);
 			expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual([
-				{ mcp: !disabled, flag: "saved selection", offline: "1" },
-				{ mcp: !disabled, flag: "saved selection", offline: "1" },
+				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, offline: "1" },
+				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, offline: "1" },
 			]);
 			expect(readFileSync(state.sessionFile, "utf8")).toBe(`${JSON.stringify(state.header)}\n`);
 		} finally {
