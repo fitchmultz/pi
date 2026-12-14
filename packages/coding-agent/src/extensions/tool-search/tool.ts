@@ -165,6 +165,8 @@ interface IndexedDocument {
 	name: string;
 	/** Terms of the name, for example `mcp`, `app`, `thread`, `read` for `mcp__app__thread_read`. */
 	nameTerms: ReadonlySet<string>;
+	/** Whether `mcp` occurs in an actual tool or server name, beyond the protocol prefix. */
+	hasMcpNameTerm: boolean;
 	/** Terms of the last `__` segment of the name, the part models say: `thread`, `read`. */
 	localNameTerms: readonly string[];
 	textCounts: ReadonlyMap<string, number>;
@@ -178,13 +180,19 @@ function indexDocument(document: ToolSearchDocument): IndexedDocument {
 	const textCounts = new Map<string, number>();
 	for (const term of tokenize(document.text)) textCounts.set(term, (textCounts.get(term) ?? 0) + 1);
 	const segments = document.name.split("__");
+	const toolTerms = nameTerms(document.name);
+	const namespace = document.namespaceName ?? "";
+	const namespaceTerms = nameTerms(namespace);
 	return {
 		name: document.name,
-		nameTerms: new Set(nameTerms(document.name)),
+		nameTerms: new Set(toolTerms),
+		hasMcpNameTerm:
+			toolTerms.includes("mcp", document.name.startsWith("mcp__") ? 1 : 0) ||
+			namespaceTerms.includes("mcp", namespace.startsWith("mcp_") ? 1 : 0),
 		localNameTerms: [...new Set(tokenize(segments[segments.length - 1]))],
 		textCounts,
 		textLength: [...textCounts.values()].reduce((sum, count) => sum + count, 0),
-		namespaceNameTerms: new Set(nameTerms(document.namespaceName ?? "")),
+		namespaceNameTerms: new Set(namespaceTerms),
 		namespaceTerms: new Set(tokenize(document.namespaceText ?? "")),
 	};
 }
@@ -265,7 +273,7 @@ export class Bm25Ranker {
 			let score = 0;
 			let covered = 0;
 			let own = 0;
-			let inNames = 0;
+			let hasNameMatch = false;
 			for (const term of queryTerms) {
 				const count = document.textCounts.get(term) ?? 0;
 				const weight =
@@ -274,7 +282,9 @@ export class Bm25Ranker {
 					(count * (BM25_K1 + 1)) / (count + norm);
 				if (weight > 0) covered++;
 				if (count > 0 || inName(term)) own++;
-				if (inName(term)) inNames++;
+				// Keep the protocol prefix searchable and filterable. It cannot by itself identify
+				// a tool or server when only some of the other terms match.
+				if (inName(term) && (term !== "mcp" || document.hasMcpNameTerm)) hasNameMatch = true;
 				score += (idf.get(term) ?? 0) * weight;
 			}
 			// A filter-only query like +at has matches but no relevance terms to score.
@@ -282,7 +292,7 @@ export class Bm25Ranker {
 			const local = document.localNameTerms;
 			if (local.length > 0 && local.every((term) => queryTerms.has(term))) score += fullNameBonus;
 			const exact = named.includes(document);
-			const most = own === queryTerms.size || (inNames > 0 && own * 2 > queryTerms.size);
+			const most = own === queryTerms.size || (hasNameMatch && own * 2 > queryTerms.size);
 			const strong = exact || (!onlyNames && most);
 			matches.push({ name: document.name, score, covered, exact, strong });
 		}

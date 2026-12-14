@@ -359,6 +359,61 @@ describe("schema references in the search text", () => {
 	});
 });
 
+describe("tool_search with a gateway and namespaced tools", () => {
+	const gateway = "mcp";
+	const unrelated = "mcp__docs__lookup";
+	const lookup = tool(unrelated, "Look up a page.", { server: { type: "string" } });
+
+	it("does not activate unrelated tools on a gateway search", async () => {
+		const harness = await createHarness({
+			initialActiveToolNames: ["tool_search"],
+			extensionFactories: [
+				createToolSearchExtension(),
+				(pi) => {
+					for (const entry of [tool(gateway, "Connect to a server."), lookup]) {
+						pi.registerTool({ ...createToolDefinitionFromAgentTool(entry), exposure: "deferred" });
+					}
+				},
+			],
+		});
+		try {
+			harness.setResponses([
+				fauxAssistantMessage([fauxToolCall("tool_search", { query: "mcp connect server" })], {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("find the gateway");
+			expect(harness.session.getActiveToolNames()).toEqual(["tool_search", gateway]);
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	it.each(["mcp_docs", "mcp__docs"])("keeps real name matches and scopes without a gateway (%s)", (name) => {
+		const documents = [
+			createToolSearchDocument(lookup, { name }),
+			createToolSearchDocument(tool("mcp__sync__link", "Connect to a server.")),
+			createToolSearchDocument(tool("mcp__backup__mcp_status", "Report server health.")),
+			createToolSearchDocument(tool("mcp__mcp__status", "Report server health.")),
+		];
+		const ranker = new Bm25Ranker();
+		const strong = (query: string) =>
+			ranker
+				.rank(query, documents, 8)
+				.filter((hit) => hit.strong)
+				.map((hit) => hit.name);
+		expect(strong("mcp connect server").sort()).toEqual([
+			"mcp__backup__mcp_status",
+			"mcp__mcp__status",
+			"mcp__sync__link",
+		]);
+		expect(strong("+docs server connect")).toEqual([unrelated]);
+		expect(strong(unrelated)).toEqual([unrelated]);
+		expect(strong("+mcp +docs lookup")).toEqual([unrelated]);
+	});
+});
+
 // PIF-356
 describe("tool_search with similarly named MCP servers", () => {
 	const requested = "mcp__ledger_east__balance";
