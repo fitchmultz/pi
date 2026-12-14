@@ -143,7 +143,7 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 			await processResponsesStream(openaiStream, output, stream, model, {
 				onProviderStreamEvent: options?.onProviderStreamEvent,
 				grammarToolInputProperties,
-				reasoningPrefixHashes: computeReasoningPrefixHashes(params.input),
+				getReasoningPrefixHashes: () => computeReasoningPrefixHashes(params.input),
 			});
 
 			if (options?.signal?.aborted) {

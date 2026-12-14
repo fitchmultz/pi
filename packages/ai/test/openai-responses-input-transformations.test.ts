@@ -238,7 +238,7 @@ describe("OpenAI Responses reasoning removals", () => {
 			} as unknown as ResponseStreamEvent;
 		}
 		await processResponsesStream(rejectionEvents(), laterAssistant, new AssistantMessageEventStream(), model, {
-			reasoningPrefixHashes: editedPrefixHashes,
+			getReasoningPrefixHashes: () => editedPrefixHashes,
 		});
 
 		// Subsequent turn under the same edited prefix: both rs_dead and rs_only_dead are evicted,
@@ -402,5 +402,90 @@ describe("OpenAI Responses reasoning removals", () => {
 
 		const replayedReasoningIds = input.flatMap((item) => (item.type === "reasoning" ? [item.id] : []));
 		expect(replayedReasoningIds).toEqual(["rs_keep"]);
+	});
+
+	it("defers prefix-hash computation unless a prefix_mismatch removal is reported and matches configuration_update prefixes", async () => {
+		let hashComputations = 0;
+		const cleanOutput = createOutput();
+		async function* cleanEvents(): AsyncIterable<ResponseStreamEvent> {
+			yield {
+				type: "response.completed",
+				sequence_number: 0,
+				response: {
+					id: "resp_clean",
+					status: "completed",
+					output: [],
+					input_transformations: [organizationMismatch],
+				},
+			} as unknown as ResponseStreamEvent;
+		}
+		await processResponsesStream(cleanEvents(), cleanOutput, new AssistantMessageEventStream(), model, {
+			getReasoningPrefixHashes: () => {
+				hashComputations++;
+				return new Map();
+			},
+		});
+		expect(hashComputations).toBe(0);
+
+		const rsWithEffort = { type: "reasoning", id: "rs_effort", encrypted_content: "enc_effort", summary: [] };
+		const firstAssistant: AssistantMessage = {
+			...createOutput(),
+			providerThinkingLevel: "high",
+			stopReason: "stop",
+			content: [
+				{ type: "thinking", thinking: "", thinkingSignature: JSON.stringify(rsWithEffort) },
+				{ type: "text", text: "first" },
+			],
+		};
+		const editedHistory = normalizeContext({
+			messages: [
+				{ role: "user", content: "edited", timestamp: 1 },
+				firstAssistant,
+				{ role: "user", content: "next", timestamp: 2 },
+			],
+		});
+		const editedInput = convertResponsesMessages(model, editedHistory, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
+			configurationUpdateEffort: "medium",
+		});
+		const rejectAssistant = createOutput();
+		rejectAssistant.providerThinkingLevel = "medium";
+		rejectAssistant.content = [{ type: "text", text: "second" }];
+		async function* mismatchEvents(): AsyncIterable<ResponseStreamEvent> {
+			yield {
+				type: "response.completed",
+				sequence_number: 0,
+				response: {
+					id: "resp_effort_reject",
+					status: "completed",
+					output: [],
+					input_transformations: [
+						{ type: "reasoning", id: "rs_effort", action: "removed", reason: "prefix_mismatch" },
+					],
+				},
+			} as unknown as ResponseStreamEvent;
+		}
+		await processResponsesStream(mismatchEvents(), rejectAssistant, new AssistantMessageEventStream(), model, {
+			getReasoningPrefixHashes: () => {
+				hashComputations++;
+				return computeReasoningPrefixHashes(editedInput);
+			},
+		});
+		expect(hashComputations).toBe(1);
+
+		const replayed = convertResponsesMessages(
+			model,
+			normalizeContext({
+				messages: [
+					{ role: "user", content: "edited", timestamp: 1 },
+					firstAssistant,
+					{ role: "user", content: "next", timestamp: 2 },
+					rejectAssistant,
+					{ role: "user", content: "third", timestamp: 3 },
+				],
+			}),
+			OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+			{ configurationUpdateEffort: "medium" },
+		);
+		expect(replayed.flatMap((item) => (item.type === "reasoning" ? [item.id] : []))).toEqual([]);
 	});
 });

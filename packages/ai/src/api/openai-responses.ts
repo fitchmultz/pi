@@ -185,7 +185,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				resolveServiceTier: (returned, requested) =>
 					returned ?? (requested === "ultrafast" ? undefined : requested),
 				grammarToolInputProperties,
-				reasoningPrefixHashes: computeReasoningPrefixHashes(params.input),
+				getReasoningPrefixHashes: () => computeReasoningPrefixHashes(params.input),
 				applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
 				// Sign in with ChatGPT has no >272K long-context surcharge; preserve any explicit custom tiers.
 				ignoreDefaultLongContextTier: signIn,

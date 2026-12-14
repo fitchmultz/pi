@@ -564,7 +564,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						model,
 						body.service_tier,
 						grammarToolInputProperties,
-						computeReasoningPrefixHashes(body.input),
+						body.input,
 						options,
 					);
 				} catch (error) {
@@ -773,7 +773,7 @@ async function processStream(
 	model: Model<"openai-codex-responses">,
 	requestServiceTier: RequestBody["service_tier"],
 	grammarToolInputProperties: ReadonlyMap<string, string>,
-	reasoningPrefixHashes: ReadonlyMap<string, string>,
+	requestInput: RequestBody["input"],
 	options?: OpenAICodexResponsesOptions,
 ): Promise<void> {
 	await processResponsesStream(
@@ -790,7 +790,7 @@ async function processStream(
 		{
 			serviceTier: requestServiceTier,
 			grammarToolInputProperties,
-			reasoningPrefixHashes,
+			getReasoningPrefixHashes: () => computeReasoningPrefixHashes(requestInput),
 			resolveServiceTier: resolveCodexServiceTier,
 			applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
 			failedResponseError: codexFailedResponseError,
@@ -1143,7 +1143,7 @@ async function processWebSocketStream(
 			{
 				serviceTier: requestBody.service_tier,
 				grammarToolInputProperties,
-				reasoningPrefixHashes: computeReasoningPrefixHashes(fullBody.input),
+				getReasoningPrefixHashes: () => computeReasoningPrefixHashes(fullBody.input),
 				resolveServiceTier: resolveCodexServiceTier,
 				applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
 				failedResponseError: codexFailedResponseError,

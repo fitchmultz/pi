@@ -295,8 +295,8 @@ export interface OpenAIResponsesStreamOptions {
 	) => void;
 	/** Strip OpenAI's inherited >272K long-context surcharge while preserving explicit custom tiers. */
 	ignoreDefaultLongContextTier?: boolean;
-	/** Non-reasoning prefix hashes of replayed reasoning items sent on this request, keyed by item ID. */
-	reasoningPrefixHashes?: ReadonlyMap<string, string>;
+	/** Lazily computes non-reasoning prefix hashes for replayed reasoning items when `prefix_mismatch` is reported. */
+	getReasoningPrefixHashes?: () => ReadonlyMap<string, string>;
 	/** Builds the error thrown for a `response.failed` event, after its usage is recorded. Default: a plain `Error`. */
 	failedResponseError?: (event: ResponseFailedEvent) => Error;
 }
@@ -447,26 +447,57 @@ function isReasoningInputItem(item: unknown): item is { type: "reasoning"; id?: 
 	return typeof item === "object" && item !== null && (item as { type?: unknown }).type === "reasoning";
 }
 
-function hashNonReasoningItems(items: readonly unknown[]): string {
-	return shortHash(JSON.stringify(items));
+/** Incremental 64-bit rolling digest over serialized non-reasoning input items (O(N) total). */
+class RollingPrefixHash {
+	private h1: number;
+	private h2: number;
+
+	constructor(h1 = 0xdeadbeef, h2 = 0x41c6ce57) {
+		this.h1 = h1;
+		this.h2 = h2;
+	}
+
+	clone(): RollingPrefixHash {
+		return new RollingPrefixHash(this.h1, this.h2);
+	}
+
+	update(item: unknown): void {
+		const serialized = JSON.stringify(item);
+		this.mix(serialized.length);
+		for (let i = 0; i < serialized.length; i++) {
+			this.mix(serialized.charCodeAt(i));
+		}
+		this.mix(0x1f);
+	}
+
+	private mix(value: number): void {
+		this.h1 = Math.imul(this.h1 ^ value, 2654435761);
+		this.h2 = Math.imul(this.h2 ^ value, 1597334677);
+	}
+
+	snapshot(): string {
+		const h1 = Math.imul(this.h1 ^ (this.h1 >>> 16), 2246822507) ^ Math.imul(this.h2 ^ (this.h2 >>> 13), 3266489909);
+		const h2 = Math.imul(this.h2 ^ (this.h2 >>> 16), 2246822507) ^ Math.imul(this.h1 ^ (this.h1 >>> 13), 3266489909);
+		return (h2 >>> 0).toString(36) + (h1 >>> 0).toString(36);
+	}
 }
 
 /**
- * Compute the non-reasoning prefix hash preceding each replayed `reasoning` item in `input`.
+ * Compute the non-reasoning prefix hash preceding each replayed `reasoning` item in `input` in a single O(N) pass.
  * Excluding reasoning items from the hashed prefix ensures that evicting one dead reasoning item
  * does not perturb the prefix hashes of later dead reasoning items in the same request.
  */
 export function computeReasoningPrefixHashes(input: ResponseInput | string | undefined): ReadonlyMap<string, string> {
 	const hashes = new Map<string, string>();
 	if (!Array.isArray(input)) return hashes;
-	const nonReasoningPrefix: unknown[] = [];
+	const rolling = new RollingPrefixHash();
 	for (const item of input) {
 		if (isReasoningInputItem(item)) {
 			if (typeof item.id === "string" && item.id.length > 0) {
-				hashes.set(item.id, hashNonReasoningItems(nonReasoningPrefix));
+				hashes.set(item.id, rolling.snapshot());
 			}
 		} else {
-			nonReasoningPrefix.push(item);
+			rolling.update(item);
 		}
 	}
 	return hashes;
@@ -573,24 +604,17 @@ function renderResponsesTranscript<TApi extends Api>(
 
 	const transformedMessages = transformMessages(normalizedContext.messages, model, normalizeToolCallId);
 	const removedReasoning = collectPrefixMismatchedReasoning(transformedMessages, model);
-	const isReasoningEvicted = (
-		id: string | undefined,
-		priorOutput: readonly (ResponseInputItem | VideoCallItem)[],
-	): boolean => {
-		if (!id || !removedReasoning) return false;
-		const rejection = removedReasoning.get(id);
-		if (!rejection) return false;
-		if (rejection.prefixHashes.size > 0) {
-			const nonReasoningPrefix: unknown[] = [];
-			for (const item of messages) {
-				if (!isReasoningInputItem(item)) nonReasoningPrefix.push(item);
-			}
-			for (const item of priorOutput) {
-				if (!isReasoningInputItem(item)) nonReasoningPrefix.push(item);
-			}
-			if (rejection.prefixHashes.has(hashNonReasoningItems(nonReasoningPrefix))) return true;
+	const hasHashedRejections =
+		removedReasoning !== undefined &&
+		[...removedReasoning.values()].some((rejection) => rejection.prefixHashes.size > 0);
+	const rollingPrefix = hasHashedRejections ? new RollingPrefixHash() : undefined;
+	let hashedMessagesIndex = 0;
+	const syncRollingPrefix = (): void => {
+		if (!rollingPrefix) return;
+		while (hashedMessagesIndex < messages.length) {
+			const item = messages[hashedMessagesIndex++];
+			if (!isReasoningInputItem(item)) rollingPrefix.update(item);
 		}
-		return rejection.legacyCompactionOnly && options?.summaryBlock !== undefined;
 	};
 	const toolSupport = options?.toolSupport ?? "none";
 	const transcriptTools = resolveTranscriptTools(normalizedContext.messages, toolSupport);
@@ -716,21 +740,56 @@ function renderResponsesTranscript<TApi extends Api>(
 					: undefined;
 			if (replay && options?.hostedClock === true && msg.persistentDeadline?.reason === "updated")
 				messages.push(persistentRenewal());
+			let turnPrefix: RollingPrefixHash | undefined;
+			if (rollingPrefix) {
+				syncRollingPrefix();
+				turnPrefix = rollingPrefix.clone();
+				if (
+					options?.configurationUpdateEffort !== undefined &&
+					isSameModel &&
+					msg.providerThinkingLevel !== undefined &&
+					msg.providerThinkingLevel !== "persistent"
+				) {
+					const effort = msg.providerThinkingLevel;
+					const willEmitUpdate =
+						options.effortBaseline !== "initial" ||
+						(previousEffort !== effort && requestEffortBaseline !== undefined);
+					if (willEmitUpdate) {
+						turnPrefix.update({
+							type: "configuration_update",
+							reasoning: {
+								effort: effort as NonNullable<ResponseConfigurationUpdateItemParam.Reasoning["effort"]>,
+							},
+						} satisfies ResponseConfigurationUpdateItemParam);
+					}
+				}
+			}
 			let timingIndex = 0;
 			let textBlockIndex = 0;
+			const pushOutputItem = (item: ResponseInputItem | VideoCallItem): void => {
+				output.push(item);
+				if (turnPrefix && !isReasoningInputItem(item)) turnPrefix.update(item);
+			};
 
 			// The current tool declarations determine the wire encoding of both calls and results.
 			for (let i = 0; i <= msg.content.length; i++) {
 				while (options?.hostedClock && replay?.timingItems[timingIndex]?.beforeContentIndex === i) {
-					output.push(replay.timingItems[timingIndex++].item);
+					pushOutputItem(replay.timingItems[timingIndex++].item);
 				}
 				if (i === msg.content.length) break;
 				const block = msg.content[i];
 				if (block.type === "thinking") {
 					if (block.thinkingSignature) {
 						const reasoningItem = JSON.parse(block.thinkingSignature) as ResponseReasoningItem;
-						if (!isReasoningEvicted(reasoningItem.id, output)) {
-							output.push(reasoningItem);
+						const rejection = reasoningItem.id ? removedReasoning?.get(reasoningItem.id) : undefined;
+						const evicted =
+							rejection !== undefined &&
+							((turnPrefix !== undefined &&
+								rejection.prefixHashes.size > 0 &&
+								rejection.prefixHashes.has(turnPrefix.snapshot())) ||
+								(rejection.legacyCompactionOnly && options?.summaryBlock !== undefined));
+						if (!evicted) {
+							pushOutputItem(reasoningItem);
 						}
 					}
 				} else if (block.type === "text") {
@@ -746,7 +805,7 @@ function renderResponsesTranscript<TApi extends Api>(
 					} else if (msgId.length > 64) {
 						msgId = `msg_${shortHash(msgId)}`;
 					}
-					output.push({
+					pushOutputItem({
 						type: "message",
 						role: "assistant",
 						...replayMessageText(textBlock.text, replay?.messages?.[i]),
@@ -757,7 +816,7 @@ function renderResponsesTranscript<TApi extends Api>(
 					const toolCall = block as ToolCall;
 					const videoCall = isSameModel ? getRecordedVideoCall(toolCall) : undefined;
 					if (videoCall) {
-						output.push(videoCall);
+						pushOutputItem(videoCall);
 						pendingVideoCalls.set(toolCall.id, videoCall.type);
 						continue;
 					}
@@ -791,7 +850,7 @@ function renderResponsesTranscript<TApi extends Api>(
 						...(isSameModel && toolCall.namespace !== undefined ? { namespace: toolCall.namespace } : {}),
 					};
 					if (customInputProperty !== undefined) {
-						output.push({
+						pushOutputItem({
 							type: "custom_tool_call",
 							...replayedCall,
 							input: sanitizeSurrogates(
@@ -801,7 +860,7 @@ function renderResponsesTranscript<TApi extends Api>(
 					} else {
 						const encoded = JSON.stringify(toolCall.arguments);
 						const saved = replay?.rawToolArguments?.[toolCall.id];
-						output.push({
+						pushOutputItem({
 							type: "function_call",
 							...replayedCall,
 							arguments: saved && saved.argumentsHash === shortHash(encoded) ? saved.raw : encoded,
@@ -1128,7 +1187,7 @@ export async function processResponsesStream<TApi extends Api>(
 				recordCompactionBlock(item);
 			}
 		}
-		appendReasoningRemovals(output, response?.input_transformations, options?.reasoningPrefixHashes);
+		appendReasoningRemovals(output, response?.input_transformations, options?.getReasoningPrefixHashes);
 		if (response?.id) {
 			output.responseId = response.id;
 		}
@@ -1375,7 +1434,7 @@ export async function processResponsesStream<TApi extends Api>(
 function appendReasoningRemovals(
 	output: AssistantMessage,
 	transformations: Response["input_transformations"],
-	reasoningPrefixHashes?: ReadonlyMap<string, string>,
+	getReasoningPrefixHashes?: () => ReadonlyMap<string, string>,
 ): void {
 	// Wire input: older servers and proxies omit the field, and Codex tolerates malformed entries too.
 	if (!Array.isArray(transformations)) return;
@@ -1387,7 +1446,11 @@ function appendReasoningRemovals(
 	);
 	if (removals.length === 0) return;
 	let prefixHashes: Record<string, string> | undefined;
-	if (reasoningPrefixHashes && reasoningPrefixHashes.size > 0) {
+	if (
+		getReasoningPrefixHashes &&
+		removals.some((removal) => removal.reason === "prefix_mismatch" && typeof removal.id === "string")
+	) {
+		const reasoningPrefixHashes = getReasoningPrefixHashes();
 		for (const removal of removals) {
 			if (removal.reason !== "prefix_mismatch" || typeof removal.id !== "string") continue;
 			const hash = reasoningPrefixHashes.get(removal.id);
