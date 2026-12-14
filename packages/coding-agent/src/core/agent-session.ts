@@ -5773,7 +5773,7 @@ export class AgentSession {
 	private _refreshToolRegistry(options?: { activeToolNames?: string[]; registeredToolName?: string }): void {
 		if (options?.registeredToolName) {
 			const name = options.registeredToolName;
-			const wasActivatedOnRegistration = this._toolRegistry.has(name) && this._isActivatedOnRegistration(name);
+			const wasActivatedOnRegistration = this._toolRegistry.has(name) && this._matchesRegistrationPolicy(name);
 			const wasActive = this.agent.state.tools.some((tool) => tool.name === name);
 			if (!this._syncSingleTool(name)) {
 				return;
@@ -5782,7 +5782,7 @@ export class AgentSession {
 				this._pendingToolNames.has(name) ||
 				(!wasActivatedOnRegistration &&
 					!this._restoredDeactivatedToolNames.has(name) &&
-					this._isActivatedOnRegistration(name));
+					this._matchesRegistrationPolicy(name));
 			if (!wasActive && !shouldActivate) {
 				// Active tool list is unchanged (e.g., batch codemode/deferred MCP tool registrations).
 				// Coalesce `prepareLoadout` + system prompt rebuild into a single microtask flush.
@@ -5801,18 +5801,10 @@ export class AgentSession {
 		// Tools that were already activated on registration. A tool whose exposure changes to
 		// `direct` or `model-only` (for example from `hidden`) is activated like a new tool.
 		const previousActivatedOnRegistration = new Set(
-			[...this._toolRegistry.keys()].filter((name) => this._isActivatedOnRegistration(name)),
+			[...this._toolRegistry.keys()].filter((name) => this._matchesRegistrationPolicy(name)),
 		);
 		const previousActiveToolNames = this.getActiveToolNames();
 		const wrappedExtensionTools = this._syncToolRegistry();
-
-		// Tools registered in session_start are absent during the rebuild. Remember deselections
-		// until they register again; the selected ones are already pending.
-		for (const name of previousActivatedOnRegistration) {
-			if (!this._toolRegistry.has(name) && !this._pendingToolNames.has(name)) {
-				this._restoredDeactivatedToolNames.add(name);
-			}
-		}
 
 		const nextActiveToolNames = (options?.activeToolNames ?? previousActiveToolNames).filter((name) =>
 			this._isAllowedTool(name),
@@ -5824,7 +5816,7 @@ export class AgentSession {
 			if (
 				!previousActivatedOnRegistration.has(name) &&
 				!this._restoredDeactivatedToolNames.has(name) &&
-				this._isActivatedOnRegistration(name)
+				this._matchesRegistrationPolicy(name)
 			) {
 				nextActiveToolNames.push(name);
 			}
@@ -5842,15 +5834,21 @@ export class AgentSession {
 		return exposure === "direct" || exposure === "model-only";
 	}
 
+	/** Explicit matches include normally inactive tools, but not unmatched MCP tools kept for scripts. */
+	private _matchesRegistrationPolicy(name: string): boolean {
+		return this._allowedTools
+			? this._allowedTools(name) && this._isDeclarable(name)
+			: this._isActivatedOnRegistration(name);
+	}
+
 	/**
 	 * Whether registering the tool activates it, which declares it to the model. A `-name` entry of
 	 * the `defaultTools` setting or of `--tools`, which apply in that order, keeps the tool inactive.
 	 */
 	private _isActivatedOnRegistration(name: string): boolean {
-		if (!this._isDeclarable(name)) return false;
-		// Explicit matches include normally inactive tools, but not unmatched MCP tools kept for scripts.
-		if (this._allowedTools) return this._allowedTools(name);
-		return this._toolDefinitions.get(name)?.definition.defaultActive !== false && this._enabledByToolModifiers(name);
+		if (!this._isDeclarable(name) || this._toolDefinitions.get(name)?.definition.defaultActive === false)
+			return false;
+		return this._enabledByToolModifiers(name);
 	}
 
 	private _enabledByToolModifiers(name: string): boolean {
@@ -5995,8 +5993,8 @@ export class AgentSession {
 				? this._getDefaultToolNames().includes(name) &&
 					this._supportsModelCaller(name) &&
 					this._getToolExposure(name) !== "hidden"
-				: this._isActivatedOnRegistration(name);
-		const previouslyUndeclared = [...this._toolRegistry.keys()].filter((name) => !isDeclaredByDefault(name));
+				: this._matchesRegistrationPolicy(name);
+		const previouslyDeclared = new Set([...this._toolRegistry.keys()].filter(isDeclaredByDefault));
 		const { result: prepared, publish: publishProviders } = await prepareApiProviderReload(() =>
 			DefaultResourceLoader.prepareReload(this._resourceLoader, this.settingsManager),
 		);
@@ -6024,14 +6022,26 @@ export class AgentSession {
 		const addedDefaultTools = this._getDefaultToolNames().filter((name) => !previousDefaultTools.has(name));
 		// Activate tools the reloaded `toolExposure` setting newly declares by default. Left inactive,
 		// a tool that tool_search and scripts could reach before would be unreachable.
-		const newlyDeclaredByDefault = previouslyUndeclared.filter(isDeclaredByDefault);
-		// Tools the new extensions register later, such as MCP tools, are pending until then.
-		for (const name of this.getActiveToolNames()) this._pendingToolNames.add(name);
-		this._restoredToolNames = new Set(this.getActiveToolNames());
-		this._buildRuntime({
-			activeToolNames: [...this.getActiveToolNames(), ...addedDefaultTools, ...newlyDeclaredByDefault],
-			flagValues: previousFlagValues,
-		});
+		const newlyDeclaredByDefault = [...this._toolRegistry.keys()].filter(
+			(name) => !previouslyDeclared.has(name) && isDeclaredByDefault(name),
+		);
+		// Keep the whole selection pending, including newly enabled tools that register in session_start.
+		const activeToolNames = [...this.getActiveToolNames(), ...addedDefaultTools, ...newlyDeclaredByDefault].filter(
+			(name) => this._isAllowedTool(name),
+		);
+		this._restoredToolNames = new Set(activeToolNames);
+		for (const name of this._restoredToolNames) {
+			this._restoredDeactivatedToolNames.delete(name);
+			this._pendingToolNames.add(name);
+		}
+		this._buildRuntime({ activeToolNames, flagValues: previousFlagValues });
+		// Tools registered in session_start are absent during the rebuild. Only those eligible
+		// under the old settings could have been deselected. Selected tools are already pending.
+		for (const name of previouslyDeclared) {
+			if (!this._toolRegistry.has(name) && !this._pendingToolNames.has(name)) {
+				this._restoredDeactivatedToolNames.add(name);
+			}
+		}
 		await this._modelRuntime.refresh({ allowNetwork: false });
 
 		if (!this._extensionsBound || this.workingSessionGate.lifecycle.exiting) return;

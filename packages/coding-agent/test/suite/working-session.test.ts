@@ -167,6 +167,67 @@ describe("Native working sessions", () => {
 		}
 	});
 
+	it.each([
+		{ change: "exposure", tools: undefined },
+		{ change: "exposure", tools: ["read", "mcp__*"] },
+		{ change: "defaultTools", tools: undefined },
+	])(
+		"activates late registrations newly selected by $change with tools=$tools (PIF-362)",
+		async ({ change, tools }) => {
+			const h = await createHarness();
+			harnesses.push(h);
+			const name = "mcp__local__probe";
+			const setSelection = (enabled: boolean) => {
+				const settings =
+					change === "defaultTools"
+						? { defaultTools: enabled ? [`+${name}`] : ["read"] }
+						: { toolExposure: { [name]: enabled ? "direct" : "hidden" } };
+				writeFileSync(join(h.tempDir, "settings.json"), JSON.stringify(settings));
+			};
+			setSelection(false);
+			const settingsManager = SettingsManager.create(h.tempDir, h.tempDir);
+			const options = { cwd: h.tempDir, agentDir: h.tempDir, settingsManager };
+			const resourceLoader = new DefaultResourceLoader({
+				...options,
+				extensionFactories: [
+					(pi) => {
+						pi.on("session_start", () => pi.registerTool(savedTool(name, "direct")));
+					},
+				],
+			});
+			await resourceLoader.reload();
+			const { session } = await createAgentSession({
+				...options,
+				resourceLoader,
+				model: h.getModel(),
+				modelRuntime: h.session.modelRuntime,
+				sessionManager: SessionManager.inMemory(h.tempDir),
+				tools,
+			});
+			try {
+				await session.bindExtensions({});
+				if (change === "defaultTools") {
+					expect(session.getActiveToolNames()).toContain(name);
+					session.setActiveToolsByName(["read"]);
+				}
+				expect(session.getActiveToolNames()).not.toContain(name);
+				setSelection(true);
+				await session.reload();
+				expect(session.getActiveToolNames()).toContain(name);
+				session.setActiveToolsByName(["read"]);
+				await session.reload();
+				expect(session.getActiveToolNames()).toEqual(["read"]);
+				setSelection(false);
+				await session.reload();
+				setSelection(true);
+				await session.reload();
+				expect(session.getActiveToolNames()).toContain(name);
+			} finally {
+				session.dispose();
+			}
+		},
+	);
+
 	it("activates saved pending tools already registered at restore without reactivating deselected matches", async () => {
 		const h = await createHarness({
 			allowedToolNames: ["r*", "b*"],
