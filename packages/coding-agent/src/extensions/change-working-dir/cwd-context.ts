@@ -1,6 +1,6 @@
 import type { ContextWithSystemEvent, ExtensionAPI, ExtensionContext } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
-import { diffSystemPromptSections } from "../../core/system-prompt.ts";
+import { diffSystemPromptSections, type SystemPromptSections } from "../../core/system-prompt.ts";
 import { isRecord } from "./native-paths.ts";
 
 const CONTEXT_TYPE = "change-working-dir:context";
@@ -8,6 +8,7 @@ const CONTEXT_TYPE = "change-working-dir:context";
 interface Snapshot {
 	cwd: string;
 	notice?: string | undefined;
+	presentation: "full" | "delta";
 }
 
 type Messages = ContextWithSystemEvent["messages"];
@@ -44,7 +45,7 @@ function snapshot(details: unknown): Snapshot | undefined {
 	if (notice !== undefined && typeof notice !== "string") {
 		return undefined;
 	}
-	return { cwd, notice: typeof notice === "string" ? notice : undefined };
+	return { cwd, notice, presentation: details.presentation === "delta" ? "delta" : "full" };
 }
 
 const CWD_OPEN = "<cwd>\n";
@@ -174,35 +175,35 @@ function present(messages: Messages, carried: Carried, mode: Presentation, sessi
 	const result: Messages = lead ? [lead] : [];
 	// Diff only the directory sections, in the order the model sees them. A null patch
 	// explicitly tells the model a section was removed, even if it never existed.
-	let previous: Record<string, string> = {};
+	let previous: SystemPromptSections = {};
 	if (lead?.sections?.cwd != null) previous.cwd = lead.sections.cwd;
 
-	function appendUpdate({ cwd, notice, timestamp }: DirectoryUpdate): void {
-		const current: Record<string, string> = { cwd: cwdSection(cwd) };
+	function render({ cwd, notice, timestamp, presentation }: DirectoryUpdate) {
+		const current: SystemPromptSections = { cwd: cwdSection(cwd) };
 		if (notice !== undefined)
 			current["change-working-dir"] = `<change-working-dir>\n${notice}\n</change-working-dir>`;
-		const sections = diffSystemPromptSections(previous, current);
+		// A forced prompt can replace the structured head after this handler.
+		if (mode === "user") {
+			return { role: "user" as const, content: Object.values(current).join("\n\n"), timestamp };
+		}
+		// Preserve unmarked snapshots byte-for-byte: reasoning can be signed over their original text.
+		const sections =
+			presentation === "full"
+				? { ...current, "change-working-dir": current["change-working-dir"] ?? null }
+				: (diffSystemPromptSections(previous, current) ?? {});
 		previous = current;
-		if (!sections) return;
-		result.push(
-			mode === "system"
-				? { role: "system", content: "", sections, timestamp }
-				: { role: "user", content: Object.values(current).join("\n\n"), timestamp },
-		);
+		// Retained-tail matching needs a timestamped envelope even when nothing goes on the wire.
+		return { role: "system" as const, content: "", sections, timestamp };
 	}
 
-	function append(message: Messages[number]): void {
+	function presentMessage(message: Messages[number]): Messages[number] {
 		const update = updateOf(message);
-		if (update) {
-			appendUpdate(update);
-			return;
-		}
+		if (update) return render(update);
 		if (message.role === "system" && message.sections) {
 			// Older journals contain native cwd patches as well as snapshots. Keep their other changes.
 			if (mode === "user" && message.sections.cwd !== undefined) {
 				const { cwd: _cwd, ...sections } = message.sections;
-				result.push({ ...message, sections });
-				return;
+				return { ...message, sections };
 			}
 			for (const key of ["cwd", "change-working-dir"]) {
 				const value = message.sections[key];
@@ -210,27 +211,31 @@ function present(messages: Messages, carried: Carried, mode: Presentation, sessi
 				else if (value !== undefined) previous[key] = value;
 			}
 		}
-		result.push(message);
+		return message;
 	}
 
-	for (const message of others) append(message);
+	for (const message of others) result.push(presentMessage(message));
 	if (first && carried.update !== undefined) {
 		const keptEnd =
 			first.providerSummary !== undefined
 				? later.findLastIndex((message) => message.role === "compactionSummary") + 1
 				: 0;
-		const kept = later.splice(0, keptEnd);
-		for (const message of kept) append(message);
-		const keptStateDirectory = kept.some(
-			(message) =>
-				updateOf(message) !== undefined ||
-				(mode === "system" && message.role === "system" && message.sections?.cwd !== undefined),
-		);
-		if (!keptStateDirectory) {
-			appendUpdate(carried.update);
+		// Diff the kept snapshots against the same state as before compaction. Never
+		// insert a carried update into the provider's signed prefix.
+		const pending = render(carried.update);
+		let keptUserUpdate = false;
+		for (const message of later.splice(0, keptEnd)) {
+			const rendered = presentMessage(message);
+			result.push(rendered);
+			if (pending.role === "system" && rendered.role === "system" && rendered.sections) {
+				for (const key of Object.keys(rendered.sections)) delete pending.sections[key];
+			} else if (pending.role === "user" && updateOf(message)) {
+				keptUserUpdate = true;
+			}
 		}
+		if (pending.role === "user" ? !keptUserUpdate : Object.keys(pending.sections).length > 0) result.push(pending);
 	}
-	for (const message of later) append(message);
+	for (const message of later) result.push(presentMessage(message));
 	return result;
 }
 
@@ -292,7 +297,12 @@ export function registerCwdContext(
 			}
 		}
 		pi.sendMessage(
-			{ customType: CONTEXT_TYPE, content: "", display: false, details: { cwd, notice } },
+			{
+				customType: CONTEXT_TYPE,
+				content: "",
+				display: false,
+				details: { cwd, notice, presentation: "delta" } satisfies Snapshot,
+			},
 			{ triggerTurn: false },
 		);
 	};
