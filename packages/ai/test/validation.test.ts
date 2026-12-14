@@ -230,6 +230,19 @@ describe("validateToolArguments", () => {
 		);
 	});
 
+	it("keeps the nested field error without repeating a large edit batch", () => {
+		const { tool, toolCall } = createToolCallWithPlainSchema(
+			Type.Array(Type.Object({ oldText: Type.String({ minLength: 1 }), newText: Type.String() })),
+			[
+				{ oldText: "old", newText: "x".repeat(14_000) },
+				{ oldText: "", newText: "new" },
+			],
+		);
+		expect(() => validateToolArguments(tool, toolCall)).toThrow(
+			new Error('Validation failed for tool "echo":\n  - value.1.oldText: expected at least 1 characters'),
+		);
+	});
+
 	it("reports a missing required property at the property", () => {
 		const { tool, toolCall } = createToolCallWithPlainSchema({ type: "string" } as Tool["parameters"], "x");
 		expect(() => validateToolArguments(tool, { ...toolCall, arguments: {} })).toThrow("  - value: missing");

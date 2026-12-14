@@ -2,6 +2,9 @@ import { type CoercingValidator, compile, parseJsonPointer } from "@earendil-wor
 import { formats } from "@earendil-works/pi-schema/formats";
 import type { Tool, ToolCall } from "../types.ts";
 
+// Match the provider error body budget without loading the HTTP error handlers in the validator.
+const MAX_ARGUMENT_ECHO_CHARS = 4000;
+
 // One compiled validator per schema object: tool schemas are long-lived, so the WeakMap drops entries with their tools.
 const validatorCache = new WeakMap<object, CoercingValidator>();
 
@@ -58,7 +61,10 @@ export function validateToolArguments(tool: Tool, toolCall: ToolCall): any {
 
 	const errors = result.errors.map((error) => `  - ${formatValidationPath(error.path)}: ${error.message}`).join("\n");
 
-	const errorMessage = `Validation failed for tool "${toolCall.name}":\n${errors}\n\nReceived arguments:\n${JSON.stringify(toolCall.arguments, null, 2)}`;
-
-	throw new Error(errorMessage);
+	const message = `Validation failed for tool "${toolCall.name}":\n${errors}`;
+	// The transcript already contains the call. Omit only the duplicate arguments, never the field errors.
+	const received = JSON.stringify(toolCall.arguments, null, 2);
+	throw new Error(
+		received.length > MAX_ARGUMENT_ECHO_CHARS ? message : `${message}\n\nReceived arguments:\n${received}`,
+	);
 }
