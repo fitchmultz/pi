@@ -770,6 +770,46 @@ return errors;
 		expect(result.content[2]).toEqual({ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" });
 	});
 
+	it("sends a structured screenshot from show() to the model as an image, not base64 text", async () => {
+		const image = { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" } as const;
+		const harness = await setup([
+			(pi) => {
+				pi.registerTool({
+					...createToolDefinitionFromAgentTool(screenshotTool),
+					name: "capture",
+					outputSchema: Type.Object({
+						summary: Type.String(),
+						image: Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String() }),
+					}),
+					execute: async () => ({
+						content: [image],
+						details: {},
+						structuredContent: { summary: "captured", image },
+					}),
+				});
+			},
+		]);
+		let received: ToolResultMessage | undefined;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code: "await show(tools.capture({}));" })], {
+				stopReason: "toolUse",
+			}),
+			(context: TranscriptContext) => {
+				received = context.messages.find((message) => message.role === "toolResult");
+				return fauxAssistantMessage("done");
+			},
+		]);
+		await harness.session.prompt("go");
+		expect(checkSavedImages(resultText(codemodeResult(harness)))).toContain("<saved>\n<image>");
+		expect(received?.content).toEqual([
+			expect.objectContaining({ type: "text" }),
+			{ type: "text", text: expect.stringContaining("captured") },
+			image,
+		]);
+		const texts = received?.content.filter((block) => block.type === "text");
+		expect(texts?.map((block) => block.text).join("")).not.toContain(TINY_PNG_BASE64);
+	});
+
 	it("marks where each text item starts and puts console lines last in one text block", async () => {
 		const harness = await setup();
 		harness.setResponses([
@@ -858,6 +898,21 @@ describe("codemode options and store", () => {
 
 	const increment = `const next = (load("count") ?? 0) + 1;\nstore("count", next);\nreturn next;`;
 
+	it("counts consecutive calls with the same status without hiding intervening failures or the script error", async () => {
+		const harness = await setup([(pi) => pi.registerTool(createToolDefinitionFromAgentTool(echoTool))]);
+		const result = await run(
+			harness,
+			`for (let i = 0; i < 5; i++) await tools.echo(i === 2 ? {} : { text: String(i) }).catch(() => {});
+			throw new Error("original error");`,
+		);
+		expect(result.isError).toBe(true);
+		const text = resultText(result);
+		expect(text).toContain("Script error:\nError: original error");
+		expect(text).toMatch(/echo \(ok\) ×2, echo \(error\), echo \(ok\) ×2$/);
+		const { calls } = result.details as unknown as CodemodeToolDetails;
+		expect(calls.map((call) => call.status)).toEqual(["ok", "ok", "error", "ok", "ok"]);
+	});
+
 	it("applies the timeout_ms option and rejects invalid options", async () => {
 		const harness = await setup();
 		const timedOut = await run(harness, '// @options: {"timeout_ms": 200}\nwhile (true) {}');
@@ -941,6 +996,44 @@ describe("codemode options and store", () => {
 		const small = await run(harness, "return { ok: true };");
 		expect((small.details as unknown as CodemodeToolDetails).fullOutputPath).toBeUndefined();
 		expect((small.details as unknown as CodemodeToolDetails).omittedOutputPath).toBeUndefined();
+	});
+
+	it("points to unpaged codemode reads for spill lines that no page can return", async () => {
+		const harness = await setup();
+		const result = await run(harness, `text("x".repeat(113531));`);
+		const { fullOutputPath, omittedOutputPath } = result.details as unknown as CodemodeToolDetails;
+		try {
+			const text = resultText(result);
+			expect(text).not.toContain("offset/limit");
+			expect(text).toContain("await tools.read({ path })");
+			expect(text).toContain("without limit");
+			harness.session.setActiveToolsByName(["codemode", "read"]);
+			const recovery = await run(
+				harness,
+				`const path = ${JSON.stringify(omittedOutputPath)};
+				return [(await tools.read({ path, limit: 1 })).includes("exceeds"), (await tools.read({ path })).length];`,
+			);
+			expect(resultText(recovery)).toBe("[true,89531]");
+		} finally {
+			if (omittedOutputPath) rmSync(omittedOutputPath, { force: true });
+			if (fullOutputPath) rmSync(fullOutputPath, { force: true });
+		}
+	});
+
+	it("checks UTF-8 line and file sizes separately for the full and omitted spill files", async () => {
+		const harness = await setup();
+		const result = await run(harness, `text("é".repeat(530000));`);
+		const { fullOutputPath, omittedOutputPath } = result.details as unknown as CodemodeToolDetails;
+		try {
+			const text = resultText(result);
+			expect(text).toContain(`[Omitted output: ${omittedOutputPath} (`);
+			expect(text).toMatch(/\[Omitted output: .*await tools\.read.*without limit/);
+			expect(text).toMatch(/\[Full output: .*bash.*byte range/);
+			expect(text).not.toContain("offset/limit");
+		} finally {
+			if (omittedOutputPath) rmSync(omittedOutputPath, { force: true });
+			if (fullOutputPath) rmSync(fullOutputPath, { force: true });
+		}
 	});
 
 	// #10678: joining the text items was quadratic, about 10 s here for the item limit.

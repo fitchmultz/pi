@@ -42,7 +42,13 @@ import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts"
 import type { ExtensionToolContext, PendingNamespace, ToolNamespace } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import { allowsToolCaller } from "../../core/tool-callers.ts";
-import { formatSize, sliceHead, sliceTail } from "../../core/tools/truncate.ts";
+import {
+	DEFAULT_MAX_BYTES,
+	formatSize,
+	STRUCTURED_MAX_BYTES,
+	sliceHead,
+	sliceTail,
+} from "../../core/tools/truncate.ts";
 import { combineUsage } from "../../core/usage-totals.ts";
 import { raceWithAbortSignal } from "../../utils/abort.ts";
 import { writeOutputFile } from "../../utils/output-files.ts";
@@ -456,7 +462,16 @@ function joinAdjacentText(items: (TextContent | ImageContent)[]): (TextContent |
 
 function formatCallSummary(calls: readonly CodemodeNestedCall[]): string {
 	if (calls.length === 0) return "No tool calls were made.";
-	return `Tool calls made before the failure (they are not undone): ${calls.map((call) => `${call.name} (${call.status})`).join(", ")}`;
+	const runs: string[] = [];
+	for (let start = 0; start < calls.length; ) {
+		const { name, status } = calls[start];
+		let end = start + 1;
+		while (end < calls.length && calls[end].name === name && calls[end].status === status) end++;
+		const count = end - start;
+		runs.push(`${name} (${status})${count > 1 ? ` ×${count}` : ""}`);
+		start = end;
+	}
+	return `Tool calls made before the failure (they are not undone): ${runs.join(", ")}`;
 }
 
 function formatError(result: Extract<CodemodeResult, { ok: false }>, calls: readonly CodemodeNestedCall[]): string {
@@ -524,6 +539,19 @@ async function saveImages(items: (TextContent | ImageContent)[]): Promise<(TextC
 	return result.flat();
 }
 
+/** A paged read can never return a line larger than its byte cap, even with limit: 1. */
+function describeSpill(text: string): { lineCount: number; hint: string } {
+	const lines = text.split("\n");
+	let hint = "read with offset/limit";
+	if (lines.some((line) => Buffer.byteLength(line) > DEFAULT_MAX_BYTES)) {
+		hint =
+			Buffer.byteLength(text) <= STRUCTURED_MAX_BYTES
+				? "long lines: in codemode, slice the result of await tools.read({ path }) without limit"
+				: "long lines: use bash to extract a byte range";
+	}
+	return { lineCount: lines.length, hint };
+}
+
 /**
  * Apply the token budget: when the combined text exceeds it, the text items become one
  * item that keeps the start and end of the text, and images follow it. The full text is written to
@@ -544,15 +572,16 @@ async function truncateOutput(
 	const head = sliceHead(combined, headChars);
 	const tail = sliceTail(combined, tailChars);
 	const omitted = combined.slice(head.length, combined.length - tail.length);
-	let text = `Warning: truncated output (original token count: ${Math.ceil(combined.length / CHARS_PER_TOKEN)})\nTotal output lines: ${combined.split("\n").length}\n\n${head}…${Math.ceil(omitted.length / CHARS_PER_TOKEN)} tokens truncated…${tail}`;
+	const full = describeSpill(combined);
+	let text = `Warning: truncated output (original token count: ${Math.ceil(combined.length / CHARS_PER_TOKEN)})\nTotal output lines: ${full.lineCount}\n\n${head}…${Math.ceil(omitted.length / CHARS_PER_TOKEN)} tokens truncated…${tail}`;
 	const [spilled, recovery] = await Promise.all([spillOutput(combined), spillOutput(omitted, "pi-codemode-omitted")]);
 	text +=
 		"path" in recovery
-			? `\n\n[Omitted output: ${recovery.path} (read this to recover only the missing middle; use offset/limit to page)]`
+			? `\n\n[Omitted output: ${recovery.path} (only the missing middle; ${describeSpill(omitted).hint})]`
 			: `\n\n[Could not save the omitted output: ${recovery.error}]`;
 	text +=
 		"path" in spilled
-			? `\n\n[Full output: ${spilled.path} (read with offset/limit)]`
+			? `\n\n[Full output: ${spilled.path} (${full.hint})]`
 			: `\n\n[Could not save the full output: ${spilled.error}]`;
 	return {
 		items: [{ type: "text", text }, ...items.filter((item) => item.type === "image")],

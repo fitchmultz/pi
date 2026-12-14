@@ -571,7 +571,8 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 	//   them, after "FAILED:" for an error result and one line of JSON with any other fields. structuredContent
 	//   repeats the blocks and is left out;
 	// - any other object: its fields as one line of JSON, except each string field with a line break (a command's
-	//   output), which follows under its name as it is. JSON would escape the line breaks of long text.
+	//   output), which follows under its name as it is, and the bytes of an image block in the image field.
+	//   Keep the image's metadata in the JSON and show the bytes as an image, leaving the settled value intact.
 	function describeResult(value, lines, images) {
 		if (typeof value === "string") {
 			lines.push(value);
@@ -593,9 +594,16 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 			const fields = {};
 			const texts = [];
 			for (const key of Object.keys(value)) {
-				if (typeof value[key] === "string" && value[key].includes("\\n")) texts.push(key + ":\\n" + value[key]);
+				let field = value[key];
+				if (key === "image" && isBlock(field, "image") && typeof field.data === "string" && field.data !== "" &&
+					typeof field.mimeType === "string" && field.mimeType.startsWith("image/") && field.image_url === undefined) {
+					images.push(field);
+					const { data, ...metadata } = field;
+					field = metadata;
+				}
+				if (typeof field === "string" && field.includes("\\n")) texts.push(key + ":\\n" + field);
 				else Object.defineProperty(fields, key, {
-					value: value[key],
+					value: field,
 					writable: true,
 					enumerable: true,
 					configurable: true,
@@ -633,7 +641,9 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 				try {
 					image(block);
 				} catch (error) {
-					output("text", failure(error));
+					// A structured image's data was left out of its JSON in favor of the image.
+					const omitted = result.value?.image === block ? "\\nimage.data: " + stringify(block.data) : "";
+					output("text", failure(error) + omitted);
 				}
 			}
 		});
