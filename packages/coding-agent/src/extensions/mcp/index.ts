@@ -555,24 +555,30 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			// Only a tool of these names that declares `reachesTools` can reach MCP tools; another
 			// extension's tool of the same name without it is never activated.
 			const tools = pi.getAllTools();
-			const hasReachingTool = (name: string) => tools.some((tool) => tool.name === name && tool.reachesTools);
-			const hasCodemode = hasReachingTool(CODEMODE_TOOL_NAME);
-			const hasToolSearch = hasReachingTool(TOOL_SEARCH_TOOL_NAME);
+			const reachingTool = (name: string) => tools.find((tool) => tool.name === name && tool.reachesTools);
+			const codemode = reachingTool(CODEMODE_TOOL_NAME);
+			const toolSearch = reachingTool(TOOL_SEARCH_TOOL_NAME);
 			const active = pi.getActiveTools();
 			const activate: string[] = [];
-			if (needsCodemode && hasCodemode && autoEnableCodemode && !active.includes(CODEMODE_TOOL_NAME)) {
+			if (
+				needsCodemode &&
+				codemode &&
+				!codemode.deactivated &&
+				autoEnableCodemode &&
+				!active.includes(CODEMODE_TOOL_NAME)
+			) {
 				activate.push(CODEMODE_TOOL_NAME);
 			}
-			if (needsToolSearch && hasToolSearch && !active.includes(TOOL_SEARCH_TOOL_NAME)) {
+			if (needsToolSearch && toolSearch && !toolSearch.deactivated && !active.includes(TOOL_SEARCH_TOOL_NAME)) {
 				activate.push(TOOL_SEARCH_TOOL_NAME);
 			}
 			if (activate.length > 0) pi.setActiveTools([...active, ...activate]);
 			const reachable = [...active, ...activate];
-			if (hasCodemode && reachable.includes(CODEMODE_TOOL_NAME)) return;
-			if (hasToolSearch && reachable.includes(TOOL_SEARCH_TOOL_NAME)) return;
+			if (codemode && reachable.includes(CODEMODE_TOOL_NAME)) return;
+			if (toolSearch && reachable.includes(TOOL_SEARCH_TOOL_NAME)) return;
 			if (warnedUnreachable) return;
 			warnedUnreachable = true;
-			const reason = needsCodemode && hasCodemode && !autoEnableCodemode ? " (autoEnableCodemode is false)" : "";
+			const reason = needsCodemode && codemode && !autoEnableCodemode ? " (autoEnableCodemode is false)" : "";
 			ctx.ui.notify(
 				`MCP tools are only reachable from the codemode or tool_search tool, but neither is active${reason}; they cannot be called.`,
 				"warning",

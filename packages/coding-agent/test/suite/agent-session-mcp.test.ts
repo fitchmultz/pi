@@ -775,6 +775,46 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 		expect(section).not.toContain("Long guidance");
 	});
 
+	it.each([
+		{ exposure: "codemode", tool: "codemode" },
+		{ exposure: "deferred", tool: "tool_search" },
+	] as const)(
+		"respects an explicit $tool deselection across restore and requests (PIF-362)",
+		async ({ exposure, tool }) => {
+			let api!: ExtensionAPI;
+			const { harness } = await setup(exposure, undefined, {
+				allowedToolNames: ["read", tool],
+				extensionFactories: [
+					(pi) => {
+						api = pi;
+					},
+				],
+			});
+			const { session } = harness;
+			expect(api.getActiveTools()).toContain(tool);
+			session.setActiveToolsByName(["read"]);
+			const hold = await session.acquireWorkingSession();
+			await hold.release();
+			expect(hold.state.deactivatedTools).toEqual([tool]);
+			session.restoreWorkingSession(hold.state);
+			await session.bindExtensions({});
+			expect(api.getActiveTools()).toEqual(["read"]);
+			const requests: string[][] = [];
+			harness.setResponses(
+				Array.from({ length: 2 }, () => ({ messages }: TranscriptContext) => {
+					requests.push(getCurrentTools(messages).map(({ name }) => name));
+					return fauxAssistantMessage("done");
+				}),
+			);
+			await session.prompt("still off");
+			expect(api.getAllTools().find(({ name }) => name === tool)?.deactivated).toBe(true);
+			api.setActiveTools(["read", tool]);
+			expect(api.getAllTools().find(({ name }) => name === tool)?.deactivated).toBeUndefined();
+			await session.prompt("back on");
+			expect(requests).toEqual([["read"], ["read", tool]]);
+		},
+	);
+
 	it("does not activate codemode when autoEnableCodemode is false", async () => {
 		const { harness, notifications } = await setup("codemode", undefined, { autoEnableCodemode: false });
 		harness.setResponses([fauxAssistantMessage("ready")]);
@@ -1629,6 +1669,7 @@ describe("AgentSession MCP tools after resume and reload", () => {
 		sessionManager?: SessionManager,
 		extensionFactories: ExtensionFactory[] = [],
 		initializeDelayMs = 0,
+		settings?: Partial<Settings>,
 	) {
 		const connected: string[] = [];
 		const servers: McpServerEntry[] = [
@@ -1655,7 +1696,7 @@ describe("AgentSession MCP tools after resume and reload", () => {
 				extensions = await createTestExtensionsResult(factories);
 			},
 		};
-		const harness = await createHarness({ resourceLoader, sessionManager });
+		const harness = await createHarness({ resourceLoader, sessionManager, settings });
 		harnesses.push(harness);
 		// `/reload` emits session_start only to bound extensions.
 		await harness.session.bindExtensions({ uiContext: createTestUiContext() });
@@ -1672,6 +1713,103 @@ describe("AgentSession MCP tools after resume and reload", () => {
 		await harness.session.prompt("load");
 		expect(harness.session.getActiveToolNames()).toContain("mcp__docs__search");
 	}
+
+	it("keeps -tool_search off until explicitly selected (PIF-362)", async () => {
+		const { harness } = await setup(undefined, [], 0, { defaultTools: ["-tool_search"] });
+		expect(harness.session.getActiveToolNames()).not.toContain("tool_search");
+		harness.session.setActiveToolsByName(["tool_search"]);
+		expect(harness.session.getActiveToolNames()).toEqual(["tool_search"]);
+		expect(harness.session.getAllTools().find(({ name }) => name === "tool_search")?.deactivated).toBeUndefined();
+	});
+
+	it("reactivates a tool made direct again after an exposure change (PIF-362)", async () => {
+		let api!: ExtensionAPI;
+		const tool = {
+			name: "mcp__other__lookup",
+			label: "Lookup",
+			description: "Lookup",
+			parameters: Type.Object({}),
+			execute: async () => ({ content: [], details: undefined }),
+		};
+		const { harness } = await setup(undefined, [
+			(pi) => {
+				api = pi;
+				pi.on("session_start", () => pi.registerTool(tool));
+			},
+		]);
+		const defer = () => {
+			expect(api.getActiveTools()).toContain(tool.name);
+			api.registerTool({ ...tool, exposure: "deferred" });
+			api.setActiveTools(api.getActiveTools().filter((name) => name !== tool.name));
+			expect(api.getActiveTools()).not.toContain(tool.name);
+		};
+		harness.setResponses([fauxAssistantMessage("direct"), fauxAssistantMessage("deferred")]);
+		await harness.session.prompt("direct");
+		defer();
+		await harness.session.prompt("deferred");
+		const resumed = await setup(harness.sessionManager, [
+			(pi) => {
+				pi.on("session_start", () => pi.registerTool(tool));
+			},
+		]);
+		expect(resumed.harness.session.getActiveToolNames()).toContain(tool.name);
+		api.registerTool({ ...tool, exposure: "hidden" });
+		api.registerTool(tool);
+		defer();
+		await harness.session.reload();
+		expect(api.getActiveTools()).toContain(tool.name);
+	});
+
+	it("respects a before_agent_start selection on the next prompt (PIF-362)", async () => {
+		const { harness } = await setup(undefined, [
+			(pi) => {
+				pi.on("before_agent_start", (event) => {
+					if (event.messageType === "user" && event.prompt === "off")
+						event.systemPromptOptions.selectedTools = ["read"];
+				});
+			},
+		]);
+		harness.setResponses([fauxAssistantMessage("off"), fauxAssistantMessage("still off")]);
+		await harness.session.prompt("off");
+		await harness.session.prompt("again");
+		expect(harness.session.getActiveToolNames()).toEqual(["read"]);
+	});
+
+	it("activates tool_search for a new server when the saved session never needed it (PIF-362)", async () => {
+		const fresh = await createHarness({ extensionFactories: [createToolSearchExtension()] });
+		harnesses.push(fresh);
+		expect(fresh.session.getActiveToolNames()).not.toContain("tool_search");
+		const hold = await fresh.session.acquireWorkingSession();
+		await hold.release();
+		const { harness } = await setup();
+		harness.session.restoreWorkingSession(hold.state);
+		expect(harness.session.getActiveToolNames()).not.toContain("tool_search");
+		await harness.session.bindExtensions({});
+		expect(harness.session.getActiveToolNames()).toContain("tool_search");
+	});
+
+	it("keeps tool_search off on reload and on the branch that removed it (PIF-362)", async () => {
+		const { harness } = await setup();
+		const { session } = harness;
+		const blank = harness.sessionManager.appendCustomEntry("blank", {});
+		harness.setResponses([fauxAssistantMessage("on"), fauxAssistantMessage("off")]);
+		await session.prompt("on");
+		const on = harness.sessionManager.getLeafId()!;
+		const withoutSearch = session.getActiveToolNames().filter((name) => name !== "tool_search");
+		session.setActiveToolsByName(withoutSearch);
+		await session.prompt("off");
+		expect(session.messages).toContainEqual(expect.objectContaining({ toolsRemoved: [{ name: "tool_search" }] }));
+		await session.reload();
+		expect(session.getActiveToolNames()).toEqual(withoutSearch);
+		const resumed = await setup(harness.sessionManager);
+		expect(resumed.harness.session.getActiveToolNames()).toEqual(withoutSearch);
+		await resumed.harness.session.navigateTree(blank);
+		resumed.harness.setResponses([fauxAssistantMessage("fresh branch")]);
+		await resumed.harness.session.prompt("fresh");
+		expect(resumed.harness.session.getActiveToolNames()).toContain("tool_search");
+		await resumed.harness.session.navigateTree(on);
+		expect(resumed.harness.session.getActiveToolNames()).toContain("tool_search");
+	});
 
 	it("declares tools tool_search loaded again on resume once their server connects", async () => {
 		const first = await setup();
