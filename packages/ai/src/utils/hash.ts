@@ -38,7 +38,7 @@ export class Cyrb64Hasher {
 	/** Compute the finalized `[high, low]` 32-bit unsigned digest without mutating the rolling state. */
 	digest(): [number, number] {
 		const h1 = Math.imul(this.h1 ^ (this.h1 >>> 16), 2246822507) ^ Math.imul(this.h2 ^ (this.h2 >>> 13), 3266489909);
-		const h2 = Math.imul(this.h2 ^ (this.h2 >>> 16), 2246822507) ^ Math.imul(this.h1 ^ (this.h1 >>> 13), 3266489909);
+		const h2 = Math.imul(this.h2 ^ (this.h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
 		return [h2 >>> 0, h1 >>> 0];
 	}
 

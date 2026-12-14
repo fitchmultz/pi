@@ -9,6 +9,7 @@ import {
 } from "../src/api/openai-responses-shared.ts";
 import type { AssistantMessage, Model } from "../src/types.ts";
 import { AssistantMessageEventStream } from "../src/utils/event-stream.ts";
+import { Cyrb64Hasher, shortAlphanumericId9, shortHash } from "../src/utils/hash.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 afterEach(() => {
@@ -487,5 +488,22 @@ describe("OpenAI Responses reasoning removals", () => {
 			{ configurationUpdateEffort: "medium" },
 		);
 		expect(replayed.flatMap((item) => (item.type === "reasoning" ? [item.id] : []))).toEqual([]);
+	});
+
+	it("preserves exact pre-refactor cyrb64 vectors across one-shot and incremental hashing", () => {
+		const vectors = [
+			{ input: "", shortHash: "k4n83c7h0j2b", shortAlphanumericId9: "7859hw03n" },
+			{ input: "hello", shortHash: "1h6qa0qrowduu", shortAlphanumericId9: "05pd2gx7q" },
+			{ input: "call_1|fc_1", shortHash: "krjojfuocgbu", shortAlphanumericId9: "x57c4lh2i" },
+			{ input: '{"a":1,"b":"two"}', shortHash: "1bpzl94qahpw", shortAlphanumericId9: "aes2xltmc" },
+		];
+		for (const vector of vectors) {
+			expect(shortHash(vector.input)).toBe(vector.shortHash);
+			expect(shortAlphanumericId9(vector.input)).toBe(vector.shortAlphanumericId9);
+		}
+		const rolling = new Cyrb64Hasher().update("hel");
+		const snapshotBefore = rolling.shortHash();
+		expect(rolling.clone().update("lo").shortHash()).toBe("1h6qa0qrowduu");
+		expect(rolling.shortHash()).toBe(snapshotBefore);
 	});
 });
