@@ -1811,18 +1811,26 @@ describe("TuiAltScreen", () => {
 			hyperlinks: true,
 		});
 		t.after(resetCapabilitiesCache);
-		const originalClient = "/dev/ttys001\t100\tiTerm2 3.7.9";
-		const reattachedClient = "/dev/ttys001\t200\tiTerm2 3.7.9";
-		const webClients = "/dev/ttys002\t201\txterm.js(6.0.0)\n/dev/ttys003\t202\tPocketMux";
-		let clients: string | undefined = webClients;
+		const makeClientLine = (name: string, created: string, termtype: string, flags = "attached,focused,UTF-8") =>
+			`CLIENT\t$1\txterm-256color\t${termtype}\t256,hyperlinks,RGB\t${flags}\t${name}\t${created}`;
+		const snapshotOf = (...clientLines: string[]) =>
+			parseTmuxProbeOutput(["PANE\t$1\t1\t9x18\tall", ...clientLines].join("\n"));
+		const originalClient = makeClientLine("/dev/ttys001", "100", "iTerm2 3.7.9");
+		const reattachedClient = makeClientLine("/dev/ttys001", "200", "iTerm2 3.7.9");
+		const webClients = [
+			makeClientLine("/dev/ttys002", "201", "xterm.js(6.0.0)"),
+			makeClientLine("/dev/ttys003", "202", "PocketMux"),
+			makeClientLine("/dev/ttys004", "203", "iTerm2 3.7.9", "attached,control-mode,no-output,UTF-8"),
+		];
+		let activeSnapshot: ReturnType<typeof parseTmuxProbeOutput> | undefined = snapshotOf(...webClients);
 		let queries = 0;
 		const terminal = new RecordingTerminal(20, 3);
 		const tui = new TuiAltScreen(terminal, undefined, undefined, {
 			mouse: false,
-			listTmuxClients: async () => {
+			probeTmuxCapabilities: async () => {
 				queries++;
-				if (clients === undefined) throw new Error("tmux list-clients timed out");
-				return clients;
+				if (activeSnapshot === undefined) throw new Error("tmux probe timed out");
+				return activeSnapshot;
 			},
 		});
 		tui.start();
@@ -1831,7 +1839,7 @@ describe("TuiAltScreen", () => {
 			assert.equal(queries, 1, "seed known clients on start");
 			assert.ok(terminal.writesFrom().includes("\x1b[?1004h"));
 
-			clients = originalClient;
+			activeSnapshot = snapshotOf(originalClient);
 			terminal.sendInput("\x1b[I");
 			await terminal.waitForRender();
 			assert.equal(queries, 2, "track attaches before displaying the first image");
@@ -1842,15 +1850,23 @@ describe("TuiAltScreen", () => {
 			await terminal.waitForRender();
 			assert.ok(terminal.writesFrom().includes("i=91;AAAA"));
 			for (const { snapshot, uploads, reason } of [
-				{ snapshot: originalClient, uploads: 0, reason: "Cmd+Tab in the original client" },
-				{ snapshot: reattachedClient, uploads: 1, reason: "same tty, new iTerm2 client" },
-				{ snapshot: `${reattachedClient}\n${webClients}`, uploads: 0, reason: "PocketMux clients attach" },
+				{ snapshot: snapshotOf(originalClient), uploads: 0, reason: "Cmd+Tab in the original client" },
+				{ snapshot: snapshotOf(reattachedClient), uploads: 1, reason: "same tty, new iTerm2 client" },
+				{
+					snapshot: snapshotOf(reattachedClient, ...webClients),
+					uploads: 0,
+					reason: "PocketMux and control-mode clients attach",
+				},
 				{ snapshot: undefined, uploads: 0, reason: "tmux query fails" },
-				{ snapshot: reattachedClient, uploads: 0, reason: "same native client after the failed query" },
-				{ snapshot: webClients, uploads: 0, reason: "native client detaches" },
-				{ snapshot: reattachedClient, uploads: 1, reason: "native client is new to this session again" },
+				{ snapshot: snapshotOf(reattachedClient), uploads: 0, reason: "same native client after the failed query" },
+				{ snapshot: snapshotOf(...webClients), uploads: 0, reason: "native client detaches" },
+				{
+					snapshot: snapshotOf(reattachedClient),
+					uploads: 1,
+					reason: "native client is new to this session again",
+				},
 			]) {
-				clients = snapshot;
+				activeSnapshot = snapshot;
 				const from = terminal.events.length;
 				const previousQueries = queries;
 				terminal.sendInput("\x1b[O");
@@ -1880,16 +1896,18 @@ describe("TuiAltScreen", () => {
 		t.mock.timers.enable({ apis: ["setInterval"] });
 		const setIntervalSpy = t.mock.method(globalThis, "setInterval");
 		const clearIntervalSpy = t.mock.method(globalThis, "clearInterval");
-		const pocketmuxClient = "/dev/ttys002\t100\txterm.js(6.0.0)";
-		const nativeClient = "/dev/ttys009\t200\tiTerm2 3.7.9";
-		let clients = pocketmuxClient;
+		const pocketmuxClient =
+			"CLIENT\t$1\txterm-256color\txterm.js(6.0.0)\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t100";
+		const nativeClient =
+			"CLIENT\t$1\txterm-256color\tiTerm2 3.7.9\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys009\t200";
+		let activeSnapshot = parseTmuxProbeOutput(["PANE\t$1\t1\t9x18\tall", pocketmuxClient].join("\n"));
 		let queries = 0;
 		const terminal = new RecordingTerminal(20, 3);
 		const tui = new TuiAltScreen(terminal, undefined, undefined, {
 			mouse: false,
-			listTmuxClients: async () => {
+			probeTmuxCapabilities: async () => {
 				queries++;
-				return clients;
+				return activeSnapshot;
 			},
 		});
 		tui.start();
@@ -1915,7 +1933,7 @@ describe("TuiAltScreen", () => {
 			assert.ok(pollTimer, "captured poll timer handle");
 
 			// A native iTerm2 client attaches while PocketMux still keeps the pane focused (no FOCUS_OUT/FOCUS_IN).
-			clients = `${pocketmuxClient}\n${nativeClient}`;
+			activeSnapshot = parseTmuxProbeOutput(["PANE\t$1\t1\t9x18\tall", pocketmuxClient, nativeClient].join("\n"));
 			const from = terminal.events.length;
 			t.mock.timers.tick(2000);
 			await terminal.waitForRender();
@@ -4368,7 +4386,6 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal, undefined, undefined, {
 			mouse: false,
 			sixelScrollSettleMs: 0,
-			listTmuxClients: async () => "",
 			probeTmuxCapabilities: () => activeTmux,
 		});
 		tui.addChild(
@@ -4448,7 +4465,6 @@ describe("TuiAltScreen", () => {
 		const tui = new TuiAltScreen(terminal, undefined, undefined, {
 			mouse: false,
 			sixelScrollSettleMs: 0,
-			listTmuxClients: async () => "",
 			probeTmuxCapabilities: () => activeTmux,
 		});
 		tui.addChild(

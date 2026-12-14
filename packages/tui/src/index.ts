@@ -219,6 +219,7 @@ export {
 	isAutoDetectedCapabilities,
 	isImageLine,
 	isSixelImageLine,
+	isTmuxDisplayClient,
 	isTmuxEnvironment,
 	onCapabilitiesChange,
 	parseTmuxProbeOutput,

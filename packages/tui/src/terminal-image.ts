@@ -161,7 +161,7 @@ export function setSixelEncoder(encoder: SixelImageEncoder | undefined): void {
 	sixelEncoding.reset();
 }
 
-function isTmuxDisplayClient(client: TmuxClientCapabilities): boolean {
+export function isTmuxDisplayClient(client: TmuxClientCapabilities): boolean {
 	return !client.flags.includes("control-mode") && !client.flags.includes("no-output");
 }
 
