@@ -209,7 +209,7 @@ For other searches, a tool is a good match when one of these holds:
 
 - The query names it. The whole query is its name, or the part of its name after a `__` separator, with `_` or spaces between the parts: `linear_list_teams` and `linear list teams` name `mcp__linear__list_teams`. One word of a longer query names a tool when it is written as a name: with an underscore, or as `+word`.
 - Every word of the query is in the tool's name, its description and parameters, or its server's name.
-- More than half of the words are, and one or more of them is in the tool's name or its server's name.
+- More than half of the words are, and one or more of them is in the tool's name or its server's name. The shared `mcp__` prefix alone does not count as that name match.
 
 The description and instructions of an MCP server rank its tools but do not make one a good match, because every tool of the server shares them. A query that only names tools loads only those tools.
 
