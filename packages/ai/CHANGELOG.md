@@ -40,6 +40,8 @@
 
 ### Fixed
 
+- Fixed OpenAI Responses, Azure OpenAI Responses, and OpenAI Codex re-uploading dead encrypted reasoning items (`rs_*`) on every turn after the server already removed them with `prefix_mismatch`: replay records the non-reasoning prefix hash on `openai_input_transformations` diagnostics and omits reasoning items while that rejected prefix stays unchanged (restoring replay if a later context edit restores the original prefix).
+- Fixed `openai-codex-responses` leaking `service_tier: "default"` on the wire when supplied via `options.serviceTier` or a post-hook payload (including routing providers such as `chatgpt-rotate` during `providerSummary` replays), and exposed `Provider.memberIsolatedWebSockets: true` on `openaiCodexProvider()`.
 - Fixed OpenAI Codex and Sign in with ChatGPT subscription usage inflating cost estimates above 272K input tokens: removed OpenAI's default `>272K` long-context `cost.tiers` from built-in `openai-codex` catalog entries and `normalizeOpenAIModel()` overlays, and skipped that inherited default tier on ChatGPT sign-in `openai-responses` turns while keeping `>272K` API pricing intact for OpenAI API keys, Azure, and gateways and preserving explicit user `models.json` tier overrides.
 - Fixed Codex reusing another member's WebSocket and response continuation when switching logins in the same ChatGPT workspace.
 - Omitted native OpenAI video frame and audio bytes, including failed reads and payloads split across text blocks, when replaying a conversation on a different model. Video metadata, error diagnostics, and ordinary tool results are preserved.

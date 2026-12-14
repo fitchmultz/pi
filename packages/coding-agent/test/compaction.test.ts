@@ -9,6 +9,7 @@ import {
 	calculateContextTokens,
 	compact,
 	DEFAULT_COMPACTION_SETTINGS,
+	estimateContentTokens,
 	estimateContextTokens,
 	estimateTokens,
 	findCutPoint,
@@ -613,14 +614,95 @@ describe("Large session fixture", () => {
 		expect(loaded.model).not.toBeNull();
 	});
 
-	it("includes assistant textSignature characters in compaction token estimates", () => {
+	it("counts replay signatures in estimateTokens while sizing retention cuts by visible content with a replay ceiling", () => {
 		const unsigned = createAssistantMessage("ok");
-		const signed: AssistantMessage = {
+		const withTextSig: AssistantMessage = {
 			...unsigned,
 			content: [{ type: "text", text: "ok", textSignature: "x".repeat(4_000) }],
 		};
+		const withThinkingSig: AssistantMessage = {
+			...unsigned,
+			content: [
+				{
+					type: "thinking",
+					thinking: "plan",
+					thinkingSignature: JSON.stringify({
+						type: "reasoning",
+						id: "rs_1",
+						encrypted_content: "e".repeat(2_000),
+					}),
+				},
+				{ type: "text", text: "ok" },
+			],
+		};
+		const withToolSig: AssistantMessage = {
+			...unsigned,
+			content: [
+				{ type: "toolCall", id: "call-1", name: "read", arguments: {}, thoughtSignature: "t".repeat(4_000) },
+			],
+		};
+		// Full replay estimate keeps signature costs (upstream #9409 / #544).
 		expect(estimateTokens(unsigned)).toBe(1);
-		expect(estimateTokens(signed)).toBe(1_001);
+		expect(estimateTokens(withTextSig)).toBe(1_001);
+		expect(estimateTokens(withToolSig)).toBe(1_002);
+		// Visible content estimate excludes opaque replay signatures.
+		expect(estimateContentTokens(unsigned)).toBe(1);
+		expect(estimateContentTokens(withTextSig)).toBe(1);
+		expect(estimateContentTokens(withThinkingSig)).toBe(2);
+		expect(estimateContentTokens(withToolSig)).toBe(2);
+
+		// Ordinary encrypted signatures (~515 replay tokens each vs ~2 content tokens) must not
+		// crowd out visible history inside a 600-token retention window (4x replay ceiling = 2,400).
+		const entries: SessionEntry[] = [
+			{
+				type: "message",
+				id: "u1",
+				parentId: null,
+				timestamp: "2026-01-01T00:00:00Z",
+				message: createUserMessage("first ".repeat(20)),
+			},
+			{ type: "message", id: "a1", parentId: "u1", timestamp: "2026-01-01T00:00:01Z", message: withThinkingSig },
+			{
+				type: "message",
+				id: "u2",
+				parentId: "a1",
+				timestamp: "2026-01-01T00:00:02Z",
+				message: createUserMessage("second ".repeat(20)),
+			},
+			{ type: "message", id: "a2", parentId: "u2", timestamp: "2026-01-01T00:00:03Z", message: withThinkingSig },
+		];
+		const cut = findCutPoint(entries, 0, entries.length, 600);
+		expect(cut.firstKeptEntryIndex).toBe(0);
+
+		// Pathological live signatures strictly exceeding the 4x replay ceiling are excluded when a later cut exists,
+		// while an indivisible trailing signature still falls back to keeping itself.
+		const hugeSig: AssistantMessage = {
+			...unsigned,
+			content: [{ type: "thinking", thinking: "", thinkingSignature: "e".repeat(12_000) }],
+		};
+		const hugeEntries: SessionEntry[] = [
+			entries[0],
+			{ type: "message", id: "a_huge", parentId: "u1", timestamp: "2026-01-01T00:00:01Z", message: hugeSig },
+			entries[2],
+		];
+		expect(findCutPoint(hugeEntries, 0, hugeEntries.length, 600).firstKeptEntryIndex).toBe(2);
+		expect(findCutPoint(hugeEntries.slice(0, 2), 0, 2, 600).firstKeptEntryIndex).toBe(1);
+
+		// Even when the overflowing signature entry also crosses the visible keepRecentTokens target,
+		// it is still excluded in favor of the later cut point.
+		const hugeBoth: AssistantMessage = {
+			...unsigned,
+			content: [
+				{ type: "thinking", thinking: "", thinkingSignature: "e".repeat(12_000) },
+				{ type: "text", text: "v".repeat(2_800) },
+			],
+		};
+		const hugeBothEntries: SessionEntry[] = [
+			entries[0],
+			{ type: "message", id: "a_both", parentId: "u1", timestamp: "2026-01-01T00:00:01Z", message: hugeBoth },
+			entries[2],
+		];
+		expect(findCutPoint(hugeBothEntries, 0, hugeBothEntries.length, 600).firstKeptEntryIndex).toBe(2);
 	});
 });
 

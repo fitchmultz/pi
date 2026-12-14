@@ -117,6 +117,7 @@
 
 ### Fixed
 
+- Separated compaction retention cut-point sizing (`estimateContentTokens()` for visible conversation against `keepRecentTokens`) from full replay-signature context accounting (`estimateTokens()` with a 4x replay ceiling in `findCutPoint()` / `findProjectedCutPoint()`), so ordinary encrypted reasoning signatures no longer starve retained conversation history while pathological reasoning-heavy tails still trigger compaction and context-budget checks.
 - `grep` keeps the first match in view on long lines. `read` no longer prompts for an empty page after a final newline.
 - OpenAI provider-summary requests keep the recorded service tier of the first retained reply when an extension changes the current tier.
 - After cancellation, background commands started by an extension can wake the session without re-enabling wakes from older jobs.

@@ -291,10 +291,32 @@ function estimateTextAndImageContentChars(content: string | Array<{ type: string
 }
 
 /**
- * Estimate token count for a message using chars/4 heuristic.
+ * Maximum ratio of replay-signature-inclusive tokens to `keepRecentTokens` allowed
+ * before compaction moves the cut point forward. Keeps ordinary encrypted reasoning
+ * signatures (2-3x visible text) from starving recent conversation while still
+ * capping pathological reasoning-heavy tails (upstream #9409).
+ */
+const MAX_REPLAY_RETENTION_MULTIPLIER = 4;
+
+/**
+ * Estimate visible conversation token count for a message using chars/4 heuristic,
+ * excluding opaque provider replay signatures (`textSignature`, `thinkingSignature`,
+ * `thoughtSignature`) so retention cut points budget real conversation history.
+ */
+export function estimateContentTokens(message: AgentMessage): number {
+	return estimateMessageChars(message, false);
+}
+
+/**
+ * Estimate token count for a message using chars/4 heuristic, including opaque
+ * replay signatures that still consume provider context budget (upstream #9409).
  * This is conservative (overestimates tokens).
  */
 export function estimateTokens(message: AgentMessage): number {
+	return estimateMessageChars(message, true);
+}
+
+function estimateMessageChars(message: AgentMessage, includeReplaySignatures: boolean): number {
 	let chars = 0;
 
 	switch (message.role) {
@@ -323,12 +345,14 @@ export function estimateTokens(message: AgentMessage): number {
 			const assistant = message as AssistantMessage;
 			for (const block of assistant.content) {
 				if (block.type === "text") {
-					chars += block.text.length + (block.textSignature?.length ?? 0);
+					chars += block.text.length + (includeReplaySignatures ? (block.textSignature?.length ?? 0) : 0);
 				} else if (block.type === "thinking") {
-					chars += block.thinking.length + (block.thinkingSignature?.length ?? 0);
+					chars += block.thinking.length + (includeReplaySignatures ? (block.thinkingSignature?.length ?? 0) : 0);
 				} else if (block.type === "toolCall") {
 					chars +=
-						block.name.length + JSON.stringify(block.arguments).length + (block.thoughtSignature?.length ?? 0);
+						block.name.length +
+						JSON.stringify(block.arguments).length +
+						(includeReplaySignatures ? (block.thoughtSignature?.length ?? 0) : 0);
 				}
 			}
 			return Math.ceil(chars / 4);
@@ -461,25 +485,34 @@ export function findCutPoint(
 		return { firstKeptEntryIndex: startIndex, turnStartIndex: -1, isSplitTurn: false };
 	}
 
-	// Walk backwards from newest, accumulating estimated message sizes
-	let accumulatedTokens = 0;
+	// Walk backwards from newest, budgeting visible conversation against keepRecentTokens
+	// while enforcing a replay-aware ceiling so huge live signatures cannot evade compaction.
+	let accumulatedContentTokens = 0;
+	let accumulatedReplayTokens = 0;
+	const maxReplayTokens = keepRecentTokens * MAX_REPLAY_RETENTION_MULTIPLIER;
 	let cutIndex = cutPoints[0]; // Default: keep from first message (not header)
 
 	for (let i = endIndex - 1; i >= startIndex; i--) {
 		const entry = entries[i];
-		const messageTokens = sessionEntryToContextMessages(entry).reduce(
-			(sum, message) => sum + estimateTokens(message),
-			0,
-		);
-		if (messageTokens === 0) continue;
-		accumulatedTokens += messageTokens;
+		const contextMessages = sessionEntryToContextMessages(entry);
+		const contentTokens = contextMessages.reduce((sum, message) => sum + estimateContentTokens(message), 0);
+		const replayTokens = contextMessages.reduce((sum, message) => sum + estimateTokens(message), 0);
+		if (contentTokens === 0 && replayTokens === 0) continue;
+		accumulatedContentTokens += contentTokens;
+		accumulatedReplayTokens += replayTokens;
 
-		// Check if we've exceeded the budget
-		if (accumulatedTokens >= keepRecentTokens) {
-			// Prefer the closest valid cut point at or after this entry. If trailing
-			// tool results exceed the budget by themselves, keep their preceding
-			// assistant tool call instead of falling back to the first message.
-			cutIndex = cutPoints.find((candidate) => candidate >= i) ?? cutPoints[cutPoints.length - 1];
+		// Check if we've exceeded the visible target or strictly overflowed the replay-aware ceiling
+		const hitContentTarget = accumulatedContentTokens >= keepRecentTokens;
+		const overflowedReplayCeiling = accumulatedReplayTokens > maxReplayTokens;
+		if (hitContentTarget || overflowedReplayCeiling) {
+			// Preserve inclusive selection for visible-content cuts, but exclude entry i when replay
+			// signatures push the tail strictly past the replay ceiling (even if visible content also
+			// crossed keepRecentTokens) whenever a later valid cut exists.
+			const excludeOverflowingEntry = overflowedReplayCeiling && accumulatedReplayTokens > accumulatedContentTokens;
+			cutIndex =
+				(excludeOverflowingEntry ? cutPoints.find((candidate) => candidate > i) : undefined) ??
+				cutPoints.find((candidate) => candidate >= i) ??
+				cutPoints[cutPoints.length - 1];
 			break;
 		}
 	}
@@ -778,16 +811,27 @@ function findProjectedCutPoint(
 		return { firstKeptEntryIndex: startIndex, turnStartIndex: -1, isSplitTurn: false };
 	}
 
-	let accumulatedTokens = 0;
+	let accumulatedContentTokens = 0;
+	let accumulatedReplayTokens = 0;
+	const maxReplayTokens = keepRecentTokens * MAX_REPLAY_RETENTION_MULTIPLIER;
 	let exceededBudget = false;
 	let cutIndex = cutPoints[0];
 	for (let i = endIndex - 1; i >= startIndex; i--) {
-		const messageTokens = entries[i].messages.reduce((sum, message) => sum + estimateTokens(message), 0);
-		if (messageTokens === 0) continue;
-		accumulatedTokens += messageTokens;
-		if (accumulatedTokens >= keepRecentTokens) {
+		const entryMessages = entries[i].messages;
+		const contentTokens = entryMessages.reduce((sum, message) => sum + estimateContentTokens(message), 0);
+		const replayTokens = entryMessages.reduce((sum, message) => sum + estimateTokens(message), 0);
+		if (contentTokens === 0 && replayTokens === 0) continue;
+		accumulatedContentTokens += contentTokens;
+		accumulatedReplayTokens += replayTokens;
+		const hitContentTarget = accumulatedContentTokens >= keepRecentTokens;
+		const overflowedReplayCeiling = accumulatedReplayTokens > maxReplayTokens;
+		if (hitContentTarget || overflowedReplayCeiling) {
 			exceededBudget = true;
-			cutIndex = cutPoints.find((candidate) => candidate >= i) ?? cutPoints[cutPoints.length - 1];
+			const excludeOverflowingEntry = overflowedReplayCeiling && accumulatedReplayTokens > accumulatedContentTokens;
+			cutIndex =
+				(excludeOverflowingEntry ? cutPoints.find((candidate) => candidate > i) : undefined) ??
+				cutPoints.find((candidate) => candidate >= i) ??
+				cutPoints[cutPoints.length - 1];
 			break;
 		}
 	}

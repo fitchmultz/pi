@@ -18,5 +18,6 @@ export function openaiCodexProvider(): Provider<"openai-codex-responses"> {
 		},
 		models: Object.values(OPENAI_CODEX_MODELS),
 		api: openAICodexResponsesApi(),
+		memberIsolatedWebSockets: true,
 	});
 }

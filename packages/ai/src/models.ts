@@ -163,6 +163,8 @@ export interface Provider<TApi extends Api = Api> {
 
 	readonly baseUrl?: string;
 	readonly headers?: ProviderHeaders;
+	/** Whether this provider partitions pooled WebSockets and continuations per member identity rather than workspace. */
+	readonly memberIsolatedWebSockets?: boolean;
 
 	/**
 	 * Required: at least one of `apiKey`/`oauth`. Every provider has auth
@@ -1120,6 +1122,8 @@ export interface CreateProviderOptions<TApi extends Api = Api> {
 	name?: string;
 	baseUrl?: string;
 	headers?: ProviderHeaders;
+	/** Whether pooled WebSockets and continuations are partitioned per member identity. See `Provider.memberIsolatedWebSockets`. */
+	memberIsolatedWebSockets?: boolean;
 	/** Required — every provider has auth semantics, even ambient/keyless ones. */
 	auth: ProviderAuth;
 	/**
@@ -1257,6 +1261,7 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 			: undefined,
 		filterModels: input.filterModels,
 		filterAllModels: input.filterAllModels,
+		...(input.memberIsolatedWebSockets ? { memberIsolatedWebSockets: true } : {}),
 		stream: (model, context, options) =>
 			dispatch(model, (streams) => streams.stream(model, context, options), options?.signal),
 		streamSimple: (model, context, options) =>

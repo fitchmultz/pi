@@ -27,6 +27,7 @@ import {
 } from "./openai-prompt-cache.ts";
 import {
 	applyPersistentReasoning,
+	computeReasoningPrefixHashes,
 	getOpenAIProviderSummaryBlock,
 	OPENAI_CONFIGURATION_UPDATE_REQUEST_EFFORT,
 	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
@@ -142,6 +143,7 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 			await processResponsesStream(openaiStream, output, stream, model, {
 				onProviderStreamEvent: options?.onProviderStreamEvent,
 				grammarToolInputProperties,
+				getReasoningPrefixHashes: () => computeReasoningPrefixHashes(params.input),
 			});
 
 			if (options?.signal?.aborted) {
