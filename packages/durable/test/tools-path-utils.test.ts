@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolExecutionApi, ToolExecutionResult, ToolRegistration } from "@earendil-works/pi-durable";
+import { parsePatch } from "diff";
 import { afterAll, describe, expect, it } from "vitest";
 import { type ExecutionEnv, err, FileError, ok } from "../src/env/index.ts";
 import { NodeExecutionEnv } from "../src/env/node.ts";
@@ -349,7 +350,8 @@ describe("an edit found by another spelling", () => {
 		const text = (result.output ?? []).flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 		expect(text).toBe(`Successfully replaced 1 block(s) in ${CJK_PLAIN}.`);
 		const { patch } = result.details as { patch: string };
-		expect(patch).toContain(CJK_PLAIN);
-		expect(patch).not.toContain(CJK);
+		const [parsed] = parsePatch(patch);
+		expect(parsed?.oldFileName).toBe(CJK_PLAIN);
+		expect(parsed?.newFileName).toBe(CJK_PLAIN);
 	});
 });
