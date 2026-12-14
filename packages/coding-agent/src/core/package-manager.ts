@@ -47,6 +47,7 @@ import { isOfflineModeEnabled } from "../utils/env-flags.ts";
 import { type GitSource, parseGitUrl } from "../utils/git.ts";
 import {
 	isGitGenerationEntry,
+	latestPreviousGitCheckout,
 	ownedGitCheckouts,
 	pruneGitCheckouts,
 	selectedGitCheckout,
@@ -2454,7 +2455,17 @@ export class DefaultPackageManager implements PackageManager {
 			if (dirtyLockfiles.length > 0) {
 				await this.runCommand("git", ["checkout", "--", ...dirtyLockfiles], { cwd: targetDir });
 			}
-			if (!this.hasMissingGitDependencies(targetDir)) return;
+			if (!this.hasMissingGitDependencies(targetDir)) {
+				const selected = selectedGitCheckout(targetDir);
+				if (selected) {
+					await pruneGitCheckouts(
+						targetDir,
+						latestPreviousGitCheckout(targetDir, selected),
+						this.reportSavedCheckout,
+					);
+				}
+				return;
+			}
 		}
 		if (selectedGitCheckout(targetDir) || supportsGitExchange()) {
 			await stageGitCheckout(

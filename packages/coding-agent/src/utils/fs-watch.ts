@@ -21,6 +21,7 @@ export function watchWithErrorHandler(
 ): FSWatcher | null {
 	try {
 		const watcher = watch(path, listener);
+		watcher.unref();
 		watcher.on("error", onError);
 		return watcher;
 	} catch (error) {

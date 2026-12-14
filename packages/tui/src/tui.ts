@@ -708,6 +708,8 @@ export interface TUI extends Component {
 	stop(options?: TuiStopOptions): void;
 	renderNow(force?: boolean): void;
 	requestRender(force?: boolean): void;
+	/** Request a frame when only `component` (and its ancestors) changed, allowing layout caches for sibling subtrees to stay warm. */
+	requestComponentRender?(component: Component): void;
 	dispatchInput(data: string): void;
 	addInputListener(listener: TuiInputListener): () => void;
 	removeInputListener(listener: TuiInputListener): void;
@@ -758,9 +760,12 @@ export abstract class TuiBase extends Container implements TUI {
 	private renderRequested = false;
 	/**
 	 * Whether a render request since the last frame may have changed component output. Only
-	 * `requestViewRender()` leaves it false, so a renderer may reuse the previous frame's output.
+	 * `requestViewRender()` and `requestComponentRender()` leave it false, so a renderer may
+	 * reuse the previous frame's output for untouched subtrees.
 	 */
 	protected contentChanged = true;
+	/** Components explicitly marked dirty via `requestComponentRender()` when `contentChanged` is false. */
+	protected dirtyComponents: Set<Component> | undefined;
 	private immediateRenderScheduled = false;
 	private renderTimer: NodeJS.Timeout | undefined;
 	private renderIdle: PromiseWithResolvers<void> | undefined;
@@ -1234,6 +1239,29 @@ export abstract class TuiBase extends Container implements TUI {
 		return topmost;
 	}
 
+	/** Check whether any visible overlay contains a ViewportActivatable component (e.g. an Image). */
+	protected hasVisibleActivatableOverlay(): boolean {
+		const hasActivatable = (component: Component): boolean => {
+			if (isViewportActivatable(component)) return true;
+			if (hasChildLayout(component)) {
+				const layout = component[CHILD_LAYOUT]();
+				if (layout?.children.some(hasActivatable)) return true;
+			}
+			if (component instanceof Container) {
+				return component.children.some(hasActivatable);
+			}
+			return false;
+		};
+		return this.overlayStack.some((entry) => this.isOverlayVisible(entry) && hasActivatable(entry.component));
+	}
+
+	/** Check whether `target` is mounted inside any currently visible overlay. */
+	protected hasVisibleOverlayComponent(target: Component): boolean {
+		return this.overlayStack.some(
+			(entry) => this.isOverlayVisible(entry) && this.containsComponent(entry.component, target),
+		);
+	}
+
 	override invalidate(): void {
 		for (const root of this.getMountedRoots()) root.invalidate();
 		for (const overlay of this.overlayStack) overlay.component.invalidate();
@@ -1357,6 +1385,15 @@ export abstract class TuiBase extends Container implements TUI {
 			return;
 		}
 		this.contentChanged = true;
+		this.dirtyComponents = undefined;
+		this.requestFrame();
+	}
+
+	requestComponentRender(component: Component): void {
+		if (!this.contentChanged) {
+			this.dirtyComponents ??= new Set();
+			this.dirtyComponents.add(component);
+		}
 		this.requestFrame();
 	}
 
@@ -1403,6 +1440,7 @@ export abstract class TuiBase extends Container implements TUI {
 		// start() draws what changed while stopped. A forced request has already reset the render state.
 		if (this.stopped) return;
 		this.contentChanged = true;
+		this.dirtyComponents = undefined;
 		this.cancelRenderTimer();
 		this.renderRequested = true;
 		if (this.immediateRenderScheduled) return;

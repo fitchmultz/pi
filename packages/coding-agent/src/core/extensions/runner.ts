@@ -458,6 +458,7 @@ const noOpUIContext: ExtensionUIContext = {
 
 export class ExtensionRunner {
 	private readonly extensionUIContexts = new WeakMap<ExtensionUIContext, Map<Extension, ExtensionUIContext>>();
+	private readonly handlerCounts = new Map<string, number>();
 	private extensions: Extension[];
 	private runtime: ExtensionRuntime;
 	private uiContext: ExtensionUIContext;
@@ -522,6 +523,18 @@ export class ExtensionRunner {
 	) {
 		this.extensions = extensions;
 		this.runtime = runtime;
+		for (const ext of extensions) {
+			for (const [eventType, handlers] of ext.handlers) {
+				if (handlers.length > 0) {
+					this.handlerCounts.set(eventType, (this.handlerCounts.get(eventType) ?? 0) + handlers.length);
+				}
+			}
+		}
+		this.runtime.onHandlersChanged = (eventType, delta) => {
+			const next = (this.handlerCounts.get(eventType) ?? 0) + delta;
+			if (next > 0) this.handlerCounts.set(eventType, next);
+			else this.handlerCounts.delete(eventType);
+		};
 		// A handler still running when its session is replaced must not report into the replacement's UI.
 		this.runtime.reportError = (error) => {
 			if (!this.staleMessage) this.emitError(error);
@@ -1019,13 +1032,7 @@ export class ExtensionRunner {
 	}
 
 	hasHandlers(eventType: string): boolean {
-		for (const ext of this.extensions) {
-			const handlers = ext.handlers.get(eventType);
-			if (handlers && handlers.length > 0) {
-				return true;
-			}
-		}
-		return false;
+		return (this.handlerCounts.get(eventType) ?? 0) > 0;
 	}
 
 	getMessageRenderer(customType: string): MessageRenderer | undefined {
@@ -1246,6 +1253,7 @@ export class ExtensionRunner {
 
 	/** Save errors propagate. Every handler receives its own revocable persistence writer. */
 	async emitWorkingSessionSave(event: WorkingSessionSaveEvent): Promise<string[]> {
+		if (!this.hasHandlers(event.type)) return [];
 		const blockers: string[] = [];
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
 			for (const handler of handlers) {
@@ -1278,6 +1286,7 @@ export class ExtensionRunner {
 	 * Handlers run outside the working-session gate: asking must not invalidate a save or count as activity.
 	 */
 	async emitBackgroundWork(): Promise<BackgroundWork[]> {
+		if (!this.hasHandlers("background_work")) return [];
 		const event: BackgroundWorkEvent = { type: "background_work" };
 		const work: BackgroundWork[] = [];
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
@@ -1305,6 +1314,7 @@ export class ExtensionRunner {
 	}
 
 	async emitShutdownStrict(event: SessionShutdownEvent): Promise<void> {
+		if (!this.hasHandlers(event.type)) return;
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
 			for (const handler of handlers) await this.callHandler(ext, handler, event, this.createContext());
 		}
@@ -1658,6 +1668,9 @@ export class ExtensionRunner {
 		event: TEvent,
 		requestModel?: Model<Api>,
 	): Promise<RunnerEmitResult<TEvent>> {
+		if (!this.hasHandlers(event.type)) {
+			return undefined as RunnerEmitResult<TEvent>;
+		}
 		const ctx = this.createContext(undefined, requestModel);
 		const uiLifetime = event.type === "ui_prompt_start" || event.type === "ui_prompt_end" ? this.uiSignal : undefined;
 		let result: SessionBeforeEventResult | undefined;
@@ -1703,6 +1716,7 @@ export class ExtensionRunner {
 
 	/** Returns the event's own action unless a handler overrides it; the last override wins. */
 	async emitCacheWarmingDecision(event: CacheWarmingDecisionEvent): Promise<CacheWarmingAction> {
+		if (!this.hasHandlers(event.type)) return event.action;
 		const ctx = this.createContext();
 		let action = event.action;
 
@@ -1728,6 +1742,7 @@ export class ExtensionRunner {
 	}
 
 	async emitMessageEnd(event: MessageEndEvent): Promise<AgentMessage | undefined> {
+		if (!this.hasHandlers("message_end")) return undefined;
 		const ctx = this.createContext();
 		let currentMessage = event.message;
 		let modified = false;
@@ -1769,6 +1784,7 @@ export class ExtensionRunner {
 	}
 
 	async emitToolResult(event: ToolResultEvent, signal?: AbortSignal): Promise<ToolResultEventResult | undefined> {
+		if (!this.hasHandlers("tool_result")) return undefined;
 		const ctx = this.createContext(signal);
 		const currentEvent: ToolResultEvent = { ...event };
 		let modified = false;
@@ -1830,6 +1846,7 @@ export class ExtensionRunner {
 	}
 
 	async emitToolCall(event: ToolCallEvent, signal?: AbortSignal): Promise<ToolCallEventResult | undefined> {
+		if (!this.hasHandlers("tool_call")) return undefined;
 		const ctx = this.createContext(signal);
 		let result: ToolCallEventResult | undefined;
 
@@ -1850,6 +1867,7 @@ export class ExtensionRunner {
 	}
 
 	async emitUserBash(event: UserBashEvent): Promise<UserBashEventResult | undefined> {
+		if (!this.hasHandlers("user_bash")) return undefined;
 		const ctx = this.createContext();
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "user_bash")) {
@@ -1964,6 +1982,7 @@ export class ExtensionRunner {
 	}
 
 	async emitBeforeProviderRequest(payload: unknown, requestModel?: Model<Api>): Promise<unknown> {
+		if (!this.hasHandlers("before_provider_request")) return payload;
 		const ctx = this.createContext(undefined, requestModel);
 		let currentPayload = payload;
 
@@ -1995,6 +2014,7 @@ export class ExtensionRunner {
 	}
 
 	async emitBeforeProviderHeaders(headers: ProviderHeaders, requestModel?: Model<Api>): Promise<ProviderHeaders> {
+		if (!this.hasHandlers("before_provider_headers")) return headers;
 		const ctx = this.createContext(undefined, requestModel);
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_provider_headers")) {
@@ -2146,6 +2166,7 @@ export class ExtensionRunner {
 		source: InputSource,
 		streamingBehavior?: "steer" | "followUp",
 	): Promise<InputEventResult> {
+		if (!this.hasHandlers("input")) return { action: "continue" };
 		const ctx = this.createContext();
 		let currentText = text;
 		let currentImages = images;

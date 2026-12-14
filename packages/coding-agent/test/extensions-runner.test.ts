@@ -1552,4 +1552,54 @@ describe("ExtensionRunner", () => {
 			expect(errors[0].error).toContain("header handler boom");
 		});
 	});
+
+	describe("emit fast path", () => {
+		it("short-circuits emit() without allocating ExtensionContext when no handlers listen, and tracks dynamic pi.on()/unsubscribe", async () => {
+			let received = 0;
+			const extCode = `
+				export default function(pi) {
+					pi.registerCommand("toggle", {
+						handler: async () => {},
+					});
+					globalThis.__piTestRegisterDynamic = (cb) => pi.on("message_update", cb);
+				}
+			`;
+			fs.writeFileSync(path.join(extensionsDir, "dynamic.ts"), extCode);
+			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
+			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
+
+			const createContextSpy = vi.spyOn(runner, "createContext");
+			expect(runner.hasHandlers("message_update")).toBe(false);
+			await runner.emit({
+				type: "message_update",
+				message: { role: "assistant", content: [] } as never,
+				assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "a", partial: {} as never },
+			});
+			expect(createContextSpy).not.toHaveBeenCalled();
+
+			const registerDynamic = (globalThis as unknown as { __piTestRegisterDynamic?: (cb: () => void) => () => void })
+				.__piTestRegisterDynamic;
+			const dynamicUnsubscribe = registerDynamic?.(() => {
+				received++;
+			});
+			expect(runner.hasHandlers("message_update")).toBe(true);
+			await runner.emit({
+				type: "message_update",
+				message: { role: "assistant", content: [] } as never,
+				assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "b", partial: {} as never },
+			});
+			expect(received).toBe(1);
+			expect(createContextSpy).toHaveBeenCalledTimes(1);
+
+			dynamicUnsubscribe?.();
+			expect(runner.hasHandlers("message_update")).toBe(false);
+			await runner.emit({
+				type: "message_update",
+				message: { role: "assistant", content: [] } as never,
+				assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "c", partial: {} as never },
+			});
+			expect(received).toBe(1);
+			expect(createContextSpy).toHaveBeenCalledTimes(1);
+		});
+	});
 });

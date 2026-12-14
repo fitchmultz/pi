@@ -18,6 +18,7 @@ import type { ToolDefinition, ToolRenderContext, ToolRenderers } from "../../../
 export type { ToolRenderers };
 
 import {
+	disposeToolTimer,
 	formatExpandMoreHint,
 	formatToolCallWithArgs,
 	getTextOutput as getRenderedTextOutput,
@@ -241,6 +242,19 @@ export class ToolExecutionComponent extends Container {
 	setImageWidthCells(width: number): void {
 		this.imageWidthCells = Math.max(1, Math.floor(width));
 		this.updateDisplay();
+	}
+
+	/** Stop any live renderer timers or disposers owned by this tool row. */
+	dispose(): void {
+		this.isPartial = false;
+		disposeToolTimer(this.rendererState);
+		const disposeComponent = (component: Component | undefined): void => {
+			if (component && "dispose" in component && typeof component.dispose === "function") {
+				(component.dispose as () => void)();
+			}
+		};
+		disposeComponent(this.callRendererComponent);
+		disposeComponent(this.resultRendererComponent);
 	}
 
 	override invalidate(): void {

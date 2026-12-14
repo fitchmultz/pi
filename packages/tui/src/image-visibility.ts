@@ -84,21 +84,23 @@ export function activateVisibleScrollComponents(
 	viewportHeight: number,
 	// One viewport covers a page jump (viewport height minus four rows) without encoding more distant images.
 	preloadRows = viewportHeight,
-): void {
+): boolean {
 	// Pass 1: visible range
-	activateRange(root, 0, scrollTop, scrollTop + viewportHeight, true);
+	let found = activateRange(root, 0, scrollTop, scrollTop + viewportHeight, true);
 	// Pass 2: preload buffer above and below
 	const bufferTop = Math.max(0, scrollTop - preloadRows);
 	const bufferBottom = scrollTop + viewportHeight + preloadRows;
 	if (bufferTop < scrollTop) {
-		activateRange(root, 0, bufferTop, scrollTop, false);
+		if (activateRange(root, 0, bufferTop, scrollTop, false)) found = true;
 	}
-	activateRange(root, 0, scrollTop + viewportHeight, bufferBottom, false);
+	if (activateRange(root, 0, scrollTop + viewportHeight, bufferBottom, false)) found = true;
+	return found;
 }
 
 /**
  * Walk `component` starting at `componentY` and activate ViewportActivatable children
- * whose row range overlaps `[rangeTop, rangeBottom)`. Returns the total height of `component`.
+ * whose row range overlaps `[rangeTop, rangeBottom)`. Returns whether any activatable
+ * component overlapped the range.
  */
 function activateRange(
 	component: Component,
@@ -106,17 +108,19 @@ function activateRange(
 	rangeTop: number,
 	rangeBottom: number,
 	visible: boolean,
-): void {
+): boolean {
+	let found = false;
 	if (isViewportActivatable(component)) {
 		// The component itself is activatable. We don't know its height without
 		// rendering, but it will have been rendered during layout and may have
 		// a pending encode. Activate it. The parent walk already checked overlap.
 		component.activateInViewport({ visible });
+		found = true;
 	}
 
-	if (!hasChildLayout(component)) return;
+	if (!hasChildLayout(component)) return found;
 	const layout = component[CHILD_LAYOUT]();
-	if (!layout) return;
+	if (!layout) return found;
 
 	let childY = componentY + layout.paddingTop;
 	for (let i = 0; i < layout.children.length; i++) {
@@ -129,9 +133,10 @@ function activateRange(
 			childHeight === 0
 				? childY >= rangeTop && childY < rangeBottom
 				: childBottom > rangeTop && childY < rangeBottom;
-		if (overlaps) {
-			activateRange(layout.children[i]!, childY, rangeTop, rangeBottom, visible);
+		if (overlaps && activateRange(layout.children[i]!, childY, rangeTop, rangeBottom, visible)) {
+			found = true;
 		}
 		childY = childBottom;
 	}
+	return found;
 }

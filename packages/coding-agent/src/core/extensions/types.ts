@@ -2363,6 +2363,7 @@ export type SetLabelHandler = (entryId: string, label: string | undefined) => vo
  */
 export interface ExtensionRuntimeState {
 	beforeMutation?: () => void;
+	onHandlersChanged?: (event: string, delta: number) => void;
 	runWorkingSessionActivity?: <T>(action: () => Promise<T>, lifetime?: AbortSignal) => Promise<T>;
 	flagValues: Map<string, boolean | string>;
 	/** Forget the launch override used to create subsequent CLI sessions. */

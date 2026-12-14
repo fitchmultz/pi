@@ -847,4 +847,26 @@ describe("personalized catalog provider", () => {
 		expect(provider.getAllModels?.()).toEqual([model("static"), model("remote"), imageModel]);
 		expect((await store.read(provider.id))?.models).toEqual([model("static"), model("remote"), imageModel]);
 	});
+
+	it("memoizes merged model lists across repeated getModels() and getAllModels() calls", async () => {
+		const base = builtinProvider();
+		const wrapped = withRemoteCatalog(base, "https://pi.dev", 0);
+		const store = new InMemoryModelsStore();
+		await store.write(wrapped.id, { models: [model("remote")], lastModified: 10, checkedAt: 10 });
+
+		const firstAll = wrapped.getAllModels?.();
+		const secondAll = wrapped.getAllModels?.();
+		const firstChat = wrapped.getModels();
+		const secondChat = wrapped.getModels();
+		expect(secondAll).toBe(firstAll);
+		expect(secondChat).toBe(firstChat);
+
+		await refreshProvider(wrapped, store, { allowNetwork: false });
+		const updatedAll = wrapped.getAllModels?.();
+		const updatedChat = wrapped.getModels();
+		expect(updatedAll).not.toBe(firstAll);
+		expect(updatedAll?.map((entry) => entry.id)).toContain("remote");
+		expect(wrapped.getAllModels?.()).toBe(updatedAll);
+		expect(wrapped.getModels()).toBe(updatedChat);
+	});
 });

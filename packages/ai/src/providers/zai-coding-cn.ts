@@ -11,9 +11,8 @@ export function zaiCodingCnProvider(): Provider<"openai-completions"> {
 		name: "Z.AI Coding CN",
 		baseUrl: ZAI_CODING_CN_COMPLETIONS_BASE_URL,
 		auth: { apiKey: envApiKeyAuth("Z.AI Coding CN API key", ["ZAI_CODING_CN_API_KEY"]) },
-		models: Object.values(ZAI_CODING_CN_MODELS).map(
-			(model) => normalizeZaiModel(model) as Model<"openai-completions">,
-		),
+		models: () =>
+			Object.values(ZAI_CODING_CN_MODELS).map((model) => normalizeZaiModel(model) as Model<"openai-completions">),
 		api: openAICompletionsApi(),
 	});
 }

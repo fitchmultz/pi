@@ -82,7 +82,7 @@ export class Loader extends Text {
 		this.intervalId = setInterval(() => {
 			this.currentFrame = (this.currentFrame + 1) % this.frames.length;
 			this.updateDisplay();
-		}, this.intervalMs);
+		}, this.intervalMs).unref();
 	}
 
 	protected getRenderedIndicator(): string {
@@ -95,7 +95,11 @@ export class Loader extends Text {
 		const indicator = renderedFrame.length > 0 ? `${renderedFrame} ` : "";
 		this.setText(`${indicator}${this.messageColorFn(this.message)}`);
 		if (this.ui) {
-			this.ui.requestRender();
+			if (this.ui.requestComponentRender) {
+				this.ui.requestComponentRender(this);
+			} else {
+				this.ui.requestRender();
+			}
 		}
 	}
 }

@@ -342,9 +342,11 @@ export function visibleWidth(str: string): number {
 		return simpleWidth;
 	}
 
-	// Check cache
+	// Check cache (LRU: promote hit to most recently used)
 	const cached = widthCache.get(str);
 	if (cached !== undefined) {
+		widthCache.delete(str);
+		widthCache.set(str, cached);
 		return cached;
 	}
 

@@ -539,7 +539,7 @@ function isPureVersionArgs(args: readonly string[]): boolean {
 	return args.length > 0 && args.every((arg) => arg === "--version" || arg === "-v");
 }
 
-function getDirectCliAction(cliArgs: string[]): "none" | "version" | "run-cli" {
+function getDirectCliAction(cliArgs: string[], isTTY: boolean): "none" | "version" | "run-cli" {
 	if (process.env.PI_WORKING_SESSION_EXIT_PATH || process.env.PI_WORKING_SESSION_SOCKET) {
 		return "none";
 	}
@@ -548,28 +548,32 @@ function getDirectCliAction(cliArgs: string[]): "none" | "version" | "run-cli" {
 		return "none";
 	}
 	const { args } = agentDirArg;
-	if (hasArgBeforeSeparator(args, "--working-session") || hasArgBeforeSeparator(args, "--export")) {
+	if (hasArgBeforeSeparator(args, "--working-session")) {
 		return "none";
 	}
 	if (args.length > 0 && IN_PROCESS_SUBCOMMANDS.has(args[0]!)) {
 		return "run-cli";
 	}
 	const parsed = parseArgs(args);
-	if (parsed.diagnostics.length > 0) {
+	if (parsed.workingSession !== undefined) {
 		return "none";
 	}
-	if (
-		parsed.mode !== undefined ||
-		parsed.print ||
-		parsed.workingSession !== undefined ||
-		parsed.export !== undefined
-	) {
+	if (parsed.diagnostics.length > 0) {
 		return "none";
 	}
 	if (isPureVersionArgs(args)) {
 		return "version";
 	}
-	if (parsed.buildInfo || parsed.help || parsed.listModels !== undefined) {
+	if (
+		parsed.buildInfo ||
+		parsed.help ||
+		parsed.listModels !== undefined ||
+		parsed.export !== undefined ||
+		parsed.print ||
+		parsed.mode === "json" ||
+		parsed.mode === "rpc" ||
+		!isTTY
+	) {
 		return "run-cli";
 	}
 	return "none";
@@ -588,7 +592,7 @@ async function runCliInProcess(resolvedLauncherPath: string, cliArgs: string[]):
 export async function runCliLauncher(
 	cliArgs: string[],
 	launcherPath: string,
-	options: { onSupervise?: () => void } = {},
+	options: { onSupervise?: () => void; isTTY?: boolean } = {},
 ): Promise<number> {
 	const agentDirArg = takeAgentDirArg(cliArgs, "restart");
 	if (agentDirArg.kind === "ok" && agentDirArg.args[0] === "restart") {
@@ -617,7 +621,8 @@ Exit codes: 0 = queued (or help); 1 = invalid options, unavailable session, or r
 		return 0;
 	}
 	const invocationPath = resolve(launcherPath);
-	const action = getDirectCliAction(cliArgs);
+	const isTTY = options.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+	const action = getDirectCliAction(cliArgs, isTTY);
 	if (action === "version") {
 		console.log(readLauncherVersion(invocationPath));
 		return 0;

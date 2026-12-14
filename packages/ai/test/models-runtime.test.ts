@@ -9,6 +9,7 @@ import type {
 	ProviderAuth,
 	ProviderAuthInteraction,
 } from "../src/auth/types.ts";
+import { flattenChatModelCatalog } from "../src/model-catalog.ts";
 import {
 	calculateCost,
 	createModels,
@@ -1526,5 +1527,49 @@ describe("Models runtime", () => {
 		expect(getMidConvoToolSupport(responsesWithChanges, {})).toBe("changes");
 		expect(getMidConvoToolSupport(responsesWithChanges, { supportsAdditionalTools: true })).toBe("changes");
 		expect(getMidConvoToolSupport(responsesWithChanges, { supportsAdditionalTools: false })).toBe("none");
+	});
+
+	it("defers lazy provider model thunks and lazy bundle catalogs until first access", () => {
+		let catalogLoads = 0;
+		const lazyGroups = {
+			[Symbol.for("pi.ai.lazyCatalog")]: () => {
+				catalogLoads++;
+				return {
+					"test-api": {
+						"chat:m1": { ...testModel("lazy", "m1"), type: "chat" },
+					},
+				};
+			},
+		} as unknown as Record<string, Record<string, object>>;
+		const catalog = flattenChatModelCatalog("anthropic", lazyGroups);
+		expect(catalogLoads).toBe(0);
+
+		let providerThunkCalls = 0;
+		const provider = createProvider({
+			id: "lazy",
+			auth: { apiKey: envKeyAuth(undefined) },
+			models: () => {
+				providerThunkCalls++;
+				return Object.values(catalog as Record<string, Model<Api>>);
+			},
+			api: {
+				stream: () => new AssistantMessageEventStream(),
+				streamSimple: () => new AssistantMessageEventStream(),
+			},
+		});
+		const models = createModels();
+		models.setProvider(provider);
+		expect(providerThunkCalls).toBe(0);
+		expect(catalogLoads).toBe(0);
+
+		expect(models.getModel("lazy", "m1")?.id).toBe("m1");
+		expect(providerThunkCalls).toBe(1);
+		expect(catalogLoads).toBe(1);
+
+		// Subsequent lookups reuse cached provider models and indexed lookup without re-evaluating.
+		expect(models.getModel("lazy", "m1")?.id).toBe("m1");
+		expect(models.getModel("lazy", "missing")).toBeUndefined();
+		expect(providerThunkCalls).toBe(1);
+		expect(catalogLoads).toBe(1);
 	});
 });

@@ -1,10 +1,11 @@
 import { spawnSync } from "child_process";
 import { buildSync } from "esbuild";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
+import fs, { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "fs";
+import { syncBuiltinESMExports } from "module";
 import { tmpdir } from "os";
 import { delimiter, join } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import {
 	detectInstallChange,
 	detectInstallMethod,
@@ -523,6 +524,48 @@ describe("detectInstallChange", () => {
 			version: VERSION,
 			commit: "commit-b",
 		});
+	});
+
+	test("skips re-reading unchanged package.json and fork-release.json when stat is unchanged", () => {
+		tempDir = mkdtempSync(join(tmpdir(), "pi-install-change-cache-"));
+		const packageJsonPath = join(tempDir, "package.json");
+		const forkReleasePath = join(tempDir, "fork-release.json");
+		writeFileSync(packageJsonPath, JSON.stringify({ version: VERSION }));
+		writeFileSync(
+			forkReleasePath,
+			JSON.stringify({
+				commit: "commit-a",
+				catalogSha256: "cat",
+				archiveSha256: "arc",
+				node: "22.23.5",
+				npm: "10.0.0",
+				platform: "darwin",
+				arch: "arm64",
+				validated: true,
+			}),
+		);
+		const oldTime = new Date(Date.now() - 5_000);
+		utimesSync(packageJsonPath, oldTime, oldTime);
+		utimesSync(forkReleasePath, oldTime, oldTime);
+
+		const readSpy = vi.spyOn(fs, "readFileSync");
+		syncBuiltinESMExports();
+		try {
+			expect(detectInstallChange(packageJsonPath, { forkReleasePath, startupCommit: "commit-a" })).toBeUndefined();
+			const readsAfterFirst = readSpy.mock.calls.filter(
+				([p]) => p === packageJsonPath || p === forkReleasePath,
+			).length;
+			expect(readsAfterFirst).toBe(2);
+
+			expect(detectInstallChange(packageJsonPath, { forkReleasePath, startupCommit: "commit-a" })).toBeUndefined();
+			const readsAfterSecond = readSpy.mock.calls.filter(
+				([p]) => p === packageJsonPath || p === forkReleasePath,
+			).length;
+			expect(readsAfterSecond).toBe(readsAfterFirst);
+		} finally {
+			readSpy.mockRestore();
+			syncBuiltinESMExports();
+		}
 	});
 });
 

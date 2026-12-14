@@ -547,14 +547,20 @@ async function runBenchmarkRun(params) {
 			? readdirSync(profileDir).filter((name) => name.endsWith(".cpuprofile"))
 			: [profileName].filter((name) => existsSync(join(profileDir, name)));
 		if (names.length === 0) throw new Error(`CPU profiles were not written: ${profileDir}`);
+		const hasWorkerSplit = runtime === "node" && options.bundle && names.length > 1;
 		for (const name of names) {
 			let role = "CLI";
-			if (runtime === "node" && options.bundle) {
+			if (hasWorkerSplit) {
 				role = Number(name.split(".")[3]) === result.pid ? "launcher" : "worker";
 			}
 			profiles.push({ path: join(profileDir, name), role });
 		}
-		if (runtime === "node" && options.bundle && !profiles.some((profile) => profile.role === "worker")) {
+		if (
+			runtime === "node" &&
+			options.bundle &&
+			options.mode === "tui" &&
+			!profiles.some((profile) => profile.role === "worker")
+		) {
 			throw new Error(`Managed worker CPU profile was not written: ${profileDir}`);
 		}
 	}

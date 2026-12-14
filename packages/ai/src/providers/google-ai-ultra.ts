@@ -25,7 +25,7 @@ export function googleAiUltraProvider(client: GoogleAiUltraClient): Provider<"go
 				load: () => loadGoogleAiUltraOAuth(client),
 			}),
 		},
-		models: Object.values(GOOGLE_AI_ULTRA_MODELS),
+		models: () => Object.values(GOOGLE_AI_ULTRA_MODELS),
 		api: googleInteractionsApi({}),
 	});
 }

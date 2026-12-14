@@ -394,11 +394,25 @@ fn linger(holder: &Holder) -> i32 {
     0
 }
 
-/// Accept the daemon's connections, and put the socket back in place when it went missing.
+/// Timeout for `poll()` in `accept`: block indefinitely once the program has ended, otherwise sleep until the next
+/// `CHECK_INTERVAL` socket-repair check.
+fn accept_poll_timeout_ms(ended: bool, elapsed: Duration) -> i32 {
+    if ended {
+        return -1;
+    }
+    CHECK_INTERVAL
+        .saturating_sub(elapsed)
+        .as_millis()
+        .clamp(1, i32::MAX as u128) as i32
+}
+
+/// Accept the daemon's connections, and put the socket back in place when it went missing while running.
 fn accept(holder: &Arc<Holder>, mut listener: Listener) {
     let mut checked = Instant::now();
     loop {
-        if readable(&listener.socket, 1000)
+        let ended = holder.state.lock().unwrap().program.exit().is_some();
+        let timeout_ms = accept_poll_timeout_ms(ended, checked.elapsed());
+        if readable(&listener.socket, timeout_ms)
             && let Ok((stream, _)) = listener.socket.accept()
         {
             // Only the holder's user may attach; the folder is private too, this holds where it was not.
@@ -409,7 +423,10 @@ fn accept(holder: &Arc<Holder>, mut listener: Listener) {
                 let _ = thread::Builder::new().spawn(move || serve(&holder, stream));
             }
         }
-        if checked.elapsed() >= CHECK_INTERVAL {
+        if !ended
+            && checked.elapsed() >= CHECK_INTERVAL
+            && holder.state.lock().unwrap().program.exit().is_none()
+        {
             checked = Instant::now();
             if let Some(repaired) = repair(holder, &listener) {
                 listener = repaired;
@@ -727,5 +744,20 @@ mod tests {
         let tail = RING_BYTES as u64 - 2;
         assert_eq!(ring.read(tail), vec![2, 3, 4, 5]);
         assert_eq!(ring.read(ring.start).len(), CHUNK);
+    }
+
+    #[test]
+    fn accept_poll_waits_full_check_interval_while_running_and_blocks_after_end() {
+        assert_eq!(
+            accept_poll_timeout_ms(false, Duration::ZERO),
+            CHECK_INTERVAL.as_millis() as i32
+        );
+        assert_eq!(
+            accept_poll_timeout_ms(false, Duration::from_secs(2)),
+            3000
+        );
+        assert_eq!(accept_poll_timeout_ms(false, CHECK_INTERVAL), 1);
+        assert_eq!(accept_poll_timeout_ms(true, Duration::ZERO), -1);
+        assert_eq!(accept_poll_timeout_ms(true, CHECK_INTERVAL), -1);
     }
 }

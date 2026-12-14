@@ -99,7 +99,7 @@ import { initTheme, setThemeJsonValidator, stopThemeWatcher } from "./modes/inte
 import { validateThemeJson } from "./modes/interactive/theme/theme-schema.ts";
 import { cleanupManagedInstall, handleConfigCommand, handlePackageCommand } from "./package-manager-cli.ts";
 import { isEnvFlagEnabled, isOfflineModeEnabled } from "./utils/env-flags.ts";
-import { isLocalPath, normalizePath, resolvePath } from "./utils/paths.ts";
+import { isLocalPath, normalizePath, pathsEqual, resolvePath } from "./utils/paths.ts";
 import { cleanupWindowsSelfUpdateQuarantine } from "./utils/windows-self-update.ts";
 
 const EXTENSION_LOAD_FAILURE_HINT = `Hint: Start without extensions using "${APP_NAME} -ne".`;
@@ -936,6 +936,10 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		: parsed.noMcp
 			? ["mcp"]
 			: undefined;
+	const startupCwd = cwd;
+	const startupAgentDir = agentDir;
+	const startupHasThemeOverride = appMode === "interactive" && parsed.useTheme !== undefined;
+	let startupSettingsReused = false;
 	const createRuntime: CreateAgentSessionRuntimeFactory = async ({
 		cwd,
 		agentDir,
@@ -952,7 +956,6 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		const projectTrusted = shouldResolveProjectTrust
 			? false
 			: (cachedProjectTrust ?? parsed.projectTrustOverride ?? trustStore.get(cwd) ?? !hasTrustRequiringResources);
-		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
 		const workingSessionPolicy =
 			isInitialRuntime && saved
 				? {
@@ -963,11 +966,25 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 						flags: saved.flags,
 					}
 				: undefined;
-		if (workingSessionPolicy)
-			runtimeSettingsManager.restoreWorkingSession(
-				workingSessionPolicy.settings,
-				workingSessionPolicy.settingsLayers,
-			);
+		const reuseStartupSettings =
+			isInitialRuntime &&
+			!startupSettingsReused &&
+			!startupHasThemeOverride &&
+			pathsEqual(cwd, startupCwd) &&
+			pathsEqual(agentDir, startupAgentDir) &&
+			projectTrusted === startupSettingsManager.isProjectTrusted();
+		let runtimeSettingsManager: SettingsManager;
+		if (reuseStartupSettings) {
+			startupSettingsReused = true;
+			runtimeSettingsManager = startupSettingsManager;
+		} else {
+			runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+			if (workingSessionPolicy)
+				runtimeSettingsManager.restoreWorkingSession(
+					workingSessionPolicy.settings,
+					workingSessionPolicy.settingsLayers,
+				);
+		}
 		const services = await createAgentSessionServices({
 			cwd,
 			agentDir,

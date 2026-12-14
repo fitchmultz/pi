@@ -9,6 +9,7 @@
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -554,6 +555,46 @@ require("./extensions/${name}.js");`,
 			await packageManager.removeAndPersist(gitSource);
 			expect(existsSync(dir)).toBe(false);
 			expect(existsSync(state)).toBe(false);
+		});
+
+		it("prunes unpinned retired generations on up-to-date updates while keeping rollback safety and active pins", async () => {
+			await installFresh();
+			const gen1 = realpathSync(installedDir);
+			// Pin gen1 so updates to gen2 and gen3 defer its removal.
+			const pin1 = join(`${gen1}.state`, String(process.pid));
+			mkdirSync(pin1);
+
+			createCommit(remoteDir, "late.mjs", "v2", "v2");
+			await packageManager.update();
+			const gen2 = realpathSync(installedDir);
+
+			createCommit(remoteDir, "late.mjs", "v3", "v3");
+			await packageManager.update();
+			const gen3 = realpathSync(installedDir);
+
+			expect(existsSync(gen1)).toBe(true);
+			expect(existsSync(gen2)).toBe(true);
+			expect(existsSync(gen3)).toBe(true);
+
+			// Metadata-only ctime touch on gen1 (without content/mtime change) must not cause pruning to orphan it.
+			const gen1File = join(gen1, "extensions/index.js");
+			const originalMode = statSync(gen1File).mode & 0o777;
+			chmodSync(gen1File, originalMode ^ 0o100);
+			chmodSync(gen1File, originalMode);
+
+			// While gen1 is still pinned, an up-to-date update keeps gen1, gen2 (rollback), and gen3 (selected).
+			await packageManager.update();
+			expect(existsSync(gen1)).toBe(true);
+			expect(existsSync(gen2)).toBe(true);
+			expect(existsSync(gen3)).toBe(true);
+
+			// Once gen1's pin is released, an up-to-date update prunes gen1 while preserving gen2 and gen3.
+			rmSync(pin1, { recursive: true });
+			await packageManager.update();
+			expect(existsSync(gen1)).toBe(false);
+			expect(existsSync(`${gen1}.state`)).toBe(false);
+			expect(existsSync(gen2)).toBe(true);
+			expect(existsSync(gen3)).toBe(true);
 		});
 	});
 

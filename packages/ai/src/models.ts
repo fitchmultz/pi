@@ -19,7 +19,12 @@ import type {
 	LoginOptions,
 	ProviderAuth,
 } from "./auth/types.ts";
-import { InMemoryModelsStore, type ModelsStore, type ModelsStoreEntry } from "./models-store.ts";
+import {
+	InMemoryModelsStore,
+	MODELS_STORE_ISOLATES_ENTRIES,
+	type ModelsStore,
+	type ModelsStoreEntry,
+} from "./models-store.ts";
 import { observeModelRequest } from "./telemetry.ts";
 import type {
 	AnyModel,
@@ -428,15 +433,21 @@ class ModelsImpl implements MutableModels {
 	private providers = new Map<string, Provider>();
 	private credentials: CredentialStore;
 	private modelsStore: ModelsStore;
+	private readonly storeIsolatesEntries: boolean;
 	private authContext: AuthContext;
 	private identity: ClientIdentity | undefined;
 	private refreshGenerations = new Map<string, number>();
 	private refreshControllers = new Map<string, AbortController>();
 	private publicationChains = new Map<string, Promise<unknown>>();
+	private readonly modelIdIndexes = new WeakMap<readonly AnyModel[], Map<string, AnyModel>>();
 
 	constructor(options?: CreateModelsOptions) {
 		this.credentials = options?.credentials ?? new InMemoryCredentialStore();
 		this.modelsStore = options?.modelsStore ?? new InMemoryModelsStore();
+		this.storeIsolatesEntries =
+			(this.modelsStore as ModelsStore & { readonly [MODELS_STORE_ISOLATES_ENTRIES]?: boolean })[
+				MODELS_STORE_ISOLATES_ENTRIES
+			] === true;
 		this.authContext = options?.authContext ?? defaultAuthContext();
 		this.identity = options?.identity;
 	}
@@ -514,8 +525,21 @@ class ModelsImpl implements MutableModels {
 		return this.getAllModels(provider).filter((model): model is ModelTypeMap[TType] => isModelType(model, type));
 	}
 
+	private getModelIndex(models: readonly AnyModel[]): Map<string, AnyModel> {
+		let index = this.modelIdIndexes.get(models);
+		if (!index) {
+			index = new Map();
+			for (const model of models) {
+				if (!index.has(model.id)) index.set(model.id, model);
+			}
+			this.modelIdIndexes.set(models, index);
+		}
+		return index;
+	}
+
 	getModel(provider: string, id: string): Model<Api> | undefined {
-		return this.getModels(provider).find((model) => model.id === id);
+		const models = this.getModels(provider);
+		return this.getModelIndex(models).get(id) as Model<Api> | undefined;
 	}
 
 	getModelOfType<TType extends ModelType>(type: TType, provider: string, id: string): ModelTypeMap[TType] | undefined {
@@ -554,7 +578,8 @@ class ModelsImpl implements MutableModels {
 			if (publication.persist === null) {
 				await this.modelsStore.delete(providerId, { signal });
 			} else if (publication.persist !== undefined) {
-				await this.modelsStore.write(providerId, structuredClone(publication.persist), { signal });
+				const entry = this.storeIsolatesEntries ? publication.persist : structuredClone(publication.persist);
+				await this.modelsStore.write(providerId, entry, { signal });
 			}
 
 			if (signal.aborted || this.refreshGenerations.get(providerId) !== generation) return false;
@@ -580,7 +605,7 @@ class ModelsImpl implements MutableModels {
 		const stored = await this.modelsStore.read(provider.id, { signal });
 		await provider.refreshModels({
 			credential,
-			stored: stored ? withKnownModelTypes(structuredClone(stored)) : undefined,
+			stored: stored ? withKnownModelTypes(this.storeIsolatesEntries ? stored : structuredClone(stored)) : undefined,
 			publish: (publication) => this.publishProviderModels(provider.id, generation, signal, publication),
 			allowNetwork,
 			force: allowNetwork ? force : undefined,
@@ -1138,9 +1163,10 @@ export interface CreateProviderOptions<TApi extends Api = Api> {
 	auth: ProviderAuth;
 	/**
 	 * Static baseline models of every type (empty for purely dynamic providers).
-	 * Models without `type` are chat models.
+	 * Models without `type` are chat models. Pass a thunk to defer catalog evaluation
+	 * until the provider's models are first read.
 	 */
-	models: readonly ProviderModel<TApi>[];
+	models: readonly ProviderModel<TApi>[] | (() => readonly ProviderModel<TApi>[]);
 	/**
 	 * Fetch a dynamic model overlay of every type. createProvider restores and
 	 * publishes it transactionally and drops models of unknown types.
@@ -1188,15 +1214,33 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 		throw new Error(`Provider ${input.id}: at least one of "api", "images", or "classifiers" is required.`);
 	}
 
-	const baselineModels = input.models;
+	const modelsSource = input.models;
+	let resolvedBaseline: readonly ProviderModel<TApi>[] | undefined =
+		typeof modelsSource === "function" ? undefined : modelsSource;
+	const getBaselineModels = (): readonly ProviderModel<TApi>[] => {
+		resolvedBaseline ??= (modelsSource as () => readonly ProviderModel<TApi>[])();
+		return resolvedBaseline;
+	};
 	const fetchModels = input.fetchModels;
 	const chatModelsOf = (models: readonly ProviderModel<TApi>[]): readonly Model<TApi>[] =>
 		models.filter((model): model is Model<TApi> => isModelType(model, "chat"));
 	// Merged once per publish, not per read: getModels() is on hot paths such as Models.getModel() (#12311).
-	let allModels: readonly ProviderModel<TApi>[] = baselineModels;
-	let chatModels = chatModelsOf(allModels);
+	let allModels: readonly ProviderModel<TApi>[] | undefined = resolvedBaseline;
+	let chatModels: readonly Model<TApi>[] | undefined = resolvedBaseline ? chatModelsOf(resolvedBaseline) : undefined;
+	const getAllModels = (): readonly ProviderModel<TApi>[] => {
+		if (allModels === undefined) {
+			allModels = getBaselineModels();
+		}
+		return allModels;
+	};
+	const getChatModels = (): readonly Model<TApi>[] => {
+		if (chatModels === undefined) {
+			chatModels = chatModelsOf(getAllModels());
+		}
+		return chatModels;
+	};
 	const setDynamicModels = (dynamicModels: readonly ProviderModel<TApi>[]): void => {
-		const merged = [...baselineModels];
+		const merged = [...getBaselineModels()];
 		const indexByKey = new Map<string, number>();
 		const keyOf = (model: ProviderModel<TApi>) => `${getModelType(model)}\0${model.id}`;
 		merged.forEach((model, index) => {
@@ -1243,8 +1287,8 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 		baseUrl: input.baseUrl,
 		headers: input.headers,
 		auth: input.auth,
-		getModels: () => chatModels,
-		getAllModels: () => allModels,
+		getModels: getChatModels,
+		getAllModels,
 		refreshModels: fetchModels
 			? async (context) => {
 					if (context.stored) {

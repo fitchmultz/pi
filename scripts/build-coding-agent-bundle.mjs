@@ -220,15 +220,22 @@ const cliResult = await build({
 });
 
 // Keep the validated model data in the bundle without compiling a megabyte of
-// object literals at startup. Node parses the same JSON as the unbundled build.
+// object literals at startup, and defer JSON.parse() per provider until first access.
 const modelCatalogPlugin = {
 	name: "model-catalog-json",
 	setup(build) {
 		const dataDir = join(aiDistDir, "providers", "data");
 		build.onLoad({ filter: /\.json$/ }, ({ path }) => {
 			if (dirname(path) !== dataDir) return;
+			const raw = JSON.stringify(readFileSync(path, "utf8"));
+			if (path.endsWith(".manifest.json")) {
+				return {
+					contents: `export default JSON.parse(${raw})`,
+					loader: "js",
+				};
+			}
 			return {
-				contents: `export default JSON.parse(${JSON.stringify(readFileSync(path, "utf8"))})`,
+				contents: `let parsed; export default { [Symbol.for("pi.ai.lazyCatalog")]: () => (parsed ??= JSON.parse(${raw})) };`,
 				loader: "js",
 			};
 		});

@@ -6,8 +6,9 @@
 
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { fileRevision } from "../utils/paths.ts";
 import type { Extension } from "./extensions/types.ts";
 import { createGitHeadReader } from "./git-head.ts";
 import { isSyntheticPath, type SourceInfo, type SourceScope } from "./source-info.ts";
@@ -41,6 +42,15 @@ export interface StaleSource extends CodeSource {
 
 /** Identity of each source right before its code was first imported, for as long as the extension cache keeps that code. */
 const loadedSources = new Map<string, SourceIdentity>();
+const RACY_STAT_WINDOW_MS = 1000;
+const extensionSha256Cache = new Map<
+	string,
+	{ revision: string; mtimeMs: number; observedAt: number; sha256: string }
+>();
+const packageVersionCache = new Map<
+	string,
+	{ revision: string; mtimeMs: number; observedAt: number; version: string | undefined }
+>();
 let readGitHead = createGitHeadReader();
 
 /** The code source of an extension entry file with `sourceInfo`; without source info no package supplied it. */
@@ -83,6 +93,8 @@ export async function importRemembered<T>(
 /** Forget every remembered source. The extension cache was cleared, so the next load imports the code again. */
 export function forgetLoadedSources(): void {
 	loadedSources.clear();
+	extensionSha256Cache.clear();
+	packageVersionCache.clear();
 	readGitHead = createGitHeadReader();
 }
 
@@ -122,23 +134,50 @@ async function readSourceIdentity({ kind, path }: CodeSource): Promise<SourceIde
 	}
 	if (isSyntheticPath(path)) return {};
 	try {
-		return {
-			sha256: createHash("sha256")
-				.update(await readFile(path))
-				.digest("hex"),
-		};
+		const stats = await stat(path, { bigint: true });
+		const revision = fileRevision(stats);
+		const cached = extensionSha256Cache.get(path);
+		if (cached && cached.revision === revision && cached.observedAt - cached.mtimeMs >= RACY_STAT_WINDOW_MS) {
+			return { sha256: cached.sha256 };
+		}
+		const sha256 = createHash("sha256")
+			.update(await readFile(path))
+			.digest("hex");
+		extensionSha256Cache.set(path, {
+			revision,
+			mtimeMs: Number(stats.mtimeNs / 1_000_000n),
+			observedAt: Date.now(),
+			sha256,
+		});
+		return { sha256 };
 	} catch {
+		extensionSha256Cache.delete(path);
 		// An extension built from a factory can carry a path that is no file, as SDK hosts and tests do.
 		return {};
 	}
 }
 
 async function readPackageVersion(packageDir: string): Promise<string | undefined> {
+	const manifestPath = join(packageDir, "package.json");
 	try {
-		const manifest: unknown = JSON.parse(await readFile(join(packageDir, "package.json"), "utf8"));
-		const version = (manifest as { version?: unknown } | null)?.version;
-		return typeof version === "string" ? version : undefined;
+		const stats = await stat(manifestPath, { bigint: true });
+		const revision = fileRevision(stats);
+		const cached = packageVersionCache.get(manifestPath);
+		if (cached && cached.revision === revision && cached.observedAt - cached.mtimeMs >= RACY_STAT_WINDOW_MS) {
+			return cached.version;
+		}
+		const manifest: unknown = JSON.parse(await readFile(manifestPath, "utf8"));
+		const rawVersion = (manifest as { version?: unknown } | null)?.version;
+		const version = typeof rawVersion === "string" ? rawVersion : undefined;
+		packageVersionCache.set(manifestPath, {
+			revision,
+			mtimeMs: Number(stats.mtimeNs / 1_000_000n),
+			observedAt: Date.now(),
+			version,
+		});
+		return version;
 	} catch {
+		packageVersionCache.delete(manifestPath);
 		// No manifest, or one that does not parse: the package has no version.
 		return undefined;
 	}

@@ -355,6 +355,42 @@ describe("ToolExecutionComponent parity", () => {
 		expect(render(false)).toContain("Took 4.2s");
 	});
 
+	test("dispose() stops live tool timer intervals and prevents setExpanded() from restarting them", () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		let renderRequests = 0;
+		const ui = createFakeTui();
+		ui.requestRender = () => {
+			renderRequests++;
+		};
+		const component = new ToolExecutionComponent(
+			"bash",
+			"tool-bash-dispose",
+			{ command: "sleep 10" },
+			{},
+			createBashToolDefinition(process.cwd(), { exposeSessionEnvironment: false }),
+			ui,
+			process.cwd(),
+		);
+		component.markExecutionStarted();
+		component.updateResult({ content: [{ type: "text", text: "running..." }], isError: false }, true);
+
+		const beforeTick = renderRequests;
+		vi.advanceTimersByTime(1_000);
+		expect(renderRequests).toBeGreaterThan(beforeTick);
+
+		component.dispose();
+		const afterDispose = renderRequests;
+		vi.advanceTimersByTime(5_000);
+		expect(renderRequests).toBe(afterDispose);
+
+		// Expanding a disposed row that remained in the transcript must not restart the 1s timer.
+		component.setExpanded(true);
+		const afterExpand = renderRequests;
+		vi.advanceTimersByTime(5_000);
+		expect(renderRequests).toBe(afterExpand);
+	});
+
 	test("does not duplicate built-in headers when passed the active built-in definition", () => {
 		const component = new ToolExecutionComponent(
 			"read",

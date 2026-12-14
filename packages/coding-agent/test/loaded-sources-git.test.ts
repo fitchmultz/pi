@@ -1,10 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	describeLoadedSource,
+	findStaleSources,
 	forgetLoadedSources,
 	importRemembered,
 	primeLoadedSources,
@@ -185,4 +188,36 @@ it("starts Git HEAD queries during primeLoadedSources and reuses them in importR
 	expect(loaded).toBe("ok");
 	await expectCurrentHead(repo);
 	expectGitCalls(1);
+});
+
+it("skips re-hashing unchanged extension files on repeated findStaleSources checks and detects edits", async () => {
+	const extPath = join(root, "standalone.ts");
+	writeFileSync(extPath, "export default function() {}\n");
+	const oldTime = new Date(Date.now() - 5_000);
+	utimesSync(extPath, oldTime, oldTime);
+
+	const source = { kind: "extension" as const, path: extPath };
+	const readSpy = vi.spyOn(fsp, "readFile");
+	syncBuiltinESMExports();
+	try {
+		await importRemembered(source, async () => "loaded");
+		const readsAfterImport = readSpy.mock.calls.filter(([p]) => p === extPath).length;
+		expect(readsAfterImport).toBe(1);
+
+		const ext = {
+			resolvedPath: extPath,
+			sourceInfo: { origin: "top-level", source: extPath, scope: "user", path: extPath },
+		} as never;
+		expect(await findStaleSources([ext])).toEqual([]);
+		expect(readSpy.mock.calls.filter(([p]) => p === extPath).length).toBe(readsAfterImport);
+
+		writeFileSync(extPath, "export default function() { return 1; }\n");
+		const stale = await findStaleSources([ext]);
+		expect(stale).toHaveLength(1);
+		expect(stale[0]?.path).toBe(extPath);
+		expect(readSpy.mock.calls.filter(([p]) => p === extPath).length).toBe(readsAfterImport + 1);
+	} finally {
+		readSpy.mockRestore();
+		syncBuiltinESMExports();
+	}
 });

@@ -38,15 +38,24 @@ input.on("line", (line) => {
 input.on("close", () => process.disconnect?.());
 `;
 	writeFileSync(join(bundle, "cli-worker.js"), worker);
+	writeFileSync(
+		join(bundle, "cli-runtime.js"),
+		`import { createInterface } from "node:readline";
+export async function runCli() {
+${worker.replace('import { createInterface } from "node:readline";', "")}
+	return new Promise((resolve) => input.once("close", () => resolve(0)));
+}
+`,
+	);
 	writeFileSync(join(packageDir, "dist", "cli.js"), worker);
 	const resolver = new URL("../packages/coding-agent/src/experimental/source-resolver.ts", import.meta.url).href;
-	const run = (args) => {
+	const run = (args, extraEnv = {}) => {
 		const result = spawnSync(process.execPath, [
 			join(scripts, "profile.mjs"), "--runtime", "node", "--mode", "rpc", "--skip-build",
 			"--cpu-profile", "--profile-dir", profiles, "--label", "fixture", ...args,
 		], {
 			cwd: root,
-			env: { ...process.env, NODE_OPTIONS: `--import=${resolver}` },
+			env: { ...process.env, NODE_OPTIONS: `--import=${resolver}`, ...extraEnv },
 			encoding: "utf8",
 			timeout: 15_000,
 		});
@@ -55,7 +64,11 @@ input.on("close", () => process.disconnect?.());
 		assert.match(result.stdout, /METRIC fixture_ms=30\.0/);
 		return result.stdout;
 	};
-	const outputs = [run(["--bundle", "--warmup", "1"]), run(["--bundle"]), run([])];
+	const outputs = [
+		run(["--bundle", "--warmup", "1"], { PI_WORKING_SESSION_SOCKET: join(root, "ws.sock") }),
+		run(["--bundle"]),
+		run([]),
+	];
 	const retained = readdirSync(profiles, { recursive: true })
 		.filter((file) => file.endsWith(".cpuprofile"))
 		.map((file) => {
@@ -64,11 +77,12 @@ input.on("close", () => process.disconnect?.());
 			const hasWorkerFrames = profile.nodes.some((node) => node.callFrame.functionName === "workerStartupProbe");
 			return { path: relative(root, path).replaceAll("\\", "/"), hasWorkerFrames };
 		});
-	assert.equal(retained.filter((profile) => profile.hasWorkerFrames).length, 4, "every startup retains its actual worker frames");
-	assert.equal(retained.length, 7, "three managed runs retain launcher and worker; unbundled retains its CLI");
+	assert.equal(retained.filter((profile) => profile.hasWorkerFrames).length, 4, "every startup retains its actual worker/CLI frames");
+	assert.equal(retained.length, 6, "two supervised runs retain launcher and worker; bundled RPC and unbundled retain their single CLI process");
 	const reported = outputs.flatMap((output) => [...output.matchAll(/^  (launcher|worker|CLI) profile: (.+)$/gm)]);
-	assert.equal(new Set(reported.map((match) => match[2])).size, 7, "all retained profiles are reported without stale-path reuse");
-	assert.equal(reported.filter(([, role]) => role === "worker").length, 3, "managed workers are identified as workers");
+	assert.equal(new Set(reported.map((match) => match[2])).size, 6, "all retained profiles are reported without stale-path reuse");
+	assert.equal(reported.filter(([, role]) => role === "worker").length, 2, "managed workers are identified as workers");
+	assert.equal(reported.filter(([, role]) => role === "CLI").length, 2, "in-process bundled RPC and unbundled runs are identified as CLI");
 	for (const [, role, path] of reported) {
 		const profile = retained.find((profile) => profile.path === path);
 		assert.ok(profile, `reported ${role} profile exists: ${path}`);

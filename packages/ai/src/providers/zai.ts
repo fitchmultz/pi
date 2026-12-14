@@ -14,7 +14,7 @@ export function zaiProvider(): Provider<ZaiApi> {
 		name: "Z.AI",
 		baseUrl: ZAI_CODING_COMPLETIONS_BASE_URL,
 		auth: { apiKey: envApiKeyAuth("Z.AI API key", ["ZAI_API_KEY"]) },
-		models: Object.values(ZAI_MODELS).map((model) => normalizeZaiModel(model) as Model<ZaiApi>),
+		models: () => Object.values(ZAI_MODELS).map((model) => normalizeZaiModel(model) as Model<ZaiApi>),
 		api: {
 			"openai-completions": openAICompletionsApi(),
 			"openai-responses": openAIResponsesApi(),

@@ -687,6 +687,8 @@ process.send({ type: 'pi:ready' });`,
 		writeFileSync(
 			entry,
 			`
+Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
 process.argv = [process.execPath, ${JSON.stringify(join(a, "dist", "bundle", "cli.js"))}];
 await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url).href)});
 `,
@@ -713,6 +715,8 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 		writeFileSync(
 			entry,
 			`
+Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
 process.on("exit", () => {
 	process.kill(process.pid, "SIGHUP");
 });
@@ -877,8 +881,10 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 			sighupListeners: 0,
 		});
 
-		// --version --unknown-flag falls through to superviseCli (spawning cli-worker.js).
-		expect(await runCliLauncher(["--version", "--unknown-flag"], join(a, "dist", "bundle", "cli.js"))).toBe(0);
+		// On an interactive TTY, --version --unknown-flag falls through to superviseCli (spawning cli-worker.js).
+		expect(
+			await runCliLauncher(["--version", "--unknown-flag"], join(a, "dist", "bundle", "cli.js"), { isTTY: true }),
+		).toBe(0);
 		expect(f.read()).toHaveLength(1);
 		expect(f.read()[0]?.execArgv[0]).toBe("--max-semi-space-size=8");
 	});
@@ -905,36 +911,58 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 		}
 	});
 
-	it("preserves worker supervision with --max-semi-space-size=8 for session, mode, print, export, working-session, and error runs", async () => {
+	it("routes non-interactive CLI modes in-process while preserving worker supervision for interactive TTY, working-session, and error runs", async () => {
 		const f = await fixture();
 		const a = f.release("A", "ready();");
-		const cli = join(a, "dist", "bundle", "cli.js");
+		const bundleDir = join(a, "dist", "bundle");
+		const cli = join(bundleDir, "cli.js");
+		const inProcessLog = join(f.root, "in-process.jsonl");
+		writeFileSync(
+			join(bundleDir, "cli-runtime.js"),
+			`
+import { appendFileSync } from "node:fs";
+export async function runCli(args) {
+	appendFileSync(${JSON.stringify(inProcessLog)}, JSON.stringify(args) + "\\n");
+	return 0;
+}
+`,
+		);
 
-		const supervisedInvocations: string[][] = [
-			[],
-			["--mode", "rpc"],
-			["--mode", "json"],
-			["-p", "hello"],
-			["--print"],
-			["--working-session", join(f.root, "ws.json")],
-			["--export", join(f.root, "session.jsonl")],
-			["--agent-dir"],
-			["--mode", "invalid"],
-			["-x"],
+		const supervisedInvocations: Array<{ args: string[]; isTTY: boolean }> = [
+			{ args: [], isTTY: true },
+			{ args: ["--mode", "text"], isTTY: true },
+			{ args: ["--working-session", join(f.root, "ws.json")], isTTY: false },
+			{ args: ["--working-session", join(f.root, "ws.json"), "-p", "hi"], isTTY: false },
+			{ args: ["--agent-dir"], isTTY: true },
+			{ args: ["--mode", "invalid"], isTTY: true },
+			{ args: ["-x"], isTTY: true },
 		];
-		for (const args of supervisedInvocations) {
-			expect(await runCliLauncher(args, cli)).toBe(0);
+		for (const { args, isTTY } of supervisedInvocations) {
+			expect(await runCliLauncher(args, cli, { isTTY })).toBe(0);
 		}
 
-		// Working-session transport env vars always force worker supervision, even for --version or --help.
+		// Non-interactive modes and non-TTY runs execute in-process via cli-runtime.js with zero worker spawns.
+		const inProcessInvocations: Array<{ args: string[]; isTTY: boolean }> = [
+			{ args: ["--mode", "rpc"], isTTY: true },
+			{ args: ["--mode", "json"], isTTY: true },
+			{ args: ["-p", "hello"], isTTY: true },
+			{ args: ["--print"], isTTY: true },
+			{ args: ["--export", join(f.root, "session.jsonl")], isTTY: true },
+			{ args: [], isTTY: false },
+		];
+		for (const { args, isTTY } of inProcessInvocations) {
+			expect(await runCliLauncher(args, cli, { isTTY })).toBe(0);
+		}
+
+		// Working-session transport env vars always force worker supervision, even for --version, --help, or non-TTY.
 		const previousExitPath = process.env.PI_WORKING_SESSION_EXIT_PATH;
 		const previousSocket = process.env.PI_WORKING_SESSION_SOCKET;
 		try {
 			process.env.PI_WORKING_SESSION_EXIT_PATH = join(f.root, "exit.json");
-			expect(await runCliLauncher(["--version"], cli)).toBe(0);
+			expect(await runCliLauncher(["--version"], cli, { isTTY: false })).toBe(0);
 			delete process.env.PI_WORKING_SESSION_EXIT_PATH;
 			process.env.PI_WORKING_SESSION_SOCKET = join(f.root, "ws.sock");
-			expect(await runCliLauncher(["--help"], cli)).toBe(0);
+			expect(await runCliLauncher(["--help"], cli, { isTTY: false })).toBe(0);
 		} finally {
 			if (previousExitPath === undefined) delete process.env.PI_WORKING_SESSION_EXIT_PATH;
 			else process.env.PI_WORKING_SESSION_EXIT_PATH = previousExitPath;
@@ -947,6 +975,11 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 		for (const receipt of receipts) {
 			expect(receipt.execArgv[0]).toBe("--max-semi-space-size=8");
 		}
+		const ranInProcess = readFileSync(inProcessLog, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line) as string[]);
+		expect(ranInProcess).toEqual(inProcessInvocations.map((entry) => entry.args));
 	});
 
 	it("executes short-lived non-session commands in the bundled CLI without spawning a worker", () => {
@@ -997,12 +1030,10 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 		}
 	}, 30_000);
 
-	it("still spawns the --max-semi-space-size=8 worker for bundled --mode rpc runs", () => {
+	it("runs bundled --mode rpc directly in-process without spawning a worker", () => {
 		const rpc = runBundledCliWithSpawnSpy(["--no-session", "--mode", "rpc"]);
 		expect(rpc.status).toBe(0);
-		expect(rpc.spawns).toHaveLength(1);
-		expect(rpc.spawns[0]?.args[0]).toBe("--max-semi-space-size=8");
-		expect(rpc.spawns[0]?.args.some((arg) => arg.endsWith("cli-worker.js"))).toBe(true);
+		expect(rpc.spawns).toEqual([]);
 	});
 
 	// Regression from fitchmultz/pi#670.

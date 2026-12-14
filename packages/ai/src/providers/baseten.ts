@@ -10,7 +10,7 @@ export function basetenProvider(): Provider<"openai-completions"> {
 		name: "Baseten",
 		baseUrl: "https://inference.baseten.co/v1",
 		auth: { apiKey: envApiKeyAuth("Baseten API key", ["BASETEN_API_KEY"]) },
-		models: [...Object.values(BASETEN_MODELS), ...Object.values(BASETEN_CLASSIFIER_MODELS)],
+		models: () => [...Object.values(BASETEN_MODELS), ...Object.values(BASETEN_CLASSIFIER_MODELS)],
 		api: openAICompletionsApi(),
 		// Baseten serves TypeSafe's System One protocol at /v1/systemone.
 		classifiers: { "typesafe-system-one": typesafeSystemOneApi() },

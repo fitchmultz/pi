@@ -140,4 +140,25 @@ describe("FileModelsStore", () => {
 		expect(stored.one).toBeDefined();
 		expect(stored.two).toBeUndefined();
 	});
+
+	it("preserves read cache revision across write() and delete() and stores minified JSON", async () => {
+		const path = join(sharedTempDir, "revision-cache.json");
+		const store = new FileModelsStore(path);
+		const opens = vi.spyOn(fs, "openSync");
+		syncBuiltinESMExports();
+		const snapshotReads = () => opens.mock.calls.filter(([p, flags]) => p === path && flags === "r").length;
+
+		await store.write("one", { models: [model("one", "m1")], checkedAt: 100 });
+		const raw = readFileSync(path, "utf8");
+		expect(raw).not.toContain("\n  ");
+
+		const readsAfterWrite = snapshotReads();
+		expect((await store.read("one"))?.models.map((entry) => entry.id)).toEqual(["m1"]);
+		expect(snapshotReads()).toBe(readsAfterWrite);
+
+		await store.delete("one");
+		const readsAfterDelete = snapshotReads();
+		expect(await store.read("one")).toBeUndefined();
+		expect(snapshotReads()).toBe(readsAfterDelete);
+	});
 });

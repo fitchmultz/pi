@@ -4945,4 +4945,136 @@ describe("TuiAltScreen", () => {
 			overlayTui.stop({ preserveScreen: true });
 		}
 	});
+
+	it("does not start a 2s tmux poll timer in idle text-only panes and pauses polling on FOCUS_OUT", async (t) => {
+		const originalEnv = process.env;
+		process.env = {
+			...originalEnv,
+			TMUX: "/tmp/tmux-501/default,1234,26",
+			TMUX_PANE: "%42",
+			TERM: "tmux-256color",
+		};
+		delete process.env.TERM_PROGRAM;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.ITERM_SESSION_ID;
+		delete process.env.LC_TERMINAL;
+		delete process.env.POCKETMUX;
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		resetCapabilitiesCache();
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		const setIntervalSpy = t.mock.method(globalThis, "setInterval");
+		t.after(() => {
+			process.env = originalEnv;
+			resetCapabilitiesCache();
+		});
+
+		const ghostty = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t200",
+			].join("\n"),
+		);
+		let probeCalls = 0;
+		const terminal = new RecordingTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			probeTmuxCapabilities: () => {
+				probeCalls++;
+				return ghostty;
+			},
+		});
+		tui.addChild(new Text("plain text only", 0, 0));
+		tui.start();
+		try {
+			await terminal.waitForRender(tui);
+			assert.strictEqual(probeCalls, 1, "runs one initial startup probe");
+			assert.strictEqual(setIntervalSpy.mock.callCount(), 0, "does not create poll timer without images");
+
+			// Idle ticks in a text-only pane must never spawn tmux probes.
+			t.mock.timers.tick(10_000);
+			await Promise.resolve();
+			assert.strictEqual(probeCalls, 1, "does not poll while idle with no images");
+
+			// FOCUS_IN and resize still re-probe immediately on demand.
+			terminal.sendInput("\x1b[I");
+			await terminal.waitForRender(tui);
+			assert.strictEqual(probeCalls, 2, "FOCUS_IN still re-probes on demand");
+			terminal.resize(44, 6);
+			await terminal.waitForRender(tui);
+			assert.strictEqual(probeCalls, 3, "resize still re-probes on demand");
+			assert.strictEqual(setIntervalSpy.mock.callCount(), 0, "still no poll timer without images");
+
+			// Adding an image re-probes JIT and activates polling while focused.
+			tui.addChild(
+				new Image(
+					base64Png,
+					"image/png",
+					{ fallbackColor: String },
+					{ imageId: 109, maxWidthCells: 4, maxHeightCells: 2, filename: "late.png" },
+					{ widthPx: 9, heightPx: 18 },
+				),
+			);
+			tui.requestRender();
+			await terminal.waitForRender(tui);
+			assert.strictEqual(probeCalls, 4, "JIT re-probe fires when first image appears");
+			assert.strictEqual(setIntervalSpy.mock.callCount(), 1, "poll timer starts once an image is active");
+
+			// FOCUS_OUT pauses the poll timer until focus returns.
+			terminal.sendInput("\x1b[O");
+			const callsAfterBlur = probeCalls;
+			t.mock.timers.tick(6_000);
+			await Promise.resolve();
+			assert.strictEqual(probeCalls, callsAfterBlur, "does not poll while unfocused");
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+	});
+
+	it("skips re-rendering unchanged ScrollView transcript when a sibling Loader ticks", async (t) => {
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		const terminal = new RecordingTerminal(40, 10);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, { mouse: false });
+
+		let transcriptRenders = 0;
+		const transcript = new Container();
+		const originalRender = transcript.render.bind(transcript);
+		transcript.render = (width: number) => {
+			transcriptRenders++;
+			return originalRender(width);
+		};
+		for (let i = 0; i < 20; i++) {
+			transcript.addChild(new Text(`message line ${i}`, 0, 0));
+		}
+
+		const statusContainer = new Container();
+		const loader = new Loader(
+			tui,
+			(s) => s,
+			(s) => s,
+			"Working...",
+		);
+		statusContainer.addChild(loader);
+
+		const scrollView = new ScrollView(transcript, { follow: "end", primary: true });
+		const layout = new VStack([{ component: scrollView, grow: 1 }, { component: statusContainer }]);
+		tui.setLayoutRoot(layout);
+		tui.start();
+		try {
+			await terminal.waitForRender(tui);
+			const initialRenders = transcriptRenders;
+			assert.ok(initialRenders >= 1);
+
+			// Advance Loader spinner several ticks: statusContainer updates, transcript stays cached.
+			t.mock.timers.tick(80);
+			await terminal.waitForRender(tui);
+			t.mock.timers.tick(80);
+			await terminal.waitForRender(tui);
+			assert.strictEqual(transcriptRenders, initialRenders, "Loader ticks must not re-render unchanged transcript");
+		} finally {
+			loader.stop();
+			tui.stop({ preserveScreen: true });
+		}
+	});
 });

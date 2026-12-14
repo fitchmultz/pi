@@ -2590,7 +2590,7 @@ export class InteractiveMode {
 						return { cancelled: true };
 					}
 
-					this.chatContainer.clear();
+					this.disposeChatContainer(new Set(this.pendingTools.values()));
 					this.lastFailedTurnComponents = [];
 					this.activeRetryErrorComponents = [];
 					this.renderInitialMessages();
@@ -2876,9 +2876,32 @@ export class InteractiveMode {
 		return true;
 	}
 
+	private disposePendingTools(): void {
+		for (const component of this.pendingTools.values()) {
+			component.dispose();
+		}
+		this.pendingTools.clear();
+	}
+
+	private disposeChatContainer(preserve?: ReadonlySet<Component>): void {
+		const disposeSubtree = (component: Component): void => {
+			if (preserve?.has(component)) return;
+			if (component instanceof ToolExecutionComponent) {
+				component.dispose();
+				return;
+			}
+			if (component instanceof Container) {
+				for (const child of component.children) disposeSubtree(child);
+			}
+		};
+		for (const child of this.chatContainer.children) disposeSubtree(child);
+		this.chatContainer.clear();
+	}
+
 	private renderCurrentSessionState(): void {
 		this.loadedResourcesContainer.clear();
-		this.chatContainer.clear();
+		this.disposePendingTools();
+		this.disposeChatContainer();
 		this.lastFailedTurnComponents = [];
 		this.activeRetryErrorComponents = [];
 		this.pendingMessagesContainer.clear();
@@ -2887,7 +2910,6 @@ export class InteractiveMode {
 		this.streamingComponent = undefined;
 		this.streamingMessage = undefined;
 		this.pendingMessageDiagnostics = undefined;
-		this.pendingTools.clear();
 		this.renderInitialMessages();
 	}
 
@@ -4142,7 +4164,7 @@ export class InteractiveMode {
 
 		switch (event.type) {
 			case "agent_start":
-				this.pendingTools.clear();
+				this.disposePendingTools();
 				// Restore main escape handler if retry handler is still active
 				// (retry success event fires later, but we need main handler now)
 				if (this.retryEscapeHandler) {
@@ -4337,7 +4359,7 @@ export class InteractiveMode {
 							this.streamingMessage.stopReason === "error"
 								? [this.streamingComponent, ...this.pendingTools.values()]
 								: [];
-						this.pendingTools.clear();
+						this.disposePendingTools();
 						this.maybeSuggestBugReport(this.streamingMessage);
 					} else {
 						this.lastFailedTurnComponents = [];
@@ -4349,6 +4371,7 @@ export class InteractiveMode {
 						);
 						for (const [toolCallId, component] of [...this.pendingTools.entries()]) {
 							if (!survivingToolCallIds.has(toolCallId)) {
+								component.dispose();
 								this.chatContainer.removeChild(component);
 								this.pendingTools.delete(toolCallId);
 								continue;
@@ -4429,7 +4452,7 @@ export class InteractiveMode {
 					this.streamingComponent = undefined;
 					this.streamingMessage = undefined;
 				}
-				this.pendingTools.clear();
+				this.disposePendingTools();
 
 				this.ui.requestRender();
 				break;
@@ -5448,7 +5471,7 @@ export class InteractiveMode {
 	private rebuildChatFromMessages(): void {
 		const entries = this.sessionManager.getBranch({ images: "defer" });
 		const alreadyMountedEntries = entries.length - this.deferredSessionEntries.length;
-		this.chatContainer.clear();
+		this.disposeChatContainer(new Set(this.pendingTools.values()));
 		this.lastFailedTurnComponents = [];
 		this.activeRetryErrorComponents = [];
 		this.renderSessionEntries(entries, {
@@ -7079,7 +7102,7 @@ export class InteractiveMode {
 						}
 
 						// Update UI
-						this.chatContainer.clear();
+						this.disposeChatContainer(new Set(this.pendingTools.values()));
 						this.lastFailedTurnComponents = [];
 						this.activeRetryErrorComponents = [];
 						this.renderInitialMessages();
@@ -8687,6 +8710,8 @@ export class InteractiveMode {
 			this.isInitialized = false;
 			await this.stopInteractiveTui(fullscreenExitOutput);
 		}
+		this.disposePendingTools();
+		this.disposeChatContainer();
 		this.unregisterSignalHandlers();
 	}
 }

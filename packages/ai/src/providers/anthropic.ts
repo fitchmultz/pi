@@ -86,7 +86,7 @@ export function anthropicProvider(settings?: AnthropicMessagesSettings): Provide
 				load: loadAnthropicOAuth,
 			}),
 		},
-		models: Object.values(ANTHROPIC_MODELS),
+		models: () => Object.values(ANTHROPIC_MODELS),
 		api: anthropicMessagesApi(settings),
 	});
 }
