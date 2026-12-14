@@ -167,7 +167,7 @@ function checkoutStamp(dir: string): string {
 		if (stat.isDirectory()) {
 			for (const name of readdirSync(path).sort()) visit(join(path, name));
 		} else {
-			hash.update(`${relative(dir, path)}\0${stat.ino}:${stat.mtimeNs}:${stat.size}\0`);
+			hash.update(`${relative(dir, path)}\0${stat.ino}:${stat.ctimeNs}:${stat.size}\0`);
 		}
 	}
 	for (const name of readdirSync(dir).sort()) if (name !== ".git" && name !== "node_modules") visit(join(dir, name));

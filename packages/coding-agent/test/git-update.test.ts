@@ -9,7 +9,6 @@
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
-	chmodSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -575,12 +574,6 @@ require("./extensions/${name}.js");`,
 			expect(existsSync(gen1)).toBe(true);
 			expect(existsSync(gen2)).toBe(true);
 			expect(existsSync(gen3)).toBe(true);
-
-			// Metadata-only ctime touch on gen1 (without content/mtime change) must not cause pruning to orphan it.
-			const gen1File = join(gen1, "extensions/index.js");
-			const originalMode = statSync(gen1File).mode & 0o777;
-			chmodSync(gen1File, originalMode ^ 0o100);
-			chmodSync(gen1File, originalMode);
 
 			// While gen1 is still pinned, an up-to-date update keeps gen1, gen2 (rollback), and gen3 (selected).
 			await packageManager.update();

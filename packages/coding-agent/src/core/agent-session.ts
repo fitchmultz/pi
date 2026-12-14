@@ -608,6 +608,7 @@ export class AgentSession {
 	/** Context-only custom messages queued during a run, flushed once the current turn's tool results are in. */
 	private _pendingCustomMessages: CustomMessage[] = [];
 	private _instructionDirs = new InstructionTargets();
+	private readonly _settingsRunWorkingSessionActivity: typeof this.settingsManager.runWorkingSessionActivity;
 
 	// Compaction state
 	private _compactionAbortController: AbortController | undefined = undefined;
@@ -768,10 +769,11 @@ export class AgentSession {
 		this._buildRuntime({ activeToolNames: this._initialActiveToolNames });
 		if (this._usesDefaultTools) this._restoreToolsFromTranscript(this._defaultToolModifiers);
 		this._syncPersistentClock();
+		this._settingsRunWorkingSessionActivity = (action) => this.workingSessionGate.run(action);
 		this.agent.beforeMutation = this.workingSessionGate.beforeMutation;
 		this.sessionManager.beforeMutation = this.workingSessionGate.beforeMutation;
 		this.settingsManager.beforeMutation = this.workingSessionGate.beforeMutation;
-		this.settingsManager.runWorkingSessionActivity = (action) => this.workingSessionGate.run(action);
+		this.settingsManager.runWorkingSessionActivity = this._settingsRunWorkingSessionActivity;
 		this.agent.onTurnBoundary = () => this._grantWorkingSession("turn");
 		this.workingSessionGate.onIdle = () => {
 			this._flushBackgroundRuns();
@@ -2625,6 +2627,12 @@ export class AgentSession {
 		if (this._cacheWarmer) {
 			this._cacheWarmer.onWarmed = undefined;
 			this._cacheWarmer.cancel();
+		}
+		if (this.settingsManager.beforeMutation === this.workingSessionGate.beforeMutation) {
+			this.settingsManager.beforeMutation = undefined;
+		}
+		if (this.settingsManager.runWorkingSessionActivity === this._settingsRunWorkingSessionActivity) {
+			this.settingsManager.runWorkingSessionActivity = undefined;
 		}
 		cleanupSessionResources(this.sessionManager.getCacheSessionId());
 	}

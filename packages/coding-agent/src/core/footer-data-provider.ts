@@ -310,6 +310,7 @@ export class FooterDataProvider {
 			},
 			() => this.handleGitWatcherError(),
 		);
+		this.headWatcher?.unref();
 		if (pollGitHead) {
 			this.pollFile(this.gitPaths.headPath);
 		}
@@ -329,6 +330,7 @@ export class FooterDataProvider {
 				() => this.handleGitWatcherError(),
 			);
 			if (watcher) {
+				watcher.unref();
 				this.reftableWatchers.push(watcher);
 			} else if (!pollGitHead) {
 				return;

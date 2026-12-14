@@ -1,19 +1,10 @@
-import {
-	accessSync,
-	type BigIntStats,
-	constants,
-	existsSync,
-	openSync,
-	readFileSync,
-	realpathSync,
-	statSync,
-} from "fs";
+import { accessSync, constants, existsSync, openSync, readFileSync, realpathSync } from "fs";
 import { createRequire } from "module";
 import { homedir } from "os";
 import { basename, dirname, join, resolve, sep, win32 } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { spawnProcessSync } from "./utils/child-process.ts";
-import { fileRevision, normalizePath, pathsEqual } from "./utils/paths.ts";
+import { normalizePath, pathsEqual, StatFileCache } from "./utils/paths.ts";
 import { stripBom } from "./utils/text.ts";
 
 // =============================================================================
@@ -679,73 +670,8 @@ export interface DetectInstallChangeOptions {
 	startupCommit?: string;
 }
 
-const RACY_STAT_WINDOW_MS = 1000;
-const installVersionCache = new Map<
-	string,
-	{ revision: string; mtimeMs: number; observedAt: number; version: string | undefined }
->();
-const forkCommitCache = new Map<
-	string,
-	{ revision: string; mtimeMs: number; observedAt: number; commit: string | undefined }
->();
-
-function readCachedPackageVersion(
-	packageJsonPath: string,
-): { kind: "ok"; version: string | undefined } | { kind: "removed" } | { kind: "error" } {
-	let stats: BigIntStats;
-	try {
-		stats = statSync(packageJsonPath, { bigint: true });
-	} catch (error) {
-		installVersionCache.delete(packageJsonPath);
-		return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "removed" } : { kind: "error" };
-	}
-	const revision = fileRevision(stats);
-	const cached = installVersionCache.get(packageJsonPath);
-	if (cached && cached.revision === revision && cached.observedAt - cached.mtimeMs >= RACY_STAT_WINDOW_MS) {
-		return { kind: "ok", version: cached.version };
-	}
-	try {
-		const installed = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as PackageJson;
-		installVersionCache.set(packageJsonPath, {
-			revision,
-			mtimeMs: Number(stats.mtimeNs / 1_000_000n),
-			observedAt: Date.now(),
-			version: installed.version,
-		});
-		return { kind: "ok", version: installed.version };
-	} catch (error) {
-		installVersionCache.delete(packageJsonPath);
-		return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "removed" } : { kind: "error" };
-	}
-}
-
-function readCachedForkCommit(releasePath: string): string | undefined {
-	let stats: BigIntStats;
-	try {
-		stats = statSync(releasePath, { bigint: true });
-	} catch {
-		forkCommitCache.delete(releasePath);
-		return undefined;
-	}
-	const revision = fileRevision(stats);
-	const cached = forkCommitCache.get(releasePath);
-	if (cached && cached.revision === revision && cached.observedAt - cached.mtimeMs >= RACY_STAT_WINDOW_MS) {
-		return cached.commit;
-	}
-	try {
-		const commit = parseForkReleaseReceipt(readFileSync(releasePath, "utf8"))?.commit;
-		forkCommitCache.set(releasePath, {
-			revision,
-			mtimeMs: Number(stats.mtimeNs / 1_000_000n),
-			observedAt: Date.now(),
-			commit,
-		});
-		return commit;
-	} catch {
-		forkCommitCache.delete(releasePath);
-		return undefined;
-	}
-}
+const installVersionCache = new StatFileCache<string | undefined>();
+const forkCommitCache = new StatFileCache<string | undefined>();
 
 /**
  * Detect that the package this process runs from changed on disk, for example after `pi update`,
@@ -762,13 +688,28 @@ export function detectInstallChange(
 ): InstallChange | undefined {
 	// The Bun binary embeds its code, so replacing the executable does not affect this process.
 	if (isBunBinary || !packageJsonPath) return undefined;
-	const installedResult = readCachedPackageVersion(packageJsonPath);
-	if (installedResult.kind === "removed") return { kind: "removed" };
-	if (installedResult.kind === "error") return undefined;
-	const installedVersion = installedResult.version;
+	let installedVersion: string | undefined;
+	try {
+		installedVersion = installVersionCache.readSync(
+			packageJsonPath,
+			() => (JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as PackageJson).version,
+		);
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "removed" } : undefined;
+	}
 	const releasePath =
 		options?.forkReleasePath ?? (packageJsonPath === startupPackageJsonPath ? forkReleasePath : undefined);
-	const installedCommit = releasePath ? readCachedForkCommit(releasePath) : undefined;
+	let installedCommit: string | undefined;
+	if (releasePath) {
+		try {
+			installedCommit = forkCommitCache.readSync(
+				releasePath,
+				() => parseForkReleaseReceipt(readFileSync(releasePath, "utf8"))?.commit,
+			);
+		} catch {
+			// Ignore transient missing or partial fork-release receipts during install checks.
+		}
+	}
 	if (installedVersion && installedVersion !== VERSION) {
 		return {
 			kind: "updated",
