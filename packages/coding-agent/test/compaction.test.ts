@@ -613,14 +613,59 @@ describe("Large session fixture", () => {
 		expect(loaded.model).not.toBeNull();
 	});
 
-	it("includes assistant textSignature characters in compaction token estimates", () => {
+	it("excludes opaque replay signatures from compaction token estimates and cut-point sizing", () => {
 		const unsigned = createAssistantMessage("ok");
-		const signed: AssistantMessage = {
+		const withTextSig: AssistantMessage = {
 			...unsigned,
 			content: [{ type: "text", text: "ok", textSignature: "x".repeat(4_000) }],
 		};
+		const withThinkingSig: AssistantMessage = {
+			...unsigned,
+			content: [
+				{
+					type: "thinking",
+					thinking: "plan",
+					thinkingSignature: JSON.stringify({
+						type: "reasoning",
+						id: "rs_1",
+						encrypted_content: "e".repeat(40_000),
+					}),
+				},
+				{ type: "text", text: "ok" },
+			],
+		};
+		const withToolSig: AssistantMessage = {
+			...unsigned,
+			content: [
+				{ type: "toolCall", id: "call-1", name: "read", arguments: {}, thoughtSignature: "t".repeat(4_000) },
+			],
+		};
 		expect(estimateTokens(unsigned)).toBe(1);
-		expect(estimateTokens(signed)).toBe(1_001);
+		expect(estimateTokens(withTextSig)).toBe(1);
+		expect(estimateTokens(withThinkingSig)).toBe(2);
+		expect(estimateTokens(withToolSig)).toBe(2);
+
+		const entries: SessionEntry[] = [
+			{
+				type: "message",
+				id: "u1",
+				parentId: null,
+				timestamp: "2026-01-01T00:00:00Z",
+				message: createUserMessage("first"),
+			},
+			{ type: "message", id: "a1", parentId: "u1", timestamp: "2026-01-01T00:00:01Z", message: withThinkingSig },
+			{
+				type: "message",
+				id: "u2",
+				parentId: "a1",
+				timestamp: "2026-01-01T00:00:02Z",
+				message: createUserMessage("second"),
+			},
+			{ type: "message", id: "a2", parentId: "u2", timestamp: "2026-01-01T00:00:03Z", message: withThinkingSig },
+		];
+		// Large encrypted signatures must not exhaust a 100-token retention window.
+		const cut = findCutPoint(entries, 0, entries.length, 100);
+		expect(cut.firstKeptEntryIndex).toBe(0);
 	});
 });
 

@@ -323,12 +323,11 @@ export function estimateTokens(message: AgentMessage): number {
 			const assistant = message as AssistantMessage;
 			for (const block of assistant.content) {
 				if (block.type === "text") {
-					chars += block.text.length + (block.textSignature?.length ?? 0);
+					chars += block.text.length;
 				} else if (block.type === "thinking") {
-					chars += block.thinking.length + (block.thinkingSignature?.length ?? 0);
+					chars += block.thinking.length;
 				} else if (block.type === "toolCall") {
-					chars +=
-						block.name.length + JSON.stringify(block.arguments).length + (block.thoughtSignature?.length ?? 0);
+					chars += block.name.length + JSON.stringify(block.arguments).length;
 				}
 			}
 			return Math.ceil(chars / 4);

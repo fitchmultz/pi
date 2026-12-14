@@ -697,19 +697,47 @@ describe("AgentSession provider summary block", () => {
 	});
 
 	it.each([
-		["openai", "default", "priority", "default"],
+		["openai", "default", "priority", undefined],
 		["openai", "priority", "default", "priority"],
 		["openai-codex", "default", "priority", undefined],
 		["openai-codex", "priority", undefined, "priority"],
+		["chatgpt-rotate", "default", "priority", undefined],
 	] as const)(
 		"pins %s's recorded %s tier on the wire after a hook switches to %s",
 		async (provider, recorded, changed, expected) => {
-			const model = { ...getModel(provider, "gpt-6.2-sol"), baseUrl: "https://responses.test" };
-			let tier = expected;
+			const baseModel =
+				provider === "chatgpt-rotate"
+					? { ...getModel("openai", "gpt-6.2-sol"), provider: "chatgpt-rotate" }
+					: getModel(provider, "gpt-6.2-sol");
+			const model = { ...baseModel, baseUrl: "https://responses.test" };
+			const token = Buffer.from(
+				JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct_test" } }),
+			).toString("base64url");
+			const apiKey = provider === "openai-codex" ? `e30.${token}.sig` : "sk-test-key";
+			let tier: "default" | "priority" | undefined = expected;
 			const harness = await createHarness({
 				settings: { compaction: { enabled: false } },
 				extensionFactories: [
 					(pi) => {
+						if (provider === "chatgpt-rotate") {
+							pi.registerProvider("chatgpt-rotate", {
+								api: "openai-responses",
+								apiKey,
+								baseUrl: model.baseUrl,
+								models: [
+									{
+										id: model.id,
+										name: model.name,
+										reasoning: model.reasoning,
+										input: model.input,
+										cost: model.cost,
+										contextWindow: model.contextWindow,
+										maxTokens: model.maxTokens,
+										compat: model.compat,
+									},
+								],
+							});
+						}
 						pi.on("before_provider_request", (event) => {
 							const { service_tier: _tier, ...payload } = event.payload as Record<string, unknown>;
 							return Object.freeze({
@@ -724,15 +752,13 @@ describe("AgentSession provider summary block", () => {
 			});
 			harnesses.push(harness);
 			harness.session.agent.state.model = model;
-			const token = Buffer.from(
-				JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct_test" } }),
-			).toString("base64url");
-			const apiKey = provider === "openai-codex" ? `e30.${token}.sig` : "sk-test-key";
-			await harness.authStorage.modify(provider, async () =>
-				provider === "openai-codex"
-					? { type: "oauth", access: apiKey, refresh: "unused", expires: Date.now() + 60_000 }
-					: { type: "api_key", key: apiKey },
-			);
+			if (provider !== "chatgpt-rotate") {
+				await harness.authStorage.modify(provider, async () =>
+					provider === "openai-codex"
+						? { type: "oauth", access: apiKey, refresh: "unused", expires: Date.now() + 60_000 }
+						: { type: "api_key", key: apiKey },
+				);
+			}
 			const requests: Array<{ input: JsonObject[]; service_tier?: string }> = [];
 			const summaryBlock = { type: "compaction", id: "cmp_1", encrypted_content: "encrypted" };
 			const fetch: typeof globalThis.fetch = async (_url, init) => {

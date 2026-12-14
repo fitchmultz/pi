@@ -1,7 +1,11 @@
 import type { ResponseStreamEvent } from "openai/resources/responses/responses.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { streamSimple as streamOpenAICodexResponses } from "../src/api/openai-codex-responses.ts";
-import { processResponsesStream } from "../src/api/openai-responses-shared.ts";
+import {
+	convertResponsesMessages,
+	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+	processResponsesStream,
+} from "../src/api/openai-responses-shared.ts";
 import type { AssistantMessage, Model } from "../src/types.ts";
 import { AssistantMessageEventStream } from "../src/utils/event-stream.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
@@ -168,5 +172,137 @@ describe("OpenAI Responses reasoning removals", () => {
 				details: { transformations: [prefixMismatch] },
 			},
 		]);
+	});
+
+	it("evicts reasoning items already reported as prefix_mismatch on later turns while keeping live items and tool calls", () => {
+		const deadReasoning = { type: "reasoning", id: "rs_dead", encrypted_content: "enc_dead", summary: [] };
+		const liveReasoning = { type: "reasoning", id: "rs_live", encrypted_content: "enc_live", summary: [] };
+		const orgReasoning = { type: "reasoning", id: "rs_org", encrypted_content: "enc_org", summary: [] };
+		const onlyDeadReasoning = { type: "reasoning", id: "rs_only_dead", encrypted_content: "enc_only", summary: [] };
+
+		const firstAssistant: AssistantMessage = {
+			...createOutput(),
+			stopReason: "toolUse",
+			content: [
+				{ type: "thinking", thinking: "", thinkingSignature: JSON.stringify(deadReasoning) },
+				{ type: "thinking", thinking: "", thinkingSignature: JSON.stringify(orgReasoning) },
+				{ type: "toolCall", id: "call_1|fc_1", name: "lookup", arguments: { key: "a" } },
+			],
+		};
+		const deadOnlyAssistant: AssistantMessage = {
+			...createOutput(),
+			stopReason: "stop",
+			content: [{ type: "thinking", thinking: "", thinkingSignature: JSON.stringify(onlyDeadReasoning) }],
+		};
+		const laterAssistant: AssistantMessage = {
+			...createOutput(),
+			stopReason: "stop",
+			content: [
+				{ type: "thinking", thinking: "", thinkingSignature: JSON.stringify(liveReasoning) },
+				{ type: "text", text: "done" },
+			],
+			diagnostics: [
+				{
+					type: "openai_input_transformations",
+					timestamp: Date.now(),
+					details: {
+						transformations: [
+							{ type: "reasoning", id: "rs_dead", action: "removed", reason: "prefix_mismatch" },
+							{ type: "reasoning", id: "rs_only_dead", action: "removed", reason: "prefix_mismatch" },
+							organizationMismatch,
+						],
+					},
+				},
+			],
+		};
+
+		const input = convertResponsesMessages(
+			model,
+			normalizeContext({
+				messages: [
+					{ role: "user", content: "start", timestamp: 1 },
+					firstAssistant,
+					{
+						role: "toolResult",
+						toolCallId: "call_1|fc_1",
+						toolName: "lookup",
+						content: [{ type: "text", text: "1" }],
+						isError: false,
+						timestamp: 2,
+					},
+					deadOnlyAssistant,
+					{ role: "user", content: "continue", timestamp: 3 },
+					laterAssistant,
+					{ role: "user", content: "next", timestamp: 4 },
+				],
+			}),
+			OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+		);
+
+		const replayedReasoningIds = input.flatMap((item) => (item.type === "reasoning" ? [item.id] : []));
+		expect(replayedReasoningIds).toEqual(["rs_org", "rs_live"]);
+		// Paired function_call keeps its fc_ ID so post-compaction prefix binding stays intact.
+		expect(input).toContainEqual(
+			expect.objectContaining({ type: "function_call", id: "fc_1", call_id: "call_1", name: "lookup" }),
+		);
+	});
+
+	it("does not evict reasoning items based on diagnostics from another model or errored turns", () => {
+		const reasoning = { type: "reasoning", id: "rs_keep", encrypted_content: "enc_keep", summary: [] };
+		const firstAssistant: AssistantMessage = {
+			...createOutput(),
+			stopReason: "stop",
+			content: [
+				{ type: "thinking", thinking: "", thinkingSignature: JSON.stringify(reasoning) },
+				{ type: "text", text: "first" },
+			],
+		};
+		const otherModelDiagnostic: AssistantMessage = {
+			...createOutput(),
+			model: "gpt-6.3-astra",
+			stopReason: "stop",
+			content: [{ type: "text", text: "other model" }],
+			diagnostics: [
+				{
+					type: "openai_input_transformations",
+					timestamp: Date.now(),
+					details: {
+						transformations: [{ type: "reasoning", id: "rs_keep", action: "removed", reason: "prefix_mismatch" }],
+					},
+				},
+			],
+		};
+		const erroredDiagnostic: AssistantMessage = {
+			...createOutput(),
+			stopReason: "error",
+			content: [],
+			diagnostics: [
+				{
+					type: "openai_input_transformations",
+					timestamp: Date.now(),
+					details: {
+						transformations: [{ type: "reasoning", id: "rs_keep", action: "removed", reason: "prefix_mismatch" }],
+					},
+				},
+			],
+		};
+
+		const input = convertResponsesMessages(
+			model,
+			normalizeContext({
+				messages: [
+					{ role: "user", content: "start", timestamp: 1 },
+					firstAssistant,
+					{ role: "user", content: "next", timestamp: 2 },
+					otherModelDiagnostic,
+					erroredDiagnostic,
+					{ role: "user", content: "final", timestamp: 3 },
+				],
+			}),
+			OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+		);
+
+		const replayedReasoningIds = input.flatMap((item) => (item.type === "reasoning" ? [item.id] : []));
+		expect(replayedReasoningIds).toEqual(["rs_keep"]);
 	});
 });

@@ -31,6 +31,7 @@ import type {
 	AssistantMessage,
 	ImageContent,
 	JsonObject,
+	Message,
 	Model,
 	OpenAIResponsesReplay,
 	PersistentOptions,
@@ -440,6 +441,43 @@ export function prepareResponsesPrompt<TApi extends Api>(
 	return { input, requestTools: convertResponsesTools(requestTools, options?.toolOptions), requestEffortBaseline };
 }
 
+/**
+ * Collect reasoning item IDs that this model already removed due to `prefix_mismatch`
+ * on an earlier turn in the transcript. Once a prefix diverges before a reasoning item,
+ * replaying that same ID on later turns in the same branch is rejected every time.
+ */
+function collectPrefixMismatchedReasoningIds<TApi extends Api>(
+	messages: readonly Message[],
+	model: Model<TApi>,
+): ReadonlySet<string> | undefined {
+	let removed: Set<string> | undefined;
+	for (const msg of messages) {
+		if (msg.role !== "assistant") continue;
+		if (msg.provider !== model.provider || msg.api !== model.api || msg.model !== model.id) continue;
+		if (!msg.diagnostics) continue;
+		for (const diagnostic of msg.diagnostics) {
+			if (diagnostic.type !== "openai_input_transformations") continue;
+			const transformations = diagnostic.details?.transformations;
+			if (!Array.isArray(transformations)) continue;
+			for (const transformation of transformations) {
+				if (typeof transformation !== "object" || transformation === null) continue;
+				const { type, id, action, reason } = transformation as Record<string, unknown>;
+				if (
+					type === "reasoning" &&
+					action === "removed" &&
+					reason === "prefix_mismatch" &&
+					typeof id === "string" &&
+					id.length > 0
+				) {
+					removed ??= new Set();
+					removed.add(id);
+				}
+			}
+		}
+	}
+	return removed;
+}
+
 function renderResponsesTranscript<TApi extends Api>(
 	model: Model<TApi>,
 	context: TranscriptContext,
@@ -478,6 +516,7 @@ function renderResponsesTranscript<TApi extends Api>(
 	};
 
 	const transformedMessages = transformMessages(normalizedContext.messages, model, normalizeToolCallId);
+	const removedReasoningIds = collectPrefixMismatchedReasoningIds(transformedMessages, model);
 	const toolSupport = options?.toolSupport ?? "none";
 	const transcriptTools = resolveTranscriptTools(normalizedContext.messages, toolSupport);
 	let declaredAdditionalTools = false;
@@ -615,7 +654,9 @@ function renderResponsesTranscript<TApi extends Api>(
 				if (block.type === "thinking") {
 					if (block.thinkingSignature) {
 						const reasoningItem = JSON.parse(block.thinkingSignature) as ResponseReasoningItem;
-						output.push(reasoningItem);
+						if (!removedReasoningIds?.has(reasoningItem.id)) {
+							output.push(reasoningItem);
+						}
 					}
 				} else if (block.type === "text") {
 					const textBlock = block as TextContent;

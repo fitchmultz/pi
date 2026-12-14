@@ -330,26 +330,36 @@ describe("session context edits", () => {
 		expect(estimate.tokens).toBe(target === "anchor" ? 5 : 6);
 	});
 
-	// Regression for upstream #9409: replayed reasoning must consume the retention budget.
-	it.each(["thinking", "toolCall"] as const)("counts %s signatures in estimates and compaction cuts", (type) => {
-		const session = SessionManager.inMemory();
-		session.appendMessage({ role: "user", content: "old", timestamp: Date.now() });
-		const response = assistant("");
-		response.usage = { ...response.usage, input: 0, output: 0, totalTokens: 0 };
-		const signature = "s".repeat(400_000);
-		response.content =
-			type === "thinking"
-				? [{ type, thinking: "", thinkingSignature: signature }]
-				: [{ type, id: "call-1", name: "read", arguments: {}, thoughtSignature: signature }];
-		const signedId = session.appendMessage(response);
-		session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
+	it.each(["thinking", "toolCall"] as const)(
+		"excludes opaque %s signatures from compaction estimates and retention cuts",
+		(type) => {
+			const session = SessionManager.inMemory();
+			session.appendMessage({ role: "user", content: "old ".repeat(200), timestamp: Date.now() });
+			const keptUserId = session.appendMessage({
+				role: "user",
+				content: "recent ".repeat(80),
+				timestamp: Date.now(),
+			});
+			const response = assistant("");
+			response.usage = { ...response.usage, input: 0, output: 0, totalTokens: 0 };
+			const signature = "s".repeat(400_000);
+			response.content =
+				type === "thinking"
+					? [{ type, thinking: "", thinkingSignature: signature }]
+					: [{ type, id: "call-1", name: "read", arguments: {}, thoughtSignature: signature }];
+			session.appendMessage(response);
+			session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
 
-		const estimate = estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch());
-		expect(estimate.tokens).toBe(type === "thinking" ? 100_002 : 100_004);
-		const preparation = prepareCompaction(session.getBranch(), DEFAULT_COMPACTION_SETTINGS);
-		expect(preparation?.firstKeptEntryId).toBe(signedId);
-		expect(preparation?.tokensBefore).toBe(estimate.tokens);
-	});
+			const estimate = estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch());
+			expect(estimate.tokens).toBe(type === "thinking" ? 341 : 343);
+			const preparation = prepareCompaction(session.getBranch(), {
+				...DEFAULT_COMPACTION_SETTINGS,
+				keepRecentTokens: 100,
+			});
+			expect(preparation?.firstKeptEntryId).toBe(keptUserId);
+			expect(preparation?.tokensBefore).toBe(estimate.tokens);
+		},
+	);
 
 	it("does not reuse post-edit assistant usage after a later compaction", () => {
 		const session = SessionManager.inMemory();
