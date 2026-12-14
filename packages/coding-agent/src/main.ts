@@ -98,6 +98,7 @@ import { InteractiveMode, runPrintMode, runRpcMode } from "./modes/index.ts";
 import { initTheme, setThemeJsonValidator, stopThemeWatcher } from "./modes/interactive/theme/theme.ts";
 import { validateThemeJson } from "./modes/interactive/theme/theme-schema.ts";
 import { cleanupManagedInstall, handleConfigCommand, handlePackageCommand } from "./package-manager-cli.ts";
+import { isEnvFlagEnabled, isOfflineModeEnabled } from "./utils/env-flags.ts";
 import { isLocalPath, normalizePath, resolvePath } from "./utils/paths.ts";
 import { cleanupWindowsSelfUpdateQuarantine } from "./utils/windows-self-update.ts";
 
@@ -124,11 +125,6 @@ async function readPipedStdin(): Promise<string | undefined> {
 		});
 		process.stdin.resume();
 	});
-}
-
-function isTruthyEnvFlag(value: string | undefined): boolean {
-	if (!value) return false;
-	return value === "1" || value.toLowerCase() === "true" || value.toLowerCase() === "yes";
 }
 
 function resolveAppMode(parsed: Args, stdinIsTTY: boolean, stdoutIsTTY: boolean): AppMode {
@@ -692,8 +688,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	// Commands and startup selectors can load user-authored themes before runtime creation.
 	setThemeJsonValidator(validateThemeJson);
 	const extensionFactories = [...builtInExtensions, ...(options?.extensionFactories ?? [])];
-	const offlineMode =
-		saved?.launch?.offline ?? (args.includes("--offline") || isTruthyEnvFlag(process.env.PI_OFFLINE));
+	const offlineMode = saved?.launch?.offline ?? (parsed.offline || isOfflineModeEnabled());
 	if (saved?.launch?.offline === false) delete process.env.PI_OFFLINE;
 	if (offlineMode) {
 		process.env.PI_OFFLINE = "1";
@@ -810,7 +805,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		appMode === "interactive" &&
 		!parsed.help &&
 		parsed.listModels === undefined &&
-		!isTruthyEnvFlag(process.env.PI_STARTUP_BENCHMARK)
+		!isEnvFlagEnabled(process.env.PI_STARTUP_BENCHMARK)
 			? createManagedRestart()
 			: undefined;
 	if (managedRestart) {
@@ -1189,7 +1184,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		process.exit(1);
 	}
 
-	const startupBenchmark = isTruthyEnvFlag(process.env.PI_STARTUP_BENCHMARK);
+	const startupBenchmark = isEnvFlagEnabled(process.env.PI_STARTUP_BENCHMARK);
 	if (startupBenchmark && appMode !== "interactive") {
 		console.error(chalk.red("Error: PI_STARTUP_BENCHMARK only supports interactive mode"));
 		process.exit(1);

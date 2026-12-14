@@ -1,4 +1,5 @@
 import { compare, valid } from "semver";
+import { isEnvFlagEnabled, isOfflineModeEnabled } from "./env-flags.ts";
 import { fetchWithRetry } from "./management-http.ts";
 import { getPiUserAgent } from "./pi-user-agent.ts";
 
@@ -52,7 +53,7 @@ export async function getLatestPiRelease(
 	currentVersion: string,
 	options: { timeoutMs?: number; retry?: boolean } = {},
 ): Promise<LatestPiRelease | undefined> {
-	if (process.env.PI_OFFLINE) return undefined;
+	if (isOfflineModeEnabled("nonempty")) return undefined;
 
 	const response = await fetchWithRetry(
 		LATEST_VERSION_URL,
@@ -95,7 +96,7 @@ export async function getLatestPiVersion(
 }
 
 export async function checkForNewPiVersion(currentVersion: string): Promise<LatestPiRelease | undefined> {
-	if (process.env.PI_SKIP_VERSION_CHECK) return undefined;
+	if (isEnvFlagEnabled(process.env.PI_SKIP_VERSION_CHECK, "nonempty")) return undefined;
 
 	try {
 		const latestRelease = await getLatestPiRelease(currentVersion);

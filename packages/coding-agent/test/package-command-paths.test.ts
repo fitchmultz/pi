@@ -408,6 +408,22 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 		expect(stdout).not.toContain("up to date");
 	});
 
+	it.each([
+		{ args: ["--", "--offline"], expected: "0" },
+		{ args: ["--system-prompt", "--offline"], expected: "0" },
+		{ args: ["--offline"], expected: "1" },
+	])("applies only a parsed --offline option at startup: $args (PIF-362)", async ({ args, expected }) => {
+		vi.stubEnv("PI_OFFLINE", "0");
+		vi.stubEnv("PI_SKIP_VERSION_CHECK", "0");
+		vi.mocked(process.exit).mockImplementationOnce((code) => {
+			throw new Error(`exit ${code}`);
+		});
+
+		await expect(main(["--version", ...args])).rejects.toThrow("exit 0");
+		expect(process.env.PI_OFFLINE).toBe(expected);
+		expect(process.env.PI_SKIP_VERSION_CHECK).toBe(expected);
+	});
+
 	it("does not report packages as up to date in offline mode", async () => {
 		prepareStaleNpmPackage("1.2.0", "1.3.0");
 		// main() writes both variables in offline mode; stubbing them lets afterEach restore them.
@@ -712,6 +728,7 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 	});
 
 	it("allows explicit self-update checks when automatic version checks are disabled", async () => {
+		vi.stubEnv("PI_OFFLINE", "false");
 		const previousSkipVersionCheck = process.env.PI_SKIP_VERSION_CHECK;
 		process.env.PI_SKIP_VERSION_CHECK = "1";
 		const fetchMock = vi.fn(async () => Response.json({ version: VERSION }));

@@ -85,6 +85,7 @@ import {
 } from "@earendil-works/pi-ai/utils/model-operations";
 import { getAgentDir } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
+import { isOfflineModeEnabled } from "../utils/env-flags.ts";
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
 import { PI_GOOGLE_AI_ULTRA_CLIENT } from "./client-identity.ts";
 import { isSessionTransportFetch } from "./http-dispatcher.ts";
@@ -426,7 +427,7 @@ export class ModelRuntime implements Models {
 			modelsPath,
 			modelsStore,
 			providers,
-			process.env.PI_OFFLINE === undefined,
+			!isOfflineModeEnabled("present"),
 		);
 		runtime.configureRadiusProviders();
 		runtime.rebuildProviders();

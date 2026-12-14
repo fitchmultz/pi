@@ -43,6 +43,7 @@ import lockfile from "proper-lockfile";
 import { gt, maxSatisfying, rcompare, satisfies, valid, validRange } from "semver";
 import { CONFIG_DIR_NAME } from "../config.ts";
 import { spawnProcess, spawnProcessSync, waitForChildProcess } from "../utils/child-process.ts";
+import { isOfflineModeEnabled } from "../utils/env-flags.ts";
 import { type GitSource, parseGitUrl } from "../utils/git.ts";
 import {
 	isGitGenerationEntry,
@@ -104,13 +105,6 @@ function getNonInteractiveGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 const UPDATE_CHECK_CONCURRENCY = 4;
 const GIT_UPDATE_CONCURRENCY = 4;
-
-/** Whether PI_OFFLINE is set; package installs and updates then skip all network access. */
-export function isOfflineModeEnabled(): boolean {
-	const value = process.env.PI_OFFLINE;
-	if (!value) return false;
-	return value === "1" || value.toLowerCase() === "true" || value.toLowerCase() === "yes";
-}
 
 function isExactNpmVersion(version: string | undefined): boolean {
 	return valid(version ?? "") !== null;

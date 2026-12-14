@@ -1341,6 +1341,7 @@ describe("Native working sessions", () => {
 	it.each(["sdk", "services"] as const)(
 		"captures native %s launch and trust without caller-supplied state",
 		async (owner) => {
+			vi.stubEnv("PI_OFFLINE", "false");
 			const h = await createHarness();
 			harnesses.push(h);
 			const agentDir = join(h.tempDir, "private-agent");
@@ -1399,15 +1400,19 @@ describe("Native working sessions", () => {
 				agentDir,
 				extensions: [selected],
 				trustProject: false,
+				offline: false,
 				noSkills: true,
 				noContextFiles: true,
 			});
+			vi.stubEnv("PI_OFFLINE", "1");
 			const restored = await createAgentSession({
 				workingSession: hold.state,
 				modelRuntime: h.session.modelRuntime,
 			});
 			try {
 				expect(existsSync(marker)).toBe(false);
+				expect(restored.session.modelRuntime.offline).toBe(false);
+				expect(process.env.PI_OFFLINE).toBeUndefined();
 				expect(restored.session.settingsManager.isProjectTrusted()).toBe(false);
 				expect(restored.session.extensionRunner.getRegisteredCommands().map(({ name }) => name)).toContain(
 					"selected-resource",

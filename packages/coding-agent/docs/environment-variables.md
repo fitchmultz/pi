@@ -74,7 +74,7 @@ When disabled, Pi removes inherited values for these variables so nested Pi proc
 
 ## Pi Process Configuration
 
-These variables are read by Pi itself:
+Pi reads these variables itself. For `PI_OFFLINE` and `PI_SKIP_VERSION_CHECK`, use `1`, `true`, or `yes` to enable the flag and `0`, `false`, `no`, or `off` to disable it. Values are case-insensitive.
 
 | Variable | Description |
 |----------|-------------|

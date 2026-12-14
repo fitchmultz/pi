@@ -42,6 +42,25 @@ describe("version checks", () => {
 		await expect(checkForNewPiVersion("1.2.2")).resolves.toEqual({ version: "1.2.3" });
 	});
 
+	it.each(["0", "False", "NO", "off"])("checks for updates with both flags set to %s (PIF-362)", async (value) => {
+		vi.stubEnv("PI_OFFLINE", value);
+		vi.stubEnv("PI_SKIP_VERSION_CHECK", value);
+		vi.stubGlobal("fetch", async () => Response.json({ version: "1.2.4" }));
+
+		await expect(checkForNewPiVersion("1.2.3")).resolves.toEqual({ version: "1.2.4" });
+	});
+
+	it.each(["1", "TrUe", "YES", "unknown"])("keeps version requests blocked with PI_OFFLINE=%s", async (value) => {
+		vi.stubEnv("PI_OFFLINE", value);
+		vi.stubEnv("PI_SKIP_VERSION_CHECK", "0");
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+
+		await expect(checkForNewPiVersion("1.2.3")).resolves.toBeUndefined();
+		await expect(getLatestPiVersion("1.2.3")).resolves.toBeUndefined();
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
 	it("uses the pi.dev version check api with a pi user agent", async () => {
 		const fetchMock = vi.fn(async () => Response.json({ version: "1.2.4" }));
 		vi.stubGlobal("fetch", fetchMock);
