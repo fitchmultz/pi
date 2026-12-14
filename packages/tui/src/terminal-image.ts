@@ -262,8 +262,6 @@ function buildTmuxProbeArgs(): string[] {
 	];
 }
 
-const execFileAsync = promisify(execFile);
-
 /**
  * Queries this pane's tmux options and the client(s) attached to its session in a single call
  * for OSC 8 hyperlink forwarding, image passthrough, outer client identity, native Sixel support,
@@ -284,7 +282,7 @@ function probeTmuxCapabilities(): TmuxCapabilities {
 
 /** Async single-invocation pane-scoped tmux capability & attached-client snapshot. */
 export async function probeTmuxCapabilitiesAsync(): Promise<TmuxCapabilities> {
-	const { stdout } = await execFileAsync("tmux", buildTmuxProbeArgs(), {
+	const { stdout } = await promisify(execFile)("tmux", buildTmuxProbeArgs(), {
 		encoding: "utf8",
 		timeout: 250,
 	});
