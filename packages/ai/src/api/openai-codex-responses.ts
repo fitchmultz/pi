@@ -35,6 +35,7 @@ import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import {
 	applyServiceTierPricing,
+	computeReasoningPrefixHashes,
 	convertResponsesMessages,
 	getOpenAIProviderSummaryBlock,
 	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
@@ -319,6 +320,12 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			if (nextBody !== undefined) {
 				body = nextBody as RequestBody;
 			}
+			// Codex Standard omits service_tier; strip explicit "default" from hooks or routing
+			// providers (such as chatgpt-rotate) at the final Codex wire boundary without mutating frozen payloads.
+			if (body.service_tier === "default") {
+				const { service_tier: _defaultTier, ...standardBody } = body;
+				body = standardBody;
+			}
 			const websocketRequestId = codexSessionId || uuidv7();
 			// Codex expects an originator on every request; it is not attribution.
 			const identityHeaders = { originator: "pi", ...getIdentityHeaders(model, options?.identity) };
@@ -557,6 +564,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						model,
 						body.service_tier,
 						grammarToolInputProperties,
+						body.input,
 						options,
 					);
 				} catch (error) {
@@ -690,7 +698,7 @@ function buildRequestBody(
 		body.max_output_tokens = Math.max(options.maxTokens, MIN_OUTPUT_TOKENS);
 	}
 
-	if (options?.serviceTier !== undefined) {
+	if (options?.serviceTier !== undefined && options.serviceTier !== "default") {
 		body.service_tier = options.serviceTier;
 	}
 
@@ -765,6 +773,7 @@ async function processStream(
 	model: Model<"openai-codex-responses">,
 	requestServiceTier: RequestBody["service_tier"],
 	grammarToolInputProperties: ReadonlyMap<string, string>,
+	requestInput: RequestBody["input"],
 	options?: OpenAICodexResponsesOptions,
 ): Promise<void> {
 	await processResponsesStream(
@@ -781,6 +790,7 @@ async function processStream(
 		{
 			serviceTier: requestServiceTier,
 			grammarToolInputProperties,
+			getReasoningPrefixHashes: () => computeReasoningPrefixHashes(requestInput),
 			resolveServiceTier: resolveCodexServiceTier,
 			applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
 			failedResponseError: codexFailedResponseError,
@@ -1133,6 +1143,7 @@ async function processWebSocketStream(
 			{
 				serviceTier: requestBody.service_tier,
 				grammarToolInputProperties,
+				getReasoningPrefixHashes: () => computeReasoningPrefixHashes(fullBody.input),
 				resolveServiceTier: resolveCodexServiceTier,
 				applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
 				failedResponseError: codexFailedResponseError,

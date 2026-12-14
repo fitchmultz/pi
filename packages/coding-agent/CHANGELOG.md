@@ -117,8 +117,9 @@
 
 ### Fixed
 
-- `grep`, `find`, and `ls` no longer suggest increasing the result count when the byte limit already cuts the output short.
+- Separated compaction retention cut-point sizing (`estimateContentTokens()` for visible conversation against `keepRecentTokens`) from full replay-signature context accounting (`estimateTokens()` with a 4x replay ceiling in `findCutPoint()` / `findProjectedCutPoint()`), so ordinary encrypted reasoning signatures no longer starve retained conversation history while pathological reasoning-heavy tails still trigger compaction and context-budget checks.
 - `grep` keeps the first match in view on long lines. `read` no longer prompts for an empty page after a final newline.
+- `grep`, `find`, and `ls` no longer suggest increasing the result count when the byte limit already cuts the output short.
 - OpenAI provider-summary requests keep the recorded service tier of the first retained reply when an extension changes the current tier.
 - After cancellation, background commands started by an extension can wake the session without re-enabling wakes from older jobs.
 - Reject Intel macOS in `pi update --fork` before running subprocesses, and keep `.git` excluded from `find` when a POSIX directory name merely ends in a literal `\.git`.
@@ -254,6 +255,7 @@
 - Idle background commands now release the delivery lock and recovery timer when their completion notice is recorded before the session journal exists.
 - Managed restart failures report the last startup step reached by the replacement and, if it also fails, the previous worker.
 - Fixed every request failing when an MCP tool with `direct` exposure has a parameter name providers reject (`$vectorSearch`); such a tool is reached from codemode instead, including when settings, explicit activation, or a restored session request a direct declaration
+- Searching for a full MCP tool name with `tool_search` no longer loads a similar tool from another server when the requested tool is missing (PIF-356).
 
 ### Removed
 

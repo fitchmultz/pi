@@ -701,15 +701,44 @@ describe("AgentSession provider summary block", () => {
 		["openai", "priority", "default", "priority"],
 		["openai-codex", "default", "priority", undefined],
 		["openai-codex", "priority", undefined, "priority"],
+		["chatgpt-rotate", "default", "priority", undefined],
 	] as const)(
 		"pins %s's recorded %s tier on the wire after a hook switches to %s",
 		async (provider, recorded, changed, expected) => {
-			const model = { ...getModel(provider, "gpt-6.2-sol"), baseUrl: "https://responses.test" };
-			let tier = expected;
+			const baseModel =
+				provider === "chatgpt-rotate"
+					? { ...getModel("openai", "gpt-6.2-sol"), provider: "chatgpt-rotate" }
+					: getModel(provider, "gpt-6.2-sol");
+			const model = { ...baseModel, baseUrl: "https://responses.test" };
+			const token = Buffer.from(
+				JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct_test" } }),
+			).toString("base64url");
+			const apiKey =
+				provider === "openai-codex" || provider === "chatgpt-rotate" ? `e30.${token}.sig` : "sk-test-key";
+			let tier: "default" | "priority" | undefined = expected;
 			const harness = await createHarness({
 				settings: { compaction: { enabled: false } },
 				extensionFactories: [
 					(pi) => {
+						if (provider === "chatgpt-rotate") {
+							pi.registerProvider("chatgpt-rotate", {
+								api: "openai-responses",
+								apiKey,
+								baseUrl: model.baseUrl,
+								models: [
+									{
+										id: model.id,
+										name: model.name,
+										reasoning: model.reasoning,
+										input: model.input,
+										cost: model.cost,
+										contextWindow: model.contextWindow,
+										maxTokens: model.maxTokens,
+										compat: model.compat,
+									},
+								],
+							});
+						}
 						pi.on("before_provider_request", (event) => {
 							const { service_tier: _tier, ...payload } = event.payload as Record<string, unknown>;
 							return Object.freeze({
@@ -724,15 +753,13 @@ describe("AgentSession provider summary block", () => {
 			});
 			harnesses.push(harness);
 			harness.session.agent.state.model = model;
-			const token = Buffer.from(
-				JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct_test" } }),
-			).toString("base64url");
-			const apiKey = provider === "openai-codex" ? `e30.${token}.sig` : "sk-test-key";
-			await harness.authStorage.modify(provider, async () =>
-				provider === "openai-codex"
-					? { type: "oauth", access: apiKey, refresh: "unused", expires: Date.now() + 60_000 }
-					: { type: "api_key", key: apiKey },
-			);
+			if (provider !== "chatgpt-rotate") {
+				await harness.authStorage.modify(provider, async () =>
+					provider === "openai-codex"
+						? { type: "oauth", access: apiKey, refresh: "unused", expires: Date.now() + 60_000 }
+						: { type: "api_key", key: apiKey },
+				);
+			}
 			const requests: Array<{ input: JsonObject[]; service_tier?: string }> = [];
 			const summaryBlock = { type: "compaction", id: "cmp_1", encrypted_content: "encrypted" };
 			const fetch: typeof globalThis.fetch = async (_url, init) => {
@@ -763,8 +790,30 @@ describe("AgentSession provider summary block", () => {
 					headers: { "content-type": "text/event-stream" },
 				});
 			};
-			harness.session.agent.streamFunction = (model, context, options) =>
-				streamSimple(model, context, { ...options, apiKey, fetch, transport: "sse" });
+			const codexRouteModel =
+				provider === "chatgpt-rotate"
+					? { ...getModel("openai-codex", "gpt-6.2-sol"), baseUrl: model.baseUrl }
+					: undefined;
+			harness.session.agent.streamFunction = (reqModel, context, options) => {
+				if (!codexRouteModel)
+					return streamSimple(reqModel, context, { ...options, apiKey, fetch, transport: "sse" });
+				// Routing providers expose api: "openai-responses" on the virtual model while dispatching to openai-codex-responses.
+				const inner = streamSimple(codexRouteModel, context, {
+					...options,
+					apiKey,
+					fetch,
+					transport: "sse",
+					onPayload: options?.onPayload ? (payload) => options.onPayload!(payload, reqModel) : undefined,
+				});
+				const originalResult = inner.result.bind(inner);
+				inner.result = async () => ({
+					...(await originalResult()),
+					provider: reqModel.provider,
+					api: reqModel.api,
+					model: reqModel.id,
+				});
+				return inner;
+			};
 
 			await harness.session.prompt("one");
 

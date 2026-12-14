@@ -354,6 +354,24 @@ interface ToolSearchOutcome {
 }
 
 /**
+ * A full MCP name alone asks to load that tool, even when its server has not registered yet.
+ * Keep fuzzy ranking for discovery, but never activate another server's tool as a substitute.
+ */
+function searchCandidates(tools: ToolInfo[], query: string): ToolInfo[] {
+	const name = query.trim().replace(SERVER_EDGES, "");
+	const qualified = /^mcp__[a-z0-9_-]+__[a-z0-9_-]+$/i.test(name);
+	// createMcpToolName can truncate a long server name before the second `__`.
+	const shortened = name.length === 64 && /^mcp__[a-z0-9_-]+_[0-9a-f]{8}$/i.test(name);
+	if (!qualified && !shortened) return tools;
+	const exact = tools.find((tool) => tool.name === name);
+	if (exact) return [exact];
+	// Script identifiers use `_` for `-`, but server and tool names are case-sensitive.
+	const identifier = toCodemodeIdentifier(name);
+	const aliases = tools.filter((tool) => toCodemodeIdentifier(tool.name) === identifier);
+	return aliases.length === 1 ? aliases : [];
+}
+
+/**
  * Rank the searchable tools and offer good inactive matches inline or activate them for the next
  * model call. Activation is recorded in the transcript like any tool change.
  *
@@ -376,7 +394,7 @@ async function searchAndLoad(
 		: undefined;
 	const preferInlineCodemode =
 		callableByName !== undefined && requestModel !== undefined && getMidConvoToolSupport(requestModel) === "none";
-	const all = tools.getAllTools();
+	const all = searchCandidates(tools.getAllTools(), query);
 	const modelAllowed = new Set(
 		all
 			.filter(

@@ -5,6 +5,7 @@ import { streamSimple as streamAzureOpenAIResponsesSimple } from "../src/api/azu
 import { streamSimple as streamOpenAICodexResponsesSimple } from "../src/api/openai-codex-responses.ts";
 import { streamSimple as streamOpenAIResponsesSimple } from "../src/api/openai-responses.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
+import { openaiCodexProvider } from "../src/providers/openai-codex.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { AssistantMessage, JsonObject, Message, Model, SystemMessage } from "../src/types.ts";
 
@@ -475,5 +476,49 @@ describe("OpenAI Responses provider summary blocks", () => {
 		}).result();
 		expect(capturedCodex[0]?.service_tier).toBe("priority");
 		expect(codexReply.serviceTier).toBe("priority");
+	});
+
+	it("omits service_tier: 'default' on openai-codex-responses from options and frozen onPayload results and advertises memberIsolatedWebSockets", async () => {
+		expect(openaiCodexProvider().memberIsolatedWebSockets).toBe(true);
+
+		const codexModel = getModel("openai-codex", "gpt-6.2-sol");
+		const baseContext = normalizeContext({
+			systemPrompt: "sys",
+			messages: [{ role: "user", content: "hi", timestamp: 1 }],
+		});
+		const wireBodies: Record<string, unknown>[] = [];
+		const mockFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+			const headers = new Headers(init?.headers);
+			const rawBody =
+				headers.get("content-encoding") === "zstd"
+					? zstdDecompressSync(init?.body as Uint8Array).toString("utf8")
+					: String(init?.body);
+			wireBodies.push(JSON.parse(rawBody) as Record<string, unknown>);
+			return sse([
+				{ type: "response.created", response: { id: "resp_codex_default" } },
+				{
+					type: "response.completed",
+					response: { id: "resp_codex_default", status: "completed", output: [], service_tier: "default" },
+				},
+			]);
+		}) as typeof globalThis.fetch;
+
+		await streamOpenAICodexResponsesSimple(codexModel, baseContext, {
+			apiKey: makeCodexJwt(),
+			transport: "sse",
+			serviceTier: "default",
+			fetch: mockFetch,
+		}).result();
+
+		await streamOpenAICodexResponsesSimple(codexModel, baseContext, {
+			apiKey: makeCodexJwt(),
+			transport: "sse",
+			onPayload: (payload) => Object.freeze({ ...(payload as Record<string, unknown>), service_tier: "default" }),
+			fetch: mockFetch,
+		}).result();
+
+		expect(wireBodies).toHaveLength(2);
+		expect(wireBodies[0]).not.toHaveProperty("service_tier");
+		expect(wireBodies[1]).not.toHaveProperty("service_tier");
 	});
 });

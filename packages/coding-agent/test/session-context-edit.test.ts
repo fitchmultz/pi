@@ -330,7 +330,7 @@ describe("session context edits", () => {
 		expect(estimate.tokens).toBe(target === "anchor" ? 5 : 6);
 	});
 
-	// Regression for upstream #9409: replayed reasoning must consume the retention budget.
+	// Regression for upstream #9409: replayed reasoning stays in context estimates and enforces the replay ceiling.
 	it.each(["thinking", "toolCall"] as const)("counts %s signatures in estimates and compaction cuts", (type) => {
 		const session = SessionManager.inMemory();
 		session.appendMessage({ role: "user", content: "old", timestamp: Date.now() });
@@ -342,13 +342,58 @@ describe("session context edits", () => {
 				? [{ type, thinking: "", thinkingSignature: signature }]
 				: [{ type, id: "call-1", name: "read", arguments: {}, thoughtSignature: signature }];
 		const signedId = session.appendMessage(response);
-		session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
 
+		// Indivisible tail: no later valid cut exists, so the cut falls back to the overflowing entry itself.
+		const trailingPreparation = prepareCompaction(session.getBranch(), DEFAULT_COMPACTION_SETTINGS);
+		expect(trailingPreparation?.firstKeptEntryId).toBe(signedId);
+
+		const nextId = session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
 		const estimate = estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch());
 		expect(estimate.tokens).toBe(type === "thinking" ? 100_002 : 100_004);
+		// With a later safe user boundary, the overflowing signature entry is excluded from the retained tail.
 		const preparation = prepareCompaction(session.getBranch(), DEFAULT_COMPACTION_SETTINGS);
-		expect(preparation?.firstKeptEntryId).toBe(signedId);
+		expect(preparation?.firstKeptEntryId).toBe(nextId);
 		expect(preparation?.tokensBefore).toBe(estimate.tokens);
+
+		// Even when an entry crosses both the visible target and the replay ceiling, exclude it when a later cut exists.
+		const bothSession = SessionManager.inMemory();
+		bothSession.appendMessage({ role: "user", content: "old", timestamp: Date.now() });
+		const bothResponse = assistant("");
+		bothResponse.usage = { ...bothResponse.usage, input: 0, output: 0, totalTokens: 0 };
+		bothResponse.content = [
+			{ type: "thinking", thinking: "", thinkingSignature: "s".repeat(400_000) },
+			{ type: "text", text: "v".repeat(100_000) },
+		];
+		bothSession.appendMessage(bothResponse);
+		const bothNextId = bothSession.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
+		expect(prepareCompaction(bothSession.getBranch(), DEFAULT_COMPACTION_SETTINGS)?.firstKeptEntryId).toBe(
+			bothNextId,
+		);
+	});
+
+	it("does not let ordinary encrypted signatures crowd out recent visible conversation in prepareCompaction", () => {
+		const session = SessionManager.inMemory();
+		session.appendMessage({ role: "user", content: "old ".repeat(200), timestamp: Date.now() });
+		const keptUserId = session.appendMessage({
+			role: "user",
+			content: "recent ".repeat(120),
+			timestamp: Date.now(),
+		});
+		const response = assistant("ok");
+		response.usage = { ...response.usage, input: 0, output: 0, totalTokens: 0 };
+		// 1,600 chars = 400 signature tokens (well within the 4x replay ceiling for keepRecentTokens: 200).
+		response.content = [
+			{ type: "thinking", thinking: "", thinkingSignature: "s".repeat(1_600) },
+			{ type: "text", text: "ok" },
+		];
+		session.appendMessage(response);
+		session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
+
+		const preparation = prepareCompaction(session.getBranch(), {
+			...DEFAULT_COMPACTION_SETTINGS,
+			keepRecentTokens: 200,
+		});
+		expect(preparation?.firstKeptEntryId).toBe(keptUserId);
 	});
 
 	it("does not reuse post-edit assistant usage after a later compaction", () => {

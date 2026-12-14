@@ -203,7 +203,9 @@ Scripts run in a QuickJS sandbox and reach the other tools through `tools.<name>
 
 The tool's [`callers` list](extensions.md#tool-exposure) determines which routes are available. A match restricted to model calls is loaded on any model. A match restricted to scripts returns an inline TypeScript declaration (`await tools.<name>({ ... })`) if `codemode` is active. Otherwise, searching for that tool by name reports it as unavailable. When both routes are available, `tool_search` prefers inline declarations on models that would have to rewrite the top-level tool list, such as Gemini 4 Carbon on GenerateContent or models on Bedrock. Gemini 4 Neon on Interactions can load tools for direct calls while keeping the cached tool list unchanged.
 
-A tool is a good match when one of these holds:
+Searching for a full MCP tool name alone, such as `mcp__ledger_east__balance`, only loads that tool. If its server has not registered it yet, Pi reports the name as unavailable instead of loading a similar tool from another server. Use a description such as `ledger balance` to discover similar tools.
+
+For other searches, a tool is a good match when one of these holds:
 
 - The query names it. The whole query is its name, or the part of its name after a `__` separator, with `_` or spaces between the parts: `linear_list_teams` and `linear list teams` name `mcp__linear__list_teams`. One word of a longer query names a tool when it is written as a name: with an underscore, or as `+word`.
 - Every word of the query is in the tool's name, its description and parameters, or its server's name.
