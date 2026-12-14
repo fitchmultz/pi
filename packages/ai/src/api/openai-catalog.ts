@@ -1,5 +1,34 @@
-import type { AnyModel, Api, Model } from "../types.ts";
+import type { AnyModel, Api, Model, ModelCost, ModelCostRates, ModelCostTier } from "../types.ts";
 import { isModelType } from "../utils/model-operations.ts";
+
+/** OpenAI's API long-context input threshold above which API keys pay 2x input / 1.5x output. */
+export const OPENAI_LONG_CONTEXT_INPUT_THRESHOLD = 272000;
+
+function roundCost(value: number): number {
+	return Number(value.toFixed(6));
+}
+
+/** Canonical OpenAI API >272K long-context tier (2x input/cache, 1.5x output). */
+export function openAILongContextTier(cost: ModelCostRates): ModelCostTier {
+	return {
+		inputTokensAbove: OPENAI_LONG_CONTEXT_INPUT_THRESHOLD,
+		input: roundCost(cost.input * 2),
+		output: roundCost(cost.output * 1.5),
+		cacheRead: roundCost(cost.cacheRead * 2),
+		cacheWrite: roundCost(cost.cacheWrite * 2),
+	};
+}
+
+function isDefaultOpenAILongContextTier(cost: ModelCost, tier: ModelCostTier): boolean {
+	const expected = openAILongContextTier(cost);
+	return (
+		tier.inputTokensAbove === expected.inputTokensAbove &&
+		tier.input === expected.input &&
+		tier.output === expected.output &&
+		tier.cacheRead === expected.cacheRead &&
+		tier.cacheWrite === expected.cacheWrite
+	);
+}
 
 /**
  * GPT-6 models that reject `reasoning.effort: "none"`, so `off` thinking is unavailable.
@@ -43,29 +72,87 @@ export const OPENAI_RESPONSES_INPUT_LIMITS = {
 	images: { maxPerRequest: 1500 },
 } as const;
 
+/**
+ * Mark OpenAI's inherited >272K API long-context tier on runtime-ingested `openai` models so
+ * Sign in with ChatGPT can omit it even after base-rate overrides or JSON serialization, while
+ * leaving explicit `models.json` replacement tiers unmarked.
+ * https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing
+ */
+export function tagInheritedOpenAILongContextTiers<TModel extends AnyModel>(model: TModel): TModel {
+	if (!isModelType(model, "chat")) return model;
+	if (model.provider !== "openai" || model.api !== "openai-responses") return model;
+	const tiers = model.cost.tiers;
+	if (!tiers?.some((tier) => !tier.inheritedOpenAILongContext && isDefaultOpenAILongContextTier(model.cost, tier))) {
+		return model;
+	}
+	return {
+		...model,
+		cost: {
+			...model.cost,
+			tiers: tiers.map((tier) =>
+				!tier.inheritedOpenAILongContext && isDefaultOpenAILongContextTier(model.cost, tier)
+					? { ...tier, inheritedOpenAILongContext: true as const }
+					: tier,
+			),
+		},
+	};
+}
+
+/**
+ * Return `model` without OpenAI's inherited catalog >272K long-context tier, preserving any
+ * explicit custom `cost.tiers` configured by the user (even when base rates were overridden
+ * or the model was JSON-serialized).
+ */
+export function withoutInheritedOpenAILongContextTier<TModel extends Model<Api>>(model: TModel): TModel {
+	const tiers = model.cost.tiers;
+	if (!tiers?.some((tier) => tier.inheritedOpenAILongContext === true)) return model;
+	const remaining = tiers.filter((tier) => tier.inheritedOpenAILongContext !== true);
+	const { tiers: _tiers, ...flatCost } = model.cost;
+	return {
+		...model,
+		cost: remaining.length > 0 ? { ...flatCost, tiers: remaining } : flatCost,
+	};
+}
+
+function withoutCatalogDefaultLongContextTier<TModel extends Model<Api>>(model: TModel): TModel {
+	const tiers = model.cost.tiers;
+	if (!tiers?.some((tier) => isDefaultOpenAILongContextTier(model.cost, tier))) return model;
+	const remaining = tiers.filter((tier) => !isDefaultOpenAILongContextTier(model.cost, tier));
+	const { tiers: _tiers, ...flatCost } = model.cost;
+	return {
+		...model,
+		cost: remaining.length > 0 ? { ...flatCost, tiers: remaining } : flatCost,
+	};
+}
+
 export function normalizeOpenAIModel<TModel extends AnyModel>(model: TModel): TModel {
 	if (!isModelType(model, "chat")) return model;
 	const isDirectOpenAI = model.provider === "openai" && model.api === "openai-responses";
 	const isCodex = model.provider === "openai-codex" && model.api === "openai-codex-responses";
 	if (!isDirectOpenAI && !isCodex) return model;
 
-	const needsPromptCache = isDirectOpenAI && model.cost.cacheWrite > 0 && model.promptCache === undefined;
-	const supportsImages = model.input.includes("image");
-	const needsBytes = supportsImages && model.inputLimits?.maxRequestBytes === undefined;
-	const needsImages = supportsImages && model.inputLimits?.images?.maxPerRequest === undefined;
-	if (!needsPromptCache && !needsBytes && !needsImages) return model;
+	// ChatGPT sign-in / Codex usage does not apply OpenAI API's inherited >272K long-context tier,
+	// even when an upstream pi.dev overlay still ships it.
+	// https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing
+	const baseModel = isCodex ? withoutCatalogDefaultLongContextTier(model) : model;
+	const strippedCodexTier = baseModel !== model;
+	const needsPromptCache = isDirectOpenAI && baseModel.cost.cacheWrite > 0 && baseModel.promptCache === undefined;
+	const supportsImages = baseModel.input.includes("image");
+	const needsBytes = supportsImages && baseModel.inputLimits?.maxRequestBytes === undefined;
+	const needsImages = supportsImages && baseModel.inputLimits?.images?.maxPerRequest === undefined;
+	if (!strippedCodexTier && !needsPromptCache && !needsBytes && !needsImages) return model;
 	return {
-		...model,
+		...baseModel,
 		...(needsPromptCache ? { promptCache: { ...OPENAI_EXPLICIT_PROMPT_CACHE_TTL } } : {}),
 		...(needsBytes || needsImages
 			? {
 					inputLimits: {
-						...model.inputLimits,
+						...baseModel.inputLimits,
 						...(needsBytes ? { maxRequestBytes: OPENAI_RESPONSES_INPUT_LIMITS.maxRequestBytes } : {}),
 						...(needsImages
 							? {
 									images: {
-										...model.inputLimits?.images,
+										...baseModel.inputLimits?.images,
 										maxPerRequest: OPENAI_RESPONSES_INPUT_LIMITS.images.maxPerRequest,
 									},
 								}

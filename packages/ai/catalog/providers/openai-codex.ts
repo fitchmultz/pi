@@ -5,8 +5,8 @@ import {
 	enableOpenAiGrammarTools,
 	enableOpenAiMidConvoSystemMessages,
 	OPENAI_MID_CONVO_EFFORT_MODEL_IDS,
+	OPENAI_STANDARD_COSTS,
 	OPENAI_TOOL_SEARCH_MODEL_IDS,
-	openAiStandardCost,
 	supportsOpenAiXhigh,
 } from "../families/openai.ts";
 
@@ -57,7 +57,9 @@ export default defineProvider({
 				baseUrl: "https://chatgpt.com/backend-api",
 				reasoning: true,
 				input: ["text", "image"],
-				cost: openAiStandardCost(id),
+				// ChatGPT sign-in / Codex usage does not apply the API's >272K long-context multiplier.
+				// https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing
+				cost: { ...OPENAI_STANDARD_COSTS[id] },
 				contextWindow,
 				maxTokens: 128000,
 			}),

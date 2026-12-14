@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
 	createModels,
 	createProvider,
@@ -9,9 +12,14 @@ import {
 	type Provider,
 	type RefreshModelsContext,
 } from "@earendil-works/pi-ai";
+import { stream as responsesStream } from "@earendil-works/pi-ai/api/openai-responses";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
+import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VERSION } from "../src/config.ts";
+import { ModelConfig } from "../src/core/model-config.ts";
+import { composeModelProvider } from "../src/core/provider-composer.ts";
 import {
 	type PersonalizeCatalog,
 	REMOTE_CATALOG_MODEL_TYPES,
@@ -131,6 +139,242 @@ describe("remote catalog provider", () => {
 			expect(restored.getModels()[0]?.cost.cacheWrite).toBe(rate);
 		},
 	);
+
+	it("strips >272K long-context cost tiers from fetched and restored openai-codex overlays", async () => {
+		const baseline: Model<"openai-codex-responses"> = {
+			...model("gpt-6.3-astra"),
+			api: "openai-codex-responses",
+			provider: "openai-codex",
+			baseUrl: "https://chatgpt.com/backend-api",
+			cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+		};
+		const remote = [
+			{
+				...baseline,
+				name: "Published GPT-6.3 Astra",
+				cost: {
+					...baseline.cost,
+					tiers: [{ inputTokensAbove: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+				},
+			},
+		];
+		vi.spyOn(globalThis, "fetch").mockResolvedValue(
+			new Response(JSON.stringify(remote), { headers: { "last-modified": "Thu, 15 Oct 2026 00:00:00 GMT" } }),
+		);
+		const makeProvider = () =>
+			withRemoteCatalog(
+				createProvider({
+					id: "openai-codex",
+					auth: { apiKey: { name: "Offline", resolve: async () => ({ auth: {} }) } },
+					models: [baseline],
+					api: {
+						stream: () => {
+							throw new Error("unused");
+						},
+						streamSimple: () => {
+							throw new Error("unused");
+						},
+					},
+				}),
+				"https://pi.dev",
+				0,
+			);
+		const store = new InMemoryModelsStore();
+		const provider = makeProvider();
+		await refreshProvider(provider, store);
+		const restored = makeProvider();
+		await refreshProvider(restored, store, { allowNetwork: false });
+		for (const candidate of [provider, restored]) {
+			const codexModel = candidate.getModels()[0];
+			expect(codexModel?.name).toBe("Published GPT-6.3 Astra");
+			expect(codexModel?.cost).toEqual({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 });
+			expect(codexModel?.cost.tiers).toBeUndefined();
+			expect(candidate.getModels()[0]).toBe(codexModel);
+		}
+	});
+
+	it("preserves inherited >272K tier provenance across base-only models.json overrides and clears it on explicit tier overrides", async () => {
+		const events = [
+			{ type: "response.created", response: { id: "resp_override" } },
+			{
+				type: "response.completed",
+				response: {
+					id: "resp_override",
+					status: "completed",
+					usage: {
+						input_tokens: 350_000,
+						output_tokens: 10_000,
+						total_tokens: 360_000,
+						input_tokens_details: { cached_tokens: 300_000, cache_write_tokens: 20_000 },
+					},
+				},
+			},
+		];
+		const sseBody = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+		const makeFetch = (): typeof globalThis.fetch => async () =>
+			new Response(sseBody, { headers: { "content-type": "text/event-stream" } });
+
+		const dir = mkdtempSync(join(tmpdir(), "pi-openai-override-"));
+		try {
+			// Seed the explicit tier override from a serialized built-in catalog tier (still carrying
+			// `inheritedOpenAILongContext: true`) to prove models.json strips inherited provenance on replacement.
+			const catalogGpt62 = openaiProvider()
+				.getModels()
+				.find((candidate) => candidate.id === "gpt-6.2-astra");
+			const copiedCatalogTier = JSON.parse(JSON.stringify(catalogGpt62?.cost.tiers?.[0])) as Record<string, unknown>;
+			expect(copiedCatalogTier.inheritedOpenAILongContext).toBe(true);
+			copiedCatalogTier.input = 18;
+			// Also test an explicit 272K tier whose input rate equals 2x the overridden base rate (14 = 2 * 7).
+			const copiedFormulaMatchingTier = JSON.parse(JSON.stringify(catalogGpt62?.cost.tiers?.[0])) as Record<
+				string,
+				unknown
+			>;
+			copiedFormulaMatchingTier.input = 14;
+
+			const modelsPath = join(dir, "models.json");
+			writeFileSync(
+				modelsPath,
+				JSON.stringify({
+					providers: {
+						openai: {
+							modelOverrides: {
+								"gpt-6.3-astra": { cost: { input: 7 } },
+								"gpt-6.2-astra": {
+									cost: {
+										input: 7,
+										tiers: [copiedCatalogTier],
+									},
+								},
+								"gpt-6-astra": {
+									cost: {
+										input: 7,
+										output: 40,
+										cacheRead: 0.4,
+										cacheWrite: 10,
+										tiers: [copiedFormulaMatchingTier],
+									},
+								},
+							},
+						},
+					},
+				}),
+			);
+			const modelConfig = await ModelConfig.load(modelsPath);
+			expect(modelConfig.getError()).toBeUndefined();
+
+			// Seed an unmarked cached remote OpenAI overlay entry for gpt-6.3-astra (mirroring raw pi.dev JSON)
+			// so this test proves withRemoteCatalog tags remote overlays on both restored and fetched publish paths.
+			const builtinGpt63 = openaiProvider()
+				.getModels()
+				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.3-astra");
+			expect(builtinGpt63).toBeDefined();
+			const unmarkedOverlayGpt63: Model<"openai-responses"> = {
+				...builtinGpt63!,
+				name: "Published GPT-6.3 Astra",
+				cost: {
+					input: 8,
+					output: 40,
+					cacheRead: 0.4,
+					cacheWrite: 10,
+					tiers: [{ inputTokensAbove: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+				},
+			};
+			const store = new InMemoryModelsStore();
+			await store.write("openai", {
+				models: [unmarkedOverlayGpt63],
+				checkedAt: Date.now(),
+				lastModified: Date.parse("Thu, 15 Oct 2026 00:00:00 GMT"),
+			});
+			const remoteProvider = withRemoteCatalog(openaiProvider(), "https://pi.dev", 0);
+			await refreshProvider(remoteProvider, store, { allowNetwork: false });
+
+			const composed = composeModelProvider("openai", remoteProvider, modelConfig, undefined);
+			const baseOverrideModel = composed
+				.getModels()
+				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.3-astra");
+			const explicitTierModel = composed
+				.getModels()
+				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.2-astra");
+			const formulaMatchingTierModel = composed
+				.getModels()
+				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6-astra");
+			expect(baseOverrideModel?.name).toBe("Published GPT-6.3 Astra");
+			expect(baseOverrideModel?.cost.tiers?.[0]?.inheritedOpenAILongContext).toBe(true);
+			expect(explicitTierModel).toBeDefined();
+			expect(formulaMatchingTierModel).toBeDefined();
+			expect(explicitTierModel?.cost.tiers?.[0]?.inheritedOpenAILongContext).toBeUndefined();
+			expect(formulaMatchingTierModel?.cost.tiers?.[0]?.inheritedOpenAILongContext).toBeUndefined();
+
+			// Base-only override on restored remote overlay + Sign in with ChatGPT omits the inherited >272K tier
+			// and uses input=7: 30k * 7 + 10k * 40 + 300k * 0.4 + 20k * 10 = $0.93.
+			const signInBaseResult = await responsesStream(baseOverrideModel!, normalizeContext({ messages: [] }), {
+				apiKey: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig",
+				fetch: makeFetch(),
+				transport: "sse",
+			}).result();
+			expect(signInBaseResult.usage.cost.input).toBeCloseTo(0.21, 10);
+			expect(signInBaseResult.usage.cost.total).toBeCloseTo(0.93, 10);
+
+			// Same base-only override on an API key keeps the inherited >272K tier ($1.72).
+			const apiKeyBaseResult = await responsesStream(baseOverrideModel!, normalizeContext({ messages: [] }), {
+				apiKey: "sk-proj-test",
+				fetch: makeFetch(),
+				transport: "sse",
+			}).result();
+			expect(apiKeyBaseResult.usage.cost.total).toBeCloseTo(1.72, 10);
+
+			// Fetched unmarked overlay is also tagged once on publish.
+			vi.spyOn(globalThis, "fetch").mockResolvedValue(
+				new Response(JSON.stringify([{ ...unmarkedOverlayGpt63, name: "Fetched GPT-6.3 Astra" }]), {
+					headers: { "last-modified": "Fri, 16 Oct 2026 00:00:00 GMT" },
+				}),
+			);
+			await refreshProvider(remoteProvider, store, { force: true });
+			const fetchedBaseOverrideModel = composed
+				.getModels()
+				.find((candidate): candidate is Model<"openai-responses"> => candidate.id === "gpt-6.3-astra");
+			expect(fetchedBaseOverrideModel?.name).toBe("Fetched GPT-6.3 Astra");
+			expect(fetchedBaseOverrideModel?.cost.tiers?.[0]?.inheritedOpenAILongContext).toBe(true);
+			const fetchedSignInResult = await responsesStream(
+				fetchedBaseOverrideModel!,
+				normalizeContext({ messages: [] }),
+				{
+					apiKey: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig",
+					fetch: makeFetch(),
+					transport: "sse",
+				},
+			).result();
+			expect(fetchedSignInResult.usage.cost.total).toBeCloseTo(0.93, 10);
+
+			// Explicit cost.tiers override copied from a serialized catalog tier is honored on Sign in with ChatGPT:
+			// 30k * 18 + 10k * 60 + 300k * 0.8 + 20k * 20 = $1.78.
+			const signInExplicitTierResult = await responsesStream(
+				explicitTierModel!,
+				normalizeContext({ messages: [] }),
+				{
+					apiKey: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig",
+					fetch: makeFetch(),
+					transport: "sse",
+				},
+			).result();
+			expect(signInExplicitTierResult.usage.cost.total).toBeCloseTo(1.78, 10);
+
+			// Explicit cost.tiers override whose rates equal 2x/1.5x of overridden base rates (input=14 = 2*7) is also honored:
+			// 30k * 14 + 10k * 60 + 300k * 0.8 + 20k * 20 = $1.66.
+			const signInFormulaTierResult = await responsesStream(
+				formulaMatchingTierModel!,
+				normalizeContext({ messages: [] }),
+				{
+					apiKey: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig",
+					fetch: makeFetch(),
+					transport: "sse",
+				},
+			).result();
+			expect(signInFormulaTierResult.usage.cost.total).toBeCloseTo(1.66, 10);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 
 	it("normalizes Google limits and selects Interactions for Gemini 4+ on fetched and restored overlays", async () => {
 		const baseline: Model<"google-generative-ai"> = {

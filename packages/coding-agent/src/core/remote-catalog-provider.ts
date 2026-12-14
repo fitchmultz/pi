@@ -10,7 +10,7 @@ import {
 import { normalizeCloudflareModel } from "@earendil-works/pi-ai/api/cloudflare";
 import { normalizeGoogleModel } from "@earendil-works/pi-ai/api/google-catalog";
 import { restoreKimiK3CacheWriteCost } from "@earendil-works/pi-ai/api/kimi";
-import { normalizeOpenAIModel } from "@earendil-works/pi-ai/api/openai-catalog";
+import { normalizeOpenAIModel, tagInheritedOpenAILongContextTiers } from "@earendil-works/pi-ai/api/openai-catalog";
 import { normalizeZaiModel } from "@earendil-works/pi-ai/api/zai-catalog";
 import { VERSION } from "../config.ts";
 import { fetchWithRetry } from "../utils/management-http.ts";
@@ -34,11 +34,15 @@ function isSupportedModelType(model: { type?: unknown }): boolean {
 	);
 }
 
+function normalizeRemoteOpenAIModel(model: AnyModel): AnyModel {
+	return tagInheritedOpenAILongContextTiers(normalizeOpenAIModel(model));
+}
+
 function mergeModels(baseline: readonly AnyModel[], dynamic: readonly AnyModel[]): AnyModel[] {
 	const merged = new Map<string, AnyModel>();
 	for (const model of [...baseline, ...dynamic]) {
 		const normalized = normalizeZaiModel(
-			normalizeOpenAIModel(normalizeGoogleModel(restoreKimiK3CacheWriteCost(normalizeCloudflareModel(model)))),
+			normalizeGoogleModel(restoreKimiK3CacheWriteCost(normalizeCloudflareModel(model))),
 		);
 		merged.set(`${getModelType(normalized)}\0${normalized.id}`, normalized);
 	}
@@ -133,7 +137,9 @@ export function withRemoteCatalog(
 		refreshModelsAuth: "configured",
 		refreshModels: async (context) => {
 			const stored = context.stored;
-			const restored = remoteModels(stored, localGeneratedAt).filter((model) => model.provider === provider.id);
+			const restored = remoteModels(stored, localGeneratedAt)
+				.filter((model) => model.provider === provider.id)
+				.map(normalizeRemoteOpenAIModel);
 			if (
 				!(await context.publish({
 					update: () => {
@@ -188,7 +194,7 @@ export function withRemoteCatalog(
 			const catalog = await readCatalog(provider.id, response);
 			if (context.signal.aborted) return;
 			const entry: ModelsStoreEntry = { ...catalog, checkedAt };
-			const published = remoteModels(entry, localGeneratedAt);
+			const published = remoteModels(entry, localGeneratedAt).map(normalizeRemoteOpenAIModel);
 			await context.publish({
 				persist: entry,
 				update: () => {
