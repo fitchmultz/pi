@@ -224,7 +224,13 @@ export class ProjectTrustStore {
 	}
 
 	getEntry(cwd: string): ProjectTrustStoreEntry | null {
-		return findNearestTrustEntry(readTrustFile(this.trustPath), cwd);
+		return this.snapshot()(cwd);
+	}
+
+	/** Resolve a batch of local paths against one consistent read of the saved decisions. */
+	snapshot(): (cwd: string) => ProjectTrustStoreEntry | null {
+		const data = readTrustFile(this.trustPath);
+		return (cwd) => findNearestTrustEntry(data, cwd);
 	}
 
 	set(cwd: string, decision: ProjectTrustDecision): void {

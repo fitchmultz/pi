@@ -40,8 +40,16 @@ For `SYSTEM.md` and `APPEND_SYSTEM.md`, the trusted project file takes precedenc
 
 ## Context files
 
-Context files are separate from project `.pi` configuration. Pi loads them from the agent directory, the working directory, and its parent directories. A context file applies whenever Pi runs in its directory or anywhere below it.
+At startup Pi loads instructions from the agent directory, then from the filesystem root down to the session directory. In each directory Pi uses the first readable file in this order: `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`. An override replaces instructions only in its own directory. A nested Git worktree's own copy shadows the main checkout's file of the same name.
 
-An `AGENTS.override.md` replaces `AGENTS.md` or `CLAUDE.md` only in the same directory. It does not suppress context files from the agent directory or other directories.
+Startup context files are separate from `.pi` configuration and load even if you decline [project trust](security.md#understand-project-trust). Use `--no-context-files` (`-nc`) to disable startup and on-demand discovery.
 
-Context-file discovery does not require project trust.
+### Directory instructions during a session
+
+Start Pi in a workspace containing several repositories and read `client/src/index.ts`. Pi includes the instructions for `client` and `client/src` with the next request, without changing the system prompt. They apply only to paths under those directories. A more specific directory takes precedence. The workspace itself need not be a Git repository.
+
+- `change_dir` and `/cwd` select a directory. Successful built-in `read`, `ls`, `find`, and `grep` calls check the target path, not the paths listed in their output. The same applies to calls inside Codemode, even if the script discards the result. Pi does not infer targets from shell commands.
+- If `edit`, `write`, or a [local editing extension](extensions.md#local-edit-targets) would change a file covered by new instructions, Pi stops that call before it changes anything. The model receives the instructions and can retry. This also applies if another call in the same response just read them.
+- Pi checks for changes on later visits. It skips unchanged instructions still visible on this branch. After rollover, Pi restores missing instructions for the selected directory and checks other paths when the model visits them again.
+
+On-demand discovery requires a trusted session. A saved denial excludes that subtree. Outside the starting workspace, reading a file does not load instructions unless the target has a saved trust grant or is under a trusted selected directory. With `defaultProjectTrust: "always"`, selecting an external directory or targeting a local edit there also loads its instructions. None of these actions loads another project's settings or extensions.

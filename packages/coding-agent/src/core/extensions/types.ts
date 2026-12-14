@@ -727,6 +727,14 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	prepareArguments?: (args: unknown) => Static<TParams>;
 
 	/**
+	 * Report every absolute local path this call may change, including both ends of a move.
+	 * Called synchronously on prepared, validated arguments after tool_call hooks. Do not perform I/O
+	 * or mutate arguments. A preview may inspect these paths but must not modify them.
+	 * Pi can stop the entire call before execute() to supply new directory instructions.
+	 */
+	getLocalEditTargets?(params: Static<TParams>): { paths: readonly string[]; preview?: boolean };
+
+	/**
 	 * JSON Schema of `structuredContent` in successful results. Tools that declare it should always
 	 * set `structuredContent`; codemode scripts then receive it instead of the text content.
 	 */

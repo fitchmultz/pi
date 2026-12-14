@@ -151,6 +151,9 @@ export function createEditToolDefinition(
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
 		renderShell: "self",
 		prepareArguments: prepareEditArguments,
+		...(options?.operations
+			? {}
+			: { getLocalEditTargets: ({ path }: EditToolInput) => ({ paths: [resolveToCwd(path, cwd)] }) }),
 		async execute(_toolCallId, input: EditToolInput, signal?: AbortSignal, _onUpdate?, ctx?: ExtensionContext) {
 			const { path, edits } = validateEditInput(input);
 			const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);

@@ -54,6 +54,9 @@ export function createWriteToolDefinition(
 		promptGuidelines: [...writeToolSystemPromptContribution.guidelines],
 		parameters: writeSchema,
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
+		...(options?.operations
+			? {}
+			: { getLocalEditTargets: ({ path }: WriteToolInput) => ({ paths: [resolveToCwd(path, cwd)] }) }),
 		async execute(
 			_toolCallId,
 			{ path, content }: { path: string; content: string },

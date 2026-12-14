@@ -9,7 +9,14 @@ import type { ResourceDiagnostic } from "./diagnostics.ts";
 export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
 
 import { isChangeWorkingDirFactory } from "../extensions/change-working-dir/index.ts";
-import { canonicalizePath, isLocalPath, isPathWithin, pathsEqual, resolvePath } from "../utils/paths.ts";
+import {
+	canonicalizePath,
+	getPathComparisonKey,
+	isLocalPath,
+	isPathWithin,
+	pathsEqual,
+	resolvePath,
+} from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { createEventBus, type EventBus, stageEventBus } from "./event-bus.ts";
 import {
@@ -51,6 +58,7 @@ import {
 	type SourceInfo,
 } from "./source-info.ts";
 import { resetTimings } from "./timings.ts";
+import { ProjectTrustStore } from "./trust-manager.ts";
 import type { WorkingSession, WorkingSessionLaunch } from "./working-session.ts";
 
 export interface ResourceExtensionPaths {
@@ -219,6 +227,9 @@ function omitReplacedExtensions(
 	});
 }
 
+type ContextFile = { path: string; content: string };
+export type ScopedContextTargets = ReadonlyMap<string, "read" | "work">;
+
 export interface ResourceLoader {
 	/** Complete persistence also requires honoring reload({ workingSession }) under saved settings. */
 	getWorkingSessionResources?(): Omit<WorkingSessionLaunch, "agentDir" | "trustProject" | "offline">;
@@ -228,6 +239,10 @@ export interface ResourceLoader {
 	getPrompts(): { prompts: PromptTemplate[]; diagnostics: ResourceDiagnostic[] };
 	getThemes(): { themes: Theme[]; diagnostics: ResourceDiagnostic[] };
 	getAgentsFiles(): { agentsFiles: Array<{ path: string; content: string }> };
+	/** Discover instructions for one batch of local targets without changing the startup context. */
+	readonly loadScopedContextFiles?:
+		| ((targets: ScopedContextTargets) => { files: ContextFile[]; missing: ReadonlySet<string> })
+		| undefined;
 	getSystemPrompt(): string | undefined;
 	getSystemPromptSource(): { path: string } | undefined;
 	getAppendSystemPrompt(): string[];
@@ -253,13 +268,14 @@ function resolvePromptInput(input: string | undefined, description: string): str
 	return input;
 }
 
-function loadContextFileFromDir(dir: string): { path: string; content: string } | null {
-	const candidates = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
-	for (const filename of candidates) {
+export const CONTEXT_FILE_NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] as const;
+
+function loadContextFileFromDir(dir: string, allow?: (path: string) => boolean): ContextFile | null {
+	for (const filename of CONTEXT_FILE_NAMES) {
 		const filePath = join(dir, filename);
 		if (existsSync(filePath)) {
 			try {
-				if (!statSync(filePath).isFile()) {
+				if ((allow && !allow(filePath)) || !statSync(filePath).isFile()) {
 					continue;
 				}
 				return {
@@ -283,7 +299,7 @@ function loadContextFileFromDir(dir: string): { path: string; content: string } 
  * file's `gitdir:` target in realpath form while cwd may still be symlinked
  * (macOS `/tmp` -> `/private/tmp`).
  */
-function findShadowedContextFile(cwd: string): string | undefined {
+function findShadowedContextFile(cwd: string, load: (dir: string) => ContextFile | null): string | undefined {
 	const gitPaths = findGitPaths(cwd);
 	if (!gitPaths) return undefined;
 	const commonGitDir = canonicalizePath(gitPaths.commonGitDir);
@@ -297,7 +313,7 @@ function findShadowedContextFile(cwd: string): string | undefined {
 	// `proj/main`) it is just the directory holding `.bare`, which tracks nothing; a
 	// submodule's gitdir has no `commondir`, so it lands under `.git/modules`.
 	if (!pathsEqual(canonicalizePath(join(mainRepoRoot, ".git")), commonGitDir)) return undefined;
-	const worktreeContextFile = loadContextFileFromDir(worktreeRoot);
+	const worktreeContextFile = load(worktreeRoot);
 	return worktreeContextFile ? join(mainRepoRoot, basename(worktreeContextFile.path)) : undefined;
 }
 
@@ -305,16 +321,20 @@ export function loadProjectContextFiles(options: {
 	cwd: string;
 	agentDir: string;
 }): Array<{ path: string; content: string }> {
-	const resolvedCwd = resolvePath(options.cwd);
-	const resolvedAgentDir = resolvePath(options.agentDir);
+	return loadContextFiles(resolvePath(options.cwd), loadContextFileFromDir(resolvePath(options.agentDir)));
+}
 
-	const contextFiles: Array<{ path: string; content: string }> = [];
+function loadContextFiles(
+	resolvedCwd: string,
+	globalContext?: ContextFile | null,
+	load: (dir: string) => ContextFile | null = loadContextFileFromDir,
+): ContextFile[] {
+	const contextFiles: ContextFile[] = [];
 	// Keyed by real path and platform casing: the agent dir can name an ancestor's
 	// file through a symlink or, on Windows, in different casing (`C:\Temp\demo`
 	// vs `C:\Temp\Demo`), and the same file must be injected only once.
 	const seenPathKeys = new Set<string>();
 
-	const globalContext = loadContextFileFromDir(resolvedAgentDir);
 	if (globalContext) {
 		contextFiles.push(globalContext);
 		seenPathKeys.add(getResourcePathKey(globalContext.path));
@@ -322,11 +342,11 @@ export function loadProjectContextFiles(options: {
 
 	const ancestorContextFiles: Array<{ path: string; content: string }> = [];
 
-	const shadowedContextFile = findShadowedContextFile(resolvedCwd);
+	const shadowedContextFile = findShadowedContextFile(resolvedCwd, load);
 	let currentDir = resolvedCwd;
 
 	while (true) {
-		const contextFile = loadContextFileFromDir(currentDir);
+		const contextFile = load(currentDir);
 		// Compare the directory's real path, not the file's: a worktree AGENTS.md that
 		// symlinks to the main repo's file resolves to the shadowed path itself.
 		const isShadowed =
@@ -349,6 +369,47 @@ export function loadProjectContextFiles(options: {
 	contextFiles.push(...ancestorContextFiles);
 
 	return contextFiles;
+}
+
+/** Reuse startup precedence and worktree handling, but only read trusted scopes, once per batch. */
+function loadScopedFiles(targets: ScopedContextTargets, cwd: string, agentDir: string, settings: SettingsManager) {
+	const files = new Map<string, ContextFile>();
+	const missing = new Set<string>();
+	const cache = new Map<string, ContextFile | null>();
+	const workspace = canonicalizePath(cwd);
+	const always = settings.getDefaultProjectTrust() === "always";
+	let trust: ReturnType<ProjectTrustStore["snapshot"]>;
+	try {
+		trust = new ProjectTrustStore(agentDir).snapshot();
+	} catch {
+		// A malformed trust file must not grant access or turn a successful read into an error.
+		return { files: [], missing };
+	}
+	for (const [directory, intent] of targets) {
+		const decision = trust(directory);
+		if (decision?.decision === false) continue;
+		const root = isPathWithin(workspace, directory) ? workspace : decision?.path;
+		// An incidental read of downloaded sources is not a request to adopt their instructions.
+		if (!root && (intent === "read" || !always)) continue;
+		const load = (dir: string): ContextFile | null => {
+			if (root && !isPathWithin(root, dir)) return null;
+			if (cache.has(dir)) return cache.get(dir) ?? null;
+			if (decision && trust(dir)?.decision === false) return null;
+			const file = loadContextFileFromDir(dir, (path) => {
+				const destination = canonicalizePath(path);
+				if (pathsEqual(path, destination)) return true;
+				const saved = trust(destination);
+				return saved?.decision ?? isPathWithin(root ?? dir, destination);
+			});
+			cache.set(dir, file);
+			if (!file) missing.add(getPathComparisonKey(dir));
+			return file;
+		};
+		// Sibling scopes may deliberately link to one shared file. Each still needs its own scope label.
+		for (const file of loadContextFiles(directory, null, load))
+			files.set(getPathComparisonKey(dirname(file.path)), file);
+	}
+	return { files: [...files.values()], missing };
 }
 
 export interface DefaultResourceLoaderOptions {
@@ -558,6 +619,12 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 	getAgentsFiles(): { agentsFiles: Array<{ path: string; content: string }> } {
 		return { agentsFiles: this.agentsFiles };
+	}
+
+	get loadScopedContextFiles(): ResourceLoader["loadScopedContextFiles"] {
+		// An SDK override owns the context list. Don't bypass its filtering on local tool calls.
+		if (this.noContextFiles || this.agentsFilesOverride || !this.settingsManager.isProjectTrusted()) return undefined;
+		return (targets) => loadScopedFiles(targets, this.cwd, this.agentDir, this.settingsManager);
 	}
 
 	getSystemPrompt(): string | undefined {

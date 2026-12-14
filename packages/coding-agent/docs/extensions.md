@@ -2492,10 +2492,23 @@ async execute(toolCallId, params) {
 |---|---|
 | `defaultActive` | Set `false` to register the tool inactive; `--tools`, the `defaultTools` setting, or `pi.setActiveTools()` activates it |
 | `exposure`, `namespace`, `annotations`, `reachesTools`, `prepareLoadout` | Control how the model and other tools reach the tool; see [Tool Exposure](#tool-exposure) |
+| `getLocalEditTargets` | Declare the [local files](#local-edit-targets) this call may edit or preview |
 | `renderShell`, `renderCall`, `renderResult` | Custom rendering; see [Custom Rendering](#custom-rendering) |
 | `constrainedSampling` | Optional provider-side constrained sampling request for the tool's arguments |
 
 Use `defineTool()` to keep parameter type inference when you assign a tool definition to a variable before registering it.
+
+<a id="local-edit-targets"></a>
+
+**Local edit targets:** If your tool changes local files, declare all absolute paths it may change, including both sides of a move. For example, for a tool that already binds `files[].path` to the execution directory in `prepareArguments`:
+
+```typescript
+getLocalEditTargets({ files, preview }) {
+  return { paths: files.map(file => file.path), preview: preview === true };
+},
+```
+
+Pi calls this optional method synchronously on the validated arguments after `tool_call` handlers. Keep it side-effect free. A relative path or thrown error blocks the call. If Pi finds [new instructions](configuration.md#directory-instructions-during-a-session), it blocks the entire edit before `execute()` and supplies them to the model. A read-only `preview: true` may proceed. This applies to nested calls too. Do not rely on this method for validation or access control: it is skipped when on-demand discovery is disabled. Omit it for remote files.
 
 **Argument preparation:** `prepareArguments(args)` is optional. If defined, it runs before schema validation and before `execute()`. Use it to mimic an older accepted input shape when Pi resumes an older session whose stored tool call arguments no longer match the current schema. Return the object you want validated against `parameters`. Keep the public schema strict. Do not add deprecated compatibility fields to `parameters` just to keep old resumed sessions working.
 

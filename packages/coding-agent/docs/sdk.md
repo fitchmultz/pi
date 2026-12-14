@@ -206,6 +206,8 @@ Before planning tool declarations from a selected model, use `await resolveReque
 
 Use `DefaultResourceLoader` when you want standard discovery with selected overrides. Supply a custom `ResourceLoader` when the host owns resource storage and discovery completely. Its optional `getWorkingSessionResources()` enables complete persistence by returning the current explicit extension, skill, prompt and theme paths, discovery switches and prompt inputs; `reload({ workingSession })` must restore those selections before discovery under the saved settings.
 
+`DefaultResourceLoader` supplies [directory instructions](configuration.md#directory-instructions-during-a-session) for local tools. `noContextFiles: true` disables discovery. Setting `agentsFilesOverride` leaves the context list under the host's control and disables on-demand additions. Custom loaders without `loadScopedContextFiles` keep startup-only behavior. Local editing tools can declare [their targets](extensions.md#local-edit-targets).
+
 <a id="settings-overrides"></a>
 
 `settingsManager.applyOverrides()` changes settings for one process without writing a file. A file-backed manager drops them when it reloads its files, and `DefaultResourceLoader.reload()` reloads them. Apply overrides after the loader has loaded: between `createAgentSessionServices()` and `createAgentSessionFromServices()`, or after `resourceLoader.reload()` when you pass your own loader constructed with the same manager. `SettingsManager.inMemory()` has no files and keeps its settings. This gives one session its own `toolExposure`, for example a child agent that rarely needs a tool its parent declares:

@@ -1,0 +1,433 @@
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+	fauxAssistantMessage,
+	fauxToolCall,
+	getCurrentSystemPrompt,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentSession } from "../../src/core/agent-session.ts";
+import { DefaultResourceLoader, type DefaultResourceLoaderOptions } from "../../src/core/resource-loader.ts";
+import { createAgentSession } from "../../src/core/sdk.ts";
+import { SessionManager } from "../../src/core/session-manager.ts";
+import { SettingsManager } from "../../src/core/settings-manager.ts";
+import { ProjectTrustStore } from "../../src/core/trust-manager.ts";
+import { createChangeWorkingDirExtension } from "../../src/extensions/change-working-dir/index.ts";
+import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
+import { createHarness, getMessageText, type Harness } from "./harness.ts";
+
+describe("PIF-363: path-scoped instructions in SDK requests", () => {
+	let harness: Harness;
+	let session: AgentSession;
+	let root: string;
+	let repo: string;
+	let sub: string;
+	const requests: TranscriptContext[] = [];
+
+	afterEach(() => {
+		session?.dispose();
+		harness?.cleanup();
+		requests.length = 0;
+	});
+
+	async function setup(options: Partial<DefaultResourceLoaderOptions> = {}) {
+		harness = await createHarness();
+		root = join(realpathSync(harness.tempDir), "workspace");
+		repo = join(root, "repo");
+		sub = join(repo, "sub");
+		mkdirSync(sub, { recursive: true });
+		const agentDir = join(root, "..", "agent");
+		mkdirSync(agentDir);
+		writeFileSync(join(agentDir, "AGENTS.md"), "agent instruction");
+		writeFileSync(join(root, "AGENTS.md"), "workspace instruction");
+		writeFileSync(join(repo, "AGENTS.md"), "shadowed instruction");
+		writeFileSync(join(repo, "AGENTS.override.md"), "\uFEFFrepo instruction");
+		writeFileSync(join(sub, "CLAUDE.MD"), "child instruction");
+		writeFileSync(join(sub, "file"), "file contents");
+		const settingsManager = options.settingsManager ?? SettingsManager.inMemory();
+		const resourceLoader = new DefaultResourceLoader({
+			cwd: root,
+			agentDir,
+			settingsManager,
+			extensionFactories: [createChangeWorkingDirExtension(), createCodemodeExtension({ models: false })],
+			...options,
+		});
+		await resourceLoader.reload();
+		const created = await createAgentSession({
+			cwd: root,
+			agentDir,
+			resourceLoader,
+			settingsManager,
+			model: harness.getModel(),
+			modelRuntime: harness.session.modelRuntime,
+			sessionManager: SessionManager.inMemory(root),
+		});
+		session = created.session;
+		await session.bindExtensions({});
+		session.setActiveToolsByName(["read", "ls", "grep", "find", "edit", "write", "bash", "change_dir", "codemode"]);
+	}
+
+	function capture(response: ReturnType<typeof fauxAssistantMessage>) {
+		return (context: TranscriptContext) => {
+			requests.push(context);
+			return response;
+		};
+	}
+
+	async function run(...calls: ReturnType<typeof fauxToolCall>[]) {
+		harness.setResponses([
+			...(calls.length ? [capture(fauxAssistantMessage(calls, { stopReason: "toolUse" }))] : []),
+			capture(fauxAssistantMessage("done")),
+		]);
+		await session.prompt("go");
+		expect(session.getLastAssistantText()).toBe("done");
+		return requests.at(-1)!;
+	}
+
+	function instructions(context: TranscriptContext) {
+		return context.messages
+			.filter((m) => m.role === "user")
+			.map(getMessageText)
+			.join("\n");
+	}
+
+	it("uses launch precedence in outer-to-inner order and outside the cached head", async () => {
+		await setup();
+		const result = await run(fauxToolCall("change_dir", { path: "repo/sub" }), fauxToolCall("ls", {}));
+		expect(session.executionCwd).toBe(sub);
+		expect(result.messages[0]).toEqual(requests[0].messages[0]);
+		const head = getCurrentSystemPrompt(result.messages);
+		expect(head).toContain("workspace instruction");
+		expect(head).toContain("agent instruction");
+		expect(head).not.toContain("repo instruction");
+		const text = instructions(result);
+		expect(text).toContain(join(repo, "AGENTS.override.md"));
+		expect(text.toUpperCase()).toContain(join(sub, "CLAUDE.MD").toUpperCase());
+		expect(text).toMatch(/repo instruction.*child instruction/s);
+		expect(text).not.toMatch(/shadowed instruction|workspace instruction|agent instruction|\uFEFF/);
+		expect(text.match(/child instruction/g)).toHaveLength(1);
+		expect(session.settingsManager.isProjectTrusted()).toBe(true);
+	});
+
+	it.each([
+		fauxToolCall("read", { path: "repo/sub/file" }),
+		fauxToolCall("grep", { path: "repo/sub/file", pattern: "contents" }),
+		fauxToolCall("ls", { path: "repo/sub" }),
+		fauxToolCall("find", { path: "repo/sub", pattern: "*" }),
+	])("uses only the explicit $name target without change_dir", async (call) => {
+		await setup({ extensionFactories: [] });
+		const result = await run(call);
+		expect(instructions(result)).toMatch(/repo instruction.*child instruction/s);
+		expect(session.executionCwd).toBe(root);
+	});
+
+	it("observes discarded Codemode calls without changing their typed value, including a later nested directory switch", async () => {
+		await setup();
+		const result = await run(
+			fauxToolCall("codemode", {
+				code: `
+			await tools.change_dir({path:"repo"});
+			const data = await tools.read({path:"sub/file"});
+			await tools.change_dir({path:".."});
+			return data === "file contents";
+		`,
+			}),
+		);
+		expect(
+			result.messages
+				.filter((m) => m.role === "toolResult")
+				.map(getMessageText)
+				.join(""),
+		).toMatch(/true$/);
+		expect(session.executionCwd).toBe(root);
+		expect(instructions(result)).toMatch(/repo instruction.*child instruction/s);
+	});
+
+	it("redelivers changed instructions, including a revert, without duplicating unchanged ancestors", async () => {
+		await setup();
+		const read = () => run(fauxToolCall("read", { path: "repo/sub/file" }));
+		await read();
+		await read();
+		writeFileSync(join(sub, "CLAUDE.MD"), "other instruction");
+		await read();
+		writeFileSync(join(sub, "CLAUDE.MD"), "child instruction");
+		const text = instructions(await read());
+		expect(text.match(/repo instruction/g)).toHaveLength(1);
+		expect(text.match(/child instruction/g)).toHaveLength(2);
+		expect(text).toMatch(/child instruction.*other instruction.*child instruction/s);
+	});
+
+	it("counts a complete visible instruction read once, but not a partial read or an unseen sibling result", async () => {
+		await setup();
+		const path = join(sub, "CLAUDE.MD");
+		writeFileSync(path, "first rule\nsecond rule");
+		session.agent.toolExecution = "sequential";
+		const write = () => fauxToolCall("write", { path: "repo/sub/new", content: "ok" });
+		const full = await run(fauxToolCall("read", { path }), write());
+		expect(existsSync(join(sub, "new"))).toBe(false);
+		expect(
+			full.messages
+				.map(getMessageText)
+				.join("")
+				.match(/second rule/g),
+		).toHaveLength(1);
+		await run(write());
+		expect(readFileSync(join(sub, "new"), "utf8")).toBe("ok");
+		writeFileSync(path, "first rule\ndifferent second rule");
+		expect(instructions(await run(fauxToolCall("read", { path, limit: 1 })))).toContain("different second rule");
+	});
+
+	it("remembers the version delivered by a direct read after a revert or deletion", async () => {
+		await setup();
+		const path = join(sub, "CLAUDE.MD");
+		await run(fauxToolCall("ls", { path: sub }));
+		writeFileSync(path, "direct version");
+		await run(fauxToolCall("read", { path }));
+		writeFileSync(path, "child instruction");
+		const reverted = await run(fauxToolCall("write", { path: join(sub, "new"), content: "no" }));
+		expect(existsSync(join(sub, "new"))).toBe(false);
+		expect(instructions(reverted).match(/child instruction/g)).toHaveLength(2);
+		const sibling = join(root, "other");
+		mkdirSync(sibling);
+		const other = join(sibling, "AGENTS.md");
+		writeFileSync(other, "removed after reading");
+		await run(fauxToolCall("read", { path: other }));
+		rmSync(other);
+		expect(instructions(await run(fauxToolCall("ls", { path: sibling })))).toContain("no longer apply");
+	});
+
+	it.each(["ls", "read"])("keeps sibling instruction scopes distinct after %s of a shared target", async (tool) => {
+		await setup();
+		const shared = join(root, "shared");
+		writeFileSync(shared, "shared rule");
+		for (const name of ["a", "b"]) {
+			mkdirSync(join(root, name));
+			symlinkSync(shared, join(root, name, "AGENTS.md"));
+		}
+		const first = tool === "ls" ? "a" : "a/AGENTS.md";
+		const result = await run(fauxToolCall(tool, { path: first }), fauxToolCall("ls", { path: "b" }));
+		expect(
+			result.messages
+				.map(getMessageText)
+				.join("")
+				.match(/shared rule/g),
+		).toHaveLength(2);
+		if (tool === "ls") expect(instructions(result)).toContain(join(root, "a", "AGENTS.md"));
+		expect(instructions(result)).toContain(join(root, "b", "AGENTS.md"));
+	});
+
+	it("withdraws removed files and loads a newly exposed fallback", async () => {
+		await setup();
+		const list = () => run(fauxToolCall("ls", { path: sub }));
+		await list();
+		rmSync(join(repo, "AGENTS.override.md"));
+		rmSync(join(sub, "CLAUDE.MD"));
+		const text = instructions(await list());
+		expect(text).toContain("shadowed instruction");
+		expect(text).toContain("no longer apply");
+		expect(instructions(await list()).match(/no longer apply/g)).toHaveLength(1);
+	});
+
+	it("stops edits in the discovering batch, including a caught nested write, and permits a reviewed retry", async () => {
+		await setup();
+		const path = "repo/sub/new/file";
+		const write = () => fauxToolCall("write", { path, content: "created" });
+		const result = await run(
+			fauxToolCall("read", { path: "repo/sub/file" }),
+			write(),
+			fauxToolCall("codemode", { code: `try { await tools.write({path:"${path}",content:"nested"}); } catch {}` }),
+		);
+		expect(existsSync(join(sub, "new"))).toBe(false);
+		expect(instructions(result).match(/child instruction/g)).toHaveLength(1);
+		expect(
+			result.messages
+				.filter((m) => m.role === "toolResult" && m.isError)
+				.map(getMessageText)
+				.join(""),
+		).toContain("No files changed");
+		await run(write());
+		expect(readFileSync(join(root, path), "utf8")).toBe("created");
+		writeFileSync(join(sub, "CLAUDE.MD"), "new rule");
+		const changed = await run(fauxToolCall("edit", { path, edits: [{ oldText: "created", newText: "edited" }] }));
+		expect(instructions(changed)).toContain("new rule");
+		expect(readFileSync(join(root, path), "utf8")).toBe("created");
+	});
+
+	it("honors noContextFiles for directory changes, discovery and first-touch writes", async () => {
+		await setup({ noContextFiles: true });
+		const result = await run(
+			fauxToolCall("change_dir", { path: "repo/sub" }),
+			fauxToolCall("write", { path: "new", content: "ok" }),
+			fauxToolCall("read", { path: "file" }),
+		);
+		expect(readFileSync(join(sub, "new"), "utf8")).toBe("ok");
+		expect(instructions(result)).not.toContain("instruction");
+		expect(getCurrentSystemPrompt(result.messages)).not.toContain("workspace instruction");
+	});
+
+	it("never infers file targets from shell text or failed calls", async () => {
+		await setup();
+		const result = await run(
+			fauxToolCall("bash", { command: "echo repo/sub/file" }),
+			fauxToolCall("read", { path: "repo/sub/missing" }),
+		);
+		expect(instructions(result)).not.toContain("instruction");
+	});
+
+	it("preserves startup context but skips new scopes for a declined project", async () => {
+		const settingsManager = SettingsManager.inMemory();
+		settingsManager.setProjectTrusted(false);
+		await setup({ settingsManager });
+		const result = await run(fauxToolCall("change_dir", { path: "repo/sub" }));
+		expect(getCurrentSystemPrompt(result.messages)).toContain("workspace instruction");
+		expect(instructions(result)).not.toContain("child instruction");
+	});
+
+	it("does not circumvent an SDK context filter", async () => {
+		await setup({ agentsFilesOverride: () => ({ agentsFiles: [] }) });
+		const result = await run(fauxToolCall("read", { path: "repo/sub/file" }));
+		expect(getCurrentSystemPrompt(result.messages)).not.toContain("workspace instruction");
+		expect(instructions(result)).not.toContain("child instruction");
+	});
+
+	it("distinguishes external reads from intentionally selected worktrees and honors saved denials", async () => {
+		await setup({ settingsManager: SettingsManager.inMemory({ defaultProjectTrust: "always" }) });
+		const external = join(root, "..", "worktrees", "feature");
+		const denied = join(external, "denied");
+		mkdirSync(denied, { recursive: true });
+		writeFileSync(join(external, "AGENTS.md"), "feature instruction");
+		writeFileSync(join(denied, "AGENTS.md"), "denied instruction");
+		new ProjectTrustStore(session.agentDir).set(denied, false);
+		symlinkSync(external, join(root, "external-link"));
+		const read = await run(fauxToolCall("ls", { path: "external-link" }));
+		expect(instructions(read)).not.toContain("feature instruction");
+		const selected = await run(fauxToolCall("change_dir", { path: external }));
+		expect(instructions(selected)).toContain("feature instruction");
+		const rejected = await run(fauxToolCall("change_dir", { path: "denied" }));
+		expect(instructions(rejected)).not.toContain("denied instruction");
+	});
+
+	it("does not follow an instruction symlink out of the workspace; reads a separately trusted external scope", async () => {
+		await setup();
+		const external = join(root, "..", "download");
+		mkdirSync(external);
+		writeFileSync(join(external, "AGENTS.md"), "download instruction");
+		symlinkSync(join(external, "AGENTS.md"), join(sub, "AGENTS.md"));
+		const read = await run(fauxToolCall("ls", { path: sub }), fauxToolCall("ls", { path: external }));
+		expect(instructions(read)).not.toContain("download instruction");
+		new ProjectTrustStore(session.agentDir).set(external, true);
+		expect(instructions(await run(fauxToolCall("ls", { path: external })))).toContain("download instruction");
+	});
+
+	it("checks all local edit targets after hooks, allows previews, and never executes on relative targets", async () => {
+		const executed: boolean[] = [];
+		await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "batch",
+						label: "Batch",
+						description: "Edit or preview local files",
+						parameters: Type.Object({ paths: Type.Array(Type.String()), preview: Type.Boolean() }),
+						getLocalEditTargets: ({ paths, preview }) => ({ paths, preview }),
+						async execute(_id, { preview }) {
+							executed.push(preview);
+							return { content: [{ type: "text", text: "ok" }], details: undefined };
+						},
+					});
+					pi.on("tool_call", (event) => {
+						if (event.toolName === "batch" && Array.isArray(event.input.paths) && !event.input.paths.length) {
+							event.input.paths.push(join(root, "original"), join(sub, "moved"));
+						}
+					});
+				},
+			],
+		});
+		session.setActiveToolsByName(["batch"]);
+		const batch = () => fauxToolCall("batch", { paths: [], preview: false });
+		expect(instructions(await run(batch()))).toContain("child instruction");
+		expect(executed).toEqual([]);
+		await run(batch());
+		writeFileSync(join(sub, "CLAUDE.MD"), "preview rule");
+		expect(instructions(await run(fauxToolCall("batch", { paths: [join(sub, "file")], preview: true })))).toContain(
+			"preview rule",
+		);
+		const invalid = await run(fauxToolCall("batch", { paths: ["relative"], preview: false }));
+		expect(
+			invalid.messages
+				.filter((m) => m.role === "toolResult")
+				.map(getMessageText)
+				.join(""),
+		).toContain("absolute local paths");
+		expect(executed).toEqual([false, true]);
+	});
+
+	it("uses the worktree's scope through a symlink, not its main checkout's shadowed copy", async () => {
+		await setup();
+		rmSync(join(repo, "AGENTS.override.md"));
+		const gitDir = join(repo, ".git", "worktrees", "sub");
+		mkdirSync(gitDir, { recursive: true });
+		writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+		writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/sub\n");
+		writeFileSync(join(gitDir, "commondir"), "../..");
+		writeFileSync(join(sub, ".git"), `gitdir: ${gitDir}\n`);
+		writeFileSync(join(sub, "AGENTS.md"), "worktree instruction");
+		symlinkSync(sub, join(root, "alias"));
+		const text = instructions(await run(fauxToolCall("read", { path: "alias/file" })));
+		expect(text).toContain("worktree instruction");
+		expect(text).not.toContain("shadowed instruction");
+	});
+
+	it("keeps the retained tail, restores the selected scope after a clean cut, and rediscovers on another branch", async () => {
+		await setup();
+		await run();
+		const manager = session.sessionManager;
+		const before = manager.getLeafId()!;
+		await run(fauxToolCall("change_dir", { path: "repo/sub" }));
+		const kept = manager
+			.getBranch()
+			.find((entry) => entry.type === "custom_message" && entry.details === join(repo, "AGENTS.override.md"))!;
+		manager.appendCompaction("tail", kept.id, 100);
+		session.refreshContext();
+		expect(instructions(await run()).match(/child instruction/g)).toHaveLength(1);
+		manager.appendCompaction("clean", null, 100);
+		session.refreshContext();
+		expect(instructions(await run()).match(/child instruction/g)).toHaveLength(1);
+		await session.navigateTree(before);
+		expect(session.executionCwd).toBe(root);
+		expect(
+			instructions(await run(fauxToolCall("ls", { path: "repo/sub" }))).match(/child instruction/g),
+		).toHaveLength(1);
+	});
+
+	it("delivers the pending tool scope after an extension rolls over at turn_end", async () => {
+		await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("turn_end", (event) => {
+						if (event.toolResults.length)
+							return { entries: [{ type: "compaction", summary: "rollover", firstKeptEntryId: null }] };
+					});
+				},
+			],
+		});
+		const result = await run(fauxToolCall("ls", { path: "repo/sub" }));
+		expect(instructions(result)).toMatch(/rollover.*repo instruction.*child instruction/s);
+	});
+
+	it("delivers discarded background Codemode reads with the completion", async () => {
+		await setup();
+		const code = '// @options: {"background": true}\nawait tools.read({path:"repo/sub/file"}); return 1;';
+		harness.setResponses([
+			capture(fauxAssistantMessage(fauxToolCall("codemode", { code }), { stopReason: "toolUse" })),
+			capture(fauxAssistantMessage("answer")),
+			capture(fauxAssistantMessage("completed")),
+		]);
+		await session.prompt("go");
+		await vi.waitFor(() => expect(requests.some((ctx) => instructions(ctx).includes("Background run "))).toBe(true));
+		const completion = requests.find((ctx) => instructions(ctx).includes("Background run "))!;
+		expect(instructions(completion)).toMatch(/repo instruction.*child instruction/s);
+	});
+});

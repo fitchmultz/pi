@@ -54,7 +54,7 @@ Granting project trust allows Pi to load:
 
 Declining project trust skips those protected resources, except for the initial `sessionDir` lookup described above.
 
-Context files such as `AGENTS.override.md`, `AGENTS.md`, and `CLAUDE.md` load regardless of project trust unless you disable context loading. Treat instructions in a folder as untrusted input even when you decline project trust.
+Startup context files such as `AGENTS.override.md`, `AGENTS.md`, and `CLAUDE.md` load regardless of project trust. In trusted sessions, local tools can also bring [directory instructions](configuration.md#directory-instructions-during-a-session) into the conversation as you work. Treat file contents as untrusted input. `--no-context-files` disables both kinds of discovery.
 
 ### How Pi chooses a trust decision
 
