@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, rmSync } from "node:fs";
+import type * as fs from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import permissionGate from "../../examples/extensions/permission-gate.ts";
 import planMode from "../../examples/extensions/plan-mode/index.ts";
 import ssh from "../../examples/extensions/ssh.ts";
@@ -13,6 +14,11 @@ import {
 } from "../../src/extensions/background-command/jobs.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { createHarness, getMessageText, getToolResult, type Harness } from "./harness.ts";
+
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof fs>();
+	return { ...actual, lstatSync: vi.fn(actual.lstatSync) };
+});
 
 describe("background shell permission guards", () => {
 	let h: Harness | undefined;
@@ -52,6 +58,57 @@ describe("background shell permission guards", () => {
 			nextOffset: null,
 		});
 		expect(findBackgroundCommandDirectory(h.sessionManager)).toBeUndefined();
+	});
+
+	it("retains in-memory jobs when directory birth time tracks metadata changes on Termux", async () => {
+		h = await createHarness({ extensionFactories: [backgroundCommand] });
+		const owner = h.sessionManager;
+		const root = backgroundCommandDirectory(owner);
+		try {
+			mkdirSync(join(root, randomUUID()));
+			const changed = lstatSync(root, { bigint: true });
+			// Simulate a later clock tick even on filesystems with coarse timestamps.
+			changed.ctimeNs += 1n;
+			changed.birthtimeNs = changed.ctimeNs;
+			vi.mocked(lstatSync).mockReturnValueOnce(changed);
+			expect(findBackgroundCommandDirectory(owner)).toBe(root);
+			expect(backgroundCommandDirectory(owner)).toBe(root);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"keeps the job directory through a temporary marker lookup failure",
+		async () => {
+			h = await createHarness({ extensionFactories: [backgroundCommand] });
+			const owner = h.sessionManager;
+			const root = backgroundCommandDirectory(owner);
+			try {
+				chmodSync(root, 0o600);
+				expect(() => findBackgroundCommandDirectory(owner)).toThrow(/EACCES/);
+				chmodSync(root, 0o700);
+				expect(findBackgroundCommandDirectory(owner)).toBe(root);
+			} finally {
+				chmodSync(root, 0o700);
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it("rejects a replacement even if the filesystem reuses the directory identity", async () => {
+		h = await createHarness({ extensionFactories: [backgroundCommand] });
+		const owner = h.sessionManager;
+		const root = backgroundCommandDirectory(owner);
+		const original = lstatSync(root, { bigint: true });
+		rmSync(root, { recursive: true });
+		mkdirSync(root, { mode: 0o700 });
+		try {
+			vi.mocked(lstatSync).mockReturnValueOnce(original);
+			expect(findBackgroundCommandDirectory(owner)).toBeUndefined();
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	it("does not resume or reuse a replaced in-memory job directory", async () => {

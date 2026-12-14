@@ -12,6 +12,7 @@ import {
 	readdirSync,
 	readFileSync,
 	renameSync,
+	rmdirSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -28,7 +29,7 @@ const CANCEL_WAIT_MS = 2_000;
 const CANCEL_FALLBACK_MS = 100;
 type JobOwner = Pick<ReadonlySessionManager, "getSessionDir" | "getSessionId"> &
 	Partial<Pick<ReadonlySessionManager, "getSessionFile">>;
-const ephemeralSessionRoots = new Map<string, { path: string; dev: bigint; ino: bigint; birthtimeNs: bigint }>();
+const ephemeralSessionRoots = new Map<string, { path: string; dev: bigint; ino: bigint; marker: string }>();
 export const NO_BACKGROUND_JOB =
 	"No background job with that ID in this session. Run status without an ID to list jobs.";
 
@@ -61,8 +62,14 @@ export function findBackgroundCommandDirectory(owner: JobOwner): string | undefi
 	const root = ephemeralSessionRoots.get(id);
 	if (!root) return;
 	const stat = lstatSync(root.path, { bigint: true, throwIfNoEntry: false });
-	if (stat?.isDirectory() && stat.dev === root.dev && stat.ino === root.ino && stat.birthtimeNs === root.birthtimeNs)
+	if (
+		stat?.isDirectory() &&
+		stat.dev === root.dev &&
+		stat.ino === root.ino &&
+		lstatSync(root.marker, { throwIfNoEntry: false })?.isFile()
+	) {
 		return root.path;
+	}
 	ephemeralSessionRoots.delete(id);
 	return;
 }
@@ -71,8 +78,18 @@ export function backgroundCommandDirectory(owner: JobOwner): string {
 	const existing = findBackgroundCommandDirectory(owner);
 	if (existing) return existing;
 	const path = mkdtempSync(join(tmpdir(), "pi-background-commands-"));
-	const { dev, ino, birthtimeNs } = lstatSync(path, { bigint: true });
-	ephemeralSessionRoots.set(owner.getSessionId(), { path, dev, ino, birthtimeNs });
+	// On Termux birth time can be ctime: publishing a job changes it. A private
+	// marker distinguishes a replacement even if the filesystem reuses the inode.
+	const { dev, ino } = lstatSync(path, { bigint: true });
+	const marker = join(path, `.owner-${randomUUID()}`);
+	try {
+		writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
+	} catch (error) {
+		// The root has not been published. Remove it only if it's still empty.
+		rmdirSync(path);
+		throw error;
+	}
+	ephemeralSessionRoots.set(owner.getSessionId(), { path, dev, ino, marker });
 	return path;
 }
 /** Older jobs keep their control files next to their output log. */
