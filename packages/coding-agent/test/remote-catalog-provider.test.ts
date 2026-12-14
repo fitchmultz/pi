@@ -132,6 +132,58 @@ describe("remote catalog provider", () => {
 		},
 	);
 
+	it("strips >272K long-context cost tiers from fetched and restored openai-codex overlays", async () => {
+		const baseline: Model<"openai-codex-responses"> = {
+			...model("gpt-6.3-astra"),
+			api: "openai-codex-responses",
+			provider: "openai-codex",
+			baseUrl: "https://chatgpt.com/backend-api",
+			cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+		};
+		const remote = [
+			{
+				...baseline,
+				name: "Published GPT-6.3 Astra",
+				cost: {
+					...baseline.cost,
+					tiers: [{ inputTokensAbove: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+				},
+			},
+		];
+		vi.spyOn(globalThis, "fetch").mockResolvedValue(
+			new Response(JSON.stringify(remote), { headers: { "last-modified": "Thu, 15 Oct 2026 00:00:00 GMT" } }),
+		);
+		const makeProvider = () =>
+			withRemoteCatalog(
+				createProvider({
+					id: "openai-codex",
+					auth: { apiKey: { name: "Offline", resolve: async () => ({ auth: {} }) } },
+					models: [baseline],
+					api: {
+						stream: () => {
+							throw new Error("unused");
+						},
+						streamSimple: () => {
+							throw new Error("unused");
+						},
+					},
+				}),
+				"https://pi.dev",
+				0,
+			);
+		const store = new InMemoryModelsStore();
+		const provider = makeProvider();
+		await refreshProvider(provider, store);
+		const restored = makeProvider();
+		await refreshProvider(restored, store, { allowNetwork: false });
+		for (const candidate of [provider, restored]) {
+			const codexModel = candidate.getModels()[0];
+			expect(codexModel?.name).toBe("Published GPT-6.3 Astra");
+			expect(codexModel?.cost).toEqual({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 });
+			expect(codexModel?.cost.tiers).toBeUndefined();
+		}
+	});
+
 	it("normalizes Google limits and selects Interactions for Gemini 4+ on fetched and restored overlays", async () => {
 		const baseline: Model<"google-generative-ai"> = {
 			...model("gemini-4-carbon"),

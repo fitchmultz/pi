@@ -154,18 +154,21 @@ describe("getSupportedThinkingLevels", () => {
 			const model = getModel(provider, modelId);
 			expect(model).toMatchObject({
 				input: ["text", "image"],
-				cost: {
-					...cost,
-					tiers: [
-						{
-							inputTokensAbove: 272000,
-							input: cost.input * 2,
-							output: cost.output * 1.5,
-							cacheRead: cost.cacheRead * 2,
-							cacheWrite: cost.cacheWrite * 2,
-						},
-					],
-				},
+				cost:
+					provider === "openai-codex"
+						? cost
+						: {
+								...cost,
+								tiers: [
+									{
+										inputTokensAbove: 272000,
+										input: cost.input * 2,
+										output: cost.output * 1.5,
+										cacheRead: cost.cacheRead * 2,
+										cacheWrite: cost.cacheWrite * 2,
+									},
+								],
+							},
 				contextWindow: provider === "openai-codex" ? codexContextWindow : 272000,
 				maxTokens: 128000,
 				compat: {
@@ -175,6 +178,9 @@ describe("getSupportedThinkingLevels", () => {
 					supportsToolSearch: true,
 				},
 			});
+			if (provider === "openai-codex") {
+				expect(model?.cost.tiers).toBeUndefined();
+			}
 		}
 	});
 

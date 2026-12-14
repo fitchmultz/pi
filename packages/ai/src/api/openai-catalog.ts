@@ -43,29 +43,40 @@ export const OPENAI_RESPONSES_INPUT_LIMITS = {
 	images: { maxPerRequest: 1500 },
 } as const;
 
+/** Return `model` without request-wide input pricing tiers, or `model` unchanged when it has none. */
+export function withoutOpenAICostTiers<TModel extends Model<Api>>(model: TModel): TModel {
+	if (model.cost.tiers === undefined) return model;
+	const { tiers: _tiers, ...cost } = model.cost;
+	return { ...model, cost };
+}
+
 export function normalizeOpenAIModel<TModel extends AnyModel>(model: TModel): TModel {
 	if (!isModelType(model, "chat")) return model;
 	const isDirectOpenAI = model.provider === "openai" && model.api === "openai-responses";
 	const isCodex = model.provider === "openai-codex" && model.api === "openai-codex-responses";
 	if (!isDirectOpenAI && !isCodex) return model;
 
+	// ChatGPT Codex subscription and extra-credit usage never apply OpenAI API >272K long-context tiers,
+	// even when an upstream pi.dev overlay still ships them.
+	const stripCodexTiers = isCodex && model.cost.tiers !== undefined;
 	const needsPromptCache = isDirectOpenAI && model.cost.cacheWrite > 0 && model.promptCache === undefined;
 	const supportsImages = model.input.includes("image");
 	const needsBytes = supportsImages && model.inputLimits?.maxRequestBytes === undefined;
 	const needsImages = supportsImages && model.inputLimits?.images?.maxPerRequest === undefined;
-	if (!needsPromptCache && !needsBytes && !needsImages) return model;
+	if (!stripCodexTiers && !needsPromptCache && !needsBytes && !needsImages) return model;
+	const baseModel = stripCodexTiers ? withoutOpenAICostTiers(model) : model;
 	return {
-		...model,
+		...baseModel,
 		...(needsPromptCache ? { promptCache: { ...OPENAI_EXPLICIT_PROMPT_CACHE_TTL } } : {}),
 		...(needsBytes || needsImages
 			? {
 					inputLimits: {
-						...model.inputLimits,
+						...baseModel.inputLimits,
 						...(needsBytes ? { maxRequestBytes: OPENAI_RESPONSES_INPUT_LIMITS.maxRequestBytes } : {}),
 						...(needsImages
 							? {
 									images: {
-										...model.inputLimits?.images,
+										...baseModel.inputLimits?.images,
 										maxPerRequest: OPENAI_RESPONSES_INPUT_LIMITS.images.maxPerRequest,
 									},
 								}

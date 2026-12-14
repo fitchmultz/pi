@@ -5,8 +5,8 @@ import {
 	enableOpenAiGrammarTools,
 	enableOpenAiMidConvoSystemMessages,
 	OPENAI_MID_CONVO_EFFORT_MODEL_IDS,
+	OPENAI_STANDARD_COSTS,
 	OPENAI_TOOL_SEARCH_MODEL_IDS,
-	openAiStandardCost,
 	supportsOpenAiXhigh,
 } from "../families/openai.ts";
 
@@ -57,7 +57,8 @@ export default defineProvider({
 				baseUrl: "https://chatgpt.com/backend-api",
 				reasoning: true,
 				input: ["text", "image"],
-				cost: openAiStandardCost(id),
+				// ChatGPT subscription and Codex extra-credit usage do not carry the API's >272K long-context surcharge.
+				cost: { ...OPENAI_STANDARD_COSTS[id] },
 				contextWindow,
 				maxTokens: 128000,
 			}),
