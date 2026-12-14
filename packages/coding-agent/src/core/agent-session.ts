@@ -158,6 +158,7 @@ import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts
 import { clearConfigValueCache } from "./resolve-config-value.ts";
 import { DefaultResourceLoader, type ResourceExtensionPaths, type ResourceLoader } from "./resource-loader.ts";
 import { describeRuntime, RUNTIME_RECORD_ENTRY, type RuntimeRecordData } from "./runtime-record.ts";
+import { discoveryDirectory, InstructionTargets, scopedInstructionMessages } from "./scoped-instructions.ts";
 import { resolveActiveSessionCwd, resolveSessionExecutionCwd } from "./session-cwd.ts";
 import { exportSessionToDataFile, exportSessionToJsonl, parseExportTarget } from "./session-export.ts";
 import {
@@ -456,6 +457,8 @@ interface BackgroundToolRun {
 	controller: AbortController;
 	/** The assistant message that issued the launching call, used as the origin of late nested calls. */
 	originAssistant: AssistantMessage;
+	/** Explicit local paths visited by this run. A cancelled run never publishes them. */
+	instructionDirs: InstructionTargets;
 	/** Set once the launching tool result is persisted, so no completion can precede its receipt. */
 	receiptReady: boolean;
 	/** Resolves when the work and its usage bookkeeping are complete, however the run ends. */
@@ -604,6 +607,7 @@ export class AgentSession {
 	private _pendingNextTurnMessages: CustomMessage[] = [];
 	/** Context-only custom messages queued during a run, flushed once the current turn's tool results are in. */
 	private _pendingCustomMessages: CustomMessage[] = [];
+	private _instructionDirs = new InstructionTargets();
 
 	// Compaction state
 	private _compactionAbortController: AbortController | undefined = undefined;
@@ -1303,28 +1307,53 @@ export class AgentSession {
 		this.agent.afterToolCall = (context, signal) => this._afterToolCall(context, signal);
 	}
 
+	private _instructionTargets(parentToolCallId?: string): InstructionTargets {
+		const owner =
+			parentToolCallId === undefined ? undefined : this._nestedToolCalls?.backgroundOwner(parentToolCallId);
+		return owner === undefined ? this._instructionDirs : this._backgroundRuns.get(owner)!.instructionDirs;
+	}
+
+	private _pendingInstructions(directories: InstructionTargets): CustomMessage[] {
+		if (!directories.size) return [];
+		const messages = this._pendingCustomMessages.length
+			? [...this.state.messages, ...this._pendingCustomMessages]
+			: this.state.messages;
+		return scopedInstructionMessages(this._resourceLoader, directories, messages);
+	}
+
 	/** `tool_call` handlers. `parentToolCallId` is set for calls another tool made. */
 	private async _beforeToolCall(
-		{ toolCall, args }: BeforeToolCallContext,
+		{ toolCall, args, assistantMessage }: BeforeToolCallContext,
 		signal?: AbortSignal,
 		parentToolCallId?: string,
 	): Promise<BeforeToolCallResult | undefined> {
 		const runner = this._extensionRunner;
-		if (!runner.hasHandlers("tool_call")) {
-			return undefined;
-		}
-
 		try {
-			return await runner.emitToolCall(
-				{
-					type: "tool_call",
-					toolName: toolCall.name,
-					toolCallId: toolCall.id,
-					...(parentToolCallId ? { parentToolCallId } : {}),
-					input: args as Record<string, unknown>,
-				},
-				signal,
-			);
+			const decision = runner.hasHandlers("tool_call")
+				? await runner.emitToolCall(
+						{
+							type: "tool_call",
+							toolName: toolCall.name,
+							toolCallId: toolCall.id,
+							...(parentToolCallId ? { parentToolCallId } : {}),
+							input: args as Record<string, unknown>,
+						},
+						signal,
+					)
+				: undefined;
+			if (decision?.block || !this._resourceLoader.loadScopedContextFiles) return decision;
+			const edits = this._toolDefinitions.get(toolCall.name)?.definition.getLocalEditTargets?.(args);
+			if (!edits) return decision;
+			const targets = this._instructionTargets(parentToolCallId).edit(edits.paths, this.executionCwd, edits.preview);
+			// The model hasn't seen other results from this batch, even if an earlier call already read the file.
+			if (scopedInstructionMessages(this._resourceLoader, targets, this.state.messages, assistantMessage).length) {
+				return {
+					block: true,
+					reason:
+						"No files changed. Review the new directory instructions supplied with this turn, then retry the edit if it still applies.",
+				};
+			}
+			return decision;
 		} catch (err) {
 			if (err instanceof Error) {
 				throw err;
@@ -1359,6 +1388,20 @@ export class AgentSession {
 			: undefined;
 
 		const content = hookResult?.content ?? result.content ?? [];
+		if (
+			!(hookResult?.isError ?? isError) &&
+			this._resourceLoader.loadScopedContextFiles &&
+			!this._baseToolsOverride
+		) {
+			const entry = this._toolDefinitions.get(toolCall.name);
+			const directory =
+				toolCall.name === "change_dir"
+					? this.executionCwd
+					: entry?.sourceInfo.source === "builtin"
+						? discoveryDirectory(toolCall.name, args, result.details, this._cwd)
+						: undefined;
+			if (directory) this._instructionTargets(parentToolCallId).discover(directory, this.executionCwd);
+		}
 		// Runs after the extension hook so images injected or replaced by extensions are normalized too.
 		const normalizedContent = await this._normalizeImages(content);
 
@@ -1481,6 +1524,7 @@ export class AgentSession {
 			customType,
 			controller: new AbortController(),
 			originAssistant,
+			instructionDirs: new InstructionTargets(),
 			receiptReady: false,
 			settled: settled.promise,
 			state: { status: "running" },
@@ -1602,6 +1646,9 @@ export class AgentSession {
 				this._backgroundRuns.delete(run.runId);
 				return true;
 			}
+			for (const message of this._pendingInstructions(run.instructionDirs)) {
+				await this.sendCustomMessage(message, { triggerTurn: false });
+			}
 			await this.sendCustomMessage(
 				{
 					customType: run.customType,
@@ -1691,6 +1738,17 @@ export class AgentSession {
 			const failed = this._failedResponse;
 			this._failedResponse = undefined;
 			const prepare = async () => {
+				// A restored selection can outlive its instructions across compaction, including a retained-tail cut.
+				const cwd = this._resourceLoader.loadScopedContextFiles ? this.executionCwd : this._cwd;
+				if (cwd !== this._cwd) {
+					for (const message of scopedInstructionMessages(
+						this._resourceLoader,
+						new Map([[cwd, "work"]]),
+						this.state.messages,
+					)) {
+						this._appendCustomMessage(message);
+					}
+				}
 				const projection = this.sessionManager.buildSessionProjection();
 				const canonicalContext = {
 					...request.context,
@@ -2295,8 +2353,12 @@ export class AgentSession {
 		// extension and listener dispatch above also picks up messages that turn_end
 		// handlers queued.
 		if (event.type === "turn_end") {
+			// All direct and nested results have landed. Boundary extensions may already have rolled the context.
+			this._pendingCustomMessages.push(...this._pendingInstructions(this._instructionDirs));
+			this._instructionDirs.clear();
 			this._flushPendingCustomMessages();
 		}
+		if (event.type === "agent_end") this._instructionDirs.clear();
 	};
 
 	private _willRetryAfterAgentEnd(event: Extract<AgentEvent, { type: "agent_end" }>): boolean {

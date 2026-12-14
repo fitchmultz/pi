@@ -337,8 +337,19 @@ export function createToolBinder(selection: Selection): ToolBinder {
 		const native = definition as ToolDefinition<TParams, TDetails | WorkingDetails, TState>;
 		const nativeCall = native.renderCall;
 		const nativeResult = native.renderResult;
+		const localTargets = native.getLocalEditTargets;
 		return {
 			...native,
+			// Admission already bound the original path. Keep native symlink/.. traversal intact.
+			...(localTargets && isMutation(native.name)
+				? {
+						getLocalEditTargets(params: Static<TParams>) {
+							return isRecord(params) && typeof params.path === "string"
+								? { paths: [params.path] }
+								: localTargets(params);
+						},
+					}
+				: {}),
 			async execute(id, value, signal, onUpdate, ctx) {
 				return runWrapped<TParams, TDetails, TState>(deps, definition, {
 					id,
