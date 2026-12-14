@@ -116,8 +116,10 @@ function applyExtensionFlagValues(
 			continue;
 		}
 		if (flag.type === "boolean") {
-			// CLI presence enables a switch, but restored sessions and SDK callers also supply explicit false.
-			extensionsResult.runtime.flagValues.set(name, value !== false);
+			// The CLI collects extension values before it knows which flags are switches.
+			const enabled =
+				typeof value === "boolean" ? value : !["", "0", "false", "no", "off"].includes(value.trim().toLowerCase());
+			extensionsResult.runtime.flagValues.set(name, enabled);
 			continue;
 		}
 		if (typeof value === "string") {
