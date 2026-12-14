@@ -86,6 +86,7 @@ describe("NestedToolCallRunner", () => {
 					name: "missing",
 					arguments: {},
 					status: "error",
+					cancelled: false,
 					durationMs: expect.any(Number),
 					error: "Tool missing not found",
 				},
@@ -95,6 +96,43 @@ describe("NestedToolCallRunner", () => {
 		// The record is taken once.
 		expect(runner.takeRecord("call")).toBeUndefined();
 		expect(runner.takeRecord("other")).toBeUndefined();
+	});
+
+	it("PIF-364: records detached errors without retaining results or treating a later abort as cancellation", async () => {
+		const controller = new AbortController();
+		const { runner } = createRunner([
+			{
+				name: "bash",
+				label: "Bash",
+				description: "Return a structured error with no preview",
+				parameters: Type.Object({}),
+				async execute() {
+					return {
+						isError: true,
+						content: [],
+						details: { private: true },
+						structuredContent: { exit_code: 23, output: "private" },
+					};
+				},
+			},
+		]);
+		runner.detach("run");
+		await runner.execute("run", "bash", {}, { signal: controller.signal });
+		controller.abort();
+		expect(runner.takeDetached("run")?.calls).toStrictEqual({
+			complete: true,
+			calls: [
+				{
+					id: "run/1",
+					name: "bash",
+					arguments: {},
+					status: "error",
+					durationMs: expect.any(Number),
+					exitCode: 23,
+					cancelled: false,
+				},
+			],
+		});
 	});
 
 	it("records descendants while the caller holds the sequential queue", async () => {
@@ -188,6 +226,7 @@ describe("NestedToolCallRunner", () => {
 });
 
 describe("NestedCallRecorder", () => {
+	const success = { isError: false, result: { content: [], details: {} } };
 	const call = (id: string, args: AgentToolCall["arguments"]): AgentToolCall => ({
 		type: "toolCall",
 		id,
@@ -195,18 +234,41 @@ describe("NestedCallRecorder", () => {
 		arguments: args,
 	});
 
+	it("PIF-364: ignores non-integer and non-Bash codes and never marks a success cancelled", () => {
+		const recorder = new NestedCallRecorder();
+		for (const [name, exit_code] of [
+			["bash", 1.5],
+			["bash", "2"],
+			["bash", Number.NaN],
+			["other", 42],
+		] as const) {
+			const record = recorder.start({ ...call(String(exit_code), {}), name });
+			recorder.finish(
+				record,
+				{ isError: false, result: { content: [], details: {}, structuredContent: { exit_code } } },
+				AbortSignal.abort(),
+			);
+			expect(record?.status).toBe("ok");
+			expect(record).not.toHaveProperty("exitCode");
+			expect(record).not.toHaveProperty("cancelled");
+		}
+	});
+
 	it("omits oversized arguments and drops calls beyond the limit", () => {
 		const recorder = new NestedCallRecorder();
 		expect(recorder.snapshot()).toBeUndefined();
 		const small = recorder.start(call("a", { x: 1 }));
-		recorder.finish(small, false, "");
+		recorder.finish(small, success);
 		expect(recorder.snapshot()).toEqual({
 			calls: [{ id: "a", name: "t", arguments: { x: 1 }, status: "ok", durationMs: expect.any(Number) }],
 			complete: true,
 		});
 
 		const big = recorder.start(call("b", { text: "x".repeat(NESTED_CALL_LIMITS.maxArgumentBytesPerCall) }));
-		recorder.finish(big, true, "e".repeat(1000));
+		recorder.finish(big, {
+			isError: true,
+			result: { content: [{ type: "text", text: "e".repeat(1000) }], details: {} },
+		});
 		const snapshot = recorder.snapshot();
 		expect(snapshot?.complete).toBe(false);
 		expect(snapshot?.calls[1]).toMatchObject({ id: "b", status: "error" });
@@ -214,8 +276,7 @@ describe("NestedCallRecorder", () => {
 		expect(snapshot?.calls[1].argumentsBytes).toBeGreaterThan(NESTED_CALL_LIMITS.maxArgumentBytesPerCall);
 		expect(snapshot?.calls[1].error).toHaveLength(NESTED_CALL_LIMITS.maxErrorChars);
 
-		for (let i = 0; i < NESTED_CALL_LIMITS.maxCalls; i++)
-			recorder.finish(recorder.start(call(`c${i}`, {})), false, "");
+		for (let i = 0; i < NESTED_CALL_LIMITS.maxCalls; i++) recorder.finish(recorder.start(call(`c${i}`, {})), success);
 		expect(recorder.snapshot()?.calls).toHaveLength(NESTED_CALL_LIMITS.maxCalls);
 	});
 
@@ -227,6 +288,8 @@ describe("NestedCallRecorder", () => {
 		// 32 KiB fits four 7000-byte argument objects.
 		expect(snapshot?.calls.filter((entry) => entry.arguments !== undefined)).toHaveLength(4);
 		expect(snapshot?.calls.every((entry) => entry.status === "unfinished")).toBe(true);
+		expect(snapshot?.calls[0]).not.toHaveProperty("cancelled");
+		expect(snapshot?.calls[0]).not.toHaveProperty("exitCode");
 		expect(snapshot?.complete).toBe(false);
 		expect(records).toHaveLength(6);
 	});

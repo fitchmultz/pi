@@ -204,9 +204,15 @@ interface NestedToolCallRecord {
   argumentsBytes?: number;
   status: "ok" | "error" | "unfinished";
   durationMs?: number;
+  exitCode?: number;
+  cancelled?: boolean;
   error?: string;
 }
 ```
+
+For nested `bash` calls, `exitCode` is the integer `exit_code` from the final structured result after tool hooks, including `0`. An absent exit code is unknown, not success. Pi keeps at most 500 characters of error text and does not store nested result bodies.
+
+New `error` records set `cancelled` to `true` if the nested call's signal was aborted when it failed, otherwise `false`. A shell timeout alone is not cancellation. Older errors may omit `cancelled`; `ok` and `unfinished` records omit it. Background completions use the same records in `details.nestedCalls`.
 
 ## Coding-agent messages
 

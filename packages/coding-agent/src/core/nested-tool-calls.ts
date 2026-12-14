@@ -15,7 +15,13 @@ import type {
 	AgentToolResult,
 	AgentToolUpdateCallback,
 } from "@earendil-works/pi-agent-core";
-import type { JsonObject, NestedToolCallRecord, NestedToolCalls, TextContent, Usage } from "@earendil-works/pi-ai";
+import {
+	contentText,
+	type JsonObject,
+	type NestedToolCallRecord,
+	type NestedToolCalls,
+	type Usage,
+} from "@earendil-works/pi-ai";
 import { combineUsage } from "./usage-totals.ts";
 
 /**
@@ -76,12 +82,26 @@ export class NestedCallRecorder {
 		return record;
 	}
 
-	finish(record: NestedToolCallRecord | undefined, isError: boolean, errorText: string): void {
+	finish(
+		record: NestedToolCallRecord | undefined,
+		{ isError, result }: Pick<AgentToolCallOutcome, "isError" | "result">,
+		signal?: AbortSignal,
+	): void {
 		if (!record) return;
 		record.status = isError ? "error" : "ok";
 		record.durationMs = Math.round(performance.now() - (this.startedAt.get(record) ?? performance.now()));
 		this.startedAt.delete(record);
-		if (isError && errorText) record.error = errorText.slice(0, NESTED_CALL_LIMITS.maxErrorChars);
+		if (isError) {
+			record.cancelled = signal?.aborted ?? false;
+			const errorText = contentText(result.content ?? []);
+			if (errorText) record.error = errorText.slice(0, NESTED_CALL_LIMITS.maxErrorChars);
+		}
+		// The final tool_result hook may have replaced or removed Bash's structured output.
+		const output = result.structuredContent;
+		if (record.name === "bash" && output !== null && typeof output === "object" && "exit_code" in output) {
+			const code = output.exit_code;
+			if (typeof code === "number" && Number.isInteger(code)) record.exitCode = code;
+		}
 	}
 
 	addUsage(usage: Usage): void {
@@ -154,13 +174,6 @@ interface CallScope {
 	 * record is taken by that owner at settlement, not at the launching tool result.
 	 */
 	backgroundOwner?: string;
-}
-
-function textOf(result: AgentToolResult<unknown>): string {
-	return (result.content ?? [])
-		.filter((block): block is TextContent => block.type === "text")
-		.map((block) => block.text)
-		.join("\n");
 }
 
 export class NestedToolCallRunner {
@@ -240,7 +253,7 @@ export class NestedToolCallRunner {
 			release?.();
 		}
 
-		scope.recorder.finish(record, outcome.isError, textOf(outcome.result));
+		scope.recorder.finish(record, outcome, options.signal);
 		// Nested results are not persisted, so their usage is only counted through the recorder.
 		if (outcome.result.usage) scope.recorder.addUsage(outcome.result.usage);
 		await this.host.emit({
