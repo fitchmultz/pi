@@ -725,6 +725,83 @@ describe("AgentSession actionable boundaries", () => {
 		expect(harness.session.getLastAssistantText()).toBe("recovered");
 	});
 
+	it.each([
+		{ followUpMode: "one-at-a-time", filtered: false },
+		{ followUpMode: "all", filtered: false },
+		{ followUpMode: "one-at-a-time", filtered: true },
+	] as const)(
+		"acknowledges only a submitted report behind other $followUpMode messages, filtered=$filtered (PIF-360)",
+		async ({ followUpMode, filtered }) => {
+			const results: boolean[] = [];
+			let acknowledge: (() => boolean) | undefined;
+			let receipt = "";
+			const harness = await createHarness({
+				tools: [
+					{
+						name: "inspect",
+						label: "Inspect",
+						description: "Read a finished job",
+						parameters: Type.Object({}),
+						execute: async () => ({ content: [{ type: "text", text: "already shown" }], details: {} }),
+					},
+				],
+				extensionFactories: [
+					(pi) => {
+						pi.on("agent_start", () => {
+							const notice = {
+								customType: "finished",
+								content: "already shown",
+								display: true,
+								followUpKey: "job",
+							};
+							pi.sendMessage({ ...notice, followUpKey: "first", content: "first" }, { deliverAs: "followUp" });
+							pi.sendMessage(notice, { deliverAs: "followUp" });
+							pi.sendMessage({ ...notice, customType: "other", content: "second" }, { deliverAs: "followUp" });
+							pi.sendUserMessage("third", { deliverAs: "followUp" });
+							pi.sendMessage({ ...notice, content: "steering" }, { deliverAs: "steer" });
+						});
+						pi.on("turn_end", (event) => {
+							if (event.turnIndex > 1) return;
+							receipt = event.toolResultEntryIds[0] ?? receipt;
+							acknowledge = () => event.acknowledgeFollowUp?.("finished", "job", receipt) ?? false;
+							results.push(acknowledge());
+							if (event.turnIndex === 1) results.push(acknowledge());
+						});
+						if (filtered) {
+							pi.on("context", (event) => {
+								for (const item of event.messages) {
+									if (item.role === "toolResult") item.content = [{ type: "text", text: "redacted" }];
+								}
+							});
+						}
+					},
+				],
+			});
+			harnesses.push(harness);
+			harness.session.agent.followUpMode = followUpMode;
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall("inspect", {}), { stopReason: "toolUse" }),
+				...Array.from({ length: 6 }, () => fauxAssistantMessage("ok")),
+			]);
+			await harness.session.prompt("start");
+			expect(results).toEqual([false, !filtered, false]);
+			expect(harness.faux.state.callCount).toBe(followUpMode === "all" ? 3 : filtered ? 6 : 5);
+			expect(
+				harness.session.messages.filter((m) => m.role === "user" || m.role === "custom").map(getMessageText),
+			).toEqual(["start", "steering", "first", ...(filtered ? ["already shown"] : []), "second", "third"]);
+			harness.session.agent.followUp({
+				role: "custom",
+				customType: "finished",
+				content: "later",
+				display: true,
+				followUpKey: "job",
+				timestamp: 1,
+			});
+			expect(acknowledge?.()).toBe(false);
+			expect(harness.session.agent.hasQueuedMessages()).toBe(true);
+		},
+	);
+
 	it("does not let an invalid explicit continuation suppress natural tool continuation", async () => {
 		const tool: AgentTool = {
 			name: "noop",

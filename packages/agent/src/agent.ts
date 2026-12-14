@@ -160,6 +160,13 @@ class PendingMessageQueue {
 		this.messages.push(message);
 	}
 
+	remove(message: AgentMessage): boolean {
+		const index = this.messages.indexOf(message);
+		if (index < 0) return false;
+		this.messages.splice(index, 1);
+		return true;
+	}
+
 	hasItems(): boolean {
 		return this.messages.length > 0;
 	}
@@ -362,6 +369,12 @@ export class Agent {
 	followUp(message: AgentMessage): void {
 		this.beforeMutation?.();
 		this.followUpQueue.enqueue(message);
+	}
+
+	/** Withdraw one still-queued follow-up by identity, preserving the order of its siblings. */
+	removeFollowUp(message: AgentMessage): boolean {
+		this.beforeMutation?.();
+		return this.followUpQueue.remove(message);
 	}
 
 	/** Remove all queued steering messages. */

@@ -4,6 +4,7 @@
 
 ### Added
 
+- `finishTurn` can check the messages supplied to the stream after context transforms. `removeFollowUp()` withdraws one queued message by identity without clearing other work.
 - Added per-agent persistent reasoning and one-shot deadline renewal. Fixed thinking resumes at its saved level when persistent mode ends.
 
 ### Changed

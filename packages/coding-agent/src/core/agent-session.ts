@@ -16,6 +16,7 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
 	type AfterToolCallContext,
 	type AfterToolCallResult,
@@ -1824,6 +1825,7 @@ export class AgentSession {
 	private async _dispatchTurnEndBoundary(
 		message: AssistantMessage,
 		toolResults: ToolResultMessage[],
+		requestMessages?: readonly Message[],
 	): Promise<boolean> {
 		this._lastActivityOutcome =
 			message.stopReason === "aborted" ? "aborted" : message.stopReason === "error" ? "error" : "completed";
@@ -1841,15 +1843,46 @@ export class AgentSession {
 			const entryId = this._findPersistedMessageEntryId(result);
 			return entryId ? [entryId] : [];
 		});
-		const shouldContinue = await this._dispatchBoundary({
-			type: "turn_end",
-			turnIndex: this._turnIndex,
-			message,
-			toolResults,
-			messageEntryId,
-			toolResultEntryIds,
-			outcome: this._lastActivityOutcome,
-		});
+		let submitted = requestMessages;
+		let shouldContinue: boolean;
+		try {
+			shouldContinue = await this._dispatchBoundary({
+				type: "turn_end",
+				turnIndex: this._turnIndex,
+				message,
+				toolResults,
+				messageEntryId,
+				toolResultEntryIds,
+				outcome: this._lastActivityOutcome,
+				acknowledgeFollowUp: (customType, key, toolResultEntryId) => {
+					if (!submitted || !key || (message.stopReason !== "stop" && message.stopReason !== "toolUse"))
+						return false;
+					const entry = this.sessionManager.getEntry(toolResultEntryId);
+					if (entry?.type !== "message" || entry.message.role !== "toolResult" || entry.message.isError)
+						return false;
+					const result = entry.message;
+					const sent = submitted.findLast(
+						(item) => item.role === "toolResult" && item.toolCallId === result.toolCallId,
+					);
+					if (
+						sent?.role !== "toolResult" ||
+						sent.toolName !== result.toolName ||
+						sent.isError ||
+						!isDeepStrictEqual(sent.content, result.content)
+					)
+						return false;
+					const notice = this.agent
+						.getQueuedMessages()
+						.followUp.find(
+							(item) => item.role === "custom" && item.customType === customType && item.followUpKey === key,
+						);
+					return notice !== undefined && this.agent.removeFollowUp(notice);
+				},
+			});
+		} finally {
+			// A retained event must neither hold the request nor affect a later queue.
+			submitted = undefined;
+		}
 		if (shouldContinue && !this._buildBoundaryContext([], "turn_end").canContinue) {
 			this._reportInvalidBoundaryContinuation("turn_end");
 			return false;
@@ -1861,7 +1894,11 @@ export class AgentSession {
 		const previousFinishTurn = this.agent.finishTurn;
 		this.agent.finishTurn = async (turn, signal) => {
 			this._boundaryDispatchedMessages.add(turn.message);
-			const extensionContinue = await this._dispatchTurnEndBoundary(turn.message, turn.toolResults);
+			const extensionContinue = await this._dispatchTurnEndBoundary(
+				turn.message,
+				turn.toolResults,
+				turn.requestMessages,
+			);
 			const previousDecision = await previousFinishTurn?.(turn, signal);
 			if (previousDecision?.action === "end") return previousDecision;
 			if (extensionContinue || previousDecision?.action === "continue") return { action: "continue" };
@@ -4140,14 +4177,14 @@ export class AgentSession {
 	 * @param options.deliverAs Delivery mode: "steer", "followUp", or "nextTurn"
 	 */
 	async sendCustomMessage<T = unknown>(
-		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
+		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "followUpKey">,
 		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 	): Promise<void> {
 		return this.workingSessionGate.run(() => this._sendCustomMessage(message, options));
 	}
 
 	private async _sendCustomMessage<T = unknown>(
-		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
+		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "followUpKey">,
 		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 	): Promise<void> {
 		const runner = this._extensionRunner;
@@ -4179,7 +4216,7 @@ export class AgentSession {
 		} else if (this.isStreaming && options?.triggerTurn !== false) {
 			this.workingSessionGate.admitTurn(runner);
 			if (options?.deliverAs === "followUp") {
-				this.agent.followUp(appMessage);
+				this.agent.followUp(message.followUpKey ? { ...appMessage, followUpKey: message.followUpKey } : appMessage);
 			} else {
 				this.agent.steer(appMessage);
 			}

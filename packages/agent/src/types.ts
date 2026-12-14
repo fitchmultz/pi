@@ -136,6 +136,8 @@ export interface AfterToolCallContext {
 export interface AgentTurnContext {
 	/** The assistant message that completed the turn. */
 	message: AssistantMessage;
+	/** Messages supplied to the stream after context transforms and conversion, when available. */
+	requestMessages?: readonly Message[];
 	/** Tool result messages emitted for the completed turn. */
 	toolResults: ToolResultMessage[];
 	/** Current agent context after the turn's assistant message and tool results have been appended. */

@@ -10,6 +10,7 @@ import {
 	getCurrentTools,
 	getToolStateChanges,
 	isPersistentDeadlineExceeded,
+	type Message,
 	mergeClientIdentity,
 	normalizeContext,
 	PI_ATTRIBUTION,
@@ -262,13 +263,20 @@ async function runLoop(
 		}
 
 		// Stream assistant response
-		const message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction);
+		const { message, requestMessages } = await streamAssistantResponse(
+			currentContext,
+			config,
+			signal,
+			emit,
+			streamFunction,
+		);
 		if (config.renewPersistentDeadline) config = { ...config, renewPersistentDeadline: false };
 		newMessages.push(message);
 
 		if (message.stopReason === "error" || message.stopReason === "aborted") {
 			lastCompletedTurn = {
 				message,
+				requestMessages,
 				toolResults: [],
 				context: currentContext,
 				newMessages,
@@ -300,6 +308,7 @@ async function runLoop(
 
 		lastCompletedTurn = {
 			message,
+			requestMessages,
 			toolResults,
 			context: currentContext,
 			newMessages,
@@ -382,7 +391,7 @@ async function streamAssistantResponse(
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
-): Promise<AssistantMessage> {
+): Promise<{ message: AssistantMessage; requestMessages: readonly Message[] }> {
 	// Apply context transform if configured (AgentMessage[] → AgentMessage[])
 	let messages = context.messages;
 	if (config.transformContext) {
@@ -483,7 +492,7 @@ async function streamAssistantResponse(
 					await emit({ type: "message_start", message: { ...finalMessage } });
 				}
 				await emit({ type: "message_end", message: finalMessage });
-				return finalMessage;
+				return { message: finalMessage, requestMessages: llmMessages };
 			}
 		}
 	}
@@ -496,7 +505,7 @@ async function streamAssistantResponse(
 		await emit({ type: "message_start", message: { ...finalMessage } });
 	}
 	await emit({ type: "message_end", message: finalMessage });
-	return finalMessage;
+	return { message: finalMessage, requestMessages: llmMessages };
 }
 
 /**
