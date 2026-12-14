@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseArgs } from "../src/cli/args.ts";
 import { createAgentSessionServices } from "../src/core/agent-session-services.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
@@ -23,6 +24,51 @@ describe("createAgentSessionServices", () => {
 		});
 		return dir;
 	}
+
+	it("honors explicit off values only for boolean extension flags (PIF-362)", async () => {
+		const dir = makeTempDir("pi-services-flags");
+		const { unknownFlags } = parseArgs([
+			"--fast=off",
+			"--plan",
+			"FALSE",
+			"--review=0",
+			"--notify=no",
+			"--empty=",
+			"--label=false",
+			"--enabled=true",
+			"--bare",
+		]);
+		const { diagnostics, resourceLoader } = await createAgentSessionServices({
+			cwd: dir,
+			agentDir: dir,
+			extensionFlagValues: unknownFlags,
+			resourceLoaderOptions: {
+				noExtensions: true,
+				extensionFactories: [
+					(pi) => {
+						for (const name of ["fast", "plan", "review", "notify", "empty"]) {
+							pi.registerFlag(name, { type: "boolean", default: true, description: name });
+						}
+						for (const name of ["enabled", "bare"]) {
+							pi.registerFlag(name, { type: "boolean", default: false, description: name });
+						}
+						pi.registerFlag("label", { type: "string", description: "Label" });
+					},
+				],
+			},
+		});
+		expect(diagnostics).toEqual([]);
+		expect(Object.fromEntries(resourceLoader.getExtensions().runtime.flagValues)).toMatchObject({
+			fast: false,
+			plan: false,
+			review: false,
+			notify: false,
+			empty: false,
+			label: "false",
+			enabled: true,
+			bare: true,
+		});
+	});
 
 	it("refreshes a caller-supplied ModelRuntime created with refreshOnCreate: false even with no provider extensions", async () => {
 		const tempDir = makeTempDir("pi-services-refresh");

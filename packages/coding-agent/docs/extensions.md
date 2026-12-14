@@ -2030,7 +2030,7 @@ pi.registerShortcut("ctrl+shift+p", {
 
 ### pi.registerFlag(name, options)
 
-Register a CLI flag.
+Register a CLI flag. A bare boolean flag enables the switch. On Fitch Pi, `--plan=false`, `--plan=off`, `--plan=no`, `--plan=0`, and `--plan=` pass `false` instead. These values are case-insensitive. String flags keep their literal values.
 
 ```typescript
 pi.registerFlag("plan", {
