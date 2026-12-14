@@ -210,10 +210,10 @@ export class VirtualTerminal implements Terminal {
 		};
 	}
 
-	/** Wait for TUI's throttled render pipeline to settle. */
+	/** Wait for TUI's adaptive render pipeline (up to MAX_RENDER_INTERVAL_MS = 100 ms) to settle. */
 	async waitForRender(): Promise<void> {
 		await new Promise<void>((resolve) => process.nextTick(resolve));
-		await new Promise<void>((resolve) => setTimeout(resolve, 20));
+		await new Promise<void>((resolve) => setTimeout(resolve, 120));
 		await this.flush();
 	}
 }

@@ -128,6 +128,17 @@ describe("missing path errors", () => {
 		};
 		expect(
 			await errorOf(createGrepTool(root, { operations: grepOperations }).execute("call", { pattern: "x", path })),
+		).toBe(`Could not check ${path}: remote: no such file`);
+
+		const grepNotFoundOperations = {
+			isDirectory: () => {
+				throw Object.assign(new Error("remote: no such file"), { code: "ENOENT" });
+			},
+		};
+		expect(
+			await errorOf(
+				createGrepTool(root, { operations: grepNotFoundOperations }).execute("call", { pattern: "x", path }),
+			),
 		).toBe(`Path not found: ${path}`);
 	});
 });
