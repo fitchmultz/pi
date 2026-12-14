@@ -42,13 +42,11 @@ export class OutputAccumulator {
 	private rawChunks: Buffer[] = [];
 	private tailText = "";
 	private tailBytes = 0;
-	private tailStartsAtLineBoundary = true;
+	private trimmedLineBytes = 0;
 	private totalRawBytes = 0;
 	private totalDecodedBytes = 0;
 	private completedLines = 0;
 	private totalLines = 0;
-	private currentLineBytes = 0;
-	private hasOpenLine = false;
 	private finished = false;
 
 	private tempFile: OutputFileStream | undefined;
@@ -164,8 +162,15 @@ export class OutputAccumulator {
 		}
 	}
 
-	getLastLineBytes(): number {
-		return this.currentLineBytes;
+	/** Measure the first displayed line of a partial tail, even when blank lines follow it. */
+	getPartialLineSize(content: string): { shownBytes: number; totalBytes: number } {
+		// truncateTail returns a suffix without the final newline, if any.
+		const end = this.tailText.length - (this.tailText.endsWith("\n") ? 1 : 0);
+		const shownStart = end - content.length;
+		const lineStart = this.tailText.lastIndexOf("\n", shownStart - 1) + 1;
+		const trimmed = lineStart === 0 ? this.trimmedLineBytes : 0;
+		const shownBytes = byteLength(content.split("\n", 1)[0]);
+		return { shownBytes, totalBytes: trimmed + byteLength(this.tailText.slice(lineStart, shownStart)) + shownBytes };
 	}
 
 	private appendDecodedText(text: string): void {
@@ -181,22 +186,10 @@ export class OutputAccumulator {
 			this.trimTail();
 		}
 
-		let newlines = 0;
-		let lastNewline = -1;
 		for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) {
-			newlines++;
-			lastNewline = i;
+			this.completedLines++;
 		}
-		if (newlines === 0) {
-			this.currentLineBytes += bytes;
-			this.hasOpenLine = true;
-		} else {
-			this.completedLines += newlines;
-			const tail = text.slice(lastNewline + 1);
-			this.currentLineBytes = byteLength(tail);
-			this.hasOpenLine = tail.length > 0;
-		}
-		this.totalLines = this.completedLines + (this.hasOpenLine ? 1 : 0);
+		this.totalLines = this.completedLines + (text.endsWith("\n") ? 0 : 1);
 	}
 
 	private trimTail(): void {
@@ -211,7 +204,9 @@ export class OutputAccumulator {
 			start++;
 		}
 
-		this.tailStartsAtLineBoundary = start === 0 ? this.tailStartsAtLineBoundary : buffer[start - 1] === 0x0a;
+		// A single line can span several trims. Only a newline resets its discarded prefix.
+		const newline = buffer.lastIndexOf(0x0a, start - 1);
+		this.trimmedLineBytes = newline === -1 ? this.trimmedLineBytes + start : start - newline - 1;
 		this.tailText = buffer.subarray(start).toString("utf-8");
 		this.tailBytes = byteLength(this.tailText);
 	}
@@ -243,7 +238,7 @@ export class OutputAccumulator {
 	}
 
 	private getSnapshotText(): string {
-		if (this.tailStartsAtLineBoundary) {
+		if (this.trimmedLineBytes === 0) {
 			return this.tailText;
 		}
 
