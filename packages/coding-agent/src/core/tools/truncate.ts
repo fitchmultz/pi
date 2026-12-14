@@ -77,6 +77,20 @@ export function formatSize(bytes: number): string {
 	}
 }
 
+/** Raising a result count cannot lift the separate byte cap on a listing. */
+export function formatCountLimit(
+	unit: "entries" | "matches" | "results",
+	limit: number,
+	page: TruncationResult,
+): string {
+	const notice = `${limit} ${unit} limit reached`;
+	// Even an uncut page needs room for a separator and at least one byte of the next row.
+	if (page.totalBytes + 1 >= page.maxBytes) {
+		return `${notice}. ${unit === "entries" ? "Filter the listing in a shell" : "Narrow the path or pattern"}`;
+	}
+	return `${notice}. Use limit=${limit * 2} for more${unit === "entries" ? "" : ", or refine pattern"}`;
+}
+
 /**
  * Truncate content from the head (keep first N lines/bytes).
  * Suitable for file reads where you want to see the beginning.

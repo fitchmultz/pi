@@ -24,7 +24,7 @@ import { createFindToolDefinition, type FindOperations } from "../src/core/tools
 import { createGrepToolDefinition } from "../src/core/tools/grep.ts";
 import { createLsToolDefinition } from "../src/core/tools/ls.ts";
 import { createReadToolDefinition } from "../src/core/tools/read.ts";
-import { truncateHead } from "../src/core/tools/truncate.ts";
+import { DEFAULT_MAX_BYTES, truncateHead } from "../src/core/tools/truncate.ts";
 import { createWriteToolDefinition } from "../src/core/tools/write.ts";
 import {
 	createEditTool,
@@ -1283,6 +1283,8 @@ describe("Coding Agent Tools", () => {
 			const output = getTextOutput(result);
 			expect(output).toContain("150 matches limit reached");
 			expect(output).toContain("50.0KB limit reached");
+			expect(output).not.toContain("Use limit=");
+			expect(output).toContain("Narrow the path or pattern");
 			expect(result.details?.matchLimitReached).toBe(150);
 			expect(result.details?.truncation?.totalLines).toBe(150);
 		});
@@ -1565,6 +1567,21 @@ describe("Coding Agent Tools", () => {
 				expect(getTextOutput(gitGlob)).toBe(".git/config:2: \t# PIF248_NEEDLE");
 			}
 		});
+	});
+
+	// PIF-358: increasing the result count cannot lift the independent byte cap.
+	it.each(["find", "ls"])("should not suggest a larger %s limit when bytes already cut the listing", async (tool) => {
+		for (let i = 0; i < 300; i++) writeFileSync(join(testDir, `${i}-${"x".repeat(190)}`), "");
+		const args = { path: testDir, limit: 290 };
+		const result =
+			tool === "find"
+				? await findTool.execute("find-dual-cap", { ...args, pattern: "*" })
+				: await lsTool.execute("ls-dual-cap", args);
+		const output = getTextOutput(result);
+		expect(output).toContain(`290 ${tool === "find" ? "results" : "entries"} limit reached`);
+		expect(output).toContain("50.0KB limit reached");
+		expect(output).not.toContain("Use limit=");
+		expect(output).toContain(tool === "find" ? "Narrow the path or pattern" : "Filter the listing");
 	});
 
 	describe("find tool", () => {
@@ -1852,6 +1869,18 @@ describe("Coding Agent Tools", () => {
 			const result = await lsTool.execute("test-call-ls-exact-limit", { path: testDir, limit: 3 });
 			expect(getTextOutput(result)).toBe("a.txt\nb.txt\nc.txt");
 			expect(result.details).toBeUndefined();
+		});
+
+		it("does not suggest a higher count when the listed entries exactly fill the byte cap", async () => {
+			// 400 names of 127 bytes, one extra byte in the first name, and 399 separators.
+			for (let i = 0; i <= 400; i++) {
+				writeFileSync(join(testDir, `${String(i).padStart(3, "0")}${"x".repeat(i === 0 ? 125 : 124)}`), "");
+			}
+			const result = await lsTool.execute("ls-full", { path: testDir, limit: 400 });
+			const [listing, notice] = getTextOutput(result).split("\n\n");
+			expect(Buffer.byteLength(listing)).toBe(DEFAULT_MAX_BYTES);
+			expect(notice).not.toContain("Use limit=");
+			expect(result.details).toEqual({ entryLimitReached: 400 });
 		});
 	});
 });
