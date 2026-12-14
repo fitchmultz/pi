@@ -1019,7 +1019,7 @@ describe("Coding Agent Tools", () => {
 
 			expect(result.details?.truncation?.lastLinePartial).toBe(true);
 			expect(output).toContain("yyyyEND");
-			expect(output).toMatch(/\[Showing last 50\.0KB of line 2 /);
+			expect(output).toContain("[Showing last 50.0KB of line 2 (line is 213.9KB).");
 		});
 
 		// #12350: an over-long line followed by a blank line returned "(no output)".
@@ -1043,7 +1043,30 @@ describe("Coding Agent Tools", () => {
 
 			expect(result.details?.truncation?.lastLinePartial).toBe(true);
 			expect(output).toMatch(/^y+END\r?\n/);
-			expect(output).toMatch(/\[Showing last 50\.0KB of line 2 /);
+			const size = length === 60_000 ? "58.6KB" : "213.9KB";
+			expect(output).toContain(`[Showing last 50.0KB of line 2 (line is ${size}).`);
+		});
+
+		it("should measure the partial UTF-8 line across tail trims, excluding trailing whitespace lines", async () => {
+			const full = `first\n${"€".repeat(150_000)}\n\n${" ".repeat(1024)}\n`;
+			const data = Buffer.from(full);
+			const operations: BashOperations = {
+				exec: async (_command, _cwd, { onData }) => {
+					for (let i = 0; i < data.length; i += 8192) await onData(data.subarray(i, i + 8192));
+					return { exitCode: 0 };
+				},
+			};
+			const bash = createBashTool(testDir, { operations });
+			const result = await bash.execute("test-call-long-utf8-line", { command: "long-line" });
+			const path = result.details?.fullOutputPath;
+			if (!path) throw new Error("Expected a full output file");
+			try {
+				expect(getTextOutput(result)).toContain("[Showing last 49.0KB of line 2 (line is 439.5KB).");
+				expect(result.structuredContent).toMatchObject({ output: full, truncated: false });
+				expect(readFileSync(path).equals(data)).toBe(true);
+			} finally {
+				rmSync(path, { force: true });
+			}
 		});
 
 		it("should decode UTF-8 characters split across output chunks", async () => {
