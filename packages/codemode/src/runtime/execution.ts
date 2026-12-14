@@ -214,7 +214,7 @@ class Execution {
 	private readonly timer: ReturnType<typeof setTimeout> | undefined;
 	private readonly output: CodemodeOutputItem[] = [];
 	private readonly preparing: Promise<void>[] = [];
-	/** Publish the settled script with whatever images are ready when the deadline or an abort cuts decoding short. */
+	/** End the wait for presentation when the deadline, an abort, or a reentrant close cuts decoding short. */
 	private endPresentation?: () => void;
 	private readonly calls: CodemodeCall[] = [];
 	private readonly pending = new Map<number, PendingCall>();
@@ -483,10 +483,17 @@ class Execution {
 		during?: CodemodeDuring,
 	): void {
 		if (this.finished) {
-			if (error?.kind === "timeout" || error?.kind === "aborted") this.endPresentation?.();
+			if (error?.kind === "timeout" || error?.kind === "aborted") {
+				this.endPresentation?.();
+				this.endPresentation = undefined;
+			}
 			return;
 		}
 		this.finished = true;
+		// An unawaited tool's abort listener can synchronously close this sandbox. Install the gate first.
+		const interrupted =
+			this.preparing.length > 0 && (!error || error.kind === "script") ? Promise.withResolvers<void>() : undefined;
+		this.endPresentation = interrupted?.resolve;
 
 		const now = performance.now();
 		for (const pending of this.pending.values()) {
@@ -516,10 +523,8 @@ class Execution {
 			if (stopped) void stopped.then(() => this.resolveResult(result));
 			else this.resolveResult(result);
 		};
-		if (this.preparing.length > 0 && (!error || error.kind === "script") && !this.signal?.aborted) {
-			this.endPresentation = publish;
-			void Promise.all(this.preparing).then(() => this.endPresentation?.());
-		} else publish();
+		if (interrupted) void Promise.race([interrupted.promise, Promise.all(this.preparing)]).then(publish);
+		else publish();
 	}
 }
 
