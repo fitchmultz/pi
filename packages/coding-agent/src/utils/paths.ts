@@ -88,8 +88,6 @@ const RACY_STAT_WINDOW_MS = 1000;
 
 interface StatFileCacheEntry<T> {
 	revision: string;
-	mtimeMs: number;
-	observedAt: number;
 	value: T;
 }
 
@@ -101,6 +99,7 @@ export class StatFileCache<T> {
 	private readonly entries = new Map<string, StatFileCacheEntry<T>>();
 
 	readSync(path: string, load: () => T): T {
+		const observedAt = Date.now();
 		let stats: BigIntStats;
 		try {
 			stats = statSync(path, { bigint: true });
@@ -110,17 +109,17 @@ export class StatFileCache<T> {
 		}
 		const revision = fileRevision(stats);
 		const cached = this.entries.get(path);
-		if (cached && cached.revision === revision && cached.observedAt - cached.mtimeMs >= RACY_STAT_WINDOW_MS) {
+		if (cached && cached.revision === revision) {
 			return cached.value;
 		}
 		try {
 			const value = load();
-			this.entries.set(path, {
-				revision,
-				mtimeMs: Number(stats.mtimeNs / 1_000_000n),
-				observedAt: Date.now(),
-				value,
-			});
+			const mtimeMs = Number(stats.mtimeNs / 1_000_000n);
+			if (observedAt - mtimeMs >= RACY_STAT_WINDOW_MS) {
+				this.entries.set(path, { revision, value });
+			} else {
+				this.entries.delete(path);
+			}
 			return value;
 		} catch (error) {
 			this.entries.delete(path);
@@ -129,6 +128,7 @@ export class StatFileCache<T> {
 	}
 
 	async readAsync(path: string, load: () => Promise<T>): Promise<T> {
+		const observedAt = Date.now();
 		let stats: BigIntStats;
 		try {
 			stats = await stat(path, { bigint: true });
@@ -138,17 +138,17 @@ export class StatFileCache<T> {
 		}
 		const revision = fileRevision(stats);
 		const cached = this.entries.get(path);
-		if (cached && cached.revision === revision && cached.observedAt - cached.mtimeMs >= RACY_STAT_WINDOW_MS) {
+		if (cached && cached.revision === revision) {
 			return cached.value;
 		}
 		try {
 			const value = await load();
-			this.entries.set(path, {
-				revision,
-				mtimeMs: Number(stats.mtimeNs / 1_000_000n),
-				observedAt: Date.now(),
-				value,
-			});
+			const mtimeMs = Number(stats.mtimeNs / 1_000_000n);
+			if (observedAt - mtimeMs >= RACY_STAT_WINDOW_MS) {
+				this.entries.set(path, { revision, value });
+			} else {
+				this.entries.delete(path);
+			}
 			return value;
 		} catch (error) {
 			this.entries.delete(path);
