@@ -27,9 +27,11 @@ import {
 	getImageLineExtent,
 	getMaxImageRows,
 	isImageLine,
+	isSixelImageLine,
 	isTmuxEnvironment,
 	refreshCapabilities,
 	setCellDimensions,
+	sixelFallbackLine,
 	stripImageSequences,
 	type TerminalCapabilities,
 	type TmuxCapabilityProbe,
@@ -1584,7 +1586,12 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	/** Composite all overlays into content lines (sorted by focusOrder, higher = on top). */
-	protected compositeOverlays(lines: string[], termWidth: number, termHeight: number): string[] {
+	protected compositeOverlays(
+		lines: string[],
+		termWidth: number,
+		termHeight: number,
+		sixel: "paint" | "defer" = "paint",
+	): string[] {
 		if (this.overlayStack.length === 0) {
 			this.renderedOverlayLayouts = [];
 			return lines;
@@ -1608,6 +1615,9 @@ export abstract class TuiBase extends Container implements TUI {
 
 			// Render component at calculated width
 			let overlayLines = this.resolveFakeCursors(component.render(width));
+			if (sixel === "defer") {
+				overlayLines = overlayLines.map((line) => (isSixelImageLine(line) ? sixelFallbackLine(line) : line));
+			}
 
 			// Apply maxHeight if specified
 			if (maxHeight !== undefined && overlayLines.length > maxHeight) {

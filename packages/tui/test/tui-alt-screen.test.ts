@@ -4899,5 +4899,50 @@ describe("TuiAltScreen", () => {
 		const stopDump = stopTerminal.writesFrom(beforeStop);
 		assert.ok(!isSixelImageLine(stopDump), "main-screen stop dump must not emit SIXEL after failed probe");
 		assert.ok(stopDump.includes("[Image]"), "main-screen stop dump writes text fallback");
+
+		// An offset overlay containing a SIXEL image over transcript text beside it must keep the
+		// deferred `[Image]` marker positioned inside the overlay column while preserving side text.
+		resetCapabilitiesCache();
+		let overlayProbeCalls = 0;
+		const overlayTerminal = new RecordingTerminal(40, 6);
+		const overlayTui = new TuiAltScreen(overlayTerminal, undefined, undefined, {
+			mouse: false,
+			sixelScrollSettleMs: 0,
+			probeTmuxCapabilities: () => {
+				overlayProbeCalls++;
+				if (overlayProbeCalls === 1) return iTermSixel;
+				return Promise.reject(new Error("tmux timed out"));
+			},
+		});
+		overlayTui.addChild(new Text("side-text\nside-text\nside-text\nside-text", 0, 0));
+		overlayTui.showOverlay(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 108, maxWidthCells: 4, maxHeightCells: 2, filename: "overlay.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+			{ row: 1, col: 14, width: 12 },
+		);
+		overlayTui.start();
+		try {
+			await overlayTerminal.waitForRender();
+			overlayTerminal.resize(42, 6);
+			await overlayTerminal.waitForRender();
+			const row1 = stripTerminalSequences(overlayTui.getScreenLines()[1] ?? "");
+			assert.ok(!isSixelImageLine(overlayTui.getScreenLines()[1] ?? ""), "deferred overlay emits no SIXEL");
+			assert.ok(
+				row1.startsWith("side-text"),
+				`expected transcript text beside overlay, got ${JSON.stringify(row1)}`,
+			);
+			assert.strictEqual(
+				row1.indexOf("[Image]"),
+				14,
+				`expected [Image] at overlay col 14, got ${JSON.stringify(row1)}`,
+			);
+		} finally {
+			overlayTui.stop({ preserveScreen: true });
+		}
 	});
 });

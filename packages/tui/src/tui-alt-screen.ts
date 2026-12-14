@@ -2479,14 +2479,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		let screen = this.resolveFakeCursors(nextLayout.lines.map((line) => line.replace(OSC133_ZONE_PREFIX, "")));
 		screen = this.applySearchHighlights(screen, nextLayout);
 		screen = this.compositeScrollToEndIndicator(screen, nextLayout, width);
-		screen = this.compositeOverlays(screen, width, height);
+		screen = this.compositeOverlays(screen, width, height, sixel);
 		if (screen.length > height) screen = screen.slice(screen.length - height);
 		screen = this.applySelection(screen, nextLayout);
 		screen = this.compositeFlashes(screen, nextLayout);
-		// Overlay lines bypass layout, where scrolling replaces transcript images before cropping.
-		if (sixel === "defer" && this.hasOverlay()) {
-			screen = screen.map((line) => (isSixelImageLine(line) ? sixelFallbackLine(line) : line));
-		}
 
 		const cursorPos = this.extractCursorPosition(screen, height);
 		if (cursorPos) cursorPos.col = Math.min(width, cursorPos.col);
