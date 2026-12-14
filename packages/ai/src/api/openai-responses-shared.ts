@@ -657,19 +657,36 @@ function renderResponsesTranscript<TApi extends Api>(
 	};
 	let requestEffortBaseline: string | undefined;
 	let previousEffort: string | undefined;
-	const pushConfigurationUpdate = (effort: string): void => {
+	const planConfigurationUpdate = (effort: string) => {
+		let nextBaseline = requestEffortBaseline;
+		let nextPrevious = previousEffort;
+		let item: ResponseConfigurationUpdateItemParam | undefined;
 		if (options?.effortBaseline === "initial") {
-			if (previousEffort === effort) return;
-			previousEffort = effort;
-			if (requestEffortBaseline === undefined) {
-				requestEffortBaseline = effort;
-				return;
+			if (previousEffort !== effort) {
+				nextPrevious = effort;
+				if (requestEffortBaseline === undefined) {
+					nextBaseline = effort;
+				} else {
+					item = {
+						type: "configuration_update",
+						reasoning: {
+							effort: effort as NonNullable<ResponseConfigurationUpdateItemParam.Reasoning["effort"]>,
+						},
+					};
+				}
 			}
+		} else {
+			item = {
+				type: "configuration_update",
+				reasoning: { effort: effort as NonNullable<ResponseConfigurationUpdateItemParam.Reasoning["effort"]> },
+			};
 		}
-		messages.push({
-			type: "configuration_update",
-			reasoning: { effort: effort as NonNullable<ResponseConfigurationUpdateItemParam.Reasoning["effort"]> },
-		} satisfies ResponseConfigurationUpdateItemParam);
+		return { item, nextBaseline, nextPrevious };
+	};
+	const commitConfigurationUpdate = (plan: ReturnType<typeof planConfigurationUpdate>): void => {
+		requestEffortBaseline = plan.nextBaseline;
+		previousEffort = plan.nextPrevious;
+		if (plan.item) messages.push(plan.item);
 	};
 	const compat = model.compat as { supportsDeveloperRole?: boolean } | undefined;
 	const instructionRole = model.reasoning && compat?.supportsDeveloperRole !== false ? "developer" : "system";
@@ -740,29 +757,18 @@ function renderResponsesTranscript<TApi extends Api>(
 					: undefined;
 			if (replay && options?.hostedClock === true && msg.persistentDeadline?.reason === "updated")
 				messages.push(persistentRenewal());
+			const pendingEffortUpdate =
+				options?.configurationUpdateEffort !== undefined &&
+				isSameModel &&
+				msg.providerThinkingLevel !== undefined &&
+				msg.providerThinkingLevel !== "persistent"
+					? planConfigurationUpdate(msg.providerThinkingLevel)
+					: undefined;
 			let turnPrefix: RollingPrefixHash | undefined;
 			if (rollingPrefix) {
 				syncRollingPrefix();
 				turnPrefix = rollingPrefix.clone();
-				if (
-					options?.configurationUpdateEffort !== undefined &&
-					isSameModel &&
-					msg.providerThinkingLevel !== undefined &&
-					msg.providerThinkingLevel !== "persistent"
-				) {
-					const effort = msg.providerThinkingLevel;
-					const willEmitUpdate =
-						options.effortBaseline !== "initial" ||
-						(previousEffort !== effort && requestEffortBaseline !== undefined);
-					if (willEmitUpdate) {
-						turnPrefix.update({
-							type: "configuration_update",
-							reasoning: {
-								effort: effort as NonNullable<ResponseConfigurationUpdateItemParam.Reasoning["effort"]>,
-							},
-						} satisfies ResponseConfigurationUpdateItemParam);
-					}
-				}
+				if (pendingEffortUpdate?.item) turnPrefix.update(pendingEffortUpdate.item);
 			}
 			let timingIndex = 0;
 			let textBlockIndex = 0;
@@ -869,14 +875,7 @@ function renderResponsesTranscript<TApi extends Api>(
 				}
 			}
 			if (output.length === 0) continue;
-			if (
-				options?.configurationUpdateEffort !== undefined &&
-				isSameModel &&
-				msg.providerThinkingLevel !== undefined &&
-				msg.providerThinkingLevel !== "persistent"
-			) {
-				pushConfigurationUpdate(msg.providerThinkingLevel);
-			}
+			if (pendingEffortUpdate) commitConfigurationUpdate(pendingEffortUpdate);
 			messages.push(...output);
 		} else if (msg.role === "toolResult") {
 			const [callId] = msg.toolCallId.split("|");
@@ -905,7 +904,9 @@ function renderResponsesTranscript<TApi extends Api>(
 		}
 		if (!isLeadingSystemMessage) msgIndex++;
 	}
-	if (options?.configurationUpdateEffort !== undefined) pushConfigurationUpdate(options.configurationUpdateEffort);
+	if (options?.configurationUpdateEffort !== undefined) {
+		commitConfigurationUpdate(planConfigurationUpdate(options.configurationUpdateEffort));
+	}
 	if (options?.compactionTrigger) {
 		messages.push({ type: "compaction_trigger" } satisfies ResponseInputItem);
 	}
