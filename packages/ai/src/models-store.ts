@@ -30,7 +30,14 @@ export interface ModelsStore {
 	delete(providerId: string, options?: ModelsStoreOperationOptions): Promise<void>;
 }
 
+/**
+ * Internal marker for `ModelsStore` implementations whose `read()` and `write()` already isolate
+ * caller mutations with their own clones, letting `Models` skip redundant `structuredClone()` work.
+ */
+export const MODELS_STORE_ISOLATES_ENTRIES = Symbol.for("pi.ai.modelsStoreIsolatesEntries");
+
 export class InMemoryModelsStore implements ModelsStore {
+	readonly [MODELS_STORE_ISOLATES_ENTRIES] = true as const;
 	private readonly entries = new Map<string, ModelsStoreEntry>();
 
 	async read(providerId: string, options?: ModelsStoreOperationOptions): Promise<ModelsStoreEntry | undefined> {

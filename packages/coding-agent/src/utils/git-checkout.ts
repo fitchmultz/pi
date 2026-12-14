@@ -185,6 +185,23 @@ export function* ownedGitCheckouts(live: string): Generator<string> {
 	}
 }
 
+/** Return the most recent non-selected generation owned by `live`, to keep one rollback target while pruning older leftovers. */
+export function latestPreviousGitCheckout(live: string, selected: string): string | undefined {
+	let latestDir: string | undefined;
+	let latestMtime = -1n;
+	for (const dir of ownedGitCheckouts(live)) {
+		if (dir === selected) continue;
+		// Stat the immutable `owner` marker rather than `${dir}.state` itself: removing a PID pin updates the directory mtime.
+		const stat = lstatSync(join(`${dir}.state`, "owner"), { bigint: true, throwIfNoEntry: false });
+		const mtime = stat?.mtimeNs ?? 0n;
+		if (latestDir === undefined || mtime > latestMtime) {
+			latestDir = dir;
+			latestMtime = mtime;
+		}
+	}
+	return latestDir;
+}
+
 /** Under the per-install lock, retain the selected and previous generations plus active or edited ones. */
 export async function pruneGitCheckouts(
 	live: string,

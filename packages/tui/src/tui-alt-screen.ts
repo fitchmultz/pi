@@ -358,7 +358,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	readonly [VIEWPORT_TUI] = true as const;
 	private previousScreen: string[] = [];
 	private selectionScreen: string[] = [];
-	private lastDocument: string[] = [];
 	private previousScreenWidth = 0;
 	private previousScreenHeight = 0;
 	private previousScrollTop = 0;
@@ -377,7 +376,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private tmuxPassthrough = false;
 	private tmuxPassthroughAll = false;
 	private reportFocus = false;
-	private terminalFocused = false;
+	private terminalFocusState: "unknown" | "focused" | "unfocused" = "unknown";
+	private hasActiveImages = false;
 	private visiblePaneUploadRetries?: Set<number>;
 	private readonly probeTmuxCapabilities?: AsyncTmuxCapabilityProbe;
 	private tmuxClientTracking?: TmuxClientTracking;
@@ -521,11 +521,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private shouldPollTmuxClients(): boolean {
-		if (!this.tmuxClientTracking) return false;
-		return (
-			this.canRefreshTmuxCapabilities() ||
-			(this.tmuxPassthrough && this.tmuxPassthroughAll && this.uploadedKittyImages.size > 0)
-		);
+		if (!this.tmuxClientTracking || this.terminalFocusState === "unfocused") return false;
+		if (this.tmuxClientTracking.deferSixel) return true;
+		if (this.canRefreshTmuxCapabilities()) {
+			return this.hasActiveImages || this.uploadedKittyImages.size > 0;
+		}
+		return this.tmuxPassthrough && this.tmuxPassthroughAll && this.uploadedKittyImages.size > 0;
 	}
 
 	private applyCapabilities(
@@ -613,7 +614,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		} else {
 			capabilities = getCapabilities();
 		}
-		this.terminalFocused = false;
+		this.terminalFocusState = "unknown";
+		this.hasActiveImages = false;
 		this.suppressSixelOnStop = false;
 		this.visiblePaneUploadRetries = undefined;
 		this.stopTmuxClientPoll();
@@ -627,7 +629,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			setCapabilities({ ...capabilities, images: this.imageProtocol });
 			this.invalidate();
 		}
-		this.lastDocument = [];
 		this.selectionAnchor = undefined;
 		this.selectionFocus = undefined;
 		this.lastClick = undefined;
@@ -688,20 +689,22 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					return suppressSixel && isSixelImageLine(cleaned) ? sixelFallbackLine(cleaned) : cleaned;
 				},
 			);
-			this.lastDocument = this.applyLineResets(documentLines.map((line) => line.replaceAll(CURSOR_MARKER, ""))).map(
-				(line) => (isImageLine(line) || visibleWidth(line) <= width ? line : sliceByColumn(line, 0, width, true)),
+			const documentOutput = this.applyLineResets(
+				documentLines.map((line) => line.replaceAll(CURSOR_MARKER, "")),
+			).map((line) =>
+				isImageLine(line) || visibleWidth(line) <= width ? line : sliceByColumn(line, 0, width, true),
 			);
 			let buffer = `${BEGIN_SYNCHRONIZED_OUTPUT}${EXIT_ALT_SCREEN}${DISABLE_AUTOWRAP}`;
-			if (this.kittyPlaceholders) buffer += prepareKittyUnicodeUploads(this.lastDocument, new Map(), new Set());
+			if (this.kittyPlaceholders) buffer += prepareKittyUnicodeUploads(documentOutput, new Map(), new Set());
 			const maxSpan = Math.max(1, this.terminal.rows);
-			for (let row = 0; row < this.lastDocument.length; row++) {
+			for (let row = 0; row < documentOutput.length; row++) {
 				if (row > 0) buffer += "\r\n";
-				const line = this.lastDocument[row] ?? "";
+				const line = documentOutput[row] ?? "";
 				const sixelMeta = getSixelImageMetadata(line);
 				if (sixelMeta && sixelMeta.rows > 1) {
 					let totalSpan = 1;
-					const totalLimit = Math.min(sixelMeta.rows, this.lastDocument.length - row);
-					while (totalSpan < totalLimit && !isImageLine(this.lastDocument[row + totalSpan] ?? "")) {
+					const totalLimit = Math.min(sixelMeta.rows, documentOutput.length - row);
+					while (totalSpan < totalLimit && !isImageLine(documentOutput[row + totalSpan] ?? "")) {
 						totalSpan++;
 					}
 					const predrawSpan = Math.min(totalSpan, maxSpan);
@@ -709,7 +712,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					// Sixel payload so multi-row placements are never erased by later EL2 clears or padding spaces.
 					buffer += "\r\x1b[2K";
 					for (let offset = 1; offset < predrawSpan; offset++) {
-						buffer += `\r\n\r\x1b[2K${this.lastDocument[row + offset] ?? ""}`;
+						buffer += `\r\n\r\x1b[2K${documentOutput[row + offset] ?? ""}`;
 					}
 					if (predrawSpan > 1) buffer += `\x1b[${predrawSpan - 1}A`;
 					buffer += `\r\x1b7${line}\x1b8`;
@@ -767,7 +770,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const tracking = this.tmuxClientTracking;
 		if (!tracking) return;
 		if (options.retryVisibleFocus) tracking.retryOnVisibleFocus = true;
-		if (options.deferSixel) tracking.deferSixel = true;
+		if (options.deferSixel) {
+			tracking.deferSixel = true;
+			this.syncTmuxClientPoll();
+		}
 		if (!options.seedOnly) tracking.pendingRefresh = true;
 		if (tracking.inFlight) {
 			tracking.queued = true;
@@ -812,6 +818,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				if (!isSeed && this.canRefreshTmuxCapabilities()) {
 					tracking.deferSixel = false;
 					capabilitiesChanged = this.applyTmuxCapabilitiesSnapshot(snapshot);
+					if (!capabilitiesChanged) this.syncTmuxClientPoll();
 				}
 				const known = tracking.knownTmuxClients;
 				tracking.knownTmuxClients = clients;
@@ -1242,7 +1249,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private handleViewportInput(data: string): { consume?: boolean } | undefined {
 		if (data === FOCUS_OUT) {
-			this.terminalFocused = false;
+			this.terminalFocusState = "unfocused";
+			this.syncTmuxClientPoll();
 			// Losing focus cancels the active gesture. A selection still being dragged is dropped, repainting only
 			// if it was visible; a completed selection stays.
 			if (this.gesture.kind === "selection") {
@@ -1259,7 +1267,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			return { consume: true };
 		}
 		if (data === FOCUS_IN) {
-			if (!this.terminalFocused) {
+			const wasFocused = this.terminalFocusState === "focused";
+			this.terminalFocusState = "focused";
+			if (!wasFocused) {
 				// A replacement client can keep the same grid and never trigger a resize.
 				if (isTmuxEnvironment()) this.queryCellSize();
 				if (this.tmuxClientTracking) {
@@ -1272,7 +1282,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					this.retryVisiblePaneUploads();
 				}
 			}
-			this.terminalFocused = true;
+			this.syncTmuxClientPoll();
 			return { consume: true };
 		}
 
@@ -2297,22 +2307,71 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	/** Walk every scroll-view box in `layout` and activate images in the visible + preload ranges. */
-	private activateScrollViewImages(layout: LayoutFrame): void {
+	private activateScrollViewImages(layout: LayoutFrame): boolean {
+		let found = false;
 		const visit = (box: LayoutBox): void => {
 			if (box.scrollView) {
 				// The scroll view's child is the content component.
 				const childBox = box.children[0];
 				if (childBox) {
-					activateVisibleScrollComponents(
-						childBox.component,
-						box.scrollView.scrollTop,
-						box.scrollView.viewportHeight,
-					);
+					if (
+						activateVisibleScrollComponents(
+							childBox.component,
+							box.scrollView.scrollTop,
+							box.scrollView.viewportHeight,
+						)
+					) {
+						found = true;
+					}
 				}
 			}
 			for (const child of box.children) visit(child);
 		};
 		visit(layout.root);
+		return found;
+	}
+
+	private containsSmallComponent(root: Component, target: Component, budget = { remaining: 64 }): boolean {
+		if (budget.remaining <= 0) return false;
+		budget.remaining--;
+		if (root === target) return true;
+		if (!(root instanceof Container)) return false;
+		for (const child of root.children) {
+			if (this.containsSmallComponent(child, target, budget)) return true;
+		}
+		return false;
+	}
+
+	private buildReusableOutputForDirty(
+		layout: LayoutFrame,
+		dirty: ReadonlySet<Component>,
+	): LayoutRenderCache | undefined {
+		const invalidated = new Set<Component>();
+		for (const target of dirty) {
+			const visit = (box: LayoutBox): boolean => {
+				let childMatched = false;
+				for (const child of box.children) {
+					if (visit(child)) childMatched = true;
+				}
+				const leafMatched =
+					box.children.length === 0 &&
+					!box.parent?.scrollView &&
+					this.containsSmallComponent(box.component, target);
+				if (childMatched || leafMatched || box.component === target) {
+					invalidated.add(box.component);
+					return true;
+				}
+				return false;
+			};
+			if (!visit(layout.root) && !this.hasVisibleOverlayComponent(target)) {
+				return undefined;
+			}
+		}
+		const reusable: LayoutRenderCache = new Map();
+		for (const [component, widths] of layout.renderCache) {
+			if (!invalidated.has(component)) reusable.set(component, widths);
+		}
+		return reusable;
 	}
 
 	/**
@@ -2446,7 +2505,13 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const sixel = this.sixelScrollTimer || this.tmuxClientTracking?.deferSixel ? "defer" : "paint";
 		const layout = (cache?: LayoutRenderCache) =>
 			renderLayoutFrame(root, width, height, () => this.requestViewRender(), cache, sixel);
-		const reusableOutput = this.contentChanged ? undefined : this.currentLayout?.renderCache;
+		const dirty = this.dirtyComponents;
+		this.dirtyComponents = undefined;
+		const reusableOutput = this.contentChanged
+			? undefined
+			: dirty && this.currentLayout
+				? this.buildReusableOutputForDirty(this.currentLayout, dirty)
+				: this.currentLayout?.renderCache;
 		this.contentChanged = false;
 		let nextLayout = layout(reusableOutput);
 		if (this.refreshSearch(nextLayout)) {
@@ -2474,7 +2539,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		// Activate visible images that deferred their encoding/persistence during the
 		// deferred-scroll-layout pass. Walk every scroll view in the layout tree.
-		this.activateScrollViewImages(nextLayout);
+		const hasScrollImages = this.activateScrollViewImages(nextLayout);
 		// Resolve fake cursors before highlighting and compositing, which only track SGR codes
 		let screen = this.resolveFakeCursors(nextLayout.lines.map((line) => line.replace(OSC133_ZONE_PREFIX, "")));
 		screen = this.applySearchHighlights(screen, nextLayout);
@@ -2547,6 +2612,24 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			(redrawImages || this.kittyPlaceholders) && this.imageProtocol === "kitty"
 				? this.prepareKittyScreen(screen)
 				: { lines: screen, commands: "" };
+		const hadActiveImages = this.hasActiveImages;
+		this.hasActiveImages =
+			hasScrollImages ||
+			this.uploadedKittyImages.size > 0 ||
+			this.hasVisibleActivatableOverlay() ||
+			screen.some(isImageLine);
+		if (this.hasActiveImages !== hadActiveImages) {
+			if (
+				this.hasActiveImages &&
+				!fullRedraw &&
+				this.tmuxClientTracking &&
+				this.canRefreshTmuxCapabilities() &&
+				!this.tmuxClientTracking.inFlight
+			) {
+				this.scheduleTmuxClientRefresh({ deferSixel: this.imageProtocol === "sixel" });
+			}
+			this.syncTmuxClientPoll();
+		}
 
 		let buffer = "";
 		if (fullRedraw) {

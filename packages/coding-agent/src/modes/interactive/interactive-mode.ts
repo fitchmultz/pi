@@ -416,6 +416,30 @@ function sameWarmRun(a: UsageEntry, b: UsageEntry): boolean {
 	return !a.cacheWarmMissed && !b.cacheWarmMissed && a.note === b.note;
 }
 
+function disposePendingTools(pendingTools: Map<string, ToolExecutionComponent> | undefined): void {
+	if (!pendingTools) return;
+	for (const component of pendingTools.values()) {
+		component.dispose();
+	}
+	pendingTools.clear();
+}
+
+function disposeChatContainer(chatContainer: Container | undefined, preserve?: ReadonlySet<Component>): void {
+	if (!chatContainer) return;
+	const disposeSubtree = (component: Component): void => {
+		if (preserve?.has(component)) return;
+		if (component instanceof ToolExecutionComponent) {
+			component.dispose();
+			return;
+		}
+		if (component instanceof Container) {
+			for (const child of component.children) disposeSubtree(child);
+		}
+	};
+	for (const child of chatContainer.children) disposeSubtree(child);
+	chatContainer.clear();
+}
+
 /** Keep the spacer and total together so adjacent notices can join at either end of the transcript. */
 class CacheWarmingNotice extends Container {
 	private readonly entry: UsageEntry;
@@ -2590,7 +2614,10 @@ export class InteractiveMode {
 						return { cancelled: true };
 					}
 
-					this.chatContainer.clear();
+					disposeChatContainer(
+						this.chatContainer,
+						this.pendingTools ? new Set(this.pendingTools.values()) : undefined,
+					);
 					this.lastFailedTurnComponents = [];
 					this.activeRetryErrorComponents = [];
 					this.renderInitialMessages();
@@ -2878,7 +2905,8 @@ export class InteractiveMode {
 
 	private renderCurrentSessionState(): void {
 		this.loadedResourcesContainer.clear();
-		this.chatContainer.clear();
+		disposePendingTools(this.pendingTools);
+		disposeChatContainer(this.chatContainer);
 		this.lastFailedTurnComponents = [];
 		this.activeRetryErrorComponents = [];
 		this.pendingMessagesContainer.clear();
@@ -2887,7 +2915,6 @@ export class InteractiveMode {
 		this.streamingComponent = undefined;
 		this.streamingMessage = undefined;
 		this.pendingMessageDiagnostics = undefined;
-		this.pendingTools.clear();
 		this.renderInitialMessages();
 	}
 
@@ -4142,7 +4169,7 @@ export class InteractiveMode {
 
 		switch (event.type) {
 			case "agent_start":
-				this.pendingTools.clear();
+				disposePendingTools(this.pendingTools);
 				// Restore main escape handler if retry handler is still active
 				// (retry success event fires later, but we need main handler now)
 				if (this.retryEscapeHandler) {
@@ -4337,7 +4364,7 @@ export class InteractiveMode {
 							this.streamingMessage.stopReason === "error"
 								? [this.streamingComponent, ...this.pendingTools.values()]
 								: [];
-						this.pendingTools.clear();
+						disposePendingTools(this.pendingTools);
 						this.maybeSuggestBugReport(this.streamingMessage);
 					} else {
 						this.lastFailedTurnComponents = [];
@@ -4349,6 +4376,7 @@ export class InteractiveMode {
 						);
 						for (const [toolCallId, component] of [...this.pendingTools.entries()]) {
 							if (!survivingToolCallIds.has(toolCallId)) {
+								component.dispose();
 								this.chatContainer.removeChild(component);
 								this.pendingTools.delete(toolCallId);
 								continue;
@@ -4429,7 +4457,7 @@ export class InteractiveMode {
 					this.streamingComponent = undefined;
 					this.streamingMessage = undefined;
 				}
-				this.pendingTools.clear();
+				disposePendingTools(this.pendingTools);
 
 				this.ui.requestRender();
 				break;
@@ -5448,7 +5476,7 @@ export class InteractiveMode {
 	private rebuildChatFromMessages(): void {
 		const entries = this.sessionManager.getBranch({ images: "defer" });
 		const alreadyMountedEntries = entries.length - this.deferredSessionEntries.length;
-		this.chatContainer.clear();
+		disposeChatContainer(this.chatContainer, this.pendingTools ? new Set(this.pendingTools.values()) : undefined);
 		this.lastFailedTurnComponents = [];
 		this.activeRetryErrorComponents = [];
 		this.renderSessionEntries(entries, {
@@ -7079,7 +7107,10 @@ export class InteractiveMode {
 						}
 
 						// Update UI
-						this.chatContainer.clear();
+						disposeChatContainer(
+							this.chatContainer,
+							this.pendingTools ? new Set(this.pendingTools.values()) : undefined,
+						);
 						this.lastFailedTurnComponents = [];
 						this.activeRetryErrorComponents = [];
 						this.renderInitialMessages();
@@ -8687,6 +8718,8 @@ export class InteractiveMode {
 			this.isInitialized = false;
 			await this.stopInteractiveTui(fullscreenExitOutput);
 		}
+		disposePendingTools(this.pendingTools);
+		disposeChatContainer(this.chatContainer);
 		this.unregisterSignalHandlers();
 	}
 }

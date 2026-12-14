@@ -201,6 +201,16 @@ export function startToolTimer(context: ToolRenderContext<ToolTimerState>): void
 	}
 }
 
+/** Clear any running elapsed-time interval stored in `ToolRenderContext.state`. */
+export function disposeToolTimer(state: Record<string, unknown> | undefined): void {
+	if (!state) return;
+	const timerState = state as ToolTimerState;
+	if (timerState.interval) {
+		clearInterval(timerState.interval);
+		timerState.interval = undefined;
+	}
+}
+
 /**
  * The row's timing line, from `renderResult`: `Elapsed 4.2s` while the result is partial, redrawn
  * every second, and `Took 4.2s` once it is final. Undefined when the row has no start time and no
@@ -209,7 +219,7 @@ export function startToolTimer(context: ToolRenderContext<ToolTimerState>): void
 export function toolTimerText(context: ToolRenderContext<ToolTimerState>, isPartial: boolean): string | undefined {
 	const state = context.state;
 	if (state.startedAt !== undefined && isPartial && !state.interval) {
-		state.interval = setInterval(() => context.invalidate(), 1000);
+		state.interval = setInterval(() => context.invalidate(), 1000).unref();
 	}
 	if (!isPartial || context.isError) {
 		state.endedAt ??= Date.now();

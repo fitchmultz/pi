@@ -847,4 +847,56 @@ describe("personalized catalog provider", () => {
 		expect(provider.getAllModels?.()).toEqual([model("static"), model("remote"), imageModel]);
 		expect((await store.read(provider.id))?.models).toEqual([model("static"), model("remote"), imageModel]);
 	});
+
+	it("memoizes merged model lists across repeated getModels() and getAllModels() calls", async () => {
+		const base = builtinProvider();
+		const wrapped = withRemoteCatalog(base, "https://pi.dev", 0);
+		const store = new InMemoryModelsStore();
+		await store.write(wrapped.id, { models: [model("remote")], lastModified: 10, checkedAt: 10 });
+
+		const firstAll = wrapped.getAllModels?.();
+		const secondAll = wrapped.getAllModels?.();
+		const firstChat = wrapped.getModels();
+		const secondChat = wrapped.getModels();
+		expect(secondAll).toBe(firstAll);
+		expect(secondChat).toBe(firstChat);
+
+		await refreshProvider(wrapped, store, { allowNetwork: false });
+		const updatedAll = wrapped.getAllModels?.();
+		const updatedChat = wrapped.getModels();
+		expect(updatedAll).not.toBe(firstAll);
+		expect(updatedAll?.map((entry) => entry.id)).toContain("remote");
+		expect(wrapped.getAllModels?.()).toBe(updatedAll);
+		expect(wrapped.getModels()).toBe(updatedChat);
+	});
+
+	it("does not cache stale models when wrapping a custom provider that mutates its array in place", () => {
+		const backing = [model("first")];
+		const customProvider: Provider = {
+			...builtinProvider(),
+			getModels: () => backing,
+			getAllModels: () => backing,
+		};
+		const remote = withRemoteCatalog(customProvider, "https://pi.dev", 0);
+		const personalized = withPersonalizedCatalog(customProvider, async (catalog) => catalog, "https://pi.dev", 0);
+
+		expect(remote.getModels().map((entry) => entry.id)).toEqual(["first"]);
+		expect(remote.getAllModels?.().map((entry) => entry.id)).toEqual(["first"]);
+		expect(personalized.getModels().map((entry) => entry.id)).toEqual(["first"]);
+
+		backing.splice(0, backing.length, model("second"));
+
+		expect(remote.getModels().map((entry) => entry.id)).toEqual(["second"]);
+		expect(remote.getAllModels?.().map((entry) => entry.id)).toEqual(["second"]);
+		expect(personalized.getModels().map((entry) => entry.id)).toEqual(["second"]);
+
+		const models = createModels();
+		models.setProvider(remote);
+		expect(models.getModel(remote.id, "first")).toBeUndefined();
+		expect(models.getModel(remote.id, "second")?.id).toBe("second");
+
+		models.setProvider(personalized);
+		expect(models.getModel(personalized.id, "first")).toBeUndefined();
+		expect(models.getModel(personalized.id, "second")?.id).toBe("second");
+	});
 });

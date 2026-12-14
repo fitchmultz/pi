@@ -188,26 +188,38 @@ function resolveRelativeTsFallback(specifier: string, parentURL: string | undefi
 	return `${pathToFileURL(canonicalizePath(tsCandidate)).href}${match[3] ?? ""}`;
 }
 
+const alternatePiPackageParentCache = new Map<string, boolean>();
+
 function isAlternatePiPackageParent(parentURL: string | undefined): boolean {
 	if (!parentURL?.startsWith("file:")) {
 		return false;
 	}
-	const manifest = nodeModule.findPackageJSON("./", parentURL);
-	if (!manifest || path.basename(manifest) !== "package.json") {
-		return false;
-	}
+	let parentDir: string;
 	try {
-		if (!fs.statSync(manifest, { throwIfNoEntry: false })?.isFile()) {
-			return false;
-		}
-		const parsed = JSON.parse(fs.readFileSync(manifest, "utf8")) as { name?: unknown };
-		return (
-			parsed?.name === "@earendil-works/pi-coding-agent" &&
-			!pathsEqual(canonicalizePath(path.dirname(manifest)), runtimePackageDir)
-		);
+		parentDir = path.dirname(fileURLToPath(parentURL));
 	} catch {
 		return false;
 	}
+	const cached = alternatePiPackageParentCache.get(parentDir);
+	if (cached !== undefined) {
+		return cached;
+	}
+	let result = false;
+	const manifest = nodeModule.findPackageJSON("./", parentURL);
+	if (manifest && path.basename(manifest) === "package.json") {
+		try {
+			if (fs.statSync(manifest, { throwIfNoEntry: false })?.isFile()) {
+				const parsed = JSON.parse(fs.readFileSync(manifest, "utf8")) as { name?: unknown };
+				result =
+					parsed?.name === "@earendil-works/pi-coding-agent" &&
+					!pathsEqual(canonicalizePath(path.dirname(manifest)), runtimePackageDir);
+			}
+		} catch {
+			result = false;
+		}
+	}
+	alternatePiPackageParentCache.set(parentDir, result);
+	return result;
 }
 
 function getExtensionHookState(): NodeExtensionHookState {
@@ -543,6 +555,7 @@ interface ExtensionCacheToken {
 
 export function clearExtensionCache(): void {
 	extensionCache.clear();
+	alternatePiPackageParentCache.clear();
 	forgetLoadedSources();
 	extensionCacheCwd = undefined;
 	extensionCacheGeneration = undefined;
@@ -716,6 +729,7 @@ function createExtensionAPI(
 			const list = extension.handlers.get(event) ?? [];
 			list.push(registeredHandler);
 			extension.handlers.set(event, list);
+			runtime.onHandlersChanged?.(event, 1);
 
 			return () => {
 				const handlers = extension.handlers.get(event);
@@ -724,6 +738,7 @@ function createExtensionAPI(
 				if (handlerIndex === -1) return;
 				handlers.splice(handlerIndex, 1);
 				if (handlers.length === 0) extension.handlers.delete(event);
+				runtime.onHandlersChanged?.(event, -1);
 			};
 		},
 

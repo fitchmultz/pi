@@ -1,4 +1,5 @@
 import { type BigIntStats, existsSync, realpathSync, statSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve as nodeResolvePath, posix, relative, sep, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -80,6 +81,87 @@ export function getFileRevision(path: string): string | undefined {
 		return fileRevision(statSync(path, { bigint: true }));
 	} catch {
 		return undefined;
+	}
+}
+
+const RACY_STAT_WINDOW_MS = 1000;
+
+interface StatFileCacheEntry<T> {
+	revision: string;
+	value: T;
+}
+
+/**
+ * Cache derived file reads keyed by path and gated on `fileRevision(stats)` with a racy-stat guard
+ * so same-second overwrites on coarse filesystem clocks are never served from a stale entry.
+ */
+export class StatFileCache<T> {
+	private readonly entries = new Map<string, StatFileCacheEntry<T>>();
+
+	readSync(path: string, load: () => T): T {
+		const observedAt = Date.now();
+		let stats: BigIntStats;
+		try {
+			stats = statSync(path, { bigint: true });
+		} catch (error) {
+			this.entries.delete(path);
+			throw error;
+		}
+		const revision = fileRevision(stats);
+		const cached = this.entries.get(path);
+		if (cached && cached.revision === revision) {
+			return cached.value;
+		}
+		try {
+			const value = load();
+			const mtimeMs = Number(stats.mtimeNs / 1_000_000n);
+			if (observedAt - mtimeMs >= RACY_STAT_WINDOW_MS) {
+				this.entries.set(path, { revision, value });
+			} else {
+				this.entries.delete(path);
+			}
+			return value;
+		} catch (error) {
+			this.entries.delete(path);
+			throw error;
+		}
+	}
+
+	async readAsync(path: string, load: () => Promise<T>): Promise<T> {
+		const observedAt = Date.now();
+		let stats: BigIntStats;
+		try {
+			stats = await stat(path, { bigint: true });
+		} catch (error) {
+			this.entries.delete(path);
+			throw error;
+		}
+		const revision = fileRevision(stats);
+		const cached = this.entries.get(path);
+		if (cached && cached.revision === revision) {
+			return cached.value;
+		}
+		try {
+			const value = await load();
+			const mtimeMs = Number(stats.mtimeNs / 1_000_000n);
+			if (observedAt - mtimeMs >= RACY_STAT_WINDOW_MS) {
+				this.entries.set(path, { revision, value });
+			} else {
+				this.entries.delete(path);
+			}
+			return value;
+		} catch (error) {
+			this.entries.delete(path);
+			throw error;
+		}
+	}
+
+	delete(path: string): void {
+		this.entries.delete(path);
+	}
+
+	clear(): void {
+		this.entries.clear();
 	}
 }
 

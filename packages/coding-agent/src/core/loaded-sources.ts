@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { StatFileCache } from "../utils/paths.ts";
 import type { Extension } from "./extensions/types.ts";
 import { createGitHeadReader } from "./git-head.ts";
 import { isSyntheticPath, type SourceInfo, type SourceScope } from "./source-info.ts";
@@ -41,6 +42,8 @@ export interface StaleSource extends CodeSource {
 
 /** Identity of each source right before its code was first imported, for as long as the extension cache keeps that code. */
 const loadedSources = new Map<string, SourceIdentity>();
+const extensionSha256Cache = new StatFileCache<string>();
+const packageVersionCache = new StatFileCache<string | undefined>();
 let readGitHead = createGitHeadReader();
 
 /** The code source of an extension entry file with `sourceInfo`; without source info no package supplied it. */
@@ -83,6 +86,8 @@ export async function importRemembered<T>(
 /** Forget every remembered source. The extension cache was cleared, so the next load imports the code again. */
 export function forgetLoadedSources(): void {
 	loadedSources.clear();
+	extensionSha256Cache.clear();
+	packageVersionCache.clear();
 	readGitHead = createGitHeadReader();
 }
 
@@ -122,11 +127,12 @@ async function readSourceIdentity({ kind, path }: CodeSource): Promise<SourceIde
 	}
 	if (isSyntheticPath(path)) return {};
 	try {
-		return {
-			sha256: createHash("sha256")
+		const sha256 = await extensionSha256Cache.readAsync(path, async () =>
+			createHash("sha256")
 				.update(await readFile(path))
 				.digest("hex"),
-		};
+		);
+		return { sha256 };
 	} catch {
 		// An extension built from a factory can carry a path that is no file, as SDK hosts and tests do.
 		return {};
@@ -134,10 +140,13 @@ async function readSourceIdentity({ kind, path }: CodeSource): Promise<SourceIde
 }
 
 async function readPackageVersion(packageDir: string): Promise<string | undefined> {
+	const manifestPath = join(packageDir, "package.json");
 	try {
-		const manifest: unknown = JSON.parse(await readFile(join(packageDir, "package.json"), "utf8"));
-		const version = (manifest as { version?: unknown } | null)?.version;
-		return typeof version === "string" ? version : undefined;
+		return await packageVersionCache.readAsync(manifestPath, async () => {
+			const manifest: unknown = JSON.parse(await readFile(manifestPath, "utf8"));
+			const rawVersion = (manifest as { version?: unknown } | null)?.version;
+			return typeof rawVersion === "string" ? rawVersion : undefined;
+		});
 	} catch {
 		// No manifest, or one that does not parse: the package has no version.
 		return undefined;

@@ -23,7 +23,7 @@ export function cloudflareAIGatewayProvider(): Provider<CloudflareAIGatewayApi> 
 		id: "cloudflare-ai-gateway",
 		name: "Cloudflare AI Gateway",
 		auth: { apiKey: cloudflareAIGatewayAuth() },
-		models: [
+		models: () => [
 			...Object.values(CLOUDFLARE_AI_GATEWAY_MODELS).map((model) => normalizeCloudflareModel(model)),
 			...Object.values<ClassifierModel<"openai-decisions">>(CLOUDFLARE_AI_GATEWAY_CLASSIFIER_MODELS),
 		],

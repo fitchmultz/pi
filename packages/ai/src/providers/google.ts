@@ -15,7 +15,7 @@ export function googleProvider(): Provider<GoogleChatApi> {
 		name: "Google",
 		baseUrl: "https://generativelanguage.googleapis.com/v1beta",
 		auth: { apiKey: envApiKeyAuth("Gemini API key", ["GEMINI_API_KEY"]) },
-		models: [
+		models: () => [
 			...Object.values(GOOGLE_MODELS),
 			...Object.values<ImageModel<"google-images">>(GOOGLE_IMAGE_MODELS),
 			...Object.values<ClassifierModel<"google-decisions">>(GOOGLE_CLASSIFIER_MODELS),

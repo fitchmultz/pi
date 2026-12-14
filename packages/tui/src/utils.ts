@@ -1,4 +1,5 @@
 import { eastAsianWidth } from "get-east-asian-width";
+import { LRUCache } from "lru-cache";
 import { SELECTION_SOURCE_END, SelectionSourceTracker } from "./selection-markers.ts";
 
 // segmenters (shared instance)
@@ -53,7 +54,7 @@ const rgiEmojiRegex = /^\p{RGI_Emoji}$/v;
 // Cache for non-ASCII strings. A long transcript has thousands of such lines; at 512 entries a frame that measured
 // them evicted every entry before it came round again. The keys are the measured strings, mostly display lines.
 const WIDTH_CACHE_SIZE = 4096;
-const widthCache = new Map<string, number>();
+const widthCache = new LRUCache<string, number>({ max: WIDTH_CACHE_SIZE });
 
 export const cjkBreakRegex =
 	/[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}\p{Script_Extensions=Bopomofo}]/u;
@@ -382,12 +383,6 @@ export function visibleWidth(str: string): number {
 	}
 
 	// Cache result
-	if (widthCache.size >= WIDTH_CACHE_SIZE) {
-		const firstKey = widthCache.keys().next().value;
-		if (firstKey !== undefined) {
-			widthCache.delete(firstKey);
-		}
-	}
 	widthCache.set(str, width);
 
 	return width;

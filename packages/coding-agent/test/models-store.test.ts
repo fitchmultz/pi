@@ -6,6 +6,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import lockfile from "proper-lockfile";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { FileModelsStore } from "../src/core/models-store.ts";
+import { atomicWriteFileSync } from "../src/utils/atomic-file.ts";
 
 const sharedTempDir = join(tmpdir(), `pi-models-store-shared-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 const sharedModelsPath = join(sharedTempDir, "models-store.json");
@@ -139,5 +140,62 @@ describe("FileModelsStore", () => {
 		const stored = JSON.parse(readFileSync(sharedModelsPath, "utf8")) as Record<string, unknown>;
 		expect(stored.one).toBeDefined();
 		expect(stored.two).toBeUndefined();
+	});
+
+	it("preserves read cache revision across write() and delete() and stores minified JSON", async () => {
+		const path = join(sharedTempDir, "revision-cache.json");
+		const store = new FileModelsStore(path);
+		const opens = vi.spyOn(fs, "openSync");
+		syncBuiltinESMExports();
+		const snapshotReads = () => opens.mock.calls.filter(([p, flags]) => p === path && flags === "r").length;
+
+		await store.write("one", { models: [model("one", "m1")], checkedAt: 100 });
+		const raw = readFileSync(path, "utf8");
+		expect(raw).not.toContain("\n  ");
+
+		const readsAfterWrite = snapshotReads();
+		expect((await store.read("one"))?.models.map((entry) => entry.id)).toEqual(["m1"]);
+		expect(snapshotReads()).toBe(readsAfterWrite);
+
+		await store.delete("one");
+		const readsAfterDelete = snapshotReads();
+		expect(await store.read("one")).toBeUndefined();
+		expect(snapshotReads()).toBe(readsAfterDelete);
+	});
+
+	it("captures the written file revision under the lock so concurrent post-unlock writers are not masked", async () => {
+		const path = join(sharedTempDir, "concurrent-revision-race.json");
+		const store = new FileModelsStore(path);
+		const origLock = lockfile.lock.bind(lockfile);
+
+		// Simulate another process committing immediately after write() unlocks.
+		vi.spyOn(lockfile, "lock").mockImplementationOnce(async (file, options) => {
+			const release = await origLock(file, options);
+			return async () => {
+				await release();
+				atomicWriteFileSync(
+					path,
+					JSON.stringify({ one: { models: [model("one", "newer-writer")], checkedAt: 200 } }),
+				);
+			};
+		});
+
+		await store.write("one", { models: [model("one", "older-writer")], checkedAt: 100 });
+		expect((await store.read("one"))?.models.map((entry) => entry.id)).toEqual(["newer-writer"]);
+
+		// Same race for delete(): another writer restores "one" right after delete() unlocks.
+		vi.spyOn(lockfile, "lock").mockImplementationOnce(async (file, options) => {
+			const release = await origLock(file, options);
+			return async () => {
+				await release();
+				atomicWriteFileSync(
+					path,
+					JSON.stringify({ one: { models: [model("one", "restored-writer")], checkedAt: 300 } }),
+				);
+			};
+		});
+
+		await store.delete("one");
+		expect((await store.read("one"))?.models.map((entry) => entry.id)).toEqual(["restored-writer"]);
 	});
 });

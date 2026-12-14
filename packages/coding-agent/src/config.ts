@@ -4,7 +4,7 @@ import { homedir } from "os";
 import { basename, dirname, join, resolve, sep, win32 } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { spawnProcessSync } from "./utils/child-process.ts";
-import { normalizePath, pathsEqual } from "./utils/paths.ts";
+import { normalizePath, pathsEqual, StatFileCache } from "./utils/paths.ts";
 import { stripBom } from "./utils/text.ts";
 
 // =============================================================================
@@ -670,6 +670,9 @@ export interface DetectInstallChangeOptions {
 	startupCommit?: string;
 }
 
+const installVersionCache = new StatFileCache<string | undefined>();
+const forkCommitCache = new StatFileCache<string | undefined>();
+
 /**
  * Detect that the package this process runs from changed on disk, for example after `pi update`,
  * `pi update --fork`, or an in-place install in another terminal. Code loaded on demand can then
@@ -685,9 +688,12 @@ export function detectInstallChange(
 ): InstallChange | undefined {
 	// The Bun binary embeds its code, so replacing the executable does not affect this process.
 	if (isBunBinary || !packageJsonPath) return undefined;
-	let installed: PackageJson;
+	let installedVersion: string | undefined;
 	try {
-		installed = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as PackageJson;
+		installedVersion = installVersionCache.readSync(
+			packageJsonPath,
+			() => (JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as PackageJson).version,
+		);
 	} catch (error) {
 		return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "removed" } : undefined;
 	}
@@ -696,15 +702,18 @@ export function detectInstallChange(
 	let installedCommit: string | undefined;
 	if (releasePath) {
 		try {
-			installedCommit = parseForkReleaseReceipt(readFileSync(releasePath, "utf8"))?.commit;
+			installedCommit = forkCommitCache.readSync(
+				releasePath,
+				() => parseForkReleaseReceipt(readFileSync(releasePath, "utf8"))?.commit,
+			);
 		} catch {
 			// Ignore transient missing or partial fork-release receipts during install checks.
 		}
 	}
-	if (installed.version && installed.version !== VERSION) {
+	if (installedVersion && installedVersion !== VERSION) {
 		return {
 			kind: "updated",
-			version: installed.version,
+			version: installedVersion,
 			...(installedCommit ? { commit: installedCommit } : {}),
 		};
 	}
@@ -713,7 +722,7 @@ export function detectInstallChange(
 	if (installedCommit && startupCommit && installedCommit !== startupCommit) {
 		return {
 			kind: "updated",
-			version: installed.version || VERSION,
+			version: installedVersion || VERSION,
 			commit: installedCommit,
 		};
 	}

@@ -15,7 +15,10 @@ type ModelsFileReadState = {
 // Optimize the common path without retaining an unbounded set of custom paths.
 let sharedModelsFileReadState: { path: string; readState: ModelsFileReadState } | undefined;
 
+const MODELS_STORE_ISOLATES_ENTRIES = Symbol.for("pi.ai.modelsStoreIsolatesEntries");
+
 export class InMemoryCodingAgentModelsStore implements ModelsStore {
+	readonly [MODELS_STORE_ISOLATES_ENTRIES] = true as const;
 	private readonly entries = new Map<string, ModelsStoreEntry>();
 
 	async read(providerId: string, options?: ModelsStoreOperationOptions): Promise<ModelsStoreEntry | undefined> {
@@ -37,6 +40,7 @@ export class InMemoryCodingAgentModelsStore implements ModelsStore {
 
 /** JSON-backed provider catalogs with atomic snapshots and serialized writes. */
 export class FileModelsStore implements ModelsStore {
+	readonly [MODELS_STORE_ISOLATES_ENTRIES] = true as const;
 	private readonly storage: FileAuthStorageBackend;
 	private readonly path: string;
 	private readonly readState: ModelsFileReadState;
@@ -77,24 +81,20 @@ export class FileModelsStore implements ModelsStore {
 	}
 
 	async write(providerId: string, entry: ModelsStoreEntry, options?: ModelsStoreOperationOptions): Promise<void> {
-		let latest: StoredModels | undefined;
-		await this.storage.withLockAsync(async (content) => {
+		const { result: latest, revision } = await this.storage.withLockAsyncWithRevision(async (content) => {
 			const current = this.parse(content);
 			current[providerId] = structuredClone(entry);
-			latest = current;
-			return { result: undefined, next: JSON.stringify(current, null, 2) };
+			return { result: current, next: JSON.stringify(current) };
 		}, options);
-		if (latest) this.updateReadState(latest);
+		this.updateReadState(latest, revision);
 	}
 
 	async delete(providerId: string, options?: ModelsStoreOperationOptions): Promise<void> {
-		let latest: StoredModels | undefined;
-		await this.storage.withLockAsync(async (content) => {
+		const { result: latest, revision } = await this.storage.withLockAsyncWithRevision(async (content) => {
 			const current = this.parse(content);
 			delete current[providerId];
-			latest = current;
-			return { result: undefined, next: JSON.stringify(current, null, 2) };
+			return { result: current, next: JSON.stringify(current) };
 		}, options);
-		if (latest) this.updateReadState(latest);
+		this.updateReadState(latest, revision);
 	}
 }

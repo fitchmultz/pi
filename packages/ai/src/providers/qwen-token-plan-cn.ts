@@ -14,7 +14,7 @@ export function qwenTokenPlanCnProvider(): Provider<"openai-completions"> {
 				"QWEN_TOKEN_PLAN_CN_API_KEY",
 			]),
 		},
-		models: Object.values(QWEN_TOKEN_PLAN_CN_MODELS),
+		models: () => Object.values(QWEN_TOKEN_PLAN_CN_MODELS),
 		api: openAICompletionsApi(),
 	});
 }

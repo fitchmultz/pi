@@ -9,6 +9,7 @@ import type {
 	ProviderAuth,
 	ProviderAuthInteraction,
 } from "../src/auth/types.ts";
+import { flattenChatModelCatalog } from "../src/model-catalog.ts";
 import {
 	calculateCost,
 	createModels,
@@ -1526,5 +1527,131 @@ describe("Models runtime", () => {
 		expect(getMidConvoToolSupport(responsesWithChanges, {})).toBe("changes");
 		expect(getMidConvoToolSupport(responsesWithChanges, { supportsAdditionalTools: true })).toBe("changes");
 		expect(getMidConvoToolSupport(responsesWithChanges, { supportsAdditionalTools: false })).toBe("none");
+	});
+
+	it("defers lazy provider model thunks and lazy bundle catalogs until first access", () => {
+		let catalogLoads = 0;
+		const lazyGroups = {
+			[Symbol.for("pi.ai.lazyCatalog")]: () => {
+				catalogLoads++;
+				return {
+					"test-api": {
+						"chat:m1": { ...testModel("lazy", "m1"), type: "chat" },
+					},
+				};
+			},
+		} as unknown as Record<string, Record<string, object>>;
+		const catalog = flattenChatModelCatalog("anthropic", lazyGroups);
+		expect(catalogLoads).toBe(0);
+
+		let providerThunkCalls = 0;
+		const provider = createProvider({
+			id: "lazy",
+			auth: { apiKey: envKeyAuth(undefined) },
+			models: () => {
+				providerThunkCalls++;
+				return Object.values(catalog as Record<string, Model<Api>>);
+			},
+			api: {
+				stream: () => new AssistantMessageEventStream(),
+				streamSimple: () => new AssistantMessageEventStream(),
+			},
+		});
+		const models = createModels();
+		models.setProvider(provider);
+		expect(providerThunkCalls).toBe(0);
+		expect(catalogLoads).toBe(0);
+
+		expect(models.getModel("lazy", "m1")?.id).toBe("m1");
+		expect(providerThunkCalls).toBe(1);
+		expect(catalogLoads).toBe(1);
+
+		// Subsequent lookups reuse cached provider models and indexed lookup without re-evaluating.
+		expect(models.getModel("lazy", "m1")?.id).toBe("m1");
+		expect(models.getModel("lazy", "missing")).toBeUndefined();
+		expect(providerThunkCalls).toBe(1);
+		expect(catalogLoads).toBe(1);
+	});
+
+	it("reflects in-place array mutations from dynamic providers on getModel()", async () => {
+		const backing = [testModel("inplace", "v1")];
+		const models = createModels();
+		models.setProvider(
+			testProvider({
+				id: "inplace",
+				getModels: () => backing,
+				refreshModels: async (refresh) => {
+					if (!refresh.allowNetwork) return;
+					await refresh.publish({
+						update: () => {
+							backing.splice(0, backing.length, testModel("inplace", "v2"));
+						},
+					});
+				},
+			}),
+		);
+
+		expect(models.getModel("inplace", "v1")?.id).toBe("v1");
+		expect(models.getModel("inplace", "v2")).toBeUndefined();
+
+		const result = await models.refresh({ allowNetwork: true });
+		expect(result.errors.size).toBe(0);
+		expect(models.getModel("inplace", "v1")).toBeUndefined();
+		expect(models.getModel("inplace", "v2")?.id).toBe("v2");
+	});
+
+	it("does not reuse createProvider's lookup index when a wrapper replaces getModels", () => {
+		const base = createProvider({
+			id: "wrapped",
+			auth: { apiKey: envKeyAuth(undefined) },
+			models: [testModel("wrapped", "base-model")],
+			api: {
+				stream: () => new AssistantMessageEventStream(),
+				streamSimple: () => new AssistantMessageEventStream(),
+			},
+		});
+		const replacement = [testModel("wrapped", "custom-model")];
+		const wrapped: Provider = {
+			...base,
+			getModels: () => replacement,
+		};
+		const models = createModels();
+		models.setProvider(wrapped);
+
+		expect(models.getModel("wrapped", "base-model")).toBeUndefined();
+		expect(models.getModel("wrapped", "custom-model")?.id).toBe("custom-model");
+
+		replacement.splice(0, replacement.length, testModel("wrapped", "custom-model-2"));
+		expect(models.getModel("wrapped", "custom-model")).toBeUndefined();
+		expect(models.getModel("wrapped", "custom-model-2")?.id).toBe("custom-model-2");
+	});
+
+	it("retries lazy provider model loading on getModel() after a transient thunk error", () => {
+		let attempts = 0;
+		const provider = createProvider({
+			id: "flaky-lazy",
+			auth: { apiKey: envKeyAuth(undefined) },
+			models: () => {
+				attempts++;
+				if (attempts === 1) throw new Error("transient catalog load failure");
+				return [testModel("flaky-lazy", "recovered")];
+			},
+			api: {
+				stream: () => new AssistantMessageEventStream(),
+				streamSimple: () => new AssistantMessageEventStream(),
+			},
+		});
+		const models = createModels();
+		models.setProvider(provider);
+
+		expect(models.getModel("flaky-lazy", "recovered")).toBeUndefined();
+		expect(attempts).toBe(1);
+
+		expect(models.getModel("flaky-lazy", "recovered")?.id).toBe("recovered");
+		expect(attempts).toBe(2);
+
+		// Once loaded successfully, subsequent lookups reuse the cached index.
+		expect(models.getModel("flaky-lazy", "recovered")?.id).toBe("recovered");
+		expect(attempts).toBe(2);
 	});
 });

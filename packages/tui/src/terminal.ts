@@ -624,7 +624,7 @@ export class ProcessTerminal implements Terminal {
 			if (!this.progressInterval) {
 				this.progressInterval = setInterval(() => {
 					process.stdout.write(TERMINAL_PROGRESS_ACTIVE_SEQUENCE);
-				}, TERMINAL_PROGRESS_KEEPALIVE_MS);
+				}, TERMINAL_PROGRESS_KEEPALIVE_MS).unref();
 			}
 		} else {
 			this.clearProgressInterval();
