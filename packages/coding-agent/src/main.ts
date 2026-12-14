@@ -1015,6 +1015,11 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 				systemPrompt: parsed.systemPrompt,
 				appendSystemPrompt: parsed.appendSystemPrompt,
 				extensionFactories,
+				extensionsOverride(result) {
+					// /new, /resume and /fork build fresh services from the original arguments.
+					result.runtime.onFlagReset = (name) => parsed.unknownFlags.delete(name);
+					return result;
+				},
 			},
 		});
 		const { settingsManager, modelRuntime, resourceLoader } = services;

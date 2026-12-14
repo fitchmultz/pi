@@ -208,6 +208,35 @@ export default function(pi) {
 		}
 	});
 
+	it("does not replay a consumed launch flag on /new (PIF-362)", async () => {
+		const h = await createHarness();
+		try {
+			const extension = join(h.tempDir, "once.ts");
+			const observations = join(h.tempDir, "values");
+			writeFileSync(
+				extension,
+				`import { appendFileSync } from "node:fs";
+export default function(pi) {
+	pi.registerFlag("once", {type: "boolean", default: false});
+	pi.on("session_start", () => appendFileSync(${JSON.stringify(observations)}, String(pi.getFlag("once")) + "\\n"));
+	pi.registerCommand("replace", {handler: async (_args, ctx) => {
+		pi.resetFlag("once");
+		await ctx.newSession();
+	}});
+}`,
+			);
+			const result = await runCli(["-e", extension, "--once", "--print", "/replace"], h.tempDir, {
+				...process.env,
+				[ENV_AGENT_DIR]: h.tempDir,
+				PI_OFFLINE: "1",
+			});
+			expect(result.code, result.stderr).toBe(0);
+			expect(readFileSync(observations, "utf8")).toBe("true\nfalse\n");
+		} finally {
+			h.cleanup();
+		}
+	});
+
 	it("refuses launch-less artifacts before materializing their missing journal", async () => {
 		const h = await createHarness();
 		try {

@@ -1911,6 +1911,9 @@ export interface ExtensionAPI {
 	/** Get the value of a registered CLI flag. */
 	getFlag(name: string): boolean | string | undefined;
 
+	/** Reset this extension's launch option to its default, or unset it when no default was registered. */
+	resetFlag(name: string): void;
+
 	// =========================================================================
 	// Message Rendering
 	// =========================================================================
@@ -2350,6 +2353,8 @@ export interface ExtensionRuntimeState {
 	beforeMutation?: () => void;
 	runWorkingSessionActivity?: <T>(action: () => Promise<T>, lifetime?: AbortSignal) => Promise<T>;
 	flagValues: Map<string, boolean | string>;
+	/** Forget the launch override used to create subsequent CLI sessions. */
+	onFlagReset?: (name: string) => void;
 	registerProviderAuthFallback: (providerId: string, fallback: ProviderAuthFallback) => () => void;
 	bindProviderAuthFallbacks: (register: (providerId: string, fallback: ProviderAuthFallback) => () => void) => boolean;
 	/** Legacy provider-config registrations queued during extension loading, processed when runner binds. */

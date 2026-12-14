@@ -6030,8 +6030,8 @@ export class AgentSession {
 			prepared.discard();
 			throw error;
 		}
-		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
+		const previousFlagValues = oldRunner.getFlagValues();
 		oldRunner.invalidate();
 		prepared.publish?.();
 		publishProviders();

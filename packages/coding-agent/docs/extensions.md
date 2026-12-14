@@ -2049,6 +2049,12 @@ pi.on("session_start", () => {
 });
 ```
 
+### pi.resetFlag(name)
+
+On Fitch Pi, call `pi.resetFlag("plan")` when a one-shot option has been consumed. It resets a flag registered by this extension to its declared default, or unsets it if there is no default. Call it after loading, at the point of consumption, not in the factory. An unknown flag throws.
+
+The reset survives reload, CLI session replacement and subsequent working-session saves. It doesn't change settings, earlier snapshots or independent launches. SDK hosts that create a new session with fresh arguments supply that session's flags.
+
 ### pi.exec(command, args, options?)
 
 Execute a command without a shell.

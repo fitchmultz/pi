@@ -837,6 +837,17 @@ function createExtensionAPI(
 			return runtime.flagValues.has(name) ? runtime.flagValues.get(name) : pendingFlagValues.get(name);
 		},
 
+		resetFlag(name: string): void {
+			assertActive();
+			if (state === "loading") throw new Error("Cannot reset flags before the extension has loaded.");
+			const flag = extension.flags.get(name);
+			if (!flag) throw new Error(`Flag "${name}" is not registered by this extension.`);
+			runtime.beforeMutation?.();
+			if (flag.default === undefined) runtime.flagValues.delete(name);
+			else runtime.flagValues.set(name, flag.default);
+			runtime.onFlagReset?.(name);
+		},
+
 		// Action methods - delegate to shared runtime
 		sendMessage(message, options): void {
 			assertActive();

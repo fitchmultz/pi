@@ -139,6 +139,43 @@ describe("Native working sessions", () => {
 		}
 	});
 
+	it("saves a consumed flag without resetting another extension's launch options (PIF-362)", async () => {
+		let owner!: ExtensionAPI;
+		let other!: ExtensionAPI;
+		const h = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					owner = pi;
+					pi.registerFlag("once", { type: "boolean", default: false });
+					pi.registerFlag("mode", { type: "string" });
+					pi.on("session_shutdown", (event) => {
+						if (event.reason === "reload") pi.resetFlag("once");
+					});
+				},
+				(pi) => {
+					other = pi;
+					pi.registerFlag("keep", { type: "string" });
+				},
+			],
+		});
+		harnesses.push(h);
+		const { session } = h;
+		session.extensionRunner.setFlagValue("once", true);
+		session.extensionRunner.setFlagValue("mode", "invalid");
+		session.extensionRunner.setFlagValue("keep", "chosen");
+		expect(() => other.resetFlag("once")).toThrow(/not registered/);
+		expect(owner.getFlag("once")).toBe(true);
+		owner.resetFlag("mode");
+		expect(owner.getFlag("mode")).toBeUndefined();
+		await session.bindExtensions({});
+		await session.reload();
+		const saved = await session.acquireWorkingSession();
+		await saved.release();
+		expect(Object.fromEntries(saved.state.flags)).toEqual({ once: false, keep: "chosen" });
+		session.restoreWorkingSession(saved.state);
+		expect(session.extensionRunner.getFlagValues().get("once")).toBe(false);
+	});
+
 	it.each([{ allowedToolNames: undefined }, { allowedToolNames: ["read", "mcp__server__*"] }])(
 		"keeps saved tools pending while registered as hidden and restores only those still selected: $allowedToolNames",
 		async ({ allowedToolNames }) => {

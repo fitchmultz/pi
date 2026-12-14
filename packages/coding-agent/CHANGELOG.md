@@ -15,6 +15,7 @@
 
 - Set `terminal.hyperlinks` to `"inline"` to keep Markdown URLs visible and clickable across wrapped rows. In fullscreen mode the terminal opens links on the device you're using.
 - Added `getEffectiveSystemPromptOptions()` on sessions and extension contexts to inspect a snapshot of the current run’s prompt inputs, including extension changes and tool updates.
+- Added `pi.resetFlag(name)` so extensions can consume a one-shot launch option without replaying it on reload, session replacement or restart.
 - Added `resolveGitPackagePath(filePath)` so extensions can launch workers from the current Git package after an update.
 - Extensions can acknowledge a queued custom follow-up after a successful request includes the full tool result, avoiding a second wake for the same work.
 - Added `/persistent [on|off|status|renew]`, `--persistent`, SDK and RPC controls for GPT-6.3 Astra. The choice follows the session branch through resume, fork and restart without changing settings. A hosted deadline can survive compaction; use `/new` or a full context reset to switch back to fixed effort.
