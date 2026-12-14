@@ -94,24 +94,25 @@ function deepMergeObjects(base: Record<string, unknown>, overrides: Record<strin
 
 export { applyToolModifiers, DEFAULT_TOOL_NAMES, getToolListError, isToolModifier };
 
-/**
- * Merge `defaultTools` of two settings layers. A list with plain tool names replaces the inherited
- * one; a list of only `+name`/`-name` entries is appended, so it modifies the inherited selection.
- */
+/** Only a nonempty list of modifiers changes the inherited selection. Plain names and [] replace it. */
+function inheritsDefaultTools(entries: string[]): boolean {
+	return Array.isArray(entries) && entries.length > 0 && entries.every(isToolModifier);
+}
+
 function mergeDefaultTools(base: string[] | undefined, overrides: string[] | undefined): string[] | undefined {
 	if (overrides === undefined) return base;
 	// Settings files are not validated; a malformed value replaces instead of throwing here.
-	if (!Array.isArray(base) || !Array.isArray(overrides) || !overrides.every(isToolModifier)) return overrides;
+	if (!Array.isArray(base) || !inheritsDefaultTools(overrides)) return overrides;
 	return [...base, ...overrides];
 }
 
-/**
- * Resolve a merged `defaultTools` list: plain names replace `DEFAULT_TOOL_NAMES`, then `+name` adds
- * and `-name` removes a tool, in list order.
- */
-function resolveDefaultTools(entries: string[]): string[] {
-	const plain = entries.filter((entry) => !isToolModifier(entry));
-	return applyToolModifiers(plain.length > 0 || entries.length === 0 ? plain : DEFAULT_TOOL_NAMES, entries);
+interface SettingsOverrides extends Settings {
+	/** An earlier applyOverrides({ defaultTools: [] }) reset the base before these modifiers. */
+	resetDefaultTools?: true;
+}
+
+function applySettingsOverrides(base: Settings, { resetDefaultTools, ...overrides }: SettingsOverrides): Settings {
+	return deepMergeSettings(resetDefaultTools ? { ...base, defaultTools: [] } : base, overrides);
 }
 
 const TOOL_EXPOSURES: readonly string[] = [
@@ -338,7 +339,7 @@ export class InMemorySettingsStorage implements SettingsStorage {
 export interface WorkingSessionSettingsLayers {
 	global: Settings;
 	project: Settings;
-	overrides?: Settings;
+	overrides?: SettingsOverrides;
 }
 
 export class SettingsManager {
@@ -347,7 +348,7 @@ export class SettingsManager {
 	private storage: SettingsStorage;
 	private globalSettings: Settings;
 	private projectSettings: Settings;
-	private overrides: Settings = {};
+	private overrides: SettingsOverrides = {};
 	private settings: Settings;
 	private projectTrusted: boolean;
 	private modifiedFields = new Set<keyof Settings>(); // Track global fields modified during session
@@ -563,7 +564,7 @@ export class SettingsManager {
 		return structuredClone(this.projectSettings);
 	}
 
-	getOverrides(): Settings {
+	getOverrides(): SettingsOverrides {
 		return structuredClone(this.overrides);
 	}
 
@@ -596,7 +597,7 @@ export class SettingsManager {
 				? structuredClone(savedLayers.overrides)
 				: undefined;
 		const merged = deepMergeSettings(global, project);
-		const settings = overrides ? deepMergeSettings(merged, overrides) : merged;
+		const settings = overrides ? applySettingsOverrides(merged, overrides) : merged;
 		return {
 			settings: structuredClone(settings),
 			settingsLayers: {
@@ -734,10 +735,19 @@ export class SettingsManager {
 	}
 
 	/** Apply additional overrides on top of current settings */
-	applyOverrides(overrides: Partial<Settings>): void {
+	applyOverrides(overrides: SettingsOverrides): void {
 		this.beforeMutation?.();
-		this.overrides = deepMergeSettings(this.overrides, overrides);
-		this.settings = deepMergeSettings(this.settings, overrides);
+		const previous = this.overrides;
+		this.overrides = applySettingsOverrides(previous, overrides);
+		if (overrides.defaultTools !== undefined && !inheritsDefaultTools(overrides.defaultTools)) {
+			delete this.overrides.resetDefaultTools;
+		} else if (
+			overrides.defaultTools !== undefined &&
+			(overrides.resetDefaultTools || previous.defaultTools?.length === 0)
+		) {
+			this.overrides.resetDefaultTools = true;
+		}
+		this.settings = applySettingsOverrides(this.settings, overrides);
 	}
 
 	private refreshSetting(field: keyof Settings, nestedKey?: string): void {
@@ -1679,7 +1689,18 @@ export class SettingsManager {
 	getDefaultTools(): string[] | undefined {
 		const tools = this.settings.defaultTools;
 		if (tools === undefined) return undefined;
-		return resolveDefaultTools(Array.isArray(tools) ? tools.filter((tool) => typeof tool === "string") : []);
+		const entries = Array.isArray(tools) ? tools.filter((tool) => typeof tool === "string") : [];
+		// Flattening preserves modifier order, but [] contributes no names. Check the source layers
+		// before treating a modifier-only result as an implicit selection of the built-in defaults.
+		const inheritedEmpty =
+			this.globalSettings.defaultTools?.length === 0 ||
+			this.projectSettings.defaultTools?.length === 0 ||
+			this.overrides.resetDefaultTools;
+		const base =
+			!inheritedEmpty && inheritsDefaultTools(entries)
+				? DEFAULT_TOOL_NAMES
+				: entries.filter((entry) => !isToolModifier(entry));
+		return applyToolModifiers(base, entries);
 	}
 
 	/**

@@ -313,6 +313,34 @@ describe("defaultTools setting", () => {
 			).session;
 		}
 
+		// PIF-362
+		it.each([
+			{ user: ["read", "-active_tool"], project: [], expected: ["active_tool", "bash"] },
+			{ user: [], project: ["-active_tool"], expected: ["bash"] },
+			{ user: [], project: ["+grep", "-active_tool"], expected: ["bash", "grep"] },
+		])("respects an empty selection across $user and $project", async ({ user, project, expected }) => {
+			writeSettings({ defaultTools: user });
+			writeProjectSettings({ defaultTools: project });
+			const session = await createFileSession({}, [
+				(pi) => {
+					pi.registerTool(activeTool("active_tool"));
+					// An extension replacement is active unless a real -bash entry disables it.
+					pi.registerTool(activeTool("bash"));
+				},
+			]);
+			try {
+				expect(session.getActiveToolNames().sort()).toEqual(expected);
+				expect(session.settingsManager.getSettings().defaultTools).toEqual(project);
+				expect(session.settingsManager.getGlobalSettings().defaultTools).toEqual(user);
+				writeSettings({ defaultTools: [] });
+				writeProjectSettings({ defaultTools: ["-active_tool", "+find"] });
+				await session.reload();
+				expect(session.getActiveToolNames().sort()).toEqual([...expected, "find"].sort());
+			} finally {
+				session.dispose();
+			}
+		});
+
 		// #10245
 		it("activates only tools newly added to defaultTools", async () => {
 			const session = await createFileSession();
@@ -467,6 +495,30 @@ describe("defaultTools setting", () => {
 			expect(excluded.getActiveToolNames().sort()).toEqual(["bash", "edit", "inactive_tool", "read", "write"]);
 			excluded.dispose();
 		});
+	});
+
+	// PIF-362
+	it("keeps an empty override as the base for later modifiers across a settings refresh", () => {
+		const original = SettingsManager.inMemory({ defaultTools: ["read"] });
+		original.applyOverrides({ defaultTools: [] });
+		expect(original.getDefaultTools()).toEqual([]);
+		const modifiers = ["+-custom", "-bash", "+grep", "+bash", "-grep", "-active_tool"];
+		original.applyOverrides({ defaultTools: modifiers });
+		expect(original.getDefaultTools()).toEqual(["-custom", "bash"]);
+		expect(original.getDefaultToolModifiers()).toEqual(modifiers);
+
+		const next = SettingsManager.inMemory({ defaultTools: ["write"] });
+		const refreshed = next.refreshWorkingSessionSettings({
+			global: original.getGlobalSettings(),
+			project: original.getProjectSettings(),
+			overrides: original.getOverrides(),
+		});
+		next.restoreWorkingSession(refreshed.settings, refreshed.settingsLayers);
+		expect(next.getDefaultTools()).toEqual(["-custom", "bash"]);
+		expect(next.getDefaultToolModifiers()).toEqual(modifiers);
+		expect(next.getSettings()).toEqual({ defaultTools: modifiers });
+		next.applyOverrides({ defaultTools: ["read"] });
+		expect(next.getOverrides()).toEqual({ defaultTools: ["read"] });
 	});
 
 	// #10785
