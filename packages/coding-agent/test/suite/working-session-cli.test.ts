@@ -150,65 +150,6 @@ SessionManager.prototype.getEntries = function(...args) {
 		}
 	});
 
-	it.each([true, false])("keeps MCP and flags across /new; disabled=%s (PIF-361)", async (disabled) => {
-		const h = await createHarness();
-		try {
-			const hold = await h.session.acquireWorkingSession();
-			const state = hold.state;
-			await hold.release();
-			const model = h.session.modelRuntime.getModel("anthropic", "claude-haiku-5-5");
-			if (!model) throw new Error("Native capture model missing");
-			state.model = { provider: model.provider, id: model.id };
-			const observation = join(h.tempDir, "commands.json");
-			const extension = join(h.tempDir, "observe.ts");
-			writeFileSync(
-				extension,
-				`import {existsSync, readFileSync, writeFileSync} from "node:fs";
-export default function(pi) {
-	const path = ${JSON.stringify(observation)};
-	pi.on("session_start", () => {
-		const observed = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
-		observed.push({
-			mcp: pi.getCommands().some(command => command.name === "mcp"),
-			flag: pi.getFlag("saved-choice"), enabled: pi.getFlag("saved-toggle"), offline: process.env.PI_OFFLINE
-		});
-		writeFileSync(path, JSON.stringify(observed));
-	});
-	pi.registerFlag("saved-choice", {type: "string", default: "new default"});
-	pi.registerFlag("saved-toggle", {type: "boolean", default: ${disabled}});
-	pi.registerCommand("replace", {handler: async (_args, ctx) => {await ctx.newSession();}});
-}`,
-			);
-			state.launch!.extensions = ["builtin:mcp", extension];
-			state.launch!.offline = true;
-			state.flags = [
-				["saved-choice", "saved selection"],
-				["saved-toggle", !disabled],
-			];
-			if (disabled) state.launch!.disabledBuiltinExtensions = ["mcp"];
-			// Empty native history must not acquire synthetic model/thinking metadata on startup.
-			state.entries = [];
-			state.leafId = null;
-			state.sessionFile = join(h.tempDir, "empty-native.jsonl");
-			const statePath = join(h.tempDir, "working-session.json");
-			writeFileSync(statePath, JSON.stringify(state));
-			const result = await runCli(
-				["--working-session", statePath, "--print", ...(disabled ? [] : ["--no-mcp"]), "/replace"],
-				h.tempDir,
-				{ ...process.env, [ENV_AGENT_DIR]: h.tempDir, PI_OFFLINE: "1" },
-			);
-			expect(result.signal).toBeNull();
-			expect(result.code, result.stderr).toBe(0);
-			expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual([
-				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, offline: "1" },
-				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, offline: "1" },
-			]);
-			expect(readFileSync(state.sessionFile, "utf8")).toBe(`${JSON.stringify(state.header)}\n`);
-		} finally {
-			h.cleanup();
-		}
-	});
-
 	it.each([
 		{ policy: { noTools: "all" as const }, expected: [] },
 		{ policy: { noTools: "builtin" as const }, expected: ["probe"] },
@@ -284,6 +225,65 @@ export default function(pi) {
 			}
 		},
 	);
+
+	it.each([true, false])("keeps MCP and flags across /new; disabled=%s (PIF-361)", async (disabled) => {
+		const h = await createHarness();
+		try {
+			const hold = await h.session.acquireWorkingSession();
+			const state = hold.state;
+			await hold.release();
+			const model = h.session.modelRuntime.getModel("anthropic", "claude-haiku-5-5");
+			if (!model) throw new Error("Native capture model missing");
+			state.model = { provider: model.provider, id: model.id };
+			const observation = join(h.tempDir, "commands.json");
+			const extension = join(h.tempDir, "observe.ts");
+			writeFileSync(
+				extension,
+				`import {existsSync, readFileSync, writeFileSync} from "node:fs";
+export default function(pi) {
+	const path = ${JSON.stringify(observation)};
+	pi.on("session_start", () => {
+		const observed = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
+		observed.push({
+			mcp: pi.getCommands().some(command => command.name === "mcp"),
+			flag: pi.getFlag("saved-choice"), enabled: pi.getFlag("saved-toggle"), offline: process.env.PI_OFFLINE
+		});
+		writeFileSync(path, JSON.stringify(observed));
+	});
+	pi.registerFlag("saved-choice", {type: "string", default: "new default"});
+	pi.registerFlag("saved-toggle", {type: "boolean", default: ${disabled}});
+	pi.registerCommand("replace", {handler: async (_args, ctx) => {await ctx.newSession();}});
+}`,
+			);
+			state.launch!.extensions = ["builtin:mcp", extension];
+			state.launch!.offline = true;
+			state.flags = [
+				["saved-choice", "saved selection"],
+				["saved-toggle", !disabled],
+			];
+			if (disabled) state.launch!.disabledBuiltinExtensions = ["mcp"];
+			// Empty native history must not acquire synthetic model/thinking metadata on startup.
+			state.entries = [];
+			state.leafId = null;
+			state.sessionFile = join(h.tempDir, "empty-native.jsonl");
+			const statePath = join(h.tempDir, "working-session.json");
+			writeFileSync(statePath, JSON.stringify(state));
+			const result = await runCli(
+				["--working-session", statePath, "--print", ...(disabled ? [] : ["--no-mcp"]), "/replace"],
+				h.tempDir,
+				{ ...process.env, [ENV_AGENT_DIR]: h.tempDir, PI_OFFLINE: "1" },
+			);
+			expect(result.signal).toBeNull();
+			expect(result.code, result.stderr).toBe(0);
+			expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual([
+				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, offline: "1" },
+				{ mcp: !disabled, flag: "saved selection", enabled: !disabled, offline: "1" },
+			]);
+			expect(readFileSync(state.sessionFile, "utf8")).toBe(`${JSON.stringify(state.header)}\n`);
+		} finally {
+			h.cleanup();
+		}
+	});
 
 	it("refuses launch-less artifacts before materializing their missing journal", async () => {
 		const h = await createHarness();
