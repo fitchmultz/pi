@@ -4659,6 +4659,7 @@ describe("TuiAltScreen", () => {
 			assert.strictEqual(probeCalls, 2, "poll started in background");
 
 			// While poll #2 is in flight, Ghostty attaches and fires both FOCUS_IN and resize.
+			const beforeResizeFrame = terminal.events.length;
 			terminal.sendInput("\x1b[I");
 			terminal.resize(48, 8);
 			assert.strictEqual(
@@ -4666,6 +4667,10 @@ describe("TuiAltScreen", () => {
 				2,
 				"focus and resize coalesce behind the in-flight poll without launching a duplicate",
 			);
+			// Let the resize frame paint BEFORE resolving either snapshot: SIXEL must be suppressed while probe is pending.
+			await terminal.waitForRender();
+			const duringPendingOut = terminal.writesFrom(beforeResizeFrame);
+			assert.ok(!isSixelImageLine(duringPendingOut), "resize frame must not repaint SIXEL while probe is pending");
 
 			// Now resolve the stale poll with the old iTerm2 Sixel snapshot: it must be dropped and followed by Ghostty.
 			const beforeResolve = terminal.events.length;
@@ -4679,6 +4684,87 @@ describe("TuiAltScreen", () => {
 			assert.ok(afterOut.includes("\u{10eeee}"), "must render Ghostty Kitty Unicode placeholders");
 		} finally {
 			tui.stop({ preserveScreen: true });
+		}
+	});
+
+	it("consumes async startup probeTmuxCapabilities snapshots and handles startup rejections safely", async (t) => {
+		const originalEnv = process.env;
+		process.env = {
+			...originalEnv,
+			TMUX: "/tmp/tmux-501/default,1234,26",
+			TMUX_PANE: "%42",
+			TERM: "tmux-256color",
+		};
+		delete process.env.TERM_PROGRAM;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.ITERM_SESSION_ID;
+		delete process.env.LC_TERMINAL;
+		delete process.env.POCKETMUX;
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		resetCapabilitiesCache();
+		t.after(() => {
+			process.env = originalEnv;
+			resetCapabilitiesCache();
+		});
+
+		const ghostty = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t200",
+			].join("\n"),
+		);
+
+		let startupCalls = 0;
+		let resolveStartup!: (value: ReturnType<typeof parseTmuxProbeOutput>) => void;
+		const startupPromise = new Promise<ReturnType<typeof parseTmuxProbeOutput>>((resolve) => {
+			resolveStartup = resolve;
+		});
+		const terminal = new RecordingTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			probeTmuxCapabilities: () => {
+				startupCalls++;
+				return startupPromise;
+			},
+		});
+		tui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 105, maxWidthCells: 4, maxHeightCells: 2, filename: "async-start.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			assert.strictEqual(startupCalls, 1, "invoked async startup probe once");
+			const beforeResolve = terminal.events.length;
+			resolveStartup(ghostty);
+			await terminal.waitForRender();
+			assert.strictEqual(startupCalls, 1, "applied first async startup snapshot without waiting for a second probe");
+			assert.strictEqual(getCapabilities().images, "kitty");
+			assert.strictEqual(getCapabilities().kittyPlaceholders, true);
+			assert.ok(terminal.writesFrom(beforeResolve).includes("\u{10eeee}"), "rendered Ghostty placeholders");
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+
+		// A rejected async startup probe must be caught cleanly with zero unhandled rejection.
+		resetCapabilitiesCache();
+		const terminal2 = new RecordingTerminal(40, 6);
+		const tui2 = new TuiAltScreen(terminal2, undefined, undefined, {
+			mouse: false,
+			probeTmuxCapabilities: () => Promise.reject(new Error("tmux unavailable")),
+		});
+		tui2.start();
+		try {
+			await terminal2.waitForRender();
+		} finally {
+			tui2.stop({ preserveScreen: true });
 		}
 	});
 });

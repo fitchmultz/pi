@@ -240,6 +240,10 @@ interface TmuxClientTracking {
 	queued: boolean;
 	pendingRefresh: boolean;
 	retryOnVisibleFocus: boolean;
+	/** Suppress Sixel painting until an in-flight focus/resize capability probe finishes. */
+	deferSixel: boolean;
+	/** Async startup snapshot returned by `probeTmuxCapabilities` in `beforeTerminalStart()`. */
+	initialSnapshot?: Promise<boolean | TmuxCapabilities>;
 	timer?: ReturnType<typeof setInterval>;
 }
 
@@ -506,7 +510,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		);
 	}
 
-	private applyCapabilities(capabilities: TerminalCapabilities, startClientTracking: boolean): void {
+	private applyCapabilities(
+		capabilities: TerminalCapabilities,
+		startClientTracking: boolean,
+		initialSnapshot?: Promise<boolean | TmuxCapabilities>,
+	): void {
 		this.imageProtocol = capabilities.images;
 		this.kittyPlaceholders = this.imageProtocol === "kitty" && capabilities.kittyPlaceholders === true;
 		this.tmuxPassthrough = this.kittyPlaceholders && capabilities.tmuxPassthrough === true;
@@ -523,8 +531,15 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					queued: false,
 					pendingRefresh: false,
 					retryOnVisibleFocus: false,
+					deferSixel: false,
+					...(initialSnapshot ? { initialSnapshot } : {}),
 				};
-				if (startClientTracking) this.scheduleTmuxClientRefresh({ seedOnly: true });
+				if (startClientTracking) {
+					this.scheduleTmuxClientRefresh({
+						seedOnly: !initialSnapshot,
+						deferSixel: Boolean(initialSnapshot && this.imageProtocol === "sixel"),
+					});
+				}
 			}
 			if (startClientTracking) this.syncTmuxClientPoll();
 		} else {
@@ -535,7 +550,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	protected override handleTerminalResize(): void {
 		if (this.tmuxClientTracking && this.canRefreshTmuxCapabilities()) {
-			this.scheduleTmuxClientRefresh();
+			this.scheduleTmuxClientRefresh({ deferSixel: this.imageProtocol === "sixel" });
 		} else {
 			this.refreshTerminalCapabilities(false);
 		}
@@ -556,12 +571,18 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.flashes.dispose();
 		this.altScreenActive = true;
 		let capabilities: TerminalCapabilities;
+		let initialSnapshot: Promise<boolean | TmuxCapabilities> | undefined;
 		if (this.probeTmuxCapabilities) {
 			const initial = this.probeTmuxCapabilities();
-			capabilities =
-				initial instanceof Promise
-					? getCapabilities()
-					: refreshCapabilities({ force: true, tmuxProbe: () => initial }).capabilities;
+			if (initial instanceof Promise) {
+				initialSnapshot = initial;
+				capabilities = refreshCapabilities({
+					force: true,
+					tmuxProbe: () => ({ hyperlinks: false, sixel: false, clients: [] }),
+				}).capabilities;
+			} else {
+				capabilities = refreshCapabilities({ force: true, tmuxProbe: () => initial }).capabilities;
+			}
 		} else {
 			capabilities = getCapabilities();
 		}
@@ -569,7 +590,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.visiblePaneUploadRetries = undefined;
 		this.stopTmuxClientPoll();
 		this.tmuxClientTracking = undefined;
-		this.applyCapabilities(capabilities, true);
+		this.applyCapabilities(capabilities, true, initialSnapshot);
 		this.uploadedKittyImages.clear();
 		if (capabilities.images === "iterm2" && !isTmuxEnvironment()) {
 			// OSC 1337 placements cannot be cropped. Prefer native Kitty graphics when available.
@@ -706,10 +727,13 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return false;
 	}
 
-	private scheduleTmuxClientRefresh(options: { retryVisibleFocus?: boolean; seedOnly?: boolean } = {}): void {
+	private scheduleTmuxClientRefresh(
+		options: { retryVisibleFocus?: boolean; seedOnly?: boolean; deferSixel?: boolean } = {},
+	): void {
 		const tracking = this.tmuxClientTracking;
 		if (!tracking) return;
 		if (options.retryVisibleFocus) tracking.retryOnVisibleFocus = true;
+		if (options.deferSixel) tracking.deferSixel = true;
 		if (!options.seedOnly) tracking.pendingRefresh = true;
 		if (tracking.inFlight) {
 			tracking.queued = true;
@@ -723,7 +747,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		try {
 			while (this.tmuxClientTracking === tracking) {
 				tracking.queued = false;
-				const isSeed = tracking.knownTmuxClients === undefined && !tracking.pendingRefresh;
+				const initialSnapshot = tracking.initialSnapshot;
+				tracking.initialSnapshot = undefined;
+				const isSeed = !initialSnapshot && tracking.knownTmuxClients === undefined && !tracking.pendingRefresh;
 				tracking.pendingRefresh = false;
 				const retryVisibleFocus = tracking.retryOnVisibleFocus;
 				tracking.retryOnVisibleFocus = false;
@@ -732,7 +758,21 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				let snapshot: boolean | TmuxCapabilities | undefined;
 				let failed = false;
 
-				if (!this.customListTmuxClients && !this.probeTmuxCapabilities) {
+				if (initialSnapshot) {
+					try {
+						snapshot = await initialSnapshot;
+					} catch {
+						failed = true;
+					}
+					if (!failed && snapshot && typeof snapshot !== "boolean") {
+						for (const client of snapshot.clients ?? []) {
+							if (client.flags.includes("control-mode") || client.flags.includes("no-output")) continue;
+							if (client.name && client.created && !/^(?:xterm\.js|pocketmux)/i.test(client.termtype)) {
+								clients.add(`${client.name}\t${client.created}`);
+							}
+						}
+					}
+				} else if (!this.customListTmuxClients && !this.probeTmuxCapabilities) {
 					try {
 						snapshot = await probeTmuxCapabilitiesAsync();
 					} catch {
@@ -779,7 +819,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					if (retryVisibleFocus) tracking.retryOnVisibleFocus = true;
 					continue;
 				}
-				if (failed) break;
+				const wasDeferringSixel = tracking.deferSixel;
+				tracking.deferSixel = false;
+				if (failed) {
+					if (wasDeferringSixel && this.imageProtocol === "sixel") this.requestViewRender();
+					break;
+				}
 
 				let capabilitiesChanged = false;
 				if (!isSeed && snapshot !== undefined && this.canRefreshTmuxCapabilities()) {
@@ -788,6 +833,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				const known = tracking.knownTmuxClients;
 				tracking.knownTmuxClients = clients;
 				if (capabilitiesChanged) break;
+				if (wasDeferringSixel && this.imageProtocol === "sixel") {
+					this.requestViewRender();
+				}
 				if (retryVisibleFocus && this.tmuxPassthrough && !this.tmuxPassthroughAll) {
 					this.retryVisiblePaneUploads();
 				} else if (known && this.tmuxPassthrough && this.tmuxPassthroughAll) {
@@ -805,6 +853,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				if (tracking.queued) {
 					tracking.inFlight = true;
 					void this.drainTmuxClientRefresh(tracking);
+				} else if (tracking.deferSixel) {
+					tracking.deferSixel = false;
+					if (this.imageProtocol === "sixel") this.requestViewRender();
 				}
 			}
 		}
@@ -1232,7 +1283,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				// A replacement client can keep the same grid and never trigger a resize.
 				if (isTmuxEnvironment()) this.queryCellSize();
 				if (this.tmuxClientTracking) {
-					this.scheduleTmuxClientRefresh({ retryVisibleFocus: this.tmuxPassthrough && !this.tmuxPassthroughAll });
+					this.scheduleTmuxClientRefresh({
+						retryVisibleFocus: this.tmuxPassthrough && !this.tmuxPassthroughAll,
+						deferSixel: this.imageProtocol === "sixel",
+					});
 				} else if (this.tmuxPassthrough && !this.tmuxPassthroughAll) {
 					// Visible-pane passthrough does not acknowledge which writes reached the outer terminal.
 					this.retryVisiblePaneUploads();
@@ -2409,7 +2463,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const width = Math.max(1, this.terminal.columns);
 		const height = Math.max(1, this.terminal.rows);
 		const root = this.layoutRoot ?? this.implicitScrollView;
-		const sixel = this.sixelScrollTimer ? "defer" : "paint";
+		const sixel = this.sixelScrollTimer || this.tmuxClientTracking?.deferSixel ? "defer" : "paint";
 		const layout = (cache?: LayoutRenderCache) =>
 			renderLayoutFrame(root, width, height, () => this.requestViewRender(), cache, sixel);
 		const reusableOutput = this.contentChanged ? undefined : this.currentLayout?.renderCache;
