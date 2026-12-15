@@ -172,9 +172,9 @@ function finalizeTruncatedResult(
 	let result: string;
 
 	if (ellipsis.length > 0) {
-		result = `${prefix}${selectionEnd}${hyperlinkClose}${reset}${ellipsis}${reset}`;
+		result = `${prefix}${hyperlinkClose}${selectionEnd}${reset}${ellipsis}${getActiveOsc8Close(ellipsis)}${reset}`;
 	} else {
-		result = `${prefix}${selectionEnd}${hyperlinkClose}${reset}`;
+		result = `${prefix}${hyperlinkClose}${selectionEnd}${reset}`;
 	}
 
 	return pad ? result + " ".repeat(Math.max(0, maxWidth - visibleWidth)) : result;
@@ -640,7 +640,8 @@ interface ActiveHyperlink {
 	terminator: Osc8Terminator;
 }
 
-function parseOsc8Hyperlink(ansiCode: string): ActiveHyperlink | null | undefined {
+/** An OSC 8 opener, null for a close, or undefined for unrelated terminal codes. */
+export function parseOsc8Hyperlink(ansiCode: string): ActiveHyperlink | null | undefined {
 	if (!ansiCode.startsWith("\x1b]8;")) {
 		return undefined;
 	}
@@ -674,18 +675,16 @@ function getActiveOsc8Close(prefix: string): string {
 	}
 
 	let activeHyperlink: ActiveHyperlink | null = null;
-	let i = 0;
-	while (i < prefix.length) {
+	let i = prefix.indexOf("\x1b");
+	while (i !== -1) {
 		const ansi = extractAnsiCode(prefix, i);
 		if (ansi) {
 			const hyperlink = parseOsc8Hyperlink(ansi.code);
 			if (hyperlink !== undefined) {
 				activeHyperlink = hyperlink;
 			}
-			i += ansi.length;
-		} else {
-			i++;
 		}
+		i = prefix.indexOf("\x1b", i + (ansi?.length ?? 1));
 	}
 	return activeHyperlink ? formatOsc8Close(activeHyperlink.terminator) : "";
 }
@@ -888,6 +887,10 @@ class AnsiCodeTracker {
 		return this.bgColor ? `\x1b[${this.bgColor}m` : "";
 	}
 
+	getActiveHyperlinkClose(): string {
+		return this.activeHyperlink ? formatOsc8Close(this.activeHyperlink.terminator) : "";
+	}
+
 	hasActiveCodes(): boolean {
 		return (
 			this.bold ||
@@ -918,9 +921,7 @@ class AnsiCodeTracker {
 		if (this.strikethrough) {
 			result += "\x1b[29m"; // Strikethrough off only, re-opened at line start via getActiveCodes()
 		}
-		if (this.activeHyperlink) {
-			result += formatOsc8Close(this.activeHyperlink.terminator); // Re-opened at line start via getActiveCodes()
-		}
+		result += this.getActiveHyperlinkClose();
 		if (this.source.run) result += SELECTION_SOURCE_END;
 		return result;
 	}
@@ -1050,9 +1051,14 @@ function visitLogicalLines(text: string, visit: (line: string) => void): void {
 	const inputLines = text.split(/\r\n|\r|\n/);
 	for (let index = 0; index < inputLines.length; index++) {
 		const inputLine = inputLines[index]!;
-		visit(index === 0 ? inputLine : tracker.getActiveCodes() + inputLine);
-		if (index === inputLines.length - 1) break;
+		const line = index === 0 ? inputLine : tracker.getActiveCodes() + inputLine;
+		if (index === inputLines.length - 1) {
+			visit(line);
+			break;
+		}
 		updateTrackerFromText(inputLine, tracker);
+		// End the link before padding, but keep it active in the tracker for the next row.
+		visit(line + tracker.getActiveHyperlinkClose());
 		tracker.source.advance(1);
 	}
 }
@@ -1512,6 +1518,8 @@ export function sliceWithWidth(
 		i = textEnd;
 		if (currentCol >= endCol) break;
 	}
+	// Only codes actually emitted count: a pending opener or a close just past endCol can be omitted.
+	result += getActiveOsc8Close(result);
 	return { text: result + (source.run && started ? SELECTION_SOURCE_END : ""), width: resultWidth };
 }
 
@@ -1601,9 +1609,9 @@ export function extractSegments(
 
 	const selectionEnd = line.includes("\x1b]pi:") ? SELECTION_SOURCE_END : "";
 	return {
-		before: before + (before ? selectionEnd : ""),
+		before: before + getActiveOsc8Close(before) + (before ? selectionEnd : ""),
 		beforeWidth,
-		after: after + (after ? selectionEnd : ""),
+		after: after + getActiveOsc8Close(after) + (after ? selectionEnd : ""),
 		afterWidth,
 	};
 }

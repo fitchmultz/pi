@@ -295,6 +295,24 @@ describe("wrapTextWithAnsi", () => {
 });
 
 describe("wrapTextWithAnsi with OSC 8 hyperlinks", () => {
+	it("closes and reopens the original link across hard and soft breaks", () => {
+		for (const terminator of ["\x07", "\x1b\\"]) {
+			for (const params of ["", "id=wrapped"]) {
+				const open = `\x1b]8;${params};https://x.io${terminator}`;
+				const close = `\x1b]8;;${terminator}`;
+				const input = `abc\n${open}defghi\r\njkl\rmno${close}\nend`;
+				assert.deepStrictEqual(wrapTextWithAnsi(input, 4), [
+					"abc",
+					`${open}defg${close}`,
+					`${open}hi${close}`,
+					`${open}jkl${close}`,
+					`${open}mno${close}`,
+					"end",
+				]);
+			}
+		}
+	});
+
 	it("preserves control and Unicode hyperlink payload bytes across styled long-token rows", () => {
 		for (const terminator of ["\x07", "\x1b\\"]) {
 			const open = `\x1b]8;id=wrapped;https://example.com/\tกำ?x=1${terminator}`;

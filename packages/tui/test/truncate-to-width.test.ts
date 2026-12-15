@@ -28,6 +28,13 @@ describe("truncateToWidth", () => {
 		assert.strictEqual(truncateToWidth(text, 15), `${open}some-longer-${close}\x1b[0m...\x1b[0m`);
 	});
 
+	it("closes a clipped hyperlink in a custom ellipsis before padding", () => {
+		const open = "\x1b]8;;https://x.io\x07";
+		const close = "\x1b]8;;\x07";
+		const truncated = truncateToWidth("abcdef", 3, `${open}ab界${close}`, true);
+		assert.strictEqual(truncated, `\x1b[0m${open}ab${close}\x1b[0m `);
+	});
+
 	it("handles malformed ANSI escape prefixes without hanging", () => {
 		const text = `abc\x1bnot-ansi ${"🙂".repeat(1000)}`;
 		const truncated = truncateToWidth(text, 20, "…");

@@ -16,24 +16,42 @@ import { SELECTION_METADATA, SELECTION_SOURCE_END } from "../selection-markers.t
 import { alignSourceText, isRenderingForSelectionReader, SelectionDocument, SourceText } from "../selection-source.ts";
 import { getCapabilities, hyperlink, isImageLine } from "../terminal-image.ts";
 import type { Component } from "../tui.ts";
-import { applyBackgroundToLine, cjkPunctuationRegex, flattenLines, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
+import {
+	applyBackgroundToLine,
+	cjkPunctuationRegex,
+	extractAnsiCode,
+	flattenLines,
+	parseOsc8Hyperlink,
+	visibleWidth,
+	wrapTextWithAnsi,
+} from "../utils.ts";
 import { MarkdownSource } from "./markdown-source.ts";
 
 const STRICT_STRIKETHROUGH_REGEX = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
 
 // Terminals regex-match links within one row, so a wrapped path or URL is only clickable as an OSC 8 hyperlink.
 const LINKABLE_TEXT_REGEX = new RegExp(
-	`(?<=^|[\\s(["'<=]|${cjkPunctuationRegex.source})(?:https?:\\/\\/|~?\\/)(?:(?!${cjkPunctuationRegex.source})[^\\s"'<>\\x60])*(?:(?!${cjkPunctuationRegex.source})[^\\s"'<>\\x60.,;:!?)\\]}])`,
+	`(?<=^|[\\s(["'<=\\x60]|${cjkPunctuationRegex.source})(?:(?:https?|file):\\/\\/|~?\\/)(?:(?!${cjkPunctuationRegex.source})[^\\s"'<>\\x60])*(?:(?!${cjkPunctuationRegex.source})[^\\s"'<>\\x60.,;:!?)\\]}])`,
 	"gu",
 );
 
-function linkTarget(text: string): string | undefined {
+// Ghostty expects a hostless file URI. URL normalizes localhost and preserves existing percent escapes.
+function localFileUrl(text: string): string | undefined {
+	if (!/^file:\/\/(?:localhost)?\/(?!\/)/i.test(text) || /[?#]/.test(text)) return undefined;
+	return URL.parse(text)?.href;
+}
+
+function linkTarget(text: string, following?: string): string | undefined {
 	if (/^https?:\/\//.test(text)) {
 		return text;
 	}
+	if (text.startsWith("file://")) {
+		// The matcher trims trailing punctuation, including an empty query.
+		return following === "?" ? undefined : localFileUrl(text);
+	}
 	// Require two segments so slash commands like /model stay plain; drop editor-style :line[:column] suffixes.
 	const path = text.replace(/(?::\d+){1,2}$/, "");
-	if (!/^(?:~|\/[^/]+)\/[^/]/.test(path)) {
+	if (!/^(?:~|\/[^/]+)\/[^/]/.test(path) || /^\/[^/]+\/[dgimsuvy]*\.(?:exec|test)\(/.test(path)) {
 		return undefined;
 	}
 	return pathToFileURL(path.startsWith("~/") ? homedir() + path.slice(1) : path).href;
@@ -44,13 +62,13 @@ function isSingleCodespanLink(text: string): boolean {
 		return false;
 	}
 	if (!/\s/.test(text)) {
-		return /^(?:https?:\/\/|~?\/)/.test(text);
+		return /^(?:(?:https?|file):\/\/|~?\/)/.test(text);
 	}
 	if (
 		!/^~?\//.test(text) ||
 		/[|;&$]/.test(text) ||
 		/\s-[A-Za-z0-9-]/.test(text) ||
-		/\s(?:~?\/|https?:\/\/)/.test(text)
+		/\s(?:~?\/|(?:https?|file):\/\/)/.test(text)
 	) {
 		return false;
 	}
@@ -885,6 +903,9 @@ export class Markdown implements Component {
 	private cachedText?: string;
 	private cachedWidth?: number;
 	private cachedLines?: string[];
+	// The lines and every block of the last frame share one set of link capabilities.
+	private hyperlinks = false;
+	private inlineUrls = false;
 	// Whether the cached lines carry selection sources. Only a selection reader's render gets such lines.
 	private cachedForSelectionReader = false;
 	// Parsed top-level blocks paired with their source offsets survive theme and width invalidation. Held weakly: a
@@ -947,8 +968,11 @@ export class Markdown implements Component {
 
 	render(width: number): readonly string[] {
 		const forSelectionReader = isRenderingForSelectionReader();
+		const { hyperlinks, inlineUrls = false } = getCapabilities();
+		const linksChanged = this.hyperlinks !== hyperlinks || this.inlineUrls !== inlineUrls;
 		// Check cache
 		if (
+			!linksChanged &&
 			this.cachedLines &&
 			this.cachedText === this.text &&
 			this.cachedWidth === width &&
@@ -956,6 +980,8 @@ export class Markdown implements Component {
 		) {
 			return this.cachedLines;
 		}
+		this.hyperlinks = hyperlinks;
+		this.inlineUrls = inlineUrls;
 
 		// Calculate available width for content (subtract horizontal padding)
 		const contentWidth = Math.max(1, width - this.paddingX * 2);
@@ -1033,6 +1059,7 @@ export class Markdown implements Component {
 			const reused = canReuseBlock && !blocks.has(blockKey) ? previousBlocks?.get(blockKey) : undefined;
 			const block: RenderedBlock = reused ?? { width: -1, nextTokenType, lines: [], highlightedCode: new Map() };
 			if (
+				linksChanged ||
 				block.width !== width ||
 				block.nextTokenType !== nextTokenType ||
 				!!block.source !== mapSource ||
@@ -1222,26 +1249,63 @@ export class Markdown implements Component {
 
 	/** Wrap local paths and URLs in OSC 8 hyperlinks so every wrapped row stays clickable. */
 	private linkifyText(text: string, render?: (start: number, end: number, linked: boolean) => string): string {
-		if (this.renderingLinkText || !getCapabilities().hyperlinks) {
+		if (this.renderingLinkText || !this.hyperlinks) {
 			return render?.(0, text.length, false) ?? text;
 		}
 		let result = "";
 		let start = 0;
 		for (const match of text.matchAll(LINKABLE_TEXT_REGEX)) {
-			const target = linkTarget(match[0]);
+			const end = match.index + match[0].length;
+			const target = linkTarget(match[0], text[end]);
 			if (!target) {
 				continue;
 			}
 			if (match.index > start) {
 				result += render?.(start, match.index, false) ?? text.slice(start, match.index);
 			}
-			start = match.index + match[0].length;
+			start = end;
 			result += hyperlink(render?.(match.index, start, true) ?? match[0], target);
 		}
 		if (start === 0) {
 			return render?.(0, text.length, false) ?? text;
 		}
 		return start < text.length ? result + (render?.(start, text.length, false) ?? text.slice(start)) : result;
+	}
+
+	/** Match across syntax colors, but wrap the original bytes between the first and last visible characters. */
+	private linkifyAnsiLine(line: string): string {
+		if (!line.includes("/")) return line;
+		if (!line.includes("\x1b")) return this.linkifyText(line);
+
+		// Regex indices are UTF-16 offsets. Mark cells inside existing links so even partial overlaps are skipped.
+		const offsets = new Int32Array(line.length);
+		let visible = "";
+		let linked = false;
+		for (let i = 0; i < line.length; ) {
+			const ansi = extractAnsiCode(line, i);
+			if (ansi) {
+				const link = parseOsc8Hyperlink(ansi.code);
+				if (link !== undefined) linked = link !== null;
+				i += ansi.length;
+			} else {
+				offsets[visible.length] = linked ? -1 : i;
+				visible += line[i++];
+			}
+		}
+
+		let result = "";
+		let cursor = 0;
+		for (const match of visible.matchAll(LINKABLE_TEXT_REGEX)) {
+			const end = match.index + match[0].length;
+			if (offsets.subarray(match.index, end).includes(-1)) continue;
+			const target = linkTarget(match[0], visible[end]);
+			if (!target) continue;
+			const from = offsets[match.index];
+			const to = offsets[end - 1] + 1;
+			result += line.slice(cursor, from) + hyperlink(line.slice(from, to), target);
+			cursor = to;
+		}
+		return result + line.slice(cursor);
 	}
 
 	private firstDecoration<T>(visit: (decorator: MarkdownRenderDecorator) => T | undefined): T | undefined {
@@ -1329,7 +1393,7 @@ export class Markdown implements Component {
 	}
 
 	private renderCodespan(text: string): string {
-		if (this.renderingLinkText || !getCapabilities().hyperlinks) {
+		if (this.renderingLinkText || !this.hyperlinks) {
 			return this.theme.code(text);
 		}
 		if (isSingleCodespanLink(text)) {
@@ -1438,7 +1502,7 @@ export class Markdown implements Component {
 				lines.push(
 					source && raw && fenced ? source.atomic(opening, raw.slice(0, raw.text.indexOf("\n"))) : opening,
 				);
-				let codeOffset = 0;
+				let codeLines: string[];
 				if (this.theme.highlightCode) {
 					const key = `${token.lang ?? ""}\0${token.text}`;
 					let highlighted = this.blockHighlightedCode?.get(key);
@@ -1446,25 +1510,17 @@ export class Markdown implements Component {
 						highlighted = this.theme.highlightCode(token.text, token.lang);
 						this.blockHighlightedCode?.set(key, highlighted);
 					}
-					for (const hlLine of highlighted) {
-						const end = code?.text.indexOf("\n", codeOffset) ?? -1;
-						const mapped = code?.slice(codeOffset, end < 0 ? code.text.length : end);
-						lines.push(indent + (source && mapped ? source.annotate(hlLine, mapped) : hlLine));
-						codeOffset = end + 1;
-					}
+					codeLines = highlighted;
 				} else {
-					// Split code by newlines and style each line
-					const codeLines = token.text.split("\n");
-					for (const codeLine of codeLines) {
-						const styled = this.theme.codeBlock(codeLine);
-						lines.push(
-							indent +
-								(source && code
-									? source.annotate(styled, code.slice(codeOffset, codeOffset + codeLine.length))
-									: styled),
-						);
-						codeOffset += codeLine.length + 1;
-					}
+					codeLines = token.text.split("\n").map((line: string) => this.theme.codeBlock(line));
+				}
+				let codeOffset = 0;
+				for (const line of codeLines) {
+					const linkedLine = !this.renderingLinkText && this.hyperlinks ? this.linkifyAnsiLine(line) : line;
+					const end = code?.text.indexOf("\n", codeOffset) ?? -1;
+					const mapped = code?.slice(codeOffset, end < 0 ? code.text.length : end);
+					lines.push(indent + (source && mapped ? source.annotate(linkedLine, mapped) : linkedLine));
+					codeOffset = end + 1;
 				}
 				const closing = this.theme.codeBlockBorder("```");
 				const fence = fenced ? /(?:^|\n) {0,3}(?:`{3,}|~{3,})[ \t]*(?:\n)?$/.exec(token.raw) : undefined;
@@ -1707,15 +1763,17 @@ export class Markdown implements Component {
 					this.renderingLinkText = true;
 					const linkText = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
 					this.renderingLinkText = false;
-					const url = this.theme.resolveLink ? this.theme.resolveLink(token.href) : defaultLinkUrl(token.href);
-					const { hyperlinks, inlineUrls } = getCapabilities();
-					const clickable = url !== undefined && hyperlinks;
+					const resolved = this.theme.resolveLink
+						? this.theme.resolveLink(token.href)
+						: defaultLinkUrl(token.href);
+					const url = resolved && /^file:\/\//i.test(resolved) ? localFileUrl(resolved) : resolved;
+					const clickable = url !== undefined && this.hyperlinks;
 					// Link styling would promise a click that leads nowhere for an unresolved target.
 					const label = url === undefined ? linkText : this.theme.link(this.theme.underline(linkText));
 					result += clickable ? hyperlink(label, url) : label;
 					// Autolinked emails omit the mailto: prefix in their label.
 					const sameText = token.text === token.href || `mailto:${token.text}` === token.href;
-					if ((!clickable || inlineUrls || this.theme.showLinkUrls) && !sameText) {
+					if ((!clickable || this.inlineUrls || this.theme.showLinkUrls) && !sameText) {
 						const raw = source?.raw(token);
 						const start = raw?.text.lastIndexOf(token.href) ?? -1;
 						const target =
