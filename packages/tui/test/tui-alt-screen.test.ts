@@ -4970,7 +4970,7 @@ describe("TuiAltScreen", () => {
 			resetCapabilitiesCache();
 		});
 
-		const ghostty = parseTmuxProbeOutput(
+		let ghostty = parseTmuxProbeOutput(
 			[
 				"PANE\t$26\t1\t9x18\tall",
 				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t200",
@@ -5007,19 +5007,40 @@ describe("TuiAltScreen", () => {
 			assert.strictEqual(setIntervalSpy.mock.callCount(), 0, "still no poll timer without images");
 
 			// Adding an image re-probes JIT and activates polling while focused.
-			tui.addChild(
-				new Image(
-					base64Png,
-					"image/png",
-					{ fallbackColor: String },
-					{ imageId: 109, maxWidthCells: 4, maxHeightCells: 2, filename: "late.png" },
-					{ widthPx: 9, heightPx: 18 },
-				),
+			const image = new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 109, maxWidthCells: 4, maxHeightCells: 2, filename: "late.png" },
+				{ widthPx: 9, heightPx: 18 },
 			);
+			tui.addChild(image);
 			tui.requestRender();
 			await terminal.waitForRender(tui);
 			assert.strictEqual(probeCalls, 4, "JIT re-probe fires when first image appears");
 			assert.strictEqual(setIntervalSpy.mock.callCount(), 1, "poll timer starts once an image is active");
+
+			// PIF-381: retained uploads alone must not keep a text-only pane polling.
+			assert.ok(terminal.writesFrom().includes("i=109;"));
+			tui.removeChild(image);
+			tui.requestRender();
+			await terminal.waitForRender(tui);
+			const hidden = probeCalls;
+			t.mock.timers.tick(10_000);
+			await Promise.resolve();
+			assert.equal(probeCalls, hidden, "no polls for cached offscreen uploads");
+			ghostty = parseTmuxProbeOutput(
+				[
+					"PANE\t$26\t1\t9x18\tall",
+					"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t201",
+				].join("\n"),
+			);
+			const from = terminal.events.length;
+			tui.addChild(image);
+			tui.requestRender();
+			await terminal.waitForRender(tui);
+			assert.equal(probeCalls, hidden + 1, "rechecks the client when the image reappears");
+			assert.ok(terminal.writesFrom(from).includes("i=109;"), "re-uploads to the replacement client");
 
 			// FOCUS_OUT pauses the poll timer until focus returns.
 			terminal.sendInput("\x1b[O");

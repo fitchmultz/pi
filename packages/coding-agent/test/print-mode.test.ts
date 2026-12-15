@@ -1,6 +1,6 @@
 import type { AssistantMessage, ImageContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SessionShutdownEvent } from "../src/index.ts";
+import type { AgentSessionEvent, SessionShutdownEvent } from "../src/index.ts";
 import { runPrintMode } from "../src/modes/print-mode.ts";
 
 type EmitEvent = SessionShutdownEvent;
@@ -65,6 +65,7 @@ function createRuntimeHost(assistantMessage: AssistantMessage): FakeRuntimeHost 
 	};
 
 	const state = { messages: [assistantMessage] };
+	let emit: (event: AgentSessionEvent) => void;
 
 	const session: FakeSession = {
 		sessionManager: { getHeader: () => undefined },
@@ -75,8 +76,13 @@ function createRuntimeHost(assistantMessage: AssistantMessage): FakeRuntimeHost 
 		bindWorkingSessionHost: vi.fn(),
 		setWorkingSessionReady: vi.fn(),
 		workingSessionGate: { reserved: false },
-		subscribe: vi.fn(() => () => {}),
-		prompt: vi.fn(async () => {}),
+		subscribe: vi.fn((listener: typeof emit) => {
+			emit = listener;
+			return () => {};
+		}),
+		prompt: vi.fn(async () => {
+			for (const message of state.messages) emit({ type: "message_end", message });
+		}),
 		reload: vi.fn(async () => {}),
 	};
 
@@ -138,6 +144,7 @@ describe("runPrintMode", () => {
 
 		const exitCode = await runPrintMode(runtimeHost as unknown as Parameters<typeof runPrintMode>[0], {
 			mode: "text",
+			initialMessage: "go",
 		});
 
 		expect(exitCode).toBe(1);
@@ -153,6 +160,7 @@ describe("runPrintMode", () => {
 
 		const exitCode = await runPrintMode(runtimeHost as unknown as Parameters<typeof runPrintMode>[0], {
 			mode: "text",
+			initialMessage: "go",
 		});
 
 		expect(exitCode).toBe(1);
@@ -174,7 +182,10 @@ describe("runPrintMode", () => {
 			timestamp: Date.now(),
 		});
 		const error = vi.spyOn(console, "error").mockImplementation(() => {});
-		const code = await runPrintMode(runtimeHost as unknown as Parameters<typeof runPrintMode>[0], { mode: "text" });
+		const code = await runPrintMode(runtimeHost as unknown as Parameters<typeof runPrintMode>[0], {
+			mode: "text",
+			initialMessage: "go",
+		});
 		expect(code).toBe(1);
 		expect(error).toHaveBeenCalledWith(expect.stringContaining("/persistent renew"));
 	});

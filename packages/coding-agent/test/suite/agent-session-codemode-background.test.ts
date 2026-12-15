@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { fauxAssistantMessage, fauxToolCall, type TextContent } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt, type TextContent } from "@earendil-works/pi-ai";
 import type { ClassifierModel, ToolResultMessage, Usage } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -228,7 +228,7 @@ describe("codemode background runs", () => {
 		const harness = await createHarness({
 			provider,
 			initialActiveToolNames: ["codemode"],
-			extensionFactories: [createCodemodeExtension(), registerTools, ...extensionFactories],
+			extensionFactories: [createCodemodeExtension({ hostWaits: true }), registerTools, ...extensionFactories],
 		});
 		harnesses.push(harness);
 		return harness;
@@ -490,6 +490,9 @@ describe("codemode background runs", () => {
 		const receipt = getToolResult(harness, "codemode");
 		await gate.started;
 		expect(gate.starts()).toBe(1);
+		const prompt = getCurrentSystemPrompt(harness.session.messages);
+		expect(prompt).toContain("codemode");
+		expect(prompt).not.toContain("one-shot invocation cancels");
 		expect(receipt.content).toEqual([
 			{
 				type: "text",
@@ -784,6 +787,58 @@ describe("codemode background runs", () => {
 		expect(completions(harness)).toHaveLength(0);
 		expect(storeEntries(harness)).toHaveLength(0);
 		expect(usageEntries(harness)).toHaveLength(0);
+	});
+
+	it("accepts another completion while the first wake-up is still streaming (PIF-377)", async () => {
+		const first = createGatedTool("first");
+		const second = createGatedTool("second");
+		const harness = await setup([first.tool, second.tool]);
+		const woken = Promise.withResolvers<void>();
+		const answer = Promise.withResolvers<void>();
+		harness.setResponses([
+			fauxAssistantMessage(
+				["first", "second"].map((name) =>
+					fauxToolCall(
+						"codemode",
+						{ code: `${BACKGROUND}await tools.${name}({}); store("${name}", 1)` },
+						{ id: name },
+					),
+				),
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("foreground done"),
+			async () => {
+				woken.resolve();
+				await answer.promise;
+				return fauxAssistantMessage(
+					[
+						fauxToolCall("codemode", {
+							code: 'text([load("first"), load("second")]); store("second", 2)',
+						}),
+					],
+					{ stopReason: "toolUse" },
+				);
+			},
+			fauxAssistantMessage("both received"),
+		]);
+		await harness.session.prompt("launch both");
+		await Promise.all([first.started, second.started]);
+		first.release();
+		await woken.promise;
+		try {
+			second.release();
+			await vi.waitFor(() => expect(storeEntries(harness)).toHaveLength(2));
+			expect(harness.session.agent.getQueuedMessages().steering).toMatchObject([
+				{ role: "custom", details: { runId: "second" } },
+			]);
+		} finally {
+			answer.resolve();
+			await harness.session.waitForIdle();
+		}
+		expect(completions(harness)).toHaveLength(2);
+		expect(storeEntries(harness).at(-1)).toMatchObject({ set: { second: 2 } });
+		expect(getMessageText(getToolResult(harness, "codemode"))).toMatch(/\[\s*1,\s*1\s*\]/);
+		expect(harness.eventsOfType("agent_start")).toHaveLength(2);
 	});
 
 	it("lists a run as background work until the run its completion started has ended", async () => {
@@ -1272,6 +1327,9 @@ describe("codemode background runs", () => {
 		expect(failed.content[0]).toEqual({ type: "text", text: "Background run bg-b failed.\n" });
 		expect(completionText(failed)).toContain("Script failed");
 		expect(completionText(failed)).toContain("store is full");
+		expect(completionText(failed)).toContain("600024/1048576");
+		expect(completionText(failed)).toContain("write: 600024");
+		expect(completionText(failed)).toContain('"bg_a_0": 200008');
 		expect(storeEntries(harness)).toHaveLength(1);
 		expect(usageEntries(harness)).toHaveLength(2);
 		expect(harness.session.getSessionStats().cost).toBeCloseTo(0.3, 6);

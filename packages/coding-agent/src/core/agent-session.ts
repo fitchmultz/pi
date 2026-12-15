@@ -156,7 +156,12 @@ import { type NestedCallSummary, NestedToolCallRunner } from "./nested-tool-call
 import type { PromptProgress } from "./prompt-progress.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
 import { clearConfigValueCache } from "./resolve-config-value.ts";
-import { DefaultResourceLoader, type ResourceExtensionPaths, type ResourceLoader } from "./resource-loader.ts";
+import {
+	DefaultResourceLoader,
+	type ResourceExtensionPaths,
+	type ResourceLoader,
+	type ScopedContextTargets,
+} from "./resource-loader.ts";
 import { describeRuntime, RUNTIME_RECORD_ENTRY, type RuntimeRecordData } from "./runtime-record.ts";
 import { discoveryTarget, InstructionTargets, scopedInstructionMessages } from "./scoped-instructions.ts";
 import { resolveActiveSessionCwd, resolveSessionExecutionCwd } from "./session-cwd.ts";
@@ -319,6 +324,8 @@ function withoutDeletedHeaders(headers: ProviderHeaders | undefined): Record<str
 		: undefined;
 }
 
+type CustomMessageOptions = Parameters<ReplacedSessionContext["sendMessage"]>[1];
+
 interface ReloadOptions {
 	beforeRetire?: () => void;
 	beforeSessionStart?: () => void | Promise<void>;
@@ -468,6 +475,7 @@ interface BackgroundToolRun {
 
 type BackgroundToolRunState =
 	| { status: "running" }
+	| { status: "delivering"; done: Promise<void> }
 	| {
 			status: "settled";
 			result: BackgroundToolResult<unknown>;
@@ -1021,6 +1029,19 @@ export class AgentSession {
 		this._restoredWorkingSession = true;
 		this._warnedUnavailableSavedMcpTools = false;
 		this.agent.restoreQueuedMessages(memory);
+		// Snapshot copies have new identities. Only queued inputs need delivery-time processing;
+		// the initial prompt has already been normalized before message_start.
+		for (const queue of [memory.steering, memory.followUp]) {
+			for (const message of queue) {
+				if (
+					message.role === "user" &&
+					typeof message.content !== "string" &&
+					message.content.some((block) => block.type === "image")
+				) {
+					this._queuedMessagesWithImages.add(message);
+				}
+			}
+		}
 		this.agent.steeringMode = memory.steeringMode;
 		this.agent.followUpMode = memory.followUpMode;
 		this._steeringMessages = memory.steeringText;
@@ -1311,12 +1332,15 @@ export class AgentSession {
 		return owner === undefined ? this._instructionDirs : this._backgroundRuns.get(owner)!.instructionDirs;
 	}
 
-	private _pendingInstructions(directories: InstructionTargets): CustomMessage[] {
+	private _pendingInstructions(directories: ScopedContextTargets, before?: AssistantMessage): CustomMessage[] {
 		if (!directories.size) return [];
-		const messages = this._pendingCustomMessages.length
-			? [...this.state.messages, ...this._pendingCustomMessages]
-			: this.state.messages;
-		return scopedInstructionMessages(this._resourceLoader, directories, messages);
+		const messages =
+			!before && this._pendingCustomMessages.length
+				? [...this.state.messages, ...this._pendingCustomMessages]
+				: this.state.messages;
+		// A restored prompt can intentionally predate the loader's current disk inventory.
+		const prompt = this._runSystemPromptOptions ?? this._baseSystemPromptOptions;
+		return scopedInstructionMessages(this._resourceLoader, prompt, directories, messages, before);
 	}
 
 	/** `tool_call` handlers. `parentToolCallId` is set for calls another tool made. */
@@ -1344,7 +1368,7 @@ export class AgentSession {
 			if (!edits) return decision;
 			const targets = this._instructionTargets(parentToolCallId).edit(edits.paths, this.executionCwd, edits.preview);
 			// The model hasn't seen other results from this batch, even if an earlier call already read the file.
-			if (scopedInstructionMessages(this._resourceLoader, targets, this.state.messages, assistantMessage).length) {
+			if (this._pendingInstructions(targets, assistantMessage).length) {
 				return {
 					block: true,
 					reason:
@@ -1591,6 +1615,11 @@ export class AgentSession {
 		if (this._backgroundRuns.size === 0) return;
 		await this._stopBackgroundRuns([...this._backgroundRuns.values()], reason);
 		while (this._backgroundDelivery) await this._backgroundDelivery;
+		await Promise.all(
+			[...this._backgroundRuns.values()].map(({ state }) =>
+				state.status === "delivering" ? state.done : undefined,
+			),
+		);
 	}
 
 	/** Abort `runs` and wait until their work has ended. The flush then drops each without a commit or a message. */
@@ -1654,27 +1683,33 @@ export class AgentSession {
 			for (const message of this._pendingInstructions(run.instructionDirs)) {
 				await this.sendCustomMessage(message, { triggerTurn: false });
 			}
-			await this.sendCustomMessage(
-				{
-					customType: run.customType,
-					content: [
-						{
-							type: "text",
-							text: `Background run ${run.runId} ${state.result.isError ? "failed" : "completed"}.\n`,
-						},
-						...state.result.content,
-					],
-					display: true,
-					details: {
-						runId: run.runId,
-						isError: state.result.isError === true,
-						...(state.nested?.calls ? { nestedCalls: state.nested.calls } : {}),
-						...(state.result.details === undefined ? {} : { resultDetails: state.result.details }),
-					} satisfies BackgroundToolMessageDetails,
+			if (this.workingSessionGate.reserved) return false;
+			const completion: CustomMessage<BackgroundToolMessageDetails> = {
+				role: "custom",
+				timestamp: Date.now(),
+				customType: run.customType,
+				content: [
+					{
+						type: "text",
+						text: `Background run ${run.runId} ${state.result.isError ? "failed" : "completed"}.\n`,
+					},
+					...state.result.content,
+				],
+				display: true,
+				details: {
+					runId: run.runId,
+					isError: state.result.isError === true,
+					...(state.nested?.calls ? { nestedCalls: state.nested.calls } : {}),
+					...(state.result.details === undefined ? {} : { resultDetails: state.result.details }),
 				},
-				{ deliverAs: "steer", triggerTurn: true },
-			);
-			this._backgroundRuns.delete(run.runId);
+			};
+			// Admission is ordered, but a completion that wakes an idle agent owns the resulting
+			// run until it settles. Later completions must be able to steer that very run.
+			const done = this.workingSessionGate
+				.run(() => this._deliverCustomMessage(this._extensionRunner, completion, { triggerTurn: true }))
+				.catch((error) => this._reportBackgroundRunError(run, error))
+				.finally(() => this._backgroundRuns.delete(run.runId));
+			run.state = { status: "delivering", done };
 			return true;
 		} catch (error) {
 			// A hold that started after the checks leaves the remaining steps for a later pass.
@@ -1746,11 +1781,7 @@ export class AgentSession {
 				// A restored selection can outlive its instructions across compaction, including a retained-tail cut.
 				const cwd = this._resourceLoader.loadScopedContextFiles ? this.executionCwd : this._cwd;
 				if (cwd !== this._cwd) {
-					for (const message of scopedInstructionMessages(
-						this._resourceLoader,
-						new Map([[cwd, "work"]]),
-						this.state.messages,
-					)) {
+					for (const message of this._pendingInstructions(new Map([[cwd, "work"]]))) {
 						this._appendCustomMessage(message);
 					}
 				}
@@ -4270,14 +4301,14 @@ export class AgentSession {
 	 */
 	async sendCustomMessage<T = unknown>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "followUpKey">,
-		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
+		options?: CustomMessageOptions,
 	): Promise<void> {
 		return this.workingSessionGate.run(() => this._sendCustomMessage(message, options));
 	}
 
 	private async _sendCustomMessage<T = unknown>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "followUpKey">,
-		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
+		options?: CustomMessageOptions,
 	): Promise<void> {
 		const runner = this._extensionRunner;
 		// Extension sends are fire-and-forget. Record the wake before image processing
@@ -4302,20 +4333,34 @@ export class AgentSession {
 			details: message.details,
 			timestamp: Date.now(),
 		} satisfies CustomMessage<T>;
+		return this._deliverCustomMessage(runner, appMessage, options, message.followUpKey);
+	}
+
+	/** Admit normalized messages synchronously, returning the lifetime of any run they start. */
+	private async _deliverCustomMessage(
+		runner: ExtensionRunner,
+		appMessage: CustomMessage,
+		options?: CustomMessageOptions,
+		followUpKey?: string,
+	): Promise<void> {
 		if (options?.deliverAs === "nextTurn") {
 			this.workingSessionGate.admitTurn(runner);
 			this._pendingNextTurnMessages.push(appMessage);
 		} else if (this.isStreaming && options?.triggerTurn !== false) {
 			this.workingSessionGate.admitTurn(runner);
 			if (options?.deliverAs === "followUp") {
-				this.agent.followUp(message.followUpKey ? { ...appMessage, followUpKey: message.followUpKey } : appMessage);
+				this.agent.followUp(followUpKey ? { ...appMessage, followUpKey } : appMessage);
 			} else {
 				this.agent.steer(appMessage);
 			}
 		} else if (options?.triggerTurn) {
 			// A streaming send may have entered settlement while normalizing its images.
 			if (this._isEmittingAgentSettled) {
-				this._deferTurn(runner, () => this.sendCustomMessage(message, options));
+				this._deferTurn(runner, () =>
+					this.workingSessionGate.run(() =>
+						this._deliverCustomMessage(this._extensionRunner, appMessage, options, followUpKey),
+					),
+				);
 				return;
 			}
 			await this._startRun(runner, { messageType: "custom", message: appMessage });

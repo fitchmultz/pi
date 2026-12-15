@@ -5,7 +5,7 @@ import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { createInterface } from "node:readline";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
@@ -18,12 +18,15 @@ import {
 	InvalidResumeBranchError,
 } from "../../src/core/agent-session-runtime.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
+import * as output from "../../src/core/output-guard.ts";
 import { resolveProjectTrusted } from "../../src/core/project-trust.ts";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { MissingSessionCwdError } from "../../src/core/session-cwd.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { ProjectTrustStore } from "../../src/core/trust-manager.ts";
 import { readWorkingSession } from "../../src/core/working-session.ts";
+import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
+import { CODEMODE_STORE_ENTRY_TYPE } from "../../src/extensions/codemode/tool.ts";
 import type {
 	AgentToolResult,
 	ExtensionAPI,
@@ -39,7 +42,7 @@ import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { runPrintMode } from "../../src/modes/print-mode.ts";
 import { createTestResourceLoader } from "../utilities.ts";
-import { createHarness } from "./harness.ts";
+import { createHarness, getMessageText } from "./harness.ts";
 import type { TestInteractiveViewState } from "./ui-harness.ts";
 
 type RecordedSessionEvent =
@@ -152,6 +155,116 @@ describe("AgentSessionRuntime characterization", () => {
 			},
 		};
 	}
+
+	it.each(["first", "cancel", "retry", "trailing reply", "trailing error"])(
+		"prints the final emitted assistant outcome: %s (PIF-376)",
+		async (scenario) => {
+			const trailing = scenario.startsWith("trailing");
+			const compact = vi.fn();
+			const { runtime, faux } = await createRuntimeForTest((pi) => {
+				if (trailing)
+					pi.on("turn_end", () => {
+						pi.sendMessage({ customType: "footer", content: "metadata", display: false }, { triggerTurn: false });
+					});
+				pi.on("session_before_compact", ({ preparation }) => {
+					compact();
+					if (scenario === "cancel") return { cancel: true };
+					return {
+						compaction: {
+							summary: "summary",
+							firstKeptEntryId: preparation.firstKeptEntryId,
+							tokensBefore: preparation.tokensBefore,
+							details: {},
+						},
+					};
+				});
+			});
+			const recovery = scenario === "cancel" || scenario === "retry";
+			if (recovery) runtime.session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 10 } });
+			const errorMessage = trailing ? "provider failed" : "prompt is too long";
+			faux.setResponses([
+				...(recovery ? [fauxAssistantMessage("prior answer ".repeat(100))] : []),
+				scenario === "trailing reply"
+					? fauxAssistantMessage("answer")
+					: fauxAssistantMessage("", { stopReason: "error", errorMessage }),
+				fauxAssistantMessage("recovered"),
+			]);
+			const stdout = vi.spyOn(output, "writeRawStdout").mockImplementation(() => {});
+			const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+			try {
+				const code = await runPrintMode(runtime, { mode: "text", messages: recovery ? ["prior", "go"] : ["go"] });
+				expect(compact).toHaveBeenCalledTimes(recovery ? 1 : 0);
+				const reply = scenario === "retry" ? "recovered" : scenario === "trailing reply" ? "answer" : undefined;
+				expect(code).toBe(reply ? 0 : 1);
+				expect(stdout.mock.calls).toEqual(reply ? [[`${reply}\n`]] : []);
+				expect(stderr.mock.calls).toEqual(reply ? [] : [[errorMessage]]);
+			} finally {
+				stdout.mockRestore();
+				stderr.mockRestore();
+			}
+		},
+	);
+
+	it.each(["text", "json"] as const)(
+		"warns before one-shot %s exit cancels a background script (PIF-382)",
+		async (mode) => {
+			const started = Promise.withResolvers<void>();
+			const aborted = vi.fn();
+			const { runtime, faux } = await createRuntimeForTest((pi) => {
+				createCodemodeExtension()(pi);
+				pi.registerTool({
+					name: "gated",
+					label: "Gated",
+					description: "Wait for shutdown",
+					parameters: Type.Object({}),
+					async execute(_id, _args, signal) {
+						started.resolve();
+						await new Promise<void>((resolve) =>
+							signal!.addEventListener("abort", () => resolve(), { once: true }),
+						);
+						aborted();
+						return { content: [], details: {} };
+					},
+				});
+			});
+			runtime.session.setActiveToolsByName(["codemode", "gated"]);
+			let prompt = "";
+			let receipt = "";
+			faux.setResponses([
+				(context) => {
+					prompt = getCurrentSystemPrompt(context.messages);
+					const code = '// @options: {"background": true}\nstore("late", true); await tools.gated({})';
+					return fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" });
+				},
+				async (context) => {
+					await started.promise;
+					receipt = context.messages
+						.filter((m) => m.role === "toolResult")
+						.map(getMessageText)
+						.join("");
+					return fauxAssistantMessage("done");
+				},
+			]);
+			const stdout = vi.spyOn(output, "writeRawStdout").mockImplementation(() => {});
+			try {
+				expect(await runPrintMode(runtime, { mode, initialMessage: "go" })).toBe(0);
+				expect(aborted).toHaveBeenCalledOnce();
+				expect(
+					runtime.session.sessionManager
+						.getBranch()
+						.some((entry) => entry.type === "custom" && entry.customType === CODEMODE_STORE_ENTRY_TYPE),
+				).toBe(false);
+				for (const guidance of [prompt, receipt]) {
+					expect(guidance).toContain("one-shot");
+					expect(guidance).toContain("foreground");
+					expect(guidance).toContain("cancel");
+				}
+				expect(receipt).not.toContain("Its result arrives");
+			} finally {
+				stdout.mockRestore();
+			}
+		},
+	);
 
 	it.skipIf(process.platform === "win32")(
 		"owns socket tokens, frozen guard, EOF, replacement and final control cleanup",

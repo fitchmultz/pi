@@ -39,6 +39,7 @@
 
 ### Fixed
 
+- Stopped idle tmux client polling when only cached offscreen uploads remain. Returning to an image rechecks the attached clients.
 - Fixed tmux image capability detection latching SIXEL from unrelated or previously attached clients (causing `SIXEL IMAGE (WxH)+++...` fallback grids in Ghostty): probe the pane's own session clients via `tmux list-clients`, recognize Kitty-placeholder-capable outer clients even when outer terminal environment variables are absent, require all attached display clients to advertise `sixel` before selecting SIXEL, re-probe capabilities dynamically on focus-in, resize, and client changes, and invalidate cached image render state on protocol changes.
 - Fixed fullscreen SIXEL images disappearing when tmux clears the scrollbar. Scrolling skips unnecessary image crops, and the jump-to-end button prefers empty space.
 - Fixed stale image sizes after resizing the terminal or reattaching tmux from a different display.

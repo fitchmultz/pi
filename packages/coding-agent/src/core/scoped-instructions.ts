@@ -7,6 +7,7 @@ import { canonicalizePath, getPathComparisonKey, isPathWithin, pathsEqual } from
 import { stripBom } from "../utils/text.ts";
 import type { CustomMessage } from "./messages.ts";
 import { CONTEXT_FILE_NAMES, type ResourceLoader, type ScopedContextTargets } from "./resource-loader.ts";
+import type { NormalizedBuildSystemPromptOptions } from "./system-prompt.ts";
 import { resolveReadPath } from "./tools/path-utils.ts";
 
 const INSTRUCTIONS = "pi.scoped-instructions";
@@ -99,6 +100,7 @@ function instructionMessage(path: string, content?: string): CustomMessage<strin
 /** Compare the latest delivery per directory, not a session-wide set: cuts, forks and A → B → A all matter. */
 export function scopedInstructionMessages(
 	loader: ResourceLoader,
+	prompt: NormalizedBuildSystemPromptOptions,
 	targets: ScopedContextTargets,
 	messages: readonly AgentMessage[],
 	before?: AgentMessage,
@@ -107,7 +109,9 @@ export function scopedInstructionMessages(
 	const { files, missing } = loader.loadScopedContextFiles(targets);
 	if (!files.length && !missing.size) return [];
 	const visible = new Map<string, { path: string; content: CustomMessage["content"] }>();
-	for (const file of loader.getAgentsFiles().agentsFiles) {
+	const contextFiles =
+		prompt.forceSystemPrompt === undefined && !prompt.sections.project_context ? prompt.contextFiles : [];
+	for (const file of contextFiles) {
 		const directory = canonicalizePath(dirname(file.path));
 		const path = join(directory, basename(file.path));
 		visible.set(getPathComparisonKey(directory), { path, content: instructionMessage(path, file.content).content });

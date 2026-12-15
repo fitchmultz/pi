@@ -13,6 +13,8 @@
 
 ### Added
 
+- Exported `readJournalImageBlob()` from the main and bundled SDK entries so extensions can verify and read archived images without opening or rewriting the journal.
+- Added `executeTool()`’s optional `onStart` callback to expose the nested call ID at dispatch.
 - Re-exported `withFileMutationQueues` from `@earendil-works/pi-coding-agent` and `@earendil-works/pi-coding-agent/sdk` so multi-file edit extensions can reserve target path sets atomically alongside built-in `edit` without deadlocking, and made empty path lists execute immediately.
 - [Nested tool records](docs/message-types.md#toolresultmessage) now preserve Bash exit codes and distinguish cancelled calls from other errors even when the error preview is truncated.
 - Trusted sessions now pick up [directory instructions](docs/configuration.md#directory-instructions-during-a-session) on local file and directory calls, including calls inside Codemode. Edits pause for new instructions before writing. Extensions can report local paths with `getLocalEditTargets`.
@@ -128,6 +130,10 @@
 
 ### Fixed
 
+- Restored working sessions now check edits against the instructions actually in the saved prompt and normalize queued steering and follow-up images before delivery.
+- Fixed text print mode losing the final reply or error after a context-only message or failed overflow recovery.
+- Background Codemode completions now commit and steer an ongoing wake-up turn without waiting for its answer. One-shot print and JSON runs explain that exit cancels unfinished scripts.
+- Fixed mismatched call IDs after a Codemode timeout and missing terminal diagnostics in long nested errors. Store commit failures now report the largest current keys and attempted write size.
 - Separated compaction retention cut-point sizing (`estimateContentTokens()` for visible conversation against `keepRecentTokens`) from full replay-signature context accounting (`estimateTokens()` with a 4x replay ceiling in `findCutPoint()` / `findProjectedCutPoint()`), so ordinary encrypted reasoning signatures no longer starve retained conversation history while pathological reasoning-heavy tails still trigger compaction and context-budget checks.
 - `grep` keeps the first match in view on long lines. `read` no longer prompts for an empty page after a final newline.
 - `grep`, `find`, and `ls` no longer suggest increasing the result count when the byte limit already cuts the output short.

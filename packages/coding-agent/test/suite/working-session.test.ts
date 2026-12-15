@@ -50,6 +50,52 @@ describe("Native working sessions", () => {
 		while (harnesses.length) harnesses.pop()!.cleanup();
 	});
 
+	it("normalizes restored steering and follow-up images exactly as in uninterrupted requests (PIF-378)", async () => {
+		const h = await createHarness({ models: [{ id: "vision", input: ["text", "image"] }] });
+		harnesses.push(h);
+		await h.session.bindExtensions({});
+		const image = {
+			type: "image" as const,
+			mimeType: "image/bmp",
+			data: "Qk1OAAAAAAAAADYAAAAoAAAAAgAAAAMAAAABABgAAAAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AAD/AAAAAP8AAP8AAAAA/wAA/wAA",
+		};
+		await h.session.steer("steering", [image]);
+		await h.session.followUp("follow-up", [image]);
+		const hold = await h.session.acquireWorkingSession();
+		await hold.release();
+		const capture = async (session: Harness["session"]) => {
+			const requests: unknown[] = [];
+			h.setResponses(
+				["one", "two", "three"].map((reply) => (context) => {
+					requests.push(context.messages.filter((m) => m.role === "user").map((m) => m.content));
+					return fauxAssistantMessage(reply);
+				}),
+			);
+			await session.prompt("start");
+			return requests;
+		};
+		const live = await capture(h.session);
+		expect(live.at(-1)).toEqual(
+			expect.arrayContaining(
+				["steering", "follow-up"].map((label) => [
+					{ type: "text", text: expect.stringMatching(new RegExp(`${label}.*BMP`, "is")) },
+					{ type: "image", mimeType: "image/png", data: expect.not.stringMatching(/^Qk/) },
+				]),
+			),
+		);
+		const { session } = await createAgentSession({
+			workingSession: parseWorkingSession(JSON.stringify(hold.state)),
+			modelRuntime: h.session.modelRuntime,
+			resourceLoader: h.session.resourceLoader,
+		});
+		try {
+			await session.bindExtensions({});
+			expect(await capture(session)).toEqual(live);
+		} finally {
+			session.dispose();
+		}
+	});
+
 	it("marks only the first start after restore and preserves the SDK host's event (PIF-362)", async () => {
 		const starts: SessionStartEvent[] = [];
 		const h = await createHarness({
