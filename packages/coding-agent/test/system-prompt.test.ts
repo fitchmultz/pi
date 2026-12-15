@@ -81,12 +81,28 @@ describe("buildSystemPrompt", () => {
 				"You are Exact.\n\n<model>\nYou are powered by the model qwen/qwen4-35b-a3b (provider: openrouter).\n</model>\n\n<cwd>\n/tmp\n</cwd>\n\n<host>\nOS: Linux (linux 6.12.0, x64)\nShell: bash\nNode: v24.22.3\n</host>",
 			);
 			expect(buildSystemPrompt({ cwd: "/tmp" })).not.toContain("<model>");
-			expect(
-				buildSystemPrompt({
-					cwd: "/tmp",
-					model: { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai" },
-				}),
-			).toContain("<model_guidance>");
+		});
+
+		test("includes the same guidance with or without a model", () => {
+			const baseline = buildSystemPromptSections({ cwd: "/tmp" });
+			expect(baseline.model_guidance).toContain("<model_guidance>\nWrite clearly and directly in plain English");
+			expect(baseline.rules).not.toContain("Be concise in your responses");
+			for (const id of ["custom-model", "google/gemini-4-neon", "gpt-6.2-sol", "claude-opus-5-5"]) {
+				const model = { id, name: id, provider: "test" };
+				const sections = buildSystemPromptSections({ cwd: "/tmp", model });
+				expect(sections.model_guidance).toBe(baseline.model_guidance);
+				expect(sections.rules).toBe(baseline.rules);
+			}
+		});
+
+		test("skips default guidance for custom prompts and allows an explicit section override", () => {
+			const custom = buildSystemPromptSections({ cwd: "/tmp", customPrompt: "Custom instructions." });
+			expect(custom.model_guidance).toBeUndefined();
+			const overridden = buildSystemPromptSections({
+				cwd: "/tmp",
+				sections: { model_guidance: "Custom guidance." },
+			});
+			expect(overridden.model_guidance).toBe("<model_guidance>\nCustom guidance.\n</model_guidance>");
 		});
 
 		test("preserves an exact forced prompt without sections", () => {
