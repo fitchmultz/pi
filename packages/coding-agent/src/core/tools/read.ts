@@ -22,15 +22,12 @@ import {
 
 const readSchema = Type.Object({
 	path: Type.String({ description: "Path to the file to read (relative or absolute)" }),
-	// Integer coercion truncates 1.5 to 1 before validation. Check whole lines without changing the value.
-	offset: Type.Optional(
-		Type.Number({ minimum: 1, multipleOf: 1, description: "Line number to start reading from (1-indexed)" }),
-	),
+	// Integer coercion truncates fractions and numeric bounds disable strict sampling on Anthropic.
+	// Preserve the number for the whole-line check in execute.
+	offset: Type.Optional(Type.Number({ description: "First line to read (positive integer, 1 = first line)" })),
 	limit: Type.Optional(
 		Type.Number({
-			minimum: 1,
-			multipleOf: 1,
-			description: `Maximum number of lines to read. In codemode, omit for the full text from offset (up to ${STRUCTURED_MAX_BYTES / (1024 * 1024)} MiB). Set limit (even ${DEFAULT_MAX_LINES}) for a page capped at ${DEFAULT_MAX_BYTES / 1024} KiB with a continuation notice when cut short.`,
+			description: `Maximum number of lines to read (positive integer, at least 1). In codemode, omit for the full text from offset (up to ${STRUCTURED_MAX_BYTES / (1024 * 1024)} MiB). Set limit (even ${DEFAULT_MAX_LINES}) for a page capped at ${DEFAULT_MAX_BYTES / 1024} KiB with a continuation notice when cut short.`,
 		}),
 	),
 	json: Type.Optional(readJsonSchema),

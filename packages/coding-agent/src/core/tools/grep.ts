@@ -88,7 +88,14 @@ function addGlobFilter(args: string[], glob: string | undefined): Minimatch | un
 	// checks basenames before opening files. Colons delimit type specs; brace alternatives can span paths.
 	const slash = pattern.lastIndexOf("/");
 	const basename = pattern.slice(slash + 1);
-	if (basename && !basename.includes(":") && !pattern.slice(0, slash + 1).includes("{")) {
+	if (
+		basename &&
+		basename !== "*" &&
+		basename !== "**" &&
+		!basename.startsWith("!") &&
+		!basename.includes(":") &&
+		!pattern.slice(0, slash + 1).includes("{")
+	) {
 		args.push("--type-add", `pifilter:${basename}`, "--type", "pifilter");
 		if (slash < 0 || pattern === `**/${basename}`) return undefined;
 	}

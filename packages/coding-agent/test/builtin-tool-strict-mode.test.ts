@@ -1,6 +1,9 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stream as streamAnthropic } from "@earendil-works/pi-ai/api/anthropic-messages";
+import { resolveStrictJsonSchema } from "@earendil-works/pi-ai/api/constrained-sampling";
+import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
@@ -14,6 +17,46 @@ const strictToolNames = ["read", "bash", "powershell", "edit", "write"] as const
 
 describe("strict built-in tools", () => {
 	afterEach(() => vi.unstubAllEnvs());
+
+	it("PIF-387: keeps every strict built-in schema free of numeric constraints on OpenAI", () => {
+		const tools = createAllTools(process.cwd());
+		for (const name of strictToolNames) {
+			const schema = resolveStrictJsonSchema(tools[name], true);
+			expect(schema, name).toBeDefined();
+			const portable = resolveStrictJsonSchema(
+				tools[name],
+				true,
+				(key) => key === "minimum" || key === "multipleOf",
+			);
+			expect(portable, name).toEqual(schema);
+		}
+	});
+
+	it("PIF-387: Anthropic sends every strict built-in with its strict schema", async () => {
+		const tools = createAllTools(process.cwd());
+		const strictTools = strictToolNames.map((name) => tools[name]);
+		const context = normalizeContext({
+			messages: [{ role: "user", content: "Use a tool", timestamp: 0 }],
+			tools: strictTools,
+		});
+		// Exercise the provider's actual unsupported-keyword rules and stop before transport.
+		let payload: unknown;
+		const result = await streamAnthropic(claudeSonnet45, context, {
+			apiKey: "test-key",
+			onPayload(value) {
+				payload = value;
+				throw new Error("captured strict tools");
+			},
+		}).result();
+		expect(result.errorMessage).toBe("captured strict tools");
+		expect(payload).toMatchObject({
+			tools: strictTools.map((tool) => ({
+				name: tool.name,
+				strict: true,
+				input_schema: resolveStrictJsonSchema(tool, true),
+			})),
+		});
+	});
 
 	it.each([undefined, "0", "1"])("prefers strict sampling with PI_EXPERIMENTAL=%s", (experimental) => {
 		vi.stubEnv("PI_EXPERIMENTAL", experimental);

@@ -246,14 +246,19 @@ describe("Coding Agent Tools", () => {
 			{ limit: -1 },
 			{ limit: 0 },
 			{ limit: 0.5 },
+			{ limit: 1.5 },
 			{ limit: 0, offset: 400 },
 			{ offset: -1 },
 			{ offset: 0 },
 			{ offset: 0.5 },
+			{ offset: 1.5 },
 		])("PIF-387: rejects invalid line ranges %j even on direct SDK calls", async (input) => {
 			const path = join(testDir, "read-paging.txt");
 			writeFileSync(path, "one\ntwo\nthree\nfour\n");
-			await expect(readTool.execute("read-range", { path, ...input })).rejects.toThrow(/positive integer/);
+			const field = input.limit === undefined ? "offset" : "limit";
+			await expect(readTool.execute("read-range", { path, ...input })).rejects.toThrow(
+				`${field} must be a positive integer`,
+			);
 		});
 
 		it("PIF-387: advances by whole lines until the final page", async () => {
@@ -1197,6 +1202,17 @@ describe("Coding Agent Tools", () => {
 				expect(getTextOutput(result)).toBe("src/tracked.ts:1: needle");
 			},
 		);
+
+		it.each([
+			{ glob: "src/!foo.ts", files: ["src/!foo.ts"] },
+			{ glob: "src/*", files: ["src/!foo.ts", "src/foo.ts"] },
+			{ glob: "src/**", files: ["src/!foo.ts", "src/foo.ts"] },
+		])("PIF-386: matches literal ! names with $glob", async ({ glob, files }) => {
+			mkdirSync(join(testDir, "src"));
+			for (const file of ["src/!foo.ts", "src/foo.ts", "!foo.ts"]) writeFileSync(join(testDir, file), "needle\n");
+			const result = await grepTool.execute("grep-bang", { path: testDir, pattern: "needle", glob });
+			expect(getTextOutput(result).split("\n").sort()).toEqual(files.map((file) => `${file}:1: needle`));
+		});
 
 		it("PIF-386: still searches an explicitly named ignored file", async () => {
 			mkdirSync(join(testDir, ".git"));

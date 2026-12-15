@@ -66,23 +66,20 @@ describe("AgentSession tool orchestration", () => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
 
-	it("PIF-387: rejects fractional read arguments before the session can round them down", async () => {
+	it.each(["offset", "limit"])("PIF-387: rejects invalid read %s values without rounding", async (field) => {
 		const h = await createHarness({ initialActiveToolNames: ["read"] });
 		harnesses.push(h);
 		const path = join(h.tempDir, "paging.txt");
 		writeFileSync(path, "one\ntwo\nthree\n");
-		h.setResponses([
-			fauxAssistantMessage(
-				[fauxToolCall("read", { path, limit: 1.5 }), fauxToolCall("read", { path, offset: 2.5 })],
-				{ stopReason: "toolUse" },
-			),
-			fauxAssistantMessage("done"),
-		]);
+		const calls = [0, -1, 1.5].map((value) => fauxToolCall("read", { path, [field]: value }));
+		h.setResponses([fauxAssistantMessage(calls, { stopReason: "toolUse" }), fauxAssistantMessage("done")]);
 		await h.session.prompt("Read fractional lines");
 		const results = h.session.messages.filter((message) => message.role === "toolResult");
-		expect(results.map((result) => result.isError)).toEqual([true, true]);
-		expect(getMessageText(results[0])).toContain("limit");
-		expect(getMessageText(results[1])).toContain("offset");
+		expect(results).toHaveLength(calls.length);
+		for (const result of results) {
+			expect(result.isError).toBe(true);
+			expect(getMessageText(result)).toContain(`${field} must be a positive integer`);
+		}
 	});
 
 	it("PIF-364: journals final nested Bash exits and cancellation independently of the error preview", async () => {
