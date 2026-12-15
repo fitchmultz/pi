@@ -3,13 +3,13 @@
  * pi-codemode's shared tokenization and schema search text.
  *
  * `tool_search` searches tools with `codemode` or `deferred` exposure and script-only tools
- * reachable through active `codemode`. Normally it loads good matches into the active tool set for
+ * reachable through `codemode` when declared to the model. Normally it loads good matches for
  * the next model call, recorded in the transcript like any other tool change across `/tree`, resume,
  * and fork until a compaction or context rollover prunes idle loaded tools back to deferred. When
- * `codemode` is active on a model without cache-preserving mid-conversation tool additions
+ * `codemode` is declared to a model without cache-preserving mid-conversation tool additions
  * (`getMidConvoToolSupport(model) === "none"`), it prefers inline `codemode` declarations for tools
  * callable from scripts. Tools that only allow scripts always take this route. It lists weaker
- * matches without loading them, and says when the query names a tool that is already active or
+ * matches without loading them, and says when the query names a tool that is already declared or
  * cannot be offered.
  */
 
@@ -354,7 +354,7 @@ interface ToolSearchOutcome {
 	loaded: ToolInfo[];
 	/** Good matches returned inline for `codemode` to avoid invalidating the prompt cache. */
 	inline: InlineCodemodeTool[];
-	/** The best matches when none is good, with whether each is active. Not loaded. */
+	/** The best matches when none is good, with whether each is declared. Not loaded. */
 	closest: { tool: ToolInfo; active: boolean }[];
 	/** Tools already declared to the model: good matches, and tools named in the query. */
 	active: string[];
@@ -434,7 +434,7 @@ async function searchAndLoad(
 	const loaded: ToolInfo[] = [];
 	const inline: InlineCodemodeTool[] = [];
 	const active: string[] = [];
-	// Good matches that are already active are reported when they rank above a tool this call loads, or
+	// Good matches already declared are reported when they rank above a tool this call loads, or
 	// when it loads none: the tool the model wants may be one of them.
 	let passed: string[] = [];
 	for (const { tool, strong } of matches) {
@@ -512,10 +512,9 @@ function formatInlineCodemodeTool({ info, callable }: InlineCodemodeTool): strin
  */
 function describeOutcome({ loaded, inline, closest, active, notOffered, unknown }: ToolSearchOutcome): string {
 	const lines: string[] = [];
+	const declared = "already declared; call directly.";
 	if (active.length > 0) {
-		lines.push(
-			`${active.join(", ")} ${active.length === 1 ? "is already active; call it" : "are already active; call them"} directly.`,
-		);
+		lines.push(`${active.join(", ")} ${active.length === 1 ? "is" : "are"} ${declared}`);
 	}
 	if (notOffered.length > 0) {
 		lines.push(
@@ -539,7 +538,7 @@ function describeOutcome({ loaded, inline, closest, active, notOffered, unknown 
 	} else if (inline.length === 0 && closest.length > 0) {
 		lines.push(
 			"No tool is a close match, so none was loaded. Closest matches; search for an exact name to use one:",
-			...closest.map(({ tool, active }) => `- ${tool.name}: ${active ? "already active" : summary(tool, "listed")}`),
+			...closest.map(({ tool, active }) => `- ${tool.name}: ${active ? declared : summary(tool, "listed")}`),
 		);
 	} else if (inline.length === 0 && lines.length === 0) {
 		lines.push("No matching tools found.");
@@ -551,7 +550,7 @@ function describeOutcome({ loaded, inline, closest, active, notOffered, unknown 
  * The `tool_search` description. It does not list the searchable tools or their namespaces, so it
  * stays the same while tools are registered, for example when MCP servers connect.
  */
-export const TOOL_SEARCH_DESCRIPTION = `# Tool discovery\n\nSearches over deferred tool metadata with BM25. A match can be declared for the next model call or returned as an inline \`codemode\` declaration. Tools that only scripts can call require active \`codemode\`. When both routes are possible, prefer inline declarations on models that cannot add tools mid-conversation without changing the prompt cache.\n\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (\`${TOOL_SEARCH_TOOL_NAME}\`) to search for the required tools. For MCP tool discovery, always use \`${TOOL_SEARCH_TOOL_NAME}\`.`;
+export const TOOL_SEARCH_DESCRIPTION = `# Tool discovery\n\nSearches over deferred tool metadata with BM25. A match can be declared for the next model call or returned as an inline \`codemode\` declaration. Script-only tools require codemode to be declared to the model. When both routes are possible, prefer inline declarations on models that cannot add tools mid-conversation without changing the prompt cache.\n\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (\`${TOOL_SEARCH_TOOL_NAME}\`) to search for the required tools. For MCP tool discovery, always use \`${TOOL_SEARCH_TOOL_NAME}\`.`;
 
 export function createToolSearchToolDefinition(
 	options: ToolSearchToolOptions = {},

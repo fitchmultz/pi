@@ -398,7 +398,7 @@ function storeCommitError(branch: readonly SessionEntry[], writes: CodemodeStore
 		.slice(0, 10)
 		.map(({ key, size }) => `${JSON.stringify(truncateText(key, 100))}: ${size}`)
 		.join(", ");
-	return `store is full: ${used}/${MAX_STORE_TOTAL_CHARS} characters used; write: ${write}; would use: ${next}. Largest keys (key + JSON characters): ${largest}. Delete keys with store(key, undefined).`;
+	return `store is full: ${used}/${MAX_STORE_TOTAL_CHARS} UTF-16 code units used; write: ${write}; would use: ${next}. Largest keys (key + JSON): ${largest}. Delete keys with store(key, undefined).`;
 }
 
 /** Default token budget for script output. */
@@ -647,7 +647,13 @@ function formatCommitFailure(
 	);
 	return {
 		...result,
-		content: [...content, { type: "text", text: `Script error:\n${message}` }],
+		content: [
+			...content,
+			{
+				type: "text",
+				text: `Script error:\n${message}\nStore writes were not saved. Do not repeat completed tool effects; retry only the store changes.`,
+			},
+		],
 		isError: true,
 	};
 }

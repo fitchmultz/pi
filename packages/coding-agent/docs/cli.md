@@ -199,9 +199,9 @@ Scripts run in a QuickJS sandbox and reach the other tools through `tools.<name>
 
 ### Tool search
 
-`tool_search` is off by default; enable it with `"defaultTools": ["+tool_search"]` or `--tools`. It searches eligible tools with `codemode` or `deferred` exposure, plus script-only tools when `codemode` is active. It uses the same ranking as `searchTools()` and returns up to `limit` matches (default 8). It loads matches for direct model calls by default, recording them in the session until a compaction or context rollover prunes idle ones back to deferred (see [Compaction](compaction.md#how-it-works)).
+`tool_search` is off by default; enable it with `"defaultTools": ["+tool_search"]` or `--tools`. It searches eligible tools with `codemode` or `deferred` exposure, plus script-only tools when `codemode` is declared to the model. It uses the same ranking as `searchTools()` and returns up to `limit` matches (default 8). It loads matches for direct model calls by default, recording them in the session until a compaction or context rollover prunes idle ones back to deferred (see [Compaction](compaction.md#how-it-works)).
 
-The tool's [`callers` list](extensions.md#tool-exposure) determines which routes are available. A match restricted to model calls is loaded on any model. A match restricted to scripts returns an inline TypeScript declaration (`await tools.<name>({ ... })`) if `codemode` is active. Otherwise, searching for that tool by name reports it as unavailable. When both routes are available, `tool_search` prefers inline declarations on models that would have to rewrite the top-level tool list, such as Gemini 4 Carbon on GenerateContent or models on Bedrock. Gemini 4 Neon on Interactions can load tools for direct calls while keeping the cached tool list unchanged.
+The tool's [`callers` list](extensions.md#tool-exposure) determines which routes are available. A match restricted to model calls is loaded on any model. A match restricted to scripts returns an inline TypeScript declaration (`await tools.<name>({ ... })`) if `codemode` is declared to the model. Otherwise, searching for that tool by name reports it as unavailable. When both routes are available, `tool_search` prefers inline declarations on models that would have to rewrite the top-level tool list, such as Gemini 4 Carbon on GenerateContent or models on Bedrock. Gemini 4 Neon on Interactions can load tools for direct calls while keeping the cached tool list unchanged.
 
 Searching for a full MCP tool name alone, such as `mcp__ledger_east__balance`, only loads that tool. If its server has not registered it yet, Pi reports the name as unavailable instead of loading a similar tool from another server. Use a description such as `ledger balance` to discover similar tools.
 
@@ -221,7 +221,7 @@ The result tells the model what to do next:
 | --- | --- |
 | Good matches | `Loaded 2 tools. They are available from your next call:` followed by each loaded tool’s name and first sentence (up to 600 characters). The next request includes the full tool declaration. For script matches, the result shows an inline declaration and says to call it through `codemode`. |
 | No good match | `No tool is a close match, so none was loaded. Closest matches; search for an exact name to use one:` followed by the best `limit` matches. |
-| A good match, or a tool the query names, is already declared | `<name> is already active; call it directly.` The search does not load the next best tool instead. |
+| A good match, or a tool the query names, is already declared | `<name> is already declared; call directly.` The search does not load the next best tool instead. |
 | The query names a registered tool that `tool_search` does not search, for example a `hidden` tool or a deselected built-in tool | `<name> is not available in this session; tool_search cannot load it.` |
 | The query names something that no tool name and no server name contains, and nothing was loaded | `No tool or server in this session has <name> in its name.` |
 | Nothing shares a word with the query | `No matching tools found.` |

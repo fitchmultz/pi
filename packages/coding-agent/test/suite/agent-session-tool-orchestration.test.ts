@@ -337,11 +337,11 @@ describe("tool_search", () => {
 				expect(result.details).toEqual({ loaded: [], inline: ["read"] });
 				expect(getMessageText(result)).toContain("through `codemode`");
 				expect(getMessageText(result)).toContain("declare const tools: { read(");
-				expect(getMessageText(result)).not.toContain("call it directly");
+				expect(getMessageText(result)).not.toContain("call directly");
 			} else {
 				expect(declared).toEqual(active);
 				expect(result.details).toEqual({ loaded: [], active: ["read"] });
-				expect(getMessageText(result)).toContain("call it directly");
+				expect(getMessageText(result)).toContain("read is already declared; call directly.");
 			}
 		},
 	);
@@ -400,7 +400,7 @@ describe("tool_search", () => {
 			expect(results).toHaveLength(2);
 			// The second search follows the regular turn refresh. The first follows only the
 			// sequential call's loadout change and must agree with that next request too.
-			const expected = hide ? "declare const tools: { metrics_query(" : "read is already active; call it directly.";
+			const expected = hide ? "declare const tools: { metrics_query(" : "read is already declared; call directly.";
 			expect(getMessageText(results[1]!)).toContain(expected);
 			expect(getMessageText(results[0]!)).toContain(expected);
 		},
@@ -466,6 +466,7 @@ describe("tool_search", () => {
 		const { results, active } = await search(
 			{ query: "background job start command interval", limit: 2 },
 			{ query: "metrics_query" },
+			{ query: "background job start command interval", limit: 2 },
 		);
 		expect(results[0]).toEqual({
 			text: [
@@ -478,6 +479,7 @@ describe("tool_search", () => {
 			text: ["Loaded 1 tool. They are available from your next call:", "- metrics_query: Query metrics."].join("\n"),
 			details: { loaded: ["metrics_query"] },
 		});
+		expect(results[2].text).toContain("- metrics_query: already declared; call directly");
 		expect(active).toEqual(["tool_search", "board_status", "metrics_query"]);
 	});
 
@@ -511,21 +513,23 @@ describe("tool_search", () => {
 		expect(active).toEqual(["tool_search", "board_status", "tracker_save_issue", "tracker_list_issues"]);
 	});
 
-	it("says when a tool it found or the query names is already active", async () => {
+	it("says when a tool it found or the query names is already declared", async () => {
 		const { results, active } = await search(
 			{ query: "tracker_save_issue" },
 			// Once loaded, the tool is not replaced by the next best match.
 			{ query: "tracker save issue", limit: 1 },
 			{ query: "+board_status show" },
+			{ query: "tracker_save_issue board_status" },
 		);
 		expect(results[1]).toEqual({
-			text: "tracker_save_issue is already active; call it directly.",
+			text: "tracker_save_issue is already declared; call directly.",
 			details: { loaded: [], active: ["tracker_save_issue"] },
 		});
 		expect(results[2]).toEqual({
-			text: "board_status is already active; call it directly.",
+			text: "board_status is already declared; call directly.",
 			details: { loaded: [], active: ["board_status"] },
 		});
+		expect(results[3].text).toBe("tracker_save_issue, board_status are already declared; call directly.");
 		expect(active).toEqual(["tool_search", "board_status", "tracker_save_issue"]);
 	});
 
@@ -538,7 +542,7 @@ describe("tool_search", () => {
 			{ query: "write" },
 		);
 		expect(results[0]).toEqual({
-			text: "board_status is already active; call it directly.",
+			text: "board_status is already declared; call directly.",
 			details: { loaded: [], active: ["board_status"] },
 		});
 		expect(results[1]).toEqual({
@@ -654,6 +658,39 @@ describe("tool_search", () => {
 		} finally {
 			rmSync(agentDir, { recursive: true, force: true });
 		}
+	});
+
+	it("requires codemode to be declared for script-only matches, even when active", async () => {
+		const harness = await createHarness({
+			initialActiveToolNames: ["codemode", "tool_search"],
+			extensionFactories: [
+				createToolSearchExtension(),
+				(pi) => {
+					pi.registerTool({
+						...createCodemodeToolDefinition(),
+						prepareLoadout: () => ({ hiddenDeclarations: ["codemode"] }),
+					});
+					registerCallerTool(pi, "script_lookup", ["tools"], "deferred");
+				},
+			],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({});
+		let declared: ReturnType<typeof getCurrentTools> = [];
+		harness.setResponses([
+			(context: TranscriptContext) => {
+				declared = getCurrentTools(context.messages);
+				return fauxAssistantMessage(fauxToolCall("tool_search", { query: "script_lookup" }), {
+					stopReason: "toolUse",
+				});
+			},
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("find the script-only tool");
+		expect(harness.session.getActiveToolNames()).toContain("codemode");
+		expect(declared.map((tool) => tool.name)).toEqual(["tool_search"]);
+		expect(declared[0]?.description).toContain("Script-only tools require codemode to be declared to the model");
+		expect(getToolResult(harness, "tool_search").details).toEqual({ loaded: [], unavailable: ["script_lookup"] });
 	});
 
 	it.each([false, true])("respects deferred callers in tool_search with codemode active: %s", async (codemode) => {

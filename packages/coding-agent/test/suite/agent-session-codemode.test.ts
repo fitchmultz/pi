@@ -16,6 +16,7 @@ import {
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { ToolResultMessage, Usage } from "@earendil-works/pi-ai/compat";
+import { MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS } from "@earendil-works/pi-codemode";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { getPackageDir } from "../../src/config.ts";
@@ -1613,7 +1614,7 @@ describe("codemode options and store", () => {
 		expect(resultText(result)).toBe('["thread_read"]');
 	});
 
-	it("enforces the 1 MiB branch store limit across concurrent scripts at commit time", async () => {
+	it("reports unsaved writes when concurrent scripts exceed the branch store limit at commit time", async () => {
 		const harness = await setup();
 		harness.session.setActiveToolsByName(["codemode"]);
 		const makeScript = (prefix: string) =>
@@ -1635,15 +1636,14 @@ describe("codemode options and store", () => {
 		expect(results).toHaveLength(2);
 		expect(results.filter((entry) => !entry.isError)).toHaveLength(1);
 		expect(results.filter((entry) => entry.isError)).toHaveLength(1);
-		expect(
-			results
-				.find((entry) => entry.isError)
-				?.content.map((b) => ("text" in b ? b.text : ""))
-				.join("\n"),
-		).toContain("store is full");
+		const failure = resultText(results.find((entry) => entry.isError)!);
+		expect(failure).toContain("store is full: 600015/1048576 UTF-16 code units used");
+		expect(failure).toContain(
+			"Store writes were not saved. Do not repeat completed tool effects; retry only the store changes.",
+		);
 		const stored = readCodemodeStore(harness.sessionManager.getBranch({ images: "defer" }));
 		const totalChars = Object.entries(stored).reduce((sum, [k, v]) => sum + k.length + JSON.stringify(v).length, 0);
-		expect(totalChars).toBeLessThanOrEqual(1024 * 1024);
+		expect(totalChars).toBeLessThanOrEqual(MAX_STORE_TOTAL_CHARS);
 	});
 });
 
@@ -1797,8 +1797,9 @@ describe("codemode models", () => {
 		expect(codemode?.description).toContain("docs/codemode.md");
 		// The package folder differs per installed release; naming it would redeclare the tool after an update.
 		expect(codemode?.description).not.toContain(getPackageDir());
-		expect(codemode?.description).toContain("256 KiB");
-		expect(codemode?.description).toContain("1 MiB per session branch");
+		expect(codemode?.description).toContain(
+			`UTF-16 code units): ${MAX_STORE_VALUE_CHARS} per serialized JSON value; ${MAX_STORE_TOTAL_CHARS} per session branch for keys plus serialized JSON values`,
+		);
 		expect(codemode?.description).toContain("store(key, undefined)");
 
 		const overridden = await createHarness({ tools: [createCodemodeTool() as AgentTool] });

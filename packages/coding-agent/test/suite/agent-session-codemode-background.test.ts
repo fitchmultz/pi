@@ -1415,7 +1415,10 @@ describe("codemode background runs", () => {
 		expect(failed.content[0]).toEqual({ type: "text", text: "Background run bg-b failed.\n" });
 		expect(completionText(failed)).toContain("Script failed");
 		expect(completionText(failed)).toContain("store is full");
-		expect(completionText(failed)).toContain("600024/1048576");
+		expect(completionText(failed)).toContain("600024/1048576 UTF-16 code units used");
+		expect(completionText(failed)).toContain(
+			"Store writes were not saved. Do not repeat completed tool effects; retry only the store changes.",
+		);
 		expect(completionText(failed)).toContain("write: 600024");
 		expect(completionText(failed)).toContain('"bg_a_0": 200008');
 		expect(storeEntries(harness)).toHaveLength(1);

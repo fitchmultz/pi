@@ -3396,7 +3396,7 @@ describe("Native working sessions", () => {
 						.map((part) => part.text)
 						.join("\n"),
 				);
-			expect(searchResults.at(-2)).toContain("newly_shipped_direct is already active");
+			expect(searchResults.at(-2)).toContain("newly_shipped_direct is already declared; call directly.");
 			expect(searchResults.at(-1)).toContain("Loaded 1 tool");
 			expect(searchResults.at(-1)).toContain("direct_to_deferred");
 
