@@ -2592,6 +2592,32 @@ bar`,
 			}
 		});
 
+		it("memoizes code-block path existence across append-only streams and clears on replacement or invalidate", () => {
+			setCapabilities({ images: null, trueColor: true, hyperlinks: true });
+			const dir = mkdtempSync(join(tmpdir(), "pi-md-stream-"));
+			try {
+				const file = join(dir, "later.png");
+				const markdown = new Markdown(`\`\`\`sh\n${file}`, 0, 0, defaultMarkdownTheme);
+				assert.ok(!markdown.render(120).join("").includes("\x1b]8;"));
+
+				// Creating the file mid-stream does not re-probe the cached miss on an append-only update.
+				writeFileSync(file, "");
+				markdown.setText(`\`\`\`sh\n${file}\nmore\n\`\`\``);
+				assert.ok(!markdown.render(120).join("").includes("\x1b]8;"));
+
+				// invalidate() clears the existence cache and re-probes.
+				markdown.invalidate();
+				assert.strictEqual(getOsc8LinkAtColumn(markdown.render(120)[1], 2), pathToFileURL(file).href);
+
+				// Non-append replacement also clears the existence cache.
+				rmSync(file);
+				markdown.setText(`\`\`\`sh\n${file}\n\`\`\``);
+				assert.ok(!markdown.render(120).join("").includes("\x1b]8;"));
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+
 		it("leaves routes, imports, regexes, slash commands, relative paths, and oversized URLs plain in code", () => {
 			setCapabilities({ images: null, trueColor: true, hyperlinks: true });
 			const code = [

@@ -42,7 +42,7 @@ function localFileUrl(text: string): string | undefined {
 	return URL.parse(text)?.href;
 }
 
-function linkTarget(text: string, following?: string, requireExistingPath = false): string | undefined {
+function linkTarget(text: string, following?: string, pathExists?: (path: string) => boolean): string | undefined {
 	if (/^https?:\/\//.test(text)) {
 		return text;
 	}
@@ -56,7 +56,7 @@ function linkTarget(text: string, following?: string, requireExistingPath = fals
 		return undefined;
 	}
 	const resolved = path.startsWith("~/") ? homedir() + path.slice(1) : path;
-	if (requireExistingPath && !existsSync(resolved)) {
+	if (pathExists && !pathExists(resolved)) {
 		return undefined;
 	}
 	return pathToFileURL(resolved).href;
@@ -931,6 +931,8 @@ export class Markdown implements Component {
 	private blocks?: WeakRef<Map<string, RenderedBlock>>;
 	// Highlighted code of the block being rendered, only set while renderBlock runs.
 	private blockHighlightedCode?: Map<string, string[]>;
+	// Memoizes code-block path existence across append-only streaming renders so growing fences stay O(N).
+	private readonly existingPaths = new Map<string, boolean>();
 	private blockSource?: MarkdownSource;
 	// The document of the last render for a selection reader; it holds that frame's sources. Other renders leave it
 	// alone: that frame may still be selected.
@@ -953,6 +955,9 @@ export class Markdown implements Component {
 	}
 
 	setText(text: string): void {
+		if (!text.startsWith(this.text)) {
+			this.existingPaths.clear();
+		}
 		this.text = text;
 		this.clearRenderCache();
 	}
@@ -961,6 +966,7 @@ export class Markdown implements Component {
 		this.clearRenderCache();
 		// The theme may have changed, which changes every styled line and the default style's prefix.
 		this.blocks = undefined;
+		this.existingPaths.clear();
 		this.defaultStylePrefix = undefined;
 		this.decorators = undefined;
 	}
@@ -1252,11 +1258,19 @@ export class Markdown implements Component {
 		};
 	}
 
+	private readonly hasExistingPath = (path: string): boolean => {
+		const cached = this.existingPaths.get(path);
+		if (cached !== undefined) return cached;
+		const exists = existsSync(path);
+		this.existingPaths.set(path, exists);
+		return exists;
+	};
+
 	/** Wrap local paths and URLs in OSC 8 hyperlinks so every wrapped row stays clickable. */
 	private linkifyText(
 		text: string,
 		render?: (start: number, end: number, linked: boolean) => string,
-		requireExistingPath = false,
+		pathExists?: (path: string) => boolean,
 	): string {
 		if (this.renderingLinkText || !this.hyperlinks) {
 			return render?.(0, text.length, false) ?? text;
@@ -1265,7 +1279,7 @@ export class Markdown implements Component {
 		let start = 0;
 		for (const match of text.matchAll(LINKABLE_TEXT_REGEX)) {
 			const end = match.index + match[0].length;
-			const target = linkTarget(match[0], text[end], requireExistingPath);
+			const target = linkTarget(match[0], text[end], pathExists);
 			if (!target) {
 				continue;
 			}
@@ -1282,9 +1296,9 @@ export class Markdown implements Component {
 	}
 
 	/** Match across syntax colors, but wrap the original bytes between the first and last visible characters. */
-	private linkifyAnsiLine(line: string, requireExistingPath = false): string {
+	private linkifyAnsiLine(line: string, pathExists?: (path: string) => boolean): string {
 		if (!line.includes("/")) return line;
-		if (!line.includes("\x1b")) return this.linkifyText(line, undefined, requireExistingPath);
+		if (!line.includes("\x1b")) return this.linkifyText(line, undefined, pathExists);
 
 		// Regex indices are UTF-16 offsets. Mark cells inside existing links so even partial overlaps are skipped.
 		const offsets = new Int32Array(line.length);
@@ -1307,7 +1321,7 @@ export class Markdown implements Component {
 		for (const match of visible.matchAll(LINKABLE_TEXT_REGEX)) {
 			const end = match.index + match[0].length;
 			if (offsets.subarray(match.index, end).includes(-1)) continue;
-			const target = linkTarget(match[0], visible[end], requireExistingPath);
+			const target = linkTarget(match[0], visible[end], pathExists);
 			if (!target) continue;
 			const from = offsets[match.index];
 			const to = offsets[end - 1] + 1;
@@ -1526,7 +1540,8 @@ export class Markdown implements Component {
 				let codeOffset = 0;
 				for (const line of codeLines) {
 					// In code blocks, require bare paths to exist on disk so routes, imports, and regexes stay plain.
-					const linkedLine = !this.renderingLinkText && this.hyperlinks ? this.linkifyAnsiLine(line, true) : line;
+					const linkedLine =
+						!this.renderingLinkText && this.hyperlinks ? this.linkifyAnsiLine(line, this.hasExistingPath) : line;
 					const end = code?.text.indexOf("\n", codeOffset) ?? -1;
 					const mapped = code?.slice(codeOffset, end < 0 ? code.text.length : end);
 					lines.push(indent + (source && mapped ? source.annotate(linkedLine, mapped) : linkedLine));
