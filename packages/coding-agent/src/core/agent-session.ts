@@ -82,7 +82,7 @@ import {
 	refreshPersistentPrompt,
 	renewPersistentBudget,
 } from "../extensions/persistent/index.ts";
-import type { ToolSearchToolDetails } from "../extensions/tool-search/tool.ts";
+import { codemodeToolCall, type ToolSearchToolDetails, toolSearchRetry } from "../extensions/tool-search/tool.ts";
 import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { processImage } from "../utils/image-process.ts";
@@ -716,6 +716,8 @@ export class AgentSession {
 	/** Registered tools whose caller policy excludes model declarations. */
 	private _modelExcludedDeclarations = new Set<string>();
 	private _nonDeclarableMcpTools = new Set<string>();
+	/** Explicitly hidden by `prepareLoadout`, unlike tools only excluded from direct calls. */
+	private _loadoutHiddenDeclarations = new Set<string>();
 	/** Declarations to remove from requests, including those hidden by `prepareLoadout`. */
 	private _hiddenDeclarationsRaw: ReadonlySet<string> = new Set();
 	private _toolDefinitions: Map<string, ToolDefinitionEntry> = new Map();
@@ -1321,8 +1323,47 @@ export class AgentSession {
 	 * happens here instead of in wrappers.
 	 */
 	private _installAgentToolHooks(): void {
+		this.agent.formatMissingToolError = (name) => this._formatMissingToolError(name);
 		this.agent.beforeToolCall = (context, signal) => this._beforeToolCall(context, signal);
 		this.agent.afterToolCall = (context, signal) => this._afterToolCall(context, signal);
+	}
+
+	private _formatMissingToolError(toolName: string): string | undefined {
+		const def = this._toolDefinitions.get(toolName)?.definition;
+		if (!def) return undefined;
+		const exposure = this._getToolExposure(toolName);
+		if (exposure === "hidden" || this._loadoutHiddenDeclarations.has(toolName)) return undefined;
+
+		// Read the published loadout without flushing pending registrations during a tool batch.
+		const declared = (name: string) =>
+			!this._hiddenDeclarationsRaw.has(name) && this.agent.state.tools.some((tool) => tool.name === name);
+		if (declared(toolName)) {
+			return `Tool ${toolName} is already loaded and will be available on your next turn. Call it directly on your next turn instead of searching again.`;
+		}
+		const search = this._toolDefinitions.get("tool_search")?.definition;
+		if (
+			search?.reachesTools &&
+			declared("tool_search") &&
+			(exposure === "deferred" || exposure === "codemode") &&
+			allowsModelCaller(def.callers, exposure) &&
+			isMcpInputSchemaDeclarable(def.parameters)
+		) {
+			// A replacement gateway can declare a different input schema.
+			const { properties } = search.parameters as { properties?: Record<string, unknown> };
+			const hint = Object.hasOwn(properties ?? {}, "query")
+				? `Call ${toolSearchRetry(toolName)} to load it or get its codemode declaration.`
+				: "Use `tool_search` to load it before calling it directly.";
+			return `Tool ${toolName} is deferred and not loaded yet. ${hint}`;
+		}
+		if (
+			this._toolDefinitions.get("codemode")?.definition.reachesTools &&
+			declared("codemode") &&
+			allowsToolCaller(def.callers, exposure, false)
+		) {
+			const call = codemodeToolCall(toolName, this._toolRegistry.values());
+			return `Tool ${toolName} is not directly declared. Call it through codemode with \`${call}\` (or inspect it with \`return await api(${JSON.stringify(toolName)})\`).`;
+		}
+		return undefined;
 	}
 
 	private _instructionTargets(parentToolCallId?: string): InstructionTargets {
@@ -3180,7 +3221,7 @@ export class AgentSession {
 			const entry = this._toolDefinitions.get(tool.name);
 			return entry?.definition.prepareLoadout ? [entry] : [];
 		});
-		const hidden = new Set(this._modelExcludedDeclarations);
+		const loadoutHidden = new Set<string>();
 		let declared = tools;
 		if (hooks.length > 0) {
 			const loadout: ToolLoadout = {
@@ -3198,7 +3239,7 @@ export class AgentSession {
 					for (const [name, description] of Object.entries(changes?.descriptions ?? {})) {
 						descriptions.set(name, description);
 					}
-					for (const name of changes?.hiddenDeclarations ?? []) hidden.add(name);
+					for (const name of changes?.hiddenDeclarations ?? []) loadoutHidden.add(name);
 				} catch (error) {
 					this._extensionRunner.emitError({
 						extensionPath: sourceInfo.path,
@@ -3213,6 +3254,9 @@ export class AgentSession {
 				return description === undefined ? tool : { ...tool, description };
 			});
 		}
+		const hidden = new Set(this._modelExcludedDeclarations);
+		for (const name of loadoutHidden) hidden.add(name);
+		this._loadoutHiddenDeclarations = loadoutHidden;
 		this._hiddenDeclarationsRaw = hidden;
 		this.agent.state.tools = declared;
 		for (const { name } of declared) this._restoredDeactivatedToolNames.delete(name);

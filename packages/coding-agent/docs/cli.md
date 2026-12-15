@@ -201,15 +201,17 @@ Scripts run in a QuickJS sandbox and reach the other tools through `tools.<name>
 
 `tool_search` is off by default; enable it with `"defaultTools": ["+tool_search"]` or `--tools`. It searches eligible tools with `codemode` or `deferred` exposure, plus script-only tools when `codemode` is declared to the model. It uses the same ranking as `searchTools()` and returns up to `limit` matches (default 8). It loads matches for direct model calls by default, recording them in the session until a compaction or context rollover prunes idle ones back to deferred (see [Compaction](compaction.md#how-it-works)).
 
-The tool's [`callers` list](extensions.md#tool-exposure) determines which routes are available. A match restricted to model calls is loaded on any model. A match restricted to scripts returns an inline TypeScript declaration (`await tools.<name>({ ... })`) if `codemode` is declared to the model. Otherwise, searching for that tool by name reports it as unavailable. When both routes are available, `tool_search` prefers inline declarations on models that would have to rewrite the top-level tool list, such as Gemini 4 Carbon on GenerateContent or models on Bedrock. Gemini 4 Neon on Interactions can load tools for direct calls while keeping the cached tool list unchanged.
+The tool's [`callers` list](extensions.md#tool-exposure) determines which routes are available. A match restricted to model calls is loaded on any model. A match restricted to scripts returns an inline TypeScript declaration and a call example (`return await tools.<name>({ ... })`) if `codemode` is declared to the model. Otherwise, searching for that tool by name reports it as unavailable. When both routes are available, `tool_search` prefers inline declarations on models that would have to rewrite the top-level tool list, such as Gemini 4 Carbon on GenerateContent or models on Bedrock. Gemini 4 Neon on Interactions can load tools for direct calls while keeping the cached tool list unchanged.
 
-Searching for a full MCP tool name alone, such as `mcp__ledger_east__balance`, only loads that tool. If its server has not registered it yet, Pi reports the name as unavailable instead of loading a similar tool from another server. Use a description such as `ledger balance` to discover similar tools.
+Use one to three words, such as `ledger balance`, to discover tools. Searching for a full MCP tool name alone, such as `mcp__ledger_east__balance`, only loads that tool. If its server has not registered it yet, Pi reports the name as unavailable instead of loading a similar tool from another server.
 
 For other searches, a tool is a good match when one of these holds:
 
 - The query names it. The whole query is its name, or the part of its name after a `__` separator, with `_` or spaces between the parts: `linear_list_teams` and `linear list teams` name `mcp__linear__list_teams`. One word of a longer query names a tool when it is written as a name: with an underscore, or as `+word`.
 - Every word of the query is in the tool's name, its description and parameters, or its server's name.
 - More than half of the words are, and one or more of them is in the tool's name or its server's name. The shared `mcp__` prefix alone does not count as that name match.
+
+Pi uses Porter stemming for words of four or more ASCII letters and treats `evaluate` as `eval`. Each stem counts once toward a match: `list` and `listing` together give one match, not two. Stemming does not change exact name lookups or `+word` filters.
 
 The description and instructions of an MCP server rank its tools but do not make one a good match, because every tool of the server shares them. A query that only names tools loads only those tools.
 
@@ -220,13 +222,15 @@ The result tells the model what to do next:
 | Case | Result |
 | --- | --- |
 | Good matches | `Loaded 2 tools. They are available from your next call:` followed by each loaded tool’s name and first sentence (up to 600 characters). The next request includes the full tool declaration. For script matches, the result shows an inline declaration and says to call it through `codemode`. |
-| No good match | `No tool is a close match, so none was loaded. Closest matches; search for an exact name to use one:` followed by the best `limit` matches. |
+| No good match | Lists up to `limit` closest matches and suggests an exact search for the first inactive tool, for example `tool_search({ query: "metrics_query" })`. If all are active, says `Closest matches (all already declared):` instead. |
 | A good match, or a tool the query names, is already declared | `<name> is already declared; call directly.` The search does not load the next best tool instead. |
 | The query names a registered tool that `tool_search` does not search, for example a `hidden` tool or a deselected built-in tool | `<name> is not available in this session; tool_search cannot load it.` |
 | The query names something that no tool name and no server name contains, and nothing was loaded | `No tool or server in this session has <name> in its name.` |
 | Nothing shares a word with the query | `No matching tools found.` |
 
 Words that name a tool or a server in these messages are the `+words`, the words with an underscore, and a query of one word.
+
+If the model calls an undeclared tool directly, Pi suggests an available `tool_search` or `codemode` call without loading or executing the tool. If a search already loaded it earlier in the same batch, Pi tells the model to call it on the next turn.
 
 <a id="resource-options"></a>
 

@@ -11,7 +11,7 @@ import {
 	type UserMessage,
 } from "@earendil-works/pi-ai";
 import { arr, obj, str } from "@earendil-works/pi-schema";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { agentLoop, agentLoopContinue, runAgentLoop, runToolCall } from "../src/agent-loop.ts";
 import { setDefaultStreamFn } from "../src/index.ts";
 import type {
@@ -453,6 +453,49 @@ describe("agentLoop with AgentMessage", () => {
 		const messages = await stream.result();
 		const toolResult = messages.find((message) => message.role === "toolResult");
 		expect(toolResult?.role === "toolResult" ? toolResult.usage : undefined).toEqual(patchedToolUsage);
+	});
+
+	it("formats missing tool errors without running execution hooks or failing the batch", async () => {
+		const faux = fauxProvider();
+		const names = ["throws", "unknown", "empty", "known"];
+		faux.setResponses([
+			fauxAssistantMessage(
+				names.map((name) => fauxToolCall(name, {}, { id: name })),
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		const models = createModels();
+		models.setProvider(faux.provider);
+		const hook = vi.fn(async () => undefined);
+		const messages = await runAgentLoop(
+			[createUserMessage("go")],
+			{ messages: [] },
+			{
+				model: faux.getModel(),
+				convertToLlm: identityConverter,
+				formatMissingToolError: (name) => {
+					if (name === "throws") throw new Error("formatter failed");
+					if (name === "empty") return "";
+					if (name === "known") return `Load ${name} first`;
+					return undefined;
+				},
+				beforeToolCall: hook,
+				afterToolCall: hook,
+			},
+			() => {},
+			undefined,
+			models.streamSimple.bind(models),
+		);
+
+		expect(toolResultTexts(messages)).toEqual([
+			["throws", "Tool throws not found"],
+			["unknown", "Tool unknown not found"],
+			["empty", "Tool empty not found"],
+			["known", "Load known first"],
+		]);
+		expect(messages.filter((message) => message.role === "toolResult").every((result) => result.isError)).toBe(true);
+		expect(hook).not.toHaveBeenCalled();
 	});
 
 	// #10549
@@ -2483,6 +2526,22 @@ describe("runToolCall", () => {
 		expect(updates).toEqual([{ content: [{ type: "text", text: "partial" }], details: {} }]);
 		// Validation failures and unknown tools never reach the hooks; blocked calls skip afterToolCall.
 		expect(hookCalls).toEqual(["before a", "after a", "before c", "before e", "after e"]);
+	});
+
+	it("checks cancellation before formatting missing tool errors", async () => {
+		const formatMissingToolError = vi.fn(() => "Load it first");
+		const outcome = await runToolCall(call("x", "missing", {}), {
+			tools: [],
+			assistantMessage,
+			context: { messages: [] },
+			signal: AbortSignal.abort(),
+			formatMissingToolError,
+		});
+		expect(outcome).toMatchObject({
+			result: { content: [{ type: "text", text: "Operation aborted" }] },
+			isError: true,
+		});
+		expect(formatMissingToolError).not.toHaveBeenCalled();
 	});
 
 	it("lets afterToolCall replace structured content and drops it when only content is replaced", async () => {

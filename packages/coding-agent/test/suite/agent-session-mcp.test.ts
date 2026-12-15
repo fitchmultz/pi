@@ -506,7 +506,7 @@ describe("AgentSession MCP integration", () => {
 		expect(calls).toEqual(["read-file:{}", "read_file:{}"]);
 	});
 
-	it("rejects direct model calls to codemode-only MCP tools", async () => {
+	it("suggests codemode when rejecting direct calls to codemode-only MCP tools", async () => {
 		const { harness, calls } = await setup("codemode");
 		harness.setResponses([
 			fauxAssistantMessage([fauxToolCall(createMcpToolName("docs", "search"), { query: "x" })], {
@@ -519,8 +519,68 @@ describe("AgentSession MCP integration", () => {
 
 		const result = toolResult(harness, "mcp__docs__search");
 		expect(result.isError).toBe(true);
-		expect(getMessageText(result)).toBe("Tool mcp__docs__search not found");
+		expect(getMessageText(result)).toBe(
+			'Tool mcp__docs__search is not directly declared. Call it through codemode with `return await tools.mcp__docs__search({ ... })` (or inspect it with `return await api("mcp__docs__search")`).',
+		);
 		expect(calls).toEqual([]);
+	});
+
+	it("prefers tool_search for deferred tools and gives no hint for hidden tools", async () => {
+		const { harness, calls } = await setup("deferred", undefined, {
+			builtInTools: ["codemode"],
+			toolExposure: { shot: "hidden" },
+		});
+		harness.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("mcp__docs__search", { query: "x" }), fauxToolCall("mcp__docs__shot", {})],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+
+		await harness.session.prompt("go");
+
+		expect(getMessageText(toolResult(harness, "mcp__docs__search"))).toBe(
+			'Tool mcp__docs__search is deferred and not loaded yet. Call tool_search({ query: "mcp__docs__search" }) to load it or get its codemode declaration.',
+		);
+		expect(getMessageText(toolResult(harness, "mcp__docs__shot"))).toBe("Tool mcp__docs__shot not found");
+		expect(calls).toEqual([]);
+	});
+
+	it("omits loadout-hidden tools and gateways from hints without disabling active tools", async () => {
+		const loadout: ExtensionFactory = (pi) => {
+			pi.registerTool({
+				name: "loadout",
+				label: "Loadout",
+				description: "Hide selected declarations.",
+				parameters: Type.Object({}),
+				prepareLoadout: () => ({ hiddenDeclarations: ["tool_search", "mcp__docs__fail", "mcp__docs__search"] }),
+				execute: async () => ({ content: [], details: undefined }),
+			});
+		};
+		const { harness, calls } = await setup("deferred", undefined, {
+			builtInTools: ["loadout", "codemode"],
+			extensionFactories: [loadout],
+			toolExposure: { search: "direct" },
+		});
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("mcp__docs__shot", {}),
+					fauxToolCall("mcp__docs__fail", {}),
+					fauxToolCall("mcp__docs__search", { query: "active" }),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+
+		await harness.session.prompt("go");
+
+		expect(harness.session.getActiveToolNames()).toContain("tool_search");
+		expect(getMessageText(toolResult(harness, "mcp__docs__shot"))).toContain("Call it through codemode");
+		expect(getMessageText(toolResult(harness, "mcp__docs__fail"))).toBe("Tool mcp__docs__fail not found");
+		expect(calls).toEqual(['search:{"query":"active"}']);
 	});
 
 	it("declares directly exposed MCP tools to the model", async () => {
