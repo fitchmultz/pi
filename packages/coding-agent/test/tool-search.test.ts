@@ -209,16 +209,18 @@ describe("Bm25Ranker", () => {
 				.map((match) => match.name);
 		const all = (query: string) => ranker.rank(query, documents, 8).map((match) => match.name);
 
-		it("needs more than half of a short query's terms in the tool, one of them in a name", () => {
+		it("needs more than half of the query's terms in the tool, one of them in a name", () => {
 			expect(strong("tracker issues list")).toEqual(["mcp__tracker__list_issues", "mcp__tracker__save_issue"]);
 			// Two of four terms is not more than half.
 			expect(strong("tracker issue comment thread")).toEqual([]);
+			// A local name and four matches still aren't enough for an eight-term query.
+			expect(strong("metric start command interval browser auth logs console")).toEqual([]);
 			// Server instructions are shared by every tool of the server and do not count.
 			expect(all("load skill metric")).toEqual(["mcp__datadog__get_metric"]);
 			expect(strong("load skill metric")).toEqual([]);
 		});
 
-		it("matches inflections in either direction, including when no literal term matches", () => {
+		it("matches Porter stems and the eval alias in both directions, even without a literal match", () => {
 			for (const [root, inflected] of [
 				["eval", "evaluate"],
 				["eval", "evaluated"],
@@ -234,6 +236,8 @@ describe("Bm25Ranker", () => {
 				["execute", "execution"],
 				["save", "saved"],
 				["filter", "filtering"],
+				["format", "formatting"],
+				["classify", "classified"],
 			]) {
 				for (const [query, text] of [
 					[root, inflected],
@@ -259,7 +263,7 @@ describe("Bm25Ranker", () => {
 			}
 		});
 
-		it("credits overlapping query and document roots only once regardless of query order", () => {
+		it("credits each Porter stem only once regardless of query order", () => {
 			const formation = { name: "mcp__sports__get_formation", text: "Show team formation." };
 			for (const query of ["form format formation", "formation form format"]) {
 				expect(ranker.rank(query, [formation], 1)[0].strong, query).toBe(false);
@@ -270,25 +274,14 @@ describe("Bm25Ranker", () => {
 			}
 		});
 
-		it("checks every possible name root before counting a match as description-only", () => {
-			const create = { name: "create", text: "Issue creation." };
-			expect(ranker.rank("creating issue missing", [create], 1)[0].strong).toBe(true);
-			for (const doc of [create, { name: "creation", text: "Create an issue." }]) {
-				expect(ranker.rank("create creation issue missing", [doc], 1)[0].strong).toBe(false);
+		it("keeps distinct name matches when a description adds an inflected word", () => {
+			const name = "mcp__form__format";
+			for (const text of ["", "Formation"]) {
+				// Include a partial query so exact-name matching cannot mask a lost stem.
+				for (const query of ["form format", "form format missing"]) {
+					expect(ranker.rank(query, [{ name, text }], 1)[0].strong, `${query} / ${text}`).toBe(true);
+				}
 			}
-			// `formation` has the shorter root `form` in the text and `format` in the name.
-			const format = { name: "format", text: "Form a document from source text." };
-			expect(ranker.rank("formation document missing", [format], 1)[0].strong).toBe(true);
-			const local = { ...format, name: "mcp__form__format" };
-			const query = "formation document source text extra words unrelated missing";
-			expect(ranker.rank(query, [local], 1)[0].strong).toBe(true);
-		});
-
-		it("requires a local name and at least four distinct matches covering a third of a long query", () => {
-			const suffix = "start command interval extra words with no shared meaning";
-			expect(strong(`metric ${suffix}`)).toEqual(["mcp__datadog__get_metric"]);
-			expect(strong(`datadog ${suffix}`)).toEqual([]);
-			expect(strong(`metric ${suffix} plus several more unrelated terms`)).toEqual([]);
 		});
 
 		it("needs every term when none is in a name", () => {
@@ -395,10 +388,8 @@ describe("tool_search discovery", () => {
 		tool("mcp__atlas__open_page", "Open a web page and inspect its data."),
 	];
 
-	it.each([
-		"browser open page screenshot click evaluate javascript web page",
-		"browser open page navigate screenshot click inspect dom console",
-	])("only ranks the browser as a strong match for %s", (query) => {
+	it("only ranks the browser as a strong match when evaluate matches eval", () => {
+		const query = "browser open page screenshot click evaluate javascript web page";
 		const documents = catalog.map((entry) => createToolSearchDocument(entry));
 		const matches = new Bm25Ranker().rank(query, documents, 8);
 		expect(matches.filter((match) => match.strong).map((match) => match.name)).toEqual([browser.name]);

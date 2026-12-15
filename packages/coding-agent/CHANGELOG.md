@@ -71,7 +71,7 @@
 
 ### Changed
 
-- [Tool search](docs/cli.md#tool-search) now matches common inflections and longer queries, recommends short searches, and shows exact retries and inline `codemode` calls. Sessions use `formatMissingToolError` to suggest an available search or script call when a model calls an undeclared tool directly.
+- [Tool search](docs/cli.md#tool-search) uses Porter stemming and matches `evaluate` to `eval`. Partial matches still require more than half the query terms and a tool or server name match. Pi recommends short searches, shows exact retries and inline `codemode` calls, and uses `formatMissingToolError` to suggest how to call an undeclared tool.
 - The default system prompt now gives every model the same `<model_guidance>` on clear writing, scope and follow-through instead of the generic "Be concise in your responses" rule. Switching models updates only `<model>`. Custom prompts are unchanged.
 - Reduced Git subprocesses during startup by reading each tracked package's installed commit and upstream branch together, without caching update notices.
 - Reduced startup work by keeping the Google SDK out of the initial CLI imports and parsing the bundled model catalog as JSON.

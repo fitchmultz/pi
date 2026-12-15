@@ -203,16 +203,17 @@ Scripts run in a QuickJS sandbox and reach the other tools through `tools.<name>
 
 The tool's [`callers` list](extensions.md#tool-exposure) determines which routes are available. A match restricted to model calls is loaded on any model. A match restricted to scripts returns an inline TypeScript declaration and a call example (`return await tools.<name>({ ... })`) if `codemode` is declared to the model. Otherwise, searching for that tool by name reports it as unavailable. When both routes are available, `tool_search` prefers inline declarations on models that would have to rewrite the top-level tool list, such as Gemini 4 Carbon on GenerateContent or models on Bedrock. Gemini 4 Neon on Interactions can load tools for direct calls while keeping the cached tool list unchanged.
 
-Searching for a full MCP tool name alone, such as `mcp__ledger_east__balance`, only loads that tool. If its server has not registered it yet, Pi reports the name as unavailable instead of loading a similar tool from another server. Use a description such as `ledger balance` to discover similar tools.
+Use one to three words, such as `ledger balance`, to discover tools. Searching for a full MCP tool name alone, such as `mcp__ledger_east__balance`, only loads that tool. If its server has not registered it yet, Pi reports the name as unavailable instead of loading a similar tool from another server.
 
 For other searches, a tool is a good match when one of these holds:
 
 - The query names it. The whole query is its name, or the part of its name after a `__` separator, with `_` or spaces between the parts: `linear_list_teams` and `linear list teams` name `mcp__linear__list_teams`. One word of a longer query names a tool when it is written as a name: with an underscore, or as `+word`.
 - Every word of the query is in the tool's name, its description and parameters, or its server's name.
 - More than half of the words are, and one or more of them is in the tool's name or its server's name. The shared `mcp__` prefix alone does not count as that name match.
-- At least four words match, covering at least a third of the query, and one matches the tool's local name (the part after the last `__`).
 
-Common English inflections count toward these word matches. For example, `click` matches `clicking`, but `list` and `listing` together count only once. The description and instructions of an MCP server rank its tools but do not make one a good match, because every tool of the server shares them. A query that only names tools loads only those tools.
+Pi uses Porter stemming for words of four or more ASCII letters and treats `evaluate` as `eval`. Each stem counts once toward a match: `list` and `listing` together give one match, not two. Stemming does not change exact name lookups or `+word` filters.
+
+The description and instructions of an MCP server rank its tools but do not make one a good match, because every tool of the server shares them. A query that only names tools loads only those tools.
 
 A `+word` is a requirement: only tools whose name or server name contains the word are matches. `+linear create issue` searches the `linear` server's tools only. The description of the `query` parameter tells the model so, because a query without it can load the tools of two servers that offer the same tools, such as two Slack workspaces.
 
@@ -228,6 +229,8 @@ The result tells the model what to do next:
 | Nothing shares a word with the query | `No matching tools found.` |
 
 Words that name a tool or a server in these messages are the `+words`, the words with an underscore, and a query of one word.
+
+If the model calls an undeclared tool directly, Pi suggests an available `tool_search` or `codemode` call without loading or executing the tool. If a search already loaded it earlier in the same batch, Pi tells the model to call it on the next turn.
 
 <a id="resource-options"></a>
 

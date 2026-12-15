@@ -432,12 +432,8 @@ describe("tool_search", () => {
 		expect(getMessageText(result)).not.toContain("query:");
 	});
 
-	const browserQuery = "browser open page screenshot click evaluate javascript web page";
-	it.each([
-		{ query: browserQuery, inline: false },
-		{ query: browserQuery, inline: true },
-		{ query: "browser open page navigate screenshot click inspect dom console", inline: false },
-	])("finds and calls only agent_browser for $query (inline: $inline)", async ({ query, inline }) => {
+	it.each([false, true])("finds and calls only agent_browser for a browser query (inline: %s)", async (inline) => {
+		const query = "browser open page screenshot click evaluate javascript web page";
 		const active = inline ? ["tool_search", "codemode", "board_status"] : ["tool_search", "board_status"];
 		const h = await createHarness({
 			initialActiveToolNames: active,

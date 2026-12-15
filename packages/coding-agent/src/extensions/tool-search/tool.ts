@@ -19,6 +19,7 @@ import type { CodemodeJsonSchema } from "@earendil-works/pi-codemode";
 import { renderToolSample, toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
 import { firstSentence, HIT_DESCRIPTION_CHARS, tokenize, toolSearchText } from "@earendil-works/pi-codemode/discovery";
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
+import { stemmer } from "stemmer";
 import { type Static, Type } from "typebox";
 import type {
 	ExtensionAPI,
@@ -72,9 +73,9 @@ export interface ToolSearchMatch {
 	/**
 	 * Whether the tool is a good match, not one that only shares words with the query. The query names
 	 * it, or enough of the query's terms are the tool's own, that is, in its name, its description and
-	 * schema, or its namespace name: all of them, more than half when one is in a name, or at least
-	 * four covering a third of the query when one is in the local name. A query that only names tools
-	 * has no other good match: `mcp__app__thread_read` does not make `mcp__app__thread_list` one.
+	 * schema, or its namespace name: all of them, or more than half when one is in a name. A query
+	 * that only names tools has no other good match: `mcp__app__thread_read` does not make
+	 * `mcp__app__thread_list` one.
 	 */
 	strong: boolean;
 }
@@ -193,10 +194,9 @@ interface IndexedDocument {
 	/** Terms of the namespace name, for example `mcp`, `app` for `mcp__app`. */
 	namespaceNameTerms: ReadonlySet<string>;
 	namespaceTerms: ReadonlySet<string>;
-	/** Relevance only: tool and server names, local name alone, and the tool's own description and schema. */
-	nameRootTokens: ReadonlyMap<string, readonly string[]>;
-	localNameRoots: ReadonlySet<string>;
-	textRootTokens: ReadonlyMap<string, readonly string[]>;
+	/** Relevance only: tool and server names, and the tool's own description and schema. */
+	nameStems: ReadonlySet<string>;
+	textStems: ReadonlySet<string>;
 }
 
 function indexDocument(document: ToolSearchDocument): IndexedDocument {
@@ -204,7 +204,6 @@ function indexDocument(document: ToolSearchDocument): IndexedDocument {
 	for (const term of tokenize(document.text)) textCounts.set(term, (textCounts.get(term) ?? 0) + 1);
 	const segments = document.name.split("__");
 	const toolTerms = nameTerms(document.name);
-	const localNameTerms = [...new Set(tokenize(segments[segments.length - 1]))];
 	const namespace = document.namespaceName ?? "";
 	const namespaceTerms = nameTerms(namespace);
 	return {
@@ -213,46 +212,20 @@ function indexDocument(document: ToolSearchDocument): IndexedDocument {
 		hasMcpNameTerm:
 			toolTerms.includes("mcp", document.name.startsWith("mcp__") ? 1 : 0) ||
 			namespaceTerms.includes("mcp", namespace.startsWith("mcp_") ? 1 : 0),
-		localNameTerms,
+		localNameTerms: [...new Set(tokenize(segments[segments.length - 1]))],
 		textCounts,
 		textLength: [...textCounts.values()].reduce((sum, count) => sum + count, 0),
 		namespaceNameTerms: new Set(namespaceTerms),
 		namespaceTerms: new Set(tokenize(document.namespaceText ?? "")),
-		nameRootTokens: indexRootTokens(new Set([...toolTerms, ...namespaceTerms])),
-		localNameRoots: new Set(localNameTerms.flatMap(inflectionRoots)),
-		textRootTokens: indexRootTokens(textCounts.keys()),
+		nameStems: new Set([...toolTerms, ...namespaceTerms].map(relevanceStem)),
+		textStems: new Set([...textCounts.keys()].map(relevanceStem)),
 	};
 }
 
-/** A single token can have several roots, but can only cover one term of the query. */
-function indexRootTokens(tokens: Iterable<string>): Map<string, string[]> {
-	const byRoot = new Map<string, string[]>();
-	for (const token of tokens) {
-		for (const root of inflectionRoots(token)) {
-			const matches = byRoot.get(root);
-			if (matches) matches.push(token);
-			else byRoot.set(root, [token]);
-		}
-	}
-	return byRoot;
-}
-
-const DROP_E_SUFFIXES = new Set(["ed", "ing", "er", "ion", "ation"]);
-const INFLECTION_SUFFIXES = [...DROP_E_SUFFIXES, "ate", "ated", "ating", "uate", "uated", "uating", "uation"];
-const ENGLISH_ROOT = /^[a-z]{4,}$/;
-
-/** Prefer the shortest possible root, keeping alternatives for words like create and creation. */
-function inflectionRoots(term: string): string[] {
-	if (!ENGLISH_ROOT.test(term)) return [term];
-	const roots = [term];
-	for (const suffix of INFLECTION_SUFFIXES) {
-		if (!term.endsWith(suffix)) continue;
-		const base = term.slice(0, -suffix.length);
-		if (base.length >= 4) roots.push(base);
-		// Restoring the e also handles -d after e, including four-letter roots like save.
-		if (base.length >= 3 && DROP_E_SUFFIXES.has(suffix)) roots.push(`${base}e`);
-	}
-	return roots.sort((a, b) => a.length - b.length);
+/** One Porter stem per lowercase ASCII word (plus `evalu` -> `eval`) for relevance matching. */
+function relevanceStem(term: string): string {
+	const stemmed = /^[a-z]{4,}$/.test(term) ? stemmer(term) : term;
+	return stemmed === "evalu" ? "eval" : stemmed;
 }
 
 /**
@@ -323,8 +296,8 @@ export class Bm25Ranker {
 		// Every term belongs to the name of a tool the query names: the query names tools and describes none.
 		const onlyNames =
 			namedTerms.length > 0 && [...queryTerms].every((term) => namedTerms.some((terms) => terms.has(term)));
-		// Process overlapping root families in a stable order regardless of query word order.
-		const queryTermRoots = [...queryTerms].sort().map(inflectionRoots);
+		// Credit a stem just once, but measure coverage against all distinct query terms.
+		const queryStems = new Set([...queryTerms].map(relevanceStem));
 		const matches: (ToolSearchMatch & { covered: number; exact: boolean })[] = [];
 		for (const document of indexed) {
 			const inName = (term: string) => document.nameTerms.has(term) || document.namespaceNameTerms.has(term);
@@ -343,34 +316,21 @@ export class Bm25Ranker {
 			}
 			const local = document.localNameTerms;
 			// Inflections affect relevance, not literal BM25 scores, name lookups or +filters.
-			const seenRoots = new Set<string>();
 			let own = 0;
 			let hasNameMatch = false;
-			let hasLocalNameMatch = false;
-			for (const queryRoots of queryTermRoots) {
-				const nameTokens = queryRoots.flatMap((root) => document.nameRootTokens.get(root) ?? []);
-				const textTokens = queryRoots.flatMap((root) => document.textRootTokens.get(root) ?? []);
-				if (nameTokens.length === 0 && textTokens.length === 0) continue;
-				// A match on `form` also consumes `format` if both come from the same `formation` token.
-				const roots = [...queryRoots];
-				for (const token of new Set([...nameTokens, ...textTokens])) roots.push(...inflectionRoots(token));
-				if (!roots.some((root) => seenRoots.has(root))) own++;
-				for (const root of roots) seenRoots.add(root);
+			for (const stem of queryStems) {
+				const inStemName = document.nameStems.has(stem);
+				if (!inStemName && !document.textStems.has(stem)) continue;
+				own++;
 				// The protocol prefix alone cannot identify a tool or server on partial matches.
-				if (!nameTokens.some((token) => token !== "mcp" || document.hasMcpNameTerm)) continue;
-				hasNameMatch = true;
-				hasLocalNameMatch ||= queryRoots.some((root) => document.localNameRoots.has(root));
+				if (inStemName && (stem !== "mcp" || document.hasMcpNameTerm)) hasNameMatch = true;
 			}
 			// Filter-only queries like +at and inflection-only hits have no literal terms to score.
 			if (score === 0 && own === 0 && queryTerms.size > 0) continue;
 			if (local.length > 0 && local.every((term) => queryTerms.has(term))) score += fullNameBonus;
 			const exact = named.includes(document);
-			const strong =
-				exact ||
-				(!onlyNames &&
-					(own === queryTerms.size ||
-						(hasNameMatch && own * 2 > queryTerms.size) ||
-						(hasLocalNameMatch && own >= 4 && own * 3 >= queryTerms.size)));
+			const most = own === queryTerms.size || (hasNameMatch && own * 2 > queryTerms.size);
+			const strong = exact || (!onlyNames && most);
 			matches.push({ name: document.name, score, covered, exact, strong });
 		}
 		return matches
