@@ -1,7 +1,7 @@
 /**
  * Error responses of the Google AI Ultra plan endpoint (`:createPerUserQuota`), turned into messages for the user.
  *
- * The message is always Google's own text, plus a hint where that text does not say what to do (sign in again,
+ * The message uses Google's text, plus a hint where that text does not say what to do (sign in again,
  * upgrade, switch model). Only 429s need a retry decision: a per-minute limit is retried, while the monthly allowance
  * (one pool shared by all plan models) or a model the plan does not include must fail at once. Other statuses are not
  * retried by the shared retry rules anyway.
@@ -9,6 +9,8 @@
  * Bodies come in three shapes: a JSON object, a JSON array of `google.rpc.Status` objects (401 and gateway 403s),
  * and an SSE `event: error` frame (some errors of streaming requests).
  */
+
+import { classifyGoogleQuota } from "../utils/retry.ts";
 
 /** What the user sees, and whether the request fails at once instead of going through the shared retry rules. */
 export interface GoogleInteractionsError {
@@ -20,8 +22,7 @@ interface ErrorBody {
 	message: string;
 	/** `ErrorInfo.reason`, e.g. `ACCESS_TOKEN_SCOPE_INSUFFICIENT`. */
 	reason?: string;
-	/** The `QuotaFailure` violation: the allowance one when present, else the first. */
-	quota?: { allowance: boolean; limit?: number };
+	quota?: ReturnType<typeof classifyGoogleQuota>;
 }
 
 /** Which kind of 429 a response is, following the classifier in Google's partner docs (errors-and-limits). */
@@ -49,9 +50,12 @@ export function classifyGoogleInteractionsError(input: {
 	const message = (hint: string | undefined) => [String(status), error.message, hint].filter(Boolean).join(" ");
 
 	if (status === 429) {
+		if (error.quota?.kind === "billing") return { message: message("Check your billing status."), final: true };
 		const limit = classifyRateLimit(error, headers);
 		switch (limit.kind) {
 			case "per-minute":
+				// The plan endpoint surfaces only the message, without the structured quota details.
+				if (error.quota?.kind === "throttle") return { message: `429 ${error.quota.message}`, final: false };
 				return { message: message(undefined), final: false };
 			case "not-on-plan":
 				return { message: message(notOnPlan(modelId)), final: true };
@@ -88,10 +92,15 @@ function classifyRateLimit(error: ErrorBody, headers: Headers): RateLimit {
 		error.message.includes("Please upgrade your tier") &&
 		!error.message.includes("Please retry in") &&
 		wait === undefined;
-	if (sanitized?.[1] === "0" || (!allowanceMessage && (error.quota?.limit === 0 || upgradeOnly))) {
+	if (sanitized?.[1] === "0" || (!allowanceMessage && (error.quota?.kind === "unavailable" || upgradeOnly))) {
 		return { kind: "not-on-plan" };
 	}
-	if (allowanceMessage || sanitized || error.quota?.allowance || (wait !== undefined && wait >= MIN_RESET_SECONDS)) {
+	if (
+		allowanceMessage ||
+		sanitized ||
+		error.quota?.kind === "allowance" ||
+		(wait !== undefined && wait >= MIN_RESET_SECONDS)
+	) {
 		return {
 			kind: "allowance",
 			explained: allowanceMessage,
@@ -166,19 +175,9 @@ function parseErrorBody(body: string): ErrorBody {
 	if (typeof error?.message !== "string") return { message: trimmed };
 	const details = Array.isArray(error.details) ? (error.details as Record<string, unknown>[]) : [];
 	const reason = details.find((d) => String(d["@type"]).endsWith("google.rpc.ErrorInfo"))?.reason;
-	const violations = details.find((d) => String(d["@type"]).endsWith("google.rpc.QuotaFailure"))?.violations;
-	const list = Array.isArray(violations) ? (violations as { quotaId?: unknown; quotaValue?: unknown }[]) : [];
-	const isAllowance = (v: { quotaId?: unknown }) =>
-		typeof v.quotaId === "string" && /Month|Per30Days|Week|PerDay/.test(v.quotaId);
-	const violation = list.find(isAllowance) ?? list[0];
-	// `quotaValue` is an int64, which JSON carries as a string.
-	const value = violation?.quotaValue;
-	const limit = typeof value === "number" || (typeof value === "string" && value.trim()) ? Number(value) : NaN;
 	return {
 		message: error.message,
 		...(typeof reason === "string" && { reason }),
-		...(violation && {
-			quota: { allowance: isAllowance(violation), ...(Number.isFinite(limit) && { limit }) },
-		}),
+		quota: classifyGoogleQuota(error.message, details),
 	};
 }

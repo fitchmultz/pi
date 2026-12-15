@@ -143,6 +143,69 @@ describe("validateToolArguments", () => {
 		});
 	});
 
+	it.each(["inline", "$ref"])("PIF-373: normalizes %s singleton and array items identically", (kind) => {
+		const item = {
+			type: "object",
+			properties: {
+				path: { type: "string", pattern: "^/" },
+				label: { type: "string" },
+				active: { type: "boolean" },
+				note: { type: ["string", "null"] },
+			},
+			required: ["path"],
+		};
+		const input = { path: "/file", label: null, active: null, note: null };
+		const { tool, toolCall } = createToolCallWithPlainSchema(
+			{
+				type: "array",
+				$defs: { item },
+				items: kind === "inline" ? item : { $ref: "#/properties/value/$defs/item" },
+			},
+			input,
+		);
+		for (const value of [input, [input]]) {
+			expect(validateToolArguments(tool, { ...toolCall, arguments: { value } })).toEqual({
+				value: [{ path: "/file", note: null }],
+			});
+		}
+		toolCall.arguments = { value: { ...input, path: null } };
+		expect(() => validateToolArguments(tool, toolCall)).toThrow("value.0.path");
+	});
+
+	it("PIF-373: drops optional nulls across allOf members but honors sibling constraints", () => {
+		const { tool, toolCall } = createToolCallWithPlainSchema(
+			{
+				allOf: [
+					{ properties: { label: { type: "string" }, note: { type: ["string", "null"] } } },
+					{ properties: { flag: { type: "boolean" }, count: { type: "integer" } } },
+					{ required: ["label"] },
+				],
+			},
+			{ label: null, flag: null, count: "2", note: null },
+		);
+		// Required strings keep the documented TypeBox conversion, even when required by another member.
+		expect(validateToolArguments(tool, toolCall)).toEqual({ value: { label: "null", count: 2, note: null } });
+	});
+
+	it("PIF-373: reconciles allOf constraints at the item before wrapping a singleton", () => {
+		const { tool, toolCall } = createToolCallWithPlainSchema(
+			{
+				type: "array",
+				items: {
+					properties: { path: { type: "string" }, flag: { type: "boolean" } },
+					allOf: [{ required: ["path"] }],
+				},
+			},
+			{},
+		);
+		const item = { path: null, flag: null };
+		for (const value of [item, [item]]) {
+			expect(validateToolArguments(tool, { ...toolCall, arguments: { value } })).toEqual({
+				value: [{ path: "null" }],
+			});
+		}
+	});
+
 	it("preserves optional nulls whose referenced schema is nullable", () => {
 		const tool: Tool = {
 			name: "echo",

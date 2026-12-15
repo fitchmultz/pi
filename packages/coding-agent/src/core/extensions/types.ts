@@ -442,6 +442,8 @@ export interface ExtensionContext {
 
 /** Options for {@link ExtensionToolContext.executeTool}. */
 export interface ExecuteToolOptions {
+	/** Called synchronously at dispatch, before execution starts, even if the caller stops waiting. */
+	onStart?: (toolCallId: string) => void;
 	/** Defaults to the calling tool's signal. */
 	signal?: AbortSignal;
 	/** Receives partial results of the nested tool, in addition to `tool_execution_update` events. */

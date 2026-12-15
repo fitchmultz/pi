@@ -30,6 +30,9 @@ const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
 	// Sign in with ChatGPT: the subscription's shared usage limit, which resets
 	// after hours rather than seconds.
 	"subscription_sharing_usage_limit_exceeded",
+	"usage_limit_reached",
+	"usage_not_included",
+	"hit your ChatGPT usage limit",
 	// Sign in with ChatGPT on a ChatGPT Business plan: a usage limit set by the
 	// workspace admin. Only the admin can raise it.
 	"subscription_sharing_workplace_individual_usage_limit_exceeded",
@@ -374,6 +377,72 @@ export function isRetryableAssistantError(message: AssistantMessage): boolean {
  * Whether provider error text reports an exhausted quota, budget, billing or plan limit. A retry
  * cannot succeed until the limit resets, usually hours later, or the account owner raises it.
  */
-export function isProviderLimitError(errorText: string): boolean {
+export function isProviderLimitError(errorText: string, status?: number): boolean {
+	// Google SDKs put the entire RPC status in their message. Interactions prefixes it with
+	// "429: ", while GenerateContent leaves the JSON bare. Both retry layers see this text.
+	if (errorText.includes("google.rpc.QuotaFailure")) {
+		const start = errorText.indexOf("{");
+		try {
+			const { error } = JSON.parse(errorText.slice(start)) as {
+				error?: { code?: unknown; details?: unknown; message?: unknown };
+			};
+			if (
+				(status === 429 || error?.code === 429 || /\b429\b/.test(errorText.slice(0, start))) &&
+				typeof error?.message === "string"
+			) {
+				const quota = classifyGoogleQuota(error.message, error.details);
+				if (quota) return quota.kind !== "throttle";
+			}
+		} catch {
+			// Truncated or non-JSON gateway error. Fall back to the normal text policy.
+		}
+	}
 	return NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN.test(errorText);
+}
+
+/** Google includes billing advice even for paid-tier per-minute throttling. Only explicit,
+ * positive short-window violations can override that advice; any lasting limit wins. */
+export function classifyGoogleQuota(
+	message: string,
+	details: unknown,
+): { kind: "throttle"; message: string } | { kind: "allowance" | "unavailable" | "billing" } | undefined {
+	if (!Array.isArray(details)) return undefined;
+	type Detail = { "@type"?: unknown; reason?: unknown; violations?: unknown };
+	type Violation = { quotaId?: unknown; quotaValue?: unknown };
+	const violations: Violation[] = [];
+	for (const detail of details as Detail[]) {
+		const type = detail?.["@type"];
+		if (typeof type !== "string") continue;
+		if (
+			type.endsWith("google.rpc.ErrorInfo") &&
+			typeof detail.reason === "string" &&
+			/billing|payment/i.test(detail.reason)
+		) {
+			return { kind: "billing" };
+		}
+		if (type.endsWith("google.rpc.QuotaFailure") && Array.isArray(detail.violations)) {
+			for (const violation of detail.violations as Violation[]) violations.push(violation);
+		}
+	}
+	if (violations.length === 0) return undefined;
+	const limits = [...message.matchAll(/\blimit:\s*(\d+)\b/gi)];
+	if (limits.some((match) => Number(match[1]) === 0)) return { kind: "unavailable" };
+	const singleLimit = violations.length === 1 && limits.length === 1 ? limits[0][1] : undefined;
+	let allShort = true;
+	for (const violation of violations) {
+		const id = violation?.quotaId;
+		// quotaValue is an int64 carried as a string. Never apply one violation's limit to another.
+		const raw = violation?.quotaValue ?? singleLimit;
+		const limit = typeof raw === "number" || (typeof raw === "string" && raw.trim()) ? Number(raw) : NaN;
+		if (limit === 0) return { kind: "unavailable" };
+		if (typeof id === "string" && /Month|Per30Days|Week|PerDay/i.test(id)) return { kind: "allowance" };
+		if (typeof id !== "string" || !/Per(?:Minute|Second)/i.test(id) || !Number.isFinite(limit) || limit <= 0)
+			allShort = false;
+	}
+	if (!allShort) return undefined;
+	const throttle = message
+		.replace(/(?:please )?check your plan and billing details\.?\s*/gi, "")
+		.replace(/quota exceeded/gi, "Rate limit exceeded");
+	if (NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN.test(throttle)) return { kind: "billing" };
+	return { kind: "throttle", message: throttle.trim() };
 }

@@ -33,6 +33,7 @@ import {
 	SessionManager,
 } from "../../src/core/session-manager.ts";
 import { openWorkingSession, readWorkingSession, writeWorkingSession } from "../../src/core/working-session.ts";
+import { readJournalImageBlob } from "../../src/index.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { createHarness } from "./harness.ts";
 
@@ -52,6 +53,42 @@ const largeImage = Object.freeze({
 });
 const blobRef = `${createHash("sha256").update(largeBytes).digest("hex")}.jpg`;
 const storedImage = { type: "image", mimeType: "image/jpeg", blobRef };
+
+it("reads verified archive blobs without opening or rewriting their journals (PIF-389)", () => {
+	const agentDir = join(dir, "agent");
+	const customSessionDir = join(dir, "archive");
+	const options = { agentDir, customSessionDir };
+	const agent = SessionManager.create(dir, undefined, { agentDir });
+	agent.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+	expect(readJournalImageBlob(agent.getSessionFile()!, blobRef, options)).toBe(largeImage.data);
+
+	const journal = join(customSessionDir, "nested", "old.jsonl");
+	mkdirSync(dirname(journal), { recursive: true });
+	writeFileSync(journal, '{"type":"session","version":1}\n');
+	const before = { bytes: readFileSync(journal), mtime: statSync(journal).mtimeMs };
+	const blobs = join(customSessionDir, "blobs");
+	const file = join(blobs, blobRef);
+	mkdirSync(join(dir, "blobs"));
+	writeFileSync(join(dir, "blobs", blobRef), largeBytes);
+	expect(readJournalImageBlob(journal, blobRef, options)).toBeUndefined();
+	expect(existsSync(blobs)).toBe(false);
+	mkdirSync(blobs);
+	writeFileSync(file, largeBytes);
+	writeFileSync(join(customSessionDir, blobRef), largeBytes);
+	expect(readJournalImageBlob(journal, `../${blobRef}`, options)).toBeUndefined();
+	expect(readJournalImageBlob(journal, blobRef, options)).toBe(largeImage.data);
+	expect(readJournalImageBlob(journal, blobRef, { agentDir })).toBe(largeImage.data);
+	expect(existsSync(join(dirname(journal), "blobs"))).toBe(false);
+	writeFileSync(file, "corrupt");
+	expect(() => readJournalImageBlob(journal, blobRef, options)).toThrow("SHA-256 mismatch");
+	rmSync(file);
+	symlinkSync(join(dir, "blobs", blobRef), file);
+	expect(() => readJournalImageBlob(journal, blobRef, options)).toThrow("symlink");
+	rmSync(file);
+	mkdirSync(file);
+	expect(() => readJournalImageBlob(journal, blobRef, options)).toThrow("not a regular file");
+	expect({ bytes: readFileSync(journal), mtime: statSync(journal).mtimeMs }).toEqual(before);
+});
 
 it("writes exact bytes once across images, entries, and sessions, while keeping small and noncanonical data inline", () => {
 	const fullThreshold = { ...largeImage, data: largeBytes.subarray(1).toString("base64") };

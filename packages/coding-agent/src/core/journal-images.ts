@@ -58,6 +58,29 @@ export function resolveBlobDir(sessionFile: string, agentDir?: string, customSes
 	return resolveJournalBlobStore(sessionFile, agentDir, customSessionDir).dir;
 }
 
+export interface ReadJournalImageBlobOptions {
+	/** Agent directory containing the shared sessions store. Defaults to Pi's agent directory. */
+	agentDir?: string;
+	/** Root of a custom session tree. Blob lookup stops at this directory. */
+	customSessionDir?: string;
+}
+
+/**
+ * Read verified base64 image data without opening or modifying the journal or creating directories.
+ * Invalid references and missing blobs return undefined. Integrity failures (including symlinks,
+ * non-regular files and SHA-256 mismatches) and other filesystem errors throw.
+ */
+export function readJournalImageBlob(
+	sessionFile: string,
+	blobRef: string,
+	options?: ReadJournalImageBlobOptions,
+): string | undefined {
+	if (!BLOB_REF.test(blobRef)) return undefined;
+	const store = resolveJournalBlobStore(sessionFile, options?.agentDir, options?.customSessionDir);
+	const boundary = options?.customSessionDir ? realPathAllowMissing(resolvePath(options.customSessionDir)) : undefined;
+	return readBlob({ kind: "blob", store, blobRef, sha256: blobRef.slice(0, 64) }, boundary)?.toString("base64");
+}
+
 /** Locate the write directory and determine whether reads can search for an external journal's source. */
 export function resolveJournalBlobStore(sessionFile: string, agentDir?: string, customSessionDir?: string): BlobStore {
 	const file = realPathAllowMissing(resolvePath(sessionFile));

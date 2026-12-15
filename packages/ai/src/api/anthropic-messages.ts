@@ -694,6 +694,7 @@ async function* iterateSseMessages(
 			yield { ...trailingEvent, trailingAtEof: true };
 		}
 	} finally {
+		void reader.cancel().catch(() => {});
 		reader.releaseLock();
 	}
 }
@@ -707,7 +708,6 @@ async function* iterateAnthropicEvents(
 	}
 
 	let sawMessageStart = false;
-	let sawMessageEnd = false;
 	let sawTruncatedTrailingFrame = false;
 
 	for await (const sse of iterateSseMessages(response.body, signal)) {
@@ -723,10 +723,9 @@ async function* iterateAnthropicEvents(
 			const event = parseJsonWithRepair<RawMessageStreamEvent>(sse.data);
 			if (event.type === "message_start") {
 				sawMessageStart = true;
-			} else if (event.type === "message_stop") {
-				sawMessageEnd = true;
 			}
 			yield event;
+			if (event.type === "message_stop") return;
 		} catch (error) {
 			if (sse.trailingAtEof) {
 				// Per the WHATWG SSE spec, discard an unparseable incomplete trailing event at EOF
@@ -743,7 +742,7 @@ async function* iterateAnthropicEvents(
 		}
 	}
 
-	if ((sawMessageStart || sawTruncatedTrailingFrame) && !sawMessageEnd) {
+	if (sawMessageStart || sawTruncatedTrailingFrame) {
 		throw new Error("Anthropic stream ended before message_stop");
 	}
 }

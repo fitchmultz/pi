@@ -166,7 +166,11 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				options?.fetch,
 				cacheSessionId,
 			);
-			let { params, interleavedToolOutputs } = buildParams(
+			const {
+				params: original,
+				interleavedToolOutputs,
+				finalizePayload,
+			} = buildParams(
 				model,
 				normalizedContext,
 				options,
@@ -175,10 +179,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				configurationUpdateEffort,
 				persistentRoute,
 			);
-			const nextParams = await options?.onPayload?.(params, model);
-			if (nextParams !== undefined) {
-				params = nextParams as ResponseCreateParamsStreaming;
-			}
+			const params = await finalizePayload(original, options?.onPayload);
 			const streamOptions: OpenAIResponsesStreamOptions = {
 				onProviderStreamEvent: options?.onProviderStreamEvent,
 				serviceTier: params.service_tier,
@@ -227,7 +228,10 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 									},
 								);
 								try {
-									await processResponsesStream(websocketStream, output, stream, model, streamOptions);
+									await processResponsesStream(websocketStream, output, stream, model, {
+										...streamOptions,
+										transport: "websocket",
+									});
 									return true;
 								} catch (error) {
 									if (started || options?.signal?.aborted) throw error;
@@ -488,5 +492,5 @@ function buildParams(
 		params.temperature = options.temperature;
 	}
 
-	return { params, interleavedToolOutputs: prompt.interleavedToolOutputs };
+	return { params, interleavedToolOutputs: prompt.interleavedToolOutputs, finalizePayload: prompt.finalizePayload };
 }

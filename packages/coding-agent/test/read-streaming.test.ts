@@ -64,27 +64,17 @@ function referenceRead(
 	path: string,
 	offset: number | undefined,
 	limit: number | undefined,
-	// The limit and range of the call, which the notices of a read past the end keep.
-	call = {
-		limit,
-		// Fractional offsets and limits and negative limits keep their notices without named pages.
-		usualRange:
-			(offset === undefined || Number.isInteger(offset)) &&
-			(limit === undefined || (Number.isInteger(limit) && limit >= 0)),
-	},
+	// The original limit stays in notices even when the tail is read without a limit.
+	requestedLimit = limit,
 ): { text: string; details: { truncation: TruncationResult } | undefined } {
 	const allLines = textContent.split("\n");
 	const totalFileLines = textContent.endsWith("\n") ? allLines.length - 1 : allLines.length;
-	const startLine = offset ? Math.max(0, offset - 1) : 0;
+	const startLine = (offset ?? 1) - 1;
 	const startLineDisplay = startLine + 1;
-	const { usualRange } = call;
 	if (startLine >= allLines.length) {
-		// The last `limit` lines, or the last 100 without a usable limit, read without a limit.
-		const tailStart = Math.max(0, totalFileLines - (usualRange && limit !== undefined ? limit : 100));
+		const tailStart = Math.max(0, totalFileLines - (limit ?? 100));
 		const note = `[Offset ${offset} is past the end: the file has ${totalFileLines} lines.`;
-		// A limit of 0 asks for no lines.
-		if (tailStart === totalFileLines) return { text: `${note}]`, details: undefined };
-		const tail = referenceRead(textContent, path, tailStart + 1, undefined, call);
+		const tail = referenceRead(textContent, path, tailStart + 1, undefined, requestedLimit);
 		return {
 			text: `${note} Reading from line ${tailStart + 1} instead.]\n\n${tail.text}`,
 			details: tail.details,
@@ -104,13 +94,13 @@ function referenceRead(
 	let details: { truncation: TruncationResult } | undefined;
 	if (truncation.firstLineExceedsLimit) {
 		const firstLineSize = formatSize(Buffer.byteLength(allLines[startLine], "utf-8"));
-		outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' ${path} | head -c ${DEFAULT_MAX_BYTES}]`;
+		outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' '${path}' | head -c ${DEFAULT_MAX_BYTES}]`;
 		details = { truncation };
 	} else if (truncation.truncated) {
 		const endLineDisplay = startLineDisplay + truncation.outputLines - 1;
 		const nextOffset = endLineDisplay + 1;
 		const remaining = totalFileLines - endLineDisplay;
-		const offsets = usualRange ? referencePageOffsets(allLines, nextOffset - 1) : undefined;
+		const offsets = referencePageOffsets(allLines, nextOffset - 1);
 		const byteLimit = truncation.truncatedBy === "lines" ? "" : ` (${formatSize(DEFAULT_MAX_BYTES)} limit)`;
 		const shown = `Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}${byteLimit}.`;
 		const notice =
@@ -118,8 +108,8 @@ function referenceRead(
 				? `${shown} Only the final newline was omitted.`
 				: offsets === undefined
 					? `${shown} ${remaining} lines remain. Use offset=${nextOffset} to continue.`
-					: offsets.length > 1 || call.limit !== undefined
-						? `${shown} ${remaining} lines remain: to read them all, ${referenceReadCalls(offsets, call.limit)}. For a part, use offset=${nextOffset} and a limit.`
+					: offsets.length > 1 || requestedLimit !== undefined
+						? `${shown} ${remaining} lines remain: to read them all, ${referenceReadCalls(offsets, requestedLimit)}. For a part, use offset=${nextOffset} and a limit.`
 						: `${shown} Use offset=${nextOffset} to continue.`;
 		outputText = `${truncation.content}\n\n[${notice}]`;
 		details = { truncation };
@@ -127,9 +117,9 @@ function referenceRead(
 		const remaining = totalFileLines - (startLine + userLimitedLines);
 		const more = remaining === 1 ? "1 more line" : `${remaining} more lines`;
 		const nextOffset = startLine + userLimitedLines + 1;
-		const offsets = usualRange ? referencePageOffsets(allLines, nextOffset - 1) : undefined;
+		const offsets = referencePageOffsets(allLines, nextOffset - 1);
 		const notice = offsets
-			? `${more} in file: to read them all, ${referenceReadCalls(offsets, call.limit)}. For a part, use offset=${nextOffset} and a limit.`
+			? `${more} in file: to read them all, ${referenceReadCalls(offsets, requestedLimit)}. For a part, use offset=${nextOffset} and a limit.`
 			: `${more} in file. Use offset=${nextOffset} to continue.`;
 		outputText = `${truncation.content}\n\n[${notice}]`;
 	} else {
@@ -224,7 +214,7 @@ describe("read tool streaming", () => {
 			const bytes = Buffer.from(text, "utf-8");
 			const total = text.split("\n").length;
 			for (const offset of [undefined, 2, 3, total, total + 1]) {
-				for (const limit of [undefined, 0, 1, total]) {
+				for (const limit of [undefined, 1, total]) {
 					const expected = referenceOutcome(text, offset, limit);
 					for (const chunkSize of [1, 4096]) {
 						const label = `${name}, offset ${offset}, limit ${limit}, chunks of ${chunkSize}`;
@@ -331,24 +321,15 @@ describe("read tool streaming", () => {
 		}
 	});
 
-	it("uses readFile for operations without createReadStream and for fractional or negative ranges", async () => {
+	it("uses readFile for operations without createReadStream", async () => {
 		const text = "one\ntwo\nthree\nfour";
 		const ops: ReadOperations = { readFile: async () => Buffer.from(text), access: async () => {} };
-		const withStream: ReadOperations = { ...streamingOps(Buffer.from(text), 1), readFile: ops.readFile };
 		for (const [offset, limit] of [
 			[undefined, undefined],
 			[2, 1],
 			[9, undefined],
 		] as const) {
 			expect(await readWith(ops, offset, limit)).toEqual(referenceOutcome(text, offset, limit));
-		}
-		// Array slicing defines these: limit -1 selects all lines but the last.
-		for (const [offset, limit] of [
-			[2.5, 1],
-			[undefined, -1],
-			[1, 1.5],
-		] as const) {
-			expect(await readWith(withStream, offset, limit)).toEqual(referenceOutcome(text, offset, limit));
 		}
 	});
 
@@ -455,7 +436,7 @@ describe("read tool streaming", () => {
 			{ encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
 		);
 		expect(output).toBe(
-			`[Line 1 is 200.0MB, exceeds 50.0KB limit. Use bash: sed -n '1p' big.log | head -c ${DEFAULT_MAX_BYTES}]`,
+			`[Line 1 is 200.0MB, exceeds 50.0KB limit. Use bash: sed -n '1p' '${resolve("big.log")}' | head -c ${DEFAULT_MAX_BYTES}]`,
 		);
 	});
 

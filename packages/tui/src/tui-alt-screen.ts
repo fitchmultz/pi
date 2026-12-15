@@ -522,11 +522,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private shouldPollTmuxClients(): boolean {
 		if (!this.tmuxClientTracking || this.terminalFocusState === "unfocused") return false;
-		if (this.tmuxClientTracking.deferSixel) return true;
-		if (this.canRefreshTmuxCapabilities()) {
-			return this.hasActiveImages || this.uploadedKittyImages.size > 0;
-		}
-		return this.tmuxPassthrough && this.tmuxPassthroughAll && this.uploadedKittyImages.size > 0;
+		return this.tmuxClientTracking.deferSixel || this.hasActiveImages;
 	}
 
 	private applyCapabilities(
@@ -894,7 +890,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return this.imageProtocol === "kitty" ? deleteAllKittyImages() : "";
 	}
 
-	private prepareKittyScreen(screen: string[]): { lines: string[]; commands: string } {
+	private prepareKittyScreen(screen: string[]): { lines: string[]; commands: string; visible: boolean } {
 		const visibleImageIds = new Set<number>();
 		let commands = this.kittyPlaceholders
 			? prepareKittyUnicodeUploads(screen, this.uploadedKittyImages, visibleImageIds, this.visiblePaneUploadRetries)
@@ -952,8 +948,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (evictedPlaceholderIds.length > 0) {
 			commands += deleteKittyUnicodeImages(evictedPlaceholderIds, this.tmuxPassthrough);
 		}
-		this.syncTmuxClientPoll();
-		return { lines, commands };
+		return { lines, commands, visible: visibleImageIds.size > 0 };
 	}
 
 	protected override resetRenderState(): void {
@@ -2611,19 +2606,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const preparedKittyScreen =
 			(redrawImages || this.kittyPlaceholders) && this.imageProtocol === "kitty"
 				? this.prepareKittyScreen(screen)
-				: { lines: screen, commands: "" };
+				: { lines: screen, commands: "", visible: false };
 		const hadActiveImages = this.hasActiveImages;
+		// Offscreen uploads may outlive the last visible or preloaded image indefinitely.
 		this.hasActiveImages =
 			hasScrollImages ||
-			this.uploadedKittyImages.size > 0 ||
+			preparedKittyScreen.visible ||
 			this.hasVisibleActivatableOverlay() ||
 			screen.some(isImageLine);
 		if (this.hasActiveImages !== hadActiveImages) {
 			if (
 				this.hasActiveImages &&
-				!fullRedraw &&
 				this.tmuxClientTracking &&
-				this.canRefreshTmuxCapabilities() &&
+				((!fullRedraw && this.canRefreshTmuxCapabilities()) || hadUploadedKittyImages) &&
 				!this.tmuxClientTracking.inFlight
 			) {
 				this.scheduleTmuxClientRefresh({ deferSixel: this.imageProtocol === "sixel" });

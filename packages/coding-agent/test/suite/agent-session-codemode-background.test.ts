@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { fauxAssistantMessage, fauxToolCall, type TextContent } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt, type TextContent } from "@earendil-works/pi-ai";
 import type { ClassifierModel, ToolResultMessage, Usage } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -228,7 +228,7 @@ describe("codemode background runs", () => {
 		const harness = await createHarness({
 			provider,
 			initialActiveToolNames: ["codemode"],
-			extensionFactories: [createCodemodeExtension(), registerTools, ...extensionFactories],
+			extensionFactories: [createCodemodeExtension({ hostWaits: true }), registerTools, ...extensionFactories],
 		});
 		harnesses.push(harness);
 		return harness;
@@ -490,6 +490,9 @@ describe("codemode background runs", () => {
 		const receipt = getToolResult(harness, "codemode");
 		await gate.started;
 		expect(gate.starts()).toBe(1);
+		const prompt = getCurrentSystemPrompt(harness.session.messages);
+		expect(prompt).toContain("codemode");
+		expect(prompt).not.toContain("one-shot invocation cancels");
 		expect(receipt.content).toEqual([
 			{
 				type: "text",
@@ -697,13 +700,18 @@ describe("codemode background runs", () => {
 		},
 	);
 
-	it("records a parked completion's usage once when the session is disposed", async () => {
+	it("reports a failed wake without re-parking an admitted completion or duplicating usage (PIF-377)", async () => {
 		const run = createDeferredRunTool(usage(40, 0.4));
 		const harness = await setup([], [toolExtension(run.tool)]);
 		await promptTool(harness, "deferred_run", ["foreground done"]);
 		await run.started;
-		// A listener fails the completion's turn while a save waits for that turn to end. The failed send
-		// parks the run behind the save after its commit and usage.
+		const errors: string[] = [];
+		await harness.session.bindExtensions({
+			onError: ({ event, error }) => {
+				if (event === "background_run") errors.push(error);
+			},
+		});
+		// A listener fails the foreground turn while a save waits for it to end.
 		const turnStarted = Promise.withResolvers<void>();
 		const answer = Promise.withResolvers<void>();
 		harness.setResponses([
@@ -724,7 +732,9 @@ describe("codemode background runs", () => {
 		const pending = harness.session.acquireWorkingSession();
 		answer.resolve();
 		const hold = await pending;
-		expect(hold.blockers).toContain(`Background run ${run.runId()} is awaiting delivery`);
+		expect(hold.blockers).toEqual([]);
+		expect(hold.sleepReady).toBe(true);
+		await vi.waitFor(() => expect(errors).toEqual([`Background run ${run.runId()} failed: listener failed`]));
 		expect(run.commits()).toBe(1);
 		expect(usageEntries(harness)).toHaveLength(1);
 
@@ -786,7 +796,60 @@ describe("codemode background runs", () => {
 		expect(usageEntries(harness)).toHaveLength(0);
 	});
 
-	it("lists a run as background work until the run its completion started has ended", async () => {
+	it("accepts another completion while the first wake-up is still streaming (PIF-377)", async () => {
+		const first = createGatedTool("first");
+		const second = createGatedTool("second");
+		const harness = await setup([first.tool, second.tool]);
+		const woken = Promise.withResolvers<void>();
+		const answer = Promise.withResolvers<void>();
+		harness.setResponses([
+			fauxAssistantMessage(
+				["first", "second"].map((name) =>
+					fauxToolCall(
+						"codemode",
+						{ code: `${BACKGROUND}await tools.${name}({}); store("${name}", 1)` },
+						{ id: name },
+					),
+				),
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("foreground done"),
+			async () => {
+				woken.resolve();
+				await answer.promise;
+				return fauxAssistantMessage(
+					[
+						fauxToolCall("codemode", {
+							code: 'text([load("first"), load("second")]); store("second", 2)',
+						}),
+					],
+					{ stopReason: "toolUse" },
+				);
+			},
+			fauxAssistantMessage("both received"),
+		]);
+		await harness.session.prompt("launch both");
+		await Promise.all([first.started, second.started]);
+		first.release();
+		await woken.promise;
+		try {
+			second.release();
+			await vi.waitFor(() => expect(storeEntries(harness)).toHaveLength(2));
+			expect(await listWork(harness)).toEqual([]);
+			expect(harness.session.agent.getQueuedMessages().steering).toMatchObject([
+				{ role: "custom", details: { runId: "second" } },
+			]);
+		} finally {
+			answer.resolve();
+			await harness.session.waitForIdle();
+		}
+		expect(completions(harness)).toHaveLength(2);
+		expect(storeEntries(harness).at(-1)).toMatchObject({ set: { second: 2 } });
+		expect(getMessageText(getToolResult(harness, "codemode"))).toMatch(/\[\s*1,\s*1\s*\]/);
+		expect(harness.eventsOfType("agent_start")).toHaveLength(2);
+	});
+
+	it("hands off a completion to the foreground before a turn-boundary save (PIF-377)", async () => {
 		const run = createDeferredRunTool();
 		const harness = await setup([], [toolExtension(run.tool)]);
 		await promptTool(harness, "deferred_run");
@@ -806,19 +869,99 @@ describe("codemode background runs", () => {
 		]);
 		run.finish();
 		await woken.promise;
-		// The completion is in the transcript and its run is active; only the run's end clears the entry.
-		expect(completions(harness, "test-background")).toHaveLength(1);
-		expect(harness.session.isIdle).toBe(false);
-		expect(await listWork(harness)).toEqual([
-			{ id: run.runId(), description: "test-background run is awaiting delivery" },
-		]);
-
+		let idle = false;
+		const wait = harness.session.waitForIdle().then(() => {
+			idle = true;
+		});
+		const active = await listWork(harness);
+		const saving = harness.session.acquireWorkingSession({ boundary: "turn" });
 		answer.resolve();
-		await harness.session.waitForIdle();
-		await flush();
+		const hold = await saving;
+		try {
+			expect(hold.boundary).toBe("turn");
+			expect(hold.blockers).toEqual(["Agent continuation remains active"]);
+			expect(active).toEqual([]);
+			expect(idle).toBe(false);
+			expect(completions(harness, "test-background")).toHaveLength(1);
+			expect(harness.session.isIdle).toBe(false);
+		} finally {
+			await hold.release();
+		}
+		await wait;
+		expect(harness.session.isIdle).toBe(true);
+		expect(harness.session.isSettling).toBe(false);
 		expect(await listWork(harness)).toEqual([]);
 		expect(harness.session.getLastAssistantText()).toBe("after completion");
 	});
+
+	it("keeps a completion admitted during settlement visible to the host idle rule (PIF-377)", async () => {
+		const run = createDeferredRunTool();
+		const settling = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const harness = await setup(
+			[],
+			[
+				toolExtension(run.tool),
+				(pi) => {
+					pi.on("agent_settled", async () => {
+						settling.resolve();
+						await resume.promise;
+					});
+				},
+			],
+		);
+		const prompt = promptTool(harness, "deferred_run", ["foreground done", "after completion"]);
+		await settling.promise;
+		try {
+			run.finish();
+			await vi.waitFor(async () => expect(await listWork(harness)).toEqual([]));
+			await harness.session.waitForIdle();
+			expect(await listWork(harness)).toEqual([]);
+			expect(harness.session.isIdle).toBe(true);
+			expect(harness.session.isSettling).toBe(true);
+			expect(completions(harness, "test-background")).toHaveLength(0);
+		} finally {
+			resume.resolve();
+			await prompt;
+		}
+		expect(harness.session.isSettling).toBe(false);
+		expect(completions(harness, "test-background")).toHaveLength(1);
+		expect(harness.session.getLastAssistantText()).toBe("after completion");
+	});
+
+	it.each(["abort", "reload", "navigateTree"] as const)(
+		"lets a background-woken agent_settled handler %s without joining its own run (PIF-377)",
+		async (action) => {
+			const gate = createGatedTool();
+			let settledWork: Awaited<ReturnType<typeof listWork>> | undefined;
+			let returned = false;
+			const harness = await setup(
+				[gate.tool],
+				[
+					(pi) => {
+						pi.on("agent_settled", async () => {
+							if (!completions(harness).length) return;
+							settledWork = await listWork(harness);
+							if (action === "navigateTree") {
+								const prompt = harness.sessionManager.getBranch().find((entry) => entry.type === "message");
+								await harness.session.navigateTree(prompt!.id);
+							} else await harness.session[action]();
+							returned = true;
+						});
+					},
+				],
+			);
+			await launch(harness, `${BACKGROUND}await tools.gated({});`);
+			await gate.started;
+			gate.release();
+			await vi.waitFor(() => expect(returned).toBe(true));
+			expect(settledWork).toEqual([]);
+			expect(harness.session.isSettling).toBe(false);
+			expect(harness.session.getLastAssistantText()).toBe(
+				action === "navigateTree" ? undefined : "after completion",
+			);
+		},
+	);
 
 	it("cancels one listed run without a completion and leaves the other running", async () => {
 		const gate = createGatedTool();
@@ -1272,6 +1415,9 @@ describe("codemode background runs", () => {
 		expect(failed.content[0]).toEqual({ type: "text", text: "Background run bg-b failed.\n" });
 		expect(completionText(failed)).toContain("Script failed");
 		expect(completionText(failed)).toContain("store is full");
+		expect(completionText(failed)).toContain("600024/1048576");
+		expect(completionText(failed)).toContain("write: 600024");
+		expect(completionText(failed)).toContain('"bg_a_0": 200008');
 		expect(storeEntries(harness)).toHaveLength(1);
 		expect(usageEntries(harness)).toHaveLength(2);
 		expect(harness.session.getSessionStats().cost).toBeCloseTo(0.3, 6);

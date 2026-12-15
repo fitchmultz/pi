@@ -230,6 +230,31 @@ describe("openai-responses WebSocket mode", () => {
 		vi.restoreAllMocks();
 	});
 
+	it("PIF-371: pools only one concurrent cold handshake and cleans up both sockets", async () => {
+		vi.useFakeTimers();
+		const sessionId = "cold-race";
+		const request = () =>
+			streamOpenAIResponses(createOpenAIModel(), normalizeContext({ messages: [] }), {
+				apiKey: "sk-test",
+				sessionId,
+			}).result();
+		// Neither handshake can finish until both requests have missed the pool.
+		harness.onConnect(() => {});
+		harness.onConnect((socket) => {
+			socket.emitOpen();
+			harness.sockets[0].emitOpen();
+		});
+		harness.onSend((socket) => emitSimpleReply(socket, "resp_a", "msg_a", "A"));
+		harness.onSend((socket) => emitSimpleReply(socket, "resp_b", "msg_b", "B"));
+		const results = await Promise.all([request(), request()]);
+		expect(results.map((result) => result.stopReason)).toEqual(["stop", "stop"]);
+		expect(harness.sockets).toHaveLength(2);
+		expect.soft(harness.sockets.filter((socket) => !socket.closed)).toHaveLength(1);
+		cleanupSessionResources(sessionId);
+		expect.soft(harness.sockets.map((socket) => socket.closed)).toEqual([true, true]);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
 	it("keeps hosted deadline items in the WebSocket baseline and sends renewal only in the delta", async () => {
 		const model = createOpenAIModel({ id: "gpt-6.3-astra", compat: { supportsPersistentMode: true } });
 		const options = { sessionId: "ws-persistent", apiKey: "sk-test-key", persistent: true };

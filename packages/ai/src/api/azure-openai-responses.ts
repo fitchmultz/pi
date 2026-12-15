@@ -111,7 +111,11 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 				getDeclaredTools(normalizedContext.messages),
 				model.compat?.supportsOpenAIGrammarTools ?? false,
 			);
-			let { params, interleavedToolOutputs } = buildParams(
+			const {
+				params: original,
+				interleavedToolOutputs,
+				finalizePayload,
+			} = buildParams(
 				model,
 				normalizedContext,
 				options,
@@ -120,10 +124,7 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 				configurationUpdateEffort,
 				persistentRoute,
 			);
-			const nextParams = await options?.onPayload?.(params, model);
-			if (nextParams !== undefined) {
-				params = nextParams as ResponseCreateParamsStreaming;
-			}
+			const params = await finalizePayload(original, options?.onPayload);
 			const requestOptions = {
 				...(options?.signal ? { signal: options.signal } : {}),
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
@@ -316,5 +317,5 @@ function buildParams(
 		params.temperature = options.temperature;
 	}
 
-	return { params, interleavedToolOutputs: prompt.interleavedToolOutputs };
+	return { params, interleavedToolOutputs: prompt.interleavedToolOutputs, finalizePayload: prompt.finalizePayload };
 }

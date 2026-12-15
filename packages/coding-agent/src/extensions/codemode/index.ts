@@ -16,13 +16,15 @@ import { codemodeBackgroundMessageRenderer } from "./renderer.ts";
 import {
 	CODEMODE_BACKGROUND_COMPLETION_TYPE,
 	CODEMODE_TOOL_NAME,
+	type CodemodeToolOptions,
 	codemodePromptModes,
 	createCodemodeSection,
 	createCodemodeToolDefinition,
 	isCodemodeHiddenDirectTool,
+	oneShotBackgroundGuidance,
 } from "./tool.ts";
 
-export interface CodemodeExtensionOptions {
+export interface CodemodeExtensionOptions extends Pick<CodemodeToolOptions, "hostWaits"> {
 	/** Overrides the `codemode.mode` setting. */
 	mode?: CodemodeMode;
 	/** Overrides the `codemode.inlineBudget` setting. */
@@ -52,6 +54,7 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 			...createCodemodeToolDefinition({
 				appendEntry: (customType, data) => pi.appendEntry(customType, data),
 				models: options.models ?? true,
+				hostWaits: options.hostWaits,
 				getSessionTools: () => ({ all: pi.getAllTools(), active: pi.getActiveTools() }),
 				getPendingNamespaces: () => pi.getPendingNamespaces(),
 				getToolNamespace: (name) => pi.getAllTools().find((tool) => tool.name === name)?.namespace,
@@ -62,7 +65,7 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 			}),
 			defaultActive: false,
 		});
-		pi.on("before_agent_start", (event) => {
+		pi.on("before_agent_start", (event, ctx) => {
 			const { sections } = event.systemPromptOptions;
 			const active = new Set(pi.getActiveTools());
 			const tools = pi.getAllTools();
@@ -72,6 +75,8 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 					? tools.filter((tool) => isCodemodeHiddenDirectTool(tool, active)).map((tool) => tool.name)
 					: [],
 			);
+			const guidance = oneShotBackgroundGuidance(ctx.mode, options);
+			if (guidance && active.has(CODEMODE_TOOL_NAME)) event.systemPromptOptions.promptGuidelines.push(guidance);
 			const section = active.has(CODEMODE_TOOL_NAME)
 				? createCodemodeSection(
 						tools,

@@ -32,7 +32,10 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		requests.length = 0;
 	});
 
-	async function setup(options: Partial<DefaultResourceLoaderOptions> = {}) {
+	async function setup(
+		options: Partial<DefaultResourceLoaderOptions> = {},
+		workspaceInstruction = "workspace instruction",
+	) {
 		harness = await createHarness();
 		root = join(realpathSync(harness.tempDir), "workspace");
 		repo = join(root, "repo");
@@ -41,7 +44,7 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		const agentDir = join(root, "..", "agent");
 		mkdirSync(agentDir);
 		writeFileSync(join(agentDir, "AGENTS.md"), "agent instruction");
-		writeFileSync(join(root, "AGENTS.md"), "workspace instruction");
+		if (workspaceInstruction) writeFileSync(join(root, "AGENTS.md"), workspaceInstruction);
 		writeFileSync(join(repo, "AGENTS.md"), "shadowed instruction");
 		writeFileSync(join(repo, "AGENTS.override.md"), "\uFEFFrepo instruction");
 		writeFileSync(join(sub, "CLAUDE.MD"), "child instruction");
@@ -92,6 +95,39 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 			.map(getMessageText)
 			.join("\n");
 	}
+
+	it.each(["changed", "added", "removed"])(
+		"reviews %s launch instructions before editing after restore (PIF-375)",
+		async (change) => {
+			await setup({}, change === "added" ? "" : "workspace instruction");
+			const path = join(root, "AGENTS.md");
+			const target = join(root, "target");
+			writeFileSync(target, "original");
+			const hold = await session.acquireWorkingSession();
+			await hold.release();
+			session.dispose();
+			if (change === "removed") rmSync(path);
+			else writeFileSync(path, "updated workspace instruction");
+
+			const restored = await createAgentSession({
+				workingSession: hold.state,
+				modelRuntime: harness.session.modelRuntime,
+			});
+			session = restored.session;
+			await session.bindExtensions({});
+			const edit = () => fauxToolCall("edit", { path: target, edits: [{ oldText: "original", newText: "edited" }] });
+			const review = await run(edit());
+			const prompt = getCurrentSystemPrompt(requests[0]!.messages);
+			expect(prompt.includes("workspace instruction")).toBe(change !== "added");
+			expect(prompt).not.toContain("updated workspace instruction");
+			expect(readFileSync(target, "utf8")).toBe("original");
+			expect(instructions(review)).toContain(
+				change === "removed" ? "no longer apply" : "updated workspace instruction",
+			);
+			await run(edit());
+			expect(readFileSync(target, "utf8")).toBe("edited");
+		},
+	);
 
 	it("uses launch precedence in outer-to-inner order and outside the cached head", async () => {
 		await setup();

@@ -58,10 +58,9 @@ export interface Invocation {
 type BaseRenderContext = Parameters<NonNullable<ToolDefinition<TSchema, unknown, RenderState>["renderCall"]>>[2];
 export type RenderContext = Omit<BaseRenderContext, "args"> & { args: unknown };
 
-interface Delegation {
+interface MutationDelegation {
 	delegatedPath: string;
-	target: string | undefined;
-	mutation: boolean;
+	target: string;
 }
 
 interface Prepared {
@@ -221,9 +220,9 @@ async function runWrapped<TParams extends TSchema, TDetails extends WrappedDetai
 			throw error;
 		}
 		const delegation =
-			delegatedPath === undefined
-				? undefined
-				: { delegatedPath, target: display.cell.current, mutation: isMutation(definition.name) };
+			isMutation(definition.name) && delegatedPath !== undefined && display.cell.current !== undefined
+				? { delegatedPath, target: display.cell.current }
+				: undefined;
 		const working: WorkingDetails = {
 			workingDirectory: cwd,
 			...(path !== undefined ? { workingPath: path, workingTarget: display.cell.current } : {}),
@@ -237,33 +236,27 @@ async function runWrapped<TParams extends TSchema, TDetails extends WrappedDetai
 function withWorkingDetails<TDetails extends WrappedDetails>(
 	result: AgentToolResult<TDetails> | AgentToolResult<EditToolDetails | undefined>,
 	working: WorkingDetails,
-	delegation: Delegation | undefined,
+	delegation: MutationDelegation | undefined,
 ): AgentToolResult<TDetails | WorkingDetails> {
 	const details: unknown = result.details;
-	const rewritten = delegatedRewrite(result, details, delegation);
+	const rewritten = delegation && rewriteMutation(result, details, delegation);
 	const base: Record<string, unknown> = isRecord(details) ? { ...details } : {};
-	if (rewritten.patch !== undefined) {
+	if (rewritten?.patch !== undefined) {
 		base.patch = rewritten.patch;
 	}
 	return {
 		...result,
-		content: rewritten.content,
+		content: rewritten?.content ?? result.content,
 		details: { ...base, ...working },
 	};
 }
 
-function delegatedRewrite(
+function rewriteMutation(
 	result: AgentToolResult<unknown>,
 	details: unknown,
-	delegation: Delegation | undefined,
+	delegation: MutationDelegation,
 ): { content: AgentToolResult<unknown>["content"]; patch: string | undefined } {
-	const hasTruncationHint =
-		isRecord(details) && isRecord(details.truncation) && details.truncation.firstLineExceedsLimit === true;
-	if (delegation === undefined || delegation.target === undefined || (!delegation.mutation && !hasTruncationHint)) {
-		return { content: result.content, patch: undefined };
-	}
-	const display = delegation.mutation ? delegation.target : `'${delegation.target.replaceAll("'", "'\\''")}'`;
-	const content = result.content.map((block) => rewrittenBlock(block, delegation.delegatedPath, display));
+	const content = result.content.map((block) => rewrittenBlock(block, delegation.delegatedPath, delegation.target));
 	const patch = isRecord(details) && typeof details.patch === "string" ? details.patch : undefined;
 	const header = `--- ${delegation.delegatedPath}\n+++ ${delegation.delegatedPath}\n`;
 	if (patch?.startsWith(header)) {

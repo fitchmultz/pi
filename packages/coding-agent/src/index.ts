@@ -235,6 +235,7 @@ export {
 // Footer data provider (git branch + extension statuses - data not otherwise available to extensions)
 export type { ReadonlyFooterDataProvider } from "./core/footer-data-provider.ts";
 export { resolveRequestModel } from "./core/google-api.ts";
+export { type ReadJournalImageBlobOptions, readJournalImageBlob } from "./core/journal-images.ts";
 export type { SourceIdentity, StaleSource } from "./core/loaded-sources.ts";
 export type { RegisteredMcpServer } from "./core/mcp-servers.ts";
 export { convertToLlm } from "./core/messages.ts";

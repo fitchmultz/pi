@@ -40,6 +40,9 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 	];
 	let restored = false;
 	let exitCode = 0;
+	// Recovery can remove a failed attempt from context before it knows whether it can retry.
+	// Only a newer assistant response supersedes the outcome of this invocation.
+	let assistantMsg: AssistantMessage | undefined;
 	let session = runtimeHost.session;
 	let unsubscribe: (() => void) | undefined;
 	let unsubscribeBackpressure: (() => void) | undefined;
@@ -110,6 +113,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		unsubscribe?.();
 		unsubscribeBackpressure?.();
 		unsubscribe = session.subscribe((event) => {
+			if (event.type === "message_end" && event.message.role === "assistant") assistantMsg = event.message;
 			if (mode === "json") {
 				writeRawStdout(`${JSON.stringify(toJsonEvent(event))}\n`);
 			}
@@ -174,30 +178,23 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 			}
 		}
 
-		if (mode === "text") {
-			const state = session.state;
-			// Deadline-expired calls end in synthetic error results, not another assistant turn.
-			const lastMessage = state.messages.findLast((message) => message.role !== "toolResult");
-
-			if (lastMessage?.role === "assistant") {
-				const assistantMsg = lastMessage as AssistantMessage;
-				if (assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted") {
-					console.error(assistantMsg.errorMessage || `Request ${assistantMsg.stopReason}`);
+		if (mode === "text" && assistantMsg) {
+			if (assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted") {
+				console.error(assistantMsg.errorMessage || `Request ${assistantMsg.stopReason}`);
+				exitCode = 1;
+			} else {
+				for (const content of assistantMsg.content) {
+					if (content.type === "text") {
+						writeRawStdout(`${content.text}\n`);
+					}
+				}
+				if (assistantMsg.stopReason === "length") {
+					console.error(
+						isPersistentDeadlineExceeded(assistantMsg)
+							? "Persistent deadline reached. Run /persistent renew to continue."
+							: "Response was truncated: the model reached its output token limit.",
+					);
 					exitCode = 1;
-				} else {
-					for (const content of assistantMsg.content) {
-						if (content.type === "text") {
-							writeRawStdout(`${content.text}\n`);
-						}
-					}
-					if (assistantMsg.stopReason === "length") {
-						console.error(
-							isPersistentDeadlineExceeded(assistantMsg)
-								? "Persistent deadline reached. Run /persistent renew to continue."
-								: "Response was truncated: the model reached its output token limit.",
-						);
-						exitCode = 1;
-					}
 				}
 			}
 		}

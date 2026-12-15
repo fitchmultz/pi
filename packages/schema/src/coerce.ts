@@ -55,7 +55,8 @@ export class Coercer {
 	private readonly dropState = newPassState();
 	private readonly convertState = newPassState();
 	private readonly coerceState = newPassState();
-	private descendRefs = true;
+	// Re-run without conjuncts only when a drop conflicts with constraints elsewhere in the schema.
+	private descendConjuncts = true;
 
 	constructor(compiler: Compiler, schema: unknown) {
 		this.c = compiler;
@@ -70,12 +71,12 @@ export class Coercer {
 			const result = this.coerceTypes(this.convert(this.schema, base, withoutNulls), this.schema, base);
 			if (withoutNulls === value || this.passes(this.schema, base, result) === true) return result;
 			resetPassState(this.dropState);
-			this.descendRefs = false;
+			this.descendConjuncts = false;
 			let baseWithoutNulls: unknown;
 			try {
 				baseWithoutNulls = this.dropOptionalNulls(value, this.schema, base);
 			} finally {
-				this.descendRefs = true;
+				this.descendConjuncts = true;
 			}
 			if (withoutNulls === baseWithoutNulls) return result;
 			const reconciled = this.repairDroppedNulls(this.schema, base, baseWithoutNulls, withoutNulls, result);
@@ -177,8 +178,14 @@ export class Coercer {
 	private dropOptionalNulls(value: unknown, schema: unknown, base: string): unknown {
 		if (!isSchemaObject(schema)) return value;
 		const b = this.baseOf(schema, base);
-		if (this.descendRefs && this.c.draft === "7" && typeof schema.$ref === "string") {
+		if (this.descendConjuncts && this.c.draft === "7" && typeof schema.$ref === "string") {
 			return this.dropRefNulls(value, schema.$ref, b);
+		}
+		if (Array.isArray(schema.allOf)) {
+			// A member can require an otherwise optional sibling property and vice versa.
+			// Keep the whole object as the repair baseline, not just the member's properties.
+			if (!this.descendConjuncts) return value;
+			for (const member of schema.allOf) value = this.dropOptionalNulls(value, member, b);
 		}
 		if (Array.isArray(value)) {
 			if (schema.items !== undefined || Array.isArray(schema.prefixItems)) {
@@ -187,6 +194,14 @@ export class Coercer {
 					return itemSchema === undefined ? item : this.dropOptionalNulls(item, itemSchema, b);
 				});
 			}
+		} else if (isSchemaObject(schema.items) && isObject(value) && wrapsSingleton(schema)) {
+			// Pass 2 will visit this same object as item zero. Keep its shape here so unions still
+			// select their own conversion. Repair drops locally before wrapping shifts error paths by /0.
+			const item = schema.items;
+			return this.reenter(this.dropState, item, value, false, () => {
+				const candidate = this.dropOptionalNulls(value, item, b);
+				return this.repairDroppedNulls(item, b, value, candidate);
+			});
 		} else if (isObject(value)) {
 			value = this.dropPropertyNulls(value, schema, b);
 		}
@@ -206,7 +221,7 @@ export class Coercer {
 				value = this.dropBranchNulls(schema, value, schema.oneOf, b);
 			}
 		}
-		if (this.descendRefs && typeof schema.$ref === "string") {
+		if (this.descendConjuncts && typeof schema.$ref === "string") {
 			value = this.dropRefNulls(value, schema.$ref, b);
 		}
 		return value;
@@ -214,8 +229,8 @@ export class Coercer {
 
 	/**
 	 * Keeps `dropped` when `schema` accepts its converted value; otherwise searches `Explainer` error paths (across all
-	 * union branches, retracting any key whose restored form fails its own schema) over `$ref`-only dropped nulls in
-	 * `orig`, then falls back to `orig` (exact pre-`$ref`-descent pass-1 output) and prunes any `$ref` nulls that fail.
+	 * union branches, retracting any key whose restored form fails its own schema) over nulls dropped by `$ref` or
+	 * `allOf` descent, then falls back to `orig` (pass 1 without those conjuncts) and prunes nulls that fail.
 	 */
 	private repairDroppedNulls(
 		schema: unknown,
@@ -356,9 +371,9 @@ export class Coercer {
 			if (
 				value[key] === null &&
 				!required.has(key) &&
-				(this.descendRefs || !isRef) &&
+				(this.descendConjuncts || !isRef) &&
 				this.passes(property, base, null) === false &&
-				(!this.descendRefs || !this.isUnresolvedTarget(property, base))
+				(!this.descendConjuncts || !this.isUnresolvedTarget(property, base))
 			) {
 				out ??= { ...value };
 				delete out[key];
@@ -394,7 +409,7 @@ export class Coercer {
 			if (candidate === value) continue;
 			const converted = this.coerceTypes(this.convert(schema, base, candidate), schema, base);
 			if (this.passes(schema, base, converted) === true) return candidate;
-			if (this.descendRefs) {
+			if (this.descendConjuncts) {
 				const repaired = this.repairDroppedNulls(schema, base, value, candidate, converted);
 				if (repaired !== value && repaired !== candidate) {
 					const repairedConverted = this.coerceTypes(this.convert(schema, base, repaired), schema, base);
@@ -660,6 +675,24 @@ function itemSchemaAt(schema: SchemaObject, index: number): unknown {
 	if (Array.isArray(schema.items)) return schema.items[index];
 	if (Array.isArray(schema.prefixItems) && index < schema.prefixItems.length) return schema.prefixItems[index];
 	return schema.items;
+}
+
+/** Only homogeneous arrays wrap a singleton; unions and intersections delegate conversion to their members. */
+function wrapsSingleton(schema: SchemaObject): boolean {
+	return (
+		(schema.type === "array" ||
+			(schema.type === undefined &&
+				schema.properties === undefined &&
+				schema.patternProperties === undefined &&
+				!isSchemaObject(schema.additionalProperties))) &&
+		!Array.isArray(schema.prefixItems) &&
+		!Array.isArray(schema.anyOf) &&
+		!Array.isArray(schema.oneOf) &&
+		!Array.isArray(schema.allOf) &&
+		!Array.isArray(schema.enum) &&
+		!Object.hasOwn(schema, "const") &&
+		typeof schema.$ref !== "string"
+	);
 }
 
 /** `items` mapped by `map`; the same array when every item maps to itself. */

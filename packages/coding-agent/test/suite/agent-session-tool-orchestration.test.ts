@@ -12,7 +12,7 @@ import { wrapToolDefinition } from "../../src/core/tools/tool-definition-wrapper
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
 import { createCodemodeToolDefinition } from "../../src/extensions/codemode/tool.ts";
 import { createToolSearchExtension } from "../../src/extensions/tool-search/index.ts";
-import { createHarness, getMessageText, type Harness } from "./harness.ts";
+import { createHarness, getMessageText, getToolResult, type Harness } from "./harness.ts";
 
 /**
  * A tool that calls other tools, built only on the extension API: its own name, exposure, loadout
@@ -64,6 +64,22 @@ describe("AgentSession tool orchestration", () => {
 
 	afterEach(() => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
+	});
+
+	it.each(["offset", "limit"])("PIF-387: rejects invalid read %s values without rounding", async (field) => {
+		const h = await createHarness({ initialActiveToolNames: ["read"] });
+		harnesses.push(h);
+		const path = join(h.tempDir, "paging.txt");
+		writeFileSync(path, "one\ntwo\nthree\n");
+		const calls = [0, -1, 1.5].map((value) => fauxToolCall("read", { path, [field]: value }));
+		h.setResponses([fauxAssistantMessage(calls, { stopReason: "toolUse" }), fauxAssistantMessage("done")]);
+		await h.session.prompt("Read fractional lines");
+		const results = h.session.messages.filter((message) => message.role === "toolResult");
+		expect(results).toHaveLength(calls.length);
+		for (const result of results) {
+			expect(result.isError).toBe(true);
+			expect(getMessageText(result)).toContain(`${field} must be a positive integer`);
+		}
 	});
 
 	it("PIF-364: journals final nested Bash exits and cancellation independently of the error preview", async () => {
@@ -120,7 +136,9 @@ describe("AgentSession tool orchestration", () => {
 				["error", 66, false],
 				["error", undefined, false],
 			]);
-			expect(calls?.[0].error).toBe("0".repeat(500));
+			expect(calls?.[0].error?.length).toBeLessThanOrEqual(500);
+			expect(calls?.[0].error).toContain("\n...\n");
+			expect(calls?.[0].error).toContain("Command exited with code 37");
 			expect(calls?.[2].error).toContain("timed out");
 			expect(calls?.[5].error).toBe("redacted");
 			expect(calls?.[4]).not.toHaveProperty("structuredContent");
@@ -289,6 +307,139 @@ describe("tool_search", () => {
 
 	afterEach(() => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
+	});
+
+	it.each(["only", "on", "off"] as const)(
+		"PIF-384: routes read according to the next provider request with codemode %s",
+		async (mode) => {
+			const active = mode === "off" ? ["read", "tool_search"] : ["read", "codemode", "tool_search"];
+			const h = await createHarness({
+				initialActiveToolNames: active,
+				extensionFactories: [createCodemodeExtension(), createToolSearchExtension()],
+				settings: { codemode: { mode: mode === "off" ? "only" : mode } },
+			});
+			harnesses.push(h);
+			await h.session.bindExtensions({});
+			let declared: string[] = [];
+			h.setResponses([
+				fauxAssistantMessage(fauxToolCall("tool_search", { query: "read" }), { stopReason: "toolUse" }),
+				(context: TranscriptContext) => {
+					declared = getCurrentTools(context.messages).map((tool) => tool.name);
+					return fauxAssistantMessage("done");
+				},
+			]);
+			await h.session.prompt("Find read");
+			const result = getToolResult(h, "tool_search");
+			expect(h.session.getActiveToolNames()).toEqual(active);
+			expect(h.session.getCallableToolNames()).toContain("read");
+			if (mode === "only") {
+				expect(declared).toEqual(["codemode", "tool_search"]);
+				expect(result.details).toEqual({ loaded: [], inline: ["read"] });
+				expect(getMessageText(result)).toContain("through `codemode`");
+				expect(getMessageText(result)).toContain("declare const tools: { read(");
+				expect(getMessageText(result)).not.toContain("call it directly");
+			} else {
+				expect(declared).toEqual(active);
+				expect(result.details).toEqual({ loaded: [], active: ["read"] });
+				expect(getMessageText(result)).toContain("call it directly");
+			}
+		},
+	);
+
+	it.each(["unhide", "hide"])(
+		"PIF-384: tool_search follows a mid-run %s before and after the next request",
+		async (change) => {
+			const hide = change === "hide";
+			const name = hide ? "metrics_query" : "read";
+			const h = await createHarness({
+				initialActiveToolNames: ["tool_search", "codemode", "toggle_tool", ...(hide ? [] : ["read"])],
+				settings: { codemode: { mode: hide ? "on" : "only" } },
+				extensionFactories: [
+					createCodemodeExtension(),
+					createToolSearchExtension(),
+					searchCatalogExtension,
+					(pi) => {
+						pi.registerTool({
+							name: "toggle_tool",
+							label: "Toggle",
+							description: "Change the active tools",
+							parameters: Type.Object({}),
+							exposure: "model-only",
+							executionMode: "sequential",
+							prepareLoadout: ({ declared }) => ({
+								hiddenDeclarations: declared.some((tool) => tool.name === "metrics_query")
+									? ["metrics_query"]
+									: [],
+							}),
+							execute: async () => {
+								pi.setActiveTools(hide ? [...pi.getActiveTools(), name] : [name, "tool_search"]);
+								return { content: [{ type: "text", text: "changed" }], details: {} };
+							},
+						});
+					},
+				],
+			});
+			harnesses.push(h);
+			await h.session.bindExtensions({});
+			const requests: string[][] = [];
+			const capture = (response: ReturnType<typeof fauxAssistantMessage>) => (context: TranscriptContext) => {
+				requests.push(getCurrentTools(context.messages).map((tool) => tool.name));
+				return response;
+			};
+			const search = () => fauxToolCall("tool_search", { query: name });
+			h.setResponses([
+				capture(fauxAssistantMessage([fauxToolCall("toggle_tool", {}), search()], { stopReason: "toolUse" })),
+				capture(fauxAssistantMessage([search()], { stopReason: "toolUse" })),
+				capture(fauxAssistantMessage("done")),
+			]);
+			await h.session.prompt("Change the loadout and find the tool");
+			expect(requests[0]).not.toContain(name);
+			expect(requests[1]!.includes(name)).toBe(!hide);
+			expect(requests[2]!.includes(name)).toBe(!hide);
+			const results = h.session.messages.filter((m) => m.role === "toolResult" && m.toolName === "tool_search");
+			expect(results).toHaveLength(2);
+			// The second search follows the regular turn refresh. The first follows only the
+			// sequential call's loadout change and must agree with that next request too.
+			const expected = hide ? "declare const tools: { metrics_query(" : "read is already active; call it directly.";
+			expect(getMessageText(results[1]!)).toContain(expected);
+			expect(getMessageText(results[0]!)).toContain(expected);
+		},
+	);
+
+	it("PIF-384: flushes pending tool registrations before a mid-run prompt snapshot", async () => {
+		const snapshots: string[][] = [];
+		const h = await createHarness({
+			initialActiveToolNames: ["read", "register"],
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "register",
+						label: "Register",
+						description: "Change visibility when a deferred tool arrives",
+						parameters: Type.Object({}),
+						prepareLoadout: ({ registered }) => ({
+							hiddenDeclarations: registered.some((tool) => tool.name === "late") ? ["read"] : [],
+						}),
+						execute: async (_id, _args, _signal, _update, ctx) => {
+							snapshots.push(ctx.getEffectiveSystemPromptOptions!().hiddenTools!);
+							registerCallerTool(pi, "late", ["tools"], "deferred");
+							snapshots.push(ctx.getEffectiveSystemPromptOptions!().hiddenTools!);
+							return { content: [], details: {} };
+						},
+					});
+				},
+			],
+		});
+		harnesses.push(h);
+		await h.session.bindExtensions({});
+		h.setResponses([
+			fauxAssistantMessage([fauxToolCall("register", {})], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await h.session.prompt("Register late");
+		expect(snapshots).toHaveLength(2);
+		expect(snapshots[0]).not.toContain("read");
+		expect(snapshots[1]).toContain("read");
 	});
 
 	/** Runs the searches in one prompt and returns each result's text and details. */

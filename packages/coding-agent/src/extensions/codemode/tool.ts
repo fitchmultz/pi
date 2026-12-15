@@ -33,6 +33,7 @@ import { CODEMODE_SOURCE_GRAMMAR } from "@earendil-works/pi-codemode/source";
 import { type Static, Type } from "typebox";
 import { getDocsPath } from "../../config.ts";
 import type {
+	ExtensionMode,
 	PendingNamespace,
 	ToolDefinition,
 	ToolInfo,
@@ -71,7 +72,18 @@ export type CodemodeModelRuntime = Pick<
 	"getModelsOfType" | "getAvailableOfType" | "getModelOfType" | "classify" | "generateImages"
 >;
 
+/** Keep the start receipt and the prompt aligned with the lifetime of the host. */
+export function oneShotBackgroundGuidance(
+	mode: ExtensionMode,
+	options: Pick<CodemodeToolOptions, "hostWaits">,
+): string | undefined {
+	if (options.hostWaits || (mode !== "print" && mode !== "json")) return undefined;
+	return "This one-shot invocation cancels unfinished background Codemode scripts on exit, without delivering their results or saving their store writes. Run scripts in the foreground when you need the result.";
+}
+
 export interface CodemodeToolOptions {
+	/** The host keeps print/JSON sessions alive to receive background completions. */
+	hostWaits?: boolean;
 	/** Session tool names and metadata for diagnostics about calls to unavailable tools. */
 	getSessionTools?: () => { all: ToolInfo[]; active: string[] };
 	/** Namespace of a tool, for `api()` and `searchTools()`. */
@@ -160,7 +172,7 @@ function describeScripts(models: boolean): string {
 		CODEMODE_DESCRIPTION,
 		"- Print independent look-ups with `await show(tools.read({ path }), tools.grep({ pattern }))`. It prints each result or error and returns the `Promise.allSettled` results. Keep ordered and state-changing calls out of it.",
 		"- An unpaged `tools.read({ path })` can resolve to up to 1 MiB; `show()` prints the short page and continuation notice.",
-		'- Use `// @options: {"background": true}` to return a receipt and receive the result later as a message. Output defaults to 6000 tokens.',
+		'- Use `// @options: {"background": true}` to return a receipt. The result arrives as a message if the session stays open. Output defaults to 6000 tokens.',
 		"- `store()` allows 256 KiB of JSON per value and 1 MiB per session branch. Delete a key with `store(key, undefined)`.",
 		"- Unless a callable tool uses that name, `await tools.tool_search({ query, limit?, namespace? })` aliases `searchTools()` without loading tools.",
 		models

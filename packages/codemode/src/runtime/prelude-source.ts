@@ -449,10 +449,24 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 					STORE_HINT,
 			);
 		}
-		const next = storedChars - previous + key.length + json.length;
+		const write = key.length + json.length;
+		const next = storedChars - previous + write;
 		if (next > ${MAX_STORE_TOTAL_CHARS}) {
+			// Bound diagnostic work even when the store contains many small keys.
+			const largest = [];
+			for (const [name, value] of stored) {
+				const size = name.length + value.length;
+				if (largest.length === 10 && size <= largest[9].size) continue;
+				largest.push({ name, size });
+				largest.sort((a, b) => b.size - a.size);
+				if (largest.length > 10) largest.pop();
+			}
+			const keys = largest.map(({ name, size }) =>
+				stringify(name.length > 100 ? name.slice(0, 97) + "..." : name) + ": " + size
+			).join(", ");
 			throw new RangeError(
-				"store is full: stored values would exceed ${MAX_STORE_TOTAL_CHARS} characters of JSON. Delete keys with store(key, undefined). " +
+				"store is full: " + storedChars + "/${MAX_STORE_TOTAL_CHARS} characters used; write: " + write +
+				"; would use: " + next + ". Largest keys (key + JSON characters): " + keys + ". Delete keys with store(key, undefined). " +
 					STORE_HINT,
 			);
 		}

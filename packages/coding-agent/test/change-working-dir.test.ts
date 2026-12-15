@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -26,6 +27,7 @@ import { createAgentSession } from "../src/core/sdk.ts";
 import { resolveActiveSessionCwd, SessionExecutionCwdError } from "../src/core/session-cwd.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { DEFAULT_MAX_BYTES, STRUCTURED_MAX_BYTES } from "../src/core/tools/truncate.ts";
 import { backgroundCommandDirectory, listBackgroundCommands } from "../src/extensions/background-command/jobs.ts";
 import { builtInExtensions } from "../src/extensions/index.ts";
 import {
@@ -777,6 +779,43 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		expect(getMessageText(gatedRead)).toContain("Skipped because change_dir failed earlier in this tool batch.");
 		expect(nextTurnRead.isError).toBe(false);
 		expect(getMessageText(nextTurnRead)).toContain("from-sub");
+	});
+
+	it("PIF-385: direct and nested reads give the same runnable long-line hint without rewriting file data", async () => {
+		const h = await createHarness({
+			initialActiveToolNames: ["read", "codemode", "change_dir"],
+			extensionFactories: [createCodemodeExtension({ models: false }), createChangeWorkingDirExtension()],
+		});
+		harnesses.push(h);
+		const dir = join(realpathSync(h.tempDir), "reader's files");
+		mkdirSync(dir);
+		const path = "it's long.txt";
+		const file = join(dir, path);
+		const data = "x".repeat(STRUCTURED_MAX_BYTES + 1);
+		writeFileSync(file, data);
+		const raw = pathToFileURL(join(dir, "raw.txt")).href;
+		writeFileSync(join(dir, "raw.txt"), raw + "x".repeat(DEFAULT_MAX_BYTES));
+		const code = `return {
+			hint: await tools.read({ path: ${JSON.stringify(path)} }),
+			raw: (await tools.read({ path: "raw.txt" })).slice(0, ${raw.length})
+		};`;
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("change_dir", { path: dir }), { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxToolCall("read", { path }), fauxToolCall("codemode", { code })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("done"),
+		]);
+		await h.session.prompt("Read the long line");
+		const hint = getMessageText(getToolResult(h, "read"));
+		expect(hint).toContain("Use bash: sed");
+		expect(hint).not.toContain("file://");
+		const command = hint.slice(hint.indexOf("sed -n"), -1);
+		expect(execFileSync("bash", ["-c", command], { encoding: "utf8" })).toBe(data.slice(0, DEFAULT_MAX_BYTES));
+		const nested = getToolResult(h, "codemode");
+		expect(nested.isError).toBe(false);
+		const output = nested.content[1];
+		expect(output.type === "text" && JSON.parse(output.text)).toEqual({ hint, raw });
 	});
 
 	it("preserves custom tool overrides without rewriting their arguments", async () => {

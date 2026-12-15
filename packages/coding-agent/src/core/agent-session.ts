@@ -156,7 +156,12 @@ import { type NestedCallSummary, NestedToolCallRunner } from "./nested-tool-call
 import type { PromptProgress } from "./prompt-progress.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
 import { clearConfigValueCache } from "./resolve-config-value.ts";
-import { DefaultResourceLoader, type ResourceExtensionPaths, type ResourceLoader } from "./resource-loader.ts";
+import {
+	DefaultResourceLoader,
+	type ResourceExtensionPaths,
+	type ResourceLoader,
+	type ScopedContextTargets,
+} from "./resource-loader.ts";
 import { describeRuntime, RUNTIME_RECORD_ENTRY, type RuntimeRecordData } from "./runtime-record.ts";
 import { discoveryTarget, InstructionTargets, scopedInstructionMessages } from "./scoped-instructions.ts";
 import { resolveActiveSessionCwd, resolveSessionExecutionCwd } from "./session-cwd.ts";
@@ -318,6 +323,8 @@ function withoutDeletedHeaders(headers: ProviderHeaders | undefined): Record<str
 		? Object.fromEntries(Object.entries(headers).filter((entry): entry is [string, string] => entry[1] !== null))
 		: undefined;
 }
+
+type CustomMessageOptions = Parameters<ReplacedSessionContext["sendMessage"]>[1];
 
 interface ReloadOptions {
 	beforeRetire?: () => void;
@@ -1021,6 +1028,19 @@ export class AgentSession {
 		this._restoredWorkingSession = true;
 		this._warnedUnavailableSavedMcpTools = false;
 		this.agent.restoreQueuedMessages(memory);
+		// Snapshot copies have new identities. Only queued inputs need delivery-time processing;
+		// the initial prompt has already been normalized before message_start.
+		for (const queue of [memory.steering, memory.followUp]) {
+			for (const message of queue) {
+				if (
+					message.role === "user" &&
+					typeof message.content !== "string" &&
+					message.content.some((block) => block.type === "image")
+				) {
+					this._queuedMessagesWithImages.add(message);
+				}
+			}
+		}
 		this.agent.steeringMode = memory.steeringMode;
 		this.agent.followUpMode = memory.followUpMode;
 		this._steeringMessages = memory.steeringText;
@@ -1311,12 +1331,15 @@ export class AgentSession {
 		return owner === undefined ? this._instructionDirs : this._backgroundRuns.get(owner)!.instructionDirs;
 	}
 
-	private _pendingInstructions(directories: InstructionTargets): CustomMessage[] {
+	private _pendingInstructions(directories: ScopedContextTargets, before?: AssistantMessage): CustomMessage[] {
 		if (!directories.size) return [];
-		const messages = this._pendingCustomMessages.length
-			? [...this.state.messages, ...this._pendingCustomMessages]
-			: this.state.messages;
-		return scopedInstructionMessages(this._resourceLoader, directories, messages);
+		const messages =
+			!before && this._pendingCustomMessages.length
+				? [...this.state.messages, ...this._pendingCustomMessages]
+				: this.state.messages;
+		// A restored prompt can intentionally predate the loader's current disk inventory.
+		const prompt = this._runSystemPromptOptions ?? this._baseSystemPromptOptions;
+		return scopedInstructionMessages(this._resourceLoader, prompt, directories, messages, before);
 	}
 
 	/** `tool_call` handlers. `parentToolCallId` is set for calls another tool made. */
@@ -1344,7 +1367,7 @@ export class AgentSession {
 			if (!edits) return decision;
 			const targets = this._instructionTargets(parentToolCallId).edit(edits.paths, this.executionCwd, edits.preview);
 			// The model hasn't seen other results from this batch, even if an earlier call already read the file.
-			if (scopedInstructionMessages(this._resourceLoader, targets, this.state.messages, assistantMessage).length) {
+			if (this._pendingInstructions(targets, assistantMessage).length) {
 				return {
 					block: true,
 					reason:
@@ -1654,26 +1677,32 @@ export class AgentSession {
 			for (const message of this._pendingInstructions(run.instructionDirs)) {
 				await this.sendCustomMessage(message, { triggerTurn: false });
 			}
-			await this.sendCustomMessage(
-				{
-					customType: run.customType,
-					content: [
-						{
-							type: "text",
-							text: `Background run ${run.runId} ${state.result.isError ? "failed" : "completed"}.\n`,
-						},
-						...state.result.content,
-					],
-					display: true,
-					details: {
-						runId: run.runId,
-						isError: state.result.isError === true,
-						...(state.nested?.calls ? { nestedCalls: state.nested.calls } : {}),
-						...(state.result.details === undefined ? {} : { resultDetails: state.result.details }),
-					} satisfies BackgroundToolMessageDetails,
+			if (this.workingSessionGate.reserved) return false;
+			const completion: CustomMessage<BackgroundToolMessageDetails> = {
+				role: "custom",
+				timestamp: Date.now(),
+				customType: run.customType,
+				content: [
+					{
+						type: "text",
+						text: `Background run ${run.runId} ${state.result.isError ? "failed" : "completed"}.\n`,
+					},
+					...state.result.content,
+				],
+				display: true,
+				details: {
+					runId: run.runId,
+					isError: state.result.isError === true,
+					...(state.nested?.calls ? { nestedCalls: state.nested.calls } : {}),
+					...(state.result.details === undefined ? {} : { resultDetails: state.result.details }),
 				},
-				{ deliverAs: "steer", triggerTurn: true },
-			);
+			};
+			// The gate enters synchronously: delivery steers, defers while settling or marks a
+			// foreground run active before we unlist the work. Never join that run here: its
+			// settled handlers can themselves cancel background work.
+			void this.workingSessionGate
+				.run(() => this._deliverCustomMessage(this._extensionRunner, completion, { triggerTurn: true }))
+				.catch((error) => this._reportBackgroundRunError(run, error));
 			this._backgroundRuns.delete(run.runId);
 			return true;
 		} catch (error) {
@@ -1746,11 +1775,7 @@ export class AgentSession {
 				// A restored selection can outlive its instructions across compaction, including a retained-tail cut.
 				const cwd = this._resourceLoader.loadScopedContextFiles ? this.executionCwd : this._cwd;
 				if (cwd !== this._cwd) {
-					for (const message of scopedInstructionMessages(
-						this._resourceLoader,
-						new Map([[cwd, "work"]]),
-						this.state.messages,
-					)) {
+					for (const message of this._pendingInstructions(new Map([[cwd, "work"]]))) {
 						this._appendCustomMessage(message);
 					}
 				}
@@ -2924,6 +2949,7 @@ export class AgentSession {
 
 	/** Snapshot of the current run's prompt inputs, or the base inputs between runs. */
 	getEffectiveSystemPromptOptions(): BuildSystemPromptOptions {
+		this._flushToolLoadoutIfDirty();
 		return normalizeBuildSystemPromptOptions(this._runSystemPromptOptions ?? this._currentBaseSystemPromptOptions());
 	}
 
@@ -3033,11 +3059,11 @@ export class AgentSession {
 
 	private _setActiveTools(toolNames: string[]): void {
 		this._toolLoadoutDirty = false;
-		const tools = this._applyToolLoadout(toolNames);
+		const selectedTools = this._applyToolLoadout(toolNames, this._runSystemPromptOptions);
 		for (const name of this._pendingToolNames) {
 			if (!this._isToolUnavailable(name)) this._pendingToolNames.delete(name);
 		}
-		this._rebuildSystemPrompt(tools.map((tool) => tool.name));
+		this._rebuildSystemPrompt(selectedTools);
 	}
 
 	private _scheduleDirtyToolLoadoutFlush(): void {
@@ -3134,7 +3160,7 @@ export class AgentSession {
 	}
 
 	/**
-	 * Set the agent's tools for the given active tool names and return them. The active tools are
+	 * Apply the active selection to the agent and its prompt, returning the selected names. The active tools are
 	 * the registered, non-hidden ones the model may call. Active tools with a
 	 * `prepareLoadout` hook can change the declared descriptions and hide declarations from
 	 * requests (see {@link _installHiddenDeclarationsProjection}).
@@ -3142,7 +3168,7 @@ export class AgentSession {
 	 * The active tools are a set: tools that stay active keep their current order and newly active
 	 * ones are appended, so reordering the same names does not change the prompt (#11495).
 	 */
-	private _applyToolLoadout(toolNames: string[]): AgentTool[] {
+	private _applyToolLoadout(toolNames: string[], prompt: NormalizedBuildSystemPromptOptions | undefined): string[] {
 		this._toolLoadoutDirty = false;
 		const requested = new Set(toolNames);
 		const kept = this.getActiveToolNames().filter((name) => requested.has(name));
@@ -3190,7 +3216,14 @@ export class AgentSession {
 		this._hiddenDeclarationsRaw = hidden;
 		this.agent.state.tools = declared;
 		for (const { name } of declared) this._restoredDeactivatedToolNames.delete(name);
-		return declared;
+		// A later tool in this batch can inspect the loadout before the next turn refresh.
+		// Publish selection and visibility together, retaining the run's other prompt overrides.
+		const selectedTools = declared.map((tool) => tool.name);
+		if (prompt) {
+			prompt.selectedTools = selectedTools;
+			prompt.hiddenTools = [...hidden];
+		}
+		return selectedTools;
 	}
 
 	/** Whether compaction or branch summarization is currently running */
@@ -3325,9 +3358,7 @@ export class AgentSession {
 		options: NormalizedBuildSystemPromptOptions,
 		messages: AgentMessage[] = this.agent.state.messages,
 	): SystemMessage | undefined {
-		options.selectedTools = this._applyToolLoadout(options.selectedTools).map((tool) => tool.name);
-		// The tool list and rules must match the declarations the request carries.
-		options.hiddenTools = [...this._hiddenDeclarations];
+		this._applyToolLoadout(options.selectedTools, options);
 		this._baseSystemPromptOptions.hiddenTools = [...this._hiddenDeclarations];
 		const clockMode = this.persistent && this.persistentProtocol === "codex" ? "client" : "none";
 		if (
@@ -4270,14 +4301,14 @@ export class AgentSession {
 	 */
 	async sendCustomMessage<T = unknown>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "followUpKey">,
-		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
+		options?: CustomMessageOptions,
 	): Promise<void> {
 		return this.workingSessionGate.run(() => this._sendCustomMessage(message, options));
 	}
 
 	private async _sendCustomMessage<T = unknown>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "followUpKey">,
-		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
+		options?: CustomMessageOptions,
 	): Promise<void> {
 		const runner = this._extensionRunner;
 		// Extension sends are fire-and-forget. Record the wake before image processing
@@ -4302,20 +4333,34 @@ export class AgentSession {
 			details: message.details,
 			timestamp: Date.now(),
 		} satisfies CustomMessage<T>;
+		return this._deliverCustomMessage(runner, appMessage, options, message.followUpKey);
+	}
+
+	/** Admit normalized messages synchronously, returning the lifetime of any run they start. */
+	private async _deliverCustomMessage(
+		runner: ExtensionRunner,
+		appMessage: CustomMessage,
+		options?: CustomMessageOptions,
+		followUpKey?: string,
+	): Promise<void> {
 		if (options?.deliverAs === "nextTurn") {
 			this.workingSessionGate.admitTurn(runner);
 			this._pendingNextTurnMessages.push(appMessage);
 		} else if (this.isStreaming && options?.triggerTurn !== false) {
 			this.workingSessionGate.admitTurn(runner);
 			if (options?.deliverAs === "followUp") {
-				this.agent.followUp(message.followUpKey ? { ...appMessage, followUpKey: message.followUpKey } : appMessage);
+				this.agent.followUp(followUpKey ? { ...appMessage, followUpKey } : appMessage);
 			} else {
 				this.agent.steer(appMessage);
 			}
 		} else if (options?.triggerTurn) {
 			// A streaming send may have entered settlement while normalizing its images.
 			if (this._isEmittingAgentSettled) {
-				this._deferTurn(runner, () => this.sendCustomMessage(message, options));
+				this._deferTurn(runner, () =>
+					this.workingSessionGate.run(() =>
+						this._deliverCustomMessage(this._extensionRunner, appMessage, options, followUpKey),
+					),
+				);
 				return;
 			}
 			await this._startRun(runner, { messageType: "custom", message: appMessage });

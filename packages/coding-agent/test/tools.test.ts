@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { stripVTControlCharacters } from "node:util";
 import type { TUI } from "@earendil-works/pi-tui";
 import { applyPatch } from "diff";
@@ -239,10 +240,43 @@ describe("Coding Agent Tools", () => {
 			expect(getTextOutput(await readTool.execute("test-call-8", { path: longFile, offset: 251 }))).toBe(
 				`[Offset 251 is past the end: the file has 250 lines. Reading from line 151 instead.]\n\n${lines.slice(150).join("\n")}`,
 			);
-			// A limit of 0 is a limit: no lines.
-			expect(getTextOutput(await readTool.execute("test-call-8", { path: longFile, offset: 400, limit: 0 }))).toBe(
-				"[Offset 400 is past the end: the file has 250 lines.]",
+		});
+
+		it.each([
+			{ limit: -1 },
+			{ limit: 0 },
+			{ limit: 0.5 },
+			{ limit: 1.5 },
+			{ limit: 0, offset: 400 },
+			{ offset: -1 },
+			{ offset: 0 },
+			{ offset: 0.5 },
+			{ offset: 1.5 },
+		])("PIF-387: rejects invalid line ranges %j even on direct SDK calls", async (input) => {
+			const path = join(testDir, "read-paging.txt");
+			writeFileSync(path, "one\ntwo\nthree\nfour\n");
+			const field = input.limit === undefined ? "offset" : "limit";
+			await expect(readTool.execute("read-range", { path, ...input })).rejects.toThrow(
+				`${field} must be a positive integer`,
 			);
+		});
+
+		it("PIF-387: advances by whole lines until the final page", async () => {
+			const path = join(testDir, "read-paging.txt");
+			writeFileSync(path, "one\ntwo\nthree\nfour\nfive\n");
+			let offset = 1;
+			for (const page of ["one\ntwo", "three\nfour", "five"]) {
+				const output = getTextOutput(await readTool.execute("read-range", { path, offset, limit: 2 }));
+				const [body, notice] = output.split("\n\n");
+				expect(body.trimEnd()).toBe(page);
+				if (page === "five") {
+					expect(notice).toBeUndefined();
+				} else {
+					const next = Number(/offset=(\S+)/.exec(notice)?.[1]);
+					expect(next).toBe(offset + 2);
+					offset = next;
+				}
+			}
 		});
 
 		it("should include truncation details when truncated", async () => {
@@ -266,16 +300,6 @@ describe("Coding Agent Tools", () => {
 			{ source: "one\n", input: { limit: 1 }, expected: "one" },
 			{ source: "one\r\ntwo\r\n", input: { offset: 2, limit: 1 }, expected: "two\r" },
 			{ source: "one\r\ntwo\rthree\n", input: { offset: 2 }, expected: "two\rthree\n" },
-			{
-				source: "one\ntwo\nthree\nfour\n",
-				input: { offset: 2.5, limit: 1.5 },
-				expected: "two\nthree\n\n[1 more line in file. Use offset=4 to continue.]",
-			},
-			{
-				source: "one\ntwo\nthree\nfour",
-				input: { offset: 2, limit: -2 },
-				expected: "two\nthree\n\n[5 more lines in file. Use offset=0 to continue.]",
-			},
 		])("preserves paging and newline semantics for $input on $source", async ({ source, input, expected }) => {
 			const testFile = join(testDir, "read-paging.txt");
 			writeFileSync(testFile, source);
@@ -1166,6 +1190,39 @@ describe("Coding Agent Tools", () => {
 	});
 
 	describe("grep tool", () => {
+		it.each([undefined, "**/*", "*.ts", "src/**/*.ts", "**/*.ts"])(
+			"PIF-386: ignores excluded files even with glob %s",
+			async (glob) => {
+				mkdirSync(join(testDir, ".git"));
+				mkdirSync(join(testDir, "src"));
+				writeFileSync(join(testDir, ".gitignore"), "ignored.ts\n");
+				writeFileSync(join(testDir, "src", "ignored.ts"), "needle\n");
+				writeFileSync(join(testDir, "src", "tracked.ts"), "needle\n");
+				const result = await grepTool.execute("grep-filter", { path: testDir, pattern: "needle", glob });
+				expect(getTextOutput(result)).toBe("src/tracked.ts:1: needle");
+			},
+		);
+
+		it.each([
+			{ glob: "src/!foo.ts", files: ["src/!foo.ts"] },
+			{ glob: "src/*", files: ["src/!foo.ts", "src/foo.ts"] },
+			{ glob: "src/**", files: ["src/!foo.ts", "src/foo.ts"] },
+		])("PIF-386: matches literal ! names with $glob", async ({ glob, files }) => {
+			mkdirSync(join(testDir, "src"));
+			for (const file of ["src/!foo.ts", "src/foo.ts", "!foo.ts"]) writeFileSync(join(testDir, file), "needle\n");
+			const result = await grepTool.execute("grep-bang", { path: testDir, pattern: "needle", glob });
+			expect(getTextOutput(result).split("\n").sort()).toEqual(files.map((file) => `${file}:1: needle`));
+		});
+
+		it("PIF-386: still searches an explicitly named ignored file", async () => {
+			mkdirSync(join(testDir, ".git"));
+			writeFileSync(join(testDir, ".gitignore"), "ignored.ts\n");
+			const path = join(testDir, "ignored.ts");
+			writeFileSync(path, "needle\n");
+			const result = await grepTool.execute("grep-file", { path, pattern: "needle", glob: "*.ts" });
+			expect(getTextOutput(result)).toBe("ignored.ts:1: needle");
+		});
+
 		it.each(["*", "**", "**/*", "./**/*"])("respects ignored build output with glob %s", async (glob) => {
 			mkdirSync(join(testDir, ".git"));
 			mkdirSync(join(testDir, "build"));
@@ -1227,15 +1284,32 @@ describe("Coding Agent Tools", () => {
 			expect(getTextOutput(literalMatch)).toBe("null:1: needle");
 		});
 
-		it.each([
-			{ pattern: "(?<=foo)bar", diagnosis: "regex parse error" },
-			{ pattern: "foo\\nbar", diagnosis: "is not allowed in a regex" },
-		])("should explain which regex syntax grep supports after rejecting $pattern", async ({ pattern, diagnosis }) => {
+		it("suggests literal matching for invalid single-line regex syntax", async () => {
+			const pattern = "(?<=foo)bar";
 			const file = join(testDir, "fixture.txt");
 			writeFileSync(file, `${pattern}\n`);
 			await expect(grepTool.execute("grep-regex-error", { pattern, path: file })).rejects.toThrow(
-				new RegExp(`${diagnosis}[\\s\\S]*default regex engine.*literal: true`),
+				/regex parse error[\s\S]*default regex engine.*literal: true/,
 			);
+		});
+
+		it.each([
+			{ pattern: "foo\nbar", literal: false },
+			{ pattern: "foo\nbar", literal: true },
+			{ pattern: "foo\\nbar", literal: false },
+		])("PIF-386: gives multiline advice for $pattern, literal=$literal", async ({ pattern, literal }) => {
+			const path = join(testDir, "fixture.txt");
+			writeFileSync(path, "foo\nbar\n");
+			const result = grepTool.execute("grep-newline", { path, pattern, literal });
+			await expect(result).rejects.toThrow(/single line.*rg -U.*bash/);
+			await expect(result).rejects.not.toThrow("literal: true");
+		});
+
+		it("PIF-386: searches for a literal backslash-n without multiline mode", async () => {
+			const path = join(testDir, "fixture.txt");
+			writeFileSync(path, "foo\nbar\nfoo\\nbar\n");
+			const result = await grepTool.execute("grep-literal", { path, pattern: "foo\\nbar", literal: true });
+			expect(getTextOutput(result)).toBe("fixture.txt:3: foo\\nbar");
 		});
 
 		it("should respect global limit and include context lines", async () => {
@@ -1896,6 +1970,44 @@ describe("Coding Agent Tools", () => {
 	});
 
 	describe("ls tool", () => {
+		it.each(["Path not found", "Not a directory", "Cannot read directory"])(
+			"PIF-383: removes abort listeners after %s",
+			async (failure) => {
+				const tool = createLsTool(testDir, {
+					operations: {
+						exists: () => failure !== "Path not found",
+						stat: () => ({ isDirectory: () => failure !== "Not a directory" }),
+						readdir: () => {
+							throw new Error("unreadable");
+						},
+					},
+				});
+				const { signal } = new AbortController();
+				await expect(tool.execute("ls-fail", {}, signal)).rejects.toThrow(failure);
+				expect(getEventListeners(signal, "abort")).toHaveLength(0);
+			},
+		);
+
+		it("PIF-383: stops traversal when aborted during an entry stat", async () => {
+			const controller = new AbortController();
+			let stats = 0;
+			const tool = createLsTool(testDir, {
+				operations: {
+					exists: () => true,
+					stat: async () => {
+						if (++stats === 2) controller.abort();
+						return { isDirectory: () => true };
+					},
+					readdir: () => Array.from({ length: 100 }, (_, i) => String(i)),
+				},
+			});
+			await expect(tool.execute("ls-abort", {}, controller.signal)).rejects.toThrow("Operation aborted");
+			// Drain the traversal's pending microtasks even if the public promise rejected early.
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(stats).toBe(2);
+			expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+		});
+
 		it("should list dotfiles and directories", async () => {
 			writeFileSync(join(testDir, ".hidden-file"), "secret");
 			mkdirSync(join(testDir, ".hidden-dir"));

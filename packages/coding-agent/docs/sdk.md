@@ -120,7 +120,7 @@ A steering message enters after the current assistant turn and its tool calls. A
 
 An idle session can start a run without new input when background work ends. `waitForIdle()` does not wait for that work. `getBackgroundWork()` lists it:
 
-- Background tool runs started with `ctx.runInBackground()`, such as a `codemode` background script. A run is listed from its start until the run that its completion message started has ended.
+- Background tool runs started with `ctx.runInBackground()`, such as a `codemode` background script. A run is listed from its start until the session accepts its completion message. Any turn that message starts is foreground work.
 - Work that extensions report through the [`background_work`](extensions.md#background_work) event. The `background_command` extension reports each job from its start until its completion notice is in the session; see [Background commands](background-command.md#completion-and-lifetime).
 
 Each item has an `id`, a one-line `description`, an optional `survivesRestart` flag (default `false`; `true` for detached `background_command` jobs and other work that outlives a managed worker replacement), and `cancel()`. `cancel()` resolves when cancellation is requested; the work may still be stopping, and a cancelled job stays listed until its notice records the outcome. `getBackgroundWork()` only asks: it writes nothing, cancels nothing and does not disturb a working-session save.

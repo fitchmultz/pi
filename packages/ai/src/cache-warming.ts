@@ -1,6 +1,6 @@
 // Prompt cache warming policy shared by pi's hosts: when a refresh is due, whether a request can be replayed, and
 // whether a refresh pays for itself. Hosts own the scheduling; this module owns the numbers.
-import { calculateCost, hasApi } from "./models.ts";
+import { calculateCost, hasApi, isChatGPTSignIn, supportsPersistentMode } from "./models.ts";
 import type { Api, CacheRetention, Model, SimpleStreamOptions, Usage } from "./types.ts";
 import { getProviderEnvValue } from "./utils/provider-env.ts";
 
@@ -112,6 +112,20 @@ export function getPromptCacheTtlMs(model: Model<Api>, options: SimpleStreamOpti
  */
 export function isCacheWarmingReplayable(model: Model<Api>, options: SimpleStreamOptions | undefined): boolean {
 	if (usesGoogleImplicitCache(model.api)) return false;
+	// A warm replay drops persistent reasoning and the hosted clock, changing the cached prefix.
+	if (options?.persistent && supportsPersistentMode(model)) return false;
+	if (
+		hasApi(model, "openai-responses") ||
+		hasApi(model, "openai-codex-responses") ||
+		hasApi(model, "azure-openai-responses")
+	) {
+		// Compaction and ChatGPT sign-in both omit max_output_tokens, even on models that normally accept it.
+		return (
+			options?.providerSummary === undefined &&
+			model.compat?.supportsMaxOutputTokens !== false &&
+			!(model.api === "openai-responses" && isChatGPTSignIn(model, options?.apiKey))
+		);
+	}
 	if (!options?.reasoning || !hasApi(model, "anthropic-messages")) return true;
 	return model.compat?.forceAdaptiveThinking === true;
 }

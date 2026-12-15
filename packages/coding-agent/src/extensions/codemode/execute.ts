@@ -41,6 +41,7 @@ import {
 import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
 import type { ExtensionToolContext, PendingNamespace, ToolNamespace } from "../../core/extensions/types.ts";
+import { previewNestedError } from "../../core/nested-tool-calls.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import { allowsToolCaller } from "../../core/tool-callers.ts";
 import {
@@ -73,11 +74,11 @@ import {
 	type CodemodeToolInput,
 	type CodemodeToolOptions,
 	getCodemodeCallableTools,
+	oneShotBackgroundGuidance,
 	toCodemodeDeclaration,
 } from "./tool.ts";
 
 const ARGS_PREVIEW_CHARS = 200;
-const ERROR_PREVIEW_CHARS = 500;
 /** `models.classify()` and `models.generateImages()` calls one script may have in flight; `Promise.all` over many items queues the rest. */
 const MAX_CONCURRENT_MODEL_CALLS = 4;
 /**
@@ -145,15 +146,6 @@ const MODEL_TYPES: ReadonlySet<string> = new Set<ModelType>(["chat", "image", "c
 
 function truncateText(text: string, maxChars: number): string {
 	return text.length > maxChars ? `${sliceHead(text, maxChars - 3)}...` : text;
-}
-
-function previewError(text: string): string {
-	if (text.length <= ERROR_PREVIEW_CHARS) return text;
-	const omission = "\n...\n";
-	const available = ERROR_PREVIEW_CHARS - omission.length;
-	// Tools like bash put their diagnosis and recovery instructions after their output.
-	const headChars = Math.floor(available / 3);
-	return `${sliceHead(text, headChars)}${omission}${sliceTail(text, available - headChars)}`;
 }
 
 function previewArgs(args: unknown): string {
@@ -380,17 +372,33 @@ export function readCodemodeStore(branch: readonly SessionEntry[]): Record<strin
 	return Object.fromEntries(readCodemodeStoreMap(branch));
 }
 
-/** Total JSON character count of the branch store after applying `writes`. */
-function mergedStoreChars(branch: readonly SessionEntry[], writes: CodemodeStoreEntryData): number {
-	const merged = readCodemodeStoreMap(branch);
-	for (const key of writes.delete) merged.delete(key);
-	for (const [key, value] of Object.entries(writes.set)) merged.set(key, value);
-	let total = 0;
-	for (const [key, value] of merged) {
+/** Recheck the live branch at commit: another script can have filled it since this script started. */
+function storeCommitError(branch: readonly SessionEntry[], writes: CodemodeStoreEntryData): string | undefined {
+	const current = readCodemodeStoreMap(branch);
+	const deleted = new Set(writes.delete);
+	let used = 0;
+	let retained = 0;
+	for (const [key, value] of current) {
 		const json = JSON.stringify(value);
-		if (json !== undefined) total += key.length + json.length;
+		if (json === undefined) continue;
+		const size = key.length + json.length;
+		used += size;
+		if (!deleted.has(key) && !Object.hasOwn(writes.set, key)) retained += size;
 	}
-	return total;
+	let write = 0;
+	for (const [key, value] of Object.entries(writes.set)) write += key.length + JSON.stringify(value).length;
+	const next = retained + write;
+	if (next <= MAX_STORE_TOTAL_CHARS) return undefined;
+
+	const largest = Array.from(current, ([key, value]) => ({
+		key,
+		size: key.length + (JSON.stringify(value)?.length ?? 0),
+	}))
+		.sort((a, b) => b.size - a.size)
+		.slice(0, 10)
+		.map(({ key, size }) => `${JSON.stringify(truncateText(key, 100))}: ${size}`)
+		.join(", ");
+	return `store is full: ${used}/${MAX_STORE_TOTAL_CHARS} characters used; write: ${write}; would use: ${next}. Largest keys (key + JSON characters): ${largest}. Delete keys with store(key, undefined).`;
 }
 
 /** Default token budget for script output. */
@@ -695,11 +703,13 @@ function startBackgroundCodemode(
 			},
 		};
 	});
+	const guidance =
+		oneShotBackgroundGuidance(ctx.mode, options) ?? "Its result arrives as a message when the script finishes.";
 	return {
 		content: [
 			{
 				type: "text",
-				text: `Script running in background.\nRun ${runId}. Its result arrives as a message when the script finishes.`,
+				text: `Script running in background.\nRun ${runId}. ${guidance}`,
 			},
 		],
 		details: { calls: [], background: { runId } },
@@ -743,22 +753,27 @@ function startScript(
 	publish();
 
 	const rows: NestedRows = {
+		publish,
 		start: (name, args) => {
 			const record: CodemodeNestedCall = { id: `${toolCallId}/?`, name, args: previewArgs(args), status: "running" };
 			calls.push(record);
-			publish();
 			return { record, startedAt: performance.now() };
 		},
 		run: async ({ record, startedAt: rowStartedAt }, tool, args, callSignal, setDisplay) => {
 			// Only tools from ctx.tools are callable, so ctx is set here.
 			if (!ctx) throw new Error("Tool calls need a session");
 			record.name = tool.name;
-			const outcome = await ctx.executeTool(tool.name, args, { signal: callSignal });
-			record.id = outcome.toolCall.id;
+			const outcome = await ctx.executeTool(tool.name, args, {
+				signal: callSignal,
+				onStart: (id) => {
+					record.id = id;
+					publish();
+				},
+			});
 			record.durationMs = performance.now() - rowStartedAt;
 			if (outcome.isError) {
 				record.status = callSignal.aborted ? "cancelled" : "error";
-				record.error = previewError(textOf(outcome.result) || `Tool "${tool.name}" failed`);
+				record.error = previewNestedError(textOf(outcome.result) || `Tool "${tool.name}" failed`);
 			} else {
 				record.status = "ok";
 			}
@@ -781,7 +796,7 @@ function startScript(
 		fail: ({ record, startedAt: rowStartedAt }, error, callSignal) => {
 			record.durationMs = performance.now() - rowStartedAt;
 			record.status = callSignal.aborted ? "cancelled" : "error";
-			record.error = previewError(error instanceof Error ? error.message : String(error));
+			record.error = previewNestedError(error instanceof Error ? error.message : String(error));
 			publish();
 		},
 	};
@@ -952,10 +967,8 @@ function startScript(
 		const { set, delete: deleted } = result.storeWrites;
 		if (Object.keys(set).length === 0 && deleted.length === 0) return undefined;
 		if (ctx) {
-			const total = mergedStoreChars(ctx.sessionManager.getBranch({ images: "defer" }), result.storeWrites);
-			if (total > MAX_STORE_TOTAL_CHARS) {
-				return `store is full: stored values would exceed ${MAX_STORE_TOTAL_CHARS} characters of JSON (${total}). Delete keys with store(key, undefined).`;
-			}
+			const error = storeCommitError(ctx.sessionManager.getBranch({ images: "defer" }), result.storeWrites);
+			if (error) return error;
 		}
 		options.appendEntry?.(CODEMODE_STORE_ENTRY_TYPE, { set, delete: deleted });
 		return undefined;
@@ -971,6 +984,7 @@ interface NestedRow {
 
 /** The rows of the script's nested calls: one starts running, then runs its tool or fails before the tool ran. */
 interface NestedRows {
+	publish(): void;
 	start(name: string, args: unknown): NestedRow;
 	run(
 		row: NestedRow,
@@ -1062,6 +1076,8 @@ function createPendingCalls(
 			// The sandbox calls only under one of `names`, by the namespace's name and the rest as the script wrote it.
 			const entry = named([pendingNamespaceOf(name, names)!])[0]!;
 			const row = rows.start(name, args);
+			// Only pending tools need a visible row before they have a dispatch ID.
+			rows.publish();
 			let tool: AgentTool<any> | undefined;
 			try {
 				await waitForPending([entry], signal);
@@ -1325,7 +1341,7 @@ function createModelGlobals(
 		const result = await limit(() => run(resolved, checked));
 		record.durationMs = performance.now() - startedAt;
 		record.status = result.stopReason === "stop" ? "ok" : result.stopReason === "aborted" ? "cancelled" : "error";
-		if (result.errorMessage) record.error = truncateText(result.errorMessage, ERROR_PREVIEW_CHARS);
+		if (result.errorMessage) record.error = previewNestedError(result.errorMessage);
 		if (result.usage) {
 			record.cost = result.usage.cost.total;
 			addUsage(result.usage);

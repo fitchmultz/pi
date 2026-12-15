@@ -8,13 +8,7 @@
  * Nothing here runs until a tool calls `ctx.executeTool()`.
  */
 
-import type {
-	AgentTool,
-	AgentToolCall,
-	AgentToolCallOutcome,
-	AgentToolResult,
-	AgentToolUpdateCallback,
-} from "@earendil-works/pi-agent-core";
+import type { AgentTool, AgentToolCall, AgentToolCallOutcome, AgentToolResult } from "@earendil-works/pi-agent-core";
 import {
 	contentText,
 	type JsonObject,
@@ -22,6 +16,8 @@ import {
 	type NestedToolCalls,
 	type Usage,
 } from "@earendil-works/pi-ai";
+import type { ExecuteToolOptions } from "./extensions/types.ts";
+import { sliceHead, sliceTail } from "./tools/truncate.ts";
 import { combineUsage } from "./usage-totals.ts";
 
 /**
@@ -37,6 +33,15 @@ export const NESTED_CALL_LIMITS = {
 } as const;
 
 const encoder = new TextEncoder();
+
+/** Keep the start of the output and the terminal diagnosis in both nested call receipts. */
+export function previewNestedError(text: string): string {
+	if (text.length <= NESTED_CALL_LIMITS.maxErrorChars) return text;
+	const omission = "\n...\n";
+	const available = NESTED_CALL_LIMITS.maxErrorChars - omission.length;
+	const headChars = Math.floor(available / 3);
+	return `${sliceHead(text, headChars)}${omission}${sliceTail(text, available - headChars)}`;
+}
 
 /** What the nested calls of one model-issued tool call leave on its tool result message. */
 export interface NestedCallSummary {
@@ -94,7 +99,7 @@ export class NestedCallRecorder {
 		if (isError) {
 			record.cancelled = signal?.aborted ?? false;
 			const errorText = contentText(result.content ?? []);
-			if (errorText) record.error = errorText.slice(0, NESTED_CALL_LIMITS.maxErrorChars);
+			if (errorText) record.error = previewNestedError(errorText);
 		}
 		// The final tool_result hook may have replaced or removed Bash's structured output.
 		const output = result.structuredContent;
@@ -120,12 +125,7 @@ export class NestedCallRecorder {
 	}
 }
 
-export interface NestedToolCallOptions {
-	/** Defaults to the calling tool's signal. */
-	signal?: AbortSignal;
-	/** Receives partial results of the nested tool, in addition to `tool_execution_update` events. */
-	onUpdate?: AgentToolUpdateCallback;
-}
+export type NestedToolCallOptions = ExecuteToolOptions;
 
 /** `tool_execution_*` events of nested calls. */
 export type NestedToolExecutionEvent =
@@ -209,6 +209,7 @@ export class NestedToolCallRunner {
 			arguments: (args ?? {}) as AgentToolCall["arguments"],
 		};
 		const record = scope.recorder.start(toolCall);
+		options.onStart?.(toolCall.id);
 		await this.host.emit({
 			type: "tool_execution_start",
 			toolCallId: toolCall.id,

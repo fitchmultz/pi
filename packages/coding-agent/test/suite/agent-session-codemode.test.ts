@@ -1020,6 +1020,59 @@ describe("codemode options and store", () => {
 		expect(calls.map((call) => call.status)).toEqual(["ok", "ok", "error", "ok", "ok"]);
 	});
 
+	it("keeps dispatched IDs for concurrent calls cut off by a script timeout (PIF-379)", async () => {
+		const release = Promise.withResolvers<void>();
+		const harness = await setup([
+			(pi) => {
+				pi.registerTool({
+					name: "blocked",
+					label: "Blocked",
+					description: "Hold until after script settlement",
+					parameters: Type.Object({}),
+					async execute() {
+						await release.promise;
+						return { content: [], details: {} };
+					},
+				});
+			},
+		]);
+		try {
+			const result = await run(
+				harness,
+				'// @options: {"timeout_ms": 1000}\nawait Promise.all([tools.blocked({}), tools.blocked({})])',
+			);
+			expect(result.isError).toBe(true);
+			const ids = [1, 2].map((n) => `${result.toolCallId}/${n}`);
+			expect(result.nestedCalls?.calls.map((call) => call.id)).toEqual(ids);
+			expect(result.details).toMatchObject({ calls: ids.map((id) => ({ id, status: "cancelled" })) });
+			const updates = harness
+				.eventsOfType("tool_execution_update")
+				.filter((event) => event.toolCallId === result.toolCallId);
+			expect(updates.at(-1)?.partialResult.details).toMatchObject({
+				calls: ids.map((id) => ({ id, status: "running" })),
+			});
+		} finally {
+			release.resolve();
+		}
+	});
+
+	it("reports the largest current keys and attempted size when a sandbox write overflows (PIF-388)", async () => {
+		const harness = await setup();
+		const result = await run(
+			harness,
+			`
+			for (let i = 0; i < 4; i++) store("k" + i, "a".repeat(250000 + i));
+			store("extra", "b".repeat(50000));
+		`,
+		);
+		expect(result.isError).toBe(true);
+		const error = resultText(result);
+		expect(error).toContain("1000022/1048576");
+		expect(error).toContain("write: 50007");
+		expect(error).toContain('"k3": 250007, "k2": 250006, "k1": 250005, "k0": 250004');
+		expect(storeEntries(harness)).toHaveLength(0);
+	});
+
 	it("applies the timeout_ms option and rejects invalid options", async () => {
 		const harness = await setup();
 		const timedOut = await run(harness, '// @options: {"timeout_ms": 200}\nwhile (true) {}');
@@ -1192,14 +1245,14 @@ describe("codemode options and store", () => {
 		{ ending: "exit 3", expected: "Command exited with code 3", promiseStatus: "fulfilled" },
 		{ ending: "sleep 5", expected: "Command timed out after 0.5 seconds", promiseStatus: "rejected" },
 	])(
-		"keeps the diagnosis from a long bash error ($ending) in the nested call record",
+		"keeps the diagnosis from a long bash error ($ending) in both nested call records (PIF-380)",
 		async ({ ending, expected, promiseStatus }) => {
 			const harness = await createHarness({
 				initialActiveToolNames: ["codemode", "bash"],
 				extensionFactories: [createCodemodeExtension()],
 			});
 			harnesses.push(harness);
-			const command = `printf 'started\\n%0800d\\n' 0; ${ending}`;
+			const command = `printf 'started\\n%01200d\\n' 0; ${ending}`;
 			const args = JSON.stringify({ command, timeout: 0.5 });
 			const result = await run(harness, `return (await Promise.allSettled([tools.bash(${args})]))[0].status;`);
 			expect(result.isError).toBe(false);
@@ -1209,6 +1262,7 @@ describe("codemode options and store", () => {
 			expect(call.error).toMatch(/^started\n/);
 			expect(call.error?.endsWith(expected)).toBe(true);
 			expect(call.error?.length).toBeLessThanOrEqual(500);
+			expect(result.nestedCalls?.calls[0]?.error).toEqual(call.error);
 		},
 	);
 
