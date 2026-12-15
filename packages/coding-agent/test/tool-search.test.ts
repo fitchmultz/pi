@@ -66,6 +66,12 @@ describe("Bm25Ranker", () => {
 		expect(ranker.rank("tickets", documents, 8)).toEqual([]);
 	});
 
+	it("does not match a state parameter when searching for stats", () => {
+		const monitor = createToolSearchDocument(tool("mcp__monitor__get_stats", "Read statistics."));
+		const matches = new Bm25Ranker().rank("stats", [...documents, monitor], 8);
+		expect(matches.filter((match) => match.strong).map((match) => match.name)).toEqual([monitor.name]);
+	});
+
 	it("filters on literal +names without scoring stop words", () => {
 		const ranker = new Bm25Ranker();
 		const entries = [
@@ -248,10 +254,19 @@ describe("Bm25Ranker", () => {
 			for (const query of ["tracker list listing missing", "tracker listing list missing"]) {
 				expect(strong(query)).toEqual([]);
 			}
-			const entry = { name: "tracker_listing", text: "Listed projects." };
-			expect(ranker.rank("tracker listing listed missing", [entry], 1)[0].strong).toBe(false);
 			for (const text of ["run", "café", "mp33"]) {
 				expect(ranker.rank(`${text}ing`, [{ name: "helper", text }], 1)).toEqual([]);
+			}
+		});
+
+		it("credits overlapping query and document roots only once regardless of query order", () => {
+			const formation = { name: "mcp__sports__get_formation", text: "Show team formation." };
+			for (const query of ["form format formation", "formation form format"]) {
+				expect(ranker.rank(query, [formation], 1)[0].strong, query).toBe(false);
+			}
+			const entry = { name: "tracker_listing", text: "Listed projects." };
+			for (const query of ["tracker listing listed missing", "tracker listed listing missing"]) {
+				expect(ranker.rank(query, [entry], 1)[0].strong, query).toBe(false);
 			}
 		});
 

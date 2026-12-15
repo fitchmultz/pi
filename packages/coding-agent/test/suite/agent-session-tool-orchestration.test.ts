@@ -310,6 +310,128 @@ describe("tool_search", () => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
 
+	it("waits until the next turn for a tool loaded earlier in a sequential batch", async () => {
+		const h = await createHarness({
+			initialActiveToolNames: ["tool_search"],
+			extensionFactories: [
+				createToolSearchExtension(),
+				(pi) => registerCallerTool(pi, "report_load", undefined, "deferred"),
+			],
+		});
+		harnesses.push(h);
+		h.session.agent.toolExecution = "sequential";
+		const report = () => fauxToolCall("report_load", {});
+		h.setResponses([
+			fauxAssistantMessage([fauxToolCall("tool_search", { query: "report_load" }), report()], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage(report(), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await h.session.prompt("Load and use the report");
+		expect(getToolResult(h, "tool_search").details).toEqual({ loaded: ["report_load"] });
+		const results = h.session.messages.filter((m) => m.role === "toolResult" && m.toolName === "report_load");
+		expect(results).toMatchObject([{ isError: true }, { isError: false }]);
+		expect(getMessageText(results[0])).toBe(
+			"Tool report_load is already loaded and will be available on your next turn. Call it directly on your next turn instead of searching again.",
+		);
+		expect(getMessageText(results[1])).toBe("report_load");
+	});
+
+	it("uses the raw script name when the normalized identifier calls another tool", async () => {
+		const h = await createHarness({
+			initialActiveToolNames: ["tool_search", "codemode", "report_lookup"],
+			extensionFactories: [
+				createToolSearchExtension(),
+				createCodemodeExtension(),
+				(pi) => {
+					registerCallerTool(pi, "report_lookup", undefined, "deferred");
+					registerCallerTool(pi, "report-lookup", ["tools"], "deferred");
+				},
+			],
+		});
+		harnesses.push(h);
+		const code = 'return await tools["report-lookup"]({})';
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("report-lookup", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage(fauxToolCall("tool_search", { query: "report-lookup" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage(fauxToolCall("codemode", { code }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await h.session.prompt("Find and call report-lookup");
+		expect(getMessageText(getToolResult(h, "codemode"))).toContain("report-lookup");
+		const direct = getToolResult(h, "report-lookup");
+		expect(direct.isError).toBe(true);
+		const search = getToolResult(h, "tool_search");
+		expect(search.details).toMatchObject({ inline: ["report-lookup"] });
+		for (const result of [direct, search]) {
+			expect.soft(getMessageText(result)).toContain('return await tools["report-lookup"]({ ... })');
+		}
+	});
+
+	it("suggests a working exact search for a stop-word tool name", async () => {
+		const h = await createHarness({
+			initialActiveToolNames: ["tool_search"],
+			extensionFactories: [
+				createToolSearchExtension(),
+				(pi) => {
+					pi.registerTool({
+						name: "at",
+						label: "Schedule",
+						description: "Schedule a reminder.",
+						parameters: Type.Object({}),
+						exposure: "deferred",
+						execute: async () => ({ content: [], details: {} }),
+					});
+				},
+			],
+		});
+		harnesses.push(h);
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("at", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage(fauxToolCall("tool_search", { query: "schedule missing" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage(fauxToolCall("tool_search", { query: "+at" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await h.session.prompt("Find the scheduling tool");
+		const results = h.session.messages.filter((m) => m.role === "toolResult");
+		expect(results[0].isError).toBe(true);
+		expect(results[1].details).toEqual({ loaded: [], listed: ["at"] });
+		expect(results[2].details).toEqual({ loaded: ["at"] });
+		for (const result of results.slice(0, 2)) {
+			expect.soft(getMessageText(result)).toContain('tool_search({ query: "+at" })');
+		}
+	});
+
+	it("does not invent query arguments for a replacement tool_search", async () => {
+		const h = await createHarness({
+			initialActiveToolNames: ["tool_search"],
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "tool_search",
+						label: "Search",
+						description: "Find tools by keyword.",
+						parameters: Type.Object({ keyword: Type.String() }),
+						reachesTools: () => "all",
+						execute: async () => ({ content: [], details: {} }),
+					});
+					registerCallerTool(pi, "report_load", undefined, "deferred");
+				},
+			],
+		});
+		harnesses.push(h);
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("report_load", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await h.session.prompt("Load a report");
+		const result = getToolResult(h, "report_load");
+		expect(result.isError).toBe(true);
+		expect(getMessageText(result)).toContain("Use `tool_search` to load it before calling it directly.");
+		expect(getMessageText(result)).not.toContain("query:");
+	});
+
 	const browserQuery = "browser open page screenshot click evaluate javascript web page";
 	it.each([
 		{ query: browserQuery, inline: false },

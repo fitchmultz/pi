@@ -36,6 +36,25 @@ const CODEMODE_TOOL_NAME = "codemode";
 const TEXT_OUTPUT_SCHEMA: CodemodeJsonSchema = { type: "string" };
 export const DEFAULT_TOOL_SEARCH_LIMIT = 8;
 
+/** Stop words are searchable as required names, but omitted from ordinary queries. */
+export function toolSearchRetry(name: string): string {
+	const query = tokenize(name).length === 0 ? `+${name}` : name;
+	return `${TOOL_SEARCH_TOOL_NAME}({ query: ${JSON.stringify(query)} })`;
+}
+
+/** Codemode keeps the raw name even when another tool owns the normalized identifier. */
+export function codemodeToolCall(name: string, tools: Iterable<{ name: string }>): string {
+	const id = toCodemodeIdentifier(name);
+	if (id !== name) {
+		for (const tool of tools) {
+			if (tool.name !== name && toCodemodeIdentifier(tool.name) === id) {
+				return `return await tools[${JSON.stringify(name)}]({ ... })`;
+			}
+		}
+	}
+	return `return await tools.${id}({ ... })`;
+}
+
 /** A tool as the ranker sees it: its name and the texts built by {@link createToolSearchDocument}. */
 export interface ToolSearchDocument {
 	name: string;
@@ -175,9 +194,9 @@ interface IndexedDocument {
 	namespaceNameTerms: ReadonlySet<string>;
 	namespaceTerms: ReadonlySet<string>;
 	/** Relevance only: tool and server names, local name alone, and the tool's own description and schema. */
-	nameRoots: ReadonlySet<string>;
+	nameRootTokens: ReadonlyMap<string, readonly string[]>;
 	localNameRoots: ReadonlySet<string>;
-	textRoots: ReadonlySet<string>;
+	textRootTokens: ReadonlyMap<string, readonly string[]>;
 }
 
 function indexDocument(document: ToolSearchDocument): IndexedDocument {
@@ -199,14 +218,27 @@ function indexDocument(document: ToolSearchDocument): IndexedDocument {
 		textLength: [...textCounts.values()].reduce((sum, count) => sum + count, 0),
 		namespaceNameTerms: new Set(namespaceTerms),
 		namespaceTerms: new Set(tokenize(document.namespaceText ?? "")),
-		nameRoots: new Set([...toolTerms, ...namespaceTerms].flatMap(inflectionRoots)),
+		nameRootTokens: indexRootTokens(new Set([...toolTerms, ...namespaceTerms])),
 		localNameRoots: new Set(localNameTerms.flatMap(inflectionRoots)),
-		textRoots: new Set([...textCounts.keys()].flatMap(inflectionRoots)),
+		textRootTokens: indexRootTokens(textCounts.keys()),
 	};
 }
 
+/** A single token can have several roots, but can only cover one term of the query. */
+function indexRootTokens(tokens: Iterable<string>): Map<string, string[]> {
+	const byRoot = new Map<string, string[]>();
+	for (const token of tokens) {
+		for (const root of inflectionRoots(token)) {
+			const matches = byRoot.get(root);
+			if (matches) matches.push(token);
+			else byRoot.set(root, [token]);
+		}
+	}
+	return byRoot;
+}
+
 const DROP_E_SUFFIXES = new Set(["ed", "ing", "er", "ion", "ation"]);
-const INFLECTION_SUFFIXES = ["e", ...DROP_E_SUFFIXES, "ate", "ated", "ating", "uate", "uated", "uating", "uation"];
+const INFLECTION_SUFFIXES = [...DROP_E_SUFFIXES, "ate", "ated", "ating", "uate", "uated", "uating", "uation"];
 const ENGLISH_ROOT = /^[a-z]{4,}$/;
 
 /** Prefer the shortest possible root, keeping alternatives for words like create and creation. */
@@ -291,7 +323,8 @@ export class Bm25Ranker {
 		// Every term belongs to the name of a tool the query names: the query names tools and describes none.
 		const onlyNames =
 			namedTerms.length > 0 && [...queryTerms].every((term) => namedTerms.some((terms) => terms.has(term)));
-		const queryTermRoots = [...queryTerms].map(inflectionRoots);
+		// Process overlapping root families in a stable order regardless of query word order.
+		const queryTermRoots = [...queryTerms].sort().map(inflectionRoots);
 		const matches: (ToolSearchMatch & { covered: number; exact: boolean })[] = [];
 		for (const document of indexed) {
 			const inName = (term: string) => document.nameTerms.has(term) || document.namespaceNameTerms.has(term);
@@ -310,21 +343,21 @@ export class Bm25Ranker {
 			}
 			const local = document.localNameTerms;
 			// Inflections affect relevance, not literal BM25 scores, name lookups or +filters.
-			const roots = new Set<string>();
+			const seenRoots = new Set<string>();
 			let own = 0;
 			let hasNameMatch = false;
 			let hasLocalNameMatch = false;
 			for (const queryRoots of queryTermRoots) {
-				const nameMatch = queryRoots.find((root) => document.nameRoots.has(root));
-				const matched = nameMatch ?? queryRoots.find((root) => document.textRoots.has(root));
-				if (!matched) continue;
-				// Two spellings can share a root even if their shortest matching roots differ.
-				if (!queryRoots.some((root) => roots.has(root))) own++;
-				for (const root of queryRoots) {
-					if (document.nameRoots.has(root) || document.textRoots.has(root)) roots.add(root);
-				}
+				const nameTokens = queryRoots.flatMap((root) => document.nameRootTokens.get(root) ?? []);
+				const textTokens = queryRoots.flatMap((root) => document.textRootTokens.get(root) ?? []);
+				if (nameTokens.length === 0 && textTokens.length === 0) continue;
+				// A match on `form` also consumes `format` if both come from the same `formation` token.
+				const roots = [...queryRoots];
+				for (const token of new Set([...nameTokens, ...textTokens])) roots.push(...inflectionRoots(token));
+				if (!roots.some((root) => seenRoots.has(root))) own++;
+				for (const root of roots) seenRoots.add(root);
 				// The protocol prefix alone cannot identify a tool or server on partial matches.
-				if (!nameMatch || (nameMatch === "mcp" && !document.hasMcpNameTerm)) continue;
+				if (!nameTokens.some((token) => token !== "mcp" || document.hasMcpNameTerm)) continue;
 				hasNameMatch = true;
 				hasLocalNameMatch ||= queryRoots.some((root) => document.localNameRoots.has(root));
 			}
@@ -554,7 +587,10 @@ function formatInlineCodemodeTool({ info, callable }: InlineCodemodeTool): strin
  * The result text: first what the query named or matched that needs no loading or cannot be loaded, then the
  * loaded or inline `codemode` tools or, when there is no good match, the closest ones.
  */
-function describeOutcome({ loaded, inline, closest, active, notOffered, unknown }: ToolSearchOutcome): string {
+function describeOutcome(
+	{ loaded, inline, closest, active, notOffered, unknown }: ToolSearchOutcome,
+	callable: Iterable<{ name: string }>,
+): string {
 	const lines: string[] = [];
 	const declared = "already declared; call directly.";
 	if (active.length > 0) {
@@ -568,9 +604,12 @@ function describeOutcome({ loaded, inline, closest, active, notOffered, unknown 
 	if (unknown.length > 0) lines.push(`No tool or server in this session has ${unknown.join(" or ")} in its name.`);
 	if (inline.length > 0) {
 		const unchanged = loaded.length === 0 ? " (top-level tool declarations were not modified)" : "";
-		const name = inline.length === 1 ? toCodemodeIdentifier(inline[0].callable.name) : "<name>";
+		const call =
+			inline.length === 1
+				? codemodeToolCall(inline[0].callable.name, callable)
+				: "return await tools.<name>({ ... })";
 		lines.push(
-			`Found ${inline.length} tool${inline.length === 1 ? "" : "s"}. Call ${inline.length === 1 ? "it" : "them"} through \`${CODEMODE_TOOL_NAME}\` (\`return await tools.${name}({ ... })\`)${unchanged}:`,
+			`Found ${inline.length} tool${inline.length === 1 ? "" : "s"}. Call ${inline.length === 1 ? "it" : "them"} through \`${CODEMODE_TOOL_NAME}\` (\`${call}\`)${unchanged}:`,
 			"",
 			inline.map(formatInlineCodemodeTool).join("\n\n"),
 		);
@@ -584,7 +623,7 @@ function describeOutcome({ loaded, inline, closest, active, notOffered, unknown 
 		const firstInactive = closest.find((entry) => !entry.active);
 		lines.push(
 			firstInactive
-				? `No tool was loaded. To use one of these, call \`${TOOL_SEARCH_TOOL_NAME}({ query: ${JSON.stringify(firstInactive.tool.name)} })\`:`
+				? `No tool was loaded. To use one of these, call \`${toolSearchRetry(firstInactive.tool.name)}\`:`
 				: "Closest matches (all already declared):",
 			...closest.map(({ tool, active }) => `- ${tool.name}: ${active ? declared : summary(tool, "listed")}`),
 		);
@@ -623,7 +662,7 @@ export function createToolSearchToolDefinition(
 			const outcome = await searchAndLoad(options.tools, query, max, ctx);
 			const unavailable = [...outcome.notOffered, ...outcome.unknown];
 			return {
-				content: [{ type: "text", text: describeOutcome(outcome) }],
+				content: [{ type: "text", text: describeOutcome(outcome, ctx?.tools ?? []) }],
 				details: {
 					loaded: outcome.loaded.map((tool) => tool.name),
 					...(outcome.inline.length > 0 ? { inline: outcome.inline.map(({ info }) => info.name) } : {}),

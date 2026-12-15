@@ -75,7 +75,6 @@ import {
 	streamSimple,
 	supportsPersistentMode,
 } from "@earendil-works/pi-ai/compat";
-import { toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { setTimeout as sleep } from "timers/promises";
 import {
@@ -83,7 +82,7 @@ import {
 	refreshPersistentPrompt,
 	renewPersistentBudget,
 } from "../extensions/persistent/index.ts";
-import type { ToolSearchToolDetails } from "../extensions/tool-search/tool.ts";
+import { codemodeToolCall, type ToolSearchToolDetails, toolSearchRetry } from "../extensions/tool-search/tool.ts";
 import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { processImage } from "../utils/image-process.ts";
@@ -1337,19 +1336,32 @@ export class AgentSession {
 
 		// Read the published loadout without flushing pending registrations during a tool batch.
 		const declared = (name: string) =>
-			!this._hiddenDeclarationsRaw.has(name) &&
-			this._toolDefinitions.get(name)?.definition.reachesTools !== undefined &&
-			this.agent.state.tools.some((tool) => tool.name === name);
+			!this._hiddenDeclarationsRaw.has(name) && this.agent.state.tools.some((tool) => tool.name === name);
+		if (declared(toolName)) {
+			return `Tool ${toolName} is already loaded and will be available on your next turn. Call it directly on your next turn instead of searching again.`;
+		}
+		const search = this._toolDefinitions.get("tool_search")?.definition;
 		if (
+			search?.reachesTools &&
 			declared("tool_search") &&
 			(exposure === "deferred" || exposure === "codemode") &&
 			allowsModelCaller(def.callers, exposure) &&
 			isMcpInputSchemaDeclarable(def.parameters)
 		) {
-			return `Tool ${toolName} is deferred and not loaded yet. Call tool_search({ query: ${JSON.stringify(toolName)} }) to load it or get its codemode declaration.`;
+			// A replacement gateway can declare a different input schema.
+			const { properties } = search.parameters as { properties?: Record<string, unknown> };
+			const hint = Object.hasOwn(properties ?? {}, "query")
+				? `Call ${toolSearchRetry(toolName)} to load it or get its codemode declaration.`
+				: "Use `tool_search` to load it before calling it directly.";
+			return `Tool ${toolName} is deferred and not loaded yet. ${hint}`;
 		}
-		if (declared("codemode") && allowsToolCaller(def.callers, exposure, false)) {
-			return `Tool ${toolName} is not directly declared. Call it through codemode with \`return await tools.${toCodemodeIdentifier(toolName)}({ ... })\` (or inspect it with \`return await api(${JSON.stringify(toolName)})\`).`;
+		if (
+			this._toolDefinitions.get("codemode")?.definition.reachesTools &&
+			declared("codemode") &&
+			allowsToolCaller(def.callers, exposure, false)
+		) {
+			const call = codemodeToolCall(toolName, this._toolRegistry.values());
+			return `Tool ${toolName} is not directly declared. Call it through codemode with \`${call}\` (or inspect it with \`return await api(${JSON.stringify(toolName)})\`).`;
 		}
 		return undefined;
 	}
