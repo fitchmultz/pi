@@ -346,6 +346,102 @@ describe("tool_search", () => {
 		},
 	);
 
+	it.each(["unhide", "hide"])(
+		"PIF-384: tool_search follows a mid-run %s before and after the next request",
+		async (change) => {
+			const hide = change === "hide";
+			const name = hide ? "metrics_query" : "read";
+			const h = await createHarness({
+				initialActiveToolNames: ["tool_search", "codemode", "toggle_tool", ...(hide ? [] : ["read"])],
+				settings: { codemode: { mode: hide ? "on" : "only" } },
+				extensionFactories: [
+					createCodemodeExtension(),
+					createToolSearchExtension(),
+					searchCatalogExtension,
+					(pi) => {
+						pi.registerTool({
+							name: "toggle_tool",
+							label: "Toggle",
+							description: "Change the active tools",
+							parameters: Type.Object({}),
+							exposure: "model-only",
+							executionMode: "sequential",
+							prepareLoadout: ({ declared }) => ({
+								hiddenDeclarations: declared.some((tool) => tool.name === "metrics_query")
+									? ["metrics_query"]
+									: [],
+							}),
+							execute: async () => {
+								pi.setActiveTools(hide ? [...pi.getActiveTools(), name] : [name, "tool_search"]);
+								return { content: [{ type: "text", text: "changed" }], details: {} };
+							},
+						});
+					},
+				],
+			});
+			harnesses.push(h);
+			await h.session.bindExtensions({});
+			const requests: string[][] = [];
+			const capture = (response: ReturnType<typeof fauxAssistantMessage>) => (context: TranscriptContext) => {
+				requests.push(getCurrentTools(context.messages).map((tool) => tool.name));
+				return response;
+			};
+			const search = () => fauxToolCall("tool_search", { query: name });
+			h.setResponses([
+				capture(fauxAssistantMessage([fauxToolCall("toggle_tool", {}), search()], { stopReason: "toolUse" })),
+				capture(fauxAssistantMessage([search()], { stopReason: "toolUse" })),
+				capture(fauxAssistantMessage("done")),
+			]);
+			await h.session.prompt("Change the loadout and find the tool");
+			expect(requests[0]).not.toContain(name);
+			expect(requests[1]!.includes(name)).toBe(!hide);
+			expect(requests[2]!.includes(name)).toBe(!hide);
+			const results = h.session.messages.filter((m) => m.role === "toolResult" && m.toolName === "tool_search");
+			expect(results).toHaveLength(2);
+			// The second search follows the regular turn refresh. The first follows only the
+			// sequential call's loadout change and must agree with that next request too.
+			const expected = hide ? "declare const tools: { metrics_query(" : "read is already active; call it directly.";
+			expect(getMessageText(results[1]!)).toContain(expected);
+			expect(getMessageText(results[0]!)).toContain(expected);
+		},
+	);
+
+	it("PIF-384: flushes pending tool registrations before a mid-run prompt snapshot", async () => {
+		const snapshots: string[][] = [];
+		const h = await createHarness({
+			initialActiveToolNames: ["read", "register"],
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "register",
+						label: "Register",
+						description: "Change visibility when a deferred tool arrives",
+						parameters: Type.Object({}),
+						prepareLoadout: ({ registered }) => ({
+							hiddenDeclarations: registered.some((tool) => tool.name === "late") ? ["read"] : [],
+						}),
+						execute: async (_id, _args, _signal, _update, ctx) => {
+							snapshots.push(ctx.getEffectiveSystemPromptOptions!().hiddenTools!);
+							registerCallerTool(pi, "late", ["tools"], "deferred");
+							snapshots.push(ctx.getEffectiveSystemPromptOptions!().hiddenTools!);
+							return { content: [], details: {} };
+						},
+					});
+				},
+			],
+		});
+		harnesses.push(h);
+		await h.session.bindExtensions({});
+		h.setResponses([
+			fauxAssistantMessage([fauxToolCall("register", {})], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await h.session.prompt("Register late");
+		expect(snapshots).toHaveLength(2);
+		expect(snapshots[0]).not.toContain("read");
+		expect(snapshots[1]).toContain("read");
+	});
+
 	/** Runs the searches in one prompt and returns each result's text and details. */
 	async function search(...queries: { query: string; limit?: number }[]) {
 		const harness = await createHarness({

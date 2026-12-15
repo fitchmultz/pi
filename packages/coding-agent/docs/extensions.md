@@ -3038,7 +3038,7 @@ The run's `ctx.executeTool()` calls keep the calling tool's context, origin assi
 
 `signal` aborts when the session is aborted, disposed, reloaded, or navigated to another branch. The run is not durable: it ends with the process. A working-session save reports a live run as a blocker and keeps it running; the run's `commit()`, usage, and message wait for the save to finish. Work that must survive pi belongs in a durable job framework such as the `background_command` tool, not in a tool run.
 
-`session.getBackgroundWork()` lists each run from its start until the run that its message started has ended; see [Background work](sdk.md#background-work).
+`session.getBackgroundWork()` lists each run from its start until the session accepts its completion message; see [Background work](sdk.md#background-work).
 
 ## MCP Servers
 

@@ -475,7 +475,6 @@ interface BackgroundToolRun {
 
 type BackgroundToolRunState =
 	| { status: "running" }
-	| { status: "delivering"; done: Promise<void> }
 	| {
 			status: "settled";
 			result: BackgroundToolResult<unknown>;
@@ -1615,11 +1614,6 @@ export class AgentSession {
 		if (this._backgroundRuns.size === 0) return;
 		await this._stopBackgroundRuns([...this._backgroundRuns.values()], reason);
 		while (this._backgroundDelivery) await this._backgroundDelivery;
-		await Promise.all(
-			[...this._backgroundRuns.values()].map(({ state }) =>
-				state.status === "delivering" ? state.done : undefined,
-			),
-		);
 	}
 
 	/** Abort `runs` and wait until their work has ended. The flush then drops each without a commit or a message. */
@@ -1703,13 +1697,13 @@ export class AgentSession {
 					...(state.result.details === undefined ? {} : { resultDetails: state.result.details }),
 				},
 			};
-			// Admission is ordered, but a completion that wakes an idle agent owns the resulting
-			// run until it settles. Later completions must be able to steer that very run.
-			const done = this.workingSessionGate
+			// The gate enters synchronously: delivery steers, defers while settling or marks a
+			// foreground run active before we unlist the work. Never join that run here: its
+			// settled handlers can themselves cancel background work.
+			void this.workingSessionGate
 				.run(() => this._deliverCustomMessage(this._extensionRunner, completion, { triggerTurn: true }))
-				.catch((error) => this._reportBackgroundRunError(run, error))
-				.finally(() => this._backgroundRuns.delete(run.runId));
-			run.state = { status: "delivering", done };
+				.catch((error) => this._reportBackgroundRunError(run, error));
+			this._backgroundRuns.delete(run.runId);
 			return true;
 		} catch (error) {
 			// A hold that started after the checks leaves the remaining steps for a later pass.
@@ -2955,6 +2949,7 @@ export class AgentSession {
 
 	/** Snapshot of the current run's prompt inputs, or the base inputs between runs. */
 	getEffectiveSystemPromptOptions(): BuildSystemPromptOptions {
+		this._flushToolLoadoutIfDirty();
 		return normalizeBuildSystemPromptOptions(this._runSystemPromptOptions ?? this._currentBaseSystemPromptOptions());
 	}
 
@@ -3064,11 +3059,11 @@ export class AgentSession {
 
 	private _setActiveTools(toolNames: string[]): void {
 		this._toolLoadoutDirty = false;
-		const tools = this._applyToolLoadout(toolNames);
+		const selectedTools = this._applyToolLoadout(toolNames, this._runSystemPromptOptions);
 		for (const name of this._pendingToolNames) {
 			if (!this._isToolUnavailable(name)) this._pendingToolNames.delete(name);
 		}
-		this._rebuildSystemPrompt(tools.map((tool) => tool.name));
+		this._rebuildSystemPrompt(selectedTools);
 	}
 
 	private _scheduleDirtyToolLoadoutFlush(): void {
@@ -3165,7 +3160,7 @@ export class AgentSession {
 	}
 
 	/**
-	 * Set the agent's tools for the given active tool names and return them. The active tools are
+	 * Apply the active selection to the agent and its prompt, returning the selected names. The active tools are
 	 * the registered, non-hidden ones the model may call. Active tools with a
 	 * `prepareLoadout` hook can change the declared descriptions and hide declarations from
 	 * requests (see {@link _installHiddenDeclarationsProjection}).
@@ -3173,7 +3168,7 @@ export class AgentSession {
 	 * The active tools are a set: tools that stay active keep their current order and newly active
 	 * ones are appended, so reordering the same names does not change the prompt (#11495).
 	 */
-	private _applyToolLoadout(toolNames: string[]): AgentTool[] {
+	private _applyToolLoadout(toolNames: string[], prompt: NormalizedBuildSystemPromptOptions | undefined): string[] {
 		this._toolLoadoutDirty = false;
 		const requested = new Set(toolNames);
 		const kept = this.getActiveToolNames().filter((name) => requested.has(name));
@@ -3221,7 +3216,14 @@ export class AgentSession {
 		this._hiddenDeclarationsRaw = hidden;
 		this.agent.state.tools = declared;
 		for (const { name } of declared) this._restoredDeactivatedToolNames.delete(name);
-		return declared;
+		// A later tool in this batch can inspect the loadout before the next turn refresh.
+		// Publish selection and visibility together, retaining the run's other prompt overrides.
+		const selectedTools = declared.map((tool) => tool.name);
+		if (prompt) {
+			prompt.selectedTools = selectedTools;
+			prompt.hiddenTools = [...hidden];
+		}
+		return selectedTools;
 	}
 
 	/** Whether compaction or branch summarization is currently running */
@@ -3356,9 +3358,7 @@ export class AgentSession {
 		options: NormalizedBuildSystemPromptOptions,
 		messages: AgentMessage[] = this.agent.state.messages,
 	): SystemMessage | undefined {
-		options.selectedTools = this._applyToolLoadout(options.selectedTools).map((tool) => tool.name);
-		// The tool list and rules must match the declarations the request carries.
-		options.hiddenTools = [...this._hiddenDeclarations];
+		this._applyToolLoadout(options.selectedTools, options);
 		this._baseSystemPromptOptions.hiddenTools = [...this._hiddenDeclarations];
 		const clockMode = this.persistent && this.persistentProtocol === "codex" ? "client" : "none";
 		if (
