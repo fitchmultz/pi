@@ -136,7 +136,9 @@ describe("AgentSession tool orchestration", () => {
 				["error", 66, false],
 				["error", undefined, false],
 			]);
-			expect(calls?.[0].error).toBe("0".repeat(500));
+			expect(calls?.[0].error?.length).toBeLessThanOrEqual(500);
+			expect(calls?.[0].error).toContain("\n...\n");
+			expect(calls?.[0].error).toContain("Command exited with code 37");
 			expect(calls?.[2].error).toContain("timed out");
 			expect(calls?.[5].error).toBe("redacted");
 			expect(calls?.[4]).not.toHaveProperty("structuredContent");
