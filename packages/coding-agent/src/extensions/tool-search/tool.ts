@@ -53,9 +53,9 @@ export interface ToolSearchMatch {
 	/**
 	 * Whether the tool is a good match, not one that only shares words with the query. The query names
 	 * it, or enough of the query's terms are the tool's own, that is, in its name, its description and
-	 * schema, or its namespace name: all of them, or more than half when one is in a name. A long
-	 * description mentions many words, so some of them say little. A query that only names tools has no
-	 * other good match: `mcp__app__thread_read` does not make `mcp__app__thread_list` one.
+	 * schema, or its namespace name: all of them, more than half when one is in a name, or at least
+	 * four covering a third of the query when one is in the local name. A query that only names tools
+	 * has no other good match: `mcp__app__thread_read` does not make `mcp__app__thread_list` one.
 	 */
 	strong: boolean;
 }
@@ -174,6 +174,10 @@ interface IndexedDocument {
 	/** Terms of the namespace name, for example `mcp`, `app` for `mcp__app`. */
 	namespaceNameTerms: ReadonlySet<string>;
 	namespaceTerms: ReadonlySet<string>;
+	/** Relevance only: tool and server names, local name alone, and the tool's own description and schema. */
+	nameRoots: ReadonlySet<string>;
+	localNameRoots: ReadonlySet<string>;
+	textRoots: ReadonlySet<string>;
 }
 
 function indexDocument(document: ToolSearchDocument): IndexedDocument {
@@ -181,6 +185,7 @@ function indexDocument(document: ToolSearchDocument): IndexedDocument {
 	for (const term of tokenize(document.text)) textCounts.set(term, (textCounts.get(term) ?? 0) + 1);
 	const segments = document.name.split("__");
 	const toolTerms = nameTerms(document.name);
+	const localNameTerms = [...new Set(tokenize(segments[segments.length - 1]))];
 	const namespace = document.namespaceName ?? "";
 	const namespaceTerms = nameTerms(namespace);
 	return {
@@ -189,12 +194,33 @@ function indexDocument(document: ToolSearchDocument): IndexedDocument {
 		hasMcpNameTerm:
 			toolTerms.includes("mcp", document.name.startsWith("mcp__") ? 1 : 0) ||
 			namespaceTerms.includes("mcp", namespace.startsWith("mcp_") ? 1 : 0),
-		localNameTerms: [...new Set(tokenize(segments[segments.length - 1]))],
+		localNameTerms,
 		textCounts,
 		textLength: [...textCounts.values()].reduce((sum, count) => sum + count, 0),
 		namespaceNameTerms: new Set(namespaceTerms),
 		namespaceTerms: new Set(tokenize(document.namespaceText ?? "")),
+		nameRoots: new Set([...toolTerms, ...namespaceTerms].flatMap(inflectionRoots)),
+		localNameRoots: new Set(localNameTerms.flatMap(inflectionRoots)),
+		textRoots: new Set([...textCounts.keys()].flatMap(inflectionRoots)),
 	};
+}
+
+const DROP_E_SUFFIXES = new Set(["ed", "ing", "er", "ion", "ation"]);
+const INFLECTION_SUFFIXES = ["e", ...DROP_E_SUFFIXES, "ate", "ated", "ating", "uate", "uated", "uating", "uation"];
+const ENGLISH_ROOT = /^[a-z]{4,}$/;
+
+/** Prefer the shortest possible root, keeping alternatives for words like create and creation. */
+function inflectionRoots(term: string): string[] {
+	if (!ENGLISH_ROOT.test(term)) return [term];
+	const roots = [term];
+	for (const suffix of INFLECTION_SUFFIXES) {
+		if (!term.endsWith(suffix)) continue;
+		const base = term.slice(0, -suffix.length);
+		if (base.length >= 4) roots.push(base);
+		// Restoring the e also handles -d after e, including four-letter roots like save.
+		if (base.length >= 3 && DROP_E_SUFFIXES.has(suffix)) roots.push(`${base}e`);
+	}
+	return roots.sort((a, b) => a.length - b.length);
 }
 
 /**
@@ -265,6 +291,7 @@ export class Bm25Ranker {
 		// Every term belongs to the name of a tool the query names: the query names tools and describes none.
 		const onlyNames =
 			namedTerms.length > 0 && [...queryTerms].every((term) => namedTerms.some((terms) => terms.has(term)));
+		const queryTermRoots = [...queryTerms].map(inflectionRoots);
 		const matches: (ToolSearchMatch & { covered: number; exact: boolean })[] = [];
 		for (const document of indexed) {
 			const inName = (term: string) => document.nameTerms.has(term) || document.namespaceNameTerms.has(term);
@@ -272,8 +299,6 @@ export class Bm25Ranker {
 			const norm = BM25_K1 * (1 - BM25_B + (BM25_B * document.textLength) / averageLength);
 			let score = 0;
 			let covered = 0;
-			let own = 0;
-			let hasNameMatch = false;
 			for (const term of queryTerms) {
 				const count = document.textCounts.get(term) ?? 0;
 				const weight =
@@ -281,19 +306,38 @@ export class Bm25Ranker {
 					(document.namespaceTerms.has(term) ? NAMESPACE_WEIGHT : 0) +
 					(count * (BM25_K1 + 1)) / (count + norm);
 				if (weight > 0) covered++;
-				if (count > 0 || inName(term)) own++;
-				// Keep the protocol prefix searchable and filterable. It cannot by itself identify
-				// a tool or server when only some of the other terms match.
-				if (inName(term) && (term !== "mcp" || document.hasMcpNameTerm)) hasNameMatch = true;
 				score += (idf.get(term) ?? 0) * weight;
 			}
-			// A filter-only query like +at has matches but no relevance terms to score.
-			if (score === 0 && queryTerms.size > 0) continue;
 			const local = document.localNameTerms;
+			// Inflections affect relevance, not literal BM25 scores, name lookups or +filters.
+			const roots = new Set<string>();
+			let own = 0;
+			let hasNameMatch = false;
+			let hasLocalNameMatch = false;
+			for (const queryRoots of queryTermRoots) {
+				const nameMatch = queryRoots.find((root) => document.nameRoots.has(root));
+				const matched = nameMatch ?? queryRoots.find((root) => document.textRoots.has(root));
+				if (!matched) continue;
+				// Two spellings can share a root even if their shortest matching roots differ.
+				if (!queryRoots.some((root) => roots.has(root))) own++;
+				for (const root of queryRoots) {
+					if (document.nameRoots.has(root) || document.textRoots.has(root)) roots.add(root);
+				}
+				// The protocol prefix alone cannot identify a tool or server on partial matches.
+				if (!nameMatch || (nameMatch === "mcp" && !document.hasMcpNameTerm)) continue;
+				hasNameMatch = true;
+				hasLocalNameMatch ||= queryRoots.some((root) => document.localNameRoots.has(root));
+			}
+			// Filter-only queries like +at and inflection-only hits have no literal terms to score.
+			if (score === 0 && own === 0 && queryTerms.size > 0) continue;
 			if (local.length > 0 && local.every((term) => queryTerms.has(term))) score += fullNameBonus;
 			const exact = named.includes(document);
-			const most = own === queryTerms.size || (hasNameMatch && own * 2 > queryTerms.size);
-			const strong = exact || (!onlyNames && most);
+			const strong =
+				exact ||
+				(!onlyNames &&
+					(own === queryTerms.size ||
+						(hasNameMatch && own * 2 > queryTerms.size) ||
+						(hasLocalNameMatch && own >= 4 && own * 3 >= queryTerms.size)));
 			matches.push({ name: document.name, score, covered, exact, strong });
 		}
 		return matches
@@ -312,7 +356,7 @@ export class Bm25Ranker {
 export const toolSearchSchema = Type.Object({
 	query: Type.String({
 		description:
-			'Search query for deferred tools. Prefix a server or tool name with + to search only there, for example "+github create issue".',
+			'Short 1–3 word query or an exact tool name. Prefix a server or tool name with + to search only there, for example "+github create issue".',
 	}),
 	limit: Type.Optional(
 		Type.Number({ description: `Maximum number of tools to return. Defaults to ${DEFAULT_TOOL_SEARCH_LIMIT}.` }),
@@ -524,8 +568,9 @@ function describeOutcome({ loaded, inline, closest, active, notOffered, unknown 
 	if (unknown.length > 0) lines.push(`No tool or server in this session has ${unknown.join(" or ")} in its name.`);
 	if (inline.length > 0) {
 		const unchanged = loaded.length === 0 ? " (top-level tool declarations were not modified)" : "";
+		const name = inline.length === 1 ? toCodemodeIdentifier(inline[0].callable.name) : "<name>";
 		lines.push(
-			`Found ${inline.length} tool${inline.length === 1 ? "" : "s"}. Call ${inline.length === 1 ? "it" : "them"} through \`${CODEMODE_TOOL_NAME}\` (\`await tools.<name>({ ... })\`)${unchanged}:`,
+			`Found ${inline.length} tool${inline.length === 1 ? "" : "s"}. Call ${inline.length === 1 ? "it" : "them"} through \`${CODEMODE_TOOL_NAME}\` (\`return await tools.${name}({ ... })\`)${unchanged}:`,
 			"",
 			inline.map(formatInlineCodemodeTool).join("\n\n"),
 		);
@@ -536,8 +581,11 @@ function describeOutcome({ loaded, inline, closest, active, notOffered, unknown 
 			...loaded.map((tool) => `- ${tool.name}: ${summary(tool, "loaded")}`),
 		);
 	} else if (inline.length === 0 && closest.length > 0) {
+		const firstInactive = closest.find((entry) => !entry.active);
 		lines.push(
-			"No tool is a close match, so none was loaded. Closest matches; search for an exact name to use one:",
+			firstInactive
+				? `No tool was loaded. To use one of these, call \`${TOOL_SEARCH_TOOL_NAME}({ query: ${JSON.stringify(firstInactive.tool.name)} })\`:`
+				: "Closest matches (all already declared):",
 			...closest.map(({ tool, active }) => `- ${tool.name}: ${active ? declared : summary(tool, "listed")}`),
 		);
 	} else if (inline.length === 0 && lines.length === 0) {
@@ -550,7 +598,7 @@ function describeOutcome({ loaded, inline, closest, active, notOffered, unknown 
  * The `tool_search` description. It does not list the searchable tools or their namespaces, so it
  * stays the same while tools are registered, for example when MCP servers connect.
  */
-export const TOOL_SEARCH_DESCRIPTION = `# Tool discovery\n\nSearches over deferred tool metadata with BM25. A match can be declared for the next model call or returned as an inline \`codemode\` declaration. Script-only tools require codemode to be declared to the model. When both routes are possible, prefer inline declarations on models that cannot add tools mid-conversation without changing the prompt cache.\n\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (\`${TOOL_SEARCH_TOOL_NAME}\`) to search for the required tools. For MCP tool discovery, always use \`${TOOL_SEARCH_TOOL_NAME}\`.`;
+export const TOOL_SEARCH_DESCRIPTION = `# Tool discovery\n\nFind deferred tools that were not declared upfront. Use a short 1–3 word query or an exact tool name. For MCP tool discovery, always use \`${TOOL_SEARCH_TOOL_NAME}\`. Loaded tools can be called directly on your next turn; inline declarations are called through \`codemode\`. Script-only tools require \`codemode\` to be declared to the model.`;
 
 export function createToolSearchToolDefinition(
 	options: ToolSearchToolOptions = {},

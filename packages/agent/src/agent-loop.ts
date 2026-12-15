@@ -750,8 +750,8 @@ type ExecutedToolCallOutcome = {
 
 type FinalizedToolCallOutcome = AgentToolCallOutcome;
 
-/** The `beforeToolCall` and `afterToolCall` hooks of {@link AgentLoopConfig}. */
-export type ToolCallHooks = Pick<AgentLoopConfig, "beforeToolCall" | "afterToolCall">;
+/** The tool call hooks of {@link AgentLoopConfig}. */
+export type ToolCallHooks = Pick<AgentLoopConfig, "formatMissingToolError" | "beforeToolCall" | "afterToolCall">;
 
 type ToolUpdateSink = (partialResult: AgentToolResult<any>) => Promise<void> | void;
 
@@ -794,9 +794,15 @@ async function prepareToolCall(
 	}
 	const tool = tools.find((t) => t.name === toolCall.name);
 	if (!tool) {
+		let message: string | undefined;
+		try {
+			message = config.formatMissingToolError?.(toolCall.name);
+		} catch {
+			// A formatter failure must not interrupt the rest of the batch.
+		}
 		return {
 			kind: "immediate",
-			result: createErrorToolResult(`Tool ${toolCall.name} not found`),
+			result: createErrorToolResult(message || `Tool ${toolCall.name} not found`),
 			isError: true,
 		};
 	}

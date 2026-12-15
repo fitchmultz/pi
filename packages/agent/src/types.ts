@@ -330,6 +330,9 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 */
 	toolExecution?: ToolExecutionMode;
 
+	/** Customize the error for a missing tool. Empty text, undefined, or a thrown error keeps the default. */
+	formatMissingToolError?: (toolName: string) => string | undefined;
+
 	/**
 	 * Called before a tool is executed, after arguments have been validated.
 	 *

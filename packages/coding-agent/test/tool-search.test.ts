@@ -7,7 +7,7 @@ import { createToolDefinitionFromAgentTool } from "../src/core/tools/tool-defini
 import { createCodemodeExtension } from "../src/extensions/codemode/index.ts";
 import { createToolSearchExtension } from "../src/extensions/tool-search/index.ts";
 import { Bm25Ranker, createToolSearchDocument } from "../src/extensions/tool-search/tool.ts";
-import { createHarness, getToolResult } from "./suite/harness.ts";
+import { createHarness, getMessageText, getToolResult } from "./suite/harness.ts";
 
 function tool(name: string, description: string, properties: Record<string, unknown> = {}): AgentTool {
 	return {
@@ -203,13 +203,77 @@ describe("Bm25Ranker", () => {
 				.map((match) => match.name);
 		const all = (query: string) => ranker.rank(query, documents, 8).map((match) => match.name);
 
-		it("needs more than half of the query's terms in the tool, one of them in a name", () => {
+		it("needs more than half of a short query's terms in the tool, one of them in a name", () => {
 			expect(strong("tracker issues list")).toEqual(["mcp__tracker__list_issues", "mcp__tracker__save_issue"]);
 			// Two of four terms is not more than half.
 			expect(strong("tracker issue comment thread")).toEqual([]);
 			// Server instructions are shared by every tool of the server and do not count.
 			expect(all("load skill metric")).toEqual(["mcp__datadog__get_metric"]);
 			expect(strong("load skill metric")).toEqual([]);
+		});
+
+		it("matches inflections in either direction, including when no literal term matches", () => {
+			for (const [root, inflected] of [
+				["eval", "evaluate"],
+				["eval", "evaluated"],
+				["eval", "evaluating"],
+				["evaluate", "evaluating"],
+				["eval", "evaluation"],
+				["click", "clicking"],
+				["click", "clicked"],
+				["list", "listing"],
+				["navigate", "navigation"],
+				["navigating", "navigation"],
+				["execute", "executing"],
+				["execute", "execution"],
+				["save", "saved"],
+				["filter", "filtering"],
+			]) {
+				for (const [query, text] of [
+					[root, inflected],
+					[inflected, root],
+				]) {
+					expect(ranker.rank(query, [{ name: "helper", text }], 1)[0]?.strong, `${query} vs ${text}`).toBe(true);
+				}
+			}
+		});
+
+		it("keeps inflections out of name filters, exact names and server instructions", () => {
+			expect(strong("tracker listing")).toEqual(["mcp__tracker__list_issues"]);
+			expect(all("+listing tracker")).toEqual([]);
+			expect(strong("listing_issues missing unrelated")).toEqual([]);
+			expect(strong("listing metric")).toEqual([]);
+			expect(strong("tracker listen")).toEqual([]);
+			expect(strong("data query")).toEqual([]);
+			for (const query of ["tracker list listing missing", "tracker listing list missing"]) {
+				expect(strong(query)).toEqual([]);
+			}
+			const entry = { name: "tracker_listing", text: "Listed projects." };
+			expect(ranker.rank("tracker listing listed missing", [entry], 1)[0].strong).toBe(false);
+			for (const text of ["run", "café", "mp33"]) {
+				expect(ranker.rank(`${text}ing`, [{ name: "helper", text }], 1)).toEqual([]);
+			}
+		});
+
+		it("checks every possible name root before counting a match as description-only", () => {
+			const create = { name: "create", text: "Issue creation." };
+			expect(ranker.rank("creating issue missing", [create], 1)[0].strong).toBe(true);
+			for (const doc of [create, { name: "creation", text: "Create an issue." }]) {
+				expect(ranker.rank("create creation issue missing", [doc], 1)[0].strong).toBe(false);
+			}
+			// `formation` has the shorter root `form` in the text and `format` in the name.
+			const format = { name: "format", text: "Form a document from source text." };
+			expect(ranker.rank("formation document missing", [format], 1)[0].strong).toBe(true);
+			const local = { ...format, name: "mcp__form__format" };
+			const query = "formation document source text extra words unrelated missing";
+			expect(ranker.rank(query, [local], 1)[0].strong).toBe(true);
+		});
+
+		it("requires a local name and at least four distinct matches covering a third of a long query", () => {
+			const suffix = "start command interval extra words with no shared meaning";
+			expect(strong(`metric ${suffix}`)).toEqual(["mcp__datadog__get_metric"]);
+			expect(strong(`datadog ${suffix}`)).toEqual([]);
+			expect(strong(`metric ${suffix} plus several more unrelated terms`)).toEqual([]);
 		});
 
 		it("needs every term when none is in a name", () => {
@@ -301,6 +365,87 @@ describe("Bm25Ranker", () => {
 			// A word in another script is a requirement too: no name has it.
 			expect(all("+文档 query")).toEqual([]);
 		});
+	});
+});
+
+describe("tool_search discovery", () => {
+	const browser = tool(
+		"agent_browser",
+		"Run native agent-browser commands (open, snapshot -i, click, fill, get, eval --stdin, screenshot, batch, tab, network, cookies, close) in an isolated pinned tab with shared logins by default.",
+	);
+	const catalog = [
+		browser,
+		tool("mcp__linear__list_issues", "List issues by project or delegate."),
+		tool("mcp__datadog__get_metric", "Query metrics and inspect data."),
+		tool("mcp__atlas__open_page", "Open a web page and inspect its data."),
+	];
+
+	it.each([
+		"browser open page screenshot click evaluate javascript web page",
+		"browser open page navigate screenshot click inspect dom console",
+	])("only ranks the browser as a strong match for %s", (query) => {
+		const documents = catalog.map((entry) => createToolSearchDocument(entry));
+		const matches = new Bm25Ranker().rank(query, documents, 8);
+		expect(matches.filter((match) => match.strong).map((match) => match.name)).toEqual([browser.name]);
+	});
+
+	it("does not load unrelated tools for audio or delegation searches", () => {
+		const documents = catalog.slice(1).map((entry) => createToolSearchDocument(entry));
+		for (const query of [
+			"listen to an audio or play mp3 waveform stereo wav inspect audio data music spectrogram",
+			"delegate subagent",
+		]) {
+			const matches = new Bm25Ranker().rank(query, documents, 8, ["delegate"]);
+			expect(matches.filter((match) => match.strong)).toEqual([]);
+		}
+	});
+
+	it("suggests the first inactive candidate and shows how to call inline tools", async () => {
+		const harness = await createHarness({
+			initialActiveToolNames: ["tool_search", "codemode", "metrics_report"],
+			extensionFactories: [
+				createToolSearchExtension(),
+				createCodemodeExtension(),
+				(pi) => {
+					for (const name of ["metrics_report", "metrics-query", "metrics_history"]) {
+						pi.registerTool({
+							...createToolDefinitionFromAgentTool(tool(name, "Query metrics.")),
+							exposure: "deferred",
+							...(name !== "metrics_report" && { callers: ["tools"] }),
+						});
+					}
+				},
+			],
+		});
+		try {
+			const searches: { query: string; limit?: number }[] = [
+				{ query: "metrics unknown", limit: 1 },
+				{ query: "metrics unknown" },
+				{ query: "metrics-query" },
+				{ query: "metrics" },
+			];
+			harness.setResponses([
+				...searches.map((args) =>
+					fauxAssistantMessage([fauxToolCall("tool_search", args)], { stopReason: "toolUse" }),
+				),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("find metrics tools");
+			const results = harness.session.messages
+				.filter((message) => message.role === "toolResult")
+				.map(getMessageText);
+			expect(results[0]).toBe(
+				"Closest matches (all already declared):\n- metrics_report: already declared; call directly.",
+			);
+			expect(results[1]).toContain(
+				'No tool was loaded. To use one of these, call `tool_search({ query: "metrics-query" })`:',
+			);
+			expect(results[2]).toContain("Call it through `codemode` (`return await tools.metrics_query({ ... })`)");
+			expect(results[2]).toContain("(top-level tool declarations were not modified)");
+			expect(results[3]).toContain("Call them through `codemode` (`return await tools.<name>({ ... })`)");
+		} finally {
+			harness.cleanup();
+		}
 	});
 });
 

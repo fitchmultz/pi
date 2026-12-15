@@ -293,6 +293,7 @@ function searchCatalogExtension(pi: ExtensionAPI): void {
 	register("tracker_list_issues", "List the issues of a project.\nSupports paging.", "deferred");
 	register("tracker_save_issue", "Create or update an issue.", "deferred");
 	register("metrics_query", "Query metrics. Set start and end to choose the command interval.", "deferred");
+	register("agent_browser", "Open a browser tab, click, eval, or take a screenshot.", "deferred");
 	register("fetch_report", reportDescription, "deferred");
 	register("render_chart", chartDescription, "deferred");
 	// Their descriptions hold the words of names they do not have: `board_status`, and the built-in `write`.
@@ -308,6 +309,121 @@ describe("tool_search", () => {
 	afterEach(() => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
+
+	const browserQuery = "browser open page screenshot click evaluate javascript web page";
+	it.each([
+		{ query: browserQuery, inline: false },
+		{ query: browserQuery, inline: true },
+		{ query: "browser open page navigate screenshot click inspect dom console", inline: false },
+	])("finds and calls only agent_browser for $query (inline: $inline)", async ({ query, inline }) => {
+		const active = inline ? ["tool_search", "codemode", "board_status"] : ["tool_search", "board_status"];
+		const h = await createHarness({
+			initialActiveToolNames: active,
+			extensionFactories: [createToolSearchExtension(), createCodemodeExtension(), searchCatalogExtension],
+		});
+		harnesses.push(h);
+		await h.session.bindExtensions({});
+		const call = inline
+			? fauxToolCall("codemode", { code: "return await tools.agent_browser({})" })
+			: fauxToolCall("agent_browser", {});
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("tool_search", { query }), { stopReason: "toolUse" }),
+			fauxAssistantMessage(call, { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await h.session.prompt("Find and use the browser");
+		const result = getToolResult(h, "tool_search");
+		expect(result.details).toEqual(
+			inline ? { loaded: [], inline: ["agent_browser"] } : { loaded: ["agent_browser"] },
+		);
+		if (inline) expect(getMessageText(result)).toContain("return await tools.agent_browser({ ... })");
+		expect(h.session.getActiveToolNames()).toEqual(inline ? active : [...active, "agent_browser"]);
+		const called = getToolResult(h, call.name);
+		expect(called.isError).toBe(false);
+		expect(getMessageText(called)).toContain("agent_browser");
+	});
+
+	it.each([
+		{ gateways: ["tool_search", "codemode"], hidden: [] },
+		{ gateways: ["codemode"], hidden: [] },
+		{ gateways: ["tool_search"], hidden: [] },
+		{ gateways: [], hidden: [] },
+		{ gateways: ["tool_search", "codemode"], hidden: ["tool_search", "codemode"] },
+	])(
+		"hints only at declared routes for direct calls (active: $gateways, hidden: $hidden)",
+		async ({ gateways, hidden }) => {
+			const active = ["loadout", ...gateways];
+			const calls: string[] = [];
+			const h = await createHarness({
+				initialActiveToolNames: active,
+				settings: { toolExposure: { settings_hidden: "hidden" } },
+				extensionFactories: [
+					createToolSearchExtension(),
+					createCodemodeExtension(),
+					(pi) => {
+						pi.registerTool({
+							name: "loadout",
+							label: "Loadout",
+							description: "Hide selected declarations.",
+							parameters: Type.Object({}),
+							prepareLoadout: () => ({ hiddenDeclarations: ["loadout_hidden", "script_hidden", ...hidden] }),
+							execute: async () => ({ content: [], details: {} }),
+						});
+						registerCallerTool(pi, "metrics_query", undefined, "deferred");
+						registerCallerTool(pi, "script-lookup", ["tools"]);
+						registerCallerTool(pi, "registered_hidden", undefined, "hidden");
+						registerCallerTool(pi, "settings_hidden", undefined, "deferred");
+						registerCallerTool(pi, "loadout_hidden", undefined, "deferred");
+						registerCallerTool(pi, "script_hidden", ["tools"], "deferred");
+						registerCallerTool(pi, "disabled", [], "deferred");
+						pi.on("tool_call", (event) => {
+							calls.push(event.toolName);
+						});
+					},
+				],
+			});
+			harnesses.push(h);
+			await h.session.bindExtensions({});
+			const unavailable = [
+				"registered_hidden",
+				"settings_hidden",
+				"loadout_hidden",
+				"script_hidden",
+				"disabled",
+				"unknown",
+			];
+			const names = ["metrics_query", "script-lookup", ...unavailable];
+			h.setResponses([
+				fauxAssistantMessage(
+					names.map((name) => fauxToolCall(name, {})),
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage("done"),
+			]);
+			await h.session.prompt("Try calling undeclared tools directly");
+			expect(calls).toEqual([]);
+			expect(h.session.getActiveToolNames()).toEqual(active);
+			for (const name of names) expect(getToolResult(h, name).isError, name).toBe(true);
+			for (const name of unavailable) expect(getMessageText(getToolResult(h, name))).toBe(`Tool ${name} not found`);
+			const declared = gateways.filter((name) => !hidden.includes(name));
+			const metrics = getMessageText(getToolResult(h, "metrics_query"));
+			const script = getMessageText(getToolResult(h, "script-lookup"));
+			if (declared.includes("tool_search")) {
+				expect(metrics).toContain('tool_search({ query: "metrics_query" })');
+			} else if (declared.includes("codemode")) {
+				expect(metrics).toContain("return await tools.metrics_query({ ... })");
+				expect(metrics).toContain('return await api("metrics_query")');
+			} else {
+				expect(metrics).toBe("Tool metrics_query not found");
+			}
+			if (declared.includes("codemode")) {
+				expect(script).toContain("return await tools.script_lookup({ ... })");
+				expect(script).toContain('return await api("script-lookup")');
+			} else {
+				expect(script).toBe("Tool script-lookup not found");
+			}
+		},
+	);
 
 	it.each(["only", "on", "off"] as const)(
 		"PIF-384: routes read according to the next provider request with codemode %s",
@@ -470,7 +586,7 @@ describe("tool_search", () => {
 		);
 		expect(results[0]).toEqual({
 			text: [
-				"No tool is a close match, so none was loaded. Closest matches; search for an exact name to use one:",
+				'No tool was loaded. To use one of these, call `tool_search({ query: "metrics_query" })`:',
 				"- metrics_query: Query metrics. Set start and end to choose the command interval.",
 			].join("\n"),
 			details: { loaded: [], listed: ["metrics_query"] },
@@ -548,7 +664,7 @@ describe("tool_search", () => {
 		expect(results[1]).toEqual({
 			text: [
 				"write is not available in this session; tool_search cannot load it.",
-				"No tool is a close match, so none was loaded. Closest matches; search for an exact name to use one:",
+				'No tool was loaded. To use one of these, call `tool_search({ query: "sprint_report" })`:',
 				"- sprint_report: Write the status of each board to a report.",
 			].join("\n"),
 			details: { loaded: [], listed: ["sprint_report"], unavailable: ["write"] },
@@ -578,7 +694,7 @@ describe("tool_search", () => {
 		expect(results[2]).toEqual({
 			text: [
 				"No tool or server in this session has background_command in its name.",
-				"No tool is a close match, so none was loaded. Closest matches; search for an exact name to use one:",
+				'No tool was loaded. To use one of these, call `tool_search({ query: "metrics_query" })`:',
 				"- metrics_query: Query metrics. Set start and end to choose the command interval.",
 			].join("\n"),
 			details: { loaded: [], listed: ["metrics_query"], unavailable: ["background_command"] },
@@ -689,7 +805,7 @@ describe("tool_search", () => {
 		await harness.session.prompt("find the script-only tool");
 		expect(harness.session.getActiveToolNames()).toContain("codemode");
 		expect(declared.map((tool) => tool.name)).toEqual(["tool_search"]);
-		expect(declared[0]?.description).toContain("Script-only tools require codemode to be declared to the model");
+		expect(declared[0]?.description).toContain("Script-only tools require `codemode` to be declared to the model");
 		expect(getToolResult(harness, "tool_search").details).toEqual({ loaded: [], unavailable: ["script_lookup"] });
 	});
 
