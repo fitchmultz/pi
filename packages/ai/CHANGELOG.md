@@ -45,6 +45,12 @@
 
 ### Fixed
 
+- Cache warming now skips uncapped Responses requests, including Sign in with ChatGPT, and persistent requests whose clock and reasoning settings cannot be replayed.
+- OpenAI Responses, Anthropic Messages, and Gemini Interactions now finish at the terminal HTTP stream event, preserving completed answers and usage even if the connection hangs or drops afterward.
+- Codex now retries transient throttling without retrying permanent HTTP errors or exhausted ChatGPT plans.
+- Gemini now retries positive per-minute and per-second quotas, honors Flex and Priority in `streamSimple()`, and treats a truncated Google AI Ultra completion as a retryable disconnect.
+- OpenAI Responses, Azure, and Codex now check rejected reasoning against the prompt after `onPayload` edits. Concurrent WebSocket handshakes no longer leak sockets or idle timers.
+- Tool validation now omits optional non-nullable `null` fields in singleton array items and `allOf` objects before scalar conversion.
 - Fixed `compat.forceAdaptiveThinking: false` on overridden Claude models such as Opus 5 sending high adaptive effort instead of the requested thinking budget.
 - Fixed OpenAI Responses, Azure OpenAI Responses, and OpenAI Codex re-uploading dead encrypted reasoning items (`rs_*`) on every turn after the server already removed them with `prefix_mismatch`: replay records the non-reasoning prefix hash on `openai_input_transformations` diagnostics and omits reasoning items while that rejected prefix stays unchanged (restoring replay if a later context edit restores the original prefix).
 - Fixed `openai-codex-responses` leaking `service_tier: "default"` on the wire when supplied via `options.serviceTier` or a post-hook payload (including routing providers such as `chatgpt-rotate` during `providerSummary` replays), and exposed `Provider.memberIsolatedWebSockets: true` on `openaiCodexProvider()`.

@@ -28,6 +28,7 @@ import { formatProviderError, normalizeProviderError } from "../utils/error-body
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
+import { isProviderLimitError } from "../utils/retry.ts";
 import { SseDecoder } from "../utils/sse.ts";
 import { getDeclaredTools, normalizeContext } from "../utils/transcript.ts";
 import { uuidv7 } from "../utils/uuid.ts";
@@ -128,22 +129,6 @@ function assertSuccessfulOutput(output: AssistantMessage): asserts output is Suc
 // Retry Helpers
 // ============================================================================
 
-function isTerminalRateLimitError(errorText: string): boolean {
-	return /GoUsageLimitError|FreeUsageLimitError|Monthly usage limit reached|available balance|insufficient_quota|out of budget|quota exceeded|billing/i.test(
-		errorText,
-	);
-}
-
-function isRetryableError(status: number, errorText: string): boolean {
-	if (status === 429 && isTerminalRateLimitError(errorText)) {
-		return false;
-	}
-	if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
-		return true;
-	}
-	return /rate.?limit|overloaded|service.?unavailable|upstream.?connect|connection.?refused/i.test(errorText);
-}
-
 function isNonStandardServiceTier(tier: RequestBody["service_tier"]) {
 	return tier != null && tier !== "default" && tier !== "auto";
 }
@@ -175,12 +160,10 @@ function getRetryAfterDelayMs(headers: Headers): number | undefined {
 	return undefined;
 }
 
-class RetryDelayExceededError extends Error {}
-
 function validateRetryDelayMs(delayMs: number, options?: StreamOptions): number {
 	const maxRetryDelayMs = options?.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
 	if (maxRetryDelayMs > 0 && delayMs > maxRetryDelayMs) {
-		throw new RetryDelayExceededError(
+		throw new Error(
 			`Server requested ${Math.ceil(delayMs / 1000)}s retry delay (max: ${Math.ceil(maxRetryDelayMs / 1000)}s)`,
 		);
 	}
@@ -309,7 +292,11 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			);
 			const cacheSessionId = options?.cacheRetention === "none" ? undefined : options?.sessionId;
 			const codexSessionId = clampOpenAIPromptCacheKey(cacheSessionId);
-			let { body, interleavedToolOutputs } = buildRequestBody(
+			const {
+				body: original,
+				interleavedToolOutputs,
+				finalizePayload,
+			} = buildRequestBody(
 				model,
 				normalizedContext,
 				options,
@@ -317,10 +304,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				grammarToolInputProperties,
 				configurationUpdateEffort,
 			);
-			const nextBody = await options?.onPayload?.(body, model);
-			if (nextBody !== undefined) {
-				body = nextBody as RequestBody;
-			}
+			let body = await finalizePayload(original, options?.onPayload);
 			// Codex Standard omits service_tier; strip explicit "default" from hooks or routing
 			// providers (such as chatgpt-rotate) at the final Codex wire boundary without mutating frozen payloads.
 			if (body.service_tier === "default") {
@@ -481,75 +465,49 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					throw new Error("Request was aborted");
 				}
 
+				const headerTimeoutSignal =
+					httpTimeoutMs !== undefined && httpTimeoutMs > 0 ? AbortSignal.timeout(httpTimeoutMs) : undefined;
+				const combinedSignal = combineAbortSignals([options?.signal, headerTimeoutSignal]);
 				let response: Response;
 				try {
-					const headerTimeoutSignal =
-						httpTimeoutMs !== undefined && httpTimeoutMs > 0 ? AbortSignal.timeout(httpTimeoutMs) : undefined;
-					const combinedSignal = combineAbortSignals([options?.signal, headerTimeoutSignal]);
-					try {
-						response = await (options?.fetch ?? globalThis.fetch)(sseUrl, {
-							method: "POST",
-							...sseRequest,
-							signal: combinedSignal.signal,
-						});
-					} catch (error) {
-						if (headerTimeoutSignal?.aborted && !options?.signal?.aborted) {
-							throw new Error(`Codex SSE response headers timed out after ${httpTimeoutMs}ms`);
-						}
-						throw error;
-					} finally {
-						combinedSignal.cleanup();
-					}
-					await options?.onResponse?.(
-						{ status: response.status, headers: headersToRecord(response.headers) },
-						model,
-					);
-
-					if (!response.ok) {
-						const errorText = await response.text();
-						if (response.status !== 400 && attempt < maxRetries && isRetryableError(response.status, errorText)) {
-							const retryAfterDelayMs = getRetryAfterDelayMs(response.headers);
-							const delayMs =
-								retryAfterDelayMs === undefined
-									? BASE_DELAY_MS * 2 ** attempt
-									: validateRetryDelayMs(retryAfterDelayMs, options);
-
-							await sleep(delayMs, options?.signal);
-							attempt++;
-							continue;
-						}
-
-						const info = parseErrorResponse(response, errorText);
-						const message = info.friendlyMessage || info.message;
-						if (response.status === 400) {
-							throw new CodexApiError(message, { code: info.code });
-						}
-						throw new Error(message);
-					}
+					response = await (options?.fetch ?? globalThis.fetch)(sseUrl, {
+						method: "POST",
+						...sseRequest,
+						signal: combinedSignal.signal,
+					});
 				} catch (error) {
-					if (error instanceof CodexApiError) {
-						if (!fallBackToStandardTier(error)) throw error;
+					if (
+						options?.signal?.aborted ||
+						(!headerTimeoutSignal?.aborted && error instanceof Error && error.name === "AbortError")
+					) {
+						throw new Error("Request was aborted");
+					}
+					if (attempt >= maxRetries) {
+						if (headerTimeoutSignal?.aborted)
+							throw new Error(`Codex SSE response headers timed out after ${httpTimeoutMs}ms`);
+						throw error;
+					}
+					await sleep(BASE_DELAY_MS * 2 ** attempt++, options?.signal);
+					continue;
+				} finally {
+					combinedSignal.cleanup();
+				}
+
+				await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+				if (!response.ok) {
+					const failure = parseErrorResponse(response, await response.text());
+					if (fallBackToStandardTier(failure.error)) {
 						sseRequest = encodeSSERequest(sseUrl, sseHeaders, bodyJson);
 						continue;
 					}
-					if (error instanceof Error) {
-						if (error.name === "AbortError" || error.message === "Request was aborted") {
-							throw new Error("Request was aborted");
-						}
-					}
-					const lastError = error instanceof Error ? error : new Error(String(error));
-					// Network errors are retryable
-					if (
-						attempt < maxRetries &&
-						!(lastError instanceof RetryDelayExceededError) &&
-						!lastError.message.includes("usage limit")
-					) {
-						const delayMs = BASE_DELAY_MS * 2 ** attempt;
-						await sleep(delayMs, options?.signal);
-						attempt++;
-						continue;
-					}
-					throw lastError;
+					if (failure.kind === "permanent" || attempt >= maxRetries) throw failure.error;
+					const delay = getRetryAfterDelayMs(response.headers);
+					await sleep(
+						delay === undefined ? BASE_DELAY_MS * 2 ** attempt : validateRetryDelayMs(delay, options),
+						options?.signal,
+					);
+					attempt++;
+					continue;
 				}
 				if (!response.body) {
 					throw new Error("No response body");
@@ -664,11 +622,8 @@ function buildRequestBody(
 	// appends instructions after input, preventing cache reuse across turns (#12273).
 	// On the Codex backend, medium + a high update can reason less than request-level high (#12361).
 	// Pin the initial effort instead. The public OpenAI Responses API was not implicated.
-	const { input, interleavedToolOutputs, requestTools, requestEffortBaseline } = prepareResponsesPrompt(
-		model,
-		context,
-		OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
-		{
+	const { input, interleavedToolOutputs, requestTools, requestEffortBaseline, finalizePayload } =
+		prepareResponsesPrompt(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
 			grammarToolInputProperties,
 			supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
 			toolSupport,
@@ -677,8 +632,7 @@ function buildRequestBody(
 			effortBaseline: "initial",
 			summaryBlock: getOpenAIProviderSummaryBlock(model, context.messages),
 			compactionTrigger: options?.providerSummary !== undefined,
-		},
-	);
+		});
 
 	const body: RequestBody = {
 		model: model.id,
@@ -733,7 +687,7 @@ function buildRequestBody(
 		delete body.temperature;
 	}
 
-	return { body, interleavedToolOutputs };
+	return { body, interleavedToolOutputs, finalizePayload };
 }
 
 function resolveCodexServiceTier(
@@ -1186,34 +1140,36 @@ async function processWebSocketStream(
 function parseErrorResponse(
 	response: Response,
 	raw: string,
-): { message: string; code?: string; friendlyMessage?: string } {
-	let message = raw || response.statusText || "Request failed";
-	let code: string | undefined;
-	let friendlyMessage: string | undefined;
-
+): {
+	kind: "permanent" | "transient";
+	error: CodexApiError;
+} {
+	let detail: { code?: string; type?: string; message?: string; plan_type?: string; resets_at?: number } | undefined;
 	try {
-		const parsed = JSON.parse(raw) as {
-			error?: { code?: string; type?: string; message?: string; plan_type?: string; resets_at?: number };
-		};
-		const err = parsed?.error;
-		if (err) {
-			code = err.code || err.type;
-			if (
-				/usage_limit_reached|usage_not_included|rate_limit_exceeded/i.test(code ?? "") ||
-				response.status === 429
-			) {
-				const plan = err.plan_type ? ` (${err.plan_type.toLowerCase()} plan)` : "";
-				const mins = err.resets_at
-					? Math.max(0, Math.round((err.resets_at * 1000 - Date.now()) / 60000))
-					: undefined;
-				const when = mins !== undefined ? ` Try again in ~${mins} min.` : "";
-				friendlyMessage = `You have hit your ChatGPT usage limit${plan}.${when}`.trim();
-			}
-			message = err.message || friendlyMessage || message;
-		}
-	} catch {}
-
-	return { message, code, friendlyMessage };
+		detail = JSON.parse(raw)?.error;
+	} catch {
+		// A gateway may return plain text instead of the Codex error envelope.
+	}
+	const code = detail?.code || detail?.type;
+	const subscriptionLimit = code === "usage_limit_reached" || code === "usage_not_included";
+	const { status } = response;
+	const transient =
+		!subscriptionLimit &&
+		!isProviderLimitError(raw) &&
+		(status === 408 || status === 409 || status === 429 || status >= 500);
+	let message = detail?.message || raw || response.statusText || "Request failed";
+	if (subscriptionLimit) {
+		const plan = detail?.plan_type ? ` (${detail.plan_type.toLowerCase()} plan)` : "";
+		const mins = detail?.resets_at
+			? Math.max(0, Math.round((detail.resets_at * 1000 - Date.now()) / 60000))
+			: undefined;
+		const when = mins !== undefined ? ` Try again in ~${mins} min.` : "";
+		message = `You have hit your ChatGPT usage limit${plan}.${when}`;
+	} else if (transient) {
+		// The outer turn retry sees only the display message. Keep the HTTP status even for terse error bodies.
+		message = `${status}: ${message}`;
+	}
+	return { kind: transient ? "transient" : "permanent", error: new CodexApiError(message, { code }) };
 }
 
 // ============================================================================

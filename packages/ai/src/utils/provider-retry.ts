@@ -144,7 +144,7 @@ export async function retryProviderRequest<T>(
 			}
 			if (error.status !== undefined && options.noRetryStatuses?.includes(error.status)) throw error;
 			// Test the text callers report, which carries the response body.
-			if (isProviderLimitError(formatProviderError(normalizeProviderError(error)))) throw error;
+			if (isProviderLimitError(formatProviderError(normalizeProviderError(error)), error.status)) throw error;
 
 			const retryIndex = maxRetries - retriesRemaining;
 			retriesRemaining--;

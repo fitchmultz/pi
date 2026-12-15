@@ -497,26 +497,9 @@ export class ResponsesWebSocketPool {
 	async acquire(params: ConnectionOptions): Promise<ResponsesWebSocketLease> {
 		const { sessionId } = params;
 
-		if (!sessionId) {
-			const ws = await this._connect(params);
-			return {
-				ws,
-				reused: false,
-				release: () => ws.dispose(1000, "done"),
-			};
-		}
-
 		const identity = routeKey(params.url, params.identity);
-		const cached = this._sessions.get(sessionId)?.get(identity);
-		if (cached) {
-			if (cached.occupancy.kind === "leased") {
-				const ws = await this._connect(params);
-				return {
-					ws,
-					reused: false,
-					release: () => ws.dispose(1000, "done"),
-				};
-			}
+		const cached = sessionId ? this._sessions.get(sessionId)?.get(identity) : undefined;
+		if (sessionId && cached?.occupancy.kind === "idle") {
 			clearTimeout(cached.occupancy.timer);
 			cached.ws.onIdleFailure = undefined;
 			if (this._isExpired(cached)) {
@@ -530,6 +513,10 @@ export class ResponsesWebSocketPool {
 		}
 
 		const ws = await this._connect(params);
+		// Only claim a vacant slot. Another cold handshake may have won it while we awaited open.
+		if (!sessionId || this._sessions.get(sessionId)?.has(identity)) {
+			return { ws, reused: false, release: () => ws.dispose(1000, "done") };
+		}
 		const entry: PooledResponsesWebSocketConnection = {
 			ws,
 			identity,

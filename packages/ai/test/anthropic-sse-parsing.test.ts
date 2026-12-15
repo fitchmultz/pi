@@ -112,11 +112,10 @@ function createResponseModelSseResponse(model: string, contentBlock: ResponseCon
 
 describe("Anthropic raw SSE parsing", () => {
 	it.each(["close", "error", "abort"] as const)(
-		"filters non-message frames and awaits the final callback and body EOF (%s)",
+		"PIF-367: filters non-message frames and awaits the final callback, not another body read (%s)",
 		async (ending) => {
 			const entered = Promise.withResolvers<void>();
 			const release = Promise.withResolvers<void>();
-			const nextRead = Promise.withResolvers<void>();
 			const abort = new AbortController();
 			let controller!: ReadableStreamDefaultController<Uint8Array>;
 			let reads = 0;
@@ -138,7 +137,7 @@ describe("Anthropic raw SSE parsing", () => {
 										.join(""),
 								),
 							);
-						} else nextRead.resolve();
+						} else c.error(new Error("unexpected read after message_stop"));
 					},
 				},
 				{ highWaterMark: 0 },
@@ -176,22 +175,19 @@ describe("Anthropic raw SSE parsing", () => {
 				await entered.promise;
 				expect(settled).toBe(false);
 				expect(reads).toBe(1);
-				release.resolve();
-				await nextRead.promise;
-				expect(settled).toBe(false);
 				if (ending === "error") controller.error(new Error("body failed"));
 				else {
 					if (ending === "abort") abort.abort();
 					controller.close();
 				}
+				release.resolve();
 				const message = await result;
+				expect(reads).toBe(1);
 				expect(message.content).toEqual([{ type: "text", text: "Hello" }]);
 				expect(message.responseId).toBe("msg_test");
 				expect(message.usage).toMatchObject({ input: 12, output: 5, totalTokens: 17 });
-				expect(message.stopReason).toBe(ending === "close" ? "stop" : ending === "abort" ? "aborted" : "error");
-				expect(message.errorMessage).toBe(
-					ending === "close" ? undefined : ending === "abort" ? "Request was aborted" : "body failed",
-				);
+				expect(message.stopReason).toBe(ending === "abort" ? "aborted" : "stop");
+				expect(message.errorMessage).toBe(ending === "abort" ? "Request was aborted" : undefined);
 				expect(callbacks).toEqual([
 					"onPayload",
 					"onResponse",

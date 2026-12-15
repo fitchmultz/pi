@@ -288,6 +288,8 @@ function convertToolResultOutput(content: readonly (TextContent | ImageContent)[
 }
 
 export interface OpenAIResponsesStreamOptions {
+	/** The WebSocket generator commits continuation state after yielding the terminal event. */
+	transport?: "sse" | "websocket";
 	onProviderStreamEvent?: StreamOptions["onProviderStreamEvent"];
 	serviceTier?: ResponseCreateParamsStreaming["service_tier"];
 	grammarToolInputProperties?: ReadonlyMap<string, string>;
@@ -430,7 +432,8 @@ export function convertResponsesMessages<TApi extends Api>(
 	allowedToolCallProviders: ReadonlySet<string>,
 	options?: ConvertResponsesMessagesOptions,
 ): ResponseInput {
-	return renderResponsesTranscript(model, context, allowedToolCallProviders, options).input;
+	const { input, removedReasoning } = renderResponsesTranscript(model, context, allowedToolCallProviders, options);
+	return filterRejectedReasoning(input, removedReasoning);
 }
 
 /** Place transcript-derived declarations and effort changes consistently in input and top-level request fields. */
@@ -440,17 +443,25 @@ export function prepareResponsesPrompt<TApi extends Api>(
 	allowedToolCallProviders: ReadonlySet<string>,
 	options?: ConvertResponsesMessagesOptions & { effortBaseline?: "initial" },
 ) {
-	const { input, requestTools, requestEffortBaseline, interleavedToolOutputs } = renderResponsesTranscript(
-		model,
-		context,
-		allowedToolCallProviders,
-		options,
-	);
+	const { input, requestTools, requestEffortBaseline, interleavedToolOutputs, removedReasoning } =
+		renderResponsesTranscript(model, context, allowedToolCallProviders, options);
 	return {
 		input,
 		requestTools: convertResponsesTools(requestTools, options?.toolOptions),
 		requestEffortBaseline,
 		interleavedToolOutputs,
+		// A hook can both invalidate a previously good prefix and restore a previously rejected one.
+		// Keep all candidates until it has finished, even when it replaces the whole payload.
+		async finalizePayload<T extends { input?: ResponseInput | string }>(
+			original: T,
+			onPayload: StreamOptions["onPayload"],
+		): Promise<T> {
+			const replacement = await onPayload?.(original, model);
+			const payload = replacement === undefined ? original : (replacement as T);
+			if (!removedReasoning || !Array.isArray(payload.input)) return payload;
+			const filtered = filterRejectedReasoning(payload.input, removedReasoning);
+			return filtered === payload.input ? payload : { ...payload, input: filtered };
+		},
 	};
 }
 
@@ -485,6 +496,20 @@ type PrefixMismatchRejection = {
 	/** Legacy diagnostic from before prefix hashes were recorded; only applies under a compaction summaryBlock. */
 	legacyCompactionOnly: boolean;
 };
+
+function filterRejectedReasoning(
+	input: ResponseInput,
+	removed: ReadonlyMap<string, PrefixMismatchRejection> | undefined,
+): ResponseInput {
+	if (!removed) return input;
+	const prefixes = computeReasoningPrefixHashes(input);
+	const filtered = input.filter((item) => {
+		if (!isReasoningInputItem(item) || typeof item.id !== "string") return true;
+		const prefix = prefixes.get(item.id);
+		return prefix === undefined || !removed.get(item.id)?.prefixHashes.has(prefix);
+	});
+	return filtered.length === input.length ? input : filtered;
+}
 
 function hasSignedReasoning(message: AssistantMessage): boolean {
 	return message.content.some(
@@ -617,18 +642,6 @@ function renderResponsesTranscript<TApi extends Api>(
 		transformedMessages,
 		model,
 	);
-	const hasHashedRejections =
-		removedReasoning !== undefined &&
-		[...removedReasoning.values()].some((rejection) => rejection.prefixHashes.size > 0);
-	const rollingPrefix = hasHashedRejections ? new Cyrb64Hasher() : undefined;
-	let hashedMessagesIndex = 0;
-	const syncRollingPrefix = (): void => {
-		if (!rollingPrefix) return;
-		while (hashedMessagesIndex < messages.length) {
-			const item = messages[hashedMessagesIndex++];
-			if (!isReasoningInputItem(item)) rollingPrefix.updateFramed(JSON.stringify(item));
-		}
-	};
 	const toolSupport = options?.toolSupport ?? "none";
 	const transcriptTools = resolveTranscriptTools(normalizedContext.messages, toolSupport);
 	let declaredAdditionalTools = false;
@@ -777,23 +790,13 @@ function renderResponsesTranscript<TApi extends Api>(
 				msg.providerThinkingLevel !== "persistent"
 					? planConfigurationUpdate(msg.providerThinkingLevel)
 					: undefined;
-			let turnPrefix: Cyrb64Hasher | undefined;
-			if (rollingPrefix) {
-				syncRollingPrefix();
-				turnPrefix = rollingPrefix.clone();
-				if (pendingEffortUpdate?.item) turnPrefix.updateFramed(JSON.stringify(pendingEffortUpdate.item));
-			}
 			let timingIndex = 0;
 			let textBlockIndex = 0;
-			const pushOutputItem = (item: ResponseInputItem | VideoCallItem): void => {
-				output.push(item);
-				if (turnPrefix && !isReasoningInputItem(item)) turnPrefix.updateFramed(JSON.stringify(item));
-			};
 
 			// The current tool declarations determine the wire encoding of both calls and results.
 			for (let i = 0; i <= msg.content.length; i++) {
 				while (options?.hostedClock && replay?.timingItems[timingIndex]?.beforeContentIndex === i) {
-					pushOutputItem(replay.timingItems[timingIndex++].item);
+					output.push(replay.timingItems[timingIndex++].item);
 				}
 				if (i === msg.content.length) break;
 				const block = msg.content[i];
@@ -801,14 +804,8 @@ function renderResponsesTranscript<TApi extends Api>(
 					if (block.thinkingSignature) {
 						const reasoningItem = JSON.parse(block.thinkingSignature) as ResponseReasoningItem;
 						const rejection = reasoningItem.id ? removedReasoning?.get(reasoningItem.id) : undefined;
-						const evicted =
-							rejection !== undefined &&
-							((turnPrefix !== undefined &&
-								rejection.prefixHashes.size > 0 &&
-								rejection.prefixHashes.has(turnPrefix.shortHash())) ||
-								(rejection.legacyCompactionOnly && options?.summaryBlock !== undefined));
-						if (!evicted) {
-							pushOutputItem(reasoningItem);
+						if (!rejection?.legacyCompactionOnly || options?.summaryBlock === undefined) {
+							output.push(reasoningItem);
 						}
 					}
 				} else if (block.type === "text") {
@@ -824,7 +821,7 @@ function renderResponsesTranscript<TApi extends Api>(
 					} else if (msgId.length > 64) {
 						msgId = `msg_${shortHash(msgId)}`;
 					}
-					pushOutputItem({
+					output.push({
 						type: "message",
 						role: "assistant",
 						...replayMessageText(textBlock.text, replay?.messages?.[i]),
@@ -835,7 +832,7 @@ function renderResponsesTranscript<TApi extends Api>(
 					const toolCall = block as ToolCall;
 					const videoCall = isSameModel ? getRecordedVideoCall(toolCall) : undefined;
 					if (videoCall) {
-						pushOutputItem(videoCall);
+						output.push(videoCall);
 						pendingVideoCalls.set(toolCall.id, videoCall.type);
 						continue;
 					}
@@ -869,7 +866,7 @@ function renderResponsesTranscript<TApi extends Api>(
 						...(isSameModel && toolCall.namespace !== undefined ? { namespace: toolCall.namespace } : {}),
 					};
 					if (customInputProperty !== undefined) {
-						pushOutputItem({
+						output.push({
 							type: "custom_tool_call",
 							...replayedCall,
 							input: sanitizeSurrogates(
@@ -879,7 +876,7 @@ function renderResponsesTranscript<TApi extends Api>(
 					} else {
 						const encoded = JSON.stringify(toolCall.arguments);
 						const saved = replay?.rawToolArguments?.[toolCall.id];
-						pushOutputItem({
+						output.push({
 							type: "function_call",
 							...replayedCall,
 							arguments: saved && saved.argumentsHash === shortHash(encoded) ? saved.raw : encoded,
@@ -933,6 +930,7 @@ function renderResponsesTranscript<TApi extends Api>(
 	// The HTTP and WebSocket SDK request types omit the native video items, but both serialize them as-is.
 	return {
 		input: messages as ResponseInput,
+		removedReasoning,
 		requestTools: transcriptTools.requestTools,
 		requestEffortBaseline,
 		interleavedToolOutputs,
@@ -1416,6 +1414,7 @@ export async function processResponsesStream<TApi extends Api>(
 			}
 		} else if (event.type === "response.completed" || event.type === "response.incomplete") {
 			finalizeResponse(event.response);
+			if (options?.transport !== "websocket") break;
 		} else if (event.type === "error") {
 			throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
 		} else if (event.type === "response.failed") {

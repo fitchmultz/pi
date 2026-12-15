@@ -517,6 +517,8 @@ export const streamSimple: StreamFunction<"google-interactions", SimpleStreamOpt
 		{
 			...buildBaseOptions(model, context, options),
 			background: Boolean(options?.deferred),
+			serviceTier:
+				options?.serviceTier === "flex" || options?.serviceTier === "priority" ? options.serviceTier : "standard",
 			toolChoice: options?.toolChoice,
 			thinkingLevel: level === "off" ? undefined : resolveGoogleThinkingLevel(model, level),
 			thinkingSummaries: options?.thinkingDisplay === "omitted" ? "none" : level === "off" ? undefined : "auto",
@@ -644,7 +646,13 @@ async function* readPlanSse(body: ReadableStream<Uint8Array>): AsyncGenerator<Ss
 		for (;;) {
 			const { done, value } = await reader.read();
 			for (const { data } of done ? sse.end() : sse.push(value)) {
-				if (data && data !== "[DONE]") yield JSON.parse(data) as SseEvent;
+				if (!data || data === "[DONE]") continue;
+				try {
+					yield JSON.parse(data) as SseEvent;
+				} catch (error) {
+					// Only an unterminated frame can be cut short by EOF. A complete malformed event is a protocol error.
+					if (!done) throw error;
+				}
 			}
 			if (done) return;
 		}
@@ -674,50 +682,58 @@ async function readInteraction(
 	let token: string | undefined;
 	let id: string | undefined;
 	let tier: string | undefined;
-	for await (const event of source) {
-		const previousUsage = usage;
-		const previousTier = tier;
-		await options?.onProviderStreamEvent?.(event, model);
-		switch (event.event_type) {
-			case "interaction.created":
-			case "interaction.completed":
-				interaction = event.interaction;
-				id = interaction.id;
-				output.responseId = id;
-				output.responseModel = interaction.model ?? output.responseModel;
-				status = interaction.status;
-				token = interaction.continuation_token ?? token;
-				tier = interaction.service_tier ?? tier;
-				usage = interaction.usage ?? usage;
-				completed = event.event_type === "interaction.completed";
+	try {
+		for await (const event of source) {
+			const previousUsage = usage;
+			const previousTier = tier;
+			await options?.onProviderStreamEvent?.(event, model);
+			switch (event.event_type) {
+				case "interaction.created":
+				case "interaction.completed":
+					interaction = event.interaction;
+					id = interaction.id;
+					output.responseId = id;
+					output.responseModel = interaction.model ?? output.responseModel;
+					status = interaction.status;
+					token = interaction.continuation_token ?? token;
+					tier = interaction.service_tier ?? tier;
+					usage = interaction.usage ?? usage;
+					break;
+				case "interaction.status_update":
+					id = event.interaction_id;
+					status = event.status;
+					token = event.continuation_token ?? token;
+					usage = event.usage ?? usage;
+					break;
+				case "step.start":
+					if (isModelStep(event.step)) onModelStepStart?.();
+					steps.start(event.index, structuredClone(event.step));
+					break;
+				case "step.delta":
+					steps.delta(event.index, event.delta);
+					usage = event.metadata?.total_usage ?? usage;
+					break;
+				case "step.stop":
+					steps.stop(event.index);
+					usage = event.usage ?? usage;
+					break;
+				case "error":
+					output.rawStopReason = event.error?.code;
+					throw new Error(event.error?.message ?? "Google Interactions stream returned an error");
+			}
+			if (usage && (usage !== previousUsage || tier !== previousTier)) {
+				output.usage = buildUsage(model, usage, plan ? undefined : (tier ?? responseTier), hopBaseUsage);
+			}
+			options?.signal?.throwIfAborted();
+			if (event.event_type === "interaction.completed") {
+				completed = true;
 				break;
-			case "interaction.status_update":
-				id = event.interaction_id;
-				status = event.status;
-				token = event.continuation_token ?? token;
-				usage = event.usage ?? usage;
-				break;
-			case "step.start":
-				if (isModelStep(event.step)) onModelStepStart?.();
-				steps.start(event.index, structuredClone(event.step));
-				break;
-			case "step.delta":
-				steps.delta(event.index, event.delta);
-				usage = event.metadata?.total_usage ?? usage;
-				break;
-			case "step.stop":
-				steps.stop(event.index);
-				usage = event.usage ?? usage;
-				break;
-			case "error":
-				output.rawStopReason = event.error?.code;
-				throw new Error(event.error?.message ?? "Google Interactions stream returned an error");
+			}
 		}
-		if (usage && (usage !== previousUsage || tier !== previousTier)) {
-			output.usage = buildUsage(model, usage, plan ? undefined : (tier ?? responseTier), hopBaseUsage);
-		}
-		options?.signal?.throwIfAborted();
-		if (plan && completed) break;
+	} catch (error) {
+		// The SDK prefetches one frame. Closing its iterator can reject with a disconnect
+		// from that extra read, even though the terminal event was already fully processed.
+		if (!completed) throw error;
 	}
 	options?.signal?.throwIfAborted();
 	if (!completed) throw new Error("Google Interactions stream ended before a terminal response event");
