@@ -1,4 +1,6 @@
+import { isUtf8 } from "node:buffer";
 import { stat as fsStat } from "node:fs/promises";
+import type { Readable } from "node:stream";
 import { Minimatch } from "minimatch";
 import path from "path";
 import { type Static, Type } from "typebox";
@@ -126,9 +128,17 @@ async function* matchingBatches(
 ): AsyncGenerator<string[]> {
 	let files: string[] = [];
 	let bytes = 0;
-	for await (const file of ripgrep(["--files", "-0", ...filters], ["."], cwd, signal, "\0")) {
+	for await (const record of ripgrep(["--files", "-0", ...filters], ["."], cwd, signal, listedPaths)) {
+		// A replacement character is safe for matching, but passing it back could open a different file.
+		const valid = isUtf8(record);
+		const file = record.toString("utf8");
 		if (!matcher.match(relativeFilePath(file))) continue;
-		const size = Buffer.byteLength(file) + 1;
+		if (!valid) {
+			throw new Error(
+				"grep cannot pass a non-UTF-8 filename matched by this path glob to ripgrep. Omit glob or run rg directly via bash.",
+			);
+		}
+		const size = record.length + 1;
 		if (files.length > 0 && bytes + size > MAX_BATCH_BYTES) {
 			yield files;
 			files = [];
@@ -145,14 +155,49 @@ async function* matchingBatches(
 	if (files.length > 0) yield files;
 }
 
+/** Split --files -0 without decoding. Only paths spanning chunks need a copy, once at their terminator. */
+async function* listedPaths(stdout: Readable, signal?: AbortSignal): AsyncGenerator<Buffer> {
+	const fragments: Buffer[] = [];
+	const chunks: AsyncIterable<Buffer> = stdout;
+	for await (const chunk of chunks) {
+		if (signal?.aborted) throw new Error("Operation aborted");
+		let start = 0;
+		for (let end = chunk.indexOf(0); end !== -1; end = chunk.indexOf(0, start)) {
+			const part = chunk.subarray(start, end);
+			if (fragments.length > 0) {
+				fragments.push(part);
+				yield Buffer.concat(fragments);
+				fragments.length = 0;
+			} else if (part.length > 0) {
+				yield part;
+			}
+			start = end + 1;
+		}
+		if (start < chunk.length) fragments.push(chunk.subarray(start));
+	}
+}
+
+async function* jsonLines(stdout: Readable, signal?: AbortSignal): AsyncGenerator<string> {
+	const chunks: AsyncIterable<string> = stdout.setEncoding("utf8");
+	let partial = "";
+	for await (const chunk of chunks) {
+		if (signal?.aborted) throw new Error("Operation aborted");
+		const records = chunk.split("\n");
+		records[0] = partial + records[0];
+		partial = records.pop()!;
+		for (const record of records) if (record) yield record;
+	}
+	if (partial) yield partial;
+}
+
 /** Own one rg process for the lifetime of its consumer, including early exit at the global match limit. */
-async function* ripgrep(
+async function* ripgrep<T>(
 	args: string[],
 	files: string[],
 	cwd: string | undefined,
 	signal: AbortSignal | undefined,
-	separator: "\0" | "\n",
-): AsyncGenerator<string> {
+	records: (stdout: Readable, signal?: AbortSignal) => AsyncGenerator<T>,
+): AsyncGenerator<T> {
 	let child: Awaited<ReturnType<typeof spawnSearchTool>>;
 	try {
 		child = await spawnSearchTool("rg", ["--no-config", "--hidden", ...args, "--", ...files], signal, cwd);
@@ -161,8 +206,8 @@ async function* ripgrep(
 		const cause = error instanceof Error ? (error.cause ?? error) : error;
 		if (files.length < 2 || !(cause instanceof Error && "code" in cause && cause.code === "E2BIG")) throw error;
 		const middle = Math.floor(files.length / 2);
-		yield* ripgrep(args, files.slice(0, middle), cwd, signal, separator);
-		yield* ripgrep(args, files.slice(middle), cwd, signal, separator);
+		yield* ripgrep(args, files.slice(0, middle), cwd, signal, records);
+		yield* ripgrep(args, files.slice(middle), cwd, signal, records);
 		return;
 	}
 	if (!child) throw new Error("ripgrep (rg) is not available and could not be downloaded");
@@ -181,16 +226,7 @@ async function* ripgrep(
 	if (signal?.aborted) stop();
 	else signal?.addEventListener("abort", stop, { once: true });
 	try {
-		const stdout: AsyncIterable<string> = child.stdout.setEncoding("utf8");
-		let partial = "";
-		for await (const chunk of stdout) {
-			if (signal?.aborted) throw new Error("Operation aborted");
-			const records = chunk.split(separator);
-			records[0] = partial + records[0];
-			partial = records.pop()!;
-			for (const record of records) if (record) yield record;
-		}
-		if (partial) yield partial;
+		yield* records(child.stdout, signal);
 		const code = await closed;
 		if (signal?.aborted) throw new Error("Operation aborted");
 		if (failure) throw new Error(`Failed to run ripgrep: ${failure.message}`, { cause: failure });
@@ -343,7 +379,7 @@ export function createGrepToolDefinition(
 			};
 
 			for await (const files of batches) {
-				for await (const line of ripgrep(args, files, isDirectory ? searchPath : undefined, signal, "\n")) {
+				for await (const line of ripgrep(args, files, isDirectory ? searchPath : undefined, signal, jsonLines)) {
 					let event: { type: string; data: RgLine };
 					try {
 						event = JSON.parse(line);

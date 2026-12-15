@@ -9,6 +9,67 @@ import * as toolsManager from "../src/utils/tools-manager.ts";
 
 const expectedContent = [{ type: "text", text: "file.txt-1- before\nfile.txt:2: needle\nfile.txt-3- after" }];
 
+describe("PIF-386: non-UTF-8 paths in grep listings", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "pi-grep-encoding-"));
+	const grep = createGrepTool(cwd);
+	afterAll(() => rmSync(cwd, { recursive: true, force: true }));
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+	});
+
+	it("only rejects invalid names selected by the glob on a byte-preserving filesystem", async ({ skip }) => {
+		const dir = mkdtempSync(join(cwd, "real-"));
+		const invalid = (folder: string) =>
+			Buffer.concat([Buffer.from(join(dir, folder, "/")), Buffer.from([0xff]), Buffer.from(".ts")]);
+		mkdirSync(join(dir, "src"));
+		mkdirSync(join(dir, "other"));
+		try {
+			writeFileSync(invalid("other"), "unrelated\n");
+		} catch (error) {
+			if (error instanceof Error && "code" in error && (error.code === "EILSEQ" || error.code === "EINVAL")) {
+				return skip("Filesystem rejects non-UTF-8 filenames");
+			}
+			throw error;
+		}
+		writeFileSync(join(dir, "src/foo.ts"), "needle\n");
+		const search = (glob: string) => grep.execute("grep", { path: dir, pattern: "needle", glob });
+		expect((await search("src/**")).content).toEqual([{ type: "text", text: "src/foo.ts:1: needle" }]);
+		writeFileSync(invalid("src"), "needle\n");
+		expect((await search("src/foo.ts")).content).toEqual([{ type: "text", text: "src/foo.ts:1: needle" }]);
+		await expect(search("src/*.ts")).rejects.toThrow(/non-UTF-8.*omit.*glob/i);
+	});
+
+	// Exercise raw listing bytes even on filesystems such as APFS that cannot store the invalid name.
+	it.each(["src", "other"])("does not alias a raw byte in %s to a real replacement character", async (folder) => {
+		const dir = mkdtempSync(join(cwd, "shim-"));
+		mkdirSync(join(dir, "src"));
+		mkdirSync(join(dir, "bin"));
+		writeFileSync(join(dir, "src/\ufffd.ts"), "needle\n");
+		const shell = process.platform === "android" ? "/system/bin/sh" : "/bin/sh";
+		writeFileSync(
+			join(dir, "bin/rg"),
+			`#!${shell}
+case " $* " in
+  *" --files "*) printf './${folder}/\\377.ts\\000./src/\ufffd.ts\\000' ;;
+  *) exec rg "$@" ;;
+esac
+`,
+			{ mode: 0o755 },
+		);
+		vi.stubEnv("PI_CODING_AGENT_DIR", dir);
+		const launches = vi.spyOn(toolsManager, "spawnSearchTool");
+		const search = grep.execute("grep", { path: dir, pattern: "needle", glob: "src/**" });
+		if (folder === "src") {
+			await expect(search).rejects.toThrow(/non-UTF-8.*omit.*glob/i);
+			expect(launches).toHaveBeenCalledOnce();
+			expect(launches.mock.calls[0][1]).toContain("--files");
+		} else {
+			expect((await search).content).toEqual([{ type: "text", text: "src/\ufffd.ts:1: needle" }]);
+		}
+	});
+});
+
 describe("PIF-386: filter paths before searching contents", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "pi-grep-paths-"));
 	const grep = createGrepTool(cwd);
