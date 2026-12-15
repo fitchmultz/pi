@@ -23,7 +23,9 @@ import { backgroundCommandOutputTail } from "./output-tail.ts";
 import { markTerminalReplies } from "./receipts.ts";
 
 const schema = Type.Object({
-	action: StringEnum(["start", "status", "cancel"] as const),
+	action: StringEnum(["start", "status", "cancel"] as const, {
+		description: 'Operation: "start", "status" (omit id to list jobs), or "cancel"',
+	}),
 	command: Type.Optional(Type.String({ minLength: 1, description: "Shell command; required for start" })),
 	cwd: Type.Optional(
 		Type.String({ minLength: 1, description: "Absolute, ~, or relative to the current Bash working directory" }),

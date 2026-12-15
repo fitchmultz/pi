@@ -328,7 +328,7 @@ export interface ToolSearchToolDetails {
 	inline?: string[];
 	/** The closest matches that the result lists when none is good. Not loaded. */
 	listed?: string[];
-	/** Tools that were already active: good matches, and tools named in the query. */
+	/** Tools already declared to the model: good matches, and tools named in the query. */
 	active?: string[];
 	/** Names in the query that `tool_search` cannot load: a tool it does not search, or no tool or server at all. */
 	unavailable?: string[];
@@ -356,7 +356,7 @@ interface ToolSearchOutcome {
 	inline: InlineCodemodeTool[];
 	/** The best matches when none is good, with whether each is active. Not loaded. */
 	closest: { tool: ToolInfo; active: boolean }[];
-	/** Tools that are already active: good matches, and tools named in the query. */
+	/** Tools already declared to the model: good matches, and tools named in the query. */
 	active: string[];
 	/** Tools named in the query that are registered but that `tool_search` does not search. */
 	notOffered: string[];
@@ -399,8 +399,11 @@ async function searchAndLoad(
 ): Promise<ToolSearchOutcome> {
 	const requestModel = ctx?.model && (await resolveRequestModel(ctx.model, ctx.agentDir, ctx.signal));
 	const activeNames = tools.getActiveTools();
-	const isActive = (tool: ToolInfo) => activeNames.includes(tool.name);
-	const callableByName = activeNames.includes(CODEMODE_TOOL_NAME)
+	// prepareLoadout can hide active tools from requests without removing them from the executable set.
+	// Use its effective projection, including tools activated since the last codemode section was written.
+	const hidden = new Set(ctx?.getEffectiveSystemPromptOptions?.().hiddenTools);
+	const declared = new Set(activeNames.filter((name) => !hidden.has(name)));
+	const callableByName = declared.has(CODEMODE_TOOL_NAME)
 		? new Map((ctx?.tools ?? []).map((callable) => [callable.name, callable]))
 		: undefined;
 	const preferInlineCodemode =
@@ -409,7 +412,10 @@ async function searchAndLoad(
 	const modelAllowed = new Set(
 		all
 			.filter(
-				(tool) => allowsModelCaller(tool.callers, tool.exposure) && isMcpInputSchemaDeclarable(tool.parameters),
+				(tool) =>
+					!hidden.has(tool.name) &&
+					allowsModelCaller(tool.callers, tool.exposure) &&
+					isMcpInputSchemaDeclarable(tool.parameters),
 			)
 			.map((tool) => tool.name),
 	);
@@ -433,7 +439,7 @@ async function searchAndLoad(
 	let passed: string[] = [];
 	for (const { tool, strong } of matches) {
 		if (!strong || loaded.length + inline.length === limit) break;
-		if (isActive(tool)) {
+		if (declared.has(tool.name)) {
 			passed.push(tool.name);
 		} else {
 			const canDeclare = modelAllowed.has(tool.name);
@@ -457,7 +463,7 @@ async function searchAndLoad(
 	const unknown: string[] = [];
 	const names = nameWords(query);
 	for (const tool of others) {
-		if (namesTool(query, names, tool.name)) (isActive(tool) ? active : notOffered).push(tool.name);
+		if (namesTool(query, names, tool.name)) (declared.has(tool.name) ? active : notOffered).push(tool.name);
 	}
 	for (const word of names) {
 		const known = all.some((tool) => {
@@ -469,7 +475,7 @@ async function searchAndLoad(
 	const closest =
 		foundCount > 0 || active.length > 0
 			? []
-			: matches.slice(0, limit).map(({ tool }) => ({ tool, active: isActive(tool) }));
+			: matches.slice(0, limit).map(({ tool }) => ({ tool, active: declared.has(tool.name) }));
 	if (loaded.length > 0) tools.setActiveTools([...activeNames, ...loaded.map((tool) => tool.name)]);
 	return { loaded, inline, closest, active: [...new Set(active)], notOffered, unknown: [...new Set(unknown)] };
 }

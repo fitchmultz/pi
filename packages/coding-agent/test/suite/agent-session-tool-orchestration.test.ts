@@ -12,7 +12,7 @@ import { wrapToolDefinition } from "../../src/core/tools/tool-definition-wrapper
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
 import { createCodemodeToolDefinition } from "../../src/extensions/codemode/tool.ts";
 import { createToolSearchExtension } from "../../src/extensions/tool-search/index.ts";
-import { createHarness, getMessageText, type Harness } from "./harness.ts";
+import { createHarness, getMessageText, getToolResult, type Harness } from "./harness.ts";
 
 /**
  * A tool that calls other tools, built only on the extension API: its own name, exposure, loadout
@@ -64,6 +64,25 @@ describe("AgentSession tool orchestration", () => {
 
 	afterEach(() => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
+	});
+
+	it("PIF-387: rejects fractional read arguments before the session can round them down", async () => {
+		const h = await createHarness({ initialActiveToolNames: ["read"] });
+		harnesses.push(h);
+		const path = join(h.tempDir, "paging.txt");
+		writeFileSync(path, "one\ntwo\nthree\n");
+		h.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("read", { path, limit: 1.5 }), fauxToolCall("read", { path, offset: 2.5 })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		await h.session.prompt("Read fractional lines");
+		const results = h.session.messages.filter((message) => message.role === "toolResult");
+		expect(results.map((result) => result.isError)).toEqual([true, true]);
+		expect(getMessageText(results[0])).toContain("limit");
+		expect(getMessageText(results[1])).toContain("offset");
 	});
 
 	it("PIF-364: journals final nested Bash exits and cancellation independently of the error preview", async () => {
@@ -290,6 +309,43 @@ describe("tool_search", () => {
 	afterEach(() => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
+
+	it.each(["only", "on", "off"] as const)(
+		"PIF-384: routes read according to the next provider request with codemode %s",
+		async (mode) => {
+			const active = mode === "off" ? ["read", "tool_search"] : ["read", "codemode", "tool_search"];
+			const h = await createHarness({
+				initialActiveToolNames: active,
+				extensionFactories: [createCodemodeExtension(), createToolSearchExtension()],
+				settings: { codemode: { mode: mode === "off" ? "only" : mode } },
+			});
+			harnesses.push(h);
+			await h.session.bindExtensions({});
+			let declared: string[] = [];
+			h.setResponses([
+				fauxAssistantMessage(fauxToolCall("tool_search", { query: "read" }), { stopReason: "toolUse" }),
+				(context: TranscriptContext) => {
+					declared = getCurrentTools(context.messages).map((tool) => tool.name);
+					return fauxAssistantMessage("done");
+				},
+			]);
+			await h.session.prompt("Find read");
+			const result = getToolResult(h, "tool_search");
+			expect(h.session.getActiveToolNames()).toEqual(active);
+			expect(h.session.getCallableToolNames()).toContain("read");
+			if (mode === "only") {
+				expect(declared).toEqual(["codemode", "tool_search"]);
+				expect(result.details).toEqual({ loaded: [], inline: ["read"] });
+				expect(getMessageText(result)).toContain("through `codemode`");
+				expect(getMessageText(result)).toContain("declare const tools: { read(");
+				expect(getMessageText(result)).not.toContain("call it directly");
+			} else {
+				expect(declared).toEqual(active);
+				expect(result.details).toEqual({ loaded: [], active: ["read"] });
+				expect(getMessageText(result)).toContain("call it directly");
+			}
+		},
+	);
 
 	/** Runs the searches in one prompt and returns each result's text and details. */
 	async function search(...queries: { query: string; limit?: number }[]) {

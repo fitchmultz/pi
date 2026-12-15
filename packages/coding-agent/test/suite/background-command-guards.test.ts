@@ -135,13 +135,23 @@ describe("background shell permission guards", () => {
 		}
 	});
 
-	it("does not enable strict constrainedSampling on its multiplexed optional-field schema", async () => {
+	it("PIF-388: explains status without id on the non-strict action schema and lists jobs", async () => {
 		h = await createHarness({ extensionFactories: [backgroundCommand] });
 		await h.session.bindExtensions({ mode: "print" });
 		const definition = h.session.getToolDefinition("background_command");
 		expect(definition).toBeDefined();
 		expect(definition?.constrainedSampling).toBeUndefined();
-		expect((definition?.parameters as { required?: string[] } | undefined)?.required).toEqual(["action"]);
+		h.session.setActiveToolsByName(["background_command"]);
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("background_command", { action: "status" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await h.session.prompt("List jobs");
+		expect(getToolResult(h, "background_command").details).toEqual({ jobs: [], total: 0, nextOffset: null });
+		expect(definition?.parameters).toMatchObject({
+			required: ["action"],
+			properties: { action: { description: expect.stringMatching(/status.*omit id to list jobs/i) } },
+		});
 	});
 
 	it.each<{ args: JsonObject; isError: boolean; expected: RegExp }>([

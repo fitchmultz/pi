@@ -1,7 +1,8 @@
 import { readdir as fsReaddir, stat as fsStat } from "node:fs/promises";
 import nodePath from "path";
 import { type Static, Type } from "typebox";
-import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+import { raceWithAbortSignal } from "../../utils/abort.ts";
+import type { AgentToolResult, ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { withMissingPathHint } from "./missing-path.ts";
 import { existing, findExisting, localEntry, lookupFailure, pathExists, readCandidates } from "./path-utils.ts";
 import { lsRenderers } from "./renderers/ls.ts";
@@ -69,118 +70,115 @@ export function createLsToolDefinition(
 			_onUpdate?,
 			ctx?: ExtensionContext,
 		) {
-			return new Promise((resolve, reject) => {
-				if (signal?.aborted) {
-					reject(new Error("Operation aborted"));
-					return;
-				}
-
-				const onAbort = () => reject(new Error("Operation aborted"));
-				signal?.addEventListener("abort", onAbort, { once: true });
-
-				(async () => {
-					try {
-						const lookup = await findExisting(
-							readCandidates(path || ".", ctx?.cwd || cwd),
-							options?.operations ? existing((candidate) => ops.exists(candidate)) : localEntry,
-							signal,
-						);
-						// The abort listener rejected already; nothing more is asked.
-						if (signal?.aborted) return;
-						if (lookup.kind === "failed") {
-							reject(lookupFailure(lookup.candidate, lookup.error));
-							return;
-						}
-						const dirPath = lookup.candidate.absolutePath;
-						// A limit of 0 would list nothing and report "(empty directory)", so it means 1.
-						const effectiveLimit = Math.max(1, Math.floor(limit ?? DEFAULT_LIMIT));
-
-						// Check if path exists, unless the lookup's probe was that check.
-						const checked = lookup.kind === "found" && lookup.answer === "exists";
-						if (lookup.kind === "missing" || (!checked && !(await ops.exists(dirPath)))) {
-							reject(new Error(await withMissingPathHint(`Path not found: ${dirPath}`, dirPath, ops)));
-							return;
-						}
-						if (signal?.aborted) return;
-
-						// Check if path is a directory.
-						const stat = await ops.stat(dirPath);
-						if (!stat.isDirectory()) {
-							reject(new Error(`Not a directory: ${dirPath}`));
-							return;
-						}
-
-						// Read directory entries.
-						let entries: string[];
-						try {
-							entries = await ops.readdir(dirPath);
-						} catch (e: any) {
-							reject(new Error(`Cannot read directory: ${e.message}`));
-							return;
-						}
-
-						// Sort alphabetically, case-insensitive.
-						entries.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
-
-						// Format entries with directory indicators.
-						const results: string[] = [];
-						let entryLimitReached = false;
-						for (const entry of entries) {
-							if (results.length >= effectiveLimit) {
-								entryLimitReached = true;
-								break;
-							}
-
-							const fullPath = nodePath.join(dirPath, entry);
-							let suffix = "";
-							try {
-								const entryStat = await ops.stat(fullPath);
-								if (entryStat.isDirectory()) suffix = "/";
-							} catch {
-								// Skip entries we cannot stat.
-								continue;
-							}
-							results.push(entry + suffix);
-						}
-
-						signal?.removeEventListener("abort", onAbort);
-
-						if (results.length === 0) {
-							resolve({ content: [{ type: "text", text: "(empty directory)" }], details: undefined });
-							return;
-						}
-
-						const rawOutput = results.join("\n");
-						// Apply byte truncation. There is no separate line limit because entry count is already capped.
-						const truncation = truncateHead(rawOutput, { maxLines: Number.MAX_SAFE_INTEGER });
-						let output = truncation.content;
-						const details: LsToolDetails = {};
-						// Build actionable notices for truncation and entry limits.
-						const notices: string[] = [];
-						if (entryLimitReached) {
-							notices.push(formatCountLimit("entries", effectiveLimit, truncation));
-							details.entryLimitReached = effectiveLimit;
-						}
-						if (truncation.truncated) {
-							notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
-							details.truncation = truncation;
-						}
-						if (notices.length > 0) {
-							output += `\n\n[${notices.join(". ")}]`;
-						}
-
-						resolve({
-							content: [{ type: "text", text: output }],
-							details: Object.keys(details).length > 0 ? details : undefined,
-						});
-					} catch (e: any) {
-						signal?.removeEventListener("abort", onAbort);
-						reject(e);
-					}
-				})();
-			});
+			try {
+				return await raceWithAbortSignal(
+					listDirectory(ctx?.cwd || cwd, path || ".", limit ?? DEFAULT_LIMIT, ops, signal),
+					signal,
+				);
+			} catch (error) {
+				if (signal?.aborted) throw new Error("Operation aborted");
+				throw error;
+			}
 		},
 		...lsRenderers,
+	};
+}
+
+// The race releases the caller even if a remote operation hangs. Stop the traversal itself between operations.
+async function listDirectory(
+	cwd: string,
+	path: string,
+	limit: number,
+	ops: LsOperations,
+	signal: AbortSignal | undefined,
+): Promise<AgentToolResult<LsToolDetails | undefined>> {
+	signal?.throwIfAborted();
+	const lookup = await findExisting(
+		readCandidates(path, cwd),
+		ops === defaultLsOperations ? localEntry : existing((candidate) => ops.exists(candidate)),
+		signal,
+	);
+	signal?.throwIfAborted();
+	if (lookup.kind === "failed") throw lookupFailure(lookup.candidate, lookup.error);
+	const dirPath = lookup.candidate.absolutePath;
+	const checked = lookup.kind === "found" && lookup.answer === "exists";
+	const missing = lookup.kind === "missing" || (!checked && !(await ops.exists(dirPath)));
+	signal?.throwIfAborted();
+	if (missing) {
+		const message = await withMissingPathHint(`Path not found: ${dirPath}`, dirPath, {
+			exists(candidate) {
+				signal?.throwIfAborted();
+				return ops.exists(candidate);
+			},
+			readdir(parent) {
+				signal?.throwIfAborted();
+				return ops.readdir(parent);
+			},
+		});
+		throw new Error(message);
+	}
+
+	const stat = await ops.stat(dirPath);
+	signal?.throwIfAborted();
+	if (!stat.isDirectory()) throw new Error(`Not a directory: ${dirPath}`);
+
+	let entries: string[];
+	try {
+		entries = await ops.readdir(dirPath);
+	} catch (error) {
+		throw new Error(`Cannot read directory: ${error instanceof Error ? error.message : String(error)}`, {
+			cause: error,
+		});
+	}
+	signal?.throwIfAborted();
+	entries.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+
+	// A limit of 0 would report "(empty directory)" for a nonempty directory.
+	const effectiveLimit = Math.max(1, Math.floor(limit));
+	const results: string[] = [];
+	let entryLimitReached = false;
+	for (const entry of entries) {
+		signal?.throwIfAborted();
+		if (results.length >= effectiveLimit) {
+			entryLimitReached = true;
+			break;
+		}
+		let entryStat: typeof stat;
+		try {
+			entryStat = await ops.stat(nodePath.join(dirPath, entry));
+		} catch {
+			// Skip entries we cannot stat.
+			continue;
+		}
+		signal?.throwIfAborted();
+		results.push(entryStat.isDirectory() ? `${entry}/` : entry);
+	}
+
+	if (results.length === 0) {
+		return { content: [{ type: "text", text: "(empty directory)" }], details: undefined };
+	}
+	const rawOutput = results.join("\n");
+	// Apply byte truncation. There is no separate line limit because entry count is already capped.
+	const truncation = truncateHead(rawOutput, { maxLines: Number.MAX_SAFE_INTEGER });
+	let output = truncation.content;
+	const details: LsToolDetails = {};
+	// Build actionable notices for truncation and entry limits.
+	const notices: string[] = [];
+	if (entryLimitReached) {
+		notices.push(formatCountLimit("entries", effectiveLimit, truncation));
+		details.entryLimitReached = effectiveLimit;
+	}
+	if (truncation.truncated) {
+		notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
+		details.truncation = truncation;
+	}
+	if (notices.length > 0) {
+		output += `\n\n[${notices.join(". ")}]`;
+	}
+
+	return {
+		content: [{ type: "text", text: output }],
+		details: Object.keys(details).length > 0 ? details : undefined,
 	};
 }
 

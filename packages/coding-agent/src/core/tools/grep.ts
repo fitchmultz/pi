@@ -1,5 +1,6 @@
 import { stat as fsStat } from "node:fs/promises";
 import { createInterface } from "node:readline";
+import { Minimatch } from "minimatch";
 import path from "path";
 import { type Static, Type } from "typebox";
 import { spawnSearchTool } from "../../utils/tools-manager.ts";
@@ -45,6 +46,7 @@ export const grepToolSystemPromptContribution = {
 
 export type GrepToolInput = Static<typeof grepSchema>;
 const DEFAULT_LIMIT = 100;
+const MULTILINE_HINT = "Search a single line with grep, or run rg -U via bash for multiline matches.";
 
 export interface GrepToolDetails {
 	truncation?: TruncationResult;
@@ -71,6 +73,33 @@ export interface GrepOperations {
 const defaultGrepOperations: GrepOperations = {
 	isDirectory: async (p) => (await fsStat(p)).isDirectory(),
 };
+
+/** Narrow the search without overriding ignore files. Return any path filter rg cannot apply by file type. */
+function addGlobFilter(args: string[], glob: string | undefined): Minimatch | undefined {
+	const pattern = glob?.replace(/^(!?)(?:\.\/)+/, "$1");
+	if (!pattern || !targetsGitPath(pattern)) args.push("--glob", "!.git");
+	if (!pattern || /^(?:\*\*\/)*\*{1,2}$/.test(pattern)) return undefined;
+	if (pattern.startsWith("!")) {
+		args.push("--glob", pattern);
+		return undefined;
+	}
+
+	// Positive --glob and --iglob override .gitignore. A type filter runs after ignore rules and
+	// checks basenames before opening files. Colons delimit type specs; brace alternatives can span paths.
+	const slash = pattern.lastIndexOf("/");
+	const basename = pattern.slice(slash + 1);
+	if (basename && !basename.includes(":") && !pattern.slice(0, slash + 1).includes("{")) {
+		args.push("--type-add", `pifilter:${basename}`, "--type", "pifilter");
+		if (slash < 0 || pattern === `**/${basename}`) return undefined;
+	}
+	return new Minimatch(pattern.replace(/^\//, ""), {
+		dot: true,
+		noext: true,
+		nocomment: true,
+		nonegate: true,
+		matchBase: slash < 0,
+	});
+}
 
 /** Decode a ripgrep JSON text field (path or line). Non-UTF-8 data arrives base64-encoded in `bytes`. */
 function decodeRgText(data: { text?: string; bytes?: string } | undefined): string {
@@ -140,6 +169,7 @@ export function createGrepToolDefinition(
 			_onUpdate?,
 			ctx?: ExtensionContext,
 		) {
+			if (pattern.includes("\n")) throw new Error(MULTILINE_HINT);
 			return new Promise((resolve, reject) => {
 				if (signal?.aborted) {
 					reject(new Error("Operation aborted"));
@@ -219,21 +249,11 @@ export function createGrepToolDefinition(
 						const args: string[] = ["--no-config", "--json", "--line-number", "--color=never", "--hidden"];
 						if (ignoreCase) args.push("--ignore-case");
 						if (literal) args.push("--fixed-strings");
-						// rg never matches a leading "./" ("./src/*.ts" finds nothing), so drop it; "!" negates.
-						const normalizedGlob = glob?.replace(/^(!?)(?:\.\/)+/, "$1");
-						// A positive rg glob overrides ignore files. Match-all globs should search the
-						// same files as no filter, not bring generated files back into the results.
-						if (normalizedGlob && !/^(?:\*\*\/)*\*{1,2}$/.test(normalizedGlob)) {
-							args.push("--glob", normalizedGlob);
-						}
-						// Exclude .git directories and worktree/submodule .git files after any user glob,
-						// because rg gives later --glob flags higher precedence.
-						if (!(normalizedGlob && targetsGitPath(normalizedGlob))) {
-							args.push("--glob", "!.git");
-						}
+						// Like rg itself, always search an explicitly named file.
+						const pathFilter = isDirectory ? addGlobFilter(args, glob) : undefined;
 						// rg emits the surrounding lines as `context` events, so no matched file is ever read here (#9276).
 						if (contextValue > 0) args.push("--context", String(contextValue));
-						// rg roots --glob at its own cwd, so a directory search runs inside searchPath (#11807).
+						// Anchor globs at the search path (#11807).
 						// It searches "." because rg canonicalizes its cwd: with an absolute path, a symlinked
 						// searchPath (macOS /tmp) would no longer lie under the glob root.
 						args.push("--", pattern, isDirectory ? "." : searchPath);
@@ -300,6 +320,7 @@ export function createGrepToolDefinition(
 							outputLineCount++;
 						};
 
+						let skipFile = false;
 						rl.on("line", (line) => {
 							if (done || !line.trim()) return;
 							let event: any;
@@ -308,6 +329,12 @@ export function createGrepToolDefinition(
 							} catch {
 								return;
 							}
+							// rg groups each file's matches and context between begin/end events. Filter once
+							// per file, before any of its rows can count toward the output or match limit.
+							if (pathFilter && event.type === "begin") {
+								skipFile = !pathFilter.match(formatPath(decodeRgText(event.data.path)));
+							}
+							if (skipFile) return;
 							const isMatch = event.type === "match";
 							if (!isMatch && event.type !== "context") return;
 							const filePath = decodeRgText(event.data?.path);
@@ -343,10 +370,9 @@ export function createGrepToolDefinition(
 							}
 							if (!killedDueToLimit && code !== 0 && code !== 1) {
 								let errorMsg = stderr.trim() || `ripgrep exited with code ${code}`;
-								if (
-									errorMsg.startsWith("rg: regex parse error:") ||
-									errorMsg.startsWith(String.raw`rg: the literal "\n" is not allowed in a regex`)
-								) {
+								if (errorMsg.startsWith(String.raw`rg: the literal "\n" is not allowed in a regex`)) {
+									errorMsg += `\n\n${MULTILINE_HINT}`;
+								} else if (!literal && errorMsg.startsWith("rg: regex parse error:")) {
 									errorMsg +=
 										"\n\ngrep uses ripgrep's default regex engine (no --pcre2 or --multiline). Use literal: true for exact text, or use regex syntax supported by the default engine.";
 								}

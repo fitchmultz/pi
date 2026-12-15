@@ -22,9 +22,14 @@ import {
 
 const readSchema = Type.Object({
 	path: Type.String({ description: "Path to the file to read (relative or absolute)" }),
-	offset: Type.Optional(Type.Number({ description: "Line number to start reading from (1-indexed)" })),
+	// Integer coercion truncates 1.5 to 1 before validation. Check whole lines without changing the value.
+	offset: Type.Optional(
+		Type.Number({ minimum: 1, multipleOf: 1, description: "Line number to start reading from (1-indexed)" }),
+	),
 	limit: Type.Optional(
 		Type.Number({
+			minimum: 1,
+			multipleOf: 1,
 			description: `Maximum number of lines to read. In codemode, omit for the full text from offset (up to ${STRUCTURED_MAX_BYTES / (1024 * 1024)} MiB). Set limit (even ${DEFAULT_MAX_LINES}) for a page capped at ${DEFAULT_MAX_BYTES / 1024} KiB with a continuation notice when cut short.`,
 		}),
 	),
@@ -165,18 +170,6 @@ interface SelectedLines {
 }
 
 /**
- * Whether a range can be streamed and its remaining pages named. Other values (fractional, negative limit)
- * keep the whole-file path, whose array slicing defines what they select, for example limit -1 as all
- * lines but the last.
- */
-function isStreamableRange(offset: number | undefined, limit: number | undefined): boolean {
-	return (
-		(offset === undefined || Number.isInteger(offset)) &&
-		(limit === undefined || (Number.isInteger(limit) && limit >= 0))
-	);
-}
-
-/**
  * The 1-indexed offsets of the reads without limit that return every line from `start` (0-indexed) to the
  * end of the file, or undefined when that takes more than MAX_NAMED_PAGES reads, a line was not measured,
  * or a line exceeds the byte limit, so no read returns it. A page ends where truncateHead ends it.
@@ -216,25 +209,23 @@ function readCallsAt(offsets: number[], qualifiers: string[]): string {
 	return `call read at ${list}${conditions}${offsets.length > 1 ? " in one response" : ""}`;
 }
 
-/** Select lines by streaming when the operations and the range allow it, else from the whole file. */
+/** Stream text when the operations support it. JSON selection needs the whole document. */
 async function selectLines(
 	ops: ReadOperations,
 	absolutePath: string,
 	startLine: number,
 	limit: number | undefined,
 	json: ReadJsonOptions | undefined,
-	streamableRange: boolean,
 	signal: AbortSignal | undefined,
 ): Promise<SelectedLines> {
-	// A JSON selection parses the whole document, so it is never streamed.
-	return json === undefined && ops.createReadStream && streamableRange
+	return json === undefined && ops.createReadStream
 		? selectLinesFromStream(ops.createReadStream(absolutePath, { signal }), startLine, limit, signal)
 		: selectLinesFromBuffer(await ops.readFile(absolutePath), startLine, limit, json);
 }
 
 /**
- * Select lines from a whole file in memory: for JSON selections, operations without createReadStream and
- * unusual ranges. A JSON selection is pretty-printed first, so lines and limits apply to that text.
+ * Select lines from a whole file in memory. A JSON selection is pretty-printed first, so lines and
+ * limits apply to that text.
  */
 function selectLinesFromBuffer(
 	buffer: Buffer,
@@ -404,11 +395,16 @@ export function createReadToolDefinition(
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
 		async execute(
 			_toolCallId,
-			{ path, offset, limit, json }: ReadToolInput,
+			{ path, offset = 1, limit, json }: ReadToolInput,
 			signal?: AbortSignal,
 			_onUpdate?,
 			ctx?: ExtensionContext,
 		) {
+			// SDK callers can execute the tool directly without the session's schema validation.
+			if (!Number.isInteger(offset) || offset < 1) throw new Error("offset must be a positive integer");
+			if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+				throw new Error("limit must be a positive integer");
+			}
 			// Set for a read whose programmatic result is more than its page: see readOutputSchema.
 			let uncutText: string | undefined;
 			return new Promise<{ content: (TextContent | ImageContent)[]; details: ReadToolDetails | undefined }>(
@@ -472,18 +468,8 @@ export function createReadToolDefinition(
 								// Read text content. Convert offset from 1-indexed input to 0-indexed line access.
 								const source = json === undefined ? "file" : "JSON selection";
 								const continuation = json === undefined ? "" : ` with the same json=${JSON.stringify(json)}`;
-								const usualRange = isStreamableRange(offset, limit);
-								let startLine = offset ? Math.max(0, offset - 1) : 0;
-								let lineLimit = limit;
-								let selection = await selectLines(
-									ops,
-									absolutePath,
-									startLine,
-									limit,
-									json,
-									usualRange,
-									signal,
-								);
+								let startLine = offset - 1;
+								let selection = await selectLines(ops, absolutePath, startLine, limit, json, signal);
 								if (aborted) return;
 								let pastEndNote = "";
 								// Keep an explicit read immediately after the final newline empty (the split's last slot).
@@ -491,41 +477,29 @@ export function createReadToolDefinition(
 									// An offset past the end is answered with the end of the file: the last `limit` lines,
 									// which covered 285 of 293 measured retries. An error would also end a codemode script
 									// and lose its other calls.
-									const tailLines = usualRange && limit !== undefined ? limit : PAST_END_LINES;
-									startLine = Math.max(0, selection.totalFileLines - tailLines);
-									lineLimit = undefined;
-									// A limit of 0 asks for no lines: the note alone.
-									const reading =
-										startLine < selection.totalFileLines
-											? ` Reading from line ${startLine + 1} instead.]\n\n`
-											: "]";
-									pastEndNote = `[Offset ${offset} is past the end: the ${source} has ${selection.totalFileLines} lines.${reading}`;
-									selection = await selectLines(ops, absolutePath, startLine, undefined, json, true, signal);
+									startLine = Math.max(0, selection.totalFileLines - (limit ?? PAST_END_LINES));
+									pastEndNote = `[Offset ${offset} is past the end: the ${source} has ${selection.totalFileLines} lines. Reading from line ${startLine + 1} instead.]\n\n`;
+									selection = await selectLines(ops, absolutePath, startLine, undefined, json, signal);
 									if (aborted) return;
 								}
 								const { totalFileLines, truncation, firstLineBytes, lineBytes } = selection;
 								// A read answered with the end of the file keeps its note, so it resolves to the page.
 								if (pastEndNote === "") uncutText = selection.uncutText;
 								const startLineDisplay = startLine + 1;
-								// A user-specified limit is honored before truncation.
-								const userLimitedLines =
-									lineLimit === undefined
-										? undefined
-										: Math.min(startLine + lineLimit, totalFileLines) - startLine;
 								// What a notice names for reading every line after the shown ones.
 								const pageOffsets = (nextOffset: number) =>
-									usualRange ? remainingPageOffsets(lineBytes, nextOffset - 1, totalFileLines) : undefined;
+									remainingPageOffsets(lineBytes, nextOffset - 1, totalFileLines);
 								const qualifiers = [
 									...(json === undefined ? [] : ["the same json"]),
 									...(limit === undefined ? [] : ["no limit"]),
 								];
 								let outputText: string;
 								if (truncation.firstLineExceedsLimit) {
-									// First line alone exceeds the byte limit. Point the model at a bash fallback.
+									// The spelling may be a file URL. Quote the resolved path before producing either result.
 									const firstLineSize = formatSize(firstLineBytes);
 									outputText =
 										json === undefined
-											? `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' ${lookup.candidate.spelling} | head -c ${DEFAULT_MAX_BYTES}]`
+											? `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' '${absolutePath.replaceAll("'", "'\\''")}' | head -c ${DEFAULT_MAX_BYTES}]`
 											: `[JSON selection line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Narrow json.path/json.fields or use bash for JSON extraction.]`;
 									details = { truncation };
 								} else if (truncation.truncated) {
@@ -553,11 +527,11 @@ export function createReadToolDefinition(
 									}
 									outputText = `${truncation.content}\n\n[${notice}]`;
 									details = { truncation };
-								} else if (userLimitedLines !== undefined && startLine + userLimitedLines < totalFileLines) {
+								} else if (limit !== undefined && startLine + limit < totalFileLines) {
 									// User-specified limit stopped early, but the file still has more content.
-									const remaining = totalFileLines - (startLine + userLimitedLines);
+									const remaining = totalFileLines - (startLine + limit);
 									const more = `${remaining} more ${remaining === 1 ? "line" : "lines"} in ${source}`;
-									const nextOffset = startLine + userLimitedLines + 1;
+									const nextOffset = startLineDisplay + limit;
 									const offsets = pageOffsets(nextOffset);
 									const notice = offsets
 										? `${more}: to read them all, ${readCallsAt(offsets, qualifiers)}. For a part, use offset=${nextOffset} and a limit${continuation}.`
