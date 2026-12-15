@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
 import {
@@ -41,7 +42,7 @@ function localFileUrl(text: string): string | undefined {
 	return URL.parse(text)?.href;
 }
 
-function linkTarget(text: string, following?: string): string | undefined {
+function linkTarget(text: string, following?: string, requireExistingPath = false): string | undefined {
 	if (/^https?:\/\//.test(text)) {
 		return text;
 	}
@@ -51,10 +52,14 @@ function linkTarget(text: string, following?: string): string | undefined {
 	}
 	// Require two segments so slash commands like /model stay plain; drop editor-style :line[:column] suffixes.
 	const path = text.replace(/(?::\d+){1,2}$/, "");
-	if (!/^(?:~|\/[^/]+)\/[^/]/.test(path) || /^\/[^/]+\/[dgimsuvy]*\.(?:exec|test)\(/.test(path)) {
+	if (!/^(?:~|\/[^/]+)\/[^/]/.test(path)) {
 		return undefined;
 	}
-	return pathToFileURL(path.startsWith("~/") ? homedir() + path.slice(1) : path).href;
+	const resolved = path.startsWith("~/") ? homedir() + path.slice(1) : path;
+	if (requireExistingPath && !existsSync(resolved)) {
+		return undefined;
+	}
+	return pathToFileURL(resolved).href;
 }
 
 function isSingleCodespanLink(text: string): boolean {
@@ -1248,7 +1253,11 @@ export class Markdown implements Component {
 	}
 
 	/** Wrap local paths and URLs in OSC 8 hyperlinks so every wrapped row stays clickable. */
-	private linkifyText(text: string, render?: (start: number, end: number, linked: boolean) => string): string {
+	private linkifyText(
+		text: string,
+		render?: (start: number, end: number, linked: boolean) => string,
+		requireExistingPath = false,
+	): string {
 		if (this.renderingLinkText || !this.hyperlinks) {
 			return render?.(0, text.length, false) ?? text;
 		}
@@ -1256,7 +1265,7 @@ export class Markdown implements Component {
 		let start = 0;
 		for (const match of text.matchAll(LINKABLE_TEXT_REGEX)) {
 			const end = match.index + match[0].length;
-			const target = linkTarget(match[0], text[end]);
+			const target = linkTarget(match[0], text[end], requireExistingPath);
 			if (!target) {
 				continue;
 			}
@@ -1273,9 +1282,9 @@ export class Markdown implements Component {
 	}
 
 	/** Match across syntax colors, but wrap the original bytes between the first and last visible characters. */
-	private linkifyAnsiLine(line: string): string {
+	private linkifyAnsiLine(line: string, requireExistingPath = false): string {
 		if (!line.includes("/")) return line;
-		if (!line.includes("\x1b")) return this.linkifyText(line);
+		if (!line.includes("\x1b")) return this.linkifyText(line, undefined, requireExistingPath);
 
 		// Regex indices are UTF-16 offsets. Mark cells inside existing links so even partial overlaps are skipped.
 		const offsets = new Int32Array(line.length);
@@ -1298,7 +1307,7 @@ export class Markdown implements Component {
 		for (const match of visible.matchAll(LINKABLE_TEXT_REGEX)) {
 			const end = match.index + match[0].length;
 			if (offsets.subarray(match.index, end).includes(-1)) continue;
-			const target = linkTarget(match[0], visible[end]);
+			const target = linkTarget(match[0], visible[end], requireExistingPath);
 			if (!target) continue;
 			const from = offsets[match.index];
 			const to = offsets[end - 1] + 1;
@@ -1516,7 +1525,8 @@ export class Markdown implements Component {
 				}
 				let codeOffset = 0;
 				for (const line of codeLines) {
-					const linkedLine = !this.renderingLinkText && this.hyperlinks ? this.linkifyAnsiLine(line) : line;
+					// In code blocks, require bare paths to exist on disk so routes, imports, and regexes stay plain.
+					const linkedLine = !this.renderingLinkText && this.hyperlinks ? this.linkifyAnsiLine(line, true) : line;
 					const end = code?.text.indexOf("\n", codeOffset) ?? -1;
 					const mapped = code?.slice(codeOffset, end < 0 ? code.text.length : end);
 					lines.push(indent + (source && mapped ? source.annotate(linkedLine, mapped) : linkedLine));

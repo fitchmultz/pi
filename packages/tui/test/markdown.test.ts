@@ -1,6 +1,7 @@
 import assert from "node:assert";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { setFlagsFromString } from "node:v8";
@@ -163,25 +164,32 @@ describe("Markdown component", () => {
 		it("refreshes links and inline URLs when terminal capabilities change without re-highlighting", () => {
 			const caps = { images: null, trueColor: true, hyperlinks: false };
 			setCapabilities(caps);
-			const calls: string[] = [];
-			const source = "[label](https://x.io)\n\n```ts\n/tmp/test.png\n```";
-			const markdown = new Markdown(source, 0, 0, countingTheme(calls));
-			const initial = markdown.render(80);
-			assert.strictEqual(stripTerminalSequences(initial[0]).trim(), "label (https://x.io)");
-			assert.ok(!initial.join("").includes("\x1b]8;"));
+			const dir = mkdtempSync(join(tmpdir(), "pi-md-caps-"));
+			try {
+				const testFile = join(dir, "test.png");
+				writeFileSync(testFile, "");
+				const calls: string[] = [];
+				const source = `[label](https://x.io)\n\n\`\`\`ts\n${testFile}\n\`\`\``;
+				const markdown = new Markdown(source, 0, 0, countingTheme(calls));
+				const initial = markdown.render(120);
+				assert.strictEqual(stripTerminalSequences(initial[0]).trim(), "label (https://x.io)");
+				assert.ok(!initial.join("").includes("\x1b]8;"));
 
-			setCapabilities({ ...caps, hyperlinks: true });
-			const linked = markdown.render(80);
-			assert.strictEqual(getOsc8LinkAtColumn(linked[0], 0), "https://x.io");
-			assert.strictEqual(stripTerminalSequences(linked[0]).trim(), "label");
-			assert.strictEqual(getOsc8LinkAtColumn(linked.at(-2)!, 2), "file:///tmp/test.png");
+				setCapabilities({ ...caps, hyperlinks: true });
+				const linked = markdown.render(120);
+				assert.strictEqual(getOsc8LinkAtColumn(linked[0], 0), "https://x.io");
+				assert.strictEqual(stripTerminalSequences(linked[0]).trim(), "label");
+				assert.strictEqual(getOsc8LinkAtColumn(linked.at(-2)!, 2), pathToFileURL(testFile).href);
 
-			setCapabilities({ ...caps, hyperlinks: true, inlineUrls: true });
-			assert.strictEqual(getOsc8LinkAtColumn(markdown.render(80)[0], 7), "https://x.io");
-			setCapabilities(caps);
-			markdown.setText(`${source}\n\nMore`);
-			assert.ok(!markdown.render(80).join("").includes("\x1b]8;"));
-			assert.deepStrictEqual(calls, ["ts:/tmp/test.png"]);
+				setCapabilities({ ...caps, hyperlinks: true, inlineUrls: true });
+				assert.strictEqual(getOsc8LinkAtColumn(markdown.render(120)[0], 7), "https://x.io");
+				setCapabilities(caps);
+				markdown.setText(`${source}\n\nMore`);
+				assert.ok(!markdown.render(120).join("").includes("\x1b]8;"));
+				assert.deepStrictEqual(calls, [`ts:${testFile}`]);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
 		});
 
 		it("holds rendered blocks weakly, so a full garbage collection releases them", async () => {
@@ -2499,63 +2507,109 @@ bar`,
 		for (const highlightCode of [undefined, splitColors]) {
 			const theme = { ...defaultMarkdownTheme, highlightCode, codeBlockIndent: "" };
 			const kind = highlightCode ? "highlighted" : "plain";
-			it(`links paths and URLs in ${kind} code without changing styling or linking delimiters`, () => {
+			it(`links existing paths and URLs in ${kind} code without changing styling or linking delimiters`, () => {
 				setCapabilities({ images: null, trueColor: true, hyperlinks: true });
-				const paths = [
-					["/tmp/image.png", "file:///tmp/image.png"],
-					["/tmp/report.html", "file:///tmp/report.html"],
-					["/var/log/", "file:///var/log/"],
-					["~/src/app.ts:12:3", pathToFileURL(join(homedir(), "src/app.ts")).href],
-					["https://x.io/a?x=2", "https://x.io/a?x=2"],
-					["file:///tmp/file.png", "file:///tmp/file.png"],
-					["file://localhost/tmp/b", "file:///tmp/b"],
-				];
-				const code = paths.map(([path]) => `open \`${path}\` and "${path}"`).join("\n");
-				const lines = new Markdown(`\`\`\`js\n${code}\n\`\`\``, 0, 0, theme).render(100).slice(1, -1);
-				const styled = highlightCode ? highlightCode(code) : code.split("\n").map(theme.codeBlock);
-				assert.deepStrictEqual(
-					lines.map((line) => line.trimEnd().replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, "")),
-					styled,
-				);
-				for (const [index, [path, url]] of paths.entries()) {
-					const linked = `\x1b]8;;${url}\x1b\\${path}\x1b]8;;\x1b\\`;
-					assert.strictEqual(stripAnsi(lines[index]).trimEnd(), `open \`${linked}\` and "${linked}"`);
+				const dir = mkdtempSync(join(tmpdir(), "pi-md-code-"));
+				const homeDir = mkdtempSync(join(homedir(), ".pi-md-code-"));
+				try {
+					const png = join(dir, "image.png");
+					const html = join(dir, "report.html");
+					const subdir = `${join(dir, "logs")}/`;
+					const homeApp = join(homeDir, "app.ts");
+					writeFileSync(png, "");
+					writeFileSync(html, "");
+					mkdirSync(subdir);
+					writeFileSync(homeApp, "");
+					const tildePath = `~/${basename(homeDir)}/app.ts:12:3`;
+					const paths = [
+						[png, pathToFileURL(png).href],
+						[html, pathToFileURL(html).href],
+						[subdir, pathToFileURL(subdir).href],
+						[tildePath, pathToFileURL(homeApp).href],
+						["https://x.io/a?x=2", "https://x.io/a?x=2"],
+						["file:///tmp/file.png", "file:///tmp/file.png"],
+						["file://localhost/tmp/b", "file:///tmp/b"],
+					];
+					const code = paths.map(([path]) => `open \`${path}\` and "${path}"`).join("\n");
+					const lines = new Markdown(`\`\`\`js\n${code}\n\`\`\``, 0, 0, theme).render(200).slice(1, -1);
+					const styled = highlightCode ? highlightCode(code) : code.split("\n").map(theme.codeBlock);
+					assert.deepStrictEqual(
+						lines.map((line) => line.trimEnd().replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, "")),
+						styled,
+					);
+					for (const [index, [path, url]] of paths.entries()) {
+						const linked = `\x1b]8;;${url}\x1b\\${path}\x1b]8;;\x1b\\`;
+						assert.strictEqual(stripAnsi(lines[index]).trimEnd(), `open \`${linked}\` and "${linked}"`);
+					}
+				} finally {
+					rmSync(dir, { recursive: true, force: true });
+					rmSync(homeDir, { recursive: true, force: true });
 				}
 			});
 
 			it(`links every wrapped row in ${kind} code to the full path and copies the original source`, () => {
 				setCapabilities({ images: null, trueColor: true, hyperlinks: true });
-				const path = "/tmp/long-directory-name/report-for-today.html";
-				const source = `\`\`\`sh\n${path}\nopen\t~/notes/a.md\n\`\`\``;
-				const markdown = new Markdown(source, 1, 0, theme);
-				const lines = renderForSelectionReader(() => markdown.render(18));
-				const rows = lines.slice(1, 4);
-				assert.strictEqual(rows.map((line) => stripTerminalSequences(line).trim()).join(""), path);
-				for (const row of rows) {
-					assert.strictEqual(getOsc8LinkAtColumn(row, 1), `file://${path}`);
-					assert.strictEqual(getOsc8LinkAtColumn(row, 17), undefined);
+				const dir = mkdtempSync(join(tmpdir(), "pi-md-wrap-"));
+				try {
+					const nested = join(dir, "long-directory-name");
+					mkdirSync(nested);
+					const path = join(nested, "report-for-today.html");
+					writeFileSync(path, "");
+					const source = `\`\`\`sh\n${path}\nopen\t~/notes/a.md\n\`\`\``;
+					const markdown = new Markdown(source, 1, 0, theme);
+					const lines = renderForSelectionReader(() => markdown.render(18));
+					const expectedRows = Math.ceil(path.length / 16);
+					const rows = lines.slice(1, 1 + expectedRows);
+					assert.strictEqual(rows.map((line) => stripTerminalSequences(line).trim()).join(""), path);
+					for (const row of rows) {
+						assert.strictEqual(getOsc8LinkAtColumn(row, 1), pathToFileURL(path).href);
+						assert.strictEqual(getOsc8LinkAtColumn(row, 17), undefined);
+					}
+					const selection = lines.map((_, row) => ({ row, start: 0, end: 18 }));
+					assert.strictEqual(copySelectionSource(lines, selection.slice(1, 1 + expectedRows)), path);
+					assert.strictEqual(copySelectionSource(lines, selection), source);
+				} finally {
+					rmSync(dir, { recursive: true, force: true });
 				}
-				const selection = lines.map((_, row) => ({ row, start: 0, end: 18 }));
-				assert.strictEqual(copySelectionSource(lines, selection.slice(1, 4)), path);
-				assert.strictEqual(copySelectionSource(lines, selection), source);
 			});
 		}
 
-		it("keeps existing code links intact, including partial overlaps, and links adjacent paths", () => {
+		it("keeps existing code links intact, including partial overlaps, and links adjacent existing paths", () => {
 			setCapabilities({ images: null, trueColor: true, hyperlinks: true });
-			const open = "\x1b]8;id=code;https://x.io\x07";
-			const close = "\x1b]8;;\x07";
-			const styled = `${open}/tmp/one${close} /tmp/${open}two${close}.ts /tmp/three`;
-			const theme = { ...defaultMarkdownTheme, highlightCode: () => [styled] };
-			const line = new Markdown("```ts\n/tmp/one /tmp/two.ts /tmp/three\n```", 0, 0, theme).render(80)[1];
-			const expected = styled.replace("/tmp/three", "\x1b]8;;file:///tmp/three\x1b\\/tmp/three\x1b]8;;\x1b\\");
-			assert.strictEqual(line.trim(), expected);
+			const dir = mkdtempSync(join(tmpdir(), "pi-md-existing-"));
+			try {
+				const three = join(dir, "three.ts");
+				writeFileSync(three, "");
+				const open = "\x1b]8;id=code;https://x.io\x07";
+				const close = "\x1b]8;;\x07";
+				const styled = `${open}/tmp/one${close} /tmp/${open}two${close}.ts ${three}`;
+				const theme = { ...defaultMarkdownTheme, highlightCode: () => [styled] };
+				const line = new Markdown(`\`\`\`ts\n/tmp/one /tmp/two.ts ${three}\n\`\`\``, 0, 0, theme).render(160)[1];
+				const expected = styled.replace(three, `\x1b]8;;${pathToFileURL(three).href}\x1b\\${three}\x1b]8;;\x1b\\`);
+				assert.strictEqual(line.trim(), expected);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
 		});
 
-		it("leaves slash commands, relative paths, regexes, and oversized URLs plain in code", () => {
+		it("leaves routes, imports, regexes, slash commands, relative paths, and oversized URLs plain in code", () => {
 			setCapabilities({ images: null, trueColor: true, hyperlinks: true });
-			const code = `/model src/foo.ts\nconst pattern = /foo/;\n/foo/.test(x);\nhttps://x.io/${"a".repeat(20_000)}`;
-			const lines = new Markdown(`\`\`\`js\n${code}\n\`\`\``, 0, 0, defaultMarkdownTheme).render(80);
+			const code = [
+				`fetch("/api/v1/users")`,
+				`app.get('/api/v1/users', handler)`,
+				`import x from "/src/lib/util"`,
+				`<a href="/docs/getting-started">`,
+				`GET /api/v1/users HTTP/1.1`,
+				`const re = /^\\/api\\/v1\\/users$/;`,
+				`if (/foo\\/bar/.test(x)) {}`,
+				`str.replace(/\\/+$/, "")`,
+				`const g = /\\w+\\/\\w+/g;`,
+				`/model src/foo.ts`,
+				`const pattern = /foo/;`,
+				`/foo/.test(x);`,
+				`https://x.io/${"a".repeat(20_000)}`,
+			].join("\n");
+			const lines = new Markdown(`\`\`\`js\n${code}\n\`\`\``, 0, 0, defaultMarkdownTheme).render(120);
 			assert.ok(!lines.join("").includes("\x1b]8;"));
 		});
 
