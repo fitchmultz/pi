@@ -19,8 +19,6 @@ import {
 	buildSystemPromptSections,
 	buildSystemPromptState,
 	diffSystemPromptSections,
-	GPT_6_2_MODEL_GUIDANCE,
-	isGpt62Model,
 } from "../src/core/system-prompt.ts";
 import type { ExtensionFactory } from "../src/index.ts";
 import { claudeSonnet45 } from "./fixtures/models.ts";
@@ -51,6 +49,7 @@ describe("system prompt updates", () => {
 				"preamble",
 				"tools",
 				"rules",
+				"model_guidance",
 				"docs",
 				"model",
 				"cwd",
@@ -407,112 +406,25 @@ describe("system prompt updates", () => {
 		}
 	});
 
-	test("applies model_guidance and omits generic conciseness only for GPT-6.2 models", () => {
-		expect(isGpt62Model("gpt-6.2-astra")).toBe(true);
-		expect(isGpt62Model("gpt-6.3-astra")).toBe(true);
-		expect(isGpt62Model("openai/gpt-6.3-astra")).toBe(true);
-		expect(isGpt62Model("gpt-6.2-sol")).toBe(true);
-		expect(isGpt62Model("openai/gpt-6.2-sol")).toBe(true);
-		expect(isGpt62Model("gpt-6.1-sol")).toBe(false);
-		expect(isGpt62Model("gemini-4-neon")).toBe(false);
-		expect(isGpt62Model("claude-opus-5-5")).toBe(false);
-		expect(isGpt62Model(undefined)).toBe(false);
-
-		const baseline = buildSystemPromptSections({ cwd: "/tmp" });
-		const gemini = buildSystemPromptSections({
-			cwd: "/tmp",
-			model: { id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "google" },
-		});
-		const claude = buildSystemPromptSections({
-			cwd: "/tmp",
-			model: { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic" },
-		});
-		expect(gemini.model_guidance).toBeUndefined();
-		expect(claude.model_guidance).toBeUndefined();
-		expect(gemini.rules).toBe(baseline.rules);
-		expect(claude.rules).toBe(baseline.rules);
-		expect(baseline.model_guidance).toBeUndefined();
-		expect(baseline.rules).toContain("Be concise in your responses");
-
-		const astra = buildSystemPromptSections({
-			cwd: "/tmp",
-			model: { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai" },
-		});
-		const sol = buildSystemPromptSections({
-			cwd: "/tmp",
-			model: { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai" },
-		});
-		expect(astra.model_guidance).toBe(`<model_guidance>\n${GPT_6_2_MODEL_GUIDANCE}\n</model_guidance>`);
-		expect(sol.model_guidance).toBe(astra.model_guidance);
-		expect(astra.rules).not.toContain("Be concise in your responses");
-		expect(sol.rules).toBe(astra.rules);
-		expect(Object.keys(diffSystemPromptSections(astra, sol) ?? {})).toEqual(["model"]);
-
-		const enterGpt62 = diffSystemPromptSections(gemini, sol);
-		expect(enterGpt62?.model_guidance).toBe(sol.model_guidance);
-		expect(enterGpt62?.rules).toBe(sol.rules);
-
-		const leaveGpt62 = diffSystemPromptSections(sol, gemini);
-		expect(leaveGpt62?.model_guidance).toBeNull();
-		expect(leaveGpt62?.rules).toBe(gemini.rules);
-
-		const customPromptSections = buildSystemPromptSections({
-			cwd: "/tmp",
-			customPrompt: "Custom instructions.",
-			model: { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai" },
-		});
-		expect(customPromptSections.model_guidance).toBeUndefined();
-
-		const overridden = buildSystemPromptSections({
-			cwd: "/tmp",
-			model: { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai" },
-			sections: { model_guidance: "Custom guidance." },
-		});
-		expect(overridden.model_guidance).toBe("<model_guidance>\nCustom guidance.\n</model_guidance>");
-	});
-
-	test("diffs GPT-6.2 model_guidance cleanly across mid-session model switches", async () => {
-		const harness = await createHarness();
+	test("switching between Claude, Gemini and GPT only patches the model in either direction", async () => {
+		const claude = "claude-opus-5-5";
+		const gemini = "gemini-4-neon";
+		const gpt = "gpt-6.3-astra";
+		const harness = await createHarness({ models: [claude, gemini, gpt].map((id) => ({ id, name: id })) });
 		try {
-			const originalModel = harness.session.model;
-			if (!originalModel) throw new Error("expected initial faux model");
-			const gpt62Model = { ...originalModel, id: "gpt-6.2-sol" };
-			const gpt62Astra = { ...originalModel, id: "gpt-6.2-astra" };
-			harness.setResponses([
-				fauxAssistantMessage("turn 1"),
-				fauxAssistantMessage("turn 2"),
-				fauxAssistantMessage("turn 3"),
-				fauxAssistantMessage("turn 4"),
-			]);
+			const turns = [claude, gemini, gpt, gemini, claude];
+			harness.setResponses(turns.map((id) => fauxAssistantMessage(id)));
+			for (const id of turns) {
+				await harness.session.setModel(harness.getModel(id)!);
+				await harness.session.prompt(`use ${id}`);
+			}
 
-			await harness.session.prompt("start on baseline");
-			expect(harness.session.messages.filter((message) => message.role === "system")).toHaveLength(1);
-			expect(harness.session.systemPrompt).not.toContain("<model_guidance>");
-
-			// Switching into GPT-6.2 appends a mid-conversation system update without mutating the leading message.
-			harness.session.agent.state.model = gpt62Model;
-			expect(harness.session.systemPrompt).toContain("<model_guidance>");
-			await harness.session.prompt("switch to gpt-6.2-sol");
-			const afterEnter = harness.session.messages.filter((message) => message.role === "system");
-			expect(afterEnter).toHaveLength(2);
-			expect(afterEnter[0]?.sections?.model_guidance).toBeUndefined();
-			expect(afterEnter[1]?.sections?.model_guidance).toContain(GPT_6_2_MODEL_GUIDANCE);
-
-			// Switching between GPT-6.2 models updates only the model section without re-emitting model_guidance or rules.
-			harness.session.agent.state.model = gpt62Astra;
-			await harness.session.prompt("switch to gpt-6.2-astra");
-			const afterAstra = harness.session.messages.filter((message) => message.role === "system");
-			expect(afterAstra).toHaveLength(3);
-			expect(Object.keys(afterAstra[2]?.sections ?? {})).toEqual(["model"]);
-			expect(afterAstra[2]?.sections?.model).toContain("gpt-6.2-astra");
-
-			// Switching back out of GPT-6.2 removes model_guidance and restores baseline rules.
-			harness.session.agent.state.model = originalModel;
-			await harness.session.prompt("switch back");
-			const afterLeave = harness.session.messages.filter((message) => message.role === "system");
-			expect(afterLeave).toHaveLength(4);
-			expect(afterLeave[3]?.sections?.model_guidance).toBeNull();
-			expect(afterLeave[3]?.sections?.rules).toContain("Be concise in your responses");
+			const updates = harness.session.messages.flatMap((message) =>
+				message.role === "system" ? [message.sections] : [],
+			);
+			expect(updates[0]?.model_guidance).toContain("<model_guidance>");
+			expect(updates[0]?.rules).not.toContain("Be concise in your responses");
+			expect(updates.slice(1)).toEqual(turns.slice(1).map((id) => ({ model: expect.stringContaining(id) })));
 		} finally {
 			harness.cleanup();
 		}
@@ -557,7 +469,7 @@ describe("system prompt updates", () => {
 		}
 	});
 
-	test("projects the physical routed model's identity and GPT-6.2 guidance onto virtual-model requests without mutating the saved selection", async () => {
+	test("projects the routed model's identity without changing guidance or the saved selection", async () => {
 		const harness = await createHarness({
 			models: [
 				{ id: "faux-1", name: "Baseline" },
@@ -601,7 +513,9 @@ describe("system prompt updates", () => {
 			await harness.session.prompt("second routed turn");
 			const secondPrompt = getCurrentSystemPrompt(requests[1]?.messages ?? []);
 			expect(secondPrompt).toContain("faux-1");
-			expect(secondPrompt).not.toContain("<model_guidance>");
+			expect(secondPrompt).toContain("<model_guidance>");
+			const patch = requests[1]?.messages.filter((message) => message.role === "system").at(-1);
+			expect(patch?.sections).toEqual({ model: expect.stringContaining("faux-1") });
 			expect(harness.session.model?.id).toBe("auto");
 		} finally {
 			harness.cleanup();
@@ -641,8 +555,7 @@ describe("system prompt updates", () => {
 			await harness.session.prompt("first physical turn");
 			expect(getCurrentSystemPrompt(requests[0]?.messages ?? [])).toContain("<model_guidance>");
 
-			// Switching from physical gpt-6.2-sol to virtual router/auto records a turn system update that drops
-			// model_guidance for router/auto; the request-only routed patch must apply after it.
+			// The request-only patch must follow the recorded switch to router/auto so the model sees its own name.
 			await harness.session.setModel(virtualModel);
 			await harness.session.prompt("second turn via virtual router");
 			const secondPrompt = getCurrentSystemPrompt(requests[1]?.messages ?? []);

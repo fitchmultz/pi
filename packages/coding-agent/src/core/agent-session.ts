@@ -1838,8 +1838,8 @@ export class AgentSession {
 	}
 
 	/**
-	 * Project the physical routed model's identity and model-specific guidance onto a virtual
-	 * request's messages without mutating the saved selection or session journal.
+	 * Project the routed model's identity onto a virtual request's messages without mutating
+	 * the saved selection or session journal.
 	 */
 	private _projectRoutedModelPrompt(
 		context: AgentContext,

@@ -683,10 +683,11 @@ pi.on("before_agent_start", async (event, ctx) => {
   //   .toolGuidelines - rule bullets keyed by tool name
   //   .promptGuidelines - additional custom rule bullets
   //   .sections - custom XML-wrapped sections keyed by tag name
+  //               Set .sections.model_guidance to override the guidance shared by all models in the default prompt.
   //   .appendSystemPrompt - text from --append-system-prompt flags
   //   .cwd - working directory
   //   .host - static host environment metadata (platform, release, arch, shell basename, Node version)
-  //   .model - active model identity ({ id, name, provider }) rendered into <model> (and GPT-6.2 <model_guidance>)
+  //   .model - active model identity ({ id, name, provider }) rendered into <model>
   //   .contextFiles - AGENTS.md files and other loaded context files
   //   .skills - loaded skills
 

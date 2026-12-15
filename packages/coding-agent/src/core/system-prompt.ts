@@ -91,19 +91,8 @@ export type NormalizedBuildSystemPromptOptions = BuildSystemPromptOptions & {
 export type SystemPromptSections = Record<string, string>;
 
 const SYSTEM_PROMPT_SECTION_NAME = /^[a-z][a-z0-9_-]*$/;
-const GPT_6_2_MODEL_PATTERN = /(?:^|\/)gpt-6\.[23](?:[-.]|$)/i;
 
-/** Whether `modelId` identifies a GPT-6.2 or GPT-6.3 model (including provider-prefixed IDs). */
-export function isGpt62Model(modelId?: string): boolean {
-	return modelId !== undefined && GPT_6_2_MODEL_PATTERN.test(modelId.trim());
-}
-
-/**
- * Cache-stable behavioral guidance for GPT-6.2 models, adapted from OpenAI's GPT-6.2 prompting
- * and Codex guidance to counter cryptic shorthand, contrived gates, false product assumptions,
- * and premature stopping without interfering with other model families.
- */
-export const GPT_6_2_MODEL_GUIDANCE = [
+const DEFAULT_MODEL_GUIDANCE = [
 	"Write clearly and directly in plain English, like a capable colleague:",
 	"- Treat every reply as the user's first look: keep it self-contained and drop working shorthand, internal labels, invented compound jargon, cryptic tag chains, and process narration.",
 	'- State outcomes and facts directly. Avoid contrastive filler ("X, not Y"), preemptive disclaimers, unsolicited warnings, or repeating points the user can already see.',
@@ -193,7 +182,6 @@ function buildRules(
 	selectedTools: string[],
 	toolGuidelines: Record<string, string[]>,
 	promptGuidelines: string[],
-	omitConciseRule = false,
 ): string {
 	const rules: string[] = [];
 	const seen = new Set<string>();
@@ -224,7 +212,6 @@ function buildRules(
 		for (const rule of toolGuidelines[name] ?? []) addRule(rule);
 	}
 	for (const rule of promptGuidelines) addRule(rule);
-	if (!omitConciseRule) addRule("Be concise in your responses");
 	addRule("Show file paths clearly when working with files");
 	return rules.map((rule) => `- ${rule}`).join("\n");
 }
@@ -264,7 +251,6 @@ export function buildSystemPromptSections(input: BuildSystemPromptOptions): Syst
 	}
 
 	const declaredTools = getDeclaredPromptTools(options);
-	const gpt62 = isGpt62Model(model?.id);
 	const promptSections: Record<string, string> = {};
 	if (customPrompt) {
 		promptSections.preamble = customPrompt;
@@ -275,8 +261,8 @@ export function buildSystemPromptSections(input: BuildSystemPromptOptions): Syst
 		const tools =
 			visibleTools.length > 0 ? visibleTools.map((name) => `- ${name}: ${toolSnippets[name]}`).join("\n") : "(none)";
 		promptSections.tools = `${tools}\n\nAdditional tools may be available.`;
-		promptSections.rules = buildRules(declaredTools, toolGuidelines, promptGuidelines, gpt62);
-		if (gpt62) promptSections.model_guidance = GPT_6_2_MODEL_GUIDANCE;
+		promptSections.rules = buildRules(declaredTools, toolGuidelines, promptGuidelines);
+		promptSections.model_guidance = DEFAULT_MODEL_GUIDANCE;
 		// The package folder differs per installed release. It is named once, and only here, so a
 		// session that continues under another release gets one changed section and no changed tool.
 		promptSections.docs = `Pi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):
