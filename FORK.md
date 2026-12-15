@@ -1,4 +1,10 @@
-# fitchmultz/pi — personal Pi fork
+# Fitch Pi
+
+Fitch Pi is built for work that spans several sessions. You can restart the agent without losing your place, leave a build running in the background, and pick up its output when it finishes.
+
+- **Try it:** follow the [desktop quickstart](packages/coding-agent/docs/quickstart.md#fork-installation) or [Termux setup](packages/coding-agent/docs/termux.md#install-the-fork).
+- **Understand what survives a restart:** read [working sessions](packages/coding-agent/docs/working-session.md), [restart](packages/coding-agent/docs/restart.md) and [background commands](packages/coding-agent/docs/background-command.md).
+- **Trace a change:** find the feature below, then follow its source path and docs. [AGENTS.md](AGENTS.md) maps the repo and contributor checks.
 
 Personal fork of [earendil-works/pi](https://github.com/earendil-works/pi), synchronized through upstream `main` `036562183b721649f49af098cf492a97a2acd72f` (past release [v1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0)). Everything not listed below follows upstream behavior and public APIs; integration history lives in `git log` and package `CHANGELOG.md` files.
 

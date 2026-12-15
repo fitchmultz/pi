@@ -12,10 +12,9 @@
 
 # Pi
 
-This is the [fitchmultz/pi](https://github.com/fitchmultz/pi) fork of
-[earendil-works/pi](https://github.com/earendil-works/pi). See [FORK.md](FORK.md)
-for its changes. Package names retain the upstream scope for compatibility;
-the registry packages are upstream builds.
+**Fitch Pi** is my fork of [Pi](https://github.com/earendil-works/pi). You can restart Pi and resume your session while background commands keep running. The fork also adds model and provider integrations, improves terminal navigation and file editing, and runs on Android with Termux.
+
+See [FORK.md](FORK.md) for the full list of changes and [AGENTS.md](AGENTS.md) for the AI agent guide. Package names stay compatible with upstream; npm distributes upstream Pi.
 
 Pi is a minimal, extensible agent harness that you can make your own.
 

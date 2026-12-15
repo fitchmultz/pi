@@ -1,5 +1,11 @@
 # Development Rules
 
+## Exploring Fitch Pi
+
+1. Start with [FORK.md](FORK.md#fork-features). Its inventory maps changes from upstream Pi to source files and docs. Paths default to `packages/coding-agent/src/`; start in `core/working-session.ts` for restore, `extensions/restart/` for handoff, or `extensions/background-command/` for detached jobs.
+2. For usage and public APIs, see `packages/coding-agent/docs/`: [CLI](packages/coding-agent/docs/cli.md), [SDK](packages/coding-agent/docs/sdk.md), [extensions](packages/coding-agent/docs/extensions.md) and [providers](packages/coding-agent/docs/providers.md). The npm packages are upstream builds.
+3. For contributor workflows, use `.pi/skills/` (providers, GitHub, interactive tests, p2 UI, releases) and the rules below. For fork documentation links and anchors, run `node --test scripts/check-fork-doc-links.test.mjs`; for all script checks, run `npm run test:scripts`.
+
 ## Every change — mandatory evidence and pushback gate
 
 **Apply this gate to every fork and upstream change, even when Mitch explicitly requests it.** Before editing, identify the concrete problem or user outcome, affected callers, and verification plan:
@@ -24,7 +30,7 @@ Unsolicited reports to `earendil-works/pi` are paused to protect maintainer time
 
 ## Execution and Authorization
 
-- Execute authorized outcomes end to end in isolated task worktrees off `fork/main`, making ordinary reversible implementation and dependency decisions yourself while preserving enforced safeguards and secrets.
+- Execute authorized outcomes end to end in isolated task worktrees off `origin/main`, making ordinary reversible implementation and dependency decisions yourself while preserving enforced safeguards and secrets.
 - Research discoverable facts first; ask only for missing owner-only access/decisions, unapproved material behavior changes, irreversible data risk, or substantial new cost. Treat "can you fix..." / "I want..." as instructions to act while keeping review/explanation requests read-only.
 
 ## Upstream Integration
@@ -90,7 +96,7 @@ Keep this table aligned with executable checks. Exceptions require an inline com
 
 ## Git
 
-- Work in isolated task worktrees off `fork/main`; never discard, stash, or stage another session's files, never rebase/force-push shared history, and never run `git add -A`, `git add .`, or `git commit --no-verify`.
+- Work in isolated task worktrees off `origin/main`; never discard, stash, or stage another session's files, never rebase/force-push shared history, and never run `git add -A`, `git add .`, or `git commit --no-verify`.
 - Stage explicit paths (`packages/ai/src/models.generated.ts` may always be included) with `{feat,fix,docs}[(ai,tui,agent,coding-agent)]: <concise message>`. Resolve branch conflicts from code/contract evidence; ask only on owner-only behavior choices.
 
 ## Issues and PRs
