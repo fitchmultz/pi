@@ -1190,6 +1190,20 @@ describe("Coding Agent Tools", () => {
 	});
 
 	describe("grep tool", () => {
+		it("describes and applies the default match limit and directory-only glob filter", async () => {
+			expect(grepTool.description).toContain("100 matches by default");
+			expect(grepTool.parameters.properties.glob).toMatchObject({
+				description: expect.stringContaining("directory searches only; explicit files ignore glob"),
+			});
+			const path = join(testDir, "hits.txt");
+			writeFileSync(path, "hit\n".repeat(101));
+			const args = { path, pattern: "hit", glob: "*.ts" };
+			const page = await grepTool.execute("default", args);
+			expect(page.details?.matchLimitReached).toBe(100);
+			const all = await grepTool.execute("raised", { ...args, limit: 101 });
+			expect(getTextOutput(all)).toContain("hits.txt:101: hit");
+		});
+
 		it.each([undefined, "**/*", "*.ts", "src/**/*.ts", "**/*.ts"])(
 			"PIF-386: ignores excluded files even with glob %s",
 			async (glob) => {

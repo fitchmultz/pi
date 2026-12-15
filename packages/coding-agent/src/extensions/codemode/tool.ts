@@ -173,7 +173,7 @@ function describeScripts(models: boolean): string {
 		"- Print independent look-ups with `await show(tools.read({ path }), tools.grep({ pattern }))`. It prints each result or error and returns the `Promise.allSettled` results. Keep ordered and state-changing calls out of it.",
 		"- An unpaged `tools.read({ path })` can resolve to up to 1 MiB; `show()` prints the short page and continuation notice.",
 		'- Use `// @options: {"background": true}` to return a receipt. The result arrives as a message if the session stays open. Output defaults to 6000 tokens.',
-		"- `store()` allows 256 KiB of JSON per value and 1 MiB per session branch. Delete a key with `store(key, undefined)`.",
+		"- `store()` limits (UTF-16 code units): 262144 per serialized JSON value; 1048576 per session branch for keys plus serialized JSON values. Delete a key with `store(key, undefined)`.",
 		"- Unless a callable tool uses that name, `await tools.tool_search({ query, limit?, namespace? })` aliases `searchTools()` without loading tools.",
 		models
 			? "`models`: classifiers and image generation. Read Pi's docs/codemode.md first; `await models.docs()` returns its absolute path."

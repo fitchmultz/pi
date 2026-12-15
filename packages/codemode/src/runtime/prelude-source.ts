@@ -412,7 +412,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 		Object.defineProperty(globalThis, namespace, { value, enumerable: true });
 	}
 
-	// key -> JSON text. Sizes count key and JSON characters.
+	// key -> JSON text. String lengths count UTF-16 code units.
 	const stored = new Map(Object.entries(parse(storeJson)));
 	const writes = new Map();
 	let storedChars = 0;
@@ -445,7 +445,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 		}
 		if (json.length > ${MAX_STORE_VALUE_CHARS}) {
 			throw new RangeError(
-				"store(" + stringify(key) + ") value has " + json.length + " characters of JSON, more than the limit of ${MAX_STORE_VALUE_CHARS}. " +
+				"store(" + stringify(key) + ") value has " + json.length + " UTF-16 code units of JSON, more than the limit of ${MAX_STORE_VALUE_CHARS}. " +
 					STORE_HINT,
 			);
 		}
@@ -465,8 +465,8 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 				stringify(name.length > 100 ? name.slice(0, 97) + "..." : name) + ": " + size
 			).join(", ");
 			throw new RangeError(
-				"store is full: " + storedChars + "/${MAX_STORE_TOTAL_CHARS} characters used; write: " + write +
-				"; would use: " + next + ". Largest keys (key + JSON characters): " + keys + ". Delete keys with store(key, undefined). " +
+				"store is full: " + storedChars + "/${MAX_STORE_TOTAL_CHARS} UTF-16 code units used; write: " + write +
+				"; would use: " + next + ". Largest keys (key + JSON): " + keys + ". Delete keys with store(key, undefined). " +
 					STORE_HINT,
 			);
 		}

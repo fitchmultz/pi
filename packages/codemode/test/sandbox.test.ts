@@ -975,11 +975,23 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 
 		it("explains oversized writes", async () => {
 			const sandbox = createSandbox();
-			const result = await sandbox.execute(`store("img", "x".repeat(300 * 1024));`);
+			const result = await sandbox.execute(`store("img", "𐐀".repeat(131072));`);
 			expect(result.ok).toBe(false);
 			if (result.ok) return;
-			expect(result.error.message).toContain('store("img") value has 307202 characters of JSON');
+			expect(result.error.message).toContain('store("img") value has 262146 UTF-16 code units of JSON');
 			expect(result.error.message).toContain("Show images with image()");
+		});
+
+		it("counts keys and serialized values in UTF-16 code units when the store fills", async () => {
+			const sandbox = createSandbox();
+			const result = await sandbox.execute(`
+				for (let i = 0; i < 4; i++) store("𐐀" + i, "é".repeat(262139));
+				store("k", 1);
+			`);
+			expect(result.ok).toBe(false);
+			if (result.ok) return;
+			expect(result.error.message).toContain("1048576/1048576 UTF-16 code units used; write: 2; would use: 1048578");
+			expect(result.error.message).toContain('Largest keys (key + JSON): "𐐀0": 262144');
 		});
 
 		it("reserves the store and load names", () => {

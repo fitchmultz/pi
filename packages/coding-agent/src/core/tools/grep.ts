@@ -27,7 +27,7 @@ const grepSchema = Type.Object({
 	glob: Type.Optional(
 		Type.String({
 			description:
-				"Filter files by glob pattern relative to path, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth",
+				"Filter directory searches only; explicit files ignore glob. Patterns are relative to path, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', they match file names at any depth.",
 		}),
 	),
 	ignoreCase: Type.Optional(Type.Boolean({ description: "Case-insensitive search (default: false)" })),
@@ -296,7 +296,7 @@ export function createGrepToolDefinition(
 	return {
 		name: "grep",
 		label: "grep",
-		description: `Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to ${DEFAULT_LIMIT} matches or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Long lines are truncated to ${GREP_MAX_LINE_LENGTH} chars.`,
+		description: `Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Returns up to ${DEFAULT_LIMIT} matches by default (override with limit), capped at ${DEFAULT_MAX_BYTES / 1024} KiB. Long lines are truncated to ${GREP_MAX_LINE_LENGTH} chars.`,
 		promptSnippet: grepToolSystemPromptContribution.snippet,
 		parameters: grepSchema,
 		async execute(
