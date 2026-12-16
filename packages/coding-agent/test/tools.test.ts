@@ -196,9 +196,7 @@ describe("Coding Agent Tools", () => {
 			expect(output).toContain("Line 1");
 			expect(output).toContain("Line 10");
 			expect(output).not.toContain("Line 11");
-			expect(output).toContain(
-				"[90 more lines in file: to read them all, call read at offset 11 with no limit. For a part, use offset=11 and a limit.]",
-			);
+			expect(output).toContain("[90 more lines in file. Use offset=11 to continue.]");
 		});
 
 		it("should handle offset + limit together", async () => {
@@ -217,9 +215,7 @@ describe("Coding Agent Tools", () => {
 			expect(output).toContain("Line 41");
 			expect(output).toContain("Line 60");
 			expect(output).not.toContain("Line 61");
-			expect(output).toContain(
-				"[40 more lines in file: to read them all, call read at offset 61 with no limit. For a part, use offset=61 and a limit.]",
-			);
+			expect(output).toContain("[40 more lines in file. Use offset=61 to continue.]");
 		});
 
 		it("answers an offset past the end with the last lines and the line count", async () => {
@@ -1201,7 +1197,8 @@ describe("Coding Agent Tools", () => {
 			const page = await grepTool.execute("default", args);
 			expect(page.details?.matchLimitReached).toBe(100);
 			const all = await grepTool.execute("raised", { ...args, limit: 101 });
-			expect(getTextOutput(all)).toContain("hits.txt:101: hit");
+			expect(getTextOutput(all)).toContain("hits.txt:\n");
+			expect(getTextOutput(all)).toContain("\n 101: hit");
 		});
 
 		it.each([undefined, "**/*", "*.ts", "src/**/*.ts", "**/*.ts"])(
@@ -1262,7 +1259,8 @@ describe("Coding Agent Tools", () => {
 			const prefix = "😀é".repeat(301);
 			writeFileSync(file, `${prefix}needle42${"z".repeat(700)}\n${"a".repeat(498)}needle17\n`);
 			const result = await grepTool.execute("grep-wide", { path: file, pattern: "needle\\d+" });
-			const [middle, end] = getTextOutput(result).split("\n");
+			const [header, middle, end] = getTextOutput(result).split("\n");
+			expect(header).toBe("wide.txt:");
 			expect(middle).toContain("needle42");
 			expect(middle).not.toContain("\uFFFD");
 			expect(middle.isWellFormed()).toBe(true);
@@ -1339,9 +1337,7 @@ describe("Coding Agent Tools", () => {
 			});
 
 			const output = getTextOutput(result);
-			expect(output).toContain("context.txt-1- before");
-			expect(output).toContain("context.txt:2: match one");
-			expect(output).toContain("context.txt-3- after");
+			expect(output).toContain("context.txt:\n 1- before\n 2: match one\n 3- after");
 			expect(output).toContain("[1 matches limit reached. Use limit=2 for more, or refine pattern]");
 			// Ensure second match is not present
 			expect(output).not.toContain("match two");
@@ -1360,9 +1356,7 @@ describe("Coding Agent Tools", () => {
 
 			const output = getTextOutput(result);
 			// A lone CR inside a line is kept, as the read tool shows it, so the text can be copied into edit.
-			expect(output).toContain("lone-cr.txt-1- before\rprogress");
-			expect(output).toContain("lone-cr.txt:2: needle");
-			expect(output).toContain("lone-cr.txt-3- after");
+			expect(output).toContain("lone-cr.txt:\n 1- before\rprogress\n 2: needle\n 3- after");
 		});
 
 		// https://github.com/earendil-works/pi/issues/9276
@@ -1378,12 +1372,13 @@ describe("Coding Agent Tools", () => {
 			});
 			expect(getTextOutput(result).split("\n\n")[0]).toBe(
 				[
-					"rg-context.txt-1- a",
-					"rg-context.txt:2: match one",
-					"rg-context.txt-3- b",
-					"rg-context.txt:4: match two",
+					"rg-context.txt:",
+					" 1- a",
+					" 2: match one",
+					" 3- b",
+					" 4: match two",
 					// A match inside the last allowed match's trailing context is shown as context.
-					"rg-context.txt-5- match three",
+					" 5- match three",
 				].join("\n"),
 			);
 		});
@@ -1406,14 +1401,14 @@ describe("Coding Agent Tools", () => {
 			expect(output).not.toContain("Use limit=");
 			expect(output).toContain("Narrow the path or pattern");
 			expect(result.details?.matchLimitReached).toBe(150);
-			expect(result.details?.truncation?.totalLines).toBe(150);
+			expect(result.details?.truncation?.totalLines).toBe(151);
 		});
 
 		// https://github.com/earendil-works/pi/issues/9276
 		it("should report truncation when stored output ends exactly at the byte cap", async () => {
 			const testFile = join(testDir, "x");
-			// 103 rows of 500 bytes plus one of 12 bytes, with newlines, join to exactly 50KB; one more match follows.
-			writeFileSync(testFile, [...Array(103).fill("x".repeat(490)), "x".repeat(7), "extra x"].join("\n"));
+			// Header ("x:") + 103 rows + one 115-byte row, with newlines, join to exactly 50KB; one more match follows.
+			writeFileSync(testFile, [...Array(103).fill("x".repeat(490)), "x".repeat(108), "extra x"].join("\n"));
 
 			const result = await grepTool.execute("test-call-byte-cap-boundary", {
 				pattern: "x",
@@ -1422,7 +1417,7 @@ describe("Coding Agent Tools", () => {
 			});
 
 			expect(getTextOutput(result)).toContain("[50.0KB limit reached]");
-			expect(result.details?.truncation?.totalLines).toBe(105);
+			expect(result.details?.truncation?.totalLines).toBe(106);
 		});
 
 		// https://github.com/earendil-works/pi/issues/9276
@@ -1436,9 +1431,7 @@ describe("Coding Agent Tools", () => {
 				context: 1e30,
 			});
 
-			expect(getTextOutput(result)).toBe(
-				["huge-context.txt-1- before", "huge-context.txt:2: needle", "huge-context.txt-3- after"].join("\n"),
-			);
+			expect(getTextOutput(result)).toBe(["huge-context.txt:", " 1- before", " 2: needle", " 3- after"].join("\n"));
 		});
 
 		// Context lines come from ripgrep, which decodes UTF-16; rereading the file as UTF-8 corrupted them (#11423).
@@ -1452,9 +1445,7 @@ describe("Coding Agent Tools", () => {
 				context: 1,
 			});
 
-			expect(getTextOutput(result)).toBe(
-				["utf16.txt-1- before", "utf16.txt:2: needle 中文", "utf16.txt-3- after"].join("\n"),
-			);
+			expect(getTextOutput(result)).toBe(["utf16.txt:", " 1- before", " 2: needle 中文", " 3- after"].join("\n"));
 		});
 
 		it("should keep a lone CR inside a line and strip CRLF terminators", async () => {
@@ -1469,9 +1460,7 @@ describe("Coding Agent Tools", () => {
 				path: testFile,
 				context: 1,
 			});
-			expect(getTextOutput(withContext)).toBe(
-				["mixed-cr.txt:1: one\rtwo needle", "mixed-cr.txt-2- next"].join("\n"),
-			);
+			expect(getTextOutput(withContext)).toBe(["mixed-cr.txt:", " 1: one\rtwo needle", " 2- next"].join("\n"));
 		});
 
 		it("should not report the match limit when exactly limit matches exist", async () => {
@@ -1526,8 +1515,7 @@ describe("Coding Agent Tools", () => {
 				});
 
 				const output = getTextOutput(result);
-				expect(output).toContain("fixture.txt:1: aXb");
-				expect(output).toContain("fixture.txt:2: a.b");
+				expect(output).toContain("fixture.txt:\n 1: aXb\n 2: a.b");
 				expect(output).not.toContain("A.B");
 
 				const explicit = await grepTool.execute("test-call-rg-explicit", {
@@ -1537,7 +1525,7 @@ describe("Coding Agent Tools", () => {
 					ignoreCase: true,
 					glob: "fixture.txt",
 				});
-				expect(getTextOutput(explicit)).toBe("fixture.txt:2: a.b\nfixture.txt:3: A.B");
+				expect(getTextOutput(explicit)).toBe("fixture.txt:\n 2: a.b\n 3: A.B");
 			} finally {
 				if (previous === undefined) delete process.env.RIPGREP_CONFIG_PATH;
 				else process.env.RIPGREP_CONFIG_PATH = previous;
@@ -1834,6 +1822,22 @@ describe("Coding Agent Tools", () => {
 				expect(result.details).toEqual({ resultLimitReached: 1 });
 			}
 		});
+
+		it.skipIf(process.platform === "win32")(
+			"should preserve newlines, CR, and edge spaces in filenames",
+			async () => {
+				writeFileSync(join(testDir, "\nlead.txt"), "");
+				writeFileSync(join(testDir, "  lead.txt"), "");
+				writeFileSync(join(testDir, "trail.txt  "), "");
+
+				const leading = await findTool.execute("test-call-find-nl", { pattern: "*lead.txt", path: testDir });
+				expect(getTextOutput(leading)).toContain("\nlead.txt");
+				expect(getTextOutput(leading)).toContain("  lead.txt");
+
+				const trailing = await findTool.execute("test-call-find-trail", { pattern: "trail.txt*", path: testDir });
+				expect(getTextOutput(trailing)).toBe("trail.txt  ");
+			},
+		);
 
 		it("should report full output totals past the byte cap", async () => {
 			// 300 names of 200 bytes join to about 60KB; equal lengths make the kept prefix independent of fd's order.

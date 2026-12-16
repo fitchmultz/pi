@@ -62,11 +62,13 @@ export function extractReadJson(text: string, { path = "", fields }: ReadJsonOpt
 					"JSON selection: json.fields requires an object or an array containing only objects. Narrow json.path to an object or omit json.fields.",
 				);
 			}
-			return Object.fromEntries(
-				fields
-					.filter((key) => Object.hasOwn(item, key))
-					.map((key) => [key, (item as Record<string, unknown>)[key]]),
-			);
+			const picked: Record<string, unknown> = Object.create(null);
+			for (let i = 0; i < fields.length; i++) {
+				const key = fields[i];
+				if (!Object.hasOwn(item, key)) continue;
+				picked[key] = (item as Record<string, unknown>)[key];
+			}
+			return picked;
 		};
 		value = Array.isArray(value) ? value.map(pickFields) : pickFields(value);
 	}

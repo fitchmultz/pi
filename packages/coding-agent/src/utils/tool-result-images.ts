@@ -10,6 +10,24 @@ export interface NormalizeToolResultImagesOptions {
 	resizeOptions?: ModelImageResizeOptions;
 }
 
+const normalizedImages = new WeakMap<ImageContent, { policyKey: string; data: string; mimeType: string }>();
+
+function imagePolicyKey(options?: NormalizeToolResultImagesOptions): string {
+	const resize = options?.resizeOptions;
+	return [
+		options?.autoResizeImages ?? true,
+		resize?.maxWidth,
+		resize?.maxHeight,
+		resize?.maxBytes,
+		resize?.jpegQuality,
+	].join(":");
+}
+
+/** Record exactly what read processed. Extension hooks can still replace or edit the block before storage. */
+export function markNormalizedImage(block: ImageContent, options?: NormalizeToolResultImagesOptions): void {
+	normalizedImages.set(block, { policyKey: imagePolicyKey(options), data: block.data, mimeType: block.mimeType });
+}
+
 /**
  * Normalize image blocks returned by tool results.
  *
@@ -30,11 +48,18 @@ export async function normalizeToolResultImages(
 	}
 
 	const autoResizeImages = options?.autoResizeImages ?? true;
+	const policyKey = imagePolicyKey(options);
 	const normalized: ToolResultContent[] = [];
 	let changed = false;
 
 	for (const block of content) {
 		if (block.type !== "image") {
+			normalized.push(block);
+			continue;
+		}
+
+		const known = normalizedImages.get(block);
+		if (known?.policyKey === policyKey && known.data === block.data && known.mimeType === block.mimeType) {
 			normalized.push(block);
 			continue;
 		}

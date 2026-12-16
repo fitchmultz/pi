@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -46,15 +46,25 @@ describe("missing path errors", () => {
 	it("read names the nearest existing parent and its 12 closest entries", async () => {
 		const path = join(many, "reprot.txt");
 		expect(await errorOf(read.execute("call", { path }))).toBe(
-			`ENOENT: no such file or directory, access '${path}'\n${closestOfMany}`,
+			`ENOENT: no such file or directory, open '${path}'\n${closestOfMany}`,
 		);
 	});
 
 	it("names the first missing directory when several levels are missing", async () => {
 		const path = join(few, "src", "core", "tools.ts");
 		expect(await errorOf(read.execute("call", { path }))).toBe(
-			`ENOENT: no such file or directory, access '${path}'\nNearest existing parent: ${few}. Its entries: source, notes.md.`,
+			`ENOENT: no such file or directory, open '${path}'\nNearest existing parent: ${few}. Its entries: source, notes.md.`,
 		);
+	});
+
+	it.skipIf(process.platform === "win32")("read keeps the hint on ENOTDIR and ELOOP", async () => {
+		const below = join(few, "notes.md", "section");
+		expect(await errorOf(read.execute("call", { path: below }))).toContain(
+			`\nNearest existing parent: ${join(few, "notes.md")}.`,
+		);
+		const loop = join(few, "loop");
+		symlinkSync(loop, loop);
+		expect(await errorOf(read.execute("call", { path: loop }))).toContain(`\nNearest existing parent: ${few}.`);
 	});
 
 	it("says when the parent has no entries or cannot be listed", async () => {

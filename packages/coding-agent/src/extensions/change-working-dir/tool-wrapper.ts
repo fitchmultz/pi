@@ -194,7 +194,6 @@ async function runWrapped<TParams extends TSchema, TDetails extends WrappedDetai
 	const { id, signal, onUpdate, ctx } = call;
 	const admitted = admitInvocation(deps, definition.name, call);
 	const { cwd, path } = admitted;
-	assertAvailable(cwd);
 	const display = targetDisplay(deps, id, cwd);
 	try {
 		signal?.throwIfAborted();
@@ -274,7 +273,6 @@ function bindInvocation(
 	input: object,
 	cwd: string,
 ): Invocation {
-	assertAvailable(cwd);
 	const invocation: Invocation = { cwd };
 	if (PATH_TOOLS.has(name) && isRecord(input)) {
 		const raw = input.path;
@@ -300,7 +298,11 @@ export function createToolBinder(selection: Selection): ToolBinder {
 	const renderCalls = new Map<string, RenderContext>();
 	const admit = (name: string, input: object, ctx: ExtensionContext): Invocation => {
 		selection.attach(ctx);
-		return invocations.get(input) ?? bindInvocation(invocations, name, input, selection.current(ctx));
+		const invocation = invocations.get(input);
+		const cwd = invocation?.cwd ?? selection.current(ctx);
+		// A later tool_call hook can remove an already-bound directory before execution.
+		assertAvailable(cwd);
+		return invocation ?? bindInvocation(invocations, name, input, cwd);
 	};
 	const deps: BinderDeps = { admit, renderCalls };
 

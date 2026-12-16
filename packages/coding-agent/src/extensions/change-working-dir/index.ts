@@ -125,12 +125,14 @@ function registerAdmission(deps: {
 		}
 		// An SDK host may dispatch namespaced calls with the same short names as local tools.
 		if ("namespace" in event && event.namespace !== undefined) return;
-		selection.attach(ctx);
+		// Extensions can replace a builtin with registerTool even after the session starts.
 		if (
 			wrappedTools.has(event.toolName) &&
 			pi.getAllTools().some((tool) => tool.name === event.toolName && tool.sourceInfo.source === "builtin")
 		) {
 			binder.admit(event.toolName, event.input, ctx);
+		} else {
+			selection.attach(ctx);
 		}
 		return undefined;
 	});

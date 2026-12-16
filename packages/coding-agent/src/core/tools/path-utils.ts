@@ -40,17 +40,17 @@ export interface PathCandidate {
  * still finds the file.
  */
 export function readCandidates(filePath: string, cwd: string, place = resolveToCwd): PathCandidate[] {
+	const isUrl = filePath.startsWith("file://");
+	// Only these spellings can change. URL parsing also decodes escapes and removes tabs and newlines.
+	if (!/['\u0080-\uffff]| [ap]m\./i.test(filePath) && !(isUrl && /[%\t\r\n]/.test(filePath))) {
+		return [{ spelling: filePath, absolutePath: place(filePath, cwd) }];
+	}
 	const candidates = new Map<string, PathCandidate>();
-	for (const spelling of spellings(filePath)) {
+	for (const spelling of isUrl ? [filePath, ...urlForms(filePath)] : forms(filePath)) {
 		const absolutePath = place(spelling, cwd);
 		if (!candidates.has(absolutePath)) candidates.set(absolutePath, { spelling, absolutePath });
 	}
 	return [...candidates.values()];
-}
-
-/** `filePath`'s spellings in the order tried, the path as written first; a file URL as given, then its forms. */
-function spellings(filePath: string): string[] {
-	return filePath.startsWith("file://") ? [filePath, ...urlForms(filePath)] : forms(filePath);
 }
 
 /**

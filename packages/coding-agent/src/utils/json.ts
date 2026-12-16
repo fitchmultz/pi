@@ -6,6 +6,7 @@ export function stripJsonComments(text: string): string {
 	const parts: string[] = [];
 	let start = 0;
 	let previous = "";
+	let commaIdx = -1;
 	let commaPart = -1;
 	for (let i = 0; i < text.length; i++) {
 		const character = text[i];
@@ -20,27 +21,41 @@ export function stripJsonComments(text: string): string {
 				if (closing === -1) throw new SyntaxError("Unterminated block comment");
 				end = closing + 2;
 			}
+			// Only a comment can force us to flush a comma before we know whether it's trailing.
+			if (commaIdx !== -1) {
+				parts.push(text.slice(start, commaIdx), ",");
+				commaPart = parts.length - 1;
+				start = commaIdx + 1;
+				commaIdx = -1;
+			}
 			parts.push(text.slice(start, i), text.slice(i, end).replace(/[^\r\n]/g, " "));
 			start = end;
 			i = end - 1;
 			continue;
 		}
 
-		if ((character === "]" || character === "}") && commaPart !== -1) parts[commaPart] = " ";
+		if (character === "]" || character === "}") {
+			if (commaIdx !== -1) {
+				parts.push(text.slice(start, commaIdx), " ");
+				start = commaIdx + 1;
+			} else if (commaPart !== -1) parts[commaPart] = " ";
+		}
+		commaIdx = -1;
 		commaPart = -1;
 		// A trailing comma needs a preceding value; don't mask missing values or a second comma.
-		if (character === "," && previous !== "" && !"[{,:".includes(previous)) {
-			parts.push(text.slice(start, i), ",");
-			commaPart = parts.length - 1;
-			start = i + 1;
-		}
+		if (character === "," && previous !== "" && !"[{,:".includes(previous)) commaIdx = i;
 		if (character === '"') {
-			while (++i < text.length && text[i] !== '"') {
-				if (text[i] === "\\") i++;
+			while (true) {
+				i = text.indexOf('"', i + 1);
+				if (i === -1) return parts.length ? parts.join("") + text.slice(start) : text;
+				let j = i;
+				while (text[j - 1] === "\\") j--;
+				if ((i - j) % 2 === 0) break;
 			}
 		}
 		previous = character;
 	}
+	if (parts.length === 0) return text;
 	parts.push(text.slice(start));
 	return parts.join("");
 }
