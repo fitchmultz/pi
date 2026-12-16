@@ -326,7 +326,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 					jobs = reconcile(current, ctx);
 				}
 				if (!ctx.isIdle()) {
-					if (!saving && !ctx.hasPendingMessages() && hasWakingCompletion(current, ctx, jobs)) {
+					if (!saving && hasWakingCompletion(current, ctx, jobs)) {
 						pi.events.emit(WAKE_SLEEP_EVENT, {
 							sessionId: ctx.sessionManager.getSessionId(),
 							reason: "background command finished",
@@ -494,7 +494,6 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			if (!probe || probe.reason || !monitor || saving) return;
 			const ctx = monitor.context;
 			if (probe.sessionId && probe.sessionId !== ctx.sessionManager.getSessionId()) return;
-			if (ctx.hasPendingMessages()) return;
 			const jobs = reconcile(monitor, ctx);
 			if (hasWakingCompletion(monitor, ctx, jobs)) {
 				probe.reason = "background command finished";

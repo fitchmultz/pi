@@ -1879,4 +1879,45 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			if (h.session.isStreaming) await h.session.abort();
 		}
 	});
+	it("wakes clock.sleep() early even when a follow-up is queued during sleep", async () => {
+		const h = await harness();
+		const codex = getModel("openai-codex", "gpt-6.3-astra");
+		await h.session.setModel({ ...codex, provider: h.getModel().provider });
+		h.session.setPersistent(true);
+		h.session.agent.streamFunction = (requestModel, context, options) => {
+			options?.preparePersistent?.(h.session.modelRuntime.usesChatGPTSignIn(requestModel), context);
+			return h.session.modelRuntime.streamSimple(h.getModel(), context, options);
+		};
+		const job = seedRunningJob(h);
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("clock", { action: "sleep", seconds: 60 }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("Woke from sleep"),
+			fauxAssistantMessage("Handled follow-up"),
+			fauxAssistantMessage("Handled completion"),
+		]);
+		const startedAt = Date.now();
+		const run = h.session.prompt("Sleep while waiting");
+		try {
+			await vi.waitFor(() =>
+				expect(h.eventsOfType("tool_execution_start").some((event) => event.toolName === "clock")).toBe(true),
+			);
+			await h.session.followUp("Queued follow-up");
+			job.finish();
+			await run;
+			expect(Date.now() - startedAt).toBeLessThan(10_000);
+			const clockEnd = h.eventsOfType("tool_execution_end").find((event) => event.toolName === "clock");
+			expect(clockEnd).toMatchObject({
+				isError: false,
+				result: {
+					content: [
+						{ type: "text", text: expect.stringMatching(/Z \(woke early: background command finished\)$/) },
+					],
+				},
+			});
+			await until(() => notices(h).length === 1 && h.session.isIdle);
+			expect(notices(h)).toHaveLength(1);
+		} finally {
+			if (h.session.isStreaming) await h.session.abort();
+		}
+	});
 });
