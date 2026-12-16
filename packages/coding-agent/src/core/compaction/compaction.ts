@@ -182,13 +182,16 @@ function getLastAssistantUsageInfo(messages: AgentMessage[]): { usage: Usage; in
  * Estimate context tokens from messages, using the last assistant usage when available.
  * If there are messages after the last usage, estimate their tokens with estimateTokens.
  */
-export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEstimate {
+export function estimateContextTokens(
+	messages: AgentMessage[],
+	hiddenDeclarations?: ReadonlySet<string>,
+): ContextUsageEstimate {
 	const usageInfo = getLastAssistantUsageInfo(messages);
 
 	if (!usageInfo) {
 		let estimated = 0;
 		for (const message of messages) {
-			estimated += estimateTokens(message);
+			estimated += estimateTokens(message, hiddenDeclarations);
 		}
 		return {
 			tokens: estimated,
@@ -201,7 +204,7 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
 	const usageTokens = calculateContextTokens(usageInfo.usage);
 	let trailingTokens = 0;
 	for (let i = usageInfo.index + 1; i < messages.length; i++) {
-		trailingTokens += estimateTokens(messages[i]);
+		trailingTokens += estimateTokens(messages[i], hiddenDeclarations);
 	}
 
 	return {
@@ -216,8 +219,9 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
 export function estimateProjectedContextTokens(
 	projection: SessionProjection,
 	branchEntries: SessionEntry[],
+	hiddenDeclarations?: ReadonlySet<string>,
 ): ContextUsageEstimate {
-	const estimate = estimateContextTokens(projection.messages);
+	const estimate = estimateContextTokens(projection.messages, hiddenDeclarations);
 	if (estimate.lastUsageIndex !== null) {
 		let projectedMessageIndex = 0;
 		let usageEntryId: string | undefined;
@@ -253,9 +257,9 @@ export function estimateProjectedContextTokens(
 		lead?.role === "system" && lead.providerSummary?.outputTokens && lead.providerSummary.outputTokens > 0
 			? lead.providerSummary.outputTokens
 			: 0;
-	let tokens = (currentSystem ? estimateTokens(currentSystem) : 0) + summaryTokens;
+	let tokens = (currentSystem ? estimateTokens(currentSystem, hiddenDeclarations) : 0) + summaryTokens;
 	for (const message of projection.messages) {
-		if (message.role !== "system") tokens += estimateTokens(message);
+		if (message.role !== "system") tokens += estimateTokens(message, hiddenDeclarations);
 	}
 	return { tokens, usageTokens: 0, trailingTokens: tokens, lastUsageIndex: null };
 }
@@ -303,8 +307,8 @@ const MAX_REPLAY_RETENTION_MULTIPLIER = 4;
  * excluding opaque provider replay signatures (`textSignature`, `thinkingSignature`,
  * `thoughtSignature`) so retention cut points budget real conversation history.
  */
-export function estimateContentTokens(message: AgentMessage): number {
-	return estimateMessageChars(message, false);
+export function estimateContentTokens(message: AgentMessage, hiddenDeclarations?: ReadonlySet<string>): number {
+	return estimateMessageChars(message, false, hiddenDeclarations);
 }
 
 /**
@@ -312,11 +316,15 @@ export function estimateContentTokens(message: AgentMessage): number {
  * replay signatures that still consume provider context budget (upstream #9409).
  * This is conservative (overestimates tokens).
  */
-export function estimateTokens(message: AgentMessage): number {
-	return estimateMessageChars(message, true);
+export function estimateTokens(message: AgentMessage, hiddenDeclarations?: ReadonlySet<string>): number {
+	return estimateMessageChars(message, true, hiddenDeclarations);
 }
 
-function estimateMessageChars(message: AgentMessage, includeReplaySignatures: boolean): number {
+function estimateMessageChars(
+	message: AgentMessage,
+	includeReplaySignatures: boolean,
+	hiddenDeclarations?: ReadonlySet<string>,
+): number {
 	let chars = 0;
 
 	switch (message.role) {
@@ -328,7 +336,13 @@ function estimateMessageChars(message: AgentMessage, includeReplaySignatures: bo
 					if (section) chars += section.length;
 				}
 			}
-			if (system.toolsAdded) chars += JSON.stringify(system.toolsAdded).length;
+			if (system.toolsAdded) {
+				const visibleTools =
+					hiddenDeclarations && hiddenDeclarations.size > 0
+						? system.toolsAdded.filter((tool) => !hiddenDeclarations.has(tool.name))
+						: system.toolsAdded;
+				if (visibleTools.length > 0) chars += JSON.stringify(visibleTools).length;
+			}
 			const summaryTokens =
 				system.providerSummary?.outputTokens && system.providerSummary.outputTokens > 0
 					? system.providerSummary.outputTokens
@@ -801,6 +815,7 @@ function findProjectedCutPoint(
 	startIndex: number,
 	endIndex: number,
 	keepRecentTokens: number,
+	hiddenDeclarations?: ReadonlySet<string>,
 ): CutPointResult {
 	const cutPoints: number[] = [];
 	for (let i = startIndex; i < endIndex; i++) {
@@ -818,8 +833,11 @@ function findProjectedCutPoint(
 	let cutIndex = cutPoints[0];
 	for (let i = endIndex - 1; i >= startIndex; i--) {
 		const entryMessages = entries[i].messages;
-		const contentTokens = entryMessages.reduce((sum, message) => sum + estimateContentTokens(message), 0);
-		const replayTokens = entryMessages.reduce((sum, message) => sum + estimateTokens(message), 0);
+		const contentTokens = entryMessages.reduce(
+			(sum, message) => sum + estimateContentTokens(message, hiddenDeclarations),
+			0,
+		);
+		const replayTokens = entryMessages.reduce((sum, message) => sum + estimateTokens(message, hiddenDeclarations), 0);
 		if (contentTokens === 0 && replayTokens === 0) continue;
 		accumulatedContentTokens += contentTokens;
 		accumulatedReplayTokens += replayTokens;
@@ -880,6 +898,7 @@ function findProjectedCutPoint(
 export function prepareCompaction(
 	pathEntries: SessionEntry[],
 	settings: CompactionSettings,
+	hiddenDeclarations?: ReadonlySet<string>,
 ): CompactionPreparation | undefined {
 	if (pathEntries.length > 0 && pathEntries[pathEntries.length - 1].type === "compaction") {
 		return undefined;
@@ -902,8 +921,14 @@ export function prepareCompaction(
 		boundaryStart = prevCompactionIndex + 1;
 	}
 	const boundaryEnd = projectedEntries.length;
-	const tokensBefore = estimateProjectedContextTokens(projection, pathEntries).tokens;
-	const cutPoint = findProjectedCutPoint(projectedEntries, boundaryStart, boundaryEnd, settings.keepRecentTokens);
+	const tokensBefore = estimateProjectedContextTokens(projection, pathEntries, hiddenDeclarations).tokens;
+	const cutPoint = findProjectedCutPoint(
+		projectedEntries,
+		boundaryStart,
+		boundaryEnd,
+		settings.keepRecentTokens,
+		hiddenDeclarations,
+	);
 
 	const firstKeptEntry = projectedEntries[cutPoint.firstKeptEntryIndex]?.sourceEntry;
 	if (!firstKeptEntry?.id) return undefined;

@@ -143,15 +143,26 @@ function describeFields(schema: unknown, root: CodemodeJsonSchema, depth: number
 	return `{ ${fields.join(", ")} }`;
 }
 
-/** The field names of each variant of an `anyOf`/`oneOf` whose variants are all objects, joined by `|`. */
+/** The field names of each object variant and inline scalar type of an `anyOf`/`oneOf`, joined by `|`. */
 function describeUnionFields(schema: unknown, root: CodemodeJsonSchema): string | undefined {
 	const resolved = followRef(schema, root);
 	if (typeof resolved !== "object" || resolved === null) return undefined;
 	const { anyOf, oneOf } = resolved as Record<string, unknown>;
 	const variants = anyOf ?? oneOf;
 	if (!Array.isArray(variants) || variants.length === 0) return undefined;
-	const described = variants.map((variant) => describeFields(variant, root, 0));
-	return described.every((fields) => fields !== undefined) ? described.join(" | ") : undefined;
+	let hasObject = false;
+	const described = variants.map((variant) => {
+		const fields = describeFields(variant, root, 0);
+		if (fields !== undefined) {
+			hasObject = true;
+			return fields;
+		}
+		const target = followRef(variant, root);
+		if (typeof target !== "object" || target === null) return undefined;
+		const scalar = schemaToType(target as CodemodeJsonSchema);
+		return scalar.includes("\n") ? undefined : scalar;
+	});
+	return hasObject && described.every((part) => part !== undefined) ? described.join(" | ") : undefined;
 }
 
 /**

@@ -991,12 +991,8 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 		harness.session.setActiveToolsByName([...harness.session.getActiveToolNames(), "codemode"]);
 		const search = harness.session.agent.state.tools.find((tool) => tool.name === "mcp__docs__search");
 		const fail = harness.session.agent.state.tools.find((tool) => tool.name === "mcp__docs__fail");
-		expect(search?.description).toContain(
-			"Codemode: `tools.mcp__docs__search(args)` resolves to `{ content, structuredContent?: { hits }, isError? }`.",
-		);
-		expect(fail?.description).toContain(
-			"Codemode: `tools.mcp__docs__fail(args)` resolves to `{ content, structuredContent?, isError? }`.",
-		);
+		expect(search?.description).toContain("Codemode returns `{ content, structuredContent?: { hits }, isError? }`.");
+		expect(fail?.description).toContain("Codemode returns `{ content, structuredContent?, isError? }`.");
 	});
 
 	it("activates another extension's codemode tool when it reaches other tools", async () => {

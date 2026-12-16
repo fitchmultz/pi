@@ -34,7 +34,7 @@ import type {
 	LoadExtensionsResult,
 } from "./extensions/types.ts";
 import { findGitPaths } from "./footer-data-provider.ts";
-import { getCodeSource, importRemembered, primeLoadedSources } from "./loaded-sources.ts";
+import { getCodeSource, importRemembered } from "./loaded-sources.ts";
 import {
 	DefaultPackageManager,
 	type PackageCommandOutput,
@@ -48,7 +48,7 @@ import { loadPromptTemplates } from "./prompt-templates.ts";
 import { isExternalChangeWorkingDirSourceInfo } from "./session-cwd.ts";
 import { SettingsManager } from "./settings-manager.ts";
 import type { Skill } from "./skills.ts";
-import { isMcpSkillsPath, loadSkills } from "./skills.ts";
+import { isMcpSkillsPath, loadSkills, ResourcePathCache } from "./skills.ts";
 import {
 	BUILTIN_PATH_PREFIX,
 	createSourceInfo,
@@ -160,15 +160,19 @@ function isInlineChangeWorkingDir(input: InlineExtension): boolean {
 
 // Migration bridge for DOT-290 and pi-fitch-kit's retiredPackageSources. Remove once
 // active rollout manifests no longer reference the archived fitchmultz/pi-change-working-dir package.
-function omitStandaloneChangeWorkingDir(paths: string[], resources: ResolvedResource[]): string[] {
+function omitStandaloneChangeWorkingDir(
+	paths: string[],
+	resources: ResolvedResource[],
+	cache = new ResourcePathCache(),
+): string[] {
 	const standalone = new Set(
 		resources
 			.filter(
 				({ enabled, path, metadata }) => enabled && isExternalChangeWorkingDirSourceInfo({ path, ...metadata }),
 			)
-			.map(({ path }) => getResourcePathKey(path)),
+			.map(({ path }) => cache.key(path)),
 	);
-	return standalone.size === 0 ? paths : paths.filter((path) => !standalone.has(getResourcePathKey(path)));
+	return standalone.size === 0 ? paths : paths.filter((path) => !standalone.has(cache.key(path)));
 }
 
 /** Built-in extensions supply the code of `builtin:<name>` extension paths (see `InlineExtension`). */
@@ -374,7 +378,7 @@ function loadContextFiles(
 }
 
 /** A copied .git file must not grant trust. Git records the reverse link in the common directory. */
-function instructionCheckout(directory: string) {
+export function instructionCheckout(directory: string) {
 	const paths = findGitPaths(directory);
 	if (!paths) return undefined;
 	try {
@@ -395,14 +399,26 @@ function instructionCheckout(directory: string) {
 	}
 }
 
-/** Resolve distinct checkouts of the same repository without invoking Git. */
-function linkedInstructionRoots(directory: string, other: string) {
-	const checkout = instructionCheckout(directory);
-	if (!checkout) return undefined;
-	const sibling = instructionCheckout(other);
-	if (!sibling || pathsEqual(checkout.root, sibling.root) || !pathsEqual(checkout.common, sibling.common))
-		return undefined;
-	return { root: checkout.root, sibling: sibling.root };
+/** Resolve a trusted linked worktree root when workspace is a sibling checkout or a non-git container/trusted parent. */
+function linkedInstructionRoot(
+	workspace: string,
+	directory: string,
+	trust: ReturnType<ProjectTrustStore["snapshot"]>,
+): string | undefined {
+	const target = instructionCheckout(directory);
+	if (!target) return undefined;
+	const checkout = instructionCheckout(workspace);
+	if (checkout) {
+		if (pathsEqual(checkout.root, target.root) || !pathsEqual(checkout.common, target.common)) return undefined;
+		return target.root;
+	}
+	// Workspace is not itself a Git repo: allow verified linked worktrees whose main checkout lives in
+	// the workspace or holds a saved trust grant (unless the main checkout is explicitly denied).
+	if (pathsEqual(join(target.root, ".git"), target.common)) return undefined;
+	const main = dirname(target.common);
+	const mainTrust = trust(main);
+	if (mainTrust?.decision === false) return undefined;
+	return isPathWithin(workspace, main) || mainTrust?.decision === true ? target.root : undefined;
 }
 
 /** Reuse startup precedence and worktree handling, but only read trusted scopes, once per batch. */
@@ -424,7 +440,7 @@ function loadScopedFiles(targets: ScopedContextTargets, cwd: string, agentDir: s
 		if (decision?.decision === false) continue;
 		const root = isPathWithin(workspace, directory)
 			? workspace
-			: (decision?.path ?? linkedInstructionRoots(workspace, directory)?.sibling);
+			: (decision?.path ?? linkedInstructionRoot(workspace, directory, trust));
 		// An incidental read of downloaded sources is not a request to adopt their instructions.
 		if (!root && (intent === "read" || !always)) continue;
 		const load = (dir: string): ContextFile | null => {
@@ -863,7 +879,8 @@ export class DefaultResourceLoader implements ResourceLoader {
 		const enabledPrompts = getEnabledPaths(resolvedPaths.prompts);
 		const enabledThemes = getEnabledPaths(resolvedPaths.themes);
 
-		const enabledSkills = enabledSkillResources.map((resource) => this.mapSkillPath(resource, metadataByPath));
+		const paths = new ResourcePathCache();
+		const enabledSkills = enabledSkillResources.map((resource) => this.mapSkillPath(resource, metadataByPath, paths));
 
 		// Add CLI paths metadata
 		for (const r of cliExtensionPaths.extensions) {
@@ -889,7 +906,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		const cliEnabledThemes = getEnabledPaths(cliExtensionPaths.themes);
 
 		const rawExtensionPaths = (
-			this.noExtensions ? cliEnabledExtensions : this.mergePaths(cliEnabledExtensions, enabledExtensions)
+			this.noExtensions ? cliEnabledExtensions : this.mergePaths(cliEnabledExtensions, enabledExtensions, paths)
 		).filter(
 			(path) =>
 				!path.startsWith(BUILTIN_PATH_PREFIX) ||
@@ -900,14 +917,15 @@ export class DefaultResourceLoader implements ResourceLoader {
 				rawExtensionPaths.includes(`${BUILTIN_PATH_PREFIX}change-working-dir`)) ||
 			this.extensionFactories.some(isInlineChangeWorkingDir);
 		const extensionPaths = suppressExternalChangeWorkingDir
-			? omitStandaloneChangeWorkingDir(rawExtensionPaths, [
-					...resolvedPaths.extensions,
-					...cliExtensionPaths.extensions,
-				])
+			? omitStandaloneChangeWorkingDir(
+					rawExtensionPaths,
+					[...resolvedPaths.extensions, ...cliExtensionPaths.extensions],
+					paths,
+				)
 			: rawExtensionPaths;
 
 		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath);
-		const extensionsResult = await this.loadFinalExtensionSet(extensionPaths, preTrustExtensions);
+		const extensionsResult = await this.loadFinalExtensionSet(extensionPaths, preTrustExtensions, paths);
 		mergeExtensionWarnings(extensionsResult, [...installWarnings, ...packageWarnings]);
 		for (const p of this.additionalExtensionPaths) {
 			if (isLocalPath(p)) {
@@ -922,23 +940,23 @@ export class DefaultResourceLoader implements ResourceLoader {
 		this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
 
 		const skillPaths = this.noSkills
-			? this.mergePaths(cliEnabledSkills, this.additionalSkillPaths)
-			: this.mergePaths([...cliEnabledSkills, ...enabledSkills], this.additionalSkillPaths);
+			? this.mergePaths(cliEnabledSkills, this.additionalSkillPaths, paths)
+			: this.mergePaths([...cliEnabledSkills, ...enabledSkills], this.additionalSkillPaths, paths);
 
 		this.lastSkillPaths = skillPaths;
-		this.updateSkillsFromPaths(skillPaths, metadataByPath);
+		this.updateSkillsFromPaths(skillPaths, metadataByPath, paths);
 		for (const p of this.additionalSkillPaths) {
 			if (isLocalPath(p)) {
 				const resolved = this.resolveResourcePath(p);
-				if (!existsSync(resolved) && !this.skillDiagnostics.some((d) => d.path === resolved)) {
+				if (!paths.stat(resolved) && !this.skillDiagnostics.some((d) => d.path === resolved)) {
 					this.skillDiagnostics.push({ type: "error", message: "Skill path does not exist", path: resolved });
 				}
 			}
 		}
 
 		const promptPaths = this.noPromptTemplates
-			? this.mergePaths(cliEnabledPrompts, this.additionalPromptTemplatePaths)
-			: this.mergePaths([...cliEnabledPrompts, ...enabledPrompts], this.additionalPromptTemplatePaths);
+			? this.mergePaths(cliEnabledPrompts, this.additionalPromptTemplatePaths, paths)
+			: this.mergePaths([...cliEnabledPrompts, ...enabledPrompts], this.additionalPromptTemplatePaths, paths);
 
 		this.lastPromptPaths = promptPaths;
 		this.updatePromptsFromPaths(promptPaths, metadataByPath);
@@ -956,8 +974,8 @@ export class DefaultResourceLoader implements ResourceLoader {
 		}
 
 		const themePaths = this.noThemes
-			? this.mergePaths(cliEnabledThemes, this.additionalThemePaths)
-			: this.mergePaths([...cliEnabledThemes, ...enabledThemes], this.additionalThemePaths);
+			? this.mergePaths(cliEnabledThemes, this.additionalThemePaths, paths)
+			: this.mergePaths([...cliEnabledThemes, ...enabledThemes], this.additionalThemePaths, paths);
 
 		this.lastThemePaths = themePaths;
 		this.updateThemesFromPaths(themePaths, metadataByPath);
@@ -1054,10 +1072,6 @@ export class DefaultResourceLoader implements ResourceLoader {
 		return isSyntheticPath(path) ? path : resolvePath(path, this.cwd);
 	}
 
-	private getExtensionPathKey(path: string): string {
-		return getResourcePathKey(this.resolveExtensionLoadPath(path));
-	}
-
 	/** An import wrapper that remembers each imported extension's package or entry file as it is on disk right before the import. */
 	private rememberImports(metadataByPath: Map<string, PathMetadata>): ImportWrapper {
 		return (extensionPath, importFactory) =>
@@ -1071,15 +1085,6 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private async loadExtensionPaths(paths: string[], runtime?: ExtensionRuntime): Promise<LoadExtensionsResult> {
 		const isBuiltinPath = (path: string) => path.startsWith(BUILTIN_PATH_PREFIX);
 		const diskPaths = paths.filter((path) => !isBuiltinPath(path));
-		primeLoadedSources(
-			diskPaths.map((path) => {
-				const resolved = this.resolveExtensionLoadPath(path);
-				return getCodeSource(
-					this.findSourceInfoForPath(resolved, undefined, this.resourceMetadataByPath),
-					resolved,
-				);
-			}),
-		);
 		const result = await loadExtensionsCached(
 			diskPaths,
 			this.cwd,
@@ -1114,32 +1119,32 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private async loadFinalExtensionSet(
 		extensionPaths: string[],
 		preTrustExtensions: LoadExtensionsResult | undefined,
+		paths: ResourcePathCache,
 	): Promise<LoadExtensionsResult> {
+		const key = (path: string) => paths.key(this.resolveExtensionLoadPath(path));
 		// Without a pre-trust pass nothing is preloaded, and inline extensions load here.
 		const preloaded = preTrustExtensions?.extensions ?? [];
 		const preloadedByPath = new Map(
 			preloaded
 				.filter((extension) => !extension.path.startsWith("<inline:"))
-				.map((extension) => [getResourcePathKey(extension.resolvedPath), extension]),
+				.map((extension) => [paths.key(extension.resolvedPath), extension]),
 		);
-		const failedPreloadPaths = new Set(
-			(preTrustExtensions?.errors ?? []).map((error) => this.getExtensionPathKey(error.path)),
-		);
+		const failedPreloadPaths = new Set((preTrustExtensions?.errors ?? []).map((error) => key(error.path)));
 		const remainingPaths = extensionPaths.filter((path) => {
-			const pathKey = this.getExtensionPathKey(path);
+			const pathKey = key(path);
 			return !preloadedByPath.has(pathKey) && !failedPreloadPaths.has(pathKey);
 		});
 		const remainingExtensions = await this.loadExtensionPaths(remainingPaths, preTrustExtensions?.runtime);
 		const loadedByPath = new Map(preloadedByPath);
 		for (const extension of remainingExtensions.extensions) {
-			loadedByPath.set(getResourcePathKey(extension.resolvedPath), extension);
+			loadedByPath.set(paths.key(extension.resolvedPath), extension);
 		}
 
 		const inlineExtensions = preTrustExtensions
 			? { extensions: preloaded.filter((extension) => extension.path.startsWith("<inline:")), errors: [] }
 			: await this.loadExtensionFactories(remainingExtensions.runtime);
 		const orderedExtensions = extensionPaths
-			.map((path) => loadedByPath.get(this.getExtensionPathKey(path)))
+			.map((path) => loadedByPath.get(key(path)))
 			.filter((extension): extension is Extension => extension !== undefined);
 		orderedExtensions.push(...inlineExtensions.extensions);
 
@@ -1164,20 +1169,17 @@ export class DefaultResourceLoader implements ResourceLoader {
 		}
 	}
 
-	private mapSkillPath(resource: ResolvedResource, metadataByPath: Map<string, PathMetadata>): string {
+	private mapSkillPath(
+		resource: ResolvedResource,
+		metadataByPath: Map<string, PathMetadata>,
+		paths: ResourcePathCache,
+	): string {
 		if (resource.metadata.source !== "auto" && resource.metadata.origin !== "package") {
 			return resource.path;
 		}
-		try {
-			const stats = statSync(resource.path);
-			if (!stats.isDirectory()) {
-				return resource.path;
-			}
-		} catch {
-			return resource.path;
-		}
+		if (!paths.stat(resource.path)?.isDirectory()) return resource.path;
 		const skillFile = join(resource.path, "SKILL.md");
-		if (existsSync(skillFile)) {
+		if (paths.stat(skillFile)) {
 			if (!metadataByPath.has(skillFile)) {
 				metadataByPath.set(skillFile, resource.metadata);
 			}
@@ -1200,17 +1202,24 @@ export class DefaultResourceLoader implements ResourceLoader {
 		});
 	}
 
-	private updateSkillsFromPaths(skillPaths: string[], metadataByPath?: Map<string, PathMetadata>): void {
+	private updateSkillsFromPaths(
+		skillPaths: string[],
+		metadataByPath?: Map<string, PathMetadata>,
+		paths?: ResourcePathCache,
+	): void {
 		let skillsResult: { skills: Skill[]; diagnostics: ResourceDiagnostic[] };
 		if (this.noSkills && skillPaths.length === 0) {
 			skillsResult = { skills: [], diagnostics: [] };
 		} else {
-			skillsResult = loadSkills({
-				cwd: this.cwd,
-				agentDir: this.agentDir,
-				skillPaths,
-				includeDefaults: false,
-			});
+			skillsResult = loadSkills(
+				{
+					cwd: this.cwd,
+					agentDir: this.agentDir,
+					skillPaths,
+					includeDefaults: false,
+				},
+				paths,
+			);
 		}
 		const resolvedSkills = this.skillsOverride ? this.skillsOverride(skillsResult) : skillsResult;
 		this.skills = resolvedSkills.skills.map((skill) => ({
@@ -1386,13 +1395,13 @@ export class DefaultResourceLoader implements ResourceLoader {
 		};
 	}
 
-	private mergePaths(primary: string[], additional: string[]): string[] {
+	private mergePaths(primary: string[], additional: string[], paths = new ResourcePathCache()): string[] {
 		const merged: string[] = [];
 		const seen = new Set<string>();
 
 		for (const p of [...primary, ...additional]) {
 			const resolved = this.resolveResourcePath(p);
-			const pathKey = getResourcePathKey(resolved);
+			const pathKey = paths.key(resolved);
 			if (seen.has(pathKey)) continue;
 			seen.add(pathKey);
 			merged.push(resolved);

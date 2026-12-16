@@ -288,6 +288,38 @@ describe("estimateContextTokens", () => {
 		expect(estimateContextTokens([...anchor, bash(true)]).trailingTokens).toBe(0);
 		expect(estimateContextTokens([...anchor, bash(false)]).trailingTokens).toBe(202);
 	});
+
+	it("excludes hidden tool declarations from system message token estimates", () => {
+		const visibleTool = {
+			name: "read",
+			description: "Read file",
+			parameters: { type: "object", properties: { path: { type: "string" } } },
+		};
+		const hiddenVideoTool = {
+			name: "video_read_call",
+			description: "x".repeat(1200),
+			parameters: { type: "object", properties: { video_id: { type: "string" } } },
+		};
+		const systemWithHidden: AgentMessage = {
+			role: "system",
+			content: "sys",
+			toolsAdded: [visibleTool, hiddenVideoTool],
+			timestamp: 1,
+		};
+		const systemWithoutHidden: AgentMessage = {
+			role: "system",
+			content: "sys",
+			toolsAdded: [visibleTool],
+			timestamp: 1,
+		};
+
+		const withHiddenCounted = estimateContextTokens([systemWithHidden]).tokens;
+		const withHiddenExcluded = estimateContextTokens([systemWithHidden], new Set(["video_read_call"])).tokens;
+		const baseline = estimateContextTokens([systemWithoutHidden]).tokens;
+
+		expect(withHiddenCounted).toBeGreaterThan(baseline + 250);
+		expect(withHiddenExcluded).toBe(baseline);
+	});
 });
 
 describe("shouldCompact", () => {

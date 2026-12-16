@@ -42,6 +42,6 @@ describe("built-in tool system prompt contributions", () => {
 		expect(definition.promptGuidelines).toBeUndefined();
 		expect(definition.description).toContain("without an explicit timeout stop after 300 seconds");
 		expect(definition.description).toContain("pass a timeout for longer foreground work");
-		expect(definition.description).toContain("use background_command for long builds, tests, and watches");
+		expect(definition.description).toContain("expected to exceed 60 seconds, use background_command from the start");
 	});
 });

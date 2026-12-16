@@ -163,7 +163,13 @@ import {
 	type ScopedContextTargets,
 } from "./resource-loader.ts";
 import { describeRuntime, RUNTIME_RECORD_ENTRY, type RuntimeRecordData } from "./runtime-record.ts";
-import { discoveryTarget, InstructionTargets, scopedInstructionMessages } from "./scoped-instructions.ts";
+import {
+	discoveryTarget,
+	InstructionTargets,
+	isCompactInstructionBinding,
+	restoredInstructionTargets,
+	scopedInstructionMessages,
+} from "./scoped-instructions.ts";
 import { resolveActiveSessionCwd, resolveSessionExecutionCwd } from "./session-cwd.ts";
 import { exportSessionToDataFile, exportSessionToJsonl, parseExportTarget } from "./session-export.ts";
 import {
@@ -509,10 +515,10 @@ function withProviderSummaryUsage(
 	return usage ? combineUsage(usage, providerSummary.usage) : providerSummary.usage;
 }
 
-function estimateMessagesTokens(messages: AgentMessage[]): number {
+function estimateMessagesTokens(messages: AgentMessage[], hiddenDeclarations?: ReadonlySet<string>): number {
 	let tokens = 0;
 	for (const message of messages) {
-		tokens += estimateTokens(message);
+		tokens += estimateTokens(message, hiddenDeclarations);
 	}
 	return tokens;
 }
@@ -1403,7 +1409,11 @@ export class AgentSession {
 			if (!edits) return decision;
 			const targets = this._instructionTargets(parentToolCallId).edit(edits.paths, this.executionCwd, edits.preview);
 			// The model hasn't seen other results from this batch, even if an earlier call already read the file.
-			if (this._pendingInstructions(targets, assistantMessage).length) {
+			if (
+				this._pendingInstructions(targets, assistantMessage).some(
+					(message) => !isCompactInstructionBinding(message),
+				)
+			) {
 				return {
 					block: true,
 					reason:
@@ -1789,7 +1799,11 @@ export class AgentSession {
 	private _exceedsCompactionThreshold(model: Model<any>, projection: SessionProjection): boolean {
 		if (model.contextWindow <= 0) return false;
 		return shouldCompact(
-			estimateProjectedContextTokens(projection, this.sessionManager.getBranch({ images: "defer" })).tokens,
+			estimateProjectedContextTokens(
+				projection,
+				this.sessionManager.getBranch({ images: "defer" }),
+				this._hiddenDeclarations,
+			).tokens,
 			model.contextWindow,
 			this.settingsManager.getCompactionSettings(this.model),
 		);
@@ -1812,10 +1826,14 @@ export class AgentSession {
 			const failed = this._failedResponse;
 			this._failedResponse = undefined;
 			const prepare = async () => {
-				// A restored selection can outlive its instructions across compaction, including a retained-tail cut.
-				const cwd = this._resourceLoader.loadScopedContextFiles ? this.executionCwd : this._cwd;
-				if (cwd !== this._cwd) {
-					for (const message of this._pendingInstructions(new Map([[cwd, "work"]]))) {
+				// A restored selection or active worktree scope can outlive its instructions across compaction, including a retained-tail cut.
+				if (this._resourceLoader.loadScopedContextFiles) {
+					const targets = restoredInstructionTargets(
+						this.sessionManager.getBranch({ images: "defer" }),
+						this._cwd,
+						this.executionCwd,
+					);
+					for (const message of this._pendingInstructions(targets)) {
 						this._appendCustomMessage(message);
 					}
 				}
@@ -2106,6 +2124,7 @@ export class AgentSession {
 					const tokensBefore = estimateProjectedContextTokens(
 						manager.buildSessionProjection(),
 						manager.getBranch({ images: "defer" }),
+						this._hiddenDeclarations,
 					).tokens;
 					entryId = manager.appendCompaction(
 						draft.summary,
@@ -3257,6 +3276,7 @@ export class AgentSession {
 		for (const name of loadoutHidden) hidden.add(name);
 		this._loadoutHiddenDeclarations = loadoutHidden;
 		this._hiddenDeclarationsRaw = hidden;
+		this._contextUsageCache = undefined;
 		this.agent.state.tools = declared;
 		for (const { name } of declared) this._restoredDeactivatedToolNames.delete(name);
 		// A later tool in this batch can inspect the loadout before the next turn refresh.
@@ -4972,7 +4992,7 @@ export class AgentSession {
 			const settings = this.settingsManager.getCompactionSettings(model);
 			const pathEntries = this.sessionManager.getBranch();
 
-			const preparation = prepareCompaction(pathEntries, settings);
+			const preparation = prepareCompaction(pathEntries, settings, this._hiddenDeclarations);
 			if (!preparation) {
 				// Check why we can't compact
 				const lastEntry = pathEntries[pathEntries.length - 1];
@@ -5060,7 +5080,10 @@ export class AgentSession {
 			);
 			this._refreshFinalizedContext();
 			this._deactivatePrunedTools(pruned);
-			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
+			const estimatedTokensAfter = estimateMessagesTokens(
+				this.sessionManager.buildSessionProjection().messages,
+				this._hiddenDeclarations,
+			);
 
 			await this._emitSessionCompact(compactionId, fromExtension, "manual", false);
 
@@ -5363,10 +5386,10 @@ export class AgentSession {
 		const hasContextEdits = projection.entries.some((entry) => entry.sourceEntry.type === "context_edit");
 		const directContextTokens = assistantMessage.usage ? calculateContextTokens(assistantMessage.usage) : 0;
 		if (hasContextEdits) {
-			contextTokens = estimateProjectedContextTokens(projection, branch).tokens;
+			contextTokens = estimateProjectedContextTokens(projection, branch, this._hiddenDeclarations).tokens;
 		} else if (assistantMessage.stopReason === "error" || directContextTokens === 0) {
 			const messages = this.agent.state.messages;
-			const estimate = estimateContextTokens(messages);
+			const estimate = estimateContextTokens(messages, this._hiddenDeclarations);
 			// An error can be new while the response supplying its usage predates compaction.
 			if (compactionIndex >= 0 && estimate.lastUsageIndex !== null) {
 				const usageId = this._findPersistedMessageEntryId(messages[estimate.lastUsageIndex]);
@@ -5407,7 +5430,7 @@ export class AgentSession {
 			}
 
 			const pathEntries = this.sessionManager.getBranch();
-			const preparation = prepareCompaction(pathEntries, settings);
+			const preparation = prepareCompaction(pathEntries, settings, this._hiddenDeclarations);
 			if (!preparation) {
 				return false;
 			}
@@ -5492,7 +5515,10 @@ export class AgentSession {
 			);
 			this._refreshFinalizedContext();
 			this._deactivatePrunedTools(pruned);
-			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
+			const estimatedTokensAfter = estimateMessagesTokens(
+				this.sessionManager.buildSessionProjection().messages,
+				this._hiddenDeclarations,
+			);
 
 			await this._emitSessionCompact(compactionId, fromExtension, reason, willRetry);
 
@@ -6863,7 +6889,9 @@ export class AgentSession {
 			usageIsUnknown = !hasPostCompactionUsage;
 		}
 
-		const tokens = usageIsUnknown ? null : estimateProjectedContextTokens(projection, branch).tokens;
+		const tokens = usageIsUnknown
+			? null
+			: estimateProjectedContextTokens(projection, branch, this._hiddenDeclarations).tokens;
 		const value: ContextUsage = {
 			tokens,
 			contextWindow,

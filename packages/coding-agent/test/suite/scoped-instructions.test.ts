@@ -440,7 +440,10 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		const path = join(worktree, "file");
 		const discovery = await run(fauxToolCall("read", { path }));
 		expect(getCurrentSystemPrompt(discovery.messages)).toContain("workspace instruction");
-		expect(instructions(discovery)).toContain(`${JSON.stringify(rules)}:\nworkspace instruction`);
+		expect(instructions(discovery)).toContain(
+			`Repository instructions for ${JSON.stringify(worktree)} match ${JSON.stringify(root)} already in context and apply identically.`,
+		);
+		expect(instructions(discovery)).not.toContain("workspace instruction");
 
 		if (change === "deleted") rmSync(rules);
 		else writeFileSync(rules, "Workspace instruction");
@@ -456,13 +459,186 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		expect(readFileSync(path, "utf8")).toBe("edited");
 	});
 
-	it("reviews the local instructions before a first-touch edit even if the main copy is visible", async () => {
+	it("passes through a first-touch edit in a linked worktree with identical instructions and emits a compact binding", async () => {
 		await setup();
 		const worktree = addWorktree();
+		const rules = join(worktree, "AGENTS.md");
 		const path = join(worktree, "new");
-		const result = await run(fauxToolCall("write", { path, content: "ok" }));
-		expect(instructions(result)).toContain(`${JSON.stringify(join(worktree, "AGENTS.md"))}:\nworkspace instruction`);
-		expect(existsSync(path)).toBe(false);
+		const bindingLine = `Repository instructions for ${JSON.stringify(worktree)} match ${JSON.stringify(root)} already in context and apply identically.`;
+
+		const first = await run(fauxToolCall("write", { path, content: "ok" }));
+		expect(readFileSync(path, "utf8")).toBe("ok");
+		expect(instructions(first)).toContain(bindingLine);
+		expect(instructions(first)).not.toContain("workspace instruction");
+
+		// A follow-up edit in the same worktree does not duplicate the binding.
+		const second = await run(fauxToolCall("edit", { path, edits: [{ oldText: "ok", newText: "v2" }] }));
+		expect(readFileSync(path, "utf8")).toBe("v2");
+		expect(instructions(second).split(bindingLine).length - 1).toBe(1);
+
+		// Modifying the worktree's AGENTS.md later still blocks and delivers the full review.
+		writeFileSync(rules, "diverged worktree rule");
+		const edit = () => fauxToolCall("edit", { path, edits: [{ oldText: "v2", newText: "v3" }] });
+		const diverged = await run(edit());
+		expect(readFileSync(path, "utf8")).toBe("v2");
+		expect(instructions(diverged)).toContain(`${JSON.stringify(rules)}:\ndiverged worktree rule`);
+		await run(edit());
+		expect(readFileSync(path, "utf8")).toBe("v3");
+	});
+
+	it("still blocks first-touch edits when linked worktree instructions differ or live at a different repo-relative path", async () => {
+		await setup();
+		const worktree = addWorktree();
+		const subDir = join(worktree, "nested");
+		mkdirSync(subDir);
+		// Same content as root/AGENTS.md, but at nested/AGENTS.md (different repo-relative path).
+		writeFileSync(join(subDir, "AGENTS.md"), "workspace instruction");
+		const nestedPath = join(subDir, "new");
+		const nestedResult = await run(fauxToolCall("write", { path: nestedPath, content: "no" }));
+		expect(existsSync(nestedPath)).toBe(false);
+		expect(instructions(nestedResult)).toContain(
+			`${JSON.stringify(join(subDir, "AGENTS.md"))}:\nworkspace instruction`,
+		);
+
+		// Different content at the same repo-relative path also blocks.
+		const wt2 = join(root, "..", "worktrees", "diverged");
+		execFileSync("git", ["worktree", "add", "--detach", wt2], { cwd: root, stdio: "pipe" });
+		writeFileSync(join(wt2, "AGENTS.md"), "diverged rule");
+		const divergedPath = join(wt2, "new");
+		const divergedResult = await run(fauxToolCall("write", { path: divergedPath, content: "no" }));
+		expect(existsSync(divergedPath)).toBe(false);
+		expect(instructions(divergedResult)).toContain(`${JSON.stringify(join(wt2, "AGENTS.md"))}:\ndiverged rule`);
+	});
+
+	it("passes through linked worktree edits when the matching checkout was loaded via pi.scoped-instructions", async () => {
+		await setup();
+		const wt1 = addWorktree();
+		const wt2 = join(root, "..", "worktrees", "feature-2");
+		execFileSync("git", ["worktree", "add", "--detach", wt2], { cwd: root, stdio: "pipe" });
+		for (const wt of [wt1, wt2]) {
+			mkdirSync(join(wt, "pkg"));
+			writeFileSync(join(wt, "pkg", "AGENTS.md"), "shared pkg rule");
+			writeFileSync(join(wt, "pkg", "file"), "original");
+		}
+		// Load wt1/pkg/AGENTS.md via pi.scoped-instructions (not startup).
+		const loaded = await run(fauxToolCall("read", { path: join(wt1, "pkg", "file") }));
+		expect(instructions(loaded)).toContain(`${JSON.stringify(join(wt1, "pkg", "AGENTS.md"))}:\nshared pkg rule`);
+
+		// First-touch edit in wt2/pkg matches wt1/pkg's visible pi.scoped-instructions entry.
+		const target = join(wt2, "pkg", "file");
+		const edited = await run(
+			fauxToolCall("edit", { path: target, edits: [{ oldText: "original", newText: "done" }] }),
+		);
+		expect(readFileSync(target, "utf8")).toBe("done");
+		expect(instructions(edited)).toContain(
+			`Repository instructions for ${JSON.stringify(join(wt2, "pkg"))} match ${JSON.stringify(join(wt1, "pkg"))} already in context and apply identically.`,
+		);
+	});
+
+	it("preserves non-startup active worktree scope across compaction without re-gating edits", async () => {
+		await setup();
+		const worktree = addWorktree();
+		const rules = join(worktree, "AGENTS.md");
+		const path = join(worktree, "file");
+		writeFileSync(rules, "worktree specific rule");
+
+		// Discover worktree without change_dir (executionCwd stays at root).
+		const discovered = await run(fauxToolCall("read", { path }));
+		expect(session.executionCwd).toBe(root);
+		expect(instructions(discovered)).toContain("worktree specific rule");
+
+		// Compact with a clean cut that drops the earlier pi.scoped-instructions entry.
+		session.sessionManager.appendCompaction("clean", null, 100);
+		session.refreshContext();
+
+		// Immediate edit in the active worktree succeeds without being re-gated.
+		const afterRollover = await run(
+			fauxToolCall("edit", { path, edits: [{ oldText: "original", newText: "after-rollover" }] }),
+		);
+		expect(readFileSync(path, "utf8")).toBe("after-rollover");
+		expect(instructions(afterRollover)).toContain("worktree specific rule");
+	});
+
+	function prepareExternalWorktree() {
+		const container = join(root, "..", "container");
+		const main = join(container, "main");
+		const worktree = join(root, "..", "external-wt");
+		const denied = join(worktree, "denied");
+		mkdirSync(main, { recursive: true });
+		writeFileSync(join(main, "AGENTS.md"), "main repo rule");
+		writeFileSync(join(main, "file"), "original");
+		const git = (...args: string[]) =>
+			execFileSync("git", ["-c", "user.name=Pi Test", "-c", "user.email=pi@example.test", ...args], {
+				cwd: main,
+				stdio: "pipe",
+			});
+		git("init", "-b", "main");
+		git("add", "AGENTS.md", "file");
+		git("commit", "-m", "init");
+		git("worktree", "add", "--detach", worktree);
+		writeFileSync(join(worktree, "AGENTS.md"), "external worktree rule");
+		writeFileSync(join(dirname(worktree), "AGENTS.md"), "parent outside rule");
+		mkdirSync(denied);
+		writeFileSync(join(denied, "AGENTS.md"), "denied subtree rule");
+		writeFileSync(join(denied, "file"), "denied");
+		return { container, main, worktree, denied };
+	}
+
+	it("discovers linked worktree instructions from a non-git container workspace holding the main checkout", async () => {
+		await prepareWorkspace();
+		const { container, worktree, denied } = prepareExternalWorktree();
+		// Copied .git file (no valid backlink) and unrelated repo must stay untrusted.
+		const copy = join(root, "..", "copied-wt");
+		mkdirSync(copy);
+		writeFileSync(join(copy, ".git"), readFileSync(join(worktree, ".git")));
+		writeFileSync(join(copy, "AGENTS.md"), "copied gitfile rule");
+		const unrelated = join(root, "..", "unrelated-repo");
+		execFileSync("git", ["init", "-q", unrelated]);
+		writeFileSync(join(unrelated, "AGENTS.md"), "unrelated repo rule");
+		writeFileSync(join(unrelated, "file"), "unrelated");
+
+		await startSession(container);
+		new ProjectTrustStore(session.agentDir).set(denied, false);
+		for (const call of [
+			fauxToolCall("read", { path: join(worktree, "file") }),
+			fauxToolCall("ls", { path: worktree }),
+			fauxToolCall("find", { path: worktree, pattern: "*" }),
+			fauxToolCall("grep", { path: worktree, pattern: "original" }),
+		]) {
+			const res = await run(call);
+			expect(instructions(res)).toContain(`${JSON.stringify(join(worktree, "AGENTS.md"))}:\nexternal worktree rule`);
+			expect(instructions(res)).not.toContain("parent outside rule");
+		}
+		const deniedResult = await run(fauxToolCall("ls", { path: denied }));
+		expect(instructions(deniedResult)).not.toContain("denied subtree rule");
+
+		const copyResult = await run(fauxToolCall("ls", { path: copy }));
+		expect(instructions(copyResult)).not.toContain("copied gitfile rule");
+
+		const unrelatedResult = await run(fauxToolCall("read", { path: join(unrelated, "file") }));
+		expect(instructions(unrelatedResult)).not.toContain("unrelated repo rule");
+	});
+
+	it("discovers linked worktree instructions from a non-git workspace when the main checkout has a saved trust grant", async () => {
+		await prepareWorkspace();
+		const { main, worktree } = prepareExternalWorktree();
+		const otherWorkspace = join(root, "..", "scratch-workspace");
+		mkdirSync(otherWorkspace);
+		await startSession(otherWorkspace);
+		new ProjectTrustStore(session.agentDir).set(main, true);
+		const trustedMain = await run(fauxToolCall("read", { path: join(worktree, "file") }));
+		expect(instructions(trustedMain)).toContain(
+			`${JSON.stringify(join(worktree, "AGENTS.md"))}:\nexternal worktree rule`,
+		);
+	});
+
+	it("rejects linked worktree discovery from a non-git container when the main checkout is explicitly denied", async () => {
+		await prepareWorkspace();
+		const { container, main, worktree } = prepareExternalWorktree();
+		await startSession(container);
+		new ProjectTrustStore(session.agentDir).set(main, false);
+		const blocked = await run(fauxToolCall("read", { path: join(worktree, "file") }));
+		expect(instructions(blocked)).not.toContain("external worktree rule");
 	});
 
 	it("distinguishes external reads from intentionally selected worktrees and honors saved denials", async () => {

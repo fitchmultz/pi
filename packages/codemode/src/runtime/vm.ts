@@ -40,6 +40,8 @@ import type { CodemodeWasmModule } from "../wasm.ts";
 import {
 	LOCKDOWN_SOURCE,
 	MAX_OUTPUT_CHARS,
+	MAX_OUTPUT_IMAGE_CHARS,
+	MAX_OUTPUT_IMAGES,
 	MAX_OUTPUT_ITEMS,
 	PRELUDE_POST_LOCKDOWN_SOURCE,
 	PRELUDE_SOURCE,
@@ -186,17 +188,7 @@ function adjustColumn(text: string): string {
 	});
 }
 
-function sourceExcerpt(code: string, location: string): string {
-	const match = /codemode\.js:(\d+):(\d+)/.exec(location);
-	if (!match) return "";
-	const lineNumber = Number(match[1]);
-	const line = code.split(/\r\n|[\r\n\u2028\u2029]/, lineNumber)[lineNumber - 1];
-	if (line === undefined) return "";
-	// QuickJS counts UTF-8 bytes, not JavaScript string indices.
-	const bytes = new TextEncoder().encode(line);
-	const offset = Number(match[2]) - 1;
-	if (offset < 0 || offset > bytes.length) return "";
-	const index = new TextDecoder().decode(bytes.subarray(0, offset)).length;
+function formatSourceExcerpt(line: string, index: number): string {
 	const start = Math.max(0, Math.min(index - EXCERPT_LENGTH / 2, line.length - EXCERPT_LENGTH));
 	const end = start + EXCERPT_LENGTH;
 	const prefix = start > 0 ? "…" : "";
@@ -212,6 +204,263 @@ function sourceExcerpt(code: string, location: string): string {
 	return `\n${excerpt}\n${indent}^`;
 }
 
+function sourceExcerpt(code: string, location: string): string {
+	const match = /codemode\.js:(\d+):(\d+)/.exec(location);
+	if (!match) return "";
+	const lineNumber = Number(match[1]);
+	const line = code.split(/\r\n|[\r\n\u2028\u2029]/, lineNumber)[lineNumber - 1];
+	if (line === undefined) return "";
+	// QuickJS counts UTF-8 bytes, not JavaScript string indices.
+	const bytes = new TextEncoder().encode(line);
+	const offset = Number(match[2]) - 1;
+	if (offset < 0 || offset > bytes.length) return "";
+	const index = new TextDecoder().decode(bytes.subarray(0, offset)).length;
+	return formatSourceExcerpt(line, index);
+}
+
+const REGEX_PRECEDING_KEYWORDS = new Set([
+	"return",
+	"case",
+	"throw",
+	"else",
+	"do",
+	"in",
+	"instanceof",
+	"typeof",
+	"void",
+	"delete",
+	"new",
+	"await",
+	"yield",
+	"of",
+]);
+const CONTROL_PAREN_KEYWORDS = new Set(["if", "while", "for", "with"]);
+
+function isLineTerminator(code: string, index: number): boolean {
+	const ch = code.charCodeAt(index);
+	return ch === 0x0a || ch === 0x0d || ch === 0x2028 || ch === 0x2029;
+}
+
+function hasDoubleEscapedParen(pattern: string): boolean {
+	let inClass = false;
+	for (let i = 0; i < pattern.length; i++) {
+		const ch = pattern[i];
+		if (ch === "\\") {
+			if (!inClass && pattern[i + 1] === "\\" && (pattern[i + 2] === "(" || pattern[i + 2] === ")")) {
+				return true;
+			}
+			i++;
+			continue;
+		}
+		if (ch === "[") inClass = true;
+		else if (ch === "]") inClass = false;
+	}
+	return false;
+}
+
+/**
+ * QuickJS's regex compiler throws `SyntaxError` without a file/line/column frame.
+ * Scan regex literals only on that cold error path to recover exact `line:col`, caret excerpt, and hints.
+ */
+function locateRegexSyntaxError(code: string):
+	| {
+			line: number;
+			column: number;
+			index: number;
+			lineText: string;
+			doubleEscapedParen: boolean;
+	  }
+	| undefined {
+	let line = 1;
+	let lineStart = 0;
+	let regexAllowed = true;
+	let prevKeyword = "";
+	const parenStack: boolean[] = [];
+	const braceStack: Array<"block" | "template"> = [];
+
+	const advanceLine = (index: number): number => {
+		const next = code[index] === "\r" && code[index + 1] === "\n" ? index + 2 : index + 1;
+		line++;
+		lineStart = next;
+		return next;
+	};
+
+	const scanTemplate = (start: number): number => {
+		let i = start;
+		while (i < code.length) {
+			const ch = code[i];
+			if (ch === "\\") {
+				i++;
+				if (i < code.length) i = isLineTerminator(code, i) ? advanceLine(i) : i + 1;
+				continue;
+			}
+			if (ch === "`") {
+				regexAllowed = false;
+				prevKeyword = "";
+				return i + 1;
+			}
+			if (ch === "$" && code[i + 1] === "{") {
+				braceStack.push("template");
+				regexAllowed = true;
+				prevKeyword = "";
+				return i + 2;
+			}
+			i = isLineTerminator(code, i) ? advanceLine(i) : i + 1;
+		}
+		return i;
+	};
+
+	let i = 0;
+	while (i < code.length) {
+		const ch = code[i];
+		if (isLineTerminator(code, i)) {
+			i = advanceLine(i);
+			continue;
+		}
+		if (ch === " " || ch === "\t" || ch === "\v" || ch === "\f" || ch === "\u00a0" || ch === "\ufeff") {
+			i++;
+			continue;
+		}
+		// Single-line comment.
+		if (ch === "/" && code[i + 1] === "/") {
+			i += 2;
+			while (i < code.length && !isLineTerminator(code, i)) i++;
+			continue;
+		}
+		// Block comment.
+		if (ch === "/" && code[i + 1] === "*") {
+			i += 2;
+			while (i < code.length) {
+				if (code[i] === "*" && code[i + 1] === "/") {
+					i += 2;
+					break;
+				}
+				i = isLineTerminator(code, i) ? advanceLine(i) : i + 1;
+			}
+			continue;
+		}
+		// String literal.
+		if (ch === "'" || ch === '"') {
+			const quote = ch;
+			i++;
+			while (i < code.length) {
+				if (code[i] === "\\") {
+					i++;
+					if (i < code.length) i = isLineTerminator(code, i) ? advanceLine(i) : i + 1;
+					continue;
+				}
+				if (code[i] === quote) {
+					i++;
+					break;
+				}
+				if (isLineTerminator(code, i)) {
+					i = advanceLine(i);
+					break;
+				}
+				i++;
+			}
+			regexAllowed = false;
+			prevKeyword = "";
+			continue;
+		}
+		// Template literal.
+		if (ch === "`") {
+			i = scanTemplate(i + 1);
+			continue;
+		}
+		// Candidate regex literal.
+		if (ch === "/" && regexAllowed) {
+			let j = i + 1;
+			let inClass = false;
+			let closed = false;
+			while (j < code.length && !isLineTerminator(code, j)) {
+				const c = code[j];
+				if (c === "\\") {
+					j += 2;
+					continue;
+				}
+				if (c === "[") inClass = true;
+				else if (c === "]") inClass = false;
+				else if (c === "/" && !inClass) {
+					closed = true;
+					break;
+				}
+				j++;
+			}
+			if (closed) {
+				const pattern = code.slice(i + 1, j);
+				let flagsEnd = j + 1;
+				while (flagsEnd < code.length && /[A-Za-z0-9_$]/.test(code[flagsEnd])) flagsEnd++;
+				const flags = code.slice(j + 1, flagsEnd);
+				try {
+					new RegExp(pattern, flags);
+				} catch {
+					let lineEnd = i;
+					while (lineEnd < code.length && !isLineTerminator(code, lineEnd)) lineEnd++;
+					const index = i - lineStart;
+					return {
+						line,
+						column: index + 1,
+						index,
+						lineText: code.slice(lineStart, lineEnd),
+						doubleEscapedParen: hasDoubleEscapedParen(pattern),
+					};
+				}
+				i = flagsEnd;
+				regexAllowed = false;
+				prevKeyword = "";
+				continue;
+			}
+		}
+		// Identifier or keyword.
+		if (/[A-Za-z_$]/.test(ch) || ch.charCodeAt(0) >= 0x80) {
+			const start = i;
+			i++;
+			while (i < code.length && (/[A-Za-z0-9_$]/.test(code[i]) || code.charCodeAt(i) >= 0x80)) i++;
+			const word = code.slice(start, i);
+			regexAllowed = REGEX_PRECEDING_KEYWORDS.has(word);
+			prevKeyword = word;
+			continue;
+		}
+		// Number literal.
+		if (ch >= "0" && ch <= "9") {
+			i++;
+			while (i < code.length && /[A-Za-z0-9_.]/.test(code[i])) i++;
+			regexAllowed = false;
+			prevKeyword = "";
+			continue;
+		}
+		// Braces, parens, brackets, and operators.
+		if (ch === "(") {
+			parenStack.push(CONTROL_PAREN_KEYWORDS.has(prevKeyword));
+			regexAllowed = true;
+		} else if (ch === ")") {
+			regexAllowed = parenStack.pop() === true;
+		} else if (ch === "{") {
+			braceStack.push("block");
+			regexAllowed = true;
+		} else if (ch === "}") {
+			if (braceStack.pop() === "template") {
+				i = scanTemplate(i + 1);
+				continue;
+			}
+			regexAllowed = true;
+		} else if (ch === "]") {
+			regexAllowed = false;
+		} else if ((ch === "+" && code[i + 1] === "+") || (ch === "-" && code[i + 1] === "-")) {
+			i += 2;
+			regexAllowed = false;
+			prevKeyword = "";
+			continue;
+		} else {
+			regexAllowed = ch !== ".";
+		}
+		prevKeyword = "";
+		i++;
+	}
+	return undefined;
+}
+
 function describeException(error: JSException, code?: string): string {
 	const { name } = error;
 	let message = error.message;
@@ -222,7 +471,22 @@ function describeException(error: JSException, code?: string): string {
 	}
 	const head = message ? `${name}: ${message}` : name;
 	let stack = frames ? `${head}\n${frames}` : head;
-	if (code !== undefined) stack += sourceExcerpt(code, frames ? `${frames}\n${message}` : message);
+	if (code !== undefined) {
+		const excerpt = sourceExcerpt(code, frames ? `${frames}\n${message}` : message);
+		if (excerpt) {
+			stack += excerpt;
+		} else if (name === "SyntaxError") {
+			const located = locateRegexSyntaxError(code);
+			if (located) {
+				const location = `    at codemode.js:${located.line}:${located.column}`;
+				stack = frames ? `${stack}\n${location}` : `${head}\n${location}`;
+				stack += formatSourceExcerpt(located.lineText, located.index);
+				if (located.doubleEscapedParen) {
+					stack += `\n${String.raw`Hint: regex literal contains double-escaped \\( or \\); inside /.../ literals, use \( or \) instead.`}`;
+				}
+			}
+		}
+	}
 	return JSON.stringify({ name, message, stack });
 }
 
@@ -393,9 +657,11 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 		const invalidImage = vm.newString("invalid image output. The image data is not a PNG, JPEG, GIF, or WebP image");
 		let outputChars = 0;
 		let outputItems = 0;
+		let outputImageChars = 0;
+		let outputImages = 0;
 		const output = (kind: string, value: JSValueHandle, length: number, mime?: JSValueHandle): JSValueHandle => {
-			let item: Extract<WorkerToHostMessage, { type: "output" }>["item"] | undefined;
 			if (kind === "image") {
+				if (outputImages + 1 > MAX_OUTPUT_IMAGES) return vm.null;
 				const raw = value.toString();
 				// quickjs-wasi returns "<null>" when UTF-8 extraction fails. A literal "<null>" has no exception.
 				if (raw === "<null>") {
@@ -409,20 +675,29 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 				const head = data.slice(0, 16);
 				const signature = IMAGE_SIGNATURES.find(([, pattern]) => pattern.test(head));
 				if (!signature) return invalidImage;
-				item = { type: "image", data, mimeType: signature[0] };
-			} else if (kind === "imageField" && mime) {
+				outputImageChars += data.length;
+				outputImages++;
+				if (outputImageChars > MAX_OUTPUT_IMAGE_CHARS) return vm.null;
+				post({ type: "output", item: { type: "image", data, mimeType: signature[0] } });
+				return vm.true;
+			}
+			if (kind === "imageField" && mime) {
+				outputImageChars += length;
+				outputImages++;
+				if (outputImageChars > MAX_OUTPUT_IMAGE_CHARS || outputImages > MAX_OUTPUT_IMAGES) return vm.null;
 				// This is not an image attachment until the host decodes these exact bytes.
-				item = { type: "imageField", data: value.toString(), mimeType: mime.toString() };
+				post({ type: "output", item: { type: "imageField", data: value.toString(), mimeType: mime.toString() } });
+				return vm.true;
 			}
 			// Check text length before copying an oversized string out of the VM.
-			outputChars += item?.type === "image" ? item.data.length : length;
+			outputChars += length;
 			outputItems++;
 			if (outputChars > MAX_OUTPUT_CHARS || outputItems > MAX_OUTPUT_ITEMS) return vm.false;
-			if (!item) {
-				const text = value.toString();
-				item = kind === "console" ? { type: "text", text, console: true } : { type: "text", text };
-			}
-			post({ type: "output", item });
+			const text = value.toString();
+			post({
+				type: "output",
+				item: kind === "console" ? { type: "text", text, console: true } : { type: "text", text },
+			});
 			return vm.true;
 		};
 

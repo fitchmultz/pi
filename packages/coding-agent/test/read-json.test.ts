@@ -187,9 +187,19 @@ describe("read JSON selection", () => {
 		"reports invalid input %j as a JSON selection error",
 		async (source) => {
 			writeFileSync(path, source);
-			await expect(read({ path, json: {} })).rejects.toThrow(/JSON selection.*valid JSON/);
+			await expect(read({ path, json: {} })).rejects.toThrow(
+				/JSON selection requires valid JSON or JSONC:.*Omit json to read plain text or code files\./,
+			);
 		},
 	);
+
+	it("tells the caller to omit json when reading a plain text or code file with json", async () => {
+		path = join(directory, "module.ts");
+		writeFileSync(path, "export const value = 1;\n");
+		await expect(read({ path, json: {} })).rejects.toThrow(
+			/JSON selection requires valid JSON or JSONC:.*Omit json to read plain text or code files\./,
+		);
+	});
 
 	it("rejects an unterminated block comment even after a complete value", async () => {
 		writeFileSync(path, '{"a":1} /* no closing delimiter');

@@ -57,6 +57,12 @@ export const MAX_STORE_TOTAL_CHARS = 1024 * 1024;
  */
 export const MAX_OUTPUT_CHARS = 16 * 1024 * 1024;
 export const MAX_OUTPUT_ITEMS = 100_000;
+/**
+ * Separate image output budget for `image()` and `show()` image attachments so multiple
+ * screenshots do not collide with the 16 MiB text output limit.
+ */
+export const MAX_OUTPUT_IMAGE_CHARS = 64 * 1024 * 1024;
+export const MAX_OUTPUT_IMAGES = 100;
 
 /**
  * Characters of a call's argument JSON in a `show()` label; longer arguments are cut. The label only has to tell
@@ -501,9 +507,17 @@ const PRELUDE_BODY = `
 		if (finished) return;
 		const result = bridge("output", kind, data, data.length, mimeType);
 		if (typeof result === "string") throw new TypeErrorCtor(result);
+		if (result === null) {
+			const error = new RangeErrorCtor(
+				"script image output exceeded the limit of ${MAX_OUTPUT_IMAGE_CHARS} base64 characters or ${MAX_OUTPUT_IMAGES} images. " +
+					"Show fewer or resized images instead.",
+			);
+			done(false, describeError(error));
+			throw error;
+		}
 		if (!result) {
 			const error = new RangeErrorCtor(
-				"script output exceeded the limit of ${MAX_OUTPUT_CHARS} characters or ${MAX_OUTPUT_ITEMS} text(), image(), and console calls. " +
+				"script output exceeded the limit of ${MAX_OUTPUT_CHARS} characters or ${MAX_OUTPUT_ITEMS} text() and console calls. " +
 					"Print a summary instead, or write large data to a file with a tool.",
 			);
 			done(false, describeError(error));

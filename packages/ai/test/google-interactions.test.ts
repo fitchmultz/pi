@@ -426,6 +426,50 @@ describe("Google Interactions request projection", () => {
 		]);
 	});
 
+	it("moves a pre-answer redefinition into the initial update without folding a later search result", async () => {
+		const { fetch, bodies } = stub(toolAnswer("first", searchTool.name, { query: "fetch" }), answer("second"));
+		const tools = [tool, searchTool];
+		const replacement = { ...tool, description: "Updated lookup" };
+		const loaded = { ...tool, name: "fetch_page" };
+		const prefix = [
+			initial,
+			prompt("Session metadata"),
+			{ ...toolUpdate({ toolsAdded: [replacement] }), content: "New lookup instructions" },
+			next,
+		];
+		const first = await send(fetch, prefix, { store: false }, tools).result();
+		const result: ToolResultMessage = {
+			...toolResult(),
+			toolName: searchTool.name,
+			content: [{ type: "text", text: "Loaded fetch_page" }],
+			isError: false,
+		};
+		const history = [...prefix, first, result, toolUpdate({ toolsAdded: [loaded] })];
+		expect((await send(fetch, history, { store: false }, tools).result()).stopReason).toBe("stop");
+		expect(bodies[1].tools).toEqual(bodies[0].tools);
+		expect(bodies[0].tools?.map(({ name }) => name)).toEqual([tool.name, searchTool.name]);
+		expect(bodies[0].input).toMatchObject([
+			{
+				type: "system_input",
+				removed_tools: [{ name: tool.name }],
+				added_tools: [{ name: tool.name, description: replacement.description }],
+			},
+			{ type: "user_input", content: [{ text: "initial prompt" }] },
+			{ type: "user_input", content: [{ text: "Session metadata" }] },
+			{ type: "user_input", content: [{ text: "<system_update>\nNew lookup instructions\n</system_update>" }] },
+			{ type: "user_input", content: [{ text: "follow-up" }] },
+		]);
+		expect(bodies[1].input?.slice(0, bodies[0].input?.length)).toEqual(bodies[0].input);
+		expect(bodies[1].input?.at(-1)).toMatchObject({
+			type: "function_result",
+			name: searchTool.name,
+			result: [
+				{ type: "function", name: loaded.name },
+				{ type: "text", text: "Loaded fetch_page" },
+			],
+		});
+	});
+
 	it("retains client tool_search attachment across intervening user messages without folding top-level tools", async () => {
 		const { fetch, bodies } = stub(
 			sse(

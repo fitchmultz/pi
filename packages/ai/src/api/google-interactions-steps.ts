@@ -193,7 +193,26 @@ function projectSteps(
 					return declareFunction(tool);
 				});
 			} else if (additions.length > 0) {
-				if (clientSearch && (searchResult || lastToolResult)) {
+				if (!lastAssistant && additions.every((tool) => declaredTools.has(tool.name))) {
+					// Consecutive user inputs have no legal system_input between them. No model has
+					// seen these definitions yet, so replace them in the opening update only.
+					const first = steps[0];
+					const opening: Interactions.SystemInputStep =
+						first?.type === "system_input" ? first : { type: "system_input" };
+					if (opening !== first) steps.unshift(opening);
+					opening.added_tools ??= [];
+					const updates = opening.added_tools;
+					for (const tool of additions) {
+						const index = updates.findIndex((item) => item.type === "function" && item.name === tool.name);
+						if (index >= 0) updates[index] = declareFunction(tool);
+						else {
+							opening.removed_tools ??= [];
+							opening.removed_tools.push({ type: "function", name: tool.name });
+							updates.push(declareFunction(tool));
+						}
+						declaredTools.set(tool.name, tool);
+					}
+				} else if (clientSearch && (searchResult || lastToolResult)) {
 					const declarations = additions.map((tool) => {
 						searchLoadedTools.set(tool.name, tool);
 						return declareFunction(tool);

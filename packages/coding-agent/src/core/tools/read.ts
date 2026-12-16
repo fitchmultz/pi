@@ -27,7 +27,7 @@ const readSchema = Type.Object({
 	offset: Type.Optional(Type.Number({ description: "First line to read (positive integer, 1 = first line)" })),
 	limit: Type.Optional(
 		Type.Number({
-			description: `Maximum number of lines to read (positive integer, at least 1). In codemode, omit for the full text from offset (up to ${STRUCTURED_MAX_BYTES / (1024 * 1024)} MiB). Set limit (even ${DEFAULT_MAX_LINES}) for a page capped at ${DEFAULT_MAX_BYTES / 1024} KiB with a continuation notice when cut short.`,
+			description: "Maximum number of lines to read (positive integer, at least 1)",
 		}),
 	),
 	json: Type.Optional(readJsonSchema),

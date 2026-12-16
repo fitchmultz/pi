@@ -448,8 +448,11 @@ export function createGrepToolDefinition(
 			const searchPath = lookup.candidate.absolutePath;
 			const notFound = async () => {
 				const message = `Path not found: ${searchPath}`;
+				const base = customOps ? message : await withMissingPathHint(message, searchPath, localMissingPathLookup);
 				return new Error(
-					customOps ? message : await withMissingPathHint(message, searchPath, localMissingPathLookup),
+					searchDir && /[*?[{]/.test(searchDir)
+						? `${base}\nHint: path must be an existing file or directory; move wildcards to the glob parameter.`
+						: base,
 				);
 			};
 			if (lookup.kind === "missing") throw await notFound();

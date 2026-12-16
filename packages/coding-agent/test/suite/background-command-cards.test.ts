@@ -158,7 +158,7 @@ describe("background_command tool card, compact view off", () => {
 			outputTail: "",
 		};
 		const receipt = fields.status === "running" ? { ...details, command: undefined } : details;
-		return { content: [{ type: "text", text: JSON.stringify(receipt, null, 2) }], details, isError: false };
+		return { content: [{ type: "text", text: JSON.stringify(receipt) }], details, isError: false };
 	};
 	const card = async (args: Record<string, unknown>) => {
 		const { tool } = await registered();
@@ -199,14 +199,19 @@ describe("background_command tool card, compact view off", () => {
 			"Job failed · exit 1 · 0a1b2c3d (ctrl+o to expand)",
 		]);
 
+		finished.setExpanded(true);
+		expect(rows(finished)).toContain('"exitCode": 1,');
+
 		const list = await card({ action: "status" });
 		const details = { jobs: [], total: 0, nextOffset: null };
 		list.updateResult({
-			content: [{ type: "text", text: JSON.stringify(details, null, 2) }],
+			content: [{ type: "text", text: JSON.stringify(details) }],
 			details,
 			isError: false,
 		});
 		expect(rows(list)).toEqual(["background status", "No background jobs (ctrl+o to expand)"]);
+		list.setExpanded(true);
+		expect(rows(list)).toContain('"jobs": [],');
 	});
 
 	test("an error result is shown in full without a hint", async () => {

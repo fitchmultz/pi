@@ -154,7 +154,7 @@ export interface CodemodeToolDetails {
 export const codemodeToolSystemPromptContribution = {
 	snippet: "Run JavaScript that calls other tools",
 	guidelines: [
-		"Batch independent calls in one response using tools declared for direct calls, or use codemode (show). Use codemode to chain calls, loop, or filter large output. Keep dependent calls and shared-state mutations ordered.",
+		"Batch independent calls directly or in codemode with show() or Promise.allSettled(), not fail-fast Promise.all(). Use codemode for chains, loops or filtering. Keep dependent calls and shared-state mutations ordered.",
 		"Emit only what the next decision needs: filter, slice, or aggregate read/bash outputs inside codemode instead of dumping whole files or logs back to the model; print small look-ups with show(...calls) and concise slices with text(value), not whole allSettled receipts or JSON-wrapped dumps.",
 	],
 } as const;
@@ -170,8 +170,7 @@ export const CODEMODE_DOCS_PATH = join(getDocsPath(), "codemode.md");
 function describeScripts(models: boolean): string {
 	return [
 		CODEMODE_DESCRIPTION,
-		"- Print independent look-ups with `await show(tools.read({ path }), tools.grep({ pattern }))`. It prints each result or error and returns the `Promise.allSettled` results. Keep ordered and state-changing calls out of it.",
-		"- An unpaged `tools.read({ path })` can resolve to up to 1 MiB; `show()` prints the short page and continuation notice.",
+		"- `await show(tools.read({ path }), tools.grep({ pattern }))` prints each result or error (a short page for unpaged `read`) and returns `Promise.allSettled()` results. Keep ordered and state-changing calls out of it. Prefer either for independent calls: `Promise.all()` fails fast on one missing file.",
 		'- Use `// @options: {"background": true}` to return a receipt. The result arrives as a message if the session stays open. Output defaults to 6000 tokens.',
 		"- `store()` limits (UTF-16 code units): 262144 per serialized JSON value; 1048576 per session branch for keys plus serialized JSON values. Delete a key with `store(key, undefined)`.",
 		"- Unless a callable tool uses that name, `await tools.tool_search({ query, limit?, namespace? })` aliases `searchTools()` without loading tools.",
@@ -269,7 +268,9 @@ export function isCodemodeListedTool(tool: ToolInfo, active: ReadonlySet<string>
 function describeScriptCall(tool: AgentTool): string | undefined {
 	const output = describeToolOutput(tool.name, toCodemodeDeclaration(tool).outputSchema);
 	if (output === undefined) return undefined;
-	return `${tool.description.trim()}\n\nCodemode: \`tools.${toCodemodeIdentifier(tool.name)}(args)\` resolves to ${output}.`;
+	const identifier = toCodemodeIdentifier(tool.name);
+	const target = identifier === tool.name ? "" : ` \`tools.${identifier}\``;
+	return `${tool.description.trim()}\n\nCodemode${target} returns ${output}.`;
 }
 
 /**
