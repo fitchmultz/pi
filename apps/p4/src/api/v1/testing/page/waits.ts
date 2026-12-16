@@ -21,11 +21,26 @@ export function nameWaits(): void {
 			const stack = new Error().stack ?? "";
 			const wait = pending(() => callSite(stack));
 			try {
-				return await run();
+				await flushPassiveEffects();
+				const result = await run();
+				await flushPassiveEffects();
+				return result;
 			} finally {
 				wait.settle();
 			}
 		},
+	});
+}
+
+/**
+ * Yields to Node's check phase so React's pending passive effects (`useEffect`, queued via `setImmediate` when a commit
+ * calls `requestPaint`) run before a caller acts on the committed DOM. Without this, `waitFor`'s `MutationObserver`
+ * microtask resolves before `useEffect` attaches listeners, and a subsequent `userEvent` call's `setTimeout(0)` timer
+ * can fire in the next tick's timers phase ahead of React's check-phase `setImmediate`.
+ */
+function flushPassiveEffects(): Promise<void> {
+	return new Promise((resolve) => {
+		setImmediate(resolve);
 	});
 }
 
