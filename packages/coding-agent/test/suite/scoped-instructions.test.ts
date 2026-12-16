@@ -33,26 +33,31 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		requests.length = 0;
 	});
 
-	async function setup(
-		options: Partial<DefaultResourceLoaderOptions> = {},
-		workspaceInstruction = "workspace instruction",
-	) {
+	async function setup(options?: Partial<DefaultResourceLoaderOptions>, workspaceInstruction?: string) {
+		await prepareWorkspace(workspaceInstruction);
+		await startSession(root, options);
+	}
+
+	async function prepareWorkspace(workspaceInstruction = "workspace instruction") {
 		harness = await createHarness();
 		root = join(realpathSync(harness.tempDir), "workspace");
 		repo = join(root, "repo");
 		sub = join(repo, "sub");
 		mkdirSync(sub, { recursive: true });
-		const agentDir = join(root, "..", "agent");
-		mkdirSync(agentDir);
-		writeFileSync(join(agentDir, "AGENTS.md"), "agent instruction");
 		if (workspaceInstruction) writeFileSync(join(root, "AGENTS.md"), workspaceInstruction);
 		writeFileSync(join(repo, "AGENTS.md"), "shadowed instruction");
 		writeFileSync(join(repo, "AGENTS.override.md"), "\uFEFFrepo instruction");
 		writeFileSync(join(sub, "CLAUDE.MD"), "child instruction");
 		writeFileSync(join(sub, "file"), "file contents");
+	}
+
+	async function startSession(cwd: string, options: Partial<DefaultResourceLoaderOptions> = {}) {
+		const agentDir = join(root, "..", "agent");
+		mkdirSync(agentDir);
+		writeFileSync(join(agentDir, "AGENTS.md"), "agent instruction");
 		const settingsManager = options.settingsManager ?? SettingsManager.inMemory();
 		const resourceLoader = new DefaultResourceLoader({
-			cwd: root,
+			cwd,
 			agentDir,
 			settingsManager,
 			extensionFactories: [createChangeWorkingDirExtension(), createCodemodeExtension({ models: false })],
@@ -60,13 +65,13 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		});
 		await resourceLoader.reload();
 		const created = await createAgentSession({
-			cwd: root,
+			cwd,
 			agentDir,
 			resourceLoader,
 			settingsManager,
 			model: harness.getModel(),
 			modelRuntime: harness.session.modelRuntime,
-			sessionManager: SessionManager.inMemory(root),
+			sessionManager: SessionManager.inMemory(cwd),
 		});
 		session = created.session;
 		await session.bindExtensions({});
@@ -357,37 +362,50 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 				cwd: root,
 				stdio: "pipe",
 			});
+		writeFileSync(join(root, "file"), "original");
 		git("init", "-b", "main");
-		git("add", "AGENTS.md");
+		git("add", "AGENTS.md", "file");
 		git("commit", "-m", "instructions");
 		git("worktree", "add", "--detach", worktree);
-		writeFileSync(join(worktree, "file"), "original");
 		return worktree;
 	}
 
-	it("discovers instructions in both directions between checkouts, bounded by the checkout root", async () => {
-		await setup();
-		const worktree = addWorktree();
-		writeFileSync(join(worktree, "..", "AGENTS.md"), "outside instruction");
-		writeFileSync(join(worktree, "AGENTS.md"), "feature instruction");
-		const alias = join(root, "alias");
-		symlinkSync(worktree, alias);
-		const text = instructions(await run(fauxToolCall("read", { path: join(alias, "file") })));
-		expect(text).toContain("feature instruction");
-		expect(text).not.toContain("outside instruction");
+	describe.each(["main", "linked"])("from the %s checkout", (from) => {
+		it.each(["read", "ls", "find", "grep"] as const)(
+			"loads the other checkout's rules on %s before editing",
+			async (tool) => {
+				await prepareWorkspace();
+				const worktree = addWorktree();
+				const [cwd, target] = from === "main" ? [root, worktree] : [worktree, root];
+				await startSession(cwd);
+				const rules = join(target, "AGENTS.md");
+				writeFileSync(rules, "target instruction");
+				writeFileSync(join(dirname(target), "AGENTS.md"), "outside instruction");
+				const path = join(target, "file");
+				const alias = join(cwd, "alias");
+				symlinkSync(target, alias);
+				const args = {
+					read: { path: join(alias, "file") },
+					ls: { path: target },
+					find: { path: target, pattern: "*" },
+					grep: { path: target, pattern: "original" },
+				};
+				const text = instructions(await run(fauxToolCall(tool, args[tool])));
+				expect(text).toContain(`${JSON.stringify(rules)}:\ntarget instruction`);
+				expect(text).not.toContain("outside instruction");
+				await run(fauxToolCall("edit", { path, edits: [{ oldText: "original", newText: "edited" }] }));
+				expect(readFileSync(path, "utf8")).toBe("edited");
+			},
+		);
+	});
 
-		const reverse = new DefaultResourceLoader({
-			cwd: worktree,
-			agentDir: session.agentDir,
-			settingsManager: session.settingsManager,
-		});
-		expect(reverse.loadScopedContextFiles!(new Map([[root, "read"]])).files).toEqual([
-			{ path: join(root, "AGENTS.md"), content: "workspace instruction" },
-		]);
+	it("respects a saved grant narrower than the linked checkout", async () => {
+		await prepareWorkspace();
+		await startSession(addWorktree());
 		new ProjectTrustStore(session.agentDir).set(repo, true);
-		expect(reverse.loadScopedContextFiles!(new Map([[repo, "read"]])).files).toEqual([
-			{ path: join(repo, "AGENTS.override.md"), content: "repo instruction" },
-		]);
+		const text = instructions(await run(fauxToolCall("ls", { path: repo })));
+		expect(text).toContain("repo instruction");
+		expect(text).not.toContain(join(root, "AGENTS.md"));
 	});
 
 	it("never extends discovery to a denied worktree, a copied gitfile, or an unrelated repository", async () => {
@@ -415,149 +433,37 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		expect(readFileSync(path, "utf8")).toBe("original");
 	});
 
-	it("binds an exact prompt copy on read but stops edits for a one-byte change and a revert", async () => {
-		await setup({ settingsManager: SettingsManager.inMemory({ defaultProjectTrust: "always" }) });
-		const worktree = addWorktree();
-		const path = join(worktree, "file");
-		const rules = join(worktree, "AGENTS.md");
-		const edit = (oldText: string, newText: string) => fauxToolCall("edit", { path, edits: [{ oldText, newText }] });
-		const result = await run(fauxToolCall("read", { path }));
-		expect(getCurrentSystemPrompt(result.messages)).toContain("workspace instruction");
-		expect(instructions(result)).toContain(worktree);
-		expect(instructions(result)).toContain(join(root, "AGENTS.md"));
-		expect(instructions(result)).not.toContain("workspace instruction");
-		await run(edit("original", "edited"));
-		expect(readFileSync(path, "utf8")).toBe("edited");
-
-		writeFileSync(rules, "Workspace instruction");
-		const change = () => edit("edited", "changed");
-		expect(instructions(await run(change()))).toContain("Workspace instruction");
-		expect(readFileSync(path, "utf8")).toBe("edited");
-		writeFileSync(rules, "workspace instruction");
-		expect(instructions(await run(change()))).toMatch(/Workspace instruction.*workspace instruction$/s);
-		expect(readFileSync(path, "utf8")).toBe("edited");
-	});
-
-	it("reviews deletion immediately after binding an identical worktree copy", async () => {
+	it.each(["changed", "deleted"])("reviews %s worktree rules after discovery", async (change) => {
 		await setup();
 		const worktree = addWorktree();
 		const rules = join(worktree, "AGENTS.md");
 		const path = join(worktree, "file");
-		await run(fauxToolCall("ls", { path: worktree }));
-		rmSync(rules);
-		const edit = () => fauxToolCall("edit", { path, edits: [{ oldText: "original", newText: "changed" }] });
-		expect(instructions(await run(edit()))).toContain(`The instructions at ${JSON.stringify(rules)} no longer apply`);
+		const discovery = await run(fauxToolCall("read", { path }));
+		expect(getCurrentSystemPrompt(discovery.messages)).toContain("workspace instruction");
+		expect(instructions(discovery)).toContain(`${JSON.stringify(rules)}:\nworkspace instruction`);
+
+		if (change === "deleted") rmSync(rules);
+		else writeFileSync(rules, "Workspace instruction");
+		const edit = () => fauxToolCall("edit", { path, edits: [{ oldText: "original", newText: "edited" }] });
+		const review = instructions(await run(edit()));
+		expect(review).toContain(
+			change === "deleted"
+				? `The instructions at ${JSON.stringify(rules)} no longer apply`
+				: "Workspace instruction",
+		);
 		expect(readFileSync(path, "utf8")).toBe("original");
 		await run(edit());
-		expect(readFileSync(path, "utf8")).toBe("changed");
+		expect(readFileSync(path, "utf8")).toBe("edited");
 	});
 
-	it("stops for new subdirectory instructions even when the text matches the visible root", async () => {
+	it("reviews the local instructions before a first-touch edit even if the main copy is visible", async () => {
 		await setup();
-		const dir = join(addWorktree(), "src");
-		mkdirSync(dir);
-		writeFileSync(join(dir, "AGENTS.md"), "workspace instruction");
-		const path = join(dir, "new");
+		const worktree = addWorktree();
+		const path = join(worktree, "new");
 		const result = await run(fauxToolCall("write", { path, content: "ok" }));
-		expect(instructions(result)).toContain(join(dir, "AGENTS.md"));
+		expect(instructions(result)).toContain(`${JSON.stringify(join(worktree, "AGENTS.md"))}:\nworkspace instruction`);
 		expect(existsSync(path)).toBe(false);
 	});
-
-	function matchingSubdirectories() {
-		const worktree = addWorktree();
-		for (const checkout of [root, worktree]) {
-			mkdirSync(join(checkout, "src"));
-			writeFileSync(join(checkout, "src", "AGENTS.md"), "source instruction");
-		}
-		const source = join(root, "src", "AGENTS.md");
-		const local = join(worktree, "src", "AGENTS.md");
-		const path = join(worktree, "src", "new");
-		const write = (content: string) => fauxToolCall("write", { path, content });
-		return { worktree, source, local, path, write };
-	}
-
-	it.each(["ls", "read"])(
-		"binds a visible %s copy before editing and restores full rules after a cut",
-		async (tool) => {
-			await setup();
-			const { worktree, source, local, path, write } = matchingSubdirectories();
-			// The checkout root is already reviewed; only the unvisited src scope can block this write.
-			await run(fauxToolCall("ls", { path: worktree }));
-			await run(fauxToolCall(tool, { path: tool === "ls" ? "src" : source }));
-			const review = await run(write("first"));
-			expect(existsSync(path)).toBe(false);
-			const binding = session.sessionManager
-				.getBranch()
-				.find((entry) => entry.type === "custom_message" && entry.details === local);
-			if (binding?.type !== "custom_message") throw new Error("Missing scope binding");
-			expect(binding.content).toContain(dirname(local));
-			expect(binding.content).toContain(source);
-			expect(binding.content).not.toContain("\n");
-			expect(
-				review.messages
-					.map(getMessageText)
-					.join("\n")
-					.match(/source instruction/g),
-			).toHaveLength(1);
-			await run(write("first"));
-			expect(readFileSync(path, "utf8")).toBe("first");
-			session.sessionManager.appendCompaction("cut", binding.id, 100);
-			session.refreshContext();
-			const restored = instructions(await run(write("second")));
-			expect(restored).toContain(binding.content);
-			expect(restored).toContain(`${JSON.stringify(local)}:\nsource instruction`);
-			expect(readFileSync(path, "utf8")).toBe("first");
-		},
-	);
-
-	it.each(["changed", "removed"])("binds on read and restores local rules when the source is %s", async (change) => {
-		await setup();
-		const { source, local, path, write } = matchingSubdirectories();
-		writeFileSync(path, "original");
-		await run(fauxToolCall("ls", { path: "src" }));
-		const discovery = instructions(await run(fauxToolCall("read", { path })));
-		expect(discovery).toContain(
-			`Repository instructions for ${JSON.stringify(dirname(local))} and its descendants only.`,
-		);
-		expect(discovery.match(/source instruction/g)).toHaveLength(1);
-		await run(write("first"));
-		expect(readFileSync(path, "utf8")).toBe("first");
-		if (change === "removed") rmSync(source);
-		else {
-			writeFileSync(source, "new rule");
-			writeFileSync(local, "new rule");
-		}
-		await run(fauxToolCall("ls", { path: "src" }));
-		const review = instructions(await run(write("second")));
-		if (change === "removed") {
-			expect(review).toContain(`The instructions at ${JSON.stringify(source)} no longer apply`);
-			expect(review).toContain(`${JSON.stringify(local)}:\nsource instruction`);
-		} else {
-			expect(review).toContain(`${JSON.stringify(local)}:\nnew rule`);
-		}
-		expect(readFileSync(path, "utf8")).toBe("first");
-	});
-
-	it.each(["withdraws", "replaces"])(
-		"restores full local rules in the same batch that %s the referenced source",
-		async (change) => {
-			await setup();
-			const { source, local } = matchingSubdirectories();
-			const listSource = () => fauxToolCall("ls", { path: dirname(source) });
-			const listLocal = () => fauxToolCall("ls", { path: dirname(local) });
-			await run(listSource());
-			await run(listLocal());
-			if (change === "withdraws") rmSync(source);
-			else writeFileSync(source, "replacement rule");
-			const review = instructions(await run(listSource(), listLocal()));
-			expect(review).toContain(
-				change === "withdraws"
-					? `The instructions at ${JSON.stringify(source)} no longer apply`
-					: "replacement rule",
-			);
-			expect(review).toContain(`${JSON.stringify(local)}:\nsource instruction`);
-		},
-	);
 
 	it("distinguishes external reads from intentionally selected worktrees and honors saved denials", async () => {
 		await setup({ settingsManager: SettingsManager.inMemory({ defaultProjectTrust: "always" }) });

@@ -1,17 +1,12 @@
 /** Local tool targets and the directory instructions still missing from this branch's context. */
 import { statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { isRecord, queueTarget } from "../extensions/change-working-dir/native-paths.ts";
 import { canonicalizePath, getPathComparisonKey, isPathWithin, pathsEqual } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import type { CustomMessage } from "./messages.ts";
-import {
-	CONTEXT_FILE_NAMES,
-	linkedInstructionRoots,
-	type ResourceLoader,
-	type ScopedContextTargets,
-} from "./resource-loader.ts";
+import { CONTEXT_FILE_NAMES, type ResourceLoader, type ScopedContextTargets } from "./resource-loader.ts";
 import type { NormalizedBuildSystemPromptOptions } from "./system-prompt.ts";
 import { resolveReadPath } from "./tools/path-utils.ts";
 
@@ -87,54 +82,19 @@ export class InstructionTargets extends Map<string, "read" | "work"> {
 	}
 }
 
-function instructionMessage(path: string, content?: string | { copyOf: string }): CustomMessage<string> {
-	const scope = `Repository instructions for ${JSON.stringify(dirname(path))} and its descendants only.`;
+function instructionMessage(path: string, content?: string): CustomMessage<string> {
+	const scope = JSON.stringify(dirname(path));
 	return {
 		role: "custom",
 		customType: INSTRUCTIONS,
 		content:
 			content === undefined
 				? `The instructions at ${JSON.stringify(path)} no longer apply. Continue to follow applicable parent and child instructions.`
-				: typeof content === "string"
-					? `${scope} These replace earlier instructions for this directory. More specific directories take precedence.\n\n${JSON.stringify(path)}:\n${content}`
-					: `${scope} Apply the same instructions shown above for ${JSON.stringify(content.copyOf)}.`,
+				: `Repository instructions for ${scope} and its descendants only. These replace earlier instructions for this directory. More specific directories take precedence.\n\n${JSON.stringify(path)}:\n${content}`,
 		details: path,
 		display: false,
 		timestamp: Date.now(),
 	};
-}
-
-type VisibleInstruction = { path: string; content: CustomMessage["content"]; order: number };
-
-function pendingInstruction(
-	path: string,
-	content: string,
-	visible: ReadonlyMap<string, VisibleInstruction>,
-	{ files, missing }: ReturnType<NonNullable<ResourceLoader["loadScopedContextFiles"]>>,
-): CustomMessage<string> | undefined {
-	const last = visible.get(getPathComparisonKey(dirname(path)));
-	const update = instructionMessage(path, content);
-	if (last?.content === update.content) return undefined;
-	for (const [otherScope, other] of visible) {
-		if (missing.has(otherScope)) continue;
-		// A binding can only refer to a version still visible *before* it, never a later replacement.
-		if (last && other.order >= last.order) continue;
-		// Compare the complete delivery in its original scope, excluding removals and partial matches.
-		if (basename(path) !== basename(other.path) || other.content !== instructionMessage(other.path, content).content)
-			continue;
-		const binding = instructionMessage(path, { copyOf: other.path });
-		if (last && last.content !== binding.content) continue;
-		// A replacement delivered alongside this reference would make its meaning ambiguous.
-		const current = files.find((file) => getPathComparisonKey(dirname(file.path)) === otherScope);
-		if (current && (current.path !== other.path || current.content !== content)) continue;
-		const directory = queueTarget(dirname(path));
-		const otherDirectory = queueTarget(dirname(other.path));
-		const roots = linkedInstructionRoots(directory, otherDirectory);
-		if (roots && pathsEqual(join(roots.sibling, relative(roots.root, directory)), otherDirectory)) {
-			return last ? undefined : binding;
-		}
-	}
-	return update;
 }
 
 /** Compare the latest delivery per directory, not a session-wide set: cuts, forks and A → B → A all matter. */
@@ -146,26 +106,23 @@ export function scopedInstructionMessages(
 	before?: AgentMessage,
 ): CustomMessage<string>[] {
 	if (!targets.size || !loader.loadScopedContextFiles) return [];
-	const batch = loader.loadScopedContextFiles(targets);
-	if (!batch.files.length && !batch.missing.size) return [];
-	const visible = new Map<string, VisibleInstruction>();
-	let order = 0;
-	function remember(path: string, content: CustomMessage["content"]) {
-		const scope = getPathComparisonKey(dirname(path));
-		// Rereading the same version leaves references to that delivery valid.
-		if (visible.get(scope)?.content !== content) visible.set(scope, { path, content, order: ++order });
-	}
+	const { files, missing } = loader.loadScopedContextFiles(targets);
+	if (!files.length && !missing.size) return [];
+	const visible = new Map<string, { path: string; content: CustomMessage["content"] }>();
 	const contextFiles =
 		prompt.forceSystemPrompt === undefined && !prompt.sections.project_context ? prompt.contextFiles : [];
 	for (const file of contextFiles) {
 		const directory = canonicalizePath(dirname(file.path));
 		const path = join(directory, basename(file.path));
-		remember(path, instructionMessage(path, file.content).content);
+		visible.set(getPathComparisonKey(directory), { path, content: instructionMessage(path, file.content).content });
 	}
 	for (const message of messages) {
 		if (message === before) break;
 		if (message.role === "custom" && message.customType === INSTRUCTIONS && typeof message.details === "string") {
-			remember(message.details, message.content);
+			visible.set(getPathComparisonKey(dirname(message.details)), {
+				path: message.details,
+				content: message.content,
+			});
 		} else if (
 			message.role === "toolResult" &&
 			message.toolName === "read" &&
@@ -176,17 +133,22 @@ export function scopedInstructionMessages(
 			const path = message.details.scopedInstructionPath;
 			const [block] = message.content;
 			if (typeof path === "string" && block?.type === "text") {
-				remember(path, instructionMessage(path, stripBom(block.text)).content);
+				visible.set(getPathComparisonKey(dirname(path)), {
+					path,
+					content: instructionMessage(path, stripBom(block.text)).content,
+				});
 			}
 		}
 	}
 	const updates: CustomMessage<string>[] = [];
-	for (const { path, content } of batch.files) {
-		const update = pendingInstruction(path, content, visible, batch);
-		if (update) updates.push(update);
+	for (const { path, content } of files) {
+		const scope = getPathComparisonKey(dirname(path));
+		const last = visible.get(scope);
+		const update = instructionMessage(path, content);
+		if (last?.content !== update.content) updates.push(update);
 	}
 	for (const [scope, last] of visible) {
-		if (!batch.missing.has(scope)) continue;
+		if (!missing.has(scope)) continue;
 		const removal = instructionMessage(last.path);
 		if (last.content !== removal.content) updates.push(removal);
 	}

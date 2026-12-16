@@ -396,7 +396,7 @@ function instructionCheckout(directory: string) {
 }
 
 /** Resolve distinct checkouts of the same repository without invoking Git. */
-export function linkedInstructionRoots(directory: string, other: string) {
+function linkedInstructionRoots(directory: string, other: string) {
 	const checkout = instructionCheckout(directory);
 	if (!checkout) return undefined;
 	const sibling = instructionCheckout(other);
