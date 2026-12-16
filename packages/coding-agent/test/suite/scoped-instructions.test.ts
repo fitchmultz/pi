@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
 	fauxAssistantMessage,
 	fauxToolCall,
@@ -32,26 +33,31 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		requests.length = 0;
 	});
 
-	async function setup(
-		options: Partial<DefaultResourceLoaderOptions> = {},
-		workspaceInstruction = "workspace instruction",
-	) {
+	async function setup(options?: Partial<DefaultResourceLoaderOptions>, workspaceInstruction?: string) {
+		await prepareWorkspace(workspaceInstruction);
+		await startSession(root, options);
+	}
+
+	async function prepareWorkspace(workspaceInstruction = "workspace instruction") {
 		harness = await createHarness();
 		root = join(realpathSync(harness.tempDir), "workspace");
 		repo = join(root, "repo");
 		sub = join(repo, "sub");
 		mkdirSync(sub, { recursive: true });
-		const agentDir = join(root, "..", "agent");
-		mkdirSync(agentDir);
-		writeFileSync(join(agentDir, "AGENTS.md"), "agent instruction");
 		if (workspaceInstruction) writeFileSync(join(root, "AGENTS.md"), workspaceInstruction);
 		writeFileSync(join(repo, "AGENTS.md"), "shadowed instruction");
 		writeFileSync(join(repo, "AGENTS.override.md"), "\uFEFFrepo instruction");
 		writeFileSync(join(sub, "CLAUDE.MD"), "child instruction");
 		writeFileSync(join(sub, "file"), "file contents");
+	}
+
+	async function startSession(cwd: string, options: Partial<DefaultResourceLoaderOptions> = {}) {
+		const agentDir = join(root, "..", "agent");
+		mkdirSync(agentDir);
+		writeFileSync(join(agentDir, "AGENTS.md"), "agent instruction");
 		const settingsManager = options.settingsManager ?? SettingsManager.inMemory();
 		const resourceLoader = new DefaultResourceLoader({
-			cwd: root,
+			cwd,
 			agentDir,
 			settingsManager,
 			extensionFactories: [createChangeWorkingDirExtension(), createCodemodeExtension({ models: false })],
@@ -59,13 +65,13 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		});
 		await resourceLoader.reload();
 		const created = await createAgentSession({
-			cwd: root,
+			cwd,
 			agentDir,
 			resourceLoader,
 			settingsManager,
 			model: harness.getModel(),
 			modelRuntime: harness.session.modelRuntime,
-			sessionManager: SessionManager.inMemory(root),
+			sessionManager: SessionManager.inMemory(cwd),
 		});
 		session = created.session;
 		await session.bindExtensions({});
@@ -347,6 +353,116 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		const result = await run(fauxToolCall("read", { path: "repo/sub/file" }));
 		expect(getCurrentSystemPrompt(result.messages)).not.toContain("workspace instruction");
 		expect(instructions(result)).not.toContain("child instruction");
+	});
+
+	function addWorktree() {
+		const worktree = join(root, "..", "worktrees", "feature");
+		const git = (...args: string[]) =>
+			execFileSync("git", ["-c", "user.name=Pi Test", "-c", "user.email=pi@example.test", ...args], {
+				cwd: root,
+				stdio: "pipe",
+			});
+		writeFileSync(join(root, "file"), "original");
+		git("init", "-b", "main");
+		git("add", "AGENTS.md", "file");
+		git("commit", "-m", "instructions");
+		git("worktree", "add", "--detach", worktree);
+		return worktree;
+	}
+
+	describe.each(["main", "linked"])("from the %s checkout", (from) => {
+		it.each(["read", "ls", "find", "grep"] as const)(
+			"loads the other checkout's rules on %s before editing",
+			async (tool) => {
+				await prepareWorkspace();
+				const worktree = addWorktree();
+				const [cwd, target] = from === "main" ? [root, worktree] : [worktree, root];
+				await startSession(cwd);
+				const rules = join(target, "AGENTS.md");
+				writeFileSync(rules, "target instruction");
+				writeFileSync(join(dirname(target), "AGENTS.md"), "outside instruction");
+				const path = join(target, "file");
+				const alias = join(cwd, "alias");
+				symlinkSync(target, alias);
+				const args = {
+					read: { path: join(alias, "file") },
+					ls: { path: target },
+					find: { path: target, pattern: "*" },
+					grep: { path: target, pattern: "original" },
+				};
+				const text = instructions(await run(fauxToolCall(tool, args[tool])));
+				expect(text).toContain(`${JSON.stringify(rules)}:\ntarget instruction`);
+				expect(text).not.toContain("outside instruction");
+				await run(fauxToolCall("edit", { path, edits: [{ oldText: "original", newText: "edited" }] }));
+				expect(readFileSync(path, "utf8")).toBe("edited");
+			},
+		);
+	});
+
+	it("respects a saved grant narrower than the linked checkout", async () => {
+		await prepareWorkspace();
+		await startSession(addWorktree());
+		new ProjectTrustStore(session.agentDir).set(repo, true);
+		const text = instructions(await run(fauxToolCall("ls", { path: repo })));
+		expect(text).toContain("repo instruction");
+		expect(text).not.toContain(join(root, "AGENTS.md"));
+	});
+
+	it("never extends discovery to a denied worktree, a copied gitfile, or an unrelated repository", async () => {
+		await setup({ settingsManager: SettingsManager.inMemory({ defaultProjectTrust: "always" }) });
+		const worktree = addWorktree();
+		writeFileSync(join(worktree, "AGENTS.md"), "denied instruction");
+		new ProjectTrustStore(session.agentDir).set(worktree, false);
+		const copy = join(root, "..", "copy");
+		mkdirSync(copy);
+		writeFileSync(join(copy, ".git"), readFileSync(join(worktree, ".git")));
+		writeFileSync(join(copy, "AGENTS.md"), "copied instruction");
+		const other = join(root, "..", "other");
+		execFileSync("git", ["init", "-q", other]);
+		writeFileSync(join(other, "AGENTS.md"), "workspace instruction");
+		writeFileSync(join(other, "file"), "original");
+		const result = await run(
+			fauxToolCall("ls", { path: worktree }),
+			fauxToolCall("ls", { path: copy }),
+			fauxToolCall("read", { path: join(other, "file") }),
+		);
+		expect(instructions(result)).not.toContain("instruction");
+		const path = join(other, "file");
+		const review = await run(fauxToolCall("edit", { path, edits: [{ oldText: "original", newText: "edited" }] }));
+		expect(instructions(review)).toContain(join(other, "AGENTS.md"));
+		expect(readFileSync(path, "utf8")).toBe("original");
+	});
+
+	it.each(["changed", "deleted"])("reviews %s worktree rules after discovery", async (change) => {
+		await setup();
+		const worktree = addWorktree();
+		const rules = join(worktree, "AGENTS.md");
+		const path = join(worktree, "file");
+		const discovery = await run(fauxToolCall("read", { path }));
+		expect(getCurrentSystemPrompt(discovery.messages)).toContain("workspace instruction");
+		expect(instructions(discovery)).toContain(`${JSON.stringify(rules)}:\nworkspace instruction`);
+
+		if (change === "deleted") rmSync(rules);
+		else writeFileSync(rules, "Workspace instruction");
+		const edit = () => fauxToolCall("edit", { path, edits: [{ oldText: "original", newText: "edited" }] });
+		const review = instructions(await run(edit()));
+		expect(review).toContain(
+			change === "deleted"
+				? `The instructions at ${JSON.stringify(rules)} no longer apply`
+				: "Workspace instruction",
+		);
+		expect(readFileSync(path, "utf8")).toBe("original");
+		await run(edit());
+		expect(readFileSync(path, "utf8")).toBe("edited");
+	});
+
+	it("reviews the local instructions before a first-touch edit even if the main copy is visible", async () => {
+		await setup();
+		const worktree = addWorktree();
+		const path = join(worktree, "new");
+		const result = await run(fauxToolCall("write", { path, content: "ok" }));
+		expect(instructions(result)).toContain(`${JSON.stringify(join(worktree, "AGENTS.md"))}:\nworkspace instruction`);
+		expect(existsSync(path)).toBe(false);
 	});
 
 	it("distinguishes external reads from intentionally selected worktrees and honors saved denials", async () => {
