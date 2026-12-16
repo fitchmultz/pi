@@ -131,7 +131,7 @@
 
 ### Fixed
 
-- Reads in linked Git worktrees now pick up [directory instructions](docs/configuration.md#directory-instructions-during-a-session) before editing. Identical instructions already visible at the same repository-relative path no longer interrupt edits.
+- Reads in linked Git worktrees now pick up [directory instructions](docs/configuration.md#directory-instructions-during-a-session) before editing. A one-line reference applies identical instructions already visible at the same repository-relative path to the new directory.
 - Restored working sessions now check edits against the instructions actually in the saved prompt and normalize queued steering and follow-up images before delivery.
 - Fixed text print mode losing the final reply or error after a context-only message or failed overflow recovery.
 - Background Codemode completions now commit and steer an ongoing wake-up turn without waiting for its answer. One-shot print and JSON runs explain that exit cancels unfinished scripts.
