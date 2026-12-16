@@ -711,6 +711,8 @@ export class AgentSession {
 	private readonly _backgroundRuns = new Map<string, BackgroundToolRun>();
 	private _backgroundDelivery: Promise<void> | undefined;
 	private _backgroundDeliveryRequested = false;
+	/** Pause delivery while manual compactions await foreground shutdown, without blocking waitForIdle(). */
+	private _startingManualCompactions = 0;
 	/** Blocks delivery during synchronous disposal callbacks, before every run has been aborted. */
 	private _disposed = false;
 	/** Registered tools whose caller policy excludes model declarations. */
@@ -1690,9 +1692,13 @@ export class AgentSession {
 		})();
 	}
 
+	private get _backgroundDeliveryPaused(): boolean {
+		return this.workingSessionGate.reserved || this._startingManualCompactions > 0 || this.isCompacting;
+	}
+
 	/** Advance one ready run, retaining usage even when cancelled; false when nothing can advance. */
 	private async _advanceNextBackgroundRun(): Promise<boolean> {
-		if (this.workingSessionGate.reserved || this.isCompacting) return false;
+		if (this._backgroundDeliveryPaused) return false;
 		const run = [...this._backgroundRuns.values()].find(
 			(candidate) =>
 				candidate.state.status === "settled" && (candidate.controller.signal.aborted || candidate.receiptReady),
@@ -1718,7 +1724,7 @@ export class AgentSession {
 			for (const message of this._pendingInstructions(run.instructionDirs)) {
 				await this.sendCustomMessage(message, { triggerTurn: false });
 			}
-			if (this.workingSessionGate.reserved) return false;
+			if (this._backgroundDeliveryPaused) return false;
 			const completion: CustomMessage<BackgroundToolMessageDetails> = {
 				role: "custom",
 				timestamp: Date.now(),
@@ -4949,11 +4955,16 @@ export class AgentSession {
 	private async _compact(customInstructions?: string): Promise<CompactionResult> {
 		const runner = this._extensionRunner;
 		this.workingSessionGate.admitTurn(runner);
-		this._abortForeground();
-		await this.waitForIdle();
-		this.workingSessionGate.admitTurn(runner);
+		this._startingManualCompactions++;
+		try {
+			this._abortForeground();
+			await this.waitForIdle();
+			this.workingSessionGate.admitTurn(runner);
+			this._compactionAbortController = new AbortController();
+		} finally {
+			this._startingManualCompactions--;
+		}
 		const compactionAbortGeneration = this._sessionAbortGeneration;
-		this._compactionAbortController = new AbortController();
 		this._emit({ type: "compaction_start", reason: "manual" });
 		let fromExtension = false;
 		let cancelledByExtension = false;

@@ -612,6 +612,44 @@ describe("codemode background runs", () => {
 		},
 	);
 
+	it("holds a background completion while manual compaction waits for foreground abort cleanup", async () => {
+		const run = createDeferredRunTool();
+		const foreground = createGatedTool("foreground");
+		const cleanup = Promise.withResolvers<void>();
+		const tool: AgentTool = {
+			...foreground.tool,
+			execute: (...args) => foreground.tool.execute(...args).finally(() => cleanup.promise),
+		};
+		const harness = await setup([tool], [toolExtension(run.tool)]);
+		await promptTool(harness, "deferred_run");
+		const prompt = promptTool(harness, "foreground", ["aborted", "history", "turn", "after completion"]);
+		await foreground.started;
+		harness.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+
+		const compacting = harness.session.compact();
+		try {
+			expect(foreground.aborted()).toBe(true);
+			run.finish();
+			await flush();
+			expect(harness.session.isStreaming).toBe(true);
+			expect(harness.session.isCompacting).toBe(false);
+			expect(harness.session.agent.getQueuedMessages().steering).toEqual([]);
+			expect(await listWork(harness)).toEqual([
+				{ id: run.runId(), description: "test-background run is awaiting delivery" },
+			]);
+		} finally {
+			cleanup.resolve();
+			await Promise.all([prompt, compacting]);
+		}
+
+		expect(completionText(await waitForCompletion(harness, "test-background"))).toBe("work output");
+		await harness.session.waitForIdle();
+		expect(harness.session.getLastAssistantText()).toBe("after completion");
+		expect(
+			harness.events.filter((e) => e.type === "agent_start" || e.type === "compaction_end").map((e) => e.type),
+		).toEqual(["agent_start", "agent_start", "compaction_end", "agent_start"]);
+	});
+
 	it.each(["success", "failure", "cancellation"])(
 		"delivers a tool that settles during manual compaction after %s",
 		async (outcome) => {
