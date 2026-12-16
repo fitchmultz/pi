@@ -517,7 +517,34 @@ function renewalTarget(model: Model<Api>): string {
 	return `${model.provider}\0${model.api}\0${model.id}`;
 }
 
-function applySessionContextSettings(settings: SessionContextSettings, entry: SessionEntry): void {
+function compactionRetainsMessages(path: readonly SessionEntry[], compactionIndex: number): boolean {
+	const compaction = path[compactionIndex];
+	if (compaction?.type !== "compaction" || compaction.firstKeptEntryId === compaction.id) return false;
+	const firstKeptIndex = path.findLastIndex(
+		(entry, index) => index < compactionIndex && entry.id === compaction.firstKeptEntryId,
+	);
+	if (firstKeptIndex < 0) return false;
+	const edits = new Map<string, ContextEditEntry>();
+	for (let i = firstKeptIndex; i < compactionIndex; i++) {
+		const entry = path[i];
+		if (entry.type === "context_edit") edits.set(entry.targetId, entry);
+	}
+	for (let i = firstKeptIndex; i < compactionIndex; i++) {
+		const entry = path[i];
+		if (entry.type === "compaction" && !hasSummaryBlock(entry)) continue;
+		if (projectContextEntry(entry, edits.get(entry.id)).some((message) => message.role !== "system")) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function applySessionContextSettings(
+	settings: SessionContextSettings,
+	entry: SessionEntry,
+	path: readonly SessionEntry[],
+	index: number,
+): void {
 	if (entry.type === "thinking_level_change") {
 		settings.thinkingLevel = entry.thinkingLevel;
 	} else if (entry.type === "custom" && entry.customType === "pi.persistent") {
@@ -526,7 +553,7 @@ function applySessionContextSettings(settings: SessionContextSettings, entry: Se
 	} else if (entry.type === "custom" && entry.customType === "pi.persistent-renewal") {
 		settings.persistentRenewal =
 			typeof entry.data === "string" ? { target: entry.data, entryId: entry.id } : undefined;
-	} else if (entry.type === "compaction" && entry.firstKeptEntryId === entry.id) {
+	} else if (entry.type === "compaction" && !compactionRetainsMessages(path, index)) {
 		settings.persistentRenewal = undefined;
 	} else if (entry.type === "model_change") {
 		settings.model = { provider: entry.provider, modelId: entry.modelId };
@@ -537,7 +564,7 @@ function applySessionContextSettings(settings: SessionContextSettings, entry: Se
 
 function getSessionContextSettings(path: SessionEntry[]): SessionContextSettings {
 	const settings: SessionContextSettings = { thinkingLevel: "off", model: null, persistent: false };
-	for (const entry of path) applySessionContextSettings(settings, entry);
+	for (let i = 0; i < path.length; i++) applySessionContextSettings(settings, path[i], path, i);
 	return settings;
 }
 
@@ -2622,7 +2649,7 @@ export class SessionManager {
 		if (branch?.fileEntries === this.fileEntries && branch.leafId === entry.parentId) {
 			branch.leafId = entry.id;
 			branch.path.push(entry);
-			applySessionContextSettings(branch.settings, entry);
+			applySessionContextSettings(branch.settings, entry, branch.path, branch.path.length - 1);
 			if (entry.type === "compaction") branch.contextEntries = contextEntriesFor(branch.path);
 			else branch.contextEntries.push(entry);
 		}

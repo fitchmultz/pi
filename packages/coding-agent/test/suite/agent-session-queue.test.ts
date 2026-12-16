@@ -528,4 +528,44 @@ describe("AgentSession queue characterization", () => {
 
 		expect(getUserTexts(harness)).toEqual(["hello", "conflict report"]);
 	});
+
+	it.each([
+		{ mode: "steer", options: { triggerTurn: true, deliverAs: "steer" as const }, responses: 2 },
+		{ mode: "followUp", options: { triggerTurn: true, deliverAs: "followUp" as const }, responses: 3 },
+		{ mode: "context-only", options: { triggerTurn: false }, responses: 2 },
+	])(
+		"reports ctx.hasPendingMessages() for extension-queued $mode custom messages until drained",
+		async ({ options, responses }) => {
+			let api: ExtensionAPI | undefined;
+			const waiting = await createWaitingHarness({
+				extensionFactories: [
+					(pi) => {
+						api = pi;
+					},
+				],
+			});
+			const { harness, waitForToolStart, promptPromise, releaseToolExecution } = waiting;
+			harnesses.push(harness);
+
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+				...Array.from({ length: responses - 1 }, (_, i) => fauxAssistantMessage(`done-${i + 1}`)),
+			]);
+
+			await waitForToolStart;
+			const ctx = harness.session.extensionRunner.createContext();
+			expect(ctx.hasPendingMessages()).toBe(false);
+			expect(harness.session.hasPendingMessages).toBe(false);
+
+			api!.sendMessage({ customType: "ext-queued", content: "queued custom", display: false }, options);
+			expect(ctx.hasPendingMessages()).toBe(true);
+			expect(harness.session.hasPendingMessages).toBe(true);
+
+			releaseToolExecution();
+			await promptPromise;
+
+			expect(ctx.hasPendingMessages()).toBe(false);
+			expect(harness.session.hasPendingMessages).toBe(false);
+		},
+	);
 });

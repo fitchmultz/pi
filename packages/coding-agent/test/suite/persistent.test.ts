@@ -282,6 +282,34 @@ describe("per-session persistent mode", () => {
 		expect(() => session.setPersistent(false)).not.toThrow();
 	});
 
+	it("clears a queued hosted renewal on retain-none compaction pointing to a custom boundary entry", () => {
+		const cwd = mkdtempSync(join(tmpdir(), "persistent-renewal-"));
+		try {
+			const manager = SessionManager.create(cwd, cwd);
+			manager.appendPersistentChange(true);
+			manager.appendMessage({ role: "system", content: "test", timestamp: 1 });
+			manager.appendMessage(hostedReply());
+			const kept = manager.appendMessage({ role: "user", content: "continue", timestamp: 2 });
+			manager.queuePersistentRenewal(responses);
+			const renewalId = manager.pendingPersistentRenewalId(responses);
+			expect(renewalId).toBeDefined();
+
+			// Retaining conversation keeps the queued renewal both live and reopened from disk.
+			manager.appendCompaction("partial", kept, 100);
+			expect(manager.pendingPersistentRenewalId(responses)).toBe(renewalId);
+			expect(SessionManager.open(manager.getSessionFile()!).pendingPersistentRenewalId(responses)).toBe(renewalId);
+
+			// A retain-none compaction pointing to a custom boundary entry clears the queued renewal
+			// both live (incremental append) and after reopening from disk.
+			const boundary = manager.appendCustomEntry("posthorse-boundary", { reset: true });
+			manager.appendCompaction("clean", boundary, 100);
+			expect(manager.pendingPersistentRenewalId(responses)).toBeUndefined();
+			expect(SessionManager.open(manager.getSessionFile()!).pendingPersistentRenewalId(responses)).toBeUndefined();
+		} finally {
+			rmSync(cwd, { recursive: true, force: true });
+		}
+	});
+
 	it("does not refresh expiring OpenAI OAuth on startup or model selection", async () => {
 		const h = await setup();
 		const modelRuntime = h.session.modelRuntime;
