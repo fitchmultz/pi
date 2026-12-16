@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -347,6 +348,125 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		const result = await run(fauxToolCall("read", { path: "repo/sub/file" }));
 		expect(getCurrentSystemPrompt(result.messages)).not.toContain("workspace instruction");
 		expect(instructions(result)).not.toContain("child instruction");
+	});
+
+	function addWorktree() {
+		const worktree = join(root, "..", "worktrees", "feature");
+		const git = (...args: string[]) =>
+			execFileSync("git", ["-c", "user.name=Pi Test", "-c", "user.email=pi@example.test", ...args], {
+				cwd: root,
+				stdio: "pipe",
+			});
+		git("init", "-b", "main");
+		git("add", "AGENTS.md");
+		git("commit", "-m", "instructions");
+		git("worktree", "add", "--detach", worktree);
+		writeFileSync(join(worktree, "file"), "original");
+		return worktree;
+	}
+
+	it("discovers instructions in both directions between checkouts, bounded by the checkout root", async () => {
+		await setup();
+		const worktree = addWorktree();
+		writeFileSync(join(worktree, "..", "AGENTS.md"), "outside instruction");
+		writeFileSync(join(worktree, "AGENTS.md"), "feature instruction");
+		const alias = join(root, "alias");
+		symlinkSync(worktree, alias);
+		const text = instructions(await run(fauxToolCall("read", { path: join(alias, "file") })));
+		expect(text).toContain("feature instruction");
+		expect(text).not.toContain("outside instruction");
+
+		const reverse = new DefaultResourceLoader({
+			cwd: worktree,
+			agentDir: session.agentDir,
+			settingsManager: session.settingsManager,
+		});
+		expect(reverse.loadScopedContextFiles!(new Map([[root, "read"]])).files).toEqual([
+			{ path: join(root, "AGENTS.md"), content: "workspace instruction" },
+		]);
+		new ProjectTrustStore(session.agentDir).set(repo, true);
+		expect(reverse.loadScopedContextFiles!(new Map([[repo, "read"]])).files).toEqual([
+			{ path: join(repo, "AGENTS.override.md"), content: "repo instruction" },
+		]);
+	});
+
+	it("never extends discovery to a denied worktree, a copied gitfile, or an unrelated repository", async () => {
+		await setup({ settingsManager: SettingsManager.inMemory({ defaultProjectTrust: "always" }) });
+		const worktree = addWorktree();
+		writeFileSync(join(worktree, "AGENTS.md"), "denied instruction");
+		new ProjectTrustStore(session.agentDir).set(worktree, false);
+		const copy = join(root, "..", "copy");
+		mkdirSync(copy);
+		writeFileSync(join(copy, ".git"), readFileSync(join(worktree, ".git")));
+		writeFileSync(join(copy, "AGENTS.md"), "copied instruction");
+		const other = join(root, "..", "other");
+		execFileSync("git", ["init", "-q", other]);
+		writeFileSync(join(other, "AGENTS.md"), "workspace instruction");
+		writeFileSync(join(other, "file"), "original");
+		const result = await run(
+			fauxToolCall("ls", { path: worktree }),
+			fauxToolCall("ls", { path: copy }),
+			fauxToolCall("read", { path: join(other, "file") }),
+		);
+		expect(instructions(result)).not.toContain("instruction");
+		const path = join(other, "file");
+		const review = await run(fauxToolCall("edit", { path, edits: [{ oldText: "original", newText: "edited" }] }));
+		expect(instructions(review)).toContain(join(other, "AGENTS.md"));
+		expect(readFileSync(path, "utf8")).toBe("original");
+	});
+
+	it("edits under an exact prompt copy but stops for a one-byte change, a revert and a removal", async () => {
+		await setup({ settingsManager: SettingsManager.inMemory({ defaultProjectTrust: "always" }) });
+		const worktree = addWorktree();
+		const path = join(worktree, "file");
+		const rules = join(worktree, "AGENTS.md");
+		const edit = (oldText: string, newText: string) => fauxToolCall("edit", { path, edits: [{ oldText, newText }] });
+		const result = await run(edit("original", "edited"));
+		expect(getCurrentSystemPrompt(result.messages)).toContain("workspace instruction");
+		expect(instructions(result)).not.toContain(rules);
+		expect(readFileSync(path, "utf8")).toBe("edited");
+
+		writeFileSync(rules, "Workspace instruction");
+		const change = () => edit("edited", "changed");
+		expect(instructions(await run(change()))).toContain("Workspace instruction");
+		expect(readFileSync(path, "utf8")).toBe("edited");
+		writeFileSync(rules, "workspace instruction");
+		expect(instructions(await run(change()))).toMatch(/Workspace instruction.*workspace instruction$/s);
+		expect(readFileSync(path, "utf8")).toBe("edited");
+		rmSync(rules);
+		expect(instructions(await run(change()))).toContain("no longer apply");
+		expect(readFileSync(path, "utf8")).toBe("edited");
+		await run(change());
+		expect(readFileSync(path, "utf8")).toBe("changed");
+	});
+
+	it("stops for new subdirectory instructions even when the text matches the visible root", async () => {
+		await setup();
+		const dir = join(addWorktree(), "src");
+		mkdirSync(dir);
+		writeFileSync(join(dir, "AGENTS.md"), "workspace instruction");
+		const path = join(dir, "new");
+		const result = await run(fauxToolCall("write", { path, content: "ok" }));
+		expect(instructions(result)).toContain(join(dir, "AGENTS.md"));
+		expect(existsSync(path)).toBe(false);
+	});
+
+	it.each(["ls", "read"])("shares only the currently visible %s version at the same relative path", async (tool) => {
+		await setup({ settingsManager: SettingsManager.inMemory({ defaultProjectTrust: "always" }) });
+		const worktree = addWorktree();
+		for (const checkout of [root, worktree]) {
+			mkdirSync(join(checkout, "src"));
+			writeFileSync(join(checkout, "src", "AGENTS.md"), "source instruction");
+		}
+		await run(fauxToolCall(tool, { path: tool === "ls" ? "src" : "src/AGENTS.md" }));
+		const path = join(worktree, "src", "new");
+		const write = (content: string) => fauxToolCall("write", { path, content });
+		await run(write("first"));
+		expect(readFileSync(path, "utf8")).toBe("first");
+		session.sessionManager.appendCompaction("clean", null, 100);
+		session.refreshContext();
+		expect(instructions(await run(write("second")))).toContain("source instruction");
+		expect(readFileSync(path, "utf8")).toBe("first");
 	});
 
 	it("distinguishes external reads from intentionally selected worktrees and honors saved denials", async () => {

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { detectCapabilities, getTerminalColorMode, type TerminalColorMode } from "@earendil-works/pi-tui";
 import chalk from "chalk";
@@ -328,6 +328,7 @@ function loadContextFiles(
 	resolvedCwd: string,
 	globalContext?: ContextFile | null,
 	load: (dir: string) => ContextFile | null = loadContextFileFromDir,
+	root?: string,
 ): ContextFile[] {
 	const contextFiles: ContextFile[] = [];
 	// Keyed by real path and platform casing: the agent dir can name an ancestor's
@@ -361,6 +362,7 @@ function loadContextFiles(
 			}
 		}
 
+		if (root && pathsEqual(currentDir, root)) break;
 		const parentDir = dirname(currentDir);
 		if (parentDir === currentDir) break;
 		currentDir = parentDir;
@@ -369,6 +371,38 @@ function loadContextFiles(
 	contextFiles.push(...ancestorContextFiles);
 
 	return contextFiles;
+}
+
+/** A copied .git file must not grant trust. Git records the reverse link in the common directory. */
+function instructionCheckout(directory: string) {
+	const paths = findGitPaths(directory);
+	if (!paths) return undefined;
+	try {
+		const root = realpathSync.native(paths.repoDir);
+		const common = realpathSync.native(paths.commonGitDir);
+		const marker = join(root, ".git");
+		if (!pathsEqual(marker, common)) {
+			const gitDir = realpathSync.native(dirname(paths.headPath));
+			if (!pathsEqual(dirname(gitDir), join(common, "worktrees"))) return undefined;
+			const backlinkPath = join(gitDir, "gitdir");
+			if (!statSync(backlinkPath).isFile()) return undefined;
+			const backlink = readFileSync(backlinkPath, "utf8").trimEnd();
+			if (!pathsEqual(realpathSync.native(resolve(gitDir, backlink)), marker)) return undefined;
+		}
+		return { root, common };
+	} catch {
+		return undefined;
+	}
+}
+
+/** Resolve distinct checkouts of the same repository without invoking Git. */
+export function linkedInstructionRoots(directory: string, other: string) {
+	const checkout = instructionCheckout(directory);
+	if (!checkout) return undefined;
+	const sibling = instructionCheckout(other);
+	if (!sibling || pathsEqual(checkout.root, sibling.root) || !pathsEqual(checkout.common, sibling.common))
+		return undefined;
+	return { root: checkout.root, sibling: sibling.root };
 }
 
 /** Reuse startup precedence and worktree handling, but only read trusted scopes, once per batch. */
@@ -388,7 +422,9 @@ function loadScopedFiles(targets: ScopedContextTargets, cwd: string, agentDir: s
 	for (const [directory, intent] of targets) {
 		const decision = trust(directory);
 		if (decision?.decision === false) continue;
-		const root = isPathWithin(workspace, directory) ? workspace : decision?.path;
+		const root = isPathWithin(workspace, directory)
+			? workspace
+			: (decision?.path ?? linkedInstructionRoots(workspace, directory)?.sibling);
 		// An incidental read of downloaded sources is not a request to adopt their instructions.
 		if (!root && (intent === "read" || !always)) continue;
 		const load = (dir: string): ContextFile | null => {
@@ -406,7 +442,7 @@ function loadScopedFiles(targets: ScopedContextTargets, cwd: string, agentDir: s
 			return file;
 		};
 		// Sibling scopes may deliberately link to one shared file. Each still needs its own scope label.
-		for (const file of loadContextFiles(directory, null, load))
+		for (const file of loadContextFiles(directory, null, load, root))
 			files.set(getPathComparisonKey(dirname(file.path)), file);
 	}
 	return { files: [...files.values()], missing };

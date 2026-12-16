@@ -1,12 +1,17 @@
 /** Local tool targets and the directory instructions still missing from this branch's context. */
 import { statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { isRecord, queueTarget } from "../extensions/change-working-dir/native-paths.ts";
 import { canonicalizePath, getPathComparisonKey, isPathWithin, pathsEqual } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import type { CustomMessage } from "./messages.ts";
-import { CONTEXT_FILE_NAMES, type ResourceLoader, type ScopedContextTargets } from "./resource-loader.ts";
+import {
+	CONTEXT_FILE_NAMES,
+	linkedInstructionRoots,
+	type ResourceLoader,
+	type ScopedContextTargets,
+} from "./resource-loader.ts";
 import type { NormalizedBuildSystemPromptOptions } from "./system-prompt.ts";
 import { resolveReadPath } from "./tools/path-utils.ts";
 
@@ -97,6 +102,21 @@ function instructionMessage(path: string, content?: string): CustomMessage<strin
 	};
 }
 
+type VisibleInstruction = { path: string; content: CustomMessage["content"] };
+
+function hasVisibleWorktreeCopy(path: string, content: string, visible: Iterable<VisibleInstruction>): boolean {
+	for (const other of visible) {
+		// Compare the complete delivery in its original scope, excluding removals and partial matches.
+		if (basename(path) !== basename(other.path) || other.content !== instructionMessage(other.path, content).content)
+			continue;
+		const directory = queueTarget(dirname(path));
+		const otherDirectory = queueTarget(dirname(other.path));
+		const roots = linkedInstructionRoots(directory, otherDirectory);
+		if (roots && pathsEqual(join(roots.sibling, relative(roots.root, directory)), otherDirectory)) return true;
+	}
+	return false;
+}
+
 /** Compare the latest delivery per directory, not a session-wide set: cuts, forks and A → B → A all matter. */
 export function scopedInstructionMessages(
 	loader: ResourceLoader,
@@ -108,7 +128,7 @@ export function scopedInstructionMessages(
 	if (!targets.size || !loader.loadScopedContextFiles) return [];
 	const { files, missing } = loader.loadScopedContextFiles(targets);
 	if (!files.length && !missing.size) return [];
-	const visible = new Map<string, { path: string; content: CustomMessage["content"] }>();
+	const visible = new Map<string, VisibleInstruction>();
 	const contextFiles =
 		prompt.forceSystemPrompt === undefined && !prompt.sections.project_context ? prompt.contextFiles : [];
 	for (const file of contextFiles) {
@@ -145,7 +165,10 @@ export function scopedInstructionMessages(
 		const scope = getPathComparisonKey(dirname(path));
 		const last = visible.get(scope);
 		const update = instructionMessage(path, content);
-		if (last?.content !== update.content) updates.push(update);
+		if (last?.content === update.content) continue;
+		// A previous local override or removal needs an explicit replacement, even on a revert.
+		if (!last && hasVisibleWorktreeCopy(path, content, visible.values())) continue;
+		updates.push(update);
 	}
 	for (const [scope, last] of visible) {
 		if (!missing.has(scope)) continue;

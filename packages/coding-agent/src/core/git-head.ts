@@ -21,7 +21,9 @@ export function readGitPaths(repoDir: string): GitPaths | undefined {
 	}
 	const commonDirPath = join(gitDir, "commondir");
 	let commonGitDir = gitDir;
-	if (statSync(commonDirPath, { throwIfNoEntry: false })) {
+	const commonDirStat = statSync(commonDirPath, { throwIfNoEntry: false });
+	if (commonDirStat) {
+		if (!commonDirStat.isFile()) return undefined;
 		const path = readFileSync(commonDirPath, "utf8").trimEnd();
 		if (!path) return undefined;
 		commonGitDir = resolve(gitDir, path);
