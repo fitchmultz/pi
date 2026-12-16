@@ -363,6 +363,7 @@ describe("the pickers over a machine's tree", () => {
 		await enter("link-to-notes");
 		await waitFor(() => assert.ok(page.frames.held().length > 0, "the link's info held back"));
 		page.render(null);
+		await waitFor(() => assert.ok(document.querySelector("[data-files-picker]") === null, "the picker closed"));
 		page.frames.release();
 		// A listing asked after it is answered after it: once it shows, the late answer has come.
 		page.render(picker("file", "/r"));
