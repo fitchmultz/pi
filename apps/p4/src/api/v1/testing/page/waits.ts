@@ -9,6 +9,7 @@
 
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
+import { setImmediate as yieldToCheckPhase } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { configure } from "@testing-library/dom";
 import { pending } from "../waits.ts";
@@ -21,26 +22,17 @@ export function nameWaits(): void {
 			const stack = new Error().stack ?? "";
 			const wait = pending(() => callSite(stack));
 			try {
-				await flushPassiveEffects();
+				// Yield to Node's check phase before and after `run` so React's pending passive effects
+				// (`useEffect`, queued via `setImmediate` when a commit calls `requestPaint`) settle ahead
+				// of a subsequent `userEvent` call's `setTimeout(0)` timers-phase callback.
+				await yieldToCheckPhase();
 				const result = await run();
-				await flushPassiveEffects();
+				await yieldToCheckPhase();
 				return result;
 			} finally {
 				wait.settle();
 			}
 		},
-	});
-}
-
-/**
- * Yields to Node's check phase so React's pending passive effects (`useEffect`, queued via `setImmediate` when a commit
- * calls `requestPaint`) run before a caller acts on the committed DOM. Without this, `waitFor`'s `MutationObserver`
- * microtask resolves before `useEffect` attaches listeners, and a subsequent `userEvent` call's `setTimeout(0)` timer
- * can fire in the next tick's timers phase ahead of React's check-phase `setImmediate`.
- */
-function flushPassiveEffects(): Promise<void> {
-	return new Promise((resolve) => {
-		setImmediate(resolve);
 	});
 }
 
