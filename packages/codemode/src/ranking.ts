@@ -31,18 +31,28 @@ export type SearchDocument = {
 export function rankDocuments(query: string, documents: readonly SearchDocument[], limit: number): string[] {
 	const queryTerms = new Set(tokenize(query));
 	if (queryTerms.size === 0 || documents.length === 0 || limit <= 0) return [];
-	const indexed = documents.map(indexDocument);
-	const averageLength = indexed.reduce((sum, document) => sum + document.textLength, 0) / indexed.length || 1;
-	const idf = new Map(
-		[...queryTerms].map((term) => {
-			const frequency = indexed.filter(
-				(document) =>
-					document.nameTerms.has(term) || document.textCounts.has(term) || document.namespaceTerms.has(term),
-			).length;
-			return [term, Math.log(1 + (indexed.length - frequency + 0.5) / (frequency + 0.5))] as const;
-		}),
-	);
-	const fullNameBonus = [...idf.values()].reduce((sum, value) => sum + value, 0);
+	const namespaces = new Map<string, ReadonlySet<string>>();
+	const indexed: IndexedDocument[] = [];
+	let length = 0;
+	for (const document of documents) {
+		const entry = indexDocument(document, namespaces);
+		indexed.push(entry);
+		length += entry.textLength;
+	}
+	const averageLength = length / indexed.length || 1;
+	const idf = new Map<string, number>();
+	let fullNameBonus = 0;
+	for (const term of queryTerms) {
+		let frequency = 0;
+		for (const document of indexed) {
+			if (document.nameTerms.has(term) || document.textCounts.has(term) || document.namespaceTerms.has(term)) {
+				frequency++;
+			}
+		}
+		const value = Math.log(1 + (indexed.length - frequency + 0.5) / (frequency + 0.5));
+		idf.set(term, value);
+		fullNameBonus += value;
+	}
 	const exactQuery = normalizeName(query);
 	const matches: { name: string; score: number; covered: number; exact: boolean }[] = [];
 	for (const document of indexed) {
@@ -89,8 +99,7 @@ const NAME_WEIGHT = 3;
 const NAMESPACE_WEIGHT = 0.5;
 
 /** A document split into the fields the ranker weighs differently. */
-type IndexedDocument = {
-	name: string;
+type IndexedDocument = SearchDocument & {
 	/** Terms of the name: `mcp`, `app`, `thread`, `read` for `mcp__app__thread_read`. */
 	nameTerms: ReadonlySet<string>;
 	/** Terms of the name after its last `__`, the part models say: `thread`, `read`. */
@@ -100,18 +109,42 @@ type IndexedDocument = {
 	namespaceTerms: ReadonlySet<string>;
 };
 
-function indexDocument(document: SearchDocument): IndexedDocument {
+// A readonly search view can still have a mutable owner. Keep the indexed fields for comparison.
+const indexedDocuments = new WeakMap<SearchDocument, IndexedDocument>();
+
+function indexDocument(document: SearchDocument, namespaces: Map<string, ReadonlySet<string>>): IndexedDocument {
+	const cached = indexedDocuments.get(document);
+	if (
+		cached &&
+		cached.name === document.name &&
+		cached.text === document.text &&
+		cached.namespaceText === document.namespaceText
+	) {
+		return cached;
+	}
+	const namespace = document.namespaceText ?? "";
+	let namespaceTerms = namespaces.get(namespace);
+	if (!namespaceTerms) {
+		namespaceTerms = new Set(tokenize(namespace));
+		namespaces.set(namespace, namespaceTerms);
+	}
+	const text = tokenize(document.text);
 	const textCounts = new Map<string, number>();
-	for (const term of tokenize(document.text)) textCounts.set(term, (textCounts.get(term) ?? 0) + 1);
-	const segments = document.name.split("__");
-	return {
+	for (const term of text) textCounts.set(term, (textCounts.get(term) ?? 0) + 1);
+	const nameTerms = new Set(tokenize(document.name));
+	const local = document.name.split("__").at(-1)!;
+	const indexed = {
 		name: document.name,
-		nameTerms: new Set(tokenize(document.name)),
-		localNameTerms: [...new Set(tokenize(segments[segments.length - 1]!))],
+		text: document.text,
+		namespaceText: document.namespaceText,
+		nameTerms,
+		localNameTerms: local === document.name ? [...nameTerms] : [...new Set(tokenize(local))],
 		textCounts,
-		textLength: [...textCounts.values()].reduce((sum, count) => sum + count, 0),
-		namespaceTerms: new Set(tokenize(document.namespaceText ?? "")),
+		textLength: text.length,
+		namespaceTerms,
 	};
+	indexedDocuments.set(document, indexed);
+	return indexed;
 }
 
 const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
@@ -142,6 +175,23 @@ const STOP_WORDS: ReadonlySet<string> = new Set([
 
 /** Split identifiers and fold plurals. Keep stop words for name filters, never for relevance scoring. */
 export function tokenize(text: string, field: "text" | "name" = "text"): string[] {
+	// ASCII is already NFC. Match runs directly, ending an acronym before the capital in e.g. HTMLParser.
+	const ascii = !/[\x80-\uFFFF]/.test(text);
+	const words = ascii ? (text.match(/[A-Z]+(?=[A-Z][a-z])|[A-Z]*[a-z0-9]+|[A-Z]+/g) ?? []) : unicodeWords(text);
+	const terms: string[] = [];
+	for (const token of words) {
+		if (token.length === 0) continue;
+		const word = ascii ? token.toLowerCase() : token;
+		if (STOP_WORDS.has(word)) {
+			if (field === "name") terms.push(word);
+		} else {
+			terms.push(ascii || /^[a-z0-9]+$/.test(word) ? stem(word) : word);
+		}
+	}
+	return terms;
+}
+
+function unicodeWords(text: string): string[] {
 	const normalized = text
 		.normalize("NFC")
 		.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
@@ -150,27 +200,17 @@ export function tokenize(text: string, field: "text" | "name" = "text"): string[
 		.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ");
 	// The segmenter costs about 15 times a split. Plain ASCII splits into the same words at spaces, so only other
 	// text, such as Chinese written without spaces, goes through it.
-	const words = /^[a-z0-9 ]*$/.test(normalized)
+	return /^[a-z0-9 ]*$/.test(normalized)
 		? normalized.split(" ")
 		: Array.from(wordSegmenter.segment(normalized), (segment) => (segment.isWordLike ? segment.segment : ""));
-	const terms: string[] = [];
-	for (const word of words) {
-		if (word.length === 0) continue;
-		if (STOP_WORDS.has(word)) {
-			if (field === "name") terms.push(word);
-		} else {
-			terms.push(/^[a-z0-9]+$/.test(word) ? stem(word) : word);
-		}
-	}
-	return terms;
 }
 
 /** Naive singular form, so `issues` matches `issue` and `searches` matches `search`. */
 function stem(term: string): string {
+	if (term.length <= 3 || !term.endsWith("s")) return term;
 	if (term.length > 4 && term.endsWith("ies")) return `${term.slice(0, -3)}y`;
 	if (term.length > 4 && /(ches|shes|sses|xes|zes)$/.test(term)) return term.slice(0, -2);
-	if (term.length > 3 && term.endsWith("s") && !term.endsWith("ss")) return term.slice(0, -1);
-	return term;
+	return term.endsWith("ss") ? term : term.slice(0, -1);
 }
 
 /** Lowercase with characters invalid in script identifiers as `_`, so `dev-radius` matches `dev_radius`. */

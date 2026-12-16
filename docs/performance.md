@@ -4,6 +4,25 @@ Offline source-owner benchmark harness (`scripts/performance/run.mjs`) and froze
 
 ## Key measured deltas
 
+### Codemode runtime, discovery, and host execution (2026-12-16)
+
+Compared `fc213bf0e` against the optimized `packages/codemode` runtime/discovery and `coding-agent` extension on Apple M5 Max (18 cores, Node 26.15.0) across interleaved A/B production-bundle and TypeScript-source runs (500-session telemetry showed 87.9% / 91.7% of consecutive `codemode` calls arrive within 30 s / 45 s).
+
+| Workload (production bundle) | n/side | Before, ms median (p95) | After, ms median (p95) | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Warm `return 1` (70 tools, 30 ms gap) | 50 | 16.28 (19.72) | 1.75 (2.46) | 9.31× |
+| Real `read` + parse `package.json` (70 tools) | 30 | 16.90 (20.21) | 2.69 (4.60) | 6.28× |
+| Warm `return 1` (300 tools) | 20 | 20.84 (27.32) | 3.34 (4.20) | 6.24× |
+| Host catalog setup (300 tools) | 20 | 2.07 (2.91) | 0.278 (0.351) | 7.45× |
+| Warm 100-tool `api` search | 20 | 22.48 (24.28) | 4.14 (5.05) | 5.43× |
+| 50 nested calls with `onUpdate` | 15 | 20.89 (29.91) | 5.37 (8.84) | 3.89× |
+| Parallel `show(read, grep, find)` | 15 | 26.64 (37.87) | 12.39 (16.40) | 2.15× |
+| 2 MiB spill truncation (incl. disk) / `describeSpill` | 20 | 3.21 / 0.932 | 1.50 / 0.218 | 2.13× / 4.29× |
+| 1,000-entry branch `readCodemodeStore` (repeat) | 100 | 0.026 (0.050) | 0.0032 (0.013) | 8.21× |
+
+- **Discovery, tokens & diagnostics:** direct 100-tool BM25 search fell 24.31 → 1.66 ms cold and 0.023 ms warm (GitHub/GitLab) with 11,193/11,193 exact score parity; duplicate `api("read", "read")` fell 2,636 → 1,317 chars (~659 → 330 estimated tokens); line-1 compile syntax errors now report exact unshifted columns (`codemode.js:1:11` instead of `1:25`) with a surrogate-safe bounded caret excerpt; unchanged `store()` writes append 0 journal entries instead of 1 while preserving observable object-key order.
+- **Invariants & trade-offs:** every script still runs in a single-use worker and fresh QuickJS VM (0-byte `PRELUDE_SOURCE` delta, FNV-1a `8a51f7e3` preserved for Durable replay); after 350 ms idle, bundled `performance.timeOrigin + performance.now()` agrees with `Date.now()` within 1 ms and `performance` stays frozen; 10/10 child processes exit cleanly (code 0) without explicit disposal. Cold first call (36.39 → 37.53 ms), 0 ms back-to-back bursts (17.55 → 17.16 ms), and disk-bound 500 KiB full truncation (1.14 → 1.12 ms) are neutral. One idle standby worker adds +4.97 MiB settled RSS, +28.59 ms shifted first-call replenishment CPU, and +0.007 ms idle CPU per 400 ms, and auto-evicts after 45 s idle.
+
 ### File and search tools (read, grep, find) (2026-12-16)
 
 Compared `9f8620642` against the optimized `read`, `grep`, and `find` paths on Apple M5 Max (18 cores, 128 GiB, Node 26.15.0, ripgrep 16.0.0, fd 10.5.2; background load 6.7–7.6). Alternating pairs validated outputs with SHA-256 or canonical row-tuple parity (0 errors across 2,190 custom pairs). First-touch `read` runs used 20 distinct APFS clones (exceeding the 16-entry sparse-index LRU) with warm OS page cache; repeat runs measure the in-process indexed path.

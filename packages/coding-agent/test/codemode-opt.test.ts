@@ -1,0 +1,428 @@
+import { setImmediate } from "node:timers/promises";
+import { Worker } from "node:worker_threads";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import * as codemode from "@earendil-works/pi-codemode";
+import { Type } from "typebox";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as config from "../src/config.ts";
+import type { ExtensionToolContext } from "../src/core/extensions/types.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
+import { DEFAULT_MAX_BYTES, STRUCTURED_MAX_BYTES, splitLinesForCounting } from "../src/core/tools/truncate.ts";
+import { describeSpill, executeCodemode, readCodemodeStore } from "../src/extensions/codemode/execute.ts";
+import {
+	CODEMODE_STORE_ENTRY_TYPE,
+	type CodemodeStoreEntryData,
+	type CodemodeToolDetails,
+} from "../src/extensions/codemode/tool.ts";
+
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
+});
+
+describe("codemode spill recovery", () => {
+	const page = "read with offset/limit";
+	const unpaged = "long lines: in codemode, slice the result of await tools.read({ path }) without limit";
+	const bytes = "long lines: use bash to extract a byte range";
+	const line = "😀".repeat(DEFAULT_MAX_BYTES / 4);
+	const file = "é".repeat(STRUCTURED_MAX_BYTES / 2);
+
+	it.each([
+		["empty", "", page],
+		["one line", "one", page],
+		["trailing newline", "one\ntwo\n", page],
+		["empty lines", "\n\n", page],
+		["CRLF", "a\r\nb\r\n", page],
+		["exact page", `${line}\n${line}`, page],
+		["over page by CR", `${line}\r\n`, unpaged],
+		["over page by one byte", `x\n${line}a\ny`, unpaged],
+		["three-byte code units", "文".repeat(Math.ceil(DEFAULT_MAX_BYTES / 3)), unpaged],
+		["exact unpaged read", file, unpaged],
+		["over unpaged read by one byte", `${file}\n`, bytes],
+		["large file with short lines", `${line}\n`.repeat(21), page],
+	])("%s", (_case, text, hint) => {
+		expect(describeSpill(text)).toEqual({
+			lineCount: splitLinesForCounting(text).length,
+			hasLongLine: hint !== page,
+			hint,
+		});
+	});
+});
+
+describe("process-wide standby admission", () => {
+	const run = (code: string, signal?: AbortSignal) =>
+		executeCodemode("standby", { code }, signal, undefined, undefined);
+
+	// Wait for worker exit and replenishment without polling or advancing the idle timer.
+	function observeStandbys() {
+		const factory = codemode.createStandbyCodemodeWorker;
+		const create = vi.spyOn(codemode, "createStandbyCodemodeWorker");
+		const nextStandby = () =>
+			new Promise<codemode.StandbyCodemodeWorker>((resolve, reject) => {
+				create.mockImplementationOnce((options) => {
+					const worker = factory(options);
+					if (worker) resolve(worker);
+					else reject(new Error("Expected a standby worker"));
+					return worker;
+				});
+			});
+		return { create, nextStandby };
+	}
+
+	it("handles a shared missing WASM file even when the first execution aborts before launch", async () => {
+		const missing = `${config.getQuickJSWasmPath()}.missing`;
+		vi.spyOn(config, "getQuickJSWasmPath").mockReturnValue(missing);
+		const unhandled = vi.fn();
+		process.on("unhandledRejection", unhandled);
+		try {
+			const controller = new AbortController();
+			const first = run("return 1", controller.signal);
+			const second = run("return 2");
+			controller.abort();
+			const [aborted, failed] = await Promise.all([first, second]);
+			expect(aborted.isError).toBe(true);
+			expect(failed.content[1]).toMatchObject({ text: expect.stringContaining("ENOENT") });
+			await setImmediate();
+			expect(unhandled).not.toHaveBeenCalled();
+		} finally {
+			process.off("unhandledRejection", unhandled);
+		}
+	});
+
+	it("starts neither a script nor a standby when aborted a microtask after reservation", async () => {
+		await codemode.loadQuickJSWasm(config.getQuickJSWasmPath());
+		const once = vi.spyOn(Worker.prototype, "once");
+		const create = vi.spyOn(codemode, "createStandbyCodemodeWorker");
+		const controller = new AbortController();
+		const pending = run("return 1", controller.signal);
+		await Promise.resolve();
+		controller.abort();
+		expect((await pending).isError).toBe(true);
+		expect(once.mock.calls.some(([event]) => event === "exit")).toBe(false);
+		expect(create).not.toHaveBeenCalled();
+	});
+
+	it("retains the 60-second wait deadline when the limit drops while WASM loads", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "2");
+		const wasm = await codemode.loadQuickJSWasm();
+		const loading = Promise.withResolvers<codemode.CodemodeWasmModule>();
+		const load = vi.spyOn(codemode, "loadQuickJSWasm").mockReturnValue(loading.promise);
+		const controller = new AbortController();
+		const first = run("while (true) {}", controller.signal);
+		let result: Awaited<ReturnType<typeof run>> | undefined;
+		const second = run("return 2", controller.signal).then((value) => {
+			result = value;
+		});
+		const { nextStandby } = observeStandbys();
+		const next = nextStandby();
+		try {
+			await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+			vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "1");
+			loading.resolve(wasm);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(result?.content[1]).toMatchObject({ text: expect.stringContaining("60 seconds") });
+		} finally {
+			controller.abort();
+			await Promise.all([first, second]);
+			const standby = await next;
+			standby.dispose();
+			await standby.exited;
+		}
+	});
+
+	it("never fails an admitted script when the limit drops just after WASM resolves", async () => {
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "2");
+		const wasm = await codemode.loadQuickJSWasm();
+		const loading = Promise.withResolvers<codemode.CodemodeWasmModule>();
+		const load = vi.spyOn(codemode, "loadQuickJSWasm").mockReturnValue(loading.promise);
+		const { nextStandby } = observeStandbys();
+		const next = nextStandby();
+		const launches = [run("return 1"), run("return 2")];
+		await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+		loading.resolve(wasm);
+		await Promise.resolve();
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "1");
+		const results = await Promise.all(launches);
+		const standby = await next;
+		standby.dispose();
+		await standby.exited;
+		expect(results.map((result) => result.content[1])).toEqual([
+			{ type: "text", text: "1" },
+			{ type: "text", text: "2" },
+		]);
+	});
+
+	it.each([1, 2])("hands each virgin worker to one script with a limit of %i", async (limit) => {
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", String(limit));
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const { create, nextStandby } = observeStandbys();
+		const post = vi.spyOn(Worker.prototype, "postMessage");
+		const [first, cold] = await Promise.all([nextStandby(), run("globalThis.secret = 42")]);
+		expect(cold.isError).toBeUndefined();
+		expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ type: "start" }));
+		const dispose = vi.spyOn(first, "dispose");
+		const [second, warm] = await Promise.all([nextStandby(), run("return typeof globalThis.secret")]);
+		expect(warm.content[1]).toEqual({ type: "text", text: "undefined" });
+		expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "start" }));
+		await first.exited;
+		expect(dispose).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(44_999);
+		expect(second.dead).toBe(false);
+		vi.advanceTimersByTime(1);
+		await second.exited;
+		expect(create).toHaveBeenCalledTimes(2);
+	});
+
+	it.each(["dead", "different WASM"])("waits for a %s standby to exit at capacity", async (reason) => {
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "1");
+		const { create, nextStandby } = observeStandbys();
+		const [standby] = await Promise.all([nextStandby(), run("return 1")]);
+		const wasm = create.mock.calls[0][0].wasm;
+		const module = reason === "dead" ? wasm : structuredClone(wasm);
+		const load = vi.spyOn(codemode, "loadQuickJSWasm").mockResolvedValue(module);
+		const terminate = Worker.prototype.terminate;
+		const held = Promise.withResolvers<number>();
+		const stop = vi.spyOn(Worker.prototype, "terminate").mockReturnValueOnce(held.promise);
+		if (reason === "dead") standby.dispose();
+		try {
+			const blocked = await run('// @options: {"timeout_ms": 50}\nreturn 2');
+			expect(blocked.content[1]).toMatchObject({ text: expect.stringContaining("while waiting for a free") });
+			expect(stop).toHaveBeenCalledOnce();
+			if (reason === "dead") expect(load).not.toHaveBeenCalled();
+		} finally {
+			held.resolve(terminate.call(stop.mock.contexts[0]));
+			await standby.exited;
+		}
+		const [replacement, result] = await Promise.all([nextStandby(), run("return 3")]);
+		replacement.dispose();
+		await replacement.exited;
+		expect(result.content[1]).toEqual({ type: "text", text: "3" });
+		expect(create.mock.calls[1][0].wasm).toBe(module);
+	});
+
+	it("counts a retiring standby until exit even if the limit drops during WASM loading", async () => {
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "2");
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const { create, nextStandby } = observeStandbys();
+		const wasm = await codemode.loadQuickJSWasm();
+		const [standby] = await Promise.all([nextStandby(), run("return 1")]);
+		const next = nextStandby();
+
+		const loading = Promise.withResolvers<codemode.CodemodeWasmModule>();
+		const load = vi.spyOn(codemode, "loadQuickJSWasm").mockReturnValueOnce(loading.promise);
+		const pending = run("return 2");
+		await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+		const terminate = Worker.prototype.terminate;
+		const held = Promise.withResolvers<number>();
+		const stop = vi.spyOn(Worker.prototype, "terminate").mockReturnValueOnce(held.promise);
+		const once = vi.spyOn(Worker.prototype, "once");
+		try {
+			vi.advanceTimersByTime(45_000);
+			expect(stop).toHaveBeenCalledOnce();
+			vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "1");
+			loading.resolve(wasm);
+			const blocked = run('// @options: {"timeout_ms": 50}\nreturn 3');
+			await vi.advanceTimersByTimeAsync(50);
+			expect((await blocked).content[1]).toEqual({
+				type: "text",
+				text: expect.stringContaining("while waiting for a free codemode worker"),
+			});
+			expect(once.mock.calls.some(([event]) => event === "exit")).toBe(false);
+			expect(stop).toHaveBeenCalledOnce();
+		} finally {
+			loading.resolve(wasm);
+			held.resolve(terminate.call(stop.mock.contexts[0]));
+			await standby.exited;
+		}
+		expect((await pending).content[1]).toEqual({ type: "text", text: "2" });
+		const replacement = await next;
+		expect(create).toHaveBeenCalledTimes(2);
+		replacement.dispose();
+		await replacement.exited;
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("keeps launch order when the limit drops after admission", async () => {
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "3");
+		const { create, nextStandby } = observeStandbys();
+		const wasm = await codemode.loadQuickJSWasm();
+		const loading = Promise.withResolvers<codemode.CodemodeWasmModule>();
+		const load = vi.spyOn(codemode, "loadQuickJSWasm").mockReturnValue(loading.promise);
+		const order: number[] = [];
+		const launches = [1, 2, 3, 4].map((n) =>
+			run(`return ${n}`).then((result) => {
+				expect(result.isError).toBeUndefined();
+				order.push(n);
+			}),
+		);
+		await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(3));
+		const next = nextStandby();
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "1");
+		loading.resolve(wasm);
+		await Promise.all(launches);
+		expect(order).toEqual([1, 2, 3, 4]);
+		const standby = await next;
+		expect(create).toHaveBeenCalledOnce();
+		standby.dispose();
+		await standby.exited;
+	});
+});
+
+function fixture() {
+	const sessionManager = SessionManager.inMemory();
+	const tool: AgentTool = {
+		name: "echo",
+		label: "Echo",
+		description: "Echo text",
+		parameters: Type.Object({}),
+		execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+	};
+	let count = 0;
+	const executeTool: ExtensionToolContext["executeTool"] = async (name, _args, options) => {
+		const id = `test/${++count}`;
+		options?.onStart?.(id);
+		return {
+			toolCall: { type: "toolCall", id, name, arguments: {} },
+			result: await tool.execute(id, {}),
+			isError: false,
+		};
+	};
+	const ctx: Partial<ExtensionToolContext> = { tools: [tool], sessionManager, executeTool };
+	const guidelines = ["First guideline"];
+	const writes: CodemodeStoreEntryData[] = [];
+	const run = (code: string, onUpdate?: Parameters<typeof executeCodemode>[3]) =>
+		executeCodemode("test", { code }, undefined, onUpdate, ctx as ExtensionToolContext, {
+			getToolGuidelines: () => new Map([[tool.name, guidelines]]),
+			appendEntry: (type, data) => {
+				writes.push(data);
+				sessionManager.appendCustomEntry(type, data);
+			},
+		});
+	return { tool, guidelines, writes, run };
+}
+
+describe("codemode session hot paths", () => {
+	it("reuses samples and invalidates all declaration fields, including in-place guideline edits", async () => {
+		const { tool, guidelines, run } = fixture();
+		const render = vi.spyOn(codemode, "renderToolSample");
+		const sample = async () => {
+			const result = await run('return ALL_TOOLS.find(tool => tool.name !== "tool_search").description');
+			expect(result.isError).toBeUndefined();
+			return result.content[1];
+		};
+		const first = await sample();
+		expect(await sample()).toEqual(first);
+		expect(render).toHaveBeenCalledOnce();
+		tool.description = "Changed description";
+		expect(await sample()).toMatchObject({ text: expect.stringContaining("Changed description") });
+		tool.parameters = Type.Object({ message: Type.String() });
+		expect(await sample()).toMatchObject({ text: expect.stringContaining("message: string") });
+		tool.outputSchema = Type.Number();
+		expect(await sample()).toMatchObject({ text: expect.stringContaining("Promise<number>") });
+		guidelines[0] = "Changed guideline";
+		expect(await sample()).toMatchObject({ text: expect.stringContaining("Changed guideline") });
+		tool.name = "repeat";
+		expect(await sample()).toMatchObject({ text: expect.stringContaining("repeat(args:") });
+		expect(render).toHaveBeenCalledTimes(6);
+	});
+
+	it("reuses the deferred branch prefix and isolates forks, switches and rewritten entries", () => {
+		const manager = SessionManager.inMemory();
+		const append = (value: number) =>
+			manager.appendCustomEntry(CODEMODE_STORE_ENTRY_TYPE, { set: { value }, delete: [] });
+		const branch = () => manager.getBranch({ images: "defer" });
+		const read = vi.fn(() => 1);
+		const root = manager.appendCustomEntry(CODEMODE_STORE_ENTRY_TYPE, {
+			set: {
+				get value() {
+					return read();
+				},
+			},
+			delete: [],
+		});
+		const original = branch();
+		read.mockClear();
+		expect(readCodemodeStore(original)).toEqual({ value: 1 });
+		const left = append(2);
+		expect(branch()[0]).toBe(original[0]);
+		expect(readCodemodeStore(branch())).toEqual({ value: 2 });
+		expect(read).toHaveBeenCalledOnce();
+		manager.branch(root);
+		expect(readCodemodeStore(branch())).toEqual({ value: 1 });
+		append(3);
+		expect(readCodemodeStore(branch())).toEqual({ value: 3 });
+		manager.branch(left);
+		expect(readCodemodeStore(branch())).toEqual({ value: 2 });
+		const rewritten = branch().map((entry) => ({ ...entry, data: { set: { value: 4 }, delete: [] } }));
+		expect(readCodemodeStore(rewritten)).toEqual({ value: 4 });
+		expect(readCodemodeStore(branch())).toEqual({ value: 2 });
+	});
+
+	it("isolates sessions with identical root and leaf references but different middle entries", () => {
+		const left = SessionManager.inMemory();
+		left.appendCustomEntry("root");
+		left.appendCustomEntry(CODEMODE_STORE_ENTRY_TYPE, { set: { side: "left" }, delete: [] });
+		left.appendCustomEntry("leaf");
+		const branch = left.getBranch({ images: "defer" });
+		const [root, middle, leaf] = branch;
+		if (middle.type !== "custom") throw new Error("Expected a store entry");
+		const right = SessionManager.inMemory(process.cwd(), undefined, [
+			root,
+			{ ...middle, data: { set: { side: "right" }, delete: [] } },
+			leaf,
+		]);
+		const other = right.getBranch({ images: "defer" });
+		expect(other[0]).toBe(root);
+		expect(other[2]).toBe(leaf);
+		expect(readCodemodeStore(branch)).toEqual({ side: "left" });
+		expect(readCodemodeStore(other)).toEqual({ side: "right" });
+		expect(readCodemodeStore(branch)).toEqual({ side: "left" });
+	});
+
+	it("compares repeated deeply nested writes without exhausting the host stack", async () => {
+		const { run, writes } = fixture();
+		const deep = 'let a = 0; for (let i = 0; i < 4500; i++) a = [a]; store("deep", a)';
+		expect((await run(deep)).isError).toBeUndefined();
+		expect((await run(deep)).isError).toBeUndefined();
+		expect(writes).toHaveLength(1);
+	});
+
+	it("persists object key order changes visible to the next script", async () => {
+		const { run, writes } = fixture();
+		await run('store("obj", { a: 1, b: 2 })');
+		await run('store("obj", { b: 2, a: 1 })');
+		expect((await run('return Object.keys(load("obj"))')).content[1]).toEqual({ type: "text", text: '["b","a"]' });
+		expect(writes).toHaveLength(2);
+	});
+
+	it("skips structurally equal writes and absent deletes, preserving changes in mixed batches", async () => {
+		const { run, writes } = fixture();
+		await run('store("data", { a: [1, null, { b: true }], c: 2 }); store("old", "delete")');
+		const same = 'store("data", { a: [1, null, { b: true }], c: 2 }); store("absent", undefined);';
+		expect((await run(same)).isError).toBeUndefined();
+		expect(writes).toHaveLength(1);
+		await run(`${same} store("new", 3); store("old", undefined)`);
+		expect(writes[1]).toEqual({ set: { new: 3 }, delete: ["old"] });
+		await run('store("data", { a: [1, null, { b: false }], c: 2 })');
+		expect(writes[2]).toEqual({ set: { data: { a: [1, null, { b: false }], c: 2 } }, delete: [] });
+	});
+
+	it("keeps running snapshots immutable and shares unchanged rows between updates", async () => {
+		const { run } = fixture();
+		const updates: CodemodeToolDetails[] = [];
+		const result = await run("await tools.echo({}); await tools.echo({})", ({ details }) => updates.push(details));
+		expect(result.isError).toBeUndefined();
+		expect(updates.map(({ calls }) => calls.map(({ status }) => status))).toEqual([
+			[],
+			["running"],
+			["ok"],
+			["ok", "running"],
+			["ok", "ok"],
+		]);
+		expect(updates[1].calls[0]).not.toHaveProperty("durationMs");
+		expect(updates[2].calls[0]).toBe(updates[3].calls[0]);
+		expect(updates[3].calls[1]).not.toBe(updates[4].calls[1]);
+	});
+});

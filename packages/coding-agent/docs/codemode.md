@@ -151,7 +151,7 @@ While `codemode` is active, `codemode.mode` in [settings](settings.md#tools) dec
 
 ## Store values
 
-`store(key, value)` keeps a JSON value under a string key for later `codemode` calls; storing `undefined` deletes the key. `load(key)` returns the value, or `undefined`. Writes are kept only when the script succeeds: each successful script that stores values appends a `codemode-store` custom entry to the session, so resumed sessions keep the values and each branch sees only the values written on its path.
+`store(key, value)` keeps a JSON value under a string key for later `codemode` calls; storing `undefined` deletes the key. `load(key)` returns the value, or `undefined`. Writes are kept only when the script succeeds: each successful script that changes stored values appends a `codemode-store` custom entry to the session, so resumed sessions keep the values and each branch sees only the values written on its path.
 
 The store is for small state such as IDs, cursors, or summaries. Limits count UTF-16 code units: 262144 per serialized JSON value and 1048576 per session branch for keys plus serialized JSON values. If another script fills the branch before your writes are saved, retry only the store changes. Completed tool calls are not undone. Do not store image data; show images with `image()`, which also saves them to a temp file. For monitoring that must survive the session, use a durable job or external scheduler rather than a background codemode script.
 

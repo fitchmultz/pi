@@ -37,7 +37,13 @@
  */
 import { Intrinsics, JSException, type JSValueHandle, MAX_STACK_SIZE, QuickJS } from "quickjs-wasi";
 import type { CodemodeWasmModule } from "../wasm.ts";
-import { MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS, PRELUDE_SOURCE } from "./prelude-source.ts";
+import {
+	LOCKDOWN_SOURCE,
+	MAX_OUTPUT_CHARS,
+	MAX_OUTPUT_ITEMS,
+	PRELUDE_POST_LOCKDOWN_SOURCE,
+	PRELUDE_SOURCE,
+} from "./prelude-source.ts";
 import type { HostToWorkerMessage, VmStartData, WorkerToHostMessage } from "./protocol.ts";
 
 export interface VmSession {
@@ -46,8 +52,7 @@ export interface VmSession {
 	dispose(): void;
 }
 
-export interface StartVmOptions {
-	data: VmStartData;
+interface VmOptions {
 	wasm: CodemodeWasmModule;
 	/**
 	 * QuickJS's guard on its own stack, which turns deep recursion into a catchable `RangeError`.
@@ -56,10 +61,23 @@ export interface StartVmOptions {
 	 * (512 KiB), which fits the 4 MB stack of a Node worker thread but not a 1 MB main thread.
 	 */
 	maxStackSize?: number;
+	shouldInterrupt(): boolean;
+}
+
+export interface PrepareVmOptions extends VmOptions {
+	memoryLimitBytes?: number;
+}
+
+export interface PreparedVm {
+	start(data: VmStartData, post: (message: WorkerToHostMessage) => void): VmSession;
+	dispose(): void;
+}
+
+export interface StartVmOptions extends VmOptions {
+	data: VmStartData;
 	/** Interrupt polls this VM may use, if the launcher counts them; part of the fingerprint. */
 	interruptBudget?: number;
 	post(message: WorkerToHostMessage): void;
-	shouldInterrupt(): boolean;
 }
 
 /**
@@ -144,10 +162,68 @@ function discardOutput(memory: { readonly buffer: ArrayBufferLike }) {
 	};
 }
 
-function describeException(error: JSException): string {
-	const head = error.message ? `${error.name}: ${error.message}` : error.name;
-	const stack = error.stack?.trimEnd();
-	return JSON.stringify({ name: error.name, message: error.message, stack: stack ? `${head}\n${stack}` : head });
+/** Wall time seeds QuickJS at creation, but performance.now() starts only when the worker is claimed. */
+function rebasedClockWasi(clock: { active: boolean; handoffOriginNs: bigint; handoffHrNs: bigint }) {
+	return (memory: { readonly buffer: ArrayBufferLike }) => ({
+		...discardOutput(memory),
+		clock_time_get(clockId: number, _precision: bigint, resultPtr: number): number {
+			let ns: bigint;
+			if (clockId === 0) ns = BigInt(Date.now()) * 1_000_000n + (process.hrtime.bigint() % 1_000_000n);
+			else ns = clock.active ? clock.handoffOriginNs + (process.hrtime.bigint() - clock.handoffHrNs) : 0n;
+			new DataView(memory.buffer).setBigUint64(resultPtr, ns, true);
+			return 0;
+		},
+	});
+}
+
+const SCRIPT_PREFIX = "(async () => {";
+const EXCERPT_LENGTH = 120;
+
+function adjustColumn(text: string): string {
+	return text.replace(/codemode\.js:1:(\d+)/g, (location, digits: string) => {
+		const column = Number(digits);
+		return column > SCRIPT_PREFIX.length ? `codemode.js:1:${column - SCRIPT_PREFIX.length}` : location;
+	});
+}
+
+function sourceExcerpt(code: string, location: string): string {
+	const match = /codemode\.js:(\d+):(\d+)/.exec(location);
+	if (!match) return "";
+	const lineNumber = Number(match[1]);
+	const line = code.split(/\r\n|[\r\n\u2028\u2029]/, lineNumber)[lineNumber - 1];
+	if (line === undefined) return "";
+	// QuickJS counts UTF-8 bytes, not JavaScript string indices.
+	const bytes = new TextEncoder().encode(line);
+	const offset = Number(match[2]) - 1;
+	if (offset < 0 || offset > bytes.length) return "";
+	const index = new TextDecoder().decode(bytes.subarray(0, offset)).length;
+	const start = Math.max(0, Math.min(index - EXCERPT_LENGTH / 2, line.length - EXCERPT_LENGTH));
+	const end = start + EXCERPT_LENGTH;
+	const prefix = start > 0 ? "…" : "";
+	const suffix = end < line.length ? "…" : "";
+	let sliceStart = start + prefix.length;
+	let sliceEnd = Math.min(end, line.length) - suffix.length;
+	const first = line.charCodeAt(sliceStart);
+	const last = line.charCodeAt(sliceEnd - 1);
+	if (first >= 0xdc00 && first <= 0xdfff) sliceStart++;
+	if (last >= 0xd800 && last <= 0xdbff) sliceEnd--;
+	const excerpt = prefix + line.slice(sliceStart, sliceEnd) + suffix;
+	const indent = excerpt.slice(0, prefix.length + index - sliceStart).replace(/[^\t]/gu, " ");
+	return `\n${excerpt}\n${indent}^`;
+}
+
+function describeException(error: JSException, code?: string): string {
+	const { name } = error;
+	let message = error.message;
+	let frames = error.stack?.trimEnd();
+	if (code !== undefined) {
+		message = adjustColumn(message);
+		frames = frames && adjustColumn(frames);
+	}
+	const head = message ? `${name}: ${message}` : name;
+	let stack = frames ? `${head}\n${frames}` : head;
+	if (code !== undefined) stack += sourceExcerpt(code, frames ? `${frames}\n${message}` : message);
+	return JSON.stringify({ name, message, stack });
 }
 
 /** Promise jobs run between two `shouldInterrupt` polls while draining the job queue. */
@@ -165,8 +241,53 @@ const IMAGE_SIGNATURES = [
 	["image/webp", /^UklG.{8}RUJQ/],
 ] as const;
 
+// Performance is installed after the other intrinsics, so apply its part of lockdown at handoff.
+const LOCKDOWN_PERFORMANCE = `"use strict";
+	Object.defineProperty(globalThis, "performance", { writable: false, configurable: false });
+	Object.freeze(performance.now);
+	Object.freeze(performance);`;
+
+/** Prepare a single-use worker VM without exposing any script-specific data. */
+export async function prepareVm(options: PrepareVmOptions): Promise<PreparedVm> {
+	const clock = { active: false, handoffOriginNs: 0n, handoffHrNs: 0n };
+	const vm = await QuickJS.create({
+		wasm: options.wasm,
+		memoryLimit: options.memoryLimitBytes,
+		maxStackSize: options.maxStackSize ?? MAX_STACK_SIZE,
+		interruptHandler: options.shouldInterrupt,
+		wasi: rebasedClockWasi(clock),
+		intrinsics: Intrinsics.ALL & ~Intrinsics.PERFORMANCE,
+	});
+	try {
+		// Compile before lockdown creates temporary objects, then reclaim those before running on a tight heap.
+		const preludeFn = vm.evalCode(PRELUDE_POST_LOCKDOWN_SOURCE, "codemode-prelude.js");
+		vm.evalCode(LOCKDOWN_SOURCE, "codemode-prelude.js").dispose();
+		vm.runGC();
+		return {
+			start(data, post) {
+				if (clock.active) throw new Error("Prepared VM already started");
+				clock.handoffHrNs = process.hrtime.bigint();
+				clock.handoffOriginNs = BigInt(Date.now()) * 1_000_000n;
+				clock.active = true;
+				// QuickJS records timeOrigin at installation. The pinned wasm exports this native
+				// initializer, but quickjs-wasi's TypeScript declarations omit it.
+				const ex = vm._getExports() as ReturnType<QuickJS["_getExports"]> & {
+					JS_AddPerformance(context: number): void;
+				};
+				ex.JS_AddPerformance(ex.qjs_get_context_ptr());
+				vm.evalCode(LOCKDOWN_PERFORMANCE, "codemode-prelude.js").dispose();
+				return runVm(vm, { ...options, data, post }, undefined, preludeFn);
+			},
+			dispose: () => vm.dispose(),
+		};
+	} catch (error) {
+		vm.dispose();
+		throw error;
+	}
+}
+
 export async function startVm(options: StartVmOptions): Promise<VmSession> {
-	const { data, post } = options;
+	const { data } = options;
 	const maxStackSize = options.maxStackSize ?? MAX_STACK_SIZE;
 	const deterministic = data.deterministic;
 	const clock: VirtualClock | undefined = deterministic && {
@@ -186,6 +307,11 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 		...(clock ? { timezoneOffset: 0, intrinsics: Intrinsics.ALL & ~Intrinsics.WEAK_REF } : {}),
 	});
 	if (clock) clock.creating = false;
+	return runVm(vm, options, clock);
+}
+
+function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, preludeFn?: JSValueHandle): VmSession {
+	const { data, post } = options;
 	let disposed = false;
 	/** Calls the script has issued, tools and globals; reported with every `idle`. */
 	let issued = 0;
@@ -340,7 +466,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 		api = vm.withScope((scope) =>
 			scope.escape(
 				vm.callFunction(
-					vm.evalCode(PRELUDE_SOURCE, "codemode-prelude.js"),
+					preludeFn ?? vm.evalCode(PRELUDE_SOURCE, "codemode-prelude.js"),
 					vm.undefined,
 					bridge,
 					vm.newString(JSON.stringify(data.tools)),
@@ -352,11 +478,13 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 				),
 			),
 		);
+		preludeFn?.dispose();
 		settle = api.getProp("settle");
 		const run = api.getProp("run");
 		stalled = api.getProp("stalled");
 		if (clock) {
 			const versions = vm.versions;
+			const maxStackSize = options.maxStackSize ?? MAX_STACK_SIZE;
 			const budget = options.interruptBudget ?? "none";
 			post({
 				type: "started",
@@ -368,10 +496,11 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 		// match the script as written.
 		let fn: JSValueHandle;
 		try {
-			fn = vm.evalCode(`(async () => {${data.code}\n})`, "codemode.js");
+			fn = vm.evalCode(`${SCRIPT_PREFIX}${data.code}\n})`, "codemode.js");
 		} catch (error) {
 			if (!(error instanceof JSException)) throw error;
-			post({ type: "done", ok: false, error: describeException(error) });
+			// Replays retain their original diagnostics as well as the original prelude.
+			post({ type: "done", ok: false, error: describeException(error, clock ? undefined : data.code) });
 			return session;
 		}
 		vm.callFunction(run, api, fn).dispose();

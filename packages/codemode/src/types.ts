@@ -145,6 +145,22 @@ export interface CodemodeSandboxBaseOptions {
 	memoryLimitBytes?: number;
 }
 
+/** Fixed inputs for a single-use worker, before any script or tool definitions are available. */
+export interface StandbyCodemodeWorkerOptions {
+	wasm: CodemodeWasmModule;
+	workerUrl?: string | URL;
+	memoryLimitBytes?: number;
+}
+
+export interface StandbyCodemodeWorker {
+	/** Resolves on actual worker exit, including after checkout. */
+	readonly exited: Promise<void>;
+	/** Disposed or exited. Termination may still be in progress. */
+	readonly dead: boolean;
+	/** Discard an unused worker. Has no effect after checkout. */
+	dispose(): void;
+}
+
 /** Options of `CodemodeSandbox`, which runs each VM in a Node or Bun worker thread. */
 export interface CodemodeSandboxOptions extends CodemodeSandboxBaseOptions {
 	/**
@@ -160,8 +176,14 @@ export interface CodemodeSandboxOptions extends CodemodeSandboxBaseOptions {
 	 * specifier of an embedded build entrypoint; other hosts usually use a URL.
 	 */
 	workerUrl?: string | URL;
+	/** Transfer a fresh worker to execute() after admission. Deterministic start() always launches cold. */
+	takeStandbyWorker?: (request: {
+		workerUrl: string | URL;
+		wasm: CodemodeWasmModule;
+		memoryLimitBytes?: number;
+	}) => StandbyCodemodeWorker | undefined;
 	/**
-	 * Synchronously reserves capacity immediately before creating each worker, after loading wasm.
+	 * Synchronously reserves capacity immediately before creating or claiming each worker, after loading wasm.
 	 * Throw to deny admission without starting a worker. Return a release callback, called once if
 	 * worker construction fails or when the worker actually exits, not when the result settles.
 	 * The release callback must not throw. Reservations can be shared across sandbox instances.

@@ -68,8 +68,11 @@ const SHOW_LABEL_ARGS_CHARS = 200;
 const IMAGE_HELPER_EXPECTS =
 	'image expects a non-empty image URL string, an object with image_url, or an image block { type: "image", data, mimeType }';
 
-export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson, storeJson, pendingJson, nonCallableJson, prepareImageFields) {
-	"use strict";
+const PRELUDE_HEADER = `(function (bridge, toolsJson, globalsJson, storeJson, pendingJson, nonCallableJson, prepareImageFields) {`;
+
+const STRICT_MODE = `
+	"use strict";`;
+const LOCKDOWN_BODY = `
 
 	// Freeze every object reachable from the built-in globals, plus the intrinsics that are only
 	// reachable from instances (iterator and generator prototypes, %TypedArray%).
@@ -159,7 +162,9 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 			}
 			Object.freeze(object);
 		}
-	})();
+	})();`;
+
+const PRELUDE_BODY = `
 	const stringify = JSON.stringify;
 	const parse = JSON.parse;
 	const promiseThen = Promise.prototype.then;
@@ -746,3 +751,9 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 		},
 	};
 })`;
+
+export const LOCKDOWN_SOURCE = STRICT_MODE + LOCKDOWN_BODY;
+// Durable fingerprints the complete source. Keep its bytes and both variants' stack line numbers identical.
+export const PRELUDE_SOURCE = PRELUDE_HEADER + LOCKDOWN_SOURCE + PRELUDE_BODY;
+export const PRELUDE_POST_LOCKDOWN_SOURCE =
+	PRELUDE_HEADER + STRICT_MODE + LOCKDOWN_BODY.replace(/[^\n]+/g, "") + PRELUDE_BODY;
