@@ -134,7 +134,8 @@ function reserveCodemodeWorker(signal: AbortSignal | undefined, timeoutMs: numbe
 			clearTimeout(timer);
 			signal?.removeEventListener("abort", onAbort);
 			if (outcome === "aborted" || outcome === "timeout") {
-				codemodeWorkerWaiters.splice(codemodeWorkerWaiters.indexOf(waiter), 1);
+				const index = codemodeWorkerWaiters.indexOf(waiter);
+				if (index >= 0) codemodeWorkerWaiters.splice(index, 1);
 				admitCodemodeWorkers();
 			}
 			resolve(outcome);

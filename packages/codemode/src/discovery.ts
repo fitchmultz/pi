@@ -299,82 +299,50 @@ export function searchCatalog(
 	let pool = catalog.tools;
 	let documents: readonly SearchDocument[];
 	if (within === undefined) {
-		index.documents ??= allDocuments(catalog, index);
-		documents = index.documents;
+		documents = allDocuments(catalog, index);
 	} else {
 		// Multiple namespaces may interleave. Keep catalog order for ties.
 		pool =
 			within.length === 1
 				? toolsOf(index, within[0]!)
 				: pool.filter((tool) => within.some((namespace) => namespace.name === tool.namespace));
-		documents = pool.map((tool) => scopedDocument(index, tool));
+		documents = pool.map((tool) => cachedDocument(index.scoped, tool, undefined));
 	}
 	return rankDocuments(query, documents, limit).map((name) => pool.find((tool) => tool.name === name)!);
 }
 
-// A host can update a catalog in place between calls. Snapshot fields and order, not schema contents.
+// Hosts can mutate catalogs or nested inputSchema objects in place. Group namespaces by tool/namespace
+// identity, and reuse cached SearchDocument instances only when freshly computed text and namespace match
+// so unchanged tools still hit rankDocuments()'s WeakMap index while deep edits invalidate immediately.
 type CatalogIndex = {
-	tools: readonly (DiscoveryTool & { tool: DiscoveryTool })[];
-	namespaces: readonly (DiscoveryNamespace & { namespace: DiscoveryNamespace })[];
+	tools: readonly { tool: DiscoveryTool; namespace: string | undefined }[];
 	groups: ReadonlyMap<string | undefined, readonly DiscoveryTool[]>;
-	scoped: Map<DiscoveryTool, SearchDocument>;
-	documents?: readonly SearchDocument[];
+	scoped: WeakMap<DiscoveryTool, SearchDocument>;
+	global: WeakMap<DiscoveryTool, SearchDocument>;
 };
 
 const catalogIndexes = new WeakMap<DiscoveryCatalog, CatalogIndex>();
 
 function catalogIndex(catalog: DiscoveryCatalog): CatalogIndex {
 	let index = catalogIndexes.get(catalog);
-	if (!index || !matchesCatalog(index, catalog)) {
+	if (!index || !matchesGroups(index, catalog)) {
 		index = {
-			tools: catalog.tools.map((tool) => ({
-				tool,
-				name: tool.name,
-				description: tool.description,
-				namespace: tool.namespace,
-				inputSchema: tool.inputSchema,
-				outputSchema: tool.outputSchema,
-			})),
-			namespaces: catalog.namespaces.map((namespace) => ({
-				namespace,
-				name: namespace.name,
-				description: namespace.description,
-				instructions: namespace.instructions,
-			})),
+			tools: catalog.tools.map((tool) => ({ tool, namespace: tool.namespace })),
 			groups: Map.groupBy(catalog.tools, (tool) => tool.namespace),
-			scoped: new Map(),
+			scoped: index?.scoped ?? new WeakMap(),
+			global: index?.global ?? new WeakMap(),
 		};
 		catalogIndexes.set(catalog, index);
 	}
 	return index;
 }
 
-function matchesCatalog(index: CatalogIndex, catalog: DiscoveryCatalog): boolean {
-	if (catalog.tools.length !== index.tools.length || catalog.namespaces.length !== index.namespaces.length)
-		return false;
+function matchesGroups(index: CatalogIndex, catalog: DiscoveryCatalog): boolean {
+	if (catalog.tools.length !== index.tools.length) return false;
 	for (let i = 0; i < catalog.tools.length; i++) {
 		const tool = catalog.tools[i]!;
 		const saved = index.tools[i]!;
-		if (
-			tool !== saved.tool ||
-			tool.name !== saved.name ||
-			tool.description !== saved.description ||
-			tool.namespace !== saved.namespace ||
-			tool.inputSchema !== saved.inputSchema ||
-			tool.outputSchema !== saved.outputSchema
-		)
-			return false;
-	}
-	for (let i = 0; i < catalog.namespaces.length; i++) {
-		const namespace = catalog.namespaces[i]!;
-		const saved = index.namespaces[i]!;
-		if (
-			namespace !== saved.namespace ||
-			namespace.name !== saved.name ||
-			namespace.description !== saved.description ||
-			namespace.instructions !== saved.instructions
-		)
-			return false;
+		if (tool !== saved.tool || tool.namespace !== saved.namespace) return false;
 	}
 	return true;
 }
@@ -388,17 +356,23 @@ function allDocuments(catalog: DiscoveryCatalog, index: CatalogIndex): SearchDoc
 	);
 	return catalog.tools.map((tool) => {
 		const namespaceText = tool.namespace === undefined ? undefined : namespaces.get(tool.namespace);
-		const document = scopedDocument(index, tool);
-		return namespaceText === undefined ? document : { ...document, namespaceText };
+		return cachedDocument(index.global, tool, namespaceText);
 	});
 }
 
-function scopedDocument(index: CatalogIndex, tool: DiscoveryTool): SearchDocument {
-	let document = index.scoped.get(tool);
-	if (!document) {
-		document = { name: tool.name, text: toolSearchText(tool) };
-		index.scoped.set(tool, document);
+function cachedDocument(
+	cache: WeakMap<DiscoveryTool, SearchDocument>,
+	tool: DiscoveryTool,
+	namespaceText: string | undefined,
+): SearchDocument {
+	const text = toolSearchText(tool);
+	const saved = cache.get(tool);
+	if (saved && saved.name === tool.name && saved.text === text && saved.namespaceText === namespaceText) {
+		return saved;
 	}
+	const document: SearchDocument =
+		namespaceText === undefined ? { name: tool.name, text } : { name: tool.name, text, namespaceText };
+	cache.set(tool, document);
 	return document;
 }
 

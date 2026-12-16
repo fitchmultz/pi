@@ -213,6 +213,23 @@ describe("discovery after in-place edits", () => {
 		expect(searchCatalog(catalog, "red", 1)).toEqual([tool]);
 	});
 
+	it("refreshes global and scoped search results when nested inputSchema fields mutate in place", () => {
+		const namespace = { name: "docs" };
+		const schema = {
+			type: "object",
+			properties: { foo: { type: "string", description: "cerulean" } },
+		};
+		const tool = { name: "docs__find", namespace: "docs", inputSchema: schema };
+		const catalog: DiscoveryCatalog = { tools: [tool], namespaces: [namespace] };
+		expect(searchCatalog(catalog, "cerulean", 1)).toEqual([tool]);
+		expect(searchCatalog(catalog, "cerulean", 1, [namespace])).toEqual([tool]);
+		schema.properties.foo.description = "vermilion";
+		expect(searchCatalog(catalog, "cerulean", 1)).toEqual([]);
+		expect(searchCatalog(catalog, "vermilion", 1)).toEqual([tool]);
+		expect(searchCatalog(catalog, "cerulean", 1, [namespace])).toEqual([]);
+		expect(searchCatalog(catalog, "vermilion", 1, [namespace])).toEqual([tool]);
+	});
+
 	it("reindexes each changed search document field without replacing the document", () => {
 		const doc = { name: "first", text: "blue", namespaceText: "small" };
 		const docs = [doc];
