@@ -133,7 +133,8 @@ function readable(path: string): boolean {
 	}
 }
 
-// Keep real workers and signals, but advance the launcher's clock at ordered IPC boundaries.
+// fixture.run calls superviseCli in this Vitest process, so its deadline and kill timers use this clock.
+// Only the workers are subprocesses. Their numeric IPC messages advance the clock in order with startup events.
 function useLauncherClock() {
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 	const children = channel("child_process");

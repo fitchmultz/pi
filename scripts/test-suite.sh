@@ -13,15 +13,15 @@ case "$suite" in
 			exec "${vitest[@]}" --no-file-parallelism --reporter=verbose --reporter=github-actions "${filters[@]}"
 		fi
 		# Run repository policy, fixture and performance checks once on Linux Node 26.
-		# build-check always owns the documentation links, even without a matrix.
+		# build-check owns documentation links and CI scope, even without a matrix.
 		scripts=()
 		for file in scripts/*.test.mjs scripts/*.test.ts; do
 			case "$file" in
-				scripts/check-fork-doc-links.test.mjs) continue ;;
+				scripts/check-fork-doc-links.test.mjs|scripts/ci-scope.test.mjs) continue ;;
 				scripts/coding-agent-smoke.*|scripts/fork-release-liveness.*|scripts/install-fork.*|\
 				scripts/local-package-install.*|scripts/package-artifacts.*|scripts/package-files.*|\
 				scripts/profile-coding-agent-node.*|scripts/test-runner.*|scripts/workspace-build.*) ;;
-				*) [[ "${2:-}" == 26 ]] || continue ;;
+				*) [[ "${2:-}" == 26 && "$(uname -s)" == Linux ]] || continue ;;
 			esac
 			scripts+=("$file")
 		done
