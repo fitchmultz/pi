@@ -292,6 +292,33 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		expect(getMessageText(failedRead)).toContain("Working directory unavailable");
 	});
 
+	it("rechecks the selected directory if another tool_call hook removes it before execution", async () => {
+		const selected = makeDir();
+		const h = await createHarness({
+			initialActiveToolNames: ["read", "change_dir"],
+			extensionFactories: [
+				createChangeWorkingDirExtension(),
+				(pi) => {
+					pi.on("tool_call", (event) => {
+						if (event.toolName === "read") rmSync(selected, { recursive: true });
+					});
+				},
+			],
+		});
+		harnesses.push(h);
+		const path = join(h.tempDir, "outside.txt");
+		writeFileSync(path, "still readable");
+		await h.session.prompt(`/cwd ${selected}`);
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("read", { path }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("Done"),
+		]);
+		await h.session.prompt("Read the absolute path");
+		const result = getToolResult(h, "read");
+		expect(result.isError).toBe(true);
+		expect(getMessageText(result)).toContain(`Working directory unavailable: ${selected}`);
+	});
+
 	it("tries Unicode-space variants only for existing paths and writes the exact spelling after switching directories", async () => {
 		const formatPath = (path: string) => path.replaceAll(" ", "\u00a0");
 		const h = await createHarness({

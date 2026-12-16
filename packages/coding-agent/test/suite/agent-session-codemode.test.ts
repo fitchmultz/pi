@@ -1352,13 +1352,28 @@ describe("codemode options and store", () => {
 		// A read with a limit resolves to its page.
 		expect(
 			resultText(await run(harness, 'return (await tools.read({ path: "rows.json", limit: 2 })).split("\\n");')),
-		).toBe(
-			JSON.stringify([
-				"[",
-				" 0,",
-				"",
-				"[3000 more lines in file: to read them all, call read at offsets 3 and 2003 with no limit in one response. For a part, use offset=3 and a limit.]",
-			]),
+		).toBe(JSON.stringify(["[", " 0,", "", "[3000 more lines in file. Use offset=3 to continue.]"]));
+
+		// show() still uses the capped page+notice when the notice makes display text longer than the uncut JSON.
+		const edgeJson = JSON.stringify(Array(1999).fill(0));
+		writeFileSync(join(harness.tempDir, "edge.json"), edgeJson);
+		expect(resultText(await run(harness, 'await show(tools.read({ path: "edge.json", json: {} }));'))).toContain(
+			"[Showing JSON selection lines 1-2000 of 2001. Use offset=2001 with the same json={} to continue.]",
+		);
+	});
+
+	it("returns flat path:line: text from tools.grep while show() displays grouped output", async () => {
+		const harness = await createHarness({
+			initialActiveToolNames: ["codemode", "grep"],
+			extensionFactories: [createCodemodeExtension()],
+		});
+		harnesses.push(harness);
+		writeFileSync(join(harness.tempDir, "multi.ts"), "alpha\nbeta\nalpha\n");
+		expect(resultText(await run(harness, 'return await tools.grep({ path: "multi.ts", pattern: "alpha" });'))).toBe(
+			"multi.ts:1: alpha\nmulti.ts:3: alpha",
+		);
+		expect(resultText(await run(harness, 'await show(tools.grep({ path: "multi.ts", pattern: "alpha" }));'))).toBe(
+			'grep {"path":"multi.ts","pattern":"alpha"}\nmulti.ts:\n 1: alpha\n 3: alpha',
 		);
 	});
 

@@ -1,13 +1,15 @@
 import { getEventListeners } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createGrepTool } from "../src/core/tools/grep.ts";
+import { DEFAULT_MAX_BYTES } from "../src/core/tools/truncate.ts";
 import type { GrepOperations } from "../src/index.ts";
 import * as toolsManager from "../src/utils/tools-manager.ts";
 
-const expectedContent = [{ type: "text", text: "file.txt-1- before\nfile.txt:2: needle\nfile.txt-3- after" }];
+const expectedContent = [{ type: "text", text: "file.txt:\n 1- before\n 2: needle\n 3- after" }];
+const expectedFlat = "file.txt-1- before\nfile.txt:2: needle\nfile.txt-3- after";
 
 describe("PIF-386: non-UTF-8 paths in grep listings", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "pi-grep-encoding-"));
@@ -34,10 +36,10 @@ describe("PIF-386: non-UTF-8 paths in grep listings", () => {
 		}
 		writeFileSync(join(dir, "src/foo.ts"), "needle\n");
 		const search = (glob: string) => grep.execute("grep", { path: dir, pattern: "needle", glob });
-		expect((await search("src/**")).content).toEqual([{ type: "text", text: "src/foo.ts:1: needle" }]);
+		expect((await search("{src,test}/**")).content).toEqual([{ type: "text", text: "src/foo.ts:1: needle" }]);
 		writeFileSync(invalid("src"), "needle\n");
-		expect((await search("src/foo.ts")).content).toEqual([{ type: "text", text: "src/foo.ts:1: needle" }]);
-		await expect(search("src/*.ts")).rejects.toThrow(/non-UTF-8.*omit.*glob/i);
+		expect((await search("{src,test}/foo.ts")).content).toEqual([{ type: "text", text: "src/foo.ts:1: needle" }]);
+		await expect(search("{src,test}/*.ts")).rejects.toThrow(/non-UTF-8.*omit.*glob/i);
 	});
 
 	// Exercise raw listing bytes even on filesystems such as APFS that cannot store the invalid name.
@@ -59,7 +61,7 @@ esac
 		);
 		vi.stubEnv("PI_CODING_AGENT_DIR", dir);
 		const launches = vi.spyOn(toolsManager, "spawnSearchTool");
-		const search = grep.execute("grep", { path: dir, pattern: "needle", glob: "src/**" });
+		const search = grep.execute("grep", { path: dir, pattern: "needle", glob: "{src,test}/**" });
 		if (folder === "src") {
 			await expect(search).rejects.toThrow(/non-UTF-8.*omit.*glob/i);
 			expect(launches).toHaveBeenCalledOnce();
@@ -76,30 +78,43 @@ describe("PIF-386: filter paths before searching contents", () => {
 	afterAll(() => rmSync(cwd, { recursive: true, force: true }));
 	afterEach(() => vi.restoreAllMocks());
 
-	it.each(["src/**", "src/**/*.ts", "{src,test}/**/*.ts"])(
+	it.each(["src/**", "src/**/*.ts", "src/*", "src/a.ts", "many/*.ts", "{src,test}/**/*.ts"])(
 		"never opens ignored or out-of-scope files with %s",
 		async (glob) => {
-			mkdirSync(join(cwd, ".git"), { recursive: true });
-			mkdirSync(join(cwd, "src"), { recursive: true });
-			writeFileSync(join(cwd, ".gitignore"), "src/ignored.ts\n");
-			writeFileSync(join(cwd, "src/a.ts"), "needle\n");
-			writeFileSync(join(cwd, "src/ignored.ts"), "needle\n");
+			const dir = mkdtempSync(join(cwd, "scope-"));
+			const folder = glob.startsWith("many") ? "many" : "src";
+			mkdirSync(join(dir, ".git"));
+			mkdirSync(join(dir, folder));
+			writeFileSync(join(dir, ".gitignore"), `${folder}/ignored.ts\n`);
+			writeFileSync(join(dir, folder, "a.ts"), "needle\n");
+			const ignored = join(dir, folder, "ignored.ts");
+			writeFileSync(ignored, "needle\n");
 			// A literal backslash in a POSIX filename is not a directory boundary.
-			if (process.platform !== "win32") writeFileSync(join(cwd, "src\\decoy.ts"), "needle\n");
-			const other = join(cwd, "unrelated.ts");
+			if (process.platform !== "win32") writeFileSync(join(dir, `${folder}\\decoy.ts`), "needle\n");
+			const other = join(dir, "unrelated.ts");
 			writeFileSync(other, "needle\n");
 			chmodSync(other, 0);
+			chmodSync(ignored, 0);
 			// Observe actual launches as well: root can read files even with mode 000.
 			const launches = vi.spyOn(toolsManager, "spawnSearchTool");
 			try {
-				const result = await grep.execute("grep", { glob, pattern: "needle" });
-				expect(result.content).toEqual([{ type: "text", text: "src/a.ts:1: needle" }]);
-				const searches = launches.mock.calls.filter(([, args]) => args.includes("--json"));
-				expect(searches).toHaveLength(1);
-				const args = searches[0][1];
-				expect(args.slice(args.indexOf("--") + 1)).toEqual([expect.stringMatching(/^(?:\.\/)?src\/a\.ts$/)]);
+				const result = await grep.execute("grep", { path: dir, glob, pattern: "needle" });
+				expect(result.content).toEqual([{ type: "text", text: `${folder}/a.ts:1: needle` }]);
+				expect(result.structuredContent).toBe(`${folder}/a.ts:1: needle`);
+				const args = launches.mock.calls.at(-1)![1];
+				expect(args).toContain("--json");
+				if (glob.startsWith("{")) {
+					expect(launches).toHaveBeenCalledTimes(2);
+					expect(launches.mock.calls[0][1]).toContain("--files");
+					expect(args.slice(args.indexOf("--") + 1)).toEqual([expect.stringMatching(/^(?:\.\/)?src\/a\.ts$/)]);
+				} else {
+					expect(launches).toHaveBeenCalledOnce();
+					expect(args).toContainEqual(expect.stringMatching(/^!\/\{/));
+					expect(args.slice(args.indexOf("--") + 1)).toEqual(["."]);
+				}
 			} finally {
 				chmodSync(other, 0o600);
+				chmodSync(ignored, 0o600);
 			}
 		},
 	);
@@ -112,16 +127,65 @@ describe("PIF-386: filter paths before searching contents", () => {
 		expect(launches.mock.calls[0][1]).toContain("--files");
 	});
 
-	it("keeps basename and negative filters and explicit files single-pass", async () => {
+	it("prunes the safe prefix even when the remainder needs a listing", async () => {
+		const dir = mkdtempSync(join(cwd, "nested-"));
+		mkdirSync(join(dir, "root/src/lib"), { recursive: true });
+		writeFileSync(join(dir, "root/src/lib/x.ts"), "needle\n");
+		const launches = vi.spyOn(toolsManager, "spawnSearchTool");
+		const result = await grep.execute("grep", { path: dir, glob: "root/src/{lib,test}/*.ts", pattern: "needle" });
+		expect(result.structuredContent).toBe("root/src/lib/x.ts:1: needle");
+		expect(launches).toHaveBeenCalledTimes(2);
+		const listing = launches.mock.calls[0][1];
+		expect(listing).toContain("--files");
+		expect(listing).toContainEqual(expect.stringMatching(/^!\/\{/));
+		expect(listing).toContainEqual(expect.stringMatching(/^!\/root\/\{/));
+	});
+
+	it("keeps the exact directory depth, case, and ignore rules for nested prefixes", async () => {
+		const dir = mkdtempSync(join(cwd, "depth-"));
+		mkdirSync(join(dir, ".git"));
+		mkdirSync(join(dir, "pkg/src/deep"), { recursive: true });
+		mkdirSync(join(dir, "pkg/ignored"));
+		writeFileSync(join(dir, ".gitignore"), "pkg/ignored/\n");
+		for (const path of ["pkg/src/!foo.ts", "pkg/src/deep/bar.ts", "pkg/ignored/a.ts", "pkg/src.ts"]) {
+			writeFileSync(join(dir, path), "needle\n");
+		}
+		const search = async (glob: string) =>
+			(await grep.execute("grep", { path: dir, glob, pattern: "needle" })).structuredContent;
+		expect(await search("pkg/src/*")).toBe("pkg/src/!foo.ts:1: needle");
+		expect(await search("pkg/src/*.ts")).toBe("pkg/src/!foo.ts:1: needle");
+		expect(await search("pkg/SRC/**/*.ts")).toBe("No matches found");
+		expect(await search("pkg/ignored/**")).toBe("No matches found");
+	});
+
+	it.skipIf(process.platform === "win32")("falls back when the prefix names a file or a symlink", async () => {
+		const dir = mkdtempSync(join(cwd, "prefix-"));
+		mkdirSync(join(dir, "actual/src"), { recursive: true });
+		writeFileSync(join(dir, "actual/src/a.ts"), "needle\n");
+		writeFileSync(join(dir, "file"), "needle\n");
+		symlinkSync("actual", join(dir, "link"));
+		const launches = vi.spyOn(toolsManager, "spawnSearchTool");
+		for (const glob of ["file/**", "link/src/**"]) {
+			const result = await grep.execute("grep", { path: dir, glob, pattern: "needle" });
+			expect(result.structuredContent).toBe("No matches found");
+			expect(launches).toHaveBeenCalledOnce();
+			expect(launches.mock.calls[0][1]).toContain("--files");
+			launches.mockClear();
+		}
+	});
+
+	it("keeps basename and negative filters single-pass and searches an explicit file locally", async () => {
 		const launches = vi.spyOn(toolsManager, "spawnSearchTool");
 		const path = join(cwd, "single.ts");
 		writeFileSync(path, "single-pass\n");
-		for (const glob of [undefined, "*.ts", "**/*.ts", "!dist/**"]) {
-			await grep.execute("grep", { pattern: "single-pass", glob });
+		const filters = [undefined, "*.ts", "*.{ts,js}", "**/*.ts", "!dist/**"];
+		for (const glob of filters) {
+			const result = await grep.execute("grep", { pattern: "single-pass", glob });
+			expect(result.structuredContent).toBe("single.ts:1: single-pass");
 		}
 		const file = await grep.execute("grep", { pattern: "single-pass", path, glob: "absent/**" });
 		expect(file.content).toEqual([{ type: "text", text: "single.ts:1: single-pass" }]);
-		expect(launches).toHaveBeenCalledTimes(5);
+		expect(launches).toHaveBeenCalledTimes(filters.length);
 		for (const [, args] of launches.mock.calls) expect(args).toContain("--json");
 	});
 
@@ -130,28 +194,32 @@ describe("PIF-386: filter paths before searching contents", () => {
 		mkdirSync(join(cwd, "-dir"));
 		writeFileSync(join(cwd, file), "before\n--hidden\nafter\n");
 		const result = await grep.execute("grep", { glob: "-dir/**", pattern: "--hidden", context: 1 });
-		expect(result.content).toEqual([
-			{ type: "text", text: `${file}-1- before\n${file}:2: --hidden\n${file}-3- after` },
-		]);
+		expect(result.content).toEqual([{ type: "text", text: `${file}:\n 1- before\n 2: --hidden\n 3- after` }]);
+		expect(result.structuredContent).toBe(`${file}-1- before\n${file}:2: --hidden\n${file}-3- after`);
 	});
 
 	it("shares context and the global match limit across bounded batches", async () => {
 		mkdirSync(join(cwd, "many"));
 		for (let i = 0; i < 525; i++) writeFileSync(join(cwd, `many/${i}.ts`), "a\nhit\nb\n");
 		const launches = vi.spyOn(toolsManager, "spawnSearchTool");
-		const result = await grep.execute("grep", { glob: "many/*.ts", pattern: "hit", context: 1, limit: 513 });
+		const result = await grep.execute("grep", { glob: "{many,other}/*.ts", pattern: "hit", context: 1, limit: 513 });
 		expect(launches.mock.calls.filter(([, args]) => args.includes("--json")).length).toBeGreaterThan(1);
 		expect(result.details?.matchLimitReached).toBe(513);
 		const [block] = result.content;
 		const rows = block.type === "text" ? block.text.split("\n\n")[0].split("\n") : [];
-		expect(rows).toHaveLength(513 * 3);
+		expect(rows).toHaveLength(513 * 4);
 		const files = new Set<string>();
-		for (let i = 0; i < rows.length; i += 3) {
-			const name = rows[i + 1].split(":")[0];
+		const flat: string[] = [];
+		for (let i = 0; i < rows.length; i += 4) {
+			const name = rows[i].slice(0, -1);
 			files.add(name);
-			expect(rows.slice(i, i + 3)).toEqual([`${name}-1- a`, `${name}:2: hit`, `${name}-3- b`]);
+			expect(rows.slice(i, i + 4)).toEqual([`${name}:`, " 1- a", " 2: hit", " 3- b"]);
+			flat.push(`${name}-1- a`, `${name}:2: hit`, `${name}-3- b`);
 		}
 		expect(files.size).toBe(513);
+		expect(result.structuredContent).toBe(
+			`${flat.join("\n")}\n\n[513 matches limit reached. Use limit=1026 for more, or refine pattern]`,
+		);
 	});
 
 	it("bounds multibyte path arguments and stops listing once a batch proves truncation", async () => {
@@ -159,7 +227,7 @@ describe("PIF-386: filter paths before searching contents", () => {
 		const prefix = "文".repeat(70);
 		for (let i = 0; i < 360; i++) writeFileSync(join(cwd, `long/${prefix}${i}.ts`), "hit\n");
 		const launches = vi.spyOn(toolsManager, "spawnSearchTool");
-		const options = { pattern: "hit", glob: "long/*.ts" };
+		const options = { pattern: "hit", glob: "{long,other}/*.ts" };
 		const all = await grep.execute("grep", { ...options, limit: 360 });
 		expect(all.details?.truncation?.totalLines).toBe(360);
 		expect(all.details?.matchLimitReached).toBeUndefined();
@@ -189,11 +257,121 @@ describe("PIF-386: filter paths before searching contents", () => {
 		mkdirSync(join(cwd, dir));
 		// More than one batch so the listing stays suspended during the first content search.
 		for (let i = 0; i < 520; i++) writeFileSync(join(cwd, dir, `${i}.ts`), "hit\n");
-		await expect(grep.execute("grep", { glob: `${dir}/**`, pattern: "hit" }, controller.signal)).rejects.toThrow(
-			"Operation aborted",
-		);
+		await expect(
+			grep.execute("grep", { glob: `{${dir},other}/**`, pattern: "hit" }, controller.signal),
+		).rejects.toThrow("Operation aborted");
 		expect(launches).toHaveBeenCalledTimes(stage === "--files" ? 1 : 2);
 		expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+	});
+});
+
+describe("literal file searches", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "pi-grep-literal-"));
+	const grep = createGrepTool(cwd);
+	const path = "12066-file.txt";
+	const file = join(cwd, path);
+	afterAll(() => rmSync(cwd, { recursive: true, force: true }));
+	afterEach(() => vi.restoreAllMocks());
+
+	it("searches plain text, fixed strings and ASCII case folds without spawning", async () => {
+		const launches = vi.spyOn(toolsManager, "spawnSearchTool");
+		writeFileSync(file, "first\nNeedle [x]\nlast\n");
+		expect(grep.outputSchema).toMatchObject({ type: "string" });
+		for (const opts of [
+			{ pattern: "Needle" },
+			{ pattern: "[x]", literal: true },
+			{ pattern: "nEeDLe", ignoreCase: true },
+		]) {
+			const result = await grep.execute("grep", { path, ...opts });
+			expect(result.content).toEqual([{ type: "text", text: `${path}:2: Needle [x]` }]);
+			expect(result.structuredContent).toBe(`${path}:2: Needle [x]`);
+		}
+		const miss = await grep.execute("grep", { path, pattern: "missing" });
+		expect(miss.structuredContent).toBe("No matches found");
+		expect(launches).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ name: "regex", data: "needle\n", pattern: "ne.dle" },
+		{ name: "empty pattern", data: "needle\n", pattern: "" },
+		{ name: "NUL", data: "needle\0", pattern: "needle" },
+		{ name: "UTF-16", data: Buffer.from("\uFEFFneedle\n", "utf16le"), pattern: "needle" },
+		{ name: "invalid UTF-8", data: Buffer.from([0xff, 0x61]), pattern: "a" },
+		{ name: "Unicode file case fold", data: "K", pattern: "k", ignoreCase: true },
+		{ name: "Unicode pattern case fold", data: "K", pattern: "K", ignoreCase: true },
+		{ name: "over 4 MiB", data: Buffer.alloc(4 * 1024 * 1024 + 1, 32), pattern: "missing" },
+	])("leaves $name to ripgrep", async ({ data, pattern, ignoreCase }) => {
+		writeFileSync(file, data);
+		const launches = vi.spyOn(toolsManager, "spawnSearchTool");
+		const result = await grep.execute("grep", { path, pattern, ignoreCase });
+		expect(launches).toHaveBeenCalledOnce();
+		expect(launches.mock.calls[0][1]).toContain("--json");
+		if (ignoreCase) expect(result.structuredContent).toBe(`${path}:1: ${data}`);
+	});
+
+	it.each([
+		{ context: 1, limit: 2 },
+		{ context: 2, limit: 3 },
+		{ context: 1, limit: 4 },
+		{ context: Number.MAX_SAFE_INTEGER, limit: 4 },
+	])("matches rg with context=$context and limit=$limit, including late UTF-8 hits", async ({ context, limit }) => {
+		writeFileSync(
+			file,
+			`\uFEFF\none\rtwo 雪\r\n${"文😀".repeat(400)}雪${"z".repeat(500)}\n雪\nnext\n\nskip\nlast 雪`,
+		);
+		const launches = vi.spyOn(toolsManager, "spawnSearchTool");
+		const result = await grep.execute("grep", { path, pattern: "雪", context, limit });
+		expect(launches).not.toHaveBeenCalled();
+		const reference = await grep.execute("grep", { path, pattern: "[雪]", context, limit });
+		expect(launches).toHaveBeenCalledOnce();
+		expect(result).toEqual(reference);
+		expect(result.details?.matchLimitReached).toBe(limit < 4 ? limit : undefined);
+		expect(result.details?.linesTruncated).toBe(true);
+		expect(result.structuredContent).toContain(`${path}:2: one\rtwo 雪`);
+	});
+
+	it.each([3, 7])("keeps rows and flat output aligned with %i bytes left for another run", async (room) => {
+		const dir = mkdtempSync(join(cwd, "cap-"));
+		// Whichever file rg visits first, leave room for only a header, or for one inline row.
+		const lines = ["x", ...Array<string>(103).fill("x".repeat(490))];
+		const grouped = (name: string) => [`${name}:`, ...lines.map((line, i) => ` ${i + 1}: ${line}`)].join("\n");
+		const padding = DEFAULT_MAX_BYTES - room - Buffer.byteLength(`${grouped("a")}\n 105: `);
+		lines.push("x".repeat(padding));
+		for (const name of ["a", "b"]) writeFileSync(join(dir, name), lines.join("\n"));
+		const result = await grep.execute("grep", { path: dir, pattern: "x", limit: 300 });
+		const page = result.details?.truncation;
+		const first = page?.content[0];
+		const second = first === "a" ? "b" : "a";
+		const extra = room === 7 ? `\n${second}:1: x` : "";
+		const body = grouped(first) + extra;
+		const flat = lines.map((line, i) => `${first}:${i + 1}: ${line}`).join("\n") + extra;
+		expect(page).toMatchObject({
+			content: body,
+			truncated: true,
+			truncatedBy: "bytes",
+			totalLines: 212,
+			totalBytes: Buffer.byteLength(`${grouped("a")}\n${grouped("b")}`),
+			outputLines: body.split("\n").length,
+			outputBytes: Buffer.byteLength(body),
+		});
+		expect(result.content).toEqual([{ type: "text", text: `${body}\n\n[50.0KB limit reached]` }]);
+		expect(result.structuredContent).toBe(`${flat}\n\n[50.0KB limit reached]`);
+	});
+
+	it("matches binary files and character-level ? globs under anchored path globs", async () => {
+		const dir = mkdtempSync(join(cwd, "glob-edge-"));
+		mkdirSync(join(dir, "src"), { recursive: true });
+		writeFileSync(join(dir, "src", "bin.ts"), "needle\n\0\nneedle\n");
+		writeFileSync(join(dir, "src", "Ω.ts"), "needle\n");
+		writeFileSync(join(dir, "src", "ab.ts"), "needle\n");
+
+		for (const glob of ["src/*.ts", "src/**", "src/**/*.ts", "src/bin.ts"]) {
+			const res = await grep.execute("grep", { path: dir, pattern: "needle", glob });
+			expect(res.structuredContent).toContain("src/bin.ts:1: needle");
+			expect(res.structuredContent).toContain("src/bin.ts:4: needle");
+		}
+		const qRes = await grep.execute("grep", { path: dir, pattern: "needle", glob: "src/??.ts" });
+		expect(qRes.structuredContent).toBe("src/ab.ts:1: needle");
 	});
 });
 
@@ -214,6 +392,7 @@ describe("GrepOperations", () => {
 		const result = await tool.execute("grep", { pattern: "needle", context: 1 });
 
 		expect(result.content).toEqual(expectedContent);
+		expect(result.structuredContent).toBe(expectedFlat);
 		expect(legacyReadFile).not.toHaveBeenCalled();
 	});
 

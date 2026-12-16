@@ -20,9 +20,13 @@ describe.skipIf(process.platform === "win32")("search command dispatch", () => {
 
 	function install(name: string, output = ""): void {
 		const shell = process.platform === "android" ? "/system/bin/sh" : "/bin/sh";
-		writeFileSync(join(root, name), `#!${shell}\necho "${name} $1" >> "$SEARCH_LOG"\necho '${output}'\n`, {
-			mode: 0o755,
-		});
+		writeFileSync(
+			join(root, name),
+			`#!${shell}\necho "${name} $1" >> "$SEARCH_LOG"\n[ -n '${output}' ] && printf '%s\\0' '${output}'\n`,
+			{
+				mode: 0o755,
+			},
+		);
 	}
 
 	it.each(["missing", "not executable"])("uses fdfind without probes when fd is %s", async (state) => {

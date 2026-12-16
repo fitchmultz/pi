@@ -1,15 +1,18 @@
-import { stat } from "node:fs/promises";
-import { createInterface } from "node:readline";
+import { isUtf8 } from "node:buffer";
+import { realpath, stat } from "node:fs/promises";
+import type { Readable } from "node:stream";
 import { Minimatch } from "minimatch";
 import path from "path";
 import { type Static, Type } from "typebox";
 import { spawnSearchTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+import { buildPrefixExclusions } from "./glob-prune.ts";
 import { localMissingPathLookup, withMissingPathHint } from "./missing-path.ts";
 import {
 	existing,
 	findExisting,
 	hasGitPathSegment,
+	isAbsence,
 	localEntry,
 	lookupFailure,
 	pathExists,
@@ -76,6 +79,58 @@ const defaultFindOperations: FindOperations = {
 export interface FindToolOptions {
 	/** Custom operations for find. Default: local filesystem plus fd */
 	operations?: FindOperations;
+}
+
+/** A bad search root can fail at realpath, at chdir before fd starts, or in fd itself. */
+async function searchError(searchPath: string, fallback: string, stderr = ""): Promise<Error> {
+	let message = stderr || fallback;
+	let notDirectory = false;
+	try {
+		notDirectory = !(await stat(searchPath)).isDirectory();
+	} catch (error) {
+		if (isAbsence(error)) message = `Path not found: ${searchPath}`;
+		else if (error instanceof Error && "code" in error && error.code === "ENOTDIR") notDirectory = true;
+	}
+	if (notDirectory && !stderr) {
+		message = `[fd error]: Search path "${searchPath}" is not a directory.\n[fd error]: No valid search paths given.`;
+	}
+	return new Error(await withMissingPathHint(message, searchPath, localMissingPathLookup));
+}
+
+/** Split fd -0 output on NUL before decoding, joining only entries that cross a chunk boundary. */
+function scanFindEntries(
+	stdout: Readable,
+	onEntry: (buffer: Buffer, start: number, end: number, validUtf8: boolean) => void,
+): void {
+	const fragments: Buffer[] = [];
+	const scan = (buffer: Buffer) => {
+		const validUtf8 = isUtf8(buffer);
+		let start = 0;
+		for (let end = buffer.indexOf(0); end !== -1; end = buffer.indexOf(0, start)) {
+			if (end > start) onEntry(buffer, start, end, validUtf8);
+			start = end + 1;
+		}
+		if (start < buffer.length) onEntry(buffer, start, buffer.length, validUtf8);
+	};
+	stdout.on("data", (chunk: Buffer) => {
+		if (fragments.length > 0) {
+			const end = chunk.indexOf(0);
+			if (end === -1) {
+				fragments.push(chunk);
+				return;
+			}
+			fragments.push(chunk.subarray(0, end));
+			scan(Buffer.concat(fragments));
+			fragments.length = 0;
+			chunk = chunk.subarray(end + 1);
+		}
+		const tail = chunk.lastIndexOf(0) + 1;
+		if (tail > 0) scan(chunk.subarray(0, tail));
+		if (tail < chunk.length) fragments.push(chunk.subarray(tail));
+	});
+	stdout.on("end", () => {
+		if (fragments.length > 0) scan(Buffer.concat(fragments));
+	});
 }
 
 export function createFindToolDefinition(
@@ -209,7 +264,7 @@ export function createFindToolDefinition(
 						}
 
 						// Default implementation uses fd.
-						const args: string[] = ["--color=never", "--hidden"];
+						const args: string[] = ["--color=never", "--hidden", "-0"];
 						if (excludeGit) args.push("--exclude", ".git");
 
 						// fd normally ignores .gitignore outside git repos, so keep --no-require-git
@@ -262,6 +317,7 @@ export function createFindToolDefinition(
 										nocase: ignoreCase,
 									})
 								: undefined;
+						const relativeOutput = process.platform !== "win32" && (!isPathPattern || isRelativePathPattern);
 						if (windowsPathMatcher) {
 							args.push("--", "", searchPath);
 						} else {
@@ -269,25 +325,36 @@ export function createFindToolDefinition(
 							args.push("--glob", "--max-results", String(effectiveLimit + 1));
 							if (isPathPattern) args.push("--full-path");
 							if (isRelativePathPattern) {
-								// fd matches the absolute path, so the pattern is prefixed with the glob-escaped
-								// search path. Smart case is decided by the user's pattern, not by the search
-								// path's letters, so it is set explicitly.
-								const escapedRoot = searchPath.replace(/\/+$/, "").replace(/[\\*?[\]{}]/g, "\\$&");
+								// With no path operand fd matches against getcwd(), including through symlinks.
+								const realSearchPath = await realpath(searchPath).catch(async (error: Error) => {
+									throw await searchError(searchPath, error.message);
+								});
+								if (signal?.aborted) return;
+								const prune = buildPrefixExclusions(effectivePattern, { ignoreCase });
+								if (prune) {
+									for (const exclusion of prune.exclusions) args.push("--exclude", exclusion);
+								}
+								const escapedRoot = realSearchPath.replace(/\/+$/, "").replace(/[\\*?[\]{}]/g, "\\$&");
 								effectivePattern = `${escapedRoot}/${effectivePattern}`;
+								// Smart case depends only on the user's pattern, not the search root's letters.
 								if (ignoreCase) args.push("--ignore-case");
 							}
-							args.push("--", effectivePattern, searchPath);
+							args.push("--", effectivePattern);
+							if (!relativeOutput) args.push(searchPath);
 						}
 
 						// An abort during the .git lookup above already rejected the call, but there was no
 						// child to stop yet. Do not start fd.
 						if (signal?.aborted) return;
-						const child = await spawnSearchTool("fd", args, signal);
+						const fdCwd = relativeOutput ? searchPath : undefined;
+						const child = await spawnSearchTool("fd", args, signal, fdCwd).catch(async (error: Error) => {
+							if (!relativeOutput || signal?.aborted) throw error;
+							throw await searchError(searchPath, error.message);
+						});
 						if (!child) {
 							settle(() => reject(new Error("fd is not available and could not be downloaded")));
 							return;
 						}
-						const rl = createInterface({ input: child.stdout });
 						let stderr = "";
 						// Results within the limit, stored only up to the first one past the byte cap:
 						// truncateHead drops the rest anyway, so they are counted but not kept.
@@ -304,19 +371,32 @@ export function createFindToolDefinition(
 						};
 						if (signal?.aborted) stopChild();
 
-						const cleanup = () => {
-							rl.close();
-						};
-
 						child.stderr?.on("data", (chunk) => {
 							stderr += chunk.toString();
 						});
 
-						rl.on("line", (rawLine) => {
-							const line = rawLine.replace(/\r$/, "").trim();
-							if (!line) return;
-							const result = relativizeFindResultPath(line, searchPath);
-							if (windowsPathMatcher && !windowsPathMatcher.match(isRelativePathPattern ? result : line)) return;
+						const rootPrefix = searchPath.endsWith("/") ? searchPath : `${searchPath}/`;
+						scanFindEntries(child.stdout, (buffer, start, end, validUtf8) => {
+							if (resultLimitReached) return;
+							const store = outputBytes - 1 <= DEFAULT_MAX_BYTES;
+							let result: string | undefined;
+							let bytes: number;
+							if (relativeOutput) {
+								if (end - start >= 2 && buffer[start] === 46 && buffer[start + 1] === 47) start += 2;
+								if (end <= start) return;
+								if (store || !validUtf8) result = buffer.toString("utf8", start, end);
+								bytes = validUtf8 ? end - start : Buffer.byteLength(result!);
+							} else {
+								const raw = buffer.toString("utf8", start, end);
+								if (!raw) return;
+								result =
+									process.platform !== "win32" && raw.startsWith(rootPrefix)
+										? raw.slice(rootPrefix.length)
+										: relativizeFindResultPath(raw, searchPath);
+								if (windowsPathMatcher && !windowsPathMatcher.match(isRelativePathPattern ? result : raw))
+									return;
+								bytes = Buffer.byteLength(result);
+							}
 							if (resultCount === effectiveLimit) {
 								resultLimitReached = true;
 								// Without --max-results, fd keeps listing after the limit.
@@ -324,38 +404,22 @@ export function createFindToolDefinition(
 								return;
 							}
 							resultCount++;
-							if (outputBytes - 1 <= DEFAULT_MAX_BYTES) storedResults.push(result);
-							outputBytes += Buffer.byteLength(result, "utf-8") + 1;
+							if (store && result !== undefined) storedResults.push(result);
+							outputBytes += bytes + 1;
 						});
 
 						child.on("error", (error) => {
-							cleanup();
 							settle(() => reject(new Error(`Failed to run fd: ${error.message}`)));
 						});
 
 						child.on("close", async (code) => {
-							cleanup();
 							if (signal?.aborted) {
 								settle(() => reject(new Error("Operation aborted")));
 								return;
 							}
 							if (code !== 0 && resultCount === 0) {
-								let errorMsg = stderr.trim();
-								try {
-									if (!(await stat(searchPath)).isDirectory()) {
-										errorMsg ||= `Search path "${searchPath}" is not a directory.`;
-									}
-								} catch (error) {
-									if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-										errorMsg = `Path not found: ${searchPath}`;
-									}
-								}
-								const message = await withMissingPathHint(
-									errorMsg || `fd exited with code ${code}`,
-									searchPath,
-									localMissingPathLookup,
-								);
-								settle(() => reject(new Error(message)));
+								const error = await searchError(searchPath, `fd exited with code ${code}`, stderr.trim());
+								settle(() => reject(error));
 								return;
 							}
 							if (resultCount === 0) {

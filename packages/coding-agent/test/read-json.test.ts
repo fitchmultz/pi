@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Check } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createReadTool, createReadToolDefinition, type ReadToolInput } from "../src/core/tools/read.ts";
+import { stripJsonComments } from "../src/utils/json.ts";
 
 function textOutput(result: { content: Array<{ type: string; text?: string }> }): string {
 	return result.content.flatMap((part) => (part.type === "text" ? [part.text ?? ""] : [])).join("\n");
@@ -90,6 +91,12 @@ describe("read JSON selection", () => {
 		expect(textOutput(await read({ path, json: { path: "/categories", fields: ["correctness"] } }))).toBe(
 			'{\n  "correctness": "error"\n}',
 		);
+	});
+
+	it("only blanks trailing commas through consecutive comments and preserves diagnostics", () => {
+		const input = "[1, /*a*/ //b\r\n2,/*c*/ /*d*/\n]";
+		expect(stripJsonComments(input)).toBe("[1,          \r\n2            \n]");
+		expect(stripJsonComments("[1, /*a*/ ,]")).toBe("[1,       ,]");
 	});
 
 	it("preserves comment markers, commas and escapes inside JSONC strings", async () => {
@@ -236,7 +243,7 @@ describe("read JSON selection", () => {
 		const json = { path: "/rows", fields: ["id"] };
 		const first = await read({ path, json, limit: 4 });
 		expect(textOutput(first)).toBe(
-			'[\n  {\n    "id": 0\n  },\n\n[4 more lines in JSON selection: to read them all, call read at offset 5 with the same json and no limit. For a part, use offset=5 and a limit with the same json={"path":"/rows","fields":["id"]}.]',
+			'[\n  {\n    "id": 0\n  },\n\n[4 more lines in JSON selection. Use offset=5 with the same json={"path":"/rows","fields":["id"]} to continue.]',
 		);
 		expect(textOutput(await read({ path, json, offset: 5 }))).toBe('  {\n    "id": 1\n  }\n]');
 		expect(textOutput(await read({ path, json, offset: 9, limit: 2 }))).toBe(
@@ -261,6 +268,21 @@ describe("read JSON selection", () => {
 		const next = await read({ path, json, offset: 2001 });
 		expect(next.details).toBeUndefined();
 		expect(JSON.parse(`${first.details?.truncation?.content}\n${textOutput(next)}`)).toEqual(rows);
+	});
+
+	it("reads the JSON document only once for a past-end page", async () => {
+		let reads = 0;
+		const tool = createReadTool(directory, {
+			operations: {
+				access: async () => {},
+				readFile: async () => Buffer.from(`[${++reads}]`),
+			},
+		});
+		const result = await tool.execute("read-json", { path, offset: 5, limit: 2, json: {} });
+		expect(textOutput(result)).toBe(
+			"[Offset 5 is past the end: the JSON selection has 3 lines. Reading from line 2 instead.]\n\n  1\n]",
+		);
+		expect(reads).toBe(1);
 	});
 
 	it("applies the byte cap to formatted JSON and keeps continuation within that selection", async () => {

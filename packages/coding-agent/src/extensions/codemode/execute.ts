@@ -795,7 +795,7 @@ function startScript(
 					}
 				}
 				const shown = textOf(outcome.result);
-				if (shown.length > 0 && value.length > shown.length) setDisplay?.(shown);
+				if (shown.length > 0 && shown !== value) setDisplay?.(shown);
 			}
 			return value;
 		},

@@ -4,6 +4,30 @@ Offline source-owner benchmark harness (`scripts/performance/run.mjs`) and froze
 
 ## Key measured deltas
 
+### File and search tools (read, grep, find) (2026-12-16)
+
+Compared `9f8620642` against the optimized `read`, `grep`, and `find` paths on Apple M5 Max (18 cores, 128 GiB, Node 26.15.0, ripgrep 16.0.0, fd 10.5.2; background load 6.7–7.6). Alternating pairs validated outputs with SHA-256 or canonical row-tuple parity (0 errors across 2,190 custom pairs). First-touch `read` runs used 20 distinct APFS clones (exceeding the 16-entry sparse-index LRU) with warm OS page cache; repeat runs measure the in-process indexed path.
+
+| Workload | Pairs | Before, ms (range) | After, ms (range) | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| `read` 2.2 KB / 43 KB / 126 KB repeated | 101 | 0.180 / 0.296 / 0.480 | 0.077 / 0.119 / 0.184 | 2.3–2.6× |
+| `read` 52.2 MB head 50 (first-touch / repeat) | 20 / 21 | 21.61 (19.58–26.28) / 18.90 (18.00–23.63) | 12.28 (11.78–13.51) / 0.182 (0.142–0.441) | 1.8× / 104× |
+| `read` 52.2 MB unbounded (first-touch / repeat) | 20 / 21 | 27.86 (24.12–30.04) / 24.81 (23.82–26.65) | 11.72 (10.24–16.88) / 0.358 (0.331–0.446) | 2.4× / 69× |
+| `read` 52.2 MB past EOF (first-touch / repeat) | 20 / 21 | 31.83 (31.44–36.82) / 34.32 (33.56–57.19) | 10.35 (10.04–12.24) / 0.139 (0.114–0.244) | 3.1× / 246× |
+| `read` 5 MiB single line (first-touch / repeat) | 20 / 21 | 2.015 (1.897–5.251) / 0.935 (0.877–4.611) | 0.517 (0.481–1.621) / 0.410 (0.381–1.513) | 3.9× / 2.3× |
+| `read` 5.4 MB JSONC whole / projected | 20 | 48.09 (38.65–64.96) / 21.15 (18.06–26.39) | 21.48 (18.30–27.43) / 10.69 (10.02–15.17) | 2.2× / 2.0× |
+| `read` PNG + `normalizeToolResultImages` | 11 | 182.42 (179.86–186.85) | 158.34 (156.64–161.91) | 1.15× |
+| `grep` single-file literal (`read.ts` 26 KB, hit / miss) | 101 | 3.569 (3.131–4.684) / 3.278 (3.043–4.325) | 0.145 (0.108–0.266) / 0.104 (0.080–0.163) | 24.6× / 31.4× |
+| `grep` single-file literal (`large-session.jsonl` 974 KB, hit / miss) | 101 | 3.430 (3.187–5.228) / 3.373 (3.146–4.683) | 0.402 (0.361–1.420) / 0.300 (0.271–0.642) | 8.5× / 11.3× |
+| `grep` anchored glob (`packages/**/*.ts` / 32k-file repo subtree) | 13 / 9 | 85.55 (83.05–91.38) / 64.52 (62.26–67.41) | 31.27 (29.25–32.14) / 18.96 (17.66–19.18) | 2.7× / 3.4× |
+| `find` anchored glob (8.3k-file / 32k-file repo) | 15 / 9 | 18.04 (16.34–21.17) / 20.75 (18.36–24.29) | 11.40 (10.59–14.31) / 10.66 (9.03–12.95) | 1.6× / 1.95× |
+| `find` `*` limit 10k (8.3k-file / 32k-file repo) | 15 / 9 | 27.73 (25.70–36.80) / 26.60 (24.15–27.90) | 19.31 (17.25–27.46) / 19.09 (15.56–21.55) | 1.44× / 1.39× |
+
+- **Official tools harness (`scripts/performance/run.mjs --groups tools`, 3 fresh trials × 7 calls):** `read-head` 15.87 → 1.224 ms (13.0×), `read-page` 12.95 → 1.161 ms (11.2×), `read-limit` 9.987 → 0.332 ms (30.1×), `read-json` 5.984 → 6.135 ms (flat, `JSON.parse`-bound). `grep-context` (6.887 → 6.779 ms verified separately) intentionally changes serialized output because contiguous matches group in text while keeping flat `structuredContent`.
+- **Memory & CPU (7 isolated process pairs):** 52 MB head read CPU fell 50.09 → 25.11 ms (first) and 39.08 → 2.22 ms (repeat), peak RSS 122.4 → 106.1 MiB, heap delta 4.91 → 0.07 MiB. JSONC whole CPU fell 86.60 → 35.34 ms and peak RSS 216.6 → 162.4 MiB. The 16-entry sparse index held 270.7 KiB (260–284 KiB) of GC-measured heap after 20 distinct 52 MB files. Large `find` 10k Node CPU fell 15.30 → 2.36 ms.
+- **Calling-agent token & page-capacity impact:** replaying 300 recent local journals (6,582 direct `grep` and explicit-`limit` `read` outputs) saved 731,046 chars (16.96%) on `grep` outputs and 229,601 chars (56.80% of continuation notices) on explicit-`limit` `read` calls—960,647 chars (~240k estimated tokens at 4 chars/token) with zero outputs growing. On dense 50 KiB byte-capped `grep` queries, grouped output fit +32% to +120% more matches per page (e.g., 470 → 1,034 matches on `interactive-mode.ts`).
+- **Trade-offs & unchanged paths:** plain JSON projection remains `JSON.parse`-bound (5.9 ms); unrestricted and basename `grep` and small/zero-match `find` remain `rg`/`fd`-bound; dense exact-filename relative `grep` globs took 7–9% longer wall time while parsing and returning 86–120% more matches per 50 KiB page; flat `structuredContent` for codemode grows proportionally when grouped pages carry more rows.
+
 ### Workspace builds
 
 `npm run build` starts schema and telemetry first so AI and Chord can start sooner. The scheduler runs the package commands in the configured shell instead of starting npm for each one. AI, Chord, Durable and the coding agent use TypeScript's incremental checker. TypeScript alone considers a build current even if an output was deleted, so `scripts/compile.mjs` checks the build info against the JavaScript, declarations and their maps before reuse. Removing `.artifacts/tsc` forces a full compile. The catalog checks, asset copies and CLI bundling still run every time.

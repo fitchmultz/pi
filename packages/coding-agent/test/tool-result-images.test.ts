@@ -1,6 +1,8 @@
 import { crc32, deflateSync } from "node:zlib";
 import { getImageDimensions } from "@earendil-works/pi-tui";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createReadTool } from "../src/core/tools/read.ts";
+import * as imageProcess from "../src/utils/image-process.ts";
 import type { ToolResultContent } from "../src/utils/tool-result-images.ts";
 import { normalizeToolResultImages } from "../src/utils/tool-result-images.ts";
 
@@ -56,6 +58,41 @@ function imageBlock(bytes: Buffer, mimeType: string): ToolResultContent {
 }
 
 describe("normalizeToolResultImages", () => {
+	it("skips an unchanged read image only under the same policy and processes hook edits and new blocks", async () => {
+		const process = vi.spyOn(imageProcess, "processImage");
+		try {
+			const tool = createReadTool(".", {
+				resizeOptions: { maxHeight: 100, maxWidth: 90 },
+				operations: {
+					access: async () => {},
+					detectImageMimeType: async () => "image/png",
+					readFile: async () => Buffer.from(TINY_PNG_BASE64, "base64"),
+				},
+			});
+			const { content } = await tool.execute("image", { path: "tiny.png" });
+			const block = content.find((entry) => entry.type === "image")!;
+			const policy = { autoResizeImages: true, resizeOptions: { maxWidth: 90, maxHeight: 100 } };
+			expect(await normalizeToolResultImages(content, policy)).toBe(content);
+			expect(process).toHaveBeenCalledTimes(1);
+			await normalizeToolResultImages([block, { ...block }], policy);
+			expect(process).toHaveBeenCalledTimes(2);
+			await normalizeToolResultImages(content, { ...policy, autoResizeImages: false });
+			await normalizeToolResultImages(content, {
+				...policy,
+				resizeOptions: { ...policy.resizeOptions, maxBytes: 1024 },
+			});
+			expect(process).toHaveBeenCalledTimes(4);
+			block.mimeType = "image/jpeg";
+			await normalizeToolResultImages(content, policy);
+			block.mimeType = "image/png";
+			block.data = createPng(2, 1).toString("base64");
+			await normalizeToolResultImages(content, policy);
+			expect(process).toHaveBeenCalledTimes(6);
+		} finally {
+			process.mockRestore();
+		}
+	});
+
 	it("returns the original array when there are no image blocks", async () => {
 		const content: ToolResultContent[] = [{ type: "text", text: "no images here" }];
 

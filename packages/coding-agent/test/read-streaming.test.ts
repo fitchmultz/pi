@@ -1,26 +1,12 @@
 import { execFileSync } from "child_process";
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { appendFileSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "fs";
 import type * as fsPromises from "fs/promises";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import { pathToFileURL } from "url";
-import type * as util from "util";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createReadToolDefinition, type ReadOperations } from "../src/core/tools/read.ts";
 import { DEFAULT_MAX_BYTES, formatSize, type TruncationResult, truncateHead } from "../src/core/tools/truncate.ts";
-
-// Runs when the read tool decodes a chunk: the file is open and partly read, so a test can change it mid-read.
-const decodeHook = vi.hoisted(() => ({ run: undefined as (() => void) | undefined }));
-vi.mock("util", async (importOriginal) => {
-	const actual = await importOriginal<typeof util>();
-	class HookedTextDecoder extends actual.TextDecoder {
-		decode(...args: Parameters<util.TextDecoder["decode"]>): string {
-			decodeHook.run?.();
-			return super.decode(...args);
-		}
-	}
-	return { ...actual, TextDecoder: HookedTextDecoder };
-});
 
 /**
  * The offsets a notice names for reading lines from `start` (0-indexed) to the end, found by reading page
@@ -47,13 +33,27 @@ function referenceReadCalls(offsets: number[], limit: number | undefined): strin
 	return `call read at ${list}${limit === undefined ? "" : " with no limit"}${offsets.length > 1 ? " in one response" : ""}`;
 }
 
-// Runs when a file is opened, so a test can abort while the read tool opens the file.
+// Observe real file operations, including the position of indexed reads and changes between chunks.
 const openHook = vi.hoisted(() => ({ run: undefined as (() => void) | undefined }));
+const readHook = vi.hoisted(() => ({
+	run: undefined as ((position: number | null, length: number) => void) | undefined,
+}));
 vi.mock("fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof fsPromises>();
-	const open: typeof actual.open = (...args) => {
+	const open: typeof actual.open = async (...args) => {
 		openHook.run?.();
-		return actual.open(...args);
+		const handle = await actual.open(...args);
+		if (readHook.run) {
+			const read = handle.read.bind(handle);
+			handle.read = new Proxy(read, {
+				async apply(target, receiver, args) {
+					const result = await Reflect.apply(target, receiver, args);
+					readHook.run?.(args[3], result.bytesRead);
+					return result;
+				},
+			});
+		}
+		return handle;
 	};
 	return { ...actual, open };
 });
@@ -117,11 +117,7 @@ function referenceRead(
 		const remaining = totalFileLines - (startLine + userLimitedLines);
 		const more = remaining === 1 ? "1 more line" : `${remaining} more lines`;
 		const nextOffset = startLine + userLimitedLines + 1;
-		const offsets = referencePageOffsets(allLines, nextOffset - 1);
-		const notice = offsets
-			? `${more} in file: to read them all, ${referenceReadCalls(offsets, requestedLimit)}. For a part, use offset=${nextOffset} and a limit.`
-			: `${more} in file. Use offset=${nextOffset} to continue.`;
-		outputText = `${truncation.content}\n\n[${notice}]`;
+		outputText = `${truncation.content}\n\n[${more} in file. Use offset=${nextOffset} to continue.]`;
 	} else {
 		outputText = truncation.content;
 	}
@@ -288,7 +284,7 @@ describe("read tool streaming", () => {
 		const path = join(tempDir, "paged.txt");
 		// The pages end at the byte cap, at the line cap and at the end of the file.
 		const text = [
-			lines(600, (i) => `${i} ${"b".repeat(120)}`),
+			lines(900, (i) => `${i} ${"b".repeat(120)}`),
 			lines(2500, (i) => `s${i}`),
 			lines(200, (i) => `${i} ${"€".repeat(60)}`),
 		].join("\n");
@@ -298,13 +294,17 @@ describe("read tool streaming", () => {
 			const result = await tool.execute("call", { path, ...input }, undefined, undefined, undefined as never);
 			return result.content[0].type === "text" ? result.content[0].text : "";
 		};
-		const first = await read({ limit: 100 });
+		const first = await read({ limit: 500 });
 		const named = /to read them all, call read at offsets (.+) with no limit in one response\./.exec(first);
 		const offsets = named?.[1].split(/, | and /).map(Number) ?? [];
 		expect(offsets).toHaveLength(3);
+		expect(offsets[0]).toBe(first.split("\n\n[Showing")[0].split("\n").length + 1);
 		const pages = await Promise.all(offsets.map((offset) => read({ offset })));
 		expect(pages.map((page) => page.replace(/\n\n\[Showing lines [^\]]*\]$/, "")).join("\n")).toBe(
-			text.split("\n").slice(100).join("\n"),
+			text
+				.split("\n")
+				.slice(offsets[0] - 1)
+				.join("\n"),
 		);
 		expect(pages[2]).not.toContain("offset=");
 	});
@@ -333,7 +333,7 @@ describe("read tool streaming", () => {
 		}
 	});
 
-	it("reads local files through the default stream", async () => {
+	it("reads local files through a single handle", async () => {
 		const path = join(tempDir, "local.txt");
 		const text = lines(3000, (i) => `${i} ${"w".repeat(i % 40)}`);
 		writeFileSync(path, text);
@@ -352,12 +352,93 @@ describe("read tool streaming", () => {
 		);
 	});
 
+	it("reads and sniffs a small file once, even for a past-end offset", async () => {
+		const path = join(tempDir, "short.txt");
+		writeFileSync(path, "\nfirst\nlast\n");
+		const opened = vi.fn();
+		const reads = vi.fn();
+		openHook.run = opened;
+		readHook.run = reads;
+		try {
+			const result = await createReadToolDefinition(tempDir).execute(
+				"call",
+				{ path, offset: 8, limit: 2 },
+				undefined,
+				undefined,
+				undefined as never,
+			);
+			expect(result.structuredContent).toBe(
+				"[Offset 8 is past the end: the file has 3 lines. Reading from line 2 instead.]\n\nfirst\nlast\n",
+			);
+			expect(opened).toHaveBeenCalledOnce();
+			expect(reads).toHaveBeenCalledOnce();
+		} finally {
+			openHook.run = undefined;
+			readHook.run = undefined;
+		}
+	});
+
+	it("seeks to the indexed tail and pages, then discards the index on a same-size replacement", async () => {
+		const path = join(tempDir, "indexed.txt");
+		const text = `${lines(50000, (i) => `${i} ${"字".repeat(10)}`)}\n`;
+		writeFileSync(path, text);
+		const tool = createReadToolDefinition(tempDir);
+		const positions: (number | null)[] = [];
+		readHook.run = (pos) => positions.push(pos);
+		const read = (offset: number, limit?: number) =>
+			outcome(() => tool.execute("call", { path, offset, limit }, undefined, undefined, undefined as never));
+		try {
+			expect(await read(51000, 2)).toEqual(referenceRead(text, path, 51000, 2));
+			const firstPass = Math.ceil(Buffer.byteLength(text) / (512 * 1024));
+			expect(positions).toHaveLength(firstPass + 1);
+			expect(positions.at(-1)).toBeGreaterThan(Buffer.byteLength(text) - 40_000);
+			for (const [offset, limit] of [
+				[48000, 2],
+				[51000, 2],
+				[2049, undefined],
+			] as const) {
+				positions.length = 0;
+				expect(await read(offset, limit)).toEqual(referenceRead(text, path, offset, limit));
+				expect(positions).toHaveLength(1);
+				expect(positions[0]).toBeGreaterThan(0);
+			}
+			const replacement = text.replace("\n", " ");
+			writeFileSync(`${path}.new`, replacement);
+			renameSync(`${path}.new`, path);
+			positions.length = 0;
+			expect(await read(48000, 2)).toEqual(referenceRead(replacement, path, 48000, 2));
+			expect(positions).toHaveLength(firstPass);
+		} finally {
+			readHook.run = undefined;
+		}
+	});
+
+	it("preserves exact page counts and malformed UTF-8 bytes across local reads and cache hits", async () => {
+		const path = join(tempDir, "invalid.txt");
+		const bytes = Buffer.concat([
+			Buffer.from("\uFEFFone\r\ntwo\n"),
+			Buffer.alloc(512 * 1024 - 13, "x"),
+			Buffer.from("😀\n"),
+			Buffer.from("😀\n".repeat(115000)),
+			Buffer.from([0xe2, 0x82, 0x0a, 0xed, 0xa0, 0x80, 0x0a]),
+		]);
+		writeFileSync(path, bytes);
+		const text = bytes.toString("utf8");
+		const tool = createReadToolDefinition(tempDir);
+		for (const [offset, limit] of [[1], [1, 100000], [3], [4], [114999], [115007, 3]] as const) {
+			const result = await outcome(() =>
+				tool.execute("call", { path, offset, limit }, undefined, undefined, undefined as never),
+			);
+			expect(result, `${offset}, ${limit}`).toEqual(referenceRead(text, path, offset, limit));
+		}
+	});
+
 	it("reads a local file up to its size when opened, like fs.readFile", async () => {
 		const path = join(tempDir, "growing.txt");
-		// Larger than one 64 KB stream chunk, so the append lands before the stream reaches the end.
-		writeFileSync(path, `head\n${"x".repeat(200_000)}`);
-		decodeHook.run = () => {
-			decodeHook.run = undefined;
+		// Larger than a 512 KiB chunk, so the append lands before the reader reaches the end.
+		writeFileSync(path, `head\n${"x".repeat(800_000)}`);
+		readHook.run = () => {
+			readHook.run = undefined;
 			appendFileSync(path, "\nadded");
 		};
 		const tool = createReadToolDefinition(tempDir);
@@ -396,12 +477,12 @@ describe("read tool streaming", () => {
 
 	it("stops reading a local file when aborted mid-read", async () => {
 		const path = join(tempDir, "abort-mid-read.txt");
-		// Many 64 KB stream chunks, so the abort lands with most of the file unread.
+		// Abort after the first of several chunks.
 		writeFileSync(path, "x".repeat(1024 * 1024));
 		const controller = new AbortController();
-		let decodedChunks = 0;
-		decodeHook.run = () => {
-			decodedChunks++;
+		let chunks = 0;
+		readHook.run = () => {
+			chunks++;
 			controller.abort();
 		};
 		try {
@@ -411,9 +492,9 @@ describe("read tool streaming", () => {
 			);
 			await new Promise((resolve) => setTimeout(resolve, 20));
 		} finally {
-			decodeHook.run = undefined;
+			readHook.run = undefined;
 		}
-		expect(decodedChunks).toBe(1);
+		expect(chunks).toBe(1);
 	});
 
 	it("reads a 200 MB line with a 64 MB heap", () => {

@@ -1,13 +1,14 @@
+import { isUtf8 } from "node:buffer";
+import type { Stats } from "node:fs";
 import type { ImageContent, ModelImageResizeOptions, TextContent } from "@earendil-works/pi-ai";
-import { constants } from "fs";
-import { access as fsAccess, open as fsOpen, readFile as fsReadFile } from "fs/promises";
+import { type FileHandle, open as fsOpen } from "fs/promises";
 import { type Static, Type } from "typebox";
-import { TextDecoder } from "util";
 import { processImage } from "../../utils/image-process.ts";
-import { detectSupportedImageMimeTypeFromFile } from "../../utils/mime.ts";
+import { detectSupportedImageMimeType } from "../../utils/mime.ts";
+import { markNormalizedImage } from "../../utils/tool-result-images.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { localMissingPathLookup, withMissingPathHint } from "./missing-path.ts";
-import { findFile, readCandidates } from "./path-utils.ts";
+import { findExisting, findFile, localEntry, readCandidates } from "./path-utils.ts";
 import { extractReadJson, type ReadJsonOptions, readJsonSchema } from "./read-json.ts";
 import { readRenderers } from "./renderers/read.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -17,7 +18,6 @@ import {
 	formatSize,
 	STRUCTURED_MAX_BYTES,
 	type TruncationResult,
-	truncateHead,
 } from "./truncate.ts";
 
 const readSchema = Type.Object({
@@ -108,32 +108,6 @@ export interface ReadOperations {
 	createReadStream?: (absolutePath: string, options: { signal?: AbortSignal }) => AsyncIterable<Uint8Array>;
 }
 
-const defaultReadOperations: ReadOperations = {
-	readFile: (path) => fsReadFile(path),
-	createReadStream: readLocalFileChunks,
-	access: (path) => fsAccess(path, constants.R_OK),
-	detectImageMimeType: detectSupportedImageMimeTypeFromFile,
-};
-
-/**
- * Stream a local file the way fs.readFile reads it: a regular file up to its size when opened, so text
- * appended during the read is not counted and a growing file still ends; a file reporting size 0 (such
- * as /proc files) and other file types until EOF. Abort is left to the read tool, which stops consuming
- * the stream when its signal aborts; leaving its loop closes the stream.
- */
-async function* readLocalFileChunks(path: string): AsyncIterable<Uint8Array> {
-	const handle = await fsOpen(path, "r");
-	try {
-		const stats = await handle.stat();
-		const end = stats.isFile() && stats.size > 0 ? stats.size - 1 : undefined;
-		// No signal for the stream: one that aborts before the stream's iterator attaches makes the stream
-		// emit an 'error' no listener handles, which crashes the process (#11956).
-		yield* handle.createReadStream({ end, autoClose: false });
-	} finally {
-		await handle.close();
-	}
-}
-
 export interface ReadToolOptions {
 	/** Whether to auto-resize images. Default: true */
 	autoResizeImages?: boolean;
@@ -206,172 +180,568 @@ function readCallsAt(offsets: number[], qualifiers: string[]): string {
 	return `call read at ${list}${conditions}${offsets.length > 1 ? " in one response" : ""}`;
 }
 
-/** Stream text when the operations support it. JSON selection needs the whole document. */
-async function selectLines(
-	ops: ReadOperations,
-	absolutePath: string,
-	startLine: number,
-	limit: number | undefined,
-	json: ReadJsonOptions | undefined,
-	signal: AbortSignal | undefined,
-): Promise<SelectedLines> {
-	return json === undefined && ops.createReadStream
-		? selectLinesFromStream(ops.createReadStream(absolutePath, { signal }), startLine, limit, signal)
-		: selectLinesFromBuffer(await ops.readFile(absolutePath), startLine, limit, json);
-}
-
-/**
- * Select lines from a whole file in memory. A JSON selection is pretty-printed first, so lines and
- * limits apply to that text.
- */
-function selectLinesFromBuffer(
-	buffer: Buffer,
-	startLine: number,
-	limit: number | undefined,
-	json: ReadJsonOptions | undefined,
-): SelectedLines {
-	const text = buffer.toString("utf-8");
-	const allLines = (json === undefined ? text : extractReadJson(text, json)).split("\n");
-	const endsWithNewline = allLines.length > 1 && allLines.at(-1) === "";
-	const endLine = limit === undefined ? undefined : Math.min(startLine + limit, allLines.length);
-	const selected = allLines.slice(startLine, endLine).join("\n");
-	const truncation = truncateHead(selected);
-	const firstLineBytes = truncation.firstLineExceedsLimit ? Buffer.byteLength(allLines[startLine], "utf-8") : 0;
-	return {
-		totalFileLines: endsWithNewline ? allLines.length - 1 : allLines.length,
-		endsWithNewline,
-		truncation,
-		firstLineBytes,
-		lineBytes: (line) => Buffer.byteLength(allLines[line], "utf-8"),
-		uncutText:
-			limit === undefined && truncation.truncated && truncation.totalBytes <= STRUCTURED_MAX_BYTES
-				? selected
-				: undefined,
-	};
-}
-
 // Lines and bytes measured past the first selected line: the shown page and the pages a notice can name.
 const MEASURED_LINES = (MAX_NAMED_PAGES + 1) * DEFAULT_MAX_LINES;
 const MEASURED_BYTES = (MAX_NAMED_PAGES + 1) * DEFAULT_MAX_BYTES;
+const CHUNK_BYTES = 512 * 1024;
+const INDEX_MIN_BYTES = 256 * 1024;
+const CHECKPOINT_LINES = 1024;
+const INDEX_CAPACITY = 16;
+
+interface FileLines {
+	totalFileLines: number;
+	endsWithNewline: boolean;
+}
+
+interface LineIndex extends FileLines {
+	stats: Stats;
+	checkpoints: number[];
+	isValidUtf8: boolean;
+}
+
+const indexes = new Map<string, LineIndex>();
+
+function cachedIndex(path: string, stats: Stats): LineIndex | undefined {
+	const index = indexes.get(path);
+	if (!index) return;
+	indexes.delete(path);
+	const old = index.stats;
+	if (
+		old.dev !== stats.dev ||
+		old.ino !== stats.ino ||
+		old.size !== stats.size ||
+		old.mtimeMs !== stats.mtimeMs ||
+		old.ctimeMs !== stats.ctimeMs
+	)
+		return;
+	indexes.set(path, index);
+	return index;
+}
+
+/** An explicit read immediately after the final newline still selects the empty last slot. */
+function resolveStart(file: FileLines, start: number, limit: number | undefined): number {
+	return start < file.totalFileLines + Number(file.endsWithNewline)
+		? start
+		: Math.max(0, file.totalFileLines - (limit ?? PAST_END_LINES));
+}
+
+/** Measure each complete line once, remembering where to slice the original bytes (or formatted JSON). */
+class Page {
+	readonly start: number;
+	readonly end: number;
+	readonly sizes: number[] = [];
+	private measured = 0;
+	private outputLines = 0;
+	private outputBytes = 0;
+	private outputEnd = 0;
+	totalBytes = 0;
+	lastEmpty = false;
+
+	constructor(start: number, limit: number | undefined) {
+		this.start = start;
+		this.end = limit === undefined ? Infinity : start + limit;
+	}
+
+	get measuring(): boolean {
+		return (
+			this.sizes.length < MEASURED_LINES &&
+			this.measured <= MEASURED_BYTES &&
+			(this.sizes.length === 0 || this.sizes[this.sizes.length - 1] <= DEFAULT_MAX_BYTES) &&
+			(this.start + this.sizes.length < this.end ||
+				this.measured + this.sizes.length - 1 > DEFAULT_MAX_BYTES ||
+				this.sizes.length > DEFAULT_MAX_LINES)
+		);
+	}
+
+	add(bytes: number, end: number): void {
+		const line = this.sizes.length;
+		this.sizes.push(bytes);
+		this.measured += bytes;
+		if (this.start + line >= this.end || line !== this.outputLines || line >= DEFAULT_MAX_LINES) return;
+		const joined = this.outputBytes + bytes + Number(line > 0);
+		if (joined > DEFAULT_MAX_BYTES) return;
+		this.outputLines++;
+		this.outputBytes = joined;
+		this.outputEnd = end;
+	}
+
+	finish(file: FileLines, text: (end?: number) => string): SelectedLines {
+		const slots = Math.min(file.totalFileLines + Number(file.endsWithNewline), this.end) - this.start;
+		const totalLines = this.totalBytes === 0 ? 0 : slots - Number(this.lastEmpty);
+		const truncated = totalLines > DEFAULT_MAX_LINES || this.totalBytes > DEFAULT_MAX_BYTES;
+		// Like truncateHead, count a dropped final newline alone as a line truncation.
+		const byBytes = this.outputLines < Math.min(totalLines, DEFAULT_MAX_LINES);
+		const firstLineBytes = this.sizes[0] ?? 0;
+		const truncation: TruncationResult = {
+			content: truncated ? text(this.outputEnd) : text(),
+			truncated,
+			truncatedBy: truncated ? (byBytes ? "bytes" : "lines") : null,
+			totalLines,
+			totalBytes: this.totalBytes,
+			outputLines: truncated ? this.outputLines : totalLines,
+			outputBytes: truncated ? this.outputBytes : this.totalBytes,
+			lastLinePartial: false,
+			firstLineExceedsLimit: firstLineBytes > DEFAULT_MAX_BYTES,
+			maxLines: DEFAULT_MAX_LINES,
+			maxBytes: DEFAULT_MAX_BYTES,
+		};
+		return {
+			totalFileLines: file.totalFileLines,
+			endsWithNewline: file.endsWithNewline,
+			truncation,
+			firstLineBytes,
+			lineBytes: (line) => this.sizes[line - this.start],
+			uncutText: this.end === Infinity && truncated && this.totalBytes <= STRUCTURED_MAX_BYTES ? text() : undefined,
+		};
+	}
+}
+
+/** Formatted JSON has no trailing newline. On an out-of-range request, locate the tail in the same string. */
+function selectJson(text: string, start: number, limit: number | undefined): SelectedLines {
+	let page = new Page(start, limit);
+	let first = 0;
+	let last = text.length;
+	let line = 0;
+	let pos = 0;
+	while (true) {
+		const newline = text.indexOf("\n", pos);
+		const end = newline < 0 ? text.length : newline;
+		if (line === start) first = pos;
+		if (line >= start && page.measuring) page.add(Buffer.byteLength(text.slice(pos, end)), end - first);
+		line++;
+		if (line === page.end) last = end;
+		if (newline < 0) break;
+		pos = newline + 1;
+	}
+	const file = { totalFileLines: line, endsWithNewline: false };
+	if (start >= line) {
+		start = resolveStart(file, start, limit);
+		page = new Page(start, undefined);
+		first = text.length;
+		for (let i = line; i > start; i--) first = text.lastIndexOf("\n", first - 1);
+		first++;
+		for (pos = first; page.measuring; ) {
+			const newline = text.indexOf("\n", pos);
+			const end = newline < 0 ? text.length : newline;
+			page.add(Buffer.byteLength(text.slice(pos, end)), end - first);
+			if (newline < 0) break;
+			pos = newline + 1;
+		}
+	}
+	page.totalBytes = Buffer.byteLength(text.slice(first, last));
+	return page.finish(file, (end) => text.slice(first, end === undefined ? last : first + end));
+}
+
+/** Hold back only a possible unfinished UTF-8 sequence. Never decode across a split code point. */
+function completeBytes(bytes: Buffer): number {
+	const end = bytes.length;
+	let i = end - 1;
+	while (i >= 0 && i >= end - 3 && (bytes[i] & 0xc0) === 0x80) i--;
+	if (i < 0 || bytes[i] < 0xc2 || bytes[i] > 0xf4) return end;
+	const width = bytes[i] < 0xe0 ? 2 : bytes[i] < 0xf0 ? 3 : 4;
+	return end - i < width ? i : end;
+}
 
 /**
- * Select lines from a file read in chunks. Only lines truncateHead can show are stored; of the rest, the
- * sizes of the lines that the pages named in a notice can hold are kept and the others are counted, so
- * memory does not grow with the file. Stops reading when the signal aborts.
+ * A chunk always begins and ends on a decoding boundary. For valid UTF-8 the raw spans are the
+ * exact byte counts. Only malformed chunks need replacement-character accounting.
  */
-async function selectLinesFromStream(
-	chunks: AsyncIterable<Uint8Array>,
-	startLine: number,
-	limit: number | undefined,
-	signal: AbortSignal | undefined,
-): Promise<SelectedLines> {
-	const endLine = limit === undefined ? Number.POSITIVE_INFINITY : startLine + limit;
-	// Non-fatal UTF-8 that keeps a byte order mark decodes like Buffer.toString("utf-8").
-	const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-	const storedLines: string[] = [];
-	let storedBytes = 0;
-	let storedPastCaps = false;
-	let line = 0;
-	let endsWithNewline = false;
-	let selectedLines = 0;
-	let selectedBytes = 0;
-	let firstLineBytes = 0;
-	let lastLineEmpty = true;
-	// Sizes of the lines from startLine on, until MEASURED_LINES lines or MEASURED_BYTES bytes are measured.
-	const lineSizes: number[] = [];
-	let measuredBytes = 0;
-	// The pieces of a selection without limit, until it exceeds what programmatic callers get.
-	let uncutPieces: string[] | undefined = limit === undefined ? [] : undefined;
-	// The selected line being read: its text, while it is stored, and its size.
-	let pieces: string[] | undefined = [];
-	let lineBytes = 0;
-	let lineHasText = false;
+class LineScanner {
+	readonly page: Page;
+	readonly checkpoints: number[] | undefined;
+	private readonly index: LineIndex | undefined;
+	private line: number;
+	position: number;
+	isValidUtf8 = true;
+	private partial = 0;
+	private endsWithNewline = false;
+	private first = -1;
+	private readonly chunks: Buffer[] = [];
+	private kept = 0;
 
-	const measuring = () => lineSizes.length < MEASURED_LINES && measuredBytes <= MEASURED_BYTES;
-	const appendToLine = (text: string, start: number, end: number) => {
-		lineHasText = true;
-		const storing = line < endLine ? pieces : undefined;
-		// A line that is not stored is measured only as far as telling that it exceeds the byte cap.
-		if (!storing && (!measuring() || lineBytes > DEFAULT_MAX_BYTES)) return;
-		const piece = text.slice(start, end);
-		// A line over the byte cap is never shown, and a first line over it is only measured: never store
-		// all of a 1 GB line.
-		if (storing && lineBytes <= DEFAULT_MAX_BYTES) storing.push(piece);
-		lineBytes += Buffer.byteLength(piece, "utf-8");
-	};
-	const finishLine = () => {
-		if (measuring()) {
-			lineSizes.push(lineBytes);
-			measuredBytes += lineBytes;
-		}
-		if (line < endLine) {
-			if (pieces) {
-				if (selectedLines === 0) firstLineBytes = lineBytes;
-				// Storing continues one line past the caps: truncateHead ignores a trailing empty line, so the
-				// line after the cap must be there for it to decide truncation as for the full text.
-				if (storedLines.length > DEFAULT_MAX_LINES || storedBytes > DEFAULT_MAX_BYTES) storedPastCaps = true;
-				const text = pieces.join("");
-				storedBytes += Buffer.byteLength(text, "utf-8") + (storedLines.length > 0 ? 1 : 0);
-				storedLines.push(text);
-			}
-			selectedLines++;
-			lastLineEmpty = !lineHasText;
-			pieces = storedPastCaps ? undefined : [];
-		}
-		lineBytes = 0;
-		lineHasText = false;
-	};
-	const select = (text: string) => {
-		if (text.length > 0) endsWithNewline = text.endsWith("\n");
-		let position = 0;
-		// Start of the selected text in this piece, measured as a whole: the joined lines' size.
-		let selectionStart = -1;
-		while (true) {
-			const selected = line >= startLine && line < endLine;
-			const tracked = selected || (line >= endLine && measuring());
-			if (selected && selectionStart === -1) selectionStart = position;
-			const newline = text.indexOf("\n", position);
-			const end = newline === -1 ? text.length : newline;
-			if (tracked && end > position) appendToLine(text, position, end);
-			if (newline === -1) break;
-			if (tracked) finishLine();
-			if (selected && line + 1 === endLine) {
-				selectedBytes += Buffer.byteLength(text.slice(selectionStart, newline), "utf-8");
-				selectionStart = -1;
-			}
-			line++;
-			position = newline + 1;
-		}
-		if (selectionStart !== -1) {
-			const piece = text.slice(selectionStart);
-			selectedBytes += Buffer.byteLength(piece, "utf-8");
-			if (selectedBytes > STRUCTURED_MAX_BYTES) uncutPieces = undefined;
-			else uncutPieces?.push(piece);
-		}
-	};
-
-	for await (const chunk of chunks) {
-		// Leaving the loop closes the stream.
-		if (signal?.aborted) throw new Error("Operation aborted");
-		select(decoder.decode(chunk, { stream: true }));
+	constructor(start: number, limit: number | undefined, index?: LineIndex, checkpoints?: number[]) {
+		this.page = new Page(start, limit);
+		this.index = index;
+		this.checkpoints = checkpoints;
+		const checkpoint = index ? Math.floor(start / CHECKPOINT_LINES) : 0;
+		this.line = checkpoint * CHECKPOINT_LINES;
+		this.position = index?.checkpoints[checkpoint] ?? 0;
+		if (this.line === start) this.first = this.position;
 	}
-	select(decoder.decode());
-	if (line >= startLine && (line < endLine || measuring())) finishLine();
-	const truncation: TruncationResult = {
-		...truncateHead(storedLines.join("\n")),
-		// truncateHead's counts for the joined selected lines, which drop a trailing empty line.
-		totalLines: selectedBytes === 0 ? 0 : selectedLines - (lastLineEmpty ? 1 : 0),
-		totalBytes: selectedBytes,
+
+	/** Count LF in four byte lanes outside the measured window. Stop immediately after the target LF. */
+	private countNewlines(buf: Buffer, start: number, end: number, target = Infinity): number {
+		const aligned = start + ((-buf.byteOffset - start) & 3);
+		const words =
+			aligned < end
+				? new Uint32Array(buf.buffer, buf.byteOffset + aligned, Math.floor((end - aligned) / 4))
+				: undefined;
+		let next = this.checkpoints ? this.checkpoints.length * CHECKPOINT_LINES : Infinity;
+		let i = 0;
+		while (start < end) {
+			let pos = start;
+			let count = 0;
+			if (start < aligned || !words || i === words.length) {
+				// Unaligned head or tail, at most three bytes.
+				const stop = start < aligned ? Math.min(aligned, end) : end;
+				while (pos < stop) count += Number(buf[pos++] === 10);
+			} else {
+				// Adding 127 to the low seven bits sets the high bit for nonzero bytes without
+				// carrying across lanes. Accumulate up to 255 matches per lane before reducing.
+				const stop = Math.min(i + 255, words.length);
+				let lanes = 0;
+				for (; i < stop; i++) {
+					const x = words[i] ^ 0x0a0a0a0a;
+					lanes += (~(((x & 0x7f7f7f7f) + 0x7f7f7f7f) | x) >>> 7) & 0x01010101;
+				}
+				const pairs = (lanes & 0x00ff00ff) + ((lanes >>> 8) & 0x00ff00ff);
+				count = (pairs & 0xffff) + (pairs >>> 16);
+				pos = aligned + i * 4;
+			}
+			// A block of at most 1020 bytes can cross only one 1024-line checkpoint.
+			const through = this.line + count;
+			if (through >= next || through >= target) {
+				while (start < pos) {
+					if (buf[start++] !== 10) continue;
+					this.line++;
+					if (this.line === next) {
+						this.checkpoints?.push(this.position + start);
+						next += CHECKPOINT_LINES;
+					}
+					if (this.line === target) return start;
+				}
+			} else {
+				this.line = through;
+				start = pos;
+			}
+		}
+		return start;
+	}
+
+	/** True when the index supplies all counts still needed and there is no more text to return. */
+	get done(): boolean {
+		if (!this.index || this.first < 0 || this.page.measuring) return false;
+		if (this.line >= this.page.end) return true;
+		if (this.page.end !== Infinity || !this.index.isValidUtf8) return false;
+		return this.index.stats.size - this.first > STRUCTURED_MAX_BYTES;
+	}
+
+	scan(buf: Buffer, reusable: boolean): void {
+		if (buf.length === 0) return;
+		const valid = this.index?.isValidUtf8 || isUtf8(buf);
+		if (!valid) this.isValidUtf8 = false;
+		const bytes = (from: number, to: number) =>
+			valid ? to - from : Buffer.byteLength(buf.toString("utf8", from, to));
+		const page = this.page;
+		let pos = this.line < page.start ? this.countNewlines(buf, 0, buf.length, page.start) : 0;
+		if (this.line >= page.start) {
+			const start = pos;
+			if (this.first === -1) this.first = this.position + start;
+			let end = this.line < page.end ? buf.length : start;
+			while (pos < buf.length && page.measuring) {
+				const nl = buf.indexOf(10, pos);
+				if (nl === -1) {
+					this.partial += bytes(pos, buf.length);
+					pos = buf.length;
+					break;
+				}
+				const size = this.partial + bytes(pos, nl);
+				page.add(size, this.position + nl - this.first);
+				this.partial = 0;
+				pos = nl + 1;
+				this.line++;
+				if (this.checkpoints && this.line % CHECKPOINT_LINES === 0) this.checkpoints.push(this.position + pos);
+				if (this.line === page.end) {
+					end = nl;
+					page.lastEmpty = size === 0;
+				}
+			}
+			if (pos < buf.length && this.line < page.end && page.end !== Infinity) {
+				// Even after the lookahead, a large explicit limit needs exact selection totals.
+				pos = this.countNewlines(buf, pos, buf.length, page.end);
+				if (this.line === page.end) {
+					end = pos - 1;
+					page.lastEmpty = end === 0 ? this.endsWithNewline : buf[end - 1] === 10;
+				}
+			}
+			if (end > start) {
+				page.totalBytes += bytes(start, end);
+				const keep =
+					page.end === Infinity &&
+					page.totalBytes <= STRUCTURED_MAX_BYTES &&
+					(!this.index || this.index.stats.size - this.first <= STRUCTURED_MAX_BYTES)
+						? STRUCTURED_MAX_BYTES
+						: DEFAULT_MAX_BYTES;
+				if (this.kept < keep) {
+					const part = buf.subarray(start, Math.min(end, start + keep - this.kept));
+					this.chunks.push(reusable ? Buffer.from(part) : part);
+					this.kept += part.length;
+				}
+			}
+			if (!this.index) this.countNewlines(buf, pos, buf.length);
+		}
+		this.endsWithNewline = buf[buf.length - 1] === 10;
+		this.position += buf.length;
+	}
+
+	finish(): SelectedLines {
+		const file = this.index ?? {
+			totalFileLines: this.line + Number(!this.endsWithNewline),
+			endsWithNewline: this.endsWithNewline,
+		};
+		const page = this.page;
+		if (this.line >= page.start && page.measuring) page.add(this.partial, this.position - this.first);
+		if (this.line < page.end) page.lastEmpty = file.endsWithNewline;
+		if (this.index?.isValidUtf8 && page.end === Infinity) page.totalBytes = this.index.stats.size - this.first;
+		return page.finish(file, (end = this.kept) => {
+			if (end === 0) return "";
+			if (end <= this.chunks[0].length) return this.chunks[0].toString("utf8", 0, end);
+			return Buffer.concat(this.chunks, end).toString("utf8");
+		});
+	}
+}
+
+type ReadResult = { kind: "image"; mimeType: string; buffer: Buffer } | { kind: "text"; selection: SelectedLines };
+
+function checkImageSelection(json: ReadJsonOptions | undefined): void {
+	if (json !== undefined) throw new Error("JSON selection is not supported for images. Omit json to read this image.");
+}
+
+function sniffImage(buffer: Buffer, json: ReadJsonOptions | undefined): string | null {
+	// Match detectSupportedImageMimeTypeFromFile's header window, including its animated PNG check.
+	const mimeType = detectSupportedImageMimeType(buffer.subarray(0, 4100));
+	if (mimeType) checkImageSelection(json);
+	return mimeType;
+}
+
+function checkAbort(signal: AbortSignal | undefined): void {
+	if (signal?.aborted) throw new Error("Operation aborted");
+}
+
+/** Custom operations retain their access, MIME, and stream/readFile contracts, including reopening for a tail. */
+async function readCustom(
+	ops: ReadOperations,
+	path: string,
+	start: number,
+	limit: number | undefined,
+	json: ReadJsonOptions | undefined,
+	signal?: AbortSignal,
+): Promise<ReadResult> {
+	const mimeType = await ops.detectImageMimeType?.(path);
+	if (mimeType) {
+		checkImageSelection(json);
+		return { kind: "image", mimeType, buffer: await ops.readFile(path) };
+	}
+	if (json !== undefined) {
+		const formatted = extractReadJson((await ops.readFile(path)).toString("utf8"), json);
+		return { kind: "text", selection: selectJson(formatted, start, limit) };
+	}
+	const select = async (from: number, count?: number) => {
+		const scanner = new LineScanner(from, count);
+		if (ops.createReadStream) {
+			// Coalesce tiny provider chunks and carry any unfinished UTF-8 sequence into the next scan.
+			const buf = Buffer.allocUnsafe(64 * 1024);
+			let used = 0;
+			for await (const chunk of ops.createReadStream(path, { signal })) {
+				checkAbort(signal);
+				for (let offset = 0; offset < chunk.length; ) {
+					const length = Math.min(buf.length - used, chunk.length - offset);
+					buf.set(chunk.subarray(offset, offset + length), used);
+					used += length;
+					offset += length;
+					if (used === buf.length) {
+						const end = completeBytes(buf);
+						scanner.scan(buf.subarray(0, end), true);
+						buf.copyWithin(0, end);
+						used -= end;
+					}
+				}
+			}
+			scanner.scan(buf.subarray(0, used), false);
+		} else {
+			scanner.scan(await ops.readFile(path), false);
+		}
+		return scanner.finish();
 	};
-	return {
-		totalFileLines: endsWithNewline ? line : line + 1,
-		endsWithNewline,
-		truncation,
-		firstLineBytes,
-		lineBytes: (index) => lineSizes[index - startLine],
-		// Joined only for a cut page: an uncut page already is the whole selection.
-		uncutText: truncation.truncated ? uncutPieces?.join("") : undefined,
+	const selection = await select(start, limit);
+	checkAbort(signal);
+	const from = resolveStart(selection, start, limit);
+	return { kind: "text", selection: from === start ? selection : await select(from) };
+}
+
+/** Read up to the size at open, or until EOF for pipes and files such as /proc entries. */
+async function readChunk(
+	handle: FileHandle,
+	buf: Buffer,
+	offset: number,
+	length: number,
+	pos: number | null,
+	signal?: AbortSignal,
+): Promise<number> {
+	checkAbort(signal);
+	const { bytesRead } = await handle.read(buf, offset, length, pos);
+	checkAbort(signal);
+	return bytesRead;
+}
+
+async function readChunks(
+	handle: FileHandle,
+	size: number,
+	scanner: LineScanner,
+	buf: Buffer,
+	used: number,
+	signal?: AbortSignal,
+): Promise<SelectedLines> {
+	while (true) {
+		const end = scanner.position + used === size ? used : completeBytes(buf.subarray(0, used));
+		scanner.scan(buf.subarray(0, end), true);
+		if (scanner.done || scanner.position === size) break;
+		if (end < used) buf.copyWithin(0, end, used);
+		used -= end;
+		const pos = scanner.position + used;
+		const n = await readChunk(
+			handle,
+			buf,
+			used,
+			Math.min(buf.length - used, size - pos),
+			size === Infinity ? null : pos,
+			signal,
+		);
+		if (!n) {
+			scanner.scan(buf.subarray(0, used), false);
+			break;
+		}
+		used += n;
+	}
+	return scanner.finish();
+}
+
+async function readIndexed(
+	handle: FileHandle,
+	index: LineIndex,
+	start: number,
+	limit: number | undefined,
+	signal?: AbortSignal,
+): Promise<SelectedLines> {
+	const from = resolveStart(index, start, limit);
+	const scanner = new LineScanner(from, from === start ? limit : undefined, index);
+	// A short page usually ends before the next checkpoint. If it hits a cap, keep reading for the notice.
+	const pageEnd =
+		scanner.page.end === Infinity && index.isValidUtf8 && index.stats.size - scanner.position > STRUCTURED_MAX_BYTES
+			? from + MEASURED_LINES
+			: scanner.page.end;
+	const next = index.checkpoints[Math.ceil(pageEnd / CHECKPOINT_LINES)] ?? index.stats.size;
+	const length = Math.min(CHUNK_BYTES, next - scanner.position);
+	return readChunks(handle, index.stats.size, scanner, Buffer.allocUnsafe(length), 0, signal);
+}
+
+function scanBuffer(buffer: Buffer, start: number, limit: number | undefined, checkpoints?: number[]): LineScanner {
+	const scanner = new LineScanner(start, limit, undefined, checkpoints);
+	scanner.scan(buffer, false);
+	return scanner;
+}
+
+function saveIndex(path: string, stats: Stats, scanner: LineScanner, file: FileLines): LineIndex | undefined {
+	if (!scanner.checkpoints || scanner.position !== stats.size) return;
+	const index = {
+		stats,
+		checkpoints: scanner.checkpoints,
+		isValidUtf8: scanner.isValidUtf8,
+		totalFileLines: file.totalFileLines,
+		endsWithNewline: file.endsWithNewline,
 	};
+	indexes.set(path, index);
+	if (indexes.size > INDEX_CAPACITY) indexes.delete(indexes.keys().next().value!);
+	return index;
+}
+
+/** Open once. Small files are closed before decoding or scanning, and large text reuses the sniff buffer. */
+async function readLocal(
+	path: string,
+	start: number,
+	limit: number | undefined,
+	json: ReadJsonOptions | undefined,
+	signal?: AbortSignal,
+): Promise<ReadResult> {
+	let handle: FileHandle;
+	try {
+		handle = await fsOpen(path, "r");
+	} catch (error) {
+		if (!(error instanceof Error)) throw error;
+		const hinted = await withMissingPathHint(error.message, path, localMissingPathLookup);
+		throw hinted === error.message ? error : new Error(hinted, { cause: error });
+	}
+	let stats: Stats;
+	let buffer: Buffer;
+	let mimeType: string | null | undefined;
+	let checkpoints: number[] | undefined;
+	try {
+		checkAbort(signal);
+		stats = await handle.stat();
+		const size = stats.isFile() && stats.size > 0 ? stats.size : Infinity;
+		if (json === undefined && size !== Infinity && size >= INDEX_MIN_BYTES) {
+			const index = cachedIndex(path, stats);
+			if (index) return { kind: "text", selection: await readIndexed(handle, index, start, limit, signal) };
+			checkpoints = [0];
+		}
+		buffer = Buffer.allocUnsafe(size === Infinity ? 64 * 1024 : Math.min(size, CHUNK_BYTES));
+		let used = 0;
+		do {
+			const n = await readChunk(handle, buffer, used, buffer.length - used, null, signal);
+			if (!n) break;
+			used += n;
+		} while (size !== Infinity && used < buffer.length);
+		if (size > CHUNK_BYTES && used > 0) {
+			mimeType = sniffImage(buffer.subarray(0, used), json);
+			if (!mimeType && json === undefined) {
+				const scanner = new LineScanner(start, limit, undefined, checkpoints);
+				let selection = await readChunks(handle, size, scanner, buffer, used, signal);
+				const index = saveIndex(path, stats, scanner, selection);
+				const from = resolveStart(selection, start, limit);
+				if (from !== start) {
+					if (!index) return readLocal(path, from, undefined, undefined, signal);
+					selection = await readIndexed(handle, index, from, undefined, signal);
+				}
+				return { kind: "text", selection };
+			}
+			// Image processing and JSON selection both require the whole document.
+			const parts = [buffer.subarray(0, used)];
+			while (used < size) {
+				const part = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, size - used));
+				const n = await readChunk(handle, part, 0, part.length, null, signal);
+				if (!n) break;
+				parts.push(part.subarray(0, n));
+				used += n;
+			}
+			buffer = Buffer.concat(parts, used);
+		} else if (used < buffer.length) {
+			buffer = buffer.subarray(0, used);
+		}
+	} finally {
+		await handle.close();
+	}
+	checkAbort(signal);
+	if (mimeType === undefined) mimeType = sniffImage(buffer, json);
+	if (mimeType) return { kind: "image", mimeType, buffer };
+	if (json !== undefined) {
+		return { kind: "text", selection: selectJson(extractReadJson(buffer.toString("utf8"), json), start, limit) };
+	}
+	const scanner = scanBuffer(buffer, start, limit, checkpoints);
+	let selection = scanner.finish();
+	saveIndex(path, stats, scanner, selection);
+	const from = resolveStart(selection, start, limit);
+	if (from !== start) {
+		let pos = buffer.length - Number(selection.endsWithNewline);
+		if (from === 0) pos = -1;
+		else for (let line = selection.totalFileLines; line > from; line--) pos = buffer.lastIndexOf(10, pos - 1);
+		const tail = scanBuffer(buffer.subarray(pos + 1), 0, undefined).finish();
+		selection = {
+			...tail,
+			totalFileLines: selection.totalFileLines,
+			lineBytes: (line) => tail.lineBytes(line - from),
+		};
+	}
+	return { kind: "text", selection };
 }
 
 export function createReadToolDefinition(
@@ -380,11 +750,11 @@ export function createReadToolDefinition(
 ): ToolDefinition<typeof readSchema, ReadToolDetails | undefined> {
 	const autoResizeImages = options?.autoResizeImages ?? true;
 	const fallbackResizeOptions = options?.resizeOptions;
-	const ops = options?.operations ?? defaultReadOperations;
+	const ops = options?.operations;
 	return {
 		name: "read",
 		label: "read",
-		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. Text pages show up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024} KiB, with a [Showing ...] notice when capped. Use offset to continue. In codemode, omit limit to get the full text from offset to the end when it fits in ${STRUCTURED_MAX_BYTES / (1024 * 1024)} MiB. Setting limit (even ${DEFAULT_MAX_LINES}) returns a page. Use json.path/json.fields to select a JSON/JSONC subtree or object fields; the same rules apply to the formatted selection.`,
+		description: `Read text or attach an image (jpg, png, gif, webp, bmp). Text pages show up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024} KiB, with a [Showing ...] notice when capped. Use offset to continue. In codemode, omit limit to get the full text from offset to the end when it fits in ${STRUCTURED_MAX_BYTES / (1024 * 1024)} MiB. Setting limit (even ${DEFAULT_MAX_LINES}) returns a page. Use json.path/json.fields to select a JSON/JSONC subtree or object fields; the same rules apply to the formatted selection.`,
 		promptSnippet: readToolSystemPromptContribution.snippet,
 		promptGuidelines: [...readToolSystemPromptContribution.guidelines],
 		parameters: readSchema,
@@ -419,44 +789,36 @@ export function createReadToolDefinition(
 
 					(async () => {
 						try {
-							// Find the file and check it exists and is readable.
-							const lookup = await findFile(
-								readCandidates(path, ctx?.cwd || cwd),
-								(candidate) => ops.access(candidate),
-								options?.operations ? "custom" : "local",
-								signal,
-							);
+							const candidates = readCandidates(path, ctx?.cwd || cwd);
+							const lookup = ops
+								? await findFile(candidates, (candidate) => ops.access(candidate), "custom", signal)
+								: await findExisting(candidates, localEntry, signal);
 							if (aborted) return;
+							if (lookup.kind === "failed") throw lookup.error;
 							const absolutePath = lookup.candidate.absolutePath;
-							if (lookup.kind === "failed") {
-								const { error } = lookup;
-								if (options?.operations || !(error instanceof Error)) throw error;
-								const hinted = await withMissingPathHint(error.message, absolutePath, localMissingPathLookup);
-								throw hinted === error.message ? error : new Error(hinted, { cause: error });
-							}
-							const mimeType = ops.detectImageMimeType ? await ops.detectImageMimeType(absolutePath) : undefined;
+							const result = ops
+								? await readCustom(ops, absolutePath, offset - 1, limit, json, signal)
+								: await readLocal(absolutePath, offset - 1, limit, json, signal);
+							if (aborted) return;
 							let content: (TextContent | ImageContent)[];
 							let details: ReadToolDetails | undefined;
-							if (mimeType) {
-								if (json !== undefined) {
-									throw new Error("JSON selection is not supported for images. Omit json to read this image.");
-								}
-								// Read image as binary.
-								const buffer = await ops.readFile(absolutePath);
-								const processed = await processImage(buffer, mimeType, {
-									autoResizeImages,
-									resizeOptions: ctx?.model?.inputLimits?.images?.resize ?? fallbackResizeOptions,
-								});
+							if (result.kind === "image") {
+								const { buffer, mimeType } = result;
+								const resizeOptions = ctx?.model?.inputLimits?.images?.resize ?? fallbackResizeOptions;
+								const processed = await processImage(buffer, mimeType, { autoResizeImages, resizeOptions });
 								if (!processed.ok) {
 									const textNote = `Read image file [${mimeType}]\n${processed.message}`;
 									content = [{ type: "text", text: textNote }];
 								} else {
 									let textNote = `Read image file [${processed.mimeType}]`;
 									if (processed.hints.length > 0) textNote += `\n${processed.hints.join("\n")}`;
-									content = [
-										{ type: "text", text: textNote },
-										{ type: "image", data: processed.data, mimeType: processed.mimeType },
-									];
+									const imageBlock: ImageContent = {
+										type: "image",
+										data: processed.data,
+										mimeType: processed.mimeType,
+									};
+									markNormalizedImage(imageBlock, { autoResizeImages, resizeOptions });
+									content = [{ type: "text", text: textNote }, imageBlock];
 									if (ctx?.model && !ctx.model.input.includes("image")) {
 										details = { imageUnsupportedByModel: ctx.model.id };
 									}
@@ -465,31 +827,16 @@ export function createReadToolDefinition(
 								// Read text content. Convert offset from 1-indexed input to 0-indexed line access.
 								const source = json === undefined ? "file" : "JSON selection";
 								const continuation = json === undefined ? "" : ` with the same json=${JSON.stringify(json)}`;
-								let startLine = offset - 1;
-								let selection = await selectLines(ops, absolutePath, startLine, limit, json, signal);
-								if (aborted) return;
-								let pastEndNote = "";
-								// Keep an explicit read immediately after the final newline empty (the split's last slot).
-								if (startLine >= selection.totalFileLines + Number(selection.endsWithNewline)) {
-									// An offset past the end is answered with the end of the file: the last `limit` lines,
-									// which covered 285 of 293 measured retries. An error would also end a codemode script
-									// and lose its other calls.
-									startLine = Math.max(0, selection.totalFileLines - (limit ?? PAST_END_LINES));
-									pastEndNote = `[Offset ${offset} is past the end: the ${source} has ${selection.totalFileLines} lines. Reading from line ${startLine + 1} instead.]\n\n`;
-									selection = await selectLines(ops, absolutePath, startLine, undefined, json, signal);
-									if (aborted) return;
-								}
+								const { selection } = result;
+								const startLine = resolveStart(selection, offset - 1, limit);
+								const pastEndNote =
+									startLine === offset - 1
+										? ""
+										: `[Offset ${offset} is past the end: the ${source} has ${selection.totalFileLines} lines. Reading from line ${startLine + 1} instead.]\n\n`;
 								const { totalFileLines, truncation, firstLineBytes, lineBytes } = selection;
 								// A read answered with the end of the file keeps its note, so it resolves to the page.
 								if (pastEndNote === "") uncutText = selection.uncutText;
 								const startLineDisplay = startLine + 1;
-								// What a notice names for reading every line after the shown ones.
-								const pageOffsets = (nextOffset: number) =>
-									remainingPageOffsets(lineBytes, nextOffset - 1, totalFileLines);
-								const qualifiers = [
-									...(json === undefined ? [] : ["the same json"]),
-									...(limit === undefined ? [] : ["no limit"]),
-								];
 								let outputText: string;
 								if (truncation.firstLineExceedsLimit) {
 									// The spelling may be a file URL. Quote the resolved path before producing either result.
@@ -506,7 +853,7 @@ export function createReadToolDefinition(
 									const remaining = totalFileLines - endLineDisplay;
 									const byteLimit =
 										truncation.truncatedBy === "lines" ? "" : ` (${formatSize(DEFAULT_MAX_BYTES)} limit)`;
-									const offsets = pageOffsets(nextOffset);
+									const offsets = remainingPageOffsets(lineBytes, nextOffset - 1, totalFileLines);
 									const shown = `Showing ${json === undefined ? "" : "JSON selection "}lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}${byteLimit}.`;
 									const next = `Use offset=${nextOffset}${continuation} to continue.`;
 									let notice: string;
@@ -518,6 +865,10 @@ export function createReadToolDefinition(
 										// The next offset already returns everything that is left.
 										notice = `${shown} ${next}`;
 									} else {
+										const qualifiers = [
+											...(json === undefined ? [] : ["the same json"]),
+											...(limit === undefined ? [] : ["no limit"]),
+										];
 										// The reads for everything come before the single offset: in real runs a model that
 										// read the single offset first followed it and fetched one page per request.
 										notice = `${shown} ${remaining} lines remain: to read them all, ${readCallsAt(offsets, qualifiers)}. For a part, use offset=${nextOffset} and a limit${continuation}.`;
@@ -529,11 +880,7 @@ export function createReadToolDefinition(
 									const remaining = totalFileLines - (startLine + limit);
 									const more = `${remaining} more ${remaining === 1 ? "line" : "lines"} in ${source}`;
 									const nextOffset = startLineDisplay + limit;
-									const offsets = pageOffsets(nextOffset);
-									const notice = offsets
-										? `${more}: to read them all, ${readCallsAt(offsets, qualifiers)}. For a part, use offset=${nextOffset} and a limit${continuation}.`
-										: `${more}. Use offset=${nextOffset}${continuation} to continue.`;
-									outputText = `${truncation.content}\n\n[${notice}]`;
+									outputText = `${truncation.content}\n\n[${more}. Use offset=${nextOffset}${continuation} to continue.]`;
 								} else {
 									// No truncation and no remaining user-limited content.
 									outputText = truncation.content;

@@ -379,6 +379,22 @@ describe("path-utils", () => {
 			}
 		});
 
+		it.each([
+			["src/seed.txt", []],
+			["seed file.txt", []],
+			["seed\u00a0file.txt", ["seed file.txt"]],
+			["Screen Shot 1 AM.png", ["Screen Shot 1\u202fAM.png"]],
+			["1 pm.png", ["1\u202fpm.png"]],
+			["reader's.txt", ["reader’s.txt"]],
+			["café", ["cafe\u0301"]],
+			["cafe\u0301", []],
+		] as const)("tries the same paths for %s and its file URL", (name, variants) => {
+			const expected = [name, ...variants].map((item) => join(dir, item));
+			for (const input of [name, pathToFileURL(expected[0]).href]) {
+				expect(readCandidates(input, dir).map((item) => item.absolutePath)).toEqual(expected);
+			}
+		});
+
 		it("keeps a file URL's drive in its forms", () => {
 			const spellings = readCandidates("file:///C:/notes/10%20AM.txt", dir).map((candidate) => candidate.spelling);
 			expect(spellings.slice(0, 2)).toEqual(["file:///C:/notes/10%20AM.txt", "file:///C:/notes/10%E2%80%AFAM.txt"]);
