@@ -517,26 +517,13 @@ function renewalTarget(model: Model<Api>): string {
 	return `${model.provider}\0${model.api}\0${model.id}`;
 }
 
-function compactionRetainsMessages(path: readonly SessionEntry[], compactionIndex: number): boolean {
-	const compaction = path[compactionIndex];
-	if (compaction?.type !== "compaction" || compaction.firstKeptEntryId === compaction.id) return false;
-	const firstKeptIndex = path.findLastIndex(
-		(entry, index) => index < compactionIndex && entry.id === compaction.firstKeptEntryId,
-	);
-	if (firstKeptIndex < 0) return false;
-	const edits = new Map<string, ContextEditEntry>();
-	for (let i = firstKeptIndex; i < compactionIndex; i++) {
-		const entry = path[i];
-		if (entry.type === "context_edit") edits.set(entry.targetId, entry);
-	}
-	for (let i = firstKeptIndex; i < compactionIndex; i++) {
-		const entry = path[i];
-		if (entry.type === "compaction" && !hasSummaryBlock(entry)) continue;
-		if (projectContextEntry(entry, edits.get(entry.id)).some((message) => message.role !== "system")) {
-			return true;
-		}
-	}
-	return false;
+function compactionRetainsConversation(
+	entries: readonly ProjectedSessionEntry[],
+	firstKeptEntryId: string | null,
+): boolean {
+	if (firstKeptEntryId === null) return false;
+	const kept = entries.findLastIndex((item) => item.sourceEntry.id === firstKeptEntryId);
+	return kept >= 0 && entries.slice(kept).some((item) => item.messages.some((message) => message.role !== "system"));
 }
 
 function applySessionContextSettings(
@@ -553,8 +540,14 @@ function applySessionContextSettings(
 	} else if (entry.type === "custom" && entry.customType === "pi.persistent-renewal") {
 		settings.persistentRenewal =
 			typeof entry.data === "string" ? { target: entry.data, entryId: entry.id } : undefined;
-	} else if (entry.type === "compaction" && !compactionRetainsMessages(path, index)) {
-		settings.persistentRenewal = undefined;
+	} else if (entry.type === "compaction" && settings.persistentRenewal !== undefined) {
+		const retained =
+			entry.firstKeptEntryId !== entry.id &&
+			compactionRetainsConversation(
+				projectContextEntries(buildContextEntriesFromPath(path.slice(0, index)), settings).entries,
+				entry.firstKeptEntryId,
+			);
+		if (!retained) settings.persistentRenewal = undefined;
 	} else if (entry.type === "model_change") {
 		settings.model = { provider: entry.provider, modelId: entry.modelId };
 	} else if (entry.type === "message" && entry.message.role === "assistant") {
@@ -2815,8 +2808,7 @@ export class SessionManager {
 		};
 		// A retained tail belongs to the original hosted window, even if the first kept
 		// item is a user message. A retain-none reset deliberately starts a new window.
-		const kept = projection.entries.findLastIndex((item) => item.sourceEntry.id === firstKeptEntryId);
-		if (kept >= 0 && projection.entries.slice(kept).some((item) => item.messages.some((m) => m.role !== "system"))) {
+		if (compactionRetainsConversation(projection.entries, firstKeptEntryId)) {
 			const windows = [...(getInitialSystemMessage(projection.messages)?.hostedPersistentModels ?? [])];
 			for (const message of projection.messages) {
 				if (message.role !== "assistant" || !isHostedPersistentReply(message)) continue;

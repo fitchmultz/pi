@@ -295,9 +295,21 @@ describe("per-session persistent mode", () => {
 			expect(renewalId).toBeDefined();
 
 			// Retaining conversation keeps the queued renewal both live and reopened from disk.
-			manager.appendCompaction("partial", kept, 100);
+			const partial = manager.appendCompaction("partial", kept, 100);
 			expect(manager.pendingPersistentRenewalId(responses)).toBe(renewalId);
 			expect(SessionManager.open(manager.getSessionFile()!).pendingPersistentRenewalId(responses)).toBe(renewalId);
+
+			// Queueing a renewal after partial compaction A and re-compacting with firstKeptEntryId = A
+			// (no intervening conversation) still retains the projected conversation and keeps the renewal.
+			manager.queuePersistentRenewal(responses);
+			const postPartialRenewalId = manager.pendingPersistentRenewalId(responses);
+			expect(postPartialRenewalId).toBeDefined();
+			expect(postPartialRenewalId).not.toBe(renewalId);
+			manager.appendCompaction("recompacted", partial, 100);
+			expect(manager.pendingPersistentRenewalId(responses)).toBe(postPartialRenewalId);
+			expect(SessionManager.open(manager.getSessionFile()!).pendingPersistentRenewalId(responses)).toBe(
+				postPartialRenewalId,
+			);
 
 			// A retain-none compaction pointing to a custom boundary entry clears the queued renewal
 			// both live (incremental append) and after reopening from disk.
