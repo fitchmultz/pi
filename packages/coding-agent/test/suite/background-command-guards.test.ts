@@ -158,7 +158,7 @@ describe("background shell permission guards", () => {
 		{
 			args: { action: "status", id: "null" },
 			isError: false,
-			expected: /"jobs": \[\]/,
+			expected: /"jobs":\[\]/,
 		},
 		{
 			args: { action: "cancel", id: "null" },

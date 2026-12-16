@@ -998,4 +998,42 @@ describe("tool_search", () => {
 			"metrics_query",
 		]);
 	});
+
+	it("excludes hidden tool declarations from local getContextUsage() estimates", async () => {
+		const hiddenToolDesc = "x".repeat(1200);
+		const harness = await createHarness({
+			initialActiveToolNames: ["read", "video_metadata_call", "video_read_call", "hide_video"],
+			extensionFactories: [
+				(pi) => {
+					for (const name of ["video_metadata_call", "video_read_call"]) {
+						pi.registerTool({
+							name,
+							label: name,
+							description: hiddenToolDesc,
+							parameters: Type.Object({ video_id: Type.String() }),
+							execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+						});
+					}
+					pi.registerTool({
+						name: "hide_video",
+						label: "hide_video",
+						description: "Hide native video tools.",
+						parameters: Type.Object({}),
+						prepareLoadout: () => ({ hiddenDeclarations: ["video_metadata_call", "video_read_call"] }),
+						execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({});
+		harness.setResponses([fauxAssistantMessage("err", { stopReason: "error", errorMessage: "rate limit" })]);
+		await harness.session.prompt("hello");
+
+		const tokensWhileHidden = harness.session.getContextUsage()?.tokens ?? 0;
+		// Stop hiding the video tools: local estimate should jump by ~600+ tokens (2 * ~1200+ chars / 4).
+		harness.session.setActiveToolsByName(["read", "video_metadata_call", "video_read_call"]);
+		const tokensWhileVisible = harness.session.getContextUsage()?.tokens ?? 0;
+		expect(tokensWhileVisible - tokensWhileHidden).toBeGreaterThan(550);
+	});
 });

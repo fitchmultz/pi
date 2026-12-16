@@ -180,10 +180,10 @@ export function createBackgroundCommandTool(
 						: {}),
 				};
 			}
-			const structuredContent = JSON.stringify(details, null, 2);
+			const structuredContent = JSON.stringify(details);
 			// The model already has the command in its start call. Status by ID still identifies the command.
 			const text =
-				params.action === "start" ? JSON.stringify({ ...details, command: undefined }, null, 2) : structuredContent;
+				params.action === "start" ? JSON.stringify({ ...details, command: undefined }) : structuredContent;
 			const block = { type: "text" as const, text };
 			if (
 				params.action !== "start" &&
@@ -211,11 +211,8 @@ export function createBackgroundCommandTool(
 		},
 		renderResult(result, { expanded }, theme, context) {
 			const detail = result.details;
-			if (expanded && detail && !context.isError && context.args.action === "start") {
-				return new Text(JSON.stringify(detail, null, 2), 0, 0);
-			}
 			// An error is shown in full, like an error of the built-in read tool.
-			if (expanded || !detail || context.isError)
+			if (!detail || context.isError)
 				return new Text(
 					result.content
 						.filter((part) => part.type === "text")
@@ -224,6 +221,7 @@ export function createBackgroundCommandTool(
 					0,
 					0,
 				);
+			if (expanded) return new Text(JSON.stringify(detail, null, 2), 0, 0);
 			// The status line stands for the whole record, which the expanded card shows.
 			const hint = ` ${formatExpandKeyHint(theme, context.keyHint)}`;
 			if (!("id" in detail))

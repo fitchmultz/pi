@@ -36,8 +36,10 @@ export function extractReadJson(text: string, { path = "", fields }: ReadJsonOpt
 	try {
 		value = parseJsonc(text.replace(/^\uFEFF/, ""));
 	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		const separator = reason.endsWith(".") ? " " : ". ";
 		throw new Error(
-			`JSON selection requires valid JSON or JSONC: ${error instanceof Error ? error.message : String(error)}`,
+			`JSON selection requires valid JSON or JSONC: ${reason}${separator}Omit json to read plain text or code files.`,
 		);
 	}
 

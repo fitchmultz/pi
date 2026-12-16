@@ -1129,24 +1129,29 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 
 				writeFileSync(state, JSON.stringify({ status: "failed", exitCode: 7 }));
 				const snapshots: unknown[] = [];
+				const capture = () => {
+					const result = getToolResult(h, "background_command");
+					expect(getMessageText(result)).toBe(JSON.stringify(result.details));
+					snapshots.push(result.details);
+				};
 				h.setResponses([
 					fauxAssistantMessage(fauxToolCall("background_command", { action: "status", id }), {
 						stopReason: "toolUse",
 					}),
 					() => {
-						snapshots.push(jobFrom(h));
+						capture();
 						return fauxAssistantMessage(fauxToolCall("background_command", { action: "status" }), {
 							stopReason: "toolUse",
 						});
 					},
 					() => {
-						snapshots.push(JSON.parse(getMessageText(getToolResult(h, "background_command"))));
+						capture();
 						return fauxAssistantMessage(fauxToolCall("background_command", { action: "cancel", id }), {
 							stopReason: "toolUse",
 						});
 					},
 					() => {
-						snapshots.push(jobFrom(h));
+						capture();
 						return fauxAssistantMessage("Inspected freshly");
 					},
 				]);
@@ -1261,7 +1266,9 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			async (context) => {
 				// PIF-360: the start call already includes the script. Keep the rest of the job intact.
 				started = getToolResult(h, "background_command").details;
-				receipt = JSON.parse(getMessageText(context.messages.at(-1)));
+				const text = getMessageText(context.messages.at(-1));
+				receipt = JSON.parse(text);
+				expect(text).toBe(JSON.stringify(receipt));
 				await finish(h, heldJob.release);
 				return fauxAssistantMessage(fauxToolCall("background_command", { action: "status", id: jobFrom(h).id }), {
 					stopReason: "toolUse",
@@ -1326,6 +1333,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 	});
 	it.each([
 		["verbatim", "return result", false],
+		["reformatted", "return JSON.stringify(JSON.parse(result), null, 2)", true],
 		["partial", "return result.slice(0, -1)", true],
 		["transformed", "return result.replace('failed', 'succeeded')", true],
 		["throwing", "text(result); throw new Error('failed script')", true],
@@ -1411,7 +1419,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			]);
 			await h.session.prompt("Inspect");
 			expect(aborted).toBe(true);
-			expect(getMessageText(getToolResult(h, "codemode"))).toContain('"exitCode": 7');
+			expect(getMessageText(getToolResult(h, "codemode"))).toContain('"exitCode":7');
 			await vi.waitFor(() => expect(notices(h)).toHaveLength(1));
 			const restored = SessionManager.open(h.sessionManager.getSessionFile()!);
 			expect(restored.getEntries()).toContainEqual(

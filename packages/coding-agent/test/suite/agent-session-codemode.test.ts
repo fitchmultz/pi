@@ -272,9 +272,7 @@ return errors;
 		// on: declared tools that resolve to a value say how scripts call them, those that resolve to their text say
 		// nothing, and neither is listed in the codemode section.
 		harness.session.setActiveToolsByName(["read", "echo", "stats", "codemode"]);
-		expect(description("stats")).toBe(
-			"Return structured stats\n\nCodemode: `tools.stats(args)` resolves to `{ files, names }`.",
-		);
+		expect(description("stats")).toBe("Return structured stats\n\nCodemode returns `{ files, names }`.");
 		expect(description("echo")).toBe("Echo text back.\n\nSecond paragraph.");
 		harness.setResponses([record]);
 		await harness.session.prompt("on");
@@ -285,7 +283,7 @@ return errors;
 		// only: the codemode section lists echo, which stays active but is left out of requests.
 		harness.settingsManager.applyOverrides({ codemode: { mode: "only" } });
 		harness.session.setActiveToolsByName(["read", "echo", "codemode"]);
-		expect(description("read")).not.toContain("Codemode: `tools.read");
+		expect(description("read")).not.toContain("Codemode returns");
 		harness.setResponses([record]);
 		await harness.session.prompt("only");
 		const section = codemodeSection(harness) ?? "";
@@ -503,21 +501,24 @@ return errors;
 		);
 		const entries = outputTool("entries", Type.Array(Type.Object({ id: Type.String(), size: Type.Integer() })));
 		const count = outputTool("count", Type.Number());
+		const hyphenated = outputTool("my-count", Type.Number());
 		const harness = await setup([
 			(pi: ExtensionAPI) => {
-				for (const tool of [process, entries, count]) pi.registerTool(createToolDefinitionFromAgentTool(tool));
+				for (const tool of [process, entries, count, hyphenated])
+					pi.registerTool(createToolDefinitionFromAgentTool(tool));
 			},
 		]);
-		harness.session.setActiveToolsByName(["process", "entries", "count", "codemode"]);
+		harness.session.setActiveToolsByName(["process", "entries", "count", "my-count", "codemode"]);
 		const description = (name: string) =>
 			harness.session.agent.state.tools.find((tool) => tool.name === name)?.description ?? "";
 		expect(description("process")).toBe(
-			'process tool\n\nCodemode: `tools.process(args)` resolves to `{ action: "start", process } | { action: "list", processes, truncated? }`.',
+			'process tool\n\nCodemode returns `{ action: "start", process } | { action: "list", processes, truncated? }`.',
 		);
 		expect(description("entries")).toBe(
-			'entries tool\n\nCodemode: `tools.entries(args)` resolves to a value; `await api("entries")` shows its type.',
+			'entries tool\n\nCodemode returns a value; `await api("entries")` shows its type.',
 		);
-		expect(description("count")).toBe("count tool\n\nCodemode: `tools.count(args)` resolves to `number`.");
+		expect(description("count")).toBe("count tool\n\nCodemode returns `number`.");
+		expect(description("my-count")).toBe("my-count tool\n\nCodemode `tools.my_count` returns `number`.");
 	});
 
 	it("summarizes output fields behind local schema references", async () => {
@@ -556,12 +557,8 @@ return errors;
 		harness.session.setActiveToolsByName(["report", "result", "codemode"]);
 		const description = (name: string) =>
 			harness.session.agent.state.tools.find((tool) => tool.name === name)?.description ?? "";
-		expect(description("report")).toBe(
-			'report tool\n\nCodemode: `tools.report(args)` resolves to `{ kind: "ledger", summary: { total } }`.',
-		);
-		expect(description("result")).toBe(
-			"result tool\n\nCodemode: `tools.result(args)` resolves to `{ value } | { error }`.",
-		);
+		expect(description("report")).toBe('report tool\n\nCodemode returns `{ kind: "ledger", summary: { total } }`.');
+		expect(description("result")).toBe("result tool\n\nCodemode returns `{ value } | { error }`.");
 	});
 
 	// #10343

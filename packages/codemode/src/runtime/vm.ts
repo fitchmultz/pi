@@ -40,6 +40,7 @@ import type { CodemodeWasmModule } from "../wasm.ts";
 import {
 	LOCKDOWN_SOURCE,
 	MAX_OUTPUT_CHARS,
+	MAX_OUTPUT_IMAGE_CHARS,
 	MAX_OUTPUT_ITEMS,
 	PRELUDE_POST_LOCKDOWN_SOURCE,
 	PRELUDE_SOURCE,
@@ -186,17 +187,7 @@ function adjustColumn(text: string): string {
 	});
 }
 
-function sourceExcerpt(code: string, location: string): string {
-	const match = /codemode\.js:(\d+):(\d+)/.exec(location);
-	if (!match) return "";
-	const lineNumber = Number(match[1]);
-	const line = code.split(/\r\n|[\r\n\u2028\u2029]/, lineNumber)[lineNumber - 1];
-	if (line === undefined) return "";
-	// QuickJS counts UTF-8 bytes, not JavaScript string indices.
-	const bytes = new TextEncoder().encode(line);
-	const offset = Number(match[2]) - 1;
-	if (offset < 0 || offset > bytes.length) return "";
-	const index = new TextDecoder().decode(bytes.subarray(0, offset)).length;
+function formatSourceExcerpt(line: string, index: number): string {
 	const start = Math.max(0, Math.min(index - EXCERPT_LENGTH / 2, line.length - EXCERPT_LENGTH));
 	const end = start + EXCERPT_LENGTH;
 	const prefix = start > 0 ? "…" : "";
@@ -212,6 +203,63 @@ function sourceExcerpt(code: string, location: string): string {
 	return `\n${excerpt}\n${indent}^`;
 }
 
+function sourceExcerpt(code: string, location: string): string {
+	const match = /codemode\.js:(\d+):(\d+)/.exec(location);
+	if (!match) return "";
+	const lineNumber = Number(match[1]);
+	const line = code.split(/\r\n|[\r\n\u2028\u2029]/, lineNumber)[lineNumber - 1];
+	if (line === undefined) return "";
+	// QuickJS counts UTF-8 bytes, not JavaScript string indices.
+	const bytes = new TextEncoder().encode(line);
+	const offset = Number(match[2]) - 1;
+	if (offset < 0 || offset > bytes.length) return "";
+	const index = new TextDecoder().decode(bytes.subarray(0, offset)).length;
+	return formatSourceExcerpt(line, index);
+}
+
+/** V8 can underline only the opening slash. Stop at the literal's own closing slash. */
+function hasDoubleEscapedParen(line: string, index: number): boolean {
+	if (line[index] !== "/") return false;
+	let inClass = false;
+	for (let i = index + 1; i < line.length; i++) {
+		const ch = line[i];
+		if (!inClass && ch === "/") break;
+		if (ch === "\\") {
+			if (!inClass && line[i + 1] === "\\" && (line[i + 2] === "(" || line[i + 2] === ")")) {
+				return true;
+			}
+			i++;
+			continue;
+		}
+		if (ch === "[") inClass = true;
+		else if (ch === "]") inClass = false;
+	}
+	return false;
+}
+
+/** QuickJS omits locations for some syntax errors. Ask Node to parse, never run, the same async body. */
+function syntaxErrorExcerpt(code: string): string {
+	// Inline and remote sandboxes also run in browsers and Workers without Node built-ins.
+	const vm = typeof process === "undefined" ? undefined : process.getBuiltinModule?.("node:vm");
+	if (!vm) return "";
+	try {
+		// Put the wrapper on its own line so V8's underline starts at the original column.
+		new vm.Script(`${SCRIPT_PREFIX}\n${code}\n})`, { filename: "codemode.js", lineOffset: -1 });
+	} catch (error) {
+		if (!(error instanceof SyntaxError) || !error.stack) return "";
+		const [header, line, underline] = error.stack.split("\n", 3);
+		const location = /^codemode\.js:(\d+)$/.exec(header);
+		const index = underline?.indexOf("^") ?? -1;
+		if (!location || index < 0) return "";
+		const excerpt = formatSourceExcerpt(line, index);
+		const hint = hasDoubleEscapedParen(line, index)
+			? String.raw`Hint: regex literal contains double-escaped \\( or \\); inside /.../ literals, use \( or \) instead.`
+			: "";
+		return `\n    at codemode.js:${location[1]}:${index + 1}${excerpt}${hint ? `\n${hint}` : ""}`;
+	}
+	return "";
+}
+
 function describeException(error: JSException, code?: string): string {
 	const { name } = error;
 	let message = error.message;
@@ -222,7 +270,14 @@ function describeException(error: JSException, code?: string): string {
 	}
 	const head = message ? `${name}: ${message}` : name;
 	let stack = frames ? `${head}\n${frames}` : head;
-	if (code !== undefined) stack += sourceExcerpt(code, frames ? `${frames}\n${message}` : message);
+	if (code !== undefined) {
+		const excerpt = sourceExcerpt(code, frames ? `${frames}\n${message}` : message);
+		if (excerpt) {
+			stack += excerpt;
+		} else if (name === "SyntaxError") {
+			stack += syntaxErrorExcerpt(code);
+		}
+	}
 	return JSON.stringify({ name, message, stack });
 }
 
@@ -393,9 +448,10 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 		const invalidImage = vm.newString("invalid image output. The image data is not a PNG, JPEG, GIF, or WebP image");
 		let outputChars = 0;
 		let outputItems = 0;
+		let outputImageChars = 0;
 		const output = (kind: string, value: JSValueHandle, length: number, mime?: JSValueHandle): JSValueHandle => {
-			let item: Extract<WorkerToHostMessage, { type: "output" }>["item"] | undefined;
 			if (kind === "image") {
+				if (outputItems + 1 > MAX_OUTPUT_ITEMS) return vm.false;
 				const raw = value.toString();
 				// quickjs-wasi returns "<null>" when UTF-8 extraction fails. A literal "<null>" has no exception.
 				if (raw === "<null>") {
@@ -409,20 +465,30 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 				const head = data.slice(0, 16);
 				const signature = IMAGE_SIGNATURES.find(([, pattern]) => pattern.test(head));
 				if (!signature) return invalidImage;
-				item = { type: "image", data, mimeType: signature[0] };
-			} else if (kind === "imageField" && mime) {
+				outputImageChars += data.length;
+				outputItems++;
+				if (outputImageChars > MAX_OUTPUT_IMAGE_CHARS) return vm.null;
+				post({ type: "output", item: { type: "image", data, mimeType: signature[0] } });
+				return vm.true;
+			}
+			if (kind === "imageField" && mime) {
+				outputImageChars += length;
+				outputItems++;
+				if (outputItems > MAX_OUTPUT_ITEMS) return vm.false;
+				if (outputImageChars > MAX_OUTPUT_IMAGE_CHARS) return vm.null;
 				// This is not an image attachment until the host decodes these exact bytes.
-				item = { type: "imageField", data: value.toString(), mimeType: mime.toString() };
+				post({ type: "output", item: { type: "imageField", data: value.toString(), mimeType: mime.toString() } });
+				return vm.true;
 			}
 			// Check text length before copying an oversized string out of the VM.
-			outputChars += item?.type === "image" ? item.data.length : length;
+			outputChars += length;
 			outputItems++;
 			if (outputChars > MAX_OUTPUT_CHARS || outputItems > MAX_OUTPUT_ITEMS) return vm.false;
-			if (!item) {
-				const text = value.toString();
-				item = kind === "console" ? { type: "text", text, console: true } : { type: "text", text };
-			}
-			post({ type: "output", item });
+			const text = value.toString();
+			post({
+				type: "output",
+				item: kind === "console" ? { type: "text", text, console: true } : { type: "text", text },
+			});
 			return vm.true;
 		};
 

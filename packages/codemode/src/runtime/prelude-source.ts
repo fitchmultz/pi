@@ -57,6 +57,14 @@ export const MAX_STORE_TOTAL_CHARS = 1024 * 1024;
  */
 export const MAX_OUTPUT_CHARS = 16 * 1024 * 1024;
 export const MAX_OUTPUT_ITEMS = 100_000;
+/**
+ * Separate base64 character budget for `image()` and `show()` image attachments so multiple
+ * screenshots do not collide with the 16 MiB text output limit. Sized to 100 MiB to match
+ * Google's inline multimodal `maxRequestBytes` limit (`packages/ai/src/api/google-catalog.ts`
+ * and `packages/coding-agent/src/core/request-image-budget.ts`); per-request image counts are
+ * enforced by provider request limits, while `MAX_OUTPUT_ITEMS` still bounds runaway item loops.
+ */
+export const MAX_OUTPUT_IMAGE_CHARS = 100 * 1024 * 1024;
 
 /**
  * Characters of a call's argument JSON in a `show()` label; longer arguments are cut. The label only has to tell
@@ -501,9 +509,17 @@ const PRELUDE_BODY = `
 		if (finished) return;
 		const result = bridge("output", kind, data, data.length, mimeType);
 		if (typeof result === "string") throw new TypeErrorCtor(result);
+		if (result === null) {
+			const error = new RangeErrorCtor(
+				"script image output exceeded the limit of ${MAX_OUTPUT_IMAGE_CHARS} base64 characters. " +
+					"Show fewer or resized images instead.",
+			);
+			done(false, describeError(error));
+			throw error;
+		}
 		if (!result) {
 			const error = new RangeErrorCtor(
-				"script output exceeded the limit of ${MAX_OUTPUT_CHARS} characters or ${MAX_OUTPUT_ITEMS} text(), image(), and console calls. " +
+				"script output exceeded the limit of ${MAX_OUTPUT_CHARS} characters or ${MAX_OUTPUT_ITEMS} output items. " +
 					"Print a summary instead, or write large data to a file with a tool.",
 			);
 			done(false, describeError(error));

@@ -42,7 +42,7 @@ import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { normalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
-import { JournalEntryDecoder, JournalEntryEncoder } from "./journal-entries.ts";
+import { JournalEntryDecoder, JournalEntryEncoder, JournalHistory } from "./journal-entries.ts";
 import {
 	deferJournalBlobs,
 	deferJournalImages,
@@ -526,12 +526,7 @@ function compactionRetainsConversation(
 	return kept >= 0 && entries.slice(kept).some((item) => item.messages.some((message) => message.role !== "system"));
 }
 
-function applySessionContextSettings(
-	settings: SessionContextSettings,
-	entry: SessionEntry,
-	path: readonly SessionEntry[],
-	index: number,
-): void {
+function applySessionContextSettings(settings: SessionContextSettings, entry: SessionEntry): void {
 	if (entry.type === "thinking_level_change") {
 		settings.thinkingLevel = entry.thinkingLevel;
 	} else if (entry.type === "custom" && entry.customType === "pi.persistent") {
@@ -540,25 +535,11 @@ function applySessionContextSettings(
 	} else if (entry.type === "custom" && entry.customType === "pi.persistent-renewal") {
 		settings.persistentRenewal =
 			typeof entry.data === "string" ? { target: entry.data, entryId: entry.id } : undefined;
-	} else if (entry.type === "compaction" && settings.persistentRenewal !== undefined) {
-		const retained =
-			entry.firstKeptEntryId !== entry.id &&
-			compactionRetainsConversation(
-				projectContextEntries(buildContextEntriesFromPath(path.slice(0, index)), settings).entries,
-				entry.firstKeptEntryId,
-			);
-		if (!retained) settings.persistentRenewal = undefined;
 	} else if (entry.type === "model_change") {
 		settings.model = { provider: entry.provider, modelId: entry.modelId };
 	} else if (entry.type === "message" && entry.message.role === "assistant") {
 		settings.model = { provider: entry.message.provider, modelId: entry.message.model };
 	}
-}
-
-function getSessionContextSettings(path: SessionEntry[]): SessionContextSettings {
-	const settings: SessionContextSettings = { thinkingLevel: "off", model: null, persistent: false };
-	for (let i = 0; i < path.length; i++) applySessionContextSettings(settings, path[i], path, i);
-	return settings;
 }
 
 /**
@@ -659,7 +640,7 @@ export function buildContextEntries(
 	leafId?: string | null,
 	byId?: Map<string, SessionEntry>,
 ): SessionEntry[] {
-	return withoutSummaryPosition(buildContextEntriesFromPath(buildSessionPath(entries, leafId, byId)));
+	return withoutSummaryPosition(buildBranchContext(buildSessionPath(entries, leafId, byId)).contextEntries);
 }
 
 /** A compaction entry whose compacted context starts with a provider summary block. */
@@ -753,60 +734,96 @@ function withoutSummaryPosition(contextEntries: SessionEntry[]): SessionEntry[] 
 		: contextEntries;
 }
 
-function buildContextEntriesFromPath(path: SessionEntry[]): SessionEntry[] {
-	let compaction: CompactionEntry | null = null;
-
-	for (const entry of path) {
-		if (entry.type === "compaction") {
-			compaction = entry;
-		}
-	}
-
-	if (!compaction) {
-		return path;
-	}
-
-	const compactionIdx = path.findIndex((entry) => entry.id === compaction.id);
-	if (compactionIdx < 0) {
-		return path;
-	}
-
-	if (hasSummaryBlock(compaction)) {
-		// The provider reads the kept turns' reasoning only when they follow the block exactly as it
-		// saw them, so they are the context entries from before the compaction, system messages and
-		// earlier summaries included. The entry's own summary follows them.
-		const before = buildContextEntriesFromPath(path.slice(0, compactionIdx));
-		const firstKept = before.findLastIndex((entry) => entry.id === compaction.firstKeptEntryId);
-		return [
-			compaction,
-			...(firstKept < 0 ? [] : before.slice(firstKept)),
-			compaction,
-			...path.slice(compactionIdx + 1),
-		];
-	}
-
-	const contextEntries: SessionEntry[] = [compaction];
-	let foundFirstKept = false;
-	for (let i = 0; i < compactionIdx; i++) {
-		const entry = path[i];
-		if (entry.id === compaction.firstKeptEntryId) {
-			foundFirstKept = true;
-		}
-		if (foundFirstKept && !(entry.type === "message" && entry.message.role === "system")) {
-			contextEntries.push(entry);
-		}
-	}
-	for (let i = compactionIdx + 1; i < path.length; i++) {
-		contextEntries.push(path[i]);
-	}
-	return contextEntries;
+function contributesConversation(entry: SessionEntry): boolean {
+	return (
+		(entry.type === "message" && entry.message.role !== "system") ||
+		entry.type === "custom_message" ||
+		(entry.type === "branch_summary" && !!entry.summary)
+	);
 }
 
 /**
- * Build the session context from entries using tree traversal.
- * If leafId is provided, walks from that entry to root.
- * Handles compaction and branch summaries along the path.
+ * A plain compaction starts a fresh suffix of the raw path, moving its checkpoint to
+ * the front and dropping earlier system messages. A provider block can only shorten
+ * that suffix. Its summary remains at its raw position, including across later blocks,
+ * so the last occurrence of its ID is always there, never at the leading checkpoint.
  */
+function buildBranchContext(path: SessionEntry[]): Pick<ActiveBranch, "contextEntries" | "settings"> {
+	const settings: SessionContextSettings = { thinkingLevel: "off", model: null, persistent: false };
+	const latest = getLatestCompactionEntry(path);
+	if (!latest) {
+		for (const entry of path) applySessionContextSettings(settings, entry);
+		return { contextEntries: path.slice(), settings };
+	}
+
+	const positions = new Map<string, number>();
+	const omitted = new Set<string>();
+	let lastConversation = -1;
+	let start = 0;
+	let plain = -1;
+	let keepPlain = false;
+	let block = -1;
+	for (let i = 0; i < path.length; i++) {
+		const entry = path[i];
+		applySessionContextSettings(settings, entry);
+		if (entry.type === "compaction") {
+			const kept = positions.get(entry.firstKeptEntryId) ?? -1;
+			const keepsCheckpoint: boolean = keepPlain && kept === plain;
+			const first = path[kept];
+			const inSuffix =
+				kept >= start &&
+				kept !== plain &&
+				!(kept < plain && first.type === "message" && first.message.role === "system");
+			// A renewal survives only if the previous projection still has a non-system
+			// contribution at or after the boundary. Never hydrate discarded content here.
+			if (
+				settings.persistentRenewal &&
+				!keepsCheckpoint &&
+				!(inSuffix && kept <= Math.max(block, lastConversation))
+			) {
+				settings.persistentRenewal = undefined;
+			}
+			if (hasSummaryBlock(entry)) {
+				if (!keepsCheckpoint) start = inSuffix ? kept : i;
+				keepPlain = keepsCheckpoint;
+				block = i;
+			} else {
+				start = kept < 0 ? i + 1 : kept;
+				plain = i;
+				keepPlain = true;
+				block = -1;
+			}
+		} else if (contributesConversation(entry)) {
+			lastConversation = i;
+		} else if (entry.type === "context_edit") {
+			const target = positions.get(entry.targetId);
+			if (entry.replacement === null) {
+				omitted.add(entry.targetId);
+				while (
+					lastConversation >= 0 &&
+					(omitted.has(path[lastConversation].id) || !contributesConversation(path[lastConversation]))
+				) {
+					lastConversation--;
+				}
+			} else if (target !== undefined) {
+				omitted.delete(entry.targetId);
+				lastConversation = Math.max(lastConversation, target);
+			}
+		}
+		positions.set(entry.id, i);
+	}
+
+	const contextEntries: SessionEntry[] = [];
+	if (block >= 0) contextEntries.push(latest);
+	if (keepPlain) contextEntries.push(path[plain]);
+	for (let i = start; i < path.length; i++) {
+		const entry = path[i];
+		if (i === plain || (i < plain && entry.type === "message" && entry.message.role === "system")) continue;
+		contextEntries.push(entry);
+	}
+	return { contextEntries, settings };
+}
+
 /** Project one entry into model-visible messages, applying its latest context edit if any. */
 export function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | undefined): AgentMessage[] {
 	const messages = sessionEntryToContextMessages(entry);
@@ -838,7 +855,8 @@ export function buildSessionProjection(
 	byId?: Map<string, SessionEntry>,
 ): SessionProjection {
 	const path = buildSessionPath(entries, leafId, byId);
-	return projectContextEntries(buildContextEntriesFromPath(path), getSessionContextSettings(path));
+	const { contextEntries, settings } = buildBranchContext(path);
+	return projectContextEntries(contextEntries, settings);
 }
 
 function projectContextEntries(
@@ -1198,6 +1216,7 @@ export function readJournalEntries(
 
 	const entries: FileEntry[] = [];
 	const decoder = new JournalEntryDecoder();
+	const history = new JournalHistory();
 	const blobStore = resolveJournalBlobStore(resolvedFilePath, agentDir, customSessionDir);
 	visitJournalLines(resolvedFilePath, blobStore, (bytes, offset, journal) => {
 		const header = entries[0];
@@ -1205,7 +1224,10 @@ export function readJournalEntries(
 		if (images && header?.type === "session" && header.version === CURRENT_SESSION_VERSION) {
 			try {
 				const deferred = parseDeferredJournalLine(bytes, offset, journal, (slice) => slice.toString("utf8"));
-				if (deferred && typeof deferred === "object") entries.push(decoder.hydrate(deferred));
+				if (deferred && typeof deferred === "object") {
+					entries.push(decoder.hydrate(deferred));
+					history.track(deferred, bytes, offset, journal.path);
+				}
 			} catch (error) {
 				// Skip malformed JSON lines; propagate non-parse errors rather than dropping valid records.
 				if (!(error instanceof SyntaxError)) throw error;
@@ -2274,12 +2296,6 @@ type JournalState =
 	| { status: "deferred" }
 	| { status: "owned"; writtenEntryCount: number; encoder: JournalEntryEncoder; checkSeparator?: boolean };
 
-function contextEntriesFor(path: SessionEntry[]): SessionEntry[] {
-	const contextEntries = buildContextEntriesFromPath(path);
-	// Without a compaction the context is the path itself; keep a separate array so appends extend each once.
-	return contextEntries === path ? path.slice() : contextEntries;
-}
-
 /**
  * Manages conversation sessions as append-only trees stored in JSONL files.
  *
@@ -2642,9 +2658,11 @@ export class SessionManager {
 		if (branch?.fileEntries === this.fileEntries && branch.leafId === entry.parentId) {
 			branch.leafId = entry.id;
 			branch.path.push(entry);
-			applySessionContextSettings(branch.settings, entry, branch.path, branch.path.length - 1);
-			if (entry.type === "compaction") branch.contextEntries = contextEntriesFor(branch.path);
-			else branch.contextEntries.push(entry);
+			if (entry.type === "compaction") Object.assign(branch, buildBranchContext(branch.path));
+			else {
+				applySessionContextSettings(branch.settings, entry);
+				branch.contextEntries.push(entry);
+			}
 		}
 		try {
 			this._persist(entry);
@@ -3110,8 +3128,7 @@ export class SessionManager {
 			fileEntries: this.fileEntries,
 			leafId: this.leafId,
 			path,
-			contextEntries: contextEntriesFor(path),
-			settings: getSessionContextSettings(path),
+			...buildBranchContext(path),
 		};
 		return this.activeBranch;
 	}

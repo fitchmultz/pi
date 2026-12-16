@@ -5,7 +5,13 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, JsonObject, SystemMessage, Tool, UserMessage } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { estimateProjectedContextTokens, estimateTokens } from "../../src/core/compaction/compaction.ts";
-import { type CompactionProviderSummary, SessionManager } from "../../src/core/session-manager.ts";
+import {
+	buildSessionContext,
+	type CompactionEntry,
+	type CompactionProviderSummary,
+	type SessionEntry,
+	SessionManager,
+} from "../../src/core/session-manager.ts";
 
 const block: JsonObject = { type: "compaction", content: "Read the task note.", signature: "EuYBCkQY" };
 const written: CompactionProviderSummary = {
@@ -100,6 +106,38 @@ describe("SessionManager provider summary block", () => {
 		);
 		return { manager, compactionId, keptIds };
 	}
+
+	it("visits the retained prefix linearly across repeated provider summaries", () => {
+		let reads = 0;
+		const entries: SessionEntry[] = [
+			{
+				get type(): "message" {
+					reads++;
+					return "message";
+				},
+				id: "first",
+				parentId: null,
+				timestamp: new Date(0).toISOString(),
+				message: user("keep"),
+			},
+		];
+		for (let i = 0; i < 100; i++) {
+			entries.push({
+				type: "compaction",
+				id: String(i),
+				parentId: entries.at(-1)!.id,
+				timestamp: new Date(i).toISOString(),
+				firstKeptEntryId: "first",
+				systemMessage: system("prompt", []),
+				summary: String(i),
+				providerSummary: written,
+				tokensBefore: 1000,
+			} satisfies CompactionEntry);
+		}
+		const messages = describeMessages(buildSessionContext(entries).messages);
+		expect(messages).toEqual(["system+block", "user: keep", ...entries.slice(1).map(({ id }) => `summary: ${id}`)]);
+		expect(reads).toBeLessThan(20);
+	});
 
 	it("keeps the leading system message and replays the kept entries between the block and the summary", () => {
 		const { manager, compactionId, keptIds } = compactedSession();

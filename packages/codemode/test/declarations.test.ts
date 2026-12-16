@@ -264,6 +264,17 @@ describe("describeToolOutput", () => {
 		const union = { anyOf: [{ $ref: "#/$defs/Ok" }, { type: "object", properties: { error: { type: "string" } } }] };
 		const withDefs = { ...union, $defs: { Ok: { type: "object", properties: { value: {} }, required: ["value"] } } };
 		expect(describeToolOutput("t", withDefs)).toBe("`{ value } | { error? }`");
+		const mixed = {
+			anyOf: [
+				{ type: "string" },
+				{
+					type: "object",
+					properties: { type: { const: "image" }, data: { type: "string" }, note: { type: "string" } },
+					required: ["type", "data", "note"],
+				},
+			],
+		};
+		expect(describeToolOutput("read", mixed)).toBe('`string | { type: "image", data, note }`');
 	});
 
 	it("renders a short type whole and points to api() for a long one (#11501)", () => {

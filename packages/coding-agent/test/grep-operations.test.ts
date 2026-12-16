@@ -326,6 +326,25 @@ describe("grouped output and path-glob edge cases", () => {
 		const qRes = await grep.execute("grep", { path: dir, pattern: "needle", glob: "src/??.ts" });
 		expect(qRes.structuredContent).toBe("src/ab.ts:1: needle");
 	});
+
+	it.each(["src/**/*.ts", "src/?.ts", "src/[ab].ts", "{src,test}"])(
+		"appends a glob parameter hint when missing path %j contains glob metacharacters",
+		async (globPath) => {
+			await expect(grep.execute("grep", { path: globPath, pattern: "needle" })).rejects.toThrow(
+				/path must be an existing file or directory; move wildcards to the glob parameter/,
+			);
+		},
+	);
+
+	it("omits the glob hint for ordinary missing paths and keeps existing literal paths with metacharacters working", async () => {
+		await expect(grep.execute("grep", { path: "missing-file.ts", pattern: "needle" })).rejects.toThrow(
+			/^Path not found:.*(?<!move wildcards to the glob parameter\.?)$/s,
+		);
+		const literalFile = join(cwd, "literal[1].txt");
+		writeFileSync(literalFile, "needle\n");
+		const result = await grep.execute("grep", { path: "literal[1].txt", pattern: "needle" });
+		expect(result.structuredContent).toBe("literal[1].txt:1: needle");
+	});
 });
 
 describe("GrepOperations", () => {

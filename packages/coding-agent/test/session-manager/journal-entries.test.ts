@@ -51,6 +51,42 @@ describe("SessionManager journal encoding", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
+	it("defers historical payloads while preserving metadata, branch navigation and append-only persistence", () => {
+		const body = "a large historical result 日本語\n".repeat(4096);
+		const user = manager.appendMessage({ role: "user", content: body, timestamp: 1 });
+		const old = manager.appendMessage({
+			role: "toolResult",
+			toolCallId: "id",
+			toolName: "read",
+			isError: false,
+			content: [{ type: "text", text: body }],
+			details: { body },
+			timestamp: 2,
+		});
+		const kept = manager.appendMessage({ role: "user", content: "kept", timestamp: 3 });
+		manager.appendCompaction("summary", kept, 100);
+		manager.appendMessage({ role: "user", content: body, timestamp: 4 });
+		const before = readFileSync(file, "utf8");
+		const reopened = SessionManager.open(file);
+		expect(reopened.buildSessionContext()).toEqual(manager.buildSessionContext());
+		const entry = reopened.getEntry(old);
+		if (entry?.type !== "message" || entry.message.role !== "toolResult") throw new Error("Missing result");
+		expect(entry.parentId).toBe(user);
+		expect(Object.getOwnPropertyDescriptor(entry.message, "content")?.get).toBeDefined();
+		expect(entry.message.details).toEqual({ body });
+		expect(entry.message.content).toEqual([{ type: "text", text: body }]);
+		expect(reopened.getBranch()).toEqual(manager.getBranch());
+		expect(reopened.getEntries()).toEqual(manager.getEntries());
+		reopened.branch(old);
+		expect(reopened.buildSessionContext().messages).toEqual([
+			{ role: "user", content: body, timestamp: 1 },
+			entry.message,
+		]);
+		reopened.appendMessage({ role: "user", content: "fork", timestamp: 5 });
+		expect(readFileSync(file, "utf8").startsWith(before)).toBe(true);
+		expect(SessionManager.open(file).getBranch()).toEqual(reopened.getBranch());
+	});
+
 	it("persists actual read output once, without changing the live tool result or its metadata", async () => {
 		const path = join(dir, "large.txt");
 		writeFileSync(path, "a line of input\n".repeat(3000));

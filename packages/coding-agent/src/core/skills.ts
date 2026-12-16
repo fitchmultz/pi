@@ -1,9 +1,9 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "fs";
+import { existsSync, readdirSync, readFileSync, type Stats, statSync } from "fs";
 import ignore from "ignore";
 import { basename, dirname, join, relative, resolve } from "path";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { parseFrontmatter } from "../utils/frontmatter.ts";
-import { canonicalizePath, isPathWithin, resolvePath } from "../utils/paths.ts";
+import { isPathWithin, resolvePath } from "../utils/paths.ts";
 import type { ResourceDiagnostic } from "./diagnostics.ts";
 import { addIgnoreRules, type IgnoreMatcher, toPosixPath } from "./resource-ignore.ts";
 import { createSyntheticSourceInfo, getResourcePathKey, type SourceInfo } from "./source-info.ts";
@@ -406,12 +406,36 @@ export function formatSkillsForPrompt(skills: Skill[], fileReadTool: "read" | "b
 	return lines.join("\n");
 }
 
-export function isMcpSkillsPath(agentDir: string, targetPath: string): boolean {
+/** One discovery pass. A later reload must see changed symlinks and newly installed files. */
+export class ResourcePathCache {
+	private readonly keys = new Map<string, string>();
+	private readonly stats = new Map<string, Stats | undefined>();
+
+	key(path: string): string {
+		let key = this.keys.get(path);
+		if (key === undefined) {
+			key = getResourcePathKey(path);
+			this.keys.set(path, key);
+		}
+		return key;
+	}
+
+	stat(path: string): Stats | undefined {
+		if (!this.stats.has(path)) {
+			try {
+				this.stats.set(path, statSync(path, { throwIfNoEntry: false }));
+			} catch {
+				// Match existsSync for inaccessible paths and non-directory ancestors.
+				this.stats.set(path, undefined);
+			}
+		}
+		return this.stats.get(path);
+	}
+}
+
+export function isMcpSkillsPath(agentDir: string, targetPath: string, paths = new ResourcePathCache()): boolean {
 	const mcpSkillsDir = join(agentDir, "mcp-skills");
-	return (
-		isPathWithin(mcpSkillsDir, targetPath) ||
-		isPathWithin(canonicalizePath(mcpSkillsDir), canonicalizePath(targetPath))
-	);
+	return isPathWithin(mcpSkillsDir, targetPath) || isPathWithin(paths.key(mcpSkillsDir), paths.key(targetPath));
 }
 
 export interface LoadSkillsOptions {
@@ -429,7 +453,7 @@ export interface LoadSkillsOptions {
  * Load skills from all configured locations.
  * Returns skills and any validation diagnostics.
  */
-export function loadSkills(options: LoadSkillsOptions): LoadSkillsResult {
+export function loadSkills(options: LoadSkillsOptions, paths = new ResourcePathCache()): LoadSkillsResult {
 	const { agentDir, skillPaths, includeDefaults } = options;
 
 	// Resolve agentDir - if not provided, use default from config
@@ -445,7 +469,7 @@ export function loadSkills(options: LoadSkillsOptions): LoadSkillsResult {
 		allDiagnostics.push(...result.diagnostics);
 		for (const skill of result.skills) {
 			// Resolve symlinks to detect duplicate files
-			const realPath = getResourcePathKey(skill.filePath);
+			const realPath = paths.key(skill.filePath);
 
 			// Skip silently if we've already loaded this exact file (via symlink)
 			if (realPathSet.has(realPath)) {
@@ -481,7 +505,7 @@ export function loadSkills(options: LoadSkillsOptions): LoadSkillsResult {
 	const projectSkillsDir = resolve(resolvedCwd, CONFIG_DIR_NAME, "skills");
 
 	const getSource = (resolvedPath: string): "user" | "project" | "mcp" | "path" => {
-		if (isMcpSkillsPath(resolvedAgentDir, resolvedPath)) return "mcp";
+		if (isMcpSkillsPath(resolvedAgentDir, resolvedPath, paths)) return "mcp";
 		if (!includeDefaults) {
 			if (isPathWithin(userSkillsDir, resolvedPath)) return "user";
 			if (isPathWithin(projectSkillsDir, resolvedPath)) return "project";
@@ -491,13 +515,12 @@ export function loadSkills(options: LoadSkillsOptions): LoadSkillsResult {
 
 	for (const rawPath of skillPaths) {
 		const resolvedPath = resolvePath(rawPath, resolvedCwd, { trim: true });
-		if (!existsSync(resolvedPath)) {
-			allDiagnostics.push({ type: "warning", message: "skill path does not exist", path: resolvedPath });
-			continue;
-		}
-
 		try {
-			const stats = statSync(resolvedPath);
+			const stats = paths.stat(resolvedPath);
+			if (!stats) {
+				allDiagnostics.push({ type: "warning", message: "skill path does not exist", path: resolvedPath });
+				continue;
+			}
 			const source = getSource(resolvedPath);
 			if (stats.isDirectory()) {
 				addSkills(loadSkillsFromDirInternal(resolvedPath, source, true));

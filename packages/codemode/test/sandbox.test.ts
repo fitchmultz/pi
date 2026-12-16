@@ -9,6 +9,7 @@ import {
 	InlineCodemodeSandbox,
 	loadQuickJSWasm,
 	MAX_OUTPUT_CHARS,
+	MAX_OUTPUT_IMAGE_CHARS,
 	MAX_OUTPUT_ITEMS,
 	RemoteCodemodeSandbox,
 	serveCodemodeRemote,
@@ -1155,12 +1156,11 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 		});
 
 		// #10283: the host keeps all output, so a script that prints in a loop must not grow it without bound.
-		it("fails a script whose output passes the limits, even if it catches the error", async () => {
+		it("fails a script whose text output passes the limits, even if it catches the error", async () => {
 			const sandbox = createSandbox();
-			for (const print of ["text(s)", "console.log(s)", 'image("data:image/png;base64," + p)']) {
+			for (const print of ["text(s)", "console.log(s)"]) {
 				const result = await sandbox.execute(`
 					const s = "x".repeat(1 << 20);
-					const p = "iVBORw0KGgoA" + "A".repeat(1 << 20);
 					for (;;) { try { ${print}; } catch {} }
 				`);
 				expect(result).toMatchObject({
@@ -1182,6 +1182,42 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			const empty = await sandbox.execute(`for (;;) text("");`);
 			expect(empty).toMatchObject({ ok: false, error: { name: "RangeError" } });
 			expect(empty.output).toHaveLength(MAX_OUTPUT_ITEMS);
+		});
+
+		it("tracks image output against a separate budget above MAX_OUTPUT_CHARS", async () => {
+			const sandbox = createSandbox();
+			// Three ~6 MiB screenshots (~18 MiB base64) exceed MAX_OUTPUT_CHARS (16 MiB) but fit in the image budget.
+			const multi = await sandbox.execute(`
+				const png = "data:image/png;base64,iVBORw0KGgoA" + "A".repeat(6 << 20);
+				text("summary");
+				image(png);
+				image(png);
+				image(png);
+				return "ok";
+			`);
+			expect(multi).toMatchObject({ ok: true, value: "ok" });
+			expect(multi.output.filter((item) => item.type === "image")).toHaveLength(3);
+			expect(multi.output.filter((item) => item.type === "text")).toHaveLength(1);
+
+			// Exceeding MAX_OUTPUT_IMAGE_CHARS fails with an image-specific RangeError even if caught.
+			const bigLoop = await sandbox.execute(`
+				const p = "iVBORw0KGgoA" + "A".repeat(4 << 20);
+				for (;;) { try { image("data:image/png;base64," + p); } catch {} }
+			`);
+			expect(bigLoop).toMatchObject({
+				ok: false,
+				error: {
+					kind: "script",
+					name: "RangeError",
+					message: expect.stringContaining("script image output exceeded"),
+				},
+			});
+			const imageChars = bigLoop.output.reduce(
+				(sum, item) => sum + (item.type === "image" ? item.data.length : 0),
+				0,
+			);
+			expect(imageChars).toBeLessThanOrEqual(MAX_OUTPUT_IMAGE_CHARS);
+			expect(imageChars).toBeGreaterThan(MAX_OUTPUT_IMAGE_CHARS - (5 << 20));
 		});
 
 		it("rejects execute after close", async () => {

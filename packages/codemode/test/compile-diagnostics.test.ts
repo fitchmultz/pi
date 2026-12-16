@@ -59,4 +59,51 @@ describe("compile diagnostics", () => {
 	it("maps QuickJS's UTF-8 byte column to the original text, keeping tabs", async () => {
 		expect(await syntaxError('\t"é"; const b = ;')).toContain('\n\t"é"; const b = ;\n\t               ^');
 	});
+
+	it("attaches exact line:col, caret excerpt, and double-escape hint for QuickJS regex SyntaxErrors", async () => {
+		const sandbox = new CodemodeSandbox();
+		try {
+			const runSyntaxError = async (code: string) => {
+				const result = await sandbox.execute(code);
+				if (result.ok) throw new Error("Expected a syntax error");
+				expect(result.error).toMatchObject({ kind: "script", name: "SyntaxError" });
+				return result.error.stack ?? "";
+			};
+
+			const line1 = await runSyntaxError("const r = /foo\\\\(/;");
+			expect(line1).toContain("codemode.js:1:11\nconst r = /foo\\\\(/;\n          ^");
+			expect(line1).toContain("double-escaped");
+
+			const later = await runSyntaxError(
+				[
+					"// /fake\\\\(/",
+					"/* /fake\\\\)/ */",
+					'const s = "/fake\\\\(/";',
+					`const t = \`/fake(\${1})\\\\)/\`;`,
+					"const d = 10 / 2;",
+					"const r = /bar\\\\)/;",
+				].join("\n"),
+			);
+			expect(later).toContain("codemode.js:6:11\nconst r = /bar\\\\)/;\n          ^");
+			expect(later).toContain("double-escaped");
+
+			for (const ratio of ["{} / 2 / divisor", "{} / 2 /divisor"]) {
+				const plainInvalid = await runSyntaxError(`const ratio = ${ratio};\nconst r = /foo(/;`);
+				expect(plainInvalid).toContain("codemode.js:2:11\nconst r = /foo(/;\n          ^");
+				expect(plainInvalid).not.toContain("codemode.js:1:");
+				expect(plainInvalid).not.toContain("double-escaped");
+			}
+
+			const badFlags = await runSyntaxError("const r = /abc/z;");
+			expect(badFlags).toContain("codemode.js:1:11\nconst r = /abc/z;\n          ^");
+			expect(badFlags).not.toContain("double-escaped");
+			expect(await runSyntaxError(String.raw`const r = /a\/[/]b\\(/z;`)).toContain("double-escaped");
+			expect(await runSyntaxError(String.raw`const r = /foo(/; // \\(`)).not.toContain("double-escaped");
+
+			const tabbed = await runSyntaxError('\t"é"; const r = /foo\\\\(/;');
+			expect(tabbed).toContain('\n\t"é"; const r = /foo\\\\(/;\n\t               ^');
+		} finally {
+			await sandbox.close();
+		}
+	});
 });

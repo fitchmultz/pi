@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -32,6 +33,41 @@ describe("DefaultResourceLoader", () => {
 	});
 
 	describe("reload", () => {
+		it("resolves each skill path once per reload and sees files removed between reloads", async () => {
+			const path = join(tempDir, "sample.md");
+			writeFileSync(path, "---\nname: sample\ndescription: Example\n---\nExample.");
+			const loader = new DefaultResourceLoader({ cwd, agentDir, additionalSkillPaths: [path, path] });
+			const realpath = vi.spyOn(fs, "realpathSync");
+			const stat = vi.spyOn(fs, "statSync");
+			const exists = vi.spyOn(fs, "existsSync");
+			syncBuiltinESMExports();
+			try {
+				await loader.reload();
+				expect(loader.getSkills().skills.map(({ name }) => name)).toEqual(["sample"]);
+				expect(realpath.mock.calls.filter(([p]) => p === path)).toHaveLength(1);
+				expect(stat.mock.calls.filter(([p]) => p === path)).toHaveLength(1);
+				expect(exists.mock.calls.filter(([p]) => p === path)).toHaveLength(0);
+				rmSync(path);
+				await loader.reload();
+				expect(loader.getSkills().skills).toEqual([]);
+				expect(loader.getSkills().diagnostics).toContainEqual(expect.objectContaining({ path }));
+			} finally {
+				realpath.mockRestore();
+				stat.mockRestore();
+				exists.mockRestore();
+				syncBuiltinESMExports();
+			}
+		});
+
+		it("reports a skill path beneath a regular file instead of aborting reload", async () => {
+			const file = join(tempDir, "file");
+			writeFileSync(file, "");
+			const path = join(file, "SKILL.md");
+			const loader = new DefaultResourceLoader({ cwd, agentDir, additionalSkillPaths: [path] });
+			await loader.reload();
+			expect(loader.getSkills().diagnostics).toContainEqual(expect.objectContaining({ path }));
+		});
+
 		it("should initialize with empty results before reload", () => {
 			const loader = new DefaultResourceLoader({ cwd, agentDir });
 

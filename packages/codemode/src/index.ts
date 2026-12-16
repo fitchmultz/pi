@@ -19,6 +19,7 @@ export {
 } from "./runtime/inline.ts";
 export {
 	MAX_OUTPUT_CHARS,
+	MAX_OUTPUT_IMAGE_CHARS,
 	MAX_OUTPUT_ITEMS,
 	MAX_STORE_TOTAL_CHARS,
 	MAX_STORE_VALUE_CHARS,
