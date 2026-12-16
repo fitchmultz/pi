@@ -174,7 +174,7 @@ describe("PIF-386: filter paths before searching contents", () => {
 		}
 	});
 
-	it("keeps basename and negative filters single-pass and searches an explicit file locally", async () => {
+	it("keeps basename, negative, and explicit-file filters single-pass", async () => {
 		const launches = vi.spyOn(toolsManager, "spawnSearchTool");
 		const path = join(cwd, "single.ts");
 		writeFileSync(path, "single-pass\n");
@@ -185,7 +185,7 @@ describe("PIF-386: filter paths before searching contents", () => {
 		}
 		const file = await grep.execute("grep", { pattern: "single-pass", path, glob: "absent/**" });
 		expect(file.content).toEqual([{ type: "text", text: "single.ts:1: single-pass" }]);
-		expect(launches).toHaveBeenCalledTimes(filters.length);
+		expect(launches).toHaveBeenCalledTimes(filters.length + 1);
 		for (const [, args] of launches.mock.calls) expect(args).toContain("--json");
 	});
 
@@ -265,69 +265,22 @@ describe("PIF-386: filter paths before searching contents", () => {
 	});
 });
 
-describe("literal file searches", () => {
-	const cwd = mkdtempSync(join(tmpdir(), "pi-grep-literal-"));
+describe("grouped output and path-glob edge cases", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "pi-grep-grouped-"));
 	const grep = createGrepTool(cwd);
 	const path = "12066-file.txt";
 	const file = join(cwd, path);
 	afterAll(() => rmSync(cwd, { recursive: true, force: true }));
 	afterEach(() => vi.restoreAllMocks());
 
-	it("searches plain text, fixed strings and ASCII case folds without spawning", async () => {
-		const launches = vi.spyOn(toolsManager, "spawnSearchTool");
+	it("returns inline single hits, grouped runs, and flat structuredContent", async () => {
 		writeFileSync(file, "first\nNeedle [x]\nlast\n");
 		expect(grep.outputSchema).toMatchObject({ type: "string" });
-		for (const opts of [
-			{ pattern: "Needle" },
-			{ pattern: "[x]", literal: true },
-			{ pattern: "nEeDLe", ignoreCase: true },
-		]) {
-			const result = await grep.execute("grep", { path, ...opts });
-			expect(result.content).toEqual([{ type: "text", text: `${path}:2: Needle [x]` }]);
-			expect(result.structuredContent).toBe(`${path}:2: Needle [x]`);
-		}
+		const single = await grep.execute("grep", { path, pattern: "Needle" });
+		expect(single.content).toEqual([{ type: "text", text: `${path}:2: Needle [x]` }]);
+		expect(single.structuredContent).toBe(`${path}:2: Needle [x]`);
 		const miss = await grep.execute("grep", { path, pattern: "missing" });
 		expect(miss.structuredContent).toBe("No matches found");
-		expect(launches).not.toHaveBeenCalled();
-	});
-
-	it.each([
-		{ name: "regex", data: "needle\n", pattern: "ne.dle" },
-		{ name: "empty pattern", data: "needle\n", pattern: "" },
-		{ name: "NUL", data: "needle\0", pattern: "needle" },
-		{ name: "UTF-16", data: Buffer.from("\uFEFFneedle\n", "utf16le"), pattern: "needle" },
-		{ name: "invalid UTF-8", data: Buffer.from([0xff, 0x61]), pattern: "a" },
-		{ name: "Unicode file case fold", data: "K", pattern: "k", ignoreCase: true },
-		{ name: "Unicode pattern case fold", data: "K", pattern: "K", ignoreCase: true },
-		{ name: "over 4 MiB", data: Buffer.alloc(4 * 1024 * 1024 + 1, 32), pattern: "missing" },
-	])("leaves $name to ripgrep", async ({ data, pattern, ignoreCase }) => {
-		writeFileSync(file, data);
-		const launches = vi.spyOn(toolsManager, "spawnSearchTool");
-		const result = await grep.execute("grep", { path, pattern, ignoreCase });
-		expect(launches).toHaveBeenCalledOnce();
-		expect(launches.mock.calls[0][1]).toContain("--json");
-		if (ignoreCase) expect(result.structuredContent).toBe(`${path}:1: ${data}`);
-	});
-
-	it.each([
-		{ context: 1, limit: 2 },
-		{ context: 2, limit: 3 },
-		{ context: 1, limit: 4 },
-		{ context: Number.MAX_SAFE_INTEGER, limit: 4 },
-	])("matches rg with context=$context and limit=$limit, including late UTF-8 hits", async ({ context, limit }) => {
-		writeFileSync(
-			file,
-			`\uFEFF\none\rtwo 雪\r\n${"文😀".repeat(400)}雪${"z".repeat(500)}\n雪\nnext\n\nskip\nlast 雪`,
-		);
-		const launches = vi.spyOn(toolsManager, "spawnSearchTool");
-		const result = await grep.execute("grep", { path, pattern: "雪", context, limit });
-		expect(launches).not.toHaveBeenCalled();
-		const reference = await grep.execute("grep", { path, pattern: "[雪]", context, limit });
-		expect(launches).toHaveBeenCalledOnce();
-		expect(result).toEqual(reference);
-		expect(result.details?.matchLimitReached).toBe(limit < 4 ? limit : undefined);
-		expect(result.details?.linesTruncated).toBe(true);
-		expect(result.structuredContent).toContain(`${path}:2: one\rtwo 雪`);
 	});
 
 	it.each([3, 7])("keeps rows and flat output aligned with %i bytes left for another run", async (room) => {

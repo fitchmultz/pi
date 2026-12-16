@@ -1,5 +1,5 @@
-import { isAscii, isUtf8 } from "node:buffer";
-import { open as fsOpen, stat as fsStat, lstat } from "node:fs/promises";
+import { isUtf8 } from "node:buffer";
+import { stat as fsStat, lstat } from "node:fs/promises";
 import type { Readable } from "node:stream";
 import { Minimatch } from "minimatch";
 import path from "path";
@@ -297,73 +297,7 @@ interface RgLine extends LinePreview {
 	line_number: number;
 }
 
-const MAX_LITERAL_FILE_BYTES = 4 * 1024 * 1024;
-
-/** Leave binary detection, transcoding and Unicode case folding to ripgrep. */
-async function literalFile(file: string, ignoreCase: boolean): Promise<Buffer | undefined> {
-	const handle = await fsOpen(file, "r");
-	try {
-		const stats = await handle.stat();
-		if (!stats.isFile() || stats.size > MAX_LITERAL_FILE_BYTES) return undefined;
-		// A short read or an extra byte (including virtual files reporting size zero) needs rg.
-		const buffer = Buffer.allocUnsafe(stats.size + 1);
-		const { bytesRead } = await handle.read(buffer);
-		if (bytesRead !== stats.size) return undefined;
-		const bytes = buffer.subarray(0, bytesRead);
-		// Neither UTF-16 BOM is valid UTF-8. rg also strips an initial UTF-8 BOM.
-		if (bytes.includes(0) || !(ignoreCase ? isAscii(bytes) : isUtf8(bytes))) return undefined;
-		return bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes;
-	} finally {
-		await handle.close();
-	}
-}
-
 type VisitLine = (file: string, line: number, preview: LinePreview, isMatch: boolean) => boolean;
-
-/** Locate hits in bytes; only decode lines that will be shown. Offsets stay aligned under ASCII case folding. */
-function searchLiteral(
-	file: string,
-	bytes: Buffer,
-	pattern: string,
-	ignoreCase: boolean,
-	context: number,
-	visit: VisitLine,
-): void {
-	const haystack = ignoreCase ? Buffer.from(bytes.toString("ascii").toLowerCase(), "ascii") : bytes;
-	const needle = Buffer.from(ignoreCase ? pattern.toLowerCase() : pattern);
-	let hit = haystack.indexOf(needle);
-	let start = 0;
-	let line = 1;
-	let through = 0;
-	while (start < bytes.length && (hit !== -1 || line <= through)) {
-		const lf = bytes.indexOf(10, start);
-		const next = lf < 0 ? bytes.length : lf + 1;
-		const matched = hit !== -1 && hit < next;
-		if (matched) {
-			// Walk back only over unseen context, never buffering the user's (possibly huge) window.
-			let before = start;
-			let number = line;
-			while (before > 0 && number > Math.max(through + 1, line - context)) {
-				before = before === 1 ? 0 : bytes.lastIndexOf(10, before - 2) + 1;
-				number--;
-			}
-			while (before < start) {
-				const end = bytes.indexOf(10, before) + 1;
-				if (!visit(file, number++, { lines: { text: bytes.toString("utf8", before, end) } }, false)) return;
-				before = end;
-			}
-			through = line + context;
-		}
-		if (line <= through) {
-			const preview: LinePreview = { lines: { text: bytes.toString("utf8", start, next) } };
-			if (matched) preview.submatches = [{ start: hit - start, end: hit - start + needle.length }];
-			if (!visit(file, line, preview, matched)) return;
-		}
-		if (matched) hit = haystack.indexOf(needle, next);
-		start = next;
-		line++;
-	}
-}
 
 async function searchRipgrep(
 	searchPath: string,
@@ -501,7 +435,7 @@ export function createGrepToolDefinition(
 		parameters: grepSchema,
 		outputSchema: Type.String(),
 		async execute(_toolCallId, params: GrepToolInput, signal?: AbortSignal, _onUpdate?, ctx?: ExtensionContext) {
-			const { pattern, path: searchDir, glob, ignoreCase = false, literal, context, limit } = params;
+			const { pattern, path: searchDir, glob, context, limit } = params;
 			if (pattern.includes("\n")) throw new Error(MULTILINE_HINT);
 			if (signal?.aborted) throw new Error("Operation aborted");
 			// A custom lookup can answer isDirectory directly. Locally, lstat finds the entry first.
@@ -521,18 +455,13 @@ export function createGrepToolDefinition(
 			if (lookup.kind === "missing") throw await notFound();
 			if (lookup.kind === "failed") throw lookupFailure(lookup.candidate, lookup.error);
 			let isDirectory: boolean;
-			let smallFile = false;
 			if (lookup.kind === "found" && lookup.answer !== "entry") {
 				isDirectory = lookup.answer;
 			} else {
 				try {
-					if (customOps) {
-						isDirectory = await customOps.isDirectory(searchPath);
-					} else {
-						const stats = await fsStat(searchPath);
-						isDirectory = stats.isDirectory();
-						smallFile = stats.isFile() && stats.size <= MAX_LITERAL_FILE_BYTES;
-					}
+					isDirectory = customOps
+						? await customOps.isDirectory(searchPath)
+						: (await fsStat(searchPath)).isDirectory();
 				} catch (error) {
 					throw isAbsence(error) ? await notFound() : lookupFailure(lookup.candidate, error);
 				}
@@ -560,24 +489,7 @@ export function createGrepToolDefinition(
 				return !matchLimitReached || (inWindow && number < trailingContextEnd);
 			};
 
-			let bytes: Buffer | undefined;
-			if (
-				smallFile &&
-				pattern.length > 0 &&
-				!pattern.includes("\0") &&
-				(literal || !/[\\^$.*+?()[\]{}|]/.test(pattern)) &&
-				(!ignoreCase || isAscii(Buffer.from(pattern)))
-			) {
-				try {
-					bytes = await literalFile(searchPath, ignoreCase);
-				} catch (error) {
-					if (isAbsence(error)) throw await notFound();
-					// Let rg diagnose other read failures as before.
-				}
-				if (signal?.aborted) throw new Error("Operation aborted");
-			}
-			if (bytes) searchLiteral(searchPath, bytes, pattern, ignoreCase, contextValue, visit);
-			else await searchRipgrep(searchPath, isDirectory, params, contextValue, visit, signal);
+			await searchRipgrep(searchPath, isDirectory, params, contextValue, visit, signal);
 
 			if (matchCount === 0) {
 				const text =
