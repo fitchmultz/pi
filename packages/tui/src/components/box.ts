@@ -7,7 +7,7 @@ import {
 	type TuiMouseDispatchResult,
 	type TuiMouseEvent,
 } from "../tui.ts";
-import { flattenLines, visibleWidth } from "../utils.ts";
+import { flattenLines, paddedLineWidths, visibleWidth } from "../utils.ts";
 
 type RenderCache = {
 	childLines: readonly string[];
@@ -127,14 +127,26 @@ export class Box implements Component {
 		const rowCache = !this.bgFn && cache?.width === width ? cache : undefined;
 
 		// Content: unchanged rows at the same index already have the correct padding.
-		for (let i = 0; i < childLines.length; i++) {
-			const line = childLines[i]!;
-			result.push(
-				rowCache && rowCache.childLines[i] === line
-					? rowCache.lines[result.length]!
-					: this.renderPaddedLine(leftPad + line, width),
-			);
-		}
+		let index = 0;
+		const paint = (layout: ChildLines) => {
+			for (const entry of layout.entries) {
+				if (entry.kind === "nested") {
+					paint(entry.childLines);
+					continue;
+				}
+				const cells = paddedLineWidths.get(entry.lines);
+				const used = cells === undefined ? undefined : leftPad.length + cells;
+				for (const line of entry.lines) {
+					result.push(
+						rowCache && rowCache.childLines[index] === line
+							? rowCache.lines[result.length]!
+							: this.renderPaddedLine(leftPad + line, width, used),
+					);
+					index++;
+				}
+			}
+		};
+		paint(this.childLines);
 
 		// Bottom padding
 		for (let i = 0; i < this.paddingY; i++) {
@@ -153,8 +165,7 @@ export class Box implements Component {
 	}
 
 	/** Format one cache miss. Overrides must depend only on the line, width and box styling. */
-	protected renderPaddedLine(line: string, width: number): string {
-		const visLen = visibleWidth(line);
+	protected renderPaddedLine(line: string, width: number, visLen = visibleWidth(line)): string {
 		const padNeeded = Math.max(0, width - visLen);
 		const padded = line + " ".repeat(padNeeded);
 		// Already padded to width, so apply the background directly instead of measuring the line again.

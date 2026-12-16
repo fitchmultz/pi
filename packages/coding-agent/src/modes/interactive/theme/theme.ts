@@ -29,6 +29,7 @@ import { closeWatcher, watchWithErrorHandler } from "../../../utils/fs-watch.ts"
 import {
 	getHighlightLanguageCount,
 	highlight,
+	highlightMarkdown,
 	loadAllHighlightLanguages,
 	supportsLanguage,
 } from "../../../utils/syntax-highlight.ts";
@@ -939,6 +940,10 @@ function getCliHighlightTheme(t: Theme): CliHighlightTheme {
  * Returns array of highlighted lines.
  */
 export function highlightCode(code: string, lang?: string): string[] {
+	return highlightLines(code, lang);
+}
+
+function highlightLines(code: string, lang?: string, previous?: readonly string[]): string[] {
 	// Validate language before highlighting to avoid stderr spam from cli-highlight
 	const validLang = lang && supportsLanguage(lang) ? lang : undefined;
 	// Skip highlighting when no valid language is specified. cli-highlight's
@@ -952,13 +957,10 @@ export function highlightCode(code: string, lang?: string): string[] {
 		}
 		return code.split("\n").map((line) => theme.fg("mdCodeBlock", line));
 	}
-	const opts = {
-		language: validLang,
-		ignoreIllegals: true,
-		theme: getCliHighlightTheme(theme),
-	};
+	const colors = getCliHighlightTheme(getGlobalTheme() ?? theme);
 	try {
-		return highlight(code, opts).split("\n");
+		if (previous) return highlightMarkdown(code, validLang, colors, previous);
+		return highlight(code, { language: validLang, ignoreIllegals: true, theme: colors }).split("\n");
 	} catch {
 		return code.split("\n").map((line) => theme.fg("mdCodeBlock", line));
 	}
@@ -1089,7 +1091,7 @@ export function getMarkdownTheme(): MarkdownTheme {
 		italic: (text: string) => theme.italic(text),
 		underline: (text: string) => theme.underline(text),
 		strikethrough: (text: string) => theme.strikethrough(text),
-		highlightCode,
+		highlightCode: highlightLines,
 	};
 }
 

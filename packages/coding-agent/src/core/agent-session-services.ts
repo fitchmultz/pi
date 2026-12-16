@@ -48,6 +48,8 @@ export interface CreateAgentSessionServicesOptions {
 	settingsManager?: SettingsManager;
 	modelRuntime?: ModelRuntime;
 	modelRuntimeSignal?: AbortSignal;
+	/** @internal CLI selection can proceed while unrelated credential commands run. */
+	startupProvider?: string;
 	extensionFlagValues?: Map<string, boolean | string>;
 	resourceLoaderOptions?: Omit<DefaultResourceLoaderOptions, "cwd" | "agentDir" | "settingsManager">;
 	resourceLoaderReloadOptions?: ResourceLoaderReloadOptions;
@@ -165,6 +167,7 @@ export async function createAgentSessionServices(
 				authPath: join(agentDir, "auth.json"),
 				modelsPath: join(agentDir, "models.json"),
 				signal: options.modelRuntimeSignal,
+				startupProvider: options.startupProvider,
 			});
 	// Prevent an unhandled rejection if settings/resourceLoader throws before Promise.all awaits it.
 	modelRuntimePromise.catch(() => {});
@@ -186,6 +189,7 @@ export async function createAgentSessionServices(
 	const extensionsResult = resourceLoader.getExtensions();
 	const errors = await applyProviderRegistrations(extensionsResult.runtime, modelRuntime, undefined, {
 		refresh: "always",
+		startupProvider: options.startupProvider,
 	});
 	extensionsResult.errors.push(...errors.map((error) => ({ path: error.extensionPath, error: error.error })));
 	diagnostics.push(

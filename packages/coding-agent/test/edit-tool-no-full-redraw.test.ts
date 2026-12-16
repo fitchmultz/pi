@@ -77,6 +77,55 @@ describe("edit tool TUI rendering", () => {
 		await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 	});
 
+	it("retains a settled built-in diff on expansion only, including after a resize", () => {
+		const definition = createEditToolDefinition(process.cwd());
+		const component = new ToolExecutionComponent(
+			"edit",
+			"settled",
+			{ path: "file.ts" },
+			{},
+			definition,
+			new TuiMainScreen(new FakeTerminal()),
+			process.cwd(),
+		);
+		component.updateResult({ content: [], details: { diff: "-1 before\n+1 after" }, isError: false });
+		const settled = component.render(80);
+		expect(settled.join("\n")).toContain("after");
+		component.setExpanded(true);
+		expect(component.render(80)).toBe(settled);
+		const narrow = component.render(24);
+		expect(narrow).not.toEqual(settled);
+		component.setExpanded(false);
+		expect(component.render(24)).toBe(narrow);
+		try {
+			initTheme("light");
+			component.invalidate();
+			expect(component.render(24)).not.toEqual(narrow);
+			component.updateResult({ content: [], details: { diff: "+1 replacement" }, isError: false });
+			expect(component.render(80).join("\n")).toContain("replacement");
+		} finally {
+			initTheme("dark");
+		}
+	});
+
+	it("still expands an extension's result renderer on an edit card", () => {
+		const definition = createEditToolDefinition(process.cwd());
+		definition.renderResult = (_result, { expanded }) => new Text(expanded ? "details" : "preview");
+		const component = new ToolExecutionComponent(
+			"edit",
+			"custom",
+			{ path: "file.ts" },
+			{},
+			definition,
+			new TuiMainScreen(new FakeTerminal()),
+			process.cwd(),
+		);
+		component.updateResult({ content: [], isError: false });
+		expect(component.render(80).join("\n")).toContain("preview");
+		component.setExpanded(true);
+		expect(component.render(80).join("\n")).toContain("details");
+	});
+
 	it("renders the large diff in the call preview and does not full-redraw when the result settles", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "pi-edit-redraw-"));
 		tempDirs.push(dir);

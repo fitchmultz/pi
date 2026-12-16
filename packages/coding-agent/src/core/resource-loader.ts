@@ -1052,7 +1052,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 			this.cwd,
 			this.eventBus,
 			undefined,
-			this.rememberImports(settingsMetadata),
+			this.rememberImports(extensionPaths, settingsMetadata),
 		);
 		mergeExtensionWarnings(extensionsResult, [...installWarnings, ...packageWarnings]);
 		if (!options.includeInlineFactories) {
@@ -1073,33 +1073,23 @@ export class DefaultResourceLoader implements ResourceLoader {
 	}
 
 	/** An import wrapper that remembers each imported extension's package or entry file as it is on disk right before the import. */
-	private rememberImports(metadataByPath: Map<string, PathMetadata>): ImportWrapper {
-		return (extensionPath, importFactory) =>
-			importRemembered(
-				getCodeSource(this.findSourceInfoForPath(extensionPath, undefined, metadataByPath), extensionPath),
-				importFactory,
-			);
+	private rememberImports(paths: string[], metadataByPath: Map<string, PathMetadata>): ImportWrapper {
+		const sourceFor = (path: string) =>
+			getCodeSource(this.findSourceInfoForPath(path, undefined, metadataByPath), path);
+		primeLoadedSources(paths.map((path) => sourceFor(this.resolveExtensionLoadPath(path))));
+		return (extensionPath, importFactory) => importRemembered(sourceFor(extensionPath), importFactory);
 	}
 
 	/** Load extension paths: files from disk and `builtin:<name>` paths from the built-in extensions. */
 	private async loadExtensionPaths(paths: string[], runtime?: ExtensionRuntime): Promise<LoadExtensionsResult> {
 		const isBuiltinPath = (path: string) => path.startsWith(BUILTIN_PATH_PREFIX);
 		const diskPaths = paths.filter((path) => !isBuiltinPath(path));
-		primeLoadedSources(
-			diskPaths.map((path) => {
-				const resolved = this.resolveExtensionLoadPath(path);
-				return getCodeSource(
-					this.findSourceInfoForPath(resolved, undefined, this.resourceMetadataByPath),
-					resolved,
-				);
-			}),
-		);
 		const result = await loadExtensionsCached(
 			diskPaths,
 			this.cwd,
 			this.eventBus,
 			runtime,
-			this.rememberImports(this.resourceMetadataByPath),
+			this.rememberImports(diskPaths, this.resourceMetadataByPath),
 		);
 		for (const path of paths.filter(isBuiltinPath)) {
 			const builtin = this.builtinExtensions.get(path.slice(BUILTIN_PATH_PREFIX.length));

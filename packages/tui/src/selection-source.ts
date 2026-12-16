@@ -172,6 +172,8 @@ export class SelectionDocument {
 /** One cached rendered block owns its source once, not once per wrapped screen row. */
 export class SelectionSource {
 	readonly id = ++nextSourceId;
+	private runId = this.id;
+
 	readonly text: string;
 	readonly document: SelectionDocument;
 	readonly offset: number;
@@ -188,6 +190,24 @@ export class SelectionSource {
 		if (!document) this.document.sources.push(this);
 		sourceRecords.set(this.id, new WeakRef(this));
 		sourceCleanup.register(this, this.id);
+	}
+
+	/** Keep intermediate rows independent of this frame's source. wrap() binds them before publication. */
+	useLocalRuns(): void {
+		this.runId = 0;
+	}
+
+	/** Rows reused before wrap() must also contribute their copy ranges to the new source. */
+	get rangeCount(): number {
+		return this.contentRanges.length;
+	}
+
+	rangesSince(start: number): readonly SourceRange[] | undefined {
+		return this.fullyMapped ? this.contentRanges.slice(start) : undefined;
+	}
+
+	includeRanges(ranges: readonly SourceRange[]): void {
+		for (const range of ranges) this.contentRanges.push(range);
 	}
 
 	format(outer: SourceText, inner: SourceText): void {
@@ -214,8 +234,8 @@ export class SelectionSource {
 			return (
 				selectionRunMarker(
 					identity
-						? { kind: "identity", id: this.id, offset: span.sourceStart }
-						: { kind: "atomic", id: this.id, start: span.sourceStart, end: span.sourceEnd },
+						? { kind: "identity", id: this.runId, offset: span.sourceStart }
+						: { kind: "atomic", id: this.runId, start: span.sourceStart, end: span.sourceEnd },
 				) +
 				styled +
 				SELECTION_SOURCE_END
@@ -238,8 +258,8 @@ export class SelectionSource {
 				const identity = !span.atomic && span.end - span.start === span.sourceEnd - span.sourceStart;
 				result += selectionRunMarker(
 					identity
-						? { kind: "identity", id: this.id, offset: span.sourceStart + position - span.start }
-						: { kind: "atomic", id: this.id, start: span.sourceStart, end: span.sourceEnd },
+						? { kind: "identity", id: this.runId, offset: span.sourceStart + position - span.start }
+						: { kind: "atomic", id: this.runId, start: span.sourceStart, end: span.sourceEnd },
 				);
 				activeSpan = spanIndex;
 			} else if ((!span || position < span.start) && activeSpan !== -1) {
@@ -261,13 +281,13 @@ export class SelectionSource {
 		const start = source.spans[0].sourceStart;
 		const end = source.spans[source.spans.length - 1].sourceEnd;
 		if (kind === "atomic") this.contentRanges.push({ start, end });
-		return selectionRunMarker({ kind, id: this.id, start, end }) + styled + SELECTION_SOURCE_END;
+		return selectionRunMarker({ kind, id: this.runId, start, end }) + styled + SELECTION_SOURCE_END;
 	}
 
 	/** A display-only prefix has no source range and does not require any adjacent text to be selected. */
 	generatedPrefix(styled: string): string {
 		return styled
-			? selectionRunMarker({ kind: "generated", id: this.id, start: 0, end: 0 }) + styled + SELECTION_SOURCE_END
+			? selectionRunMarker({ kind: "generated", id: this.runId, start: 0, end: 0 }) + styled + SELECTION_SOURCE_END
 			: "";
 	}
 
@@ -279,6 +299,7 @@ export class SelectionSource {
 		if (!this.fullyMapped) return lines.map((line) => line.replace(SELECTION_METADATA, ""));
 		this.contentRanges = mergeRanges(this.contentRanges);
 		return lines.map((line, index) => {
+			if (!this.runId) line = line.replace(/(\x1b\]pi:s[rag];)0;/g, `$1${this.id};`);
 			let prompt = "";
 			let prefix = "";
 			let offset = 0;

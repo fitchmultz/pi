@@ -86,6 +86,7 @@ import {
 } from "./core/session-manager.ts";
 import { collectSettingsDiagnostics, deduplicateDiagnostics } from "./core/settings-diagnostics.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
+import { BUILTIN_PATH_PREFIX } from "./core/source-info.ts";
 import { printTimings, resetTimings, time } from "./core/timings.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "./core/trust-manager.ts";
 import { openAdmittedWorkingSession, resolveWorkingSession } from "./core/working-session.ts";
@@ -985,10 +986,19 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 					workingSessionPolicy.settingsLayers,
 				);
 		}
+		const hasExistingSession = sessionManager.buildSessionContext().messages.length > 0;
+		// A provider prefix is a scheduling hint only. The normal resolver still owns selection.
+		let startupProvider: string | undefined;
+		if (isInitialRuntime && !saved && !hasExistingSession && !parsed.help && parsed.listModels === undefined) {
+			if (!parsed.model) startupProvider = runtimeSettingsManager.getDefaultProvider();
+			else if (parsed.provider) startupProvider = parsed.provider;
+			else if (!parsed.apiKey) startupProvider = parsed.model.match(/^([^/]+)\//)?.[1];
+		}
 		const services = await createAgentSessionServices({
 			cwd,
 			agentDir,
 			settingsManager: runtimeSettingsManager,
+			startupProvider,
 			modelRuntimeSignal: AbortSignal.timeout(15_000),
 			extensionFlagValues: parsed.unknownFlags,
 			resourceLoaderReloadOptions: workingSessionPolicy
@@ -1041,6 +1051,25 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			},
 		});
 		const { settingsManager, modelRuntime, resourceLoader } = services;
+		const modelPatterns =
+			saved && isInitialRuntime ? undefined : (parsed.models ?? settingsManager.getEnabledModels());
+		if (startupProvider) {
+			const namedModel = parsed.model
+				? parsed.provider
+					? parsed.model
+					: parsed.model.slice(startupProvider.length + 1)
+				: settingsManager.getDefaultModel();
+			// Fuzzy matches, scopes and fallback all depend on other providers. Never select from a partial list.
+			if (
+				modelPatterns?.length ||
+				(!parsed.model && settingsManager.getDefaultProvider() !== startupProvider) ||
+				!namedModel ||
+				!modelRuntime.getModel(startupProvider, namedModel) ||
+				!modelRuntime.hasConfiguredAuth(startupProvider)
+			) {
+				await modelRuntime.waitForStartup();
+			}
+		}
 		const diagnostics: AgentSessionRuntimeDiagnostic[] = [
 			...projectTrustDiagnostics,
 			...services.diagnostics,
@@ -1055,8 +1084,6 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			})),
 		];
 
-		const modelPatterns =
-			saved && isInitialRuntime ? undefined : (parsed.models ?? settingsManager.getEnabledModels());
 		const { scopedModels, diagnostics: modelScopeDiagnostics } =
 			modelPatterns && modelPatterns.length > 0
 				? await resolveModelScopeWithDiagnostics(modelPatterns, modelRuntime, {
@@ -1073,7 +1100,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		} = buildSessionOptions(
 			saved && isInitialRuntime ? { ...parsed, model: undefined, provider: undefined, thinking: undefined } : parsed,
 			scopedModels,
-			sessionManager.buildSessionContext().messages.length > 0,
+			hasExistingSession,
 			modelRuntime,
 			settingsManager,
 		);
@@ -1148,6 +1175,19 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	managedRestart?.bindSession(() => runtime.session);
 	const { services, session, modelFallbackMessage } = runtime;
 	const { settingsManager, modelRuntime, resourceLoader } = services;
+	// Extension callbacks have a synchronous ModelRegistry, so finish its snapshot before exposing it.
+	if (
+		appMode !== "interactive" &&
+		resourceLoader
+			.getExtensions()
+			.extensions.some(
+				(extension) =>
+					!extension.path.startsWith(BUILTIN_PATH_PREFIX) &&
+					(extension.handlers.size > 0 || extension.tools.size > 0 || extension.commands.size > 0),
+			)
+	) {
+		await modelRuntime.waitForStartup();
+	}
 	setCapabilityOverrides(settingsManager.getTerminalCapabilityOverrides());
 	applyHttpProxySettings(settingsManager.getGlobalSettings().httpProxy);
 	configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
@@ -1226,12 +1266,11 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 
 	// RPC refreshes catalogs here in the background; interactive mode starts its refresh after TUI initialization.
 	if (!offlineMode && appMode === "rpc") {
-		const controller = new AbortController();
-		const timeout = setTimeout(() => controller.abort(), 15_000);
+		const signal = AbortSignal.timeout(15_000);
 		void modelRuntime
-			.refresh({ signal: controller.signal })
-			.catch(() => {})
-			.finally(() => clearTimeout(timeout));
+			.waitForStartup(undefined, signal)
+			.then(() => modelRuntime.refresh({ signal }))
+			.catch(() => {});
 	}
 
 	if (appMode === "rpc") {

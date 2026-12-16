@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { Box } from "../src/components/box.ts";
+import { Markdown } from "../src/components/markdown.ts";
+import { Text } from "../src/components/text.ts";
+import { stripSelectionMetadata } from "../src/selection-markers.ts";
+import { copySelectionSource, renderForSelectionReader } from "../src/selection-source.ts";
+import { Container } from "../src/tui.ts";
+import { visibleWidth, wrapTextWithAnsi } from "../src/utils.ts";
+import { defaultMarkdownTheme as theme } from "./test-themes.ts";
+
+describe("growing Markdown blocks", () => {
+	it("wraps and paints only changed fence rows, but repaints on resize and invalidation", () => {
+		let paints = 0;
+		const style = {
+			bgColor: (line: string) => {
+				paints++;
+				return `\x1b[44m${line}\x1b[49m`;
+			},
+		};
+		const prefix = `\`\`\`text\n${"wide content with spaces ".repeat(10)}\nlast`;
+		const md = new Markdown(prefix, 1, 0, theme, style);
+		const before = md.render(22);
+		assert.equal(paints, before.length);
+		md.setText(`${prefix}!`);
+		paints = 0;
+		const after = md.render(22);
+		assert.equal(paints, 1);
+		assert.deepEqual(after, new Markdown(`${prefix}!`, 1, 0, theme, style).render(22));
+		paints = 0;
+		assert.equal(md.render(16).length, paints);
+		md.invalidate();
+		paints = 0;
+		assert.equal(md.render(16).length, paints);
+	});
+
+	it("reuses completed table cells and reflows them if a partial cell changes column widths", () => {
+		const seen: string[] = [];
+		const counting = {
+			...theme,
+			code(text: string) {
+				seen.push(text);
+				return theme.code(text);
+			},
+		};
+		let source = "| Left | Right |\n|---|---|\n| `complete` | a long word here |\n| x | y";
+		const md = new Markdown(source, 1, 0, counting);
+		md.render(31);
+		assert.deepEqual(seen, ["complete"]);
+		for (const chunk of [
+			"z",
+			" |\n| **long",
+			"er than the entire column** | ",
+			"漢字\\|🦊 |",
+			"\n| [ref][a] | 5 |",
+			"\n\n[a]: https://example.org",
+		]) {
+			source += chunk;
+			md.setText(source);
+			for (const width of [31, 13, 6, 31]) {
+				assert.deepEqual(md.render(width), new Markdown(source, 1, 0, theme).render(width));
+			}
+			if (chunk === "z") assert.deepEqual(seen, ["complete"]);
+		}
+	});
+
+	for (const [kind, chunks] of [
+		["code", ["```ts\nconst x = 'some very wide code';\nco", "nst y = 5;", "\n\t// 終", "\n```"]],
+		[
+			"table",
+			[
+				"| A | B |\n|---|---|\n| **bold** | `cell` |\n| item | xy",
+				"z",
+				" |\n| more | long enough to wrap |",
+				"\n| escaped\\|pipe | a |",
+			],
+		],
+	] as const) {
+		it(`binds cached ${kind} rows to the current selection source`, () => {
+			const md = new Markdown("", 1, 0, theme);
+			let source = "";
+			for (const chunk of chunks) {
+				source += chunk;
+				md.setText(source);
+				const rows = renderForSelectionReader(() => md.render(22));
+				const fresh = renderForSelectionReader(() => new Markdown(source, 1, 0, theme).render(22));
+				assert.deepEqual(rows.map(stripSelectionMetadata), fresh.map(stripSelectionMetadata));
+				const all = rows.map((_, row) => ({ row, start: 0, end: 22 }));
+				assert.equal(copySelectionSource(rows, all), source);
+				for (const range of all) {
+					const part = [{ ...range, start: 2, end: 12 }];
+					assert.equal(copySelectionSource(rows, part), copySelectionSource(fresh, part));
+				}
+			}
+		});
+	}
+});
+
+it("keeps nested Box padding identical to full row measurement across resizes and source changes", () => {
+	const text = new Text("", 0, 0);
+	const group = new Container();
+	group.addChild(text);
+	const bg = (line: string) => `\x1b[44m${line}\x1b[49m`;
+	const box = new Box(1, 0, bg);
+	box.addChild(group);
+	for (const source of [
+		"\x1b[31mfirst\nsecond\x1b[39m",
+		"x 漢字 é 🦊",
+		"\x1b]8;;https://a.io\x07an extremely long link\x1b]8;;\x07",
+		"\u0301a\tend",
+	]) {
+		text.setText(source);
+		for (const width of [42, 19, 3, 2, 11, 42]) {
+			const inner = Math.max(1, width - 2);
+			const expected = wrapTextWithAnsi(source.replace(/\t/g, "   "), inner).map((row) => {
+				const child = row + " ".repeat(Math.max(0, inner - visibleWidth(row)));
+				return bg(` ${child}${" ".repeat(Math.max(0, width - visibleWidth(` ${child}`)))}`);
+			});
+			assert.deepEqual(box.render(width), expected);
+			assert.deepEqual(renderForSelectionReader(() => box.render(width)).map(stripSelectionMetadata), expected);
+		}
+	}
+});

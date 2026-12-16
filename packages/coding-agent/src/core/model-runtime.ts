@@ -160,6 +160,11 @@ interface ModelRefresh {
 	providers: Map<string, ProviderRefresh>;
 }
 
+interface StartupRefresh {
+	provider: string;
+	ready: () => void;
+}
+
 type ModelAvailability = Awaited<ReturnType<MutableModels["getAvailability"]>>;
 
 interface ModelRuntimeSnapshot {
@@ -185,6 +190,8 @@ export interface CreateModelRuntimeOptions {
 	signal?: AbortSignal;
 	/** Skip initial catalog and availability refresh. Static models remain available. */
 	refreshOnCreate?: boolean;
+	/** @internal CLI startup may use this provider before unrelated stored commands finish. */
+	startupProvider?: string;
 }
 
 export interface ModelRuntimeAuthOverrides extends AuthOperationOptions {
@@ -357,6 +364,7 @@ export class ModelRuntime implements Models {
 	private refreshSeq = 0;
 	private configRefreshSeq = 0;
 	private readonly providerRefreshes = new Map<string, ModelRefresh>();
+	private readonly startupRefreshes = new Set<Promise<ModelsRefreshResult>>();
 	private availabilityReadSeq = 0;
 	private availabilityErrorSeq = 0;
 	private readonly providerAvailabilitySeq = new Map<string, number>();
@@ -443,7 +451,9 @@ export class ModelRuntime implements Models {
 				: controller.signal
 			: options.signal;
 		try {
-			if (options.refreshOnCreate !== false) {
+			if (options.refreshOnCreate !== false && !refreshFromNetwork && options.startupProvider) {
+				await runtime.refreshForStartup(options.startupProvider, signal);
+			} else if (options.refreshOnCreate !== false) {
 				await runtime.refresh({ allowNetwork: refreshFromNetwork, signal });
 			}
 		} finally {
@@ -766,23 +776,27 @@ export class ModelRuntime implements Models {
 		return this.models.getAllModels(providerId);
 	}
 
-	getAvailableOfType<TType extends ModelType>(
+	async getAvailableOfType<TType extends ModelType>(
 		type: TType,
 		providerId?: string,
 		options?: AuthOperationOptions,
 	): Promise<readonly ModelTypeMap[TType][]> {
+		if (this.startupRefreshes.size > 0) await this.waitForStartup(providerId, options?.signal);
 		return this.models.getAvailableOfType(type, providerId, options);
 	}
 
-	getAllAvailable(providerId?: string, options?: AuthOperationOptions): Promise<readonly AnyModel[]> {
+	async getAllAvailable(providerId?: string, options?: AuthOperationOptions): Promise<readonly AnyModel[]> {
+		if (this.startupRefreshes.size > 0) await this.waitForStartup(providerId, options?.signal);
 		return this.models.getAllAvailable(providerId, options);
 	}
 
 	async checkAuth(providerId: string, options?: AuthOperationOptions): Promise<AuthCheck | undefined> {
+		if (this.startupRefreshes.size > 0) await this.waitForStartup(providerId, options?.signal);
 		return this.models.checkAuth(providerId, options);
 	}
 
 	async getAvailable(providerId?: string, options?: AuthOperationOptions): Promise<readonly Model<Api>[]> {
+		if (this.startupRefreshes.size > 0) await this.waitForStartup(providerId, options?.signal);
 		if (providerId) {
 			const errorSeq = ++this.availabilityErrorSeq;
 			try {
@@ -892,6 +906,12 @@ export class ModelRuntime implements Models {
 	): Promise<AuthResult | undefined> {
 		// Auth resolution refreshes an expiring OAuth token, so it stops with the runtime.
 		const resolutionOverrides = { ...overrides, signal: this.withLifetime(overrides.signal) };
+		if (this.startupRefreshes.size > 0 && overrides.apiKey === undefined) {
+			await this.waitForStartup(
+				typeof providerOrModel === "string" ? providerOrModel : providerOrModel.provider,
+				resolutionOverrides.signal,
+			);
+		}
 		if (typeof providerOrModel === "string") return this.models.getAuth(providerOrModel, resolutionOverrides);
 		const resolution = await this.models.getAuth(providerOrModel, resolutionOverrides);
 		if (!resolution) return undefined;
@@ -1625,6 +1645,32 @@ export class ModelRuntime implements Models {
 		return !this.modelNetworkEnabled;
 	}
 
+	/** @internal Run the normal local refresh, but let the CLI select a known provider early. */
+	async refreshForStartup(provider: string, signal?: AbortSignal): Promise<void> {
+		const ready = Promise.withResolvers<void>();
+		const refresh = this.startRefresh({ allowNetwork: false, signal: this.withLifetime(signal) }, true, {
+			provider,
+			ready: ready.resolve,
+		}).finally(() => this.startupRefreshes.delete(refresh));
+		this.startupRefreshes.add(refresh);
+		await Promise.race([ready.promise, refresh]);
+	}
+
+	/** @internal Join the complete startup snapshot before cross-provider selection or extension access. */
+	async waitForStartup(providerId?: string, signal?: AbortSignal): Promise<void> {
+		while (this.startupRefreshes.size > 0) {
+			if (!providerId) {
+				await raceWithAbortSignal(Promise.all(this.startupRefreshes), signal);
+				continue;
+			}
+			const owner = this.providerRefreshes.get(providerId);
+			if (!owner) return;
+			const result = await raceWithAbortSignal(owner.providers.get(providerId)!.promise, signal);
+			if (result.aborted) await this.waitForStartup(undefined, signal);
+			if (owner === this.providerRefreshes.get(providerId)) return;
+		}
+	}
+
 	refresh(options: ModelsRefreshOptions = {}): Promise<ModelsRefreshResult> {
 		return this.startRefresh(
 			{ ...options, signal: this.withLifetime(options.signal) },
@@ -1632,7 +1678,11 @@ export class ModelRuntime implements Models {
 		);
 	}
 
-	private startRefresh(options: ModelsRefreshOptions, tolerateAuthFailure: boolean): Promise<ModelsRefreshResult> {
+	private startRefresh(
+		options: ModelsRefreshOptions,
+		tolerateAuthFailure: boolean,
+		startup?: StartupRefresh,
+	): Promise<ModelsRefreshResult> {
 		if (options.signal?.aborted) return Promise.resolve({ aborted: true, errors: new Map() });
 		const refresh: ModelRefresh = { seq: ++this.refreshSeq, providers: new Map() };
 		// Claim each provider before config I/O, including pi-ai publications already in flight.
@@ -1644,7 +1694,7 @@ export class ModelRuntime implements Models {
 		return (async () => {
 			let errors = new Map<string, Error>();
 			try {
-				const result = await this.runRefresh(options, refresh, tolerateAuthFailure);
+				const result = await this.runRefresh(options, refresh, tolerateAuthFailure, startup);
 				errors = new Map(result.errors);
 				while (!options.signal?.aborted) {
 					const owners = new Map([...refresh.providers.keys()].map((id) => [id, this.providerRefreshes.get(id)!]));
@@ -1701,6 +1751,7 @@ export class ModelRuntime implements Models {
 		options: ModelsRefreshOptions,
 		refresh: ModelRefresh,
 		tolerateAuthFailure: boolean,
+		startup?: StartupRefresh,
 	): Promise<ModelsRefreshResult> {
 		const config = await raceWithAbortSignal(ModelConfig.load(this.modelsPath), options.signal);
 		// Config is global; an older load must never replace an already published newer snapshot.
@@ -1730,6 +1781,29 @@ export class ModelRuntime implements Models {
 					(error: unknown) => ({ error: error instanceof Error ? error : new Error(String(error)) }),
 				);
 		const errors = new Map<string, Error>();
+		// Provider readiness follows catalog publication and auth filtering. Signal the CLI early only
+		// while this pass still owns its entire selection; otherwise startRefresh joins the successors.
+		if (startup) {
+			const foreground = [...refresh.providers].filter(
+				([id]) =>
+					id === startup.provider ||
+					this.ignoresStoredCredentials(id) ||
+					!this.credentials.hasCachedCommandCredential(id),
+			);
+			if (foreground.length < refresh.providers.size) {
+				void Promise.all(foreground.map(([, ready]) => ready.promise)).then(
+					() => {
+						if (
+							!signal.aborted &&
+							[...refresh.providers.keys()].every((id) => this.providerRefreshes.get(id) === refresh)
+						) {
+							startup.ready();
+						}
+					},
+					() => {}, // The owning refresh reports failures.
+				);
+			}
+		}
 		await Promise.all(
 			[...refresh.providers].map(async ([id, ready]) => {
 				if (this.providerRefreshes.get(id) !== refresh || signal.aborted) {
@@ -1942,6 +2016,7 @@ export class ModelRuntime implements Models {
 			failed: failedModel && failed && { model: failedModel, thinkingLevel: failed.thinkingLevel, message: failed },
 			messages,
 		});
+		if (this.startupRefreshes.size > 0) await this.waitForStartup(route.model.provider, options.signal);
 		const target = this.getPhysicalModel(route.model.provider, route.model.id);
 		const routed = `${name} routed to ${route.model.provider}/${route.model.id}`;
 		if (!target) throw new Error(`${routed}, which is not a physical model.`);

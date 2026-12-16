@@ -77,7 +77,7 @@ class ChatPresentation extends Box {
 		return width > 4 ? 1 : 0;
 	}
 
-	protected override renderPaddedLine(line: string, width: number): string {
+	protected override renderPaddedLine(line: string, width: number, cells?: number): string {
 		// Image continuation rows must stay empty for offscreen anchor recovery.
 		if (/^ *$/.test(line)) return "";
 		// Prompt navigation and fullscreen filtering require semantic markers at byte zero.
@@ -85,7 +85,7 @@ class ChatPresentation extends Box {
 			? line.replace(/^ ((?:\x1b\]133;[ABC](?:\x07|\x1b\\))+)/, "$1 ")
 			: line;
 		// Printing padding after image placement can wrap or overwrite the image's cells.
-		return isImageLine(padded) ? padded.replace(/ +$/, "") : super.renderPaddedLine(padded, width);
+		return isImageLine(padded) ? padded.replace(/ +$/, "") : super.renderPaddedLine(padded, width, cells);
 	}
 }
 

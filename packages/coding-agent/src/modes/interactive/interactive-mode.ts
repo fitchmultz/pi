@@ -1589,6 +1589,7 @@ export class InteractiveMode {
 		const [fdPath] = await Promise.all([
 			ensureTool("fd", (status) => this.showManagedToolStatus(status)),
 			ensureTool("rg", (status) => this.showManagedToolStatus(status)),
+			this.session.modelRuntime.waitForStartup(),
 		]);
 		this.fdPath = fdPath;
 
