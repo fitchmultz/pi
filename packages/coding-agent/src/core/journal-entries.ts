@@ -2,6 +2,7 @@ import { closeSync, openSync, readSync } from "node:fs";
 import { crc32 } from "node:zlib";
 import type { JsonObject, JsonValue, SystemMessage } from "@earendil-works/pi-ai";
 import { hasDeferredJournalImages } from "./journal-images.ts";
+import { instructionChange } from "./scoped-instruction-entries.ts";
 import type { CompactionEntry, FileEntry } from "./session-manager.ts";
 
 /** Reference fields belong to the journal, not the public CompactionEntry. */
@@ -103,9 +104,19 @@ export class JournalHistory {
 	}
 }
 
+const deferredInstructions = new WeakMap<FileEntry, ReturnType<typeof instructionChange>>();
+
+/** An ordinary read's absence of a scope is significant: don't open its journal line to check again. */
+export function journalInstructionChange(entry: FileEntry) {
+	const change = deferredInstructions.get(entry);
+	return change === undefined ? instructionChange(entry) : change;
+}
+
 function deferPayload({ entry, offset, length, crc }: HistoricalLine, path: string): void {
 	const target = entry.type === "message" ? entry.message : entry;
 	if (!target || typeof target !== "object") return;
+	const change = instructionChange(entry);
+	if (change !== undefined) deferredInstructions.set(entry, change);
 	const keys =
 		entry.type === "custom" ? ["data"] : ["content", "details", "googleInteractionsReplay", "openaiResponsesReplay"];
 	const fields = keys.filter((key) => Object.hasOwn(target, key));
@@ -128,6 +139,7 @@ function deferPayload({ entry, offset, length, crc }: HistoricalLine, path: stri
 		for (const key of fields) {
 			Object.defineProperty(target, key, { value: Reflect.get(restored, key), writable: true });
 		}
+		deferredInstructions.delete(entry);
 	}
 	for (const key of fields) {
 		Object.defineProperty(target, key, {

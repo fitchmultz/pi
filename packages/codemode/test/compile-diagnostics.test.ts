@@ -87,13 +87,18 @@ describe("compile diagnostics", () => {
 			expect(later).toContain("codemode.js:6:11\nconst r = /bar\\\\)/;\n          ^");
 			expect(later).toContain("double-escaped");
 
-			const plainInvalid = await runSyntaxError("const a = 1;\nconst r = /foo(/;");
-			expect(plainInvalid).toContain("codemode.js:2:11\nconst r = /foo(/;\n          ^");
-			expect(plainInvalid).not.toContain("double-escaped");
+			for (const ratio of ["{} / 2 / divisor", "{} / 2 /divisor"]) {
+				const plainInvalid = await runSyntaxError(`const ratio = ${ratio};\nconst r = /foo(/;`);
+				expect(plainInvalid).toContain("codemode.js:2:11\nconst r = /foo(/;\n          ^");
+				expect(plainInvalid).not.toContain("codemode.js:1:");
+				expect(plainInvalid).not.toContain("double-escaped");
+			}
 
 			const badFlags = await runSyntaxError("const r = /abc/z;");
 			expect(badFlags).toContain("codemode.js:1:11\nconst r = /abc/z;\n          ^");
 			expect(badFlags).not.toContain("double-escaped");
+			expect(await runSyntaxError(String.raw`const r = /a\/[/]b\\(/z;`)).toContain("double-escaped");
+			expect(await runSyntaxError(String.raw`const r = /foo(/; // \\(`)).not.toContain("double-escaped");
 
 			const tabbed = await runSyntaxError('\t"é"; const r = /foo\\\\(/;');
 			expect(tabbed).toContain('\n\t"é"; const r = /foo\\\\(/;\n\t               ^');

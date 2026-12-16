@@ -218,35 +218,15 @@ function sourceExcerpt(code: string, location: string): string {
 	return formatSourceExcerpt(line, index);
 }
 
-const REGEX_PRECEDING_KEYWORDS = new Set([
-	"return",
-	"case",
-	"throw",
-	"else",
-	"do",
-	"in",
-	"instanceof",
-	"typeof",
-	"void",
-	"delete",
-	"new",
-	"await",
-	"yield",
-	"of",
-]);
-const CONTROL_PAREN_KEYWORDS = new Set(["if", "while", "for", "with"]);
-
-function isLineTerminator(code: string, index: number): boolean {
-	const ch = code.charCodeAt(index);
-	return ch === 0x0a || ch === 0x0d || ch === 0x2028 || ch === 0x2029;
-}
-
-function hasDoubleEscapedParen(pattern: string): boolean {
+/** V8 can underline only the opening slash. Stop at the literal's own closing slash. */
+function hasDoubleEscapedParen(line: string, index: number): boolean {
+	if (line[index] !== "/") return false;
 	let inClass = false;
-	for (let i = 0; i < pattern.length; i++) {
-		const ch = pattern[i];
+	for (let i = index + 1; i < line.length; i++) {
+		const ch = line[i];
+		if (!inClass && ch === "/") break;
 		if (ch === "\\") {
-			if (!inClass && pattern[i + 1] === "\\" && (pattern[i + 2] === "(" || pattern[i + 2] === ")")) {
+			if (!inClass && line[i + 1] === "\\" && (line[i + 2] === "(" || line[i + 2] === ")")) {
 				return true;
 			}
 			i++;
@@ -258,207 +238,27 @@ function hasDoubleEscapedParen(pattern: string): boolean {
 	return false;
 }
 
-/**
- * QuickJS's regex compiler throws `SyntaxError` without a file/line/column frame.
- * Scan regex literals only on that cold error path to recover exact `line:col`, caret excerpt, and hints.
- */
-function locateRegexSyntaxError(code: string):
-	| {
-			line: number;
-			column: number;
-			index: number;
-			lineText: string;
-			doubleEscapedParen: boolean;
-	  }
-	| undefined {
-	let line = 1;
-	let lineStart = 0;
-	let regexAllowed = true;
-	let prevKeyword = "";
-	const parenStack: boolean[] = [];
-	const braceStack: Array<"block" | "template"> = [];
-
-	const advanceLine = (index: number): number => {
-		const next = code[index] === "\r" && code[index + 1] === "\n" ? index + 2 : index + 1;
-		line++;
-		lineStart = next;
-		return next;
-	};
-
-	const scanTemplate = (start: number): number => {
-		let i = start;
-		while (i < code.length) {
-			const ch = code[i];
-			if (ch === "\\") {
-				i++;
-				if (i < code.length) i = isLineTerminator(code, i) ? advanceLine(i) : i + 1;
-				continue;
-			}
-			if (ch === "`") {
-				regexAllowed = false;
-				prevKeyword = "";
-				return i + 1;
-			}
-			if (ch === "$" && code[i + 1] === "{") {
-				braceStack.push("template");
-				regexAllowed = true;
-				prevKeyword = "";
-				return i + 2;
-			}
-			i = isLineTerminator(code, i) ? advanceLine(i) : i + 1;
-		}
-		return i;
-	};
-
-	let i = 0;
-	while (i < code.length) {
-		const ch = code[i];
-		if (isLineTerminator(code, i)) {
-			i = advanceLine(i);
-			continue;
-		}
-		if (ch === " " || ch === "\t" || ch === "\v" || ch === "\f" || ch === "\u00a0" || ch === "\ufeff") {
-			i++;
-			continue;
-		}
-		// Single-line comment.
-		if (ch === "/" && code[i + 1] === "/") {
-			i += 2;
-			while (i < code.length && !isLineTerminator(code, i)) i++;
-			continue;
-		}
-		// Block comment.
-		if (ch === "/" && code[i + 1] === "*") {
-			i += 2;
-			while (i < code.length) {
-				if (code[i] === "*" && code[i + 1] === "/") {
-					i += 2;
-					break;
-				}
-				i = isLineTerminator(code, i) ? advanceLine(i) : i + 1;
-			}
-			continue;
-		}
-		// String literal.
-		if (ch === "'" || ch === '"') {
-			const quote = ch;
-			i++;
-			while (i < code.length) {
-				if (code[i] === "\\") {
-					i++;
-					if (i < code.length) i = isLineTerminator(code, i) ? advanceLine(i) : i + 1;
-					continue;
-				}
-				if (code[i] === quote) {
-					i++;
-					break;
-				}
-				if (isLineTerminator(code, i)) {
-					i = advanceLine(i);
-					break;
-				}
-				i++;
-			}
-			regexAllowed = false;
-			prevKeyword = "";
-			continue;
-		}
-		// Template literal.
-		if (ch === "`") {
-			i = scanTemplate(i + 1);
-			continue;
-		}
-		// Candidate regex literal.
-		if (ch === "/" && regexAllowed) {
-			let j = i + 1;
-			let inClass = false;
-			let closed = false;
-			while (j < code.length && !isLineTerminator(code, j)) {
-				const c = code[j];
-				if (c === "\\") {
-					j += 2;
-					continue;
-				}
-				if (c === "[") inClass = true;
-				else if (c === "]") inClass = false;
-				else if (c === "/" && !inClass) {
-					closed = true;
-					break;
-				}
-				j++;
-			}
-			if (closed) {
-				const pattern = code.slice(i + 1, j);
-				let flagsEnd = j + 1;
-				while (flagsEnd < code.length && /[A-Za-z0-9_$]/.test(code[flagsEnd])) flagsEnd++;
-				const flags = code.slice(j + 1, flagsEnd);
-				try {
-					new RegExp(pattern, flags);
-				} catch {
-					let lineEnd = i;
-					while (lineEnd < code.length && !isLineTerminator(code, lineEnd)) lineEnd++;
-					const index = i - lineStart;
-					return {
-						line,
-						column: index + 1,
-						index,
-						lineText: code.slice(lineStart, lineEnd),
-						doubleEscapedParen: hasDoubleEscapedParen(pattern),
-					};
-				}
-				i = flagsEnd;
-				regexAllowed = false;
-				prevKeyword = "";
-				continue;
-			}
-		}
-		// Identifier or keyword.
-		if (/[A-Za-z_$]/.test(ch) || ch.charCodeAt(0) >= 0x80) {
-			const start = i;
-			i++;
-			while (i < code.length && (/[A-Za-z0-9_$]/.test(code[i]) || code.charCodeAt(i) >= 0x80)) i++;
-			const word = code.slice(start, i);
-			regexAllowed = REGEX_PRECEDING_KEYWORDS.has(word);
-			prevKeyword = word;
-			continue;
-		}
-		// Number literal.
-		if (ch >= "0" && ch <= "9") {
-			i++;
-			while (i < code.length && /[A-Za-z0-9_.]/.test(code[i])) i++;
-			regexAllowed = false;
-			prevKeyword = "";
-			continue;
-		}
-		// Braces, parens, brackets, and operators.
-		if (ch === "(") {
-			parenStack.push(CONTROL_PAREN_KEYWORDS.has(prevKeyword));
-			regexAllowed = true;
-		} else if (ch === ")") {
-			regexAllowed = parenStack.pop() === true;
-		} else if (ch === "{") {
-			braceStack.push("block");
-			regexAllowed = true;
-		} else if (ch === "}") {
-			if (braceStack.pop() === "template") {
-				i = scanTemplate(i + 1);
-				continue;
-			}
-			regexAllowed = true;
-		} else if (ch === "]") {
-			regexAllowed = false;
-		} else if ((ch === "+" && code[i + 1] === "+") || (ch === "-" && code[i + 1] === "-")) {
-			i += 2;
-			regexAllowed = false;
-			prevKeyword = "";
-			continue;
-		} else {
-			regexAllowed = ch !== ".";
-		}
-		prevKeyword = "";
-		i++;
+/** QuickJS omits locations for some syntax errors. Ask Node to parse, never run, the same async body. */
+function syntaxErrorExcerpt(code: string): string {
+	// Inline and remote sandboxes also run in browsers and Workers without Node built-ins.
+	const vm = typeof process === "undefined" ? undefined : process.getBuiltinModule?.("node:vm");
+	if (!vm) return "";
+	try {
+		// Put the wrapper on its own line so V8's underline starts at the original column.
+		new vm.Script(`${SCRIPT_PREFIX}\n${code}\n})`, { filename: "codemode.js", lineOffset: -1 });
+	} catch (error) {
+		if (!(error instanceof SyntaxError) || !error.stack) return "";
+		const [header, line, underline] = error.stack.split("\n", 3);
+		const location = /^codemode\.js:(\d+)$/.exec(header);
+		const index = underline?.indexOf("^") ?? -1;
+		if (!location || index < 0) return "";
+		const excerpt = formatSourceExcerpt(line, index);
+		const hint = hasDoubleEscapedParen(line, index)
+			? String.raw`Hint: regex literal contains double-escaped \\( or \\); inside /.../ literals, use \( or \) instead.`
+			: "";
+		return `\n    at codemode.js:${location[1]}:${index + 1}${excerpt}${hint ? `\n${hint}` : ""}`;
 	}
-	return undefined;
+	return "";
 }
 
 function describeException(error: JSException, code?: string): string {
@@ -476,15 +276,7 @@ function describeException(error: JSException, code?: string): string {
 		if (excerpt) {
 			stack += excerpt;
 		} else if (name === "SyntaxError") {
-			const located = locateRegexSyntaxError(code);
-			if (located) {
-				const location = `    at codemode.js:${located.line}:${located.column}`;
-				stack = frames ? `${stack}\n${location}` : `${head}\n${location}`;
-				stack += formatSourceExcerpt(located.lineText, located.index);
-				if (located.doubleEscapedParen) {
-					stack += `\n${String.raw`Hint: regex literal contains double-escaped \\( or \\); inside /.../ literals, use \( or \) instead.`}`;
-				}
-			}
+			stack += syntaxErrorExcerpt(code);
 		}
 	}
 	return JSON.stringify({ name, message, stack });

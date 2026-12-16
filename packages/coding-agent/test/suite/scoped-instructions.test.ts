@@ -51,7 +51,11 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		writeFileSync(join(sub, "file"), "file contents");
 	}
 
-	async function startSession(cwd: string, options: Partial<DefaultResourceLoaderOptions> = {}) {
+	async function startSession(
+		cwd: string,
+		options: Partial<DefaultResourceLoaderOptions> = {},
+		sessionManager = SessionManager.inMemory(cwd),
+	) {
 		const agentDir = join(root, "..", "agent");
 		mkdirSync(agentDir);
 		writeFileSync(join(agentDir, "AGENTS.md"), "agent instruction");
@@ -71,7 +75,7 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 			settingsManager,
 			model: harness.getModel(),
 			modelRuntime: harness.session.modelRuntime,
-			sessionManager: SessionManager.inMemory(cwd),
+			sessionManager,
 		});
 		session = created.session;
 		await session.bindExtensions({});
@@ -557,6 +561,40 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		);
 		expect(readFileSync(path, "utf8")).toBe("after-rollover");
 		expect(instructions(afterRollover)).toContain("worktree specific rule");
+	});
+
+	it("restores linked scopes without hydrating deferred reads or instructions after compaction", async () => {
+		await prepareWorkspace();
+		const worktree = addWorktree();
+		const rules = join(worktree, "direct", "AGENTS.md");
+		const nested = join(worktree, "nested");
+		mkdirSync(dirname(rules));
+		mkdirSync(nested);
+		writeFileSync(rules, "direct rule\n".repeat(500));
+		writeFileSync(join(nested, "AGENTS.md"), "nested rule\n".repeat(500));
+		const file = join(root, "file");
+		writeFileSync(file, `${"x".repeat(5000)}\nsecond line`);
+		const manager = SessionManager.create(root, harness.tempDir);
+		await startSession(root, {}, manager);
+		await run(fauxToolCall("read", { path: rules }), fauxToolCall("read", { path: file, limit: 1 }));
+		await run(fauxToolCall("ls", { path: nested }));
+		manager.appendCompaction("clean", null, 100);
+		manager.setSessionFile(manager.getSessionFile()!);
+		session.refreshContext();
+
+		const payloads = manager.getBranch({ images: "defer" }).flatMap<object>((entry) => {
+			if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "read")
+				return [entry.message];
+			if (entry.type === "custom_message" && entry.customType === "pi.scoped-instructions") return [entry];
+			return [];
+		});
+		// Both reads and the nested instruction are deferred; the short root binding is not.
+		const deferred = () => payloads.filter((payload) => Object.getOwnPropertyDescriptor(payload, "details")?.get);
+		expect(deferred()).toHaveLength(3);
+		const restored = instructions(await run());
+		expect(restored).toContain("direct rule");
+		expect(restored).toContain("nested rule");
+		expect(deferred()).toHaveLength(3);
 	});
 
 	function prepareExternalWorktree() {

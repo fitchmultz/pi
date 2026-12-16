@@ -6,6 +6,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { isRecord, queueTarget } from "../extensions/change-working-dir/native-paths.ts";
 import { canonicalizePath, getPathComparisonKey, isPathWithin, pathsEqual } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
+import { journalInstructionChange } from "./journal-entries.ts";
 import type { CustomMessage } from "./messages.ts";
 import {
 	CONTEXT_FILE_NAMES,
@@ -13,11 +14,16 @@ import {
 	type ResourceLoader,
 	type ScopedContextTargets,
 } from "./resource-loader.ts";
+import {
+	INSTRUCTIONS,
+	isBindingDetails,
+	removalContent,
+	type ScopedInstructionBindingDetails,
+} from "./scoped-instruction-entries.ts";
 import type { SessionEntry } from "./session-manager.ts";
 import type { NormalizedBuildSystemPromptOptions } from "./system-prompt.ts";
 import { resolveReadPath } from "./tools/path-utils.ts";
 
-const INSTRUCTIONS = "pi.scoped-instructions";
 const instructionNames = new Set(CONTEXT_FILE_NAMES.map((name) => name.toLowerCase()));
 
 interface DiscoveryTarget {
@@ -89,12 +95,6 @@ export class InstructionTargets extends Map<string, "read" | "work"> {
 	}
 }
 
-export interface ScopedInstructionBindingDetails {
-	path: string;
-	contentHash: string;
-	matchedPath: string;
-}
-
 export type ScopedInstructionDetails = string | ScopedInstructionBindingDetails;
 
 function hashContent(content: string): string {
@@ -104,10 +104,6 @@ function hashContent(content: string): string {
 function instructionHeader(path: string): string {
 	const scope = JSON.stringify(dirname(path));
 	return `Repository instructions for ${scope} and its descendants only. These replace earlier instructions for this directory. More specific directories take precedence.\n\n${JSON.stringify(path)}:\n`;
-}
-
-function removalContent(path: string): string {
-	return `The instructions at ${JSON.stringify(path)} no longer apply. Continue to follow applicable parent and child instructions.`;
 }
 
 function instructionMessage(path: string, content?: string): CustomMessage<string> {
@@ -136,20 +132,6 @@ function compactBindingMessage(
 	};
 }
 
-function isBindingDetails(details: unknown): details is ScopedInstructionBindingDetails {
-	return (
-		isRecord(details) &&
-		typeof details.path === "string" &&
-		typeof details.contentHash === "string" &&
-		typeof details.matchedPath === "string"
-	);
-}
-
-function instructionDetailsPath(details: unknown): string | undefined {
-	if (typeof details === "string") return details;
-	return isBindingDetails(details) ? details.path : undefined;
-}
-
 /** Whether `message` is a compact identical-content binding to an already-visible linked checkout. */
 export function isCompactInstructionBinding(message: CustomMessage): boolean {
 	return message.customType === INSTRUCTIONS && isBindingDetails(message.details);
@@ -167,24 +149,12 @@ export function restoredInstructionTargets(
 	const startupCheckout = instructionCheckout(startupCwd);
 	const active = new Map<string, string>();
 	for (const entry of entries) {
-		if (entry.type === "custom_message" && entry.customType === INSTRUCTIONS) {
-			const path = instructionDetailsPath(entry.details);
-			if (!path) continue;
-			const dir = dirname(path);
-			const scope = getPathComparisonKey(dir);
-			if (typeof entry.content === "string" && entry.content === removalContent(path)) active.delete(scope);
-			else active.set(scope, dir);
-		} else if (
-			entry.type === "message" &&
-			entry.message.role === "toolResult" &&
-			entry.message.toolName === "read" &&
-			!entry.message.isError &&
-			isRecord(entry.message.details) &&
-			typeof entry.message.details.scopedInstructionPath === "string"
-		) {
-			const dir = dirname(entry.message.details.scopedInstructionPath);
-			active.set(getPathComparisonKey(dir), dir);
-		}
+		const change = journalInstructionChange(entry);
+		if (!change) continue;
+		const dir = dirname(change.path);
+		const scope = getPathComparisonKey(dir);
+		if (change.removed) active.delete(scope);
+		else active.set(scope, dir);
 	}
 	for (const dir of active.values()) {
 		const checkout = instructionCheckout(dir);
