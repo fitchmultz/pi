@@ -11,11 +11,49 @@
  * or embedded-module string specifier as `workerUrl`.
  */
 import { parentPort, workerData } from "node:worker_threads";
-import { isHostToWorkerMessage, type WorkerData, type WorkerToHostMessage } from "./protocol.ts";
-import { startVm } from "./vm.ts";
+import {
+	type HostToWorkerMessage,
+	isHostToWorkerMessage,
+	isStandbyStartMessage,
+	isStandbyWorkerData,
+	type StandbyWorkerData,
+	type VmStartData,
+	type WorkerData,
+	type WorkerReadyMessage,
+	type WorkerToHostMessage,
+} from "./protocol.ts";
+import { prepareVm, startVm, type VmSession } from "./vm.ts";
 
 function post(message: WorkerToHostMessage): void {
 	parentPort?.postMessage(message);
+}
+
+async function standby(data: StandbyWorkerData): Promise<void> {
+	const interrupt = new Int32Array(data.interrupt);
+	const start = Promise.withResolvers<VmStartData>();
+	const pending: HostToWorkerMessage[] = [];
+	let session: VmSession | undefined;
+	// Checkout can race preparation. A single start promise consumes exactly one script.
+	parentPort?.on("message", (message: unknown) => {
+		if (isStandbyStartMessage(message)) start.resolve(message.data);
+		else if (isHostToWorkerMessage(message)) {
+			if (session) session.deliver(message);
+			else pending.push(message);
+		}
+	});
+	// An abort during checkout must interrupt the run, not turn lockdown into a failed idle preparation.
+	let started = false;
+	const vm = await prepareVm({
+		wasm: data.wasm,
+		memoryLimitBytes: data.memoryLimitBytes,
+		shouldInterrupt: () => started && Atomics.load(interrupt, 0) !== 0,
+	});
+	parentPort?.postMessage({ type: "ready" } satisfies WorkerReadyMessage);
+	const script = await start.promise;
+	started = true;
+	session = vm.start(script, post);
+	for (const message of pending) session.deliver(message);
+	pending.length = 0;
 }
 
 async function main(data: WorkerData): Promise<void> {
@@ -33,7 +71,10 @@ async function main(data: WorkerData): Promise<void> {
 }
 
 if (parentPort) {
-	main(workerData as WorkerData).catch((error: unknown) => {
+	const running = isStandbyWorkerData(workerData) ? standby(workerData) : main(workerData as WorkerData);
+	running.catch((error: unknown) => {
 		post({ type: "crash", message: error instanceof Error ? `${error.name}: ${error.message}` : String(error) });
+		// A preparation failure can precede checkout: don't leave a failed worker waiting for a start.
+		if (isStandbyWorkerData(workerData)) parentPort?.close();
 	});
 }

@@ -42,6 +42,35 @@ export interface WorkerData extends VmStartData {
 	interrupt: SharedArrayBuffer;
 }
 
+/** Only the worker transport sees the standby handshake, never the script's message channel. */
+export interface StandbyWorkerData {
+	readonly standby: true;
+	readonly wasm: CodemodeWasmModule;
+	readonly interrupt: SharedArrayBuffer;
+	readonly memoryLimitBytes?: number;
+}
+
+export interface StandbyStartMessage {
+	readonly type: "start";
+	readonly data: VmStartData;
+}
+
+export interface WorkerReadyMessage {
+	readonly type: "ready";
+}
+
+export function isStandbyWorkerData(value: unknown): value is StandbyWorkerData {
+	return typeof value === "object" && value !== null && "standby" in value && value.standby === true;
+}
+
+export function isStandbyStartMessage(value: unknown): value is StandbyStartMessage {
+	return typeof value === "object" && value !== null && "type" in value && value.type === "start";
+}
+
+export function isWorkerReadyMessage(value: unknown): value is WorkerReadyMessage {
+	return typeof value === "object" && value !== null && "type" in value && value.type === "ready";
+}
+
 /** JSON-encoded `{ name?, message, stack? }` of an error thrown by the script. */
 export type ScriptErrorJson = string;
 

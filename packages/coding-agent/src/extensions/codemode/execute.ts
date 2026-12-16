@@ -20,14 +20,18 @@ import {
 	type CodemodeOutputItem,
 	type CodemodeResult,
 	CodemodeSandbox,
+	type CodemodeSandboxOptions,
 	type CodemodeSourceOptions,
 	type CodemodeTool,
+	type CodemodeWasmModule,
+	createStandbyCodemodeWorker,
 	findToolNamed,
 	loadQuickJSWasm,
 	MAX_STORE_TOTAL_CHARS,
 	parseCodemodeSource,
 	pendingNamespaceOf,
 	renderToolSample,
+	type StandbyCodemodeWorker,
 	toCodemodeIdentifier,
 } from "@earendil-works/pi-codemode";
 import {
@@ -50,7 +54,6 @@ import {
 	STRUCTURED_MAX_BYTES,
 	sliceHead,
 	sliceTail,
-	splitLinesForCounting,
 } from "../../core/tools/truncate.ts";
 import { combineUsage } from "../../core/usage-totals.ts";
 import { raceWithAbortSignal } from "../../utils/abort.ts";
@@ -95,36 +98,69 @@ function maxCodemodeWorkers(): number {
 	const value = Number(process.env.PI_CODEMODE_MAX_WORKERS);
 	return Number.isInteger(value) && value > 0 ? value : DEFAULT_MAX_CODEMODE_WORKERS;
 }
+
 /**
  * How long a script waits for a free worker before failing. Bounds the wait when every worker is
  * held by a script that waits on another script, for example an in-process subagent that uses codemode.
  */
 const CODEMODE_WORKER_WAIT_MS = 60_000;
+const STANDBY_IDLE_MS = 45_000;
+let cachedWasm: CodemodeWasmModule | undefined;
+let standbyWorkerUrl: string | URL | undefined;
+let standby: { worker: StandbyCodemodeWorker; wasm: CodemodeWasmModule; timer: NodeJS.Timeout } | undefined;
+// Includes workers still exiting. The first launch after idle inherits the standby's slot.
 let activeCodemodeWorkers = 0;
-/** Scripts waiting for a worker, in arrival order. */
-const codemodeWorkerWaiters: (() => void)[] = [];
+
+// A limit change or standby eviction can use up a slot while WASM loads. Keep the
+// original timer and abort listener until we can grant a ready script its slot.
+interface CodemodeWorkerWaiter {
+	prepare?: () => void;
+	grant?: () => void;
+}
+
+type WorkerAdmission = { wasm: Promise<CodemodeWasmModule> } | "aborted" | "timeout";
+
+const codemodeWorkerWaiters: CodemodeWorkerWaiter[] = [];
 
 /**
  * Reserve one worker slot, waiting in arrival order while all are taken. Resolves with why it could
  * not reserve one: the signal aborted, or `timeoutMs` passed.
  */
-function reserveCodemodeWorker(
-	signal: AbortSignal | undefined,
-	timeoutMs: number,
-): Promise<"reserved" | "aborted" | "timeout"> {
+function reserveCodemodeWorker(signal: AbortSignal | undefined, timeoutMs: number): Promise<WorkerAdmission> {
 	if (signal?.aborted) return Promise.resolve("aborted");
+	const path = getQuickJSWasmPath();
 	return new Promise((resolve) => {
-		const settle = (outcome: "reserved" | "aborted" | "timeout") => {
+		const settle = (outcome: WorkerAdmission) => {
 			clearTimeout(timer);
 			signal?.removeEventListener("abort", onAbort);
-			const index = codemodeWorkerWaiters.indexOf(grant);
-			if (index >= 0) codemodeWorkerWaiters.splice(index, 1);
+			if (outcome === "aborted" || outcome === "timeout") {
+				const index = codemodeWorkerWaiters.indexOf(waiter);
+				if (index >= 0) codemodeWorkerWaiters.splice(index, 1);
+				admitCodemodeWorkers();
+			}
 			resolve(outcome);
 		};
-		const grant = () => settle("reserved");
+		const waiter: CodemodeWorkerWaiter = {
+			prepare() {
+				const wasm = loadQuickJSWasm(path);
+				// Observe failure even if the script aborts before the sandbox can await the
+				// original promise. The sandbox reports the actual load error to the caller.
+				void wasm
+					.then(
+						(module) => {
+							cachedWasm = module;
+						},
+						() => undefined,
+					)
+					.then(() => {
+						waiter.grant = () => settle({ wasm });
+						admitCodemodeWorkers();
+					});
+			},
+		};
 		const onAbort = () => settle("aborted");
 		const timer = setTimeout(() => settle("timeout"), timeoutMs);
-		codemodeWorkerWaiters.push(grant);
+		codemodeWorkerWaiters.push(waiter);
 		signal?.addEventListener("abort", onAbort, { once: true });
 		admitCodemodeWorkers();
 	});
@@ -132,9 +168,18 @@ function reserveCodemodeWorker(
 
 /** Give free slots to waiting scripts in arrival order. */
 function admitCodemodeWorkers(): void {
-	while (codemodeWorkerWaiters.length > 0 && activeCodemodeWorkers < maxCodemodeWorkers()) {
+	if (!codemodeWorkerWaiters.length) return;
+	if (standby && (standby.worker.dead || standby.wasm !== cachedWasm)) evictStandby();
+	const limit = maxCodemodeWorkers();
+	while (activeCodemodeWorkers < limit && codemodeWorkerWaiters[0]?.grant) {
 		activeCodemodeWorkers++;
-		codemodeWorkerWaiters.shift()?.();
+		codemodeWorkerWaiters.shift()!.grant!();
+	}
+	const slots = Math.min(codemodeWorkerWaiters.length, limit - activeCodemodeWorkers);
+	for (let i = 0; i < slots; i++) {
+		const waiter = codemodeWorkerWaiters[i];
+		waiter.prepare?.();
+		waiter.prepare = undefined;
 	}
 }
 
@@ -142,6 +187,76 @@ function releaseCodemodeWorker(): void {
 	activeCodemodeWorkers--;
 	admitCodemodeWorkers();
 }
+
+function clearStandby(): void {
+	clearTimeout(standby?.timer);
+	standby = undefined;
+}
+
+function evictStandby(): void {
+	if (!standby) return;
+	const { worker } = standby;
+	clearStandby();
+	// A replacement must wait for actual exit, even with a one-worker limit.
+	activeCodemodeWorkers++;
+	void worker.exited.then(releaseCodemodeWorker);
+	worker.dispose();
+}
+
+const takeStandbyWorker: NonNullable<CodemodeSandboxOptions["takeStandbyWorker"]> = ({
+	workerUrl,
+	wasm,
+	memoryLimitBytes,
+}) => {
+	// This is the resolved built-in entry, including the package default in an unbundled install.
+	const previousUrl = standbyWorkerUrl;
+	standbyWorkerUrl = workerUrl;
+	if (!standby) return undefined;
+	if (
+		standby.worker.dead ||
+		standby.wasm !== wasm ||
+		memoryLimitBytes !== CODEMODE_MEMORY_LIMIT_BYTES ||
+		String(workerUrl) !== String(previousUrl)
+	) {
+		evictStandby();
+		if (activeCodemodeWorkers > maxCodemodeWorkers()) throw new Error("Codemode standby worker is still exiting");
+		return undefined;
+	}
+	const { worker } = standby;
+	clearStandby();
+	return worker;
+};
+
+function releaseAfterScriptExit(): void {
+	releaseCodemodeWorker();
+	if (
+		activeCodemodeWorkers ||
+		codemodeWorkerWaiters.length ||
+		standby ||
+		process.versions.bun ||
+		!cachedWasm ||
+		!standbyWorkerUrl
+	) {
+		return;
+	}
+	let worker: StandbyCodemodeWorker | undefined;
+	try {
+		worker = createStandbyCodemodeWorker({
+			wasm: cachedWasm,
+			workerUrl: standbyWorkerUrl,
+			memoryLimitBytes: CODEMODE_MEMORY_LIMIT_BYTES,
+		});
+	} catch {
+		// Worker construction can fail. A speculative launch must never throw from an exit listener.
+		return;
+	}
+	if (!worker) return;
+	standby = { worker, wasm: cachedWasm, timer: setTimeout(evictStandby, STANDBY_IDLE_MS).unref() };
+	void worker.exited.then(() => {
+		if (standby?.worker === worker) clearStandby();
+	});
+}
+
 const MODEL_TYPES: ReadonlySet<string> = new Set<ModelType>(["chat", "image", "classifier"]);
 
 function truncateText(text: string, maxChars: number): string {
@@ -355,16 +470,40 @@ function isStoreEntryData(data: unknown): data is CodemodeStoreEntryData {
 	);
 }
 
-function readCodemodeStoreMap(branch: readonly SessionEntry[]): Map<string, unknown> {
-	const store = new Map<string, unknown>();
-	for (const entry of branch) {
+interface CachedBranchStore {
+	entries: readonly SessionEntry[];
+	store: ReadonlyMap<string, unknown>;
+}
+
+const rootStores = new WeakMap<SessionEntry, CachedBranchStore>();
+
+function readCodemodeStoreMap(branch: readonly SessionEntry[]): ReadonlyMap<string, unknown> {
+	const root = branch[0];
+	if (!root) return new Map();
+	// Key by the root entry so each session retains at most one prefix snapshot (never quadratic when
+	// navigating backward), while verifying every cached entry reference to prevent cross-session collisions.
+	const cached = rootStores.get(root);
+	let start = 0;
+	let base: ReadonlyMap<string, unknown> | undefined;
+	if (cached && cached.entries.length <= branch.length && cached.entries.every((entry, i) => entry === branch[i])) {
+		if (cached.entries.length === branch.length) return cached.store;
+		start = cached.entries.length;
+		base = cached.store;
+	}
+	// Never mutate a previously returned map in place: copy lazily only when new store entries exist.
+	let store: Map<string, unknown> | undefined;
+	for (let i = start; i < branch.length; i++) {
+		const entry = branch[i];
 		if (entry.type !== "custom" || entry.customType !== CODEMODE_STORE_ENTRY_TYPE || !isStoreEntryData(entry.data)) {
 			continue;
 		}
+		store ??= base ? new Map(base) : new Map();
 		for (const key of entry.data.delete) store.delete(key);
 		for (const [key, value] of Object.entries(entry.data.set)) store.set(key, value);
 	}
-	return store;
+	const result = store ?? base ?? new Map<string, unknown>();
+	rootStores.set(root, { entries: branch.slice(), store: result });
+	return result;
 }
 
 /** Values of `load()`: the `codemode-store` entries on the branch, applied from the root. */
@@ -372,9 +511,34 @@ export function readCodemodeStore(branch: readonly SessionEntry[]): Record<strin
 	return Object.fromEntries(readCodemodeStoreMap(branch));
 }
 
+/** Compare JSON without recursion. Scripts can observe object key order through load(). */
+export function jsonValueEqual(left: unknown, right: unknown): boolean {
+	if (left === right) return true;
+	const stack: [unknown, unknown][] = [[left, right]];
+	while (stack.length) {
+		const [a, b] = stack.pop()!;
+		if (a === b) continue;
+		if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return false;
+		if (Array.isArray(a)) {
+			if (!Array.isArray(b) || a.length !== b.length) return false;
+			for (let i = 0; i < a.length; i++) stack.push([a[i], b[i]]);
+			continue;
+		}
+		if (Array.isArray(b)) return false;
+		const keysA = Object.keys(a);
+		const keysB = Object.keys(b);
+		if (keysA.length !== keysB.length) return false;
+		for (let i = 0; i < keysA.length; i++) {
+			const key = keysA[i];
+			if (key !== keysB[i]) return false;
+			stack.push([(a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]]);
+		}
+	}
+	return true;
+}
+
 /** Recheck the live branch at commit: another script can have filled it since this script started. */
-function storeCommitError(branch: readonly SessionEntry[], writes: CodemodeStoreEntryData): string | undefined {
-	const current = readCodemodeStoreMap(branch);
+function storeCommitError(current: ReadonlyMap<string, unknown>, writes: CodemodeStoreEntryData): string | undefined {
 	const deleted = new Set(writes.delete);
 	let used = 0;
 	let retained = 0;
@@ -386,7 +550,19 @@ function storeCommitError(branch: readonly SessionEntry[], writes: CodemodeStore
 		if (!deleted.has(key) && !Object.hasOwn(writes.set, key)) retained += size;
 	}
 	let write = 0;
-	for (const [key, value] of Object.entries(writes.set)) write += key.length + JSON.stringify(value).length;
+	for (const [key, value] of Object.entries(writes.set)) {
+		let json: string | undefined;
+		try {
+			json = JSON.stringify(value);
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			return `store(${JSON.stringify(truncateText(key, 100))}) value could not be serialized (${detail}). Flatten deeply nested values before storing.`;
+		}
+		if (json === undefined) {
+			return `store(${JSON.stringify(truncateText(key, 100))}) value is not JSON-serializable.`;
+		}
+		write += key.length + json.length;
+	}
 	const next = retained + write;
 	if (next <= MAX_STORE_TOTAL_CHARS) return undefined;
 
@@ -445,6 +621,7 @@ function formatOutput(output: readonly CodemodeOutputItem[]): (TextContent | Ima
  * V8 copy it on every item, which is quadratic (#10678).
  */
 function joinAdjacentText(items: (TextContent | ImageContent)[]): (TextContent | ImageContent)[] {
+	if (items.length <= 1) return items;
 	const joined: (TextContent | ImageContent)[] = [];
 	let parts: string[] = [];
 	let lastPart = "";
@@ -550,16 +727,27 @@ async function saveImages(items: (TextContent | ImageContent)[]): Promise<(TextC
 }
 
 /** A paged read can never return a line larger than its byte cap, even with limit: 1. */
-function describeSpill(text: string): { lineCount: number; hint: string } {
-	const lines = splitLinesForCounting(text);
+export function describeSpill(text: string): { lineCount: number; hasLongLine: boolean; hint: string } {
+	let lineCount = 0;
+	let hasLongLine = false;
+	for (let start = 0; start < text.length; ) {
+		const newline = text.indexOf("\n", start);
+		const end = newline === -1 ? text.length : newline;
+		lineCount++;
+		// One UTF-16 code unit needs at most three UTF-8 bytes.
+		if (!hasLongLine && (end - start) * 3 > DEFAULT_MAX_BYTES) {
+			hasLongLine = Buffer.byteLength(text.slice(start, end)) > DEFAULT_MAX_BYTES;
+		}
+		start = end + 1;
+	}
 	let hint = "read with offset/limit";
-	if (lines.some((line) => Buffer.byteLength(line) > DEFAULT_MAX_BYTES)) {
+	if (hasLongLine) {
 		hint =
 			Buffer.byteLength(text) <= STRUCTURED_MAX_BYTES
 				? "long lines: in codemode, slice the result of await tools.read({ path }) without limit"
 				: "long lines: use bash to extract a byte range";
 	}
-	return { lineCount: lines.length, hint };
+	return { lineCount, hasLongLine, hint };
 }
 
 /**
@@ -587,7 +775,7 @@ async function truncateOutput(
 	const [spilled, recovery] = await Promise.all([spillOutput(combined), spillOutput(omitted, "pi-codemode-omitted")]);
 	text +=
 		"path" in recovery
-			? `\n\n[Omitted output: ${recovery.path} (only the missing middle; ${describeSpill(omitted).hint})]`
+			? `\n\n[Omitted output: ${recovery.path} (only the missing middle; ${full.hasLongLine ? describeSpill(omitted).hint : full.hint})]`
 			: `\n\n[Could not save the omitted output: ${recovery.error}]`;
 	text +=
 		"path" in spilled
@@ -730,6 +918,32 @@ interface ScriptRun {
 	commit: () => string | undefined;
 }
 
+interface CachedToolSample extends Pick<AgentTool, "name" | "description" | "parameters" | "outputSchema"> {
+	guidelines?: readonly string[];
+	sample: string;
+}
+
+const toolSamples = new WeakMap<AgentTool, CachedToolSample>();
+
+function toolSample(tool: AgentTool, guidelines?: readonly string[]): string {
+	const cached = toolSamples.get(tool);
+	const { name, description, parameters, outputSchema } = tool;
+	if (
+		cached &&
+		cached.name === name &&
+		cached.description === description &&
+		cached.parameters === parameters &&
+		cached.outputSchema === outputSchema &&
+		cached.guidelines?.length === guidelines?.length &&
+		!guidelines?.some((value, index) => value !== cached.guidelines?.[index])
+	) {
+		return cached.sample;
+	}
+	const sample = renderToolSample(toCodemodeDeclaration(tool, guidelines));
+	toolSamples.set(tool, { name, description, parameters, outputSchema, guidelines: guidelines?.slice(), sample });
+	return sample;
+}
+
 function startScript(
 	toolCallId: string,
 	code: string,
@@ -753,7 +967,7 @@ function startScript(
 		modelUsage = modelUsage ? combineUsage(modelUsage, usage) : usage;
 	};
 
-	const snapshot = (): CodemodeToolDetails => ({ calls: calls.map((call) => ({ ...call })) });
+	const snapshot = (): CodemodeToolDetails => ({ calls: calls.slice() });
 	const publish = () => onUpdate?.({ content: [], details: snapshot() });
 	// Show the script as running before its first nested call, so the row's timer starts.
 	publish();
@@ -761,34 +975,35 @@ function startScript(
 	const rows: NestedRows = {
 		publish,
 		start: (name, args) => {
-			const record: CodemodeNestedCall = { id: `${toolCallId}/?`, name, args: previewArgs(args), status: "running" };
-			calls.push(record);
-			return { record, startedAt: performance.now() };
+			const index = calls.length;
+			calls.push({ id: `${toolCallId}/?`, name, args: previewArgs(args), status: "running" });
+			return { index, startedAt: performance.now() };
 		},
-		run: async ({ record, startedAt: rowStartedAt }, tool, args, callSignal, setDisplay) => {
+		run: async ({ index, startedAt: rowStartedAt }, tool, args, callSignal, setDisplay) => {
 			// Only tools from ctx.tools are callable, so ctx is set here.
 			if (!ctx) throw new Error("Tool calls need a session");
-			record.name = tool.name;
+			if (calls[index].name !== tool.name) calls[index] = { ...calls[index], name: tool.name };
 			const outcome = await ctx.executeTool(tool.name, args, {
 				signal: callSignal,
 				onStart: (id) => {
-					record.id = id;
+					calls[index] = { ...calls[index], id };
 					publish();
 				},
 			});
-			record.durationMs = performance.now() - rowStartedAt;
-			if (outcome.isError) {
-				record.status = callSignal.aborted ? "cancelled" : "error";
-				record.error = previewNestedError(textOf(outcome.result) || `Tool "${tool.name}" failed`);
-			} else {
-				record.status = "ok";
-			}
+			calls[index] = {
+				...calls[index],
+				durationMs: performance.now() - rowStartedAt,
+				status: outcome.isError ? (callSignal.aborted ? "cancelled" : "error") : "ok",
+				...(outcome.isError
+					? { error: previewNestedError(textOf(outcome.result) || `Tool "${tool.name}" failed`) }
+					: {}),
+			};
 			publish();
 			const value = toScriptValue(tool, outcome);
 			if (!outcome.isError && typeof value === "string") {
 				if (!sourceOptions.background && tool.name === "background_command" && !callSignal.aborted) {
 					const block = outcome.result.content[0];
-					const id = block?.type === "text" && block.text === value && shownJobIds(record.id, block)[0];
+					const id = block?.type === "text" && block.text === value && shownJobIds(calls[index].id, block)[0];
 					if (id) {
 						finalStatuses ??= new Map();
 						finalStatuses.set(id, value);
@@ -799,10 +1014,13 @@ function startScript(
 			}
 			return value;
 		},
-		fail: ({ record, startedAt: rowStartedAt }, error, callSignal) => {
-			record.durationMs = performance.now() - rowStartedAt;
-			record.status = callSignal.aborted ? "cancelled" : "error";
-			record.error = previewNestedError(error instanceof Error ? error.message : String(error));
+		fail: ({ index, startedAt: rowStartedAt }, error, callSignal) => {
+			calls[index] = {
+				...calls[index],
+				durationMs: performance.now() - rowStartedAt,
+				status: callSignal.aborted ? "cancelled" : "error",
+				error: previewNestedError(error instanceof Error ? error.message : String(error)),
+			};
 			publish();
 		},
 	};
@@ -814,7 +1032,7 @@ function startScript(
 		const waitStartedAt = performance.now();
 		const admission = await reserveCodemodeWorker(signal, Math.min(deadline, CODEMODE_WORKER_WAIT_MS));
 		const waitedMs = performance.now() - waitStartedAt;
-		if (admission !== "reserved") {
+		if (admission === "aborted" || admission === "timeout") {
 			const waited = ((performance.now() - startedAt) / 1000).toFixed(1);
 			const reason = signal?.reason;
 			const error =
@@ -845,12 +1063,7 @@ function startScript(
 			const guidelines = sessionTools
 				? new Map(sessionTools.all.map((tool) => [tool.name, tool.promptGuidelines ?? []] as const))
 				: options.getToolGuidelines?.();
-			const samples = new Map(
-				callable.map((tool) => [
-					tool.name,
-					renderToolSample(toCodemodeDeclaration(tool, guidelines?.get(tool.name))),
-				]),
-			);
+			const samples = new Map(callable.map((tool) => [tool.name, toolSample(tool, guidelines?.get(tool.name))]));
 			const sandboxTools: CodemodeTool[] = callable.map((tool) => ({
 				name: tool.name,
 				description: samples.get(tool.name),
@@ -898,13 +1111,14 @@ function startScript(
 				],
 				timeoutMs: Math.max(1, Math.round(deadline - waitedMs)),
 				memoryLimitBytes: CODEMODE_MEMORY_LIMIT_BYTES,
-				wasm: loadQuickJSWasm(getQuickJSWasmPath()),
+				wasm: admission.wasm,
 				workerUrl: getCodemodeWorkerSpecifier(),
+				takeStandbyWorker,
 				acquireWorker: () => {
-					if (!reserved) throw new Error("The script already settled");
+					if (!reserved || signal?.aborted) throw new Error("The script already settled");
 					// From here the sandbox releases the slot when the worker actually exits.
 					reserved = false;
-					return releaseCodemodeWorker;
+					return releaseAfterScriptExit;
 				},
 			});
 			const store = ctx ? readCodemodeStore(ctx.sessionManager.getBranch({ images: "defer" })) : {};
@@ -923,8 +1137,8 @@ function startScript(
 			}
 		}
 		// Calls still marked running were cut off by the script ending, a timeout, or an abort.
-		for (const call of calls) {
-			if (call.status === "running") call.status = "cancelled";
+		for (const [index, call] of calls.entries()) {
+			if (call.status === "running") calls[index] = { ...call, status: "cancelled" };
 		}
 		const scriptOutput = [...result.output];
 		if (result.ok) {
@@ -946,7 +1160,9 @@ function startScript(
 		);
 		// After truncation, which joins the text items and moves images after them, so each path stays
 		// next to its image and is never cut.
-		const output = joinAdjacentText(await saveImages(truncated.items));
+		const output = truncated.items.some((item) => item.type === "image")
+			? joinAdjacentText(await saveImages(truncated.items))
+			: truncated.items;
 		const wallTime = ((performance.now() - startedAt) / 1000).toFixed(1);
 		const header = `${result.ok ? "Script completed" : "Script failed"}\nWall time ${wallTime} seconds\nOutput:\n`;
 		const details = snapshot();
@@ -970,13 +1186,19 @@ function startScript(
 	// Store writes wait for a safe session write boundary; a failed script never writes.
 	const commit = (): string | undefined => {
 		if (!result?.ok) return undefined;
-		const { set, delete: deleted } = result.storeWrites;
-		if (Object.keys(set).length === 0 && deleted.length === 0) return undefined;
+		let writes = result.storeWrites;
+		const entries = Object.entries(writes.set);
+		if (entries.length === 0 && writes.delete.length === 0) return undefined;
 		if (ctx) {
-			const error = storeCommitError(ctx.sessionManager.getBranch({ images: "defer" }), result.storeWrites);
+			const current = readCodemodeStoreMap(ctx.sessionManager.getBranch({ images: "defer" }));
+			const set = entries.filter(([key, value]) => !current.has(key) || !jsonValueEqual(current.get(key), value));
+			const deleted = writes.delete.filter((key) => current.has(key));
+			if (set.length === 0 && deleted.length === 0) return undefined;
+			writes = { set: Object.fromEntries(set), delete: deleted };
+			const error = storeCommitError(current, writes);
 			if (error) return error;
 		}
-		options.appendEntry?.(CODEMODE_STORE_ENTRY_TYPE, { set, delete: deleted });
+		options.appendEntry?.(CODEMODE_STORE_ENTRY_TYPE, writes);
 		return undefined;
 	};
 	return { finished, commit };
@@ -984,7 +1206,7 @@ function startScript(
 
 /** A row of the script's calls and when it started showing as running. */
 interface NestedRow {
-	record: CodemodeNestedCall;
+	index: number;
 	startedAt: number;
 }
 
@@ -1234,10 +1456,7 @@ function createDiscovery(
 		const hits = ranker.rank(query, documents, limit).map(({ name }) => ({
 			name: toCodemodeIdentifier(name),
 			description:
-				samples.get(name) ??
-				(byName?.get(name)
-					? renderToolSample(toCodemodeDeclaration(byName.get(name)!, guidelines?.get(name)))
-					: ""),
+				samples.get(name) ?? (byName?.get(name) ? toolSample(byName.get(name)!, guidelines?.get(name)) : ""),
 		}));
 		if (!namespace && setDisplay) {
 			const skipped = pending.stillPending().map((ns) => ns.name);
@@ -1341,17 +1560,18 @@ function createModelGlobals(
 			args: `${resolved.provider}/${resolved.id}`,
 			status: "running",
 		};
-		calls.push(record);
+		const index = calls.push(record) - 1;
 		publish();
 		const startedAt = performance.now();
 		const result = await limit(() => run(resolved, checked));
-		record.durationMs = performance.now() - startedAt;
-		record.status = result.stopReason === "stop" ? "ok" : result.stopReason === "aborted" ? "cancelled" : "error";
-		if (result.errorMessage) record.error = previewNestedError(result.errorMessage);
-		if (result.usage) {
-			record.cost = result.usage.cost.total;
-			addUsage(result.usage);
-		}
+		calls[index] = {
+			...record,
+			durationMs: performance.now() - startedAt,
+			status: result.stopReason === "stop" ? "ok" : result.stopReason === "aborted" ? "cancelled" : "error",
+			...(result.errorMessage ? { error: previewNestedError(result.errorMessage) } : {}),
+			...(result.usage ? { cost: result.usage.cost.total } : {}),
+		};
+		if (result.usage) addUsage(result.usage);
 		publish();
 		return result;
 	};

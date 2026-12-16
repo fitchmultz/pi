@@ -11,7 +11,7 @@ export {
 } from "./declarations.ts";
 export { comparableName, findToolNamed, pendingNamespaceOf, toCodemodeIdentifier } from "./names.ts";
 export { CodemodeSandboxBase } from "./runtime/execution.ts";
-export { CodemodeSandbox } from "./runtime/host.ts";
+export { CodemodeSandbox, createStandbyCodemodeWorker } from "./runtime/host.ts";
 export {
 	DEFAULT_INTERRUPT_BUDGET,
 	InlineCodemodeSandbox,
@@ -66,5 +66,7 @@ export type {
 	CodemodeStoreWrites,
 	CodemodeTool,
 	CodemodeToolContext,
+	StandbyCodemodeWorker,
+	StandbyCodemodeWorkerOptions,
 } from "./types.ts";
 export { type CodemodeWasmModule, loadQuickJSWasm } from "./wasm.ts";

@@ -279,7 +279,7 @@ function describeNamespace(catalog: DiscoveryCatalog, name: unknown, beforeWait:
 		name: namespace.name,
 		...(namespace.description ? { description: namespace.description } : {}),
 		...(namespace.instructions ? { instructions: namespace.instructions } : {}),
-		tools: toolsOf(catalog, namespace).map((tool) => toCodemodeIdentifier(tool.name)),
+		tools: toolsOf(catalogIndex(catalog), namespace).map((tool) => toCodemodeIdentifier(tool.name)),
 	};
 }
 
@@ -295,29 +295,89 @@ export function searchCatalog(
 	limit: number,
 	within?: readonly DiscoveryNamespace[],
 ): DiscoveryTool[] {
-	const namespaces = new Map(catalog.namespaces.map((namespace) => [namespace.name, namespace]));
-	const pool =
-		within === undefined
-			? catalog.tools
-			: catalog.tools.filter((tool) => within.some((namespace) => namespace.name === tool.namespace));
-	const documents = pool.map((tool): SearchDocument => {
-		const namespace =
-			within === undefined && tool.namespace !== undefined ? namespaces.get(tool.namespace) : undefined;
-		return {
-			name: tool.name,
-			text: toolSearchText(tool),
-			...(namespace === undefined
-				? {}
-				: {
-						namespaceText: [namespace.name, namespace.description ?? "", namespace.instructions ?? ""].join(" "),
-					}),
-		};
-	});
+	const index = catalogIndex(catalog);
+	let pool = catalog.tools;
+	let documents: readonly SearchDocument[];
+	if (within === undefined) {
+		documents = allDocuments(catalog, index);
+	} else {
+		// Multiple namespaces may interleave. Keep catalog order for ties.
+		pool =
+			within.length === 1
+				? toolsOf(index, within[0]!)
+				: pool.filter((tool) => within.some((namespace) => namespace.name === tool.namespace));
+		documents = pool.map((tool) => cachedDocument(index.scoped, tool, undefined));
+	}
 	return rankDocuments(query, documents, limit).map((name) => pool.find((tool) => tool.name === name)!);
 }
 
-function toolsOf(catalog: DiscoveryCatalog, namespace: DiscoveryNamespace): DiscoveryTool[] {
-	return catalog.tools.filter((tool) => tool.namespace === namespace.name);
+// Hosts can mutate catalogs or nested inputSchema objects in place. Group namespaces by tool/namespace
+// identity, and reuse cached SearchDocument instances only when freshly computed text and namespace match
+// so unchanged tools still hit rankDocuments()'s WeakMap index while deep edits invalidate immediately.
+type CatalogIndex = {
+	tools: readonly { tool: DiscoveryTool; namespace: string | undefined }[];
+	groups: ReadonlyMap<string | undefined, readonly DiscoveryTool[]>;
+	scoped: WeakMap<DiscoveryTool, SearchDocument>;
+	global: WeakMap<DiscoveryTool, SearchDocument>;
+};
+
+const catalogIndexes = new WeakMap<DiscoveryCatalog, CatalogIndex>();
+
+function catalogIndex(catalog: DiscoveryCatalog): CatalogIndex {
+	let index = catalogIndexes.get(catalog);
+	if (!index || !matchesGroups(index, catalog)) {
+		index = {
+			tools: catalog.tools.map((tool) => ({ tool, namespace: tool.namespace })),
+			groups: Map.groupBy(catalog.tools, (tool) => tool.namespace),
+			scoped: index?.scoped ?? new WeakMap(),
+			global: index?.global ?? new WeakMap(),
+		};
+		catalogIndexes.set(catalog, index);
+	}
+	return index;
+}
+
+function matchesGroups(index: CatalogIndex, catalog: DiscoveryCatalog): boolean {
+	if (catalog.tools.length !== index.tools.length) return false;
+	for (let i = 0; i < catalog.tools.length; i++) {
+		const tool = catalog.tools[i]!;
+		const saved = index.tools[i]!;
+		if (tool !== saved.tool || tool.namespace !== saved.namespace) return false;
+	}
+	return true;
+}
+
+function allDocuments(catalog: DiscoveryCatalog, index: CatalogIndex): SearchDocument[] {
+	const namespaces = new Map(
+		catalog.namespaces.map(({ name, description, instructions }) => [
+			name,
+			`${name} ${description ?? ""} ${instructions ?? ""}`,
+		]),
+	);
+	return catalog.tools.map((tool) => {
+		const namespaceText = tool.namespace === undefined ? undefined : namespaces.get(tool.namespace);
+		return cachedDocument(index.global, tool, namespaceText);
+	});
+}
+
+function cachedDocument(
+	cache: WeakMap<DiscoveryTool, SearchDocument>,
+	tool: DiscoveryTool,
+	namespaceText: string | undefined,
+): SearchDocument {
+	const text = toolSearchText(tool);
+	const saved = cache.get(tool);
+	if (saved && saved.name === tool.name && saved.text === text && saved.namespaceText === namespaceText) {
+		return saved;
+	}
+	const document: SearchDocument =
+		namespaceText === undefined ? { name: tool.name, text } : { name: tool.name, text, namespaceText };
+	cache.set(tool, document);
+	return document;
+}
+
+function toolsOf(index: CatalogIndex, namespace: DiscoveryNamespace): readonly DiscoveryTool[] {
+	return index.groups.get(namespace.name) ?? [];
 }
 
 /**
@@ -426,8 +486,10 @@ export const HIT_DESCRIPTION_CHARS = 600;
 class Answer {
 	private readonly catalog: DiscoveryCatalog;
 	private readonly beforeWait: DiscoveryCatalog;
+	private index?: CatalogIndex;
 	private readonly blocks: string[] = [];
 	private readonly headers = new Set<string>();
+	private readonly full = new Set<DiscoveryTool>();
 	private readonly types = new TypeWriter();
 
 	constructor(catalog: DiscoveryCatalog, beforeWait: DiscoveryCatalog = catalog) {
@@ -437,6 +499,12 @@ class Answer {
 
 	line(text: string): void {
 		this.blocks.push(text);
+	}
+
+	// One synchronous answer can visit every namespace. Validate the catalog only on the first group lookup.
+	private toolsOf(namespace: DiscoveryNamespace): readonly DiscoveryTool[] {
+		this.index ??= catalogIndex(this.catalog);
+		return toolsOf(this.index, namespace);
 	}
 
 	/** A failed connection can remove a target. Never fall through to another server's alias. */
@@ -455,7 +523,7 @@ class Answer {
 	/** A namespace: whole documentation when it fits the budget, else its signatures, else an index of its tools. */
 	namespaceView(namespace: DiscoveryNamespace): void {
 		if (this.fitting(namespace, "full") || this.fitting(namespace, "summary")) return;
-		const tools = toolsOf(this.catalog, namespace);
+		const tools = this.toolsOf(namespace);
 		const header = this.header(namespace.name);
 		const prefix = `${namespace.name}__`;
 		const names = tools.map((tool) => (tool.name.startsWith(prefix) ? tool.name.slice(prefix.length) : tool.name));
@@ -480,26 +548,31 @@ class Answer {
 	private fitting(namespace: DiscoveryNamespace, detail: Detail): boolean {
 		const types = this.types.fork();
 		const shown = this.headers.has(namespace.name);
-		const tools = toolsOf(this.catalog, namespace).map((tool) => signature(tool, detail, types));
-		const text = [this.header(namespace.name), ...tools].filter(Boolean).join("\n");
+		const group = this.toolsOf(namespace);
+		const tools = detail === "full" && this.full.size ? group.filter((tool) => !this.full.has(tool)) : group;
+		const signatures = tools.map((tool) => signature(tool, detail, types));
+		const text = [this.header(namespace.name), ...signatures].filter(Boolean).join("\n");
 		if (text.length > NAMESPACE_BUDGET) {
 			if (!shown) this.headers.delete(namespace.name);
 			return false;
 		}
 		this.types.adopt(types);
-		this.blocks.push(text);
+		if (detail === "full") for (const tool of tools) this.full.add(tool);
+		if (text) this.blocks.push(text);
 		return true;
 	}
 
 	/** Tools asked for by name, with their whole documentation, under their namespaces' headers. */
 	tools(tools: readonly DiscoveryTool[]): void {
-		this.blocks.push(
-			tools
-				.map((tool) =>
-					[this.header(tool.namespace), signature(tool, "full", this.types)].filter(Boolean).join("\n"),
-				)
-				.join("\n"),
-		);
+		const lines: string[] = [];
+		for (const tool of tools) {
+			if (this.full.has(tool)) continue;
+			this.full.add(tool);
+			const header = this.header(tool.namespace);
+			if (header) lines.push(header);
+			lines.push(signature(tool, "full", this.types));
+		}
+		if (lines.length) this.blocks.push(lines.join("\n"));
 	}
 
 	/**
@@ -539,7 +612,7 @@ class Answer {
 	/** The connecting namespaces a search could not search, among `within` or all. */
 	private unsearched(within: readonly DiscoveryNamespace[] | undefined): void {
 		const connecting = (within ?? this.catalog.namespaces).filter((namespace) =>
-			isConnecting(namespace, toolsOf(this.catalog, namespace)),
+			isConnecting(namespace, this.toolsOf(namespace)),
 		);
 		if (connecting.length === 0) return;
 		const names = connecting.map((namespace) => namespace.name).join(", ");
@@ -554,7 +627,7 @@ class Answer {
 		if (name === undefined || this.headers.has(name)) return "";
 		this.headers.add(name);
 		const namespace = this.catalog.namespaces.find((candidate) => candidate.name === name);
-		const connecting = namespace !== undefined && isConnecting(namespace, toolsOf(this.catalog, namespace));
+		const connecting = namespace !== undefined && isConnecting(namespace, this.toolsOf(namespace));
 		const title = connecting ? `// ${name} (${PENDING_NOTE})` : `// ${name}`;
 		const text = namespace?.instructions?.replace(/\s+/g, " ").trim();
 		if (!text) return title;
