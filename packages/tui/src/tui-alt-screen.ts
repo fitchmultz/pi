@@ -239,6 +239,10 @@ interface SearchHighlightRange {
 
 interface TmuxClientTracking {
 	knownTmuxClients?: Set<string>;
+	/** Whether the latest tmux snapshot reported an active, focused display viewer for this pane. */
+	hasActiveViewer: boolean;
+	/** Rate-limits input-triggered wakeup probes while detached (e.g. `tmux send-keys` bursts). */
+	lastInputWakeupAt?: number;
 	inFlight: boolean;
 	queued: boolean;
 	pendingRefresh: boolean;
@@ -350,6 +354,21 @@ function collectTrackedNativeTmuxClients(snapshot: boolean | TmuxCapabilities): 
 		if (isImageTrackedTmuxClient(client)) clients.add(`${client.name}\t${client.created}`);
 	}
 	return clients;
+}
+
+function hasActiveTmuxViewer(snapshot: boolean | TmuxCapabilities): boolean {
+	if (typeof snapshot === "boolean") return true;
+	if (snapshot.windowActiveClients === 0 || snapshot.paneActive === false) return false;
+	if (snapshot.clients === undefined) return true;
+	const displayClients = snapshot.clients.filter(isTmuxDisplayClient);
+	if (displayClients.length === 0) return false;
+	// tmux initializes attached display clients with `focused` (even when focus-events is off)
+	// and drops it only when the outer terminal reports focus-out.
+	const hasClientFlags = displayClients.some((client) => client.flags.length > 0);
+	if (hasClientFlags && !displayClients.some((client) => client.flags.includes("focused"))) {
+		return false;
+	}
+	return true;
 }
 
 /** Alternate-screen TUI with a scrollable, application-owned viewport. */
@@ -521,8 +540,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private shouldPollTmuxClients(): boolean {
-		if (!this.tmuxClientTracking || this.terminalFocusState === "unfocused") return false;
-		return this.tmuxClientTracking.deferSixel || this.hasActiveImages;
+		const tracking = this.tmuxClientTracking;
+		if (!tracking || this.terminalFocusState === "unfocused") return false;
+		if (tracking.deferSixel) return true;
+		return this.hasActiveImages && tracking.hasActiveViewer;
 	}
 
 	private applyCapabilities(
@@ -531,6 +552,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		initialTracking?: {
 			initialSnapshot?: Promise<boolean | TmuxCapabilities>;
 			knownTmuxClients?: Set<string>;
+			hasActiveViewer?: boolean;
 		},
 	): void {
 		this.imageProtocol = capabilities.images;
@@ -547,6 +569,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				const initialSnapshot = initialTracking?.initialSnapshot;
 				const knownTmuxClients = initialTracking?.knownTmuxClients;
 				this.tmuxClientTracking = {
+					hasActiveViewer: initialTracking?.hasActiveViewer ?? false,
 					inFlight: false,
 					queued: false,
 					pendingRefresh: false,
@@ -593,7 +616,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.altScreenActive = true;
 		let capabilities: TerminalCapabilities;
 		let initialTracking:
-			| { initialSnapshot?: Promise<boolean | TmuxCapabilities>; knownTmuxClients?: Set<string> }
+			| {
+					initialSnapshot?: Promise<boolean | TmuxCapabilities>;
+					knownTmuxClients?: Set<string>;
+					hasActiveViewer?: boolean;
+			  }
 			| undefined;
 		if (this.probeTmuxCapabilities && this.canRefreshTmuxCapabilities()) {
 			const initial = this.probeTmuxCapabilities();
@@ -604,7 +631,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					tmuxProbe: () => ({ hyperlinks: false, sixel: false, clients: [] }),
 				}).capabilities;
 			} else {
-				initialTracking = { knownTmuxClients: collectTrackedNativeTmuxClients(initial) };
+				initialTracking = {
+					knownTmuxClients: collectTrackedNativeTmuxClients(initial),
+					hasActiveViewer: hasActiveTmuxViewer(initial),
+				};
 				capabilities = refreshCapabilities({ force: true, tmuxProbe: () => initial }).capabilities;
 			}
 		} else {
@@ -809,13 +839,16 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				if (failed || snapshot === undefined) break;
 
 				const clients = collectTrackedNativeTmuxClients(snapshot);
+				const activeViewer = hasActiveTmuxViewer(snapshot);
+				tracking.hasActiveViewer = activeViewer;
+				if (activeViewer) tracking.lastInputWakeupAt = undefined;
 				const wasDeferringSixel = tracking.deferSixel;
 				let capabilitiesChanged = false;
 				if (!isSeed && this.canRefreshTmuxCapabilities()) {
 					tracking.deferSixel = false;
 					capabilitiesChanged = this.applyTmuxCapabilitiesSnapshot(snapshot);
-					if (!capabilitiesChanged) this.syncTmuxClientPoll();
 				}
+				if (!capabilitiesChanged) this.syncTmuxClientPoll();
 				const known = tracking.knownTmuxClients;
 				tracking.knownTmuxClients = clients;
 				if (capabilitiesChanged) break;
@@ -1264,7 +1297,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (data === FOCUS_IN) {
 			const wasFocused = this.terminalFocusState === "focused";
 			this.terminalFocusState = "focused";
-			if (!wasFocused) {
+			if (!wasFocused || (this.tmuxClientTracking && !this.tmuxClientTracking.hasActiveViewer)) {
 				// A replacement client can keep the same grid and never trigger a resize.
 				if (isTmuxEnvironment()) this.queryCellSize();
 				if (this.tmuxClientTracking) {
@@ -1279,6 +1312,27 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			}
 			this.syncTmuxClientPoll();
 			return { consume: true };
+		}
+
+		// User input while polling is paused (e.g. reattached at the same grid size with focus-events off)
+		// proves an active client is interacting with this pane; re-probe immediately with a burst cooldown.
+		if (
+			this.tmuxClientTracking &&
+			!this.tmuxClientTracking.hasActiveViewer &&
+			!this.tmuxClientTracking.inFlight &&
+			this.terminalFocusState !== "unfocused"
+		) {
+			const now = Date.now();
+			if (
+				this.tmuxClientTracking.lastInputWakeupAt === undefined ||
+				now - this.tmuxClientTracking.lastInputWakeupAt >= TMUX_CLIENT_POLL_INTERVAL_MS
+			) {
+				this.tmuxClientTracking.lastInputWakeupAt = now;
+				this.scheduleTmuxClientRefresh({
+					retryVisibleFocus: this.tmuxPassthrough && !this.tmuxPassthroughAll,
+					deferSixel: this.imageProtocol === "sixel",
+				});
+			}
 		}
 
 		const wheelEvent = this.parseWheelEvent(data);

@@ -5053,6 +5053,193 @@ describe("TuiAltScreen", () => {
 		}
 	});
 
+	it("stops 2s tmux polling in detached, background-window, or unfocused unknown-focus panes and resumes on focus, resize, or input", async (t) => {
+		const originalEnv = process.env;
+		process.env = {
+			...originalEnv,
+			TMUX: "/tmp/tmux-501/default,1234,26",
+			TMUX_PANE: "%42",
+			TERM: "tmux-256color",
+		};
+		delete process.env.TERM_PROGRAM;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.ITERM_SESSION_ID;
+		delete process.env.LC_TERMINAL;
+		delete process.env.POCKETMUX;
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		resetCapabilitiesCache();
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		const setIntervalSpy = t.mock.method(globalThis, "setInterval");
+		t.after(() => {
+			process.env = originalEnv;
+			resetCapabilitiesCache();
+		});
+
+		const detached = parseTmuxProbeOutput("PANE\t$26\t1\t9x18\tall\t0\t1\n");
+		const controlModeOnly = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall\t1\t1",
+				"CLIENT\t$26\t\t\t\tattached,control-mode,ignore-size,no-output,UTF-8\t/dev/ttys003\t150",
+			].join("\n"),
+		);
+		const backgroundWindow = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall\t0\t1",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t200",
+			].join("\n"),
+		);
+		const inactiveSplitPane = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall\t1\t0",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t200",
+			].join("\n"),
+		);
+		const unfocusedOuterClient = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall\t1\t1",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,UTF-8\t/dev/ttys002\t200",
+			].join("\n"),
+		);
+		const ghosttyActive = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall\t1\t1",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t200",
+			].join("\n"),
+		);
+
+		let activeSnapshot = detached;
+		let probeCalls = 0;
+		const terminal = new RecordingTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			probeTmuxCapabilities: () => {
+				probeCalls++;
+				return activeSnapshot;
+			},
+		});
+		tui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 110, maxWidthCells: 4, maxHeightCells: 2, filename: "detached.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender(tui);
+			assert.strictEqual(probeCalls, 1, "runs initial startup probe");
+			assert.strictEqual(setIntervalSpy.mock.callCount(), 0, "does not create 2s poll timer when detached");
+
+			// Detached pane with active image and unknown focus must never poll every 2s.
+			t.mock.timers.tick(10_000);
+			await Promise.resolve();
+			assert.strictEqual(probeCalls, 1, "does not poll while detached with unknown focus");
+
+			// A burst of synthetic input while still detached (e.g. tmux send-keys) triggers at most one probe.
+			terminal.sendInput("h");
+			terminal.sendInput("e");
+			terminal.sendInput("l");
+			terminal.sendInput("l");
+			terminal.sendInput("o");
+			await Promise.resolve();
+			await Promise.resolve();
+			assert.strictEqual(probeCalls, 2, "rate-limits detached input bursts to a single probe");
+			t.mock.timers.tick(10_000);
+			await Promise.resolve();
+			assert.strictEqual(probeCalls, 2, "stays paused after detached input probe confirms 0 clients");
+
+			// Attaching and focusing via FOCUS_IN resumes immediately and switches to Kitty placeholders.
+			activeSnapshot = ghosttyActive;
+			const beforeFocus = terminal.events.length;
+			terminal.sendInput("\x1b[I");
+			await terminal.waitForRender(tui);
+			assert.strictEqual(probeCalls, 3, "FOCUS_IN re-probes immediately");
+			assert.strictEqual(getCapabilities().images, "kitty");
+			assert.ok(terminal.writesFrom(beforeFocus).includes("\u{10eeee}"), "renders Ghostty placeholders on focus");
+			assert.strictEqual(setIntervalSpy.mock.callCount(), 1, "starts poll timer once active client attaches");
+
+			// Detaching without FOCUS_OUT (e.g. focus-events off): next poll observes 0 display clients and stops polling.
+			activeSnapshot = controlModeOnly;
+			t.mock.timers.tick(2_000);
+			await terminal.waitForRender(tui);
+			const callsAfterDetach = probeCalls;
+			assert.strictEqual(getCapabilities().images, null, "drops Kitty capabilities when only control-mode remains");
+			t.mock.timers.tick(10_000);
+			await Promise.resolve();
+			assert.strictEqual(probeCalls, callsAfterDetach, "stops polling after observing no display clients");
+
+			// Reattaching at the same grid size without FOCUS_IN wakes on first user input.
+			activeSnapshot = ghosttyActive;
+			const beforeInput = terminal.events.length;
+			terminal.sendInput("a");
+			await terminal.waitForRender(tui);
+			assert.strictEqual(probeCalls, callsAfterDetach + 1, "wakes and re-probes on first user input");
+			assert.strictEqual(getCapabilities().images, "kitty", "restores Kitty placeholders on input wakeup");
+			assert.ok(
+				terminal.writesFrom(beforeInput).includes("\u{10eeee}"),
+				"renders Kitty placeholders on input wakeup",
+			);
+
+			// Background window (window_active_clients === 0) pauses polling even while another window has a focused client.
+			activeSnapshot = backgroundWindow;
+			const callsBeforeBg = probeCalls;
+			t.mock.timers.tick(2_000);
+			await Promise.resolve();
+			await Promise.resolve();
+			assert.strictEqual(probeCalls, callsBeforeBg + 1, "observes hidden window on poll");
+			t.mock.timers.tick(10_000);
+			await Promise.resolve();
+			assert.strictEqual(probeCalls, callsBeforeBg + 1, "pauses polling while pane window has no active clients");
+
+			// Inactive split pane (pane_active === 0) also pauses polling even while window has an active client.
+			activeSnapshot = inactiveSplitPane;
+			terminal.sendInput("\x1b[I");
+			await Promise.resolve();
+			await Promise.resolve();
+			const callsAfterInactiveSplit = probeCalls;
+			assert.strictEqual(callsAfterInactiveSplit, callsBeforeBg + 2, "FOCUS_IN re-probes after background pause");
+			t.mock.timers.tick(10_000);
+			await Promise.resolve();
+			assert.strictEqual(probeCalls, callsAfterInactiveSplit, "pauses polling while pane is an inactive split");
+
+			// FOCUS_IN after pause still re-probes even though terminalFocusState was previously focused.
+			activeSnapshot = unfocusedOuterClient;
+			terminal.sendInput("\x1b[I");
+			await Promise.resolve();
+			await Promise.resolve();
+			const callsAfterUnfocusedClient = probeCalls;
+			assert.strictEqual(
+				callsAfterUnfocusedClient,
+				callsAfterInactiveSplit + 1,
+				"FOCUS_IN re-probes after split pause",
+			);
+			t.mock.timers.tick(10_000);
+			await Promise.resolve();
+			assert.strictEqual(
+				probeCalls,
+				callsAfterUnfocusedClient,
+				"pauses polling when attached display client is unfocused",
+			);
+
+			// Resize wakes immediately and resumes polling once active client returns.
+			activeSnapshot = ghosttyActive;
+			terminal.resize(48, 8);
+			await terminal.waitForRender(tui);
+			const callsAfterResize = probeCalls;
+			assert.strictEqual(callsAfterResize, callsAfterUnfocusedClient + 1, "resize re-probes immediately");
+			t.mock.timers.tick(2_000);
+			await Promise.resolve();
+			await Promise.resolve();
+			assert.strictEqual(probeCalls, callsAfterResize + 1, "polling resumes once active client is present");
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+	});
+
 	it("skips re-rendering unchanged ScrollView transcript when a sibling Loader ticks", async (t) => {
 		t.mock.timers.enable({ apis: ["setInterval"] });
 		const terminal = new RecordingTerminal(40, 10);

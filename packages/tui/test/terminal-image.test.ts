@@ -59,6 +59,7 @@ import {
 	isSixelImageLine,
 	onCapabilitiesChange,
 	parseTmuxProbeOutput,
+	probeTmuxCapabilitiesAsync,
 	refreshCapabilities,
 	registerKittyImageMetadata,
 	renderImage,
@@ -759,7 +760,7 @@ describe("detectCapabilities", () => {
 		);
 	});
 
-	it("never emits Sixel for a detached real tmux pane with empty outer env", (t) => {
+	it("never emits Sixel for a detached real tmux pane with empty outer env", async (t) => {
 		const version = spawnSync("tmux", ["-V"], { encoding: "utf8" }).stdout?.match(/tmux (\d+)\.(\d+)/);
 		if (!version || Number(version[1]) < 3 || (Number(version[1]) === 3 && Number(version[2]) < 4)) {
 			t.skip("tmux 3.4+ required");
@@ -771,11 +772,37 @@ describe("detectCapabilities", () => {
 		}).trim();
 		try {
 			execFileSync("tmux", [...server, "set-option", "-g", "allow-passthrough", "all"]);
+			execFileSync("tmux", [...server, "split-window", "-d", "-t", "%0"]);
 			const caps = withEnv({ TMUX: socket, TMUX_PANE: "%0", TERM: "tmux-256color" }, () => detectCapabilities());
 			assert.strictEqual(caps.images, null);
+			const activeSnapshot = await withEnv({ TMUX: socket, TMUX_PANE: "%0", TERM: "tmux-256color" }, () =>
+				probeTmuxCapabilitiesAsync(),
+			);
+			assert.deepStrictEqual(activeSnapshot.clients, []);
+			assert.strictEqual(activeSnapshot.windowActiveClients, 0);
+			assert.strictEqual(activeSnapshot.paneActive, true);
+			const inactiveSnapshot = await withEnv({ TMUX: socket, TMUX_PANE: "%1", TERM: "tmux-256color" }, () =>
+				probeTmuxCapabilitiesAsync(),
+			);
+			assert.strictEqual(inactiveSnapshot.windowActiveClients, 0);
+			assert.strictEqual(inactiveSnapshot.paneActive, false);
 		} finally {
 			execFileSync("tmux", [...server, "kill-server"]);
 		}
+	});
+
+	it("parses optional windowActiveClients and paneActive fields in parseTmuxProbeOutput", () => {
+		const legacy = parseTmuxProbeOutput("PANE\t$2\t1\t9x18\tall\n");
+		assert.strictEqual(legacy.windowActiveClients, undefined);
+		assert.strictEqual(legacy.paneActive, undefined);
+
+		const hidden = parseTmuxProbeOutput("PANE\t$2\t1\t9x18\tall\t0\t0\n");
+		assert.strictEqual(hidden.windowActiveClients, 0);
+		assert.strictEqual(hidden.paneActive, false);
+
+		const visible = parseTmuxProbeOutput("PANE\t$2\t1\t9x18\tall\t2\t1\n");
+		assert.strictEqual(visible.windowActiveClients, 2);
+		assert.strictEqual(visible.paneActive, true);
 	});
 
 	it("refreshes tmux capabilities dynamically with resize throttling and change listeners", (t) => {
