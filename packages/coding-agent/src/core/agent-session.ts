@@ -4508,6 +4508,22 @@ export class AgentSession {
 		return this._steeringMessages.length + this._followUpMessages.length + this._compactionPrompts.length;
 	}
 
+	/** Whether any queued messages, deferred custom messages, or deferred settled turns are waiting. */
+	get hasPendingMessages(): boolean {
+		if (
+			this.pendingMessageCount > 0 ||
+			this.agent.hasQueuedMessages() ||
+			this._pendingCustomMessages.length > 0 ||
+			this._deferredSettledActions.length > 0
+		) {
+			return true;
+		}
+		for (const batch of this._settledBatches) {
+			if (batch.remaining > 0) return true;
+		}
+		return false;
+	}
+
 	/** Context waiting for a future user prompt is not persisted until that prompt arrives. */
 	get hasPendingNextTurnMessages(): boolean {
 		return this._pendingNextTurnMessages.length > 0;
@@ -5819,13 +5835,7 @@ export class AgentSession {
 					}
 					void this.abort();
 				},
-				hasPendingMessages: () => {
-					if (this.pendingMessageCount > 0 || this._deferredSettledActions.length > 0) return true;
-					for (const batch of this._settledBatches) {
-						if (batch.remaining > 0) return true;
-					}
-					return false;
-				},
+				hasPendingMessages: () => this.hasPendingMessages,
 				shutdown: () => {
 					this._extensionShutdownHandler?.();
 				},

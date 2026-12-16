@@ -11,6 +11,7 @@ import type {
 } from "../../core/extensions/types.ts";
 import { formatExpandMoreHint } from "../../core/tools/render-utils.ts";
 import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
+import { CHECK_SLEEP_WAKE_EVENT, WAKE_SLEEP_EVENT } from "../persistent/index.ts";
 import {
 	type BackgroundCommandJob,
 	backgroundCommandDirectory,
@@ -324,7 +325,15 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 					if (!(await finishRecovery(current, lease, lease.recovery))) return;
 					jobs = reconcile(current, ctx);
 				}
-				if (!ctx.isIdle()) return;
+				if (!ctx.isIdle()) {
+					if (!saving && hasWakingCompletion(current, ctx, jobs)) {
+						pi.events.emit(WAKE_SLEEP_EVENT, {
+							sessionId: ctx.sessionManager.getSessionId(),
+							reason: "background command finished",
+						});
+					}
+					return;
+				}
 				if (current.idlePending.size > 0 && !saving && !ctx.hasPendingMessages()) {
 					let cleared = false;
 					for (const id of current.idlePending) {
@@ -369,6 +378,21 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 		function shouldWake(jobIds: string[], ctx: ExtensionContext): boolean {
 			const allowed = wakeAllowed;
 			return !!ctx.model && (!allowed || jobIds.some((id) => allowed.has(id)));
+		}
+		function hasWakingCompletion(current: Monitor, ctx: ExtensionContext, jobs: BackgroundCommandJob[]): boolean {
+			const { seen, pending } = current.receipts;
+			const jobIds = jobs
+				.filter((job) => backgroundCommandFinished(job) && !seen.has(job.id) && !pending.has(job.id))
+				.map((job) => job.id);
+			if (!jobIds.length || !shouldWake(jobIds, ctx)) return false;
+			if (!current.lease) {
+				try {
+					if (lockfile.checkSync(current.root, { realpath: false })) return false;
+				} catch {
+					return false;
+				}
+			}
+			return true;
 		}
 		function suppressWake(): void {
 			if (wakeAllowed?.size === 0) return;
@@ -465,12 +489,26 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				return card;
 			},
 		);
+		pi.events.on(CHECK_SLEEP_WAKE_EVENT, (data) => {
+			const probe = data as { sessionId?: string; reason?: string } | undefined;
+			if (!probe || probe.reason || !monitor || saving) return;
+			const ctx = monitor.context;
+			if (probe.sessionId && probe.sessionId !== ctx.sessionManager.getSessionId()) return;
+			const jobs = reconcile(monitor, ctx);
+			if (hasWakingCompletion(monitor, ctx, jobs)) {
+				probe.reason = "background command finished";
+			}
+		});
 		pi.on("session_start", (_event, ctx) => {
 			stop();
+			wakeAllowed = undefined;
 			resume(ctx);
 		});
-		pi.on("before_agent_start", (_event, ctx) => {
+		pi.on("before_agent_start", (event, ctx) => {
 			resume(ctx);
+			if (event.messageType !== "custom" || event.message.customType !== BACKGROUND_COMMAND_NOTICE) {
+				clearWakeSuppression();
+			}
 		});
 		pi.on("input", (event) => {
 			if (event.source !== "extension") clearWakeSuppression();
