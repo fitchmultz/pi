@@ -5240,6 +5240,67 @@ describe("TuiAltScreen", () => {
 		}
 	});
 
+	it("keeps 2s tmux polling enabled if startup seed probe fails before confirming an inactive pane", async (t) => {
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		const prevTmux = process.env.TMUX;
+		const prevTmuxPane = process.env.TMUX_PANE;
+		const prevTerm = process.env.TERM;
+		process.env.TMUX = "/tmp/tmux-test,1,0";
+		process.env.TMUX_PANE = "%99";
+		process.env.TERM = "tmux-256color";
+		t.after(() => {
+			if (prevTmux === undefined) delete process.env.TMUX;
+			else process.env.TMUX = prevTmux;
+			if (prevTmuxPane === undefined) delete process.env.TMUX_PANE;
+			else process.env.TMUX_PANE = prevTmuxPane;
+			if (prevTerm === undefined) delete process.env.TERM;
+			else process.env.TERM = prevTerm;
+			resetCapabilitiesCache();
+		});
+		const ghosttyActive = parseTmuxProbeOutput(
+			[
+				"PANE\t$26\t1\t9x18\tall\t1\t1",
+				"CLIENT\t$26\txterm-ghostty\tghostty 1.4.0\t256,hyperlinks,RGB\tattached,focused,UTF-8\t/dev/ttys002\t200",
+			].join("\n"),
+		);
+		let probeCalls = 0;
+		const terminal = new RecordingTerminal(40, 8);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			mouse: false,
+			probeTmuxCapabilities: async () => {
+				probeCalls += 1;
+				if (probeCalls === 1) throw new Error("transient startup probe timeout");
+				return ghosttyActive;
+			},
+		});
+		const base64Png =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+		tui.addChild(
+			new Image(
+				base64Png,
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 111, maxWidthCells: 4, maxHeightCells: 2, filename: "x.png" },
+				{ widthPx: 9, heightPx: 18 },
+			),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender(tui);
+			await Promise.resolve();
+			await Promise.resolve();
+			const callsAfterFailedSeed = probeCalls;
+			assert.strictEqual(callsAfterFailedSeed, 1);
+			// Polling must remain enabled because the failed seed did not prove the pane is inactive.
+			t.mock.timers.tick(2_000);
+			await Promise.resolve();
+			await Promise.resolve();
+			assert.strictEqual(probeCalls, callsAfterFailedSeed + 1, "failed seed must not disable polling");
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+	});
+
 	it("skips re-rendering unchanged ScrollView transcript when a sibling Loader ticks", async (t) => {
 		t.mock.timers.enable({ apis: ["setInterval"] });
 		const terminal = new RecordingTerminal(40, 10);

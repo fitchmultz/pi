@@ -240,7 +240,7 @@ interface SearchHighlightRange {
 interface TmuxClientTracking {
 	knownTmuxClients?: Set<string>;
 	/** Whether the latest tmux snapshot reported an active, focused display viewer for this pane. */
-	hasActiveViewer: boolean;
+	hasActiveViewer?: boolean;
 	/** Rate-limits input-triggered wakeup probes while detached (e.g. `tmux send-keys` bursts). */
 	lastInputWakeupAt?: number;
 	inFlight: boolean;
@@ -543,7 +543,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const tracking = this.tmuxClientTracking;
 		if (!tracking || this.terminalFocusState === "unfocused") return false;
 		if (tracking.deferSixel) return true;
-		return this.hasActiveImages && tracking.hasActiveViewer;
+		return this.hasActiveImages && tracking.hasActiveViewer !== false;
 	}
 
 	private applyCapabilities(
@@ -569,7 +569,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				const initialSnapshot = initialTracking?.initialSnapshot;
 				const knownTmuxClients = initialTracking?.knownTmuxClients;
 				this.tmuxClientTracking = {
-					hasActiveViewer: initialTracking?.hasActiveViewer ?? false,
+					hasActiveViewer: initialTracking?.hasActiveViewer,
 					inFlight: false,
 					queued: false,
 					pendingRefresh: false,
@@ -1297,7 +1297,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (data === FOCUS_IN) {
 			const wasFocused = this.terminalFocusState === "focused";
 			this.terminalFocusState = "focused";
-			if (!wasFocused || (this.tmuxClientTracking && !this.tmuxClientTracking.hasActiveViewer)) {
+			if (!wasFocused || this.tmuxClientTracking?.hasActiveViewer === false) {
 				// A replacement client can keep the same grid and never trigger a resize.
 				if (isTmuxEnvironment()) this.queryCellSize();
 				if (this.tmuxClientTracking) {
@@ -1318,7 +1318,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		// proves an active client is interacting with this pane; re-probe immediately with a burst cooldown.
 		if (
 			this.tmuxClientTracking &&
-			!this.tmuxClientTracking.hasActiveViewer &&
+			this.tmuxClientTracking.hasActiveViewer === false &&
 			!this.tmuxClientTracking.inFlight &&
 			this.terminalFocusState !== "unfocused"
 		) {
