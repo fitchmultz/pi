@@ -82,7 +82,7 @@ import {
 import { PaneLayout } from "@earendil-works/p4/v1/web/layout";
 import { usePreference } from "@earendil-works/p4/v1/web/preferences";
 import { waitFor } from "@testing-library/dom";
-import { memo } from "react";
+import { memo, useEffect, useRef } from "react";
 import { turn } from "../src/api/v1/testing/page/recorded-window.ts";
 import { heldStoreOf } from "../src/api/v1/web/held-store.ts";
 import { conversationStandIn } from "./conversation-stand-in.ts";
@@ -635,6 +635,36 @@ describe("page stand-ins: components, kinds, languages", () => {
 		}
 		page.render(<Broken />);
 		await waitFor(() => assert.ok(page!.errors.some((error) => String(error).includes("broken on purpose"))));
+	});
+
+	it("flushes React passive effects before a wait settles so effect-attached listeners hear immediate input", async () => {
+		page = await pageStandIns({}, context);
+		let entered = 0;
+		function EffectHoverTarget() {
+			const ref = useRef<HTMLSpanElement | null>(null);
+			useEffect(() => {
+				const element = ref.current;
+				if (element === null) return;
+				const onEnter = () => {
+					entered += 1;
+				};
+				element.addEventListener("mouseenter", onEnter);
+				return () => element.removeEventListener("mouseenter", onEnter);
+			}, []);
+			return (
+				<span data-effect-hover-target ref={ref}>
+					target
+				</span>
+			);
+		}
+		page.render(<EffectHoverTarget />);
+		await waitFor(() => assert.ok(document.querySelector("[data-effect-hover-target]") !== null));
+		// Even if an event fires right after `waitFor` (or if `userEvent`'s `setTimeout(0)` fires before `setImmediate`),
+		// the component's passive `useEffect` has already attached its listener.
+		const target = document.querySelector<HTMLElement>("[data-effect-hover-target]")!;
+		target.dispatchEvent(new MouseEvent("mouseenter"));
+		assert.equal(entered, 1);
+		assert.deepEqual(page.errors, []);
 	});
 });
 

@@ -9,6 +9,7 @@
 
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
+import { setImmediate as yieldToCheckPhase } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { configure } from "@testing-library/dom";
 import { pending } from "../waits.ts";
@@ -21,7 +22,16 @@ export function nameWaits(): void {
 			const stack = new Error().stack ?? "";
 			const wait = pending(() => callSite(stack));
 			try {
-				return await run();
+				// Yield to Node's check phase before and after `run` so React's pending passive effects
+				// (`useEffect`, queued via `setImmediate` when a commit calls `requestPaint`) settle ahead
+				// of a subsequent `userEvent` call's `setTimeout(0)` timers-phase callback. React's `act()`
+				// cannot replace this: `dom.ts` forbids loading React at register time, and `pageStandIns`
+				// runs React's real concurrent scheduler with live async Chord updates outside `act()`,
+				// which `IS_REACT_ACT_ENVIRONMENT = true` turns into fatal `page.errors` warnings.
+				await yieldToCheckPhase();
+				const result = await run();
+				await yieldToCheckPhase();
+				return result;
 			} finally {
 				wait.settle();
 			}
