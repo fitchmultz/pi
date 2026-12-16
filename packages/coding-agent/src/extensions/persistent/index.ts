@@ -14,6 +14,8 @@ import { getDeclaredPromptTools, type NormalizedBuildSystemPromptOptions } from 
 
 const budgetEntry = "pi.persistent-budget";
 const maxSleepSeconds = OPENAI_PERSISTENT_REFRESH_MS / 1000;
+export const CHECK_SLEEP_WAKE_EVENT = "pi:clock-sleep-check-wake";
+export const WAKE_SLEEP_EVENT = "pi:clock-sleep-wake";
 
 const schema = Type.Object({
 	action: StringEnum(["curr_time", "sleep"] as const),
@@ -34,14 +36,42 @@ export function createPersistentClock(session: AgentSession): ToolDefinition<typ
 			let notice = "";
 			if (params.action === "sleep") {
 				if (params.seconds === undefined) throw new Error("sleep requires seconds");
+				signal?.throwIfAborted();
 				const steering = session.agent.steeringSignal;
+				const eventBus = session.resourceLoader.getEventBus?.();
+				const sessionId = session.sessionId;
+				const wake = new AbortController();
+				let wakeReason: string | undefined;
+				const probe: { sessionId: string; reason?: string } = { sessionId };
+				eventBus?.emit(CHECK_SLEEP_WAKE_EVENT, probe);
+				if (probe.reason) {
+					wakeReason = probe.reason;
+					wake.abort();
+				}
+				const offWake = !wake.signal.aborted
+					? eventBus?.on(WAKE_SLEEP_EVENT, (data) => {
+							const payload = data as { sessionId?: string; reason?: string } | undefined;
+							if (payload?.sessionId && payload.sessionId !== sessionId) return;
+							wakeReason = payload?.reason || "new input queued";
+							wake.abort();
+						})
+					: undefined;
 				try {
-					await sleep(params.seconds * 1000, undefined, {
-						signal: signal ? AbortSignal.any([signal, steering]) : steering,
-					});
+					if (!wake.signal.aborted) {
+						await sleep(params.seconds * 1000, undefined, {
+							signal: signal
+								? AbortSignal.any([signal, steering, wake.signal])
+								: AbortSignal.any([steering, wake.signal]),
+						});
+					}
+					if (wake.signal.aborted) {
+						notice = ` (woke early: ${wakeReason ?? "new input queued"})`;
+					}
 				} catch (error) {
-					if (signal?.aborted || !steering.aborted) throw error;
-					notice = " (woke early: new input queued)";
+					if (signal?.aborted || (!steering.aborted && !wake.signal.aborted)) throw error;
+					notice = ` (woke early: ${wake.signal.aborted ? (wakeReason ?? "new input queued") : "new input queued"})`;
+				} finally {
+					offWake?.();
 				}
 			}
 			return { content: [{ type: "text", text: new Date().toISOString() + notice }], details: {} };

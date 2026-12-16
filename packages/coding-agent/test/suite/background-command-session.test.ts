@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { getModel } from "@earendil-works/pi-ai/compat";
 import lockfile from "proper-lockfile";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEventBus } from "../../src/core/event-bus.ts";
@@ -600,7 +601,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		await until(() => notices(h).length === 1 && h.session.isIdle);
 		expect(h.faux.state.callCount).toBe(3);
 	});
-	it("retains completions after agent cancellation without waking until user input", async () => {
+	it("retains completions after agent cancellation without waking while idle until a new run", async () => {
 		const h = await harness();
 		const { command, release } = held(h);
 		h.setResponses([
@@ -613,66 +614,56 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			},
 		]);
 		await h.session.prompt("Start");
-		// Another extension's notice starts a custom-message run; only user input clears wake suppression.
-		h.setResponses([fauxAssistantMessage("Noted")]);
+		// A context-only custom message does not start a new run and must not clear abort suppression.
 		await h.session.sendCustomMessage(
-			{ customType: "other-extension", content: "Unrelated notice", display: false },
-			{ triggerTurn: true },
+			{ customType: "other-extension", content: "Passive annotation", display: false },
+			{ triggerTurn: false },
 		);
-		expect(h.faux.state.callCount).toBe(3);
+		expect(h.faux.state.callCount).toBe(2);
 		await finish(h, release);
 		await until(() => notices(h).length === 1);
-		expect(h.faux.state.callCount).toBe(3);
+		expect(h.faux.state.callCount).toBe(2);
 		h.setResponses([fauxAssistantMessage("Continued")]);
 		await h.session.prompt("Continue");
 		expect(notices(h)).toHaveLength(1);
 	});
-	it.each(["in place", "after reload"])("only wakes for jobs started after cancellation (%s)", async (delivery) => {
-		const h = await harness();
-		const first = held(h, "-first");
-		const second = held(h, "-second");
-		h.setResponses([
-			fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command: first.command }), {
-				stopReason: "toolUse",
-			}),
-			async () => {
-				void h.session.abort();
-				return fauxAssistantMessage("Cancelled");
-			},
-		]);
-		await h.session.prompt("Start job A");
-		const jobA = jobFrom(h);
+	it.each(["in place", "after reload"])(
+		"clears abort wake suppression when an extension custom-message run resumes (%s)",
+		async (delivery) => {
+			const h = await harness();
+			const first = held(h, "-first");
+			h.setResponses([
+				fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command: first.command }), {
+					stopReason: "toolUse",
+				}),
+				async () => {
+					void h.session.abort();
+					return fauxAssistantMessage("Cancelled");
+				},
+			]);
+			await h.session.prompt("Start job A");
+			const jobA = jobFrom(h);
 
-		h.setResponses([
-			fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command: second.command }), {
-				stopReason: "toolUse",
-			}),
-			fauxAssistantMessage("Started job B"),
-		]);
-		await h.session.sendCustomMessage(
-			{ customType: "other-extension", content: "Start job B", display: false },
-			{ triggerTurn: true },
-		);
-		const jobB = jobFrom(h);
-		expect(jobA.id).not.toBe(jobB.id);
-		let active = h;
-		if (delivery === "after reload") {
-			h.session.dispose();
-			active = await harness(SessionManager.open(h.sessionManager.getSessionFile()!));
-		}
-		const callsBeforeCompletion = active.faux.state.callCount;
-		active.setResponses([fauxAssistantMessage("Job B completion consumed")]);
+			h.setResponses([fauxAssistantMessage("Resumed after subagent completion")]);
+			await h.session.sendCustomMessage(
+				{ customType: "agent-completion", content: "Subagent finished", display: false },
+				{ triggerTurn: true },
+			);
+			let active = h;
+			if (delivery === "after reload") {
+				h.session.dispose();
+				active = await harness(SessionManager.open(h.sessionManager.getSessionFile()!));
+			}
+			const callsBeforeCompletion = active.faux.state.callCount;
+			active.setResponses([fauxAssistantMessage("Job A completion consumed")]);
 
-		writeFileSync(first.release, "go");
-		await until(() => notices(active).length === 1);
-		expect(notices(active)[0]).toMatchObject({ details: { jobIds: [jobA.id] } });
-		expect(active.faux.state.callCount).toBe(callsBeforeCompletion);
-
-		writeFileSync(second.release, "go");
-		await until(() => notices(active).length === 2 && active.session.isIdle);
-		expect(notices(active)[1]).toMatchObject({ details: { jobIds: [jobB.id] } });
-		expect(active.faux.state.callCount).toBe(callsBeforeCompletion + 1);
-	});
+			writeFileSync(first.release, "go");
+			await until(() => notices(active).length === 1 && active.session.isIdle);
+			expect(notices(active)[0]).toMatchObject({ details: { jobIds: [jobA.id] } });
+			expect(active.faux.state.callCount).toBe(callsBeforeCompletion + 1);
+			expect(active.session.getLastAssistantText()).toBe("Job A completion consumed");
+		},
+	);
 	it.each(["turn_end", "agent_before_settle"] as const)(
 		"retains completions without waking when cancellation arrives during %s journal recovery",
 		async (boundary) => {
@@ -1840,6 +1831,52 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		} finally {
 			releaseSettled();
 			sendSpy.mockRestore();
+		}
+	});
+	it("wakes clock.sleep() early when a background command finishes and delivers the notice once", async () => {
+		const h = await harness();
+		const codex = getModel("openai-codex", "gpt-6.3-astra");
+		await h.session.setModel({ ...codex, provider: h.getModel().provider });
+		h.session.setPersistent(true);
+		h.session.agent.streamFunction = (requestModel, context, options) => {
+			options?.preparePersistent?.(h.session.modelRuntime.usesChatGPTSignIn(requestModel), context);
+			return h.session.modelRuntime.streamSimple(h.getModel(), context, options);
+		};
+		const job = seedRunningJob(h);
+		let sawNoticeInTurn = false;
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("clock", { action: "sleep", seconds: 60 }), { stopReason: "toolUse" }),
+			(context) => {
+				sawNoticeInTurn = context.messages.some((message) =>
+					getMessageText(message).startsWith("Background commands finished:"),
+				);
+				return fauxAssistantMessage("Handled completion");
+			},
+		]);
+		const startedAt = Date.now();
+		const run = h.session.prompt("Sleep while waiting");
+		try {
+			await vi.waitFor(() =>
+				expect(h.eventsOfType("tool_execution_start").some((event) => event.toolName === "clock")).toBe(true),
+			);
+			job.finish();
+			await run;
+			expect(Date.now() - startedAt).toBeLessThan(10_000);
+			const clockEnd = h.eventsOfType("tool_execution_end").find((event) => event.toolName === "clock");
+			expect(clockEnd).toMatchObject({
+				isError: false,
+				result: {
+					content: [
+						{ type: "text", text: expect.stringMatching(/Z \(woke early: background command finished\)$/) },
+					],
+				},
+			});
+			expect(sawNoticeInTurn).toBe(true);
+			expect(notices(h)).toHaveLength(1);
+			expect(h.faux.state.callCount).toBe(2);
+			expect(h.session.getLastAssistantText()).toBe("Handled completion");
+		} finally {
+			if (h.session.isStreaming) await h.session.abort();
 		}
 	});
 });
