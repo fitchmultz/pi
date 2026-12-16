@@ -405,6 +405,39 @@ describe("codemode session hot paths", () => {
 		expect(writes).toHaveLength(1);
 	});
 
+	it("rejects store writes that overflow host JSON.stringify without poisoning later scripts", async () => {
+		const { run, writes } = fixture();
+		const stringify = JSON.stringify;
+		const spy = vi.spyOn(JSON, "stringify").mockImplementation(function (
+			this: unknown,
+			value: unknown,
+			...rest: unknown[]
+		) {
+			if (typeof value === "object" && value !== null && "tooDeep" in value) {
+				throw new RangeError("Maximum call stack size exceeded");
+			}
+			return stringify.call(this, value, ...(rest as []));
+		});
+		try {
+			const failed = await run('store("deep", { tooDeep: true })');
+			expect(failed.isError).toBe(true);
+			const text = failed.content
+				.filter((block): block is { type: "text"; text: string } => block.type === "text")
+				.map((block) => block.text)
+				.join("\n");
+			expect(text).toContain('store("deep") value could not be serialized');
+			expect(text).toContain("Store writes were not saved");
+			expect(writes).toHaveLength(0);
+		} finally {
+			spy.mockRestore();
+		}
+		// Subsequent scripts on the same branch still execute normally.
+		const next = await run('store("ok", 1); return load("ok")');
+		expect(next.isError).toBeUndefined();
+		expect(next.content[1]).toEqual({ type: "text", text: "1" });
+		expect(writes).toHaveLength(1);
+	});
+
 	it("persists object key order changes visible to the next script", async () => {
 		const { run, writes } = fixture();
 		await run('store("obj", { a: 1, b: 2 })');

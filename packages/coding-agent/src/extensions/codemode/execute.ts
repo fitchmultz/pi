@@ -537,80 +537,38 @@ export function jsonValueEqual(left: unknown, right: unknown): boolean {
 	return true;
 }
 
-/** Exact UTF-16 length of `JSON.stringify(value)` without recursing on deep structures (Node 24 V8 stack limit). */
-function jsonSerializedLength(root: unknown): number | undefined {
-	let first = root;
-	if (first !== null && (typeof first === "object" || typeof first === "function")) {
-		const toJson = (first as { toJSON?: unknown }).toJSON;
-		if (typeof toJson === "function") first = toJson.call(first, "");
-	}
-	if (first === undefined || typeof first === "function" || typeof first === "symbol") return undefined;
-
-	let total = 0;
-	const stack: unknown[] = [first];
-	while (stack.length > 0) {
-		const value = stack.pop();
-		if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") {
-			total += JSON.stringify(value).length;
-			continue;
-		}
-		if (Array.isArray(value)) {
-			total += 2;
-			if (value.length > 1) total += value.length - 1;
-			for (let i = value.length - 1; i >= 0; i--) {
-				let item = value[i];
-				if (item !== null && (typeof item === "object" || typeof item === "function")) {
-					const toJson = (item as { toJSON?: unknown }).toJSON;
-					if (typeof toJson === "function") item = toJson.call(item, String(i));
-				}
-				if (item === undefined || typeof item === "function" || typeof item === "symbol") {
-					total += 4;
-				} else {
-					stack.push(item);
-				}
-			}
-			continue;
-		}
-		if (typeof value === "object") {
-			total += 2;
-			let count = 0;
-			for (const key of Object.keys(value)) {
-				let prop = (value as Record<string, unknown>)[key];
-				if (prop !== null && (typeof prop === "object" || typeof prop === "function")) {
-					const toJson = (prop as { toJSON?: unknown }).toJSON;
-					if (typeof toJson === "function") prop = toJson.call(prop, key);
-				}
-				if (prop === undefined || typeof prop === "function" || typeof prop === "symbol") continue;
-				if (count > 0) total += 1;
-				count++;
-				total += JSON.stringify(key).length + 1;
-				stack.push(prop);
-			}
-		}
-	}
-	return total;
-}
-
 /** Recheck the live branch at commit: another script can have filled it since this script started. */
 function storeCommitError(current: ReadonlyMap<string, unknown>, writes: CodemodeStoreEntryData): string | undefined {
 	const deleted = new Set(writes.delete);
 	let used = 0;
 	let retained = 0;
 	for (const [key, value] of current) {
-		const length = jsonSerializedLength(value);
-		if (length === undefined) continue;
-		const size = key.length + length;
+		const json = JSON.stringify(value);
+		if (json === undefined) continue;
+		const size = key.length + json.length;
 		used += size;
 		if (!deleted.has(key) && !Object.hasOwn(writes.set, key)) retained += size;
 	}
 	let write = 0;
-	for (const [key, value] of Object.entries(writes.set)) write += key.length + (jsonSerializedLength(value) ?? 0);
+	for (const [key, value] of Object.entries(writes.set)) {
+		let json: string | undefined;
+		try {
+			json = JSON.stringify(value);
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			return `store(${JSON.stringify(truncateText(key, 100))}) value could not be serialized (${detail}). Flatten deeply nested values before storing.`;
+		}
+		if (json === undefined) {
+			return `store(${JSON.stringify(truncateText(key, 100))}) value is not JSON-serializable.`;
+		}
+		write += key.length + json.length;
+	}
 	const next = retained + write;
 	if (next <= MAX_STORE_TOTAL_CHARS) return undefined;
 
 	const largest = Array.from(current, ([key, value]) => ({
 		key,
-		size: key.length + (jsonSerializedLength(value) ?? 0),
+		size: key.length + (JSON.stringify(value)?.length ?? 0),
 	}))
 		.sort((a, b) => b.size - a.size)
 		.slice(0, 10)
