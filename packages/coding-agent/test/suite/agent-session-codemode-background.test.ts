@@ -577,6 +577,86 @@ describe("codemode background runs", () => {
 		expect(storeEntries(harness)).toEqual([{ set: { step: 1 }, delete: [] }]);
 	});
 
+	it.each(["default", "extension", "Nothing to compact"])(
+		"keeps a running tool through manual compaction: %s",
+		async (path) => {
+			const gate = createGatedTool();
+			const extension = (pi: ExtensionAPI) => {
+				pi.on("session_before_compact", ({ preparation }) => ({
+					compaction: {
+						summary: "extension summary",
+						firstKeptEntryId: preparation.firstKeptEntryId,
+						tokensBefore: preparation.tokensBefore,
+					},
+				}));
+			};
+			const harness = await setup([gate.tool], path === "extension" ? [extension] : []);
+			await launch(harness, `${BACKGROUND}await tools.gated({}); return "finished";`, ["foreground done"]);
+			await gate.started;
+
+			if (path === "Nothing to compact") {
+				await expect(harness.session.compact()).rejects.toThrow("Nothing to compact");
+			} else {
+				harness.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+				harness.setResponses([fauxAssistantMessage("default summary")]);
+				expect((await harness.session.compact()).summary).toContain(`${path} summary`);
+				await expect(harness.session.compact()).rejects.toThrow("Already compacted");
+			}
+
+			expect(gate.aborted()).toBe(false);
+			harness.setResponses([fauxAssistantMessage("after completion")]);
+			gate.release();
+			expect(completionText(await waitForCompletion(harness))).toMatch(/Output:\nfinished$/);
+			await harness.session.waitForIdle();
+			expect(harness.session.getLastAssistantText()).toBe("after completion");
+		},
+	);
+
+	it.each(["success", "failure", "cancellation"])(
+		"delivers a tool that settles during manual compaction after %s",
+		async (outcome) => {
+			const gate = createGatedTool();
+			const harness = await setup([gate.tool]);
+			await launch(harness, `${BACKGROUND}await tools.gated({}); store("step", 1); return "finished";`);
+			await gate.started;
+			harness.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+
+			const summarizing = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			harness.setResponses([
+				async () => {
+					summarizing.resolve();
+					await resume.promise;
+					return outcome === "failure"
+						? fauxAssistantMessage("", { stopReason: "error", errorMessage: "summary failed" })
+						: fauxAssistantMessage("summary");
+				},
+				fauxAssistantMessage("after completion"),
+			]);
+
+			const compacting = harness.session.compact();
+			await summarizing.promise;
+			gate.release();
+			try {
+				await vi.waitFor(async () =>
+					expect((await listWork(harness))[0]?.description).toContain("awaiting delivery"),
+				);
+				expect(harness.session.isCompacting).toBe(true);
+				expect(storeEntries(harness)).toHaveLength(0);
+				expect(completions(harness)).toHaveLength(0);
+				if (outcome === "cancellation") harness.session.abortCompaction();
+			} finally {
+				resume.resolve();
+			}
+			if (outcome === "success") await compacting;
+			else await expect(compacting).rejects.toThrow(outcome === "failure" ? "summary failed" : /abort|cancel/i);
+			expect(completionText(await waitForCompletion(harness))).toMatch(/Output:\nfinished$/);
+			expect(storeEntries(harness)).toEqual([{ set: { step: 1 }, delete: [] }]);
+			await harness.session.waitForIdle();
+			expect(harness.session.getLastAssistantText()).toBe("after completion");
+		},
+	);
+
 	it("delivers a failure with its partial output", async () => {
 		const harness = await setup();
 		await launch(harness, `${BACKGROUND}text("partial");\nthrow new Error("boom");`, ["foreground done"]);

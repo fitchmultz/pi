@@ -4568,6 +4568,12 @@ export class AgentSession {
 	 * Abort current operation and wait for agent to become idle.
 	 */
 	async abort(): Promise<void> {
+		this._abortForeground();
+		await this._cancelBackgroundRuns("Session aborted");
+		await this.waitForIdle();
+	}
+
+	private _abortForeground(): void {
 		this.workingSessionGate.beforeMutation();
 		this._sessionAbortGeneration++;
 		this._compactionFlushAbortController?.abort();
@@ -4576,8 +4582,6 @@ export class AgentSession {
 		this.abortCompaction();
 		this.abortBranchSummary();
 		this.agent.abort();
-		await this._cancelBackgroundRuns("Session aborted");
-		await this.waitForIdle();
 	}
 
 	/** Runtime exit cancels this capability before joining the paused agent. */
@@ -4933,8 +4937,8 @@ export class AgentSession {
 	 * function imported from `./compaction/index.ts`, unless the hook cancels or
 	 * supplies a custom result.
 	 *
-	 * Aborts the current agent operation first. Manual compaction never retries or
-	 * continues the interrupted agent turn.
+	 * Aborts the foreground turn without retrying it. Background tools keep running;
+	 * the working session gate resumes delivery when compaction exits.
 	 *
 	 * @param customInstructions Optional instructions for the compaction summary
 	 */
@@ -4945,7 +4949,8 @@ export class AgentSession {
 	private async _compact(customInstructions?: string): Promise<CompactionResult> {
 		const runner = this._extensionRunner;
 		this.workingSessionGate.admitTurn(runner);
-		await this.abort();
+		this._abortForeground();
+		await this.waitForIdle();
 		this.workingSessionGate.admitTurn(runner);
 		const compactionAbortGeneration = this._sessionAbortGeneration;
 		this._compactionAbortController = new AbortController();
