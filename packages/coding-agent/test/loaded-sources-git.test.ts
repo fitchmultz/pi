@@ -5,12 +5,12 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createGitHeadReader } from "../src/core/git-head.ts";
 import {
 	describeLoadedSource,
 	findStaleSources,
 	forgetLoadedSources,
 	importRemembered,
+	primeLoadedSources,
 } from "../src/core/loaded-sources.ts";
 
 let root: string;
@@ -53,50 +53,50 @@ async function expectCurrentHead(path: string): Promise<void> {
 	expect(await describeLoadedSource({ kind: "package", path })).toEqual({ commit: git(path, "rev-parse", "HEAD") });
 }
 
-async function expectDirectHead(path: string): Promise<void> {
+/** Check twice: exactly one Git lookup for each new state, none for the repeat. */
+async function expectCachedHead(path: string, calls: number): Promise<void> {
 	await expectCurrentHead(path);
 	await expectCurrentHead(path);
-	expectGitCalls(0);
+	expectGitCalls(calls);
 }
 
 it("refreshes Git's answer when a loose ref changes or only packed-refs changes", async () => {
 	init();
-	await expectDirectHead(repo);
+	await expectCachedHead(repo, 1);
 	git(repo, "commit", "--allow-empty", "-m", "second");
-	await expectDirectHead(repo);
+	await expectCachedHead(repo, 2);
 	git(repo, "pack-refs", "--all");
-	await expectDirectHead(repo);
+	await expectCachedHead(repo, 3);
 	git(repo, "update-ref", "refs/heads/main", "HEAD^");
 	git(repo, "pack-refs", "--all");
-	await expectDirectHead(repo);
+	await expectCachedHead(repo, 4);
 	const nested = join(repo, "nested");
 	mkdirSync(nested);
-	expect(await createGitHeadReader()(nested)).toBe(git(nested, "rev-parse", "HEAD"));
 	expect(await describeLoadedSource({ kind: "package", path: nested })).toEqual({});
-	expectGitCalls(0);
+	expectGitCalls(4);
 });
 
 it.each(["sha1", "sha256"])("refreshes a detached %s HEAD", async (format) => {
 	init(`--object-format=${format}`);
 	git(repo, "commit", "--allow-empty", "-m", "second");
 	git(repo, "switch", "--detach");
-	await expectDirectHead(repo);
+	await expectCachedHead(repo, 1);
 	git(repo, "switch", "--detach", "HEAD^");
-	await expectDirectHead(repo);
+	await expectCachedHead(repo, 2);
 });
 
 it("reads linked worktree branches and worktree-private refs from their respective directories", async () => {
 	init();
 	const linked = join(root, "linked");
 	git(repo, "worktree", "add", "-b", "linked", linked);
-	await expectDirectHead(linked);
+	await expectCachedHead(linked, 1);
 	git(linked, "commit", "--allow-empty", "-m", "second");
-	await expectDirectHead(linked);
+	await expectCachedHead(linked, 2);
 	git(linked, "update-ref", "refs/worktree/current", "HEAD^");
 	git(linked, "symbolic-ref", "HEAD", "refs/worktree/current");
-	await expectDirectHead(linked);
+	await expectCachedHead(linked, 3);
 	git(linked, "update-ref", "refs/worktree/current", "refs/heads/linked");
-	await expectDirectHead(linked);
+	await expectCachedHead(linked, 4);
 });
 
 it("resolves a submodule's relative gitfile", async () => {
@@ -105,7 +105,7 @@ it("resolves a submodule's relative gitfile", async () => {
 	git(root, "init", parent);
 	git(parent, "-c", "protocol.file.allow=always", "submodule", "add", repo, "module");
 	expect(readFileSync(join(parent, "module", ".git"), "utf8")).toMatch(/^gitdir: \.\./);
-	await expectDirectHead(join(parent, "module"));
+	await expectCachedHead(join(parent, "module"), 1);
 });
 
 it("tracks both a symbolic ref's target and changes to the symbolic ref itself", async () => {
@@ -113,21 +113,21 @@ it("tracks both a symbolic ref's target and changes to the symbolic ref itself",
 	git(repo, "branch", "original");
 	git(repo, "symbolic-ref", "refs/heads/alias", "refs/heads/main");
 	git(repo, "symbolic-ref", "HEAD", "refs/heads/alias");
-	await expectDirectHead(repo);
+	await expectCachedHead(repo, 1);
 	git(repo, "commit", "--allow-empty", "-m", "second");
-	await expectDirectHead(repo);
+	await expectCachedHead(repo, 2);
 	git(repo, "symbolic-ref", "refs/heads/alias", "refs/heads/original");
-	await expectDirectHead(repo);
+	await expectCachedHead(repo, 3);
 });
 
-it("recognizes an unborn branch until its first commit", async () => {
+it("caches an unborn branch until its first commit", async () => {
 	init();
 	git(repo, "symbolic-ref", "HEAD", "refs/heads/unborn");
 	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({});
 	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({});
-	expectGitCalls(0);
+	expectGitCalls(1);
 	git(repo, "commit", "--allow-empty", "-m", "first on branch");
-	await expectDirectHead(repo);
+	await expectCachedHead(repo, 2);
 });
 
 it.each(["cycle", "traversal"])("does not cache a %s", async (layout) => {
@@ -148,12 +148,12 @@ it.each(["cycle", "traversal"])("does not cache a %s", async (layout) => {
 
 it("leaves an unsupported ref storage format to Git, even with a readable loose branch", async () => {
 	init();
-	await expectDirectHead(repo);
+	await expectCachedHead(repo, 1);
 	git(repo, "config", "core.repositoryFormatVersion", "1");
 	git(repo, "config", "extensions.refStorage", "unknown");
 	expect(() => git(repo, "rev-parse", "HEAD")).toThrow();
 	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({});
-	expectGitCalls(1);
+	expectGitCalls(2);
 });
 
 it("reuses Git's reftable HEAD until the common or worktree table list changes", async ({ skip }) => {
@@ -179,13 +179,15 @@ it("reuses Git's reftable HEAD until the common or worktree table list changes",
 	expectGitCalls(4);
 });
 
-it("remembers the direct HEAD read before import and detects subsequent commits", async () => {
+it("starts Git HEAD queries during primeLoadedSources and reuses them in importRemembered", async () => {
 	init();
 	const source = { kind: "package" as const, path: repo };
-	const commit = git(repo, "rev-parse", "HEAD");
-	await importRemembered(source, async () => git(repo, "commit", "--allow-empty", "-m", "second"));
-	expect(await describeLoadedSource(source)).toEqual({ commit });
-	expectGitCalls(0);
+	primeLoadedSources([source, source]);
+	await vi.waitFor(() => expectGitCalls(1));
+	const loaded = await importRemembered(source, async () => "ok");
+	expect(loaded).toBe("ok");
+	await expectCurrentHead(repo);
+	expectGitCalls(1);
 });
 
 it("skips re-hashing unchanged extension files on repeated findStaleSources checks and detects edits", async () => {

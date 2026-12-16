@@ -54,6 +54,18 @@ export function getCodeSource(sourceInfo: SourceInfo | undefined, entryPath: str
 }
 
 /**
+ * Start reading Git HEADs for package `sources` in parallel before sequential imports so
+ * `git rev-parse HEAD` queries overlap with each other and with extension evaluation.
+ */
+export function primeLoadedSources(sources: Iterable<CodeSource>): void {
+	for (const source of sources) {
+		if (source.kind === "package" && !loadedSources.has(source.path) && existsSync(join(source.path, ".git"))) {
+			void readGitHead(source.path).catch(() => {});
+		}
+	}
+}
+
+/**
  * Run `importCode`, which imports code of `source`, and remember what the source looked like on disk right
  * before. Reading first means that a change which lands in between is reported as stale instead of being
  * missed. An import that fails or yields no code remembers nothing, so the repaired source is not compared

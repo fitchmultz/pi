@@ -10,7 +10,6 @@ import {
 	loadQuickJSWasm,
 	MAX_OUTPUT_CHARS,
 	MAX_OUTPUT_IMAGE_CHARS,
-	MAX_OUTPUT_IMAGES,
 	MAX_OUTPUT_ITEMS,
 	RemoteCodemodeSandbox,
 	serveCodemodeRemote,
@@ -1202,7 +1201,7 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 
 			// Exceeding MAX_OUTPUT_IMAGE_CHARS fails with an image-specific RangeError even if caught.
 			const bigLoop = await sandbox.execute(`
-				const p = "iVBORw0KGgoA" + "A".repeat(1 << 20);
+				const p = "iVBORw0KGgoA" + "A".repeat(4 << 20);
 				for (;;) { try { image("data:image/png;base64," + p); } catch {} }
 			`);
 			expect(bigLoop).toMatchObject({
@@ -1218,21 +1217,7 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 				0,
 			);
 			expect(imageChars).toBeLessThanOrEqual(MAX_OUTPUT_IMAGE_CHARS);
-			expect(imageChars).toBeGreaterThan(MAX_OUTPUT_IMAGE_CHARS - (2 << 20));
-
-			// Exceeding MAX_OUTPUT_IMAGES fails with an image-specific RangeError even for tiny images.
-			const countLoop = await sandbox.execute(`
-				for (;;) { try { image("data:image/png;base64,iVBORw0KGgoA"); } catch {} }
-			`);
-			expect(countLoop).toMatchObject({
-				ok: false,
-				error: {
-					kind: "script",
-					name: "RangeError",
-					message: expect.stringContaining("script image output exceeded"),
-				},
-			});
-			expect(countLoop.output).toHaveLength(MAX_OUTPUT_IMAGES);
+			expect(imageChars).toBeGreaterThan(MAX_OUTPUT_IMAGE_CHARS - (5 << 20));
 		});
 
 		it("rejects execute after close", async () => {

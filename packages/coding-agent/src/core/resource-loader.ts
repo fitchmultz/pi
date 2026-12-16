@@ -34,7 +34,7 @@ import type {
 	LoadExtensionsResult,
 } from "./extensions/types.ts";
 import { findGitPaths } from "./footer-data-provider.ts";
-import { getCodeSource, importRemembered } from "./loaded-sources.ts";
+import { getCodeSource, importRemembered, primeLoadedSources } from "./loaded-sources.ts";
 import {
 	DefaultPackageManager,
 	type PackageCommandOutput,
@@ -1085,6 +1085,15 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private async loadExtensionPaths(paths: string[], runtime?: ExtensionRuntime): Promise<LoadExtensionsResult> {
 		const isBuiltinPath = (path: string) => path.startsWith(BUILTIN_PATH_PREFIX);
 		const diskPaths = paths.filter((path) => !isBuiltinPath(path));
+		primeLoadedSources(
+			diskPaths.map((path) => {
+				const resolved = this.resolveExtensionLoadPath(path);
+				return getCodeSource(
+					this.findSourceInfoForPath(resolved, undefined, this.resourceMetadataByPath),
+					resolved,
+				);
+			}),
+		);
 		const result = await loadExtensionsCached(
 			diskPaths,
 			this.cwd,

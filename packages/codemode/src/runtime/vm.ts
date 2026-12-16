@@ -41,7 +41,6 @@ import {
 	LOCKDOWN_SOURCE,
 	MAX_OUTPUT_CHARS,
 	MAX_OUTPUT_IMAGE_CHARS,
-	MAX_OUTPUT_IMAGES,
 	MAX_OUTPUT_ITEMS,
 	PRELUDE_POST_LOCKDOWN_SOURCE,
 	PRELUDE_SOURCE,
@@ -450,10 +449,9 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 		let outputChars = 0;
 		let outputItems = 0;
 		let outputImageChars = 0;
-		let outputImages = 0;
 		const output = (kind: string, value: JSValueHandle, length: number, mime?: JSValueHandle): JSValueHandle => {
 			if (kind === "image") {
-				if (outputImages + 1 > MAX_OUTPUT_IMAGES) return vm.null;
+				if (outputItems + 1 > MAX_OUTPUT_ITEMS) return vm.false;
 				const raw = value.toString();
 				// quickjs-wasi returns "<null>" when UTF-8 extraction fails. A literal "<null>" has no exception.
 				if (raw === "<null>") {
@@ -468,15 +466,16 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 				const signature = IMAGE_SIGNATURES.find(([, pattern]) => pattern.test(head));
 				if (!signature) return invalidImage;
 				outputImageChars += data.length;
-				outputImages++;
+				outputItems++;
 				if (outputImageChars > MAX_OUTPUT_IMAGE_CHARS) return vm.null;
 				post({ type: "output", item: { type: "image", data, mimeType: signature[0] } });
 				return vm.true;
 			}
 			if (kind === "imageField" && mime) {
 				outputImageChars += length;
-				outputImages++;
-				if (outputImageChars > MAX_OUTPUT_IMAGE_CHARS || outputImages > MAX_OUTPUT_IMAGES) return vm.null;
+				outputItems++;
+				if (outputItems > MAX_OUTPUT_ITEMS) return vm.false;
+				if (outputImageChars > MAX_OUTPUT_IMAGE_CHARS) return vm.null;
 				// This is not an image attachment until the host decodes these exact bytes.
 				post({ type: "output", item: { type: "imageField", data: value.toString(), mimeType: mime.toString() } });
 				return vm.true;
