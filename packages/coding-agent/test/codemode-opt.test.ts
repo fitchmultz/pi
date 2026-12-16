@@ -8,7 +8,12 @@ import * as config from "../src/config.ts";
 import type { ExtensionToolContext } from "../src/core/extensions/types.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { DEFAULT_MAX_BYTES, STRUCTURED_MAX_BYTES, splitLinesForCounting } from "../src/core/tools/truncate.ts";
-import { describeSpill, executeCodemode, readCodemodeStore } from "../src/extensions/codemode/execute.ts";
+import {
+	describeSpill,
+	executeCodemode,
+	jsonValueEqual,
+	readCodemodeStore,
+} from "../src/extensions/codemode/execute.ts";
 import {
 	CODEMODE_STORE_ENTRY_TYPE,
 	type CodemodeStoreEntryData,
@@ -382,8 +387,19 @@ describe("codemode session hot paths", () => {
 	});
 
 	it("compares repeated deeply nested writes without exhausting the host stack", async () => {
+		let left: unknown = 0;
+		let right: unknown = 0;
+		let diff: unknown = 1;
+		for (let i = 0; i < 10_000; i++) {
+			left = [left];
+			right = [right];
+			diff = [diff];
+		}
+		expect(jsonValueEqual(left, right)).toBe(true);
+		expect(jsonValueEqual(left, diff)).toBe(false);
+
 		const { run, writes } = fixture();
-		const deep = 'let a = 0; for (let i = 0; i < 4500; i++) a = [a]; store("deep", a)';
+		const deep = 'let a = 0; for (let i = 0; i < 1000; i++) a = [a]; store("deep", a)';
 		expect((await run(deep)).isError).toBeUndefined();
 		expect((await run(deep)).isError).toBeUndefined();
 		expect(writes).toHaveLength(1);
