@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, posix, resolve } from "node:path";
+import { join, posix } from "node:path";
 import chalk from "chalk";
 import { getCliWorkerPath, getRestartRuntimeWorker } from "../../cli/launcher.ts";
 import {
@@ -58,8 +58,7 @@ type WorkerPhase =
 	| { kind: "committed"; request: RestartRequest; session: Omit<RestartSession, "workingSession"> };
 
 export interface ManagedRestart {
-	/** Present only under a launcher that acknowledges readiness. */
-	readonly host: ManagedHost | undefined;
+	readonly host: ManagedHost;
 	bindInput(check: () => RestartInputState): void;
 	/** Supplies the session whose loaded extension code is compared with the disk; it changes on `/new`, `/resume` and `/fork`. */
 	bindSession(current: () => AgentSession): void;
@@ -68,11 +67,8 @@ export interface ManagedRestart {
 	interrupt(reason?: string): void;
 	/** Begin teardown and report whether it will hand off. Explicit quits can still stop a handoff. */
 	beginShutdown(source: "user" | "extension" | "signal"): boolean;
-	/**
-	 * Derived when the quit event is built, so a user quit or signal can replace a handoff with release.
-	 * Undefined without {@link host}: older launchers neither acknowledge readiness nor honor exit intent.
-	 */
-	disposition(): ShutdownDisposition | undefined;
+	/** Derived at quit so a user quit or signal can replace a handoff with release. */
+	disposition(): ShutdownDisposition;
 	completeShutdown(): Promise<void>;
 	captureFinal(session: AgentSession): Promise<boolean>;
 }
@@ -106,51 +102,6 @@ function send(message: RestartWorkerMessage): Promise<void> {
 	});
 }
 
-/** Older pinned or rolled-back runtimes lack `attestWorkingSessionJournal` and require inline `entries`. */
-function targetRuntimeSupportsJournalWorkingSession(
-	requestedRuntime: string | undefined,
-	managedInvocation: string | undefined,
-	managedWorker: string | undefined,
-): boolean {
-	if (!requestedRuntime && !managedInvocation && !managedWorker) return true;
-	try {
-		const workerPath = requestedRuntime
-			? getRestartRuntimeWorker(requestedRuntime)
-			: managedInvocation
-				? realpathSync(getCliWorkerPath(realpathSync(managedInvocation)))
-				: managedWorker;
-		if (!workerPath) return false;
-		const workerDir = dirname(workerPath);
-		const distModule = resolve(
-			workerDir,
-			basename(workerDir) === "bundle" ? "../core/working-session.js" : "core/working-session.js",
-		);
-		if (existsSync(distModule)) return readFileSync(distModule, "utf8").includes("attestWorkingSessionJournal");
-		const srcModule = resolve(workerDir, "core/working-session.ts");
-		if (existsSync(srcModule)) return readFileSync(srcModule, "utf8").includes("attestWorkingSessionJournal");
-		if (basename(workerDir) === "bundle") {
-			const bundleRuntime = join(workerDir, "cli-runtime.js");
-			if (existsSync(bundleRuntime) && readFileSync(bundleRuntime, "utf8").includes("attestWorkingSessionJournal")) {
-				return true;
-			}
-			const chunksDir = join(workerDir, "chunks");
-			if (existsSync(chunksDir)) {
-				for (const entry of readdirSync(chunksDir)) {
-					if (
-						entry.endsWith(".js") &&
-						readFileSync(join(chunksDir, entry), "utf8").includes("attestWorkingSessionJournal")
-					) {
-						return true;
-					}
-				}
-			}
-		}
-		return false;
-	} catch {
-		return false;
-	}
-}
-
 /** Called only by the managed Node CLI, not by SDK hosts. */
 export function createManagedRestart(): ManagedRestart | undefined {
 	const encoded = process.env[RESTART_HANDOFF_ENV];
@@ -167,6 +118,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 	if (!managed || !process.send || !process.connected) return undefined;
 	let handoff: RestartHandoff | undefined;
 	try {
+		if (!acknowledged) throw new Error("Incompatible Pi launcher. Relaunch Pi to use the current runtime.");
 		handoff = encoded ? parseRestartHandoff(encoded) : undefined;
 	} catch (error) {
 		// Startup error, not a crash: print the relaunch instruction without a stack trace.
@@ -176,23 +128,13 @@ export function createManagedRestart(): ManagedRestart | undefined {
 	let phase: WorkerPhase = { kind: "starting", inherited: handoff !== undefined };
 	let shutdown: { source: "user" | "extension" | "signal"; restarting: boolean } | undefined;
 	let exitNotice: Promise<void> | undefined;
-	let settleReady: (accepted: boolean) => void = () => {};
-	let host: ManagedHost | undefined;
-	if (acknowledged) {
-		// Only the IPC parent that advertised the protocol owns this worker; capture it while connected.
-		const ready = new Promise<boolean>((resolve) => {
-			settleReady = (accepted) => {
-				settleReady = () => {};
-				resolve(accepted);
-			};
-		});
-		host = Object.freeze({ owner: Object.freeze({ pid: process.ppid }), ready });
-		process.on("message", (value: RestartLauncherMessage) => {
-			if (value?.type !== "pi:accepted" || phase.kind !== "starting") return;
-			phase = { kind: "accepted" };
-			settleReady(!shutdown);
-		});
-	}
+	const { promise: ready, resolve: settleReady } = Promise.withResolvers<boolean>();
+	const host: ManagedHost = Object.freeze({ owner: Object.freeze({ pid: process.ppid }), ready });
+	process.on("message", (value: RestartLauncherMessage) => {
+		if (value?.type !== "pi:accepted" || phase.kind !== "starting") return;
+		phase = { kind: "accepted" };
+		settleReady(!shutdown);
+	});
 	process.once("disconnect", () => process.kill(process.pid, "SIGTERM"));
 	process.channel?.unref();
 	let input = (): RestartInputState => ({ busy: true, pendingInput: false });
@@ -516,10 +458,6 @@ export function createManagedRestart(): ManagedRestart | undefined {
 			if (handoff && ctx?.sessionManager.getSessionId() !== handoff.sessionId)
 				throw new Error("Restart session identity mismatch");
 			await send({ type: "pi:ready" });
-			if (!host) {
-				phase = { kind: "accepted" };
-				return;
-			}
 			// The send callback only proves the bytes left; the launcher may already be timing out.
 			// Without acceptance this worker is shutting down, so never start its continuation.
 			if (!(await host.ready)) await new Promise<never>(() => {});
@@ -549,12 +487,11 @@ export function createManagedRestart(): ManagedRestart | undefined {
 			shutdown = { source, restarting: phase.kind === "committed" };
 			settleReady(false);
 			// A disconnected launcher cannot roll back, so the exit stands without the notice.
-			if (host && phase.kind === "starting" && phase.inherited && source !== "signal")
+			if (phase.kind === "starting" && phase.inherited && source !== "signal")
 				exitNotice = send({ type: "pi:exit" }).catch(() => {});
 			return shutdown.restarting;
 		},
 		disposition() {
-			if (!host) return undefined;
 			if (shutdown?.restarting) return "handoff";
 			if (phase.kind === "starting" && phase.inherited && shutdown?.source === "signal") return "provisional";
 			return "release";
@@ -582,15 +519,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 			if (!shutdown?.restarting) return false;
 			if (!session.workingSessionReady || !session.isIdle || session.isSettling || session.workingSessionGate.busy)
 				throw new Error("Managed restart still has admitted work");
-			const requestedRuntime = phase.kind === "committed" ? phase.request.runtime : undefined;
-			const entriesMode = targetRuntimeSupportsJournalWorkingSession(
-				requestedRuntime,
-				managedInvocation,
-				managedWorker,
-			)
-				? "journal"
-				: "inline";
-			const hold = await session.acquireWorkingSession({ entries: entriesMode });
+			const hold = await session.acquireWorkingSession();
 			try {
 				// A real quit can supersede the handoff while a save hook is running.
 				if (!shutdown.restarting) return false;

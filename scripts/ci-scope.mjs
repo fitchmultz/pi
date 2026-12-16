@@ -40,14 +40,18 @@ const isDocsOnlyPath = (path) =>
 		path === "packages/tui/native/darwin/README.md" ||
 		/^packages\/chord\/src\/.+\/README\.md$/.test(path));
 
-const allSuites = ["coding-agent", "other", "durable", "chord"];
+const allSuites = ["coding-agent", "other", "durable", "chord", "p4"];
 
 function selectSuites(files) {
-	// Only narrow changes confined to known workspaces. The CLI consumes all of
-	// these; its own suite includes the repo scripts and its only consumer, evals.
+	// P4 has its own Linux page suite. The workspace dependency test checks its
+	// shared inputs along with the CLI's private and transitive consumers.
 	const suites = new Set();
 	for (const path of files) {
 		if (isDocsOnlyPath(path)) continue;
+		if (path.startsWith("apps/p4/")) {
+			suites.add("p4");
+			continue;
+		}
 		const pkg = /^packages\/([^/]+)\//.exec(path)?.[1];
 		if (isWorkspaceConfig(path) || !["coding-agent", "evals", "agent", "tui", "mcp", "ai", "codemode"].includes(pkg)) {
 			return allSuites;
@@ -55,6 +59,7 @@ function selectSuites(files) {
 		suites.add("coding-agent");
 		if (pkg !== "coding-agent" && pkg !== "evals") suites.add("other");
 		if (pkg === "ai" || pkg === "codemode") suites.add("durable");
+		if (pkg === "ai" || pkg === "codemode" || pkg === "mcp") suites.add("p4");
 	}
 	return allSuites.filter((suite) => suites.has(suite));
 }
@@ -68,7 +73,7 @@ function testMatrix(suites) {
 		include: suites.flatMap((name) => [
 			...(name === "coding-agent" || name === "other" ? [lane(name, "24", "ubuntu-latest")] : []),
 			lane(name, "26", "ubuntu-latest"),
-			lane(name, "26", "macos-latest"),
+			...(name === "p4" ? [] : [lane(name, "26", "macos-latest")]),
 		]),
 	};
 }
@@ -147,14 +152,18 @@ try {
 		const docsOnly = suites.length === 0;
 		const matrix = testMatrix(suites);
 		if (process.env.GITHUB_OUTPUT) {
-			// Reuse requires every label, even though the platforms run independently.
-			const platform = (os) => JSON.stringify({ include: matrix.include.filter((lane) => lane.os === os) });
+			const platform = (os) => matrix.include.filter((lane) => lane.os === os);
+			const mac = platform("macos-latest");
+			const runtime = suites.some((name) => name !== "p4");
+			const required = matrix.include.map((lane) => lane.label);
+			if (runtime) required.push("mcp-conformance");
 			appendFileSync(process.env.GITHUB_OUTPUT, [
 				`docs-only=${docsOnly}`,
-				`test-matrix=${JSON.stringify(matrix)}`,
-				`linux-matrix=${platform("ubuntu-latest")}`,
-				`mac-matrix=${platform("macos-latest")}`,
-				`mac-suites=${suites.join(",")}`,
+				`runtime=${runtime}`,
+				`required-jobs=${JSON.stringify(required)}`,
+				`linux-matrix=${JSON.stringify({ include: platform("ubuntu-latest") })}`,
+				`mac-matrix=${JSON.stringify({ include: mac })}`,
+				`mac-suites=${mac.map((lane) => lane.name).join(",")}`,
 			].join("\n") + "\n");
 		}
 		if (process.env.GITHUB_STEP_SUMMARY) {

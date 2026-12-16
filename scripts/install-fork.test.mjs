@@ -384,10 +384,16 @@ test("warns without failing when successful npm logs cannot be removed", {
 
 test("rejects changed or extra archive source despite a matching companion commit", async (t) => {
 	const f = fixture(t);
-	const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-	const git = (args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+	const repo = join(f.root, "repo");
+	const version = "1.0.0";
+	mkdirSync(join(repo, "packages/coding-agent"), { recursive: true });
+	writeFileSync(join(repo, "packages/coding-agent/package.json"), JSON.stringify({ version }));
+	writeFileSync(join(repo, "package.json"), "{}");
+	const git = (args) => execFileSync("git", args, { cwd: repo, env: f.env, encoding: "utf8" }).trim();
+	git(["init", "-q"]);
+	git(["add", "package.json", "packages/coding-agent/package.json"]);
+	git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "source"]);
 	const commit = git(["rev-parse", "HEAD"]);
-	const version = JSON.parse(git(["show", `${commit}:packages/coding-agent/package.json`])).version;
 	const archive = join(f.root, "source.tar.gz");
 	git(["archive", "--format=tar.gz", `--prefix=pi-${version}/`, "--output", archive, commit]);
 	execFileSync("tar", ["-xzf", archive, "-C", f.root]);
@@ -403,7 +409,7 @@ test("rejects changed or extra archive source despite a matching companion commi
 			writeFileSync(join(source, "extra-source.mjs"), "export const unexpected = true;\n");
 		}
 		execFileSync("tar", ["-czf", archive, "-C", f.root, `pi-${version}`]);
-		await assert.rejects(main(inputs), /Source archive differs from selected commit/);
+		await assert.rejects(main(inputs, repo), /Source archive differs from selected commit/);
 		assertPreserved(f);
 		assert.equal(existsSync(f.releases), false);
 	}
