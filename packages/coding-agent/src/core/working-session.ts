@@ -77,7 +77,7 @@ export interface WorkingSession {
 	allowedTools?: string[];
 	excludedTools?: string[];
 	usesDefaultTools: boolean;
-	defaultToolModifiers?: string[];
+	defaultToolModifiers: string[];
 	steering: AgentMessage[];
 	followUp: AgentMessage[];
 	steeringText: string[];
@@ -270,8 +270,8 @@ function prompt(value: unknown, path: string): void {
 	}
 	optionalFields(value, path, "string", "customPrompt", "forceSystemPrompt");
 	fields(value, path, "string", "appendSystemPrompt");
-	for (const key of ["selectedTools", "promptGuidelines"]) if (!strings(value[key])) fail(`${path}.${key}`);
-	if (value.hiddenTools !== undefined && !strings(value.hiddenTools)) fail(`${path}.hiddenTools`);
+	for (const key of ["selectedTools", "hiddenTools", "promptGuidelines"])
+		if (!strings(value[key])) fail(`${path}.${key}`);
 	const dictionary = (key: string, item: (value: unknown) => boolean) => {
 		const entries = value[key];
 		if (!record(entries)) fail(`${path}.${key}`);
@@ -419,8 +419,11 @@ function validateWorkingSession(value: unknown, wire = false): WorkingSession {
 	}
 	for (const name of ["activeTools", "pendingTools", "steeringText", "followUpText"])
 		if (!strings(value[name])) fail(name);
-	for (const name of ["allowedTools", "excludedTools", "activatedTools", "deactivatedTools"])
+	for (const name of ["allowedTools", "excludedTools"])
 		if (value[name] !== undefined && !strings(value[name])) fail(name);
+	const needsToolDeltas = value.usesDefaultTools === true && value.allowedTools === undefined;
+	for (const name of ["activatedTools", "deactivatedTools"])
+		if ((needsToolDeltas || value[name] !== undefined) && !strings(value[name])) fail(name);
 	const queues = {
 		steering: undefined,
 		followUp: undefined,
@@ -430,10 +433,9 @@ function validateWorkingSession(value: unknown, wire = false): WorkingSession {
 	} as const;
 	for (const [name, role] of Object.entries(queues)) list(value[name], name, (item, at) => message(item, at, role));
 	if (
-		value.defaultToolModifiers !== undefined &&
-		(!strings(value.defaultToolModifiers) ||
-			!value.defaultToolModifiers.every(isToolModifier) ||
-			getToolListError(value.defaultToolModifiers))
+		!strings(value.defaultToolModifiers) ||
+		!value.defaultToolModifiers.every(isToolModifier) ||
+		getToolListError(value.defaultToolModifiers)
 	)
 		fail("defaultToolModifiers");
 	for (const name of ["steeringMode", "followUpMode"])

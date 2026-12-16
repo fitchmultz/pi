@@ -36,6 +36,7 @@
 
 ### Changed
 
+- Offline catalog hydration now requires the supplied `google-ai-ultra` models instead of synthesizing a missing provider.
 - Exposed `resolveGoogleInteractionsThreadAnchor` through `@earendil-works/pi-ai/api/google-interactions-thread` so callers can inspect replay metadata without loading the Google SDK.
 - Upgraded `@google/genai` from `3.6.1` to `3.7.0`, enabled `generation_config.stream_function_call_arguments: true` on streaming `v1beta`/`v1alpha` `google-interactions` tool turns (omitting it on `v1`, `background`, `cacheWarm`, `toolChoice: "none"`, and toolless turns), and removed the local `SystemInputStep` type shim and MLDev `candidate.finishMessage` wire-tapping workaround now provided natively by the SDK.
 - Reused the shared cancellation-aware sleep helper for retry backoff, preserving aborted results, callback ordering and completed-listener cleanup.

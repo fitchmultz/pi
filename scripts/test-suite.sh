@@ -12,7 +12,20 @@ case "$suite" in
 		if [[ "${2:-}" == processes ]]; then
 			exec "${vitest[@]}" --no-file-parallelism --reporter=verbose --reporter=github-actions "${filters[@]}"
 		fi
-		npm run test:scripts
+		# Run repository policy, fixture and performance checks once on Linux Node 26.
+		# build-check owns documentation links and CI scope, even without a matrix.
+		scripts=()
+		for file in scripts/*.test.mjs scripts/*.test.ts; do
+			case "$file" in
+				scripts/check-fork-doc-links.test.mjs|scripts/ci-scope.test.mjs) continue ;;
+				scripts/coding-agent-smoke.*|scripts/fork-release-liveness.*|scripts/install-fork.*|\
+				scripts/local-package-install.*|scripts/package-artifacts.*|scripts/package-files.*|\
+				scripts/profile-coding-agent-node.*|scripts/test-runner.*|scripts/workspace-build.*) ;;
+				*) [[ "${2:-}" == 26 && "$(uname -s)" == Linux ]] || continue ;;
+			esac
+			scripts+=("$file")
+		done
+		node --test "${scripts[@]}"
 		npm run test --workspace packages/evals
 		if [[ "${2:-}" == remaining ]]; then
 			for filter in "${filters[@]}"; do

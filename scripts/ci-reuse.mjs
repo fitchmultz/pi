@@ -77,7 +77,7 @@ export function verifiedRun({ repo, head, base, tree, labels }, get) {
 }
 
 function checkPush(repo) {
-	const { GITHUB_SHA: head, BASE: base, TEST_MATRIX } = process.env;
+	const { GITHUB_SHA: head, BASE: base, REQUIRED_JOBS } = process.env;
 	// Only report a known source, never command output, credentials or API response bodies.
 	let source = "Git checkout";
 	try {
@@ -87,7 +87,7 @@ function checkPush(repo) {
 		if (head !== checkout) return rerun("checkout does not match the pushed commit");
 		if (base !== parent) return rerun("push is not a single commit on the previous main");
 		source = "selected matrix";
-		const labels = JSON.parse(TEST_MATRIX).include.map((job) => job.label);
+		const labels = JSON.parse(REQUIRED_JOBS);
 		return verifiedRun({ repo, head, base, tree, labels }, (path, resource) => {
 			source = `GitHub API: ${resource}`;
 			return api(repo, path);

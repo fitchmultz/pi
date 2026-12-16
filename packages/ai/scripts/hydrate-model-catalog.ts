@@ -5,7 +5,6 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyImageResizeDefaults } from "../catalog/build.ts";
 import { workersAiFlash1214 } from "../catalog/providers/cloudflare-workers-ai.ts";
-import { googleAiUltraModels } from "../catalog/providers/google-ai-ultra.ts";
 import { normalizeCloudflareModel, withCloudflareGatewayDecisionsModels } from "../src/api/cloudflare.ts";
 import { normalizeGoogleModel } from "../src/api/google-catalog.ts";
 import { withGoogleDecisionsModels } from "../src/api/google-decisions-catalog.ts";
@@ -82,14 +81,7 @@ export function hydrateModelCatalog(
 	const structure: ModelDataStructure = {};
 	const openaiEntries = Array.isArray(catalog.openai) ? catalog.openai.filter(isCatalogEntry) : [];
 	for (const provider of readModelDataProviderIds(packageRoot)) {
-		// Older offline catalogs predate Ultra support. A supplied entry still takes precedence.
-		const models =
-			provider === "google-ai-ultra" && catalog[provider] === undefined
-				? googleAiUltraModels().map((model) => {
-						applyImageResizeDefaults(model);
-						return { ...model, type: "chat" };
-					})
-				: catalog[provider];
+		const models = catalog[provider];
 		if (models === undefined) throw new Error(`Model catalog is missing provider: ${provider}`);
 		if (!Array.isArray(models) || models.length === 0) {
 			throw new Error(`Model catalog has no typed model list for provider: ${provider}`);

@@ -1,4 +1,5 @@
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import {
 	existsSync,
 	mkdirSync,
@@ -16,7 +17,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
 	getCliRuntimePath,
 	getCliWorkerPath,
@@ -130,6 +131,26 @@ function readable(path: string): boolean {
 	} catch {
 		return false;
 	}
+}
+
+// fixture.run calls superviseCli in this Vitest process, so its deadline and kill timers use this clock.
+// Only the workers are subprocesses. Their numeric IPC messages advance the clock in order with startup events.
+function useLauncherClock() {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	const children = channel("child_process");
+	const observe = (event: unknown) => {
+		const { process: child } = event as { process: ChildProcess };
+		child.on("message", (message) => {
+			if (typeof message !== "number") return;
+			vi.advanceTimersByTime(message);
+			if (child.connected) child.send(message, () => {});
+		});
+	};
+	children.subscribe(observe);
+	return () => {
+		children.unsubscribe(observe);
+		vi.useRealTimers();
+	};
 }
 
 describe("managed restart launcher", () => {
@@ -410,14 +431,15 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(r
 	it.each([
 		"process.exit(17);",
 		"process.exit(0);",
-		"setInterval(() => {}, 1000);",
-		"process.on('SIGTERM', () => process.send({type:'pi:ready'}, () => process.exit(17))); setInterval(() => {}, 1000);",
+		"process.send(3000); setInterval(() => {}, 1000);",
+		"process.on('SIGTERM', () => process.send({type:'pi:ready'}, () => process.exit(17))); process.send(3000); setInterval(() => {}, 1000);",
 		// Ignoring SIGTERM at the deadline ends in SIGKILL after the grace period, then the one rollback.
-		"process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);",
+		"process.on('SIGTERM', () => process.send(2000)); process.send(3000); setInterval(() => {}, 1000);",
 	])(
 		"rolls back unready candidate once: %s",
 		async (body) => {
 			const f = await fixture();
+			onTestFinished(useLauncherClock());
 			const a = f.release("A", 'if (!handoff) { select("B"); restart(); } else ready();');
 			f.release("B", body);
 			f.select(a);
@@ -439,18 +461,19 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(r
 		"extends the restart deadline only on forward progress (advances: %s)",
 		async (advances) => {
 			const f = await fixture();
+			onTestFinished(useLauncherClock());
 			const a = f.release("A", 'if (!handoff) { select("B"); restart(); } else ready();');
 			f.release(
 				"B",
 				`const report = stage => process.send({type: "pi:startup", stage});
 report("starting the terminal");
-setTimeout(() => {
-  report("starting the terminal");
-  report("reading the saved session");
-  report("unknown");
-  if (${advances}) report("rendering the transcript");
-  setTimeout(ready, 1750);
-}, 1750);`,
+process.send(1750);
+report("starting the terminal");
+report("reading the saved session");
+report("unknown");
+if (${advances}) report("rendering the transcript");
+process.send(1750);
+ready();`,
 			);
 			f.select(a);
 			expect(await f.run(a)).toBe(0);
@@ -528,9 +551,14 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(a
 	});
 	it("does not roll back or replay after readiness", async () => {
 		const f = await fixture();
+		onTestFinished(useLauncherClock());
 		const a = f.release("A", 'if (!handoff) { select("B"); restart(); } else ready();');
-		// Failing only after its 3-second startup deadline would have expired: readiness cancelled the deadline.
-		f.release("B", "process.send({type:'pi:ready'}, () => setTimeout(() => process.exit(17), 3500));");
+		f.release(
+			"B",
+			`process.on("message", m => { if (m === 3500) process.exit(17); });
+process.send({type:"pi:ready"});
+process.send(3500);`,
+		);
 		f.select(a);
 		expect(await f.run(a)).toBe(17);
 		expect(f.read().map((r) => r.runtime)).toEqual(["A", "B"]);
@@ -550,13 +578,19 @@ process.send({ type: 'pi:ready' });`,
 		{ body: "process.send({ type: 'pi:exit' }, () => process.exit(0));", startupTimeoutMs: 3000 },
 		// The SIGTERM proves the startup deadline fired first; the declared exit then outlasts the kill grace.
 		{
-			body: "process.on('SIGTERM', () => process.send({ type: 'pi:exit' }, () => setTimeout(() => process.exit(0), 2500))); setInterval(() => {}, 1000);",
+			body: `process.on("message", m => { if (m === 2500) process.exit(0); });
+process.on("SIGTERM", () => {
+  process.send({type: "pi:exit"});
+  process.send(2500);
+});
+process.send(1000);`,
 			startupTimeoutMs: 1000,
 		},
 	])(
 		"treats an unready replacement's declared exit as final, not a failed start: $body",
 		async ({ body, startupTimeoutMs }) => {
 			const f = await fixture();
+			onTestFinished(useLauncherClock());
 			const directory = mkdtempSync(join(f.root, "pi-restart-state-"));
 			const artifact = join(directory, "working-session.json");
 			writeFileSync(artifact, f.state, { mode: 0o600 });

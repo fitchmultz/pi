@@ -359,9 +359,8 @@ export interface CompactOptions {
 export type ExtensionMode = "tui" | "rpc" | "json" | "print";
 
 /**
- * Lifetime owner of a managed interactive worker. Present only when the launcher that spawned this
- * worker supports readiness acknowledgment and exit intent; absent in SDK, print, RPC, standalone
- * and older launchers. The owner outlives worker replacement by `pi restart` and `/restart`.
+ * Lifetime owner of a managed interactive worker. Absent in SDK, print, RPC and standalone modes.
+ * The owner outlives worker replacement by `pi restart` and `/restart`.
  */
 export interface ManagedHost {
 	readonly owner: { readonly pid: number };

@@ -91,7 +91,7 @@ esac
 	return { repo, git, write, remove, commit, base, invoke, push };
 }
 
-const all = ["coding-agent", "other", "durable", "chord"];
+const all = ["coding-agent", "other", "durable", "chord", "p4"];
 
 function assertPlanned(result, suites) {
 	assert.equal(result.status, 0, result.stderr);
@@ -100,15 +100,19 @@ function assertPlanned(result, suites) {
 	assert.equal(plan.docsOnly, docsOnly);
 	const outputs = Object.fromEntries(result.output.trim().split("\n").map((line) => line.split("=")));
 	assert.equal(outputs["docs-only"], String(docsOnly));
-	assert.deepEqual(JSON.parse(outputs["test-matrix"]), plan.matrix);
+	const runtime = suites.filter((name) => name !== "p4");
+	assert.equal(outputs.runtime, String(runtime.length > 0));
+	const required = plan.matrix.include.map((lane) => lane.label);
+	if (runtime.length) required.push("mcp-conformance");
+	assert.deepEqual(JSON.parse(outputs["required-jobs"]), required);
 	const linux = JSON.parse(outputs["linux-matrix"]).include;
 	const mac = JSON.parse(outputs["mac-matrix"]).include;
 	assert.deepEqual(linux, plan.matrix.include.filter((job) => job.os === "ubuntu-latest"));
 	assert.deepEqual(mac, plan.matrix.include.filter((job) => job.os === "macos-latest"));
-	assert.deepEqual(mac.map((job) => job.label), suites.map((name) => `test (${name} / Node 26, macos)`));
-	assert.equal(outputs["mac-suites"], suites.join(","));
+	assert.deepEqual(mac.map((job) => job.label), runtime.map((name) => `test (${name} / Node 26, macos)`));
+	assert.equal(outputs["mac-suites"], runtime.join(","));
 	const expected = suites.flatMap((name) => {
-		const targets = ["ubuntu-latest/26", "macos-latest/26"];
+		const targets = name === "p4" ? ["ubuntu-latest/26"] : ["ubuntu-latest/26", "macos-latest/26"];
 		if (name === "coding-agent" || name === "other") targets.push("ubuntu-latest/24");
 		return targets.map((target) => `${name}/${target}`);
 	});
@@ -136,9 +140,11 @@ test("restricts the matrix only when all changed paths are classified", (t) => {
 		["packages/evals/test/fixture.ts", ["coding-agent"]],
 		["packages/tui/src/tui.ts", ["coding-agent", "other"]],
 		["packages/agent/src/agent.ts", ["coding-agent", "other"]],
-		["packages/mcp/src/client.ts", ["coding-agent", "other"]],
-		["packages/ai/catalog/providers/openai.ts", ["coding-agent", "other", "durable"]],
-		["packages/codemode/src/runtime/host.ts", ["coding-agent", "other", "durable"]],
+		["apps/p4/src/page.ts", ["p4"]],
+		["apps/p4/package.json", ["p4"]],
+		["packages/mcp/src/client.ts", ["coding-agent", "other", "p4"]],
+		["packages/ai/catalog/providers/openai.ts", ["coding-agent", "other", "durable", "p4"]],
+		["packages/codemode/src/runtime/host.ts", ["coding-agent", "other", "durable", "p4"]],
 		["packages/chord/src/index.ts", all],
 		["packages/env/docs/platform-paths.json", all],
 		["packages/schema/src/index.ts", all],
@@ -157,23 +163,25 @@ test("restricts the matrix only when all changed paths are classified", (t) => {
 	f.remove("packages/coding-agent/src/cli.ts");
 	f.write("packages/ai/src/moved.ts");
 	const head = f.commit();
-	assertPlanned(f.invoke(["--event", "pull_request", "--base", base, "--head", head]), ["coding-agent", "other", "durable"]);
+	assertPlanned(f.invoke(["--event", "pull_request", "--base", base, "--head", head]), ["coding-agent", "other", "durable", "p4"]);
 });
 
 test("scoped changes still test every consuming workspace, including private and transitive consumers", (t) => {
 	const f = createRepoFixture(t);
-	const packages = join(repoRoot, "packages");
-	const workspaces = readdirSync(packages)
-		.filter((dir) => existsSync(join(packages, dir, "package.json")))
-		.map((dir) => {
-			const pkg = JSON.parse(readFileSync(join(packages, dir, "package.json"), "utf8"));
-			const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies });
-			const suite = dir === "evals" ? "coding-agent" : all.includes(dir) ? dir : "other";
-			return { dir, name: pkg.name, deps, suite };
-		});
+	const workspaces = ["packages", "apps"].flatMap((parent) =>
+		readdirSync(join(repoRoot, parent))
+			.filter((dir) => parent === "packages" || dir === "p4")
+			.filter((dir) => existsSync(join(repoRoot, parent, dir, "package.json")))
+			.map((dir) => {
+				const pkg = JSON.parse(readFileSync(join(repoRoot, parent, dir, "package.json"), "utf8"));
+				const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies });
+				const suite = dir === "evals" ? "coding-agent" : all.includes(dir) ? dir : "other";
+				return { dir: `${parent}/${dir}`, name: pkg.name, deps, suite };
+			}),
+	);
 	let base = f.base;
 	for (const changed of workspaces) {
-		f.write(`packages/${changed.dir}/src/change.ts`);
+		f.write(`${changed.dir}/src/change.ts`);
 		const head = f.commit();
 		const result = f.push(base, head);
 		const jobs = JSON.parse(result.stdout).matrix.include;
@@ -224,7 +232,7 @@ test("pull_request compares against merge-base so concurrent main runtime commit
 	f.write("packages/coding-agent/src/cli/launcher.ts", "export const mainChanged = true;\n");
 	const mainHead = f.commit("main runtime commit");
 
-	assertPlanned(f.invoke(["--event", "pull_request", "--base", mainHead, "--head", prHead]), ["coding-agent", "other", "durable"]);
+	assertPlanned(f.invoke(["--event", "pull_request", "--base", mainHead, "--head", prHead]), ["coding-agent", "other", "durable", "p4"]);
 });
 
 test("PIF-365: coalesced pushes cover every first-parent change since verified main, including reverts and merges", (t) => {
@@ -247,7 +255,7 @@ test("PIF-365: coalesced pushes cover every first-parent change since verified m
 	// green second parent may replace the nearest successful main baseline.
 	ci.runs.unshift({ ...ci.runs[0], head_sha: f.base }, { ...ci.runs[0], head_sha: topic });
 	const result = f.push(before, head, ci);
-	assertPlanned(result, ["coding-agent", "other", "durable"]);
+	assertPlanned(result, ["coding-agent", "other", "durable", "p4"]);
 	assert.deepEqual(JSON.parse(result.stdout).files.sort(), ["README.md", "packages/ai/src/a.ts", "packages/coding-agent/src/b.ts"]);
 	assert.match(result.summary, new RegExp(baseline));
 	assertPlanned(f.push(before, head), []);
@@ -311,8 +319,8 @@ test("PEA-245: only reuse a green same-repo PR matrix for the exact push base, t
 	const base = f.commit("untested main change");
 	f.write("packages/coding-agent/src/reuse.ts");
 	const head = f.commit();
-	const { matrix } = JSON.parse(f.push(base, head).stdout);
-	const labels = matrix.include.map((job) => job.label);
+	const requiredJobs = (result) => JSON.parse(result.output.split("\n").find((line) => line.startsWith("required-jobs=")).split("=")[1]);
+	const labels = requiredJobs(f.push(base, head));
 	const local = { full_name: repoName };
 	const push = { repo: repoName, head, base, tree: f.git("rev-parse", "HEAD^{tree}") };
 	const pr = {
@@ -328,7 +336,7 @@ test("PEA-245: only reuse a green same-repo PR matrix for the exact push base, t
 	const checkout = { name: step.name.replace("${{ github.sha }}", merge.sha), conclusion: "success" };
 	const post = { name: `Post ${checkout.name}`, conclusion: "success" };
 	const scope = { name: "scope", conclusion: "success", steps: [checkout, post] };
-	const jobs = ["ci-gate", "test (coding-agent / Node 24)", "test (coding-agent / Node 26)", "test (coding-agent / Node 26, macos)"]
+	const jobs = ["ci-gate", "test (coding-agent / Node 24)", "test (coding-agent / Node 26)", "test (coding-agent / Node 26, macos)", "mcp-conformance"]
 		.map((name) => ({ name, conclusion: "success" }));
 	const verify = ({ pulls = [pr], runs = [run], commit = merge, lanes = jobs, scopes = [scope], required = labels } = {}) => {
 		const attempt = [...scopes, ...lanes];
@@ -341,8 +349,8 @@ test("PEA-245: only reuse a green same-repo PR matrix for the exact push base, t
 		return verifiedRun({ ...push, labels: required }, (path) => responses[path]);
 	};
 	assert.deepEqual(verify(), { kind: "reuse", id: 42 });
-	const cumulative = JSON.parse(f.push(base, head, successfulPush(f.base)).stdout).matrix.include;
-	const required = cumulative.map((job) => job.label);
+	assert.deepEqual(verify({ lanes: jobs.slice(0, -1) }), { kind: "rerun", reason: "missing PR job: mcp-conformance" });
+	const required = requiredJobs(f.push(base, head, successfulPush(f.base)));
 	assert.deepEqual(verify({ required }), { kind: "rerun", reason: "missing PR job: test (other / Node 24)" });
 	assert.deepEqual(verify({ required, lanes: [jobs[0], ...required.map((name) => ({ name, conclusion: "success" }))] }), {
 		kind: "reuse", id: 42,
@@ -396,7 +404,7 @@ test("matrix fallback writes one summary reason without exposing GitHub command 
 			encoding: "utf8",
 			env: {
 				PATH: `${f.repo}:${process.env.PATH}`, GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output,
-				GITHUB_REPOSITORY: "fitchmultz/pi", GITHUB_SHA: head, BASE: f.base, TEST_MATRIX: '{"include":[{"label":"test"}]}',
+				GITHUB_REPOSITORY: "fitchmultz/pi", GITHUB_SHA: head, BASE: f.base, REQUIRED_JOBS: '["test"]',
 			},
 		});
 		assert.equal(result.status, 0);
@@ -411,17 +419,21 @@ test("ci-gate accepts a verified matrix skip but still requires independent push
 	const check = (changes) => spawnSync("bash", ["-c", gate], {
 		env: {
 			SCOPE_RESULT: "success", BUILD_CHECK_RESULT: "success", MCP_RESULT: "success",
-			DOCS_ONLY: "false", SKIP_MATRIX: "true", TEST_RESULT: "skipped",
+			SKIP_RUNTIME: "true", SKIP_MATRIX: "true", TEST_RESULT: "skipped",
 			MAC_CAPACITY_RESULT: "skipped", MAC_TEST_RESULT: "skipped", ...changes,
 		},
 	}).status;
 	assert.equal(check({}), 0);
+	assert.equal(check({ MCP_RESULT: "skipped" }), 0);
+	// P4-only changes require the Linux lane but no runtime suites or MCP.
+	assert.equal(check({ SKIP_MATRIX: "false", TEST_RESULT: "success", MCP_RESULT: "skipped" }), 0);
 	for (const changes of [
 		{ SCOPE_RESULT: "failure" }, { BUILD_CHECK_RESULT: "skipped" }, { MCP_RESULT: "failure" },
 		{ SKIP_MATRIX: "false" }, { TEST_RESULT: "cancelled" },
 	]) assert.equal(check(changes), 1);
 
-	const hosted = { SKIP_MATRIX: "false", TEST_RESULT: "success", MAC_TEST_RESULT: "success" };
+	const hosted = { SKIP_MATRIX: "false", SKIP_RUNTIME: "false", TEST_RESULT: "success", MAC_TEST_RESULT: "success" };
+	assert.equal(check({ ...hosted, MCP_RESULT: "skipped" }), 1);
 	assert.equal(check(hosted), 0);
 	assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "success" }), 0);
 	for (const result of ["failure", "cancelled", "skipped"]) {

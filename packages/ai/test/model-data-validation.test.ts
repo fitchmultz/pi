@@ -104,26 +104,14 @@ describe("published model catalog hydration", () => {
 		expect(readFileSync(join(dataDir, "test-provider.json"), "utf8")).toBe(provider);
 	});
 
-	it("fills a missing Google AI Ultra plan catalog in an offline snapshot without replacing a supplied entry", () => {
+	it("requires a supplied Google AI Ultra catalog and preserves its models", () => {
 		const { dataDir, packageRoot, values } = createFixture("google-ai-ultra");
 		const catalogPath = join(packageRoot, "catalog.json");
 		const providerPath = join(dataDir, "google-ai-ultra.json");
 		writeFileSync(catalogPath, JSON.stringify({ "other-provider": [chatModel(values)] }));
 		rmSync(dataDir, { recursive: true });
 
-		hydrateModelCatalog(packageRoot, catalogPath);
-		const groups: Record<string, Record<string, unknown>> = JSON.parse(readFileSync(providerPath, "utf8"));
-		expect(Object.keys(groups["google-interactions"]).sort()).toEqual([
-			"chat:gemini-3.5-flash-lite",
-			"chat:gemini-4-carbon",
-			"chat:gemini-4-hydrogen",
-			"chat:gemini-4-neon",
-		]);
-		expect(groups["google-interactions"]["chat:gemini-4-hydrogen"]).toMatchObject({
-			provider: "google-ai-ultra",
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			inputLimits: { images: { maxPerRequest: 3600, resize: { maxWidth: 2000, maxHeight: 2000 } } },
-		});
+		expect(() => hydrateModelCatalog(packageRoot, catalogPath)).toThrow(/missing provider: google-ai-ultra/);
 
 		const supplied = { ...chatModel(values), id: "provided-model", api: "google-interactions" };
 		writeFileSync(catalogPath, JSON.stringify({ "google-ai-ultra": [supplied] }));

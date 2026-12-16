@@ -995,18 +995,22 @@ describe("Native working sessions", () => {
 	);
 
 	it.each([
+		{ field: "prompt", value: undefined },
 		{ field: "prompt", value: 7 },
 		{ field: "prompt", value: ["read", 7] },
 		{ field: "runPrompt", value: 7 },
 		{ field: "runPrompt", value: ["read", 7] },
 		{ field: "disabledBuiltinExtensions", value: 7 },
 		{ field: "disabledBuiltinExtensions", value: ["mcp", 7] },
+		{ field: "defaultToolModifiers", value: undefined },
 		{ field: "defaultToolModifiers", value: 7 },
 		{ field: "defaultToolModifiers", value: ["+read", 7] },
 		{ field: "defaultToolModifiers", value: ["read"] },
 		{ field: "defaultToolModifiers", value: ["-r*"] },
+		{ field: "activatedTools", value: undefined },
 		{ field: "activatedTools", value: 7 },
 		{ field: "activatedTools", value: ["read", 7] },
+		{ field: "deactivatedTools", value: undefined },
 		{ field: "deactivatedTools", value: 7 },
 		{ field: "deactivatedTools", value: ["read", 7] },
 	])("rejects malformed saved $field before factories: $value", async ({ field, value }) => {
@@ -1093,95 +1097,68 @@ describe("Native working sessions", () => {
 		);
 	});
 
-	it("restores older v1 prompts without hiddenTools", async () => {
+	it("retains saved tool modifier policy across restore and reload", async () => {
 		const h = await createHarness();
 		harnesses.push(h);
-		const hold = await h.session.acquireWorkingSession();
-		await hold.release();
-		const { hiddenTools: _hiddenTools, ...prompt } = hold.state.prompt;
-		const path = join(h.tempDir, "old-state.json");
-		writeFileSync(path, JSON.stringify({ ...hold.state, prompt, runPrompt: prompt }));
-		const { session } = await createAgentSession({
-			workingSession: path,
-			resourceLoader: h.session.resourceLoader,
+		const settingsPath = join(h.tempDir, "settings.json");
+		writeFileSync(settingsPath, JSON.stringify({ defaultTools: ["read"], cacheWarming: "off" }));
+		const settingsManager = SettingsManager.create(h.tempDir, h.tempDir);
+		const loader = new DefaultResourceLoader({
+			cwd: h.tempDir,
+			agentDir: h.tempDir,
+			settingsManager,
+			extensionFactories: [
+				(pi) => {
+					for (const name of ["inactive_tool", "default_tool"])
+						pi.registerTool({
+							name,
+							label: name,
+							description: name,
+							defaultActive: name === "default_tool",
+							parameters: Type.Object({}),
+							execute: async () => ({ content: [], details: {} }),
+						});
+				},
+			],
+		});
+		await loader.reload();
+		const initial = await createAgentSession({
+			cwd: h.tempDir,
+			agentDir: h.tempDir,
+			model: h.getModel(),
 			modelRuntime: h.session.modelRuntime,
+			settingsManager,
+			resourceLoader: loader,
+			sessionManager: SessionManager.inMemory(h.tempDir),
+			tools: ["-bash", "+grep"],
+		});
+		initial.session.setActiveToolsByName(["read", "grep"]);
+		const hold = await initial.session.acquireWorkingSession();
+		await hold.release();
+		initial.session.dispose();
+		const saved = parseWorkingSession(JSON.stringify(hold.state));
+		writeFileSync(
+			settingsPath,
+			JSON.stringify({ defaultTools: ["read", "bash", "inactive_tool"], cacheWarming: "off" }),
+		);
+		const { session } = await createAgentSession({
+			workingSession: saved,
+			modelRuntime: h.session.modelRuntime,
+			settingsManager,
+			resourceLoader: loader,
+			tools: ["-bash", "+ls"],
+			excludeTools: ["grep"],
+			noTools: "all",
 		});
 		try {
-			expect(session.systemPrompt).toContain("- read:");
+			expect(session.getActiveToolNames()).toEqual(["read", "grep"]);
+			await session.reload();
+			expect(session.getActiveToolNames().sort()).toEqual(["grep", "inactive_tool", "read"]);
 			expect(h.faux.state.callCount).toBe(0);
 		} finally {
 			session.dispose();
 		}
 	});
-
-	it.each([false, true])(
-		"retains saved tool modifier policy across restore and reload; older v1=%s",
-		async (older) => {
-			const h = await createHarness();
-			harnesses.push(h);
-			const settingsPath = join(h.tempDir, "settings.json");
-			writeFileSync(settingsPath, JSON.stringify({ defaultTools: ["read"], cacheWarming: "off" }));
-			const settingsManager = SettingsManager.create(h.tempDir, h.tempDir);
-			const loader = new DefaultResourceLoader({
-				cwd: h.tempDir,
-				agentDir: h.tempDir,
-				settingsManager,
-				extensionFactories: [
-					(pi) => {
-						for (const name of ["inactive_tool", "default_tool"])
-							pi.registerTool({
-								name,
-								label: name,
-								description: name,
-								defaultActive: name === "default_tool",
-								parameters: Type.Object({}),
-								execute: async () => ({ content: [], details: {} }),
-							});
-					},
-				],
-			});
-			await loader.reload();
-			const initial = await createAgentSession({
-				cwd: h.tempDir,
-				agentDir: h.tempDir,
-				model: h.getModel(),
-				modelRuntime: h.session.modelRuntime,
-				settingsManager,
-				resourceLoader: loader,
-				sessionManager: SessionManager.inMemory(h.tempDir),
-				tools: ["-bash", "+grep"],
-			});
-			initial.session.setActiveToolsByName(["read", "grep"]);
-			const hold = await initial.session.acquireWorkingSession();
-			await hold.release();
-			initial.session.dispose();
-			const saved = parseWorkingSession(JSON.stringify(hold.state));
-			if (older) delete saved.defaultToolModifiers;
-			writeFileSync(
-				settingsPath,
-				JSON.stringify({ defaultTools: ["read", "bash", "inactive_tool"], cacheWarming: "off" }),
-			);
-			const { session } = await createAgentSession({
-				workingSession: saved,
-				modelRuntime: h.session.modelRuntime,
-				settingsManager,
-				resourceLoader: loader,
-				tools: ["-bash", "+ls"],
-				excludeTools: ["grep"],
-				noTools: "all",
-			});
-			try {
-				expect(session.getActiveToolNames()).toEqual(["read", "grep"]);
-				await session.reload();
-				expect(session.getActiveToolNames().sort()).toEqual(
-					older ? ["bash", "grep", "inactive_tool", "read"] : ["grep", "inactive_tool", "read"],
-				);
-				expect(h.faux.state.callCount).toBe(0);
-			} finally {
-				session.dispose();
-			}
-		},
-	);
 
 	it("joins detached nested execution and its sequential queue before granting sleep", async () => {
 		const execution = deferred();

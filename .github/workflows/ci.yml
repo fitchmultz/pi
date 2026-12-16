@@ -24,7 +24,7 @@ jobs:
       linux-matrix: ${{ steps.scope.outputs.linux-matrix }}
       mac-matrix: ${{ steps.scope.outputs.mac-matrix }}
       mac-suites: ${{ steps.scope.outputs.mac-suites }}
-      docs-only: ${{ steps.scope.outputs.docs-only }}
+      skip-runtime: ${{ steps.scope.outputs.runtime == 'false' || steps.reuse.outputs.verified == 'true' }}
       skip-matrix: ${{ steps.scope.outputs.docs-only == 'true' || steps.reuse.outputs.verified == 'true' }}
     steps:
       - name: Checkout ${{ github.sha }}
@@ -54,7 +54,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ github.event.before }}
-          TEST_MATRIX: ${{ steps.scope.outputs.test-matrix }}
+          REQUIRED_JOBS: ${{ steps.scope.outputs.required-jobs }}
         run: node scripts/ci-reuse.mjs
 
   build-check:
@@ -72,9 +72,9 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      # Docs-only changes skip the matrix, including the coding-agent job's script tests.
-      - name: Check fork documentation links and anchors
-        run: ./test.sh -- node --test scripts/check-fork-doc-links.test.mjs
+      # Docs and P4 manifests can change without selecting the coding-agent lane.
+      - name: Check fork documentation and workspace test coverage
+        run: ./test.sh -- node --test scripts/check-fork-doc-links.test.mjs scripts/ci-scope.test.mjs
 
       - name: Build
         run: npm run build
@@ -116,12 +116,12 @@ jobs:
           cache: npm
 
       - name: Configure Linux backup DNS resolvers
-        if: matrix.name != 'durable' && matrix.name != 'chord'
+        if: matrix.name == 'coding-agent' || matrix.name == 'other'
         uses: fitchmultz/.github/.github/actions/setup-linux-dns@508d2e23c75cab8fdd28bc62fc7fed2a9a0d1cca # main
 
       # fd and ripgrep are used by coding-agent tools tests and tui autocomplete tests.
       - name: Install system dependencies
-        if: matrix.name != 'durable' && matrix.name != 'chord'
+        if: matrix.name == 'coding-agent' || matrix.name == 'other'
         run: |
           bash scripts/ci-apt-get.sh --no-install-recommends fd-find ripgrep tmux lsof procps
           sudo ln -s "$(command -v fdfind)" /usr/local/bin/fd
@@ -133,6 +133,7 @@ jobs:
         run: |
           case "${{ matrix.name }}" in
             coding-agent|durable|chord) node scripts/build.mjs "${{ matrix.name }}" ;;
+            p4) node scripts/build.mjs env mcp ;;
             *) npm run build ;;
           esac
 
@@ -161,9 +162,8 @@ jobs:
         if: matrix.name == 'coding-agent'
         run: ./test.sh -- node scripts/smoke-test-background-command-bundle.mjs packages/coding-agent/dist/bundle/cli.js
 
-      # p4 and its shared dependencies select "other". Reuse its full build on Node 26.
       - name: p4 repository checks
-        if: matrix.name == 'other' && matrix.node == '26'
+        if: matrix.name == 'p4'
         working-directory: apps/p4
         run: >-
           ../../test.sh -- node --conditions=source --disable-warning=ExperimentalWarning --test --test-concurrency=1
@@ -171,7 +171,7 @@ jobs:
           plugins/translations-de/test/catalogs.test.ts test/entry-points.test.ts
 
       - name: p4 page tests
-        if: matrix.name == 'other' && matrix.node == '26'
+        if: matrix.name == 'p4'
         run: ./test.sh -- npm --prefix apps/p4 run test:page
 
       - name: Build the pi-env daemon
@@ -179,13 +179,14 @@ jobs:
         run: npm run build:daemon --workspace packages/env
 
       - name: Test
-        run: ./test.sh -- scripts/test-suite.sh "${{ matrix.name }}"
+        if: matrix.name != 'p4'
+        run: ./test.sh -- scripts/test-suite.sh "${{ matrix.name }}" "${{ matrix.node }}"
 
   mac-capacity:
     name: macOS capacity ${{ github.sha }}
     needs: scope
     if: >-
-      needs.scope.outputs.skip-matrix == 'false' && vars.PI_MACOS_VM == 'true' &&
+      needs.scope.outputs.skip-runtime == 'false' && vars.PI_MACOS_VM == 'true' &&
       github.repository == 'fitchmultz/pi' && github.actor == 'fitchmultz' && github.run_attempt == '1' &&
       ((github.event_name == 'pull_request' && github.base_ref == 'main' &&
         github.event.pull_request.user.login == 'fitchmultz' && github.event.pull_request.head.repo.full_name == github.repository) ||
@@ -216,7 +217,7 @@ jobs:
     name: ${{ matrix.label }}
     needs: [scope, mac-capacity]
     if: >-
-      !cancelled() && needs.scope.outputs.skip-matrix == 'false' &&
+      !cancelled() && needs.scope.outputs.skip-runtime == 'false' &&
       (needs.mac-capacity.result == 'skipped' ||
        (needs.mac-capacity.result == 'success' &&
         (needs.mac-capacity.outputs.route == 'passed' || needs.mac-capacity.outputs.route == 'hosted')))
@@ -256,7 +257,7 @@ jobs:
 
   mcp-conformance:
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.docs-only != 'true' }}
+    if: ${{ !cancelled() && needs.scope.outputs.skip-runtime == 'false' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -289,7 +290,7 @@ jobs:
       - name: Verify cumulative CI through ${{ github.sha }}
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
-          DOCS_ONLY: ${{ needs.scope.outputs.docs-only }}
+          SKIP_RUNTIME: ${{ needs.scope.outputs.skip-runtime }}
           SKIP_MATRIX: ${{ needs.scope.outputs.skip-matrix }}
           BUILD_CHECK_RESULT: ${{ needs.build-check.result }}
           TEST_RESULT: ${{ needs.test.result }}
@@ -313,5 +314,5 @@ jobs:
           require_ok "build-check" "$BUILD_CHECK_RESULT" "false"
           require_ok "test" "$TEST_RESULT" "$SKIP_MATRIX"
           require_ok "mac-capacity" "$MAC_CAPACITY_RESULT" "true"
-          require_ok "test-mac" "$MAC_TEST_RESULT" "$SKIP_MATRIX"
-          require_ok "mcp-conformance" "$MCP_RESULT" "$DOCS_ONLY"
+          require_ok "test-mac" "$MAC_TEST_RESULT" "$SKIP_RUNTIME"
+          require_ok "mcp-conformance" "$MCP_RESULT" "$SKIP_RUNTIME"

@@ -4,6 +4,7 @@
 
 ### Breaking Changes
 
+- Managed restart requires a Fitch Pi 1.10.0 or newer launcher and runtime. Working sessions must include the tool policy saved by 1.10.0 or newer.
 - Require patched Node.js 22.23.5+, 24.22.3+, or 26.13.1+ on those release lines for the November 2026 security fixes. Unsupported Node 23 and 25 are no longer accepted.
 - The undocumented `ExtensionRunner.emitBoundary()` preview-builder callback must return synchronously; boundary events still expose a synchronous `context` preview.
 - Boundary `event.context` is now readonly. Empty-proposal previews are computed from the live session on first read; read them during the handler rather than retaining an unread event.

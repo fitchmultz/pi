@@ -17,7 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { requestRestart } from "../src/cli/restart-protocol.ts";
+import { MANAGED_PROTOCOL_VERSION, requestRestart } from "../src/cli/restart-protocol.ts";
 import type { SessionStartEvent } from "../src/core/extensions/types.ts";
 import type { TuiMode } from "../src/core/settings-manager.ts";
 
@@ -204,7 +204,6 @@ export default function(pi) {
 			options: {
 				env?: Record<string, string>;
 				invalidHandoff?: unknown;
-				legacyLauncher?: boolean;
 				/** Runs the real launcher with its startup deadline option instead of the bundled entry. */
 				startupTimeoutMs?: number;
 				tuiMode?: TuiMode;
@@ -223,12 +222,12 @@ process.exitCode = await superviseCli(${JSON.stringify(join(dirname(cli), "cli-w
 `,
 				);
 			}
-			if (options.invalidHandoff !== undefined || options.legacyLauncher) {
-				// A launcher that predates readiness acknowledgment: managed, but no protocol advertisement.
-				const handoff =
-					options.invalidHandoff === undefined
-						? {}
-						: { PI_RESTART_HANDOFF: JSON.stringify(options.invalidHandoff) };
+			if (options.invalidHandoff !== undefined) {
+				const handoff = {
+					PI_MANAGED_CLI: "1",
+					PI_MANAGED_PROTOCOL: MANAGED_PROTOCOL_VERSION,
+					PI_RESTART_HANDOFF: JSON.stringify(options.invalidHandoff),
+				};
 				entry = join(root, "invalid-parent.mjs");
 				writeFileSync(
 					entry,
@@ -236,7 +235,7 @@ process.exitCode = await superviseCli(${JSON.stringify(join(dirname(cli), "cli-w
 import {spawn} from 'node:child_process';
 const child = spawn(process.execPath, [${JSON.stringify(join(dirname(cli), "cli-worker.js"))}, ...process.argv.slice(2)], {
  stdio:['inherit','inherit','inherit','ipc'],
- env:{...process.env, PI_MANAGED_CLI:'1', ...${JSON.stringify(handoff)}}
+ env:{...process.env, ...${JSON.stringify(handoff)}}
 });
 child.on('exit', code => {process.exitCode = code ?? 1;});
 `,
@@ -748,18 +747,6 @@ export default function(pi) {
 		]);
 		expect(continuations[0].text).toContain("Last startup step: starting extensions and discovering resources.");
 		expect(continuations[0].text).toContain("Continue after rollback");
-	});
-
-	it("exposes no managed host or disposition under a launcher without readiness acknowledgment", async () => {
-		const f = fixture();
-		f.start(f.extension("v1"), { legacyLauncher: true });
-		await f.wait((r) => r.some((x) => x.event === "settled"));
-		f.keys("/quit", "Enter");
-		await f.wait(() => existsSync(f.status));
-		const receipts = f.read();
-		expect(receipts.find((r) => r.event === "start")?.owner).toBeNull();
-		expect(receipts.filter((r) => r.event === "host-ready")).toHaveLength(0);
-		expect(receipts.find((r) => r.event === "shutdown")?.disposition).toBeNull();
 	});
 
 	it("reports a failed restart capture with a resume command instead of crashing", async () => {

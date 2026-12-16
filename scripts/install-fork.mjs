@@ -20,7 +20,6 @@ import { produceArtifactSet } from "./package-artifacts.mjs";
 
 const receiptFile = "fork-release.json";
 const restartWorker = "dist/bundle/cli-worker.js";
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const termuxCompilerModule = "github.com/microsoft/typescript-go";
 const termuxCompilerWatcherPath = "internal/fswatch/fanotify_linux.go";
 const termuxCompilerPatchPattern = /func fanotifyAvailable\(\) bool \{[\s\S]*?\n\}/;
@@ -541,7 +540,7 @@ Legacy releases without the matching owner stamp are kept until removed by hand.
 `);
 }
 
-export async function main(args = process.argv.slice(2)) {
+export async function main(args = process.argv.slice(2), repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")) {
 	const options = {
 		ref: "HEAD", stage: false, prune: false,
 		releases: join(homedir(), ".local/share/pi-fork/releases"),

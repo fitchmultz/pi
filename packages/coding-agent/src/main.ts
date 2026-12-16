@@ -686,7 +686,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		parsed.unknownFlags = new Map(saved.flags);
 		// Only initial restore consumes the saved loadout. Rebuild the launch policy for /new,
 		// /resume and /fork, including modifiers applied to an empty (--no-tools) base.
-		parsed.tools = saved.defaultToolModifiers?.length ? saved.defaultToolModifiers : saved.allowedTools;
+		parsed.tools = saved.defaultToolModifiers.length ? saved.defaultToolModifiers : saved.allowedTools;
 		parsed.excludeTools = saved.excludedTools;
 		parsed.noTools = saved.allowedTools !== undefined;
 		parsed.noBuiltinTools = !saved.usesDefaultTools && !parsed.noTools;

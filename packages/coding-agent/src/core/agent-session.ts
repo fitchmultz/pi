@@ -1053,7 +1053,7 @@ export class AgentSession {
 		this._pendingCustomMessages = memory.pendingCustom;
 		this._pendingBashMessages = memory.pendingBash;
 		this._usesDefaultTools = memory.usesDefaultTools;
-		this._defaultToolModifiers = memory.defaultToolModifiers ?? [];
+		this._defaultToolModifiers = memory.defaultToolModifiers;
 		this._setToolFilters(memory.allowedTools, memory.excludedTools);
 		this._syncToolRegistry();
 		this._restoredDeactivatedToolNames = new Set(memory.deactivatedTools);
@@ -1096,15 +1096,7 @@ export class AgentSession {
 	 * Surviving tools keep their saved order; newly entering tools are appended.
 	 */
 	private _resolveRestoredWorkingSessionTools(memory: ReturnType<typeof copyWorkingSessionMemory>): string[] {
-		if (
-			!this._usesDefaultTools ||
-			this._allowedTools ||
-			memory.activatedTools === undefined ||
-			memory.deactivatedTools === undefined ||
-			memory.defaultToolModifiers === undefined
-		) {
-			return [...memory.activeTools, ...memory.pendingTools];
-		}
+		if (!this._usesDefaultTools || this._allowedTools) return [...memory.activeTools, ...memory.pendingTools];
 		const currentDefaults = this._getDefaultDeclaredToolNames();
 		const deactivated = this._restoredDeactivatedToolNames;
 		const activeDefaults = currentDefaults.filter((name) => !deactivated.has(name));
@@ -1115,8 +1107,9 @@ export class AgentSession {
 				isMcpToolName(name) || (definition?.exposure === "hidden" && definition.defaultActive !== false);
 			return this._isExpectedUnavailableDefaultTool(name, defaultOnRegistration);
 		});
+		// The snapshot codec requires activation deltas for default-tool sessions without an allowlist.
 		const targetOrder = [
-			...new Set([...activeDefaults, ...memory.activatedTools, ...memory.pendingTools, ...temporarilyUnavailable]),
+			...new Set([...activeDefaults, ...memory.activatedTools!, ...memory.pendingTools, ...temporarilyUnavailable]),
 		].filter((name) => this._isAllowedTool(name) && this.settingsManager.getToolExposure(name) !== "hidden");
 		const targetSet = new Set(targetOrder);
 		const preserved = memory.activeTools.filter((name) => targetSet.has(name));
