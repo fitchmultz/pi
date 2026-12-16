@@ -84,6 +84,10 @@ export interface TmuxCapabilities {
 	cellDimensions?: CellDimensions;
 	/** Clients attached to this pane's tmux session (empty when detached). */
 	clients?: readonly TmuxClientCapabilities[];
+	/** Number of tmux clients currently viewing this pane's window (0 when detached or background window). */
+	windowActiveClients?: number;
+	/** Whether this pane is the active pane in its window. */
+	paneActive?: boolean;
 }
 
 export type TmuxCapabilityProbe = () => boolean | TmuxCapabilities;
@@ -182,6 +186,8 @@ export function parseTmuxProbeOutput(output: string): TmuxCapabilities {
 	let passthrough = false;
 	let passthroughAll = false;
 	let dims: CellDimensions | undefined;
+	let windowActiveClients: number | undefined;
+	let paneActive: boolean | undefined;
 	const clients: TmuxClientCapabilities[] = [];
 
 	for (const rawLine of output.split(/\r?\n/)) {
@@ -189,7 +195,15 @@ export function parseTmuxProbeOutput(output: string): TmuxCapabilities {
 		const parts = rawLine.split("\t");
 		const recordType = parts[0];
 		if (recordType === "PANE") {
-			const [, sessionIdRaw = "", sixelSupportRaw = "", cellSizeRaw = "", passthroughRaw = ""] = parts;
+			const [
+				,
+				sessionIdRaw = "",
+				sixelSupportRaw = "",
+				cellSizeRaw = "",
+				passthroughRaw = "",
+				windowActiveClientsRaw = "",
+				paneActiveRaw = "",
+			] = parts;
 			paneSessionId = sessionIdRaw.trim();
 			sixelSupport = sixelSupportRaw.trim() !== "0";
 			const cellMatch = /^(\d+)x(\d+)$/.exec(cellSizeRaw.trim());
@@ -199,6 +213,13 @@ export function parseTmuxProbeOutput(output: string): TmuxCapabilities {
 			const trimmedPassthrough = passthroughRaw.trim();
 			passthrough = ["on", "all", "1"].includes(trimmedPassthrough);
 			passthroughAll = trimmedPassthrough === "all";
+			const trimmedWindowActiveClients = windowActiveClientsRaw.trim();
+			if (/^\d+$/.test(trimmedWindowActiveClients)) {
+				windowActiveClients = Number.parseInt(trimmedWindowActiveClients, 10);
+			}
+			const trimmedPaneActive = paneActiveRaw.trim();
+			if (trimmedPaneActive === "1") paneActive = true;
+			else if (trimmedPaneActive === "0") paneActive = false;
 		} else if (recordType === "CLIENT") {
 			const [
 				,
@@ -243,6 +264,8 @@ export function parseTmuxProbeOutput(output: string): TmuxCapabilities {
 		passthroughAll,
 		...(dims ? { cellDimensions: dims } : {}),
 		clients,
+		...(windowActiveClients !== undefined ? { windowActiveClients } : {}),
+		...(paneActive !== undefined ? { paneActive } : {}),
 	};
 }
 
@@ -253,7 +276,7 @@ function buildTmuxProbeArgs(): string[] {
 		"display-message",
 		"-p",
 		...target,
-		"PANE\t#{session_id}\t#{sixel_support}\t#{window_cell_width}x#{window_cell_height}\t#{allow-passthrough}",
+		"PANE\t#{session_id}\t#{sixel_support}\t#{window_cell_width}x#{window_cell_height}\t#{allow-passthrough}\t#{window_active_clients}\t#{pane_active}",
 		";",
 		"list-clients",
 		...target,
