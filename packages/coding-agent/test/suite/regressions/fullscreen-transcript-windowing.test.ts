@@ -1185,17 +1185,22 @@ describe("fullscreen progressive transcript hydration", () => {
 			expect(harness.session.getSteeringMessages()).toEqual([]);
 			terminal.sendInput("\r");
 			await vi.waitFor(() => expect(harness.session.getSteeringMessages()).toEqual([expected]));
-			const followUp = "Replying to:\n> Alpha\n\ncheck\n\nReplying to:\n> secret excerpt\n\nagain";
+			const followUp = "Replying to:\n> A much longer sentence from the report\n\ncheck again";
 			terminal.sendInput(`\x1b[200~${followUp}\x1b[201~`);
 			terminal.sendInput("\x1b\r");
 			await vi.waitFor(() => expect(harness.session.getFollowUpMessages()).toEqual([followUp]));
+			const multiple = "Replying to:\n> Alpha\n\none\n\nReplying to:\n> second excerpt\n\ntwo";
+			terminal.sendInput(`\x1b[200~${multiple}\x1b[201~`);
+			terminal.sendInput("\x1b\r");
+			await vi.waitFor(() => expect(harness.session.getFollowUpMessages()).toEqual([followUp, multiple]));
 			terminal.resize(34, 32);
 			await terminal.waitForRender(internals.renderer);
 			const rows = terminal.getViewport();
 			expect(rows).toContainEqual(expect.stringContaining("Steering: ®nice · “output-1”"));
 			expect(rows).toContainEqual(expect.stringContaining("Follow-up: check again · “A"));
+			expect(rows).toContainEqual(expect.stringContaining("Follow-up: one two · “Alpha"));
 			terminal.sendInput("\x1b[1;3A");
-			expect(internals.defaultEditor.getText()).toBe(`${expected}\n\n${followUp}`);
+			expect(internals.defaultEditor.getText()).toBe(`${expected}\n\n${followUp}\n\n${multiple}`);
 		} finally {
 			finish.resolve();
 			await run;
