@@ -782,6 +782,18 @@ export function composeModelProvider(
 	return provider;
 }
 
+/** Provider and model header commands run synchronously for each request, unlike stored credentials. */
+export function hasRequestHeaderCommand(
+	model: AnyModel,
+	config: ModelsJsonProvider | undefined,
+	extension: ProviderConfigInput | undefined,
+): boolean {
+	return (
+		Object.values(configuredHeaders(config, extension) ?? {}).some(isCommandConfigValue) ||
+		Object.values(rawModelHeaders(model, config, extension) ?? {}).some(isCommandConfigValue)
+	);
+}
+
 export function resolveConfiguredModelHeaders(
 	model: AnyModel,
 	config: ModelsJsonProvider | undefined,

@@ -1,19 +1,75 @@
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import tls from "node:tls";
 import * as undici from "undici";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
 	applyHttpProxySettings,
 	configureHttpDispatcher,
 	formatHttpIdleTimeoutMs,
 	getSessionHttpFetch,
 	HTTP_IDLE_TIMEOUT_CHOICES,
+	preconnectSessionHttp,
 } from "../src/core/http-dispatcher.ts";
 
 const PROXY_ENV_KEYS = ["HTTP_PROXY", "HTTPS_PROXY"] as const;
 const DISPATCHER_PROXY_ENV_KEYS = [...PROXY_ENV_KEYS, "http_proxy", "https_proxy", "NO_PROXY", "no_proxy"] as const;
+
+async function tlsOrigin(SNICallback?: tls.TlsOptions["SNICallback"]) {
+	const dir = mkdtempSync(join(tmpdir(), "pi-preconnect-"));
+	const defaults = tls.getCACertificates();
+	onTestFinished(() => {
+		tls.setDefaultCACertificates(defaults);
+		rmSync(dir, { recursive: true, force: true });
+	});
+	const result = spawnSync("openssl", [
+		"req",
+		"-x509",
+		"-newkey",
+		"ec",
+		"-pkeyopt",
+		"ec_paramgen_curve:P-256",
+		"-nodes",
+		"-subj",
+		"/CN=localhost",
+		"-addext",
+		"subjectAltName=IP:127.0.0.1,DNS:localhost",
+		"-days",
+		"1",
+		"-keyout",
+		join(dir, "key"),
+		"-out",
+		join(dir, "cert"),
+	]);
+	if (result.status !== 0) throw result.error ?? new Error(result.stderr.toString());
+	const cert = readFileSync(join(dir, "cert"), "utf8");
+	tls.setDefaultCACertificates([cert]);
+	const requests: http.IncomingMessage[] = [];
+	const connections: tls.TLSSocket[] = [];
+	const server = https.createServer(
+		{ key: readFileSync(join(dir, "key")), cert, minVersion: "TLSv1.3", SNICallback },
+		(req, res) => {
+			requests.push(req);
+			res.end("ok");
+		},
+	);
+	server.on("secureConnection", (socket) => connections.push(socket));
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	onTestFinished(() => {
+		server.close();
+		server.closeAllConnections();
+	});
+	const address = server.address();
+	if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+	return { server, connections, requests, url: `https://127.0.0.1:${address.port}/v1` };
+}
 
 describe("http proxy settings", () => {
 	let savedEnv: Record<(typeof PROXY_ENV_KEYS)[number], string | undefined>;
@@ -109,8 +165,114 @@ describe("http dispatcher", () => {
 				process.env[key] = value;
 			}
 		}
-		globalThis.fetch = originalFetch;
 		vi.restoreAllMocks();
+		globalThis.fetch = originalFetch;
+	});
+
+	it.each([1000, 0])(
+		"hands one silent TLS connection to the selected dispatcher (timeout %i)",
+		async (httpIdleTimeoutMs) => {
+			const { server, connections, requests, url } = await tlsOrigin();
+			configureHttpDispatcher(1000);
+			const settings = { httpIdleTimeoutMs };
+			const connected = once(server, "secureConnection");
+			preconnectSessionHttp(settings, url);
+			preconnectSessionHttp(settings, `${url}/chat`);
+			await connected;
+			expect(requests).toHaveLength(0);
+			const send = getSessionHttpFetch(settings) ?? fetch;
+			const response = await send(`${url}/chat`, { method: "POST", body: "hello" });
+			expect(await response.text()).toBe("ok");
+			expect(requests).toHaveLength(1);
+			expect(requests[0].method).toBe("POST");
+			expect(connections).toHaveLength(1);
+			expect(requests[0].socket).toBe(connections[0]);
+		},
+	);
+
+	it("joins a pending TLS handshake on immediate submit instead of aborting and redialing", async () => {
+		const hello = Promise.withResolvers<() => void>();
+		const { connections, requests, url } = await tlsOrigin((_name, done) => hello.resolve(() => done(null)));
+		const target = url.replace("127.0.0.1", "localhost");
+		configureHttpDispatcher(1000);
+		const dial = vi.spyOn(tls, "connect");
+		preconnectSessionHttp({ httpIdleTimeoutMs: 1000 }, target);
+		const response = fetch(target, { method: "POST", body: "pasted" });
+		const finishHandshake = await hello.promise;
+		expect(connections).toHaveLength(0);
+		finishHandshake();
+		expect(await (await response).text()).toBe("ok");
+		// Counting completed handshakes alone would miss an aborted first dial.
+		expect(dial).toHaveBeenCalledTimes(1);
+		expect(connections).toHaveLength(1);
+		expect(requests).toHaveLength(1);
+	});
+
+	it.each(["idle timeout", "replacement", "close", "destroy", "origin change"])(
+		"releases unused TLS sockets on %s",
+		async (reason) => {
+			const { server, connections, requests, url } = await tlsOrigin();
+			const httpIdleTimeoutMs = reason === "idle timeout" ? 100 : 0;
+			configureHttpDispatcher(httpIdleTimeoutMs);
+			const connected = once(server, "secureConnection");
+			preconnectSessionHttp({ httpIdleTimeoutMs }, url);
+			await connected;
+			// Destroying before the server's TLS tickets drain can reset the peer.
+			// events.once rejects on that error instead of waiting for close.
+			const closed = new Promise<void>((resolve) => connections[0].once("close", () => resolve()));
+			if (reason === "origin change") {
+				const next = await tlsOrigin();
+				const ready = once(next.server, "secureConnection");
+				preconnectSessionHttp({ httpIdleTimeoutMs }, next.url);
+				await ready;
+				await closed;
+				expect(await fetch(next.url).then((response) => response.text())).toBe("ok");
+				expect(next.connections).toHaveLength(1);
+			} else if (reason === "replacement") {
+				configureHttpDispatcher(2000);
+			} else if (reason === "close" || reason === "destroy") {
+				const dispatcher = undici.getGlobalDispatcher();
+				if (reason === "close") await dispatcher.close();
+				else await dispatcher.destroy();
+				undici.setGlobalDispatcher(originalDispatcher);
+			}
+			await closed;
+			expect(requests).toHaveLength(0);
+		},
+	);
+
+	it("never opens direct connections for proxied, non-HTTPS or host-managed transports", async () => {
+		const tcp = vi.spyOn(net, "connect").mockImplementation(() => {
+			throw new Error("Unexpected direct TCP connection");
+		});
+		const connect = vi.spyOn(tls, "connect").mockImplementation(() => {
+			throw new Error("Unexpected direct connection");
+		});
+		const settings = { httpIdleTimeoutMs: 1000 };
+		const url = "https://example.invalid/v1";
+		process.env.HTTPS_PROXY = "http://127.0.0.1:1";
+		process.env.NO_PROXY = "*";
+		configureHttpDispatcher(1000);
+		preconnectSessionHttp(settings, url);
+		delete process.env.HTTPS_PROXY;
+		configureHttpDispatcher(1000);
+		preconnectSessionHttp({ ...settings, httpProxy: "http://127.0.0.1:1" }, url);
+		preconnectSessionHttp(settings, "http://example.invalid");
+		const dispatcher = undici.getGlobalDispatcher();
+		const custom = new undici.Agent();
+		try {
+			undici.setGlobalDispatcher(custom);
+			preconnectSessionHttp(settings, url);
+		} finally {
+			undici.setGlobalDispatcher(dispatcher);
+			await custom.close();
+		}
+		vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+			throw new Error("Unexpected host fetch");
+		});
+		preconnectSessionHttp(settings, url);
+		expect(tcp).not.toHaveBeenCalled();
+		expect(connect).not.toHaveBeenCalled();
 	});
 
 	// #247: a caught request rejection must not leave a stream error that terminates Node.

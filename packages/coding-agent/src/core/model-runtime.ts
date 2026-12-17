@@ -104,6 +104,7 @@ import {
 	composeModelProvider,
 	configuredApiKey,
 	configuredRequestAuthStatus,
+	hasRequestHeaderCommand,
 	type ProviderAuthFallback,
 	type ProviderConfigInput,
 	resolveCompatibilityRequestConfig,
@@ -896,6 +897,20 @@ export class ModelRuntime implements Models {
 
 	getAuthCheckError(providerId: string): Error | undefined {
 		return this.authCheckErrors.get(providerId);
+	}
+
+	/** Don't run uncached, synchronous request commands on an editor keystroke. */
+	canPrewarmAuth(model: Model<Api>): boolean {
+		return (
+			!this.offline &&
+			!isOfflineModeEnabled("present") &&
+			this.getProviderAuthStatus(model.provider).source !== "models_json_command" &&
+			!hasRequestHeaderCommand(
+				model,
+				this.config.getProvider(model.provider),
+				this.extensionProviders.get(model.provider),
+			)
+		);
 	}
 
 	getAuth(providerId: string, overrides?: ModelRuntimeAuthOverrides): Promise<AuthResult | undefined>;
