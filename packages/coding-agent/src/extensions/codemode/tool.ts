@@ -280,6 +280,7 @@ function describeScriptCall(tool: AgentTool): string | undefined {
  * - `only`: requests leave out the declarations of active `direct` tools; the `codemode` section lists them.
  */
 function prepareCodemodeLoadout(loadout: ToolLoadout, options: CodemodeToolOptions): ToolLoadoutChanges {
+	scheduleStandby();
 	const mode = options.getMode?.() ?? SETTINGS_DEFAULTS.codemode.mode;
 	const callable = new Set(getCodemodeCallableTools(loadout.callable).map((tool) => tool.name));
 	const declared = loadout.declared.filter((tool) => callable.has(tool.name));
@@ -301,6 +302,22 @@ function prepareCodemodeLoadout(loadout: ToolLoadout, options: CodemodeToolOptio
 	};
 }
 
+let warming = false;
+
+// Only active tools prepare loadouts. Coalesce simultaneous loadout rebuilds without blocking startup.
+function scheduleStandby(): void {
+	if (warming || process.versions.bun) return;
+	warming = true;
+	setImmediate(() => {
+		void loadCodemodeExecutor()
+			.then(({ warmCodemodeStandby }) => warmCodemodeStandby())
+			.catch(() => undefined)
+			.finally(() => {
+				warming = false;
+			});
+	}).unref();
+}
+
 export function createCodemodeToolDefinition(
 	options: CodemodeToolOptions = {},
 ): ToolDefinition<typeof codemodeSchema, CodemodeToolDetails | undefined> {
@@ -320,7 +337,7 @@ export function createCodemodeToolDefinition(
 		reachesTools: () => [],
 		// Capable models write the script as raw text instead of a JSON-escaped string.
 		constrainedSampling: { type: "grammar", variants: { openai_lark: CODEMODE_SOURCE_GRAMMAR } },
-		// The sandbox (worker, QuickJS wasm) loads on the first call, not at startup.
+		// A call may arrive before speculative warmup finishes.
 		execute: async (toolCallId, params, signal, onUpdate, ctx) =>
 			(await loadCodemodeExecutor()).executeCodemode(toolCallId, params, signal, onUpdate, ctx, options),
 		...codemodeRenderers,

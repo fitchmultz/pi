@@ -1988,6 +1988,19 @@ describe("Coding Agent Tools", () => {
 	});
 
 	describe("ls tool", () => {
+		it.skipIf(process.platform === "win32")(
+			"follows links for directory suffixes and skips broken links",
+			async () => {
+				mkdirSync(join(testDir, "folder"));
+				writeFileSync(join(testDir, "file"), "");
+				symlinkSync("folder", join(testDir, "alias"));
+				symlinkSync("file", join(testDir, "copy"));
+				symlinkSync("absent", join(testDir, "broken"));
+				const result = await lsTool.execute("ls-links", { path: testDir });
+				expect(getTextOutput(result)).toBe("alias/\ncopy\nfile\nfolder/");
+			},
+		);
+
 		it.each(["Path not found", "Not a directory", "Cannot read directory"])(
 			"PIF-383: removes abort listeners after %s",
 			async (failure) => {

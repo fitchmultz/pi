@@ -80,23 +80,96 @@ export interface ToolSearchMatch {
 	strong: boolean;
 }
 
-/**
- * Search text of a tool: the description and the schema descriptions and property names, and
- * separately the namespace name, description, and instructions. The ranker reads the name from `name`.
- */
-export function createToolSearchDocument(
-	tool: Pick<ToolInfo, "name" | "description" | "parameters">,
-	namespace?: ToolNamespace,
-): ToolSearchDocument {
-	const namespaceText = namespace
-		? [namespace.name, namespace.description ?? "", namespace.instructions ?? ""].join(" ")
-		: "";
-	return {
-		name: tool.name,
-		text: toolSearchText({ description: tool.description, inputSchema: tool.parameters }),
-		namespaceName: namespace?.name,
-		namespaceText,
+type SearchTool = Pick<ToolInfo, "name" | "description" | "parameters">;
+
+// Hosts may edit nested schema descriptions and property names in place. Compare the enumerable
+// fields, not just the root identity, without rebuilding search text or stemming it on every query.
+function watchSchema(schema: object): () => boolean {
+	const nodes = new Map<object, { keys: string[]; values: unknown[] }>();
+	function visit(node: object): void {
+		if (nodes.has(node)) return;
+		const keys = Object.keys(node);
+		const values = Object.values(node);
+		nodes.set(node, { keys, values });
+		for (const value of values) if (value !== null && typeof value === "object") visit(value);
+	}
+	visit(schema);
+	for (const node of nodes.keys()) if (Object.isFrozen(node)) nodes.delete(node);
+	return () => {
+		for (const [node, { keys, values }] of nodes) {
+			const current = Object.keys(node);
+			if (current.length !== keys.length) return false;
+			for (let i = 0; i < keys.length; i++) {
+				if (current[i] !== keys[i] || (node as Record<string, unknown>)[keys[i]] !== values[i]) return false;
+			}
+		}
+		return true;
 	};
+}
+
+interface SearchEntry {
+	description: string;
+	namespaceDescription?: string;
+	instructions?: string;
+	unchanged: () => boolean;
+	declarable: boolean;
+	doc: ToolSearchDocument;
+	indexed: IndexedDocument;
+	scoped?: ToolSearchDocument;
+}
+
+// getAllTools returns new wrappers, but keeps the schema owned by the registered tool.
+const searchEntries = new WeakMap<object, SearchEntry>();
+const indexes = new WeakMap<ToolSearchDocument, IndexedDocument>();
+
+function searchEntry(tool: SearchTool, namespace?: ToolNamespace): SearchEntry {
+	const { parameters, name, description } = tool;
+	const cached = searchEntries.get(parameters);
+	if (
+		cached &&
+		cached.doc.name === name &&
+		cached.description === description &&
+		cached.doc.namespaceName === namespace?.name &&
+		cached.namespaceDescription === namespace?.description &&
+		cached.instructions === namespace?.instructions &&
+		cached.unchanged()
+	)
+		return cached;
+	const doc = Object.freeze({
+		name,
+		text: toolSearchText({ description, inputSchema: parameters }),
+		namespaceName: namespace?.name,
+		namespaceText: namespace
+			? [namespace.name, namespace.description ?? "", namespace.instructions ?? ""].join(" ")
+			: "",
+	});
+	const entry = {
+		description,
+		namespaceDescription: namespace?.description,
+		instructions: namespace?.instructions,
+		unchanged: watchSchema(parameters),
+		declarable: isMcpInputSchemaDeclarable(parameters),
+		doc,
+		indexed: indexDocument(doc),
+	};
+	searchEntries.set(parameters, entry);
+	indexes.set(doc, entry.indexed);
+	return entry;
+}
+
+/** Scoped searches omit shared namespace prose, but still match required server names. */
+export function createToolSearchDocument(
+	tool: SearchTool,
+	namespace?: ToolNamespace,
+	scoped = false,
+): ToolSearchDocument {
+	const entry = searchEntry(tool, namespace);
+	if (!scoped) return entry.doc;
+	if (!entry.scoped) {
+		entry.scoped = Object.freeze({ ...entry.doc, namespaceText: undefined });
+		indexes.set(entry.scoped, { ...entry.indexed, namespaceTerms: new Set() });
+	}
+	return entry.scoped;
 }
 
 /** Lowercase with characters invalid in script identifiers as `_`, so `dev-radius` matches `dev_radius`. */
@@ -108,15 +181,13 @@ function normalizeName(name: string): string {
 }
 
 /**
- * Whether `query` is the tool's name: its full name or a suffix after a `__` separator, so
+ * Spellings that name a tool: its full name or a suffix after a `__` separator, so
  * `thread_read` and `app__thread_read` both name `mcp__app__thread_read`. A `__` separator may be
  * written `_`, as models do: `app_thread_read` and `app thread read` name it too.
  */
-function isExactNameQuery(query: string, name: string): boolean {
-	const single = (text: string) => text.replace(/_+/g, "_");
-	const wanted = single(query);
+function nameSuffixes(name: string): string[] {
 	const segments = normalizeName(name).split("__");
-	return segments.some((_, index) => single(segments.slice(index).join("__")) === wanted);
+	return segments.map((_, index) => segments.slice(index).join("__").replace(/_+/g, "_"));
 }
 
 /** A query word that names a tool or a server instead of describing one. */
@@ -172,17 +243,19 @@ export function matchingNamespaces(namespaces: readonly ToolNamespace[], query: 
 	);
 }
 
-/** Whether the query names the tool: as a whole, or with one of its name words. */
-function namesTool(query: string, words: readonly NameWord[], name: string): boolean {
-	return (
-		isExactNameQuery(normalizeName(query.trim().replace(NAME_EDGES, "")), name) ||
-		words.some((word) => isExactNameQuery(normalizeName(word.text), name))
+/** The whole query and each of its name words, normalized for comparison with tool suffixes. */
+function queryNames(query: string, words: readonly NameWord[]): Set<string> {
+	return new Set(
+		[query.trim().replace(NAME_EDGES, ""), ...words.map((word) => word.text)].map((text) =>
+			normalizeName(text).replace(/_+/g, "_"),
+		),
 	);
 }
 
 /** A document split into the fields the ranker weighs differently. */
 interface IndexedDocument {
 	name: string;
+	suffixes: readonly string[];
 	/** Terms of the name, for example `mcp`, `app`, `thread`, `read` for `mcp__app__thread_read`. */
 	nameTerms: ReadonlySet<string>;
 	/** Whether `mcp` occurs in an actual tool or server name, beyond the protocol prefix. */
@@ -208,6 +281,7 @@ function indexDocument(document: ToolSearchDocument): IndexedDocument {
 	const namespaceTerms = nameTerms(namespace);
 	return {
 		name: document.name,
+		suffixes: nameSuffixes(document.name),
 		nameTerms: new Set(toolTerms),
 		hasMcpNameTerm:
 			toolTerms.includes("mcp", document.name.startsWith("mcp__") ? 1 : 0) ||
@@ -275,7 +349,7 @@ export class Bm25Ranker {
 		const names = nameWords(query);
 		const required = names.filter((word) => word.required);
 		if ((queryTerms.size === 0 && required.length === 0) || documents.length === 0 || limit <= 0) return [];
-		const indexed = documents.map(indexDocument);
+		const indexed = documents.map((document) => indexes.get(document) ?? indexDocument(document));
 		const averageLength = indexed.reduce((sum, document) => sum + document.textLength, 0) / indexed.length || 1;
 		const idf = new Map(
 			[...queryTerms].map((term) => {
@@ -287,11 +361,13 @@ export class Bm25Ranker {
 			}),
 		);
 		const fullNameBonus = [...idf.values()].reduce((sum, value) => sum + value, 0);
-		const named = indexed.filter((document) => namesTool(query, names, document.name));
+		const wanted = queryNames(query, names);
+		const matchesName = (name: string) => wanted.has(name);
+		const named = indexed.filter((document) => document.suffixes.some(matchesName));
 		// Name terms of every tool the query names, ranked or not.
 		const namedTerms = [
 			...named.map((document) => document.nameTerms),
-			...otherNames.filter((name) => namesTool(query, names, name)).map((name) => new Set(tokenize(name))),
+			...otherNames.filter((name) => nameSuffixes(name).some(matchesName)).map((name) => new Set(tokenize(name))),
 		];
 		// Every term belongs to the name of a tool the query names: the query names tools and describes none.
 		const onlyNames =
@@ -446,26 +522,31 @@ async function searchAndLoad(
 	const preferInlineCodemode =
 		callableByName !== undefined && requestModel !== undefined && getMidConvoToolSupport(requestModel) === "none";
 	const all = searchCandidates(tools.getAllTools(), query);
-	const modelAllowed = new Set(
-		all
-			.filter(
-				(tool) =>
-					!hidden.has(tool.name) &&
-					allowsModelCaller(tool.callers, tool.exposure) &&
-					isMcpInputSchemaDeclarable(tool.parameters),
-			)
-			.map((tool) => tool.name),
-	);
-	const isSearchable = (tool: ToolInfo) =>
-		modelAllowed.has(tool.name)
-			? tool.exposure === "codemode" || tool.exposure === "deferred"
-			: callableByName?.has(tool.name) === true;
-	const searchable = all.filter(isSearchable);
-	const others = all.filter((tool) => !isSearchable(tool));
-	const documents = searchable.map((tool) => createToolSearchDocument(tool, tool.namespace));
+	const modelAllowed = new Set<string>();
+	const searchable = new Map<string, ToolInfo>();
+	const others: ToolInfo[] = [];
+	const documents: ToolSearchDocument[] = [];
+	for (const tool of all) {
+		const deferred = tool.exposure === "codemode" || tool.exposure === "deferred";
+		const modelCaller = !hidden.has(tool.name) && allowsModelCaller(tool.callers, tool.exposure);
+		const callable = callableByName?.has(tool.name);
+		if (!(modelCaller && deferred) && !callable) {
+			others.push(tool);
+			continue;
+		}
+		const entry = searchEntry(tool, tool.namespace);
+		const allowed = modelCaller && entry.declarable;
+		if (allowed) modelAllowed.add(tool.name);
+		if (allowed ? deferred : callable) {
+			searchable.set(tool.name, tool);
+			documents.push(entry.doc);
+		} else {
+			others.push(tool);
+		}
+	}
 	const otherNames = others.map((tool) => tool.name);
 	const matches = new Bm25Ranker().rank(query, documents, documents.length, otherNames).flatMap((match) => {
-		const tool = searchable.find((candidate) => candidate.name === match.name);
+		const tool = searchable.get(match.name);
 		return tool ? [{ tool, strong: match.strong }] : [];
 	});
 	const loaded: ToolInfo[] = [];
@@ -499,15 +580,24 @@ async function searchAndLoad(
 	const notOffered: string[] = [];
 	const unknown: string[] = [];
 	const names = nameWords(query);
+	const wanted = queryNames(query, names);
 	for (const tool of others) {
-		if (namesTool(query, names, tool.name)) (declared.has(tool.name) ? active : notOffered).push(tool.name);
+		if (nameSuffixes(tool.name).some((name) => wanted.has(name)))
+			(declared.has(tool.name) ? active : notOffered).push(tool.name);
 	}
-	for (const word of names) {
-		const known = all.some((tool) => {
-			const terms = new Set([...nameTerms(tool.name), ...nameTerms(tool.namespace?.name ?? "")]);
-			return word.terms.every((term) => terms.has(term));
-		});
-		if (!known && foundCount === 0) unknown.push(word.text);
+	if (foundCount === 0) {
+		for (const word of names) {
+			const known =
+				documents.some((doc) => {
+					const index = indexes.get(doc)!;
+					return word.terms.every((term) => index.nameTerms.has(term) || index.namespaceNameTerms.has(term));
+				}) ||
+				others.some((tool) => {
+					const terms = new Set([...nameTerms(tool.name), ...nameTerms(tool.namespace?.name ?? "")]);
+					return word.terms.every((term) => terms.has(term));
+				});
+			if (!known) unknown.push(word.text);
+		}
 	}
 	const closest =
 		foundCount > 0 || active.length > 0

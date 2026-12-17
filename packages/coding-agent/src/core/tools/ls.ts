@@ -1,3 +1,4 @@
+import type { Dirent } from "node:fs";
 import { readdir as fsReaddir, stat as fsStat } from "node:fs/promises";
 import nodePath from "path";
 import { type Static, Type } from "typebox";
@@ -122,16 +123,18 @@ async function listDirectory(
 	signal?.throwIfAborted();
 	if (!stat.isDirectory()) throw new Error(`Not a directory: ${dirPath}`);
 
-	let entries: string[];
+	let entries: (string | Dirent)[];
 	try {
-		entries = await ops.readdir(dirPath);
+		entries =
+			ops === defaultLsOperations ? await fsReaddir(dirPath, { withFileTypes: true }) : await ops.readdir(dirPath);
 	} catch (error) {
 		throw new Error(`Cannot read directory: ${error instanceof Error ? error.message : String(error)}`, {
 			cause: error,
 		});
 	}
 	signal?.throwIfAborted();
-	entries.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+	const nameOf = (entry: string | Dirent) => (typeof entry === "string" ? entry : entry.name);
+	entries.sort((a, b) => nameOf(a).toLowerCase().localeCompare(nameOf(b).toLowerCase()));
 
 	// A limit of 0 would report "(empty directory)" for a nonempty directory.
 	const effectiveLimit = Math.max(1, Math.floor(limit));
@@ -143,15 +146,20 @@ async function listDirectory(
 			entryLimitReached = true;
 			break;
 		}
+		const name = nameOf(entry);
+		// Node resolves unknown directory entry types. Follow symlinks as before, skipping broken links.
 		let entryStat: typeof stat;
-		try {
-			entryStat = await ops.stat(nodePath.join(dirPath, entry));
-		} catch {
-			// Skip entries we cannot stat.
-			continue;
+		if (typeof entry === "string" || entry.isSymbolicLink()) {
+			try {
+				entryStat = await ops.stat(nodePath.join(dirPath, name));
+			} catch {
+				continue;
+			}
+			signal?.throwIfAborted();
+		} else {
+			entryStat = entry;
 		}
-		signal?.throwIfAborted();
-		results.push(entryStat.isDirectory() ? `${entry}/` : entry);
+		results.push(entryStat.isDirectory() ? `${name}/` : name);
 	}
 
 	if (results.length === 0) {

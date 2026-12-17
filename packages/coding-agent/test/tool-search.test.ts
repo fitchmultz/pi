@@ -1,3 +1,6 @@
+import { setImmediate } from "node:timers/promises";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { createMcpToolName } from "@earendil-works/pi-mcp";
@@ -18,6 +21,53 @@ function tool(name: string, description: string, properties: Record<string, unkn
 		execute: async () => ({ content: [], details: undefined }),
 	};
 }
+
+describe("search index lifetime", () => {
+	it("shares both views across wrappers and invalidates mutable tool and namespace fields", () => {
+		const field = { type: "string", description: "orchards" };
+		const entry = tool("fruit", "Harvest", { field });
+		const namespace = { name: "farm", description: "irrigation", instructions: "weather" };
+		const doc = (scoped = false) => createToolSearchDocument({ ...entry }, { ...namespace }, scoped);
+		const first = doc();
+		const scoped = doc(true);
+		expect(doc()).toBe(first);
+		expect(doc(true)).toBe(scoped);
+		const ranker = new Bm25Ranker();
+		expect(ranker.rank("weather", [first], 1)).toHaveLength(1);
+		expect(ranker.rank("weather", [scoped], 1)).toEqual([]);
+		expect(ranker.rank("+farm harvest", [scoped], 1)).toHaveLength(1);
+		field.description = "greenhouse";
+		expect(ranker.rank("greenhouse", [doc(true)], 1)).toHaveLength(1);
+		expect(ranker.rank("orchards", [doc()], 1)).toEqual([]);
+		namespace.instructions = "forecast";
+		expect(doc().namespaceText).toContain("forecast");
+		namespace.description = "drainage";
+		expect(doc().namespaceText).toContain("drainage");
+		namespace.name = "market";
+		expect(doc(true).namespaceName).toBe("market");
+		entry.description = "Produce";
+		expect(doc().text).toContain("Produce");
+		entry.name = "vegetables";
+		expect(doc().name).toBe("vegetables");
+	});
+
+	it("releases both document views and the schema when its last tool goes away", async () => {
+		function register() {
+			const entry = tool("temporary", "Harvest");
+			return [
+				entry.parameters,
+				createToolSearchDocument(entry),
+				createToolSearchDocument(entry, undefined, true),
+			].map((value) => new WeakRef(value));
+		}
+		setFlagsFromString("--expose-gc");
+		const gc = runInNewContext("gc") as () => void;
+		const refs = register();
+		await setImmediate();
+		gc();
+		expect(refs.map((ref) => ref.deref())).toEqual([undefined, undefined, undefined]);
+	});
+});
 
 describe("Bm25Ranker", () => {
 	const tools = [
@@ -626,14 +676,17 @@ describe("tool_search with similarly named MCP servers", () => {
 describe("tool_search with provider-incompatible input schemas", () => {
 	it.each([true, false])("does not promote a non-declarable schema (codemode active: %s)", async (codemodeActive) => {
 		const name = "mcp__docs__vector";
-		const vector = tool(name, "Vector search.", { $vectorSearch: { type: "string" } });
+		const fields: Record<string, unknown> = { $vectorSearch: { type: "string" } };
+		const vector = tool(name, "Vector search.", fields);
+		let refresh!: () => void;
 		const harness = await createHarness({
 			initialActiveToolNames: codemodeActive ? ["tool_search", "codemode"] : ["tool_search"],
 			extensionFactories: [
 				createToolSearchExtension(),
 				createCodemodeExtension(),
 				(pi) => {
-					pi.registerTool({ ...createToolDefinitionFromAgentTool(vector), exposure: "deferred" });
+					refresh = () => pi.registerTool({ ...createToolDefinitionFromAgentTool(vector), exposure: "deferred" });
+					refresh();
 				},
 			],
 		});
@@ -654,6 +707,18 @@ describe("tool_search with provider-incompatible input schemas", () => {
 				text: expect.stringContaining(codemodeActive ? "$vectorSearch" : "cannot load it"),
 			});
 			expect(harness.session.getActiveToolNames()).not.toContain(name);
+			// An extension can fix its schema without replacing the root parameters object.
+			fields.vector = fields.$vectorSearch;
+			delete fields.$vectorSearch;
+			refresh();
+			harness.setResponses([
+				fauxAssistantMessage([fauxToolCall("tool_search", { query: name })], { stopReason: "toolUse" }),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("load the corrected tool");
+			const updated = getToolResult(harness, "tool_search");
+			expect(updated.details).toEqual(codemodeActive ? { loaded: [], inline: [name] } : { loaded: [name] });
+			expect(updated.content[0]).toMatchObject({ type: "text", text: expect.not.stringContaining("$vectorSearch") });
 		} finally {
 			harness.cleanup();
 		}

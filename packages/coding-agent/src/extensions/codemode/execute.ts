@@ -1,6 +1,6 @@
 /**
  * Runs one codemode script in the sandbox. Split from tool.ts and loaded through
- * execute.lazy.ts so the sandbox runtime only loads when a script runs.
+ * execute.lazy.ts so the sandbox runtime can warm after the tool becomes active.
  */
 
 import type { AgentTool, AgentToolCallOutcome, AgentToolResult } from "@earendil-works/pi-agent-core";
@@ -216,7 +216,7 @@ const takeStandbyWorker: NonNullable<CodemodeSandboxOptions["takeStandbyWorker"]
 		standby.worker.dead ||
 		standby.wasm !== wasm ||
 		memoryLimitBytes !== CODEMODE_MEMORY_LIMIT_BYTES ||
-		String(workerUrl) !== String(previousUrl)
+		(previousUrl !== undefined && String(workerUrl) !== String(previousUrl))
 	) {
 		evictStandby();
 		if (activeCodemodeWorkers > maxCodemodeWorkers()) throw new Error("Codemode standby worker is still exiting");
@@ -224,18 +224,33 @@ const takeStandbyWorker: NonNullable<CodemodeSandboxOptions["takeStandbyWorker"]
 	}
 	const { worker } = standby;
 	clearStandby();
+	// The reservation now owns this worker. Overlap its script with the next fresh VM's boot.
+	replenishStandby();
 	return worker;
 };
 
 function releaseAfterScriptExit(): void {
 	releaseCodemodeWorker();
+	replenishStandby();
+}
+
+/** Speculative only: an actual script still observes any loader failure via its normal admission. */
+export async function warmCodemodeStandby(): Promise<void> {
+	if (standby || process.versions.bun || activeCodemodeWorkers || codemodeWorkerWaiters.length) return;
+	const wasm = await loadQuickJSWasm(getQuickJSWasmPath());
+	if (standby || activeCodemodeWorkers || codemodeWorkerWaiters.length) return;
+	standbyWorkerUrl = getCodemodeWorkerSpecifier();
+	cachedWasm = wasm;
+	replenishStandby();
+}
+
+function replenishStandby(): void {
 	if (
-		activeCodemodeWorkers ||
+		activeCodemodeWorkers >= maxCodemodeWorkers() ||
 		codemodeWorkerWaiters.length ||
 		standby ||
 		process.versions.bun ||
-		!cachedWasm ||
-		!standbyWorkerUrl
+		!cachedWasm
 	) {
 		return;
 	}
@@ -1447,9 +1462,7 @@ function createDiscovery(
 		const documents = searchableTools.flatMap((tool) => {
 			const toolNamespace = namespaceOf(tool.name);
 			if (scope && !scope.some((target) => target.name === toolNamespace?.name)) return [];
-			const document = createToolSearchDocument(tool, toolNamespace);
-			// A scoped search should not rank every tool for words in the shared namespace description.
-			return [namespace ? { ...document, namespaceText: undefined } : document];
+			return [createToolSearchDocument(tool, toolNamespace, Boolean(namespace))];
 		});
 		const byName =
 			searchableTools.length > tools.length ? new Map(searchableTools.map((t) => [t.name, t])) : undefined;

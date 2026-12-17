@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resizeImage } from "../src/utils/image-resize.ts";
+import { loadSharp } from "../src/utils/sharp.ts";
 
 // Small 1x1 red PNG image (base64) - same fixture as image-resize-callers.test.ts.
 const TINY_PNG_BASE64 =
@@ -8,6 +9,7 @@ const TINY_PNG_BASE64 =
 
 describe("image resize worker teardown", () => {
 	afterEach(() => {
+		vi.useRealTimers();
 		vi.restoreAllMocks();
 	});
 
@@ -15,22 +17,48 @@ describe("image resize worker teardown", () => {
 	// could start a new worker while the previous one was still shutting down, which
 	// aborted the process on macOS with Node 24. resizeImage must not resolve while a
 	// worker it started is still terminating.
-	it("does not resolve until the resize worker has finished terminating", async () => {
-		const originalTerminate = Worker.prototype.terminate;
-		let pendingTerminations = 0;
-		vi.spyOn(Worker.prototype, "terminate").mockImplementation(function (this: Worker) {
-			pendingTerminations++;
-			return originalTerminate.apply(this).finally(() => {
-				pendingTerminations--;
-			});
-		});
-
+	it("reuses a decoder within a burst but waits for idle teardown before the next burst", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const posts = vi.spyOn(Worker.prototype, "postMessage");
+		const terminate = Worker.prototype.terminate;
+		const held = Promise.withResolvers<number>();
+		const stop = vi.spyOn(Worker.prototype, "terminate").mockReturnValueOnce(held.promise);
 		const bytes = new Uint8Array(Buffer.from(TINY_PNG_BASE64, "base64"));
+		const first = await resizeImage(bytes, "image/png");
+		expect(first?.data).toBe(TINY_PNG_BASE64);
+		expect(await resizeImage(bytes, "image/png")).toEqual(first);
+		expect(posts.mock.contexts[0]).toBe(posts.mock.contexts[1]);
+		expect(stop).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1000);
+		expect(stop).toHaveBeenCalledOnce();
+		const next = resizeImage(bytes, "image/png");
+		await Promise.resolve();
+		expect(posts).toHaveBeenCalledTimes(2);
+		held.resolve(terminate.call(stop.mock.contexts[0]));
+		expect(await next).toEqual(first);
+		expect(posts.mock.contexts[2]).not.toBe(posts.mock.contexts[0]);
+		vi.advanceTimersByTime(1000);
+		await stop.mock.results.at(-1)!.value;
+	});
 
-		for (let i = 0; i < 2; i++) {
-			const result = await resizeImage(bytes, "image/png");
-			expect(result).not.toBeNull();
-			expect(pendingTerminations).toBe(0);
-		}
+	it("cancels an active decode without retrying it in-process", async () => {
+		const stop = vi.spyOn(Worker.prototype, "terminate");
+		const controller = new AbortController();
+		const pending = resizeImage(Buffer.from(TINY_PNG_BASE64, "base64"), "image/png", undefined, controller.signal);
+		await Promise.resolve();
+		controller.abort();
+		await expect(pending).rejects.toBe(controller.signal.reason);
+		expect(stop).toHaveBeenCalledOnce();
+	});
+
+	it.skipIf(!loadSharp())("releases an oversized Photon heap immediately", async () => {
+		const sharp = loadSharp()!;
+		const bytes = await sharp({ create: { width: 2150, height: 2150, channels: 4, background: "black" } })
+			.png()
+			.toBuffer();
+		const stop = vi.spyOn(Worker.prototype, "terminate");
+		const result = await resizeImage(bytes, "image/png", { maxWidth: 2400, maxHeight: 2400 });
+		expect(result?.wasResized).toBe(false);
+		expect(stop).toHaveBeenCalledOnce();
 	});
 });

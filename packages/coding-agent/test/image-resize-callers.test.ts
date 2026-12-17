@@ -71,16 +71,16 @@ describe("image resize callers", () => {
 			maxTokens: 100,
 		};
 		const ctx = { cwd: testDir, model } as unknown as ExtensionToolContext;
-
+		const { signal } = new AbortController();
 		await createReadToolDefinition(testDir).execute(
 			"test-read-model-profile",
 			{ path: imagePath },
-			undefined,
+			signal,
 			undefined,
 			ctx,
 		);
 
-		expect(resizeImage).toHaveBeenCalledWith(expect.any(Uint8Array), "image/png", resize);
+		expect(resizeImage).toHaveBeenCalledWith(expect.any(Uint8Array), "image/png", resize, signal);
 	});
 
 	it("can defer resizing file attachments until prompt dispatch", async () => {

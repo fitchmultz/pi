@@ -18,6 +18,7 @@ import {
 	CODEMODE_STORE_ENTRY_TYPE,
 	type CodemodeStoreEntryData,
 	type CodemodeToolDetails,
+	createCodemodeToolDefinition,
 } from "../src/extensions/codemode/tool.ts";
 
 afterEach(() => {
@@ -59,7 +60,7 @@ describe("process-wide standby admission", () => {
 	const run = (code: string, signal?: AbortSignal) =>
 		executeCodemode("standby", { code }, signal, undefined, undefined);
 
-	// Wait for worker exit and replenishment without polling or advancing the idle timer.
+	// Observe replenishment without polling or advancing the idle timer.
 	function observeStandbys() {
 		const factory = codemode.createStandbyCodemodeWorker;
 		const create = vi.spyOn(codemode, "createStandbyCodemodeWorker");
@@ -74,6 +75,36 @@ describe("process-wide standby admission", () => {
 			});
 		return { create, nextStandby };
 	}
+
+	it("warms an active loadout and replenishes the standby while the first script still runs", async () => {
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "2");
+		const { nextStandby } = observeStandbys();
+		const first = nextStandby();
+		createCodemodeToolDefinition().prepareLoadout!({
+			callable: [],
+			registered: [],
+			declared: [],
+			getNamespace: () => undefined,
+			getExposure: () => "direct",
+			getPromptGuidelines: () => [],
+		});
+		const standby = await first;
+		const post = vi.spyOn(Worker.prototype, "postMessage");
+		const controller = new AbortController();
+		const replacement = nextStandby();
+		const running = run("while (true) {}", controller.signal);
+		const next = await replacement;
+		try {
+			expect(standby.dead).toBe(false);
+			expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "start" }));
+		} finally {
+			controller.abort();
+			await running;
+			await standby.exited;
+			next.dispose();
+			await next.exited;
+		}
+	});
 
 	it("handles a shared missing WASM file even when the first execution aborts before launch", async () => {
 		const missing = `${config.getQuickJSWasmPath()}.missing`;
