@@ -1,6 +1,7 @@
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -676,6 +677,24 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		expect(console.warn).not.toHaveBeenCalled();
 	});
 
+	it.skipIf(platform !== originalPlatform).each(["shared", "symlink", "other owner"])(
+		"rejects an unsafe Git cache before Git can read its config (%s)",
+		async (kind) => {
+			mkdirSync(dirname(gitCache), { recursive: true });
+			const directory = kind === "symlink" ? join(root, "target") : gitCache;
+			mkdirSync(directory, { mode: 0o700 });
+			if (kind === "symlink") symlinkSync(directory, gitCache);
+			if (kind === "shared") chmodSync(directory, 0o770);
+			if (kind === "other owner") vi.spyOn(process, "getuid").mockReturnValue(statSync(directory).uid + 1);
+
+			await expect(runForkUpdate({ force: true })).rejects.toThrow(`Remove only ${gitCache}`);
+			expect(childProcess.spawnProcess).not.toHaveBeenCalled();
+			expect(readdirSync(gitCache)).toEqual([]);
+			expect(statSync(directory).mode & 0o777).toBe(kind === "shared" ? 0o770 : 0o700);
+			expect(existsSync(`${selector}.lock`)).toBe(false);
+		},
+	);
+
 	it("offers the previous commit on the next fetch and builds each main in a fresh worktree", async () => {
 		await runForkUpdate({ force: true });
 		expectNoWorktrees();
@@ -690,6 +709,28 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		expect(existsSync(second.script)).toBe(false);
 		expectNoWorktrees();
 	});
+
+	it.skipIf(platform !== originalPlatform).each([false, true])(
+		"warns on Git cleanup failure without changing the update result (installer failed: %s)",
+		async (failed) => {
+			failInstall = failed;
+			const base = vi.mocked(childProcess.spawnProcessSync).getMockImplementation()!;
+			vi.mocked(childProcess.spawnProcessSync).mockImplementation((command, args, options) => {
+				if (command === "git" && args[0] === "worktree" && args[1] === "prune") {
+					return spawnSync(command, [...args, "--invalid-option"], options);
+				}
+				return base(command, args, options);
+			});
+
+			await handlePackageCommand(["update", "--fork"]);
+
+			expect(process.exitCode).toBe(failed ? 1 : undefined);
+			if (failed) expect(console.error).toHaveBeenCalledWith(expect.stringContaining("exited with code 23"));
+			expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("git worktree prune failed"));
+			expect(existsSync(temporarySource!)).toBe(false);
+			expect(existsSync(`${selector}.lock`)).toBe(false);
+		},
+	);
 
 	it("reports installer failure without success or pruning, leaves the selector and cleans up", async () => {
 		failInstall = true;

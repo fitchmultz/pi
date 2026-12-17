@@ -176,7 +176,15 @@ export async function runForkUpdate(options: ForkUpdateOptions = {}): Promise<vo
 		};
 		// Keep a ref for Git to negotiate the next fetch, but never reuse a build directory.
 		const gitCache = join(cacheDir, "source.git");
-		mkdirSync(gitCache, { recursive: true, mode: 0o700 });
+		// Git reuses local configuration and hooks when reinitializing an existing repository.
+		const existing = lstatSync(gitCache, { throwIfNoEntry: false });
+		if (!existing) {
+			mkdirSync(gitCache, { mode: 0o700 });
+		} else if (!existing.isDirectory() || existing.uid !== process.getuid?.() || (existing.mode & 0o077) !== 0) {
+			throw new Error(
+				`The Git cache must be a private directory you own, not a symlink. Remove only ${gitCache} and retry.`,
+			);
+		}
 		await run("git", ["init", "--bare", "--quiet"], gitCache);
 		await run(
 			"git",
@@ -186,7 +194,13 @@ export async function runForkUpdate(options: ForkUpdateOptions = {}): Promise<vo
 		const commit = capture("git", ["rev-parse", "--verify", "FETCH_HEAD^{commit}"], gitCache, env);
 		if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`Invalid fork main commit: ${commit}`);
 		console.log(`Installing fitchmultz/pi main at ${commit}`);
-		pruneWorktrees = () => capture("git", ["worktree", "prune"], gitCache, gitEnv);
+		pruneWorktrees = () => {
+			try {
+				capture("git", ["worktree", "prune"], gitCache, gitEnv);
+			} catch (error) {
+				console.warn(`Warning: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		};
 		await run("git", ["worktree", "add", "--detach", source, commit], gitCache);
 		// Only the installer needs dependencies here. It installs the full build toolchain in the archive.
 		await run(node, [npm, "ci", "--workspaces=false", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"]);

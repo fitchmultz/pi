@@ -116,7 +116,8 @@ npm global configuration, not the native Node prefix's registry credentials or
 ambient provider keys and `NODE_OPTIONS`.
 
 The updater keeps a bare Git repository in `~/.cache/pi-fork/source.git` so later
-updates can download just the changes. Each update uses a fresh temporary checkout
+updates can download just the changes. This must be a private directory owned by
+your user account, not a symlink. Each update uses a fresh temporary checkout
 with only the installer's dependencies. The full build dependencies are installed
 once, in the isolated release build.
 
