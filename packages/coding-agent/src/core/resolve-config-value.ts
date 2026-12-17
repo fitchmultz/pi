@@ -28,19 +28,20 @@ class CommandResultCache {
 		commandConfig: string,
 		run: () => Promise<string | undefined>,
 		signal?: AbortSignal,
+		refresh = false,
 	): Promise<string | undefined> {
 		signal?.throwIfAborted();
-		if (this.results.has(commandConfig)) {
+		if (!refresh && this.results.has(commandConfig)) {
 			return Promise.resolve(this.results.get(commandConfig));
 		}
 		const existing = this.inFlight.get(commandConfig);
-		if (existing) {
+		if (!refresh && existing) {
 			return raceWithSignal(existing, signal);
 		}
 		const promise = run().then(
 			(result) => {
 				if (this.inFlight.get(commandConfig) === promise) {
-					this.results.set(commandConfig, result);
+					if (!refresh || result !== undefined) this.results.set(commandConfig, result);
 					this.inFlight.delete(commandConfig);
 				}
 				return result;
@@ -454,7 +455,37 @@ export function resolveConfigValueUncached(config: string, env?: Record<string, 
 }
 
 export function resolveConfigValueOrThrow(config: string, description: string, env?: Record<string, string>): string {
-	const resolvedValue = resolveConfigValueUncached(config, env);
+	return requireResolvedValue(resolveConfigValueUncached(config, env), config, description, env);
+}
+
+/** Request-scoped commands must run afresh even when a stored credential uses the same command. */
+export async function resolveConfigValueUncachedAsync(
+	config: string,
+	env?: Record<string, string>,
+	options?: { signal?: AbortSignal },
+): Promise<string | undefined> {
+	options?.signal?.throwIfAborted();
+	const reference = parseConfigValueReference(config);
+	return reference.type === "command"
+		? raceWithSignal(executeCommandUncachedAsync(reference.config), options?.signal)
+		: resolveTemplate(reference.parts, env);
+}
+
+export async function resolveConfigValueAsyncOrThrow(
+	config: string,
+	description: string,
+	env?: Record<string, string>,
+	options?: { signal?: AbortSignal },
+): Promise<string> {
+	return requireResolvedValue(await resolveConfigValueUncachedAsync(config, env, options), config, description, env);
+}
+
+function requireResolvedValue(
+	resolvedValue: string | undefined,
+	config: string,
+	description: string,
+	env?: Record<string, string>,
+): string {
 	if (resolvedValue !== undefined) {
 		return resolvedValue;
 	}
@@ -495,6 +526,20 @@ export function resolveHeaders(
 	return Object.keys(resolved).length > 0 ? resolved : undefined;
 }
 
+export async function resolveHeadersAsyncOrThrow(
+	headers: Record<string, string> | undefined,
+	description: string,
+	env?: Record<string, string>,
+	options?: { signal?: AbortSignal },
+): Promise<Record<string, string> | undefined> {
+	if (!headers) return undefined;
+	const resolved: Record<string, string> = {};
+	for (const [key, value] of Object.entries(headers)) {
+		resolved[key] = await resolveConfigValueAsyncOrThrow(value, `${description} header "${key}"`, env, options);
+	}
+	return Object.keys(resolved).length > 0 ? resolved : undefined;
+}
+
 export function resolveHeadersOrThrow(
 	headers: Record<string, string> | undefined,
 	description: string,
@@ -519,6 +564,15 @@ export function refreshConfigValueCache(config: string): string | undefined {
 		commandCache.set(config, refreshed);
 	}
 	return refreshed;
+}
+
+/** Refresh without letting a late result overwrite a newer refresh or invalidation. */
+export async function refreshConfigValueCacheAsync(
+	config: string,
+	options?: { signal?: AbortSignal },
+): Promise<string | undefined> {
+	if (!isCommandConfigValue(config)) return undefined;
+	return commandCache.getOrRunAsync(config, () => executeCommandUncachedAsync(config), options?.signal, true);
 }
 
 /** Forget the cached result of one config value, so its next resolution runs the command again. */

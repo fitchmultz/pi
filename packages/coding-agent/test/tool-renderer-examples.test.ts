@@ -8,8 +8,8 @@ import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { initTheme } from "../src/core/theme/theme.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { claudeSonnet45 } from "./fixtures/models.ts";
 
 const examplesDir = join(import.meta.dirname, "../examples/extensions");

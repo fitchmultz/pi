@@ -21,6 +21,11 @@
 			"import": "./dist/bundle/index.js",
 			"default": "./dist/bundle/index.js"
 		},
+		"./headless": {
+			"types": "./dist/headless.d.ts",
+			"import": "./dist/bundle/headless.js",
+			"default": "./dist/bundle/headless.js"
+		},
 		"./rpc-entry": {
 			"import": "./dist/bundle/rpc-entry.js"
 		}

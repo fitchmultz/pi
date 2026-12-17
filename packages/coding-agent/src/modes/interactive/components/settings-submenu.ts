@@ -10,7 +10,8 @@ import {
 	Text,
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
-import { getSelectListTheme, theme } from "../theme/theme.ts";
+import { theme } from "../../../core/theme/theme.ts";
+import { getSelectListTheme } from "../../../core/theme/widgets.ts";
 import { keyText } from "./keybinding-hints.ts";
 import { ListContainer, UNCHANGED_LIST_WHEEL } from "./list-mouse.ts";
 

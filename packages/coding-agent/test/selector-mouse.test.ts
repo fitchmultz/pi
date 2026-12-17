@@ -16,6 +16,8 @@ import { KeybindingsManager } from "../src/core/keybindings.ts";
 import type { ModelRuntime } from "../src/core/model-runtime.ts";
 import type { SessionInfo, SessionTreeNode } from "../src/core/session-manager.ts";
 import { SETTINGS_DEFAULTS } from "../src/core/settings-defaults.ts";
+import { initTheme, theme } from "../src/core/theme/theme.ts";
+import { getSettingsListTheme } from "../src/core/theme/widgets.ts";
 import { showLlamaUi } from "../src/extensions/llama/ui.ts";
 import { McpManagerView } from "../src/extensions/mcp/ui.ts";
 import { ExtensionSelectorComponent } from "../src/modes/interactive/components/extension-selector.ts";
@@ -35,7 +37,6 @@ import { ThinkingSelectorComponent } from "../src/modes/interactive/components/t
 import { TreeSelectorComponent } from "../src/modes/interactive/components/tree-selector.ts";
 import { TrustSelectorComponent } from "../src/modes/interactive/components/trust-selector.ts";
 import { UserMessageSelectorComponent } from "../src/modes/interactive/components/user-message-selector.ts";
-import { getSettingsListTheme, initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 
 const keybindings = new KeybindingsManager();
 const selectItems = (labels: string[]) => labels.map((label) => ({ value: label, label }));

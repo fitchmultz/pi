@@ -7,10 +7,10 @@ import { resetCapabilitiesCache, setCapabilities, Text, TuiAltScreen } from "@ea
 import type { Terminal as XtermTerminal } from "@xterm/headless";
 import { afterEach, beforeAll, describe, expect, test } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
+import { initTheme } from "../src/core/theme/theme.ts";
 import { ChatContainer } from "../src/modes/interactive/components/activity.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { UserMessageComponent } from "../src/modes/interactive/components/user-message.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { createInteractiveTui } from "../src/modes/interactive/tui-renderer.ts";
 
 beforeAll(() => initTheme("dark"));

@@ -3,7 +3,7 @@
  */
 
 import { Text, type TUI } from "@earendil-works/pi-tui";
-import { theme } from "../theme/theme.ts";
+import { theme } from "../../../core/theme/theme.ts";
 import { ExtensionSelectorComponent } from "./extension-selector.ts";
 import { radiusShimmer, startBrandAnimation } from "./provider-brand.ts";
 

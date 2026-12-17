@@ -13,7 +13,7 @@ import {
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
 import type { CompactView } from "../../../core/settings-manager.ts";
-import { theme } from "../theme/theme.ts";
+import { theme } from "../../../core/theme/theme.ts";
 import { AssistantMessageComponent } from "./assistant-message.ts";
 import { BashExecutionComponent } from "./bash-execution.ts";
 import { BranchSummaryMessageComponent } from "./branch-summary-message.ts";

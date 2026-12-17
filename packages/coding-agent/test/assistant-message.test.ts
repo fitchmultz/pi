@@ -1,9 +1,11 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { Container, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import hljs from "highlight.js/lib/core";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { initTheme } from "../src/core/theme/theme.ts";
+import { getMarkdownTheme } from "../src/core/theme/widgets.ts";
 import { AssistantMessageComponent } from "../src/modes/interactive/components/assistant-message.ts";
 import { UserMessageComponent } from "../src/modes/interactive/components/user-message.ts";
-import { getMarkdownTheme, initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 import * as syntaxHighlight from "../src/utils/syntax-highlight.ts";
 
@@ -36,6 +38,33 @@ function createAssistantMessage(
 
 describe("AssistantMessageComponent", () => {
 	afterEach(() => vi.restoreAllMocks());
+
+	test.each(["close", "abort"])("bounds open-fence parsing and restores Python multiline colors on %s", (end) => {
+		initTheme("dark");
+		const parse = vi.spyOn(hljs, "highlight");
+		const component = new AssistantMessageComponent();
+		const block = { type: "text" as const, text: "~~~~python\nmessage = '''start" };
+		const message = createAssistantMessage([block]);
+		for (let i = 0; i < 52; i++) {
+			block.text += `\n${"if True: pass\n".repeat(9)}value = ${i}`;
+			component.updateContent(message, true);
+			component.render(80);
+		}
+		for (const chunk of ["\n```", "\n~~~", "\nend'''\nprint(message)"]) {
+			block.text += chunk;
+			component.updateContent(message, true);
+			component.render(80);
+		}
+		const code = block.text.slice(block.text.indexOf("\n") + 1);
+		expect(parse.mock.calls.reduce((sum, [text]) => sum + text.length, 0)).toBeLessThan(code.length * 3);
+		parse.mockClear();
+		if (end === "close") block.text += "\n  ~~~~~";
+		else message.stopReason = "aborted";
+		component.updateContent(message, end === "close");
+		const rendered = component.render(80);
+		expect(parse.mock.calls.map(([text]) => text)).toEqual([code]);
+		expect(rendered).toEqual(new AssistantMessageComponent(message).render(80));
+	});
 
 	test.each(["render", "isEmpty"])("applies only the latest streaming update when consumed by %s", (consumer) => {
 		initTheme("dark");

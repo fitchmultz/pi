@@ -12,6 +12,7 @@ import {
 	setSixelEncoder,
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { initTheme } from "../src/core/theme/theme.ts";
 import { AssistantMessageComponent } from "../src/modes/interactive/components/assistant-message.ts";
 import {
 	extractLocalImagePaths,
@@ -19,7 +20,6 @@ import {
 	MessageImagesContainer,
 } from "../src/modes/interactive/components/message-images.ts";
 import { UserMessageComponent } from "../src/modes/interactive/components/user-message.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
 // Valid 1x1 red PNG
 const PNG_1X1_BASE64 =

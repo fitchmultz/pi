@@ -6,14 +6,9 @@
  * definition, so the tool's public shape is unchanged.
  */
 
-import { Container, Text } from "@earendil-works/pi-tui";
-import {
-	CodeHighlighter,
-	getLanguageFromPath,
-	highlightCode,
-	type Theme,
-} from "../../../modes/interactive/theme/theme.ts";
+import { Container, Text } from "@earendil-works/pi-tui/primitives";
 import type { KeybindingHints, ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
+import { CodeHighlighter, getLanguageFromPath, highlightCode, type Theme } from "../../theme/code.ts";
 import { formatExpandMoreHint, normalizeDisplayText, renderToolPath, replaceTabs, str } from "../render-utils.ts";
 
 type WriteHighlightCache = {

@@ -21,6 +21,7 @@
 
 ### Changed
 
+- Streaming Markdown can reuse highlighted rows while a code fence is open and restore full highlighting when the fence closes or streaming ends.
 - Use compact SHA-256 content-hash cache keys for display image encoding, eliminating multi-MB string allocations on every render. Raise the in-memory display cache to 128 entries / 64 MiB and the offscreen Kitty image cache to 64 images / 64 MiB transmission / 128 MiB decoded.
 - Fullscreen Kitty placeholder upload retries under tmux `allow-passthrough all` now track attached native tmux clients via `tmux list-clients` (on focus-in and a 2-second poll while placeholder images exist) and retry only when a new native client attaches, avoiding duplicate uploads on Cmd+Tab or web client switches.
 - Automatically open slash-command argument completions when accepting a slash command name via Tab or click, or when typing a space in slash-command context, if the command provides `getArgumentCompletions()`.

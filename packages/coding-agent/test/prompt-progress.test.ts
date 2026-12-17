@@ -16,10 +16,10 @@ import {
 import { extractPromptProgress } from "../src/core/prompt-progress.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { initTheme } from "../src/core/theme/theme.ts";
 import { createLlamaProvider } from "../src/extensions/llama/provider.ts";
 import { formatPromptProgressMessage } from "../src/modes/interactive/components/status-indicator.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
 

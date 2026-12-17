@@ -7,12 +7,12 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import permissionGate from "../../examples/extensions/permission-gate.ts";
 import planMode from "../../examples/extensions/plan-mode/index.ts";
 import ssh from "../../examples/extensions/ssh.ts";
+import { initTheme } from "../../src/core/theme/theme.ts";
 import backgroundCommand from "../../src/extensions/background-command/index.ts";
 import {
 	backgroundCommandDirectory,
 	findBackgroundCommandDirectory,
 } from "../../src/extensions/background-command/jobs.ts";
-import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { createHarness, getMessageText, getToolResult, type Harness } from "./harness.ts";
 
 vi.mock("node:fs", async (importOriginal) => {

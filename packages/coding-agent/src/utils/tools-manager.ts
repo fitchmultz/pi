@@ -54,11 +54,12 @@ const TOOLS: Record<string, ToolConfig> = {
 };
 
 // Check if a command exists in PATH by trying to run it
-function commandExists(cmd: string): boolean {
+async function commandExists(cmd: string): Promise<boolean> {
 	try {
-		const result = spawnSync(cmd, ["--version"], { stdio: "pipe" });
-		// Check for ENOENT error (command not found)
-		return result.error === undefined || result.error === null;
+		const child = spawn(cmd, ["--version"], { stdio: "ignore" });
+		await once(child, "spawn");
+		child.unref();
+		return true;
 	} catch {
 		return false;
 	}
@@ -71,7 +72,7 @@ function getLocalToolPath(config: ToolConfig): string | undefined {
 
 // Get the path to a tool (system-wide or in our tools dir).
 // Reads the agent dir: do not call it while modules load, before main() has applied --agent-dir.
-export function getToolPath(tool: "fd" | "rg"): string | null {
+export async function getToolPath(tool: "fd" | "rg"): Promise<string | null> {
 	const config = TOOLS[tool];
 	if (!config) return null;
 
@@ -82,7 +83,7 @@ export function getToolPath(tool: "fd" | "rg"): string | null {
 	// Check system PATH - if found, just return the command name (it's in PATH)
 	const systemBinaryNames = config.systemBinaryNames ?? [config.binaryName];
 	for (const systemBinaryName of systemBinaryNames) {
-		if (commandExists(systemBinaryName)) {
+		if (await commandExists(systemBinaryName)) {
 			return systemBinaryName;
 		}
 	}
@@ -378,7 +379,7 @@ export async function ensureTool(
 	tool: "fd" | "rg",
 	onStatus?: (status: ToolStatus) => void,
 ): Promise<string | undefined> {
-	const existingPath = getToolPath(tool);
+	const existingPath = await getToolPath(tool);
 	return existingPath ?? downloadMissingTool(tool, onStatus);
 }
 

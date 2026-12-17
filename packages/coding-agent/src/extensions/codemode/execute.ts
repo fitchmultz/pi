@@ -105,10 +105,12 @@ function maxCodemodeWorkers(): number {
  */
 const CODEMODE_WORKER_WAIT_MS = 60_000;
 const STANDBY_IDLE_MS = 45_000;
+// One preloaded thread, plus the clean thread a script returns while its replacement is preparing.
+const MAX_IDLE_STANDBY_WORKERS = 2;
 let cachedWasm: CodemodeWasmModule | undefined;
 let standbyWorkerUrl: string | URL | undefined;
-let standby: { worker: StandbyCodemodeWorker; wasm: CodemodeWasmModule; timer: NodeJS.Timeout } | undefined;
-// Includes workers still exiting. The first launch after idle inherits the standby's slot.
+const standbys = new Map<StandbyCodemodeWorker, { wasm: CodemodeWasmModule; timer: NodeJS.Timeout }>();
+// Includes reservations and workers still exiting. A launch inherits an idle thread's physical slot.
 let activeCodemodeWorkers = 0;
 
 // A limit change or standby eviction can use up a slot while WASM loads. Keep the
@@ -169,8 +171,10 @@ function reserveCodemodeWorker(signal: AbortSignal | undefined, timeoutMs: numbe
 /** Give free slots to waiting scripts in arrival order. */
 function admitCodemodeWorkers(): void {
 	if (!codemodeWorkerWaiters.length) return;
-	if (standby && (standby.worker.dead || standby.wasm !== cachedWasm)) evictStandby();
 	const limit = maxCodemodeWorkers();
+	for (const [worker, idle] of standbys) {
+		if (worker.dead || idle.wasm !== cachedWasm || standbys.size > limit) evictStandby(worker);
+	}
 	while (activeCodemodeWorkers < limit && codemodeWorkerWaiters[0]?.grant) {
 		activeCodemodeWorkers++;
 		codemodeWorkerWaiters.shift()!.grant!();
@@ -188,15 +192,13 @@ function releaseCodemodeWorker(): void {
 	admitCodemodeWorkers();
 }
 
-function clearStandby(): void {
-	clearTimeout(standby?.timer);
-	standby = undefined;
+function clearStandby(worker: StandbyCodemodeWorker): void {
+	clearTimeout(standbys.get(worker)?.timer);
+	standbys.delete(worker);
 }
 
-function evictStandby(): void {
-	if (!standby) return;
-	const { worker } = standby;
-	clearStandby();
+function evictStandby(worker: StandbyCodemodeWorker): void {
+	clearStandby(worker);
 	// A replacement must wait for actual exit, even with a one-worker limit.
 	activeCodemodeWorkers++;
 	void worker.exited.then(releaseCodemodeWorker);
@@ -211,34 +213,34 @@ const takeStandbyWorker: NonNullable<CodemodeSandboxOptions["takeStandbyWorker"]
 	// This is the resolved built-in entry, including the package default in an unbundled install.
 	const previousUrl = standbyWorkerUrl;
 	standbyWorkerUrl = workerUrl;
-	if (!standby) return undefined;
+	const worker = standbys.keys().next().value;
+	if (!worker) return undefined;
 	if (
-		standby.worker.dead ||
-		standby.wasm !== wasm ||
+		worker.dead ||
+		standbys.get(worker)!.wasm !== wasm ||
 		memoryLimitBytes !== CODEMODE_MEMORY_LIMIT_BYTES ||
 		(previousUrl !== undefined && String(workerUrl) !== String(previousUrl))
 	) {
-		evictStandby();
+		evictStandby(worker);
 		if (activeCodemodeWorkers > maxCodemodeWorkers()) throw new Error("Codemode standby worker is still exiting");
 		return undefined;
 	}
-	const { worker } = standby;
-	clearStandby();
+	clearStandby(worker);
 	// The reservation now owns this worker. Overlap its script with the next fresh VM's boot.
 	replenishStandby();
 	return worker;
 };
 
-function releaseAfterScriptExit(): void {
+function releaseAfterScript(): void {
 	releaseCodemodeWorker();
 	replenishStandby();
 }
 
 /** Speculative only: an actual script still observes any loader failure via its normal admission. */
 export async function warmCodemodeStandby(): Promise<void> {
-	if (standby || process.versions.bun || activeCodemodeWorkers || codemodeWorkerWaiters.length) return;
+	if (standbys.size || process.versions.bun || activeCodemodeWorkers || codemodeWorkerWaiters.length) return;
 	const wasm = await loadQuickJSWasm(getQuickJSWasmPath());
-	if (standby || activeCodemodeWorkers || codemodeWorkerWaiters.length) return;
+	if (standbys.size || activeCodemodeWorkers || codemodeWorkerWaiters.length) return;
 	standbyWorkerUrl = getCodemodeWorkerSpecifier();
 	cachedWasm = wasm;
 	replenishStandby();
@@ -248,28 +250,37 @@ function replenishStandby(): void {
 	if (
 		activeCodemodeWorkers >= maxCodemodeWorkers() ||
 		codemodeWorkerWaiters.length ||
-		standby ||
+		standbys.size ||
 		process.versions.bun ||
 		!cachedWasm
 	) {
 		return;
 	}
+	const wasm = cachedWasm;
+	function park(worker: StandbyCodemodeWorker): void {
+		standbys.set(worker, { wasm, timer: setTimeout(() => evictStandby(worker), STANDBY_IDLE_MS).unref() });
+	}
 	let worker: StandbyCodemodeWorker | undefined;
 	try {
 		worker = createStandbyCodemodeWorker({
-			wasm: cachedWasm,
+			wasm,
 			workerUrl: standbyWorkerUrl,
 			memoryLimitBytes: CODEMODE_MEMORY_LIMIT_BYTES,
+			recycle(worker) {
+				if (standbys.size >= MAX_IDLE_STANDBY_WORKERS) return false;
+				// This reservation is still counted. Accepting transfers it to the idle list.
+				if (wasm !== cachedWasm || activeCodemodeWorkers + standbys.size > maxCodemodeWorkers()) return false;
+				park(worker);
+				return true;
+			},
 		});
 	} catch {
 		// Worker construction can fail. A speculative launch must never throw from an exit listener.
 		return;
 	}
 	if (!worker) return;
-	standby = { worker, wasm: cachedWasm, timer: setTimeout(evictStandby, STANDBY_IDLE_MS).unref() };
-	void worker.exited.then(() => {
-		if (standby?.worker === worker) clearStandby();
-	});
+	park(worker);
+	void worker.exited.then(() => clearStandby(worker));
 }
 
 const MODEL_TYPES: ReadonlySet<string> = new Set<ModelType>(["chat", "image", "classifier"]);
@@ -1131,9 +1142,9 @@ function startScript(
 				takeStandbyWorker,
 				acquireWorker: () => {
 					if (!reserved || signal?.aborted) throw new Error("The script already settled");
-					// From here the sandbox releases the slot when the worker actually exits.
+					// The sandbox owns the reservation until physical exit or a clean transfer to standby.
 					reserved = false;
-					return releaseAfterScriptExit;
+					return releaseAfterScript;
 				},
 			});
 			const store = ctx ? readCodemodeStore(ctx.sessionManager.getBranch({ images: "defer" })) : {};

@@ -498,7 +498,7 @@ require("./extensions/${name}.js");`,
 			expect(warnings).toHaveLength(1);
 		});
 
-		it("bounds retired generations without deleting new ignored local files", async () => {
+		it("prunes generations with only Finder metadata but retains ignored local edits", async () => {
 			await installFresh();
 			const first = realpathSync(installedDir);
 			writeFileSync(join(first, ".git/info/exclude"), ".local\n");
@@ -508,15 +508,23 @@ require("./extensions/${name}.js");`,
 				createCommit(remoteDir, "late.mjs", label, label);
 				await packageManager.update();
 				releases.push(realpathSync(installedDir));
+				if (label === "v2") {
+					writeFileSync(join(installedDir, ".DS_Store"), "Finder");
+					writeFileSync(join(installedDir, "extensions", ".DS_Store"), "Finder");
+				}
 				expect(existsSync(join(installedDir, ".local"))).toBe(false);
 			}
-			expect(releases.map((path) => existsSync(path))).toEqual([false, true, true]);
+			// Both are past the rollback window: only the real ignored edit protects its generation.
+			expect(existsSync(first)).toBe(true);
+			expect(existsSync(`${first}.state`)).toBe(false);
+			expect(getFileContent(first, ".local")).toBe("keep");
+			expect(existsSync(releases[0])).toBe(false);
+			expect(releases.slice(1).every((path) => existsSync(path))).toBe(true);
 			expect(resolveGitPackagePath(join(first, "late.mjs"))).toBe(join(first, "late.mjs"));
 			await packageManager.removeAndPersist(gitSource);
 			expect(releases.some((path) => existsSync(path))).toBe(false);
 			expect(getFileContent(first, ".local")).toBe("keep");
 			expect(packageManager.listUnlistedPackages()).toEqual([]);
-			expect(existsSync(`${first}.state`)).toBe(false);
 			expect(await packageManager.removeAndPersist(gitSource)).toBe(false);
 		});
 

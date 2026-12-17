@@ -1,4 +1,4 @@
-import { type Component, stripSelectionMetadata, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { type Component, stripSelectionMetadata, Text, truncateToWidth } from "@earendil-works/pi-tui/primitives";
 
 export interface VisualTruncateResult {
 	visualLines: readonly string[];

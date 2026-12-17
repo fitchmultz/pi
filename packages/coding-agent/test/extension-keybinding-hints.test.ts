@@ -7,10 +7,10 @@ import type { KeybindingHints, ToolDefinition } from "../src/core/extensions/typ
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import type { CustomMessage } from "../src/core/messages.ts";
 import type { CustomEntry } from "../src/core/session-manager.ts";
+import { initTheme } from "../src/core/theme/theme.ts";
 import { CustomEntryComponent } from "../src/modes/interactive/components/custom-entry.ts";
 import { CustomMessageComponent } from "../src/modes/interactive/components/custom-message.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
 function hintText(hints: KeybindingHints): string {

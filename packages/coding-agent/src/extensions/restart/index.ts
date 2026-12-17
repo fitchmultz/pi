@@ -25,7 +25,7 @@ import { detectInstallChange } from "../../config.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import type { ExtensionAPI, ExtensionContext, ManagedHost, ShutdownDisposition } from "../../core/extensions/types.ts";
 import type { StaleSource } from "../../core/loaded-sources.ts";
-import { getGitUpdateMarkerPath } from "../../core/package-manager.ts";
+import { getGitUpdateMarkerPath } from "../../core/package-resolver.ts";
 import { writeWorkingSession } from "../../core/working-session.ts";
 
 const guidance =

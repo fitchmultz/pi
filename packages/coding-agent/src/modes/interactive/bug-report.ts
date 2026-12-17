@@ -17,12 +17,12 @@ import type { KeybindingsManager } from "../../core/keybindings.ts";
 import { getRadiusGatewayUrl, RADIUS_PROVIDER_ID } from "../../core/radius.ts";
 import { resolveActiveSessionCwd } from "../../core/session-cwd.ts";
 import { serializeSessionBranchBytes } from "../../core/session-export.ts";
+import { theme } from "../../core/theme/theme.ts";
 import { isOfflineModeEnabled } from "../../utils/env-flags.ts";
 import { BorderedLoader } from "./components/bordered-loader.ts";
 import { ExtensionEditorComponent } from "./components/extension-editor.ts";
 import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
 import { createShareTrailingEntries } from "./session-share.ts";
-import { theme } from "./theme/theme.ts";
 
 interface BugReportContext {
 	session: AgentSession;

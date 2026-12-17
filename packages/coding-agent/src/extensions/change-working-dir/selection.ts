@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { replaceControlCharacters } from "@earendil-works/pi-tui";
+import { replaceControlCharacters } from "@earendil-works/pi-tui/primitives";
 import type { ExtensionAPI, ExtensionContext } from "../../core/extensions/types.ts";
 import { registerCwdContext } from "./cwd-context.ts";
 import { accessibleDirectory, escapeControl, operationPath, tildify } from "./native-paths.ts";

@@ -7,8 +7,8 @@
 
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { type Component, type Keybinding, Text } from "@earendil-works/pi-tui";
+import type { Theme } from "../../core/theme/theme.ts";
 import { keyHint, keyText } from "../../modes/interactive/components/keybinding-hints.ts";
-import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import type { ToolRenderContext, ToolRenderers } from "../extensions/types.ts";
 import { formatToolCallWithArgs } from "../tools/render-utils.ts";
 import { ansiLinesToHtml, stripAnsiEscapes } from "./ansi-to-html.ts";

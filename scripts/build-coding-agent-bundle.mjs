@@ -86,6 +86,7 @@ const virtualShimTargets = {
 	"virtual/pi-ai-oauth": { target: join(aiDistDir, "oauth.js"), hasDefault: false },
 	"virtual/pi-ai-providers-all": { target: join(aiDistDir, "providers", "all.js"), hasDefault: false },
 	"virtual/pi-ai-providers-openai": { target: join(aiDistDir, "providers", "openai.js"), hasDefault: false },
+	"virtual/pi-tui-primitives": { target: join(repoRoot, "packages", "tui", "dist", "primitives.js"), hasDefault: false },
 	"virtual/pi-tui": { target: join(repoRoot, "packages", "tui", "dist", "index.js"), hasDefault: false },
 	"virtual/pi-agent-core": { target: join(repoRoot, "packages", "agent", "dist", "index.js"), hasDefault: false },
 	"virtual/typebox": { target: "typebox", hasDefault: true },
@@ -249,6 +250,7 @@ const mainResult = await build({
 	entryPoints: {
 		"cli-runtime": join(codingAgentDistDir, "cli.js"),
 		index: join(codingAgentDistDir, "index.js"),
+		headless: join(codingAgentDistDir, "headless.js"),
 		"rpc-entry": join(codingAgentDistDir, "rpc-entry.js"),
 		...Object.fromEntries(Object.keys(virtualShimTargets).map((name) => [name, `pi-bundle-virtual:${name}`])),
 	},

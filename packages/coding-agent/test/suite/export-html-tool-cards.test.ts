@@ -9,10 +9,10 @@ import { Type } from "typebox";
 import { beforeAll, describe, expect, test } from "vitest";
 import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
+import { initTheme } from "../../src/core/theme/theme.ts";
 import backgroundCommand from "../../src/extensions/background-command/index.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
 import { createMcpExtension } from "../../src/extensions/mcp/index.ts";
-import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { exportSessionToolCards as exportCards } from "./ui-harness.ts";
 
 function call(id: string, name: string, args: Record<string, string>): Message {

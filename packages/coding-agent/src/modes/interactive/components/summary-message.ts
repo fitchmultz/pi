@@ -9,7 +9,8 @@ import {
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
-import { getMarkdownTheme, theme } from "../theme/theme.ts";
+import { theme } from "../../../core/theme/theme.ts";
+import { getMarkdownTheme } from "../../../core/theme/widgets.ts";
 import { CompactPreview } from "./compact-preview.ts";
 import { keyText } from "./keybinding-hints.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";

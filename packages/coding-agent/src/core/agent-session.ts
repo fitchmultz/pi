@@ -83,7 +83,6 @@ import {
 	renewPersistentBudget,
 } from "../extensions/persistent/index.ts";
 import { codemodeToolCall, type ToolSearchToolDetails, toolSearchRetry } from "../extensions/tool-search/tool.ts";
-import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { processImage } from "../utils/image-process.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
@@ -106,8 +105,7 @@ import {
 	shouldCompact,
 } from "./compaction/index.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
-import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
-import { createToolHtmlRenderer } from "./export-html/tool-renderer.ts";
+import { loadHtmlExport } from "./export-html.lazy.ts";
 import {
 	type AgentActivityOutcome,
 	type BackgroundToolMessageDetails,
@@ -201,6 +199,7 @@ import {
 	resolveHostEnvironmentInfo,
 	type SystemPromptModel,
 } from "./system-prompt.ts";
+import { getThemeByName, theme } from "./theme/theme.ts";
 import { allowsModelCaller, allowsToolCaller } from "./tool-callers.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions } from "./tools/index.ts";
@@ -6946,7 +6945,8 @@ export class AgentSession {
 		const activeCwd = resolveActiveSessionCwd(this.sessionManager, this._cwd, this._resourceLoader.getEventBus?.());
 
 		// Create tool renderer if we have an extension runner (for custom tool HTML rendering)
-		const toolRenderer: ToolHtmlRenderer = createToolHtmlRenderer({
+		const { createToolHtmlRenderer, exportSessionToHtml } = await loadHtmlExport();
+		const toolRenderer = createToolHtmlRenderer({
 			getToolRenderers: (name) =>
 				this._extensionRunner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
 			theme,

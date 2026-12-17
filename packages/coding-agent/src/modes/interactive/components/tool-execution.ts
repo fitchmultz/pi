@@ -17,6 +17,7 @@ import type { ToolDefinition, ToolRenderContext, ToolRenderers } from "../../../
 /** What this component needs from a tool: how to draw it, without executing it. */
 export type { ToolRenderers };
 
+import { theme } from "../../../core/theme/theme.ts";
 import {
 	disposeToolTimer,
 	formatExpandMoreHint,
@@ -24,11 +25,10 @@ import {
 	getTextOutput as getRenderedTextOutput,
 } from "../../../core/tools/render-utils.ts";
 import { editRenderers } from "../../../core/tools/renderers/edit.ts";
+import { VisualLinePreview } from "../../../core/tools/visual-line-preview.ts";
 import { ensureImageEncoders } from "../../../utils/image-convert.ts";
-import { theme } from "../theme/theme.ts";
 import { CompactPreview } from "./compact-preview.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
-import { VisualLinePreview } from "./visual-truncate.ts";
 
 const FALLBACK_PREVIEW_LINES = 10;
 

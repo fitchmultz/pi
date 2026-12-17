@@ -1,10 +1,12 @@
 import { Markdown, type TUI } from "@earendil-works/pi-tui";
 import hljs from "highlight.js/lib/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CodeHighlighter, highlightCode } from "../src/core/theme/code.ts";
+import { initTheme } from "../src/core/theme/theme.ts";
+import { getMarkdownTheme } from "../src/core/theme/widgets.ts";
 import { writeRenderers } from "../src/core/tools/renderers/write.ts";
 import { codemodeRenderers } from "../src/extensions/codemode/renderer.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
-import { CodeHighlighter, getMarkdownTheme, highlightCode, initTheme } from "../src/modes/interactive/theme/theme.ts";
 import * as syntaxHighlight from "../src/utils/syntax-highlight.ts";
 
 const tui = { requestRender: () => {} } as unknown as TUI;
@@ -67,6 +69,23 @@ describe("CodeHighlighter", () => {
 		expect(markdown.render(39)).toEqual(
 			new Markdown(source, 1, 0, { ...getMarkdownTheme(), highlightCode }).render(39),
 		);
+	});
+
+	it.each(["js", "ts"])("resumes %s after statements with trailing and standalone comments", (lang) => {
+		const markdown = new Markdown("", 1, 0, getMarkdownTheme());
+		const parse = vi.spyOn(hljs, "highlight");
+		let source = `\`\`\`${lang}\nconst first = 1; // example\nfoo(); // TODO: next\n// note\n\n`;
+		for (const chunk of ["// more", "\n\n// last\n", "/abc/g.test(name); // ok", "\n(x) => x;"]) {
+			source += chunk;
+			parse.mockClear();
+			markdown.setText(source);
+			const lines = markdown.render(80);
+			if (chunk.startsWith("/abc")) {
+				expect(parse).toHaveBeenCalled();
+				expect(parse.mock.calls.some(([text]) => /first|note|more/.test(text))).toBe(false);
+			}
+			expect(lines).toEqual(new Markdown(source, 1, 0, { ...getMarkdownTheme(), highlightCode }).render(80));
+		}
 	});
 
 	it("keeps grammars without statement checkpoints on the full highlighter", () => {

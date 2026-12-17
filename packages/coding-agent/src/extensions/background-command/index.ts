@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { Box, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { Box, Text, truncateToWidth } from "@earendil-works/pi-tui/primitives";
 import lockfile from "proper-lockfile";
 import type {
 	AgentBeforeSettleEvent,
@@ -10,7 +10,7 @@ import type {
 	TurnEndEvent,
 } from "../../core/extensions/types.ts";
 import { formatExpandMoreHint } from "../../core/tools/render-utils.ts";
-import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
+import { VisualLinePreview } from "../../core/tools/visual-line-preview.ts";
 import { CHECK_SLEEP_WAKE_EVENT, WAKE_SLEEP_EVENT } from "../persistent/index.ts";
 import {
 	type BackgroundCommandJob,

@@ -6,11 +6,9 @@ import type { SessionTreeNode } from "/pi-performance-source/packages/coding-age
 import { AssistantMessageComponent } from "/pi-performance-source/packages/coding-agent/src/modes/interactive/components/assistant-message.ts";
 import { createMermaidMarkdownTransformer } from "/pi-performance-source/packages/coding-agent/src/modes/interactive/components/mermaid.ts";
 import { TreeSelectorComponent } from "/pi-performance-source/packages/coding-agent/src/modes/interactive/components/tree-selector.ts";
-import { truncateToVisualLines } from "/pi-performance-source/packages/coding-agent/src/modes/interactive/components/visual-truncate.ts";
-import {
-	getMarkdownTheme,
-	initTheme,
-} from "/pi-performance-source/packages/coding-agent/src/modes/interactive/theme/theme.ts";
+import { truncateToVisualLines } from "/pi-performance-source/packages/coding-agent/src/core/tools/visual-line-preview.ts";
+import { initTheme } from "/pi-performance-source/packages/coding-agent/src/core/theme/theme.ts";
+import { getMarkdownTheme } from "/pi-performance-source/packages/coding-agent/src/core/theme/widgets.ts";
 import { Editor } from "/pi-performance-source/packages/tui/src/components/editor.ts";
 import { Input } from "/pi-performance-source/packages/tui/src/components/input.ts";
 import type { MarkdownTheme } from "/pi-performance-source/packages/tui/src/components/markdown.ts";

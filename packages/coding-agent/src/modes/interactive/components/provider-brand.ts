@@ -5,7 +5,7 @@
 
 import { type Color, foregroundAnsi, mixColors, parseColor, type TUI } from "@earendil-works/pi-tui";
 import { RADIUS_PROVIDER_ID } from "../../../core/radius.ts";
-import { theme } from "../theme/theme.ts";
+import { theme } from "../../../core/theme/theme.ts";
 
 /** Colors `text` for animation time `elapsedMs`. */
 export type ProviderBrandStyle = (text: string, elapsedMs: number) => string;

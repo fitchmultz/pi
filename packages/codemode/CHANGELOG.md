@@ -10,6 +10,10 @@
 - Added `nonCallable` tool diagnostics to sandbox options and deterministic runs. Known model-only and inactive tools get specific errors without appearing in `tools` or `ALL_TOOLS`.
 - Exported `firstSentence()` and `HIT_DESCRIPTION_CHARS` from `@earendil-works/pi-codemode/discovery` so hosts can reuse the search preview rules.
 
+### Changed
+
+- Reuse Node worker threads after clean disposal. Each script still runs in a fresh QuickJS VM.
+
 ### Fixed
 
 - Store quota errors now report current usage, attempted write size and the largest keys so scripts can free space selectively.

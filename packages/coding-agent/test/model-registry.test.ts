@@ -1886,6 +1886,27 @@ describe("ModelRegistry", () => {
 		});
 
 		describe("request-time resolution", () => {
+			test("keeps timers running during fresh command resolution on every lookup", async () => {
+				const token = join(tempDir, "token");
+				writeRawModelsJson({
+					"custom-provider": providerWithApiKey(`!sh -c 'sleep 0.1; cat "${toShPath(token)}"'`),
+				});
+				const registry = await createModelRegistry(authStorage, modelsJsonPath);
+				for (const key of ["first", "rotated"]) {
+					writeFileSync(token, key);
+					let ticked = false;
+					const timer = setTimeout(() => {
+						ticked = true;
+					}, 20);
+					try {
+						expect(await registry.getApiKeyForProvider("custom-provider")).toBe(key);
+						expect(ticked).toBe(true);
+					} finally {
+						clearTimeout(timer);
+					}
+				}
+			});
+
 			test("command is executed on every provider lookup", async () => {
 				const counterFile = join(tempDir, "counter");
 				writeFileSync(counterFile, "0");

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
 import type { EventBus } from "./event-bus.ts";
-import { getPackageIdentity } from "./package-manager.ts";
+import { getPackageIdentity } from "./package-resolver.ts";
 import { isSyntheticPath, type SourceInfo } from "./source-info.ts";
 
 export interface SessionCwdIssue {

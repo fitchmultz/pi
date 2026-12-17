@@ -7,7 +7,7 @@ import { createExtensionRuntime, loadExtensionFromFactory } from "../src/core/ex
 import { ExtensionRunner } from "../src/core/extensions/runner.ts";
 import type { ExtensionError, ExtensionFactory } from "../src/core/extensions/types.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
-import { theme } from "../src/modes/interactive/theme/theme.ts";
+import { theme } from "../src/core/theme/theme.ts";
 import { createInMemoryModelRegistry } from "./model-runtime-test-utils.ts";
 
 async function createRunner(...factories: ExtensionFactory[]) {

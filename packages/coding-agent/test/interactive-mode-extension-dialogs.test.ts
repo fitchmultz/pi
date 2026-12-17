@@ -1,9 +1,9 @@
 import { type Component, Container, Text } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { initTheme } from "../src/core/theme/theme.ts";
 import { WorkingSessionGate } from "../src/core/working-session.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import type { BlockedStatus } from "../src/modes/interactive/program-status-reporter.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
 type DialogContext = {
 	extensionDialogs: Array<{ component: Component; blocked: BlockedStatus | undefined }>;

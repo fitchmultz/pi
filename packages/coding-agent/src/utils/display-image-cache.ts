@@ -5,7 +5,7 @@ import {
 	DEFAULT_DISK_CACHE_MAX_AGE_MS,
 	DEFAULT_DISK_CACHE_MAX_BYTES,
 	DEFAULT_DISK_CACHE_TEMP_MAX_AGE_MS,
-} from "@earendil-works/pi-tui";
+} from "@earendil-works/pi-tui/primitives";
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 

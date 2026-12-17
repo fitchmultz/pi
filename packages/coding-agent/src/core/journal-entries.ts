@@ -55,11 +55,38 @@ export class JournalEntryEncoder {
 	}
 }
 
+/** Prompt sources seed the encoder; compactions and redundant truncation payloads need normalization. */
+export function canCopyJournalLine(entry: FileEntry): boolean {
+	return entry.type !== "compaction" && !getSystemMessage(entry) && withoutRedundantTruncationContent(entry) === entry;
+}
+
+/** Apply JSON serialization's number rules to a parsed record. Changed records cannot reuse the original line. */
+export function normalizeJournalNumbersInPlace(value: unknown): boolean {
+	let changed = false;
+	const stack: unknown[] = [value];
+	while (stack.length > 0) {
+		const current = stack.pop();
+		if (!current || typeof current !== "object") continue;
+		const obj = current as Record<string, unknown>;
+		const keys = Array.isArray(current) ? current.keys() : Object.keys(current);
+		for (const key of keys) {
+			const item = obj[key];
+			if (typeof item === "number" && (!Number.isFinite(item) || Object.is(item, -0))) {
+				obj[key] = item === 0 ? 0 : null;
+				changed = true;
+			} else if (item && typeof item === "object") {
+				stack.push(item);
+			}
+		}
+	}
+	return changed;
+}
+
 /** Hydrate parsed records in file order, without exposing storage-only fields. */
 export class JournalEntryDecoder {
 	private readonly sources = new Map<string, SystemMessage>();
 
-	hydrate(entry: FileEntry): FileEntry {
+	hydrate<T extends FileEntry>(entry: T): T {
 		if (entry?.type === "compaction") {
 			const stored: StoredCompaction = entry;
 			const { systemMessageRef, systemMessageTimestamp } = stored;

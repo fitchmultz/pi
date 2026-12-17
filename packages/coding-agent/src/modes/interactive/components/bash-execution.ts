@@ -14,6 +14,7 @@ import {
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
 import { bashTruncationNote } from "../../../core/messages.ts";
+import { theme } from "../../../core/theme/theme.ts";
 import { formatExpandKeyHint } from "../../../core/tools/render-utils.ts";
 import {
 	DEFAULT_MAX_BYTES,
@@ -21,12 +22,11 @@ import {
 	type TruncationResult,
 	truncateTail,
 } from "../../../core/tools/truncate.ts";
+import { VisualLinePreview } from "../../../core/tools/visual-line-preview.ts";
 import { stripAnsi } from "../../../utils/ansi.ts";
-import { theme } from "../theme/theme.ts";
 import { handledMouseTarget } from "./compact-preview.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
-import { VisualLinePreview } from "./visual-truncate.ts";
 
 // Preview line limit when not expanded (matches tool execution behavior)
 const PREVIEW_LINES = 20;

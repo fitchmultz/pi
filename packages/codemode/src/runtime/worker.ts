@@ -1,9 +1,8 @@
 /**
- * Worker thread entry. One worker runs one script inside a fresh QuickJS VM
+ * Worker thread entry. Each script runs inside a fresh QuickJS VM
  * (a separate wasm instance), relays tool calls and output to the host, and
- * reports the result. The host terminates the worker when the script settles,
- * times out, or is aborted; the worker exists so that a spinning script never
- * blocks the host thread.
+ * reports the result. Node standbys can prepare another VM after clean disposal.
+ * The host terminates failed or interrupted workers without waiting on the VM.
  *
  * Importing this module starts the worker. Hosts that bundle their code (for
  * example a Bun compiled executable) add a file that imports
@@ -12,12 +11,11 @@
  */
 import { parentPort, workerData } from "node:worker_threads";
 import {
-	type HostToWorkerMessage,
 	isHostToWorkerMessage,
 	isStandbyStartMessage,
 	isStandbyWorkerData,
+	type StandbyStartMessage,
 	type StandbyWorkerData,
-	type VmStartData,
 	type WorkerData,
 	type WorkerReadyMessage,
 	type WorkerToHostMessage,
@@ -28,32 +26,49 @@ function post(message: WorkerToHostMessage): void {
 	parentPort?.postMessage(message);
 }
 
-async function standby(data: StandbyWorkerData): Promise<void> {
-	const interrupt = new Int32Array(data.interrupt);
-	const start = Promise.withResolvers<VmStartData>();
-	const pending: HostToWorkerMessage[] = [];
+/** Each checkout owns one listener and one VM. Never dispose from inside the QuickJS bridge. */
+async function runStandby(data: StandbyWorkerData, generation: number): Promise<WorkerToHostMessage> {
+	const start = Promise.withResolvers<StandbyStartMessage>();
+	const done = Promise.withResolvers<WorkerToHostMessage>();
+	let interrupt: Int32Array | undefined;
 	let session: VmSession | undefined;
-	// Checkout can race preparation. A single start promise consumes exactly one script.
-	parentPort?.on("message", (message: unknown) => {
-		if (isStandbyStartMessage(message)) start.resolve(message.data);
-		else if (isHostToWorkerMessage(message)) {
-			if (session) session.deliver(message);
-			else pending.push(message);
+	let terminal: WorkerToHostMessage | undefined;
+	function send(message: WorkerToHostMessage): void {
+		if (message.type === "done" || message.type === "crash") terminal = message;
+		else post(message);
+	}
+	function receive(message: unknown): void {
+		if (isStandbyStartMessage(message)) start.resolve(message);
+		else if (session && isHostToWorkerMessage(message) && (message.generation ?? 0) === generation) {
+			session.deliver(message);
+			if (terminal) done.resolve(terminal);
 		}
-	});
-	// An abort during checkout must interrupt the run, not turn lockdown into a failed idle preparation.
-	let started = false;
-	const vm = await prepareVm({
-		wasm: data.wasm,
-		memoryLimitBytes: data.memoryLimitBytes,
-		shouldInterrupt: () => started && Atomics.load(interrupt, 0) !== 0,
-	});
-	parentPort?.postMessage({ type: "ready" } satisfies WorkerReadyMessage);
-	const script = await start.promise;
-	started = true;
-	session = vm.start(script, post);
-	for (const message of pending) session.deliver(message);
-	pending.length = 0;
+	}
+	parentPort?.on("message", receive);
+	try {
+		const vm = await prepareVm({
+			wasm: data.wasm,
+			memoryLimitBytes: data.memoryLimitBytes,
+			shouldInterrupt: () => interrupt !== undefined && Atomics.load(interrupt, 0) !== 0,
+		});
+		parentPort?.postMessage({ type: "ready" } satisfies WorkerReadyMessage);
+		const script = await start.promise;
+		interrupt = new Int32Array(script.interrupt ?? data.interrupt);
+		session = vm.start(script.data, send);
+		return terminal ?? (await done.promise);
+	} finally {
+		parentPort?.off("message", receive);
+		session?.dispose();
+	}
+}
+
+async function standby(data: StandbyWorkerData): Promise<void> {
+	for (let generation = 0; ; generation++) {
+		const terminal = await runStandby(data, generation);
+		// Only a disposed VM can report success. Begin preparing the next VM while the host decodes it.
+		post(terminal);
+		if (!data.reusable || terminal.type !== "done" || !terminal.ok) return;
+	}
 }
 
 async function main(data: WorkerData): Promise<void> {

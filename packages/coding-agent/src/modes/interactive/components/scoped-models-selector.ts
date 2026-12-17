@@ -11,8 +11,8 @@ import {
 	Spacer,
 	Text,
 } from "@earendil-works/pi-tui";
+import { theme } from "../../../core/theme/theme.ts";
 import { getDistinctModelName, getModelSearchPenalty, getModelSearchText } from "../model-search.ts";
-import { theme } from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { keyDisplayText } from "./keybinding-hints.ts";
 import { handleListWheel, ListContainer, listMouseRegion } from "./list-mouse.ts";

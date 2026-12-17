@@ -22,7 +22,7 @@ import {
 	writeExportStream,
 } from "../src/core/session-export.ts";
 import { CURRENT_SESSION_VERSION, type SessionHeader, SessionManager } from "../src/core/session-manager.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { initTheme } from "../src/core/theme/theme.ts";
 import { loadSharp } from "../src/utils/sharp.ts";
 import { claudeSonnet45 } from "./fixtures/models.ts";
 

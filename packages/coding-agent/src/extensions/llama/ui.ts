@@ -17,6 +17,7 @@ import {
 } from "@earendil-works/pi-tui";
 import type { ExtensionCommandContext } from "../../core/extensions/types.ts";
 import type { KeybindingsManager } from "../../core/keybindings.ts";
+import type { Theme } from "../../core/theme/theme.ts";
 import { DynamicBorder } from "../../modes/interactive/components/dynamic-border.ts";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import {
@@ -25,7 +26,6 @@ import {
 	listMouseRegion,
 	UNCHANGED_LIST_WHEEL,
 } from "../../modes/interactive/components/list-mouse.ts";
-import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import type { LlamaModelInfo, LlamaProgress } from "./client.ts";
 import type { HuggingFaceModel } from "./huggingface.ts";
 import {

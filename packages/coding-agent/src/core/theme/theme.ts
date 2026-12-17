@@ -6,34 +6,23 @@ import {
 	type Color,
 	colorToHex,
 	colorToOklch,
-	type EditorTheme,
 	foregroundAnsi,
 	getTerminalColorMode,
 	indexedColor,
-	type MarkdownTheme,
 	mixColors,
 	parseColor,
 	type RgbColor,
 	rgbColor,
-	type SelectListTheme,
-	type SettingsListTheme,
 	styleTextWithAnsi,
 	type TerminalColorMode,
 	type TerminalColors,
 	type TextAttributes,
-} from "@earendil-works/pi-tui";
+} from "@earendil-works/pi-tui/primitives";
 import chalk from "chalk";
-import { getCustomThemesDir, getThemesDir } from "../../../config.ts";
-import type { SourceInfo } from "../../../core/source-info.ts";
-import { closeWatcher, watchWithErrorHandler } from "../../../utils/fs-watch.ts";
-import {
-	getHighlightLanguageCount,
-	highlight,
-	highlightMarkdown,
-	loadAllHighlightLanguages,
-	supportsLanguage,
-} from "../../../utils/syntax-highlight.ts";
-import { stripBom } from "../../../utils/text.ts";
+import { getCustomThemesDir, getThemesDir } from "../../config.ts";
+import { closeWatcher, watchWithErrorHandler } from "../../utils/fs-watch.ts";
+import { stripBom } from "../../utils/text.ts";
+import type { SourceInfo } from "../source-info.ts";
 import { generateSystemThemeColors, SYSTEM_THEME_NAME, terminalAppearance } from "./system-theme.ts";
 import {
 	type ResolvedThemeColorValues,
@@ -665,7 +654,7 @@ export const theme: Theme = new Proxy({} as Theme, {
 });
 
 /** The theme instance behind the `theme` proxy, whose own identity never changes. */
-function getGlobalTheme(): Theme | undefined {
+export function getGlobalTheme(): Theme | undefined {
 	return (globalThis as Record<symbol, Theme | undefined>)[THEME_KEY];
 }
 
@@ -884,240 +873,4 @@ export function getThemeExportColors(themeName?: string): {
 	} catch {
 		return {};
 	}
-}
-
-// ============================================================================
-// TUI Helpers
-// ============================================================================
-
-type CliHighlightTheme = Record<string, (s: string) => string>;
-
-let cachedHighlightThemeFor: Theme | undefined;
-let cachedCliHighlightTheme: CliHighlightTheme | undefined;
-
-function buildCliHighlightTheme(t: Theme): CliHighlightTheme {
-	return {
-		default: (s: string) => t.fg("text", s),
-		keyword: (s: string) => t.fg("syntaxKeyword", s),
-		built_in: (s: string) => t.fg("syntaxType", s),
-		literal: (s: string) => t.fg("syntaxNumber", s),
-		number: (s: string) => t.fg("syntaxNumber", s),
-		regexp: (s: string) => t.fg("syntaxString", s),
-		string: (s: string) => t.fg("syntaxString", s),
-		subst: (s: string) => t.fg("text", s),
-		comment: (s: string) => t.fg("syntaxComment", s),
-		doctag: (s: string) => t.fg("syntaxComment", s),
-		meta: (s: string) => t.fg("muted", s),
-		function: (s: string) => t.fg("syntaxFunction", s),
-		title: (s: string) => t.fg("syntaxFunction", s),
-		class: (s: string) => t.fg("syntaxType", s),
-		type: (s: string) => t.fg("syntaxType", s),
-		tag: (s: string) => t.fg("syntaxPunctuation", s),
-		name: (s: string) => t.fg("syntaxKeyword", s),
-		attr: (s: string) => t.fg("syntaxVariable", s),
-		variable: (s: string) => t.fg("syntaxVariable", s),
-		params: (s: string) => t.fg("syntaxVariable", s),
-		operator: (s: string) => t.fg("syntaxOperator", s),
-		punctuation: (s: string) => t.fg("syntaxPunctuation", s),
-		emphasis: (s: string) => t.italic(s),
-		strong: (s: string) => t.bold(s),
-		link: (s: string) => t.underline(s),
-		addition: (s: string) => t.fg("toolDiffAdded", s),
-		deletion: (s: string) => t.fg("toolDiffRemoved", s),
-	};
-}
-
-function getCliHighlightTheme(t: Theme): CliHighlightTheme {
-	if (cachedHighlightThemeFor !== t || !cachedCliHighlightTheme) {
-		cachedHighlightThemeFor = t;
-		cachedCliHighlightTheme = buildCliHighlightTheme(t);
-	}
-	return cachedCliHighlightTheme;
-}
-
-/**
- * Highlight code with syntax coloring based on file extension or language.
- * Returns array of highlighted lines.
- */
-export function highlightCode(code: string, lang?: string): string[] {
-	return highlightLines(code, lang);
-}
-
-function highlightLines(code: string, lang?: string, previous?: readonly string[]): string[] {
-	// Validate language before highlighting to avoid stderr spam from cli-highlight
-	const validLang = lang && supportsLanguage(lang) ? lang : undefined;
-	// Skip highlighting when no valid language is specified. cli-highlight's
-	// auto-detection is unreliable and can misidentify prose as AppleScript,
-	// LiveCodeServer, etc., coloring random English words as keywords.
-	if (!validLang) {
-		// Load the extended highlight.js grammar pack lazily the first time an uncommon
-		// language is actually rendered, rather than stalling startup after initial paint.
-		if (lang && /^[a-z0-9_+.#-]+$/i.test(lang)) {
-			void loadAllHighlightLanguages();
-		}
-		return code.split("\n").map((line) => theme.fg("mdCodeBlock", line));
-	}
-	const colors = getCliHighlightTheme(getGlobalTheme() ?? theme);
-	try {
-		if (previous) return highlightMarkdown(code, validLang, colors, previous);
-		return highlight(code, { language: validLang, ignoreIllegals: true, theme: colors }).split("\n");
-	} catch {
-		return code.split("\n").map((line) => theme.fg("mdCodeBlock", line));
-	}
-}
-
-/**
- * Highlights code for one owner, such as a tool row, and reuses the last result while the code, the language, the
- * theme and the registered grammars stay the same. Each owner keeps its own highlighter, so cached results live as long
- * as the code they show instead of in a process-wide cache.
- */
-export class CodeHighlighter {
-	private last?: {
-		code: string;
-		lang: string | undefined;
-		theme: Theme | undefined;
-		languageCount: number;
-		lines: readonly string[];
-	};
-
-	/** Like {@link highlightCode}. The result is shared with later calls, so callers must not modify it. */
-	highlight(code: string, lang: string | undefined): readonly string[] {
-		// Renderers cannot tell a theme change from any other redraw, so the highlighter checks what its result depends on.
-		const currentTheme = getGlobalTheme();
-		const languageCount = getHighlightLanguageCount();
-		const last = this.last;
-		if (
-			last?.code === code &&
-			last.lang === lang &&
-			last.theme === currentTheme &&
-			last.languageCount === languageCount
-		) {
-			return last.lines;
-		}
-		const lines = highlightCode(code, lang);
-		this.last = { code, lang, theme: currentTheme, languageCount, lines };
-		return lines;
-	}
-}
-
-/**
- * Get language identifier from file path extension.
- */
-export function getLanguageFromPath(filePath: string): string | undefined {
-	const ext = filePath.split(".").pop()?.toLowerCase();
-	if (!ext) return undefined;
-
-	const extToLang: Record<string, string> = {
-		ts: "typescript",
-		tsx: "typescript",
-		js: "javascript",
-		jsx: "javascript",
-		mjs: "javascript",
-		cjs: "javascript",
-		py: "python",
-		rb: "ruby",
-		rs: "rust",
-		go: "go",
-		java: "java",
-		kt: "kotlin",
-		swift: "swift",
-		dart: "dart",
-		groovy: "groovy",
-		gradle: "groovy",
-		nix: "nix",
-		c: "c",
-		h: "c",
-		cpp: "cpp",
-		cc: "cpp",
-		cxx: "cpp",
-		hpp: "cpp",
-		cs: "csharp",
-		php: "php",
-		sh: "bash",
-		bash: "bash",
-		zsh: "bash",
-		fish: "fish",
-		ps1: "powershell",
-		sql: "sql",
-		html: "html",
-		htm: "html",
-		css: "css",
-		scss: "scss",
-		sass: "sass",
-		less: "less",
-		json: "json",
-		yaml: "yaml",
-		yml: "yaml",
-		toml: "toml",
-		xml: "xml",
-		md: "markdown",
-		markdown: "markdown",
-		dockerfile: "dockerfile",
-		makefile: "makefile",
-		cmake: "cmake",
-		lua: "lua",
-		perl: "perl",
-		r: "r",
-		scala: "scala",
-		clj: "clojure",
-		ex: "elixir",
-		exs: "elixir",
-		erl: "erlang",
-		hs: "haskell",
-		ml: "ocaml",
-		vim: "vim",
-		graphql: "graphql",
-		proto: "protobuf",
-		tf: "hcl",
-		hcl: "hcl",
-	};
-
-	return extToLang[ext];
-}
-
-export function getMarkdownTheme(): MarkdownTheme {
-	return {
-		heading: (text: string) => theme.fg("mdHeading", text),
-		link: (text: string) => theme.fg("mdLink", text),
-		linkUrl: (text: string) => theme.fg("mdLinkUrl", text),
-		code: (text: string) => theme.fg("mdCode", text),
-		codeBlock: (text: string) => theme.fg("mdCodeBlock", text),
-		codeBlockBorder: (text: string) => theme.fg("mdCodeBlockBorder", text),
-		quote: (text: string) => theme.fg("mdQuote", text),
-		quoteBorder: (text: string) => theme.fg("mdQuoteBorder", text),
-		hr: (text: string) => theme.fg("mdHr", text),
-		listBullet: (text: string) => theme.fg("mdListBullet", text),
-		bold: (text: string) => theme.bold(text),
-		italic: (text: string) => theme.italic(text),
-		underline: (text: string) => theme.underline(text),
-		strikethrough: (text: string) => theme.strikethrough(text),
-		highlightCode: highlightLines,
-	};
-}
-
-export function getSelectListTheme(): SelectListTheme {
-	return {
-		selectedPrefix: (text: string) => theme.fg("accent", text),
-		selectedText: (text: string) => theme.fg("accent", text),
-		description: (text: string) => theme.fg("muted", text),
-		scrollInfo: (text: string) => theme.fg("muted", text),
-		noMatch: (text: string) => theme.fg("muted", text),
-	};
-}
-
-export function getEditorTheme(): EditorTheme {
-	return {
-		borderColor: (text: string) => theme.fg("borderMuted", text),
-		selectList: getSelectListTheme(),
-	};
-}
-
-export function getSettingsListTheme(): SettingsListTheme {
-	return {
-		label: (text: string, selected: boolean) => (selected ? theme.fg("accent", text) : text),
-		value: (text: string, selected: boolean) => (selected ? theme.fg("accent", text) : theme.fg("muted", text)),
-		description: (text: string) => theme.fg("dim", text),
-		cursor: theme.fg("accent", "→ "),
-		hint: (text: string) => theme.fg("dim", text),
-	};
 }

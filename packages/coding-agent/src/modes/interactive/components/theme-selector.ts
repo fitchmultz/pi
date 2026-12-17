@@ -1,5 +1,6 @@
 import { type SelectItem, SelectList, type SelectListLayoutOptions } from "@earendil-works/pi-tui";
-import { getAvailableThemes, getSelectListTheme } from "../theme/theme.ts";
+import { getAvailableThemes } from "../../../core/theme/theme.ts";
+import { getSelectListTheme } from "../../../core/theme/widgets.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { ListContainer, UNCHANGED_LIST_WHEEL } from "./list-mouse.ts";
 

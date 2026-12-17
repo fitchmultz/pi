@@ -21,6 +21,7 @@ import { DefaultResourceLoader, type ResourceLoader } from "../../src/core/resou
 import { type CreateAgentSessionOptions, createAgentSession } from "../../src/core/sdk.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { SettingsManager, type SettingsStorage } from "../../src/core/settings-manager.ts";
+import { initTheme } from "../../src/core/theme/theme.ts";
 import {
 	copyWorkingSession,
 	openWorkingSession,
@@ -30,7 +31,6 @@ import {
 import { createToolSearchExtension } from "../../src/extensions/tool-search/index.ts";
 import type { CustomEditor } from "../../src/modes/interactive/components/custom-editor.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
-import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { createTestResourceLoader } from "../utilities.ts";
 import { createHarness, createTestUiContext, type Harness } from "./harness.ts";
 

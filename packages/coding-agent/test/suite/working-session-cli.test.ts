@@ -14,9 +14,9 @@ import { createAgentSessionFromServices, createAgentSessionServices } from "../.
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { createAgentSession } from "../../src/core/sdk.ts";
 import { getDefaultSessionDirPath, SessionManager } from "../../src/core/session-manager.ts";
+import { initTheme } from "../../src/core/theme/theme.ts";
 import { openWorkingSession } from "../../src/core/working-session.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
-import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { RpcClient } from "../../src/modes/rpc/rpc-client.ts";
 import { createHarness } from "./harness.ts";
 

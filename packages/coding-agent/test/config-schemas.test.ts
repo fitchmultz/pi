@@ -9,8 +9,8 @@ import { validateMcpServerConfig } from "../src/core/mcp-servers.ts";
 import { ModelConfig } from "../src/core/model-config.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { SettingsSchema } from "../src/core/settings-schema.ts";
+import { validateThemeJson } from "../src/core/theme/theme-schema.ts";
 import { loadMcpConfig, OVERRIDE_KEYS, updateMcpServerConfig } from "../src/extensions/mcp/config.ts";
-import { validateThemeJson } from "../src/modes/interactive/theme/theme-schema.ts";
 
 const schemaBaseUrl = "https://pi.dev/schemas";
 const temporaryDirectories: string[] = [];

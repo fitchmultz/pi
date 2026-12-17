@@ -54,6 +54,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 import { executeBashWithOperations } from "../src/core/bash-executor.ts";
 import { type BashExecutionMessage, bashExecutionToText } from "../src/core/messages.ts";
+import { initTheme, theme } from "../src/core/theme/theme.ts";
 import {
 	type BashOperations,
 	type BashToolDetails,
@@ -63,7 +64,6 @@ import {
 } from "../src/core/tools/bash.ts";
 import type { TruncationResult } from "../src/core/tools/truncate.ts";
 import { BashExecutionComponent } from "../src/modes/interactive/components/bash-execution.ts";
-import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 import { createOutputFileStream, type OutputFileStream } from "../src/utils/output-files.ts";
 

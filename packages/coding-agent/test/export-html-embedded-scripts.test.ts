@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { exportFromFile } from "../src/core/export-html/index.ts";
 import { CURRENT_SESSION_VERSION, type SessionHeader } from "../src/core/session-manager.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { initTheme } from "../src/core/theme/theme.ts";
 
 const templateDir = new URL("../src/core/export-html/", import.meta.url);
 const readTemplateFile = (path: string) => readFileSync(new URL(path, templateDir), "utf-8");

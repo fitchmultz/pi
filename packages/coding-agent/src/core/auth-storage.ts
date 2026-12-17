@@ -17,7 +17,7 @@ import { stripBom } from "../utils/text.ts";
 import {
 	clearConfigValueCacheEntry,
 	isCommandConfigValue,
-	refreshConfigValueCache,
+	refreshConfigValueCacheAsync,
 	resolveConfigValue,
 	resolveConfigValueAsync,
 } from "./resolve-config-value.ts";
@@ -464,7 +464,7 @@ export class AuthStorage implements CredentialStore {
 		if (credential?.type !== "api_key" || credential.key === undefined || !isCommandConfigValue(credential.key)) {
 			return false;
 		}
-		return refreshConfigValueCache(credential.key) !== undefined;
+		return (await refreshConfigValueCacheAsync(credential.key, options)) !== undefined;
 	}
 
 	async modify(

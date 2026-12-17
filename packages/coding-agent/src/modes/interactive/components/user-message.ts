@@ -1,7 +1,8 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { Container, Markdown, type MarkdownTheme } from "@earendil-works/pi-tui";
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
-import { getMarkdownTheme, theme } from "../theme/theme.ts";
+import { theme } from "../../../core/theme/theme.ts";
+import { getMarkdownTheme } from "../../../core/theme/widgets.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
 import { type MessageImageDisplayOptions, MessageImagesContainer } from "./message-images.ts";
 

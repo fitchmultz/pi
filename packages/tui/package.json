@@ -11,6 +11,11 @@
 			"import": "./dist/index.js",
 			"default": "./dist/index.js"
 		},
+		"./primitives": {
+			"types": "./dist/primitives.d.ts",
+			"import": "./dist/primitives.js",
+			"default": "./dist/primitives.js"
+		},
 		"./exif-orientation": {
 			"types": "./dist/exif-orientation.d.ts",
 			"import": "./dist/exif-orientation.js",

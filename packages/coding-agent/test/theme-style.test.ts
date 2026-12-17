@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { colorToHex, okhslColor, styleText } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadThemeFromPath, setTerminalColors } from "../src/modes/interactive/theme/theme.ts";
+import { loadThemeFromPath, setTerminalColors } from "../src/core/theme/theme.ts";
 
 const tempDirs: string[] = [];
 

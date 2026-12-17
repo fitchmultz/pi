@@ -7,6 +7,8 @@ const terminate = Worker.prototype.terminate;
 const terminations = new Map<Worker, (code: number) => void>();
 
 beforeEach(() => {
+	// Exercise cold workers whose shutdown can outlive the result. Standby handoff is covered in codemode-opt.
+	vi.spyOn(codemode, "createStandbyCodemodeWorker").mockReturnValue(undefined);
 	vi.spyOn(Worker.prototype, "terminate").mockImplementation(function (this: Worker) {
 		this.ref();
 		return new Promise<number>((resolve) => {
@@ -16,7 +18,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
 	await Promise.all(
 		[...terminations].map(async ([worker, resolve]) => {
@@ -24,6 +25,7 @@ afterEach(async () => {
 		}),
 	);
 	terminations.clear();
+	vi.restoreAllMocks();
 });
 
 const run = (code: string, signal?: AbortSignal) =>

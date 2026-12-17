@@ -74,7 +74,7 @@ export interface VmEvents {
 export interface VmChannel {
 	post(message: HostToWorkerMessage): void;
 	/** Requests VM shutdown. Called once; may resolve before a worker or remote VM actually exits. */
-	stop(): Promise<void>;
+	stop(reason?: "completed" | "failed"): Promise<void>;
 }
 
 /**
@@ -275,7 +275,7 @@ class Execution {
 		new Promise<VmChannel>((resolve) => resolve(options.launch(data, events))).then(
 			(channel) => {
 				if (this.finished) {
-					void channel.stop().catch(() => undefined);
+					void channel.stop("failed").catch(() => undefined);
 					return;
 				}
 				this.channel = channel;
@@ -515,7 +515,8 @@ class Execution {
 					...ended,
 				};
 		// The first terminal event owns the result and stops the VM. Presentation gets only the remaining time.
-		const stopped = this.channel?.stop().catch(() => undefined);
+		const stopped = this.channel?.stop(error ? "failed" : "completed").catch(() => undefined);
+		this.channel = undefined;
 		const publish = () => {
 			this.endPresentation = undefined;
 			clearTimeout(this.timer);

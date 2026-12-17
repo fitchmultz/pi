@@ -3,10 +3,11 @@ import { runInNewContext } from "node:vm";
 import { Container, Markdown, Text, TuiAltScreen } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
+import { initTheme, theme } from "../src/core/theme/theme.ts";
+import { getMarkdownTheme } from "../src/core/theme/widgets.ts";
+import { VisualLinePreview } from "../src/core/tools/visual-line-preview.ts";
 import { BashExecutionComponent } from "../src/modes/interactive/components/bash-execution.ts";
 import { createMermaidMarkdownTransformer } from "../src/modes/interactive/components/mermaid.ts";
-import { VisualLinePreview } from "../src/modes/interactive/components/visual-truncate.ts";
-import { getMarkdownTheme, initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 
 describe("source selection in native renderers", () => {
 	it("keeps exact visual preview rows and hidden counts when resizing", () => {

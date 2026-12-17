@@ -12,10 +12,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vi
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { EditorFactory } from "../src/core/extensions/types.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
+import { initTheme, type Theme } from "../src/core/theme/theme.ts";
+import { getEditorTheme } from "../src/core/theme/widgets.ts";
 import { WorkingSessionGate } from "../src/core/working-session.ts";
 import { CustomEditor } from "../src/modes/interactive/components/custom-editor.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
-import { getEditorTheme, initTheme, type Theme } from "../src/modes/interactive/theme/theme.ts";
 
 // Pastes over 10 lines collapse into a marker whose content only the receiving editor can expand.
 const COLLAPSED_PASTE_LINE_COUNT = 12;

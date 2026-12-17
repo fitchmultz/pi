@@ -367,6 +367,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 
 function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, preludeFn?: JSValueHandle): VmSession {
 	const { data, post } = options;
+	let terminal = false;
 	let disposed = false;
 	/** Calls the script has issued, tools and globals; reported with every `idle`. */
 	let issued = 0;
@@ -434,6 +435,7 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 		while (exports.qjs_is_job_pending()) {
 			// A job only fails for uncatchable errors, such as an interrupt.
 			if (exports.qjs_execute_pending_job() < 0) throw new Error("Promise job failed");
+			if (terminal) return;
 			if (++jobs % JOBS_PER_POLL === 0 && options.shouldInterrupt()) throw new Error("Execution interrupted");
 		}
 		vm.callFunction(stalled, api).dispose();
@@ -509,6 +511,8 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 				case "output":
 					return output(a.toString(), b, c.toNumber(), d);
 				case "done": {
+					// Prepared VMs are disposed as soon as control returns to the worker.
+					terminal = preludeFn !== undefined;
 					// The host stops the VM on `done`, so the `idle` of this drain never arrives: report its numbers here.
 					const during = clock ? { during: { seq: current, issued } } : {};
 					if (a.toBoolean()) {
@@ -571,7 +575,7 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 		}
 		vm.callFunction(run, api, fn).dispose();
 		fn.dispose();
-		drain();
+		if (!terminal) drain();
 		if (clock) post({ type: "idle", seq: 0, issued });
 	} catch (error) {
 		post(crashMessage(error));

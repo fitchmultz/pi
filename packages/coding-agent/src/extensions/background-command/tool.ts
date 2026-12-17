@@ -1,11 +1,11 @@
 import { statSync } from "node:fs";
 import { StringEnum } from "@earendil-works/pi-ai";
-import { Text } from "@earendil-works/pi-tui";
+import { Text } from "@earendil-works/pi-tui/primitives";
 import { type Static, Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "../../core/extensions/types.ts";
 import { isExternalChangeWorkingDirSourceInfo, parseExecutionCwdReply } from "../../core/session-cwd.ts";
 import { formatExpandKeyHint, formatExpandMoreHint } from "../../core/tools/render-utils.ts";
-import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
+import { VisualLinePreview } from "../../core/tools/visual-line-preview.ts";
 import { resolvePath } from "../../utils/paths.ts";
 import { getShellEnv } from "../../utils/shell.ts";
 import {

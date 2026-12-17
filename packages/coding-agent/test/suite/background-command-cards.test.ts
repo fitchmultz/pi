@@ -3,11 +3,11 @@ import { type Component, setKeybindings, type TUI } from "@earendil-works/pi-tui
 import { beforeAll, describe, expect, onTestFinished, test } from "vitest";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
 import type { CustomMessage } from "../../src/core/messages.ts";
+import { initTheme } from "../../src/core/theme/theme.ts";
 import { withBuiltInRenderers } from "../../src/core/tools/renderers/index.ts";
 import backgroundCommand, { BACKGROUND_COMMAND_NOTICE } from "../../src/extensions/background-command/index.ts";
 import { CustomMessageComponent } from "../../src/modes/interactive/components/custom-message.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
-import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../src/utils/ansi.ts";
 import { createHarness } from "./harness.ts";
 import { exportSessionToolCards } from "./ui-harness.ts";

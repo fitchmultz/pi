@@ -20,6 +20,35 @@ describe("SessionManager.forkFrom legacy migration", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
+	it("copies current records byte-for-byte with deferred history bound to the destination", () => {
+		const source = join(dir, "original.jsonl");
+		const message = { ...first, content: "🙂文".repeat(2000) };
+		const record = `  ${JSON.stringify({ type: "message", id: "a", parentId: null, timestamp, message })}  `;
+		const compact = {
+			type: "compaction",
+			id: "b",
+			parentId: "a",
+			timestamp,
+			firstKeptEntryId: "a",
+			summary: "summary",
+			tokensBefore: 20,
+		};
+		const header = { type: "session", version: 3, id: "original", timestamp, cwd: dir };
+		const original = [JSON.stringify(header), "not JSON", "42", record, JSON.stringify(compact)].join("\n");
+		writeFileSync(source, original);
+		const target = join(dir, "新");
+		const fork = SessionManager.forkFrom(source, target, target);
+		expect(readFileSync(source, "utf8")).toBe(original);
+		const historical = fork.getEntry("a", { images: "defer" });
+		expect(
+			historical?.type === "message" && Object.getOwnPropertyDescriptor(historical.message, "content")?.get,
+		).toBeTypeOf("function");
+		expect(readFileSync(fork.getSessionFile()!, "utf8").split("\n")[1]).toBe(record);
+		rmSync(source);
+		expect(fork.getEntry("a")).toMatchObject({ message });
+		expect(fork.getLeafId()).toBe("b");
+	});
+
 	it.each([undefined, 1])(
 		"retains both v1 messages with header version %s and leaves the source independent",
 		(version) => {

@@ -312,16 +312,22 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 			}
 			try {
 				const resolved = nextResolve(specifier, context);
-				// When an unbundled host runs `dist/index.js`, keep extensions importing
-				// `@earendil-works/pi-coding-agent/sdk` on the same unbundled entry instead
-				// of double-loading this package's `dist/bundle/index.js`.
+				// Keep extensions in an unbundled host on the host's graph instead of double-loading
+				// the bundled SDK. Another installation's own exports still take precedence.
 				if (
 					current.kind === "alias" &&
-					specifier === "@earendil-works/pi-coding-agent/sdk" &&
+					(specifier === "@earendil-works/pi-coding-agent/sdk" ||
+						specifier === "@earendil-works/pi-coding-agent/headless") &&
 					resolved.url.startsWith("file:") &&
 					pathsEqual(
 						canonicalizePath(fileURLToPath(resolved.url)),
-						canonicalizePath(path.resolve(path.dirname(current.aliases[specifier]), "bundle", "index.js")),
+						canonicalizePath(
+							path.resolve(
+								path.dirname(current.aliases[specifier]),
+								"bundle",
+								path.basename(current.aliases[specifier]),
+							),
+						),
 					)
 				) {
 					return {
@@ -430,6 +436,7 @@ function getBundleVirtualModules(): Record<string, unknown> {
 		"@sinclair/typebox/value": typeboxValueShim,
 		"@earendil-works/pi-agent-core": piAgentCoreShim,
 		"@earendil-works/pi-tui": piTuiShim,
+		"@earendil-works/pi-tui/primitives": path.join(virtualDir, "pi-tui-primitives.js"),
 		"@earendil-works/pi-ai": piAiCompatShim,
 		"@earendil-works/pi-ai/compat": piAiCompatShim,
 		"@earendil-works/pi-ai/models": piAiModelsShim,
@@ -438,6 +445,7 @@ function getBundleVirtualModules(): Record<string, unknown> {
 		"@earendil-works/pi-ai/providers/openai": piAiProvidersOpenaiShim,
 		"@earendil-works/pi-coding-agent": codingAgentShim,
 		"@earendil-works/pi-coding-agent/sdk": codingAgentShim,
+		"@earendil-works/pi-coding-agent/headless": path.join(bundleDir, "headless.js"),
 		"@mariozechner/pi-agent-core": piAgentCoreShim,
 		"@mariozechner/pi-tui": piTuiShim,
 		"@mariozechner/pi-ai": piAiCompatShim,
@@ -512,9 +520,14 @@ function getAliases(): Record<string, string> {
 
 	_aliases = {
 		"@earendil-works/pi-coding-agent/sdk": piCodingAgentEntry,
+		"@earendil-works/pi-coding-agent/headless": path.resolve(__dirname, "../..", "headless.js"),
 		"@earendil-works/pi-coding-agent": piCodingAgentEntry,
 		"@earendil-works/pi-agent-core": piAgentCoreEntry,
 		"@earendil-works/pi-tui": piTuiEntry,
+		"@earendil-works/pi-tui/primitives": resolveWorkspaceOrImport(
+			"tui/dist/primitives.js",
+			"@earendil-works/pi-tui/primitives",
+		),
 		"@earendil-works/pi-ai/providers/all": piAiProvidersEntry,
 		"@earendil-works/pi-ai/providers/openai": piAiProvidersOpenaiEntry,
 		"@earendil-works/pi-ai/compat": piAiCompatEntry,

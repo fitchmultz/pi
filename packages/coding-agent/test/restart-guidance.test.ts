@@ -46,8 +46,8 @@ import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { type Settings, SettingsManager } from "../src/core/settings-manager.ts";
+import { initTheme } from "../src/core/theme/theme.ts";
 import restartExtension, { createManagedRestart } from "../src/extensions/restart/index.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { createTestUiContext } from "./suite/harness.ts";
 
 const cleanups: Array<() => Promise<void>> = [];

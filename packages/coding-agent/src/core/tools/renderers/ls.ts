@@ -6,9 +6,9 @@
  * definition, so the tool's public shape is unchanged.
  */
 
-import { Text } from "@earendil-works/pi-tui";
-import type { Theme } from "../../../modes/interactive/theme/theme.ts";
+import { Text } from "@earendil-works/pi-tui/primitives";
 import type { KeybindingHints, ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
+import type { Theme } from "../../theme/theme.ts";
 import type { LsToolDetails } from "../ls.ts";
 import { formatExpandMoreHint, getTextOutput, renderToolPath, str } from "../render-utils.ts";
 import { DEFAULT_MAX_BYTES, formatSize } from "../truncate.ts";
