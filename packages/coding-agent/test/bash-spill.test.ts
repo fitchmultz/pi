@@ -79,10 +79,11 @@ afterEach(async () => {
 
 describe("failed Bash output", () => {
 	it.each([
-		["lines", `setup failed\n${"progress\n".repeat(3000)}final diagnostic\nEND\n`],
-		["bytes", `setup failed\n${"progress\n".repeat(1000)}${"界".repeat(17000)}final diagnostic\nEND\n`],
-		["single line", `setup failed:${"😀".repeat(300000)}final diagnostic END`],
-	])("keeps the opening and the end within the display budget: %s", async (_, output) => {
+		["lines", `setup failed\n${"progress\n".repeat(3000)}final diagnostic\nEND\n`, DEFAULT_MAX_LINES - 1],
+		["bytes", `setup failed\n${"progress\n".repeat(1000)}${"界".repeat(17000)}final diagnostic\nEND\n`, 82],
+		["single line", `setup failed:${"😀".repeat(300000)}final diagnostic END`, 1],
+		["padded long line", `setup failed:${"😀".repeat(300000)}final diagnostic END\n${"\t\n".repeat(1950)}`, 1],
+	])("keeps the opening and the end within the display budget: %s", async (_, output, shownLines) => {
 		const input = join(directory, "input");
 		fs.writeFileSync(input, output);
 		const result = await createBashTool(directory).execute("failed", {
@@ -98,11 +99,9 @@ describe("failed Bash output", () => {
 			expect(preview.outputBytes).toBe(Buffer.byteLength(preview.content));
 			expect(preview.outputBytes).toBeLessThanOrEqual(DEFAULT_MAX_BYTES);
 			expect(preview.content.split("\n").length).toBeLessThanOrEqual(DEFAULT_MAX_LINES);
-			const [opening, tail] = preview.content.split("\n[... middle omitted ...]\n");
+			const [opening] = preview.content.split("\n[... middle omitted ...]\n");
 			expect(Buffer.byteLength(opening)).toBeLessThanOrEqual(2 * 1024);
-			expect(preview.outputLines).toBe(
-				Math.min(preview.totalLines, opening.split("\n").length + tail.split("\n").length),
-			);
+			expect(preview.outputLines).toBe(shownLines);
 			expect(result.isError).toBe(true);
 			expect(result.content[0]).toMatchObject({
 				text: `${preview.content}\n\n[Full output: ${path}]\n\nCommand exited with code 7`,
@@ -127,6 +126,29 @@ describe("failed Bash output", () => {
 		expect(result.details?.fullOutputError).toContain("spill ENOSPC fixture");
 		expect(result.details?.truncation?.content.startsWith("48001\n")).toBe(true);
 		expect(result.structuredContent).toMatchObject({ exit_code: 7, truncated: true });
+	});
+
+	it.each([
+		["lines", "\n".repeat(1950)],
+		["bytes", " ".repeat(50000)],
+	])("does not spend the remaining %s on blank lines after the diagnostic", async (_, padding) => {
+		const text = `${"checking input\n".repeat(100)}FAIL`;
+		const output = `${text}\n${padding}`;
+		fs.writeFileSync(join(directory, "input"), output);
+		const result = await createBashTool(directory).execute("blank-tail", { command: "cat input; exit 1" });
+		const path = result.details!.fullOutputPath!;
+		try {
+			expect(result.details!.truncation!).toMatchObject({
+				content: text,
+				totalBytes: Buffer.byteLength(output),
+				outputBytes: Buffer.byteLength(text),
+				outputLines: 101,
+			});
+			expect(fs.readFileSync(path, "utf8")).toBe(output);
+			expect(result.structuredContent).toMatchObject({ output, exit_code: 1 });
+		} finally {
+			fs.rmSync(path, { force: true });
+		}
 	});
 });
 

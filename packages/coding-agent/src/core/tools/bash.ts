@@ -9,7 +9,7 @@ import {
 	createLocalShellOperations,
 	ShellTimeoutError,
 } from "./local-shell.ts";
-import { OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts";
+import { type FullOutput, OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts";
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import {
@@ -230,7 +230,7 @@ export function createShellToolDefinition(
 				return output.snapshot({ persistIfTruncated: true });
 			};
 
-			const formatOutput = (snapshot: OutputSnapshot, emptyText = "(no output)", failedOutput?: string) => {
+			const formatOutput = (snapshot: OutputSnapshot, emptyText = "(no output)", failedOutput?: FullOutput) => {
 				const truncation = snapshot.truncation;
 				let text = snapshot.content || emptyText;
 				let details: BashToolDetails | undefined;
@@ -316,7 +316,7 @@ export function createShellToolDefinition(
 				const { text: outputText, details } = formatOutput(
 					snapshot,
 					undefined,
-					exitCode !== 0 ? fullOutput.content : undefined,
+					exitCode !== 0 ? fullOutput : undefined,
 				);
 				const structuredContent: BashToolOutput = {
 					output: fullOutput.content,

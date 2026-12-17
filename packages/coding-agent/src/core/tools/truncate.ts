@@ -1,3 +1,5 @@
+import type { FullOutput } from "./output-accumulator.ts";
+
 /**
  * Shared truncation utilities for tool outputs.
  *
@@ -269,16 +271,34 @@ export function truncateTail(content: string, options: TruncationOptions = {}): 
 }
 
 /** Add the opening already decoded for scripts to a truncated shell tail, within the same display budget. */
-export function truncateShellFailure(original: TruncationResult, fullOutput: string): TruncationResult {
+export function truncateShellFailure(original: TruncationResult, fullOutput: FullOutput): TruncationResult {
+	// Reclaim trailing padding before reducing the tail. If everything else fits, show it just once.
+	// An abbreviated script result has its own omission marker, so only use its opening.
+	const trimmed = original.content.trimEnd();
+	const page =
+		trimmed !== original.content && !fullOutput.truncated
+			? truncateTail(fullOutput.content.trimEnd(), original)
+			: original;
+	if (!page.truncated) {
+		return {
+			...original,
+			content: page.content,
+			outputLines: page.outputLines,
+			outputBytes: page.outputBytes,
+			lastLinePartial: false,
+		};
+	}
 	const prefix = Buffer.alloc(2 * 1024);
-	const written = prefix.write(fullOutput); // Never writes part of a UTF-8 character.
+	const written = prefix.write(fullOutput.content); // Never writes part of a UTF-8 character.
 	const headLines = Math.floor((original.maxLines * prefix.length) / original.maxBytes);
 	const head = splitLinesForCounting(prefix.toString("utf8", 0, written)).slice(0, headLines);
 	const opening = `${head.join("\n")}\n[... middle omitted ...]\n`;
 
 	// Clip the existing tail, not whole lines: even one long line can hold the final diagnostic.
 	const tailLines = original.maxLines - head.length - 1;
-	const end = original.content.split("\n").slice(-tailLines).join("\n");
+	const retained = page.content.trimEnd();
+	const omittedLines = page.content.slice(retained.length).split("\n").length - 1;
+	const end = retained.split("\n").slice(-tailLines).join("\n");
 	const tail = truncateStringToBytesFromEnd(end, original.maxBytes - Buffer.byteLength(opening));
 	const skipped = end.length - tail.length;
 	const content = opening + tail;
@@ -287,8 +307,8 @@ export function truncateShellFailure(original: TruncationResult, fullOutput: str
 		content,
 		outputBytes: Buffer.byteLength(content),
 		// Both excerpts can come from one line. The marker is not a source line.
-		outputLines: Math.min(original.totalLines, head.length + tail.split("\n").length),
-		lastLinePartial: skipped ? end[skipped - 1] !== "\n" : original.lastLinePartial && end === original.content,
+		outputLines: Math.min(page.totalLines - omittedLines, head.length + tail.split("\n").length),
+		lastLinePartial: skipped ? end[skipped - 1] !== "\n" : page.lastLinePartial && end === retained,
 	};
 }
 
