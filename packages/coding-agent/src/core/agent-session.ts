@@ -146,6 +146,7 @@ import {
 	wrapRegisteredTool,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
+import { PRECONNECT_TTL_MS, preconnectSessionHttp } from "./http-dispatcher.ts";
 import { resolveJournalBlobStore } from "./journal-images.ts";
 import { findStaleSources, type StaleSource } from "./loaded-sources.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
@@ -701,6 +702,8 @@ export class AgentSession {
 	private _extensionErrorUnsubscriber?: () => void;
 
 	private _modelRuntime: ModelRuntime;
+	private readonly _modelRegistry: ModelRegistry;
+	private readonly _inputPrewarms = new Map<string, number>();
 	private readonly _agentDir: string;
 	private _cacheWarmer: AgentSessionConfig["cacheWarmer"];
 
@@ -752,6 +755,7 @@ export class AgentSession {
 		this._customTools = config.customTools ?? [];
 		this._cwd = config.cwd;
 		this._modelRuntime = config.modelRuntime;
+		this._modelRegistry = new ModelRegistry(config.modelRuntime);
 		this._cacheWarmer = config.cacheWarmer;
 		if (this._cacheWarmer) {
 			this._cacheWarmer.onWarmed = (entry) => this._emit({ type: "entry_appended", entry });
@@ -4026,6 +4030,36 @@ export class AgentSession {
 		return { text: expandedText, images: currentImages };
 	}
 
+	/** Best effort only: submission still resolves and validates current credentials. */
+	async prewarmForInput(): Promise<void> {
+		const model = this.model;
+		if (!model || this._disposed || !this.isIdle || isVirtualModel(model)) return;
+		const key = `${model.provider}\0${model.id}`;
+		const now = Date.now();
+		for (const [id, until] of this._inputPrewarms) {
+			if (until <= now) this._inputPrewarms.delete(id);
+		}
+		if (this._inputPrewarms.has(key) || !this._modelRuntime.canPrewarmAuth(model)) return;
+		this._inputPrewarms.set(key, Infinity);
+		try {
+			const auth = await this._modelRegistry.getApiKeyAndHeaders(model);
+			if (!auth.ok || this._disposed || !this.isIdle || this.model !== model || this._modelRuntime.offline) return;
+			// Bedrock uses its own transport, not the session's Undici dispatcher.
+			if (model.api === "bedrock-converse-stream") return;
+			preconnectSessionHttp(
+				{
+					httpIdleTimeoutMs: this.settingsManager.getHttpIdleTimeoutMs(),
+					httpProxy: this.settingsManager.getGlobalSettings().httpProxy,
+				},
+				auth.baseUrl ?? model.baseUrl,
+			);
+		} catch {
+			// Report errors only on a real request.
+		} finally {
+			this._inputPrewarms.set(key, Date.now() + PRECONNECT_TTL_MS);
+		}
+	}
+
 	/** Throw when no model is selected or its provider has no usable auth. */
 	private async _validateModelAndAuth(): Promise<void> {
 		if (!this.model) {
@@ -6182,7 +6216,7 @@ export class AgentSession {
 			extensionsResult.runtime,
 			this._cwd,
 			this.sessionManager,
-			new ModelRegistry(this._modelRuntime),
+			this._modelRegistry,
 			this._agentDir,
 		);
 		if (this._extensionRunnerRef) {

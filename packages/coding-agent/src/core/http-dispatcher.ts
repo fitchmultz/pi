@@ -1,10 +1,13 @@
 import { EventEmitter } from "node:events";
+import type { Socket } from "node:net";
 import { isTransportFetch, markTransportFetch } from "@earendil-works/pi-ai";
 import * as undici from "undici";
 
 export const DEFAULT_HTTP_IDLE_TIMEOUT_MS = 300_000;
 // Node's 250ms default can terminate valid connection attempts on high-latency routes.
 const DEFAULT_AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS = 2_000;
+export const PRECONNECT_TTL_MS = 15_000;
+const MAX_PRECONNECT_ORIGINS = 4;
 
 export const HTTP_IDLE_TIMEOUT_CHOICES = [
 	{ label: "30 sec", timeoutMs: 30_000 },
@@ -15,13 +18,18 @@ export const HTTP_IDLE_TIMEOUT_CHOICES = [
 	{ label: "disabled", timeoutMs: 0 },
 ] as const;
 
+interface SessionTransport {
+	dispatcher: HttpDispatcher;
+	fetch?: typeof globalThis.fetch;
+}
+
 const originalGlobalFetch = globalThis.fetch;
 let installedGlobalFetch: typeof globalThis.fetch | undefined;
 const initialGlobalDispatcher = undici.getGlobalDispatcher();
-let activeDispatcher: undici.Dispatcher | undefined;
+let activeDispatcher: HttpDispatcher | undefined;
 let activeDispatcherSignature: string | undefined;
 const MAX_SESSION_DISPATCHERS = 8;
-const sessionFetches = new Map<string, { dispatcher: undici.Dispatcher; fetch: typeof globalThis.fetch }>();
+const sessionFetches = new Map<string, SessionTransport>();
 
 /** Returns true when `fetchFn` was created by `getSessionHttpFetch` (Pi's own transport wrapper, not a caller fetch). */
 export function isSessionTransportFetch(fetchFn: unknown): boolean {
@@ -52,24 +60,117 @@ function getDispatcherSignature(timeoutMs: number, httpProxy?: string): string {
 	]);
 }
 
-function createHttpDispatcher(timeoutMs: number, httpProxy?: string): undici.EnvHttpProxyAgent {
-	const proxies = resolveEffectiveProxies(httpProxy);
-	return withUndiciErrorListener(
-		new undici.EnvHttpProxyAgent({
+// Match EnvHttpProxyAgent's NO_PROXY rules, including port-qualified IPv6 and
+// wildcard subdomains (which, unlike plain suffixes, do not match the apex).
+function bypassesProxy(url: URL): boolean {
+	const hostname = url.hostname.replace(/^\[(.+)\]$/, "$1").replace(/^(.+)\.$/, "$1");
+	const port = Number(url.port) || 443;
+	return (process.env.no_proxy ?? process.env.NO_PROXY ?? "")
+		.toLowerCase()
+		.split(/[,\s]/)
+		.some((entry) => {
+			if (!entry) return false;
+			const match = entry.match(/^\[(.+)\]:(\d+)$/) ?? entry.match(/^([^:]+):(\d+)$/);
+			const entryPort = Number(match?.[2]);
+			if (entryPort && entryPort !== port) return false;
+			const name = match?.[1] ?? entry.replace(/^\[(.+)\]$/, "$1");
+			const suffix = name.replace(/^\*?\./, "").replace(/^(.+)\.$/, "$1");
+			return suffix === "*" || (!name.startsWith("*") && hostname === suffix) || hostname.endsWith(`.${suffix}`);
+		});
+}
+
+class HttpDispatcher extends undici.EnvHttpProxyAgent {
+	private readonly baseConnect = undici.buildConnector({
+		allowH2: false,
+		autoSelectFamilyAttemptTimeout: DEFAULT_AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS,
+	});
+	private readonly slots = new Map<string, { take(): Socket | undefined; destroy(): void }>();
+	private readonly proxied: boolean;
+	private stopped = false;
+
+	constructor(timeoutMs: number, httpProxy?: string) {
+		const proxies = resolveEffectiveProxies(httpProxy);
+		super({
 			allowH2: false,
 			// Keep HTTP origins on CONNECT tunnels as they were before Undici 8.7.
 			proxyTunnel: true,
 			bodyTimeout: timeoutMs,
-			connect: {
-				autoSelectFamilyAttemptTimeout: DEFAULT_AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS,
+			connect: (options, callback) => {
+				const socket =
+					options.protocol === "https:" &&
+					options.host &&
+					(!options.servername || options.servername === options.hostname) &&
+					this.slots.get(options.host)?.take();
+				// Undici ignores a reentrant resume inside its connect loop.
+				if (socket) queueMicrotask(() => callback(null, socket));
+				else this.baseConnect(options, callback);
 			},
 			headersTimeout: timeoutMs,
 			...(proxies.httpProxy ? { httpProxy: proxies.httpProxy } : {}),
 			...(proxies.httpsProxy ? { httpsProxy: proxies.httpsProxy } : {}),
 			clientFactory: createUndiciClient,
 			factory: createUndiciOriginDispatcher,
-		}),
-	);
+		});
+		this.proxied = Boolean(proxies.httpsProxy || proxies.httpProxy);
+		withUndiciErrorListener(this);
+	}
+
+	preconnect(url: URL): void {
+		const { host, protocol, port } = url;
+		if (this.stopped || this.slots.has(host) || this.slots.size >= MAX_PRECONNECT_ORIGINS) return;
+		if (this.proxied && !bypassesProxy(url)) return;
+
+		let timer: NodeJS.Timeout | undefined;
+		const hostname = url.hostname.replace(/^\[(.+)\]$/, "$1");
+		// Undici returns the connecting socket (typed void); keep it so shutdown
+		// can also cancel DNS/TCP/TLS work before the secure callback fires.
+		const socket = this.baseConnect({ hostname, host, protocol, port }, (_error, connected) => {
+			if (connected && !connected.destroyed) timer = setTimeout(destroy, PRECONNECT_TTL_MS).unref();
+		}) as unknown as Socket;
+		const detach = () => {
+			this.slots.delete(host);
+			clearTimeout(timer);
+			socket.off("close", destroy).off("end", destroy).off("error", destroy).off("timeout", destroy);
+		};
+		const destroy = () => {
+			detach();
+			socket.destroy();
+		};
+		socket.unref().once("close", destroy).once("end", destroy).once("error", destroy).once("timeout", destroy);
+		this.slots.set(host, {
+			take() {
+				if (!timer || socket.destroyed || !socket.readable || !socket.writable) {
+					destroy();
+					return undefined;
+				}
+				detach();
+				return socket.ref();
+			},
+			destroy,
+		});
+	}
+
+	private stopPreconnects(): void {
+		this.stopped = true;
+		for (const slot of this.slots.values()) slot.destroy();
+	}
+
+	override close(): Promise<void>;
+	override close(callback: () => void): void;
+	override close(callback?: () => void): Promise<void> | void {
+		this.stopPreconnects();
+		return callback ? super.close(callback) : super.close();
+	}
+
+	override destroy(): Promise<void>;
+	override destroy(error: Error | null): Promise<void>;
+	override destroy(callback: () => void): void;
+	override destroy(error: Error | null, callback: () => void): void;
+	override destroy(error: Error | null | (() => void) = null, callback?: () => void): Promise<void> | void {
+		this.stopPreconnects();
+		if (typeof error === "function") return super.destroy(error);
+		return callback ? super.destroy(error, callback) : super.destroy(error);
+	}
 }
 
 export function parseHttpIdleTimeoutMs(value: unknown): number | undefined {
@@ -156,13 +257,11 @@ export function configureHttpDispatcher(timeoutMs: number = DEFAULT_HTTP_IDLE_TI
 		throw new Error(`Invalid HTTP idle timeout: ${String(timeoutMs)}`);
 	}
 	const previousDispatcher = activeDispatcher;
-	const dispatcher = createHttpDispatcher(normalizedTimeoutMs);
+	const dispatcher = new HttpDispatcher(normalizedTimeoutMs);
 	undici.setGlobalDispatcher(dispatcher);
 	activeDispatcher = dispatcher;
 	activeDispatcherSignature = getDispatcherSignature(normalizedTimeoutMs);
-	if (previousDispatcher && previousDispatcher !== dispatcher && typeof previousDispatcher.close === "function") {
-		void Promise.resolve(previousDispatcher.close()).catch(() => {});
-	}
+	void previousDispatcher?.close().catch(() => {});
 	// Keep fetch and the dispatcher on the same undici implementation. Node 26.0's
 	// bundled fetch can otherwise consume compressed responses through npm undici's
 	// dispatcher without decompressing them, causing response.json() failures.
@@ -190,6 +289,16 @@ export interface HttpTransportSettings {
  * overrides Node's default timeout/proxy.
  */
 export function getSessionHttpFetch(settings: HttpTransportSettings): typeof globalThis.fetch | undefined {
+	return getSessionTransport(settings)?.fetch;
+}
+
+/** Start TLS only, on the same direct route a subsequent fetch would use. */
+export function preconnectSessionHttp(settings: HttpTransportSettings, baseUrl: string): void {
+	const url = URL.parse(baseUrl);
+	if (url?.protocol === "https:") getSessionTransport(settings)?.dispatcher.preconnect(url);
+}
+
+function getSessionTransport(settings: HttpTransportSettings): SessionTransport | undefined {
 	const fetchOverridden =
 		globalThis.fetch !== originalGlobalFetch &&
 		(installedGlobalFetch === undefined || globalThis.fetch !== installedGlobalFetch);
@@ -216,7 +325,7 @@ export function getSessionHttpFetch(settings: HttpTransportSettings): typeof glo
 		currentGlobalDispatcher === activeDispatcher &&
 		activeDispatcherSignature === signature
 	) {
-		return undefined;
+		return { dispatcher: activeDispatcher };
 	}
 	if (activeDispatcher === undefined && normalizedTimeoutMs === DEFAULT_HTTP_IDLE_TIMEOUT_MS && proxy === undefined) {
 		return undefined;
@@ -226,10 +335,10 @@ export function getSessionHttpFetch(settings: HttpTransportSettings): typeof glo
 	if (cached) {
 		sessionFetches.delete(signature);
 		sessionFetches.set(signature, cached);
-		return cached.fetch;
+		return cached;
 	}
 
-	const dispatcher = createHttpDispatcher(normalizedTimeoutMs, proxy);
+	const dispatcher = new HttpDispatcher(normalizedTimeoutMs, proxy);
 	const sessionFetch = ((
 		input: Parameters<typeof globalThis.fetch>[0],
 		init?: Parameters<typeof globalThis.fetch>[1],
@@ -257,15 +366,14 @@ export function getSessionHttpFetch(settings: HttpTransportSettings): typeof glo
 	}) as unknown as typeof globalThis.fetch;
 
 	markTransportFetch(sessionFetch);
-	sessionFetches.set(signature, { dispatcher, fetch: sessionFetch });
+	const transport = { dispatcher, fetch: sessionFetch };
+	sessionFetches.set(signature, transport);
 	while (sessionFetches.size > MAX_SESSION_DISPATCHERS) {
 		const oldest = sessionFetches.entries().next();
 		if (oldest.done) break;
 		const [oldestKey, oldestEntry] = oldest.value;
 		sessionFetches.delete(oldestKey);
-		if (typeof oldestEntry.dispatcher.close === "function") {
-			void Promise.resolve(oldestEntry.dispatcher.close()).catch(() => {});
-		}
+		void oldestEntry.dispatcher.close().catch(() => {});
 	}
-	return sessionFetch;
+	return transport;
 }

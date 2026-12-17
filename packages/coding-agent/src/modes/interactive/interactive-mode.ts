@@ -3810,12 +3810,17 @@ export class InteractiveMode {
 		this.defaultEditor.onAction("app.session.fork", () => this.showUserMessageSelector());
 		this.defaultEditor.onAction("app.session.resume", () => this.showSessionSelector());
 
+		let hasPrompt = false;
 		this.defaultEditor.onChange = (text: string) => {
 			if (text.length > 0) {
 				InteractiveMode.cancelEmptySessionResumeHint(this);
 			}
 			const wasBashMode = this.isBashMode;
-			this.isBashMode = text.trimStart().startsWith("!");
+			const trimmed = text.trimStart();
+			this.isBashMode = trimmed.startsWith("!");
+			const prompt = trimmed !== "" && !this.isBashMode && !trimmed.startsWith("/");
+			if (prompt && !hasPrompt && this.session.isIdle) void this.session.prewarmForInput();
+			hasPrompt = prompt;
 			if (wasBashMode !== this.isBashMode) {
 				this.updateEditorBorderColor();
 			}
