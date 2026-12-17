@@ -8,7 +8,7 @@
 // its code once; keeps carriage returns; a failed load is reported, the code stays plain, and the next use loads again.
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
 import { pageStandIns } from "@earendil-works/p4/v1/testing/page";
 import { type CodeColors, CodeLines, CodeText, type ShownLines, useCodeColors } from "@earendil-works/p4/v1/web";
@@ -347,10 +347,17 @@ describe("useCodeColors' tokenizing", () => {
 		}
 	});
 
+	// A task's deadline can outlive its case until the posted MessageChannel reset runs.
+	// Rewinding the clock would let the next case color past its first block without yielding.
+	let clock = 0;
+	function mockPageClock(t: TestContext) {
+		clock = Math.max(clock, performance.now());
+		t.mock.method(performance, "now", () => clock);
+	}
+
 	// Astra, round 2: a jump to a distant hunk of a warm diff colored 64 unpainted lines per side before any yield.
 	it("colors another window of the same code in the page tasks' shared time only", async (t) => {
 		const page = await pageStandIns({}, context);
-		let clock = 0;
 		const calls: string[] = [];
 		const tokenize: Tokenize = (code) => {
 			clock += 10;
@@ -372,7 +379,7 @@ describe("useCodeColors' tokenizing", () => {
 					<Mark at={from} marks={marks} clock={() => clock} calls={calls} />
 				</CodeTokenizerContext>,
 			);
-		t.mock.method(performance, "now", () => clock);
+		mockPageClock(t);
 		try {
 			render(0);
 			await waitFor(() => assert.equal(marks.length, 1));
@@ -394,7 +401,6 @@ describe("useCodeColors' tokenizing", () => {
 	// Astra, round 2: a grammar replaced while a coloring waits for its next task.
 	it("starts over once the grammar was replaced across a wait for the next task", async (t) => {
 		const page = await pageStandIns({}, context);
-		let clock = 0;
 		let grammar = 1;
 		const calls: (readonly [number, string])[] = [];
 		const tokenize: Tokenize = (code, state) => {
@@ -410,7 +416,7 @@ describe("useCodeColors' tokenizing", () => {
 			warm: async () => {},
 		};
 		const answers: CodeColors[] = [];
-		t.mock.method(performance, "now", () => clock);
+		mockPageClock(t);
 		try {
 			page.render(
 				<CodeTokenizerContext value={tokenizer}>
