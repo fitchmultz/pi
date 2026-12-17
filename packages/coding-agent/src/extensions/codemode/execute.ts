@@ -105,9 +105,10 @@ function maxCodemodeWorkers(): number {
  */
 const CODEMODE_WORKER_WAIT_MS = 60_000;
 const STANDBY_IDLE_MS = 45_000;
+// One preloaded thread, plus the clean thread a script returns while its replacement is preparing.
+const MAX_IDLE_STANDBY_WORKERS = 2;
 let cachedWasm: CodemodeWasmModule | undefined;
 let standbyWorkerUrl: string | URL | undefined;
-// Keep one preloaded thread, plus the clean thread a script returns while its replacement is preparing.
 const standbys = new Map<StandbyCodemodeWorker, { wasm: CodemodeWasmModule; timer: NodeJS.Timeout }>();
 // Includes reservations and workers still exiting. A launch inherits an idle thread's physical slot.
 let activeCodemodeWorkers = 0;
@@ -266,6 +267,7 @@ function replenishStandby(): void {
 			workerUrl: standbyWorkerUrl,
 			memoryLimitBytes: CODEMODE_MEMORY_LIMIT_BYTES,
 			recycle(worker) {
+				if (standbys.size >= MAX_IDLE_STANDBY_WORKERS) return false;
 				// This reservation is still counted. Accepting transfers it to the idle list.
 				if (wasm !== cachedWasm || activeCodemodeWorkers + standbys.size > maxCodemodeWorkers()) return false;
 				park(worker);

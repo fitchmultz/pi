@@ -13,6 +13,7 @@ import {
 	executeCodemode,
 	jsonValueEqual,
 	readCodemodeStore,
+	warmCodemodeStandby,
 } from "../src/extensions/codemode/execute.ts";
 import {
 	CODEMODE_STORE_ENTRY_TYPE,
@@ -214,6 +215,35 @@ describe("process-wide standby admission", () => {
 		await Promise.all(workers.map((worker) => worker.exited));
 		expect(create).toHaveBeenCalledTimes(limit);
 		expect(new Set(post.mock.contexts).size).toBe(limit);
+	});
+
+	it("retains only two idle workers after staggered overlapping scripts", async () => {
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "3");
+		const { create } = observeStandbys();
+		await warmCodemodeStandby();
+		const { tool, run: runWithTool } = fixture();
+		const started = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		tool.execute = async () => {
+			started.resolve();
+			await finish.promise;
+			return { content: [], details: {} };
+		};
+		const first = runWithTool("await tools.echo({})");
+		await started.promise;
+		// The second script takes the replacement and leaves a third thread warming.
+		const second = await run("return 2");
+		finish.resolve();
+		const result = await first;
+		const workers = create.mock.results.map(({ value }) => value as codemode.StandbyCodemodeWorker);
+		try {
+			expect(second.isError).toBeUndefined();
+			expect(result.isError).toBeUndefined();
+			expect(workers.map((worker) => worker.dead)).toEqual([true, false, false]);
+		} finally {
+			for (const worker of workers) worker.dispose();
+			await Promise.all(workers.map((worker) => worker.exited));
+		}
 	});
 
 	it("terminates a timed-out standby and starts its replacement only after exit", async () => {
