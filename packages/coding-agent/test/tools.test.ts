@@ -2039,6 +2039,27 @@ describe("Coding Agent Tools", () => {
 			expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
 		});
 
+		it("uses Dirent-like entries from custom LsOperations without statting non-symlinks", async () => {
+			const statted: string[] = [];
+			const tool = createLsTool(testDir, {
+				operations: {
+					exists: () => true,
+					stat: (target) => {
+						statted.push(target);
+						return { isDirectory: () => target === testDir || target.endsWith("linked-dir") };
+					},
+					readdir: () => [
+						{ name: "plain.txt", isDirectory: () => false, isSymbolicLink: () => false },
+						{ name: "subdir", isDirectory: () => true, isSymbolicLink: () => false },
+						{ name: "linked-dir", isDirectory: () => false, isSymbolicLink: () => true },
+					],
+				},
+			});
+			const result = await tool.execute("ls-dirents", { path: testDir });
+			expect(getTextOutput(result)).toBe("linked-dir/\nplain.txt\nsubdir/");
+			expect(statted).toEqual([testDir, join(testDir, "linked-dir")]);
+		});
+
 		it("should list dotfiles and directories", async () => {
 			writeFileSync(join(testDir, ".hidden-file"), "secret");
 			mkdirSync(join(testDir, ".hidden-dir"));

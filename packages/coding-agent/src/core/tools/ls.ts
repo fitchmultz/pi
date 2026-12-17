@@ -29,6 +29,8 @@ export interface LsToolDetails {
 	entryLimitReached?: number;
 }
 
+type LsEntry = string | Pick<Dirent, "name" | "isDirectory" | "isSymbolicLink">;
+
 /**
  * Pluggable operations for the ls tool.
  * Override these to delegate directory listing to remote systems (for example SSH).
@@ -38,14 +40,14 @@ export interface LsOperations {
 	exists: (absolutePath: string) => Promise<boolean> | boolean;
 	/** Get file or directory stats. Throws if not found. */
 	stat: (absolutePath: string) => Promise<{ isDirectory: () => boolean }> | { isDirectory: () => boolean };
-	/** Read directory entries */
-	readdir: (absolutePath: string) => Promise<string[]> | string[];
+	/** Read directory entries (names or Dirent-like objects) */
+	readdir: (absolutePath: string) => Promise<LsEntry[]> | LsEntry[];
 }
 
 const defaultLsOperations: LsOperations = {
 	exists: pathExists,
 	stat: fsStat,
-	readdir: fsReaddir,
+	readdir: (dirPath) => fsReaddir(dirPath, { withFileTypes: true }),
 };
 
 export interface LsToolOptions {
@@ -105,15 +107,16 @@ async function listDirectory(
 	const checked = lookup.kind === "found" && lookup.answer === "exists";
 	const missing = lookup.kind === "missing" || (!checked && !(await ops.exists(dirPath)));
 	signal?.throwIfAborted();
+	const nameOf = (entry: LsEntry) => (typeof entry === "string" ? entry : entry.name);
 	if (missing) {
 		const message = await withMissingPathHint(`Path not found: ${dirPath}`, dirPath, {
 			exists(candidate) {
 				signal?.throwIfAborted();
 				return ops.exists(candidate);
 			},
-			readdir(parent) {
+			async readdir(parent) {
 				signal?.throwIfAborted();
-				return ops.readdir(parent);
+				return (await ops.readdir(parent)).map(nameOf);
 			},
 		});
 		throw new Error(message);
@@ -123,17 +126,15 @@ async function listDirectory(
 	signal?.throwIfAborted();
 	if (!stat.isDirectory()) throw new Error(`Not a directory: ${dirPath}`);
 
-	let entries: (string | Dirent)[];
+	let entries: LsEntry[];
 	try {
-		entries =
-			ops === defaultLsOperations ? await fsReaddir(dirPath, { withFileTypes: true }) : await ops.readdir(dirPath);
+		entries = await ops.readdir(dirPath);
 	} catch (error) {
 		throw new Error(`Cannot read directory: ${error instanceof Error ? error.message : String(error)}`, {
 			cause: error,
 		});
 	}
 	signal?.throwIfAborted();
-	const nameOf = (entry: string | Dirent) => (typeof entry === "string" ? entry : entry.name);
 	entries.sort((a, b) => nameOf(a).toLowerCase().localeCompare(nameOf(b).toLowerCase()));
 
 	// A limit of 0 would report "(empty directory)" for a nonempty directory.

@@ -84,8 +84,8 @@ if (workerData === "display-images") {
 				}
 				const result = await resizeImageInProcess(message.inputBytes, message.mimeType, message.options);
 				const response: ResizeImageWorkerResponse = { type: IMAGE_RESIZE_WORKER_RESPONSE_TYPE, result };
-				// Photon exposes the wasm-bindgen instance in Node, but not in its declaration file.
-				// Retain at most two default-sized RGBA frames of linear memory between requests.
+				// Photon exports no public allocator API, and WASM linear memory grows monotonically (so small current
+				// dimensions cannot detect prior-request growth). Retain at most 32 MiB (~two default RGBA frames).
 				const photon = (await loadPhoton()) as { __wasm?: { memory: { buffer: ArrayBuffer } } } | null;
 				const heap = photon?.__wasm?.memory.buffer.byteLength;
 				port.postMessage({ ...response, reusable: heap !== undefined && heap <= 32 * 1024 * 1024 });

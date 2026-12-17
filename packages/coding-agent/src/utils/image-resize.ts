@@ -103,6 +103,7 @@ async function runImageWorker<TResult>(
 			worker.once("error", retireDecoder);
 			worker.once("exit", retireDecoder);
 			worker.unref();
+			// 1 s coalesces intra-turn tool/codemode image batches (1-150 ms gaps) without holding ~25-45 MiB across idle turns.
 			idleDecoder = { worker, entry: workerSpecifier, timer: setTimeout(retireDecoder, 1000).unref() };
 		} else {
 			// Overlapping a prior worker's teardown with a serial launch aborts Node 24 on macOS (#10695).

@@ -157,7 +157,9 @@ function buildCompletionValue(
 }
 
 const FD_MATCH_LIMIT = 100;
-// Keep the speculative index bounded. Ask for one extra entry so truncated walks are never published.
+// 50k FileEntry records cover multi-repo workspaces (~25k in pi-ecosystem) in ~14 MiB / ~0.6 ms ranking;
+// 1 s spans a continuous @filename typing burst (50-200 ms/key) while refreshing after >=1 s pauses.
+// Ask for one extra entry so truncated walks are never published.
 const FILE_INDEX_LIMIT = 50_000;
 const FILE_INDEX_TTL_MS = 1_000;
 const FILE_MENU_SIZE = 20;
