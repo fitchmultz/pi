@@ -2,7 +2,7 @@ import chalk from "chalk";
 import type { ProjectTrustContext } from "../core/extensions/types.ts";
 import type { AppMode } from "../core/project-trust.ts";
 import type { SettingsManager } from "../core/settings-manager.ts";
-import { showStartupInput, showStartupSelector } from "./startup-ui.ts";
+import { loadStartupUi } from "./commands.lazy.ts";
 
 export function createProjectTrustContext(options: {
 	cwd: string;
@@ -22,6 +22,7 @@ export function createProjectTrustContext(options: {
 				if (options.mode !== "interactive") {
 					return undefined;
 				}
+				const { showStartupSelector } = await loadStartupUi();
 				return showStartupSelector(
 					options.settingsManager,
 					title,
@@ -36,6 +37,7 @@ export function createProjectTrustContext(options: {
 				if (options.mode !== "interactive") {
 					return false;
 				}
+				const { showStartupSelector } = await loadStartupUi();
 				return (
 					(await showStartupSelector(
 						options.settingsManager,
@@ -55,6 +57,7 @@ export function createProjectTrustContext(options: {
 				if (options.mode !== "interactive") {
 					return undefined;
 				}
+				const { showStartupInput } = await loadStartupUi();
 				return showStartupInput(options.settingsManager, title, placeholder, opts?.blockedKind);
 			},
 			notify: (message, type = "info") => {

@@ -32,9 +32,9 @@ import {
 	type ReadonlySessionManager,
 	SessionManager,
 } from "../../src/core/session-manager.ts";
+import { initTheme } from "../../src/core/theme/theme.ts";
 import { openWorkingSession, readWorkingSession, writeWorkingSession } from "../../src/core/working-session.ts";
 import { readJournalImageBlob } from "../../src/index.ts";
-import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { createHarness } from "./harness.ts";
 
 let dir: string;

@@ -14,7 +14,6 @@ import {
 	type ProviderHeaders,
 } from "@earendil-works/pi-ai";
 import type { Component, KeyId, MarkdownOptions } from "@earendil-works/pi-tui";
-import { type Theme, theme } from "../../modes/interactive/theme/theme.ts";
 import type { BackgroundWork, BackgroundWorkEvent, BackgroundWorkEventResult } from "../background-work.ts";
 import type { CacheWarmingAction } from "../cache-warmer.ts";
 import type { ResourceDiagnostic } from "../diagnostics.ts";
@@ -29,6 +28,7 @@ import {
 	type NormalizedBuildSystemPromptOptions,
 	normalizeBuildSystemPromptOptions,
 } from "../system-prompt.ts";
+import { type Theme, theme } from "../theme/theme.ts";
 import { allowsModelCaller, allowsToolCaller } from "../tool-callers.ts";
 import type { VirtualModelDefinition } from "../virtual-models.ts";
 import type { WorkingSessionReadiness, WorkingSessionSaveEvent } from "../working-session.ts";

@@ -6,8 +6,8 @@ import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { createAgentSession } from "../src/core/sdk.ts";
 import { type SessionInfo, SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { initTheme } from "../src/core/theme/theme.ts";
 import { formatEmptySessionResumeHint, InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 import { claudeSonnet45 } from "./fixtures/models.ts";
 

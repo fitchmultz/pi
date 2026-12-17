@@ -22,7 +22,7 @@ import {
 	normalizeMcpInputSchema,
 	toMcpModelContent,
 } from "@earendil-works/pi-mcp";
-import { Container, Text } from "@earendil-works/pi-tui";
+import { Container, Text } from "@earendil-works/pi-tui/primitives";
 import type { TSchema } from "typebox";
 import type {
 	ToolAnnotations,

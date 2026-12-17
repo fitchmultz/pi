@@ -1,8 +1,8 @@
 import { setKeybindings, stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
 import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { KeybindingsManager } from "../../../src/core/keybindings.ts";
+import { initTheme } from "../../../src/core/theme/theme.ts";
 import { LoginDialogComponent } from "../../../src/modes/interactive/components/login-dialog.ts";
-import { initTheme } from "../../../src/modes/interactive/theme/theme.ts";
 
 vi.mock("../../../src/utils/open-browser.ts", () => ({
 	openBrowser: vi.fn(),

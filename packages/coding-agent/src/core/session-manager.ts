@@ -1192,7 +1192,8 @@ class SessionHeaderScanLimitError extends Error {
 function parseSessionEntryLine(line: string): FileEntry | null {
 	if (!line.trim()) return null;
 	try {
-		return JSON.parse(line) as FileEntry;
+		const entry: unknown = JSON.parse(line);
+		return typeof entry === "object" ? (entry as FileEntry | null) : null;
 	} catch {
 		// Skip malformed lines
 		return null;
@@ -1220,7 +1221,7 @@ function visitForkSource(
 			if (!header) {
 				if (entry.type !== "session" || typeof entry.id !== "string") throw invalid();
 				header = entry;
-			} else if (entry.type === "session" || typeof entry !== "object") return;
+			} else if (entry.type === "session") return;
 			const decoded = decoder.hydrate(entry);
 			// Inline data is already in hand; don't create source spans only to reopen them while copying.
 			const stored = decoded.type === "session" ? decoded : deferJournalBlobs(decoded, store);

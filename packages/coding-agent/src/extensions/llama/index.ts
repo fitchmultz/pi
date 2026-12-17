@@ -3,7 +3,8 @@ import { formatBytes, LlamaClient, type LlamaModelInfo, normalizeLlamaServerUrl 
 import { findHuggingFaceToken, HuggingFaceClient } from "./huggingface.ts";
 import { llamaModelIsLoaded } from "./model-kind.ts";
 import { createLlamaProvider, LLAMA_PROVIDER_ID } from "./provider.ts";
-import { type LlamaUi, runWithProgress, showLlamaUi } from "./ui.ts";
+import { loadLlamaUi } from "./ui.lazy.ts";
+import type { LlamaUi } from "./ui.ts";
 
 function isConnectionError(error: unknown): boolean {
 	if (!(error instanceof Error)) return false;
@@ -89,7 +90,7 @@ export default function llamaExtension(pi: ExtensionAPI): void {
 		}
 
 		try {
-			const result = await runWithProgress(ui, {
+			const result = await (await loadLlamaUi()).runWithProgress(ui, {
 				title: "Loading model",
 				model: target.id,
 				initialMessage: "Starting…",
@@ -163,7 +164,7 @@ export default function llamaExtension(pi: ExtensionAPI): void {
 			if (!quantization) return;
 		}
 		const model = quantization ? `${details.id}:${quantization}` : details.id;
-		const result = await runWithProgress(ui, {
+		const result = await (await loadLlamaUi()).runWithProgress(ui, {
 			title: "Downloading model",
 			model,
 			initialMessage: "Starting…",
@@ -186,7 +187,7 @@ export default function llamaExtension(pi: ExtensionAPI): void {
 			}
 			const client = await configuredClient(ctx);
 			if (!client) return;
-			await showLlamaUi(ctx, async (ui) => {
+			await (await loadLlamaUi()).showLlamaUi(ctx, async (ui) => {
 				const readCatalog = async (): Promise<LlamaModelInfo[] | undefined> => {
 					while (true) {
 						try {

@@ -12,7 +12,7 @@ import type {
 	TranscriptContext,
 	UserMessage,
 } from "@earendil-works/pi-ai";
-import { getImageDimensions } from "@earendil-works/pi-tui";
+import { getImageDimensions } from "@earendil-works/pi-tui/primitives";
 import { LRUCache } from "lru-cache";
 import { compressImageLosslessly, transcodeWebpToPng } from "../utils/image-lossless.ts";
 import {

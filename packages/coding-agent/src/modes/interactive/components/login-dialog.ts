@@ -11,10 +11,10 @@ import {
 	TruncatedText,
 	type TUI,
 } from "@earendil-works/pi-tui";
+import { theme } from "../../../core/theme/theme.ts";
 import { copyToClipboard } from "../../../utils/clipboard.ts";
 import { openBrowser } from "../../../utils/open-browser.ts";
 import { displayUrl, webUrl } from "../../../utils/web-url.ts";
-import { theme } from "../theme/theme.ts";
 import { AuthUrlComponent } from "./auth-url.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { keyHint } from "./keybinding-hints.ts";

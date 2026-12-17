@@ -14,6 +14,7 @@
 
 ### Added
 
+- Added `@earendil-works/pi-coding-agent/headless` for session hosts that do not need the interactive UI.
 - Exported `readJournalImageBlob()` from the main and bundled SDK entries so extensions can verify and read archived images without opening or rewriting the journal.
 - Added `executeTool()`’s optional `onStart` callback to expose the nested call ID at dispatch.
 - Re-exported `withFileMutationQueues` from `@earendil-works/pi-coding-agent` and `@earendil-works/pi-coding-agent/sdk` so multi-file edit extensions can reserve target path sets atomically alongside built-in `edit` without deadlocking, and made empty path lists execute immediately.
@@ -72,6 +73,7 @@
 
 ### Changed
 
+- RPC and print mode defer loading interactive components and package installation code. Credential and header commands and `fd`/`rg` checks no longer block the event loop. Forking a current-format session copies its history in one pass.
 - [Tool search](docs/cli.md#tool-search) uses Porter stemming and matches `evaluate` to `eval`. Partial matches still require more than half the query terms and a tool or server name match. Pi recommends short searches, shows exact retries and inline `codemode` calls, and uses `formatMissingToolError` to suggest how to call an undeclared tool.
 - The default system prompt now gives every model the same `<model_guidance>` on clear writing, scope and follow-through instead of the generic "Be concise in your responses" rule. Switching models updates only `<model>`. Custom prompts are unchanged.
 - Reduced Git subprocesses during startup by reading each tracked package's installed commit and upstream branch together, without caching update notices.
@@ -132,6 +134,7 @@
 
 ### Fixed
 
+- Untracked `.DS_Store` files no longer prevent cleanup of old Git package versions on macOS.
 - `read`, `ls`, `find`, and `grep` now load [directory instructions](docs/configuration.md#directory-instructions-during-a-session) in linked Git worktrees so the next edit can proceed if the rules are unchanged.
 - Restored working sessions now check edits against the instructions actually in the saved prompt and normalize queued steering and follow-up images before delivery.
 - Fixed text print mode losing the final reply or error after a context-only message or failed overflow recovery.

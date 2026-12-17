@@ -31,6 +31,23 @@ const WORKSPACE = {
 	"@earendil-works/pi-tui": "packages/tui/src",
 };
 
+const headless = {
+	forbid: [
+		"modes/interactive/",
+		"packages/tui/src/index.ts",
+		"packages/tui/src/components/markdown.ts",
+		"utils/syntax-highlight.ts",
+		"cli/session-picker.ts",
+		"cli/startup-ui.ts",
+		"core/export-html/",
+		"core/package-manager.ts",
+		"package-manager-cli.ts",
+		"utils/fork-update.ts",
+		"utils/windows-self-update.ts",
+	],
+	forbidExternal: ["@google/genai", "highlight.js", "marked", "marked-cjk-friendly"],
+};
+
 /**
  * Budgets are deliberate. Entries with no budget remain unbounded; each listed entry states the
  * graph it is allowed to reach.
@@ -153,8 +170,11 @@ const BUDGETS = {
 		},
 	},
 	"packages/coding-agent": {
-		// Looking up a transcript's Google Interactions thread must not start the provider SDK.
-		"./src/cli.ts": { forbidExternal: ["@google/genai"] },
+		// Neither a piped CLI nor RPC nor session creation should evaluate interactive or package mutation code.
+		"./src/cli.ts": headless,
+		"./src/rpc-entry.ts": headless,
+		"./src/core/sdk.ts": headless,
+		"./src/headless.ts": headless,
 		// Standalone supervisor and detached background-job processes must stay off TypeBox, settings, and TUI.
 		// Includes cli/agent-dir-arg.ts so the launcher parses --agent-dir identically to the worker.
 		"./src/cli-launcher.ts": {

@@ -1,10 +1,10 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { detectCapabilities, getTerminalColorMode, type TerminalColorMode } from "@earendil-works/pi-tui";
+import { detectCapabilities, getTerminalColorMode, type TerminalColorMode } from "@earendil-works/pi-tui/primitives";
 import chalk from "chalk";
 import { APP_NAME, CONFIG_DIR_NAME } from "../config.ts";
-import { loadThemeFromPath, type Theme } from "../modes/interactive/theme/theme.ts";
 import type { ResourceDiagnostic } from "./diagnostics.ts";
+import { loadThemeFromPath, type Theme } from "./theme/theme.ts";
 
 export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
 
@@ -36,13 +36,13 @@ import type {
 import { findGitPaths } from "./footer-data-provider.ts";
 import { getCodeSource, importRemembered, primeLoadedSources } from "./loaded-sources.ts";
 import {
-	DefaultPackageManager,
 	type PackageCommandOutput,
 	type PackageInstallFailure,
+	PackageResolver,
 	type PathMetadata,
 	type ProgressCallback,
 	type ResolvedResource,
-} from "./package-manager.ts";
+} from "./package-resolver.ts";
 import type { PromptTemplate } from "./prompt-templates.ts";
 import { loadPromptTemplates } from "./prompt-templates.ts";
 import { isExternalChangeWorkingDirSourceInfo } from "./session-cwd.ts";
@@ -512,7 +512,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private agentDir: string;
 	private settingsManager: SettingsManager;
 	private eventBus: EventBus;
-	private packageManager: DefaultPackageManager;
+	private packageManager: PackageResolver;
 	private readonly options: DefaultResourceLoaderOptions;
 	private additionalExtensionPaths: string[];
 	private additionalSkillPaths: string[];
@@ -577,7 +577,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		const factories = options.extensionFactories ?? [];
 		this.extensionFactories = factories.filter((input) => !isBuiltinExtension(input));
 		this.builtinExtensions = new Map(factories.filter(isBuiltinExtension).map((input) => [input.name, input]));
-		this.packageManager = new DefaultPackageManager({
+		this.packageManager = new PackageResolver({
 			cwd: this.cwd,
 			agentDir: this.agentDir,
 			settingsManager: this.settingsManager,

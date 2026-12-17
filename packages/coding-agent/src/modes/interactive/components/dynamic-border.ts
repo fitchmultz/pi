@@ -1,5 +1,5 @@
 import type { Component } from "@earendil-works/pi-tui";
-import { theme } from "../theme/theme.ts";
+import { theme } from "../../../core/theme/theme.ts";
 
 /**
  * Dynamic border component that adjusts to viewport width.

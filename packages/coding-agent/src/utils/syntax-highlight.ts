@@ -241,6 +241,7 @@ interface HighlightPrefix {
 	theme: HighlightTheme;
 	languageCount: number;
 	source: string;
+	kind: "statement" | "streaming" | "tail";
 	rows: number;
 }
 
@@ -263,18 +264,24 @@ function canEndStatement(source: string): boolean {
 	return open === 0;
 }
 
+// A line comment leaves the same JS value context as whitespace. Verify the semicolon in Highlight.js's
+// output too: a semicolon in a string or comment has a closing span after it, not a statement separator.
+const STATEMENT_END = /;[ \t]*(?:\/\/[^\n]*)?\n(?:[ \t]*(?:\/\/[^\n]*)?\n)*/g;
+const HIGHLIGHTED_END =
+	/;[ \t]*(?:<span class="hljs-comment">\/\/[^\n]*<\/span>)?\n(?:[ \t]*(?:<span class="hljs-comment">\/\/[^\n]*<\/span>)?\n)*$/;
+
 export function highlightMarkdown(
 	code: string,
 	language: string,
 	theme: HighlightTheme,
 	previous?: readonly string[],
+	provisional = false,
 ): string[] {
 	const grammar = hljs.getLanguage(language);
-	if (grammar !== hljs.getLanguage("javascript") && grammar !== hljs.getLanguage("typescript")) {
-		return highlight(code, { language, ignoreIllegals: true, theme }).split("\n");
-	}
 	const languageCount = getHighlightLanguageCount();
 	const last = previous && prefixes.get(previous);
+	const full = () => highlight(code, { language, ignoreIllegals: true, theme }).split("\n");
+	if (last && last.kind !== "statement" && !provisional) return full();
 	const reuse =
 		last &&
 		last.language === language &&
@@ -283,28 +290,65 @@ export function highlightMarkdown(
 		code.startsWith(last.source);
 	const lines = reuse ? previous.slice(0, last.rows) : [];
 	let start = reuse ? last.source.length : 0;
-	// Replay the separator: it opens the value context for a following regexp or arrow, and prevents a
-	// shebang at the beginning of a suffix being mistaken for the beginning of the file.
-	const parse = (end: number) =>
-		hljs.highlight(code.slice(start ? start - 2 : 0, end), { language, ignoreIllegals: true });
-	const append = (html: string) => {
-		const rows = renderHighlightedHtml(start ? html.slice(2) : html, theme).split("\n");
-		for (const row of rows) lines.push(row);
-	};
-	const end = code.lastIndexOf(";\n") + 2;
-	if (end > start + 1 && canEndStatement(code.slice(start, end))) {
-		const result = parse(end);
-		// Highlight.js 11.12 returns the grammar object at root. Its optional _top may be absent.
-		if (grammar !== undefined && result._top === grammar && result.value.endsWith(";\n") && !result.errorRaised) {
-			append(result.value.slice(0, -1));
-			start = end;
+	let rows = lines.length;
+	const statements = grammar === hljs.getLanguage("javascript") || grammar === hljs.getLanguage("typescript");
+	const tailOnly = reuse && last.kind === "tail";
+	if (statements && !tailOnly) {
+		// Replay the separator: it opens the value context for a following regexp or arrow, and prevents a
+		// shebang at the beginning of a suffix being mistaken for the beginning of the file.
+		const parse = (end: number) =>
+			hljs.highlight((start ? ";\n" : "") + code.slice(start, end), { language, ignoreIllegals: true });
+		const append = (html: string) => {
+			const rows = renderHighlightedHtml(start ? html.slice(2) : html, theme).split("\n");
+			for (const row of rows) lines.push(row);
+		};
+		const suffix = code.slice(start);
+		let end = start;
+		if (start) end += /^(?:[ \t]*(?:\/\/[^\n]*)?\n)*/.exec(suffix)![0].length;
+		for (const match of suffix.matchAll(STATEMENT_END)) end = start + match.index + match[0].length;
+		if (end > start && canEndStatement(code.slice(start, end))) {
+			const result = parse(end);
+			// Highlight.js 11.12 returns the grammar object at root. Its optional _top may be absent.
+			if (
+				grammar !== undefined &&
+				result._top === grammar &&
+				HIGHLIGHTED_END.test(result.value) &&
+				!result.errorRaised
+			) {
+				append(result.value.slice(0, -1));
+				start = end;
+			}
 		}
+		rows = lines.length;
+		const tail = parse(code.length);
+		if (tail.errorRaised) return full();
+		append(tail.value);
+	} else {
+		if (!provisional) return full();
+		for (const row of highlight(code.slice(start), { language, theme }).split("\n")) lines.push(row);
 	}
-	const rows = lines.length;
-	const tail = parse(code.length);
-	if (tail.errorRaised) return highlight(code, { language, ignoreIllegals: true, theme }).split("\n");
-	append(tail.value);
-	if (start) prefixes.set(lines, { language, theme, languageCount, source: code.slice(0, start), rows });
+
+	// Keep short constructs exact. Beyond that, replay just the last (possibly partial) row.
+	// Never promote a provisional parse to a verified JS/TS checkpoint.
+	if (provisional && (tailOnly || lines.length - rows > 32)) {
+		prefixes.set(lines, {
+			kind: "tail",
+			language,
+			theme,
+			languageCount,
+			source: code.slice(0, code.lastIndexOf("\n") + 1),
+			rows: lines.length - 1,
+		});
+	} else if (start || provisional) {
+		prefixes.set(lines, {
+			kind: provisional ? "streaming" : "statement",
+			language,
+			theme,
+			languageCount,
+			source: code.slice(0, start),
+			rows,
+		});
+	}
 	return lines;
 }
 

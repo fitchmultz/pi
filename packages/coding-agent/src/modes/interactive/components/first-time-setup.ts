@@ -1,6 +1,6 @@
 import { Container, getKeybindings, Spacer, Text } from "@earendil-works/pi-tui";
 import { APP_NAME } from "../../../config.ts";
-import { theme } from "../theme/theme.ts";
+import { theme } from "../../../core/theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { keyHint, rawKeyHint } from "./keybinding-hints.ts";
 import { piLogoLines, piWordmark, supportsPiLogo } from "./pi-logo.ts";

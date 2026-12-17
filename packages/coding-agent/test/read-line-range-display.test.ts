@@ -13,11 +13,11 @@ import {
 	SessionManager,
 	type SessionMessageEntry,
 } from "../src/core/session-manager.ts";
+import { initTheme } from "../src/core/theme/theme.ts";
 import { createReadToolDefinition } from "../src/core/tools/read.ts";
 import { formatReadLineRange } from "../src/core/tools/render-utils.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { TreeSelectorComponent } from "../src/modes/interactive/components/tree-selector.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
 interface HtmlViewer {
 	formatReadLineRange: typeof formatReadLineRange;

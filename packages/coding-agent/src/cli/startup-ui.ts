@@ -12,15 +12,7 @@ import { areExperimentalFeaturesEnabled } from "../core/experimental.ts";
 import { KeybindingsManager } from "../core/keybindings.ts";
 import { DefaultPackageManager, type ResolvedResource } from "../core/package-manager.ts";
 import { SettingsManager } from "../core/settings-manager.ts";
-import { ExtensionInputComponent } from "../modes/interactive/components/extension-input.ts";
-import { ExtensionSelectorComponent } from "../modes/interactive/components/extension-selector.ts";
-import {
-	FIRST_TIME_SETUP_QUESTION,
-	FirstTimeSetupComponent,
-	type FirstTimeSetupResult,
-} from "../modes/interactive/components/first-time-setup.ts";
-import { type BlockedStatus, dialogBlockedStatus } from "../modes/interactive/program-status-reporter.ts";
-import { SYSTEM_THEME_NAME } from "../modes/interactive/theme/system-theme.ts";
+import { SYSTEM_THEME_NAME } from "../core/theme/system-theme.ts";
 import {
 	getTerminalTheme,
 	initTheme,
@@ -31,7 +23,15 @@ import {
 	setTerminalColors,
 	setTheme,
 	type Theme,
-} from "../modes/interactive/theme/theme.ts";
+} from "../core/theme/theme.ts";
+import { ExtensionInputComponent } from "../modes/interactive/components/extension-input.ts";
+import { ExtensionSelectorComponent } from "../modes/interactive/components/extension-selector.ts";
+import {
+	FIRST_TIME_SETUP_QUESTION,
+	FirstTimeSetupComponent,
+	type FirstTimeSetupResult,
+} from "../modes/interactive/components/first-time-setup.ts";
+import { type BlockedStatus, dialogBlockedStatus } from "../modes/interactive/program-status-reporter.ts";
 import { requestTerminalColors } from "../modes/interactive/theme/theme-controller.ts";
 import { flushStdout } from "../utils/flush-stdout.ts";
 

@@ -9,7 +9,7 @@ import {
 } from "@earendil-works/pi-tui";
 import type { WorkingIndicatorOptions } from "../../../core/extensions/index.ts";
 import type { PromptProgress } from "../../../core/prompt-progress.ts";
-import { theme } from "../theme/theme.ts";
+import { theme } from "../../../core/theme/theme.ts";
 import { CountdownTimer } from "./countdown-timer.ts";
 import { formatTokens } from "./footer.ts";
 import { keyText } from "./keybinding-hints.ts";

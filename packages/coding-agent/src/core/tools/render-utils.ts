@@ -8,13 +8,13 @@ import {
 	imageFallback,
 	Spacer,
 	Text,
-} from "@earendil-works/pi-tui";
-import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
-import type { Theme } from "../../modes/interactive/theme/theme.ts";
+} from "@earendil-works/pi-tui/primitives";
 import { stripAnsi } from "../../utils/ansi.ts";
 import { resolvePath, shortenHomePath } from "../../utils/paths.ts";
 import { sanitizeBinaryOutput } from "../../utils/shell.ts";
 import type { KeybindingHints, ToolRenderContext } from "../extensions/types.ts";
+import type { Theme } from "../theme/theme.ts";
+import { VisualLinePreview } from "./visual-line-preview.ts";
 
 export function shortenPath(path: unknown): string {
 	if (typeof path !== "string") return "";

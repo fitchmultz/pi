@@ -8,7 +8,7 @@
  */
 
 import type { TextContent } from "@earendil-works/pi-ai";
-import { Container, Spacer, Text } from "@earendil-works/pi-tui";
+import { Container, Spacer, Text } from "@earendil-works/pi-tui/primitives";
 import type {
 	BackgroundToolMessageDetails,
 	KeybindingHints,
@@ -16,6 +16,7 @@ import type {
 	ToolDefinition,
 } from "../../core/extensions/types.ts";
 import type { CustomMessage } from "../../core/messages.ts";
+import { CodeHighlighter, type Theme } from "../../core/theme/code.ts";
 import {
 	appendToolOutputPreview,
 	formatExpandMoreHint,
@@ -25,8 +26,7 @@ import {
 	str,
 	toolTimerText,
 } from "../../core/tools/render-utils.ts";
-import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
-import { CodeHighlighter, type Theme } from "../../modes/interactive/theme/theme.ts";
+import { VisualLinePreview } from "../../core/tools/visual-line-preview.ts";
 import type { CodemodeNestedCall, CodemodeToolDetails } from "./tool.ts";
 
 const CODE_PREVIEW_LINES = 10;

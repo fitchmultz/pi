@@ -23,6 +23,8 @@ The [complete minimal example](../examples/sdk/01-minimal.ts) also streams text 
 
 ## Bundled entrypoint
 
+For workers that only run sessions, import `createAgentSession` or `createAgentSessionRuntime` from `@earendil-works/pi-coding-agent/headless`. This smaller bundle shares classes with `/sdk` but skips the interactive UI and syntax grammars at startup. Tool previews use plain text until HTML export or the full SDK loads syntax highlighting. See [the headless exports](../src/headless.ts) for the complete list.
+
 Standalone Node.js hosts and subagent runners can import from `@earendil-works/pi-coding-agent/sdk` instead of `@earendil-works/pi-coding-agent`:
 
 ```typescript

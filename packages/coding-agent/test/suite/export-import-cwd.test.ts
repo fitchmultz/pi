@@ -18,12 +18,13 @@ import { exportFromFile, exportSessionToHtml } from "../../src/core/export-html/
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
 import { exportSessionToDataFile, exportSessionToJsonl } from "../../src/core/session-export.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import { initTheme } from "../../src/core/theme/theme.ts";
+import { getEditorTheme } from "../../src/core/theme/widgets.ts";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "../../src/index.ts";
 import { reportBug } from "../../src/modes/interactive/bug-report.ts";
 import { ExtensionEditorComponent } from "../../src/modes/interactive/components/extension-editor.ts";
 import { ExtensionSelectorComponent } from "../../src/modes/interactive/components/extension-selector.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
-import { getEditorTheme, initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { createHarness } from "./harness.ts";
 
 describe("export and import session cwd resolution (PIF-309)", () => {

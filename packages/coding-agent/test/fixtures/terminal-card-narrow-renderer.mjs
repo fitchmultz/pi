@@ -6,7 +6,7 @@ import { ChatContainer } from "../../src/modes/interactive/components/activity.t
 import { AssistantMessageComponent } from "../../src/modes/interactive/components/assistant-message.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import { UserMessageComponent } from "../../src/modes/interactive/components/user-message.ts";
-import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
+import { initTheme } from "../../src/core/theme/theme.ts";
 import { createInteractiveTui } from "../../src/modes/interactive/tui-renderer.ts";
 
 const [columns, item, operation, tuiMode, logDirectory] = process.argv.slice(2);

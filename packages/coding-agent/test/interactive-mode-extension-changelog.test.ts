@@ -9,8 +9,8 @@ import { ExtensionRunner } from "../src/core/extensions/runner.ts";
 import type { Extension, MarkdownMessageType, MarkdownTransformer } from "../src/core/extensions/types.ts";
 import { InMemorySettingsStorage, SettingsManager } from "../src/core/settings-manager.ts";
 import { getSourcePackageKey, type SourceInfo } from "../src/core/source-info.ts";
+import { initTheme } from "../src/core/theme/theme.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
 type ExtensionChangelogUpdate = { name: string; version: string; markdown: string };

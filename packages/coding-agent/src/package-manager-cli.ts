@@ -14,7 +14,9 @@ import { ModelsError } from "@earendil-works/pi-ai";
 import { Markdown, type MarkdownTheme } from "@earendil-works/pi-tui";
 import chalk from "chalk";
 import lockfile from "proper-lockfile";
+import { getPackageCommand, type PackageCommand } from "./cli/commands.lazy.ts";
 import { selectConfig } from "./cli/config-selector.ts";
+import { cleanupManagedStaging, getActiveManagedInstallRoot } from "./cli/managed-install.ts";
 import { createProjectTrustContext } from "./cli/project-trust.ts";
 import {
 	APP_NAME,
@@ -43,7 +45,6 @@ import { hasTrustRequiringProjectResources, ProjectTrustStore } from "./core/tru
 import { spawnProcess, spawnProcessSync, waitForChildProcess } from "./utils/child-process.ts";
 import { isOfflineModeEnabled } from "./utils/env-flags.ts";
 import { runForkUpdate } from "./utils/fork-update.ts";
-import { canonicalizePath, getCwdRelativePath } from "./utils/paths.ts";
 import { getPiUserAgent } from "./utils/pi-user-agent.ts";
 import { stripBom } from "./utils/text.ts";
 import { formatVersionCheckError, getLatestPiRelease, isNewerPackageVersion } from "./utils/version-check.ts";
@@ -52,7 +53,8 @@ import {
 	quarantineWindowsNativeDependencies,
 } from "./utils/windows-self-update.ts";
 
-export type PackageCommand = "install" | "remove" | "update" | "list";
+export type { PackageCommand };
+export { cleanupManagedInstall } from "./cli/managed-install.ts";
 
 type UpdateTarget =
 	| { type: "all" }
@@ -62,45 +64,7 @@ type UpdateTarget =
 	| { type: "models" };
 
 const DEFAULT_INSTALLER_API_BASE = "https://pi.dev/api/installer/releases";
-const MANAGED_INSTALL_MARKER = "managed-install.json";
 const MANAGED_RELEASE_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-
-function getActiveManagedInstallRoot(): string | undefined {
-	const configuredRoot = process.env.PI_MANAGED_INSTALL_ROOT?.trim();
-	if (!configuredRoot) return undefined;
-
-	const managedRoot = resolve(configuredRoot);
-	const releasesDir = canonicalizePath(join(managedRoot, "releases"));
-	// The launcher environment is inherited by child processes. Do not classify a
-	// source checkout or another Pi installation launched from managed Pi as managed.
-	if (getCwdRelativePath(canonicalizePath(getPackageDir()), releasesDir) === undefined) return undefined;
-
-	const markerPath = join(managedRoot, MANAGED_INSTALL_MARKER);
-	let marker: { kind?: unknown; layout?: unknown; schemaVersion?: unknown; entrypoint?: { path?: unknown } };
-	try {
-		marker = JSON.parse(stripBom(readFileSync(markerPath, "utf8")));
-		if (marker.kind !== "pi-managed-install" || marker.schemaVersion !== 1 || marker.layout !== "releases-v1") {
-			throw new Error();
-		}
-	} catch {
-		throw new Error(`Managed install marker is missing or invalid: ${markerPath}`);
-	}
-
-	// install.ps1 records a Windows entrypoint (C:\...\pi.cmd). WSL can run that install
-	// through its sh launcher on Linux Node, where an update would rebuild it with Linux npm.
-	const entrypointPath = marker.entrypoint?.path;
-	if (
-		process.platform !== "win32" &&
-		typeof entrypointPath === "string" &&
-		/^(?:[A-Za-z]:\\|\\\\)/.test(entrypointPath)
-	) {
-		throw new Error(
-			`This is the Windows installation of ${APP_NAME}, run from WSL. Running the Windows installation from WSL is unsupported, so it cannot update itself here. Update it from Windows, or install ${APP_NAME} in WSL.`,
-		);
-	}
-
-	return managedRoot;
-}
 
 async function fetchInstallerArtifact(url: string, label: string): Promise<string> {
 	const response = await fetch(url, { headers: { "User-Agent": getPiUserAgent(VERSION) } });
@@ -190,40 +154,6 @@ function pruneManagedReleases(managedRoot: string, activeVersion: string): void 
 		} catch {
 			// Files may be in use (e.g. loaded native modules on Windows); retry on the next update.
 		}
-	}
-}
-
-function cleanupManagedStaging(managedRoot: string): void {
-	const stagingRoot = join(managedRoot, "staging");
-	try {
-		for (const entry of readdirSync(stagingRoot)) {
-			if (entry.startsWith("update-")) {
-				rmSync(join(stagingRoot, entry), { force: true, recursive: true });
-			}
-		}
-	} catch {
-		// The staging directory does not exist yet or is not writable.
-	}
-}
-
-export function cleanupManagedInstall(): void {
-	let managedRoot: string | undefined;
-	try {
-		managedRoot = getActiveManagedInstallRoot();
-	} catch {
-		return;
-	}
-	if (!managedRoot) return;
-
-	try {
-		const releaseLock = lockfile.lockSync(join(managedRoot, "update"), { realpath: false });
-		try {
-			cleanupManagedStaging(managedRoot);
-		} finally {
-			releaseLock();
-		}
-	} catch {
-		// A live update owns the staging directory, or cleanup is unavailable.
 	}
 }
 
@@ -456,12 +386,7 @@ Options:
 
 function parsePackageCommand(args: string[]): PackageCommandOptions | undefined {
 	const [rawCommand, ...rest] = args;
-	let command: PackageCommand | undefined;
-	if (rawCommand === "uninstall") {
-		command = "remove";
-	} else if (rawCommand === "install" || rawCommand === "remove" || rawCommand === "update" || rawCommand === "list") {
-		command = rawCommand;
-	}
+	const command = getPackageCommand(rawCommand);
 	if (!command) {
 		return undefined;
 	}

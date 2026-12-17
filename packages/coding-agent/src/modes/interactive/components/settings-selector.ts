@@ -27,13 +27,8 @@ import {
 	type TuiMode,
 	type WarningSettings,
 } from "../../../core/settings-manager.ts";
-import {
-	getSettingsListTheme,
-	parseAutoThemeSetting,
-	SYSTEM_THEME_NAME,
-	type TerminalTheme,
-	theme,
-} from "../theme/theme.ts";
+import { parseAutoThemeSetting, SYSTEM_THEME_NAME, type TerminalTheme, theme } from "../../../core/theme/theme.ts";
+import { getSettingsListTheme } from "../../../core/theme/widgets.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { keyDisplayText } from "./keybinding-hints.ts";
 import { ListContainer, UNCHANGED_LIST_WHEEL } from "./list-mouse.ts";

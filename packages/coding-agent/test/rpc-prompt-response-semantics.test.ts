@@ -34,7 +34,7 @@ vi.mock("../src/core/output-guard.js", () => ({
 	},
 }));
 
-vi.mock("../src/modes/interactive/theme/theme.js", () => ({ theme: {} }));
+vi.mock("../src/core/theme/theme.ts", () => ({ theme: {} }));
 
 vi.mock("../src/cli/restart-protocol.js", () => ({
 	notifyCliReady: async () => {

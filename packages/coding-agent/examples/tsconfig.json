@@ -181,6 +181,9 @@
 			"@earendil-works/pi-coding-agent/sdk": [
 				"../../../packages/coding-agent/src/index.ts"
 			],
+			"@earendil-works/pi-coding-agent/headless": [
+				"../../../packages/coding-agent/src/headless.ts"
+			],
 			"@earendil-works/pi-coding-agent/hooks": [
 				"../../../packages/coding-agent/src/core/hooks/index.ts"
 			],
@@ -192,6 +195,9 @@
 			],
 			"@earendil-works/pi-tui": [
 				"../../../packages/tui/src/index.ts"
+			],
+			"@earendil-works/pi-tui/primitives": [
+				"../../../packages/tui/src/primitives.ts"
 			],
 			"@earendil-works/pi-tui/*": [
 				"../../../packages/tui/src/*"

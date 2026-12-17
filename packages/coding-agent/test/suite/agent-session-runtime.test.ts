@@ -23,6 +23,7 @@ import { resolveProjectTrusted } from "../../src/core/project-trust.ts";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { MissingSessionCwdError } from "../../src/core/session-cwd.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import { initTheme } from "../../src/core/theme/theme.ts";
 import { ProjectTrustStore } from "../../src/core/trust-manager.ts";
 import { readWorkingSession } from "../../src/core/working-session.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
@@ -39,7 +40,6 @@ import type {
 } from "../../src/index.ts";
 import { CustomEditor } from "../../src/modes/interactive/components/custom-editor.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
-import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { runPrintMode } from "../../src/modes/print-mode.ts";
 import { createTestResourceLoader } from "../utilities.ts";
 import { createHarness, getMessageText } from "./harness.ts";

@@ -574,13 +574,19 @@ function trimPartialClosingFences(tokens: readonly Token[]): void {
 
 	// Trim streamed partial closing fences so code blocks do not shrink/flicker
 	// when the final fence character arrives. See https://github.com/earendil-works/pi/issues/5825.
-	const marker = /^(`{3,}|~{3,})/.exec(token.raw)?.[1];
-	const lastLine = token.raw.split("\n").pop();
+	const marker = /^ {0,3}(`{3,}|~{3,})/.exec(token.raw)?.[1];
+	const lastLine = token.raw.slice(token.raw.lastIndexOf("\n") + 1);
 	if (!marker || !lastLine || lastLine.length >= marker.length || lastLine !== marker[0]?.repeat(lastLine.length)) {
 		return;
 	}
 
 	token.text = token.text.slice(0, -lastLine.length).replace(/\n$/, "");
+}
+
+function closingFence(raw: string): RegExpExecArray | undefined {
+	const opening = /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1];
+	const closing = /\n {0,3}(`{3,}|~{3,})[ \t]*\n?$/.exec(raw);
+	return opening && closing?.[1].startsWith(opening) ? closing : undefined;
 }
 
 // An unclosed comment runs to the end of an HTML block, as in CommonMark, so streamed comments stay hidden.
@@ -820,7 +826,7 @@ export interface MarkdownTheme {
 	strikethrough: (text: string) => string;
 	underline: (text: string) => string;
 	/** Highlighted lines of a code block. A Markdown component reuses the result for the same code until invalidate(). */
-	highlightCode?: (code: string, lang?: string, previous?: readonly string[]) => string[];
+	highlightCode?: (code: string, lang?: string, previous?: readonly string[], provisional?: boolean) => string[];
 	/** Prefix applied to each rendered code block line (default: "  ") */
 	codeBlockIndent?: string;
 	/**
@@ -833,6 +839,8 @@ export interface MarkdownTheme {
 }
 
 export interface MarkdownOptions {
+	/** Allow provisional colors in a growing open fence. Call setText when streaming ends, even for unchanged text. */
+	isStreaming?: () => boolean;
 	/** Preserve source list markers instead of normalizing them. */
 	preserveOrderedListMarkers?: boolean;
 	/** Preserve source backslash escapes instead of normalizing escaped punctuation. */
@@ -925,6 +933,7 @@ interface GrowingBlock {
 	width: number;
 	selection: boolean;
 	highlighted?: string[];
+	linked?: string[];
 	rows: TableRow[];
 	columns?: number[];
 	wrapped: { text: string; lines: string[] }[];
@@ -974,6 +983,8 @@ export class Markdown implements Component {
 	// Highlighted code of the block being rendered, only set while renderBlock runs.
 	private blockHighlightedCode?: Map<string, string[]>;
 	private growing?: WeakRef<GrowingBlock>;
+	// Keep the open fence alive across GC between stream deltas, never for completed history.
+	private streamingFence?: GrowingBlock;
 	// Memoizes code-block path existence across append-only streaming renders so growing fences stay O(N).
 	private readonly existingPaths = new Map<string, boolean>();
 	private blockSource?: MarkdownSource;
@@ -1010,6 +1021,7 @@ export class Markdown implements Component {
 		// The theme may have changed, which changes every styled line and the default style's prefix.
 		this.blocks = undefined;
 		this.growing = undefined;
+		this.streamingFence = undefined;
 		this.existingPaths.clear();
 		this.defaultStylePrefix = undefined;
 		this.decorators = undefined;
@@ -1051,6 +1063,7 @@ export class Markdown implements Component {
 		// Don't render anything if there's no actual text
 		if (!text || text.trim() === "") {
 			this.blocks = undefined;
+			this.streamingFence = undefined;
 			const result: string[] = [];
 			// Update cache
 			this.cachedText = this.text;
@@ -1095,7 +1108,8 @@ export class Markdown implements Component {
 		// differently; such texts are rare in practice and render without reusing blocks.
 		const reuseBlocks = !hasReferenceLinks;
 		const previousBlocks = this.blocks?.deref();
-		const previousTail = this.growing?.deref();
+		const previousTail = this.streamingFence ?? this.growing?.deref();
+		this.streamingFence = undefined;
 		this.growing = undefined;
 		const blocks = new Map<string, RenderedBlock>();
 		this.blocks = new WeakRef(blocks);
@@ -1166,7 +1180,8 @@ export class Markdown implements Component {
 			}
 			if (block.source) selectionDocument?.sources.push(block.source);
 			if (!block.exactWidth) exactWidth = false;
-			if (canReuseBlock) blocks.set(blockKey, block);
+			// A final update can have exactly the same source, especially after cancellation.
+			if (canReuseBlock && !this.streamingFence) blocks.set(blockKey, block);
 			for (const line of block.lines) {
 				contentLines.push(line);
 			}
@@ -1599,6 +1614,7 @@ export class Markdown implements Component {
 				const raw = source?.raw(token);
 				const code = source?.content(token);
 				const fenced = token.codeBlockStyle !== "indented";
+				const fence = fenced ? closingFence(token.raw) : undefined;
 				const opening = this.theme.codeBlockBorder(`\`\`\`${token.lang || ""}`);
 				lines.push(
 					source && raw && fenced ? source.atomic(opening, raw.slice(0, raw.text.indexOf("\n"))) : opening,
@@ -1608,31 +1624,39 @@ export class Markdown implements Component {
 					const key = `${token.lang ?? ""}\0${token.text}`;
 					let highlighted = this.blockHighlightedCode?.get(key);
 					if (!highlighted) {
-						highlighted = this.theme.highlightCode(token.text, token.lang, tail?.highlighted);
+						const provisional = !!(tail && fenced && !fence && this.options.isStreaming?.());
+						if (provisional) this.streamingFence = tail;
+						highlighted = this.theme.highlightCode(token.text, token.lang, tail?.highlighted, provisional);
 						this.blockHighlightedCode?.set(key, highlighted);
 					}
 					codeLines = highlighted;
-					if (tail) tail.highlighted = highlighted;
 				} else {
 					codeLines = token.text.split("\n").map((line: string) => this.theme.codeBlock(line));
 				}
+				const linkPaths = !this.renderingLinkText && this.hyperlinks;
+				const previousLinks = tail?.linked;
+				const linked: string[] | undefined = tail && linkPaths ? [] : undefined;
 				let codeOffset = 0;
-				for (const line of codeLines) {
+				for (let i = 0; i < codeLines.length; i++) {
+					const line = codeLines[i];
 					// In code blocks, require bare paths to exist on disk so routes, imports, and regexes stay plain.
-					const linkedLine =
-						!this.renderingLinkText && this.hyperlinks ? this.linkifyAnsiLine(line, this.hasExistingPath) : line;
+					const linkedLine = !linkPaths
+						? line
+						: previousLinks && tail?.highlighted?.[i] === line
+							? previousLinks[i]
+							: this.linkifyAnsiLine(line, this.hasExistingPath);
+					linked?.push(linkedLine);
 					const end = code?.text.indexOf("\n", codeOffset) ?? -1;
 					const mapped = code?.slice(codeOffset, end < 0 ? code.text.length : end);
 					lines.push(indent + (source && mapped ? source.annotate(linkedLine, mapped) : linkedLine));
 					codeOffset = end + 1;
 				}
+				if (tail) {
+					tail.highlighted = codeLines;
+					tail.linked = linked;
+				}
 				const closing = this.theme.codeBlockBorder("```");
-				const fence = fenced ? /(?:^|\n) {0,3}(?:`{3,}|~{3,})[ \t]*(?:\n)?$/.exec(token.raw) : undefined;
-				lines.push(
-					source && raw && fence
-						? source.atomic(closing, raw.slice(fence.index + (fence[0].startsWith("\n") ? 1 : 0)))
-						: closing,
-				);
+				lines.push(source && raw && fence ? source.atomic(closing, raw.slice(fence.index + 1)) : closing);
 				if (nextTokenType && nextTokenType !== "space") {
 					lines.push(""); // Add spacing after code blocks (unless space token follows)
 				}

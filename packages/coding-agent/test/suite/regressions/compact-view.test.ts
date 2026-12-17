@@ -8,6 +8,7 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { type CustomMessage, convertToLlm } from "../../../src/core/messages.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { SettingsManager } from "../../../src/core/settings-manager.ts";
+import { theme } from "../../../src/core/theme/theme.ts";
 import backgroundCommand, { BACKGROUND_COMMAND_NOTICE } from "../../../src/extensions/background-command/index.ts";
 import {
 	backgroundCommandDirectory,
@@ -17,7 +18,6 @@ import {
 } from "../../../src/extensions/background-command/jobs.ts";
 import { keyHint, keyText } from "../../../src/modes/interactive/components/keybinding-hints.ts";
 import type { SettingsSelectorComponent } from "../../../src/modes/interactive/components/settings-selector.ts";
-import { theme } from "../../../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../../src/utils/ansi.ts";
 import { createHarness } from "../harness.ts";
 import { createTestInteractiveView as createView } from "../ui-harness.ts";

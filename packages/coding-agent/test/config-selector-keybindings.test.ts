@@ -30,7 +30,7 @@ vi.mock("../src/modes/interactive/components/config-selector.ts", () => ({
 	},
 }));
 
-vi.mock("../src/modes/interactive/theme/theme.ts", () => ({
+vi.mock("../src/core/theme/theme.ts", () => ({
 	initTheme: () => {},
 	stopThemeWatcher: () => {},
 }));

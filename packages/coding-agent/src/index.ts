@@ -382,6 +382,18 @@ export {
 	buildSystemPromptState,
 	type SystemPromptSections,
 } from "./core/system-prompt.ts";
+// Theme utilities for custom tools and extensions
+export { getLanguageFromPath, highlightCode } from "./core/theme/code.ts";
+export {
+	initTheme,
+	Theme,
+	type ThemeAppearance,
+	type ThemeBg,
+	type ThemeColor,
+	type ThemeStyle,
+	type ThemeToken,
+} from "./core/theme/theme.ts";
+export { getMarkdownTheme, getSelectListTheme, getSettingsListTheme } from "./core/theme/widgets.ts";
 export { type EditDiffResult, generateDiffString, generateUnifiedPatch } from "./core/tools/edit-diff.ts";
 // Tools
 export {
@@ -544,21 +556,6 @@ export {
 	UserMessageSelectorComponent,
 	type VisualTruncateResult,
 } from "./modes/interactive/components/index.ts";
-// Theme utilities for custom tools and extensions
-export {
-	getLanguageFromPath,
-	getMarkdownTheme,
-	getSelectListTheme,
-	getSettingsListTheme,
-	highlightCode,
-	initTheme,
-	Theme,
-	type ThemeAppearance,
-	type ThemeBg,
-	type ThemeColor,
-	type ThemeStyle,
-	type ThemeToken,
-} from "./modes/interactive/theme/theme.ts";
 // Clipboard utilities
 export { copyToClipboard } from "./utils/clipboard.ts";
 export { parseFrontmatter, stripFrontmatter } from "./utils/frontmatter.ts";

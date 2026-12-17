@@ -4,7 +4,7 @@
  * `createChangeWorkingDirExtension()` to `DefaultResourceLoader` `extensionFactories`.
  */
 
-import { replaceControlCharacters } from "@earendil-works/pi-tui";
+import { replaceControlCharacters } from "@earendil-works/pi-tui/primitives";
 import { type TSchema, Type } from "typebox";
 import { registerBaseToolWrapper } from "../../core/extensions/loader.ts";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory, ToolDefinition } from "../../core/extensions/types.ts";

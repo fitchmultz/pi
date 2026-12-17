@@ -10,7 +10,8 @@ import {
 	Spacer,
 	Text,
 } from "@earendil-works/pi-tui";
-import { getSelectListTheme, theme } from "../theme/theme.ts";
+import { theme } from "../../../core/theme/theme.ts";
+import { getSelectListTheme } from "../../../core/theme/widgets.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { keyDisplayText } from "./keybinding-hints.ts";
 import { ListContainer, UNCHANGED_LIST_WHEEL } from "./list-mouse.ts";

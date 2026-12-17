@@ -3,7 +3,6 @@ import { basename, dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { AgentState } from "@earendil-works/pi-agent-core";
 import { APP_NAME, getExportTemplateDir } from "../../config.ts";
-import { getResolvedThemeColors, getThemeExportColors } from "../../modes/interactive/theme/theme.ts";
 import { resolvePath } from "../../utils/paths.ts";
 import type { ToolDefinition } from "../extensions/types.ts";
 import {
@@ -21,9 +20,16 @@ import {
 	writeExportStream,
 } from "../session-export.ts";
 import { getSessionHeaderCwd, readJournalEntries, type SessionEntry, SessionManager } from "../session-manager.ts";
+import { setCodeRenderer } from "../theme/code.ts";
+import { syntaxRenderer } from "../theme/highlight.ts";
+import { getResolvedThemeColors, getThemeExportColors } from "../theme/theme.ts";
 import type { ToolHtmlRenderer } from "./tool-renderer.ts";
 
+// RPC and headless hosts may never have loaded the interactive theme.
+setCodeRenderer(syntaxRenderer);
+
 export type { ToolHtmlRenderer };
+export { createToolHtmlRenderer } from "./tool-renderer.ts";
 
 /** Pre-rendered HTML for a custom tool call and result */
 interface RenderedToolHtml {

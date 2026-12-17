@@ -2,11 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-	getAvailableThemes,
-	getAvailableThemesWithPaths,
-	setRegisteredThemes,
-} from "../src/modes/interactive/theme/theme.ts";
+import { getAvailableThemes, getAvailableThemesWithPaths, setRegisteredThemes } from "../src/core/theme/theme.ts";
 
 type ThemeFile = {
 	name: string;

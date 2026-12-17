@@ -3,8 +3,8 @@ import { Container } from "@earendil-works/pi-tui";
 import { describe, expect, test } from "vitest";
 import type { CacheMiss, ModelPriceSource } from "../src/core/cache-stats.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
+import { initTheme } from "../src/core/theme/theme.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
 const message: AssistantMessage = {

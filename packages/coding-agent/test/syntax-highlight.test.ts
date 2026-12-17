@@ -1,12 +1,8 @@
 import { resetCapabilitiesCache, setCapabilities } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-	getLanguageFromPath,
-	getMarkdownTheme,
-	highlightCode,
-	initTheme,
-	theme,
-} from "../src/modes/interactive/theme/theme.ts";
+import { getLanguageFromPath, highlightCode } from "../src/core/theme/code.ts";
+import { initTheme, theme } from "../src/core/theme/theme.ts";
+import { getMarkdownTheme } from "../src/core/theme/widgets.ts";
 import {
 	highlight,
 	loadAllHighlightLanguages,

@@ -34,7 +34,7 @@ describe("SessionManager.forkFrom legacy migration", () => {
 			tokensBefore: 20,
 		};
 		const header = { type: "session", version: 3, id: "original", timestamp, cwd: dir };
-		const original = [JSON.stringify(header), "not JSON", record, JSON.stringify(compact)].join("\n");
+		const original = [JSON.stringify(header), "not JSON", "42", record, JSON.stringify(compact)].join("\n");
 		writeFileSync(source, original);
 		const target = join(dir, "新");
 		const fork = SessionManager.forkFrom(source, target, target);

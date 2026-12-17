@@ -6,10 +6,9 @@
  * tool definition, so the tool's public shape is unchanged.
  */
 
-import { Container, Spacer, Text } from "@earendil-works/pi-tui";
-import { VisualLinePreview } from "../../../modes/interactive/components/visual-truncate.ts";
-import { theme } from "../../../modes/interactive/theme/theme.ts";
+import { Container, Spacer, Text } from "@earendil-works/pi-tui/primitives";
 import type { KeybindingHints, ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
+import { theme } from "../../theme/theme.ts";
 import type { BashToolDetails } from "../bash.ts";
 import {
 	formatExpandMoreHint,
@@ -20,6 +19,7 @@ import {
 	toolTimerText,
 } from "../render-utils.ts";
 import { DEFAULT_MAX_BYTES, formatSize } from "../truncate.ts";
+import { VisualLinePreview } from "../visual-line-preview.ts";
 
 const BASH_PREVIEW_LINES = 5;
 export const BASH_UPDATE_THROTTLE_MS = 100;

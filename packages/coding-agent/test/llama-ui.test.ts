@@ -2,9 +2,9 @@ import { type Component, setKeybindings, type TUI } from "@earendil-works/pi-tui
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionCommandContext } from "../src/core/extensions/types.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
+import { initTheme, theme } from "../src/core/theme/theme.ts";
 import type { HuggingFaceModel } from "../src/extensions/llama/huggingface.ts";
 import { type LlamaUi, showLlamaUi } from "../src/extensions/llama/ui.ts";
-import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 import { routerCatalog } from "./fixtures/llama-router-catalog.ts";
 

@@ -12,8 +12,9 @@ import {
 } from "@earendil-works/pi-tui";
 import type { MarkdownTransformer, MessageRenderer } from "../../../core/extensions/types.ts";
 import type { CustomMessage } from "../../../core/messages.ts";
+import { theme } from "../../../core/theme/theme.ts";
+import { getMarkdownTheme } from "../../../core/theme/widgets.ts";
 import { ensureImageEncoders } from "../../../utils/image-convert.ts";
-import { getMarkdownTheme, theme } from "../theme/theme.ts";
 import { CompactPreview, handledMouseTarget } from "./compact-preview.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";

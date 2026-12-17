@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { isValidThinkingLevel } from "../src/cli/args.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
-import { loadThemeFromPath } from "../src/modes/interactive/theme/theme.ts";
+import { loadThemeFromPath } from "../src/core/theme/theme.ts";
 
 const tempDirs: string[] = [];
 

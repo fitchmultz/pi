@@ -4,7 +4,7 @@ import {
 	hasSixelEncoder,
 	setAsyncImageTranscoder,
 	setAsyncSixelEncoder,
-} from "@earendil-works/pi-tui";
+} from "@earendil-works/pi-tui/primitives";
 import { convertImageBytesToPngInWorker, encodeDisplayImageInWorker } from "./image-resize.ts";
 
 export { loadPngTranscoder, loadSixelEncoder } from "./display-image-codecs.ts";
