@@ -131,6 +131,22 @@ describe("ToolExecutionComponent parity", () => {
 		expect(component.render(120).join("\n")).not.toContain(";iVBORw0KGgo");
 	});
 
+	test("coalesces invalidations until a hidden tool's next render", () => {
+		let label = "first";
+		const renderResult = vi.fn(() => new Text(label, 0, 0));
+		const definition = { ...createBaseToolDefinition(), renderResult };
+		const component = new ToolExecutionComponent("custom_tool", "id", {}, {}, definition, createFakeTui(), ".");
+		component.updateResult({ content: [], isError: false });
+		expect(component.render(80).join("\n")).toContain("first");
+		renderResult.mockClear();
+		label = "second";
+		component.invalidate();
+		component.invalidate();
+		expect(renderResult).not.toHaveBeenCalled();
+		expect(component.render(80).join("\n")).toContain("second");
+		expect(renderResult).toHaveBeenCalledTimes(1);
+	});
+
 	test("stacks custom call and result renderers like the old implementation", () => {
 		const toolDefinition: ToolDefinition = {
 			...createBaseToolDefinition(),

@@ -1,3 +1,4 @@
+import type { Dirent } from "node:fs";
 import { readdir as fsReaddir, stat as fsStat } from "node:fs/promises";
 import nodePath from "path";
 import { type Static, Type } from "typebox";
@@ -28,6 +29,8 @@ export interface LsToolDetails {
 	entryLimitReached?: number;
 }
 
+type LsEntry = string | Pick<Dirent, "name" | "isDirectory" | "isSymbolicLink">;
+
 /**
  * Pluggable operations for the ls tool.
  * Override these to delegate directory listing to remote systems (for example SSH).
@@ -37,14 +40,14 @@ export interface LsOperations {
 	exists: (absolutePath: string) => Promise<boolean> | boolean;
 	/** Get file or directory stats. Throws if not found. */
 	stat: (absolutePath: string) => Promise<{ isDirectory: () => boolean }> | { isDirectory: () => boolean };
-	/** Read directory entries */
-	readdir: (absolutePath: string) => Promise<string[]> | string[];
+	/** Read directory entries (names or Dirent-like objects) */
+	readdir: (absolutePath: string) => Promise<LsEntry[]> | LsEntry[];
 }
 
 const defaultLsOperations: LsOperations = {
 	exists: pathExists,
 	stat: fsStat,
-	readdir: fsReaddir,
+	readdir: (dirPath) => fsReaddir(dirPath, { withFileTypes: true }),
 };
 
 export interface LsToolOptions {
@@ -104,15 +107,16 @@ async function listDirectory(
 	const checked = lookup.kind === "found" && lookup.answer === "exists";
 	const missing = lookup.kind === "missing" || (!checked && !(await ops.exists(dirPath)));
 	signal?.throwIfAborted();
+	const nameOf = (entry: LsEntry) => (typeof entry === "string" ? entry : entry.name);
 	if (missing) {
 		const message = await withMissingPathHint(`Path not found: ${dirPath}`, dirPath, {
 			exists(candidate) {
 				signal?.throwIfAborted();
 				return ops.exists(candidate);
 			},
-			readdir(parent) {
+			async readdir(parent) {
 				signal?.throwIfAborted();
-				return ops.readdir(parent);
+				return (await ops.readdir(parent)).map(nameOf);
 			},
 		});
 		throw new Error(message);
@@ -122,7 +126,7 @@ async function listDirectory(
 	signal?.throwIfAborted();
 	if (!stat.isDirectory()) throw new Error(`Not a directory: ${dirPath}`);
 
-	let entries: string[];
+	let entries: LsEntry[];
 	try {
 		entries = await ops.readdir(dirPath);
 	} catch (error) {
@@ -131,7 +135,7 @@ async function listDirectory(
 		});
 	}
 	signal?.throwIfAborted();
-	entries.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+	entries.sort((a, b) => nameOf(a).toLowerCase().localeCompare(nameOf(b).toLowerCase()));
 
 	// A limit of 0 would report "(empty directory)" for a nonempty directory.
 	const effectiveLimit = Math.max(1, Math.floor(limit));
@@ -143,15 +147,20 @@ async function listDirectory(
 			entryLimitReached = true;
 			break;
 		}
+		const name = nameOf(entry);
+		// Node resolves unknown directory entry types. Follow symlinks as before, skipping broken links.
 		let entryStat: typeof stat;
-		try {
-			entryStat = await ops.stat(nodePath.join(dirPath, entry));
-		} catch {
-			// Skip entries we cannot stat.
-			continue;
+		if (typeof entry === "string" || entry.isSymbolicLink()) {
+			try {
+				entryStat = await ops.stat(nodePath.join(dirPath, name));
+			} catch {
+				continue;
+			}
+			signal?.throwIfAborted();
+		} else {
+			entryStat = entry;
 		}
-		signal?.throwIfAborted();
-		results.push(entryStat.isDirectory() ? `${entry}/` : entry);
+		results.push(entryStat.isDirectory() ? `${name}/` : name);
 	}
 
 	if (results.length === 0) {

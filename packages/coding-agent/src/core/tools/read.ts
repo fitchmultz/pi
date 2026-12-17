@@ -805,7 +805,11 @@ export function createReadToolDefinition(
 							if (result.kind === "image") {
 								const { buffer, mimeType } = result;
 								const resizeOptions = ctx?.model?.inputLimits?.images?.resize ?? fallbackResizeOptions;
-								const processed = await processImage(buffer, mimeType, { autoResizeImages, resizeOptions });
+								const processed = await processImage(buffer, mimeType, {
+									autoResizeImages,
+									resizeOptions,
+									signal,
+								});
 								if (!processed.ok) {
 									const textNote = `Read image file [${mimeType}]\n${processed.message}`;
 									content = [{ type: "text", text: textNote }];

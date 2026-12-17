@@ -12,6 +12,7 @@ import {
 	type ResizeImageWorkerResponse,
 	resizeImageInProcess,
 } from "./image-resize-core.ts";
+import { loadPhoton } from "./photon.ts";
 
 type ImageWorkerRequest =
 	| {
@@ -50,7 +51,7 @@ if (workerData === "display-images") {
 		port.postMessage({ type: "display-image-result", id, result });
 	});
 } else {
-	port.once("message", (message: unknown) => {
+	port.on("message", (message: unknown) => {
 		void (async () => {
 			const op =
 				message !== null && typeof message === "object" ? (message as Record<string, unknown>).op : undefined;
@@ -83,7 +84,11 @@ if (workerData === "display-images") {
 				}
 				const result = await resizeImageInProcess(message.inputBytes, message.mimeType, message.options);
 				const response: ResizeImageWorkerResponse = { type: IMAGE_RESIZE_WORKER_RESPONSE_TYPE, result };
-				port.postMessage(response);
+				// Photon exports no public allocator API, and WASM linear memory grows monotonically (so small current
+				// dimensions cannot detect prior-request growth). Retain at most 32 MiB (~two default RGBA frames).
+				const photon = (await loadPhoton()) as { __wasm?: { memory: { buffer: ArrayBuffer } } } | null;
+				const heap = photon?.__wasm?.memory.buffer.byteLength;
+				port.postMessage({ ...response, reusable: heap !== undefined && heap <= 32 * 1024 * 1024 });
 			} catch (error) {
 				const errorMessage = error instanceof Error ? error.message : String(error);
 				const response: ResizeImageWorkerResponse | ConvertPngWorkerResponse | EncodeLosslessWebpWorkerResponse =

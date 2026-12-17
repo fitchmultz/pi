@@ -8,6 +8,7 @@ export interface ProcessImageOptions {
 	autoResizeImages?: boolean;
 	/** Optional resize overrides. Uses resizeImage defaults when omitted. */
 	resizeOptions?: ImageResizeOptions;
+	signal?: AbortSignal;
 }
 
 export type ProcessImageResult =
@@ -97,7 +98,7 @@ export async function processImage(
 			? normalized
 			: await compressImageLosslessly(normalized.bytes, normalized.mimeType);
 
-		const resized = await resizeImage(candidate.bytes, candidate.mimeType, options?.resizeOptions);
+		const resized = await resizeImage(candidate.bytes, candidate.mimeType, options?.resizeOptions, options?.signal);
 		if (!resized) {
 			return {
 				ok: false,

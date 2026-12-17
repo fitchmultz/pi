@@ -68,8 +68,8 @@ export class ToolExecutionComponent extends Container {
 	private cwd: string;
 	private executionStarted = false;
 	private argsComplete = false;
-	/** `updateArgs()` ran since the last display update; the next render applies it. */
-	private argsPending = false;
+	/** Partial arguments and invalidations can both wait for the next visible render. */
+	private displayPending = false;
 	private result?: {
 		content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
 		isError: boolean;
@@ -184,7 +184,7 @@ export class ToolExecutionComponent extends Container {
 	 */
 	updateArgs(args: any): void {
 		this.args = args;
-		this.argsPending = true;
+		this.displayPending = true;
 		this.ui.requestRender();
 	}
 
@@ -222,7 +222,7 @@ export class ToolExecutionComponent extends Container {
 		if (
 			!this.isPartial &&
 			!this.compactView &&
-			!this.argsPending &&
+			!this.displayPending &&
 			this.callRendererComponent &&
 			this.resultRendererComponent &&
 			this.toolDefinition?.renderCall === editRenderers.renderCall &&
@@ -276,11 +276,12 @@ export class ToolExecutionComponent extends Container {
 		if (this.imageComponents.length === 0) {
 			for (const entry of this.retainedImages) entry.component.invalidate();
 		}
-		this.updateDisplay();
+		// Invalidate image and child caches now, but don't run renderers for hidden history.
+		this.displayPending = true;
 	}
 
 	override render(width: number): readonly string[] {
-		if (this.argsPending) this.updateDisplay();
+		if (this.displayPending) this.updateDisplay();
 
 		if (this.compactView && !this.expanded) {
 			// Keep native child layouts live for inner card clicks and asynchronous renderers.
@@ -358,7 +359,7 @@ export class ToolExecutionComponent extends Container {
 
 	private updateDisplay(): void {
 		this.compactPreview.reset();
-		this.argsPending = false;
+		this.displayPending = false;
 		const bgFn = this.isPartial
 			? (text: string) => theme.bg("toolPendingBg", text)
 			: this.result?.isError

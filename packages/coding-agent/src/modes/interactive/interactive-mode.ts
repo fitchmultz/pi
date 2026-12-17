@@ -1078,6 +1078,10 @@ export class InteractiveMode {
 		this.headerContainer = new Container();
 		this.loadedResourcesContainer = new Container();
 		this.chatContainer = new ChatContainer();
+		this.chatContainer.reflowHeight = () =>
+			this.renderer instanceof TuiAltScreen && this.renderer.canDeferScrollback
+				? this.renderer.terminal.rows
+				: undefined;
 		this.documentContainer = new Container();
 		this.documentContainer.addChild(this.headerContainer);
 		this.documentContainer.addChild(this.loadedResourcesContainer);
@@ -5098,11 +5102,29 @@ export class InteractiveMode {
 	}
 
 	private prependTranscriptPage(pageSize: number): boolean {
+		if (this.chatContainer.hasDeferredRows) return this.prependMountedRows(pageSize);
 		return this.prependDeferredTranscriptFrom(this.transcriptPageStart(this.deferredSessionEntries, pageSize));
+	}
+
+	/** Reflow retained components before materializing any older session entries. */
+	private prependMountedRows(count: number): boolean {
+		const prepend = () => this.chatContainer.showOlderRows(count);
+		if (
+			TuiLayouts.isDeferredScrollLayout() ||
+			!(this.renderer instanceof TuiAltScreen) ||
+			!this.transcriptScrollView
+		) {
+			prepend();
+			return true;
+		}
+		const rows = this.renderer.prependScrollViewContent(this.transcriptScrollView, prepend);
+		this.ui.requestRender();
+		return rows > 0;
 	}
 
 	/** Skip empty pages without chasing a collapsed activity group through the whole archive. */
 	private readonly backfillTranscript = (page: number): boolean => {
+		if (this.chatContainer.hasDeferredRows) return this.prependMountedRows(page);
 		let remaining = this.chatContainer.children.length === this.transcriptPrefixIndex ? 2 : 1;
 		let changed = false;
 		while (remaining && this.deferredSessionEntries.length && !this.hydratingDeferredTranscript) {
@@ -5115,6 +5137,7 @@ export class InteractiveMode {
 	};
 
 	private prependPreviousPrompt(): boolean {
+		if (this.chatContainer.hasDeferredRows) return this.prependMountedRows(this.renderer.terminal.rows);
 		// Mount only through the nearest candidate. The renderer confirms its marker after Markdown transforms.
 		const prompt = this.deferredSessionEntries.findLastIndex((entry) => {
 			if (entry.type !== "message" || this.transcriptIndex.omitted.has(entry.id)) return false;
@@ -5126,16 +5149,24 @@ export class InteractiveMode {
 	}
 
 	private ensureFullTranscriptMounted(): void {
+		if (this.chatContainer.hasDeferredRows) this.prependMountedRows(Infinity);
 		if (this.deferredSessionEntries.length === 0) return;
 		this.prependDeferredTranscriptFrom(0);
 	}
 
 	private handleTranscriptBeforeScrollUp(targetScrollTop: number, scrollView: ScrollView): void {
-		if (this.deferredSessionEntries.length === 0 || this.hydratingDeferredTranscript) return;
+		if (this.hydratingDeferredTranscript) return;
 		let projectedScrollTop = targetScrollTop;
-		while (projectedScrollTop < HYDRATE_SCROLL_THRESHOLD_ROWS && this.deferredSessionEntries.length > 0) {
+		while (
+			projectedScrollTop < HYDRATE_SCROLL_THRESHOLD_ROWS &&
+			(this.chatContainer.hasDeferredRows || this.deferredSessionEntries.length > 0)
+		) {
 			const beforeTop = scrollView.scrollTop;
-			this.prependTranscriptPage(HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES);
+			this.prependTranscriptPage(
+				this.chatContainer.hasDeferredRows
+					? Math.max(1, scrollView.viewportHeight)
+					: HYDRATE_FULLSCREEN_TRANSCRIPT_ENTRIES,
+			);
 			projectedScrollTop += Math.max(0, scrollView.scrollTop - beforeTop);
 		}
 	}

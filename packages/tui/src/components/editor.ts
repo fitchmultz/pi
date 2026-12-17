@@ -373,6 +373,7 @@ export class Editor implements Component, Focusable {
 	private autocompleteTriggerPattern = buildTriggerPattern(this.autocompleteTriggerCharacters);
 	private autocompleteDebouncePattern = buildDebouncePattern(this.autocompleteTriggerCharacters);
 	private autocompleteList?: SelectList;
+	private autocompletePreview?: AutocompleteSuggestions;
 	private autocompleteState: "regular" | "force" | null = null;
 	private autocompletePrefix: string = "";
 	// The token the open list was computed for, to apply its items to the token as it is now (currentAutocompletePrefix).
@@ -2289,6 +2290,21 @@ export class Editor implements Component, Focusable {
 
 		const debounceMs = this.getAutocompleteDebounceMs(options);
 		if (debounceMs > 0) {
+			// Paint in the keystroke frame. Fresh hits need neither a timer nor a second lookup.
+			const preview = this.autocompleteProvider.getCachedSuggestions?.(this.completionTextBeforeCursor());
+			if (preview === null) {
+				void this.startAutocompleteRequest(startToken, options);
+				return;
+			}
+			if (preview?.items.length) {
+				this.applyAutocompleteSuggestions(preview, "regular");
+				this.tui.requestRender();
+				if (!preview.fresh) {
+					this.autocompletePreview = preview;
+					void this.startAutocompleteRequest(startToken, options);
+				}
+				return;
+			}
 			this.autocompleteDebounceTimer = setTimeout(() => {
 				this.autocompleteDebounceTimer = undefined;
 				void this.startAutocompleteRequest(startToken, options);
@@ -2483,6 +2499,25 @@ export class Editor implements Component, Focusable {
 			return;
 		}
 
+		const preview = this.autocompletePreview;
+		this.autocompletePreview = undefined;
+		// Keep the user's highlight and avoid a redundant frame when the preview is current.
+		if (
+			preview &&
+			preview.prefix === suggestions.prefix &&
+			preview.items.length === suggestions.items.length &&
+			preview.items.every((item, i) => {
+				const next = suggestions.items[i]!;
+				return (
+					item.value === next.value &&
+					item.label === next.label &&
+					item.description === next.description &&
+					item.trigger === next.trigger
+				);
+			})
+		)
+			return;
+
 		this.applyAutocompleteSuggestions(suggestions, options.force ? "force" : "regular");
 		this.tui.requestRender();
 	}
@@ -2526,6 +2561,7 @@ export class Editor implements Component, Focusable {
 	}
 
 	private cancelAutocompleteRequest(): void {
+		this.autocompletePreview = undefined;
 		this.autocompleteStartToken += 1;
 		if (this.autocompleteDebounceTimer) {
 			clearTimeout(this.autocompleteDebounceTimer);

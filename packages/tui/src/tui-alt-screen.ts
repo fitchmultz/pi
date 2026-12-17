@@ -477,6 +477,17 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return this.getPrimaryScrollView().isFollowingEnd;
 	}
 
+	/** A host may defer older rows only while no reader or gesture depends on document coordinates. */
+	get canDeferScrollback(): boolean {
+		// A forced repaint drops currentLayout. Its fallback implicit view does not know the reader's scroll position.
+		return (
+			!!this.currentLayout?.primaryScrollView?.isFollowingEnd &&
+			!this.activeSearch &&
+			this.gesture.kind === "none" &&
+			!this.getSelectionBounds()
+		);
+	}
+
 	setWheelScrollLines(lines: WheelScrollLines): void {
 		this.wheelScroll.setLines(lines);
 	}

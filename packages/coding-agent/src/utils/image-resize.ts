@@ -18,7 +18,7 @@ export {
 	type ResizedImage,
 } from "./image-resize-core.ts";
 
-type WorkerReply<TResult> = { type: string; result: TResult } | { type: string; error: string };
+type WorkerReply<TResult> = { type: string; result: TResult; reusable?: boolean } | { type: string; error: string };
 
 function toTransferableBytes(input: Uint8Array): Uint8Array<ArrayBuffer> {
 	// Transfer detaches the buffer, so transfer a worker-owned copy and leave the
@@ -36,53 +36,79 @@ const imageWorkerEntries: (string | URL)[] = [
 	new URL(import.meta.url.endsWith(".ts") ? "./image-resize-worker.ts" : "./image-resize-worker.js", import.meta.url),
 ];
 
+// Keep one decoder between nearby reads. Concurrent requests still get independent workers.
+let idleDecoder: { worker: Worker; timer: NodeJS.Timeout; entry: string | URL } | undefined;
+let decoderClosing: Promise<void> = Promise.resolve();
+
+function retireDecoder(): void {
+	if (!idleDecoder) return;
+	const { worker, timer } = idleDecoder;
+	idleDecoder = undefined;
+	clearTimeout(timer);
+	worker.off("error", retireDecoder);
+	worker.off("exit", retireDecoder);
+	decoderClosing = worker.terminate().then(
+		() => undefined,
+		() => undefined,
+	);
+}
+
 async function runImageWorker<TResult>(
 	workerSpecifier: string | URL,
 	inputBytes: Uint8Array,
 	payload: Record<string, unknown>,
 	responseType: string,
+	signal?: AbortSignal,
 ): Promise<TResult> {
-	const worker = new Worker(workerSpecifier);
+	await decoderClosing;
+	signal?.throwIfAborted();
+	let worker: Worker;
+	if (idleDecoder?.entry === workerSpecifier && responseType === IMAGE_RESIZE_WORKER_RESPONSE_TYPE) {
+		worker = idleDecoder.worker;
+		clearTimeout(idleDecoder.timer);
+		idleDecoder = undefined;
+		worker.off("error", retireDecoder);
+		worker.off("exit", retireDecoder);
+		worker.ref();
+	} else {
+		worker = new Worker(workerSpecifier);
+	}
+	const reply = Promise.withResolvers<TResult>();
+	let reusable = false;
+	const onMessage = (message: unknown) => {
+		// Ignore messages from Node itself, such as `watch:require` (nodejs/node#65044).
+		if (!isTypedWorkerResponse<TResult>(message, responseType)) return;
+		if ("error" in message) reply.reject(new Error(message.error));
+		else {
+			reusable = message.reusable === true;
+			reply.resolve(message.result);
+		}
+	};
+	const onExit = (code: number) => reply.reject(new Error(`Image resize worker exited with code ${code}`));
+	const onAbort = () => reply.reject(signal?.reason);
+	worker.on("message", onMessage);
+	worker.once("error", reply.reject);
+	worker.once("exit", onExit);
+	signal?.addEventListener("abort", onAbort, { once: true });
 	try {
 		const inputBytesForWorker = toTransferableBytes(inputBytes);
-		return await new Promise<TResult>((resolve, reject) => {
-			let settled = false;
-			const settle = (result: TResult): void => {
-				if (settled) return;
-				settled = true;
-				resolve(result);
-			};
-			const fail = (error: Error): void => {
-				if (settled) return;
-				settled = true;
-				reject(error);
-			};
-
-			worker.on("message", (message: unknown) => {
-				// Ignore messages Node posts on the worker channel itself, such as
-				// `{ "watch:require": [...] }` under `node --watch` (nodejs/node#65044).
-				if (!isTypedWorkerResponse<TResult>(message, responseType)) return;
-				if ("error" in message) fail(new Error(message.error));
-				else settle(message.result);
-			});
-			worker.once("error", fail);
-			worker.once("exit", (code) => {
-				if (!settled) {
-					fail(new Error(`Image resize worker exited with code ${code}`));
-				}
-			});
-			worker.postMessage(
-				{
-					...payload,
-					inputBytes: inputBytesForWorker,
-				},
-				[inputBytesForWorker.buffer],
-			);
-		});
+		worker.postMessage({ ...payload, inputBytes: inputBytesForWorker }, [inputBytesForWorker.buffer]);
+		return await reply.promise;
 	} finally {
-		// Await termination so a serial resize never starts a worker while this one is
-		// still shutting down; that overlap aborted the process on macOS with Node 24 (#10695).
-		await worker.terminate().catch(() => undefined);
+		signal?.removeEventListener("abort", onAbort);
+		worker.off("message", onMessage);
+		worker.off("error", reply.reject);
+		worker.off("exit", onExit);
+		if (reusable && !signal?.aborted && !idleDecoder) {
+			worker.once("error", retireDecoder);
+			worker.once("exit", retireDecoder);
+			worker.unref();
+			// 1 s coalesces intra-turn tool/codemode image batches (1-150 ms gaps) without holding ~25-45 MiB across idle turns.
+			idleDecoder = { worker, entry: workerSpecifier, timer: setTimeout(retireDecoder, 1000).unref() };
+		} else {
+			// Overlapping a prior worker's teardown with a serial launch aborts Node 24 on macOS (#10695).
+			await worker.terminate().catch(() => undefined);
+		}
 	}
 }
 
@@ -91,11 +117,13 @@ async function runPhotonTaskWithFallback<TResult>(
 	payload: Record<string, unknown>,
 	responseType: string,
 	fallback: () => Promise<TResult>,
+	signal?: AbortSignal,
 ): Promise<TResult> {
 	for (const entry of imageWorkerEntries) {
 		try {
-			return await runImageWorker<TResult>(entry, inputBytes, payload, responseType);
+			return await runImageWorker<TResult>(entry, inputBytes, payload, responseType, signal);
 		} catch {
+			signal?.throwIfAborted();
 			// Try the next entry point before falling back in-process.
 		}
 	}
@@ -113,12 +141,14 @@ export async function resizeImage(
 	inputBytes: Uint8Array,
 	mimeType: string,
 	options?: ImageResizeOptions,
+	signal?: AbortSignal,
 ): Promise<ResizedImage | null> {
 	return runPhotonTaskWithFallback<ResizedImage | null>(
 		inputBytes,
 		{ op: "resize", mimeType, options },
 		IMAGE_RESIZE_WORKER_RESPONSE_TYPE,
 		() => resizeImageInProcess(inputBytes, mimeType, options),
+		signal,
 	);
 }
 

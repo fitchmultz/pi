@@ -1,3 +1,6 @@
+import { setImmediate } from "node:timers/promises";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { createMcpToolName } from "@earendil-works/pi-mcp";
@@ -18,6 +21,52 @@ function tool(name: string, description: string, properties: Record<string, unkn
 		execute: async () => ({ content: [], details: undefined }),
 	};
 }
+
+describe("search index lifetime", () => {
+	it("shares both views across wrappers and invalidates changed tool and namespace fields", () => {
+		const entry = tool("fruit", "Harvest", { field: { type: "string", description: "orchards" } });
+		const namespace = { name: "farm", description: "irrigation", instructions: "weather" };
+		const doc = (scoped = false) => createToolSearchDocument({ ...entry }, { ...namespace }, scoped);
+		const first = doc();
+		const scoped = doc(true);
+		expect(doc()).toBe(first);
+		expect(doc(true)).toBe(scoped);
+		const ranker = new Bm25Ranker();
+		expect(ranker.rank("weather", [first], 1)).toHaveLength(1);
+		expect(ranker.rank("weather", [scoped], 1)).toEqual([]);
+		expect(ranker.rank("+farm harvest", [scoped], 1)).toHaveLength(1);
+		entry.parameters = Type.Object({ field: Type.String({ description: "greenhouse" }) });
+		expect(ranker.rank("greenhouse", [doc(true)], 1)).toHaveLength(1);
+		expect(ranker.rank("orchards", [doc()], 1)).toEqual([]);
+		namespace.instructions = "forecast";
+		expect(doc().namespaceText).toContain("forecast");
+		namespace.description = "drainage";
+		expect(doc().namespaceText).toContain("drainage");
+		namespace.name = "market";
+		expect(doc(true).namespaceName).toBe("market");
+		entry.description = "Produce";
+		expect(doc().text).toContain("Produce");
+		entry.name = "vegetables";
+		expect(doc().name).toBe("vegetables");
+	});
+
+	it("releases both document views and the schema when its last tool goes away", async () => {
+		function register() {
+			const entry = tool("temporary", "Harvest");
+			return [
+				entry.parameters,
+				createToolSearchDocument(entry),
+				createToolSearchDocument(entry, undefined, true),
+			].map((value) => new WeakRef(value));
+		}
+		setFlagsFromString("--expose-gc");
+		const gc = runInNewContext("gc") as () => void;
+		const refs = register();
+		await setImmediate();
+		gc();
+		expect(refs.map((ref) => ref.deref())).toEqual([undefined, undefined, undefined]);
+	});
+});
 
 describe("Bm25Ranker", () => {
 	const tools = [
