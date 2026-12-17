@@ -161,12 +161,25 @@ function inUse(state: string): boolean {
 // from local work added since installation. Fetches and index refreshes are not local edits.
 function checkoutStamp(dir: string): string {
 	const hash = createHash("sha256");
+	let trackedFinderFiles: Set<string> | undefined;
 	function visit(path: string): void {
 		const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
 		if (!stat) return;
 		if (stat.isDirectory()) {
 			for (const name of readdirSync(path).sort()) visit(join(path, name));
 		} else {
+			// Finder writes metadata just by opening a folder. Preserve deliberately versioned files.
+			if (stat.isFile() && basename(path) === ".DS_Store") {
+				if (!trackedFinderFiles) {
+					const tracked = spawnProcessSync("git", ["ls-files", "-z", "--", ".DS_Store", "*/.DS_Store"], {
+						cwd: dir,
+						encoding: "utf8",
+						stdio: "pipe",
+					});
+					if (tracked.status === 0) trackedFinderFiles = new Set(tracked.stdout.split("\0").map(normalize));
+				}
+				if (trackedFinderFiles && !trackedFinderFiles.has(relative(dir, path))) return;
+			}
 			hash.update(`${relative(dir, path)}\0${stat.ino}:${stat.ctimeNs}:${stat.size}\0`);
 		}
 	}

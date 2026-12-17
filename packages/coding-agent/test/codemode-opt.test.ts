@@ -190,25 +190,51 @@ describe("process-wide standby admission", () => {
 		]);
 	});
 
-	it.each([1, 2])("hands each virgin worker to one script with a limit of %i", async (limit) => {
+	it.each([1, 2])("reuses threads but gives every script a fresh VM with a limit of %i", async (limit) => {
 		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", String(limit));
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		const { create, nextStandby } = observeStandbys();
 		const post = vi.spyOn(Worker.prototype, "postMessage");
-		const [first, cold] = await Promise.all([nextStandby(), run("globalThis.secret = 42")]);
-		expect(cold.isError).toBeUndefined();
-		expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ type: "start" }));
-		const dispose = vi.spyOn(first, "dispose");
-		const [second, warm] = await Promise.all([nextStandby(), run("return typeof globalThis.secret")]);
-		expect(warm.content[1]).toEqual({ type: "text", text: "undefined" });
-		expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "start" }));
-		await first.exited;
-		expect(dispose).not.toHaveBeenCalled();
+		const [first] = await Promise.all([nextStandby(), run("return 1")]);
+		for (let i = 0; i < 5; i++) {
+			const result = await run(`
+				const before = [typeof globalThis.secret, typeof setTimeout, typeof [].extra, Object.isFrozen(Array.prototype)];
+				const heap = new Uint8Array(1024 * 1024);
+				globalThis.secret = () => heap;
+				Array.prototype.extra = 42;
+				(async () => { while (true) await null; })();
+				return before.join(",");
+			`);
+			expect(result.content[1]).toEqual({ type: "text", text: "undefined,undefined,undefined,true" });
+		}
+		const workers = create.mock.results.map(({ value }) => value as codemode.StandbyCodemodeWorker);
 		vi.advanceTimersByTime(44_999);
-		expect(second.dead).toBe(false);
+		expect(first.dead).toBe(false);
 		vi.advanceTimersByTime(1);
-		await second.exited;
-		expect(create).toHaveBeenCalledTimes(2);
+		await Promise.all(workers.map((worker) => worker.exited));
+		expect(create).toHaveBeenCalledTimes(limit);
+		expect(new Set(post.mock.contexts).size).toBe(limit);
+	});
+
+	it("terminates a timed-out standby and starts its replacement only after exit", async () => {
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "1");
+		const { nextStandby } = observeStandbys();
+		const [first] = await Promise.all([nextStandby(), run("return 1")]);
+		const stop = vi.spyOn(Worker.prototype, "terminate");
+		const order: string[] = [];
+		void first.exited.then(() => order.push("exit"));
+		const next = nextStandby().then((worker) => {
+			order.push("replacement");
+			return worker;
+		});
+		const result = await run('// @options: {"timeout_ms": 100}\nwhile (true) {}');
+		expect(result.isError).toBe(true);
+		expect(stop).toHaveBeenCalledOnce();
+		expect(first.dead).toBe(true);
+		const replacement = await next;
+		expect(order).toEqual(["exit", "replacement"]);
+		replacement.dispose();
+		await replacement.exited;
 	});
 
 	it.each(["dead", "different WASM"])("waits for a %s standby to exit at capacity", async (reason) => {

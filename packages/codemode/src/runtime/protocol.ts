@@ -45,6 +45,7 @@ export interface WorkerData extends VmStartData {
 /** Only the worker transport sees the standby handshake, never the script's message channel. */
 export interface StandbyWorkerData {
 	readonly standby: true;
+	readonly reusable?: boolean;
 	readonly wasm: CodemodeWasmModule;
 	readonly interrupt: SharedArrayBuffer;
 	readonly memoryLimitBytes?: number;
@@ -52,6 +53,7 @@ export interface StandbyWorkerData {
 
 export interface StandbyStartMessage {
 	readonly type: "start";
+	readonly interrupt?: SharedArrayBuffer;
 	readonly data: VmStartData;
 }
 
@@ -100,6 +102,8 @@ export type HostToWorkerMessage =
 	 */
 	{
 		type: "result";
+		/** Standby thread generation. A late reply must never settle another VM's call. */
+		generation?: number;
 		id: number;
 		ok: boolean;
 		payload: string | undefined;

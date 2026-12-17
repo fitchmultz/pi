@@ -55,11 +55,16 @@ export class JournalEntryEncoder {
 	}
 }
 
+/** Prompt sources seed the encoder; compactions and redundant truncation payloads need normalization. */
+export function canCopyJournalLine(entry: FileEntry): boolean {
+	return entry.type !== "compaction" && !getSystemMessage(entry) && withoutRedundantTruncationContent(entry) === entry;
+}
+
 /** Hydrate parsed records in file order, without exposing storage-only fields. */
 export class JournalEntryDecoder {
 	private readonly sources = new Map<string, SystemMessage>();
 
-	hydrate(entry: FileEntry): FileEntry {
+	hydrate<T extends FileEntry>(entry: T): T {
 		if (entry?.type === "compaction") {
 			const stored: StoredCompaction = entry;
 			const { systemMessageRef, systemMessageTimestamp } = stored;

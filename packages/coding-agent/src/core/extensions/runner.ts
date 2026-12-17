@@ -1907,6 +1907,7 @@ export class ExtensionRunner {
 		messages: AgentMessage[],
 		receiptCopies?: Map<AgentMessage, AgentMessage>,
 	): Promise<AgentMessage[]> {
+		if (!this.hasHandlers("context") && !this.hasHandlers("context_with_system")) return messages;
 		const ctx = this.createContext();
 		let currentMessages = structuredClone(messages);
 		// Associate only the host's isolation copies, never replacements returned by handlers.

@@ -601,6 +601,39 @@ describe("ExtensionRunner", () => {
 		});
 	});
 
+	it("returns the original transcript without constructing context or cloning when no transforms exist", async () => {
+		const runner = new ExtensionRunner([], createExtensionRuntime(), tempDir, sessionManager, modelRegistry);
+		const create = vi.spyOn(runner, "createContext");
+		const clone = vi.spyOn(globalThis, "structuredClone");
+		const messages = [{ role: "user" as const, content: "original", timestamp: 0 }];
+		try {
+			expect(await runner.emitContext(messages)).toBe(messages);
+			expect(create).not.toHaveBeenCalled();
+			expect(clone).not.toHaveBeenCalled();
+		} finally {
+			clone.mockRestore();
+		}
+	});
+
+	it.each(["context", "context_with_system"])("isolates mutations and associates receipts for %s", async (phase) => {
+		fs.writeFileSync(
+			path.join(extensionsDir, "transform.ts"),
+			`
+			export default function(pi) {
+				pi.on("${phase}", event => { event.messages[0].content = "changed"; });
+			}
+		`,
+		);
+		const result = await discoverAndLoadExtensions([], tempDir, tempDir);
+		const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
+		const message = { role: "user" as const, content: "original", timestamp: 0 };
+		const receipts = new Map([[message, message]]);
+		const transformed = await runner.emitContext([message], receipts);
+		expect(transformed[0]).toMatchObject({ content: "changed" });
+		expect(receipts.get(message)).toBe(transformed[0]);
+		expect(message.content).toBe("original");
+	});
+
 	describe("error handling", () => {
 		it("calls error listeners when handler throws", async () => {
 			const extCode = `

@@ -844,11 +844,12 @@ export class ModelRuntime implements Models {
 	}
 
 	/** @internal Compatibility fallback for ModelRegistry when provider auth is unconfigured. */
-	getCompatibilityRequestConfig(model: Model<Api>): CompatibilityRequestConfig {
+	getCompatibilityRequestConfig(model: Model<Api>): Promise<CompatibilityRequestConfig> {
 		return resolveCompatibilityRequestConfig(
 			model,
 			this.config.getProvider(model.provider),
 			this.extensionProviders.get(model.provider),
+			this.lifetime.signal,
 		);
 	}
 
@@ -930,11 +931,12 @@ export class ModelRuntime implements Models {
 		if (typeof providerOrModel === "string") return this.models.getAuth(providerOrModel, resolutionOverrides);
 		const resolution = await this.models.getAuth(providerOrModel, resolutionOverrides);
 		if (!resolution) return undefined;
-		const configuredHeaders = resolveConfiguredModelHeaders(
+		const configuredHeaders = await resolveConfiguredModelHeaders(
 			providerOrModel,
 			this.config.getProvider(providerOrModel.provider),
 			this.extensionProviders.get(providerOrModel.provider),
 			{ ...(resolution.env ?? {}), ...(overrides.env ?? {}) },
+			resolutionOverrides.signal,
 		);
 		return {
 			...resolution,

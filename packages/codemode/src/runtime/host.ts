@@ -87,6 +87,8 @@ interface StandbyState {
 	wasm: CodemodeWasmModule;
 	memoryLimitBytes?: number;
 	claimed: boolean;
+	generation: number;
+	recycle?: () => boolean;
 	onIdleError(): void;
 	markDead(): void;
 }
@@ -99,7 +101,8 @@ export function createStandbyCodemodeWorker(options: StandbyCodemodeWorkerOption
 	const workerUrl = resolveWorkerUrl(options.workerUrl);
 	const interrupt = new SharedArrayBuffer(4);
 	const { wasm, memoryLimitBytes } = options;
-	const workerData: StandbyWorkerData = { standby: true, wasm, interrupt, memoryLimitBytes };
+	const recycle = process.versions.bun ? undefined : options.recycle;
+	const workerData: StandbyWorkerData = { standby: true, wasm, interrupt, memoryLimitBytes, reusable: !!recycle };
 	const worker = new Worker(workerUrl, { workerData });
 	worker.unref();
 	let dead = false;
@@ -110,6 +113,8 @@ export function createStandbyCodemodeWorker(options: StandbyCodemodeWorkerOption
 		wasm,
 		memoryLimitBytes,
 		claimed: false,
+		generation: 0,
+		recycle: recycle && (() => recycle(handle)),
 		onIdleError: dispose,
 		markDead() {
 			dead = true;
@@ -157,7 +162,7 @@ function claimStandby(
 }
 
 /**
- * Each execution gets its own worker thread and QuickJS VM. A fresh worker per run keeps
+ * Only a clean Node standby may outlive its execution. A fresh VM and interrupt per run keep
  * termination simple: a runaway script, including one that only spins the microtask queue, is
  * killed with `terminate()` and cannot poison a later run. Before terminating, the host sets a
  * shared interrupt flag that the VM polls, because Bun's `terminate()` cannot stop a thread that
@@ -176,11 +181,12 @@ function workerLauncher(options: CodemodeSandboxOptions): VmLauncher {
 		const releaseWorker = options.acquireWorker?.();
 		let worker: Worker;
 		let interrupt: SharedArrayBuffer;
+		let standby: StandbyCodemodeWorker | undefined;
 		let claimed: StandbyState | undefined;
 		try {
 			recoverDeletedProcessCwd();
 			if (data.deterministic === undefined) {
-				const standby = options.takeStandbyWorker?.({
+				standby = options.takeStandbyWorker?.({
 					workerUrl,
 					wasm: module,
 					memoryLimitBytes: data.memoryLimitBytes,
@@ -199,7 +205,7 @@ function workerLauncher(options: CodemodeSandboxOptions): VmLauncher {
 			throw new Error(`Failed to start worker: ${errorMessage(error)}`);
 		}
 		if (releaseWorker) worker.once("exit", releaseWorker);
-		worker.on("message", (message: unknown) => {
+		const onMessage = (message: unknown) => {
 			if (isWorkerReadyMessage(message)) return;
 			// Node 24/26 --watch leaks dependency reports onto the worker channel (nodejs/node#65044).
 			if (
@@ -209,29 +215,50 @@ function workerLauncher(options: CodemodeSandboxOptions): VmLauncher {
 			)
 				return;
 			events.message(message);
-		});
-		worker.on("error", (error: unknown) => {
+		};
+		const onError = (error: unknown) => {
 			events.failure({
 				kind: "sandbox",
 				name: error instanceof Error ? error.name : undefined,
 				message: errorMessage(error),
 			});
-		});
-		worker.on("exit", (code) => {
+		};
+		const onExit = (code: number) => {
 			events.failure({ kind: "sandbox", message: `Worker exited with code ${code} before the script settled` });
-		});
-		const stop = async (): Promise<void> => {
+		};
+		worker.on("message", onMessage);
+		worker.on("error", onError);
+		worker.on("exit", onExit);
+		const generation = claimed?.generation;
+		const stop = async (reason?: "completed" | "failed"): Promise<void> => {
+			if (reason === "completed" && claimed?.recycle) {
+				worker.off("message", onMessage);
+				worker.off("error", onError);
+				worker.off("exit", onExit);
+				worker.on("error", claimed.onIdleError);
+				worker.unref();
+				claimed.claimed = false;
+				claimed.interrupt = new SharedArrayBuffer(4);
+				claimed.generation++;
+				if (claimed.recycle()) {
+					if (releaseWorker) worker.off("exit", releaseWorker);
+					releaseWorker?.();
+					return;
+				}
+			}
 			claimed?.markDead();
 			terminate(worker, interrupt);
 		};
 		try {
-			if (claimed) worker.postMessage({ type: "start", data } satisfies StandbyStartMessage);
-			options.onWorkerStarted?.(new Promise<void>((resolve) => worker.once("exit", () => resolve())));
+			if (claimed) worker.postMessage({ type: "start", data, interrupt } satisfies StandbyStartMessage);
+			options.onWorkerStarted?.(
+				claimed && standby ? standby.exited : new Promise<void>((resolve) => worker.once("exit", () => resolve())),
+			);
 		} catch (error) {
-			void stop();
+			void stop("failed");
 			throw error;
 		}
-		return { post: (message) => worker.postMessage(message), stop };
+		return { post: (message) => worker.postMessage(generation ? { ...message, generation } : message), stop };
 	};
 }
 

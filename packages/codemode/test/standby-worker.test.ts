@@ -255,6 +255,77 @@ describe("standby workers", () => {
 		expect(standby.dead).toBe(true);
 	});
 
+	it("drops pending replies, host bindings, store and heap between checkouts of one thread", async () => {
+		const memoryLimitBytes = 8 << 20;
+		const recycle = vi.fn(() => true);
+		const standby = prepare({ memoryLimitBytes, recycle });
+		const options = { wasm, memoryLimitBytes, takeStandbyWorker: () => standby };
+		const late = Promise.withResolvers<string>();
+		const first = new CodemodeSandbox({
+			...options,
+			tools: [{ name: "old", execute: () => late.promise }],
+			globals: [{ name: "previous", execute: () => 1 }],
+		});
+		const current = Promise.withResolvers<string>();
+		const started = Promise.withResolvers<void>();
+		const next = new CodemodeSandbox({
+			...options,
+			tools: [
+				{
+					name: "newTool",
+					execute() {
+						started.resolve();
+						return current.promise;
+					},
+				},
+			],
+		});
+		onTestFinished(() => Promise.all([first.close(), next.close()]).then(() => undefined));
+		const before = await first.execute(
+			`
+			const bytes = new Uint8Array(5 << 20);
+			bytes[0] = 17;
+			globalThis.keep = () => bytes;
+			tools.old().then(() => text("stale"));
+			return load("a");
+		`,
+			{ store: { a: "first" } },
+		);
+		expect(before).toMatchObject({ ok: true, value: "first", calls: [{ status: "cancelled" }] });
+		expect(recycle).toHaveBeenCalledWith(standby);
+		const pending = next.execute(`
+			const answer = await tools.newTool();
+			return [answer, typeof keep, typeof previous, typeof load("a"), new Uint8Array(5 << 20)[0], ALL_TOOLS.map(t => t.name)];
+		`);
+		await started.promise;
+		late.resolve("stale");
+		await delay(5);
+		current.resolve("current");
+		expect(await pending).toMatchObject({
+			ok: true,
+			output: [],
+			value: ["current", "undefined", "undefined", "undefined", 0, ["newTool"]],
+		});
+		expect(recycle).toHaveBeenCalledTimes(2);
+		expect(standby.dead).toBe(false);
+	});
+
+	it("physically retires a reusable thread after a heap error", async () => {
+		const memoryLimitBytes = 8 << 20;
+		const recycle = vi.fn(() => true);
+		const standby = prepare({ memoryLimitBytes, recycle });
+		const sandbox = new CodemodeSandbox({ wasm, memoryLimitBytes, takeStandbyWorker: () => standby });
+		onTestFinished(() => sandbox.close());
+		expect(await sandbox.execute("return 1")).toMatchObject({ ok: true });
+		expect(await sandbox.execute("return new Uint8Array(16 << 20)")).toMatchObject({
+			ok: false,
+			error: { message: "out of memory" },
+		});
+		expect(recycle).toHaveBeenCalledOnce();
+		expect(standby.dead).toBe(true);
+		await standby.exited;
+	});
+
 	it("ignores a disposed worker", async () => {
 		const { sandbox, standby } = create();
 		standby.dispose();

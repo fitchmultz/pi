@@ -42,7 +42,7 @@ import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { normalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
-import { JournalEntryDecoder, JournalEntryEncoder, JournalHistory } from "./journal-entries.ts";
+import { canCopyJournalLine, JournalEntryDecoder, JournalEntryEncoder, JournalHistory } from "./journal-entries.ts";
 import {
 	deferJournalBlobs,
 	deferJournalImages,
@@ -983,8 +983,7 @@ export function getDefaultSessionDir(cwd: string, agentDir: string = getDefaultA
 	return sessionDir;
 }
 
-const SESSION_READ_BUFFER_SIZE = 1024 * 1024;
-const SESSION_WRITE_CHUNK_CHARS = 1024 * 1024;
+const SESSION_IO_BUFFER_SIZE = 1024 * 1024;
 const SESSION_HEADER_READ_BUFFER_SIZE = 4096;
 /** Bound synchronous header discovery while allowing large cwd and custom metadata fields. */
 const MAX_SESSION_HEADER_SCAN_BYTES = 1024 * 1024;
@@ -1200,6 +1199,44 @@ function parseSessionEntryLine(line: string): FileEntry | null {
 	}
 }
 
+/** Current journals stream in physical order. Older formats need the full array to migrate parent links. */
+function visitForkSource(
+	path: string,
+	agentDir: string | undefined,
+	visit: (entry: FileEntry, bytes?: Buffer) => void,
+): void {
+	const invalid = () => new Error(`Cannot fork: source session file is empty or invalid: ${path}`);
+	if (!existsSync(path)) throw invalid();
+	let entries: FileEntry[] = [];
+	if (isCompressedOrJsonSessionFile(path)) {
+		entries = parseExportedSessionFile(path);
+	} else {
+		const store = resolveJournalBlobStore(path, agentDir);
+		const decoder = new JournalEntryDecoder();
+		let header: SessionHeader | undefined;
+		visitJournalLines(path, store, (bytes) => {
+			const entry = parseSessionEntryLine(bytes.toString("utf8"));
+			if (!entry) return;
+			if (!header) {
+				if (entry.type !== "session" || typeof entry.id !== "string") throw invalid();
+				header = entry;
+			} else if (entry.type === "session" || typeof entry !== "object") return;
+			const decoded = decoder.hydrate(entry);
+			// Inline data is already in hand; don't create source spans only to reopen them while copying.
+			const stored = decoded.type === "session" ? decoded : deferJournalBlobs(decoded, store);
+			if (header.version === CURRENT_SESSION_VERSION) visit(stored, bytes);
+			else entries.push(stored);
+		});
+		if (header?.version === CURRENT_SESSION_VERSION) return;
+	}
+	if (!entries.length) throw invalid();
+	const header = entries.find((entry) => entry.type === "session");
+	if (!header) throw new Error(`Cannot fork: source session has no header: ${path}`);
+	migrateToCurrentVersion(entries);
+	visit(header);
+	for (const entry of entries) if (entry.type !== "session") visit(entry);
+}
+
 /** Exported for testing */
 export function loadEntriesFromFile(filePath: string, agentDir?: string, customSessionDir?: string): FileEntry[] {
 	return readJournalEntries(filePath, undefined, agentDir, customSessionDir);
@@ -1389,7 +1426,7 @@ async function* readSessionLinesFromHandle(
 	endOffset?: number,
 	signal?: AbortSignal,
 ): AsyncGenerator<string> {
-	const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
+	const buffer = Buffer.allocUnsafe(SESSION_IO_BUFFER_SIZE);
 	const pending: Buffer[] = [];
 	let position = startOffset;
 	while (endOffset === undefined || position < endOffset) {
@@ -2457,18 +2494,21 @@ export class SessionManager {
 		this.latestSessionInfo = undefined;
 		this.leafId = null;
 		for (const entry of this.fileEntries) {
-			if (entry.type === "session") continue;
-			this.byId.set(entry.id, entry);
-			this.leafId = entry.id;
-			if (entry.type === "session_info") this.latestSessionInfo = entry;
-			if (entry.type === "label") {
-				if (entry.label) {
-					this.labelsById.set(entry.targetId, entry.label);
-					this.labelTimestampsById.set(entry.targetId, entry.timestamp);
-				} else {
-					this.labelsById.delete(entry.targetId);
-					this.labelTimestampsById.delete(entry.targetId);
-				}
+			if (entry.type !== "session") this._indexEntry(entry);
+		}
+	}
+
+	private _indexEntry(entry: SessionEntry): void {
+		this.byId.set(entry.id, entry);
+		this.leafId = entry.id;
+		if (entry.type === "session_info") this.latestSessionInfo = entry;
+		if (entry.type === "label") {
+			if (entry.label) {
+				this.labelsById.set(entry.targetId, entry.label);
+				this.labelTimestampsById.set(entry.targetId, entry.timestamp);
+			} else {
+				this.labelsById.delete(entry.targetId);
+				this.labelTimestampsById.delete(entry.targetId);
 			}
 		}
 	}
@@ -3516,52 +3556,15 @@ export class SessionManager {
 		options?: SessionManagerOptions,
 	): SessionManager {
 		const resolvedSourcePath = resolvePath(sourcePath);
-		const resolvedTargetCwd = resolvePath(targetCwd);
-		const sourceEntries =
-			existsSync(resolvedSourcePath) && isCompressedOrJsonSessionFile(resolvedSourcePath)
-				? parseExportedSessionFile(resolvedSourcePath)
-				: readJournalEntries(resolvedSourcePath, "defer", options?.agentDir);
-		if (sourceEntries.length === 0) {
-			throw new Error(`Cannot fork: source session file is empty or invalid: ${resolvedSourcePath}`);
-		}
-
-		const sourceHeader = sourceEntries.find((e) => e.type === "session") as SessionHeader | undefined;
-		if (!sourceHeader) {
-			throw new Error(`Cannot fork: source session has no header: ${resolvedSourcePath}`);
-		}
-		migrateToCurrentVersion(sourceEntries);
-
-		const dir = sessionDir
-			? normalizePath(sessionDir)
-			: getDefaultSessionDirPath(resolvedTargetCwd, options?.agentDir);
-		if (!existsSync(dir)) {
-			mkdirSync(dir, { recursive: true });
-		}
-
-		// Create new session file with new ID but forked content
-		if (options?.id !== undefined) {
-			assertValidSessionId(options.id);
-		}
-		const newSessionId = options?.id ?? createSessionId();
-		const timestamp = new Date().toISOString();
-		const fileTimestamp = timestamp.replace(/[:.]/g, "-");
-		const newSessionFile = join(dir, `${fileTimestamp}_${newSessionId}.jsonl`);
-
-		// Write new header pointing to source as parent, with updated cwd
-		const newHeader: SessionHeader = {
-			type: "session",
-			version: CURRENT_SESSION_VERSION,
-			id: newSessionId,
-			timestamp,
-			cwd: resolvedTargetCwd,
-			parentSession: resolvedSourcePath,
-			cacheSessionId: sourceHeader.cacheSessionId ?? sourceHeader.id,
-		};
-		const forkEntries: FileEntry[] = [newHeader, ...sourceEntries.filter((entry) => entry.type !== "session")];
+		const fork = SessionManager.create(targetCwd, sessionDir, { ...options, parentSession: resolvedSourcePath });
+		mkdirSync(fork.sessionDir, { recursive: true });
+		const newSessionFile = resolvePath(fork.sessionFile!);
+		fork.sessionFile = newSessionFile;
 		const fd = openSync(newSessionFile, "wx", 0o600);
 		let complete = false;
 		try {
-			let chunk = "";
+			const chunk = Buffer.allocUnsafe(SESSION_IO_BUFFER_SIZE);
+			let used = 0;
 			const { dev, ino } = fstatSync(fd, { bigint: true });
 			const blobStore = resolveJournalBlobStore(newSessionFile, options?.agentDir, sessionDir);
 			// Look for available blobs nearest the source first. Only then assume a containing
@@ -3573,39 +3576,52 @@ export class SessionManager {
 			const journal = { path: newSessionFile, blobStore, dev, ino };
 			const encoder = new JournalEntryEncoder();
 			const decoder = new JournalEntryDecoder();
+			const history = new JournalHistory();
 			let offset = 0;
-			for (const [index, stored] of forkEntries.entries()) {
-				const serialized = encoder.serialize(prepareJournalEntry(stored, blobStore.dir, missing));
-				const entry = decoder.hydrate(JSON.parse(serialized) as FileEntry);
-				const line = `${serialized}\n`;
-				const bytes = Buffer.from(line);
-				forkEntries[index] = entry.type === "session" ? entry : deferJournalImages(entry, bytes, offset, journal);
-				offset += bytes.length;
-				if (chunk.length + line.length > SESSION_WRITE_CHUNK_CHARS) {
-					if (chunk) writeFileSync(fd, chunk);
-					chunk = "";
-				}
-				if (line.length >= SESSION_WRITE_CHUNK_CHARS) {
-					writeFileSync(fd, line);
+			visitForkSource(resolvedSourcePath, options?.agentDir, (source, original) => {
+				let bytes: Buffer;
+				if (source.type === "session") {
+					const header = fork.getHeader()!;
+					header.cacheSessionId = source.cacheSessionId ?? source.id;
+					bytes = Buffer.from(JSON.stringify(header));
 				} else {
-					chunk += line;
+					const prepared = prepareJournalEntry(source, blobStore.dir, missing);
+					let entry = source;
+					if (original && prepared === source && canCopyJournalLine(source)) {
+						bytes = original;
+					} else {
+						const serialized = encoder.serialize(prepared);
+						bytes = Buffer.from(serialized);
+						entry = decoder.hydrate(JSON.parse(serialized) as SessionEntry);
+					}
+					const deferred = deferJournalImages(entry, bytes, offset, journal);
+					fork.fileEntries.push(deferred);
+					fork._indexEntry(deferred);
+					history.track(deferred, bytes, offset, newSessionFile);
 				}
-			}
-			if (chunk) writeFileSync(fd, chunk);
+				offset += bytes.length + 1;
+				// The visitor reuses its read buffer. Copy only into a bounded output buffer.
+				let pos = 0;
+				while (pos < bytes.length) {
+					const copied = bytes.copy(chunk, used, pos);
+					pos += copied;
+					used += copied;
+					if (used === chunk.length) {
+						writeFileSync(fd, chunk);
+						used = 0;
+					}
+				}
+				chunk[used++] = 10;
+			});
+			if (used) writeFileSync(fd, chunk.subarray(0, used));
+			fork.journal = { status: "owned", writtenEntryCount: fork.fileEntries.length, encoder, checkSeparator: true };
 			complete = true;
 		} finally {
 			closeSync(fd);
 			if (!complete) unlinkSync(newSessionFile);
 		}
 
-		return new SessionManager(
-			resolvedTargetCwd,
-			sessionDir,
-			newSessionFile,
-			true,
-			options?.agentDir !== undefined ? { agentDir: options.agentDir } : undefined,
-			forkEntries,
-		);
+		return fork;
 	}
 
 	/**

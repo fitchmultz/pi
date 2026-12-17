@@ -36,8 +36,8 @@ import {
 	getConfigValueEnvVarNames,
 	isCommandConfigValue,
 	isConfigValueConfigured,
-	resolveConfigValueOrThrow,
-	resolveHeadersOrThrow,
+	resolveConfigValueAsyncOrThrow,
+	resolveHeadersAsyncOrThrow,
 } from "./resolve-config-value.ts";
 
 export interface ExtensionOAuthConfig {
@@ -548,7 +548,9 @@ function composeApiKeyAuth(
 						: undefined;
 			} else if (rawKey !== undefined) {
 				const env = await configContextEnv([rawKey], input.ctx);
-				const key = resolveConfigValueOrThrow(rawKey, `API key for provider "${providerId}"`, env);
+				const key = await resolveConfigValueAsyncOrThrow(rawKey, `API key for provider "${providerId}"`, env, {
+					signal: input.signal,
+				});
 				result = inherited
 					? await inherited.resolve({ ...input, credential: { type: "api_key", key } })
 					: { auth: { apiKey: key }, source: "configured API key" };
@@ -561,7 +563,9 @@ function composeApiKeyAuth(
 			if (!result) return undefined;
 			const explicitEnv = { ...(input.credential?.env ?? {}), ...(result.env ?? {}) };
 			const headerEnv = await configContextEnv(Object.values(rawHeaders ?? {}), input.ctx, explicitEnv);
-			const headers = resolveHeadersOrThrow(rawHeaders, `provider "${providerId}"`, headerEnv);
+			const headers = await resolveHeadersAsyncOrThrow(rawHeaders, `provider "${providerId}"`, headerEnv, {
+				signal: input.signal,
+			});
 			return { ...result, auth: withConfiguredAuth(result.auth, headers, authHeader) };
 		},
 	};
@@ -582,7 +586,7 @@ function composeOAuthAuth(
 		toAuth: async (credential) => {
 			const auth = await oauth.toAuth(credential);
 			const env = credential.env;
-			const headers = resolveHeadersOrThrow(
+			const headers = await resolveHeadersAsyncOrThrow(
 				rawHeaders,
 				`provider "${providerId}"`,
 				typeof env === "object" && env !== null ? (env as Record<string, string>) : undefined,
@@ -782,7 +786,7 @@ export function composeModelProvider(
 	return provider;
 }
 
-/** Provider and model header commands run synchronously for each request, unlike stored credentials. */
+/** Provider and model header commands run afresh for each request, unlike stored credentials. */
 export function hasRequestHeaderCommand(
 	model: AnyModel,
 	config: ModelsJsonProvider | undefined,
@@ -799,11 +803,13 @@ export function resolveConfiguredModelHeaders(
 	config: ModelsJsonProvider | undefined,
 	extension: ProviderConfigInput | undefined,
 	env?: Record<string, string>,
-): Record<string, string> | undefined {
-	return resolveHeadersOrThrow(
+	signal?: AbortSignal,
+): Promise<Record<string, string> | undefined> {
+	return resolveHeadersAsyncOrThrow(
 		rawModelHeaders(model, config, extension),
 		`model "${model.provider}/${model.id}"`,
 		env,
+		{ signal },
 	);
 }
 
@@ -812,14 +818,17 @@ export interface CompatibilityRequestConfig {
 	authHeader: boolean;
 }
 
-export function resolveCompatibilityRequestConfig(
+export async function resolveCompatibilityRequestConfig(
 	model: AnyModel,
 	config: ModelsJsonProvider | undefined,
 	extension: ProviderConfigInput | undefined,
-): CompatibilityRequestConfig {
-	const configured = resolveHeadersOrThrow(
+	signal: AbortSignal,
+): Promise<CompatibilityRequestConfig> {
+	const configured = await resolveHeadersAsyncOrThrow(
 		{ ...configuredHeaders(config, extension), ...rawModelHeaders(model, config, extension) },
 		`model "${model.provider}/${model.id}"`,
+		undefined,
+		{ signal },
 	);
 	return {
 		headers: model.headers || configured ? { ...model.headers, ...configured } : undefined,

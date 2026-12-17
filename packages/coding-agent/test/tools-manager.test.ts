@@ -1,10 +1,10 @@
 import type * as ChildProcess from "node:child_process";
 import type * as Fs from "node:fs";
 import type * as Os from "node:os";
-import { spawnSync } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import { arch, platform, tmpdir } from "os";
 import { join } from "path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureTool, getLatestVersion, spawnSearchTool, type ToolStatus } from "../src/utils/tools-manager.ts";
 
 const originalOffline = process.env.PI_OFFLINE;
@@ -30,6 +30,7 @@ vi.mock("child_process", async (importOriginal) => {
 	const actual = await importOriginal<typeof ChildProcess>();
 	return {
 		...actual,
+		spawn: vi.fn(actual.spawn),
 		spawnSync: vi.fn(() => ({ error: new Error("not found") })),
 	};
 });
@@ -129,6 +130,21 @@ describe("spawnSearchTool", () => {
 });
 
 describe("ensureTool", () => {
+	beforeEach(() => {
+		vi.stubEnv("PATH", join(tmpdir(), "missing-search-bin"));
+	});
+
+	it("tries fd then fdfind asynchronously with ignored output", async () => {
+		vi.mocked(spawnSync).mockClear();
+		vi.mocked(spawn).mockClear();
+		await ensureTool("fd");
+		expect(spawnSync).not.toHaveBeenCalled();
+		expect(vi.mocked(spawn).mock.calls).toEqual([
+			["fd", ["--version"], { stdio: "ignore" }],
+			["fdfind", ["--version"], { stdio: "ignore" }],
+		]);
+	});
+
 	it("reports status through a callback without writing to the console", async () => {
 		process.env.PI_OFFLINE = "1";
 		const statuses: ToolStatus[] = [];
