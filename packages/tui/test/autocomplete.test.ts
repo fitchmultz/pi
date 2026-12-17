@@ -806,11 +806,15 @@ fi
 		test("unmatched prefixes skip rebuilding a fresh index and cancelled stale refreshes release immediately", async (t) => {
 			const listing = join(rootDir, "refresh-control-fd");
 			const gate = join(rootDir, "release-scan");
+			const liveGate = join(rootDir, "release-live");
 			writeFileSync(
 				listing,
 				`#!/bin/sh
 if [ "$4" = 100 ]; then
   echo "live:$*" >> '${argvLogPath}'
+  if [ -e '${liveGate}' ]; then
+    while [ -e '${liveGate}' ]; do sleep 0.01; done
+  fi
   exit 0
 fi
 echo "index" >> '${argvLogPath}'
@@ -848,14 +852,22 @@ echo "src/"
 			);
 			controller.abort();
 			assert.equal(await staleTask, null);
-			// While the shared refresh is still finishing, an unmatched query that races its completion must not start a third scan.
-			let now = expired;
-			t.mock.method(Date, "now", () => now);
+			// Force the shared refresh to complete while the unmatched live lookup is still in flight.
+			writeFileSync(liveGate, "hold");
 			const missDuringRefresh = getSuggestions(provider, ["@still-missing"], 0, 14);
-			now = expired;
+			await t.waitFor(() =>
+				assert.equal(
+					readFileSync(argvLogPath, "utf8")
+						.trim()
+						.split("\n")
+						.filter((line) => line.includes("still-missing")).length,
+					2,
+				),
+			);
 			rmSync(gate, { force: true });
-			assert.equal(await missDuringRefresh, null);
 			await t.waitFor(() => assert.equal(provider.getCachedSuggestions("@src")?.fresh, true));
+			rmSync(liveGate, { force: true });
+			assert.equal(await missDuringRefresh, null);
 			assert.equal(
 				readFileSync(argvLogPath, "utf8")
 					.trim()
