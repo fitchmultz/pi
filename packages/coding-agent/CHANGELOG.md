@@ -135,6 +135,7 @@
 
 ### Fixed
 
+- Truncated `bash` and `powershell` results now show the beginning and end of the saved log on nonzero exit, so later output doesn’t hide the first diagnostic.
 - Untracked `.DS_Store` files no longer prevent cleanup of old Git package versions on macOS.
 - `read`, `ls`, `find`, and `grep` now load [directory instructions](docs/configuration.md#directory-instructions-during-a-session) in linked Git worktrees so the next edit can proceed if the rules are unchanged.
 - Restored working sessions now check edits against the instructions actually in the saved prompt and normalize queued steering and follow-up images before delivery.

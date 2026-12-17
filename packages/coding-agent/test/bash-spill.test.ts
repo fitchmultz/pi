@@ -6,6 +6,7 @@ import { finished } from "node:stream/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeBashWithOperations } from "../src/core/bash-executor.ts";
 import { createBashTool, createLocalBashOperations } from "../src/core/tools/bash.ts";
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, STRUCTURED_MAX_BYTES } from "../src/core/tools/truncate.ts";
 
 const createWriteStream = fs.createWriteStream;
 let directory: string;
@@ -74,6 +75,81 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 	syncBuiltinESMExports();
 	fs.rmSync(directory, { recursive: true, force: true });
+});
+
+describe("failed Bash output", () => {
+	it.each([
+		["lines", `setup failed\n${"progress\n".repeat(3000)}final diagnostic\nEND\n`, DEFAULT_MAX_LINES - 1],
+		["bytes", `setup failed\n${"progress\n".repeat(1000)}${"界".repeat(17000)}final diagnostic\nEND\n`, 82],
+		["single line", `setup failed:${"😀".repeat(300000)}final diagnostic END`, 1],
+		["padded long line", `setup failed:${"😀".repeat(300000)}final diagnostic END\n${"\t\n".repeat(1950)}`, 1],
+	])("keeps the opening and the end within the display budget: %s", async (_, output, shownLines) => {
+		const input = join(directory, "input");
+		fs.writeFileSync(input, output);
+		const result = await createBashTool(directory).execute("failed", {
+			command: `cat ${quote(input)}; exit 7`,
+		});
+		const path = result.details!.fullOutputPath!;
+		try {
+			const preview = result.details!.truncation!;
+			expect(preview.content.startsWith("setup failed")).toBe(true);
+			expect(preview.content).toContain("[... middle omitted ...]");
+			expect(preview.content).toMatch(/final diagnostic\sEND$/);
+			expect(preview.content).not.toContain("�");
+			expect(preview.outputBytes).toBe(Buffer.byteLength(preview.content));
+			expect(preview.outputBytes).toBeLessThanOrEqual(DEFAULT_MAX_BYTES);
+			expect(preview.content.split("\n").length).toBeLessThanOrEqual(DEFAULT_MAX_LINES);
+			const [opening] = preview.content.split("\n[... middle omitted ...]\n");
+			expect(Buffer.byteLength(opening)).toBeLessThanOrEqual(2 * 1024);
+			expect(preview.outputLines).toBe(shownLines);
+			expect(result.isError).toBe(true);
+			expect(result.content[0]).toMatchObject({
+				text: `${preview.content}\n\n[Full output: ${path}]\n\nCommand exited with code 7`,
+			});
+			expect(fs.readFileSync(path, "utf8")).toBe(output);
+			expect(result.structuredContent).toMatchObject({
+				exit_code: 7,
+				...(Buffer.byteLength(output) > STRUCTURED_MAX_BYTES
+					? { truncated: true, full_output_path: path }
+					: { truncated: false, output }),
+			});
+		} finally {
+			fs.rmSync(path, { force: true });
+		}
+	});
+
+	it("does not label a retained tail as the beginning when the log could not be saved", async () => {
+		spillSink(0, true);
+		const result = await createBashTool(directory).execute("unsaved", {
+			command: "seq 50000; exit 7",
+		});
+		expect(result.details?.fullOutputError).toContain("spill ENOSPC fixture");
+		expect(result.details?.truncation?.content.startsWith("48001\n")).toBe(true);
+		expect(result.structuredContent).toMatchObject({ exit_code: 7, truncated: true });
+	});
+
+	it.each([
+		["lines", "\n".repeat(1950)],
+		["bytes", " ".repeat(50000)],
+	])("does not spend the remaining %s on blank lines after the diagnostic", async (_, padding) => {
+		const text = `${"checking input\n".repeat(100)}FAIL`;
+		const output = `${text}\n${padding}`;
+		fs.writeFileSync(join(directory, "input"), output);
+		const result = await createBashTool(directory).execute("blank-tail", { command: "cat input; exit 1" });
+		const path = result.details!.fullOutputPath!;
+		try {
+			expect(result.details!.truncation!).toMatchObject({
+				content: text,
+				totalBytes: Buffer.byteLength(output),
+				outputBytes: Buffer.byteLength(text),
+				outputLines: 101,
+			});
+			expect(fs.readFileSync(path, "utf8")).toBe(output);
+			expect(result.structuredContent).toMatchObject({ output, exit_code: 1 });
+		} finally {
+			fs.rmSync(path, { force: true });
+		}
+	});
 });
 
 describe("native Bash spill backpressure", () => {

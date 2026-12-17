@@ -9,7 +9,7 @@ import {
 	createLocalShellOperations,
 	ShellTimeoutError,
 } from "./local-shell.ts";
-import { OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts";
+import { type FullOutput, OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts";
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import {
@@ -18,6 +18,7 @@ import {
 	formatSize,
 	STRUCTURED_MAX_BYTES,
 	type TruncationResult,
+	truncateShellFailure,
 } from "./truncate.ts";
 
 /**
@@ -145,7 +146,7 @@ export function createShellToolDefinition(
 	return {
 		name: config.name,
 		label: config.label,
-		description: `Execute a ${config.shellName} command in the current working directory. Returns the last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB of stdout and stderr, whichever is smaller. Truncated output is saved in full to a temp file. For builds, test suites or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout for longer foreground work.`,
+		description: `Execute a ${config.shellName} command in the current working directory. Returns up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB of stdout and stderr. Truncated output shows the end, plus the beginning on nonzero exit, with the full log saved to a temp file. For builds, test suites or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout for longer foreground work.`,
 		promptSnippet: config.promptSnippet,
 		promptGuidelines: exposeSessionEnvironment && config.promptGuidelines ? [...config.promptGuidelines] : undefined,
 		parameters: bashSchema,
@@ -229,13 +230,20 @@ export function createShellToolDefinition(
 				return output.snapshot({ persistIfTruncated: true });
 			};
 
-			const formatOutput = (snapshot: OutputSnapshot, emptyText = "(no output)") => {
+			const formatOutput = (snapshot: OutputSnapshot, emptyText = "(no output)", failedOutput?: FullOutput) => {
 				const truncation = snapshot.truncation;
 				let text = snapshot.content || emptyText;
 				let details: BashToolDetails | undefined;
 				if (truncation.truncated) {
 					details = { truncation, ...outputFileDetails(snapshot) };
 					const file = snapshot.fullOutputFile;
+					if (failedOutput !== undefined && file?.kind === "saved") {
+						const preview = truncateShellFailure(truncation, failedOutput);
+						return {
+							text: `${preview.content}\n\n[Full output: ${file.path}]`,
+							details: { ...details, truncation: preview },
+						};
+					}
 					const fullOutput =
 						file?.kind === "failed"
 							? `Could not save the full output: ${file.error}`
@@ -300,12 +308,16 @@ export function createShellToolDefinition(
 				}
 
 				const snapshot = await finishOutput();
-				const { text: outputText, details } = formatOutput(snapshot);
 				if (exitCode === null) {
-					throw new Error(appendStatus(outputText, "Command terminated without an exit code"));
+					throw new Error(appendStatus(formatOutput(snapshot).text, "Command terminated without an exit code"));
 				}
 				const wallTimeSeconds = Math.round((performance.now() - startedAt) / 100) / 10;
 				const fullOutput = await output.readFullOutput(STRUCTURED_MAX_BYTES);
+				const { text: outputText, details } = formatOutput(
+					snapshot,
+					undefined,
+					exitCode !== 0 ? fullOutput : undefined,
+				);
 				const structuredContent: BashToolOutput = {
 					output: fullOutput.content,
 					truncated: fullOutput.truncated,
