@@ -848,8 +848,21 @@ echo "src/"
 			);
 			controller.abort();
 			assert.equal(await staleTask, null);
+			// While the shared refresh is still finishing, an unmatched query that races its completion must not start a third scan.
+			let now = expired;
+			t.mock.method(Date, "now", () => now);
+			const missDuringRefresh = getSuggestions(provider, ["@still-missing"], 0, 14);
+			now = expired;
 			rmSync(gate, { force: true });
-			await t.waitFor(() => assert.ok(provider.getCachedSuggestions("@src")));
+			assert.equal(await missDuringRefresh, null);
+			await t.waitFor(() => assert.equal(provider.getCachedSuggestions("@src")?.fresh, true));
+			assert.equal(
+				readFileSync(argvLogPath, "utf8")
+					.trim()
+					.split("\n")
+					.filter((line) => line === "index").length,
+				2,
+			);
 		});
 
 		// #12758: without its `@`, a file directly under `/` must not read as a slash command

@@ -890,15 +890,13 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		options: { isQuotedPrefix: boolean; signal: AbortSignal },
 	): Promise<AutocompleteItem[]> {
 		if (!this.fdPath || options.signal.aborted) return [];
-		let missedIndex = false;
-		let freshIndex = false;
+		let missedIndex: FileIndex | undefined;
 		if (this.fileIndex && !toDisplayPath(query).includes("/")) {
 			const items = this.rankFiles(this.fileIndex.entries, query, options.isQuotedPrefix, true);
-			freshIndex = !this.indexing && Date.now() < this.fileIndex.expires;
 			if (!items.length) {
-				missedIndex = true;
+				missedIndex = this.fileIndex;
 			} else {
-				if (freshIndex) return items;
+				if (!this.indexing && Date.now() < this.fileIndex.expires) return items;
 				await this.waitForRefresh(options.signal);
 				if (options.signal.aborted) return [];
 				if (this.fileIndex) return this.rankFiles(this.fileIndex.entries, query, options.isQuotedPrefix, true);
@@ -919,8 +917,14 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 			base.push(entry);
 		}
 		const suggestions = this.rankFiles(base, pattern, options.isQuotedPrefix, false, scope?.displayBase);
-		// Rebuild a fresh index only when the live search proves a new file appeared; expired indexes refresh normally.
-		if (missedIndex && (suggestions.length > 0 || !freshIndex)) void this.refreshFileIndex();
+		// Rebuild the observed index only if it wasn't already replaced and either missed a new file or expired.
+		if (
+			missedIndex &&
+			this.fileIndex === missedIndex &&
+			(suggestions.length > 0 || Date.now() >= missedIndex.expires)
+		) {
+			void this.refreshFileIndex();
+		}
 		return suggestions;
 	}
 
