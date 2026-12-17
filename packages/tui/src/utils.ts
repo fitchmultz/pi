@@ -1066,41 +1066,79 @@ function visitLogicalLines(text: string, visit: (line: string) => void): void {
 /** Wrap text with ANSI codes preserved, without padding or background colors. */
 export function wrapTextWithAnsi(text: string, width: number): string[] {
 	const result: string[] = [];
-	const selectionEnd = text.includes("\x1b]pi:") ? SELECTION_SOURCE_END : "";
-	visitLogicalLines(text, (line) => {
-		for (const row of wrapSingleLine(line, width)) result.push(row + selectionEnd);
-	});
+	visitWrappedLines(text, width, (line) => result.push(line));
 	return result;
 }
 
-/** Measure a collapsed preview once. On resize, hidden lines that fit need only a count. */
+/** The width check that decides whether a row needs wrapping also gives its caller the padding width. */
+export function visitWrappedLines(text: string, width: number, visit: (line: string, cells?: number) => void): void {
+	const selectionEnd = text.includes("\x1b]pi:") ? SELECTION_SOURCE_END : "";
+	visitLogicalLines(text, (line) => {
+		const cells = visibleWidth(line);
+		if (cells <= width) visit(line + selectionEnd, cells);
+		else for (const row of wrapSingleLine(line, width)) visit(row + selectionEnd);
+	});
+}
+
+/** Padded arrays can pass through a container without making the next Box measure each ANSI row again. */
+export const paddedLineWidths = new WeakMap<readonly string[], number>();
+
+/** Pad fitted rows from their measured width. Wrapped fragments and complex grapheme boundaries
+ * still need measuring with margins, and cannot promise a fixed width to a parent Box. */
+export class LinePadding {
+	private readonly margin: string;
+	private readonly width: number;
+	private readonly bgFn?: (line: string) => string;
+	exactWidth: boolean;
+
+	constructor(width: number, paddingX: number, bgFn?: (line: string) => string) {
+		this.margin = " ".repeat(paddingX);
+		this.width = width;
+		this.bgFn = bgFn;
+		this.exactWidth = !bgFn && width > 2 * paddingX;
+	}
+
+	pad(line: string, cells?: number): string {
+		const withMargins = this.margin + line + this.margin;
+		let used: number;
+		if (cells === undefined || /[^\x00-\x7f\u2500-\u259f]/.test(line)) {
+			this.exactWidth = false;
+			used = visibleWidth(withMargins);
+		} else {
+			used = cells + 2 * this.margin.length;
+		}
+		const padded = withMargins + " ".repeat(Math.max(0, this.width - used));
+		return this.bgFn ? this.bgFn(padded) : padded;
+	}
+}
+
+/** Measure logical rows once. On resize, hidden lines in a collapsed preview need only a count. */
 export function prepareTextPrefix(text: string) {
 	const logical: { line: string; cells: number }[] = [];
 	const selectionEnd = text.includes("\x1b]pi:") ? SELECTION_SOURCE_END : "";
 	visitLogicalLines(text, (line) => logical.push({ line, cells: visibleWidth(line) }));
-	return (width: number, limit: number) => {
+	return (width: number, limit: number, padding: LinePadding) => {
 		const lines: string[] = [];
 		let total = 0;
 		for (const { line, cells } of logical) {
 			if (cells <= width) {
-				if (total < limit) lines.push(line + selectionEnd);
+				if (total < limit) lines.push(padding.pad(line + selectionEnd, cells));
 				total++;
 				continue;
 			}
 			// A hidden long line needs the same word and grapheme breaks as a displayed one.
-			const rows = wrapSingleLine(line, width, cells);
-			for (let i = 0; i < rows.length && total + i < limit; i++) lines.push(rows[i]! + selectionEnd);
+			const rows = wrapSingleLine(line, width);
+			for (let i = 0; i < rows.length && total + i < limit; i++) {
+				const row = rows[i]! + selectionEnd;
+				lines.push(padding.pad(row));
+			}
 			total += rows.length;
 		}
 		return { lines, total };
 	};
 }
 
-function wrapSingleLine(line: string, width: number, visibleLength = visibleWidth(line)): string[] {
-	if (visibleLength <= width) {
-		return [line];
-	}
-
+function wrapSingleLine(line: string, width: number): string[] {
 	const wrapped: string[] = [];
 	const tracker = new AnsiCodeTracker();
 	const tokens = splitIntoTokensWithAnsi(line);

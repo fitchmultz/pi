@@ -236,6 +236,78 @@ export function highlight(code: string, options: HighlightOptions = {}): string 
 	return renderHighlightedHtml(html, options.theme);
 }
 
+interface HighlightPrefix {
+	language: string;
+	theme: HighlightTheme;
+	languageCount: number;
+	source: string;
+	rows: number;
+}
+
+// Only Markdown's previous frame owns a checkpoint. Do not keep an entire streaming reply alive here.
+const prefixes = new WeakMap<readonly string[], HighlightPrefix>();
+
+/**
+ * Highlight.js 11 exposes the final mode but cannot resume arbitrary modes. Restart only at a root-level
+ * statement boundary in the JS/TS grammars. Even at root, JSX can look ahead to a closing tag, tagged
+ * templates retain sublanguage continuations, and function/arrow lookahead can span unmatched parentheses.
+ * In those cases keep parsing from the previous checkpoint, including the entire unfinished construct.
+ */
+function canEndStatement(source: string): boolean {
+	if (/<|(?:html|css|gql)`/.test(source)) return false;
+	let open = 0;
+	for (let i = 0; i < source.length; i++) {
+		if (source[i] === "(") open++;
+		else if (source[i] === ")" && open) open--;
+	}
+	return open === 0;
+}
+
+export function highlightMarkdown(
+	code: string,
+	language: string,
+	theme: HighlightTheme,
+	previous?: readonly string[],
+): string[] {
+	const grammar = hljs.getLanguage(language);
+	if (grammar !== hljs.getLanguage("javascript") && grammar !== hljs.getLanguage("typescript")) {
+		return highlight(code, { language, ignoreIllegals: true, theme }).split("\n");
+	}
+	const languageCount = getHighlightLanguageCount();
+	const last = previous && prefixes.get(previous);
+	const reuse =
+		last &&
+		last.language === language &&
+		last.theme === theme &&
+		last.languageCount === languageCount &&
+		code.startsWith(last.source);
+	const lines = reuse ? previous.slice(0, last.rows) : [];
+	let start = reuse ? last.source.length : 0;
+	// Replay the separator: it opens the value context for a following regexp or arrow, and prevents a
+	// shebang at the beginning of a suffix being mistaken for the beginning of the file.
+	const parse = (end: number) =>
+		hljs.highlight(code.slice(start ? start - 2 : 0, end), { language, ignoreIllegals: true });
+	const append = (html: string) => {
+		const rows = renderHighlightedHtml(start ? html.slice(2) : html, theme).split("\n");
+		for (const row of rows) lines.push(row);
+	};
+	const end = code.lastIndexOf(";\n") + 2;
+	if (end > start + 1 && canEndStatement(code.slice(start, end))) {
+		const result = parse(end);
+		// Highlight.js 11.12 returns the grammar object at root. Its optional _top may be absent.
+		if (grammar !== undefined && result._top === grammar && result.value.endsWith(";\n") && !result.errorRaised) {
+			append(result.value.slice(0, -1));
+			start = end;
+		}
+	}
+	const rows = lines.length;
+	const tail = parse(code.length);
+	if (tail.errorRaised) return highlight(code, { language, ignoreIllegals: true, theme }).split("\n");
+	append(tail.value);
+	if (start) prefixes.set(lines, { language, theme, languageCount, source: code.slice(0, start), rows });
+	return lines;
+}
+
 export function supportsLanguage(name: string): boolean {
 	return hljs.getLanguage(name) !== undefined;
 }

@@ -86,6 +86,7 @@ import {
 } from "./core/session-manager.ts";
 import { collectSettingsDiagnostics, deduplicateDiagnostics } from "./core/settings-diagnostics.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
+import { BUILTIN_PATH_PREFIX } from "./core/source-info.ts";
 import { printTimings, resetTimings, time } from "./core/timings.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "./core/trust-manager.ts";
 import { openAdmittedWorkingSession, resolveWorkingSession } from "./core/working-session.ts";
@@ -664,7 +665,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			process.env[ENV_AGENT_DIR] = resolvePath(saved.launch.agentDir);
 		}
 	}
-	const savedManager = saved && openAdmittedWorkingSession(saved, getAgentDir());
+	let savedManager = saved && openAdmittedWorkingSession(saved, getAgentDir());
 	const handoff =
 		saved && process.env[RESTART_HANDOFF_ENV] ? parseRestartHandoff(process.env[RESTART_HANDOFF_ENV]!) : undefined;
 	restartStartup?.("loading settings and extensions");
@@ -872,7 +873,9 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		(parsed.sessionDir ? normalizePath(parsed.sessionDir) : undefined) ??
 		(envSessionDir ? expandTildePath(envSessionDir) : undefined) ??
 		startupSettingsManager.getSessionDir();
-	let sessionManager = savedManager ?? (await createSessionManager(parsed, cwd, sessionDir, startupSettingsManager));
+	let sessionManager: SessionManager | undefined =
+		savedManager ?? (await createSessionManager(parsed, cwd, sessionDir, startupSettingsManager));
+	savedManager = undefined;
 	const missingSessionCwdIssue = getMissingSessionCwdIssue(sessionManager, cwd);
 	if (missingSessionCwdIssue) {
 		if (appMode === "interactive") {
@@ -985,10 +988,19 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 					workingSessionPolicy.settingsLayers,
 				);
 		}
+		const hasExistingSession = sessionManager.buildSessionContext().messages.length > 0;
+		// A provider prefix is a scheduling hint only. The normal resolver still owns selection.
+		let startupProvider: string | undefined;
+		if (isInitialRuntime && !saved && !hasExistingSession && !parsed.help && parsed.listModels === undefined) {
+			if (!parsed.model) startupProvider = runtimeSettingsManager.getDefaultProvider();
+			else if (parsed.provider) startupProvider = parsed.provider;
+			else if (!parsed.apiKey) startupProvider = parsed.model.match(/^([^/]+)\//)?.[1];
+		}
 		const services = await createAgentSessionServices({
 			cwd,
 			agentDir,
 			settingsManager: runtimeSettingsManager,
+			startupProvider,
 			modelRuntimeSignal: AbortSignal.timeout(15_000),
 			extensionFlagValues: parsed.unknownFlags,
 			resourceLoaderReloadOptions: workingSessionPolicy
@@ -1041,6 +1053,25 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			},
 		});
 		const { settingsManager, modelRuntime, resourceLoader } = services;
+		const modelPatterns =
+			saved && isInitialRuntime ? undefined : (parsed.models ?? settingsManager.getEnabledModels());
+		if (startupProvider) {
+			const namedModel = parsed.model
+				? parsed.provider
+					? parsed.model
+					: parsed.model.slice(startupProvider.length + 1)
+				: settingsManager.getDefaultModel();
+			// Fuzzy matches, scopes and fallback all depend on other providers. Never select from a partial list.
+			if (
+				modelPatterns?.length ||
+				(!parsed.model && settingsManager.getDefaultProvider() !== startupProvider) ||
+				!namedModel ||
+				!modelRuntime.getModel(startupProvider, namedModel) ||
+				!modelRuntime.hasConfiguredAuth(startupProvider)
+			) {
+				await modelRuntime.waitForStartup();
+			}
+		}
 		const diagnostics: AgentSessionRuntimeDiagnostic[] = [
 			...projectTrustDiagnostics,
 			...services.diagnostics,
@@ -1055,8 +1086,6 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			})),
 		];
 
-		const modelPatterns =
-			saved && isInitialRuntime ? undefined : (parsed.models ?? settingsManager.getEnabledModels());
 		const { scopedModels, diagnostics: modelScopeDiagnostics } =
 			modelPatterns && modelPatterns.length > 0
 				? await resolveModelScopeWithDiagnostics(modelPatterns, modelRuntime, {
@@ -1073,7 +1102,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		} = buildSessionOptions(
 			saved && isInitialRuntime ? { ...parsed, model: undefined, provider: undefined, thinking: undefined } : parsed,
 			scopedModels,
-			sessionManager.buildSessionContext().messages.length > 0,
+			hasExistingSession,
 			modelRuntime,
 			settingsManager,
 		);
@@ -1145,12 +1174,24 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	});
 	time("createAgentSessionRuntime");
 	saved = undefined;
+	sessionManager = undefined;
 	managedRestart?.bindSession(() => runtime.session);
-	const { services, session, modelFallbackMessage } = runtime;
-	const { settingsManager, modelRuntime, resourceLoader } = services;
-	setCapabilityOverrides(settingsManager.getTerminalCapabilityOverrides());
-	applyHttpProxySettings(settingsManager.getGlobalSettings().httpProxy);
-	configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
+	// Extension callbacks have a synchronous ModelRegistry, so finish its snapshot before exposing it.
+	if (
+		appMode !== "interactive" &&
+		runtime.services.resourceLoader
+			.getExtensions()
+			.extensions.some(
+				(extension) =>
+					!extension.path.startsWith(BUILTIN_PATH_PREFIX) &&
+					(extension.handlers.size > 0 || extension.tools.size > 0 || extension.commands.size > 0),
+			)
+	) {
+		await runtime.services.modelRuntime.waitForStartup();
+	}
+	setCapabilityOverrides(runtime.services.settingsManager.getTerminalCapabilityOverrides());
+	applyHttpProxySettings(runtime.services.settingsManager.getGlobalSettings().httpProxy);
+	configureHttpDispatcher(runtime.services.settingsManager.getHttpIdleTimeoutMs());
 
 	// Taking them marks them reported, so the modes do not report them again after a session replacement.
 	const startupDiagnostics = deduplicateDiagnostics([
@@ -1161,7 +1202,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 
 	if (parsed.help) {
 		writeDiagnosticsToStderr(startupDiagnostics);
-		const extensionFlags = resourceLoader
+		const extensionFlags = runtime.services.resourceLoader
 			.getExtensions()
 			.extensions.flatMap((extension) => Array.from(extension.flags.values()));
 		printHelp(extensionFlags);
@@ -1171,7 +1212,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	if (parsed.listModels !== undefined) {
 		writeDiagnosticsToStderr(startupDiagnostics);
 		const searchPattern = typeof parsed.listModels === "string" ? parsed.listModels : undefined;
-		await listModels(modelRuntime, searchPattern, AbortSignal.timeout(15_000));
+		await listModels(runtime.services.modelRuntime, searchPattern, AbortSignal.timeout(15_000));
 		process.exit(0);
 	}
 
@@ -1187,7 +1228,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 
 	const { initialMessage, initialImages } = await prepareInitialMessage(parsed, stdinContent);
 	time("prepareInitialMessage");
-	initTheme(settingsManager.getTheme(), appMode === "interactive");
+	initTheme(runtime.services.settingsManager.getTheme(), appMode === "interactive");
 	time("initTheme");
 
 	// Show deprecation warnings in interactive mode
@@ -1207,7 +1248,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	}
 	time("createAgentSession");
 
-	if (appMode !== "interactive" && !session.model) {
+	if (appMode !== "interactive" && !runtime.session.model) {
 		console.error(chalk.red(formatNoModelsAvailableMessage()));
 		process.exit(1);
 	}
@@ -1226,12 +1267,12 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 
 	// RPC refreshes catalogs here in the background; interactive mode starts its refresh after TUI initialization.
 	if (!offlineMode && appMode === "rpc") {
-		const controller = new AbortController();
-		const timeout = setTimeout(() => controller.abort(), 15_000);
-		void modelRuntime
-			.refresh({ signal: controller.signal })
-			.catch(() => {})
-			.finally(() => clearTimeout(timeout));
+		const signal = AbortSignal.timeout(15_000);
+		const rpcModelRuntime = runtime.services.modelRuntime;
+		void rpcModelRuntime
+			.waitForStartup(undefined, signal)
+			.then(() => rpcModelRuntime.refresh({ signal }))
+			.catch(() => {});
 	}
 
 	if (appMode === "rpc") {
@@ -1246,7 +1287,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			migratedProviders,
 			startupDiagnostics,
 			// A fallback to another model is already in startupDiagnostics.
-			modelFallbackMessage: session.model ? undefined : modelFallbackMessage,
+			modelFallbackMessage: runtime.session.model ? undefined : runtime.modelFallbackMessage,
 			autoTrustOnReloadCwd,
 			initialMessage,
 			initialImages,

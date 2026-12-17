@@ -1,9 +1,10 @@
-import type { TUI } from "@earendil-works/pi-tui";
+import { Markdown, type TUI } from "@earendil-works/pi-tui";
+import hljs from "highlight.js/lib/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeRenderers } from "../src/core/tools/renderers/write.ts";
 import { codemodeRenderers } from "../src/extensions/codemode/renderer.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
-import { CodeHighlighter, highlightCode, initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { CodeHighlighter, getMarkdownTheme, highlightCode, initTheme } from "../src/modes/interactive/theme/theme.ts";
 import * as syntaxHighlight from "../src/utils/syntax-highlight.ts";
 
 const tui = { requestRender: () => {} } as unknown as TUI;
@@ -27,6 +28,57 @@ describe("CodeHighlighter", () => {
 		const light = highlighter.highlight(code, "javascript");
 		await syntaxHighlight.loadAllHighlightLanguages();
 		expect(highlighter.highlight(code, "javascript")).not.toEqual(light);
+	});
+
+	it("restarts a streaming fence at a verified statement, not inside a comment or template literal", () => {
+		const markdown = new Markdown("", 1, 0, getMarkdownTheme());
+		const parse = vi.spyOn(hljs, "highlight");
+		let source = "```ts\nconst first = 'keep';\nconst second = 2;\nlet";
+		for (const chunk of [
+			"",
+			" x = 3;",
+			"\n/abc/g.test(name);",
+			"\n/* start;",
+			"\nconst notCode = 1;",
+			"\nend */\nconst template = `first;",
+			"\n${",
+			"name.toUpperCase()",
+			"}\ntext`;",
+			"\nconst f = (x = 'a;",
+			"\nb') => x;",
+			"\nconst node = <T>",
+			"\nvalue</T>;",
+			"\n```",
+		]) {
+			source += chunk;
+			parse.mockClear();
+			markdown.setText(source);
+			const rendered = markdown.render(19);
+			if (chunk === "\n/abc/g.test(name);") {
+				expect(parse).toHaveBeenCalled();
+				expect(parse.mock.calls.every(([text]) => !text.includes("first"))).toBe(true);
+			}
+			const fresh = new Markdown(source, 1, 0, { ...getMarkdownTheme(), highlightCode });
+			expect(rendered).toEqual(fresh.render(19));
+			expect(markdown.render(49)).toEqual(fresh.render(49));
+		}
+		initTheme("light");
+		markdown.invalidate();
+		expect(markdown.render(39)).toEqual(
+			new Markdown(source, 1, 0, { ...getMarkdownTheme(), highlightCode }).render(39),
+		);
+	});
+
+	it("keeps grammars without statement checkpoints on the full highlighter", () => {
+		const markdown = new Markdown("", 1, 0, getMarkdownTheme());
+		let source = "```py\nmessage = '''first;";
+		for (const chunk of ["", "\nif True: pass;", "\nend'''", "\nprint(message)"]) {
+			source += chunk;
+			markdown.setText(source);
+			expect(markdown.render(24)).toEqual(
+				new Markdown(source, 1, 0, { ...getMarkdownTheme(), highlightCode }).render(24),
+			);
+		}
 	});
 
 	it("codemode highlights the script once across progress, timer ticks, expanding and completion", () => {

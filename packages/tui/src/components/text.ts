@@ -1,13 +1,6 @@
 import { isRenderingForSelectionReader, SelectionSource, SourceText } from "../selection-source.ts";
 import type { Component } from "../tui.ts";
-import {
-	applyBackgroundToLine,
-	flattenLines,
-	prepareTextPrefix,
-	stripTerminalSequences,
-	visibleWidth,
-	wrapTextWithAnsi,
-} from "../utils.ts";
+import { flattenLines, LinePadding, paddedLineWidths, prepareTextPrefix, stripTerminalSequences } from "../utils.ts";
 
 /**
  * Text component - displays multi-line text with word wrapping
@@ -22,7 +15,7 @@ export class Text implements Component {
 		width: number;
 		limit: number;
 		forSelectionReader: boolean;
-		prefix?: ReturnType<typeof prepareTextPrefix>;
+		prefix?: WeakRef<ReturnType<typeof prepareTextPrefix>>;
 		lines: string[];
 		total: number;
 	};
@@ -80,44 +73,17 @@ export class Text implements Component {
 		const paddingX = Math.min(this.paddingX, Math.max(0, Math.floor((width - 1) / 2)));
 		const contentWidth = Math.max(1, width - paddingX * 2);
 
-		let prefix: ReturnType<typeof prepareTextPrefix> | undefined;
-		let wrappedLines: string[];
-		let total: number;
-		if (limit >= 0 && limit < Infinity) {
-			// A selection reader's source markers must never reach plain render callers.
-			if (cached?.forSelectionReader === forSelectionReader) prefix = cached.prefix;
-			prefix ??= prepareTextPrefix(this.prepareText(forSelectionReader));
-			({ lines: wrappedLines, total } = prefix(contentWidth, limit));
-		} else {
-			wrappedLines = wrapTextWithAnsi(this.prepareText(forSelectionReader), contentWidth);
-			total = wrappedLines.length;
-		}
-
-		// Add margins and background to each line
-		const leftMargin = " ".repeat(paddingX);
-		const rightMargin = " ".repeat(paddingX);
-		const contentLines: string[] = [];
-
-		for (const line of wrappedLines) {
-			// Add margins
-			const lineWithMargins = leftMargin + line + rightMargin;
-
-			// Apply background if specified (this also pads to full width)
-			if (this.customBgFn) {
-				contentLines.push(applyBackgroundToLine(lineWithMargins, width, this.customBgFn));
-			} else {
-				// No background - just pad to width with spaces
-				const visibleLen = visibleWidth(lineWithMargins);
-				const paddingNeeded = Math.max(0, width - visibleLen);
-				contentLines.push(lineWithMargins + " ".repeat(paddingNeeded));
-			}
-		}
+		// Logical rows and selection markers survive a resize. Hold them weakly after the burst of frames.
+		const previous = cached?.forSelectionReader === forSelectionReader ? cached.prefix?.deref() : undefined;
+		const prefix = previous ?? prepareTextPrefix(this.prepareText(forSelectionReader));
+		const padding = new LinePadding(width, paddingX, this.customBgFn);
+		const { lines: contentLines, total } = prefix(contentWidth, limit >= 0 ? limit : Infinity, padding);
 
 		// Add top/bottom padding (empty lines)
 		const emptyLine = " ".repeat(width);
 		const emptyLines: string[] = [];
 		for (let i = 0; i < this.paddingY; i++) {
-			const line = this.customBgFn ? applyBackgroundToLine(emptyLine, width, this.customBgFn) : emptyLine;
+			const line = this.customBgFn ? this.customBgFn(emptyLine) : emptyLine;
 			emptyLines.push(line);
 		}
 
@@ -126,8 +92,16 @@ export class Text implements Component {
 		const selectionSource = forSelectionReader ? this.selectionSource : undefined;
 		const result = selectionSource?.wrap(lines) ?? lines;
 		flattenLines(result);
+		if (padding.exactWidth) paddedLineWidths.set(result, width);
 
-		this.cached = { width, limit, forSelectionReader, prefix, lines: result, total: total + emptyLines.length * 2 };
+		this.cached = {
+			width,
+			limit,
+			forSelectionReader,
+			prefix: new WeakRef(prefix),
+			lines: result,
+			total: total + emptyLines.length * 2,
+		};
 		return this.cached;
 	}
 

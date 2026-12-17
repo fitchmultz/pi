@@ -5,6 +5,7 @@ import { enableCompileCache, getCompileCacheDir, constants as moduleConstants } 
 import { constants } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { getBuildInfo } from "../config.ts";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { normalizePath } from "../utils/paths.ts";
 import { readJsonFileSync } from "../utils/streaming-file.ts";
@@ -539,7 +540,7 @@ function isPureVersionArgs(args: readonly string[]): boolean {
 	return args.length > 0 && args.every((arg) => arg === "--version" || arg === "-v");
 }
 
-function getDirectCliAction(cliArgs: string[]): "none" | "version" | "run-cli" {
+function getDirectCliAction(cliArgs: string[]): "none" | "version" | "build-info" | "run-cli" {
 	if (process.env.PI_WORKING_SESSION_EXIT_PATH || process.env.PI_WORKING_SESSION_SOCKET) {
 		return "none";
 	}
@@ -569,6 +570,7 @@ function getDirectCliAction(cliArgs: string[]): "none" | "version" | "run-cli" {
 	if (isPureVersionArgs(args)) {
 		return "version";
 	}
+	if (args.length === 1 && parsed.buildInfo) return "build-info";
 	if (parsed.buildInfo || parsed.help || parsed.listModels !== undefined) {
 		return "run-cli";
 	}
@@ -620,6 +622,10 @@ Exit codes: 0 = queued (or help); 1 = invalid options, unavailable session, or r
 	const action = getDirectCliAction(cliArgs);
 	if (action === "version") {
 		console.log(readLauncherVersion(invocationPath));
+		return 0;
+	}
+	if (action === "build-info") {
+		console.log(JSON.stringify(getBuildInfo(), null, 2));
 		return 0;
 	}
 	const resolvedLauncherPath = realpathSync(invocationPath);

@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
 import {
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -855,6 +856,38 @@ syncBuiltinESMExports();
 		});
 		expect(result.status).toBe(0);
 		expect(result.stdout).toBe("9.8.7-staged\n");
+	});
+
+	it("reports the running package and validates its receipt without a runtime bundle", () => {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-build-info-")));
+		roots.push(root);
+		const pkg = join(root, "node_modules", "@earendil-works", "pi-coding-agent");
+		const cli = join(pkg, "dist", "bundle", "cli.js");
+		mkdirSync(dirname(cli), { recursive: true });
+		copyFileSync(bundleCliPath, cli);
+		copyFileSync(join(packageDir, "package.json"), join(pkg, "package.json"));
+		const run = () => spawnSync(process.execPath, [cli, "--build-info"], { cwd: root, encoding: "utf8" });
+		const runtime = { node: process.versions.node, platform: process.platform, arch: process.arch };
+		const info = {
+			package: { name: "@earendil-works/pi-coding-agent", version: packageVersion, path: pkg },
+			runtime,
+		};
+		expect(JSON.parse(run().stdout)).toEqual({ ...info, fork: null });
+		const fork = {
+			...runtime,
+			npm: "test",
+			commit: "release",
+			catalogSha256: "catalog",
+			archiveSha256: "archive",
+			validated: true,
+		};
+		const path = join(root, "fork-release.json");
+		writeFileSync(path, JSON.stringify(fork));
+		expect(JSON.parse(run().stdout)).toEqual({ ...info, fork });
+		writeFileSync(path, "{}");
+		const invalid = run();
+		expect(invalid.status).toBe(1);
+		expect(invalid.stderr).toContain(`Invalid fork release receipt: ${path}`);
 	});
 
 	it("handles pure --version and -v without spawning a child worker and falls through on conflicts", async () => {

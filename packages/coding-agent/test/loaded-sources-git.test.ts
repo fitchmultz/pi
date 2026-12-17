@@ -12,6 +12,7 @@ import {
 	importRemembered,
 	primeLoadedSources,
 } from "../src/core/loaded-sources.ts";
+import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 
 let root: string;
 let repo: string;
@@ -188,6 +189,36 @@ it("starts Git HEAD queries during primeLoadedSources and reuses them in importR
 	expect(loaded).toBe("ok");
 	await expectCurrentHead(repo);
 	expectGitCalls(1);
+});
+
+it("primes pre-trust packages together but rechecks the stamp when an earlier factory changes a later checkout", async () => {
+	init();
+	const second = join(root, "second");
+	git(root, "clone", repo, second);
+	const agentDir = join(root, "agent");
+	mkdirSync(agentDir);
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [repo, second] }));
+	for (const [i, dir] of [repo, second].entries()) {
+		writeFileSync(join(dir, "package.json"), JSON.stringify({ name: `test-${i}`, pi: { extensions: ["index.ts"] } }));
+	}
+	writeFileSync(
+		join(repo, "index.ts"),
+		`
+		import { execFileSync } from "node:child_process";
+		export default function () {
+			execFileSync("git", ["-c", "user.name=Pi Test", "-c", "user.email=pi@example.test", "commit", "--allow-empty", "-m", "changed"], {
+				cwd: ${JSON.stringify(second)}, env: { ...process.env, GIT_TRACE2_EVENT: "0" }
+			});
+		}`,
+	);
+	writeFileSync(join(second, "index.ts"), "export default function () {}");
+	const loader = new DefaultResourceLoader({ cwd: root, agentDir });
+	await loader.reload({ resolveProjectTrust: async () => true });
+	const { extensions, errors } = loader.getExtensions();
+	expect(errors).toEqual([]);
+	expect(extensions.map((extension) => extension.path)).toEqual([join(repo, "index.ts"), join(second, "index.ts")]);
+	expect(await findStaleSources(extensions)).toEqual([]);
+	expectGitCalls(3);
 });
 
 it("skips re-hashing unchanged extension files on repeated findStaleSources checks and detects edits", async () => {

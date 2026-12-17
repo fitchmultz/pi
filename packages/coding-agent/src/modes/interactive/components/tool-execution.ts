@@ -23,6 +23,7 @@ import {
 	formatToolCallWithArgs,
 	getTextOutput as getRenderedTextOutput,
 } from "../../../core/tools/render-utils.ts";
+import { editRenderers } from "../../../core/tools/renderers/edit.ts";
 import { ensureImageEncoders } from "../../../utils/image-convert.ts";
 import { theme } from "../theme/theme.ts";
 import { CompactPreview } from "./compact-preview.ts";
@@ -216,6 +217,19 @@ export class ToolExecutionComponent extends Container {
 
 	setExpanded(expanded: boolean): void {
 		this.expanded = expanded;
+		// The built-in edit shows the full diff in both states. A custom renderer, fallback or compact
+		// preview can still change on expansion, even for a tool named "edit".
+		if (
+			!this.isPartial &&
+			!this.compactView &&
+			!this.argsPending &&
+			this.callRendererComponent &&
+			this.resultRendererComponent &&
+			this.toolDefinition?.renderCall === editRenderers.renderCall &&
+			this.toolDefinition?.renderResult === editRenderers.renderResult
+		) {
+			return;
+		}
 		this.updateDisplay();
 	}
 
