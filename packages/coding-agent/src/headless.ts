@@ -23,3 +23,4 @@ export { createChangeWorkingDirExtension } from "./extensions/change-working-dir
 export { createCodemodeExtension } from "./extensions/codemode/index.ts";
 export { createMcpExtension } from "./extensions/mcp/index.ts";
 export { createToolSearchExtension } from "./extensions/tool-search/index.ts";
+export { resolveGitPackagePath } from "./utils/git-checkout.ts";
