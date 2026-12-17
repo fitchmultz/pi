@@ -23,9 +23,8 @@ function tool(name: string, description: string, properties: Record<string, unkn
 }
 
 describe("search index lifetime", () => {
-	it("shares both views across wrappers and invalidates mutable tool and namespace fields", () => {
-		const field = { type: "string", description: "orchards" };
-		const entry = tool("fruit", "Harvest", { field });
+	it("shares both views across wrappers and invalidates changed tool and namespace fields", () => {
+		const entry = tool("fruit", "Harvest", { field: { type: "string", description: "orchards" } });
 		const namespace = { name: "farm", description: "irrigation", instructions: "weather" };
 		const doc = (scoped = false) => createToolSearchDocument({ ...entry }, { ...namespace }, scoped);
 		const first = doc();
@@ -36,7 +35,7 @@ describe("search index lifetime", () => {
 		expect(ranker.rank("weather", [first], 1)).toHaveLength(1);
 		expect(ranker.rank("weather", [scoped], 1)).toEqual([]);
 		expect(ranker.rank("+farm harvest", [scoped], 1)).toHaveLength(1);
-		field.description = "greenhouse";
+		entry.parameters = Type.Object({ field: Type.String({ description: "greenhouse" }) });
 		expect(ranker.rank("greenhouse", [doc(true)], 1)).toHaveLength(1);
 		expect(ranker.rank("orchards", [doc()], 1)).toEqual([]);
 		namespace.instructions = "forecast";
@@ -676,17 +675,14 @@ describe("tool_search with similarly named MCP servers", () => {
 describe("tool_search with provider-incompatible input schemas", () => {
 	it.each([true, false])("does not promote a non-declarable schema (codemode active: %s)", async (codemodeActive) => {
 		const name = "mcp__docs__vector";
-		const fields: Record<string, unknown> = { $vectorSearch: { type: "string" } };
-		const vector = tool(name, "Vector search.", fields);
-		let refresh!: () => void;
+		const vector = tool(name, "Vector search.", { $vectorSearch: { type: "string" } });
 		const harness = await createHarness({
 			initialActiveToolNames: codemodeActive ? ["tool_search", "codemode"] : ["tool_search"],
 			extensionFactories: [
 				createToolSearchExtension(),
 				createCodemodeExtension(),
 				(pi) => {
-					refresh = () => pi.registerTool({ ...createToolDefinitionFromAgentTool(vector), exposure: "deferred" });
-					refresh();
+					pi.registerTool({ ...createToolDefinitionFromAgentTool(vector), exposure: "deferred" });
 				},
 			],
 		});
@@ -707,18 +703,6 @@ describe("tool_search with provider-incompatible input schemas", () => {
 				text: expect.stringContaining(codemodeActive ? "$vectorSearch" : "cannot load it"),
 			});
 			expect(harness.session.getActiveToolNames()).not.toContain(name);
-			// An extension can fix its schema without replacing the root parameters object.
-			fields.vector = fields.$vectorSearch;
-			delete fields.$vectorSearch;
-			refresh();
-			harness.setResponses([
-				fauxAssistantMessage([fauxToolCall("tool_search", { query: name })], { stopReason: "toolUse" }),
-				fauxAssistantMessage("done"),
-			]);
-			await harness.session.prompt("load the corrected tool");
-			const updated = getToolResult(harness, "tool_search");
-			expect(updated.details).toEqual(codemodeActive ? { loaded: [], inline: [name] } : { loaded: [name] });
-			expect(updated.content[0]).toMatchObject({ type: "text", text: expect.not.stringContaining("$vectorSearch") });
 		} finally {
 			harness.cleanup();
 		}

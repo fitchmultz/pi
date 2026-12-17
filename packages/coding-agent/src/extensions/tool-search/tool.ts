@@ -82,36 +82,10 @@ export interface ToolSearchMatch {
 
 type SearchTool = Pick<ToolInfo, "name" | "description" | "parameters">;
 
-// Hosts may edit nested schema descriptions and property names in place. Compare the enumerable
-// fields, not just the root identity, without rebuilding search text or stemming it on every query.
-function watchSchema(schema: object): () => boolean {
-	const nodes = new Map<object, { keys: string[]; values: unknown[] }>();
-	function visit(node: object): void {
-		if (nodes.has(node)) return;
-		const keys = Object.keys(node);
-		const values = Object.values(node);
-		nodes.set(node, { keys, values });
-		for (const value of values) if (value !== null && typeof value === "object") visit(value);
-	}
-	visit(schema);
-	for (const node of nodes.keys()) if (Object.isFrozen(node)) nodes.delete(node);
-	return () => {
-		for (const [node, { keys, values }] of nodes) {
-			const current = Object.keys(node);
-			if (current.length !== keys.length) return false;
-			for (let i = 0; i < keys.length; i++) {
-				if (current[i] !== keys[i] || (node as Record<string, unknown>)[keys[i]] !== values[i]) return false;
-			}
-		}
-		return true;
-	};
-}
-
 interface SearchEntry {
 	description: string;
 	namespaceDescription?: string;
 	instructions?: string;
-	unchanged: () => boolean;
 	declarable: boolean;
 	doc: ToolSearchDocument;
 	indexed: IndexedDocument;
@@ -131,23 +105,22 @@ function searchEntry(tool: SearchTool, namespace?: ToolNamespace): SearchEntry {
 		cached.description === description &&
 		cached.doc.namespaceName === namespace?.name &&
 		cached.namespaceDescription === namespace?.description &&
-		cached.instructions === namespace?.instructions &&
-		cached.unchanged()
-	)
+		cached.instructions === namespace?.instructions
+	) {
 		return cached;
-	const doc = Object.freeze({
+	}
+	const doc = {
 		name,
 		text: toolSearchText({ description, inputSchema: parameters }),
 		namespaceName: namespace?.name,
 		namespaceText: namespace
 			? [namespace.name, namespace.description ?? "", namespace.instructions ?? ""].join(" ")
 			: "",
-	});
+	};
 	const entry = {
 		description,
 		namespaceDescription: namespace?.description,
 		instructions: namespace?.instructions,
-		unchanged: watchSchema(parameters),
 		declarable: isMcpInputSchemaDeclarable(parameters),
 		doc,
 		indexed: indexDocument(doc),
@@ -166,7 +139,7 @@ export function createToolSearchDocument(
 	const entry = searchEntry(tool, namespace);
 	if (!scoped) return entry.doc;
 	if (!entry.scoped) {
-		entry.scoped = Object.freeze({ ...entry.doc, namespaceText: undefined });
+		entry.scoped = { ...entry.doc, namespaceText: undefined };
 		indexes.set(entry.scoped, { ...entry.indexed, namespaceTerms: new Set() });
 	}
 	return entry.scoped;
