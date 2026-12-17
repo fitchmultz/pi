@@ -240,6 +240,8 @@ describe("process-wide standby admission", () => {
 			expect(second.isError).toBeUndefined();
 			expect(result.isError).toBeUndefined();
 			expect(workers.map((worker) => worker.dead)).toEqual([true, false, false]);
+			// If the retiring worker exits last, it replenishes the empty pool before the next test.
+			await workers[0].exited;
 		} finally {
 			for (const worker of workers) worker.dispose();
 			await Promise.all(workers.map((worker) => worker.exited));
