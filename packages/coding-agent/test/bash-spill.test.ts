@@ -6,6 +6,7 @@ import { finished } from "node:stream/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeBashWithOperations } from "../src/core/bash-executor.ts";
 import { createBashTool, createLocalBashOperations } from "../src/core/tools/bash.ts";
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, STRUCTURED_MAX_BYTES } from "../src/core/tools/truncate.ts";
 
 const createWriteStream = fs.createWriteStream;
 let directory: string;
@@ -74,6 +75,59 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 	syncBuiltinESMExports();
 	fs.rmSync(directory, { recursive: true, force: true });
+});
+
+describe("failed Bash output", () => {
+	it.each([
+		["lines", `setup failed\n${"progress\n".repeat(3000)}final diagnostic\nEND\n`],
+		["bytes", `setup failed\n${"progress\n".repeat(1000)}${"界".repeat(17000)}final diagnostic\nEND\n`],
+		["single line", `setup failed:${"😀".repeat(300000)}final diagnostic END`],
+	])("keeps the opening and the end within the display budget: %s", async (_, output) => {
+		const input = join(directory, "input");
+		fs.writeFileSync(input, output);
+		const result = await createBashTool(directory).execute("failed", {
+			command: `cat ${quote(input)}; exit 7`,
+		});
+		const path = result.details!.fullOutputPath!;
+		try {
+			const preview = result.details!.truncation!;
+			expect(preview.content.startsWith("setup failed")).toBe(true);
+			expect(preview.content).toContain("[... middle omitted ...]");
+			expect(preview.content).toMatch(/final diagnostic\sEND$/);
+			expect(preview.content).not.toContain("�");
+			expect(preview.outputBytes).toBe(Buffer.byteLength(preview.content));
+			expect(preview.outputBytes).toBeLessThanOrEqual(DEFAULT_MAX_BYTES);
+			expect(preview.content.split("\n").length).toBeLessThanOrEqual(DEFAULT_MAX_LINES);
+			const [opening, tail] = preview.content.split("\n[... middle omitted ...]\n");
+			expect(Buffer.byteLength(opening)).toBeLessThanOrEqual(2 * 1024);
+			expect(preview.outputLines).toBe(
+				Math.min(preview.totalLines, opening.split("\n").length + tail.split("\n").length),
+			);
+			expect(result.isError).toBe(true);
+			expect(result.content[0]).toMatchObject({
+				text: `${preview.content}\n\n[Full output: ${path}]\n\nCommand exited with code 7`,
+			});
+			expect(fs.readFileSync(path, "utf8")).toBe(output);
+			expect(result.structuredContent).toMatchObject({
+				exit_code: 7,
+				...(Buffer.byteLength(output) > STRUCTURED_MAX_BYTES
+					? { truncated: true, full_output_path: path }
+					: { truncated: false, output }),
+			});
+		} finally {
+			fs.rmSync(path, { force: true });
+		}
+	});
+
+	it("does not label a retained tail as the beginning when the log could not be saved", async () => {
+		spillSink(0, true);
+		const result = await createBashTool(directory).execute("unsaved", {
+			command: "seq 50000; exit 7",
+		});
+		expect(result.details?.fullOutputError).toContain("spill ENOSPC fixture");
+		expect(result.details?.truncation?.content.startsWith("48001\n")).toBe(true);
+		expect(result.structuredContent).toMatchObject({ exit_code: 7, truncated: true });
+	});
 });
 
 describe("native Bash spill backpressure", () => {
