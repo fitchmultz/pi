@@ -52,23 +52,36 @@ export function replyInsertion(
 	const line = cursor?.line ?? lines.length - 1;
 	const start = lines.slice(0, line).reduce((offset, value) => offset + value.length + 1, 0);
 	const blocks = passages(draft);
-	const current = blocks.findLast((block) => block.start <= start);
+	const index = blocks.findLastIndex((block) => block.start <= start);
+	const current = blocks[index];
+	const next = blocks[index + 1];
 	const before = draft.slice(0, start);
 	// The empty answer line supplied by Reply is not a new paragraph opened by the user.
 	if (!lines[line]?.trim() && before.trim() && (!current || start > current.end + 2)) {
 		const text = (before.endsWith("\n\n") ? "" : "\n") + formatReplyBlock(quote, "");
 		// Typing the answer consumes this blank line. Keep a separator before a later reply.
-		const next = start + lines[line]!.length + 1;
-		const separator = blocks.some((block) => block.start === next) ? "\n" : "";
+		const separator = next?.start === start + lines[line]!.length + 1 ? "\n" : "";
 		return { offset: start, text: text + separator, cursor: { line: line + text.split("\n").length - 1, col: 0 } };
 	}
 	if (!current) return { offset: 0, text: formatReplyBlock(quote, "") };
+	const offset = current.end;
 	const text = `\n>\n${quoteLines(quote)}`;
-	if (current.end === draft.length) return { offset: current.end, text: `${text}\n\n` };
+	if (offset === draft.length) return { offset, text: `${text}\n\n` };
+	const addedLines = text.split("\n").length - 1;
+	// Adjacent unanswered quotes can share a separator. Give the answer its own line before typing.
+	const answerStart = offset + 2;
+	const answerEnd = next ? next.start - 2 : draft.length;
+	const missing = Math.max(0, answerStart - answerEnd);
+	if (cursor && start >= answerStart && !missing) {
+		return { offset, text, cursor: { line: line + addedLines, col: cursor.col } };
+	}
+	// From the heading, quote or separator, resume this answer, not a later one.
+	if (!next) return { offset, text };
+	const answer = draft.slice(0, Math.max(answerStart, answerEnd)).split("\n");
 	return {
-		offset: current.end,
-		text,
-		cursor: cursor && start > current.end ? { line: line + text.split("\n").length - 1, col: cursor.col } : undefined,
+		offset,
+		text: text + "\n".repeat(missing),
+		cursor: { line: answer.length - 1 + addedLines, col: answer.at(-1)!.length },
 	};
 }
 

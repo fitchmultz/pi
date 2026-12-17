@@ -1127,6 +1127,26 @@ describe("fullscreen progressive transcript hydration", () => {
 		},
 	);
 
+	test.each(["A", "A\nmore", ""])(
+		"Reply moves a separator caret to the end of %j before later replies",
+		async (answer) => {
+			const seed = await harnessWith();
+			const sm = SessionManager.create(seed.tempDir);
+			sm.appendMessage(fauxAssistantMessage("Beta"));
+			const { terminal, internals } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+			const later = "Replying to:\n> Later\n\nC";
+			const body = `${answer}${answer ? "\n\n" : "\n"}${later}`;
+			terminal.sendInput(`\x1b[200~Replying to:\n> Alpha\n\n${body}\x1b[201~`);
+			for (const _ of body.split("\n")) terminal.sendInput("\x1b[A");
+			await terminal.waitForRender(internals.renderer);
+			expect(internals.defaultEditor.getCursor()).toEqual({ line: 2, col: 0 });
+			selectText(terminal, "Beta");
+			terminal.sendInput("\x1br");
+			terminal.sendInput("B");
+			expect(internals.defaultEditor.getText()).toBe(`Replying to:\n> Alpha\n>\n> Beta\n\n${answer}B\n\n${later}`);
+		},
+	);
+
 	test("Reply appends a passage without dropping a paste edited into the previous quote", async () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);
