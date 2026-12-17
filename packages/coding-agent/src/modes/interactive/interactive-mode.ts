@@ -125,7 +125,7 @@ import { compareProviders } from "../../core/preferred-providers.ts";
 import { findMatchingProviders } from "../../core/provider-matching.ts";
 import { RADIUS_PROVIDER_ID } from "../../core/radius.ts";
 import { planRadiusMcpServer } from "../../core/radius-mcp.ts";
-import { formatReplyBlock, parseReplyBlock } from "../../core/reply-block.ts";
+import { parseReplyBlock, replyInsertion } from "../../core/reply-block.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import {
 	formatMissingSessionCwdPrompt,
@@ -3268,17 +3268,12 @@ export class InteractiveMode {
 	private replyToSelection(): boolean {
 		const text = this.selectedTranscriptText();
 		if (!text) return false;
-		const draft = this.editor.replaceTextPrefix
+		const draft = this.editor.insertTextAt
 			? this.editor.getText()
 			: (this.editor.getExpandedText?.() ?? this.editor.getText());
-		const previous = parseReplyBlock(draft);
-		const quote = previous ? `${previous.quote}\n\n${text}` : text;
-		if (this.editor.replaceTextPrefix) {
-			const length = previous ? draft.length - previous.reply.length : 0;
-			this.editor.replaceTextPrefix(length, formatReplyBlock(quote, ""));
-		} else {
-			this.editor.setText(formatReplyBlock(quote, previous?.reply ?? draft));
-		}
+		const insertion = replyInsertion(draft, text);
+		if (this.editor.insertTextAt) this.editor.insertTextAt(insertion.offset, insertion.text);
+		else this.editor.setText(draft.slice(0, insertion.offset) + insertion.text + draft.slice(insertion.offset));
 		if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
 		this.ui.requestRender();
 		return true;

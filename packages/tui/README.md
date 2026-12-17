@@ -475,7 +475,7 @@ editor.getPaddingX();  // Get current padding
 - Slash command autocomplete (type `/`)
 - File path autocomplete (press `Tab`)
 - Large paste handling (>10 lines creates `[paste #1 +50 lines]` marker)
-- `editor.replaceTextPrefix(length, text)` replaces the first `length` UTF-16 units of `getText()` in one undo step, retaining pasted content in the rest of the draft and placing the cursor at the end.
+- `editor.insertTextAt(offset, text)` inserts visible text at a UTF-16 offset in `getText()` in one undo step, retaining pasted content in the draft and placing the cursor at the end.
 - Horizontal lines above/below editor
 - Fake cursor rendering (hidden real cursor)
 

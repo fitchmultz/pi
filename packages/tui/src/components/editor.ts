@@ -1063,12 +1063,9 @@ export class Editor implements Component, Focusable {
 	}
 
 	private expandPasteMarkers(text: string): string {
-		let result = text;
-		for (const [pasteId, pasteContent] of this.pastes) {
-			const markerRegex = new RegExp(`\\[paste #${pasteId}( (\\+\\d+ lines|\\d+ chars))?\\]`, "g");
-			result = result.replace(markerRegex, () => pasteContent);
-		}
-		return result;
+		// Replace in one pass so marker-like text inside a paste stays literal.
+		if (!this.pastes.size) return text;
+		return text.replace(PASTE_MARKER_REGEX, (marker, id) => this.pastes.get(Number(id)) ?? marker);
 	}
 
 	/**
@@ -1101,16 +1098,22 @@ export class Editor implements Component, Focusable {
 		this.setTextInternal(normalized);
 	}
 
-	/** Replace a draft prefix in one undo step, keeping pastes and leaving the cursor at the end. */
-	replaceTextPrefix(length: number, text: string): void {
-		const rest = this.getText().slice(length);
-		// A literal marker in the prefix must not expand to an unrelated paste on submission.
-		if (this.pastes.size && text.search(PASTE_MARKER_REGEX) !== -1) {
-			this.setText(text + this.expandPasteMarkers(rest));
-			return;
-		}
+	/** Insert visible text in one undo step, keeping pastes and leaving the cursor at the end. */
+	insertTextAt(offset: number, text: string): void {
+		if (!text) return;
 		this.beginTextInsertion();
-		this.setTextInternal(this.normalizeText(text) + rest);
+		const draft = this.getText();
+		let before = draft.slice(0, offset);
+		let after = draft.slice(offset);
+		// Only the existing draft can contain live markers. Keep marker-like text in the insertion literal.
+		if (this.pastes.size && text.search(PASTE_MARKER_REGEX) !== -1) {
+			const reserved = this.literalPasteIds();
+			for (const match of text.matchAll(PASTE_MARKER_REGEX)) reserved.add(Number(match[1]));
+			const rename = this.renumberPastes(reserved);
+			before = rename(before);
+			after = rename(after);
+		}
+		this.setTextInternal(before + this.normalizeText(text) + after);
 	}
 
 	/**
@@ -1254,6 +1257,37 @@ export class Editor implements Component, Focusable {
 		}
 	}
 
+	private literalPasteIds(): Set<number> {
+		const ids = new Set<number>();
+		for (const match of this.getText().matchAll(PASTE_MARKER_REGEX)) {
+			const id = Number(match[1]);
+			if (!this.pastes.has(id)) ids.add(id);
+		}
+		return ids;
+	}
+
+	private registerPaste(text: string, reserved: Set<number>): number {
+		do {
+			this.pasteCounter++;
+		} while (reserved.has(this.pasteCounter));
+		this.pastes.set(this.pasteCounter, text);
+		return this.pasteCounter;
+	}
+
+	/** Preserve paste order, skipping literal IDs and rewriting only live markers in the old draft. */
+	private renumberPastes(reserved: Set<number>): (text: string) => string {
+		const entries = [...this.pastes].sort(([a], [b]) => a - b);
+		this.pastes.clear();
+		this.pasteCounter = 0;
+		const ids = new Map<number, number>();
+		for (const [id, value] of entries) ids.set(id, this.registerPaste(value, reserved));
+		return (text) =>
+			text.replace(PASTE_MARKER_REGEX, (marker, id, suffix) => {
+				const next = ids.get(Number(id));
+				return next === undefined ? marker : `[paste #${next}${suffix ?? ""}]`;
+			});
+	}
+
 	private handlePaste(pastedText: string): void {
 		this.cancelAutocomplete();
 		this.exitHistoryBrowsing();
@@ -1299,9 +1333,7 @@ export class Editor implements Component, Focusable {
 		const totalChars = filteredText.length;
 		if (pastedLines.length > 10 || totalChars > 1000) {
 			// Store the paste and insert a marker
-			this.pasteCounter++;
-			const pasteId = this.pasteCounter;
-			this.pastes.set(pasteId, filteredText);
+			const pasteId = this.registerPaste(filteredText, this.literalPasteIds());
 
 			// Insert marker like "[paste #1 +123 lines]" or "[paste #1 1234 chars]"
 			const marker =
@@ -1385,46 +1417,25 @@ export class Editor implements Component, Focusable {
 			this.pushUndoSnapshot();
 
 			// Delete grapheme before cursor (handles emojis, combining characters, etc.)
-			let line = this.state.lines[this.state.cursorLine] || "";
+			const line = this.state.lines[this.state.cursorLine] || "";
 			const beforeCursor = line.slice(0, this.state.cursorCol);
 
 			// Find the last grapheme in the text before cursor
 			const lastGrapheme = this.endpointGrapheme(beforeCursor, "end");
 			const graphemeLength = lastGrapheme ? lastGrapheme.segment.length : 1;
 			const isPastedSegmented = lastGrapheme && PASTE_MARKER_SINGLE.exec(lastGrapheme.segment);
+			let before = beforeCursor.slice(0, -graphemeLength);
+			this.state.lines[this.state.cursorLine] = before + line.slice(this.state.cursorCol);
 
 			if (isPastedSegmented) {
-				// This contains the id part e.g 4 from [paste #4 +123 lines]
-				const targetId = Number(isPastedSegmented[1]);
-				this.pastes.delete(targetId);
-				this.pasteCounter--;
-
-				// Shift registry entries down in ascending id order, independent
-				// of marker order in the text ([paste #3] becomes [paste #2] when
-				// [paste #1] is removed).
-				const higherIds = [...this.pastes.keys()].filter((id) => id > targetId).sort((a, b) => a - b);
-				for (const id of higherIds) {
-					this.pastes.set(id - 1, this.pastes.get(id)!);
-					this.pastes.delete(id);
-				}
-
-				// Renumber markers with ids greater than the removed one.
-				this.state.lines = this.state.lines.map((line) =>
-					line.replace(PASTE_MARKER_REGEX, (fullMatch, idGroup, suffixGroup) => {
-						const x = Number(idGroup);
-						if (x <= targetId) return fullMatch;
-						return `[paste #${x - 1}${suffixGroup ?? ""}]`;
-					}),
-				);
+				const reserved = this.literalPasteIds();
+				this.pastes.delete(Number(isPastedSegmented[1]));
+				const rename = this.renumberPastes(reserved);
+				this.state.lines = this.state.lines.map(rename);
+				// An earlier marker may have changed width, e.g. #10 became #9.
+				before = rename(before);
 			}
-
-			line = this.state.lines[this.state.cursorLine] || "";
-
-			const before = line.slice(0, this.state.cursorCol - graphemeLength);
-			const after = line.slice(this.state.cursorCol);
-
-			this.state.lines[this.state.cursorLine] = before + after;
-			this.setCursorCol(this.state.cursorCol - graphemeLength);
+			this.setCursorCol(before.length);
 		} else if (this.state.cursorLine > 0) {
 			this.pushUndoSnapshot();
 

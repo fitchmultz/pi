@@ -46,8 +46,8 @@ export interface EditorComponent extends Component {
 	/** Insert text at current cursor position */
 	insertTextAtCursor?(text: string): void;
 
-	/** Replace the first `length` characters of getText(), keeping pastes in the remaining draft. */
-	replaceTextPrefix?(length: number, text: string): void;
+	/** Insert visible text at a UTF-16 offset in getText(), keeping pastes and ending at the draft's end. */
+	insertTextAt?(offset: number, text: string): void;
 
 	/**
 	 * Get text with any markers expanded (e.g., paste markers).

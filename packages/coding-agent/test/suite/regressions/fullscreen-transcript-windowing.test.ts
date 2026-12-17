@@ -1071,6 +1071,26 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(editor.getExpandedText()).toBe(draft);
 	});
 
+	test("Reply appends a passage without dropping a paste edited into the previous quote", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		sm.appendMessage(fauxAssistantMessage("First passage. Second passage."));
+		const { terminal, internals } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+		selectText(terminal, "First passage.");
+		terminal.sendInput("\x1br");
+		terminal.sendInput("\x1b[A");
+		terminal.sendInput("\x1b[A");
+		terminal.sendInput("\x05");
+		const paste = "X".repeat(1001);
+		terminal.sendInput(`\x1b[200~${paste}\x1b[201~`);
+		await terminal.waitForRender(internals.renderer);
+		const editor = internals.defaultEditor;
+		expect(editor.getExpandedText()).toBe(`Replying to:\n> First passage.${paste}\n\n`);
+		selectText(terminal, "Second passage.");
+		terminal.sendInput("\x1br");
+		expect(editor.getExpandedText()).toBe(`Replying to:\n> First passage.${paste}\n>\n> Second passage.\n\n`);
+	});
+
 	test("Reply targets old tool output while busy and leaves delivery to the editor", async () => {
 		const seed = await harnessWith();
 		const { harness, terminal, internals } = await openInteractiveSession(

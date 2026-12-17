@@ -4911,11 +4911,48 @@ describe("Editor component", () => {
 			const paste = bigPaste("draft");
 			editor.handleInput(`\x1b[200~${paste}\x1b[201~`);
 			const marker = editor.getText();
-			editor.replaceTextPrefix(0, `literal ${marker}\n`);
+			editor.insertTextAt(0, `literal ${marker}\n`);
 			assert.strictEqual(editor.getExpandedText(), `literal ${marker}\n${paste}`);
 			editor.handleInput("\x1b[45;5u");
 			assert.strictEqual(editor.getText(), marker);
 			assert.strictEqual(editor.getExpandedText(), paste);
+		});
+
+		it("keeps literal markers in a quote intact when pasting, removing and submitting corrections", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const quote = "Replying to:\n> [paste #1] and [paste #3 +12 lines]\n\n";
+			const first = `${bigPaste("first")}\nSee [paste #4]`;
+			const second = bigPaste("second");
+			editor.setText(quote);
+			editor.handleInput(`\x1b[200~${first}\x1b[201~`);
+			assert.strictEqual(editor.getExpandedText(), quote + first);
+			editor.handleInput("\x1b[45;5u");
+			assert.strictEqual(editor.getText(), quote);
+			editor.handleInput(`\x1b[200~${first}\x1b[201~`);
+			editor.handleInput(`\x1b[200~${second}\x1b[201~`);
+			assert.strictEqual(editor.getExpandedText(), quote + first + second);
+			editor.handleInput("\x1b[D");
+			editor.handleInput("\x7f");
+			assert.strictEqual(editor.getExpandedText(), quote + second);
+			let submitted = "";
+			editor.onSubmit = (text) => {
+				submitted = text;
+			};
+			editor.handleInput("\r");
+			assert.strictEqual(submitted, quote + second);
+		});
+
+		it("keeps the cursor after a marker that shrinks when literal IDs are skipped", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const quote = Array.from({ length: 8 }, (_, i) => `[paste #${i + 2}]`).join(" ");
+			editor.setText(`${quote}\n`);
+			editor.handleInput(`\x1b[200~${bigPaste("first")}\x1b[201~`);
+			editor.handleInput("\x01");
+			editor.handleInput(`\x1b[200~${bigPaste("second")}\x1b[201~`); // #10 before #1
+			editor.handleInput("\x05");
+			editor.handleInput("\x7f");
+			editor.handleInput("!");
+			assert.strictEqual(editor.getExpandedText(), `${quote}\n${bigPaste("second")}!`);
 		});
 
 		it("handles multiple paste markers in same line", () => {

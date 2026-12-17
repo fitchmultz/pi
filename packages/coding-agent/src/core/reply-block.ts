@@ -1,9 +1,23 @@
 const HEADER = "Replying to:\n";
 
+function quoteLines(quote: string): string {
+	return quote
+		.split(/\r\n?|\n/)
+		.map((line) => (line ? `> ${line}` : ">"))
+		.join("\n");
+}
+
 /** Quote selected source as editable prompt text, leaving the reply body untouched. */
 export function formatReplyBlock(quote: string, reply: string): string {
-	const lines = quote.split(/\r\n?|\n/).map((line) => (line ? `> ${line}` : ">"));
-	return `${HEADER}${lines.join("\n")}\n\n${reply}`;
+	return `${HEADER}${quoteLines(quote)}\n\n${reply}`;
+}
+
+/** Insert only the new passage: earlier quoted lines can contain edits and live paste markers. */
+export function replyInsertion(draft: string, quote: string): { offset: number; text: string } {
+	if (!parseReplyBlock(draft)) return { offset: 0, text: formatReplyBlock(quote, "") };
+	const end = draft.indexOf("\n\n", HEADER.length);
+	const text = `\n>\n${quoteLines(quote)}`;
+	return end === -1 ? { offset: draft.length, text: `${text}\n\n` } : { offset: end, text };
 }
 
 /** Split a leading Pi reply block into quoted source and the user's own words. */
