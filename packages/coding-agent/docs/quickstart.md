@@ -53,7 +53,7 @@ releases. The first new session after an update to another fork commit shows the
 once under "What's New", or as a one-line notice with `collapseChangelog`. Relative
 links in these entries open the fork repository at the installed commit.
 
-Before cloning or building, the updater checks remote `main` against the active
+Before fetching or building, the updater checks remote `main` against the active
 release receipt's commit, Node version, platform, and architecture, and skips if
 they already match unless `--force` is passed. When a build is needed, it fetches
 and pins fork main, hydrates model data in an isolated home, then uses the
@@ -115,7 +115,13 @@ Dependency installs and packing use an isolated environment and an empty tempora
 npm global configuration, not the native Node prefix's registry credentials or
 ambient provider keys and `NODE_OPTIONS`.
 
-The updater and installer keep private cache state in `~/.cache/pi-fork`; pass the installer
+The updater keeps a bare Git repository in `~/.cache/pi-fork/source.git` so later
+updates can download just the changes. This must be a private directory owned by
+your user account, not a symlink. Each update uses a fresh temporary checkout
+with only the installer's dependencies. The full build dependencies are installed
+once, in the isolated release build.
+
+The updater and installer also cache dependencies in `~/.cache/pi-fork`; pass the installer
 `--cache-dir` to use another directory. The `npm-cache/`, `npm-logs/`, and (on Termux)
 `termux-compiler/` directories must be private. Existing directories with broader
 permissions are rejected without changing them. `npm-cache/` is a shared npm cache, so a
@@ -129,7 +135,7 @@ successful attempt removes its log directory, or warns if it cannot. Failed atte
 keep theirs until you delete them. npm redacts secrets on a best-effort basis, so
 check logs for sensitive data before sharing them. Nothing prunes `npm-cache/` or
 `npm-logs/` automatically. When no update or installation is running, you can delete
-`npm-logs/`, `termux-compiler/`, or the whole `~/.cache/pi-fork` directory; the next run
+`source.git/`, `npm-logs/`, `termux-compiler/`, or the whole `~/.cache/pi-fork` directory; the next run
 recreates it and rebuilds or downloads what it needs.
 
 ### Restore the fork after an npm replacement

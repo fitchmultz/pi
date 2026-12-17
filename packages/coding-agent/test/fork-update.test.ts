@@ -1,6 +1,7 @@
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -45,6 +46,7 @@ describe.each(platforms)("fork update bootstrap on %s", (platform) => {
 	let bin: string;
 	let oldPackage: string;
 	let source: string;
+	let gitCache: string;
 	let expectedCommit: string;
 	let temporarySource: string | undefined;
 	let failInstall: boolean;
@@ -56,6 +58,11 @@ describe.each(platforms)("fork update bootstrap on %s", (platform) => {
 	let fetched: number;
 	let originalExitCode: typeof process.exitCode;
 	let invocationsFile: string;
+	const git = (args: string[]) => execFileSync("git", args, { cwd: source, encoding: "utf8" }).trim();
+	const expectNoWorktrees = () => {
+		const list = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: gitCache, encoding: "utf8" });
+		expect(list.trim()).toBe(`worktree ${realpathSync(gitCache)}\nbare`);
+	};
 	const readInvocations = (): InstallerInvocation[] =>
 		readFileSync(invocationsFile, "utf8")
 			.trim()
@@ -110,6 +117,7 @@ describe.each(platforms)("fork update bootstrap on %s", (platform) => {
 		invocationsFile = join(root, "installer-invocations.jsonl");
 
 		source = join(root, "remote");
+		gitCache = join(root, "real-home/.cache/pi-fork/source.git");
 		mkdirSync(join(source, "scripts"), { recursive: true });
 		writeFileSync(join(source, "marker"), "pinned main");
 		writeFileSync(
@@ -127,7 +135,8 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-assert.equal(readFileSync('marker', 'utf8'), 'pinned main');
+assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).trim(), 'HEAD');
+assert.equal(readFileSync('marker', 'utf8'), execFileSync('git', ['show', 'HEAD:marker'], { encoding: 'utf8' }));
 assert.equal(readFileSync('hydrated', 'utf8'), 'ready');
 assert.equal(readFileSync(process.env.npm_config_globalconfig, 'utf8'), '');
 assert.equal(process.env.NPM_CONFIG_GLOBALCONFIG, undefined);
@@ -137,7 +146,6 @@ if (!args.includes('--prune')) assert.equal(args[args.indexOf('--ref') + 1], com
 appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: process.argv[1], args, commit, env: process.env }) + '\\n');
 `,
 		);
-		const git = (args: string[]) => execFileSync("git", args, { cwd: source, encoding: "utf8" }).trim();
 		git(["init", "--quiet", "--initial-branch=main"]);
 		git(["add", "."]);
 		git([
@@ -188,16 +196,29 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 			if (options.cwd) temporarySource = String(options.cwd);
 			if (command === "git" && args[0] === "fetch") {
 				fetched++;
-				expect(args).toEqual(["fetch", "--depth=1", "https://github.com/fitchmultz/pi.git", "refs/heads/main"]);
+				const remote = "https://github.com/fitchmultz/pi.git";
+				expect(args).toEqual(["fetch", "--no-tags", "--depth=1", remote, "+refs/heads/main:refs/heads/main"]);
 				expect(
 					existsSync(`${selector}.lock`),
 					"the update must hold the shared lock until the installer hand-off",
 				).toBe(true);
-				return spawn(command, ["fetch", "--depth=1", source, "refs/heads/main"], options);
+				const localArgs = args.map((arg) => (arg === remote ? source : arg));
+				return spawn(command, localArgs, {
+					...options,
+					env: { ...options.env, GIT_TRACE_PACKET: join(root, "fetch.trace") },
+				});
 			}
 			if (args[0]?.endsWith("npm-cli.js")) {
 				if (args[1] === "ci") {
-					expect(args).toContain("--ignore-scripts");
+					expect(args.slice(1)).toEqual([
+						"ci",
+						"--workspaces=false",
+						"--omit=dev",
+						"--ignore-scripts",
+						"--no-audit",
+						"--no-fund",
+					]);
+					expect(existsSync(join(temporarySource!, "hydrated"))).toBe(false);
 					if (realNpm) {
 						const child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
 						for (const stream of [child.stdout, child.stderr]) {
@@ -211,7 +232,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 				}
 				expect(args.slice(1)).toEqual(["run", "hydrate:model-data"]);
 				// Advance remote main after fetch; use the fetched commit, not moving main.
-				writeFileSync(join(source, "marker"), "newer main");
+				writeFileSync(join(source, "marker"), `newer main ${fetched}`);
 				git([
 					"-c",
 					"user.name=Test",
@@ -656,6 +677,61 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		expect(console.warn).not.toHaveBeenCalled();
 	});
 
+	it.skipIf(platform !== originalPlatform).each(["shared", "symlink", "other owner"])(
+		"rejects an unsafe Git cache before Git can read its config (%s)",
+		async (kind) => {
+			mkdirSync(dirname(gitCache), { recursive: true });
+			const directory = kind === "symlink" ? join(root, "target") : gitCache;
+			mkdirSync(directory, { mode: 0o700 });
+			if (kind === "symlink") symlinkSync(directory, gitCache);
+			if (kind === "shared") chmodSync(directory, 0o770);
+			if (kind === "other owner") vi.spyOn(process, "getuid").mockReturnValue(statSync(directory).uid + 1);
+
+			await expect(runForkUpdate({ force: true })).rejects.toThrow(`Remove only ${gitCache}`);
+			expect(childProcess.spawnProcess).not.toHaveBeenCalled();
+			expect(readdirSync(gitCache)).toEqual([]);
+			expect(statSync(directory).mode & 0o777).toBe(kind === "shared" ? 0o770 : 0o700);
+			expect(existsSync(`${selector}.lock`)).toBe(false);
+		},
+	);
+
+	it("offers the previous commit on the next fetch and builds each main in a fresh worktree", async () => {
+		await runForkUpdate({ force: true });
+		expectNoWorktrees();
+		const nextCommit = git(["rev-parse", "HEAD"]);
+		await runForkUpdate({ force: true });
+
+		expect(readFileSync(join(root, "fetch.trace"), "utf8")).toContain(`have ${expectedCommit}`);
+		const [first, , second] = readInvocations();
+		expect([first.commit, second.commit]).toEqual([expectedCommit, nextCommit]);
+		expect(first.script).not.toBe(second.script);
+		expect(existsSync(first.script)).toBe(false);
+		expect(existsSync(second.script)).toBe(false);
+		expectNoWorktrees();
+	});
+
+	it.skipIf(platform !== originalPlatform).each([false, true])(
+		"warns on Git cleanup failure without changing the update result (installer failed: %s)",
+		async (failed) => {
+			failInstall = failed;
+			const base = vi.mocked(childProcess.spawnProcessSync).getMockImplementation()!;
+			vi.mocked(childProcess.spawnProcessSync).mockImplementation((command, args, options) => {
+				if (command === "git" && args[0] === "worktree" && args[1] === "prune") {
+					return spawnSync(command, [...args, "--invalid-option"], options);
+				}
+				return base(command, args, options);
+			});
+
+			await handlePackageCommand(["update", "--fork"]);
+
+			expect(process.exitCode).toBe(failed ? 1 : undefined);
+			if (failed) expect(console.error).toHaveBeenCalledWith(expect.stringContaining("exited with code 23"));
+			expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("git worktree prune failed"));
+			expect(existsSync(temporarySource!)).toBe(false);
+			expect(existsSync(`${selector}.lock`)).toBe(false);
+		},
+	);
+
 	it("reports installer failure without success or pruning, leaves the selector and cleans up", async () => {
 		failInstall = true;
 		await handlePackageCommand(["update", "--fork"]);
@@ -665,6 +741,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		expect(existsSync(invocationsFile)).toBe(false);
 		expect(readlinkSync(selector)).toBe(oldPackage);
 		expect(existsSync(temporarySource!)).toBe(false);
+		expectNoWorktrees();
 		expect(existsSync(`${selector}.lock`)).toBe(false);
 	});
 
@@ -733,7 +810,6 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 						},
 					}),
 				);
-				const git = (args: string[]) => execFileSync("git", args, { cwd: source, encoding: "utf8" });
 				git(["add", ".npmrc", "package.json", "package-lock.json"]);
 				git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", "locked"]);
 				const ambientCaches = [join(root, "ambient-npm-cache"), join(root, "ambient-userconfig-cache")];
@@ -769,6 +845,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 					}
 					await update;
 					expect(process.exitCode).toBe(1);
+					expectNoWorktrees();
 					failedLogs.push(
 						/A complete log of this run can be found in:\s*(?:npm ERR!\s*)?(\S+)/i.exec(npmOutput)?.[1] ??
 							"not printed",
