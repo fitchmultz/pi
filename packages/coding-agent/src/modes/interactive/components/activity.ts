@@ -24,7 +24,11 @@ import { ToolExecutionComponent } from "./tool-execution.ts";
 
 class Activity extends Container {
 	readonly content = new Container();
-	private expanded: boolean;
+	private expanded = false;
+	private headingWidth?: number;
+	private updates = 0;
+	private readonly calls: (ToolExecutionComponent | BashExecutionComponent)[] = [];
+	private readonly statuses: ReturnType<BashExecutionComponent["getActivityStatus"]>[] = [];
 	private readonly heading = new Text("", 0, 0);
 	private readonly toggle = new MouseRegion(this.heading, (event) => {
 		if (event.type !== "click" || event.button !== "left") return undefined;
@@ -34,27 +38,53 @@ class Activity extends Container {
 
 	constructor(expanded: boolean) {
 		super();
-		this.expanded = expanded;
+		this.setExpanded(expanded);
 	}
 
 	setExpanded(expanded: boolean): void {
 		this.expanded = expanded;
+		this.children = expanded ? [this.toggle, this.content] : [this.toggle];
+		this.headingWidth = undefined;
+	}
+
+	invalidateHeading(): void {
+		this.headingWidth = undefined;
+	}
+
+	rebuild(): void {
+		this.content.clear();
+		this.calls.length = 0;
+		this.statuses.length = 0;
+		this.updates = 0;
+		this.headingWidth = undefined;
+	}
+
+	append(spacers: Component[], child: Component): void {
+		this.content.children.push(...spacers, child);
+		if (child instanceof ToolExecutionComponent || child instanceof BashExecutionComponent) this.calls.push(child);
+		else this.updates++;
 	}
 
 	override render(width: number): readonly string[] {
-		let calls = 0;
-		let updates = 0;
+		// Status can change without a membership change, even when the activity is collapsed.
+		for (let i = 0; i < this.calls.length; i++) {
+			const status = this.calls[i]!.getActivityStatus();
+			if (this.statuses[i] !== status) {
+				this.statuses[i] = status;
+				this.headingWidth = undefined;
+			}
+		}
+		if (this.headingWidth === width) return super.render(width);
+		this.headingWidth = width;
+		const calls = this.calls.length;
+		const updates = this.updates;
 		let running = 0;
 		let failed = 0;
 		let cancelled = 0;
-		for (const child of this.content.children) {
-			if (child instanceof ToolExecutionComponent || child instanceof BashExecutionComponent) {
-				calls++;
-				const status = child.getActivityStatus();
-				if (status === "running") running++;
-				if (status === "error") failed++;
-				if (status === "cancelled") cancelled++;
-			} else if (!(child instanceof Spacer)) updates++;
+		for (const status of this.statuses) {
+			if (status === "running") running++;
+			if (status === "error") failed++;
+			if (status === "cancelled") cancelled++;
 		}
 		const counts = [
 			calls ? `${calls} call${calls === 1 ? "" : "s"}` : "",
@@ -66,7 +96,6 @@ class Activity extends Container {
 		this.heading.setText(
 			truncateToWidth(theme.fg("muted", `${this.expanded ? "▾" : "▸"} Activity · ${counts.join(" · ")}`), width),
 		);
-		this.children = this.expanded ? [this.toggle, this.content] : [this.toggle];
 		return super.render(width);
 	}
 }
@@ -93,6 +122,12 @@ class ChatPresentation extends Box {
 export class ChatContainer extends Container {
 	/** Backfill sparse history during its first fullscreen layout, before the viewport is painted. */
 	fillFirstPage?: (rows: number) => boolean;
+	/** Only fullscreen, following the tail without an active selection or search. */
+	reflowHeight?: () => number | undefined;
+	private renderedWidth?: number;
+	private projected: Component[] = [];
+	private groupInputs: (Component | undefined)[] = [];
+	private start = 0;
 	private compactView: CompactView = false;
 	private expanded = false;
 	private readonly activity = new WeakSet<Component>();
@@ -107,6 +142,7 @@ export class ChatContainer extends Container {
 	}
 
 	setCompactView(compactView: CompactView): void {
+		if (this.compactView !== compactView) this.groupInputs = [];
 		this.compactView = compactView;
 		this.setExpanded(this.expanded);
 	}
@@ -120,7 +156,27 @@ export class ChatContainer extends Container {
 		super.clear();
 		this.fillFirstPage = undefined;
 		this.groups.clear();
+		this.projected = [];
+		this.groupInputs = [];
+		this.start = 0;
 		this.presentation.clear();
+	}
+
+	override invalidate(): void {
+		super.invalidate();
+		this.renderedWidth = undefined;
+		// Groups aren't in the source tree. Repaint their themed headings without invalidating content twice.
+		for (const group of this.groups.values()) group.invalidateHeading();
+	}
+
+	get hasDeferredRows(): boolean {
+		return this.start > 0;
+	}
+
+	/** Caller uses the same anchored prepend as for older, not-yet-mounted session entries. */
+	showOlderRows(count: number): void {
+		this.start = Math.max(0, this.start - count);
+		this.presentation.children = this.start ? this.projected.slice(this.start) : this.projected;
 	}
 
 	/** A short or collapsed tail can leave older turns visible even while following the end. */
@@ -134,6 +190,14 @@ export class ChatContainer extends Container {
 				return rows >= minimum;
 			}
 			rows += layout.heights[i]!;
+		}
+		// A summary above the reflow window has the entire measured suffix after it.
+		if (this.start && rows >= minimum) {
+			for (let i = 0; i < this.start; i++) {
+				const child = this.projected[i];
+				if (child === component || (child instanceof Activity && child.content.children.includes(component)))
+					return true;
+			}
 		}
 		return false;
 	}
@@ -178,20 +242,55 @@ export class ChatContainer extends Container {
 			this.presentation.setPaddingX(padding);
 			this.presentationPadding = padding;
 		}
-		if (!this.compactView) {
-			this.presentation.children = this.children;
-			return this.presentation.render(width);
+		// Compare identities, not just length: retry, hydration and diagnostics splice the source array.
+		// An assistant's first visible delta can also move it into the presentation without a splice.
+		const visible = (child: Component) =>
+			this.compactView && child instanceof AssistantMessageComponent && child.isEmpty() ? undefined : child;
+		if (
+			this.children.length !== this.groupInputs.length ||
+			this.children.some((child, i) => this.groupInputs[i] !== visible(child))
+		) {
+			const first = this.start ? this.projected[this.start] : undefined;
+			this.groupInputs = this.children.map(visible);
+			this.projected = this.compactView ? this.groupActivity() : [...this.children];
+			this.start = first ? Math.max(0, this.projected.indexOf(first)) : 0;
+			this.presentation.children = this.start ? this.projected.slice(this.start) : this.projected;
 		}
+		if (isDeferredScrollLayout() && this.renderedWidth !== width) {
+			const height = this.reflowHeight?.();
+			const previous = this.presentation[CHILD_LAYOUT]();
+			// Use measured child boundaries, never a cut through a wrapped paragraph or an image.
+			// Render a second screen for upward scrolling. The new width may yield fewer rows.
+			if (
+				height &&
+				previous &&
+				previous.children.length === this.presentation.children.length &&
+				previous.children.every((child, i) => child === this.presentation.children[i])
+			) {
+				let rows = 0;
+				let i = previous.children.length;
+				while (i > 0 && rows < height * 2) rows += previous.heights[--i]!;
+				if (i > 0) {
+					this.start += i;
+					this.presentation.children = this.projected.slice(this.start);
+				}
+			}
+		}
+		this.renderedWidth = width;
+		return this.presentation.render(width);
+	}
+
+	private groupActivity(): Component[] {
 		const children: Component[] = [];
 		const groups = new Map<Component, Activity>();
 		let group: Activity | undefined;
 		let spacers: Component[] = [];
-		for (const child of this.children) {
+		for (const child of this.groupInputs) {
+			if (!child) continue;
 			if (child instanceof Spacer) {
 				spacers.push(child);
 				continue;
 			}
-			if (child instanceof AssistantMessageComponent && child.isEmpty()) continue;
 			if (
 				this.activity.has(child) ||
 				child instanceof ToolExecutionComponent ||
@@ -203,11 +302,11 @@ export class ChatContainer extends Container {
 			) {
 				if (!group) {
 					group = this.groups.get(child) ?? new Activity(this.expanded || this.compactView === "hybrid");
-					group.content.clear();
+					group.rebuild();
 					groups.set(child, group);
 					children.push(group);
 				}
-				group.content.children.push(...spacers, child);
+				group.append(spacers, child);
 			} else {
 				group = undefined;
 				children.push(...spacers, child);
@@ -215,10 +314,8 @@ export class ChatContainer extends Container {
 			spacers = [];
 		}
 		children.push(...spacers);
-		// Box checks rendered child lines itself; clear/addChild would defeat its cache.
-		this.presentation.children = children;
 		this.groups = groups;
-		return this.presentation.render(width);
+		return children;
 	}
 
 	override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {

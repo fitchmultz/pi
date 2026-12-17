@@ -131,6 +131,65 @@ describe("CombinedAutocompleteProvider", () => {
 			rmSync(rootDir, { recursive: true, force: true });
 		});
 
+		test("ranks equal-score files and directories by depth without counting a trailing separator", async (t) => {
+			setupFolder(baseDir, { files: { "src/a": "", "long-root-file.ts": "" } });
+			const provider = new CombinedAutocompleteProvider([], baseDir, requireFdPath());
+			const expected = ["@src/", "@long-root-file.ts", "@src/a"];
+			const live = await getSuggestions(provider, ["@"], 0, 1);
+			assert.deepEqual(
+				live?.items.map((item) => item.value),
+				expected,
+			);
+			await t.waitFor(() => assert.deepEqual(provider.getCachedSuggestions("@")?.items, live?.items));
+		});
+
+		test("previews fd's ranked workspace matches and refreshes after new, removed and ignored files", async (t) => {
+			setupFolder(baseDir, {
+				dirs: [".git", "sub"],
+				files: {
+					".gitignore": "omit.ts\n",
+					".git/hidden.ts": "",
+					"omit.ts": "",
+					".hidden.ts": "",
+					"sub/item.ts": "",
+					"Item.ts": "",
+					"item with spaces.ts": "",
+					"-literal[1].ts": "",
+				},
+			});
+			const provider = new CombinedAutocompleteProvider([], baseDir, requireFdPath());
+			const uncached = new CombinedAutocompleteProvider([], baseDir, requireFdPath());
+			const preview = (query: string) => provider.getCachedSuggestions(query);
+			assert.strictEqual(preview("@item"), undefined);
+			await t.waitFor(() => assert.ok(preview("@item")));
+			for (const prefix of ["@", "@item", "@Item", '@"item', "@-literal[1]", "@.ts", "@sub"]) {
+				assert.deepEqual(
+					preview(prefix)?.items,
+					(await getSuggestions(uncached, [prefix], 0, prefix.length))?.items,
+				);
+			}
+			assert.strictEqual(preview("@omit"), null);
+			assert.strictEqual(preview("@sub/it"), undefined);
+			writeFileSync(join(baseDir, "item"), "");
+			rmSync(join(baseDir, "Item.ts"));
+			writeFileSync(join(baseDir, ".gitignore"), "sub/\n");
+			const expired = Date.now() + 10_000;
+			t.mock.method(Date, "now", () => expired);
+			assert.equal(preview("@item")?.fresh, false);
+			const current = await getSuggestions(provider, ["@item"], 0, 5);
+			assert.deepEqual(
+				current?.items.map((item) => item.value),
+				["@item", '@"item with spaces.ts"'],
+			);
+			await t.waitFor(() => assert.equal(preview("@item")?.items[0]?.value, "@item"));
+			assert.deepEqual(preview("@item")?.items, current?.items);
+			assert.equal(preview("@omit")?.items[0]?.value, "@omit.ts");
+			writeFileSync(join(baseDir, "brand-new.ts"), "");
+			assert.strictEqual(preview("@brand"), null);
+			assert.equal((await getSuggestions(provider, ["@brand"], 0, 6))?.items[0]?.value, "@brand-new.ts");
+			await t.waitFor(() => assert.equal(preview("@brand")?.items[0]?.value, "@brand-new.ts"));
+		});
+
 		test("returns all files and folders for empty @ query", async () => {
 			setupFolder(baseDir, {
 				dirs: ["src"],
@@ -676,6 +735,73 @@ describe("CombinedAutocompleteProvider", () => {
 				.split("\n")
 				.filter(Boolean)
 				.map((line) => JSON.parse(line) as string[]);
+
+		test("ranks the full index regardless of traversal order and shares one refresh for stale queries", async (t) => {
+			const listing = join(rootDir, "ordered-fd");
+			const paths = Array.from({ length: 150 }, (_, i) => `folder/item-${i}`);
+			paths.push("folder/item");
+			const script = (lines: string[]) => {
+				writeFileSync(listing, `#!/bin/sh\necho scan >> '${argvLogPath}'\nprintf '%s\\n' ${lines.join(" ")}\n`);
+				chmodSync(listing, 0o755);
+			};
+			script(paths);
+			const provider = new CombinedAutocompleteProvider([], baseDir, listing);
+			await t.waitFor(() => assert.equal(provider.getCachedSuggestions("@item")?.fresh, true));
+			const first = provider.getCachedSuggestions("@item")!;
+			assert.equal(first.items.length, 20);
+			assert.equal(first.items[0]?.value, "@folder/item");
+			for (const prefix of ["@i", "@it", "@ite", "@item"]) {
+				assert.equal(provider.getCachedSuggestions(prefix)?.fresh, true);
+			}
+			assert.equal(readFileSync(argvLogPath, "utf8"), "scan\n");
+			script(paths.reverse());
+			const expired = Date.now() + 10_000;
+			t.mock.method(Date, "now", () => expired);
+			assert.equal(provider.getCachedSuggestions("@item")?.fresh, false);
+			const [refreshed] = await Promise.all([
+				getSuggestions(provider, ["@item"], 0, 5),
+				getSuggestions(provider, ["@it"], 0, 3),
+			]);
+			assert.deepEqual(refreshed?.items, first.items);
+			assert.equal(readFileSync(argvLogPath, "utf8"), "scan\nscan\n");
+		});
+
+		test("keeps fd's final path without a newline in both live and indexed results", async (t) => {
+			const listing = join(rootDir, "unterminated-fd");
+			writeFileSync(listing, "#!/bin/sh\nprintf 'item-a\\r\\nitem-b'\n");
+			chmodSync(listing, 0o755);
+			const provider = new CombinedAutocompleteProvider([], baseDir, listing);
+			const live = await getSuggestions(provider, ["@item"], 0, 5);
+			assert.deepEqual(
+				live?.items.map((item) => item.value),
+				["@item-a", "@item-b"],
+			);
+			await t.waitFor(() => assert.deepEqual(provider.getCachedSuggestions("@item")?.items, live?.items));
+		});
+
+		test("keeps the attachment debounce when an oversized workspace requires bounded live walks", async (t) => {
+			const listing = join(rootDir, "growing-fd");
+			writeFileSync(listing, "#!/bin/sh\necho item-old\n");
+			chmodSync(listing, 0o755);
+			const provider = new CombinedAutocompleteProvider([], baseDir, listing);
+			await t.waitFor(() => assert.ok(provider.getCachedSuggestions("@item")));
+			writeFileSync(
+				listing,
+				`#!/bin/sh
+if [ "$4" = 100 ]; then echo item-live; else
+  awk -v count="$4" 'BEGIN { for (i=0; i<count; i++) print "item-" i }'
+fi
+`,
+			);
+			const expired = Date.now() + 10_000;
+			t.mock.method(Date, "now", () => expired);
+			const result = await getSuggestions(provider, ["@item"], 0, 5);
+			assert.equal(result?.items[0]?.value, "@item-live");
+			// undefined keeps the editor's debounce; null would start two live walks for every key.
+			for (const prefix of ["@", "@i", "@it", "@ite", "@item"]) {
+				assert.strictEqual(provider.getCachedSuggestions(prefix), undefined);
+			}
+		});
 
 		// #12758: without its `@`, a file directly under `/` must not read as a slash command
 		test("quotes @ paths of files directly under /", async () => {

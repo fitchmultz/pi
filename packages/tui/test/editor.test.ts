@@ -2936,6 +2936,73 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.isShowingAutocomplete(), false);
 		});
 
+		it("does not start a lookup or schedule a debounce timer for fresh hits", async (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const live = t.mock.fn(async () => null);
+			editor.setAutocompleteProvider({
+				getCachedSuggestions: (prefix) => ({ ...twoSuggestions, prefix, fresh: true }),
+				getSuggestions: live,
+				applyCompletion,
+			});
+			editor.handleInput("@");
+			editor.handleInput("a");
+			assert.equal(editor.isShowingAutocomplete(), true);
+			t.mock.timers.runAll();
+			await flushAutocomplete();
+			assert.equal(live.mock.callCount(), 0);
+			editor.handleInput("\t");
+			assert.equal(editor.getText(), "alpha");
+		});
+
+		it("paints cached suggestions in the input frame and keeps selection when the live ranking agrees", async () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const live = Promise.withResolvers<void>();
+			const suggestions = { ...twoSuggestions, prefix: "@" };
+			editor.setAutocompleteProvider({
+				getCachedSuggestions: () => suggestions,
+				getSuggestions: async () => {
+					live.resolve();
+					return { ...suggestions, items: suggestions.items.map((item) => ({ ...item })) };
+				},
+				applyCompletion,
+			});
+			editor.handleInput("@");
+			assert.equal(editor.isShowingAutocomplete(), true);
+			editor.handleInput("\x1b[B");
+			await live.promise;
+			await flushAutocomplete();
+			editor.handleInput("\t");
+			assert.equal(editor.getText(), "beta");
+		});
+
+		it("reconciles a changed preview without reviving a cancelled request", async () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const started = Promise.withResolvers<void>();
+			const first = Promise.withResolvers<typeof twoSuggestions>();
+			const second = Promise.withResolvers<void>();
+			editor.setAutocompleteProvider({
+				getCachedSuggestions: (prefix) => ({ ...twoSuggestions, prefix }),
+				getSuggestions: async ([prefix]) => {
+					if (prefix === "@") {
+						started.resolve();
+						return first.promise;
+					}
+					second.resolve();
+					return { items: [{ label: "added", value: "added" }], prefix: "@a" };
+				},
+				applyCompletion,
+			});
+			editor.handleInput("@");
+			await started.promise;
+			editor.handleInput("a");
+			first.resolve({ ...twoSuggestions, prefix: "@" });
+			await second.promise;
+			await flushAutocomplete();
+			editor.handleInput("\t");
+			assert.equal(editor.getText(), "added");
+		});
+
 		it("debounces @ autocomplete while typing", async () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 			let suggestionCalls = 0;

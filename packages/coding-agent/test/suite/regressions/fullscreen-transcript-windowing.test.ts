@@ -783,6 +783,62 @@ describe("fullscreen progressive transcript hydration", () => {
 		},
 	);
 
+	test.each(["resize", "invalidate"])(
+		"defers mounted history on tail %s and restores it for paging and search",
+		async (reason) => {
+			const seed = await harnessWith();
+			const sm = SessionManager.create(seed.tempDir);
+			for (let i = 0; i < 100; i++) {
+				sm.appendMessage({ role: "user", content: `question-${i}-marker`, timestamp: i + 1 });
+				sm.appendMessage(fauxAssistantMessage(`answer-${i}-marker\n\n${"wrapped text ".repeat(10)}`));
+			}
+			const { terminal, internals, viewportText } = await openInteractiveSession(
+				sm.getSessionFile()!,
+				"fullscreen",
+				[],
+				{
+					compactView: true,
+				},
+			);
+			const { renderer, chatContainer } = internals;
+			const input = async (key: string) => {
+				terminal.sendInput(key);
+				await terminal.waitForRender(renderer);
+			};
+			await input(SCROLL_TO_TOP);
+			expect(viewportText()).toContain("question-0-marker");
+			renderer.invalidate();
+			renderer.requestRender(true);
+			await terminal.waitForRender(renderer);
+			expect(viewportText()).toContain("question-0-marker");
+			expect(chatContainer.hasDeferredRows).toBe(false);
+			await input(SCROLL_TO_BOTTOM);
+			const first = chatContainer.children[0]!;
+			const render = vi.spyOn(first, "render");
+			if (reason === "resize") terminal.resize(65, 20);
+			else {
+				renderer.invalidate();
+				renderer.requestRender();
+			}
+			await terminal.waitForRender(renderer);
+			expect(viewportText()).toContain("answer-99-marker");
+			expect(render).not.toHaveBeenCalled();
+			expect(chatContainer.hasDeferredRows).toBe(true);
+			await input(PAGE_UP);
+			expect(viewportText()).not.toContain("answer-99-marker");
+			expect(viewportText()).toMatch(/answer-9\d-marker/);
+			await input(OPEN_SEARCH);
+			await input("question-0-marker");
+			expect(viewportText()).toContain("question-0-marker");
+			expect(chatContainer.children[0]).toBe(first);
+			expect(render).toHaveBeenCalled();
+			expect(chatContainer.hasDeferredRows).toBe(false);
+			terminal.resize(80, 20);
+			await terminal.waitForRender(renderer);
+			expect(viewportText()).toContain("question-0-marker");
+		},
+	);
+
 	test("PEA-253 overnight history is paged, searchable and recoverable after returning to the bottom", async () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);

@@ -156,6 +156,25 @@ function buildCompletionValue(
 	return `${openQuote}${text}${closeQuote}`;
 }
 
+const FD_MATCH_LIMIT = 100;
+// Keep the speculative index bounded. Ask for one extra entry so truncated walks are never published.
+const FILE_INDEX_LIMIT = 50_000;
+const FILE_INDEX_TTL_MS = 1_000;
+const FILE_MENU_SIZE = 20;
+
+interface FileEntry {
+	readonly path: string;
+	readonly isDirectory: boolean;
+	readonly name: string;
+	readonly lowerName: string;
+	readonly depth: number;
+}
+
+interface FileIndex {
+	readonly entries: readonly FileEntry[];
+	readonly expires: number;
+}
+
 // Use fd to walk directory tree (fast, respects .gitignore)
 async function walkDirectoryWithFd(
 	baseDir: string,
@@ -164,7 +183,7 @@ async function walkDirectoryWithFd(
 	maxResults: number,
 	signal: AbortSignal,
 	maxDepth?: number,
-): Promise<Array<{ path: string; isDirectory: boolean }>> {
+): Promise<FileEntry[]> {
 	const args = [
 		"--base-directory",
 		baseDir,
@@ -205,14 +224,15 @@ async function walkDirectoryWithFd(
 		const child = spawn(fdPath, args, {
 			stdio: ["ignore", "pipe", "pipe"],
 		});
-		let stdout = "";
+		const results: FileEntry[] = [];
+		let remainder = "";
 		let resolved = false;
 
-		const finish = (results: Array<{ path: string; isDirectory: boolean }>) => {
+		const finish = (entries: FileEntry[]) => {
 			if (resolved) return;
 			resolved = true;
 			signal.removeEventListener("abort", onAbort);
-			resolve(results);
+			resolve(entries);
 		};
 
 		const onAbort = () => {
@@ -223,22 +243,12 @@ async function walkDirectoryWithFd(
 
 		signal.addEventListener("abort", onAbort, { once: true });
 		child.stdout.setEncoding("utf-8");
-		child.stdout.on("data", (chunk: string) => {
-			stdout += chunk;
-		});
-		child.on("error", () => {
-			finish([]);
-		});
-		child.on("close", (code) => {
-			if (signal.aborted || code !== 0 || !stdout) {
-				finish([]);
-				return;
-			}
-
-			const lines = stdout.trim().split("\n").filter(Boolean);
-			const results: Array<{ path: string; isDirectory: boolean }> = [];
-
+		// Parse each pipe chunk as it arrives instead of doing an entire workspace's work on close.
+		const consume = (chunk: string) => {
+			const lines = (remainder + chunk).split(/\r?\n/);
+			remainder = lines.pop()!;
 			for (const line of lines) {
+				if (!line) continue;
 				// fd prefixes paths that start with "-" with "./" (e.g. "./-config.ts") so they are not read as options.
 				const displayLine = toDisplayPath(line).replace(/^\.\//, "");
 				const hasTrailingSeparator = displayLine.endsWith("/");
@@ -247,13 +257,21 @@ async function walkDirectoryWithFd(
 					continue;
 				}
 
+				const name = basename(normalizedPath);
 				results.push({
 					path: displayLine,
 					isDirectory: hasTrailingSeparator,
+					name,
+					lowerName: name.toLowerCase(),
+					depth: normalizedPath.split("/").length,
 				});
 			}
-
-			finish(results);
+		};
+		child.stdout.on("data", consume);
+		child.on("error", () => finish([]));
+		child.on("close", (code) => {
+			if (remainder.length > 0) consume("\n");
+			finish(signal.aborted || code !== 0 ? [] : results);
 		});
 	});
 }
@@ -290,6 +308,9 @@ export interface AutocompleteProvider {
 	/** Characters that should naturally trigger this provider at token boundaries. */
 	triggerCharacters?: string[];
 
+	/** Paint immediately. A cache miss (null) needs live lookup now; undefined keeps normal debouncing. */
+	getCachedSuggestions?(textBeforeCursor: string): (AutocompleteSuggestions & { fresh?: boolean }) | null | undefined;
+
 	// Get autocomplete suggestions for current text/cursor position
 	// Returns null if no suggestions available
 	getSuggestions(
@@ -322,6 +343,10 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 	private commands: (SlashCommand | AutocompleteItem)[];
 	private basePath: string;
 	private fdPath: string | null;
+	// Scoped to this provider's workspace, with no watcher or persistent process keeping it alive.
+	private fileIndex?: FileIndex;
+	private indexing?: Promise<void>;
+	private indexTooLarge = false;
 
 	constructor(commands: (SlashCommand | AutocompleteItem)[] = [], basePath: string, fdPath: string | null = null) {
 		this.commands = commands;
@@ -751,119 +776,134 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		}
 	}
 
-	// Score an entry against the query (higher = better match)
-	// isDirectory adds bonus to prioritize folders
-	private scoreEntry(filePath: string, query: string, isDirectory: boolean): number {
-		const fileName = basename(filePath);
-		const lowerFileName = fileName.toLowerCase();
-		const lowerQuery = query.toLowerCase();
-
-		let score = 0;
-
-		// Exact filename match (highest)
-		if (lowerFileName === lowerQuery) score = 100;
-		// Filename starts with query
-		else if (lowerFileName.startsWith(lowerQuery)) score = 80;
-		// Substring match in filename
-		else if (lowerFileName.includes(lowerQuery)) score = 50;
-		// Substring match in full path
-		else if (filePath.toLowerCase().includes(lowerQuery)) score = 30;
-
-		// Directories get a bonus to appear first
-		if (isDirectory && score > 0) score += 10;
-
-		return score;
+	// A workspace refresh belongs to the provider, not the character that triggered it. Subsequent
+	// requests share the walk, and abandoning a query cannot publish an incomplete index.
+	private refreshFileIndex(): Promise<void> | undefined {
+		if (!this.fdPath || this.indexTooLarge) return undefined;
+		this.indexing ??= walkDirectoryWithFd(
+			this.basePath,
+			this.fdPath,
+			"",
+			FILE_INDEX_LIMIT + 1,
+			new AbortController().signal,
+		)
+			.then((entries) => {
+				this.indexTooLarge = entries.length > FILE_INDEX_LIMIT;
+				this.fileIndex = this.indexTooLarge ? undefined : { entries, expires: Date.now() + FILE_INDEX_TTL_MS };
+			})
+			.catch(() => {
+				this.fileIndex = undefined;
+			})
+			.finally(() => {
+				this.indexing = undefined;
+			});
+		return this.indexing;
 	}
 
-	private async getBaseDirSuggestions(
-		baseDir: string,
-		query: string,
-		signal: AbortSignal,
-	): Promise<Array<{ path: string; isDirectory: boolean }>> {
-		if (!this.fdPath || signal.aborted) {
-			return [];
+	getCachedSuggestions(textBeforeCursor: string): (AutocompleteSuggestions & { fresh: boolean }) | null | undefined {
+		const prefix = this.extractAtPrefix(textBeforeCursor);
+		if (!prefix || !this.fdPath) return undefined;
+		const { rawPrefix, isQuotedPrefix } = parsePathPrefix(prefix);
+		// A scoped walk has its own ignore context and may even point outside the workspace.
+		if (toDisplayPath(rawPrefix).includes("/")) return undefined;
+		if (!this.fileIndex) {
+			void this.refreshFileIndex();
+			// Keep live searches debounced while building the index or after exceeding its cap.
+			return undefined;
 		}
-
-		return await walkDirectoryWithFd(baseDir, this.fdPath, query, 100, signal, 1);
+		const items = this.rankFiles(this.fileIndex.entries, rawPrefix, isQuotedPrefix, true);
+		if (!items.length) return null;
+		return { prefix, items, fresh: Date.now() < this.fileIndex.expires && !this.indexing };
 	}
 
-	// Fuzzy file search using fd (fast, respects .gitignore)
+	private rankFiles(
+		entries: readonly FileEntry[],
+		query: string,
+		quoted: boolean,
+		indexed: boolean,
+		displayBase?: string,
+	): AutocompleteItem[] {
+		const lower = query.toLowerCase();
+		const sensitive = lower !== query;
+		// Keep the best 20 across the whole index. Truncating before ranking makes the menu depend
+		// on fd's parallel directory traversal order; sorting the entire workspace would stall input.
+		const best: { entry: FileEntry; score: number }[] = [];
+		for (const entry of entries) {
+			let score = 1;
+			if (query) {
+				// fd defaults to smart case and matches a single literal segment against the basename.
+				if (indexed && !(sensitive ? entry.name.includes(query) : entry.lowerName.includes(lower))) continue;
+				if (entry.lowerName === lower) score = 100;
+				else if (entry.lowerName.startsWith(lower)) score = 80;
+				else if (indexed || entry.lowerName.includes(lower)) score = 50;
+				else if (entry.path.toLowerCase().includes(lower)) score = 30;
+				else continue;
+				if (entry.isDirectory) score += 10;
+			}
+			let at = best.length;
+			while (at > 0) {
+				const prev = best[at - 1]!;
+				const order =
+					prev.score - score ||
+					entry.depth - prev.entry.depth ||
+					entry.path.length - prev.entry.path.length ||
+					entry.path.localeCompare(prev.entry.path) ||
+					(entry.path < prev.entry.path ? -1 : 1);
+				if (order >= 0) break;
+				at--;
+			}
+			if (at === FILE_MENU_SIZE) continue;
+			if (best.length === FILE_MENU_SIZE) best.pop();
+			best.splice(at, 0, { entry, score });
+		}
+		const suggestions: AutocompleteItem[] = [];
+		for (const { entry } of best) {
+			const { path, name, isDirectory } = entry;
+			const relativePath = isDirectory ? path.slice(0, -1) : path;
+			const displayPath = displayBase ? this.scopedPathForDisplay(displayBase, relativePath) : relativePath;
+			const completionPath = isDirectory ? `${displayPath}/` : displayPath;
+			suggestions.push({
+				value: buildCompletionValue(completionPath, { isDirectory, isAtPrefix: true, isQuotedPrefix: quoted }),
+				label: name + (isDirectory ? "/" : ""),
+				description: displayPath,
+				trigger: AT_TRIGGER,
+			});
+		}
+		return suggestions;
+	}
+
 	private async getFuzzyFileSuggestions(
 		query: string,
 		options: { isQuotedPrefix: boolean; signal: AbortSignal },
 	): Promise<AutocompleteItem[]> {
-		if (!this.fdPath || options.signal.aborted) {
-			return [];
-		}
-
-		try {
-			const scopedQuery = this.resolveScopedFuzzyQuery(query);
-			const fdBaseDir = scopedQuery?.baseDir ?? this.basePath;
-			const fdQuery = scopedQuery?.query ?? query;
-			const baseDirEntries = await this.getBaseDirSuggestions(fdBaseDir, fdQuery, options.signal);
-			const recursiveEntries = await walkDirectoryWithFd(fdBaseDir, this.fdPath, fdQuery, 100, options.signal);
-			const seenPaths = new Set(baseDirEntries.map((entry) => entry.path));
-			const entries = [
-				...baseDirEntries,
-				...recursiveEntries.filter((entry) => {
-					if (seenPaths.has(entry.path)) return false;
-					seenPaths.add(entry.path);
-					return true;
-				}),
-			];
-			if (options.signal.aborted) {
-				return [];
+		if (!this.fdPath || options.signal.aborted) return [];
+		if (this.fileIndex && !toDisplayPath(query).includes("/")) {
+			const items = this.rankFiles(this.fileIndex.entries, query, options.isQuotedPrefix, true);
+			if (!items.length) {
+				// A new path may have appeared. Start the bounded live lookup alongside a shared refresh.
+				void this.refreshFileIndex();
+			} else {
+				if (!this.indexing && Date.now() < this.fileIndex.expires) return items;
+				await this.refreshFileIndex();
+				if (options.signal.aborted) return [];
+				if (this.fileIndex) return this.rankFiles(this.fileIndex.entries, query, options.isQuotedPrefix, true);
 			}
-
-			const scoredEntries = entries
-				.map((entry) => ({
-					...entry,
-					score: fdQuery ? this.scoreEntry(entry.path, fdQuery, entry.isDirectory) : 1,
-				}))
-				.filter((entry) => entry.score > 0);
-
-			scoredEntries.sort((a, b) => {
-				const scoreDiff = b.score - a.score;
-				if (scoreDiff !== 0) return scoreDiff;
-
-				const aDepth = toDisplayPath(a.path).split("/").filter(Boolean).length;
-				const bDepth = toDisplayPath(b.path).split("/").filter(Boolean).length;
-				const depthDiff = aDepth - bDepth;
-				if (depthDiff !== 0) return depthDiff;
-
-				const lengthDiff = a.path.length - b.path.length;
-				if (lengthDiff !== 0) return lengthDiff;
-
-				return a.path.localeCompare(b.path);
-			});
-			const topEntries = scoredEntries.slice(0, 20);
-
-			const suggestions: AutocompleteItem[] = [];
-			for (const { path: entryPath, isDirectory } of topEntries) {
-				const pathWithoutSlash = isDirectory ? entryPath.slice(0, -1) : entryPath;
-				const displayPath = scopedQuery
-					? this.scopedPathForDisplay(scopedQuery.displayBase, pathWithoutSlash)
-					: pathWithoutSlash;
-				const entryName = basename(pathWithoutSlash);
-				const completionPath = isDirectory ? `${displayPath}/` : displayPath;
-				const value = buildCompletionValue(completionPath, {
-					isDirectory,
-					isAtPrefix: true,
-					isQuotedPrefix: options.isQuotedPrefix,
-				});
-
-				suggestions.push({
-					value,
-					label: entryName + (isDirectory ? "/" : ""),
-					description: displayPath,
-					trigger: AT_TRIGGER,
-				});
-			}
-
-			return suggestions;
-		} catch {
-			return [];
 		}
+		const scope = this.resolveScopedFuzzyQuery(query);
+		const dir = scope?.baseDir ?? this.basePath;
+		const pattern = scope?.query ?? query;
+		const [base, recursive] = await Promise.all([
+			walkDirectoryWithFd(dir, this.fdPath, pattern, FD_MATCH_LIMIT, options.signal, 1),
+			walkDirectoryWithFd(dir, this.fdPath, pattern, FD_MATCH_LIMIT, options.signal),
+		]);
+		if (options.signal.aborted) return [];
+		const seen = new Set(base.map((entry) => entry.path));
+		for (const entry of recursive) {
+			if (seen.has(entry.path)) continue;
+			seen.add(entry.path);
+			base.push(entry);
+		}
+		return this.rankFiles(base, pattern, options.isQuotedPrefix, false, scope?.displayBase);
 	}
 
 	// Check if we should trigger file completion (called on Tab key)
