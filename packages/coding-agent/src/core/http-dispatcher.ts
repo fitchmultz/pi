@@ -256,6 +256,9 @@ export function configureHttpDispatcher(timeoutMs: number = DEFAULT_HTTP_IDLE_TI
 	if (normalizedTimeoutMs === undefined) {
 		throw new Error(`Invalid HTTP idle timeout: ${String(timeoutMs)}`);
 	}
+	// Bun's native fetch doesn't use Undici. Its compatibility agent has no
+	// dispatch/close methods and its buildConnector returns a throwing stub.
+	if (process.versions.bun) return;
 	const previousDispatcher = activeDispatcher;
 	const dispatcher = new HttpDispatcher(normalizedTimeoutMs);
 	undici.setGlobalDispatcher(dispatcher);
@@ -299,6 +302,7 @@ export function preconnectSessionHttp(settings: HttpTransportSettings, baseUrl: 
 }
 
 function getSessionTransport(settings: HttpTransportSettings): SessionTransport | undefined {
+	if (process.versions.bun) return undefined;
 	const fetchOverridden =
 		globalThis.fetch !== originalGlobalFetch &&
 		(installedGlobalFetch === undefined || globalThis.fetch !== installedGlobalFetch);
