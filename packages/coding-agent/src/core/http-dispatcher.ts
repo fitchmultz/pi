@@ -63,7 +63,7 @@ class HttpDispatcher extends undici.EnvHttpProxyAgent {
 		allowH2: false,
 		autoSelectFamilyAttemptTimeout: DEFAULT_AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS,
 	});
-	private preconnected?: { host: string; take(): Socket | undefined; destroy(): void };
+	private preconnected?: { host: string; claim(callback: undici.buildConnector.Callback): boolean; destroy(): void };
 	private readonly idleTimeoutMs: number;
 	private readonly proxied: boolean;
 	private stopped = false;
@@ -76,14 +76,12 @@ class HttpDispatcher extends undici.EnvHttpProxyAgent {
 			proxyTunnel: true,
 			bodyTimeout: timeoutMs,
 			connect: (options, callback) => {
-				const socket =
+				const claimed =
 					options.protocol === "https:" &&
 					this.preconnected?.host === options.host &&
 					(!options.servername || options.servername === options.hostname) &&
-					this.preconnected?.take();
-				// Undici ignores a reentrant resume inside its connect loop.
-				if (socket) queueMicrotask(() => callback(null, socket));
-				else this.baseConnect(options, callback);
+					this.preconnected?.claim(callback);
+				if (!claimed) this.baseConnect(options, callback);
 			},
 			headersTimeout: timeoutMs,
 			...(proxies.httpProxy ? { httpProxy: proxies.httpProxy } : {}),
@@ -102,13 +100,19 @@ class HttpDispatcher extends undici.EnvHttpProxyAgent {
 		if (this.proxied || this.stopped || this.preconnected?.host === host) return;
 		this.preconnected?.destroy();
 
-		let ready = false;
+		let state: "connecting" | "ready" | "failed" = "connecting";
+		let claimed: undici.buildConnector.Callback | undefined;
 		const hostname = url.hostname.replace(/^\[(.+)\]$/, "$1");
 		// Undici returns the connecting socket (typed void); keep it so shutdown
 		// can also cancel DNS/TCP/TLS work before the secure callback fires.
-		const socket = this.baseConnect({ hostname, host, protocol, port }, (_error, connected) => {
-			if (!connected || connected.destroyed) return;
-			ready = true;
+		const socket = this.baseConnect({ hostname, host, protocol, port }, (...result) => {
+			if (claimed) return claimed(...result);
+			const [, connected] = result;
+			if (!connected || connected.destroyed) {
+				state = "failed";
+				return;
+			}
+			state = "ready";
 			if (this.idleTimeoutMs > 0) connected.setTimeout(this.idleTimeoutMs);
 		}) as unknown as Socket;
 		const detach = () => {
@@ -122,14 +126,23 @@ class HttpDispatcher extends undici.EnvHttpProxyAgent {
 		socket.unref().once("close", destroy).once("end", destroy).once("error", destroy).once("timeout", destroy);
 		this.preconnected = {
 			host,
-			take() {
-				if (!ready || socket.destroyed || !socket.readable || !socket.writable) {
+			claim(callback) {
+				if (state === "connecting" && !socket.destroyed) {
+					detach();
+					socket.ref();
+					claimed = callback;
+					return true;
+				}
+				if (state !== "ready" || socket.destroyed || !socket.readable || !socket.writable) {
 					destroy();
-					return undefined;
+					return false;
 				}
 				detach();
 				socket.setTimeout(0);
-				return socket.ref();
+				socket.ref();
+				// Undici ignores a reentrant resume inside its connect loop.
+				queueMicrotask(() => callback(null, socket));
+				return true;
 			},
 			destroy,
 		};

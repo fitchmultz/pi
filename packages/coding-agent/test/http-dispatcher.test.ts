@@ -21,7 +21,7 @@ import {
 const PROXY_ENV_KEYS = ["HTTP_PROXY", "HTTPS_PROXY"] as const;
 const DISPATCHER_PROXY_ENV_KEYS = [...PROXY_ENV_KEYS, "http_proxy", "https_proxy", "NO_PROXY", "no_proxy"] as const;
 
-async function tlsOrigin() {
+async function tlsOrigin(SNICallback?: tls.TlsOptions["SNICallback"]) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-preconnect-"));
 	const defaults = tls.getCACertificates();
 	onTestFinished(() => {
@@ -39,7 +39,7 @@ async function tlsOrigin() {
 		"-subj",
 		"/CN=localhost",
 		"-addext",
-		"subjectAltName=IP:127.0.0.1",
+		"subjectAltName=IP:127.0.0.1,DNS:localhost",
 		"-days",
 		"1",
 		"-keyout",
@@ -53,7 +53,7 @@ async function tlsOrigin() {
 	const requests: http.IncomingMessage[] = [];
 	const connections: tls.TLSSocket[] = [];
 	const server = https.createServer(
-		{ key: readFileSync(join(dir, "key")), cert, minVersion: "TLSv1.3" },
+		{ key: readFileSync(join(dir, "key")), cert, minVersion: "TLSv1.3", SNICallback },
 		(req, res) => {
 			requests.push(req);
 			res.end("ok");
@@ -189,6 +189,24 @@ describe("http dispatcher", () => {
 			expect(requests[0].socket).toBe(connections[0]);
 		},
 	);
+
+	it("joins a pending TLS handshake on immediate submit instead of aborting and redialing", async () => {
+		const hello = Promise.withResolvers<() => void>();
+		const { connections, requests, url } = await tlsOrigin((_name, done) => hello.resolve(() => done(null)));
+		const target = url.replace("127.0.0.1", "localhost");
+		configureHttpDispatcher(1000);
+		const dial = vi.spyOn(tls, "connect");
+		preconnectSessionHttp({ httpIdleTimeoutMs: 1000 }, target);
+		const response = fetch(target, { method: "POST", body: "pasted" });
+		const finishHandshake = await hello.promise;
+		expect(connections).toHaveLength(0);
+		finishHandshake();
+		expect(await (await response).text()).toBe("ok");
+		// Counting completed handshakes alone would miss an aborted first dial.
+		expect(dial).toHaveBeenCalledTimes(1);
+		expect(connections).toHaveLength(1);
+		expect(requests).toHaveLength(1);
+	});
 
 	it.each(["idle timeout", "replacement", "close", "destroy", "origin change"])(
 		"releases unused TLS sockets on %s",
