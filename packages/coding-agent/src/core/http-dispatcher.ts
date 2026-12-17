@@ -6,8 +6,6 @@ import * as undici from "undici";
 export const DEFAULT_HTTP_IDLE_TIMEOUT_MS = 300_000;
 // Node's 250ms default can terminate valid connection attempts on high-latency routes.
 const DEFAULT_AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS = 2_000;
-export const PRECONNECT_TTL_MS = 15_000;
-const MAX_PRECONNECT_ORIGINS = 4;
 
 export const HTTP_IDLE_TIMEOUT_CHOICES = [
 	{ label: "30 sec", timeoutMs: 30_000 },
@@ -60,31 +58,13 @@ function getDispatcherSignature(timeoutMs: number, httpProxy?: string): string {
 	]);
 }
 
-// Match EnvHttpProxyAgent's NO_PROXY rules, including port-qualified IPv6 and
-// wildcard subdomains (which, unlike plain suffixes, do not match the apex).
-function bypassesProxy(url: URL): boolean {
-	const hostname = url.hostname.replace(/^\[(.+)\]$/, "$1").replace(/^(.+)\.$/, "$1");
-	const port = Number(url.port) || 443;
-	return (process.env.no_proxy ?? process.env.NO_PROXY ?? "")
-		.toLowerCase()
-		.split(/[,\s]/)
-		.some((entry) => {
-			if (!entry) return false;
-			const match = entry.match(/^\[(.+)\]:(\d+)$/) ?? entry.match(/^([^:]+):(\d+)$/);
-			const entryPort = Number(match?.[2]);
-			if (entryPort && entryPort !== port) return false;
-			const name = match?.[1] ?? entry.replace(/^\[(.+)\]$/, "$1");
-			const suffix = name.replace(/^\*?\./, "").replace(/^(.+)\.$/, "$1");
-			return suffix === "*" || (!name.startsWith("*") && hostname === suffix) || hostname.endsWith(`.${suffix}`);
-		});
-}
-
 class HttpDispatcher extends undici.EnvHttpProxyAgent {
 	private readonly baseConnect = undici.buildConnector({
 		allowH2: false,
 		autoSelectFamilyAttemptTimeout: DEFAULT_AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS,
 	});
-	private readonly slots = new Map<string, { take(): Socket | undefined; destroy(): void }>();
+	private preconnected?: { host: string; take(): Socket | undefined; destroy(): void };
+	private readonly idleTimeoutMs: number;
 	private readonly proxied: boolean;
 	private stopped = false;
 
@@ -98,9 +78,9 @@ class HttpDispatcher extends undici.EnvHttpProxyAgent {
 			connect: (options, callback) => {
 				const socket =
 					options.protocol === "https:" &&
-					options.host &&
+					this.preconnected?.host === options.host &&
 					(!options.servername || options.servername === options.hostname) &&
-					this.slots.get(options.host)?.take();
+					this.preconnected?.take();
 				// Undici ignores a reentrant resume inside its connect loop.
 				if (socket) queueMicrotask(() => callback(null, socket));
 				else this.baseConnect(options, callback);
@@ -111,25 +91,28 @@ class HttpDispatcher extends undici.EnvHttpProxyAgent {
 			clientFactory: createUndiciClient,
 			factory: createUndiciOriginDispatcher,
 		});
+		this.idleTimeoutMs = timeoutMs;
 		this.proxied = Boolean(proxies.httpsProxy || proxies.httpProxy);
 		withUndiciErrorListener(this);
 	}
 
 	preconnect(url: URL): void {
 		const { host, protocol, port } = url;
-		if (this.stopped || this.slots.has(host) || this.slots.size >= MAX_PRECONNECT_ORIGINS) return;
-		if (this.proxied && !bypassesProxy(url)) return;
+		// Only Undici decides whether NO_PROXY bypasses a configured proxy.
+		if (this.proxied || this.stopped || this.preconnected?.host === host) return;
+		this.preconnected?.destroy();
 
-		let timer: NodeJS.Timeout | undefined;
+		let ready = false;
 		const hostname = url.hostname.replace(/^\[(.+)\]$/, "$1");
 		// Undici returns the connecting socket (typed void); keep it so shutdown
 		// can also cancel DNS/TCP/TLS work before the secure callback fires.
 		const socket = this.baseConnect({ hostname, host, protocol, port }, (_error, connected) => {
-			if (connected && !connected.destroyed) timer = setTimeout(destroy, PRECONNECT_TTL_MS).unref();
+			if (!connected || connected.destroyed) return;
+			ready = true;
+			if (this.idleTimeoutMs > 0) connected.setTimeout(this.idleTimeoutMs);
 		}) as unknown as Socket;
 		const detach = () => {
-			this.slots.delete(host);
-			clearTimeout(timer);
+			this.preconnected = undefined;
 			socket.off("close", destroy).off("end", destroy).off("error", destroy).off("timeout", destroy);
 		};
 		const destroy = () => {
@@ -137,22 +120,24 @@ class HttpDispatcher extends undici.EnvHttpProxyAgent {
 			socket.destroy();
 		};
 		socket.unref().once("close", destroy).once("end", destroy).once("error", destroy).once("timeout", destroy);
-		this.slots.set(host, {
+		this.preconnected = {
+			host,
 			take() {
-				if (!timer || socket.destroyed || !socket.readable || !socket.writable) {
+				if (!ready || socket.destroyed || !socket.readable || !socket.writable) {
 					destroy();
 					return undefined;
 				}
 				detach();
+				socket.setTimeout(0);
 				return socket.ref();
 			},
 			destroy,
-		});
+		};
 	}
 
 	private stopPreconnects(): void {
 		this.stopped = true;
-		for (const slot of this.slots.values()) slot.destroy();
+		this.preconnected?.destroy();
 	}
 
 	override close(): Promise<void>;

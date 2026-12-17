@@ -6,7 +6,6 @@ import { createTestInteractiveView } from "./ui-harness.ts";
 afterEach(() => {
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
-	vi.useRealTimers();
 });
 
 it("only starts warming when the editor enters ordinary prompt text", async () => {
@@ -25,7 +24,7 @@ it("only starts warming when the editor enters ordinary prompt text", async () =
 	expect(warm).toHaveBeenCalledTimes(2);
 });
 
-it("coalesces auth work per model and only warms the resolved HTTPS route while idle and online", async () => {
+it("coalesces concurrent auth work and only warms the resolved HTTPS route while idle and online", async () => {
 	const harness = await createHarness({ models: [{ id: "one" }, { id: "two" }] });
 	onTestFinished(() => harness.cleanup());
 	const { session } = harness;
@@ -48,7 +47,6 @@ it("coalesces auth work per model and only warms the resolved HTTPS route while 
 	await session.prewarmForInput();
 	pending.resolve(resolution);
 	await warming;
-	await session.prewarmForInput();
 	expect(auth).toHaveBeenCalledTimes(1);
 	expect(connect).toHaveBeenCalledWith(
 		{ httpIdleTimeoutMs: session.settingsManager.getHttpIdleTimeoutMs(), httpProxy: undefined },
@@ -59,10 +57,9 @@ it("coalesces auth work per model and only warms the resolved HTTPS route while 
 	await session.prewarmForInput();
 	expect(auth).toHaveBeenCalledTimes(2);
 	expect(connect).toHaveBeenCalledTimes(1);
-	vi.useFakeTimers({ toFake: ["Date"] });
-	vi.setSystemTime(Date.now() + 15_001);
 	await session.prewarmForInput();
 	expect(auth).toHaveBeenCalledTimes(3);
+	expect(connect).toHaveBeenCalledTimes(2);
 });
 
 it("refreshes an expiring stored OAuth login once before the request", async () => {

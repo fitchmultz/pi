@@ -169,12 +169,10 @@ describe("http dispatcher", () => {
 		globalThis.fetch = originalFetch;
 	});
 
-	it.each([1000, 2000])(
+	it.each([1000, 0])(
 		"hands one silent TLS connection to the selected dispatcher (timeout %i)",
 		async (httpIdleTimeoutMs) => {
 			const { server, connections, requests, url } = await tlsOrigin();
-			process.env.HTTPS_PROXY = "http://127.0.0.1:1";
-			process.env.no_proxy = new URL(url).host;
 			configureHttpDispatcher(1000);
 			const settings = { httpIdleTimeoutMs };
 			const connected = once(server, "secureConnection");
@@ -192,20 +190,29 @@ describe("http dispatcher", () => {
 		},
 	);
 
-	it.each(["expiry", "replacement", "close", "destroy"])("releases unused TLS sockets on %s", async (reason) => {
-		const { server, connections, requests, url } = await tlsOrigin();
-		configureHttpDispatcher(1000);
-		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		try {
+	it.each(["idle timeout", "replacement", "close", "destroy", "origin change"])(
+		"releases unused TLS sockets on %s",
+		async (reason) => {
+			const { server, connections, requests, url } = await tlsOrigin();
+			const httpIdleTimeoutMs = reason === "idle timeout" ? 100 : 0;
+			configureHttpDispatcher(httpIdleTimeoutMs);
 			const connected = once(server, "secureConnection");
-			preconnectSessionHttp({ httpIdleTimeoutMs: 1000 }, url);
+			preconnectSessionHttp({ httpIdleTimeoutMs }, url);
 			await connected;
 			// Destroying before the server's TLS tickets drain can reset the peer.
 			// events.once rejects on that error instead of waiting for close.
 			const closed = new Promise<void>((resolve) => connections[0].once("close", () => resolve()));
-			if (reason === "expiry") vi.advanceTimersByTime(15_000);
-			else if (reason === "replacement") configureHttpDispatcher(2000);
-			else {
+			if (reason === "origin change") {
+				const next = await tlsOrigin();
+				const ready = once(next.server, "secureConnection");
+				preconnectSessionHttp({ httpIdleTimeoutMs }, next.url);
+				await ready;
+				await closed;
+				expect(await fetch(next.url).then((response) => response.text())).toBe("ok");
+				expect(next.connections).toHaveLength(1);
+			} else if (reason === "replacement") {
+				configureHttpDispatcher(2000);
+			} else if (reason === "close" || reason === "destroy") {
 				const dispatcher = undici.getGlobalDispatcher();
 				if (reason === "close") await dispatcher.close();
 				else await dispatcher.destroy();
@@ -213,10 +220,8 @@ describe("http dispatcher", () => {
 			}
 			await closed;
 			expect(requests).toHaveLength(0);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
+		},
+	);
 
 	it("never opens direct connections for proxied, non-HTTPS or host-managed transports", async () => {
 		const tcp = vi.spyOn(net, "connect").mockImplementation(() => {
@@ -228,7 +233,7 @@ describe("http dispatcher", () => {
 		const settings = { httpIdleTimeoutMs: 1000 };
 		const url = "https://example.invalid/v1";
 		process.env.HTTPS_PROXY = "http://127.0.0.1:1";
-		process.env.NO_PROXY = "*.example.invalid";
+		process.env.NO_PROXY = "*";
 		configureHttpDispatcher(1000);
 		preconnectSessionHttp(settings, url);
 		delete process.env.HTTPS_PROXY;
