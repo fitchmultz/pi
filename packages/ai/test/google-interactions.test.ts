@@ -2046,6 +2046,35 @@ describe("Google Interactions onPayload chaining and fallback", () => {
 });
 
 describe("Google Interactions response stream", () => {
+	it("preserves streamed video processing signatures when replaying a turn without stored history", async () => {
+		const { fetch, bodies } = stub(
+			sse(
+				begin(0, { type: "processing_call", id: "video-1" }),
+				delta(0, { type: "processing_call", signature: "call-signature" }),
+				end(0),
+				begin(1, { type: "processing_result", call_id: "video-1" }),
+				delta(1, { type: "processing_result", signature: "result-signature" }),
+				end(1),
+				begin(2, { type: "model_output" }),
+				delta(2, { type: "text", text: "A bird flies." }),
+				end(2),
+				completed("video"),
+			),
+			answer("follow-up"),
+		);
+		const first = await send(fetch, [initial], { store: false }).result();
+		const expectedSteps = [
+			{ type: "processing_call", id: "video-1", signature: "call-signature" },
+			{ type: "processing_result", call_id: "video-1", signature: "result-signature" },
+			{ type: "model_output", content: [{ type: "text", text: "A bird flies." }] },
+		];
+		expect.soft(first.googleInteractionsReplay?.steps).toEqual(expectedSteps);
+
+		await send(fetch, [initial, first, next], { store: false }).result();
+		expect(bodies[1].previous_interaction_id).toBeUndefined();
+		expect(bodies[1].input?.slice(1, -1)).toEqual(expectedSteps);
+	});
+
 	it("assembles signed thought, tool search, and fragmented function steps losslessly across journal replay", async () => {
 		const thinkingSignature = "dGhvdWdodA==";
 		const signedCall = {
