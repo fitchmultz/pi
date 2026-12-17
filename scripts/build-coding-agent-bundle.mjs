@@ -243,6 +243,26 @@ const modelCatalogPlugin = {
 	},
 };
 
+// esbuild splits shared code by the set of entry points that reach it. Without a
+// common base, each lazy command fragments the session runtime into more files
+// for Node to load at startup. These entries run inside a host that already
+// loaded the session graph. Keep the features themselves independently lazy.
+const sessionFeaturesPlugin = {
+	name: "session-features",
+	setup(build) {
+		const directories = new Set([join(codingAgentDistDir, "cli"), join(codingAgentDistDir, "core")]);
+		const session = JSON.stringify(join(codingAgentDistDir, "headless.js"));
+		build.onResolve({ filter: /^\./, namespace: "file" }, ({ kind, importer, resolveDir, path }) => {
+			if (kind !== "dynamic-import" || !importer.endsWith(".lazy.js") || !directories.has(resolveDir)) return;
+			return { namespace: "session-feature", path: resolve(resolveDir, path) };
+		});
+		build.onLoad({ filter: /.*/, namespace: "session-feature" }, ({ path }) => ({
+			contents: `import ${session}; export * from ${JSON.stringify(path)};`,
+			resolveDir: codingAgentDistDir,
+		}));
+	},
+};
+
 const mainBuildOptions = commonBuildOptions();
 const mainResult = await build({
 	...mainBuildOptions,
@@ -256,7 +276,7 @@ const mainResult = await build({
 	},
 	outdir: bundleDir,
 	chunkNames: "chunks/[name]-[hash]",
-	plugins: [...mainBuildOptions.plugins, virtualShimsPlugin, modelCatalogPlugin],
+	plugins: [...mainBuildOptions.plugins, virtualShimsPlugin, modelCatalogPlugin, sessionFeaturesPlugin],
 	splitting: true,
 });
 

@@ -1,5 +1,6 @@
 import { resetCapabilitiesCache, setCapabilities } from "@earendil-works/pi-tui";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import hljs from "highlight.js/lib/core";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { getLanguageFromPath, highlightCode } from "../src/core/theme/code.ts";
 import { initTheme, theme } from "../src/core/theme/theme.ts";
 import { getMarkdownTheme } from "../src/core/theme/widgets.ts";
@@ -10,7 +11,7 @@ import {
 	supportsLanguage,
 } from "../src/utils/syntax-highlight.ts";
 
-const eagerLanguages = [
+const commonLanguages = [
 	"python",
 	"java",
 	"go",
@@ -33,18 +34,18 @@ const eagerLanguages = [
 	"perl",
 	"lua",
 ];
-const eagerLanguagesLoadedAtStartup = eagerLanguages.every(supportsLanguage);
-const uncommonLanguageLoadedAtStartup = supportsLanguage("ada");
+const languagesAtImport = hljs.listLanguages();
 
 describe("syntax highlight renderer", () => {
-	it("loads common languages and their aliases at startup and defers the rest", async () => {
-		expect(eagerLanguagesLoadedAtStartup).toBe(true);
-		expect(uncommonLanguageLoadedAtStartup).toBe(false);
+	it("registers common languages synchronously on first use and defers the rest", async () => {
+		expect(languagesAtImport).toEqual([]);
+		expect(commonLanguages.filter((name) => !supportsLanguage(name))).toEqual([]);
+		expect(supportsLanguage("ada")).toBe(false);
 		await loadAllHighlightLanguages();
 		expect(["ada", "freepascal", "c-like", "mysql", "oracle"].filter((name) => !supportsLanguage(name))).toEqual([]);
 	});
 
-	it("maps file extensions of eagerly loaded languages to their language", () => {
+	it("maps file extensions of common languages to their language", () => {
 		expect(getLanguageFromPath("lib/main.dart")).toBe("dart");
 		expect(getLanguageFromPath("flake.nix")).toBe("nix");
 		expect(getLanguageFromPath("script.groovy")).toBe("groovy");
@@ -120,6 +121,8 @@ describe("syntax highlight renderer", () => {
 });
 
 describe("theme syntax highlighting", () => {
+	beforeAll(loadAllHighlightLanguages);
+
 	beforeEach(() => {
 		setCapabilities({ images: null, trueColor: true, hyperlinks: false });
 		initTheme("dark");

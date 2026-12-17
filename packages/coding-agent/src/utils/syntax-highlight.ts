@@ -1,4 +1,4 @@
-import hljs from "highlight.js/lib/core";
+import core from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
 import c from "highlight.js/lib/languages/c";
 import cpp from "highlight.js/lib/languages/cpp";
@@ -22,7 +22,7 @@ import swift from "highlight.js/lib/languages/swift";
 import typescript from "highlight.js/lib/languages/typescript";
 import { decodeHtmlEntityAt } from "./html.ts";
 
-const eagerLanguages = {
+const commonLanguages = {
 	python,
 	java,
 	go,
@@ -46,15 +46,25 @@ const eagerLanguages = {
 	lua,
 };
 
-for (const [name, language] of Object.entries(eagerLanguages)) {
-	hljs.registerLanguage(name, language);
+// Importing the SDK exposes synchronous renderers, but an RPC host may never use one.
+let highlighter: typeof core | undefined;
+function getHighlighter(): typeof core {
+	if (!highlighter) {
+		for (const [name, language] of Object.entries(commonLanguages)) {
+			core.registerLanguage(name, language);
+		}
+		core.registerAliases(["php3", "php4", "php5", "php6", "php7", "php8"], { languageName: "php" });
+		highlighter = core;
+	}
+	return highlighter;
 }
-hljs.registerAliases(["php3", "php4", "php5", "php6", "php7", "php8"], { languageName: "php" });
 
 let allLanguagesPromise: Promise<void> | undefined;
 const highlightLanguagesLoadedListeners = new Set<() => void>();
 
 export function onHighlightLanguagesLoaded(listener: () => void): () => void {
+	// Prepare common grammars when the TUI attaches, before its first highlighted frame.
+	getHighlighter();
 	highlightLanguagesLoadedListeners.add(listener);
 	return () => {
 		highlightLanguagesLoadedListeners.delete(listener);
@@ -63,6 +73,7 @@ export function onHighlightLanguagesLoaded(listener: () => void): () => void {
 
 export function loadAllHighlightLanguages(): Promise<void> {
 	if (!allLanguagesPromise) {
+		const hljs = getHighlighter();
 		allLanguagesPromise = new Promise((resolve) => {
 			setImmediate(() => {
 				void import("highlight.js").then(
@@ -81,7 +92,7 @@ export function loadAllHighlightLanguages(): Promise<void> {
 						resolve();
 					},
 					() => {
-						// Eager languages and plaintext fallback remain available.
+						// Common languages and plaintext fallback remain available.
 						resolve();
 					},
 				);
@@ -227,6 +238,7 @@ export function renderHighlightedHtml(html: string, theme: HighlightTheme = {}):
 }
 
 export function highlight(code: string, options: HighlightOptions = {}): string {
+	const hljs = getHighlighter();
 	const html = options.language
 		? hljs.highlight(code, {
 				language: options.language,
@@ -277,6 +289,7 @@ export function highlightMarkdown(
 	previous?: readonly string[],
 	provisional = false,
 ): string[] {
+	const hljs = getHighlighter();
 	const grammar = hljs.getLanguage(language);
 	const languageCount = getHighlightLanguageCount();
 	const last = previous && prefixes.get(previous);
@@ -353,7 +366,7 @@ export function highlightMarkdown(
 }
 
 export function supportsLanguage(name: string): boolean {
-	return hljs.getLanguage(name) !== undefined;
+	return getHighlighter().getLanguage(name) !== undefined;
 }
 
 /**
@@ -361,5 +374,5 @@ export function supportsLanguage(name: string): boolean {
  * code that embeds another language, such as HTML in a JavaScript template literal.
  */
 export function getHighlightLanguageCount(): number {
-	return hljs.listLanguages().length;
+	return getHighlighter().listLanguages().length;
 }
