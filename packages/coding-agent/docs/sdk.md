@@ -116,6 +116,18 @@ A steering message enters after the current assistant turn and its tool calls. A
 
 `abort()` stops the active operation and waits for the session to become idle. `waitForIdle()` waits without aborting it.
 
+### Quoted replies
+
+The fullscreen [Reply action](terminal-setup.md#reply-to-selected-text) creates ordinary editable prompt text. `formatReplyBlock(quote, reply)` formats it; `parseReplyBlock(text)` returns `{ quote, reply }` or `null` for other text. Both are available from the root SDK, `/sdk` and `/headless`.
+
+```typescript
+const text = formatReplyBlock("First line\n\nSecond line", "nice");
+// "Replying to:\n> First line\n>\n> Second line\n\nnice"
+const words = parseReplyBlock(text)?.reply ?? text;
+```
+
+The parser preserves the response body, including its whitespace. A submitted quote with no response has an empty `reply`. The format describes editable text, not authenticated authorship.
+
 <a id="background-work"></a>
 
 ### Background work

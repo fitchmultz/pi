@@ -296,6 +296,18 @@ describe("TuiAltScreen", () => {
 		tui.renderNow();
 		assert.ok(tui.getScreenLines()[2]!.includes("Jump"));
 		assert.ok(!tui.getScreenLines()[3]!.includes("Jump"));
+
+		// Showing a selection action in the separator must not move Jump over the selected text.
+		separator = "";
+		tui.renderNow();
+		terminal.sendInput("\x1b[<0;1;2M");
+		terminal.sendInput("\x1b[<32;24;3M");
+		terminal.sendInput("\x1b[<0;24;3m");
+		separator = "Reply";
+		tui.renderNow();
+		const lines = tui.getScreenLines().map(stripTerminalSequences);
+		assert.ok(lines[1]!.includes(dense) && lines[2]!.includes(dense));
+		assert.ok(lines[3]!.includes("Reply"));
 	});
 
 	it("keeps the jump-to-end indicator centered as the auto scrollbar hides and reappears", async () => {
@@ -2823,6 +2835,27 @@ describe("TuiAltScreen", () => {
 		assert.ok(terminal.getViewport().some((line) => line.includes("Copied!")));
 
 		tui.stop();
+	});
+
+	it("pins a completed selection to the source at release rather than later content at those coordinates", (t) => {
+		const terminal = new VirtualTerminal(30, 4);
+		const text = new Text("first result", 0, 0);
+		const transcript = new ScrollView(text, { primary: true });
+		const tui = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false });
+		tui.setLayoutRoot(transcript);
+		tui.start();
+		t.after(() => tui.stop({ preserveScreen: true }));
+		tui.renderNow();
+		terminal.sendInput("\x1b[<0;1;1M");
+		terminal.sendInput("\x1b[<32;5;1M");
+		assert.equal(tui.getCompletedSelectionText(transcript), undefined);
+		terminal.sendInput("\x1b[<0;5;1m");
+		text.setText("later result");
+		tui.renderNow();
+		assert.ok(tui.getScreenLines()[0]?.includes("later"));
+		assert.equal(tui.getCompletedSelectionText(transcript), "first");
+		terminal.sendInput("\x1b[<0;8;1M");
+		assert.equal(tui.getCompletedSelectionText(transcript), undefined);
 	});
 
 	it("leaves selections visible without copying when copyOnSelect is disabled", async () => {

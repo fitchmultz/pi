@@ -5,6 +5,7 @@ export { resolveRequestModel } from "./core/google-api.ts";
 export { ModelRegistry } from "./core/model-registry.ts";
 export { resolveModelReference } from "./core/model-resolver.ts";
 export { ModelRuntime } from "./core/model-runtime.ts";
+export { formatReplyBlock, parseReplyBlock } from "./core/reply-block.ts";
 export { DefaultResourceLoader } from "./core/resource-loader.ts";
 export {
 	AgentSessionRuntime,

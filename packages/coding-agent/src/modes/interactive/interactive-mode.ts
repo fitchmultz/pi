@@ -40,6 +40,7 @@ import {
 	fuzzyFilter,
 	getCapabilities,
 	hyperlink,
+	isKeyRelease,
 	Markdown,
 	matchesKey,
 	onAsyncImageReady,
@@ -124,6 +125,7 @@ import { compareProviders } from "../../core/preferred-providers.ts";
 import { findMatchingProviders } from "../../core/provider-matching.ts";
 import { RADIUS_PROVIDER_ID } from "../../core/radius.ts";
 import { planRadiusMcpServer } from "../../core/radius-mcp.ts";
+import { formatReplyBlock, parseReplyBlock } from "../../core/reply-block.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import {
 	formatMissingSessionCwdPrompt,
@@ -370,6 +372,14 @@ type CompactionQueuedMessage = {
 	text: string;
 	mode: "steer" | "followUp";
 };
+
+function queuedMessagePreview(message: string): string {
+	const block = parseReplyBlock(message);
+	if (!block) return message;
+	const reply = block.reply.trim().replace(/\s+/g, " ");
+	const quote = block.quote.trim().replace(/\s+/g, " ");
+	return reply ? `${reply} · “${quote}”` : `“${quote}”`;
+}
 
 type CompactionCostNotice = {
 	type: "compaction_cost";
@@ -1352,6 +1362,10 @@ export class InteractiveMode {
 		if (TuiLayouts.isViewportTUI(tui)) {
 			if (!this.fullscreenLayoutRoot) throw new Error("Fullscreen layout is not initialized");
 			tui.setLayoutRoot(this.fullscreenLayoutRoot);
+			tui.addInputListener((data) => {
+				if (!this.keybindings.matches(data, "app.message.reply") || isKeyRelease(data)) return;
+				if (this.replyToSelection()) return { consume: true };
+			});
 		}
 	}
 
@@ -3206,32 +3220,68 @@ export class InteractiveMode {
 	 */
 	private renderWidgets(): void {
 		if (!this.widgetContainerAbove || !this.widgetContainerBelow) return;
-		this.renderWidgetContainer(this.widgetContainerAbove, this.extensionWidgetsAbove, true, true);
-		this.renderWidgetContainer(this.widgetContainerBelow, this.extensionWidgetsBelow, false, false);
+		this.renderWidgetContainer(this.widgetContainerAbove, this.extensionWidgetsAbove);
+		this.renderWidgetContainer(this.widgetContainerBelow, this.extensionWidgetsBelow);
 		this.ui.requestRender();
 	}
 
-	private renderWidgetContainer(
-		container: Container,
-		widgets: Map<string, Component & { dispose?(): void }>,
-		spacerWhenEmpty: boolean,
-		leadingSpacer: boolean,
-	): void {
+	private renderWidgetContainer(container: Container, widgets: Map<string, Component & { dispose?(): void }>): void {
 		container.clear();
-
-		if (widgets.size === 0) {
-			if (spacerWhenEmpty) {
-				container.addChild(new Spacer(1));
-			}
-			return;
-		}
-
-		if (leadingSpacer) {
-			container.addChild(new Spacer(1));
-		}
+		if (container === this.widgetContainerAbove) container.addChild(this.createReplySpacer());
 		for (const component of widgets.values()) {
 			container.addChild(component);
 		}
+	}
+
+	/** Use the existing separator above the input dock, never a row of transcript text. */
+	private createReplySpacer(): Component {
+		const blank = [""];
+		let left = 0;
+		let right = 0;
+		return {
+			render: (width) => {
+				left = right = 0;
+				if (!this.selectedTranscriptText()) return blank;
+				const key = keyDisplayText("app.message.reply");
+				const label = `  Reply${key ? ` · ${key}` : ""}  `;
+				const button = visibleWidth(label) <= width ? label : "Reply".slice(0, width);
+				const size = visibleWidth(button);
+				left = Math.floor((width - size) / 2);
+				right = left + size;
+				return [" ".repeat(left) + theme.bg("selectedBg", theme.bold(theme.fg("text", button)))];
+			},
+			handleMouse: (event) => {
+				if (event.type !== "press" || event.button !== "left" || event.x < left || event.x >= right) return;
+				if (this.replyToSelection()) return { handled: true };
+			},
+			invalidate() {},
+		};
+	}
+
+	private selectedTranscriptText(): string | undefined {
+		if (!(this.renderer instanceof TuiAltScreen) || !this.transcriptScrollView) return;
+		if (this.renderer.hasOverlay() || this.renderer.getFocusedComponent() !== this.editor) return;
+		const text = this.renderer.getCompletedSelectionText(this.transcriptScrollView);
+		return text?.trim() ? text : undefined;
+	}
+
+	private replyToSelection(): boolean {
+		const text = this.selectedTranscriptText();
+		if (!text) return false;
+		const draft = this.editor.replaceTextPrefix
+			? this.editor.getText()
+			: (this.editor.getExpandedText?.() ?? this.editor.getText());
+		const previous = parseReplyBlock(draft);
+		const quote = previous ? `${previous.quote}\n\n${text}` : text;
+		if (this.editor.replaceTextPrefix) {
+			const length = previous ? draft.length - previous.reply.length : 0;
+			this.editor.replaceTextPrefix(length, formatReplyBlock(quote, ""));
+		} else {
+			this.editor.setText(formatReplyBlock(quote, previous?.reply ?? draft));
+		}
+		if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
+		this.ui.requestRender();
+		return true;
 	}
 
 	/**
@@ -6100,11 +6150,11 @@ export class InteractiveMode {
 		if (steeringMessages.length > 0 || followUpMessages.length > 0) {
 			this.pendingMessagesContainer.addChild(new Spacer(1));
 			for (const message of steeringMessages) {
-				const text = theme.fg("dim", `Steering: ${message}`);
+				const text = theme.fg("dim", `Steering: ${queuedMessagePreview(message)}`);
 				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
 			}
 			for (const message of followUpMessages) {
-				const text = theme.fg("dim", `Follow-up: ${message}`);
+				const text = theme.fg("dim", `Follow-up: ${queuedMessagePreview(message)}`);
 				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
 			}
 			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
@@ -8458,6 +8508,7 @@ export class InteractiveMode {
 		const externalEditor = this.getAppKeyDisplay("app.editor.external");
 		const cycleModelBackward = this.getAppKeyDisplay("app.model.cycleBackward");
 		const copyMessage = this.getAppKeyDisplay("app.message.copy");
+		const reply = this.getAppKeyDisplay("app.message.reply");
 		const followUp = this.getAppKeyDisplay("app.message.followUp");
 		const dequeue = this.getAppKeyDisplay("app.message.dequeue");
 		const pasteImage = this.getAppKeyDisplay("app.clipboard.pasteImage");
@@ -8503,6 +8554,7 @@ export class InteractiveMode {
 | \`${toggleThinking}\` | Toggle thinking block visibility |
 | \`${externalEditor}\` | Edit message in external editor |
 | \`${copyMessage}\` | Copy selection or last assistant message |
+| \`${reply}\` | Quote selected transcript text in the editor (fullscreen) |
 | \`${followUp}\` | Queue follow-up message |
 | \`${dequeue}\` | Restore queued messages |
 | \`${pasteImage}\` | Paste files on macOS, images, or text from clipboard |

@@ -404,6 +404,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private readonly uploadedKittyImages = new Map<number, CachedKittyImage>();
 	private selectionAnchor?: SelectionPoint;
 	private selectionFocus?: SelectionPoint;
+	private completedSelectionText?: string;
 	private lastClick?: ClickTarget;
 	private gesture: PointerGesture = NO_GESTURE;
 	private scrollbarHover?: ScrollView;
@@ -503,6 +504,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	/** Whether the fullscreen viewport has a non-empty active text selection. */
 	hasActiveSelection(): boolean {
 		return this.getActiveSelectionText() !== undefined;
+	}
+
+	/** Source selected in this view at mouse release, even if later frames rewrap or replace its rows. */
+	getCompletedSelectionText(view: ScrollView): string | undefined {
+		return this.selectionAnchor?.scrollView === view ? this.completedSelectionText : undefined;
 	}
 
 	/** Copy the active fullscreen text selection, if any, using the configured selection clipboard path. */
@@ -666,9 +672,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			setCapabilities({ ...capabilities, images: this.imageProtocol });
 			this.invalidate();
 		}
-		this.selectionAnchor = undefined;
-		this.selectionFocus = undefined;
-		this.lastClick = undefined;
+		this.resetTextSelection();
 		this.lastComponentClick = undefined;
 		this.resetRenderState();
 		const term = process.env.TERM?.toLowerCase() ?? "";
@@ -1536,6 +1540,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (this.gesture.kind === "selection") this.endGesture();
 		this.selectionAnchor = undefined;
 		this.selectionFocus = undefined;
+		this.completedSelectionText = undefined;
 	}
 
 	/** Starts `gesture`, ending the previous one. */
@@ -2003,8 +2008,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				this.selectionAnchor.col === point.col;
 			const clickedUrl = isClick ? gesture.pressedUrl : undefined;
 			if (clickedUrl && this.openUrl) {
-				this.selectionAnchor = undefined;
-				this.selectionFocus = undefined;
+				this.clearTextSelection();
 				try {
 					this.openUrl(clickedUrl);
 				} catch {
@@ -2026,7 +2030,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					return;
 				}
 			}
-			if (this.copyOnSelect) void this.copySelectionToClipboard();
+			this.completedSelectionText = this.getActiveSelectionText();
+			if (this.copyOnSelect && this.completedSelectionText)
+				void this.copyTextToClipboard(this.completedSelectionText);
 			this.requestRender();
 			return;
 		}
@@ -2063,6 +2069,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		});
 		this.selectionAnchor = range?.start ?? anchor;
 		this.selectionFocus = range?.end ?? anchor;
+		this.completedSelectionText = undefined;
 		this.requestRender();
 	}
 
@@ -2105,6 +2112,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private getActiveSelectionText(): string | undefined {
+		if (this.completedSelectionText !== undefined) return this.completedSelectionText;
 		const selection = this.getSelectionBounds();
 		if (!selection) return undefined;
 		let sourceLines: readonly string[] = this.selectionScreen;
@@ -2122,12 +2130,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		const text = copySelectionSource(sourceLines, selected);
 		return text.length === 0 ? undefined : text;
-	}
-
-	private async copySelectionToClipboard(): Promise<boolean> {
-		const text = this.getActiveSelectionText();
-		if (!text) return false;
-		return this.copyTextToClipboard(text);
 	}
 
 	private async copyTextToClipboard(text: string): Promise<boolean> {
@@ -2307,9 +2309,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const scrollView = layout.primaryScrollView ?? this.implicitScrollView;
 		if (!this.scrollToEndIndicator || !scrollView.followEnd || scrollView.isFollowingEnd) return screen;
 		const box = getScrollViewBox(layout, scrollView);
-		const clip = box?.clip;
-		if (!clip || clip.width <= 0 || clip.height <= 0) return screen;
-		const scrollbarColumn = box ? getScrollbarGeometry(box)?.column : undefined;
+		if (!box || box.clip.width <= 0 || box.clip.height <= 0) return screen;
+		const { clip } = box;
+		const scrollbarColumn = getScrollbarGeometry(box)?.column;
 		const label = truncateToWidth(this.scrollToEndIndicator(), clip.width, "");
 		const labelWidth = visibleWidth(label);
 		const column = clip.x + Math.floor((clip.width - labelWidth) / 2);
@@ -2320,10 +2322,18 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (textWidth === 0) return screen;
 		// Anchor Jump near the bottom. Only slice the last two text rows, regardless of viewport height.
 		const bottom = clip.y + clip.height - 1;
+		const selection = this.getSelectionBounds();
 		let row: number | undefined;
 		for (const y of [bottom, bottom - 1, bottom + 1, bottom - 2]) {
 			const line = screen[y];
 			if (y < clip.y || line === undefined || layout.sixelRows?.has(y) || isImageLine(line)) continue;
+			const contentRow = scrollView.scrollTop + y - box.rect.y;
+			if (
+				selection?.start.scrollView === scrollView &&
+				contentRow >= selection.start.row &&
+				contentRow <= selection.end.row
+			)
+				continue;
 			if (y === bottom || y === bottom - 1) {
 				row ??= y;
 				if (stripTerminalSequences(sliceByColumn(line, column, textWidth)).trim()) continue;

@@ -1,5 +1,5 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { type ScrollView, Text, TuiAltScreen } from "@earendil-works/pi-tui";
+import { type Editor, getKeybindings, type ScrollView, Text, TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
@@ -100,7 +100,7 @@ async function openInteractiveSession(
 		renderer: InteractiveMode["renderer"];
 		transcriptScrollView: ScrollView;
 		rebuildChatFromMessages(): void;
-		defaultEditor: { handleInput(data: string): void; getText(): string };
+		defaultEditor: Editor;
 		switchTuiMode(mode: "regular" | "fullscreen"): boolean;
 		showExtensionError(path: string, error: string, stack?: string): void;
 	};
@@ -981,6 +981,150 @@ describe("fullscreen progressive transcript hydration", () => {
 
 		return sm.getSessionFile()!;
 	}
+
+	function locate(terminal: VirtualTerminal, text: string, edge: "start" | "end" = "start"): string {
+		const lines = terminal.getViewport();
+		const row = lines.findIndex((line) => line.includes(text));
+		if (row < 0) throw new Error(`Missing ${text} in:\n${lines.join("\n")}`);
+		const line = lines[row]!;
+		const col = visibleWidth(line.slice(0, line.indexOf(text))) + (edge === "start" ? 1 : visibleWidth(text));
+		return `${col};${row + 1}`;
+	}
+
+	function selectText(terminal: VirtualTerminal, text: string): void {
+		const start = locate(terminal, text);
+		const end = locate(terminal, text, "end");
+		terminal.sendInput(`\x1b[<0;${start}M`);
+		terminal.sendInput(`\x1b[<32;${end}M`);
+		terminal.sendInput(`\x1b[<0;${end}m`);
+	}
+
+	test("Reply defers to overlays and leaves a remapped key alone outside transcript selections", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		sm.appendMessage(fauxAssistantMessage("Selected words"));
+		const { terminal, internals, viewportText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+		const { renderer, defaultEditor: editor } = internals;
+		const keys = getKeybindings();
+		const original = keys.getUserBindings();
+		onTestFinished(() => keys.setUserBindings(original));
+		keys.setUserBindings({ "app.message.reply": "r" });
+		terminal.sendInput("r");
+		terminal.sendInput("s");
+		await terminal.waitForRender(renderer);
+		selectText(terminal, "rs");
+		terminal.sendInput("r");
+		expect(editor.getText()).toBe("rsr");
+		selectText(terminal, "Selected");
+		const overlay = renderer.showOverlay(new Text("Custom dialog", 0, 0));
+		await terminal.waitForRender(renderer);
+		expect(viewportText()).not.toContain("Reply");
+		terminal.sendInput("r");
+		expect(editor.getText()).toBe("rsr");
+		overlay.hide();
+		await terminal.waitForRender(renderer);
+		expect(viewportText()).toContain("Reply · R");
+		terminal.sendInput("r");
+		expect(editor.getText()).toBe("Replying to:\n> Selected\n\nrsr");
+	});
+
+	test("Reply quotes only the released source, preserving the draft and undoing in one step", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		const first = `測試 ${"wrapped ".repeat(12)}source`;
+		sm.appendMessage(fauxAssistantMessage(`Before. ${first}\n\nLast sentence. After.`));
+		const { terminal, internals, viewportText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+		const { renderer, defaultEditor: editor } = internals;
+		const draft = "existing text\n".repeat(12);
+		terminal.sendInput(`\x1b[200~${draft}\x1b[201~`);
+		await terminal.waitForRender(renderer);
+		const marker = editor.getText();
+		expect(marker).toContain("[paste #");
+		const start = locate(terminal, "測試");
+		const end = locate(terminal, "Last sentence.", "end");
+		terminal.sendInput(`\x1b[<0;${start}M`);
+		terminal.sendInput(`\x1b[<32;${end}M`);
+		terminal.sendInput("\x1br");
+		await terminal.waitForRender(renderer);
+		expect(viewportText()).not.toContain("Reply");
+		expect(editor.getText()).toBe(marker);
+		terminal.sendInput(`\x1b[<0;${end}m`);
+		await terminal.waitForRender(renderer);
+		const reply = locate(terminal, "Reply");
+		expect(locate(terminal, "測試")).toBe(start);
+		expect(locate(terminal, "Last sentence.", "end")).toBe(end);
+		terminal.sendInput(`\x1b[<0;${reply}M`);
+		terminal.sendInput(`\x1b[<0;${reply}m`);
+		const quote = `Replying to:\n> ${first}\n>\n> Last sentence.\n\n`;
+		expect(editor.getText()).toBe(quote + marker);
+		expect(editor.getExpandedText()).toBe(quote + draft);
+		terminal.sendInput("\x1br");
+		expect(editor.getText()).toBe(quote + marker);
+		await terminal.waitForRender(renderer);
+		selectText(terminal, "After.");
+		terminal.sendInput("\x1br");
+		expect(editor.getText()).toBe(`Replying to:\n> ${first}\n>\n> Last sentence.\n>\n> After.\n\n${marker}`);
+		terminal.sendInput("\x1b[45;5u");
+		expect(editor.getText()).toBe(quote + marker);
+		terminal.sendInput("\x1b[45;5u");
+		expect(editor.getText()).toBe(marker);
+		expect(editor.getExpandedText()).toBe(draft);
+	});
+
+	test("Reply targets old tool output while busy and leaves delivery to the editor", async () => {
+		const seed = await harnessWith();
+		const { harness, terminal, internals } = await openInteractiveSession(
+			buildToolLoop(seed.tempDir),
+			"fullscreen",
+			[],
+			{
+				compactView: false,
+				height: 32,
+			},
+		);
+		const started = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		harness.setResponses([
+			async () => {
+				started.resolve();
+				await finish.promise;
+				return fauxAssistantMessage("finished");
+			},
+			fauxAssistantMessage("steered"),
+		]);
+		const run = harness.session.prompt("continue");
+		try {
+			await started.promise;
+			terminal.sendInput(SCROLL_TO_TOP);
+			await terminal.waitForRender(internals.renderer);
+			selectText(terminal, "output-1");
+			terminal.sendInput(SCROLL_TO_BOTTOM);
+			await terminal.waitForRender(internals.renderer);
+			terminal.sendInput("®");
+			expect(internals.defaultEditor.getText()).toBe("®");
+			terminal.sendInput("\x1br");
+			terminal.sendInput("nice");
+			const expected = "Replying to:\n> output-1\n\n®nice";
+			expect(internals.defaultEditor.getText()).toBe(expected);
+			expect(harness.session.getSteeringMessages()).toEqual([]);
+			terminal.sendInput("\r");
+			await vi.waitFor(() => expect(harness.session.getSteeringMessages()).toEqual([expected]));
+			const followUp = "Replying to:\n> A much longer sentence from the report\n\ncheck again";
+			terminal.sendInput(`\x1b[200~${followUp}\x1b[201~`);
+			terminal.sendInput("\x1b\r");
+			await vi.waitFor(() => expect(harness.session.getFollowUpMessages()).toEqual([followUp]));
+			terminal.resize(34, 32);
+			await terminal.waitForRender(internals.renderer);
+			const rows = terminal.getViewport();
+			expect(rows).toContainEqual(expect.stringContaining("Steering: ®nice · “output-1”"));
+			expect(rows).toContainEqual(expect.stringContaining("Follow-up: check again · “A"));
+			terminal.sendInput("\x1b[1;3A");
+			expect(internals.defaultEditor.getText()).toBe(`${expected}\n\n${followUp}`);
+		} finally {
+			finish.resolve();
+			await run;
+		}
+	});
 
 	test("limits collapsed Activity backfill to a page and loads the turn in one prompt jump", async () => {
 		const seed = await harnessWith();

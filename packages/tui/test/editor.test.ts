@@ -4906,6 +4906,18 @@ describe("Editor component", () => {
 			assert.strictEqual(submitted, paste);
 		});
 
+		it("does not expand a literal marker from a new prefix into an unrelated paste", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const paste = bigPaste("draft");
+			editor.handleInput(`\x1b[200~${paste}\x1b[201~`);
+			const marker = editor.getText();
+			editor.replaceTextPrefix(0, `literal ${marker}\n`);
+			assert.strictEqual(editor.getExpandedText(), `literal ${marker}\n${paste}`);
+			editor.handleInput("\x1b[45;5u");
+			assert.strictEqual(editor.getText(), marker);
+			assert.strictEqual(editor.getExpandedText(), paste);
+		});
+
 		it("handles multiple paste markers in same line", () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 			pasteWithMarker(editor);

@@ -1101,6 +1101,18 @@ export class Editor implements Component, Focusable {
 		this.setTextInternal(normalized);
 	}
 
+	/** Replace a draft prefix in one undo step, keeping pastes and leaving the cursor at the end. */
+	replaceTextPrefix(length: number, text: string): void {
+		const rest = this.getText().slice(length);
+		// A literal marker in the prefix must not expand to an unrelated paste on submission.
+		if (this.pastes.size && text.search(PASTE_MARKER_REGEX) !== -1) {
+			this.setText(text + this.expandPasteMarkers(rest));
+			return;
+		}
+		this.beginTextInsertion();
+		this.setTextInternal(this.normalizeText(text) + rest);
+	}
+
 	/**
 	 * Insert text at the current cursor position.
 	 * Used for programmatic insertion (e.g., clipboard image markers).
@@ -1108,11 +1120,15 @@ export class Editor implements Component, Focusable {
 	 */
 	insertTextAtCursor(text: string): void {
 		if (!text) return;
+		this.beginTextInsertion();
+		this.insertTextAtCursorInternal(text);
+	}
+
+	private beginTextInsertion(): void {
 		this.cancelAutocomplete();
 		this.pushUndoSnapshot();
 		this.lastAction = null;
 		this.exitHistoryBrowsing();
-		this.insertTextAtCursorInternal(text);
 	}
 
 	/**
