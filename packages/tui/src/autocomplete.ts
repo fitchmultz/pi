@@ -872,19 +872,34 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		return suggestions;
 	}
 
+	private async waitForRefresh(signal: AbortSignal): Promise<void> {
+		const refresh = this.refreshFileIndex();
+		if (!refresh || signal.aborted) return;
+		const aborted = Promise.withResolvers<void>();
+		const onAbort = () => aborted.resolve();
+		signal.addEventListener("abort", onAbort, { once: true });
+		try {
+			await Promise.race([refresh, aborted.promise]);
+		} finally {
+			signal.removeEventListener("abort", onAbort);
+		}
+	}
+
 	private async getFuzzyFileSuggestions(
 		query: string,
 		options: { isQuotedPrefix: boolean; signal: AbortSignal },
 	): Promise<AutocompleteItem[]> {
 		if (!this.fdPath || options.signal.aborted) return [];
+		let missedIndex = false;
+		let freshIndex = false;
 		if (this.fileIndex && !toDisplayPath(query).includes("/")) {
 			const items = this.rankFiles(this.fileIndex.entries, query, options.isQuotedPrefix, true);
+			freshIndex = !this.indexing && Date.now() < this.fileIndex.expires;
 			if (!items.length) {
-				// A new path may have appeared. Start the bounded live lookup alongside a shared refresh.
-				void this.refreshFileIndex();
+				missedIndex = true;
 			} else {
-				if (!this.indexing && Date.now() < this.fileIndex.expires) return items;
-				await this.refreshFileIndex();
+				if (freshIndex) return items;
+				await this.waitForRefresh(options.signal);
 				if (options.signal.aborted) return [];
 				if (this.fileIndex) return this.rankFiles(this.fileIndex.entries, query, options.isQuotedPrefix, true);
 			}
@@ -903,7 +918,10 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 			seen.add(entry.path);
 			base.push(entry);
 		}
-		return this.rankFiles(base, pattern, options.isQuotedPrefix, false, scope?.displayBase);
+		const suggestions = this.rankFiles(base, pattern, options.isQuotedPrefix, false, scope?.displayBase);
+		// Rebuild a fresh index only when the live search proves a new file appeared; expired indexes refresh normally.
+		if (missedIndex && (suggestions.length > 0 || !freshIndex)) void this.refreshFileIndex();
+		return suggestions;
 	}
 
 	// Check if we should trigger file completion (called on Tab key)

@@ -803,6 +803,55 @@ fi
 			}
 		});
 
+		test("unmatched prefixes skip rebuilding a fresh index and cancelled stale refreshes release immediately", async (t) => {
+			const listing = join(rootDir, "refresh-control-fd");
+			const gate = join(rootDir, "release-scan");
+			writeFileSync(
+				listing,
+				`#!/bin/sh
+if [ "$4" = 100 ]; then
+  echo "live:$*" >> '${argvLogPath}'
+  exit 0
+fi
+echo "index" >> '${argvLogPath}'
+if [ -e '${gate}' ]; then
+  while [ -e '${gate}' ]; do sleep 0.01; done
+fi
+echo "src/"
+`,
+			);
+			chmodSync(listing, 0o755);
+			const provider = new CombinedAutocompleteProvider([], baseDir, listing);
+			await t.waitFor(() => assert.equal(provider.getCachedSuggestions("@src")?.fresh, true));
+
+			// Unmatched prefixes on a fresh index run only the bounded live lookup, never a 50k index rebuild.
+			assert.strictEqual(provider.getCachedSuggestions("@nope"), null);
+			await getSuggestions(provider, ["@nope"], 0, 5);
+			await getSuggestions(provider, ["@nope2"], 0, 6);
+			const logsAfterMisses = readFileSync(argvLogPath, "utf8").trim().split("\n");
+			assert.equal(logsAfterMisses.filter((line) => line === "index").length, 1);
+
+			// Aborting a stale refresh releases the request immediately while the shared index refresh continues.
+			writeFileSync(gate, "hold");
+			const expired = Date.now() + 10_000;
+			t.mock.method(Date, "now", () => expired);
+			const controller = new AbortController();
+			const staleTask = provider.getSuggestions(["@src"], 0, 4, { signal: controller.signal });
+			await t.waitFor(() =>
+				assert.equal(
+					readFileSync(argvLogPath, "utf8")
+						.trim()
+						.split("\n")
+						.filter((line) => line === "index").length,
+					2,
+				),
+			);
+			controller.abort();
+			assert.equal(await staleTask, null);
+			rmSync(gate, { force: true });
+			await t.waitFor(() => assert.ok(provider.getCachedSuggestions("@src")));
+		});
+
 		// #12758: without its `@`, a file directly under `/` must not read as a slash command
 		test("quotes @ paths of files directly under /", async () => {
 			const listingPath = join(rootDir, "fake-fd-listing");
