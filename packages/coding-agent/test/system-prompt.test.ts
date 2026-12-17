@@ -86,6 +86,12 @@ describe("buildSystemPrompt", () => {
 		test("includes the same guidance with or without a model", () => {
 			const baseline = buildSystemPromptSections({ cwd: "/tmp" });
 			expect(baseline.model_guidance).toContain("<model_guidance>\nWrite clearly and directly in plain English");
+			expect(baseline.model_guidance).toContain(
+				"- Be brief by default: lead with the answer, cut padding, and keep routine replies to a few short sentences unless depth is requested or required.",
+			);
+			expect(baseline.model_guidance).toContain(
+				"Preserve already-settled behavior and design choices; ask once plainly when an unsettled choice materially changes user-facing behavior or product direction",
+			);
 			expect(baseline.rules).not.toContain("Be concise in your responses");
 			for (const id of ["custom-model", "google/gemini-4-neon", "gpt-6.2-sol", "claude-opus-5-5"]) {
 				const model = { id, name: id, provider: "test" };
