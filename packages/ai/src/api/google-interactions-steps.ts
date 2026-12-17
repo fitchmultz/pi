@@ -545,6 +545,10 @@ export class InteractionSteps {
 					partial: this.output,
 				});
 				break;
+			case "processing_call":
+			case "processing_result":
+				if (step.type === delta.type && delta.signature !== undefined) step.signature = delta.signature;
+				break;
 			case "tool_search_call":
 				if (step.type === "tool_search_call") {
 					if (delta.arguments !== undefined) step.arguments = delta.arguments;
