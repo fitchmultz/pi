@@ -14,7 +14,12 @@ import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file
 import { resolvePath } from "../utils/paths.ts";
 import { jsonChunks, readJsonFileSync } from "../utils/streaming-file.ts";
 import type { ExtensionRunner } from "./extensions/runner.ts";
-import { JournalEntryDecoder, sameJournalEntryJson, sameJournalJson } from "./journal-entries.ts";
+import {
+	JournalEntryDecoder,
+	normalizeJournalNumbersInPlace,
+	sameJournalEntryJson,
+	sameJournalJson,
+} from "./journal-entries.ts";
 import {
 	deferAttestedJournalImages,
 	hasDeferredJournalImages,
@@ -705,36 +710,6 @@ function resolveWorkingSessionBlobStore(state: WorkingSession, sessionFile: stri
 	const defaultDir = state.usesDefaultSessionDir === true;
 	const agentDir = state.launch?.agentDir ?? (defaultDir ? dirname(dirname(state.sessionDir)) : undefined);
 	return resolveJournalBlobStore(sessionFile, agentDir, defaultDir ? undefined : state.sessionDir);
-}
-
-function normalizeJournalNumbersInPlace(value: unknown): void {
-	const stack: unknown[] = [value];
-	while (stack.length > 0) {
-		const current = stack.pop();
-		if (!current || typeof current !== "object") continue;
-		if (Array.isArray(current)) {
-			for (let i = 0; i < current.length; i++) {
-				const item = current[i];
-				if (typeof item === "number") {
-					if (!Number.isFinite(item)) current[i] = null;
-					else if (Object.is(item, -0)) current[i] = 0;
-				} else if (item && typeof item === "object") {
-					stack.push(item);
-				}
-			}
-			continue;
-		}
-		const obj = current as Record<string, unknown>;
-		for (const key of Object.keys(obj)) {
-			const item = obj[key];
-			if (typeof item === "number") {
-				if (!Number.isFinite(item)) obj[key] = null;
-				else if (Object.is(item, -0)) obj[key] = 0;
-			} else if (item && typeof item === "object") {
-				stack.push(item);
-			}
-		}
-	}
 }
 
 function hydrateJournalWorkingSession(state: WorkingSession): void {

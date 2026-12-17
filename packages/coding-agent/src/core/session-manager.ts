@@ -42,7 +42,13 @@ import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { normalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
-import { canCopyJournalLine, JournalEntryDecoder, JournalEntryEncoder, JournalHistory } from "./journal-entries.ts";
+import {
+	canCopyJournalLine,
+	JournalEntryDecoder,
+	JournalEntryEncoder,
+	JournalHistory,
+	normalizeJournalNumbersInPlace,
+} from "./journal-entries.ts";
 import {
 	deferJournalBlobs,
 	deferJournalImages,
@@ -1225,8 +1231,12 @@ function visitForkSource(
 			const decoded = decoder.hydrate(entry);
 			// Inline data is already in hand; don't create source spans only to reopen them while copying.
 			const stored = decoded.type === "session" ? decoded : deferJournalBlobs(decoded, store);
-			if (header.version === CURRENT_SESSION_VERSION) visit(stored, bytes);
-			else entries.push(stored);
+			if (header.version === CURRENT_SESSION_VERSION) {
+				const numbersChanged = normalizeJournalNumbersInPlace(stored);
+				visit(stored, numbersChanged ? undefined : bytes);
+			} else {
+				entries.push(stored);
+			}
 		});
 		if (header?.version === CURRENT_SESSION_VERSION) return;
 	}
