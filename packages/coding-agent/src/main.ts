@@ -665,7 +665,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			process.env[ENV_AGENT_DIR] = resolvePath(saved.launch.agentDir);
 		}
 	}
-	const savedManager = saved && openAdmittedWorkingSession(saved, getAgentDir());
+	let savedManager = saved && openAdmittedWorkingSession(saved, getAgentDir());
 	const handoff =
 		saved && process.env[RESTART_HANDOFF_ENV] ? parseRestartHandoff(process.env[RESTART_HANDOFF_ENV]!) : undefined;
 	restartStartup?.("loading settings and extensions");
@@ -873,7 +873,9 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		(parsed.sessionDir ? normalizePath(parsed.sessionDir) : undefined) ??
 		(envSessionDir ? expandTildePath(envSessionDir) : undefined) ??
 		startupSettingsManager.getSessionDir();
-	let sessionManager = savedManager ?? (await createSessionManager(parsed, cwd, sessionDir, startupSettingsManager));
+	let sessionManager: SessionManager | undefined =
+		savedManager ?? (await createSessionManager(parsed, cwd, sessionDir, startupSettingsManager));
+	savedManager = undefined;
 	const missingSessionCwdIssue = getMissingSessionCwdIssue(sessionManager, cwd);
 	if (missingSessionCwdIssue) {
 		if (appMode === "interactive") {
@@ -1172,13 +1174,12 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	});
 	time("createAgentSessionRuntime");
 	saved = undefined;
+	sessionManager = undefined;
 	managedRestart?.bindSession(() => runtime.session);
-	const { services, session, modelFallbackMessage } = runtime;
-	const { settingsManager, modelRuntime, resourceLoader } = services;
 	// Extension callbacks have a synchronous ModelRegistry, so finish its snapshot before exposing it.
 	if (
 		appMode !== "interactive" &&
-		resourceLoader
+		runtime.services.resourceLoader
 			.getExtensions()
 			.extensions.some(
 				(extension) =>
@@ -1186,11 +1187,11 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 					(extension.handlers.size > 0 || extension.tools.size > 0 || extension.commands.size > 0),
 			)
 	) {
-		await modelRuntime.waitForStartup();
+		await runtime.services.modelRuntime.waitForStartup();
 	}
-	setCapabilityOverrides(settingsManager.getTerminalCapabilityOverrides());
-	applyHttpProxySettings(settingsManager.getGlobalSettings().httpProxy);
-	configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
+	setCapabilityOverrides(runtime.services.settingsManager.getTerminalCapabilityOverrides());
+	applyHttpProxySettings(runtime.services.settingsManager.getGlobalSettings().httpProxy);
+	configureHttpDispatcher(runtime.services.settingsManager.getHttpIdleTimeoutMs());
 
 	// Taking them marks them reported, so the modes do not report them again after a session replacement.
 	const startupDiagnostics = deduplicateDiagnostics([
@@ -1201,7 +1202,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 
 	if (parsed.help) {
 		writeDiagnosticsToStderr(startupDiagnostics);
-		const extensionFlags = resourceLoader
+		const extensionFlags = runtime.services.resourceLoader
 			.getExtensions()
 			.extensions.flatMap((extension) => Array.from(extension.flags.values()));
 		printHelp(extensionFlags);
@@ -1211,7 +1212,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	if (parsed.listModels !== undefined) {
 		writeDiagnosticsToStderr(startupDiagnostics);
 		const searchPattern = typeof parsed.listModels === "string" ? parsed.listModels : undefined;
-		await listModels(modelRuntime, searchPattern, AbortSignal.timeout(15_000));
+		await listModels(runtime.services.modelRuntime, searchPattern, AbortSignal.timeout(15_000));
 		process.exit(0);
 	}
 
@@ -1227,7 +1228,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 
 	const { initialMessage, initialImages } = await prepareInitialMessage(parsed, stdinContent);
 	time("prepareInitialMessage");
-	initTheme(settingsManager.getTheme(), appMode === "interactive");
+	initTheme(runtime.services.settingsManager.getTheme(), appMode === "interactive");
 	time("initTheme");
 
 	// Show deprecation warnings in interactive mode
@@ -1247,7 +1248,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	}
 	time("createAgentSession");
 
-	if (appMode !== "interactive" && !session.model) {
+	if (appMode !== "interactive" && !runtime.session.model) {
 		console.error(chalk.red(formatNoModelsAvailableMessage()));
 		process.exit(1);
 	}
@@ -1267,9 +1268,10 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	// RPC refreshes catalogs here in the background; interactive mode starts its refresh after TUI initialization.
 	if (!offlineMode && appMode === "rpc") {
 		const signal = AbortSignal.timeout(15_000);
-		void modelRuntime
+		const rpcModelRuntime = runtime.services.modelRuntime;
+		void rpcModelRuntime
 			.waitForStartup(undefined, signal)
-			.then(() => modelRuntime.refresh({ signal }))
+			.then(() => rpcModelRuntime.refresh({ signal }))
 			.catch(() => {});
 	}
 
@@ -1285,7 +1287,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			migratedProviders,
 			startupDiagnostics,
 			// A fallback to another model is already in startupDiagnostics.
-			modelFallbackMessage: session.model ? undefined : modelFallbackMessage,
+			modelFallbackMessage: runtime.session.model ? undefined : runtime.modelFallbackMessage,
 			autoTrustOnReloadCwd,
 			initialMessage,
 			initialImages,
