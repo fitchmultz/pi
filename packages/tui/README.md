@@ -268,6 +268,8 @@ The TUI appends a full SGR reset and OSC 8 reset at the end of each rendered lin
 
 `TuiAltScreen` copies selections from original source without padding or soft line breaks. To make that possible, `Text` and `Markdown` add private, zero-width selection annotations to their lines while `TuiAltScreen` renders a frame, and `TuiAltScreen` removes them before terminal output. A `render()` call from anywhere else, such as a test, an HTML export or `TuiMainScreen`, returns lines without annotations. Fully selected Markdown spans retain their original syntax; partial spans copy only selected content. Whole-document selections retain hidden reference definitions; partial selections include only definitions within the selected source range. Selecting only a generated URL uses displayed text. Display-only `Markdown` `options.transform` decorations keep source copying (in-line replacements on an anchored line map atomically back to original source, like status pills), while transforms that remove non-whitespace content with no replacement or replace a whole line/block with unrelated text, as well as components without source information, fall back to displayed-text copying.
 
+`tui.getCompletedSelectionText(scrollView)` returns the source captured at mouse release, even if the view reflows or streams new output. It returns `undefined` during a drag, for a different view, or after `tui.resetTextSelection()`. It does not depend on copy-on-select.
+
 A component that caches lines derived from a `Text` or `Markdown` must keep that instance, so the source stays available, and must rebuild its cache when `render()` returns a different array. The array changes with the width and between a fullscreen frame and other callers, so a cache keyed only by width would hand a frame's annotated lines to another caller. If the instance is created for one render and discarded, pass its lines through `stripSelectionMetadata` from `@earendil-works/pi-tui`: the lines then stay identical between frames and copy as displayed text. It preserves ANSI styles and hyperlinks.
 
 ### Mouse Input
@@ -473,6 +475,7 @@ editor.getPaddingX();  // Get current padding
 - Slash command autocomplete (type `/`)
 - File path autocomplete (press `Tab`)
 - Large paste handling (>10 lines creates `[paste #1 +50 lines]` marker)
+- `editor.insertTextAt(offset, text)` inserts visible text at a UTF-16 offset in `getText()` in one undo step, retaining pasted content in the draft and placing the cursor at the end.
 - Horizontal lines above/below editor
 - Fake cursor rendering (hidden real cursor)
 

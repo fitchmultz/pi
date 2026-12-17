@@ -14,6 +14,7 @@
 
 ### Added
 
+- Select text in a fullscreen answer or tool result and click [Reply](docs/terminal-setup.md#reply-to-selected-text) to quote it in your draft. The SDK exports `formatReplyBlock()` and `parseReplyBlock()` for the same plain-text format.
 - Added `@earendil-works/pi-coding-agent/headless` for session hosts that do not need the interactive UI.
 - Exported `readJournalImageBlob()` from the main and bundled SDK entries so extensions can verify and read archived images without opening or rewriting the journal.
 - Added `executeTool()`’s optional `onStart` callback to expose the nested call ID at dispatch.

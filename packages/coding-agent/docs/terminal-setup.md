@@ -39,6 +39,14 @@ Source copying applies to built-in Markdown and text components, including Markd
 
 Regular mode and terminal-native selection use the terminal's copying behavior.
 
+## Reply to selected text
+
+In fullscreen mode, select a sentence or part of a tool result, then click **Reply** above the editor. Pi quotes just the selected source at the start of your draft. Type your response, edit the quote, or select another passage and click **Reply** again to add it to the same quote. Undo removes one addition at a time.
+
+Nothing is sent until you submit. While Pi is working, `Enter` steers and `Alt+Enter` queues a follow-up (`Ctrl+Q` on Windows and WSL). The queue shows your words first, followed by a preview of the quote.
+
+`Alt+R` also starts a reply when your terminal forwards it. If `Option+R` types `®` on macOS, click **Reply** or [remap `app.message.reply`](keybindings.md#assign-keybindings). Reply works with copy-on-select on or off.
+
 ## Kitty
 
 Kitty supports the required keyboard protocol without additional configuration.

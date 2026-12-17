@@ -65,6 +65,10 @@ const APP_KEYBINDINGS = {
 		defaultKeys: "ctrl+x",
 		description: "Copy selection or last assistant message",
 	},
+	"app.message.reply": {
+		defaultKeys: "alt+r",
+		description: "Quote the fullscreen transcript selection in the editor",
+	},
 	"app.message.followUp": {
 		defaultKeys: windowsKeybindings ? "ctrl+q" : "alt+enter",
 		description: "Queue follow-up message",
