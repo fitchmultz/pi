@@ -553,13 +553,22 @@ export class Editor implements Component, Focusable {
 	}
 
 	/** Internal setText that doesn't reset history state - used by navigateHistory */
-	private setTextInternal(text: string, cursorPlacement: "start" | "end" = "end"): void {
+	private setTextInternal(
+		text: string,
+		cursorPlacement: "start" | "end" | { line: number; col: number } = "end",
+	): void {
 		// Replaced text did not come from the completion that removed a trigger (see removedTrigger).
 		this.removedTrigger = undefined;
 		const lines = text.split("\n");
 		this.state.lines = lines.length === 0 ? [""] : lines;
-		this.state.cursorLine = cursorPlacement === "start" ? 0 : this.state.lines.length - 1;
-		this.setCursorCol(cursorPlacement === "start" ? 0 : this.state.lines[this.state.cursorLine]?.length || 0);
+		const cursor =
+			cursorPlacement === "start"
+				? { line: 0, col: 0 }
+				: cursorPlacement === "end"
+					? { line: lines.length - 1, col: lines.at(-1)!.length }
+					: cursorPlacement;
+		this.state.cursorLine = cursor.line;
+		this.setCursorCol(cursor.col);
 		// Reset scroll - render() will adjust to show cursor
 		this.scrollOffset = 0;
 
@@ -1098,8 +1107,8 @@ export class Editor implements Component, Focusable {
 		this.setTextInternal(normalized);
 	}
 
-	/** Insert visible text in one undo step, keeping pastes and leaving the cursor at the end. */
-	insertTextAt(offset: number, text: string): void {
+	/** Insert visible text in one undo step, keeping pastes and defaulting the cursor to the end. */
+	insertTextAt(offset: number, text: string, cursor?: { line: number; col: number }): void {
 		if (!text) return;
 		this.beginTextInsertion();
 		const draft = this.getText();
@@ -1113,7 +1122,7 @@ export class Editor implements Component, Focusable {
 			before = rename(before);
 			after = rename(after);
 		}
-		this.setTextInternal(before + this.normalizeText(text) + after);
+		this.setTextInternal(before + this.normalizeText(text) + after, cursor);
 	}
 
 	/**

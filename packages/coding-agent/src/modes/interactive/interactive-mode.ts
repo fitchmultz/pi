@@ -3271,8 +3271,8 @@ export class InteractiveMode {
 		const draft = this.editor.insertTextAt
 			? this.editor.getText()
 			: (this.editor.getExpandedText?.() ?? this.editor.getText());
-		const insertion = replyInsertion(draft, text);
-		if (this.editor.insertTextAt) this.editor.insertTextAt(insertion.offset, insertion.text);
+		const insertion = replyInsertion(draft, text, this.editor.getCursor?.());
+		if (this.editor.insertTextAt) this.editor.insertTextAt(insertion.offset, insertion.text, insertion.cursor);
 		else this.editor.setText(draft.slice(0, insertion.offset) + insertion.text + draft.slice(insertion.offset));
 		if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
 		this.ui.requestRender();

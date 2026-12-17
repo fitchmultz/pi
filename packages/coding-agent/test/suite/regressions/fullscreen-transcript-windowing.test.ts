@@ -1071,6 +1071,62 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(editor.getExpandedText()).toBe(draft);
 	});
 
+	test.each(["Intro\n", "Intro\n\n", "Replying to:\n> Alpha\n\nA\n"])(
+		"Reply opens an independent block after %j and groups another selection there",
+		async (draft) => {
+			const seed = await harnessWith();
+			const sm = SessionManager.create(seed.tempDir);
+			sm.appendMessage(fauxAssistantMessage("Beta and Gamma"));
+			const { terminal, internals, mode } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+			const { renderer, defaultEditor: editor } = internals;
+			terminal.sendInput(`\x1b[200~${draft}\x1b[201~`);
+			await terminal.waitForRender(renderer);
+			selectText(terminal, "Beta");
+			await terminal.waitForRender(renderer);
+			const reply = locate(terminal, "Reply ·");
+			terminal.sendInput(`\x1b[<0;${reply}M`);
+			terminal.sendInput(`\x1b[<0;${reply}m`);
+			const prefix = `${draft.trimEnd()}\n\nReplying to:\n> Beta`;
+			expect(editor.getText()).toBe(`${prefix}\n\n`);
+			await terminal.waitForRender(renderer);
+			selectText(terminal, "Gamma");
+			terminal.sendInput("\x1br");
+			terminal.sendInput("B");
+			const expected = `${prefix}\n>\n> Gamma\n\nB`;
+			expect(editor.getText()).toBe(expected);
+			terminal.sendInput("\r");
+			expect(await mode.getUserInput()).toBe(expected);
+		},
+	);
+
+	test.each(["Later", "Replying to:\n> Later\n\nC"])(
+		"Reply preserves a suffix of %j and undoes to the open paragraph",
+		async (suffix) => {
+			const seed = await harnessWith();
+			const sm = SessionManager.create(seed.tempDir);
+			sm.appendMessage(fauxAssistantMessage("Beta and Gamma"));
+			const { terminal, internals } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+			const { renderer, defaultEditor: editor } = internals;
+			const paste = "draft".repeat(220);
+			terminal.sendInput(`\x1b[200~${paste}\x1b[201~`);
+			terminal.sendInput(`\x1b[200~\n\n${suffix}\x1b[201~`);
+			for (const _ of suffix.split("\n")) terminal.sendInput("\x1b[A");
+			await terminal.waitForRender(renderer);
+			const before = editor.getText();
+			selectText(terminal, "Beta");
+			terminal.sendInput("\x1br");
+			expect(editor.getCursor()).toEqual({ line: 5, col: 0 });
+			terminal.sendInput("\x1b[45;5u");
+			expect(editor.getCursor()).toEqual({ line: 1, col: 0 });
+			expect(editor.getText()).toBe(before);
+			selectText(terminal, "Beta");
+			terminal.sendInput("\x1br");
+			terminal.sendInput("B");
+			const after = suffix === "Later" ? "\nLater" : `\n\n${suffix}`;
+			expect(editor.getExpandedText()).toBe(`${paste}\n\nReplying to:\n> Beta\n\nB${after}`);
+		},
+	);
+
 	test("Reply appends a passage without dropping a paste edited into the previous quote", async () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);
@@ -1129,7 +1185,7 @@ describe("fullscreen progressive transcript hydration", () => {
 			expect(harness.session.getSteeringMessages()).toEqual([]);
 			terminal.sendInput("\r");
 			await vi.waitFor(() => expect(harness.session.getSteeringMessages()).toEqual([expected]));
-			const followUp = "Replying to:\n> A much longer sentence from the report\n\ncheck again";
+			const followUp = "Replying to:\n> Alpha\n\ncheck\n\nReplying to:\n> secret excerpt\n\nagain";
 			terminal.sendInput(`\x1b[200~${followUp}\x1b[201~`);
 			terminal.sendInput("\x1b\r");
 			await vi.waitFor(() => expect(harness.session.getFollowUpMessages()).toEqual([followUp]));

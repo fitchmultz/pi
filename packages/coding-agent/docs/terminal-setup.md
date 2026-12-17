@@ -41,7 +41,9 @@ Regular mode and terminal-native selection use the terminal's copying behavior.
 
 ## Reply to selected text
 
-In fullscreen mode, select a sentence or part of a tool result, then click **Reply** above the editor. Pi quotes just the selected source at the start of your draft. Type your response, edit the quote, or select another passage and click **Reply** again to add it to the same quote. Undo removes one addition at a time.
+In fullscreen mode, select a sentence or part of a tool result, then click **Reply** above the editor. Pi quotes just the selected source. If you've already typed an answer, Pi puts the quote above it. Select another passage and click **Reply** again to answer both together.
+
+To answer passages separately, finish your first answer, start a new line with `Shift+Enter` or `Ctrl+J`, then select the next passage and click **Reply**. Pi adds a separate quote there and leaves the cursor below it. Undo removes one addition at a time.
 
 Nothing is sent until you submit. While Pi is working, `Enter` steers and `Alt+Enter` queues a follow-up (`Ctrl+Q` on Windows and WSL). The queue shows your words first, followed by a preview of the quote.
 

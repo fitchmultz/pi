@@ -118,7 +118,7 @@ A steering message enters after the current assistant turn and its tool calls. A
 
 ### Quoted replies
 
-The fullscreen [Reply action](terminal-setup.md#reply-to-selected-text) creates ordinary editable prompt text. `formatReplyBlock(quote, reply)` formats it; `parseReplyBlock(text)` returns `{ quote, reply }` or `null` for other text. Both are available from the root SDK, `/sdk` and `/headless`.
+The fullscreen [Reply action](terminal-setup.md#reply-to-selected-text) creates ordinary editable prompt text. `formatReplyBlock(quote, reply)` formats it; `parseReplyBlock(text)` returns `{ quote, reply }` for a single leading block or `null` if there are no blocks. Both are available from the root SDK, `/sdk` and `/headless`.
 
 ```typescript
 const text = formatReplyBlock("First line\n\nSecond line", "nice");
@@ -126,7 +126,9 @@ const text = formatReplyBlock("First line\n\nSecond line", "nice");
 const words = parseReplyBlock(text)?.reply ?? text;
 ```
 
-The parser preserves the response body, including its whitespace. A submitted quote with no response has an empty `reply`. The format describes editable text, not authenticated authorship.
+Blocks start at the beginning of the message or after a blank line. With introductory prose or multiple blocks, the result also includes `parts` in message order. Each part has a `quote` (`null` for the introduction) and its own `reply`. The top-level `quote` joins only passages, and `reply` joins only nonempty responses and the introduction, with blank lines between them.
+
+The parser preserves response bodies, including their whitespace. A submitted quote with no response has an empty `reply`. The format describes editable text, not authenticated authorship.
 
 <a id="background-work"></a>
 
