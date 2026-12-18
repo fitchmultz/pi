@@ -831,6 +831,12 @@ describe("macOS's ps answers", () => {
 		assert.equal(kept(LIVE, answer), false);
 	});
 
+	it("a negative uid in the listing does not keep a stale run", () => {
+		const row = "-42 5678 1 5678 ?? S Mon Dec  1 10:00:00 2025\n";
+		const answer = `(args) => args.includes("-p") ? { status: 1, stdout: "", stderr: "" } : { status: 0, stdout: ${JSON.stringify(row)}, stderr: "" }`;
+		assert.equal(kept(LIVE, answer), false);
+	});
+
 	it("ps output it can't read is no answer that the owner is gone", () => {
 		const answer = `(args) => ({ status: 0, stdout: args.includes("-p") ? "garbage\\n" : "", stderr: "" })`;
 		assert.equal(kept(LIVE, answer), true);
