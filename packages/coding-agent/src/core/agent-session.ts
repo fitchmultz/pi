@@ -194,6 +194,7 @@ import {
 	type BuildSystemPromptOptions,
 	buildSystemPrompt,
 	buildSystemPromptSections,
+	buildSystemPromptUpdate,
 	diffSystemPromptSections,
 	type NormalizedBuildSystemPromptOptions,
 	normalizeBuildSystemPromptOptions,
@@ -3437,11 +3438,7 @@ export class AgentSession {
 		this._runPersistentClockMode = clockMode;
 		// The model may have changed since the options were built (setModel, cycleModel, extensions).
 		options.model = this._promptModel();
-		const sections = diffSystemPromptSections(
-			getCurrentSystemMessage(messages)?.sections ?? {},
-			buildSystemPromptSections(options),
-		);
-		return sections ? { role: "system", content: "", sections, timestamp: Date.now() } : undefined;
+		return buildSystemPromptUpdate(getCurrentSystemMessage(messages)?.sections ?? {}, options);
 	}
 
 	/**

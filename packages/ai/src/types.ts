@@ -696,6 +696,11 @@ export interface SystemMessage {
 	 * the original. Avoid integer-like names; JSON objects reorder those.
 	 */
 	sections?: Record<string, string | null>;
+	/**
+	 * UTF-16 start offsets of inserted bullet lines in each new section, in order. An inline update
+	 * can show just these lines; `sections` always holds the complete replacement for replay.
+	 */
+	sectionAdditions?: Record<string, number[]>;
 	/** Complete definitions of tools that become available at this point. */
 	toolsAdded?: Tool[];
 	/** Tools that stop being available at this point. */
