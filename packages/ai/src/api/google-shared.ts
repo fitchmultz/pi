@@ -587,9 +587,7 @@ function buildHopUsage(
 	};
 	calculateCost(model, usage);
 	if (api === "google-generative-ai") {
-		// @google/genai 3.7.0 retains this wire field on GenerateContentResponseUsageMetadata but omits it from its type.
-		const serviceTier = "serviceTier" in usageMetadata ? usageMetadata.serviceTier : undefined;
-		applyGoogleServiceTierPricing(model, usage, serviceTier);
+		applyGoogleServiceTierPricing(model, usage, usageMetadata.serviceTier);
 	}
 	return { usage, promptTokens };
 }
@@ -1011,8 +1009,7 @@ function generateFilePart(modelId: string, file: GoogleFile): FunctionResponsePa
 	if ((part.videoMetadata || processing === "static") && isGeminiHeliumModelId(modelId)) {
 		part.mediaProcessing = MediaProcessing.STATIC;
 	} else if (processing === "auto") {
-		// GenerateContent accepts AUTO, but @google/genai 3.7.0 omits it from the enum.
-		part.mediaProcessing = "AUTO" as MediaProcessing;
+		part.mediaProcessing = MediaProcessing.AUTO;
 	} else if (processing === "agentic") {
 		part.mediaProcessing = MediaProcessing.AGENTIC;
 	}
