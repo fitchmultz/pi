@@ -3643,6 +3643,13 @@ export class InteractiveMode {
 		// Save text from current editor before switching
 		const currentText = this.editor.getExpandedText?.() ?? this.editor.getText();
 		const markers = this.editor.atomicMarkers;
+		const transferDraft = (next: EditorComponent) => {
+			// Both default and extension editors can be reused after this draft is submitted.
+			// Leave no undoable image markers behind in the editor handing off the draft.
+			if (this.draftImages && this.editor !== next) this.editor.resetForSubmit?.();
+			next.setText(currentText);
+			if (markers?.length) next.atomicMarkers = markers;
+		};
 
 		// An open extension dialog keeps the editor slot; the new editor is shown when the last dialog closes.
 		const dialogOpen = this.extensionDialogs.length > 0;
@@ -3659,8 +3666,7 @@ export class InteractiveMode {
 			newEditor.onSubmit = this.defaultEditor.onSubmit;
 			newEditor.onChange = this.defaultEditor.onChange;
 
-			// Copy text from previous editor
-			newEditor.setText(currentText);
+			transferDraft(newEditor);
 
 			// Copy appearance settings if supported
 			if (newEditor.borderColor !== undefined) {
@@ -3702,12 +3708,10 @@ export class InteractiveMode {
 
 			this.editor = newEditor;
 		} else {
-			// Restore default editor with text from custom editor
-			this.defaultEditor.setText(currentText);
+			transferDraft(this.defaultEditor);
 			this.editor = this.defaultEditor;
 		}
 
-		if (markers?.length) this.editor.atomicMarkers = markers;
 		if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
 		if (this.activeStatusIndicator) {
 			this.statusContainer.clear();
@@ -4231,9 +4235,9 @@ export class InteractiveMode {
 			// An active run polls steering as soon as auto-compaction finishes. Start input
 			// hooks now; waiting for compaction_end can miss that poll.
 			if (this.session.isCompacting && !this.session.isStreaming) {
+				this.editor.setText("");
 				if (this.isExtensionCommand(text)) {
 					this.editor.addToHistory?.(text);
-					this.editor.setText("");
 					await this.session.prompt(text);
 				} else {
 					this.queueCompactionMessage(prompt, "steer");
@@ -5924,24 +5928,24 @@ export class InteractiveMode {
 
 	private async handleFollowUp(): Promise<void> {
 		const draft = (this.editor.getExpandedText?.() ?? this.editor.getText()).trim();
-		if (!draft) return;
+		const idle = !this.session.isCompacting && !this.session.isStreaming;
+		if (!draft || (idle && !this.editor.onSubmit)) return;
+		const markers = this.editor.atomicMarkers;
+		if (this.editor.resetForSubmit) this.editor.resetForSubmit();
+		else this.editor.setText("");
+
 		// When idle, let the normal submit path consume the draft, including its attachments.
-		if (!this.session.isCompacting && !this.session.isStreaming) {
-			if (this.editor.onSubmit) {
-				const markers = this.editor.atomicMarkers;
-				this.editor.setText("");
-				this.editor.onSubmit(draft, markers);
-			}
+		if (idle) {
+			this.editor.onSubmit?.(draft, markers);
 			return;
 		}
-		const prompt = this.takeDraft(draft);
+		const prompt = this.takeDraft(draft, markers);
 		const { text, images } = prompt;
 
 		// Queue input during compaction (extension commands execute immediately)
 		if (this.session.isCompacting) {
 			if (this.isExtensionCommand(text)) {
 				this.editor.addToHistory?.(text);
-				this.editor.setText("");
 				await this.session.prompt(text);
 			} else {
 				this.queueCompactionMessage(prompt, "followUp");
@@ -5952,7 +5956,6 @@ export class InteractiveMode {
 		// Alt+Enter queues a follow-up message (waits until agent finishes)
 		// This handles extension commands (execute immediately), prompt template expansion, and queueing
 		this.editor.addToHistory?.(text);
-		this.editor.setText("");
 		await this.session.prompt(text, { streamingBehavior: "followUp", images });
 		this.updatePendingMessagesDisplay();
 		this.ui.requestRender();
@@ -6278,7 +6281,6 @@ export class InteractiveMode {
 	private queueCompactionMessage(prompt: QueuedPrompt, mode: "steer" | "followUp"): void {
 		this.compactionQueuedMessages.push({ ...prompt, mode });
 		this.editor.addToHistory?.(prompt.text);
-		this.editor.setText("");
 		this.updatePendingMessagesDisplay();
 		this.showStatus("Queued message for after compaction");
 	}

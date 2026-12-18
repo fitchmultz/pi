@@ -1426,11 +1426,16 @@ export class Editor implements Component, Focusable {
 	}
 
 	private submitValue(): void {
+		const result = this.expandPasteMarkers(this.state.lines.join("\n")).trim();
+		const markers = this.atomicMarkers;
+		this.resetForSubmit();
+		if (markers.length) this.onSubmit?.(result, markers);
+		else this.onSubmit?.(result);
+	}
+
+	resetForSubmit(): void {
 		this.cancelAutocomplete();
 		this.removedTrigger = undefined;
-		const result = this.expandPasteMarkers(this.state.lines.join("\n")).trim();
-
-		const markers = this.atomicMarkers;
 		this.state = { lines: [""], cursorLine: 0, cursorCol: 0, atomicMarkers: [] };
 		// The layout holds several times the text; a hidden editor would keep it until it renders again.
 		this.visualLayout = undefined;
@@ -1442,8 +1447,6 @@ export class Editor implements Component, Focusable {
 		this.lastAction = null;
 
 		if (this.onChange) this.onChange("");
-		if (markers.length) this.onSubmit?.(result, markers);
-		else this.onSubmit?.(result);
 	}
 
 	private handleBackspace(): void {

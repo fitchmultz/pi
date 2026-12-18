@@ -29,6 +29,9 @@ export interface EditorComponent extends Component {
 	/** Called when user submits (e.g., Enter key) */
 	onSubmit?: (text: string, atomicMarkers?: readonly string[]) => void;
 
+	/** Clear the submitted draft and its undo state, retaining input history. Does not call onSubmit. */
+	resetForSubmit?(): void;
+
 	/** Called when text changes */
 	onChange?: (text: string) => void;
 

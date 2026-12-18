@@ -2,10 +2,12 @@ import { fauxAssistantMessage, type ImageContent } from "@earendil-works/pi-ai";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
+import type { ExtensionUIContext } from "../../../src/core/extensions/index.ts";
 import { createAgentSession } from "../../../src/core/sdk.ts";
 import { parseWorkingSession } from "../../../src/core/working-session.ts";
+import { CustomEditor } from "../../../src/modes/interactive/components/custom-editor.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
-import { createHarness, type Harness } from "../harness.ts";
+import { createHarness, type Harness, type HarnessOptions } from "../harness.ts";
 
 const image: ImageContent = {
 	type: "image",
@@ -31,17 +33,18 @@ async function openTerminal(session: Harness["session"], agentDir: string) {
 	);
 	await mode.init();
 	void mode.run();
-	const { defaultEditor } = mode as unknown as { defaultEditor: { getExpandedText(): string } };
+	const view = mode as unknown as { editor: CustomEditor; defaultEditor: CustomEditor };
 	return {
 		key: (data: string) => terminal.sendInput(data),
-		draft: () => defaultEditor.getExpandedText(),
+		draft: () => view.editor.getExpandedText(),
+		customEditor: () => view.editor !== view.defaultEditor,
 		stop: () => mode.stop("resume-hint"),
 	};
 }
 
-async function busyTerminal() {
+async function busyTerminal(options: HarnessOptions = {}) {
 	vi.stubEnv("PI_OFFLINE", "1");
-	const h = await createHarness({ models: [{ id: "vision", input: ["text", "image"] }] });
+	const h = await createHarness({ models: [{ id: "vision", input: ["text", "image"] }], ...options });
 	const { session } = h;
 	const started = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();
@@ -69,10 +72,104 @@ async function busyTerminal() {
 	key("start");
 	key("\r");
 	await started.promise;
-	return { ...ui, session, agentDir: h.tempDir, release: release.resolve, delivered: delivered.promise };
+	return {
+		...ui,
+		session,
+		agentDir: h.tempDir,
+		release: release.resolve,
+		delivered: delivered.promise,
+		appendResponses: h.appendResponses,
+	};
 }
 
 describe("editing queued image prompts", () => {
+	test.each(["idle", "streaming", "compacting", "custom", "switched", "reused"])(
+		"undo stops at Alt+Enter instead of binding an old caption to a new image (%s)",
+		async (state) => {
+			const started = Promise.withResolvers<void>();
+			const finish = Promise.withResolvers<void>();
+			let ui!: ExtensionUIContext;
+			let custom: CustomEditor | undefined;
+			const install = () =>
+				ui.setEditorComponent((tui, theme, keys) => {
+					custom ??= new CustomEditor(tui, theme, keys);
+					return custom;
+				});
+			const { session, key, release, delivered, draft, appendResponses, customEditor } = await busyTerminal({
+				settings: { compaction: { keepRecentTokens: 1 } },
+				extensionFactories: [
+					(pi) => {
+						pi.on("session_start", (_, ctx) => {
+							ui = ctx.ui;
+							if (state === "custom" || state === "reused") install();
+						});
+						pi.on("session_before_compact", async ({ preparation: { firstKeptEntryId, tokensBefore } }) => {
+							started.resolve();
+							await finish.promise;
+							return { compaction: { summary: "summary", firstKeptEntryId, tokensBefore, details: {} } };
+						});
+					},
+				],
+			});
+			await session.steer("caption A", [image]);
+			key("\x1b[1;3A");
+			if (state === "switched") install();
+			if (state === "reused") ui.setEditorComponent(undefined);
+			expect(customEditor()).toBe(state === "custom" || state === "switched");
+			if (state !== "streaming") {
+				release();
+				await session.waitForIdle();
+			}
+			const compact = state === "compacting" ? session.compact() : undefined;
+			try {
+				if (compact) await started.promise;
+				key("\x1b\r");
+				if (state === "streaming")
+					await vi.waitFor(() => expect(session.getFollowUpMessages()).toEqual(["caption A"]));
+			} finally {
+				release();
+				finish.resolve();
+				await compact;
+			}
+			expect(await delivered).toEqual([{ type: "text", text: "caption A" }, image]);
+			await session.waitForIdle();
+			if (state === "switched") ui.setEditorComponent(undefined);
+			if (state === "reused") install();
+			expect(customEditor()).toBe(state === "custom" || state === "reused");
+			await session.steer("caption B", [otherImage]);
+			key("\x1b[1;3A");
+			expect(draft()).toContain("caption B");
+			key("\x1f"); // Undo restoring B.
+			expect(draft()).toBe("");
+			key("\x1f"); // Must not reach behind the Alt+Enter submission.
+			const next = Promise.withResolvers<unknown>();
+			appendResponses([
+				(context) => {
+					next.resolve(context.messages.findLast((message) => message.role === "user")?.content);
+					return fauxAssistantMessage("done");
+				},
+			]);
+			key("updated");
+			key("\r");
+			expect(await next.promise).toEqual([{ type: "text", text: "updated" }]);
+		},
+	);
+
+	test("Alt+Enter keeps plain prompts in history and subsequent edits undoable", async () => {
+		const { session, key, release, delivered, draft } = await busyTerminal();
+		key("original");
+		key("\x1b\r");
+		await vi.waitFor(() => expect(session.getFollowUpMessages()).toEqual(["original"]));
+		release();
+		expect(await delivered).toEqual([{ type: "text", text: "original" }]);
+		key("\x1b[A");
+		expect(draft()).toBe("original");
+		key("\x1b[200~edited \x1b[201~");
+		expect(draft()).toBe("edited original");
+		key("\x1f");
+		expect(draft()).toBe("original");
+	});
+
 	test("Alt+Up keeps the caption, the existing draft and the image when steering again", async () => {
 		const { session, key, release, delivered, draft } = await busyTerminal();
 		await session.sendUserMessage([{ type: "text", text: "diagram" }, image], { deliverAs: "steer" });
