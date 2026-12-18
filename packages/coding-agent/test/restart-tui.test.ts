@@ -43,6 +43,7 @@ interface Receipt {
 	sessionFile: string;
 	endpoint: string;
 	text?: string;
+	messageType?: "user" | "custom";
 	calls?: number;
 	idle?: boolean;
 	environment?: Record<string, string>;
@@ -145,9 +146,10 @@ export default function(pi) {
 			: ""
  }
  pi.on('before_agent_start', async (event,ctx) => {
+  const text = event.messageType === 'user' ? event.prompt : event.message.content;
   ${
 		onTerminalStop
-			? `if (event.prompt === 'Seed prompt') process.stdin.once('pause', () => {
+			? `if (text === 'Seed prompt') process.stdin.once('pause', () => {
    ${
 		onTerminalStop === "wake"
 			? `record('wake-on-stop',ctx);
@@ -158,13 +160,13 @@ export default function(pi) {
   });`
 			: ""
   }
-  if (${settledFollowup === true} && event.prompt === 'Deferred settled followup') {
+  if (${settledFollowup === true} && text === 'Deferred settled followup') {
    record('deferred-start',ctx);
    while (!existsSync(${JSON.stringify(join(root, "release-deferred"))})) await new Promise(r=>setTimeout(r,10));
   }
-  queueSettledFollowup = ${settledFollowup === true} && event.prompt === 'Trigger settled followup';
-  const resumed = event.prompt.startsWith('[Restart continuation]');
-  record('prompt',ctx,{text:event.prompt});
+  queueSettledFollowup = ${settledFollowup === true} && text === 'Trigger settled followup';
+  const resumed = text.startsWith('[Restart continuation]');
+  record('prompt',ctx,{text,messageType:event.messageType});
   faux.setResponses(resumed ? [fauxAssistantMessage('Continuation handled')] : [
    fauxAssistantMessage([fauxToolCall('completed_work',{}), ${restartCommand || nested ? `fauxToolCall('bash',{command:${JSON.stringify(restartCommand ?? nested?.command)}})` : "fauxToolCall('completed_work',{})"}],{stopReason:'toolUse'}),
    fauxAssistantMessage('Seed completed')
@@ -545,7 +547,9 @@ export default function(pi) {
 			{ trigger: "restart", process: { pid: second.pid, mode: "tui", launcherPid: first.owner } },
 		]);
 		const continuation = entries.findIndex(
-			(entry) => entry.message?.role === "user" && JSON.stringify(entry).includes("Continue after nested workers"),
+			(entry) =>
+				entry.customType === "restart-continuation" &&
+				JSON.stringify(entry).includes("Continue after nested workers"),
 		);
 		expect(entries.indexOf(records[1]!)).toBe(continuation - 1);
 	}
@@ -577,35 +581,40 @@ export default function(pi) {
 			expect(starts[1].version).toBe(rollback ? "v1" : "v2");
 			const prompts = receipts.filter((r) => r.event === "prompt");
 			expect(prompts).toHaveLength(2);
-			expect(prompts[1].text).toContain("[Restart continuation]");
-			expect(prompts[1].text).toContain("Continue the task once");
+			expect(prompts[1]).toMatchObject({
+				messageType: "custom",
+				text: "[Restart continuation]\nShell handoff (not user input):\nContinue the task once",
+			});
 			expect(receipts.filter((r) => r.event === "work")).toHaveLength(1);
 			expect(receipts.findIndex((r) => r.event === "shutdown")).toBeLessThan(
 				receipts.findIndex((r) => r.pid === starts[1].pid),
 			);
 			const journal = readFileSync(starts[1].sessionFile, "utf8");
 			expect(journal).toContain("Restart queued.");
-			const users = journal
+			const entries = journal
 				.trim()
 				.split("\n")
 				.map(
 					(line) =>
-						JSON.parse(line) as {
-							type: string;
-							message?: { role: string; content: Array<{ type: string; text?: string }> };
-						},
-				)
-				.filter((entry) => entry.type === "message" && entry.message?.role === "user");
-			expect(users).toHaveLength(2);
+						JSON.parse(line) as { customType?: string; message?: { role: string }; data?: { trigger?: string } },
+				);
+			expect(entries.filter((entry) => entry.message?.role === "user")).toHaveLength(1);
+			expect(entries.filter((entry) => entry.customType === "restart-continuation")).toEqual([
+				expect.objectContaining({ type: "custom_message", content: prompts[1].text, display: true }),
+			]);
 			expect(f.screen()).not.toContain("To resume this session:");
 			if (rollback) {
-				expect(prompts[1].text).toContain("exited before becoming ready");
+				expect(entries.filter((entry) => entry.customType?.startsWith("restart-"))).toMatchObject([
+					{
+						type: "custom_message",
+						customType: "restart-failure",
+						content: expect.stringContaining("exited before becoming ready"),
+					},
+					{ customType: "restart-continuation" },
+				]);
 				expect(readFileSync(join(f.root, "candidate-starts"), "utf8").trim().split("\n")).toHaveLength(1);
 			}
-			const runtimeTriggers = journal
-				.trim()
-				.split("\n")
-				.map((line) => JSON.parse(line) as { customType?: string; data?: { trigger?: string } })
+			const runtimeTriggers = entries
 				.filter((entry) => entry.customType === "pi.runtime")
 				.map((entry) => entry.data?.trigger);
 			expect(runtimeTriggers).toEqual(["startup", "restart"]);
@@ -626,7 +635,7 @@ export default function(pi) {
 		await expect(requestRestart(endpoint, {})).rejects.toThrow("unsent editor text");
 		expect(f.screen()).toContain("draft must survive");
 		f.keys("C-c");
-		f.keys("/restart Slash continuation", "Enter");
+		f.keys("/restart Shell handoff (not user input): Continue the task once", "Enter");
 		await f.wait((r) => r.filter((x) => x.event === "settled").length === 2);
 		expect(f.read().flatMap((r) => r.start ?? [])).toEqual([
 			{ type: "session_start", reason: "startup" },
@@ -636,8 +645,11 @@ export default function(pi) {
 			f
 				.read()
 				.filter((r) => r.event === "prompt")
-				.at(-1)?.text,
-		).toBe("[Restart continuation]\nSlash continuation");
+				.at(-1),
+		).toMatchObject({
+			messageType: "user",
+			text: "[Restart continuation]\nShell handoff (not user input): Continue the task once",
+		});
 		expect(f.read().filter((r) => r.event === "work")).toHaveLength(2);
 	});
 
@@ -742,11 +754,16 @@ export default function(pi) {
 		const receipts = f.read();
 		expect(receipts.filter((r) => r.event === "start")).toHaveLength(3);
 		const continuations = receipts.filter((r) => r.event === "prompt" && r.pid === rollback.pid);
-		expect(continuations.map((r) => r.text)).toEqual([
-			expect.stringContaining("made no startup progress within 8 seconds"),
+		expect(continuations).toEqual([
+			expect.objectContaining({ messageType: "user", text: "[Restart continuation]\nContinue after rollback" }),
 		]);
-		expect(continuations[0].text).toContain("Last startup step: starting extensions and discovering resources.");
-		expect(continuations[0].text).toContain("Continue after rollback");
+		const entries = readFileSync(rollback.sessionFile, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line) as { customType?: string; content?: string });
+		const failure = entries.find((entry) => entry.customType === "restart-failure");
+		expect(failure?.content).toContain("made no startup progress within 8 seconds");
+		expect(failure?.content).toContain("Last startup step: starting extensions and discovering resources.");
 	});
 
 	it("reports a failed restart capture with a resume command instead of crashing", async () => {
@@ -798,7 +815,7 @@ export default function(pi) {
 		);
 		expect(receipts.filter((r) => r.event === "prompt").map((r) => r.text)).toEqual([
 			"Seed prompt",
-			"[Restart continuation]\nContinue after admitted work",
+			"[Restart continuation]\nShell handoff (not user input):\nContinue after admitted work",
 		]);
 		expect(receipts.filter((r) => r.event === "work")).toHaveLength(2);
 		const entries = readFileSync(original.sessionFile, "utf8")
@@ -860,7 +877,7 @@ export default function(pi) {
 			"Seed prompt",
 			"Trigger settled followup",
 			"Deferred settled followup",
-			"[Restart continuation]\nContinue after followup",
+			"[Restart continuation]\nShell handoff (not user input):\nContinue after followup",
 		]);
 		const originalPid = receipts.find((r) => r.event === "start")!.pid;
 		expect(receipts.findIndex((r) => r.event === "shutdown")).toBeGreaterThan(

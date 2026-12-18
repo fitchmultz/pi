@@ -14,7 +14,10 @@ pi restart --message "Verify the updated tool, then continue the task"
 
 The response says **Restart queued**, not ready or successfully activated. Pi waits for final idle: no streaming, running tools or extension commands/handlers, admitted UI/shortcut activity, automatic retry/compaction, queued steering/follow-up messages, or unfinished `agent_settled` handlers and their deferred actions. It runs `session_shutdown` handlers, exits gracefully, then starts the replacement.
 
-In the TUI, `/restart` does the same. `/restart <text>` supplies a continuation. Without text, the replacement waits for input. Supplied text is sent once, labelled `[Restart continuation]`.
+In the TUI, `/restart` does the same. Without text, the replacement waits for input. Supplied text starts one turn after startup, labelled `[Restart continuation]`. Its source determines how Pi records it:
+
+- `/restart <text>` in the editor sends your text as a user message.
+- `pi restart --message <text>` from a shell sends a visible `restart-continuation` custom message. It supplies context, not user approval. Extensions receive `before_agent_start` with `messageType: "custom"` and `event.message` instead of `event.prompt`.
 
 Requests require a saved session. Ephemeral sessions, stale session IDs, invalid runtime/extension paths, unsent editor drafts, and pending input that would be lost are refused. Drafts or pending input arriving after queueing cancel the restart rather than being discarded. An external editor or blocking dialog postpones restart; a returned draft cancels it. Interrupting the run, retry, or compaction cancels a pending restart. Normal quit and termination signals never request a replacement.
 
@@ -102,7 +105,7 @@ Without a pin, each restart re-resolves the original invocation path, including 
 
 Readiness is signalled only after TUI initialization. If the selected worker cannot start, exits before readiness (even with exit 0), or goes 60 seconds without reaching a later startup step, the launcher starts the **exact previous worker and arguments once**, resuming the same saved session with the previous explicit extensions and pin policy. Repeated or out-of-order progress messages do not extend the deadline.
 
-Models removed from the saved cycling list are omitted during restoration; the selected model must still exist. The startup failure is shown as a warning; when a message was supplied, the labelled continuation also includes it. Without a message, no model turn starts. If recovery also fails, Pi stops; it never loops. After a failed startup rollback, automatic restarts (`restartWhenStale`) suppress re-attempting that same failed runtime while keeping the footer indicator and manual `/restart`, resuming automatic restarts only if the target runtime changes again.
+Models removed from the saved cycling list are omitted during restoration; the selected model must still exist. The startup failure is shown as a warning. When a message was supplied, a separate `restart-failure` custom message reports the failure in the same turn. Without a message, no model turn starts. If recovery also fails, Pi stops; it never loops. After a failed startup rollback, automatic restarts (`restartWhenStale`) suppress re-attempting that same failed runtime while keeping the footer indicator and manual `/restart`, resuming automatic restarts only if the target runtime changes again.
 
 For each failed attempt, Pi reports the last startup step the worker reached, if available. For example, `Last startup step: starting extensions and discovering resources.` means the worker reported that step but did not report the next one.
 

@@ -26,7 +26,7 @@ import type { AgentSession } from "../../core/agent-session.ts";
 import type { ExtensionAPI, ExtensionContext, ManagedHost, ShutdownDisposition } from "../../core/extensions/types.ts";
 import type { StaleSource } from "../../core/loaded-sources.ts";
 import { getGitUpdateMarkerPath } from "../../core/package-resolver.ts";
-import { writeWorkingSession } from "../../core/working-session.ts";
+import { type WorkingSession, writeWorkingSession } from "../../core/working-session.ts";
 
 const guidance =
 	'Use /reload to apply changed extension source and resources. For core/runtime or clean-process changes, use bash: pi restart --message "what to continue after restarting". Keep the working runtime and extension files intact; activate staged paths for rollback. Run pi restart --help for options. Restart waits for final idle and does not replay completed commands.';
@@ -52,10 +52,12 @@ export interface RestartInputState {
 /** Whether a session can hand over to a replacement worker now. */
 type Readiness = { kind: "ready"; sessionFile: string } | { kind: "wait" } | { kind: "refuse"; reason: string };
 
+type RestartIntent = { request: RestartRequest; messageSource?: WorkingSession["restartMessageSource"] };
+
 type WorkerPhase =
 	| { kind: "starting"; inherited: boolean }
 	| { kind: "accepted" }
-	| { kind: "committed"; request: RestartRequest; session: Omit<RestartSession, "workingSession"> };
+	| { kind: "committed"; intent: RestartIntent; session: Omit<RestartSession, "workingSession"> };
 
 export interface ManagedRestart {
 	readonly host: ManagedHost;
@@ -103,7 +105,9 @@ function send(message: RestartWorkerMessage): Promise<void> {
 }
 
 /** Called only by the managed Node CLI, not by SDK hosts. */
-export function createManagedRestart(): ManagedRestart | undefined {
+export function createManagedRestart(
+	messageSource?: WorkingSession["restartMessageSource"],
+): ManagedRestart | undefined {
 	const encoded = process.env[RESTART_HANDOFF_ENV];
 	delete process.env[RESTART_HANDOFF_ENV];
 	delete process.env[RESTART_SOCKET_ENV];
@@ -142,7 +146,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 	let ctx: ExtensionContext | undefined;
 	let api: ExtensionAPI | undefined;
 	let started = false;
-	let pending: RestartRequest | undefined;
+	let pending: RestartIntent | undefined;
 	let workingSession: string | undefined;
 	let timer: NodeJS.Timeout | undefined;
 	let staleTimer: NodeJS.Timeout | undefined;
@@ -192,10 +196,10 @@ export function createManagedRestart(): ManagedRestart | undefined {
 		if (!sessionFile || !existsSync(sessionFile)) return { kind: "refuse", reason: "the session is not saved." };
 		return { kind: "ready", sessionFile };
 	};
-	const commit = (context: ExtensionContext, request: RestartRequest, sessionFile: string, notice: string) => {
+	const commit = (context: ExtensionContext, intent: RestartIntent, sessionFile: string, notice: string) => {
 		phase = {
 			kind: "committed",
-			request,
+			intent,
 			session: { sessionFile, sessionId: context.sessionManager.getSessionId() },
 		};
 		context.ui.notify(notice, "info");
@@ -212,9 +216,9 @@ export function createManagedRestart(): ManagedRestart | undefined {
 			timer = setTimeout(attempt, 100);
 			return;
 		}
-		const request = pending;
+		const intent = pending;
 		pending = undefined;
-		commit(ctx, request, ready.sessionFile, "Restarting Pi; resuming the same saved session.");
+		commit(ctx, intent, ready.sessionFile, "Restarting Pi; resuming the same saved session.");
 	};
 	/**
 	 * Compare an unpinned launcher invocation and this worker's install receipt against disk.
@@ -276,7 +280,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 		if (ready.kind === "ready") {
 			commit(
 				context,
-				{},
+				{ request: {} },
 				ready.sessionFile,
 				formatStaleRestartNotice(stale.length > 0, staleRuntimeKey !== undefined),
 			);
@@ -314,7 +318,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 		// The check must not keep a process alive that is otherwise done.
 		staleTimer.unref();
 	};
-	const queue = (value: unknown): string => {
+	const queue = (value: unknown, source: NonNullable<WorkingSession["restartMessageSource"]>): string => {
 		const request = parseRestartRequest(value);
 		if (!ctx || shutdown) throw new Error("Restart control is unavailable in this session");
 		if (pending || phase.kind === "committed") throw new Error("A restart is already queued");
@@ -330,7 +334,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 			if (!path.startsWith("builtin:") && !existsSync(path))
 				throw new Error(`Restart extension does not exist: ${path}`);
 		}
-		pending = request;
+		pending = { request, messageSource: request.message ? source : undefined };
 		// Let the requesting shell return its result before testing final idle.
 		timer = setTimeout(attempt, 100);
 		return "Restart queued. Pi will wait for final idle, then resume the same session.";
@@ -367,7 +371,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 						try {
 							if (Buffer.byteLength(text) > MAX_RESTART_BYTES) throw new Error("Restart request is too large");
 							socket.end(
-								`${JSON.stringify({ ok: true, message: queue(JSON.parse(text.slice(0, text.indexOf("\n")))) })}\n`,
+								`${JSON.stringify({ ok: true, message: queue(JSON.parse(text.slice(0, text.indexOf("\n"))), "shell") })}\n`,
 							);
 						} catch (error) {
 							socket.end(
@@ -433,7 +437,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 			description: "Restart Pi on the same saved session; optional text continues afterward",
 			handler: async (message, context) => {
 				try {
-					context.ui.notify(queue(message.trim() ? { message } : {}), "info");
+					context.ui.notify(queue(message.trim() ? { message } : {}, "user"), "info");
 				} catch (error) {
 					context.ui.notify(error instanceof Error ? error.message : String(error), "error");
 				}
@@ -468,11 +472,25 @@ export function createManagedRestart(): ManagedRestart | undefined {
 			startupWarning?.();
 			startupWarning = undefined;
 			if (handoff?.failure) ctx?.ui.notify(handoff.failure, "warning");
-			if (handoff?.message) {
-				api?.sendUserMessage(
-					`[Restart continuation]\n${handoff.failure ? `${handoff.failure}\n\n` : ""}${handoff.message}`,
-					{ expandPromptTemplates: false },
+			if (!handoff?.message) return;
+			if (handoff.failure) {
+				// Keep the diagnostic separate from user text and the continuation last for recovery.
+				api?.sendMessage(
+					{ customType: "restart-failure", content: `[Restart failure]\n${handoff.failure}`, display: true },
+					{ triggerTurn: false },
 				);
+			}
+			if (messageSource === "shell") {
+				api?.sendMessage(
+					{
+						customType: "restart-continuation",
+						content: `[Restart continuation]\nShell handoff (not user input):\n${handoff.message}`,
+						display: true,
+					},
+					{ triggerTurn: true },
+				);
+			} else {
+				api?.sendUserMessage(`[Restart continuation]\n${handoff.message}`, { expandPromptTemplates: false });
 			}
 		},
 		interrupt(reason = "the run was interrupted.") {
@@ -506,7 +524,7 @@ export function createManagedRestart(): ManagedRestart | undefined {
 				if (!workingSession) throw new Error("Managed restart has no complete native working-session state");
 				await send({
 					type: "pi:restart",
-					request: phase.request,
+					request: phase.intent.request,
 					session: { ...phase.session, workingSession },
 				});
 				artifactDirectory = undefined;
@@ -526,7 +544,11 @@ export function createManagedRestart(): ManagedRestart | undefined {
 				// Detached jobs survive worker replacement. Sleep readiness belongs to whole-compute exit.
 				artifactDirectory = realpathSync(mkdtempSync(join(tmpdir(), "pi-restart-state-")));
 				const path = join(artifactDirectory, "working-session.json");
-				writeWorkingSession(path, hold.state);
+				// The launcher stays loaded across worker upgrades and only forwards known request fields.
+				writeWorkingSession(path, {
+					...hold.state,
+					restartMessageSource: phase.kind === "committed" ? phase.intent.messageSource : undefined,
+				});
 				hold.assertHeld();
 				workingSession = path;
 			} catch (error) {
