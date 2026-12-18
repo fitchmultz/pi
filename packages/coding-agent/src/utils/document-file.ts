@@ -5,74 +5,71 @@ import type { DocumentAttachment } from "@earendil-works/pi-ai";
 import { DOCUMENT_MIME_TYPES, documentFilename } from "@earendil-works/pi-ai/utils/document";
 import { mediaFileSource } from "./media-file.ts";
 
+const loadZip = () => import("@zip.js/zip.js/lib/zip-core-custom.js");
+
 /** Keep the path in the replayable source, never in the name sent to a provider. */
 export async function localDocument(path: string, mimeType: string, stats: Stats): Promise<DocumentAttachment> {
 	return { type: "document", filename: documentFilename(path), mimeType, source: await mediaFileSource(path, stats) };
 }
 
-/** Inspect package names only. A local file stays on disk; a remote read already has all the bytes. */
+/** Inspect package names and the OpenDocument media type without unpacking document contents. */
 export async function zipDocumentMimeType(
 	path: string,
 	header: Buffer,
 	handle?: FileHandle,
 	size = header.length,
 ): Promise<string> {
+	const { Reader, TextWriter, Uint8ArrayReader, ZipReader } = await loadZip();
+	const source =
+		handle && header.length < size
+			? Object.assign(new Reader(handle), {
+					size,
+					readUint8Array: (offset: number, length: number) => readRange(handle, size, offset, length),
+				})
+			: new Uint8ArrayReader(header);
+	const zip = new ZipReader(source, { useWebWorkers: false });
 	const ext = extname(path).slice(1).toLowerCase();
-	if (ext === "odt" || ext === "odp" || ext === "ods") {
-		// OpenDocument §3.3: the first member stores its media type uncompressed with no extra field.
-		const mime = DOCUMENT_MIME_TYPES[ext];
-		if (
-			header.toString("latin1", 30, 38 + mime.length) === `mimetype${mime}` &&
-			header.readUInt16LE(8) === 0 &&
-			header.readUInt16LE(26) === 8 &&
-			header.readUInt16LE(28) === 0
-		)
-			return mime;
-	}
-	if (ext === "docx" || ext === "dotx" || ext === "xlsx" || ext === "pptx") {
-		const main = ext === "xlsx" ? "xl/workbook.xml" : ext === "pptx" ? "ppt/presentation.xml" : "word/document.xml";
-		if (await hasOfficeParts(header, size, handle, main)) return DOCUMENT_MIME_TYPES[ext];
+	try {
+		if (ext === "odt" || ext === "odp" || ext === "ods") {
+			// Some writers put the stored OpenDocument marker after the content and styles.
+			const mime = DOCUMENT_MIME_TYPES[ext];
+			for await (const entry of zip.getEntriesGenerator()) {
+				if (entry.directory || entry.filename !== "mimetype") continue;
+				if (
+					entry.compressionMethod === 0 &&
+					entry.compressedSize === mime.length &&
+					entry.uncompressedSize === mime.length &&
+					(await entry.getData(new TextWriter())) === mime
+				)
+					return mime;
+				break;
+			}
+		} else if (ext === "docx" || ext === "dotx" || ext === "xlsx" || ext === "pptx") {
+			const main =
+				ext === "xlsx" ? "xl/workbook.xml" : ext === "pptx" ? "ppt/presentation.xml" : "word/document.xml";
+			const required = new Set(["[Content_Types].xml", "_rels/.rels", main]);
+			for await (const entry of zip.getEntriesGenerator()) {
+				if (!entry.directory && required.delete(entry.filename) && !required.size) return DOCUMENT_MIME_TYPES[ext];
+			}
+		}
+	} catch (cause) {
+		throw new Error(`Could not read the Office ZIP archive: ${cause instanceof Error ? cause.message : cause}`, {
+			cause,
+		});
+	} finally {
+		await zip.close();
 	}
 	throw new Error("This ZIP file is not a supported Office document.");
 }
 
-// https://pkware.cachefly.net/webdocs/APPNOTE/APPNOTE-6.3.10.TXT §4.3.12, §4.3.16.
-// Entries can follow large embedded media in any order.
-// Read the end record (including a possible 16-bit comment) and only the central headers.
-async function hasOfficeParts(
-	header: Buffer,
-	size: number,
-	handle: FileHandle | undefined,
-	main: string,
-): Promise<boolean> {
-	const names = ["[Content_Types].xml", "_rels/.rels", main];
-	const maxNameLength = Math.max(...names.map((name) => name.length));
-	const required = new Set(names);
-	let window = header;
-	let start = 0;
-	const load = async (position: number) => {
-		if (!handle) return;
-		const bytes = Buffer.allocUnsafe(Math.min(size - position, 65535 + 46));
-		const { bytesRead } = await handle.read(bytes, 0, bytes.length, position);
-		window = bytes.subarray(0, bytesRead);
-		start = position;
-	};
-	if (header.length < size) await load(Math.max(0, size - 65535 - 22));
-	const end = window.lastIndexOf("PK\x05\x06", window.length - 22);
-	if (end < 0 || end + 22 > window.length || start + end + 22 + window.readUInt16LE(end + 20) !== size) return false;
-	const directoryEnd = start + end;
-	let position = window.readUInt32LE(end + 16);
-	if (position + window.readUInt32LE(end + 12) !== directoryEnd) return false;
-	while (position + 46 <= directoryEnd) {
-		// Only the fixed header and a matching name need to fit; skip extras and comments by length.
-		if (position < start || Math.min(position + 46 + maxNameLength, directoryEnd) > start + window.length)
-			await load(position);
-		const offset = position - start;
-		if (offset + 46 > window.length || window.readUInt32LE(offset) !== 0x02014b50) return false;
-		const length = window.readUInt16LE(offset + 28);
-		if (length <= maxNameLength) required.delete(window.toString("latin1", offset + 46, offset + 46 + length));
-		position += 46 + length + window.readUInt16LE(offset + 30) + window.readUInt16LE(offset + 32);
-		if (required.size === 0) return position <= directoryEnd;
+/** zip.js expects the entire requested range unless it reaches EOF. */
+async function readRange(handle: FileHandle, size: number, offset: number, length: number): Promise<Buffer> {
+	const bytes = Buffer.allocUnsafe(Math.max(0, Math.min(length, size - offset)));
+	let used = 0;
+	while (used < bytes.length) {
+		const { bytesRead } = await handle.read(bytes, used, bytes.length - used, offset + used);
+		if (!bytesRead) break;
+		used += bytesRead;
 	}
-	return false;
+	return bytes.subarray(0, used);
 }

@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js/index-native.js";
 import { Check } from "typebox/value";
 import { afterAll, describe, expect, it } from "vitest";
 import { processFileArguments } from "../src/cli/file-processor.ts";
@@ -77,12 +78,40 @@ describe("native document input", () => {
 			{ name: "[Content_Types].xml", data: "<Types/>" },
 			{ name: "_rels/.rels", data: "<Relationships/>" },
 		]);
+		await expectOfficeDocument(path, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+	});
+
+	it.each([
+		{ filename: "zip64.xlsx", zip64: true, comment: undefined },
+		{
+			filename: "end-marker-in-comment.xlsx",
+			zip64: false,
+			comment: Buffer.from("PK\x05\x06 ordinary archive comment"),
+		},
+	])("recognizes $filename as an Excel workbook", async ({ filename, zip64, comment }) => {
+		const path = join(cwd, filename);
+		const zip = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false, zip64 });
+		await zip.add("[Content_Types].xml", new TextReader("<Types/>"));
+		await zip.add("_rels/.rels", new TextReader("<Relationships/>"));
+		await zip.add("xl/workbook.xml", new TextReader("<workbook/>"));
+		writeFileSync(path, await zip.close(comment));
+		await expectOfficeDocument(path, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+	});
+
+	it("recognizes a SheetJS-style OpenDocument spreadsheet with mimetype third", async () => {
+		const path = join(cwd, "sheet.ods");
+		const mimeType = "application/vnd.oasis.opendocument.spreadsheet";
+		const zip = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false, level: 0, extendedTimestamp: false });
+		await zip.add("content.xml", new TextReader("<document-content/>"));
+		await zip.add("styles.xml", new TextReader("<document-styles/>"));
+		await zip.add("mimetype", new TextReader(mimeType));
+		writeFileSync(path, await zip.close());
+		await expectOfficeDocument(path, mimeType);
+	});
+
+	async function expectOfficeDocument(path: string, mimeType: string) {
 		const bytes = readFileSync(path);
-		const doc = {
-			type: "document",
-			mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-			filename: "report.DOCX",
-		};
+		const doc = { type: "document", mimeType, filename: basename(path) };
 		expect((await processFileArguments([path])).attachments?.[0]).toMatchObject(doc);
 		expect((await tool.execute("read", { path })).content[1]).toMatchObject({ ...doc, source: { kind: "file" } });
 		const ops: ReadOperations = { access: async () => {}, readFile: async () => bytes };
@@ -104,7 +133,7 @@ describe("native document input", () => {
 			expect(block.type === "document" && block.data === bytes.toString("base64")).toBe(true);
 			expect(block).toMatchObject(doc);
 		}
-	});
+	}
 
 	it("never infers Office from a ZIP signature and extension or embedded member names alone", async () => {
 		const path = join(cwd, "renamed.docx");
