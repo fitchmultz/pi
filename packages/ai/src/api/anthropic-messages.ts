@@ -74,6 +74,7 @@ import {
 	resolveTranscript,
 	type TranscriptContext,
 } from "../utils/transcript.ts";
+import { splitErrorToolResultImages, transformMessages, withoutAudio } from "../utils/transform-messages.ts";
 import type { UnsupportedStrictSchemaKeywordCheck } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
 import {
@@ -90,7 +91,6 @@ import {
 	markStrictToolLimitsExceeded,
 	planStrictTools,
 } from "./strict-tool-limits.ts";
-import { splitErrorToolResultImages, transformMessages } from "./transform-messages.ts";
 
 /**
  * Resolve cache retention preference.
@@ -1767,7 +1767,7 @@ function convertToolResult(msg: ToolResultMessage, content = msg.content): Conte
 	return {
 		type: "tool_result",
 		tool_use_id: msg.toolCallId,
-		content: convertContentBlocks(content),
+		content: convertContentBlocks(withoutAudio(content, msg.role)),
 		is_error: msg.isError,
 	};
 }
@@ -1866,7 +1866,7 @@ function convertMessages(
 					});
 				}
 			} else {
-				const blocks: ContentBlockParam[] = msg.content.map((item) => {
+				const blocks: ContentBlockParam[] = withoutAudio(msg.content, msg.role).map((item) => {
 					if (item.type === "text") {
 						return {
 							type: "text",

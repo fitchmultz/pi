@@ -1011,11 +1011,15 @@ function yieldContinuation(outcome: TaskOutcome<unknown>): UserInput | undefined
 	return content ? (input as UserInput) : undefined;
 }
 
-/** A text item with its text, or an image item with its data and MIME type. */
+/** A text item with its text, or a media item with its data and MIME type. */
 function isUserContent(item: unknown): boolean {
 	if (!isRecord(item)) return false;
 	if (item.type === "text") return typeof item.text === "string";
-	return item.type === "image" && typeof item.data === "string" && typeof item.mimeType === "string";
+	return (
+		(item.type === "image" || item.type === "audio") &&
+		typeof item.data === "string" &&
+		typeof item.mimeType === "string"
+	);
 }
 
 /** An `afterTools` task's result as an `AfterToolsDecision`: none (`null`) is one; anything else is not. */

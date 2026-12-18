@@ -1,8 +1,22 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
+import { estimateTokens } from "../src/core/compaction/compaction.ts";
 import { serializeConversation } from "../src/core/compaction/utils.ts";
 
 describe("serializeConversation", () => {
+	it("accounts for audio and marks it in summaries without including the payload", () => {
+		const audio = { type: "audio" as const, mimeType: "audio/wav", data: "YWJj".repeat(10000) };
+		const messages: Message[] = [
+			{ role: "user", timestamp: 1, content: [audio, { type: "text", text: " listen" }] },
+			{ role: "toolResult", timestamp: 2, toolCallId: "1", toolName: "read", isError: false, content: [audio] },
+		];
+		expect(serializeConversation(messages)).toBe(
+			"[User]: [Audio: audio/wav] listen\n\n[Tool result]: [Audio: audio/wav]",
+		);
+		expect(estimateTokens(messages[1]!)).toBeGreaterThan(0);
+		expect(estimateTokens(messages[1]!)).toBeLessThan(audio.data.length / 4);
+	});
+
 	it("should truncate long tool results", () => {
 		const longContent = "x".repeat(5000);
 		const messages: Message[] = [

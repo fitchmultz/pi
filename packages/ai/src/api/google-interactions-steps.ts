@@ -1,7 +1,7 @@
 import type { Interactions } from "@google/genai";
 import type {
 	AssistantMessage,
-	ImageContent,
+	InputContent,
 	Model,
 	TextContent,
 	Tool,
@@ -43,7 +43,7 @@ import { canReplayGoogleThoughtSignature, transformMessages } from "./transform-
 
 type ModelStep = Exclude<Interactions.Step, { type: "user_input" | "function_result" | "system_input" }>;
 type ProjectedFunctionResult = Interactions.FunctionResultStep & {
-	result: (Interactions.TextContent | Interactions.ImageContent | Interactions.Function)[] | string;
+	result: (Interactions.Content | Interactions.Function)[] | string;
 };
 
 const TOOL_SEARCH_NAME = "tool_search";
@@ -64,35 +64,30 @@ export interface GoogleInteractionsReplay {
 	thread?: GoogleInteractionsThreadAnchor;
 }
 
-function toContentBlocks(
-	blocks: readonly (TextContent | ImageContent)[],
-): (Interactions.TextContent | Interactions.ImageContent)[] {
-	const projected: (Interactions.TextContent | Interactions.ImageContent)[] = [];
+function toContentBlocks(blocks: readonly InputContent[]): Interactions.Content[] {
+	const projected: Interactions.Content[] = [];
 	for (const block of blocks) {
 		if (block.type === "text") {
 			const text = sanitizeSurrogates(block.text);
 			if (text) projected.push({ type: "text", text });
 		} else {
-			projected.push({ type: "image", mime_type: block.mimeType, data: block.data });
+			projected.push({ type: block.type, mime_type: block.mimeType, data: block.data });
 		}
 	}
 	return projected;
 }
 
-function projectToolResult(
-	content: readonly (TextContent | ImageContent)[],
-	plan: boolean,
-): ProjectedFunctionResult["result"] {
+function projectToolResult(content: readonly InputContent[], plan: boolean): ProjectedFunctionResult["result"] {
 	const blocks = toContentBlocks(content);
 	if (!plan) return blocks.length > 0 ? blocks : "";
 	const texts: string[] = [];
-	const images: Interactions.ImageContent[] = [];
+	const media: Interactions.Content[] = [];
 	for (const block of blocks) {
 		if (block.type === "text") texts.push(block.text);
-		else images.push(block);
+		else media.push(block);
 	}
 	const text = texts.join("\n");
-	return images.length > 0 ? [...(text ? [{ type: "text" as const, text }] : []), ...images] : text;
+	return media.length > 0 ? [...(text ? [{ type: "text" as const, text }] : []), ...media] : text;
 }
 
 export function replayMetadata(

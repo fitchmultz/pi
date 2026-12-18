@@ -23,7 +23,7 @@ export interface LimitedMcpContent {
 /**
  * Keep model-facing text within {@link MCP_OUTPUT_MAX_BYTES}. Longer text becomes one text block in
  * Codex's truncation format, followed by the path of the file with the full text when `saveOutput`
- * is given; images follow it. Content within the limit is returned as it is.
+ * is given; images and audio follow it. Content within the limit is returned as it is.
  */
 export async function limitMcpContent(content: LlmContent[], saveOutput?: McpOutputSaver): Promise<LimitedMcpContent> {
 	const combined = content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
@@ -42,7 +42,7 @@ export async function limitMcpContent(content: LlmContent[], saveOutput?: McpOut
 	const tokens = Math.ceil(truncation.totalBytes / 4);
 	const text = `Warning: truncated output (original token count: ${tokens})\nTotal output lines: ${truncation.totalLines}\n\n${truncation.content}${where}`;
 	return {
-		content: [{ type: "text", text }, ...content.filter((block) => block.type === "image")],
+		content: [{ type: "text", text }, ...content.filter((block) => block.type !== "text")],
 		...(fullOutputPath ? { fullOutputPath } : {}),
 	};
 }

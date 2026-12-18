@@ -95,6 +95,21 @@ const usage = {
 };
 
 describe("pi-messages", () => {
+	it("forwards audio only when the gateway model accepts it", async () => {
+		const { baseUrl, requests } = await startServer({ events: [{ type: "done", reason: "stop", usage }] });
+		const model = createModel(baseUrl);
+		const audio = { type: "audio", mimeType: "audio/mpeg", data: "SUQz" } as const;
+		const transcript = normalizeContext({ messages: [{ role: "user", timestamp: 0, content: [audio] }] });
+		await stream(model, transcript, { apiKey: "test-key" }).result();
+		await stream({ ...model, input: ["text", "audio"] }, transcript, { apiKey: "test-key" }).result();
+		expect(requests[0].body).toMatchObject({
+			context: {
+				messages: [{ content: [{ type: "text", text: "(audio omitted: model does not support audio)" }] }],
+			},
+		});
+		expect(requests[1].body).toMatchObject({ context: { messages: [{ content: [audio] }] } });
+	});
+
 	it("streams text and tool calls and resolves the terminal message", async () => {
 		const { baseUrl, requests } = await startServer({
 			events: [

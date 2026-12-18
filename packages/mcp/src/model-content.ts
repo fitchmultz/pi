@@ -1,14 +1,20 @@
 /**
- * The model-facing content of an MCP result as pi's coding agent shows it: text and images, embedded text resources
+ * The model-facing content of an MCP result as pi's coding agent shows it: text, images and audio, embedded text resources
  * as text, binary resources saved where the model can read them, and resource links that name the tool reading them.
  */
 
 import type { McpOutputSaver } from "./output-limit.ts";
-import { type CallToolResult, type ContentBlock, type LlmContent, toLlmContent } from "./protocol/content.ts";
+import {
+	blockToLlmContent,
+	type CallToolResult,
+	type ContentBlock,
+	type LlmContent,
+	toLlmContent,
+} from "./protocol/content.ts";
 
 /** How {@link toMcpModelContent} handles what the model cannot read inline. */
 export interface McpModelContentOptions {
-	/** Saves binary resources other than images where the model can read them. Without it they are left out. */
+	/** Saves binary resources other than images. Audio also stays inline, even without a saver. */
 	saveOutput?: McpOutputSaver;
 	/** The tool that reads the server's resources, which resource links then name. */
 	readResourceTool?: string;
@@ -44,21 +50,25 @@ async function blockToContent(
 			},
 		];
 	}
-	if (block.type === "resource" && "blob" in block.resource && !block.resource.mimeType?.startsWith("image/")) {
+	const inline = blockToLlmContent(block);
+	if (block.type === "resource" && "blob" in block.resource && inline.type !== "image") {
 		const { uri, mimeType, blob } = block.resource;
+		if (isTextMimeType(mimeType)) return [{ type: "text", text: Buffer.from(blob, "base64").toString("utf8") }];
+		if (!options.saveOutput) return [inline];
 		const data = Buffer.from(blob, "base64");
-		if (isTextMimeType(mimeType)) return [{ type: "text", text: data.toString("utf8") }];
-		if (!options.saveOutput) return toLlmContent({ content: [block] });
 		const kind = `${mimeType ?? "unknown type"}, ${formatSize(data.length)}`;
+		let status: string;
 		try {
 			const path = await options.saveOutput(data, extensionOf(uri));
-			return [{ type: "text", text: `[Binary resource ${uri} (${kind}) saved to ${path}]` }];
+			status = `saved to ${path}`;
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
-			return [{ type: "text", text: `[Binary resource ${uri} (${kind}) could not be saved: ${reason}]` }];
+			status = `could not be saved: ${reason}`;
 		}
+		const notice: LlmContent = { type: "text", text: `[Binary resource ${uri} (${kind}) ${status}]` };
+		return inline.type === "audio" ? [notice, inline] : [notice];
 	}
-	return toLlmContent({ content: [block] });
+	return [inline];
 }
 
 /** A byte count as pi's coding agent shows sizes: `512B`, `2.0KB`, `1.5MB`. */

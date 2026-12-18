@@ -24,7 +24,7 @@ import type {
 	ClassifierApi,
 	ConstrainedSamplingConfig,
 	ImageApi,
-	ImageContent,
+	InputContent,
 	JsonValue,
 	Message,
 	Model,
@@ -39,7 +39,6 @@ import type {
 	ProviderSummaryRequest,
 	RefreshModelsContext,
 	SimpleStreamOptions,
-	TextContent,
 	ToolResultMessage,
 	TranscriptContext,
 	Usage,
@@ -72,6 +71,7 @@ import type { McpServerConfig, McpServerRegistry, RegisteredMcpServer } from "..
 import type { CustomMessage } from "../messages.ts";
 import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
+import type { PromptAttachments } from "../prompt-attachments.ts";
 import type { ProviderAuthFallback, ProviderModelConfig } from "../provider-composer.ts";
 import type {
 	BranchSummaryEntry,
@@ -565,7 +565,7 @@ export interface ReplacedSessionContext extends ExtensionCommandContext {
 	): Promise<void>;
 
 	sendUserMessage(
-		content: string | (TextContent | ImageContent)[],
+		content: string | InputContent[],
 		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
 	): Promise<void>;
 }
@@ -1097,12 +1097,10 @@ interface BeforeAgentStartEventBase {
 }
 
 /** A run started by a submitted prompt, RPC prompt, or `pi.sendUserMessage()`. */
-export interface BeforeAgentStartUserEvent extends BeforeAgentStartEventBase {
+export interface BeforeAgentStartUserEvent extends BeforeAgentStartEventBase, PromptAttachments {
 	messageType: "user";
 	/** The raw user prompt text (after expansion). */
 	prompt: string;
-	/** Images attached to the user prompt, if any. */
-	images?: ImageContent[];
 }
 
 /** A run started by `pi.sendMessage(..., { triggerTurn: true })` while idle. */
@@ -1137,7 +1135,7 @@ export interface CustomEntryDraft {
 export interface CustomMessageEntryDraft {
 	type: "custom_message";
 	customType: string;
-	content: string | (TextContent | ImageContent)[];
+	content: string | InputContent[];
 	display: boolean;
 	details?: unknown;
 }
@@ -1332,12 +1330,10 @@ export interface UserBashEvent {
 export type InputSource = "interactive" | "rpc" | "extension";
 
 /** Fired when user input is received, before agent processing */
-export interface InputEvent {
+export interface InputEvent extends PromptAttachments {
 	type: "input";
 	/** The input text */
 	text: string;
-	/** Attached images, if any */
-	images?: ImageContent[];
 	/** Where the input came from */
 	source: InputSource;
 	/** How the input will be delivered during streaming, or undefined when idle */
@@ -1347,7 +1343,7 @@ export interface InputEvent {
 /** Result from input event handler */
 export type InputEventResult =
 	| { action: "continue" }
-	| { action: "transform"; text: string; images?: ImageContent[] }
+	| ({ action: "transform"; text: string } & PromptAttachments)
 	| { action: "handled" };
 
 // ============================================================================
@@ -1435,7 +1431,7 @@ interface ToolResultEventBase {
 	/** Set when another tool (for example a codemode script) issued this call. */
 	parentToolCallId?: string;
 	input: Record<string, unknown>;
-	content: (TextContent | ImageContent)[];
+	content: InputContent[];
 	/**
 	 * Machine-readable result for tools that declare an `outputSchema`. Handlers that redact
 	 * `content` should also replace this; replacing `content` alone drops it.
@@ -1647,7 +1643,7 @@ export type UserBashEventResult =
  * longer match. Return it along with `content` to keep it.
  */
 export interface ToolResultEventResult {
-	content?: (TextContent | ImageContent)[];
+	content?: InputContent[];
 	details?: unknown;
 	structuredContent?: JsonValue;
 	isError?: boolean;
@@ -1965,7 +1961,7 @@ export interface ExtensionAPI {
 	 * Set expandPromptTemplates to dispatch extension commands and expand skill commands and prompt templates.
 	 */
 	sendUserMessage(
-		content: string | (TextContent | ImageContent)[],
+		content: string | InputContent[],
 		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
 	): void;
 
@@ -2312,7 +2308,7 @@ export type SendMessageHandler = <T = unknown>(
 ) => void;
 
 export type SendUserMessageHandler = (
-	content: string | (TextContent | ImageContent)[],
+	content: string | InputContent[],
 	options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
 ) => void;
 

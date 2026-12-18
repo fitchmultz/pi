@@ -6,11 +6,11 @@
  * Listings are JSON, as in Codex: `{ server?, resources: [{ server, ...resource }], nextCursor? }`.
  * With a `server`, one page is listed and `cursor` continues it; without, every page of every server.
  * MCP App resources (`ui://` URIs and `profile=mcp-app` HTML) are left out, since they are user
- * interfaces for hosts that render them, and so are icons. Read resources become text and images for
- * the model; binary resources are saved to temp files. Scripts get the JSON payloads.
+ * interfaces for hosts that render them, and so are icons. Read resources become text, images and audio for
+ * the model; non-image binary resources are saved to temp files. Scripts get the JSON payloads.
  */
 
-import type { ImageContent, JsonValue, TextContent } from "@earendil-works/pi-ai";
+import type { InputContent, JsonValue } from "@earendil-works/pi-ai";
 import {
 	type ContentBlock,
 	type ListResourcesResult,
@@ -181,7 +181,7 @@ async function jsonResult(
 	tool: string,
 	server: string | undefined,
 	payload: Record<string, unknown>,
-): Promise<{ content: (TextContent | ImageContent)[]; details: McpToolDetails; structuredContent: JsonValue }> {
+): Promise<{ content: InputContent[]; details: McpToolDetails; structuredContent: JsonValue }> {
 	const { content, fullOutputPath } = await limitMcpContent(
 		[{ type: "text", text: JSON.stringify(payload) }],
 		saveToTempFile,

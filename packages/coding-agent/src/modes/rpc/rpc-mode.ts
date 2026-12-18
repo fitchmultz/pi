@@ -410,7 +410,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				activeCommands++;
 				void session
 					.prompt(command.message, {
-						images: command.images,
+						attachments: command.attachments ?? command.images,
 						streamingBehavior: command.streamingBehavior,
 						source: "rpc",
 						preflightResult: (disposition) => {
@@ -431,12 +431,16 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			}
 
 			case "steer": {
-				const disposition = await session.steer(command.message, command.images, { source: "rpc" });
+				const disposition = await session.steer(command.message, command.attachments ?? command.images, {
+					source: "rpc",
+				});
 				return success(id, "steer", { disposition });
 			}
 
 			case "follow_up": {
-				const disposition = await session.followUp(command.message, command.images, { source: "rpc" });
+				const disposition = await session.followUp(command.message, command.attachments ?? command.images, {
+					source: "rpc",
+				});
 				return success(id, "follow_up", { disposition });
 			}
 

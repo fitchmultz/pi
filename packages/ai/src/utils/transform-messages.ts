@@ -1,8 +1,8 @@
-import { getRecordedVideoCall, parseVideoReadMedia } from "../openai-responses-video.ts";
 import type {
 	Api,
 	AssistantMessage,
 	ImageContent,
+	InputContent,
 	JsonObject,
 	Message,
 	Model,
@@ -10,13 +10,16 @@ import type {
 	ToolCall,
 	ToolResultMessage,
 } from "../types.ts";
+import { getRecordedVideoCall, parseVideoReadMedia, projectAudio } from "./media.ts";
 import { contentText } from "./text.ts";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
+const USER_AUDIO_PLACEHOLDER = "(audio omitted: model does not support audio)";
+const TOOL_AUDIO_PLACEHOLDER = "(tool audio omitted: model does not support audio)";
 const ERROR_TOOL_IMAGE_PLACEHOLDER = "(image attached after the tool results)";
-// Astra video_read slices carry compression-tuned multi-frame PNGs that can exceed other providers'
-// image or request limits, and WAV audio has no cross-provider content block.
+// Astra video_read slices belong to their native call. Their multi-frame PNGs and embedded
+// WAV data are not standalone attachments, even on models that support both modalities.
 const NATIVE_VIDEO_PLACEHOLDER =
 	"[Video slice omitted: native video_read media is only replayed to the model that read it]";
 
@@ -40,18 +43,28 @@ export function splitErrorToolResultImages(msg: ToolResultMessage): SplitErrorTo
 	const images = msg.content.filter((block): block is ImageContent => block.type === "image");
 	if (images.length === 0) return undefined;
 	return {
-		content: replaceImagesWithPlaceholder(msg.content, ERROR_TOOL_IMAGE_PLACEHOLDER),
+		content: replaceMediaWithPlaceholder(
+			withoutAudio(msg.content, msg.role),
+			(block) => block.type === "text",
+			ERROR_TOOL_IMAGE_PLACEHOLDER,
+		),
 		caption: `Images from the error result of tool call ${msg.toolCallId} (${msg.toolName}):`,
 		images,
 	};
 }
 
-function replaceImagesWithPlaceholder(content: (TextContent | ImageContent)[], placeholder: string): TextContent[] {
-	const result: TextContent[] = [];
+function replaceMediaWithPlaceholder<T extends InputContent>(
+	content: InputContent[],
+	keep: (block: InputContent) => block is T,
+	placeholder: string,
+): (TextContent | T)[] {
+	if (content.every(keep)) return content;
+	const result: (TextContent | T)[] = [];
 	let previousWasPlaceholder = false;
 
 	for (const block of content) {
-		if (block.type === "image") {
+		const isPlaceholder = block.type === "text" && block.text === placeholder;
+		if (!keep(block)) {
 			if (!previousWasPlaceholder) {
 				result.push({ type: "text", text: placeholder });
 			}
@@ -60,34 +73,82 @@ function replaceImagesWithPlaceholder(content: (TextContent | ImageContent)[], p
 		}
 
 		result.push(block);
-		previousWasPlaceholder = block.text === placeholder;
+		previousWasPlaceholder = isPlaceholder;
 	}
 
 	return result;
 }
 
-function downgradeUnsupportedImages<TApi extends Api>(messages: Message[], model: Model<TApi>): Message[] {
-	if (model.input.includes("image")) {
-		return messages;
+/** Project content for adapters whose wire format only carries text and images. */
+export function withoutAudio(content: InputContent[], role: "user" | "toolResult"): (TextContent | ImageContent)[] {
+	return replaceMediaWithPlaceholder(
+		content,
+		(block) => block.type !== "audio",
+		role === "user" ? USER_AUDIO_PLACEHOLDER : TOOL_AUDIO_PLACEHOLDER,
+	);
+}
+
+/** Project audio for Pi gateways that handle image inputs on the server. */
+export function downgradeUnsupportedAudio(messages: Message[], model: Model<Api>): Message[] {
+	return projectInput(messages, model, "audio");
+}
+
+/** Project only the attachments the model accepts, keeping message and block order. */
+export function downgradeUnsupportedMedia(messages: Message[], model: Model<Api>): Message[] {
+	return projectInput(messages, model, "all");
+}
+
+function matchesModel(message: AssistantMessage, model: Model<Api>): boolean {
+	return message.provider === model.provider && message.api === model.api && message.model === model.id;
+}
+
+function projectInput(messages: Message[], model: Model<Api>, media: "audio" | "all"): Message[] {
+	const omitAudio = !model.input.includes("audio");
+	const omitImages = media === "all" && !model.input.includes("image");
+	let foreignVideoReadCallIds: Set<string> | undefined;
+	let result: Message[] | undefined;
+	for (const [index, msg] of messages.entries()) {
+		// Old journals and untyped custom tools can omit content. Normalize it before replay.
+		if (msg.content == null) {
+			result ??= messages.slice();
+			result[index] = { ...msg, content: [] };
+			continue;
+		}
+		// Inspect original IDs and signatures before normalization. Inserting a placeholder
+		// between text blocks first would break split video JSON and leak its base64 as text.
+		if (msg.role === "assistant") {
+			for (const block of msg.content) {
+				if (block.type !== "toolCall") continue;
+				if (block.name === "video_read_call" && !matchesModel(msg, model) && getRecordedVideoCall(block)) {
+					foreignVideoReadCallIds ??= new Set();
+					foreignVideoReadCallIds.add(block.id);
+				} else {
+					foreignVideoReadCallIds?.delete(block.id);
+				}
+			}
+			continue;
+		}
+		if ((msg.role !== "user" && msg.role !== "toolResult") || typeof msg.content === "string") continue;
+		let content = msg.content;
+		if (msg.role === "toolResult" && foreignVideoReadCallIds?.has(msg.toolCallId)) {
+			content = redactForeignVideoRead(content);
+		}
+		if (omitAudio) content = withoutAudio(content, msg.role);
+		else content = projectAudio(content, model.api);
+		if (omitImages) content = withoutImages(content, msg.role);
+		if (content === msg.content) continue;
+		result ??= messages.slice();
+		result[index] = { ...msg, content };
 	}
+	return result ?? messages;
+}
 
-	return messages.map((msg) => {
-		if (msg.role === "user" && Array.isArray(msg.content)) {
-			return {
-				...msg,
-				content: replaceImagesWithPlaceholder(msg.content, NON_VISION_USER_IMAGE_PLACEHOLDER),
-			};
-		}
-
-		if (msg.role === "toolResult") {
-			return {
-				...msg,
-				content: replaceImagesWithPlaceholder(msg.content, NON_VISION_TOOL_IMAGE_PLACEHOLDER),
-			};
-		}
-
-		return msg;
-	});
+function withoutImages(content: InputContent[], role: "user" | "toolResult"): InputContent[] {
+	return replaceMediaWithPlaceholder(
+		content,
+		(block) => block.type !== "image",
+		role === "user" ? NON_VISION_USER_IMAGE_PLACEHOLDER : NON_VISION_TOOL_IMAGE_PLACEHOLDER,
+	);
 }
 
 function omitVideoReadMedia(payload: JsonObject): TextContent[] {
@@ -100,7 +161,7 @@ function omitVideoReadMedia(payload: JsonObject): TextContent[] {
 
 function redactForeignVideoRead(content: ToolResultMessage["content"]): ToolResultMessage["content"] {
 	let matchedBlock = false;
-	const redacted = content.flatMap<TextContent | ImageContent>((block) => {
+	const redacted = content.flatMap<InputContent>((block) => {
 		const payload = block.type === "text" ? parseVideoReadMedia(block.text) : undefined;
 		if (!payload) return [block];
 		matchedBlock = true;
@@ -112,9 +173,9 @@ function redactForeignVideoRead(content: ToolResultMessage["content"]): ToolResu
 	const joinedPayload = content.length > 1 ? parseVideoReadMedia(contentText(content)) : undefined;
 	if (!joinedPayload) return content;
 	const firstTextIndex = content.findIndex((block) => block.type === "text");
-	const images: ToolResultMessage["content"] = content.filter((block) => block.type === "image");
-	images.splice(firstTextIndex, 0, ...omitVideoReadMedia(joinedPayload));
-	return images;
+	const media: InputContent[] = content.filter((block) => block.type !== "text");
+	media.splice(firstTextIndex, 0, ...omitVideoReadMedia(joinedPayload));
+	return media;
 }
 
 const GEMINI_MODEL_VERSION_PATTERN = /gemini(?:-live)?-(\d+)(?:\.(\d+))?/;
@@ -165,34 +226,24 @@ export function transformMessages<TApi extends Api>(
 ): Message[] {
 	// Build a map of original tool call IDs to normalized IDs
 	const toolCallIdMap = new Map<string, string>();
-	let foreignVideoReadCallIds: Set<string> | undefined;
-	// Normalize null/undefined content from untyped callers (custom tools, hand-built
-	// histories, old session files) so downstream code can rely on the type contract.
-	const normalizedMessages = messages.map((msg) => (msg.content == null ? { ...msg, content: [] } : msg));
+	const normalizedMessages = downgradeUnsupportedMedia(messages, model);
 
-	// First pass: transform thinking blocks, tool call IDs, and foreign native video results.
+	// First pass: transform thinking blocks and tool call IDs.
 	const transformed = normalizedMessages.map((msg) => {
 		// System and user messages pass through unchanged
 		if (msg.role === "system" || msg.role === "user") {
 			return msg;
 		}
 
-		// Pair results by the original ID before normalizing it.
 		if (msg.role === "toolResult") {
 			const toolCallId = toolCallIdMap.get(msg.toolCallId) || msg.toolCallId;
-			if (foreignVideoReadCallIds?.has(msg.toolCallId)) {
-				return { ...msg, toolCallId, content: redactForeignVideoRead(msg.content) };
-			}
 			return toolCallId === msg.toolCallId ? msg : { ...msg, toolCallId };
 		}
 
 		// Assistant messages need transformation check
 		if (msg.role === "assistant") {
 			const assistantMsg = msg as AssistantMessage;
-			const isSameModel =
-				assistantMsg.provider === model.provider &&
-				assistantMsg.api === model.api &&
-				assistantMsg.model === model.id;
+			const isSameModel = matchesModel(assistantMsg, model);
 			const keepReasoning = isSameModel || canReplayGoogleThoughtSignature(assistantMsg, model);
 
 			const transformedContent = assistantMsg.content.flatMap((block) => {
@@ -218,15 +269,6 @@ export function transformMessages<TApi extends Api>(
 				if (block.type === "toolCall") {
 					const toolCall = block as ToolCall;
 					let normalizedToolCall: ToolCall = toolCall;
-
-					// Only the originating model replays the native wire item. Identify it before
-					// dropping the signature so its result does not become base64 prompt text.
-					if (!isSameModel && toolCall.name === "video_read_call" && getRecordedVideoCall(toolCall)) {
-						foreignVideoReadCallIds ??= new Set();
-						foreignVideoReadCallIds.add(toolCall.id);
-					} else {
-						foreignVideoReadCallIds?.delete(toolCall.id);
-					}
 
 					if (!keepReasoning && toolCall.thoughtSignature) {
 						normalizedToolCall = { ...toolCall };
@@ -255,8 +297,6 @@ export function transformMessages<TApi extends Api>(
 		return msg;
 	});
 
-	// Redact native video before image placeholders can interrupt split JSON.
-	const imageAwareMessages = downgradeUnsupportedImages(transformed, model);
 	// Second pass: insert synthetic empty tool results for orphaned tool calls
 	// This preserves thinking signatures and satisfies API requirements
 	const result: Message[] = [];
@@ -287,8 +327,8 @@ export function transformMessages<TApi extends Api>(
 		heldSystemMessages.length = 0;
 	};
 
-	for (let i = 0; i < imageAwareMessages.length; i++) {
-		const msg = imageAwareMessages[i];
+	for (let i = 0; i < transformed.length; i++) {
+		const msg = transformed[i];
 
 		if (msg.role === "assistant") {
 			// If we have pending orphaned tool calls from a previous assistant, insert synthetic results now

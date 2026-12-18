@@ -487,6 +487,32 @@ describe("RPC prompt response semantics", () => {
 		}
 	});
 
+	it("delivers ordered attachments on RPC prompts, steering and follow-ups", async () => {
+		const { lineHandler, runtimeHost, cleanup } = await startRpcMode({ withAuth: true, responseDelayMs: 0 });
+		const audio = { type: "audio", data: "YXVk", mimeType: "audio/wav" };
+		try {
+			for (const type of ["prompt", "steer", "follow_up"]) {
+				lineHandler(JSON.stringify({ id: type, type, message: type, attachments: [audio] }));
+				await vi.waitFor(() =>
+					expect(parseOutputLines(rpcIo.outputLines)).toContainEqual(
+						expect.objectContaining({ id: type, success: true }),
+					),
+				);
+				await runtimeHost.session.waitForIdle();
+			}
+			expect(runtimeHost.session.messages.find((m) => m.role === "user")?.content).toEqual([
+				{ type: "text", text: "prompt" },
+				audio,
+			]);
+			expect(runtimeHost.session.getQueuedUserPrompts()).toEqual({
+				steering: [{ text: "steer", attachments: [audio] }],
+				followUp: [{ text: "follow_up", attachments: [audio] }],
+			});
+		} finally {
+			await cleanup();
+		}
+	});
+
 	// #9803: a handler can consume A while independently queueing B; report A's outcome.
 	it.each(["steer", "follow_up"] as const)(
 		"reports %s as handled even when an extension queues another message",

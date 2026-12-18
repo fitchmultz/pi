@@ -424,7 +424,7 @@ ${chalk.bold("Options:")}
   --no-context-files, -nc        Disable AGENTS.md and CLAUDE.md discovery and loading
   --export <file> [output]       Export session file (.html default, .json, .jsonl; optional .gz/.zst) and exit
   --max-size <size>              With --export, shrink largest images if lossless export exceeds <size> (e.g. 10MB)
-  --list-models [search]         List available models (with optional fuzzy search)
+  --list-models [search]         List models and image/audio input support (optional fuzzy search)
   --verbose                      Force verbose startup (overrides quietStartup setting)
   --tui-mode <mode>              TUI mode: fullscreen (default) or regular
   --approve, -a                  Trust project-local files for this run
@@ -452,6 +452,9 @@ ${chalk.bold("Examples:")}
 
   # Include files in initial message
   ${APP_NAME} @prompt.md @image.png "What color is the sky?"
+
+  # Attach audio to a model with audio input
+  ${APP_NAME} @recording.wav "What do you hear?"
 
   # Non-interactive mode (process and exit)
   ${APP_NAME} -p "List all .ts files in src/"

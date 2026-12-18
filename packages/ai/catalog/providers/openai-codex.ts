@@ -47,8 +47,9 @@ const ADDITIONAL_TOOLS_MODEL_IDS = new Set([
 
 export default defineProvider({
 	id: "openai-codex",
-	models: () =>
-		MODELS.map(
+	models: (ctx) => {
+		const inputs = new Map(ctx.providerModels("openai").map((model) => [model.id, model.input]));
+		return MODELS.map(
 			({ id, name, contextWindow }): Model<"openai-codex-responses"> => ({
 				id,
 				name,
@@ -56,14 +57,15 @@ export default defineProvider({
 				provider: "openai-codex",
 				baseUrl: "https://chatgpt.com/backend-api",
 				reasoning: true,
-				input: ["text", "image"],
+				input: inputs.get(id) ?? ["text", "image"],
 				// ChatGPT sign-in / Codex usage does not apply the API's >272K long-context multiplier.
 				// https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing
 				cost: { ...OPENAI_STANDARD_COSTS[id] },
 				contextWindow,
 				maxTokens: 128000,
 			}),
-		),
+		);
+	},
 	finalize: (model) => {
 		if (supportsOpenAiXhigh(model.id)) mergeThinking(model, { minimal: "low" });
 		enableOpenAiGrammarTools(model);

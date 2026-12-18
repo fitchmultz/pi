@@ -1,16 +1,16 @@
-import type { ImageContent } from "@earendil-works/pi-ai";
+import type { MediaContent } from "@earendil-works/pi-ai";
 import type { Args } from "./args.ts";
 
 export interface InitialMessageInput {
 	parsed: Args;
 	fileText?: string;
-	fileImages?: ImageContent[];
+	fileAttachments?: MediaContent[];
 	stdinContent?: string;
 }
 
 export interface InitialMessageResult {
 	initialMessage?: string;
-	initialImages?: ImageContent[];
+	initialAttachments?: MediaContent[];
 }
 
 function joinInitialMessageParts(parts: readonly string[]): string {
@@ -27,12 +27,12 @@ function joinInitialMessageParts(parts: readonly string[]): string {
 
 /**
  * Combine stdin content, @file text, and the first CLI message into a single
- * initial prompt for non-interactive mode.
+ * initial prompt.
  */
 export function buildInitialMessage({
 	parsed,
 	fileText,
-	fileImages,
+	fileAttachments,
 	stdinContent,
 }: InitialMessageInput): InitialMessageResult {
 	const parts: string[] = [];
@@ -50,6 +50,6 @@ export function buildInitialMessage({
 
 	return {
 		initialMessage: parts.some((part) => part.trim().length > 0) ? joinInitialMessageParts(parts) : undefined,
-		initialImages: fileImages && fileImages.length > 0 ? fileImages : undefined,
+		initialAttachments: fileAttachments?.length ? fileAttachments : undefined,
 	};
 }

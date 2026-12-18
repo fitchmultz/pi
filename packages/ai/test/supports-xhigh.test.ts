@@ -153,7 +153,7 @@ describe("getSupportedThinkingLevels", () => {
 		for (const provider of ["openai", "openai-codex"] as const) {
 			const model = getModel(provider, modelId);
 			expect(model).toMatchObject({
-				input: ["text", "image"],
+				input: modelId === "gpt-6.3-astra" ? ["text", "image", "audio"] : ["text", "image"],
 				cost:
 					provider === "openai-codex"
 						? cost

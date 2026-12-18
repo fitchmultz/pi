@@ -11,6 +11,7 @@ import { transformMessages } from "../src/api/transform-messages.ts";
 import { OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "../src/index.ts";
 import type { AssistantMessage, Model, Tool, ToolResultMessage } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
+import { downgradeUnsupportedMedia } from "../src/utils/transform-messages.ts";
 
 const model = {
 	id: "gpt-6.3-astra",
@@ -348,6 +349,17 @@ describe("OpenAI Responses native video tools", () => {
 			call_id: "call_2",
 			output: `${JSON.stringify(diagnostics)}\n${omittedVideo}\n(tool image omitted: model does not support images)`,
 		});
+
+		const audio = { type: "audio", mimeType: "audio/wav", data: "UklGRg==" } as const;
+		split.content.push(audio);
+		const target: Model<"openai-responses"> = { ...model, provider: "other", input: ["text", "audio"] };
+		const budgeted = downgradeUnsupportedMedia([assistant, split], target);
+		expect(transformMessages(budgeted, target)[1].content).toEqual([
+			{ type: "text", text: JSON.stringify(diagnostics) },
+			{ type: "text", text: omittedVideo },
+			{ type: "text", text: "(tool image omitted: model does not support images)" },
+			audio,
+		]);
 	});
 
 	it("keeps ordinary xAI tool declarations with native video names", () => {

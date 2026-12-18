@@ -1,13 +1,19 @@
-import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ImageContent, MediaContent } from "@earendil-works/pi-ai";
 import { Container, Markdown, type MarkdownTheme } from "@earendil-works/pi-tui";
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import { theme } from "../../../core/theme/theme.ts";
 import { getMarkdownTheme } from "../../../core/theme/widgets.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
 import { type MessageImageDisplayOptions, MessageImagesContainer } from "./message-images.ts";
+import { ThemedText } from "./themed-text.ts";
 
 export interface UserMessageImageOptions extends MessageImageDisplayOptions {
 	images?: readonly ImageContent[];
+	attachments?: readonly MediaContent[];
+}
+
+export function audioAttachmentLabel(count: number): string {
+	return count === 1 ? "[audio]" : `[${count} audio clips]`;
 }
 
 const OSC133_ZONE_START = "\x1b]133;A\x07";
@@ -25,6 +31,7 @@ export class UserMessageComponent extends Container {
 	private messageId?: string;
 	private timestamp?: string;
 	private attachedImages: readonly ImageContent[];
+	private readonly audioCount: number;
 	private markdownChild?: Markdown;
 	private imagesContainer: MessageImagesContainer;
 	private zoneLines?: { source: readonly string[]; lines: string[] };
@@ -45,7 +52,9 @@ export class UserMessageComponent extends Container {
 		this.markdownTransformers = markdownTransformers;
 		this.messageId = messageId;
 		this.timestamp = timestamp;
-		this.attachedImages = imageOptions?.images ?? [];
+		const attachments = imageOptions?.attachments ?? imageOptions?.images ?? [];
+		this.attachedImages = attachments.filter((part) => part.type === "image");
+		this.audioCount = attachments.length - this.attachedImages.length;
 		this.imagesContainer = new MessageImagesContainer((s) => theme.fg("toolOutput", s), imageOptions);
 		this.rebuild();
 		this.imagesContainer.sync(this.text, this.attachedImages, true);
@@ -67,7 +76,7 @@ export class UserMessageComponent extends Container {
 	private rebuild(): void {
 		this.clear();
 		this.markdownChild = undefined;
-		if (this.text.length > 0 || this.attachedImages.length === 0) {
+		if (this.text.length > 0 || (this.attachedImages.length === 0 && !this.audioCount)) {
 			// The Markdown pads and colors its own background: a Box around it would keep a second full-width copy of every
 			// line, with identical output.
 			this.markdownChild = new Markdown(
@@ -93,6 +102,9 @@ export class UserMessageComponent extends Container {
 			);
 			this.addChild(this.markdownChild);
 		}
+		if (this.audioCount) {
+			this.addChild(new ThemedText(() => theme.fg("dim", audioAttachmentLabel(this.audioCount)), this.outputPad, 0));
+		}
 		this.addChild(this.imagesContainer);
 	}
 
@@ -104,7 +116,8 @@ export class UserMessageComponent extends Container {
 		if (!this.markdownChild) {
 			return lines;
 		}
-		const textLineCount = this.imagesContainer.hasImages() ? this.markdownChild.render(width).length : lines.length;
+		const textLineCount =
+			this.audioCount || this.imagesContainer.hasImages() ? this.markdownChild.render(width).length : lines.length;
 		if (textLineCount === 0) {
 			return lines;
 		}

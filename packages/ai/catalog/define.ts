@@ -94,6 +94,8 @@ export interface ModelsDevOptions<TApi extends Api> {
 	headers?: Record<string, string>;
 	/** Only models models.dev lists on this API protocol (e.g. "responses"). */
 	protocol?: string;
+	/** Rolling aliases inherit the target's capabilities, prices, and limits when listed. */
+	aliases?: Readonly<Record<string, string>>;
 	/** Skip models models.dev marks deprecated. */
 	skipDeprecated?: boolean;
 	/** Expose models.dev effort levels through the shared rules. Defaults to true. */
@@ -114,14 +116,17 @@ export function modelsDevModels<TApi extends Api>(
 	options: ModelsDevOptions<TApi>,
 ): ChatModel[] {
 	const models: ChatModel[] = [];
-	for (const source of modelsDevModelsOfType(ctx.sources.modelsDev, sourceProvider, "chat")) {
-		if (!source.toolCall) continue;
-		if (options.protocol && !source.apis.some((api) => api.protocol === options.protocol)) continue;
-		if (options.skipDeprecated && source.status === "deprecated") continue;
-		if (options.include && !options.include(source)) continue;
+	const sources = modelsDevModelsOfType(ctx.sources.modelsDev, sourceProvider, "chat");
+	for (const entry of sources) {
+		if (!entry.toolCall) continue;
+		if (options.protocol && !entry.apis.some((api) => api.protocol === options.protocol)) continue;
+		if (options.skipDeprecated && entry.status === "deprecated") continue;
+		if (options.include && !options.include(entry)) continue;
+		const target = options.aliases?.[entry.id];
+		const source = (target && sources.find((item) => item.id === target)) || entry;
 		const base: Model<TApi> = {
-			id: source.id,
-			name: source.name || source.id,
+			id: entry.id,
+			name: entry.name || entry.id,
 			api: options.api,
 			provider: ctx.providerId,
 			baseUrl: options.baseUrl,
@@ -135,6 +140,13 @@ export function modelsDevModels<TApi extends Api>(
 		};
 		const model = options.map ? options.map(base, source) : base;
 		if (!model) continue;
+		// Gateways select the wire API in map(). Only advertise audio on native input adapters.
+		if (
+			source.audioInput &&
+			(model.api === "google-generative-ai" || model.api === "google-vertex" || model.api === "openai-responses")
+		) {
+			model.input.push("audio");
+		}
 		if (options.recordReasoning !== false) ctx.recordModelsDevSource(model, source);
 		models.push(model);
 	}

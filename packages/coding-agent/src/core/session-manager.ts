@@ -6,7 +6,7 @@ import {
 	getCurrentTools,
 	getInitialSystemMessage,
 	getNetToolChanges,
-	type ImageContent,
+	type InputContent,
 	isHostedPersistentReply,
 	type JsonObject,
 	type Message,
@@ -256,7 +256,7 @@ export interface SessionInfoEntry extends SessionEntryBase {
 export interface CustomMessageEntry<T = unknown> extends SessionEntryBase {
 	type: "custom_message";
 	customType: string;
-	content: string | (TextContent | ImageContent)[];
+	content: string | InputContent[];
 	details?: T;
 	display: boolean;
 }
@@ -2960,14 +2960,14 @@ export class SessionManager {
 	/**
 	 * Append a custom message entry (for extensions) that participates in LLM context.
 	 * @param customType Extension identifier for filtering on reload
-	 * @param content Message content (string or TextContent/ImageContent array)
+	 * @param content Message content (string or InputContent array)
 	 * @param display Whether to show in TUI (true = styled display, false = hidden)
 	 * @param details Optional extension-specific metadata (not sent to LLM)
 	 * @returns Entry id
 	 */
 	appendCustomMessageEntry<T = unknown>(
 		customType: string,
-		content: string | (TextContent | ImageContent)[],
+		content: string | InputContent[],
 		display: boolean,
 		details?: T,
 	): string {
@@ -3093,7 +3093,7 @@ export class SessionManager {
 
 	/**
 	 * Walk from entry to root, returning all entries in path order.
-	 * Includes all entry types. Metadata scans can defer disk-backed image strings.
+	 * Includes all entry types. Metadata scans can defer disk-backed image and audio strings.
 	 * Use buildSessionContext() to get the resolved messages for the LLM.
 	 */
 	getBranch(fromId?: string, options?: { images: "defer" }): SessionEntry[];
@@ -3220,7 +3220,7 @@ export class SessionManager {
 	}
 
 	/**
-	 * Get all session entries (excludes header). Metadata scans can defer disk-backed image strings.
+	 * Get all session entries (excludes header). Metadata scans can defer disk-backed image and audio strings.
 	 * The session is append-only: use appendXXX() to add entries, branch() to
 	 * change the leaf pointer. Entries cannot be modified or deleted.
 	 */

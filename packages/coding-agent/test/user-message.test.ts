@@ -9,6 +9,19 @@ const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
 const BG_RESET = "\x1b[49m";
 
 describe("UserMessageComponent", () => {
+	test("shows audio without a caption or image protocol and never renders its bytes", () => {
+		initTheme("dark", false);
+		const audio = { type: "audio" as const, data: "YXVk", mimeType: "audio/wav" };
+		const component = new UserMessageComponent("", undefined, 1, [], undefined, undefined, {
+			attachments: [audio],
+			showImages: false,
+		});
+		expect(stripAnsi(component.render(80).join("\n")).trim()).toBe("[audio]");
+		component.setShowImages(true);
+		component.setOutputPad(0);
+		expect(stripAnsi(component.render(80).join("\n")).trim()).toBe("[audio]");
+	});
+
 	test("keeps user message height stable while moving closing OSC markers off line end", () => {
 		initTheme("dark");
 

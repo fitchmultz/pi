@@ -70,20 +70,19 @@ export interface CallToolResult {
 	_meta?: Record<string, unknown>;
 }
 
-/**
- * Tool result content in the shape LLM APIs accept: text and base64 images. Matches the
- * `TextContent` and `ImageContent` types of `@earendil-works/pi-ai`.
- */
-export type LlmContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+/** Model input matching `@earendil-works/pi-ai`'s `InputContent`, without MCP metadata. */
+export type LlmContent =
+	| Pick<TextContent, "type" | "text">
+	| Pick<ImageContent, "type" | "data" | "mimeType">
+	| Pick<AudioContent, "type" | "data" | "mimeType">;
 
-function blockToLlmContent(block: ContentBlock): LlmContent {
+export function blockToLlmContent(block: ContentBlock): LlmContent {
 	switch (block.type) {
 		case "text":
 			return { type: "text", text: block.text };
 		case "image":
-			return { type: "image", data: block.data, mimeType: block.mimeType };
 		case "audio":
-			return { type: "text", text: `[audio ${block.mimeType} omitted]` };
+			return { type: block.type, data: block.data, mimeType: block.mimeType };
 		case "resource_link":
 			return { type: "text", text: `${block.name}: ${block.uri}` };
 		case "resource": {
@@ -91,6 +90,9 @@ function blockToLlmContent(block: ContentBlock): LlmContent {
 			if ("text" in resource) return { type: "text", text: resource.text };
 			if (resource.mimeType?.startsWith("image/")) {
 				return { type: "image", data: resource.blob, mimeType: resource.mimeType };
+			}
+			if (resource.mimeType?.toLowerCase().startsWith("audio/")) {
+				return { type: "audio", data: resource.blob, mimeType: resource.mimeType };
 			}
 			return {
 				type: "text",
@@ -103,9 +105,8 @@ function blockToLlmContent(block: ContentBlock): LlmContent {
 }
 
 /**
- * Convert a tool result to text and image content for a model. Text and images pass through,
- * embedded text resources become text, embedded image resources become images, and other blocks
- * (audio, resource links, binary resources) become a short text placeholder. A result without
+ * Convert a tool result to text, images and audio, unwrapping embedded resources of those types.
+ * Resource links and other binary resources become short text placeholders. A result without
  * content blocks but with `structuredContent` becomes its JSON, since servers should, but do not
  * always, mirror structured results as text.
  */

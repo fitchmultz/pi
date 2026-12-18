@@ -31,6 +31,12 @@ vi.mock("../../src/utils/image-process.ts", () => ({ processImage }));
 const TINY_PNG_BASE64 =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
 
+const audio = {
+	type: "audio" as const,
+	mimeType: "audio/wav",
+	data: "UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQIAAACAgA==",
+};
+
 describe("AgentSession prompt characterization", () => {
 	const harnesses: Harness[] = [];
 	const tempDirs: string[] = [];
@@ -164,6 +170,45 @@ describe("AgentSession prompt characterization", () => {
 		});
 
 		expect(sawImage).toBe(true);
+	});
+
+	it("preserves ordered audio through image-only and mixed input transforms", async () => {
+		const image = { type: "image" as const, data: TINY_PNG_BASE64, mimeType: "image/png" };
+		const replacement = { ...image, mimeType: "image/jpeg" };
+		const events: (InputEvent | BeforeAgentStartEvent)[] = [];
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("input", (event) => {
+						events.push(event);
+						return { action: "transform", text: event.text, images: [replacement] };
+					});
+					pi.on("input", (event) => {
+						events.push(event);
+						return { action: "transform", text: event.text, attachments: [...(event.attachments ?? []), audio] };
+					});
+					pi.on("before_agent_start", (event) => {
+						events.push(event);
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("ok")]);
+		await harness.session.prompt("compare", { attachments: [audio, image], images: [image] });
+
+		expect(events).toMatchObject([
+			{ attachments: [audio, image], images: [image] },
+			{ attachments: [audio, replacement], images: [replacement] },
+			{ attachments: [audio, replacement, audio], images: [replacement] },
+		]);
+		expect(processImage).toHaveBeenCalledTimes(1);
+		expect(harness.session.messages.find((message) => message.role === "user")?.content).toEqual([
+			{ type: "text", text: "compare" },
+			audio,
+			{ ...replacement, data: Buffer.from("normalized").toString("base64") },
+			audio,
+		]);
 	});
 
 	// Regression test for https://github.com/earendil-works/pi/issues/9631
@@ -805,13 +850,13 @@ describe("AgentSession prompt characterization", () => {
 		await compaction2Started.promise;
 		const tinyPngBase64 =
 			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
-		await harness2.session.sendUserMessage(
-			[
-				{ type: "text", text: "queued with image" },
-				{ type: "image", data: tinyPngBase64, mimeType: "image/png" },
-			],
-			{ deliverAs: "steer" },
-		);
+		const image = { type: "image" as const, data: tinyPngBase64, mimeType: "image/png" };
+		await harness2.session.sendUserMessage([{ type: "text", text: "queued with image" }, audio, image], {
+			deliverAs: "steer",
+		});
+		expect(harness2.session.getQueuedUserPrompts().steering).toEqual([
+			{ text: "queued with image", attachments: [audio, image] },
+		]);
 		await harness2.session.sendUserMessage("queued follow up", { deliverAs: "followUp" });
 		expect(harness2.session.getSteeringMessages()).toEqual(["queued with image"]);
 		expect(harness2.session.getFollowUpMessages()).toEqual(["queued follow up"]);
@@ -826,7 +871,7 @@ describe("AgentSession prompt characterization", () => {
 			(m) => Array.isArray(m.content) && m.content.some((c) => c.type === "text" && c.text === "queued with image"),
 		);
 		expect(imageMsg).toBeDefined();
-		expect(Array.isArray(imageMsg?.content) && imageMsg.content.some((c) => c.type === "image")).toBe(true);
+		expect(imageMsg?.content).toMatchObject([{ type: "text" }, audio, { type: "image" }]);
 		expect(getUserTexts(harness2).slice(-2)).toEqual(["queued with image", "queued follow up"]);
 		expect(harness2.session.getLastAssistantText()).toBe("second queued reply");
 	});

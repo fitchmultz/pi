@@ -456,16 +456,19 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 
 	try {
 		// Validate in the worker's native engine when extracting the string. QuickJS's wasm regexes
-		// otherwise dominate multi-megabyte images. Count only normalized base64 against the shared budget.
+		// otherwise dominate multi-megabyte attachments. Count normalized base64 against the shared budget.
 		const invalidBase64 = vm.newString(
 			"invalid image output. The image data is not valid base64 (truncated or corrupted?)",
 		);
 		const invalidImage = vm.newString("invalid image output. The image data is not a PNG, JPEG, GIF, or WebP image");
+		const invalidAudio = vm.newString(
+			"invalid audio output. The audio data is not valid base64 (truncated or corrupted?)",
+		);
 		let outputChars = 0;
 		let outputItems = 0;
-		let outputImageChars = 0;
-		const output = (kind: string, value: JSValueHandle, length: number, mime?: JSValueHandle): JSValueHandle => {
-			if (kind === "image") {
+		let outputMediaChars = 0;
+		const output = (kind: string, value: JSValueHandle, length: number, mime: JSValueHandle): JSValueHandle => {
+			if (kind === "image" || kind === "audio") {
 				if (outputItems + 1 > MAX_OUTPUT_ITEMS) return vm.false;
 				const raw = value.toString();
 				// quickjs-wasi returns "<null>" when UTF-8 extraction fails. A literal "<null>" has no exception.
@@ -475,22 +478,30 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 					exception.dispose();
 				}
 				const data = raw.replace(/\s+/g, "");
-				if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return invalidBase64;
-				// Providers reject the whole request on a MIME mismatch. Ignore the declared type.
-				const head = data.slice(0, 16);
-				const signature = IMAGE_SIGNATURES.find(([, pattern]) => pattern.test(head));
-				if (!signature) return invalidImage;
-				outputImageChars += data.length;
+				if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+					return kind === "audio" ? invalidAudio : invalidBase64;
+				}
+				let mimeType: string;
+				if (kind === "audio") {
+					mimeType = mime.toString();
+				} else {
+					// Providers reject the whole request on an image MIME mismatch. Ignore the declared type.
+					const head = data.slice(0, 16);
+					const signature = IMAGE_SIGNATURES.find(([, pattern]) => pattern.test(head));
+					if (!signature) return invalidImage;
+					mimeType = signature[0];
+				}
+				outputMediaChars += data.length;
 				outputItems++;
-				if (outputImageChars > MAX_OUTPUT_IMAGE_CHARS) return vm.null;
-				post({ type: "output", item: { type: "image", data, mimeType: signature[0] } });
+				if (outputMediaChars > MAX_OUTPUT_IMAGE_CHARS) return vm.null;
+				post({ type: "output", item: { type: kind, data, mimeType } });
 				return vm.true;
 			}
-			if (kind === "imageField" && mime) {
-				outputImageChars += length;
+			if (kind === "imageField") {
+				outputMediaChars += length;
 				outputItems++;
 				if (outputItems > MAX_OUTPUT_ITEMS) return vm.false;
-				if (outputImageChars > MAX_OUTPUT_IMAGE_CHARS) return vm.null;
+				if (outputMediaChars > MAX_OUTPUT_IMAGE_CHARS) return vm.null;
 				// This is not an image attachment until the host decodes these exact bytes.
 				post({ type: "output", item: { type: "imageField", data: value.toString(), mimeType: mime.toString() } });
 				return vm.true;

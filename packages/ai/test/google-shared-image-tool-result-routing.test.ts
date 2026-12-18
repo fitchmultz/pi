@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { convertMessages } from "../src/api/google-shared.ts";
-import type { Context, Model } from "../src/types.ts";
+import type { Context, InputContent, Model, UserMessage } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
-function makeModel<TApi extends "google-generative-ai">(
+function makeModel<TApi extends "google-generative-ai" | "google-vertex">(
 	api: TApi,
 	provider: Model<TApi>["provider"],
 	id: string,
@@ -15,18 +15,22 @@ function makeModel<TApi extends "google-generative-ai">(
 		provider,
 		baseUrl: "https://example.com",
 		reasoning: true,
-		input: ["text", "image"],
+		input: ["text", "image", "audio"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: 128000,
 		maxTokens: 8192,
 	};
 }
 
-function makeContext(model: { api: string; provider: string; id: string }): Context {
+function makeContext(
+	model: { api: string; provider: string; id: string },
+	media: InputContent[] = [{ type: "image", data: "abc", mimeType: "image/png" }],
+	prompt: UserMessage["content"] = "read the files",
+): Context {
 	const now = Date.now();
 	return {
 		messages: [
-			{ role: "user", content: "read the files", timestamp: now },
+			{ role: "user", content: prompt, timestamp: now },
 			{
 				role: "assistant",
 				content: [
@@ -60,7 +64,7 @@ function makeContext(model: { api: string; provider: string; id: string }): Cont
 				role: "toolResult",
 				toolCallId: "call_img",
 				toolName: "read",
-				content: [{ type: "image", data: "abc", mimeType: "image/png" }],
+				content: media,
 				isError: false,
 				timestamp: now,
 			},
@@ -76,7 +80,51 @@ function makeContext(model: { api: string; provider: string; id: string }): Cont
 	};
 }
 
-describe("google-shared image tool result routing", () => {
+describe("google-shared media routing", () => {
+	it.each([
+		{ api: "google-generative-ai", provider: "google", m4a: "audio/m4a", aac: "audio/aac" },
+		{ api: "google-vertex", provider: "google-vertex", m4a: "audio/mp4", aac: "audio/x-aac" },
+	] as const)("sends user audio and nested Gemini 4 tool media on $api", ({ api, provider, m4a, aac }) => {
+		const model = makeModel(api, provider, "gemini-4-hydrogen");
+		const context = makeContext(
+			model,
+			[
+				{ type: "audio", data: "YWFj", mimeType: "Audio/X-AAC" },
+				{ type: "image", data: "abc", mimeType: "image/png" },
+				{ type: "audio", data: "b3B1cw==", mimeType: "audio/webm; codecs=opus" },
+			],
+			[
+				{ type: "audio", data: "bTRh", mimeType: "audio/mp4" },
+				{ type: "text", text: "compare" },
+				{ type: "audio", data: "bXAz", mimeType: "audio/mp3" },
+				{ type: "audio", data: "cmF3", mimeType: "application/octet-stream" },
+			],
+		);
+		const contents = convertMessages(model, normalizeContext(context));
+		expect(contents[0].parts).toEqual([
+			{ inlineData: { data: "bTRh", mimeType: m4a } },
+			{ text: "compare" },
+			{ inlineData: { data: "bXAz", mimeType: "audio/mpeg" } },
+			{ text: "(audio omitted: Gemini requires a specific audio MIME type)" },
+		]);
+		expect(contents[2].parts?.[1]?.functionResponse?.parts).toEqual([
+			{ inlineData: { data: "YWFj", mimeType: aac } },
+			{ inlineData: { data: "abc", mimeType: "image/png" } },
+			{ inlineData: { data: "b3B1cw==", mimeType: "audio/webm" } },
+		]);
+	});
+
+	it("sends audio-only tool output in a separate turn for Gemini 2.5", () => {
+		const model = makeModel("google-generative-ai", "google", "gemini-2.5-flash");
+		const context = makeContext(model, [{ type: "audio", data: "d2F2", mimeType: "audio/wav" }]);
+		const contents = convertMessages(model, normalizeContext(context));
+		expect(contents[2].parts?.[1]?.functionResponse?.parts).toBeUndefined();
+		expect(contents[3]).toEqual({
+			role: "user",
+			parts: [{ text: "Tool result audio:" }, { inlineData: { data: "d2F2", mimeType: "audio/wav" } }],
+		});
+	});
+
 	it("keeps separate synthetic image turn for Gemini 2.x Google API models", () => {
 		const model = makeModel("google-generative-ai", "google", "gemini-2.5-flash");
 		const contents = convertMessages(model, normalizeContext(makeContext(model)));

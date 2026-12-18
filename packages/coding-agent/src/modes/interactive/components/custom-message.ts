@@ -18,6 +18,7 @@ import { ensureImageEncoders } from "../../../utils/image-convert.ts";
 import { CompactPreview, handledMouseTarget } from "./compact-preview.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
+import { audioAttachmentLabel } from "./user-message.ts";
 
 /**
  * Component that renders a custom message entry from extensions.
@@ -38,7 +39,7 @@ export class CustomMessageComponent extends Container {
 	private readonly compactPreview = new CompactPreview();
 	private showImages: boolean;
 	private imageWidthCells: number;
-	private imageChildren: Component[] = [];
+	private attachmentChildren: Component[] = [];
 
 	/**
 	 * The first seven arguments are upstream's, in upstream's positions, so an extension written for upstream
@@ -137,8 +138,8 @@ export class CustomMessageComponent extends Container {
 			this.customComponent = undefined;
 		}
 		this.removeChild(this.box);
-		for (const child of this.imageChildren) this.removeChild(child);
-		this.imageChildren = [];
+		for (const child of this.attachmentChildren) this.removeChild(child);
+		this.attachmentChildren = [];
 
 		// Try custom renderer first - it handles its own styling
 		if (this.customRenderer) {
@@ -152,7 +153,7 @@ export class CustomMessageComponent extends Container {
 					// Custom renderer provides its own styled component
 					this.customComponent = component;
 					this.addChild(component);
-					this.addImages();
+					this.addAttachments();
 					return;
 				}
 			} catch {
@@ -200,12 +201,18 @@ export class CustomMessageComponent extends Container {
 			),
 		);
 
-		this.addImages();
+		this.addAttachments();
 	}
 
-	/** Image blocks of the message, drawn like the images of a tool result. */
-	private addImages(): void {
+	/** Attachments follow either renderer. Only image previews depend on terminal capabilities. */
+	private addAttachments(): void {
 		if (typeof this.message.content === "string") return;
+		const audioCount = this.message.content.filter((part) => part.type === "audio").length;
+		if (audioCount) {
+			const label = new Text(theme.fg("dim", audioAttachmentLabel(audioCount)), this.outputPad, 0);
+			this.attachmentChildren.push(label);
+			this.addChild(label);
+		}
 		if (!getCapabilities().images || !this.showImages || (this.compactView && !this._expanded)) return;
 		for (const block of this.message.content) {
 			if (block.type !== "image" || !block.data || !block.mimeType) continue;
@@ -217,7 +224,7 @@ export class CustomMessageComponent extends Container {
 				{ maxWidthCells: this.imageWidthCells },
 			);
 			ensureImageEncoders(() => this.invalidate());
-			this.imageChildren.push(spacer, image);
+			this.attachmentChildren.push(spacer, image);
 			this.addChild(spacer);
 			this.addChild(image);
 		}

@@ -35,7 +35,7 @@ With terminal stdin and stdout, Pi opens the terminal UI unless `--print`, `--mo
 | Input | Behavior |
 |---|---|
 | `message` | Provide an initial prompt |
-| `@path` | Include a text file or image in the first prompt |
+| `@path` | Include a text file, image or [audio recording](usage.md#ask-about-audio) in the first prompt |
 | Piped stdin | Prepend its contents to the first prompt |
 | `--` | Stop option parsing so a prompt can begin with `-` |
 
@@ -77,7 +77,7 @@ See [Choose a Model](models.md) for model selection and [Providers](providers.md
 - `--models <patterns>`<br>
   Sets a comma-separated scope for startup and cycling. It accepts exact IDs, fuzzy matches, case-insensitive globs, and optional `:<thinking>` suffixes. A model offered by several providers is added for each, with a warning.
 - `--list-models [search]`<br>
-  Lists available models, optionally filtered by a fuzzy search, then exits.
+  Lists available models and their image and audio input support, optionally filtered by a fuzzy search, then exits.
 
 ### Persistent reasoning
 

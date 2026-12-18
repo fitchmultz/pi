@@ -1,12 +1,14 @@
+import { readFileSync, unlinkSync } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import * as codemode from "@earendil-works/pi-codemode";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as config from "../src/config.ts";
 import type { ExtensionToolContext } from "../src/core/extensions/types.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
+import { createReadTool } from "../src/core/tools/read.ts";
 import { DEFAULT_MAX_BYTES, STRUCTURED_MAX_BYTES, splitLinesForCounting } from "../src/core/tools/truncate.ts";
 import {
 	describeSpill,
@@ -398,6 +400,46 @@ function fixture() {
 }
 
 describe("codemode session hot paths", () => {
+	it("returns audio metadata as JSON, but never prints an attachment's data (PIF-405)", async () => {
+		const { run } = fixture();
+		const metadata = { type: "audio", codec: "opus", channels: 2 };
+		const audio = { type: "audio", data: "UklGRgAAAABXQVZF", mimeType: "Audio/WAV" };
+		const output = async (value: object) => (await run(`return ${JSON.stringify(value)};`)).content.slice(1);
+		expect(await output(metadata)).toEqual([{ type: "text", text: JSON.stringify(metadata) }]);
+		expect(await output(audio)).toEqual([audio]);
+		expect(await output({ ...audio, data: "invalid-encoding!" })).toEqual([
+			{ type: "text", text: "[Audio omitted: expected base64 data and an audio MIME type.]" },
+		]);
+	});
+
+	it("keeps shown and returned audio out of text and spill files (PIF-405)", async () => {
+		const { tool, run } = fixture();
+		const data = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA==";
+		const audio = { type: "audio", data, mimeType: "audio/wav" };
+		const note = "Read audio file [audio/wav]";
+		const read = createReadTool(process.cwd(), {
+			operations: { access: async () => {}, readFile: async () => Buffer.from(data, "base64") },
+		});
+		tool.name = read.name;
+		tool.outputSchema = read.outputSchema;
+		tool.execute = (id) => read.execute(id, { path: "clip.wav" });
+		const code = 'await show(tools.read({ path: "clip.wav" })); return await tools.read({ path: "clip.wav" });';
+		const shown = await run(code);
+		expect(shown.content.slice(1)).toEqual([
+			{ type: "text", text: `==> text 1/2 <==\nread {"path":"clip.wav"}\n${note}` },
+			audio,
+			{ type: "text", text: `==> text 2/2 <==\n${note}` },
+			audio,
+		]);
+		const cut = await run(`// @options: {"max_output_tokens": 5}\n${code}`);
+		for (const path of [cut.details.fullOutputPath, cut.details.omittedOutputPath]) {
+			if (!path) throw new Error("Expected a text spill");
+			onTestFinished(() => unlinkSync(path));
+			expect(readFileSync(path, "utf8")).not.toContain(audio.data);
+		}
+		expect(cut.content.slice(2)).toEqual([audio, audio]);
+	});
+
 	it("reuses samples and invalidates all declaration fields, including in-place guideline edits", async () => {
 		const { tool, guidelines, run } = fixture();
 		const render = vi.spyOn(codemode, "renderToolSample");

@@ -132,6 +132,60 @@ it("writes exact bytes once across images, entries, and sessions, while keeping 
 	expect(message.content[0]).toEqual({ type: "image", mimeType: "image/jpeg", data: largeBytes.toString("base64") });
 });
 
+it("defers and replays inline and external audio in mixed messages, forks, exports and restarts", async () => {
+	const audio = { type: "audio" as const, mimeType: "audio/wav", data: largeBytes.toString("base64") };
+	const inline = { ...audio, data: "YWJj" };
+	const writer = SessionManager.create(dir, dir);
+	const first = writer.appendMessage({ role: "user", timestamp: 1, content: [inline, largeImage, audio] });
+	writer.appendMessage({
+		role: "toolResult",
+		toolCallId: "call",
+		toolName: "read",
+		isError: false,
+		timestamp: 2,
+		content: [audio],
+	});
+	const path = writer.getSessionFile()!;
+	const audioRef = `${createHash("sha256").update(largeBytes).digest("hex")}.bin`;
+	expect(readFileSync(join(dir, "blobs", audioRef))).toEqual(largeBytes);
+	expect(readFileSync(path, "utf8")).not.toContain(audio.data);
+	const manager = SessionManager.open(path);
+	expect(manager.getEntry(first, { images: "defer" })).toMatchObject({
+		message: {
+			content: [
+				{ type: "audio", data: "" },
+				{ type: "image", data: "" },
+				{ type: "audio", data: "" },
+			],
+		},
+	});
+	expect(manager.buildSessionContext().messages).toMatchObject([
+		{ role: "user", content: [inline, largeImage, audio] },
+		{ role: "toolResult", content: [audio] },
+	]);
+	const expected = manager.getBranch();
+	const fork = SessionManager.forkFrom(path, dir, join(dir, "copy"));
+	expect(fork.getBranch()).toEqual(expected);
+	expect(loadEntriesFromFile(exportSessionToJsonl(manager, join(dir, "export.jsonl"))).slice(1)).toEqual(expected);
+	const h = await createHarness({ sessionManager: manager });
+	try {
+		const hold = await h.session.acquireWorkingSession({ entries: "inline" });
+		try {
+			const artifact = join(dir, "restart.json");
+			writeWorkingSession(artifact, hold.state);
+			expect(openWorkingSession(readWorkingSession(artifact)).getBranch()).toEqual(expected);
+		} finally {
+			await hold.release();
+		}
+	} finally {
+		h.cleanup();
+	}
+	rmSync(join(dir, "blobs", audioRef));
+	expect(SessionManager.open(path).getBranch().at(-1)).toMatchObject({
+		message: { content: [{ type: "text", text: `[Audio unavailable: missing blob ${audioRef}]` }] },
+	});
+});
+
 it("rejects a traversal blobRef before it can be used as a file path", () => {
 	const manager = SessionManager.create(dir, dir);
 	manager.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });

@@ -470,6 +470,37 @@ describe("AgentSession queue characterization", () => {
 		expect(harness.session.pendingMessageCount).toBe(0);
 	});
 
+	it("keeps audio in order when editing and delivering queued prompts", async () => {
+		const { harness, waitForToolStart, promptPromise, releaseToolExecution } = await createWaitingHarness();
+		harnesses.push(harness);
+		const audio = { type: "audio" as const, data: "YXVk", mimeType: "audio/wav" };
+		const image = { type: "image" as const, mimeType: "image/png", data: TINY_PNG_BASE64 };
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage("steered"),
+			fauxAssistantMessage("done"),
+		]);
+		await waitForToolStart;
+		await harness.session.prompt("listen", { attachments: [image, audio], streamingBehavior: "steer" });
+		await harness.session.followUp("", [audio]);
+		const pending = harness.session.getQueuedUserPrompts();
+		harness.session.clearQueue("user");
+		await harness.session.steer("edited", pending.steering[0].attachments);
+		await harness.session.followUp("", pending.followUp[0].attachments);
+		releaseToolExecution();
+		await promptPromise;
+
+		expect(pending).toStrictEqual({
+			steering: [{ text: "listen", attachments: [image, audio] }],
+			followUp: [{ text: "", attachments: [audio] }],
+		});
+		expect(harness.session.messages.filter((m) => m.role === "user").slice(-2)).toMatchObject([
+			{ content: [{ type: "text", text: "edited" }, { type: "image" }, audio] },
+			{ content: [{ type: "text", text: "" }, audio] },
+		]);
+		expect(harness.session.pendingMessageCount).toBe(0);
+	});
+
 	it("throws when queueing an extension command with steer", async () => {
 		const harness = await createHarness({
 			extensionFactories: [

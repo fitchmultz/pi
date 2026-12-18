@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
+import type { AuthEvent, AuthPrompt, MediaContent } from "@earendil-works/pi-ai";
 import {
 	type AssistantMessage,
 	type ImageContent,
@@ -123,6 +123,7 @@ import {
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { DefaultPackageManager } from "../../core/package-manager.ts";
 import { compareProviders } from "../../core/preferred-providers.ts";
+import { promptAttachments } from "../../core/prompt-attachments.ts";
 import { findMatchingProviders } from "../../core/provider-matching.ts";
 import { RADIUS_PROVIDER_ID } from "../../core/radius.ts";
 import { planRadiusMcpServer } from "../../core/radius-mcp.ts";
@@ -238,7 +239,7 @@ import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
-import { UserMessageComponent } from "./components/user-message.ts";
+import { audioAttachmentLabel, UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
 import { editInExternalEditor } from "./external-editor.ts";
 import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
@@ -375,12 +376,12 @@ type CompactionQueuedMessage = QueuedPrompt & {
 	mode: "steer" | "followUp";
 };
 
-function isImage(value: unknown): value is ImageContent {
+function isMedia(value: unknown): value is MediaContent {
 	return (
 		!!value &&
 		typeof value === "object" &&
 		"type" in value &&
-		value.type === "image" &&
+		(value.type === "image" || value.type === "audio") &&
 		"mimeType" in value &&
 		typeof value.mimeType === "string" &&
 		"data" in value &&
@@ -396,32 +397,40 @@ function isQueuedPrompt(value: unknown): value is QueuedPrompt {
 		typeof value.text === "string" &&
 		(!("images" in value) ||
 			value.images === undefined ||
-			(Array.isArray(value.images) && value.images.every(isImage)))
+			(Array.isArray(value.images) && value.images.every((part) => isMedia(part) && part.type === "image"))) &&
+		(!("attachments" in value) ||
+			value.attachments === undefined ||
+			(Array.isArray(value.attachments) && value.attachments.every(isMedia)))
 	);
 }
 
-const IMAGE_MARKER = /\[image #\d+\]/g;
+const MEDIA_MARKER = /\[(?:image|audio) #\d+\]/g;
 
-/** Only markers belonging to this draft carry images. Use their edited order, not the order of registration. */
+/** Only markers belonging to this draft carry media. Use their edited order, not the order of registration. */
 function readDraft(
 	text: string,
-	attachments: Map<string, ImageContent> | undefined,
+	attachments: Map<string, MediaContent> | undefined,
 	markers: readonly string[] | undefined,
 ): QueuedPrompt {
 	if (!attachments?.size || !markers?.length) return { text };
-	const images: ImageContent[] = [];
+	const media: MediaContent[] = [];
 	const remaining = new Set(markers);
-	const caption = text.replace(IMAGE_MARKER, (marker) => {
-		const image = attachments.get(marker);
-		if (!image || !remaining.delete(marker)) return marker;
-		images.push(image);
+	const caption = text.replace(MEDIA_MARKER, (marker) => {
+		const part = attachments.get(marker);
+		if (!part || !remaining.delete(marker)) return marker;
+		media.push(part);
 		return "";
 	});
-	return { text: caption.trim(), images: images.length ? images : undefined };
+	return { text: caption.trim(), ...promptAttachments(media.length ? media : undefined) };
 }
 
-function queuedMessagePreview({ text: message, images }: QueuedPrompt): string {
-	const prefix = images?.length ? `[${images.length === 1 ? "image" : `${images.length} images`}] ` : "";
+function queuedMessagePreview({ text: message, images, attachments }: QueuedPrompt): string {
+	const media = attachments ?? images;
+	const audioCount = media?.filter((part) => part.type === "audio").length ?? 0;
+	const imageCount = (media?.length ?? 0) - audioCount;
+	const prefix =
+		(imageCount ? `[${imageCount === 1 ? "image" : `${imageCount} images`}] ` : "") +
+		(audioCount ? `${audioAttachmentLabel(audioCount)} ` : "");
 	const block = parseReplyBlock(message);
 	if (!block) return prefix + message;
 	const reply = block.reply.trim().replace(/\s+/g, " ");
@@ -838,6 +847,8 @@ export interface InteractiveModeOptions {
 	initialMessage?: string;
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
+	/** Ordered media for the initial message, replacing initialImages. */
+	initialAttachments?: MediaContent[];
 	/** Additional messages to send after the initial message */
 	initialMessages?: string[];
 	/** Force verbose startup (overrides quietStartup setting) */
@@ -899,7 +910,7 @@ export class InteractiveMode {
 	private isInitialized = false;
 	private onInputCallback?: (input: UserInput) => void;
 	private pendingUserInputs: UserInput[] = [];
-	private draftImages?: Map<string, ImageContent>;
+	private draftAttachments?: Map<string, MediaContent>;
 	private restoredInputPaused = false;
 	private heldTerminalInput: string[] = [];
 	private readonly guardWorkingSessionInput = (data: string) => {
@@ -1092,8 +1103,9 @@ export class InteractiveMode {
 			tuiMode = data.tuiMode;
 		}
 		this.options = { ...options, tuiMode };
-		if (options.initialMessage !== undefined) {
-			this.pendingUserInputs.push(options.initialMessage);
+		if ((options.initialAttachments ?? options.initialImages)?.length) this.options.initialMessage ??= "";
+		if (this.options.initialMessage !== undefined) {
+			this.pendingUserInputs.push(this.options.initialMessage);
 		}
 		if (options.initialMessages) {
 			this.pendingUserInputs.push(...options.initialMessages);
@@ -1775,6 +1787,7 @@ export class InteractiveMode {
 			modelFallbackMessage,
 			initialMessage,
 			initialImages,
+			initialAttachments,
 			initialMessages,
 		} = this.options;
 
@@ -1813,7 +1826,7 @@ export class InteractiveMode {
 				...(initialMessages ?? []),
 			];
 		}
-		let pendingInitialImages = initialMessage !== undefined ? initialImages : undefined;
+		let pendingInitialMedia = initialAttachments ?? initialImages;
 		let remainingStartupInputs = (initialMessage !== undefined ? 1 : 0) + (initialMessages?.length ?? 0);
 		while (remainingStartupInputs > 0 && this.pendingUserInputs.length > 0) {
 			while (this.session.workingSessionGate.reserved) {
@@ -1821,16 +1834,10 @@ export class InteractiveMode {
 			}
 			const message = this.pendingUserInputs.shift()!;
 			remainingStartupInputs--;
-			const images = pendingInitialImages;
-			pendingInitialImages = undefined;
+			const media = pendingInitialMedia;
+			pendingInitialMedia = undefined;
 			try {
-				if (typeof message !== "string") {
-					await this.session.prompt(message.text, { images: message.images });
-				} else if (images) {
-					await this.session.prompt(message, { images });
-				} else {
-					await this.session.prompt(message);
-				}
+				await this.submitUserInput(message, media);
 			} catch (error: unknown) {
 				const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 				this.showError(errorMessage);
@@ -1846,13 +1853,18 @@ export class InteractiveMode {
 				while (this.session.workingSessionGate.reserved) {
 					await this.session.workingSessionGate.waitForRelease();
 				}
-				if (typeof userInput === "string") await this.session.prompt(userInput);
-				else await this.session.prompt(userInput.text, { images: userInput.images });
+				await this.submitUserInput(userInput);
 			} catch (error: unknown) {
 				const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 				this.showError(errorMessage);
 			}
 		}
+	}
+
+	private submitUserInput(input: UserInput, initialMedia?: MediaContent[]): Promise<void> {
+		const text = typeof input === "string" ? input : input.text;
+		const media = typeof input === "string" ? initialMedia : (input.attachments ?? input.images);
+		return media ? this.session.prompt(text, promptAttachments(media)) : this.session.prompt(text);
 	}
 
 	private async checkForPackageUpdates(): Promise<string[]> {
@@ -2819,15 +2831,21 @@ export class InteractiveMode {
 					pendingUserInputs: this.pendingUserInputs,
 					compactionQueuedMessages: this.compactionQueuedMessages,
 					draft,
-					...(this.draftImages && {
-						draftImages: [...this.draftImages].filter(([marker]) => this.editor.atomicMarkers?.includes(marker)),
+					...(this.draftAttachments && {
+						draftAttachments: [...this.draftAttachments].filter(([marker]) =>
+							this.editor.atomicMarkers?.includes(marker),
+						),
 					}),
 					compactView: this.compactView,
 					toolOutputExpanded: this.toolOutputExpanded,
 				};
 			},
 			restore: (data) => {
-				const draftImages = data && typeof data === "object" && "draftImages" in data ? data.draftImages : [];
+				let draftAttachments: unknown = [];
+				if (data && typeof data === "object") {
+					if ("draftAttachments" in data) draftAttachments = data.draftAttachments;
+					else if ("draftImages" in data) draftAttachments = data.draftImages;
+				}
 				if (
 					!data ||
 					typeof data !== "object" ||
@@ -2846,9 +2864,9 @@ export class InteractiveMode {
 					) ||
 					!("draft" in data) ||
 					typeof data.draft !== "string" ||
-					!Array.isArray(draftImages) ||
-					!draftImages.every(
-						(entry) => Array.isArray(entry) && typeof entry[0] === "string" && isImage(entry[1]),
+					!Array.isArray(draftAttachments) ||
+					!draftAttachments.every(
+						(entry) => Array.isArray(entry) && typeof entry[0] === "string" && isMedia(entry[1]),
 					) ||
 					!("compactView" in data) ||
 					![true, false, "hybrid"].includes(data.compactView as CompactView) ||
@@ -2859,9 +2877,9 @@ export class InteractiveMode {
 				this.switchTuiMode(data.tuiMode);
 				this.pendingUserInputs = [...this.pendingUserInputs, ...data.pendingUserInputs];
 				this.compactionQueuedMessages = data.compactionQueuedMessages;
-				this.draftImages = draftImages.length ? new Map(draftImages) : undefined;
+				this.draftAttachments = draftAttachments.length ? new Map(draftAttachments) : undefined;
 				this.editor.setText(data.draft);
-				this.editor.atomicMarkers = [...(this.draftImages?.keys() ?? [])];
+				this.editor.atomicMarkers = [...(this.draftAttachments?.keys() ?? [])];
 				this.compactView = data.compactView as CompactView;
 				this.toolOutputExpanded = data.toolOutputExpanded;
 				this.chatContainer.setCompactView(this.compactView);
@@ -3645,8 +3663,8 @@ export class InteractiveMode {
 		const markers = this.editor.atomicMarkers;
 		const transferDraft = (next: EditorComponent) => {
 			// Both default and extension editors can be reused after this draft is submitted.
-			// Leave no undoable image markers behind in the editor handing off the draft.
-			if (this.draftImages && this.editor !== next) this.editor.resetForSubmit?.();
+			// Leave no undoable attachment markers behind in the editor handing off the draft.
+			if (this.draftAttachments && this.editor !== next) this.editor.resetForSubmit?.();
 			next.setText(currentText);
 			if (markers?.length) next.atomicMarkers = markers;
 		};
@@ -4230,7 +4248,7 @@ export class InteractiveMode {
 				}
 			}
 
-			const prompt = this.draftImages ? this.takeDraft(text, markers) : { text };
+			const prompt = this.draftAttachments ? this.takeDraft(text, markers) : { text };
 			text = prompt.text;
 			// An active run polls steering as soon as auto-compaction finishes. Start input
 			// hooks now; waiting for compaction_end can miss that poll.
@@ -4250,7 +4268,11 @@ export class InteractiveMode {
 			if (this.session.isStreaming) {
 				this.editor.addToHistory?.(text);
 				this.editor.setText("");
-				await this.session.prompt(text, { streamingBehavior: "steer", images: prompt.images });
+				const { images, attachments } = prompt;
+				await this.session.prompt(text, {
+					streamingBehavior: "steer",
+					...promptAttachments(attachments ?? images),
+				});
 				this.updatePendingMessagesDisplay();
 				this.ui.requestRender();
 				return;
@@ -4262,7 +4284,7 @@ export class InteractiveMode {
 
 			if (this.restoredInputPaused && this.compactionQueuedMessages.length) await this.flushCompactionQueue();
 			this.restoredInputPaused = false;
-			this.pendingUserInputs.push(prompt.images ? prompt : text);
+			this.pendingUserInputs.push(prompt.attachments || prompt.images ? prompt : text);
 			if (this.onInputCallback) this.onInputCallback(this.pendingUserInputs.shift()!);
 			this.editor.addToHistory?.(text);
 		});
@@ -4757,15 +4779,14 @@ export class InteractiveMode {
 		return { skill, prompt: skill ? (skill.userMessage ?? "") : text };
 	}
 
-	/** Extract attached ImageContent blocks from a user message */
-	private getUserMessageImages(message: Message): ImageContent[] {
+	/** Extract only real attachments, never path references from the prompt. */
+	private getUserMessageAttachments(message: Message): MediaContent[] {
 		if (message.role !== "user" || typeof message.content === "string") return [];
-		return message.content.filter((c): c is ImageContent => c.type === "image");
+		return message.content.filter((part) => part.type !== "text");
 	}
 
-	private getMessageImageOptions(images?: readonly ImageContent[]) {
+	private getMessageImageOptions() {
 		return {
-			images,
 			cwd: this.sessionManager.getCwd(),
 			showImages: this.settingsManager.getShowImages(),
 			imageWidthCells: this.settingsManager.getImageWidthCells(),
@@ -4918,8 +4939,8 @@ export class InteractiveMode {
 				break;
 			case "user": {
 				const { skill, prompt } = this.userMessageParts(message);
-				const imageBlocks = this.getUserMessageImages(message);
-				if (skill || prompt || imageBlocks.length > 0) {
+				const attachments = this.getUserMessageAttachments(message);
+				if (skill || prompt || attachments.length > 0) {
 					if (this.chatContainer.children.length > 0) {
 						this.chatContainer.addChild(new Spacer(1));
 					}
@@ -4935,7 +4956,7 @@ export class InteractiveMode {
 						component.setExpanded(this.toolOutputExpanded);
 						this.chatContainer.addChild(component);
 					}
-					if (prompt || imageBlocks.length > 0) {
+					if (prompt || attachments.length > 0) {
 						if (skill) this.chatContainer.addChild(new Spacer(1));
 						const userComponent = new UserMessageComponent(
 							prompt,
@@ -4944,7 +4965,7 @@ export class InteractiveMode {
 							this.getMarkdownTransformers(),
 							options?.messageId,
 							options?.timestamp,
-							this.getMessageImageOptions(imageBlocks),
+							{ ...this.getMessageImageOptions(), attachments },
 						);
 						this.chatContainer.addChild(userComponent);
 					}
@@ -5190,7 +5211,7 @@ export class InteractiveMode {
 				const message = entry.message;
 				if (message.role === "user") {
 					if (!message.content) return false;
-					return !!this.getUserMessageText(message).trim() || this.getUserMessageImages(message).length > 0;
+					return !!this.getUserMessageText(message).trim() || this.getUserMessageAttachments(message).length > 0;
 				}
 				return message.role !== "system" && message.role !== "toolResult";
 			}
@@ -5940,7 +5961,7 @@ export class InteractiveMode {
 			return;
 		}
 		const prompt = this.takeDraft(draft, markers);
-		const { text, images } = prompt;
+		const { text, ...media } = prompt;
 
 		// Queue input during compaction (extension commands execute immediately)
 		if (this.session.isCompacting) {
@@ -5956,7 +5977,7 @@ export class InteractiveMode {
 		// Alt+Enter queues a follow-up message (waits until agent finishes)
 		// This handles extension commands (execute immediately), prompt template expansion, and queueing
 		this.editor.addToHistory?.(text);
-		await this.session.prompt(text, { streamingBehavior: "followUp", images });
+		await this.session.prompt(text, { streamingBehavior: "followUp", ...media });
 		this.updatePendingMessagesDisplay();
 		this.ui.requestRender();
 	}
@@ -6206,9 +6227,9 @@ export class InteractiveMode {
 	}
 
 	private takeDraft(text: string, markers = this.editor.atomicMarkers): QueuedPrompt {
-		const draft = readDraft(text, this.draftImages, markers);
-		if (this.draftImages) {
-			this.draftImages = undefined;
+		const draft = readDraft(text, this.draftAttachments, markers);
+		if (this.draftAttachments) {
+			this.draftAttachments = undefined;
 			this.editor.atomicMarkers = [];
 		}
 		return draft;
@@ -6246,24 +6267,26 @@ export class InteractiveMode {
 			return 0;
 		}
 		const currentText = this.editor.getExpandedText?.() ?? this.editor.getText();
-		const current = readDraft(currentText, this.draftImages, this.editor.atomicMarkers);
+		const current = readDraft(currentText, this.draftAttachments, this.editor.atomicMarkers);
 		const prompts = [...allQueued, current];
 		const combinedText = prompts
 			.map((prompt) => prompt.text)
 			.filter((text) => text.trim())
 			.join("\n\n");
-		const images = prompts.flatMap((prompt) => prompt.images ?? []);
-		if (images.length) {
-			const reserved = new Set(combinedText.match(IMAGE_MARKER));
-			// Older markers can still be reached via undo. Never reassign one to another image.
-			this.draftImages ??= new Map();
-			const markers = this.draftImages;
+		const attachments = prompts.flatMap((prompt) => prompt.attachments ?? prompt.images ?? []);
+		if (attachments.length) {
+			const reserved = new Set(combinedText.match(MEDIA_MARKER));
+			// Older markers can still be reached via undo. Never reassign one to another attachment.
+			this.draftAttachments ??= new Map();
+			const markers = this.draftAttachments;
 			const labels: string[] = [];
 			let id = markers.size + 1;
-			for (const image of images) {
-				while (reserved.has(`[image #${id}]`) || markers.has(`[image #${id}]`)) id++;
-				const label = `[image #${id++}]`;
-				markers.set(label, image);
+			for (const part of attachments) {
+				let label: string;
+				do {
+					label = `[${part.type} #${id++}]`;
+				} while (reserved.has(label) || markers.has(label));
+				markers.set(label, part);
 				labels.push(label);
 			}
 			this.editor.setText([labels.join(" "), combinedText].filter(Boolean).join("\n"));
@@ -6326,9 +6349,9 @@ export class InteractiveMode {
 					if (this.isExtensionCommand(message.text)) {
 						await this.session.prompt(message.text);
 					} else if (message.mode === "followUp") {
-						await this.session.followUp(message.text, message.images);
+						await this.session.followUp(message.text, message.attachments ?? message.images);
 					} else {
-						await this.session.steer(message.text, message.images);
+						await this.session.steer(message.text, message.attachments ?? message.images);
 					}
 				}
 				this.updatePendingMessagesDisplay();
@@ -6356,7 +6379,10 @@ export class InteractiveMode {
 
 			// Start a prompt when idle, or queue it into a run still finishing compaction.
 			const promptPromise = this.session
-				.prompt(firstPrompt.text, { streamingBehavior: firstPrompt.mode, images: firstPrompt.images })
+				.prompt(firstPrompt.text, {
+					streamingBehavior: firstPrompt.mode,
+					...promptAttachments(firstPrompt.attachments ?? firstPrompt.images),
+				})
 				.catch((error) => {
 					restoreQueue(error);
 				});
@@ -6366,9 +6392,9 @@ export class InteractiveMode {
 				if (this.isExtensionCommand(message.text)) {
 					await this.session.prompt(message.text);
 				} else if (message.mode === "followUp") {
-					await this.session.followUp(message.text, message.images);
+					await this.session.followUp(message.text, message.attachments ?? message.images);
 				} else {
-					await this.session.steer(message.text, message.images);
+					await this.session.steer(message.text, message.attachments ?? message.images);
 				}
 			}
 			this.updatePendingMessagesDisplay();

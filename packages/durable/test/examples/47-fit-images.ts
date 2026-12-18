@@ -6,7 +6,7 @@
 //   node --conditions=source --experimental-strip-types test/examples/47-fit-images.ts
 import { deflateSync } from "node:zlib";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { ImageContent, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import type { InputContent, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { obj } from "@earendil-works/pi-schema";
@@ -49,10 +49,12 @@ function greyPng(width: number, height: number): Uint8Array {
 	return new Uint8Array([...signature, ...chunks.flatMap((each) => [...each])]);
 }
 
-/** A PNG image block's size, from its header. */
-function size(image: ImageContent): string {
-	const view = new DataView(Uint8Array.from(atob(image.data), (char) => char.charCodeAt(0)).buffer);
-	return `${view.getUint32(16)}x${view.getUint32(20)} ${image.mimeType}`;
+/** Show text and media types, including each PNG's dimensions from its header. */
+function describe(item: InputContent): string {
+	if (item.type === "text") return JSON.stringify(item.text);
+	if (item.type === "audio") return item.mimeType;
+	const view = new DataView(Uint8Array.from(atob(item.data), (char) => char.charCodeAt(0)).buffer);
+	return `${view.getUint32(16)}x${view.getUint32(20)} ${item.mimeType}`;
 }
 
 // The faux provider plays a model whose images may be at most 1000 pixels wide: it asks for a screenshot, then answers.
@@ -100,11 +102,10 @@ for (const entry of [...(await root.entries({}, 20, undefined, context)).items].
 	if (UserEntry.is(entry)) {
 		const content = (message as UserMessage).content;
 		if (typeof content === "string") continue;
-		for (const item of content) console.log("user:", item.type === "image" ? size(item) : JSON.stringify(item.text));
+		for (const item of content) console.log("user:", describe(item));
 	}
 	if (message?.role === "toolResult") {
-		for (const item of (message as ToolResultMessage).content)
-			console.log("tool result:", item.type === "image" ? size(item) : JSON.stringify(item.text));
+		for (const item of (message as ToolResultMessage).content) console.log("tool result:", describe(item));
 	}
 }
 await harness.close(context);

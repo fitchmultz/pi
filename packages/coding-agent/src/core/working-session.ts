@@ -199,6 +199,7 @@ function lookup<Tag extends string>(table: Record<Tag, Check>, tag: unknown): Ch
 const contentBlocks: Record<Exclude<Message["content"], string>[number]["type"], Check> = {
 	text: (part, path) => fields(part, path, "string", "text"),
 	image: (part, path) => fields(part, path, "string", "data", "mimeType"),
+	audio: (part, path) => fields(part, path, "string", "data", "mimeType"),
 	thinking: (part, path) => fields(part, path, "string", "thinking"),
 	toolCall: (part, path) => {
 		fields(part, path, "string", "id", "name");
@@ -534,7 +535,7 @@ function sameJournalEntry(actual: FileEntry, expected: SessionEntry): boolean {
 
 /**
  * Attest a flushed journal file against the owning manager's header and entries without materializing
- * historical image strings, rejecting concurrent external appends before writing the snapshot.
+ * historical media strings, rejecting concurrent external appends before writing the snapshot.
  */
 export function attestWorkingSessionJournal(
 	path: string,

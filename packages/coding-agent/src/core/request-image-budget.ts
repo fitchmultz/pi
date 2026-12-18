@@ -5,6 +5,7 @@ import type {
 	ClassifierContext,
 	ClassifierModel,
 	ImageContent,
+	InputContent,
 	Message,
 	Model,
 	TextContent,
@@ -12,6 +13,7 @@ import type {
 	TranscriptContext,
 	UserMessage,
 } from "@earendil-works/pi-ai";
+import { downgradeUnsupportedMedia } from "@earendil-works/pi-ai/utils/transform-messages";
 import { getImageDimensions } from "@earendil-works/pi-tui/primitives";
 import { LRUCache } from "lru-cache";
 import { compressImageLosslessly, transcodeWebpToPng } from "../utils/image-lossless.ts";
@@ -34,7 +36,10 @@ const OMITTED_PER_MESSAGE_TEXT = "[Image omitted: exceeds model per-message imag
 const OMITTED_PER_REQUEST_TEXT = "[Image omitted: exceeds model per-request image limit.]";
 const OMITTED_PER_IMAGE_LIMIT_TEXT = "[Image omitted: exceeds model per-image limit.]";
 const OMITTED_WEBP_UNSUPPORTED_TEXT = "[Image omitted: could not convert WebP image for this model.]";
-const OMITTED_REQUEST_BYTES_TEXT = "[Image omitted: exceeds model request size limit.]";
+
+function requestSizeOmission(part: InputContent): string {
+	return `[${part.type === "audio" ? "Audio" : "Image"} omitted: exceeds model request size limit.]`;
+}
 
 export interface EffectiveImageRequestLimits {
 	maxRequestBytes?: number;
@@ -59,11 +64,14 @@ function isPositiveLimit(value: number | undefined): value is number {
 }
 
 export function resolveEffectiveImageRequestLimits(model: Model<Api>): EffectiveImageRequestLimits | undefined {
-	if (!model.input.includes("image")) return undefined;
-
 	const maxRequestBytes = isPositiveLimit(model.inputLimits?.maxRequestBytes)
 		? Math.floor(model.inputLimits.maxRequestBytes)
 		: undefined;
+	if (!model.input.includes("image")) {
+		return model.input.includes("audio") && maxRequestBytes !== undefined
+			? { maxRequestBytes, supportsWebp: true }
+			: undefined;
+	}
 	const maxImagesPerRequest = isPositiveLimit(model.inputLimits?.images?.maxPerRequest)
 		? Math.floor(model.inputLimits.images.maxPerRequest)
 		: undefined;
@@ -203,11 +211,9 @@ async function compressLosslessWebpCached(
 	return result;
 }
 
-type ImageBearingMessage =
-	| (Omit<UserMessage, "content"> & { content: (TextContent | ImageContent)[] })
-	| ToolResultMessage;
+type MediaBearingMessage = (Omit<UserMessage, "content"> & { content: InputContent[] }) | ToolResultMessage;
 
-function isImageBearingMessage(message: Message): message is ImageBearingMessage {
+function isMediaBearingMessage(message: Message): message is MediaBearingMessage {
 	return (message.role === "user" || message.role === "toolResult") && Array.isArray(message.content);
 }
 
@@ -243,44 +249,44 @@ function measureWireMessageBytes(message: Message): number {
 }
 
 function roughWireUpperBoundBytes(messages: readonly Message[]): number {
-	let imageBytes = 0;
-	let nonImageChars = 0;
+	let mediaBytes = 0;
+	let nonMediaChars = 0;
 	for (const message of messages) {
 		if (message.role === "system") {
 			if (typeof message.content === "string") {
-				nonImageChars += message.content.length;
+				nonMediaChars += message.content.length;
 			} else {
 				for (const part of message.content) {
-					nonImageChars += part.text.length + 32;
+					nonMediaChars += part.text.length + 32;
 				}
 			}
-			if (message.sections) nonImageChars += JSON.stringify(message.sections).length;
-			if (message.toolsAdded) nonImageChars += JSON.stringify(message.toolsAdded).length;
-			if (message.toolsRemoved) nonImageChars += message.toolsRemoved.length * 40;
-			if (message.providerSummary) nonImageChars += JSON.stringify(message.providerSummary).length;
+			if (message.sections) nonMediaChars += JSON.stringify(message.sections).length;
+			if (message.toolsAdded) nonMediaChars += JSON.stringify(message.toolsAdded).length;
+			if (message.toolsRemoved) nonMediaChars += message.toolsRemoved.length * 40;
+			if (message.providerSummary) nonMediaChars += JSON.stringify(message.providerSummary).length;
 		} else if (message.role === "user") {
 			if (typeof message.content === "string") {
-				nonImageChars += message.content.length;
+				nonMediaChars += message.content.length;
 			} else {
 				for (const part of message.content) {
-					if (part.type === "image") imageBytes += part.data.length + part.mimeType.length + 64;
-					else nonImageChars += part.text.length + 32;
+					if (part.type !== "text") mediaBytes += part.data.length + part.mimeType.length + 64;
+					else nonMediaChars += part.text.length + 32;
 				}
 			}
 		} else if (message.role === "toolResult") {
-			nonImageChars += message.toolCallId.length + message.toolName.length + 64;
+			nonMediaChars += message.toolCallId.length + message.toolName.length + 64;
 			for (const part of message.content) {
-				if (part.type === "image") imageBytes += part.data.length + part.mimeType.length + 64;
-				else nonImageChars += part.text.length + 32;
+				if (part.type !== "text") mediaBytes += part.data.length + part.mimeType.length + 64;
+				else nonMediaChars += part.text.length + 32;
 			}
 		} else if (message.role === "assistant") {
 			for (const part of message.content) {
 				if (part.type === "text") {
-					nonImageChars += part.text.length + (part.textSignature?.length ?? 0) + 48;
+					nonMediaChars += part.text.length + (part.textSignature?.length ?? 0) + 48;
 				} else if (part.type === "thinking") {
-					nonImageChars += part.thinking.length + (part.thinkingSignature?.length ?? 0) + 48;
+					nonMediaChars += part.thinking.length + (part.thinkingSignature?.length ?? 0) + 48;
 				} else if (part.type === "toolCall") {
-					nonImageChars +=
+					nonMediaChars +=
 						part.name.length +
 						part.id.length +
 						(part.thoughtSignature?.length ?? 0) +
@@ -291,22 +297,22 @@ function roughWireUpperBoundBytes(messages: readonly Message[]): number {
 		}
 	}
 	// UTF-8 multi-byte + JSON escaping worst-case multiplier for non-base64 text.
-	return imageBytes + nonImageChars * 4 + messages.length * 128;
+	return mediaBytes + nonMediaChars * 4 + messages.length * 128;
 }
 
-interface ImageSlot {
+interface MediaSlot {
 	messageIndex: number;
 	partIndex: number;
 	sourceData: string;
 	sourceMimeType: string;
-	currentPart: ImageContent | TextContent;
+	currentPart: InputContent;
 	notePart?: TextContent;
 	currentBytes: number;
 	dropped: boolean;
 	exhausted: boolean;
 }
 
-function slotSerializedBytes(part: ImageContent | TextContent, notePart?: TextContent): number {
+function slotSerializedBytes(part: InputContent, notePart?: TextContent): number {
 	return jsonBytes(part) + (notePart ? jsonBytes(notePart) + 1 : 0);
 }
 
@@ -316,8 +322,8 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 	}
 }
 
-function buildUpdatedMessages(messages: readonly Message[], slots: readonly ImageSlot[]): Message[] {
-	const slotsByMessage = new Map<number, ImageSlot[]>();
+function buildUpdatedMessages(messages: readonly Message[], slots: readonly MediaSlot[]): Message[] {
+	const slotsByMessage = new Map<number, MediaSlot[]>();
 	for (const slot of slots) {
 		const list = slotsByMessage.get(slot.messageIndex);
 		if (list) list.push(slot);
@@ -327,8 +333,8 @@ function buildUpdatedMessages(messages: readonly Message[], slots: readonly Imag
 	const nextMessages = [...messages];
 	for (const [messageIndex, messageSlots] of slotsByMessage) {
 		const original = messages[messageIndex];
-		if (!isImageBearingMessage(original)) continue;
-		const byPart = new Map<number, ImageSlot>();
+		if (!isMediaBearingMessage(original)) continue;
+		const byPart = new Map<number, MediaSlot>();
 		let messageChanged = false;
 		for (const slot of messageSlots) {
 			byPart.set(slot.partIndex, slot);
@@ -338,7 +344,7 @@ function buildUpdatedMessages(messages: readonly Message[], slots: readonly Imag
 		}
 		if (!messageChanged) continue;
 
-		const nextContent: (TextContent | ImageContent)[] = [];
+		const nextContent: InputContent[] = [];
 		for (let i = 0; i < original.content.length; i++) {
 			const slot = byPart.get(i);
 			if (!slot) {
@@ -355,7 +361,7 @@ function buildUpdatedMessages(messages: readonly Message[], slots: readonly Imag
 	return nextMessages;
 }
 
-function dropSlot(slot: ImageSlot, reasonText: string): number {
+function dropSlot(slot: MediaSlot, reasonText: string): number {
 	const replacement: TextContent = { type: "text", text: reasonText };
 	const nextBytes = slotSerializedBytes(replacement);
 	const delta = nextBytes - slot.currentBytes;
@@ -366,7 +372,7 @@ function dropSlot(slot: ImageSlot, reasonText: string): number {
 	return delta;
 }
 
-function applyReplacedImageSlot(slot: ImageSlot, data: string, mimeType: string): number {
+function applyReplacedImageSlot(slot: MediaSlot, data: string, mimeType: string): number {
 	const nextPart: ImageContent = { type: "image", data, mimeType };
 	const nextBytes = slotSerializedBytes(nextPart);
 	const delta = nextBytes - slot.currentBytes;
@@ -379,7 +385,7 @@ function applyReplacedImageSlot(slot: ImageSlot, data: string, mimeType: string)
 }
 
 function applyResizedSlot(
-	slot: ImageSlot,
+	slot: MediaSlot,
 	resized: ResizedImage,
 	options: { requireSmallerBytes?: boolean } = {},
 ): { applied: boolean; delta: number } {
@@ -424,9 +430,9 @@ function imageExceedsPerImageLimits(
  * on a projected transcript context without mutating saved session history.
  *
  * When the request already fits within all active limits, returns `context` unchanged so images
- * remain at full resolution with zero resizing overhead. When a limit would be exceeded, shrinks
- * oldest images first via Pi's native `resizeImage()` so the most recent images stay full-size
- * whenever possible, omitting oldest images only as a last resort.
+ * remain at full resolution with zero resizing overhead. Omit recordings that cannot fit even
+ * without images, then shrink oldest images first via `resizeImage()` so the most recent images
+ * stay full-size whenever possible.
  */
 export async function fitContextImagesToRequestLimit(
 	model: Model<Api>,
@@ -437,19 +443,22 @@ export async function fitContextImagesToRequestLimit(
 	const limits = resolveEffectiveImageRequestLimits(model);
 	if (!limits) return context;
 
-	const slots: ImageSlot[] = [];
-	const slotsByMessage = new Map<number, ImageSlot[]>();
+	const projected = downgradeUnsupportedMedia(context.messages, model);
+	if (projected !== context.messages) context = { ...context, messages: projected };
+
+	const slots: MediaSlot[] = [];
+	const images: MediaSlot[] = [];
+	const slotsByMessage = new Map<number, MediaSlot[]>();
 	let maxImagesInAnyMessage = 0;
 
 	for (let messageIndex = 0; messageIndex < context.messages.length; messageIndex++) {
 		const message = context.messages[messageIndex]!;
-		if (!isImageBearingMessage(message)) continue;
+		if (!isMediaBearingMessage(message)) continue;
 		let countInMessage = 0;
 		for (let partIndex = 0; partIndex < message.content.length; partIndex++) {
 			const part = message.content[partIndex]!;
-			if (part.type !== "image") continue;
-			countInMessage++;
-			const slot: ImageSlot = {
+			if (part.type === "text") continue;
+			const slot: MediaSlot = {
 				messageIndex,
 				partIndex,
 				sourceData: part.data,
@@ -460,6 +469,9 @@ export async function fitContextImagesToRequestLimit(
 				exhausted: false,
 			};
 			slots.push(slot);
+			if (part.type !== "image") continue;
+			countInMessage++;
+			images.push(slot);
 			const list = slotsByMessage.get(messageIndex);
 			if (list) list.push(slot);
 			else slotsByMessage.set(messageIndex, [slot]);
@@ -471,12 +483,12 @@ export async function fitContextImagesToRequestLimit(
 
 	const exceedsPerMessage =
 		limits.maxImagesPerMessage !== undefined && maxImagesInAnyMessage > limits.maxImagesPerMessage;
-	const exceedsPerRequest = limits.maxImagesPerRequest !== undefined && slots.length > limits.maxImagesPerRequest;
-	const needsWebpFallback = !limits.supportsWebp && slots.some((slot) => slot.sourceMimeType === "image/webp");
-	const fastMaxDim = resolveEffectiveMaxDimension(limits, slots.length);
+	const exceedsPerRequest = limits.maxImagesPerRequest !== undefined && images.length > limits.maxImagesPerRequest;
+	const needsWebpFallback = !limits.supportsWebp && images.some((slot) => slot.sourceMimeType === "image/webp");
+	const fastMaxDim = resolveEffectiveMaxDimension(limits, images.length);
 	const anyExceedsPerImageLimit =
 		(limits.maxImageBase64Bytes !== undefined || fastMaxDim !== undefined) &&
-		slots.some((slot) => {
+		images.some((slot) => {
 			const check = imageExceedsPerImageLimits(
 				slot.sourceData,
 				slot.sourceMimeType,
@@ -526,7 +538,7 @@ export async function fitContextImagesToRequestLimit(
 
 	// Phase 1b: enforce per-request image count cap (drop oldest remaining images across the request).
 	if (limits.maxImagesPerRequest !== undefined) {
-		const active = slots.filter((slot) => !slot.dropped);
+		const active = images.filter((slot) => !slot.dropped);
 		const excess = active.length - limits.maxImagesPerRequest;
 		for (let i = 0; i < excess; i++) {
 			totalBytes += dropSlot(active[i]!, OMITTED_PER_REQUEST_TEXT);
@@ -537,7 +549,7 @@ export async function fitContextImagesToRequestLimit(
 	// Phase 1c: losslessly project WebP -> PNG when the target provider/server lacks WebP decoding
 	// (for example llama.cpp / stb_image).
 	if (!limits.supportsWebp) {
-		for (const slot of slots) {
+		for (const slot of images) {
 			if (slot.dropped || slot.currentPart.type !== "image" || slot.currentPart.mimeType !== "image/webp") {
 				continue;
 			}
@@ -554,7 +566,7 @@ export async function fitContextImagesToRequestLimit(
 
 	// Phase 1d: enforce hard per-image byte and dimension ceilings (including Anthropic's >20-image
 	// 2000px cap) while keeping every image that already satisfies the provider's limits untouched.
-	const activeAfterCounts = slots.filter((slot) => !slot.dropped);
+	const activeAfterCounts = images.filter((slot) => !slot.dropped);
 	const effectiveMaxDim = resolveEffectiveMaxDimension(limits, activeAfterCounts.length);
 	if (limits.maxImageBase64Bytes !== undefined || effectiveMaxDim !== undefined) {
 		for (const slot of activeAfterCounts) {
@@ -601,13 +613,31 @@ export async function fitContextImagesToRequestLimit(
 	}
 
 	if (maxRequestBytes !== undefined && totalBytes > maxRequestBytes) {
-		const omittedBytes = slotSerializedBytes({ type: "text", text: OMITTED_REQUEST_BYTES_TEXT });
-		const activeImages = slots.filter((slot) => !slot.dropped);
-		const nonImageBytes =
-			totalBytes - activeImages.reduce((sum, slot) => sum + Math.max(0, slot.currentBytes - omittedBytes), 0);
+		// Phase 2: if text/tool history alone exceeds the limit, media changes cannot make the request fit.
+		let nonMediaBytes = totalBytes;
+		const recordings: { slot: MediaSlot; extraBytes: number }[] = [];
+		for (const slot of slots) {
+			if (slot.dropped) continue;
+			const omittedBytes = slotSerializedBytes({ type: "text", text: requestSizeOmission(slot.currentPart) });
+			const extraBytes = Math.max(0, slot.currentBytes - omittedBytes);
+			nonMediaBytes -= extraBytes;
+			if (slot.currentPart.type === "audio") recordings.push({ slot, extraBytes });
+		}
+		if (nonMediaBytes <= maxRequestBytes) {
+			// Audio cannot shrink. Keep the newest recordings that fit even with every image omitted,
+			// so an impossible recording never drives unrelated images through the resize tiers.
+			let availableBytes = maxRequestBytes - nonMediaBytes;
+			for (let i = recordings.length - 1; i >= 0; i--) {
+				const { slot, extraBytes } = recordings[i]!;
+				if (extraBytes <= availableBytes) {
+					availableBytes -= extraBytes;
+					continue;
+				}
+				totalBytes += dropSlot(slot, requestSizeOmission(slot.currentPart));
+				changed = true;
+			}
 
-		// Phase 2: if text/tool history alone exceeds maxRequestBytes, image changes cannot make the request fit.
-		if (nonImageBytes <= maxRequestBytes) {
+			const activeImages = images.filter((slot) => !slot.dropped);
 			const configuredMaxBytes = Math.min(
 				limits.resizeOptions?.maxBytes ?? DEFAULT_IMAGE_RESIZE_MAX_BYTES,
 				limits.maxImageBase64Bytes !== undefined ? limits.maxImageBase64Bytes + 1 : Number.MAX_SAFE_INTEGER,
@@ -673,11 +703,11 @@ export async function fitContextImagesToRequestLimit(
 				}
 			}
 
-			// Phase 5: last-resort oldest-first omission if images still cannot fit inside maxRequestBytes.
+			// Phase 5: omit oldest media first. Audio is never resized or transcoded.
 			for (const slot of slots) {
 				if (totalBytes <= maxRequestBytes) break;
 				if (slot.dropped) continue;
-				totalBytes += dropSlot(slot, OMITTED_REQUEST_BYTES_TEXT);
+				totalBytes += dropSlot(slot, requestSizeOmission(slot.currentPart));
 				changed = true;
 			}
 		}

@@ -29,7 +29,7 @@ const model = {
 	name: "Gemini 4 Neon",
 	api: "google-interactions",
 	baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-	input: ["text", "image"],
+	input: ["text", "image", "audio"],
 	reasoning: true,
 	thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh" },
 	contextWindow: 1048576,
@@ -1003,6 +1003,45 @@ describe("Google Interactions request projection", () => {
 });
 
 describe("Google Interactions stored history", () => {
+	it("preserves audio in a tool delta and the full replay after the stored turn expires", async () => {
+		const { fetch, bodies } = stub(
+			toolAnswer("recording"),
+			rejection(404, "Requested entity was not found."),
+			answer("replayed"),
+		);
+		const user = prompt([{ type: "audio", mimeType: "Audio/X-M4A", data: "bTRh" }]);
+		const first = await send(fetch, [user]).result();
+		const result = toolResult();
+		result.content.splice(
+			1,
+			0,
+			{ type: "audio", mimeType: "audio/webm; codecs=opus", data: "b3B1cw==" },
+			{ type: "audio", mimeType: "application/octet-stream", data: "cmF3" },
+			{ type: "audio", mimeType: "audio/amr", data: "YW1y" },
+		);
+		const replay = await send(fetch, [user, first, result]).result();
+		expect(replay.responseId).toBe("replayed");
+		const input = { type: "user_input", content: [{ type: "audio", mime_type: "audio/m4a", data: "bTRh" }] };
+		const output = {
+			type: "function_result",
+			call_id: "call-1",
+			name: tool.name,
+			is_error: true,
+			result: [
+				{ type: "text", text: "Lookup failed" },
+				{ type: "audio", mime_type: "audio/webm", data: "b3B1cw==" },
+				{ type: "text", text: "(audio omitted: Gemini requires a specific audio MIME type)" },
+				{ type: "audio", mime_type: "audio/amr", data: "YW1y" },
+				{ type: "image", mime_type: "image/png", data: imageData },
+			],
+		};
+		expect(bodies[0].input).toEqual([input]);
+		expect(bodies[1].previous_interaction_id).toBe("recording");
+		expect(bodies[1].input).toEqual([output]);
+		expect(bodies[2].previous_interaction_id).toBeUndefined();
+		expect(bodies[2].input).toEqual([input, expect.objectContaining({ type: "function_call" }), output]);
+	});
+
 	it("sends only tool results and new user input with the current request settings", async () => {
 		const { fetch, bodies } = stub(toolAnswer("tool-interaction"), answer("resumed"));
 		const first = await send(fetch, [initial]).result();

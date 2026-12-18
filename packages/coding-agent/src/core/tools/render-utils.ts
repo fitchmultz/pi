@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { InputContent } from "@earendil-works/pi-ai";
 import {
 	type Container,
 	getCapabilities,
@@ -65,10 +65,13 @@ export function getTextOutput(
 ): string {
 	if (!result) return "";
 
-	const textBlocks = result.content.filter((c) => c.type === "text");
+	const textBlocks = result.content.filter((c) => c.type === "text" || c.type === "audio");
 	const imageBlocks = result.content.filter((c) => c.type === "image");
 
-	let output = textBlocks.map((c) => sanitizeBinaryOutput(stripAnsi(c.text || "")).replace(/\r/g, "")).join("\n");
+	let output = textBlocks
+		.map((c) => (c.type === "audio" ? `[Audio: ${c.mimeType ?? "audio/unknown"}]` : c.text || ""))
+		.map((text) => sanitizeBinaryOutput(stripAnsi(text)).replace(/\r/g, ""))
+		.join("\n");
 
 	const caps = getCapabilities();
 	if (imageBlocks.length > 0 && (!caps.images || !showImages)) {
@@ -87,7 +90,7 @@ export function getTextOutput(
 }
 
 export type ToolRenderResultLike<TDetails> = {
-	content: (TextContent | ImageContent)[];
+	content: InputContent[];
 	details: TDetails;
 };
 

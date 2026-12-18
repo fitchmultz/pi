@@ -8,6 +8,7 @@ import { getBuiltinModel } from "../src/providers/all.ts";
 import type { Message, SimpleStreamOptions } from "../src/types.ts";
 import { isRetryableAssistantError, retryAssistantCall } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
+import { transformMessages } from "../src/utils/transform-messages.ts";
 
 const model = getBuiltinModel("openai", "gpt-6.3-astra");
 const codexModel = { ...getBuiltinModel("openai-codex", "gpt-6.3-astra"), baseUrl: "https://example.test" };
@@ -25,6 +26,73 @@ function reply(events: object[] = [], transformations: object[] = []) {
 		headers: { "content-type": "text/event-stream" },
 	});
 }
+
+it.each(["openai", "codex"])("PIF-405: sends recordings in place on %s and omits unplayable history", async (route) => {
+	const transcript = normalizeContext({
+		messages: [
+			{
+				...user,
+				content: [
+					{ type: "audio", mimeType: "audio/flac", data: "RkxBQw==" },
+					{ type: "audio", mimeType: "audio/pcm", data: "UENN" },
+				],
+			},
+			{
+				...user,
+				content: [
+					{ type: "audio", mimeType: "audio/x-m4a", data: "YQ==" },
+					{ type: "text", text: "Compare these clips" },
+					{ type: "audio", mimeType: "audio/mp3", data: "Yg==" },
+					{ type: "audio", mimeType: "audio/webm; codecs=opus", data: "Yw==" },
+				],
+			},
+		],
+	});
+	const requests: ResponseInput[] = [];
+	const options: SimpleStreamOptions = {
+		apiKey: route === "codex" ? apiKey : "sk-test",
+		transport: "sse",
+		fetch: async (_, init) => {
+			requests.push(JSON.parse(String(init?.body)).input);
+			return reply();
+		},
+	};
+	const stream = route === "codex" ? codex(codexModel, transcript, options) : openai(model, transcript, options);
+	const result = await stream.result();
+	expect(result.stopReason, result.errorMessage).toBe("stop");
+	expect(requests[0].filter((item) => "role" in item && item.role === "user")).toEqual([
+		{
+			role: "user",
+			content: [
+				{ type: "input_text", text: expect.stringContaining("audio omitted") },
+				{ type: "input_text", text: expect.stringContaining("audio omitted") },
+			],
+		},
+		{
+			role: "user",
+			content: [
+				{ type: "input_audio", audio_url: "data:audio/mp4;base64,YQ==" },
+				{ type: "input_text", text: "Compare these clips" },
+				{ type: "input_audio", audio_url: "data:audio/mpeg;base64,Yg==" },
+				{ type: "input_audio", audio_url: "data:audio/webm;base64,Yw==" },
+			],
+		},
+	]);
+});
+
+it("bounds each inline recording by its complete 50 MiB Responses data URL, including the canonical prefix", () => {
+	const limit = 50 * 1024 * 1024;
+	const prefix = "data:audio/wav;base64,";
+	const data = "A".repeat(4 * Math.floor((limit - prefix.length) / 4));
+	const fitting = { type: "audio", mimeType: "audio/x-wav", data } as const;
+	const oversized = { ...fitting, data: `${data}AAAA` };
+	const messages: Message[] = [{ ...user, content: [fitting, oversized] }];
+	const [projected] = transformMessages(messages, model);
+	if (typeof projected.content === "string") throw new Error("Expected audio blocks");
+	expect(projected.content.map((part) => part.type)).toEqual(["audio", "text"]);
+	expect(projected.content[1]).toMatchObject({ text: expect.stringContaining("50 MiB") });
+	expect(messages[0].content).toEqual([fitting, oversized]);
+});
 
 describe("PIF-366: cache warming needs a capped, reproducible prompt", () => {
 	it.each([

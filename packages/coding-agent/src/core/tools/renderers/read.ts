@@ -7,7 +7,7 @@
  */
 
 import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { InputContent } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui/primitives";
 import { getReadmePath } from "../../../config.ts";
 import { formatPathRelativeToCwdOrAbsolute } from "../../../utils/paths.ts";
@@ -115,19 +115,20 @@ function formatCompactReadCall(
 }
 function formatReadResult(
 	args: ReadRenderArgs | undefined,
-	result: { content: (TextContent | ImageContent)[]; details?: ReadToolDetails },
+	result: { content: InputContent[]; details?: ReadToolDetails },
 	options: ToolRenderResultOptions,
 	theme: Theme,
 	showImages: boolean,
 	isError: boolean,
 	keyHint: KeybindingHints["keyHint"],
 ): string {
-	const unsupportedBy = result.details?.imageUnsupportedByModel;
-	const imageWarning = unsupportedBy
-		? `\n${theme.fg("warning", `[${unsupportedBy} does not support images; it saw a placeholder instead]`)}`
+	const unsupportedBy = result.details?.audioUnsupportedByModel ?? result.details?.imageUnsupportedByModel;
+	const media = result.details?.audioUnsupportedByModel ? "audio" : "images";
+	const warning = unsupportedBy
+		? `\n${theme.fg("warning", `[${unsupportedBy} does not support ${media}; it saw a placeholder instead]`)}`
 		: "";
 	if (!options.expanded && !isError) {
-		return imageWarning;
+		return warning;
 	}
 
 	const rawPath = str(args?.file_path ?? args?.path);
@@ -153,7 +154,7 @@ function formatReadResult(
 			text += `\n${theme.fg("warning", `[Truncated: ${truncation.outputLines} lines shown (${formatSize(truncation.maxBytes ?? DEFAULT_MAX_BYTES)} limit)]`)}`;
 		}
 	}
-	return text + imageWarning;
+	return text + warning;
 }
 
 export const readRenderers: Pick<ToolDefinition<any, ReadToolDetails | undefined>, "renderCall" | "renderResult"> = {

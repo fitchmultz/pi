@@ -18,6 +18,20 @@ To include files or images:
 - Press `Tab` to complete a path.
 - Paste an image or drag it into a compatible terminal.
 
+## Ask about audio
+
+Run `pi --list-models` and look for `yes` in the `audio` column. Pass a recording with `@file` on the command line:
+
+```sh
+pi --model gpt-6.3-astra @meeting.wav "What did we agree to do next?"
+```
+
+In the editor, `@` inserts only the path. Ask Pi to read the file. Both command-line `@file` and the `read` tool recognize WAV, MP3, M4A, Ogg audio, audio-only WebM, FLAC, AIFF/AIFC and ADTS AAC by their headers. [Codemode](codemode.md#read-files) and [MCP](mcp.md) tools can also return audio.
+
+Pi sends audio inline. It doesn't record from a microphone, transcribe the file first or upload it separately. Models without audio input receive a text placeholder; the recording stays in the session.
+
+Check provider formats and limits for [OpenAI Responses](https://developers.openai.com/api/docs/guides/audio-understanding) (GPT-6.3 Astra) or [Gemini](https://aistudio.google.com/docs/audio) (for example, Gemini 4 via Interactions or GenerateContent, including Vertex AI).
+
 ## Follow Pi's work
 
 Pi shows each tool call and result while it works. Press `Ctrl+O` to expand or collapse tool output. Press `Ctrl+T` to show or hide thinking blocks.
@@ -41,7 +55,7 @@ A message sent with `Enter` waits until the current response and its tool calls 
 
 `Alt+Up` returns queued prompts to the editor without interrupting the task or removing queued background completions. `Escape` stops the active response, clears both queues and returns the prompts to the editor.
 
-Each attached image appears as a marker such as `[image #1]` above the text. Leave the marker in place to send the image, even without a caption. Press `Backspace` just after a marker to remove that image.
+When a prompt returns to the editor, each attachment appears above the text as a marker such as `[image #1]` or `[audio #1]`. Leave the marker in place to send the attachment, even without a caption. Press `Backspace` just after a marker to remove that attachment.
 
 Windows Terminal reserves some Alt shortcuts. See [Terminal Setup](terminal-setup.md) for the Windows alternatives.
 

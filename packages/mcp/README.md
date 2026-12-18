@@ -82,7 +82,7 @@ Closing the transport closes the program's stdin and kills it if it has not exit
 
 ### Tools for an LLM
 
-`toLlmContent(result)` converts a `CallToolResult` to text and image content for a model, in the shape of `@earendil-works/pi-ai`'s `TextContent` and `ImageContent`. Text and images pass through, embedded text and image resources are unwrapped, and audio, resource links, and binary resources become short text placeholders. A result without content blocks but with `structuredContent` becomes its JSON.
+`toLlmContent(result)` converts a `CallToolResult` to `TextContent`, `ImageContent` and `AudioContent` blocks compatible with `@earendil-works/pi-ai`. It unwraps embedded text, image and audio resources. Resource links and other binary resources become short text placeholders. A result without content blocks but with `structuredContent` becomes its JSON. `toMcpModelContent()` also saves embedded audio when you provide `saveOutput`, keeping the audio inline.
 
 Wrapping an MCP tool as a `pi-agent-core` `AgentTool`:
 

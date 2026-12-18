@@ -1,4 +1,4 @@
-import { fauxAssistantMessage, type ImageContent } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, type ImageContent, type MediaContent } from "@earendil-works/pi-ai";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
@@ -15,12 +15,18 @@ const image: ImageContent = {
 	data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
 };
 
+const audio = {
+	type: "audio" as const,
+	mimeType: "audio/wav",
+	data: "UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAAA/wAB",
+};
+
 const otherImage = {
 	...image,
 	data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPw9vYGAAHGAOKcuPGPAAAAAElFTkSuQmCC",
 };
 
-async function openTerminal(session: Harness["session"], agentDir: string) {
+async function openTerminal(session: Harness["session"], agentDir: string, initialAttachments?: MediaContent[]) {
 	const terminal = new VirtualTerminal(90, 24);
 	const mode = new InteractiveMode(
 		{
@@ -29,13 +35,14 @@ async function openTerminal(session: Harness["session"], agentDir: string) {
 			setBeforeSessionInvalidate() {},
 			setRebindSession() {},
 		} as unknown as AgentSessionRuntime,
-		{ terminal, tuiMode: "regular" },
+		{ terminal, tuiMode: "regular", initialAttachments },
 	);
 	await mode.init();
 	void mode.run();
 	const view = mode as unknown as { editor: CustomEditor; defaultEditor: CustomEditor };
 	return {
 		key: (data: string) => terminal.sendInput(data),
+		screen: () => terminal.getViewport().join("\n"),
 		draft: () => view.editor.getExpandedText(),
 		customEditor: () => view.editor !== view.defaultEditor,
 		stop: () => mode.stop("resume-hint"),
@@ -82,7 +89,47 @@ async function busyTerminal(options: HarnessOptions = {}) {
 	};
 }
 
-describe("editing queued image prompts", () => {
+describe("editing queued media prompts", () => {
+	test("startup delivers and displays an audio-only prompt with no image protocol", async () => {
+		vi.stubEnv("PI_OFFLINE", "1");
+		const h = await createHarness({ models: [{ id: "audio", input: ["text", "audio"] }] });
+		const delivered = Promise.withResolvers<unknown>();
+		h.setResponses([
+			(context) => {
+				delivered.resolve(context.messages.findLast((message) => message.role === "user")?.content);
+				return fauxAssistantMessage("received");
+			},
+		]);
+		const ui = await openTerminal(h.session, h.tempDir, [audio]);
+		try {
+			expect(await delivered.promise).toEqual([{ type: "text", text: "" }, audio]);
+			await vi.waitFor(() => expect(ui.screen()).toContain("[audio]"));
+			expect(ui.screen()).not.toContain(audio.data);
+		} finally {
+			await h.session.waitForIdle();
+			ui.stop();
+			h.cleanup();
+			vi.unstubAllEnvs();
+		}
+	});
+
+	test("Alt+Up, Backspace and undo keep an audio-only prompt editable for Alt+Enter", async () => {
+		const { session, key, draft, release, delivered } = await busyTerminal({
+			models: [{ id: "audio", input: ["text", "audio"] }],
+		});
+		await session.steer("", [audio]);
+		key("\x1b[1;3A");
+		expect(draft()).toBe("[audio #1]");
+		key("\x7f");
+		expect(draft()).toBe("");
+		key("\x1f");
+		expect(draft()).toBe("[audio #1]");
+		key("\x1b\r");
+		await vi.waitFor(() => expect(session.getFollowUpMessages()).toEqual([""]));
+		release();
+		expect(await delivered).toEqual([{ type: "text", text: "" }, audio]);
+	});
+
 	test.each(["idle", "streaming", "compacting", "custom", "switched", "reused"])(
 		"undo stops at Alt+Enter instead of binding an old caption to a new image (%s)",
 		async (state) => {
@@ -220,11 +267,13 @@ describe("editing queued image prompts", () => {
 		expect(await delivered).toContainEqual(image);
 	});
 
-	test("a saved draft keeps steering images before follow-up images and leaves literal markers alone", async () => {
-		const { session, agentDir, key, release, delivered } = await busyTerminal();
+	test("a saved draft keeps mixed media in queue order and leaves literal markers alone", async () => {
+		const { session, agentDir, key, release, delivered } = await busyTerminal({
+			models: [{ id: "multimodal", input: ["text", "image", "audio"] }],
+		});
 		await session.followUp("later", [otherImage]);
-		await session.steer("first", [image]);
-		key("literal [image #1]");
+		await session.steer("first", [image, audio]);
+		key("literal [image #1] [audio #3]");
 		key("\x1b");
 		release();
 		await session.waitForIdle();
@@ -237,11 +286,12 @@ describe("editing queued image prompts", () => {
 		});
 		const ui = await openTerminal(restored, agentDir);
 		try {
-			expect(ui.draft()).toContain("[image #2] [image #3]");
+			expect(ui.draft()).toContain("[image #2] [audio #4] [image #5]");
 			ui.key("\r");
 			expect(await delivered).toEqual([
-				{ type: "text", text: "first\n\nlater\n\nliteral [image #1]" },
+				{ type: "text", text: "first\n\nlater\n\nliteral [image #1] [audio #3]" },
 				image,
+				audio,
 				otherImage,
 			]);
 		} finally {

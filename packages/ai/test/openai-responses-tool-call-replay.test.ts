@@ -32,9 +32,9 @@ describe("OpenAI Responses tool call replay", () => {
 				{ type: "toolCall", id: "call_1|fc_1", name: "read", arguments: { path: "calc.py" } },
 				{ type: "toolCall", id: "call_2|ctc_2", name: "codemode", arguments: { code: "text(1)" } },
 			],
-			api: model.api,
-			provider: model.provider,
-			model: model.id,
+			api: target.api,
+			provider: target.provider,
+			model: target.id,
 			usage,
 			stopReason: "toolUse",
 			timestamp: Date.now(),
@@ -86,7 +86,7 @@ describe("OpenAI Responses tool call replay", () => {
 	const firstImage = { type: "input_image", detail: "auto", image_url: "data:image/png;base64,YQ==" };
 	const secondImage = { type: "input_image", detail: "auto", image_url: "data:image/jpeg;base64,Yg==" };
 
-	function sign(content: ToolResultMessage["content"]): AssistantMessage {
+	function sign(content: ToolResultMessage["content"], target = model): AssistantMessage {
 		const thinkingSignature = JSON.stringify({
 			type: "reasoning",
 			id: "rs_example",
@@ -95,15 +95,15 @@ describe("OpenAI Responses tool call replay", () => {
 		});
 		const reply: AssistantMessage = {
 			role: "assistant",
-			api: model.api,
-			model: model.id,
-			provider: model.provider,
+			api: target.api,
+			model: target.id,
+			provider: target.provider,
 			usage,
 			stopReason: "stop",
 			timestamp: Date.now(),
 			content: [{ type: "thinking", thinking: "", thinkingSignature }],
 		};
-		recordSignedToolOutputs(reply, prepare(content).interleavedToolOutputs);
+		recordSignedToolOutputs(reply, prepare(content, target).interleavedToolOutputs);
 		return reply;
 	}
 
@@ -123,6 +123,30 @@ describe("OpenAI Responses tool call replay", () => {
 		expect(prepare(mixed, model, current).interleavedToolOutputs).toBeUndefined();
 		const edited = [first, { ...caption, text: "Edited" }, second];
 		expect(replay(edited, model, current).slice(0, ordered.length)).toEqual(replay(edited));
+	});
+
+	it("PIF-405: replays signed audio, captions and images in both tool output types", () => {
+		const astra = getModel("openai-codex", "gpt-6.3-astra");
+		const mixed: ToolResultMessage["content"] = [
+			{ type: "audio", mimeType: "audio/x-wav", data: "Yw==" },
+			{ type: "text", text: "Waveform" },
+			first,
+			{ type: "audio", mimeType: "audio/ogg", data: "ZA==" },
+		];
+		const initial = replay(mixed, astra);
+		for (const type of ["function_call_output", "custom_tool_call_output"]) {
+			expect(initial.find((item) => item.type === type)).toMatchObject({
+				output: [
+					{ type: "input_audio", audio_url: "data:audio/wav;base64,Yw==" },
+					{ type: "input_text", text: "Waveform" },
+					firstImage,
+					{ type: "input_audio", audio_url: "data:audio/ogg;base64,ZA==" },
+				],
+			});
+		}
+		const reply = sign(mixed, astra);
+		expect(reply.openaiResponsesReplay?.interleavedToolOutputs).toEqual(["call_1|fc_1", "call_2|ctc_2"]);
+		expect(replay(mixed, astra, reply).slice(0, initial.length)).toEqual(initial);
 	});
 
 	it("keeps the signed prefix stable when filtering an empty block would change a joined caption", () => {

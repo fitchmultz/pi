@@ -136,11 +136,11 @@ interface PreparedStreamContext {
 	prepareFullContext?: () => Promise<TranscriptContext>;
 }
 
-function hasImageContent(messages: readonly Message[]): boolean {
+function hasMediaContent(messages: readonly Message[]): boolean {
 	for (const message of messages) {
 		if ((message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)) {
 			for (const part of message.content) {
-				if (part.type === "image") return true;
+				if (part.type === "image" || part.type === "audio") return true;
 			}
 		}
 	}
@@ -1266,7 +1266,7 @@ export class ModelRuntime implements Models {
 		if (
 			deltaEligible &&
 			resolveEffectiveImageRequestLimits(model) !== undefined &&
-			hasImageContent(summaryTranscript.messages)
+			hasMediaContent(summaryTranscript.messages)
 		) {
 			const anchor = resolveGoogleInteractionsThreadAnchor(model, summaryTranscript.messages);
 			if (anchor && anchor.messageIndex < summaryTranscript.messages.length - 1) {

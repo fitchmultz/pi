@@ -50,8 +50,8 @@ describe("Native working sessions", () => {
 		while (harnesses.length) harnesses.pop()!.cleanup();
 	});
 
-	it("normalizes restored steering and follow-up images exactly as in uninterrupted requests (PIF-378)", async () => {
-		const h = await createHarness({ models: [{ id: "vision", input: ["text", "image"] }] });
+	it("normalizes restored steering and follow-up images in place among audio (PIF-378, PIF-405)", async () => {
+		const h = await createHarness({ models: [{ id: "media", input: ["text", "image", "audio"] }] });
 		harnesses.push(h);
 		await h.session.bindExtensions({});
 		const image = {
@@ -59,8 +59,9 @@ describe("Native working sessions", () => {
 			mimeType: "image/bmp",
 			data: "Qk1OAAAAAAAAADYAAAAoAAAAAgAAAAMAAAABABgAAAAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AAD/AAAAAP8AAP8AAAAA/wAA/wAA",
 		};
-		await h.session.steer("steering", [image]);
-		await h.session.followUp("follow-up", [image]);
+		const audio = { type: "audio" as const, mimeType: "audio/wav", data: "YXVk" };
+		await h.session.steer("steering", [audio, image, audio]);
+		await h.session.followUp("follow-up", [audio, image, audio]);
 		const hold = await h.session.acquireWorkingSession();
 		await hold.release();
 		const capture = async (session: Harness["session"]) => {
@@ -79,7 +80,9 @@ describe("Native working sessions", () => {
 			expect.arrayContaining(
 				["steering", "follow-up"].map((label) => [
 					{ type: "text", text: expect.stringMatching(new RegExp(`${label}.*BMP`, "is")) },
+					audio,
 					{ type: "image", mimeType: "image/png", data: expect.not.stringMatching(/^Qk/) },
+					audio,
 				]),
 			),
 		);

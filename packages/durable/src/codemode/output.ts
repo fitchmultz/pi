@@ -5,11 +5,9 @@
  * the token budget is cut to its start and end, with the complete text and missing middle in temp files; images are saved
  * too, with their path next to them, because a script has no other way to hand their bytes on.
  */
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { ImageContent, InputContent as Item, TextContent } from "@earendil-works/pi-ai";
 import type { CodemodeOutputItem, CodemodeResult } from "@earendil-works/pi-codemode/portable";
 import { fromBase64 } from "../tools/image-processor.ts";
-
-type Item = TextContent | ImageContent;
 
 /** Writes a file of the result under a fixed name; its path, or why it could not be written. */
 export type OutputFile = (
@@ -51,7 +49,7 @@ function formatItems(output: readonly CodemodeOutputItem[]): Item[] {
 	const consoleLines: string[] = [];
 	let index = 0;
 	for (const item of output) {
-		if (item.type === "image") items.push(item);
+		if (item.type !== "text") items.push(item);
 		else if (item.console) consoleLines.push(item.text);
 		else {
 			index++;
@@ -97,7 +95,7 @@ function joinAdjacentText(items: readonly Item[]): Item[] {
 
 /**
  * Apply the token budget: when the combined text exceeds it, the text items become one item that keeps the start and
- * end of the text, and images follow it. Save both the complete text and just the part the model has not seen.
+ * end of the text, and media follow it. Save both the complete text and just the part the model has not seen.
  */
 async function truncate(
 	items: readonly Item[],
@@ -128,7 +126,7 @@ async function truncate(
 			? `\n\n[Full output: ${spilled.path} (read with offset/limit)]`
 			: `\n\n[Could not save the full output: ${spilled.error}]`;
 	return {
-		items: [{ type: "text", text }, ...items.filter((item) => item.type === "image")],
+		items: [{ type: "text", text }, ...items.filter((item) => item.type !== "text")],
 		...(spilled.kind === "saved" ? { fullOutputPath: spilled.path } : {}),
 		...(recovery.kind === "saved" ? { omittedOutputPath: recovery.path } : {}),
 	};
@@ -210,7 +208,7 @@ export async function formatResult(
 		options.limits,
 		options.write,
 	);
-	// After truncation, which joins the text items and moves images after them, so each path stays next to its image.
+	// After truncation, which joins the text items and moves media after them, so each path stays next to its image.
 	const content = joinAdjacentText(await saveImages(truncated, options.write));
 	const header = `${result.ok ? "Script completed" : "Script failed"}\nWall time ${(options.wallMs / 1000).toFixed(1)} seconds\nOutput:\n`;
 	return {
