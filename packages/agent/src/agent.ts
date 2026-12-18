@@ -655,10 +655,10 @@ export class Agent {
 		};
 	}
 
-	private createSteering: NonNullable<AgentLoopConfig["getSteering"]> = (model) => {
+	private createSteering: NonNullable<AgentLoopConfig["getSteering"]> = (model, signal) => {
 		const agent = this;
 		const selection = this.state.model;
-		const signal = this.signal;
+		const run = this.activeRun;
 		const eligible = () => this.canSteer?.() ?? (!this.transformContext && !this.onPayload);
 		return {
 			steering: {
@@ -681,7 +681,7 @@ export class Agent {
 						// Preparation is speculative. Ordinary delivery still owns the original inputs.
 						return;
 					}
-					if (this.signal !== signal || signal?.aborted || this.state.model !== selection || !eligible()) return;
+					if (this.activeRun !== run || signal.aborted || this.state.model !== selection || !eligible()) return;
 					const restore = () => {
 						if (this.submissions.delete(input)) this.restoreSteering(queued);
 					};
@@ -722,14 +722,11 @@ export class Agent {
 		try {
 			await executor(abortController.signal);
 		} catch (error) {
-			// Failure of an awaited listener stops the loop, not the producer or an async
-			// steering offer. Cancel both without reclassifying a failure as a caller abort.
-			const aborted = abortController.signal.aborted;
+			// A listener may have failed before all submitted messages entered history.
 			const queued = [...this.submittedSteering];
 			this.submissions.clear();
-			abortController.abort(error);
 			if (queued.length) this.restoreSteering(queued);
-			await this.handleRunFailure(error, aborted);
+			await this.handleRunFailure(error, abortController.signal.aborted);
 		} finally {
 			this.finishRun();
 		}

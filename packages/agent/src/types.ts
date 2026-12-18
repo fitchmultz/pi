@@ -195,7 +195,10 @@ export interface PrepareNextTurnContext extends AgentTurnContext {}
 
 export interface AgentLoopConfig extends SimpleStreamOptions {
 	/** Bind the live queue to this request. A committed batch enters history in its original local form. */
-	getSteering?: (model: Model<Api>) => {
+	getSteering?: (
+		model: Model<Api>,
+		signal: AbortSignal,
+	) => {
 		steering: NonNullable<SimpleStreamOptions["steering"]>;
 		commit(input: UserMessage[]): UserMessage[];
 	};

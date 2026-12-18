@@ -249,6 +249,11 @@ describe("Agent steering on the Responses transport", () => {
 		const first = user("first");
 		const second = user("same");
 		const later = user("same");
+		let requestSignal: AbortSignal | undefined;
+		agent.streamFunction = (requestModel, context, options) => {
+			requestSignal = options?.signal;
+			return streamSimple(requestModel, context, options);
+		};
 		const restored: UserMessage[] = [];
 		const sentSecond = Promise.withResolvers<void>();
 		agent.onSteeringChange = ({ kind, messages }) => {
@@ -277,9 +282,12 @@ describe("Agent steering on the Responses transport", () => {
 			socket.emitMessage({ type: "response.created", response: { id: "successor" } });
 		});
 		const run = agent.prompt("start");
+		const runSignal = agent.signal;
 		await vi.waitFor(() => expect(agent.state.streamingMessage?.role).toBe("assistant"));
 		agent.steer(first);
 		await run;
+		expect(runSignal?.aborted).toBe(false);
+		expect(requestSignal?.aborted).toBe(true);
 		expect(agent.state.messages.at(-1)).toMatchObject({ stopReason: "error", errorMessage: "listener failed" });
 		expect(agent.submittedSteering).toEqual([]);
 		expect(restored).toEqual([first, second]);
@@ -300,7 +308,9 @@ describe("Agent steering on the Responses transport", () => {
 		const input = user("queued");
 		const ready = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
-		agent.prepareSteering = async (batch) => {
+		let preparationSignal: AbortSignal | undefined;
+		agent.prepareSteering = async (batch, _model, signal) => {
+			preparationSignal = signal;
 			ready.resolve();
 			await release.promise;
 			return [...batch];
@@ -316,7 +326,11 @@ describe("Agent steering on the Responses transport", () => {
 			await ready.promise;
 			throw new Error("listener failed");
 		});
-		await agent.prompt("start");
+		const run = agent.prompt("start");
+		const runSignal = agent.signal;
+		await run;
+		expect(runSignal?.aborted).toBe(false);
+		expect(preparationSignal?.aborted).toBe(true);
 		expect(agent.state.errorMessage).toBe("listener failed");
 		expect(sockets.sent.map(({ payload }) => payload.type)).toEqual(["response.create"]);
 		expect(agent.submittedSteering).toEqual([]);

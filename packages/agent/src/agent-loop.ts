@@ -435,19 +435,17 @@ async function streamAssistantResponse(
 		...options
 	} = config;
 	const live = getPersistentOptions?.(config.model, context, llmContext);
-	const queue = getSteering?.(config.model);
 	const persistent = (live?.persistent ?? requested) && supportsPersistentMode(config.model);
 	const renewPersistentDeadline = live?.renewPersistentDeadline ?? renewal;
 	const prepare = persistent && (live?.preparePersistent ?? options.preparePersistent);
-	let requestAbort = prepare ? new AbortController() : undefined;
+	const requestAbort = prepare || getSteering || options.steering ? new AbortController() : undefined;
+	const requestSignal =
+		requestAbort && signal ? AbortSignal.any([signal, requestAbort.signal]) : (requestAbort?.signal ?? signal);
+	const queue = getSteering?.(config.model, requestSignal!);
+	let prepared = !prepare;
 	const requirePrepared = () => {
-		if (!requestAbort) return;
-		// Cancel only the producer: aborting the run would mask the contract error as a user abort.
-		const error = new Error(
-			"Custom Persistent streams must call options.preparePersistent before sending the request.",
-		);
-		requestAbort.abort(error);
-		throw error;
+		if (!prepared)
+			throw new Error("Custom Persistent streams must call options.preparePersistent before sending the request.");
 	};
 	// The transform can filter, replace, or later mutate its own copy. Record
 	// inclusion by identity and value now, before streaming any events.
@@ -463,22 +461,6 @@ async function streamAssistantResponse(
 			llmContext.messages.lastIndexOf(copy) >= 0
 			? [source]
 			: [];
-	});
-	const response = await streamFunction(config.model, llmContext, {
-		...options,
-		...(queue ? { steering: queue.steering } : {}),
-		...(persistent ? { persistent: true, reasoning: undefined, renewPersistentDeadline } : {}),
-		preparePersistent: prepare
-			? (signIn, transcript) => {
-					const renew = prepare(signIn, transcript);
-					requestAbort = undefined;
-					return renew;
-				}
-			: undefined,
-		apiKey: resolvedApiKey,
-		identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
-		signal:
-			requestAbort && signal ? AbortSignal.any([signal, requestAbort.signal]) : (requestAbort?.signal ?? signal),
 	});
 	let started = false;
 	const start = async (partial: AssistantMessage) => {
@@ -503,48 +485,70 @@ async function streamAssistantResponse(
 		newMessages.push(message);
 	};
 
-	for await (const event of response) {
-		if (event.type === "done" || event.type === "error") break;
-		switch (event.type) {
-			case "start":
-				await start(event.partial);
-				break;
+	try {
+		const response = await streamFunction(config.model, llmContext, {
+			...options,
+			...(queue ? { steering: queue.steering } : {}),
+			...(persistent ? { persistent: true, reasoning: undefined, renewPersistentDeadline } : {}),
+			preparePersistent: prepare
+				? (signIn, transcript) => {
+						const renew = prepare(signIn, transcript);
+						prepared = true;
+						return renew;
+					}
+				: undefined,
+			apiKey: resolvedApiKey,
+			identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
+			signal: requestSignal,
+		});
+		for await (const event of response) {
+			if (event.type === "done" || event.type === "error") break;
+			switch (event.type) {
+				case "start":
+					await start(event.partial);
+					break;
 
-			case "steered": {
-				await finish(event.message);
-				for (const message of queue?.commit(event.input) ?? event.input) {
-					await appendInput(message, context, newMessages, emit);
+				case "steered": {
+					await finish(event.message);
+					for (const message of queue?.commit(event.input) ?? event.input) {
+						await appendInput(message, context, newMessages, emit);
+					}
+					await start(event.partial);
+					break;
 				}
-				await start(event.partial);
-				break;
+
+				case "text_start":
+				case "text_delta":
+				case "text_end":
+				case "thinking_start":
+				case "thinking_delta":
+				case "thinking_end":
+				case "toolcall_start":
+				case "toolcall_delta":
+				case "toolcall_end":
+					if (started) {
+						context.messages[context.messages.length - 1] = event.partial;
+						await emit({
+							type: "message_update",
+							assistantMessageEvent: event,
+							message: { ...event.partial },
+						});
+					}
+					break;
 			}
-
-			case "text_start":
-			case "text_delta":
-			case "text_end":
-			case "thinking_start":
-			case "thinking_delta":
-			case "thinking_end":
-			case "toolcall_start":
-			case "toolcall_delta":
-			case "toolcall_end":
-				if (started) {
-					context.messages[context.messages.length - 1] = event.partial;
-					await emit({
-						type: "message_update",
-						assistantMessageEvent: event,
-						message: { ...event.partial },
-					});
-				}
-				break;
 		}
-	}
 
-	const message = await response.result();
-	// A message_end replacement cannot turn a provider failure into proof of receipt.
-	const submittedToolResults = message.stopReason === "stop" || message.stopReason === "toolUse" ? submitted : [];
-	await finish(message);
-	return { message, submittedToolResults };
+		const message = await response.result();
+		// A message_end replacement cannot turn a provider failure into proof of receipt.
+		const submittedToolResults = message.stopReason === "stop" || message.stopReason === "toolUse" ? submitted : [];
+		await finish(message);
+		return { message, submittedToolResults };
+	} catch (error) {
+		// A rejected listener stops the consumer, not the producer or a pending steering offer.
+		// Cancel this request only: the run still reports the failure to its listeners.
+		requestAbort?.abort(error);
+		throw error;
+	}
 }
 
 /**
