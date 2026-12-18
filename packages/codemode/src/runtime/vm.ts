@@ -164,14 +164,23 @@ function discardOutput(memory: { readonly buffer: ArrayBufferLike }) {
 	};
 }
 
-/** Wall time seeds QuickJS at creation, but performance.now() starts only when the worker is claimed. */
-function rebasedClockWasi(clock: { active: boolean; handoffOriginNs: bigint; handoffHrNs: bigint }) {
+interface LiveClock {
+	creating: boolean;
+	/** Only standby workers rebase performance.now() when claimed. */
+	handoff?: { originNs: bigint; hrNs: bigint };
+}
+
+function liveWasi(clock: LiveClock) {
 	return (memory: { readonly buffer: ArrayBufferLike }) => ({
 		...discardOutput(memory),
 		clock_time_get(clockId: number, _precision: bigint, resultPtr: number): number {
+			// QuickJS seeds Math.random() from CLOCK_REALTIME, not random_get. Concurrent VMs can
+			// see the same microsecond. Leave CLOCK_MONOTONIC alone: it sets performance.timeOrigin.
 			let ns: bigint;
-			if (clockId === 0) ns = BigInt(Date.now()) * 1_000_000n + (process.hrtime.bigint() % 1_000_000n);
-			else ns = clock.active ? clock.handoffOriginNs + (process.hrtime.bigint() - clock.handoffHrNs) : 0n;
+			if (clock.creating && clockId === 0) ns = crypto.getRandomValues(new BigUint64Array(1))[0];
+			else if (clockId === 1 && clock.handoff) {
+				ns = clock.handoff.originNs + (process.hrtime.bigint() - clock.handoff.hrNs);
+			} else ns = BigInt(Date.now()) * 1_000_000n;
 			new DataView(memory.buffer).setBigUint64(resultPtr, ns, true);
 			return 0;
 		},
@@ -317,15 +326,16 @@ const LOCKDOWN_PERFORMANCE = `"use strict";
 
 /** Prepare a single-use worker VM without exposing any script-specific data. */
 export async function prepareVm(options: PrepareVmOptions): Promise<PreparedVm> {
-	const clock = { active: false, handoffOriginNs: 0n, handoffHrNs: 0n };
+	const clock: LiveClock = { creating: true };
 	const vm = await QuickJS.create({
 		wasm: options.wasm,
 		memoryLimit: options.memoryLimitBytes,
 		maxStackSize: options.maxStackSize ?? MAX_STACK_SIZE,
 		interruptHandler: options.shouldInterrupt,
-		wasi: rebasedClockWasi(clock),
+		wasi: liveWasi(clock),
 		intrinsics: Intrinsics.ALL & ~Intrinsics.PERFORMANCE,
 	});
+	clock.creating = false;
 	try {
 		// Compile before lockdown creates temporary objects, then reclaim those before running on a tight heap.
 		const preludeFn = vm.evalCode(PRELUDE_POST_LOCKDOWN_SOURCE, "codemode-prelude.js");
@@ -333,10 +343,8 @@ export async function prepareVm(options: PrepareVmOptions): Promise<PreparedVm> 
 		vm.runGC();
 		return {
 			start(data, post) {
-				if (clock.active) throw new Error("Prepared VM already started");
-				clock.handoffHrNs = process.hrtime.bigint();
-				clock.handoffOriginNs = BigInt(Date.now()) * 1_000_000n;
-				clock.active = true;
+				if (clock.handoff) throw new Error("Prepared VM already started");
+				clock.handoff = { hrNs: process.hrtime.bigint(), originNs: BigInt(Date.now()) * 1_000_000n };
 				// QuickJS records timeOrigin at installation. The pinned wasm exports this native
 				// initializer, but quickjs-wasi's TypeScript declarations omit it.
 				const ex = vm._getExports() as ReturnType<QuickJS["_getExports"]> & {
@@ -364,6 +372,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 		now: deterministic.startedAt,
 		seed: deterministic.seed >>> 0,
 	};
+	const startup = clock ?? { creating: true };
 	const vm = await QuickJS.create({
 		wasm: options.wasm,
 		memoryLimit: data.memoryLimitBytes,
@@ -371,10 +380,10 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 		// catchable RangeError.
 		maxStackSize,
 		interruptHandler: options.shouldInterrupt,
-		wasi: clock ? deterministicWasi(clock) : discardOutput,
+		wasi: clock ? deterministicWasi(clock) : liveWasi(startup),
 		...(clock ? { timezoneOffset: 0, intrinsics: Intrinsics.ALL & ~Intrinsics.WEAK_REF } : {}),
 	});
-	if (clock) clock.creating = false;
+	startup.creating = false;
 	return runVm(vm, options, clock);
 }
 
