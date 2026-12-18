@@ -10,6 +10,7 @@ import type {
 	ModelType,
 	ProviderId,
 } from "./types.ts";
+import type { GEMINI_HELIUM_ID } from "./utils/gemini.ts";
 
 export type ModelGroups = Record<string, Record<string, object>>;
 
@@ -33,6 +34,8 @@ type Gemini4To9Digit = "4" | "5" | "6" | "7" | "8" | "9";
 type NonZeroDigit = "1" | "2" | "3" | Gemini4To9Digit;
 type Digit = "0" | NonZeroDigit;
 type IsGemini4OrLaterId<TId extends string> = Lowercase<TId> extends
+	| typeof GEMINI_HELIUM_ID
+	| `${string}${"-" | "/"}${typeof GEMINI_HELIUM_ID}`
 	| `${string}gemini-${Gemini4To9Digit}${string}`
 	| `${string}gemini-live-${Gemini4To9Digit}${string}`
 	| `${string}gemini-${NonZeroDigit}${Digit}${string}`

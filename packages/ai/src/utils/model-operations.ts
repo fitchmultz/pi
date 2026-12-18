@@ -13,7 +13,10 @@ import type {
 	ModelType,
 	ModelTypeMap,
 } from "../types.ts";
+import { isGemini4OrLaterModelId } from "./gemini.ts";
 import { ModelsError } from "./models-error.ts";
+
+export { getGeminiVersion, isGemini4OrLaterModelId } from "./gemini.ts";
 
 /** The type of a model. Models without `type` are chat models. */
 export function getModelType(model: AnyModel): ModelType {
@@ -23,21 +26,6 @@ export function getModelType(model: AnyModel): ModelType {
 /** Runtime-checked model type narrowing, including legacy chat models without `type`. */
 export function isModelType<TType extends ModelType>(model: AnyModel, type: TType): model is ModelTypeMap[TType] {
 	return getModelType(model) === type;
-}
-
-/** Read the Gemini version from an ID, including IDs with a host or vendor prefix (#12321). */
-export function getGeminiVersion(modelId: string): { major: number; minor: number } | undefined {
-	const match = modelId.toLowerCase().match(/gemini(?:-live)?-(\d+)(?:\.(\d+))?/);
-	if (!match) return undefined;
-	return {
-		major: Number.parseInt(match[1], 10),
-		minor: match[2] ? Number.parseInt(match[2], 10) : 0,
-	};
-}
-
-/** Whether the model ID identifies Gemini 4 or later, including prefixed and minor-version IDs. */
-export function isGemini4OrLaterModelId(modelId: string): boolean {
-	return (getGeminiVersion(modelId)?.major ?? 0) >= 4;
 }
 
 /** Whether the Interactions route accepts native mid-conversation system text. */

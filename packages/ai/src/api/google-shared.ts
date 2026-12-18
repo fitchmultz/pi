@@ -46,11 +46,12 @@ import type {
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
+import { GEMINI_4_HELIUM_ID, GEMINI_HELIUM_ID, isGeminiHeliumModelId } from "../utils/gemini.ts";
 import {
 	googleVideoOptions,
 	googleVideoUnsupportedReason,
 	hasVideoMetadata,
-	supportsGoogleAgenticVideo,
+	supportsVertexVideoToolResults,
 } from "../utils/google-video.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { contentText, getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
@@ -525,9 +526,11 @@ export function streamGoogle(
 	return stream;
 }
 
-// Published Flex/Priority cache-read multipliers, checked 2026-11-22:
+// Published Flex/Priority cache-read multipliers, checked 2026-12-18:
 // https://aistudio.google.com/docs/pricing
 const GOOGLE_SERVICE_TIER_CACHE_MULTIPLIERS = new Map<string, { flex: number; priority: number }>([
+	[GEMINI_HELIUM_ID, { flex: 0.5, priority: 1.8 }],
+	[GEMINI_4_HELIUM_ID, { flex: 0.5, priority: 1.8 }],
 	["gemini-4-neon", { flex: 0.5, priority: 1.8 }],
 	["gemini-4-carbon", { flex: 0.5, priority: 1.8 }],
 	["gemini-4-argon", { flex: 0.5, priority: 1.8 }],
@@ -934,9 +937,8 @@ export function supportsGoogleMidConvoSystemMessages<T extends GoogleApiType>(mo
 
 function supportsMultimodalFunctionResponse(model: Model<GoogleApiType>, video: boolean): boolean {
 	const geminiMajorVersion = getGeminiVersion(model.id)?.major;
-	// https://docs.cloud.google.com/gemini/platform/models/tools/function-calling#multimodal
 	if (video && model.api === "google-vertex") {
-		return supportsGoogleAgenticVideo(model);
+		return supportsVertexVideoToolResults(model.id);
 	}
 	if (geminiMajorVersion !== undefined) {
 		return geminiMajorVersion >= 3;
@@ -968,7 +970,7 @@ const VIDEO_LAYERS = {
 	transcript: VideoMetadataContentLayer.TRANSCRIPT,
 };
 
-function generateVideoPart(video: GoogleVideo): FunctionResponsePart {
+function generateVideoPart(modelId: string, video: GoogleVideo): FunctionResponsePart {
 	const part = video.source
 		? createFunctionResponsePartFromUri(video.source.uri, video.mimeType)
 		: createFunctionResponsePartFromBase64(video.data, video.mimeType);
@@ -988,6 +990,11 @@ function generateVideoPart(video: GoogleVideo): FunctionResponsePart {
 			...(fps !== undefined && { fps }),
 			...(layers && { contentLayers: layers.map((layer) => VIDEO_LAYERS[layer]) }),
 		};
+	}
+	// Helium defaults to AUTO, which conflicts with static slicing even when no mode was requested.
+	// https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium
+	if ((part.videoMetadata || processing === "static") && isGeminiHeliumModelId(modelId)) {
+		part.mediaProcessing = MediaProcessing.STATIC;
 	} else if (processing === "auto") {
 		// GenerateContent accepts AUTO, but @google/genai 3.7.0 omits it from the enum.
 		part.mediaProcessing = "AUTO" as MediaProcessing;
@@ -1043,7 +1050,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 							if (item.type === "text") {
 								return { text: sanitizeSurrogates(item.text) };
 							}
-							if (item.type === "video") return generateVideoPart(item);
+							if (item.type === "video") return generateVideoPart(model.id, item);
 							return createPartFromBase64(item.data, item.mimeType);
 						});
 			if (parts.length === 0) continue;
@@ -1132,7 +1139,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 					: "";
 			const mediaParts = media.map((block) =>
 				block.type === "video"
-					? generateVideoPart(block)
+					? generateVideoPart(model.id, block)
 					: createFunctionResponsePartFromBase64(block.data, block.mimeType),
 			);
 			const nestMedia = supportsMultimodalFunctionResponse(

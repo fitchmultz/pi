@@ -55,6 +55,52 @@ function context(user: VideoContent, result: VideoContent) {
 const strict = { supportsStrictMode: true, disablePreferred: false };
 
 describe("Gemini native video", () => {
+	it.each(["gemini-helium", "gemini-4-helium"])("routes %s through both Gemini APIs on AI Gateway", (id) => {
+		const baseUrl = "https://gateway.ai.cloudflare.com/v1/account/gateway/google-ai-studio/v1beta";
+		const transcript = context(clip, inline);
+		const { steps } = projectTranscript({ ...model, id, baseUrl }, transcript, strict);
+		expect(steps[0]).toHaveProperty("content.0.processing.type", "static");
+		expect(steps.at(-1)).toHaveProperty("result.1", {
+			type: "video",
+			data: inline.data,
+			mime_type: "video/mov",
+			resolution: "high",
+			processing: "auto",
+		});
+		const contents = convertMessages({ ...generate, id, baseUrl }, transcript);
+		expect(contents[0].parts?.[0]).toMatchObject({
+			mediaProcessing: "STATIC",
+			videoMetadata: { startOffset: "0s", endOffset: "7.5s", fps: 2, contentLayers: ["FRAMES", "TRANSCRIPT"] },
+		});
+		expect(contents.at(-1)?.parts?.[0]?.functionResponse).toMatchObject({
+			id: "call",
+			parts: [{ mediaProcessing: "AUTO", mediaResolution: { level: "MEDIA_RESOLUTION_HIGH" } }],
+		});
+	});
+
+	it.each([generate, vertex])("honors explicit static and agentic Helium video on $api", (route) => {
+		const target = { ...route, id: "gemini-helium" };
+		const transcript = context(
+			{ ...inline, options: { processing: "static" } },
+			{ ...inline, options: { processing: "agentic" } },
+		);
+		const contents = convertMessages(target, transcript);
+		expect(contents[0].parts?.[0]?.mediaProcessing).toBe("STATIC");
+		if (route.api === "google-vertex") {
+			expect(contents[2].parts?.[0]?.functionResponse?.parts).toBeUndefined();
+			expect(contents[3].parts?.[1]?.mediaProcessing).toBe("AGENTIC");
+		} else {
+			expect(contents[2].parts?.[0]?.functionResponse?.parts?.[0]?.mediaProcessing).toBe("AGENTIC");
+		}
+		const defaults = convertMessages(target, context(inline, clip));
+		expect(defaults[0].parts?.[0]?.mediaProcessing).toBe("AUTO");
+		expect(defaults.at(-1)?.parts?.at(-1)).toMatchObject(
+			route.api === "google-vertex"
+				? { mediaProcessing: "STATIC", videoMetadata: { fps: 2 } }
+				: { functionResponse: { parts: [{ mediaProcessing: "STATIC", videoMetadata: { fps: 2 } }] } },
+		);
+	});
+
 	it.each([401, 403])("reports HTTP %i before start so credentials can be refreshed", async (status) => {
 		const events: string[] = [];
 		for await (const event of stream(model, context(inline, clip), {

@@ -14,8 +14,8 @@ const completed = {
 	interaction: { status: "completed", id: "int_1", usage: { total_input_tokens: 7, total_output_tokens: 2 } },
 };
 
-function success(tier?: string) {
-	return new Response(`data: ${JSON.stringify(completed)}\n\n`, {
+function success(tier?: string, event = completed) {
+	return new Response(`data: ${JSON.stringify(event)}\n\n`, {
 		headers: { "content-type": "text/event-stream", ...(tier && { "x-gemini-service-tier": tier }) },
 	});
 }
@@ -99,6 +99,30 @@ it.each([
 	expect(result.stopReason, result.errorMessage).toBe("stop");
 	expect(sent).toEqual([expected]);
 	expect(result.usage.cost.total * 1e6).toBeCloseTo((model.cost.input * 7 + model.cost.output * 2) * multiplier);
+});
+
+it.each([
+	["gemini-helium", "flex", 0.5],
+	["gemini-4-helium", "priority", 1.8],
+] as const)("prices confirmed %s %s usage including cached input through AI Gateway", async (id, tier, multiplier) => {
+	const target = {
+		...getBuiltinModel("google", id),
+		api: "google-interactions" as const,
+		baseUrl: "https://gateway.ai.cloudflare.com/v1/account/gateway/google-ai-studio/v1beta",
+	};
+	const event = {
+		...completed,
+		interaction: {
+			...completed.interaction,
+			model: "gemini-helium",
+			usage: { ...completed.interaction.usage, total_cached_tokens: 3 },
+		},
+	};
+	const result = await streamSimple(target, context, { apiKey, fetch: async () => success(tier, event) }).result();
+	expect(result.stopReason, result.errorMessage).toBe("stop");
+	expect(result.usage.cost.input * 1e6).toBeCloseTo(1.5 * 4 * multiplier);
+	expect(result.usage.cost.output * 1e6).toBeCloseTo(7.5 * 2 * multiplier);
+	expect(result.usage.cost.cacheRead * 1e6).toBeCloseTo(0.075 * 3 * multiplier);
 });
 
 describe("PIF-374: AI Ultra SSE at EOF", () => {

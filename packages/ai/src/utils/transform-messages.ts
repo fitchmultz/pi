@@ -12,6 +12,7 @@ import type {
 	VideoContent,
 	VideoSource,
 } from "../types.ts";
+import { getGeminiVersion } from "./gemini.ts";
 import { getRecordedVideoCall, parseVideoReadMedia, projectAudio } from "./media.ts";
 import { contentText } from "./text.ts";
 
@@ -218,21 +219,19 @@ function redactForeignVideoRead(content: ToolResultMessage["content"]): ToolResu
 	return media;
 }
 
-const GEMINI_MODEL_VERSION_PATTERN = /gemini(?:-live)?-(\d+)(?:\.(\d+))?/;
-
 function isGemini4TextModelId(modelId: string): boolean {
 	const id = modelId.toLowerCase();
 	if (id.startsWith("deep-research-") || /(?:^|-)image(?:$|-)/.test(id)) {
 		return false;
 	}
-	const match = id.match(GEMINI_MODEL_VERSION_PATTERN);
-	return match !== null && Number.parseInt(match[1], 10) === 4;
+	return getGeminiVersion(id)?.major === 4;
 }
 
 /**
  * Whether thought signatures and thinking blocks from `source` can be replayed to `target`.
  * Interactions can resume the same Gemini model's Google API history. The legacy Google APIs
- * also share signatures across Gemini 4 text models on the same provider and API.
+ * also share signatures across Gemini 4 text models, including Helium, on the same provider and API.
+ * https://aistudio.google.com/docs/choosing-a-model
  */
 export function canReplayGoogleThoughtSignature(
 	source: Pick<AssistantMessage, "api" | "provider" | "model">,
