@@ -72,6 +72,8 @@ export function detectSupportedAudioMimeType(buffer: Uint8Array, filePath?: stri
 			offset = offset * 128 + buffer[i];
 		}
 		offset += 10;
+		// ID3v2.4 excludes the optional footer from the tag size. https://id3.org/id3v2.4.0-structure
+		if (buffer[3] === 4 && (buffer[5] & 0x10) !== 0) offset += 10;
 	}
 	if (buffer[offset] === 0xff && offset + 4 <= buffer.length) {
 		const flags = buffer[offset + 1];

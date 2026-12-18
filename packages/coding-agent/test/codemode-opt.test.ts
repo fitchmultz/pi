@@ -400,6 +400,18 @@ function fixture() {
 }
 
 describe("codemode session hot paths", () => {
+	it("returns audio metadata as JSON, but never prints an attachment's data (PIF-405)", async () => {
+		const { run } = fixture();
+		const metadata = { type: "audio", codec: "opus", channels: 2 };
+		const audio = { type: "audio", data: "UklGRgAAAABXQVZF", mimeType: "Audio/WAV" };
+		const output = async (value: object) => (await run(`return ${JSON.stringify(value)};`)).content.slice(1);
+		expect(await output(metadata)).toEqual([{ type: "text", text: JSON.stringify(metadata) }]);
+		expect(await output(audio)).toEqual([audio]);
+		expect(await output({ ...audio, data: "invalid-encoding!" })).toEqual([
+			{ type: "text", text: "[Audio omitted: expected base64 data and an audio MIME type.]" },
+		]);
+	});
+
 	it("keeps shown and returned audio out of text and spill files (PIF-405)", async () => {
 		const { tool, run } = fixture();
 		const data = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA==";

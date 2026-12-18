@@ -33,7 +33,6 @@ import {
 	type PersistedThreadCandidate,
 } from "./google-interactions-thread.ts";
 import {
-	googleMediaMimeType,
 	isValidThoughtSignature,
 	needsGoogleThoughtSignatureSkip,
 	projectGoogleToolParameters,
@@ -72,11 +71,7 @@ function toContentBlocks(blocks: readonly InputContent[]): Interactions.Content[
 			const text = sanitizeSurrogates(block.text);
 			if (text) projected.push({ type: "text", text });
 		} else {
-			projected.push({
-				type: block.type,
-				mime_type: googleMediaMimeType(block.mimeType, "google-interactions"),
-				data: block.data,
-			});
+			projected.push({ type: block.type, mime_type: block.mimeType, data: block.data });
 		}
 	}
 	return projected;

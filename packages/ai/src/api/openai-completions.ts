@@ -71,7 +71,6 @@ import {
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
-import { completionsAudio } from "./openai-audio.ts";
 import {
 	appendOpenAIReasoningDetail,
 	type CompletionsThinkingSignature,
@@ -135,7 +134,10 @@ function convertContentPart(block: InputContent): ChatCompletionContentPart {
 		case "text":
 			return { type: "text", text: sanitizeSurrogates(block.text) };
 		case "audio":
-			return completionsAudio(block);
+			return {
+				type: "input_audio",
+				input_audio: { format: block.mimeType === "audio/wav" ? "wav" : "mp3", data: block.data },
+			};
 		case "image":
 			return { type: "image_url", image_url: { url: `data:${block.mimeType};base64,${block.data}` } };
 	}

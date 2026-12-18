@@ -89,13 +89,15 @@ describe("google-shared media routing", () => {
 		const context = makeContext(
 			model,
 			[
-				{ type: "audio", data: "YWFj", mimeType: "audio/aac" },
+				{ type: "audio", data: "YWFj", mimeType: "Audio/X-AAC" },
 				{ type: "image", data: "abc", mimeType: "image/png" },
+				{ type: "audio", data: "b3B1cw==", mimeType: "audio/webm; codecs=opus" },
 			],
 			[
 				{ type: "audio", data: "bTRh", mimeType: "audio/mp4" },
 				{ type: "text", text: "compare" },
-				{ type: "audio", data: "bXAz", mimeType: "audio/mpeg" },
+				{ type: "audio", data: "bXAz", mimeType: "audio/mp3" },
+				{ type: "audio", data: "cmF3", mimeType: "application/octet-stream" },
 			],
 		);
 		const contents = convertMessages(model, normalizeContext(context));
@@ -103,10 +105,12 @@ describe("google-shared media routing", () => {
 			{ inlineData: { data: "bTRh", mimeType: m4a } },
 			{ text: "compare" },
 			{ inlineData: { data: "bXAz", mimeType: "audio/mpeg" } },
+			{ text: "(audio omitted: Gemini requires a specific audio MIME type)" },
 		]);
 		expect(contents[2].parts?.[1]?.functionResponse?.parts).toEqual([
 			{ inlineData: { data: "YWFj", mimeType: aac } },
 			{ inlineData: { data: "abc", mimeType: "image/png" } },
+			{ inlineData: { data: "b3B1cw==", mimeType: "audio/webm" } },
 		]);
 	});
 

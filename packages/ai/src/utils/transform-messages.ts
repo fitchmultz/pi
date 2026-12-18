@@ -1,4 +1,3 @@
-import { getRecordedVideoCall, parseVideoReadMedia } from "../openai-responses-video.ts";
 import type {
 	Api,
 	AssistantMessage,
@@ -11,6 +10,7 @@ import type {
 	ToolCall,
 	ToolResultMessage,
 } from "../types.ts";
+import { getRecordedVideoCall, parseVideoReadMedia, projectAudio } from "./media.ts";
 import { contentText } from "./text.ts";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
@@ -134,6 +134,7 @@ function projectInput(messages: Message[], model: Model<Api>, media: "audio" | "
 			content = redactForeignVideoRead(content);
 		}
 		if (omitAudio) content = withoutAudio(content, msg.role);
+		else content = projectAudio(content, model.api);
 		if (omitImages) content = withoutImages(content, msg.role);
 		if (content === msg.content) continue;
 		result ??= messages.slice();

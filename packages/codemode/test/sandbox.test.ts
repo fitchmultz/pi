@@ -776,7 +776,7 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 		});
 
 		it("shows audio from read and MCP as ordered attachments without changing the settled values (PIF-405)", async () => {
-			const audio = { type: "audio", data: "UklGRgAAAABXQVZF", mimeType: "audio/wav" };
+			const audio = { type: "audio", data: "UklGRgAAAABXQVZF", mimeType: "Audio/WAV" };
 			const file = { ...audio, note: "Read audio file [audio/wav]" };
 			const image = { type: "image", data: PNG, mimeType: "image/png" };
 			const clip = { content: [{ type: "text", text: "clip" }, image, audio], structuredContent: { audio } };
@@ -800,6 +800,24 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 				value: file,
 				output: [],
 			});
+		});
+
+		it("shows audio metadata as JSON and keeps malformed audio bytes out of text (PIF-405)", async () => {
+			const metadata = { type: "audio", codec: "opus", channels: 2 };
+			const broken = { type: "audio", mimeType: "audio/ogg", data: "invalid-encoding!" };
+			const sandbox = createSandbox([
+				{ name: "info", execute: () => metadata },
+				{ name: "clip", execute: () => ({ content: [metadata, broken] }) },
+			]);
+			const result = await sandbox.execute("await show(tools.info(), tools.clip());");
+			expect(result.output).toEqual([
+				{ type: "text", text: `info\n${JSON.stringify(metadata)}` },
+				{ type: "text", text: `clip\n${JSON.stringify(metadata)}` },
+				{
+					type: "text",
+					text: "FAILED: invalid audio output. The audio data is not valid base64 (truncated or corrupted?)",
+				},
+			]);
 		});
 
 		it("shows a structured image field without changing the settled value or hiding metadata", async () => {

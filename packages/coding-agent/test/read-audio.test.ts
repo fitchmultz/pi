@@ -1,9 +1,13 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { constants } from "node:buffer";
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { TUI } from "@earendil-works/pi-tui";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { processFileArguments } from "../src/cli/file-processor.ts";
 import type { ExtensionToolContext } from "../src/core/extensions/types.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import { createReadTool, createReadToolDefinition, type ReadOperations } from "../src/core/tools/read.ts";
@@ -11,6 +15,11 @@ import { getTextOutput } from "../src/core/tools/render-utils.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { detectSupportedImageMimeTypeFromFile, detectSupportedMediaMimeTypeFromFile } from "../src/utils/mime.ts";
 import { normalizeToolResultImages } from "../src/utils/tool-result-images.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof fs>();
+	return { ...actual, readFile: vi.fn(actual.readFile) };
+});
 
 function wav(samples: number): Buffer {
 	const bytes = Buffer.alloc(44 + samples * 2);
@@ -32,6 +41,89 @@ function wav(samples: number): Buffer {
 describe("native audio reads", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "pi-read-audio-"));
 	afterAll(() => rmSync(cwd, { recursive: true, force: true }));
+
+	it("checks the selected route's base64 limit before reading attachments, even with a line limit", async () => {
+		const path = join(cwd, "budget.wav");
+		const bytes = wav(320000);
+		writeFileSync(path, bytes);
+		const model = { api: "custom", input: ["text", "audio"], inputLimits: { maxRequestBytes: 1024 } } as Model<Api>;
+		const ctx = { cwd, model } as ExtensionToolContext;
+		const tool = createReadToolDefinition(cwd);
+		const error = /Trim the recording.*768 bytes/;
+		await expect(tool.execute("read", { path, limit: 1 }, undefined, undefined, ctx)).rejects.toThrow(error);
+		vi.mocked(fs.readFile).mockClear();
+		await expect(processFileArguments([path], { model })).rejects.toThrow(error);
+		expect(fs.readFile).not.toHaveBeenCalled();
+		// On a text-only route the recording stays available for a later model switch.
+		model.input = ["text"];
+		const result = await tool.execute("read", { path }, undefined, undefined, ctx);
+		expect(result.content[1].type).toBe("audio");
+	});
+
+	it("reserves the Responses URL prefix but allows larger custom routes up to Node's string limit", async () => {
+		const path = join(cwd, "large.wav");
+		writeFileSync(path, wav(1));
+		const model = { api: "openai-responses", input: ["text", "audio"] } as Model<Api>;
+		const max = Math.floor((50 * 1024 * 1024 - "data:audio/wav;base64,".length) / 4) * 3;
+		const read = vi.mocked(fs.readFile);
+		read.mockClear();
+		// Probe the preflight boundary without allocating hundreds of MB if it regresses.
+		read.mockRejectedValue(new Error("reached whole-file read"));
+		try {
+			truncateSync(path, max + 1);
+			await expect(processFileArguments([path], { model })).rejects.toThrow(`Trim the recording to ${max} bytes`);
+			truncateSync(path, max);
+			await expect(processFileArguments([path], { model })).rejects.toThrow("reached whole-file read");
+			model.api = "custom";
+			truncateSync(path, 100 * 1024 * 1024);
+			await expect(processFileArguments([path], { model })).rejects.toThrow("reached whole-file read");
+			const nodeMax = Math.floor(constants.MAX_STRING_LENGTH / 4) * 3;
+			truncateSync(path, nodeMax + 1);
+			await expect(processFileArguments([path], { model })).rejects.toThrow(
+				`Trim the recording to ${nodeMax} bytes`,
+			);
+			await expect(processFileArguments([path])).rejects.toThrow(`Trim the recording to ${nodeMax} bytes`);
+			expect(read).toHaveBeenCalledTimes(2);
+		} finally {
+			read.mockReset();
+		}
+	});
+
+	it("stops consuming an unknown-length audio stream on overflow, without waiting for EOF", async () => {
+		const ctx = {
+			cwd,
+			model: { api: "custom", input: ["audio"], inputLimits: { maxRequestBytes: 100000 } },
+		} as unknown as ExtensionToolContext;
+		const operations: ReadOperations = {
+			access: async () => {},
+			readFile: async () => {
+				throw new Error("must not reopen a stream");
+			},
+			async *createReadStream() {
+				const recording = wav(40000);
+				yield recording.subarray(0, 65536);
+				yield recording.subarray(65536, 75001);
+				throw new Error("must not read past the limit");
+			},
+		};
+		const tool = createReadToolDefinition(cwd, { operations });
+		await expect(tool.execute("read", { path: "stream" }, undefined, undefined, ctx)).rejects.toThrow(
+			/Trim the recording.*75000 bytes/,
+		);
+	});
+
+	it("skips an ID3v2.4 footer between the tag and the first MPEG frame", async () => {
+		const path = join(cwd, "tagged.mp3");
+		const title = Buffer.from("TIT2\0\0\0\x05\0\0\x03Tone", "latin1");
+		const descriptor = Buffer.from([4, 0, 0x10, 0, 0, 0, title.length]);
+		const frame = Buffer.alloc(417);
+		frame.writeUInt32BE(0xfffb9064);
+		const bytes = Buffer.concat([Buffer.from("ID3"), descriptor, title, Buffer.from("3DI"), descriptor, frame]);
+		writeFileSync(path, bytes);
+		expect(await detectSupportedMediaMimeTypeFromFile(path)).toBe("audio/mpeg");
+		const result = await createReadTool(cwd).execute("read", { path });
+		expect(result.content[1]).toEqual({ type: "audio", mimeType: "audio/mpeg", data: bytes.toString("base64") });
+	});
 
 	it("attaches a recording larger than the scan buffer without paging or printing its bytes", async () => {
 		const path = join(cwd, "recording.txt");

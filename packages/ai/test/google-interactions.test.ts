@@ -1009,10 +1009,16 @@ describe("Google Interactions stored history", () => {
 			rejection(404, "Requested entity was not found."),
 			answer("replayed"),
 		);
-		const user = prompt([{ type: "audio", mimeType: "audio/mp4", data: "bTRh" }]);
+		const user = prompt([{ type: "audio", mimeType: "Audio/X-M4A", data: "bTRh" }]);
 		const first = await send(fetch, [user]).result();
 		const result = toolResult();
-		result.content.splice(1, 0, { type: "audio", mimeType: "audio/mpeg", data: "bXAz" });
+		result.content.splice(
+			1,
+			0,
+			{ type: "audio", mimeType: "audio/webm; codecs=opus", data: "b3B1cw==" },
+			{ type: "audio", mimeType: "application/octet-stream", data: "cmF3" },
+			{ type: "audio", mimeType: "audio/amr", data: "YW1y" },
+		);
 		const replay = await send(fetch, [user, first, result]).result();
 		expect(replay.responseId).toBe("replayed");
 		const input = { type: "user_input", content: [{ type: "audio", mime_type: "audio/m4a", data: "bTRh" }] };
@@ -1023,7 +1029,9 @@ describe("Google Interactions stored history", () => {
 			is_error: true,
 			result: [
 				{ type: "text", text: "Lookup failed" },
-				{ type: "audio", mime_type: "audio/mpeg", data: "bXAz" },
+				{ type: "audio", mime_type: "audio/webm", data: "b3B1cw==" },
+				{ type: "text", text: "(audio omitted: Gemini requires a specific audio MIME type)" },
+				{ type: "audio", mime_type: "audio/amr", data: "YW1y" },
 				{ type: "image", mime_type: "image/png", data: imageData },
 			],
 		};

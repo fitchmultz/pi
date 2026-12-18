@@ -127,13 +127,20 @@ function isPlainRuntimeMetadataCommand(parsed: Args): boolean {
 	return !parsed.print && parsed.mode === undefined && (parsed.help === true || parsed.listModels !== undefined);
 }
 
-async function prepareInitialMessage(parsed: Args, stdinContent?: string): Promise<InitialMessageResult> {
+async function prepareInitialMessage(
+	parsed: Args,
+	stdinContent: string | undefined,
+	model: CreateAgentSessionOptions["model"],
+): Promise<InitialMessageResult> {
 	if (parsed.fileArgs.length === 0) {
 		return buildInitialMessage({ parsed, stdinContent });
 	}
 
 	// AgentSession resizes images after extension hooks select the request model.
-	const { text, images, attachments } = await processFileArguments(parsed.fileArgs, { autoResizeImages: false });
+	const { text, images, attachments } = await processFileArguments(parsed.fileArgs, {
+		autoResizeImages: false,
+		model,
+	});
 	return buildInitialMessage({
 		parsed,
 		fileText: text,
@@ -1087,7 +1094,11 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions) {
 	}
 	time("readPipedStdin");
 
-	const { initialMessage, initialAttachments } = await prepareInitialMessage(parsed, stdinContent);
+	const { initialMessage, initialAttachments } = await prepareInitialMessage(
+		parsed,
+		stdinContent,
+		runtime.session.model,
+	);
 	time("prepareInitialMessage");
 	initTheme(runtime.services.settingsManager.getTheme(), appMode === "interactive");
 	time("initTheme");

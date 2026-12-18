@@ -52,7 +52,7 @@ Each `models` entry adds a model to the provider. An entry whose `id` matches an
 | `baseUrl` | string |  | Overrides the provider baseUrl. |
 | `reasoning` | boolean | `false` | Whether the model supports thinking. |
 | `thinkingLevelMap` | object |  | Provider value sent for each thinking level. A string is sent to the provider; null hides the level. Levels left out use the provider's default value for off through high; xhigh and max are opt-in and only offered when mapped to a string. |
-| `input` | `("text" \| "image" \| "audio")[]` | `["text"]` | For example, `["text", "audio"]` for a model that accepts text and [audio](usage.md#ask-about-audio). |
+| `input` | `("text" \| "image" \| "audio")[]` | `["text"]` |  |
 | `inputLimits` | [object](#input-limits) |  |  |
 | `cost` | object |  |  |
 | `cost.input` | number |  | Required. Input cost in USD per million tokens. |

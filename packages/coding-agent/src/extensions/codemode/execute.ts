@@ -619,7 +619,7 @@ const CHARS_PER_TOKEN = 4;
 /** Pi displays the sandbox's raw return value like text(), except for a returned audio attachment. */
 function appendReturnValue(output: CodemodeOutputItem[], value: unknown): void {
 	const block = value as ScriptValue;
-	if (block?.type !== "audio") {
+	if (block?.type !== "audio" || !Object.hasOwn(block, "data")) {
 		output.push({ type: "text", text: typeof value === "string" ? value : (JSON.stringify(value) ?? String(value)) });
 		return;
 	}
@@ -627,7 +627,7 @@ function appendReturnValue(output: CodemodeOutputItem[], value: unknown): void {
 	const base64 = typeof data === "string" ? data.replace(/\s+/g, "") : "";
 	if (
 		typeof mimeType !== "string" ||
-		!mimeType.startsWith("audio/") ||
+		!mimeType.toLowerCase().startsWith("audio/") ||
 		base64.length % 4 !== 0 ||
 		!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)
 	) {

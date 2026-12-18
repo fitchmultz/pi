@@ -230,6 +230,59 @@ describe("fitContextImagesToRequestLimit", () => {
 		expect(cache.size).toBe(0);
 	});
 
+	it.each([
+		["openai-responses", "audio/flac"],
+		["openai-codex-responses", "audio/flac"],
+		["azure-openai-responses", "audio/flac"],
+		["openai-completions", "audio/mp4"],
+	] as const)("keeps a fitting WAV when a later recording cannot be sent via %s", async (api, mimeType) => {
+		const model = makeModel({ api, input: ["text", "audio"], inputLimits: { maxRequestBytes: 1000 } });
+		const wav = { type: "audio" as const, mimeType: "audio/wav", data: Buffer.alloc(450).toString("base64") };
+		const unsupported = { ...wav, mimeType, data: Buffer.alloc(1500).toString("base64") };
+		const context = normalizeContext({ messages: [{ role: "user", timestamp: 1, content: [wav, unsupported] }] });
+		const fitted = await fitContextImagesToRequestLimit(model, context);
+		expect(fitted.messages[0].content).toEqual([
+			wav,
+			{ type: "text", text: expect.stringContaining("audio omitted") },
+		]);
+		expect(context.messages[0].content).toEqual([wav, unsupported]);
+	});
+
+	it("does not resize an image to make room for an unsupported tool recording", async () => {
+		const model = makeModel({
+			api: "openai-responses",
+			input: ["text", "image", "audio"],
+			inputLimits: { maxRequestBytes: img1.length + 1000 },
+		});
+		const image = imagePart(img1);
+		const flac = { type: "audio" as const, mimeType: "audio/flac", data: Buffer.alloc(3000).toString("base64") };
+		const context = normalizeContext({
+			messages: [{ ...toolResultWithImage("clip", img1), content: [image, flac] }],
+		});
+		const fitted = await fitContextImagesToRequestLimit(model, context);
+		expect(fitted.messages[0].content).toEqual([
+			image,
+			{ type: "text", text: expect.stringContaining("audio omitted") },
+		]);
+		expect(await fitContextImagesToRequestLimit(makeModel({ input: ["text", "image", "audio"] }), context)).toBe(
+			context,
+		);
+	});
+
+	it("counts the full omission text when it is larger than a short unsupported clip", async () => {
+		const wav = { type: "audio" as const, mimeType: "audio/wav", data: Buffer.alloc(450).toString("base64") };
+		const flac = { type: "audio" as const, mimeType: "audio/flac", data: "YQ==" };
+		const message = { role: "user" as const, content: [wav, flac] };
+		const maxRequestBytes = Buffer.byteLength(JSON.stringify([message])) + 1;
+		const model = makeModel({ api: "openai-responses", input: ["text", "audio"], inputLimits: { maxRequestBytes } });
+		const context = normalizeContext({ messages: [{ ...message, timestamp: 1 }] });
+		const fitted = await fitContextImagesToRequestLimit(model, context);
+		expect(fitted.messages[0].content).toEqual([
+			{ type: "text", text: "[Audio omitted: exceeds model request size limit.]" },
+			{ type: "text", text: expect.stringContaining("audio omitted") },
+		]);
+	});
+
 	it("projects unsupported audio before sizing images and preserves the original for a model switch", async () => {
 		const audio = { type: "audio" as const, data: Buffer.alloc(3000).toString("base64"), mimeType: "audio/wav" };
 		const image = imagePart("YWJj");
@@ -369,6 +422,34 @@ describe("fitContextImagesToRequestLimit", () => {
 			text: "[Image omitted: exceeds model per-request image limit.]",
 		});
 		expect((fitted.messages[1] as ToolResultMessage).content[1]).toEqual(imagePart(img2));
+	});
+
+	it.each([1, 2])("preserves a newer image over budget with %i audio attachments", async (count) => {
+		const model = makeModel({
+			input: ["text", "image", "audio"],
+			inputLimits: { maxRequestBytes: img1.length * 2 * count },
+		});
+		const clips = Array.from({ length: count }, (_, index) => ({
+			type: "audio" as const,
+			mimeType: "audio/wav",
+			data: Buffer.alloc(img1.length * 2, index).toString("base64"),
+		}));
+		const image = imagePart(img1);
+		const context = normalizeContext({
+			messages: [
+				{ role: "user", timestamp: 1, content: clips },
+				{ role: "user", timestamp: 2, content: [image] },
+			],
+		});
+		const cache = createRequestImageFitCache();
+		const fitted = await fitContextImagesToRequestLimit(model, context, cache);
+		expect(fitted.messages[0].content).toEqual([
+			{ type: "text", text: "[Audio omitted: exceeds model request size limit.]" },
+			...clips.slice(1),
+		]);
+		expect(fitted.messages[1].content[0]).toBe(image);
+		expect(cache.size).toBe(0);
+		expect(context.messages[0].content[0]).toMatchObject({ type: "audio" });
 	});
 
 	it("does not resize or destroy images when text/tool history alone already exceeds maxRequestBytes", async () => {

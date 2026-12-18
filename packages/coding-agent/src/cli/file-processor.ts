@@ -3,11 +3,12 @@
  */
 
 import { access, readFile, stat } from "node:fs/promises";
-import type { ImageContent, MediaContent } from "@earendil-works/pi-ai";
+import type { Api, ImageContent, MediaContent, Model } from "@earendil-works/pi-ai";
 import chalk from "chalk";
 import { resolve } from "path";
 import { promptAttachments } from "../core/prompt-attachments.ts";
 import { resolveReadPath } from "../core/tools/path-utils.ts";
+import { audioInputByteLimit, checkAudioInputSize } from "../utils/audio-input.ts";
 import { processImage } from "../utils/image-process.ts";
 import { detectSupportedMediaMimeTypeFromFile } from "../utils/mime.ts";
 import { stripBom } from "../utils/text.ts";
@@ -21,6 +22,8 @@ export interface ProcessedFiles {
 export interface ProcessFileOptions {
 	/** Whether to auto-resize images. Default: true */
 	autoResizeImages?: boolean;
+	/** Selected model's inline recording limits, when available. */
+	model?: Model<Api>;
 }
 
 /** Keep media in argument order, with a file reference in the prompt for each attachment. */
@@ -51,13 +54,14 @@ export async function processFileArguments(fileArgs: string[], options?: Process
 		const mimeType = await detectSupportedMediaMimeTypeFromFile(absolutePath);
 
 		if (mimeType) {
-			const content = await readFile(absolutePath);
 			if (mimeType.startsWith("audio/")) {
+				checkAudioInputSize(absolutePath, stats.size, audioInputByteLimit(mimeType, options?.model));
+				const content = await readFile(absolutePath);
 				media.push({ type: "audio", mimeType, data: content.toString("base64") });
 				text += `<file name="${absolutePath}"></file>\n`;
 				continue;
 			}
-			const processed = await processImage(content, mimeType, { autoResizeImages });
+			const processed = await processImage(await readFile(absolutePath), mimeType, { autoResizeImages });
 
 			if (!processed.ok) {
 				text += `<file name="${absolutePath}">${processed.message}</file>\n`;

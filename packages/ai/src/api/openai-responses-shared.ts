@@ -18,14 +18,6 @@ import type {
 	ResponseToolSearchOutputItemParam,
 } from "openai/resources/responses/responses.js";
 import { calculateCost, OPENAI_PERSISTENT_DEADLINE, persistentHistory, supportsPersistentMode } from "../models.ts";
-import {
-	getRecordedVideoCall,
-	isVideoCallName,
-	parseVideoJsonObject,
-	parseVideoReadMedia,
-	type VideoCallItem,
-	type VideoCallName,
-} from "../openai-responses-video.ts";
 import { wroteProviderSummary } from "../provider-summary.ts";
 import type {
 	Api,
@@ -51,6 +43,15 @@ import type {
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { Cyrb64Hasher, shortHash } from "../utils/hash.ts";
+import {
+	getRecordedVideoCall,
+	isVideoCallName,
+	parseVideoJsonObject,
+	parseVideoReadMedia,
+	responsesAudioPrefix,
+	type VideoCallItem,
+	type VideoCallName,
+} from "../utils/media.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import {
@@ -74,11 +75,10 @@ import {
 	resolveGrammarConstrainedSampling,
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
-import { responsesAudio } from "./openai-audio.ts";
 import { withoutInheritedOpenAILongContextTier } from "./openai-catalog.ts";
 import { transformMessages } from "./transform-messages.ts";
 
-export { OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "../openai-responses-video.ts";
+export { OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "../utils/media.ts";
 
 // =============================================================================
 // Utilities
@@ -264,7 +264,8 @@ type MediaToolOutput = Omit<ResponseInputItem.FunctionCallOutput | ResponseCusto
 
 function convertInputPart(block: InputContent): InputPart {
 	if (block.type === "text") return { type: "input_text", text: sanitizeSurrogates(block.text) };
-	if (block.type === "audio") return responsesAudio(block);
+	if (block.type === "audio")
+		return { type: "input_audio", audio_url: responsesAudioPrefix(block.mimeType) + block.data };
 	return { type: "input_image", detail: "auto", image_url: `data:${block.mimeType};base64,${block.data}` };
 }
 

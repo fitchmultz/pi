@@ -430,9 +430,9 @@ function imageExceedsPerImageLimits(
  * on a projected transcript context without mutating saved session history.
  *
  * When the request already fits within all active limits, returns `context` unchanged so images
- * remain at full resolution with zero resizing overhead. When a limit would be exceeded, shrinks
- * oldest images first via Pi's native `resizeImage()` so the most recent images stay full-size
- * whenever possible, omitting oldest media only as a last resort.
+ * remain at full resolution with zero resizing overhead. Omit recordings that cannot fit even
+ * without images, then shrink oldest images first via `resizeImage()` so the most recent images
+ * stay full-size whenever possible.
  */
 export async function fitContextImagesToRequestLimit(
 	model: Model<Api>,
@@ -615,12 +615,28 @@ export async function fitContextImagesToRequestLimit(
 	if (maxRequestBytes !== undefined && totalBytes > maxRequestBytes) {
 		// Phase 2: if text/tool history alone exceeds the limit, media changes cannot make the request fit.
 		let nonMediaBytes = totalBytes;
+		const recordings: { slot: MediaSlot; extraBytes: number }[] = [];
 		for (const slot of slots) {
 			if (slot.dropped) continue;
 			const omittedBytes = slotSerializedBytes({ type: "text", text: requestSizeOmission(slot.currentPart) });
-			nonMediaBytes -= Math.max(0, slot.currentBytes - omittedBytes);
+			const extraBytes = Math.max(0, slot.currentBytes - omittedBytes);
+			nonMediaBytes -= extraBytes;
+			if (slot.currentPart.type === "audio") recordings.push({ slot, extraBytes });
 		}
 		if (nonMediaBytes <= maxRequestBytes) {
+			// Audio cannot shrink. Keep the newest recordings that fit even with every image omitted,
+			// so an impossible recording never drives unrelated images through the resize tiers.
+			let availableBytes = maxRequestBytes - nonMediaBytes;
+			for (let i = recordings.length - 1; i >= 0; i--) {
+				const { slot, extraBytes } = recordings[i]!;
+				if (extraBytes <= availableBytes) {
+					availableBytes -= extraBytes;
+					continue;
+				}
+				totalBytes += dropSlot(slot, requestSizeOmission(slot.currentPart));
+				changed = true;
+			}
+
 			const activeImages = images.filter((slot) => !slot.dropped);
 			const configuredMaxBytes = Math.min(
 				limits.resizeOptions?.maxBytes ?? DEFAULT_IMAGE_RESIZE_MAX_BYTES,

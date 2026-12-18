@@ -924,14 +924,6 @@ function supportsMultimodalFunctionResponse(modelId: string): boolean {
 	return true;
 }
 
-/** Use the documented MIME names for Gemini Developer API and Vertex without changing stored media. */
-export function googleMediaMimeType(mimeType: string, api: GoogleChatApi): string {
-	// https://docs.cloud.google.com/gemini/platform/models/capabilities/audio-understanding
-	if (api === "google-vertex") return mimeType === "audio/aac" ? "audio/x-aac" : mimeType;
-	// https://aistudio.google.com/docs/audio
-	return mimeType === "audio/mp4" ? "audio/m4a" : mimeType;
-}
-
 /**
  * Convert internal messages to Gemini Content[] format.
  */
@@ -977,7 +969,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 							if (item.type === "text") {
 								return { text: sanitizeSurrogates(item.text) };
 							}
-							return createPartFromBase64(item.data, googleMediaMimeType(item.mimeType, model.api));
+							return createPartFromBase64(item.data, item.mimeType);
 						});
 			if (parts.length === 0) continue;
 			const lastContent = contents[contents.length - 1];
@@ -1062,9 +1054,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 				: mediaLabel
 					? `(see attached ${mediaLabel})`
 					: "";
-			const mediaParts = media.map((block) =>
-				createFunctionResponsePartFromBase64(block.data, googleMediaMimeType(block.mimeType, model.api)),
-			);
+			const mediaParts = media.map((block) => createFunctionResponsePartFromBase64(block.data, block.mimeType));
 			const nestMedia = supportsMultimodalFunctionResponse(model.id);
 
 			const includeId = requiresToolCallId(model.id);

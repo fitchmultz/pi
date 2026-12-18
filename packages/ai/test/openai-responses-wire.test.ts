@@ -8,6 +8,7 @@ import { getBuiltinModel } from "../src/providers/all.ts";
 import type { Message, SimpleStreamOptions } from "../src/types.ts";
 import { isRetryableAssistantError, retryAssistantCall } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
+import { transformMessages } from "../src/utils/transform-messages.ts";
 
 const model = getBuiltinModel("openai", "gpt-6.3-astra");
 const codexModel = { ...getBuiltinModel("openai-codex", "gpt-6.3-astra"), baseUrl: "https://example.test" };
@@ -77,6 +78,20 @@ it.each(["openai", "codex"])("PIF-405: sends recordings in place on %s and omits
 			],
 		},
 	]);
+});
+
+it("bounds each inline recording by its complete 50 MiB Responses data URL, including the canonical prefix", () => {
+	const limit = 50 * 1024 * 1024;
+	const prefix = "data:audio/wav;base64,";
+	const data = "A".repeat(4 * Math.floor((limit - prefix.length) / 4));
+	const fitting = { type: "audio", mimeType: "audio/x-wav", data } as const;
+	const oversized = { ...fitting, data: `${data}AAAA` };
+	const messages: Message[] = [{ ...user, content: [fitting, oversized] }];
+	const [projected] = transformMessages(messages, model);
+	if (typeof projected.content === "string") throw new Error("Expected audio blocks");
+	expect(projected.content.map((part) => part.type)).toEqual(["audio", "text"]);
+	expect(projected.content[1]).toMatchObject({ text: expect.stringContaining("50 MiB") });
+	expect(messages[0].content).toEqual([fitting, oversized]);
 });
 
 describe("PIF-366: cache warming needs a capped, reproducible prompt", () => {

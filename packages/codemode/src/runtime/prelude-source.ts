@@ -602,6 +602,11 @@ const PRELUDE_BODY = `
 		return typeof value === "object" && value !== null && value.type === type;
 	}
 
+	function isMediaBlock(value) {
+		// Audio metadata without a payload is ordinary JSON. Never print malformed payloads as text.
+		return isBlock(value, "image") || (isBlock(value, "audio") && Object.hasOwn(value, "data"));
+	}
+
 	// The text lines and media blocks show() prints for a result, in the forms tools resolve to:
 	// - a string: as it is;
 	// - an image or audio block, as a read of a media file resolves to: its note, then the attachment;
@@ -614,7 +619,7 @@ const PRELUDE_BODY = `
 	function describeResult(value, lines, media, toolCall) {
 		if (typeof value === "string") {
 			lines.push(value);
-		} else if (isBlock(value, "image") || isBlock(value, "audio")) {
+		} else if (isMediaBlock(value)) {
 			if (typeof value.note === "string" && value.note !== "") lines.push(value.note);
 			media.push(value);
 		} else if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -625,7 +630,7 @@ const PRELUDE_BODY = `
 			if (Object.keys(fields).length > 0) lines.push(format(fields));
 			for (const block of content) {
 				if (isBlock(block, "text") && typeof block.text === "string") lines.push(block.text);
-				else if (isBlock(block, "image") || isBlock(block, "audio")) media.push(block);
+				else if (isMediaBlock(block)) media.push(block);
 				else lines.push(format(block));
 			}
 		} else {
@@ -680,7 +685,7 @@ const PRELUDE_BODY = `
 				try {
 					if (block.type === "audio") {
 						const { data, mimeType } = block;
-						if (typeof data !== "string" || typeof mimeType !== "string" || !mimeType.startsWith("audio/")) {
+						if (typeof data !== "string" || typeof mimeType !== "string" || !mimeType.toLowerCase().startsWith("audio/")) {
 							throw new TypeErrorCtor("invalid audio block: expected base64 data and an audio MIME type");
 						}
 						output("audio", data, mimeType);

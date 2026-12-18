@@ -3,6 +3,7 @@ import type { Stats } from "node:fs";
 import type { ImageContent, InputContent, ModelImageResizeOptions } from "@earendil-works/pi-ai";
 import { type FileHandle, open as fsOpen } from "fs/promises";
 import { type Static, Type } from "typebox";
+import { audioInputByteLimit, checkAudioInputSize } from "../../utils/audio-input.ts";
 import { processImage } from "../../utils/image-process.ts";
 import { detectSupportedAudioMimeType, detectSupportedMediaMimeType, MEDIA_HEADER_BYTES } from "../../utils/mime.ts";
 import { markNormalizedImage } from "../../utils/tool-result-images.ts";
@@ -524,12 +525,13 @@ async function readCustom(
 	start: number,
 	limit: number | undefined,
 	json: ReadJsonOptions | undefined,
+	model: ExtensionContext["model"],
 	signal?: AbortSignal,
 ): Promise<ReadResult> {
 	const mimeType = await ops.detectImageMimeType?.(path);
 	if (mimeType) {
 		checkMediaSelection(mimeType, json);
-		return { kind: "media", mimeType, buffer: await ops.readFile(path) };
+		if (!mimeType.startsWith("audio/")) return { kind: "media", mimeType, buffer: await ops.readFile(path) };
 	}
 	if (json !== undefined) {
 		const bytes = await ops.readFile(path);
@@ -540,11 +542,19 @@ async function readCustom(
 	const select = async (from: number, count?: number): Promise<ReadResult> => {
 		const scanner = new LineScanner(from, count);
 		let audioType: string | null | undefined;
+		let audioLimit = 0;
+		let audioBytes = 0;
 		const audio: Buffer[] = [];
 		const scan = (bytes: Buffer, reusable: boolean) => {
-			if (audioType === undefined) audioType = detectSupportedAudioMimeType(bytes, path);
-			if (audioType) audio.push(reusable ? Buffer.from(bytes) : bytes);
-			else scanner.scan(bytes, reusable);
+			if (audioType === undefined) {
+				audioType = mimeType || detectSupportedAudioMimeType(bytes, path);
+				if (audioType) audioLimit = audioInputByteLimit(audioType, model);
+			}
+			if (audioType) {
+				audioBytes += bytes.length;
+				checkAudioInputSize(path, audioBytes, audioLimit);
+				audio.push(reusable ? Buffer.from(bytes) : bytes);
+			} else scanner.scan(bytes, reusable);
 		};
 		if (ops.createReadStream) {
 			// Coalesce tiny provider chunks and carry any unfinished UTF-8 sequence into the next scan.
@@ -558,12 +568,14 @@ async function readCustom(
 					used += length;
 					offset += length;
 					if (used === buf.length) {
-						const end = completeBytes(buf);
+						const end = audioType ? used : completeBytes(buf);
 						scan(buf.subarray(0, end), true);
 						buf.copyWithin(0, end);
 						used -= end;
 					}
 				}
+				// Charge partial buffers before requesting another chunk from a possibly live stream.
+				if (audioType) checkAudioInputSize(path, audioBytes + used, audioLimit);
 			}
 			scan(buf.subarray(0, used), false);
 		} else {
@@ -672,6 +684,7 @@ async function readLocal(
 	start: number,
 	limit: number | undefined,
 	json: ReadJsonOptions | undefined,
+	model: ExtensionContext["model"],
 	signal?: AbortSignal,
 ): Promise<ReadResult> {
 	let handle: FileHandle;
@@ -684,7 +697,7 @@ async function readLocal(
 	}
 	let stats: Stats;
 	let buffer: Buffer;
-	let mimeType: string | null | undefined;
+	let mimeType: string | null;
 	let checkpoints: number[] | undefined;
 	try {
 		checkAbort(signal);
@@ -695,23 +708,30 @@ async function readLocal(
 			if (index) return { kind: "text", selection: await readIndexed(handle, index, start, limit, signal) };
 			checkpoints = [0];
 		}
-		buffer = Buffer.allocUnsafe(size === Infinity ? 64 * 1024 : Math.min(size, CHUNK_BYTES));
-		let used = 0;
-		do {
-			const n = await readChunk(handle, buffer, used, buffer.length - used, null, signal);
-			if (!n) break;
-			used += n;
-		} while (size !== Infinity && used < buffer.length);
+		buffer = Buffer.allocUnsafe(size === Infinity ? MEDIA_HEADER_BYTES : Math.min(size, CHUNK_BYTES));
+		// Coalesce short pipe reads so one small write cannot retain a whole chunk's backing buffer.
+		const fill = async (part: Buffer) => {
+			let filled = 0;
+			while (filled < part.length) {
+				const n = await readChunk(handle, part, filled, part.length - filled, null, signal);
+				if (!n) break;
+				filled += n;
+			}
+			return filled;
+		};
+		let used = await fill(buffer);
+		mimeType = detectSupportedMediaMimeType(buffer.subarray(0, used), path);
+		checkMediaSelection(mimeType, json);
+		const audioLimit = mimeType?.startsWith("audio/") ? audioInputByteLimit(mimeType, model) : undefined;
+		if (audioLimit !== undefined) checkAudioInputSize(path, size === Infinity ? used : size, audioLimit);
 		if (size > CHUNK_BYTES && used > 0) {
-			mimeType = detectSupportedMediaMimeType(buffer.subarray(0, used), path);
-			checkMediaSelection(mimeType, json);
 			if (!mimeType && json === undefined) {
 				const scanner = new LineScanner(start, limit, undefined, checkpoints);
 				let selection = await readChunks(handle, size, scanner, buffer, used, signal);
 				const index = saveIndex(path, stats, scanner, selection);
 				const from = resolveStart(selection, start, limit);
 				if (from !== start) {
-					if (!index) return readLocal(path, from, undefined, undefined, signal);
+					if (!index) return readLocal(path, from, undefined, undefined, model, signal);
 					selection = await readIndexed(handle, index, from, undefined, signal);
 				}
 				return { kind: "text", selection };
@@ -719,11 +739,12 @@ async function readLocal(
 			// Attachments and JSON selection both require the whole document.
 			const parts = [buffer.subarray(0, used)];
 			while (used < size) {
-				const part = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, size - used));
-				const n = await readChunk(handle, part, 0, part.length, null, signal);
+				const part = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, size - used, (audioLimit ?? Infinity) - used + 1));
+				const n = await fill(part);
 				if (!n) break;
-				parts.push(part.subarray(0, n));
 				used += n;
+				if (audioLimit !== undefined) checkAudioInputSize(path, used, audioLimit);
+				parts.push(part.subarray(0, n));
 			}
 			buffer = Buffer.concat(parts, used);
 		} else if (used < buffer.length) {
@@ -733,10 +754,6 @@ async function readLocal(
 		await handle.close();
 	}
 	checkAbort(signal);
-	if (mimeType === undefined) {
-		mimeType = detectSupportedMediaMimeType(buffer, path);
-		checkMediaSelection(mimeType, json);
-	}
 	if (mimeType) return { kind: "media", mimeType, buffer };
 	if (json !== undefined) {
 		return { kind: "text", selection: selectJson(extractReadJson(buffer.toString("utf8"), json), start, limit) };
@@ -813,8 +830,8 @@ export function createReadToolDefinition(
 							if (lookup.kind === "failed") throw lookup.error;
 							const absolutePath = lookup.candidate.absolutePath;
 							const result = ops
-								? await readCustom(ops, absolutePath, offset - 1, limit, json, signal)
-								: await readLocal(absolutePath, offset - 1, limit, json, signal);
+								? await readCustom(ops, absolutePath, offset - 1, limit, json, ctx?.model, signal)
+								: await readLocal(absolutePath, offset - 1, limit, json, ctx?.model, signal);
 							if (aborted) return;
 							let content: InputContent[];
 							let details: ReadToolDetails | undefined;
