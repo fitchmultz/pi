@@ -45,6 +45,8 @@ Unified LLM API with provider collections, automatic auth resolution, token and 
 - [Custom Providers](#custom-providers)
   - [createProvider()](#createprovider)
   - [Calling API Implementations Directly](#calling-api-implementations-directly)
+  - [Google Interactions](#google-interactions)
+  - [OpenAI Responses WebSockets](#openai-responses-websockets)
   - [OpenAI Compatibility Settings](#openai-compatibility-settings)
 - [Faux Provider for Tests](#faux-provider-for-tests)
 - [Cross-Provider Handoffs](#cross-provider-handoffs)
@@ -146,6 +148,10 @@ for await (const event of s) {
     case 'start':
       console.log(`Starting with ${event.partial.model}`);
       break;
+    case 'steered':
+      // Only with a live steering queue. The next response starts here.
+      context.messages.push(event.message, ...event.input);
+      break;
     case 'text_start':
       console.log('\n[Text started]');
       break;
@@ -245,7 +251,9 @@ For the Gemini API (`google-generative-ai`), token cost estimates follow the ret
 
 This adjustment applies to the `google` provider, direct Gemini API endpoints (`generativelanguage.googleapis.com`), and Cloudflare AI Gateway `/google-ai-studio` passthrough endpoints (regardless of provider ID). Google Vertex and other custom endpoints retain their catalog estimates.
 
-[Gemini Helium](../coding-agent/docs/providers.md#google-gemini) (`gemini-helium`) and Gemini 4+ chat models in the `google` provider default to `google-interactions`. This API uses the tier reported by the interaction or the `x-gemini-service-tier` response header. It stores interaction history by default and only continues a stored interaction when the current transcript contains its exact prefix. Use `GoogleInteractionsOptions.store: false` with the full `stream()` API to send the transcript without storing the interaction. Background execution requires storage. Use `streamSimple()` with `deferred: true` to start a background interaction, then use `Models.fetchDeferred()` or `Models.cancelDeferred()` with its handle.
+[Gemini Helium](../coding-agent/docs/providers.md#google-gemini) (`gemini-helium`) and Gemini 4+ chat models in the `google` provider default to [Google Interactions](#google-interactions). This API uses the tier reported by the interaction or the `x-gemini-service-tier` response header.
+
+On the Gemini 4 Developer API, `cacheRetention: "none"` opts that request out of cache writes on both Interactions and GenerateContent. It still permits cache reads and does not change interaction storage. Google reports cached reads but no separate write count, so `usage.cacheWrite: 0` means writes are unreported. Pi's estimate excludes any [cache write surcharge](https://aistudio.google.com/docs/caching#gemini-4-caching-pricing-changes).
 
 ## Providers and Models
 
@@ -759,6 +767,7 @@ All streaming events emitted during assistant message generation:
 | Event Type | Description | Key Properties |
 |------------|-------------|----------------|
 | `start` | Stream begins | `partial`: Initial assistant message structure |
+| `steered` | [Live steering](#openai-responses-websockets) starts another response in the same stream | `message`: Prior assistant response, `input`: Committed user messages, `partial`: New assistant response |
 | `text_start` | Text block starts | `contentIndex`: Position in content array |
 | `text_delta` | Text chunk received | `delta`: New text, `contentIndex`: Position |
 | `text_end` | Text block complete | `content`: Full text, `contentIndex`: Position |
@@ -1548,6 +1557,26 @@ Importing an implementation module loads its SDK. The `./api/<id>.lazy` wrappers
 
 **Anthropic message threads:** with `sessionId` set and `cacheRetention` not `"none"`, Anthropic requests continue from the previous reply on the server (`message-threads-2026-08-12` beta) and send only the new messages. When anything earlier in the request changed, or the server can't continue, the full request is sent. Token counts and prompt caching are unchanged. On by default only for the `anthropic` provider on `api.anthropic.com`; set `compat.supportsMessageThreads` to change that, for example for gateways that forward the `thread` field. Set `disableContinuation: true` on requests that repeat an earlier one, such as cache warming. Call `cleanupSessionResources(sessionId)` when a session ends.
 
+### Google Interactions
+
+The Interactions API stores history by default. With `sessionId`, Pi can send just the new input and `previous_interaction_id`, including when you [switch between Gemini 4 chat models](https://aistudio.google.com/docs/choosing-a-model). The provider, endpoint, credentials and prior transcript must match. Pi falls back to full history if it cannot verify the prefix or the stored interaction has expired. Reusing history reduces uploads, not necessarily billed tokens. Use `store: false` with `stream()` to opt out of storage.
+
+- Foreground streaming is the default. After a disconnect Pi automatically tries to continue from a [checkpoint](https://aistudio.google.com/docs/long-decode#streaming) if no later output arrived, or retrieve a matching stored result. If the lookup fails, `retryAssistantCall()` counts the lookup time toward the retry delay.
+- For [background execution](https://aistudio.google.com/docs/background-execution), keep storage enabled and pass `{ background: true, stream: true }` to `stream()`. Pi can reconnect automatically from the last event ID in the same process, not after a restart. If the initial POST loses its connection before Pi receives a job ID, Google may already be running the job. Configured retries still apply and can incur a second charge.
+- For polling instead, pass `{ background: true }` to `stream()` or `{ deferred: true }` to `streamSimple()`. Use the returned handle with `Models.fetchDeferred()` or `Models.cancelDeferred()`.
+
+### OpenAI Responses WebSockets
+
+`transport: "auto"` prefers WebSockets for OpenAI Responses, Codex and the [Cloudflare AI Gateway `/openai` passthrough](https://developers.cloudflare.com/ai-gateway/usage/websockets-api/realtime-api/#openai-responses-api). Named gateway BYOK aliases, `/compat`, gateway cache warming, custom `fetch` on `openai-responses`, background requests and provider summaries stay on HTTP. Use `"sse"` to force HTTP streaming.
+
+With `sessionId` and caching enabled, Pi reuses connections for up to five idle minutes. `"auto"` and `"websocket-cached"` can send only the new input with `previous_response_id` on the same connection, even with `store: false`. `"websocket"` sends full history. Call `cleanupSessionResources(sessionId)` when finished.
+
+Pi retries a failed handshake twice by default (`maxRetries` overrides this). Attempts and backoff share one `websocketConnectTimeoutMs` deadline. A transport failure before the first response event falls back to HTTP and defers new opens for the same session, endpoint and identity for one connection timeout (15 seconds by default). Once streaming starts, a disconnect surfaces as an error without HTTP replay.
+
+For [GPT-6 mid-turn steering](https://developers.openai.com/api/docs/guides/steering), use the public API with an OpenAI API key or the gateway passthrough. Conversation-bound requests, automatic compaction, multi-agent requests and `disableContinuation: true` use ordinary queueing.
+
+The [Agent](../agent/README.md#steering-and-follow-up) supplies `StreamOptions.steering`. A custom queue reserves messages only when `send` returns `true`. The adapter returns those messages in a `steered` event when the next response starts, or calls `restore` for ordinary delivery. Record each `steered` event's `message` and `input` in order; `result()` returns only the final response.
+
 ### OpenAI Compatibility Settings
 
 The `openai-completions` API is implemented by many providers with minor differences. By default, the library auto-detects compatibility settings based on `baseUrl` for a small set of known OpenAI-compatible providers (Cerebras, xAI, Chutes, DeepSeek, NVIDIA NIM, Together AI, zAi, OpenCode, Cloudflare Workers AI, etc.). For custom proxies or unknown endpoints, you can override these settings via the `compat` field. For `openai-responses` models, the compat field supports Responses-specific flags.
@@ -2024,7 +2053,7 @@ Built-in login and refresh flows are private provider implementations. Use provi
 
 Provider notes:
 
-**OpenAI Codex**: Superseded by Sign in with ChatGPT on the OpenAI provider. Requires a ChatGPT Plus or Pro subscription. Provides access to GPT-5.x Codex models with extended context windows and reasoning capabilities. The library automatically handles session-based prompt caching when `sessionId` is provided in stream options unless `cacheRetention` is `"none"`. You can set `transport` in stream options to `"sse"`, `"websocket"`, or `"auto"` for Codex Responses transport selection. When using WebSocket with a `sessionId` and cache retention enabled, connections are reused per session and expire after 5 minutes of inactivity. Codex and direct OpenAI Responses retry a failed WebSocket handshake twice by default (`maxRetries` overrides this). All attempts and backoff share one `websocketConnectTimeoutMs` deadline. If opening fails or the transport fails before the first response event, Pi uses HTTP streaming and skips new opens for the same session, endpoint and identity for one connection timeout (15 seconds by default). The next eligible request after that tries WebSocket again. Once streaming starts, a disconnect surfaces as an error without HTTP replay. Call `cleanupSessionResources(sessionId)` when finished so the pooled connection does not keep the process alive.
+**OpenAI Codex**: Superseded by Sign in with ChatGPT on the OpenAI provider. Requires a ChatGPT Plus or Pro subscription. The library automatically handles session-based prompt caching when `sessionId` is provided unless `cacheRetention` is `"none"`. See [OpenAI Responses WebSockets](#openai-responses-websockets) for transport options. Both subscription routes use ordinary queued steering.
 
 **Azure OpenAI (Responses)**: Uses the Responses API only. Set `AZURE_OPENAI_API_KEY` and either `AZURE_OPENAI_BASE_URL` or `AZURE_OPENAI_RESOURCE_NAME`. `AZURE_OPENAI_BASE_URL` supports both `https://<resource>.openai.azure.com` and `https://<resource>.cognitiveservices.azure.com`; root endpoints are normalized to `.../openai/v1` automatically. Use `AZURE_OPENAI_API_VERSION` (defaults to `v1`) to override the API version if needed. Deployment names are treated as model IDs by default, override with `azureDeploymentName` or `AZURE_OPENAI_DEPLOYMENT_NAME_MAP` using comma-separated `model-id=deployment` pairs (for example `gpt-4o-mini=my-deployment,gpt-4o=prod`). Legacy deployment-based URLs are intentionally unsupported.
 

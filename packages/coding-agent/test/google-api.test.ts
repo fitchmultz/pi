@@ -186,6 +186,9 @@ describe("Google API selection", () => {
 			writeFileSync(
 				hook,
 				`export default function(pi) {
+  pi.on("model_select", ({ model }) => {
+    if (model.id === "gemini-helium") pi.setActiveTools(pi.getActiveTools().filter(name => name !== "read"));
+  });
   pi.on("before_provider_headers", (event, ctx) => { event.headers["x-request-api"] = ctx.model.api; });
   pi.on("before_provider_request", ({ payload }, ctx) => ctx.model.api === "google-interactions"
     ? { ...payload, service_tier: "standard" }
@@ -266,6 +269,23 @@ describe("Google API selection", () => {
 				sessionId: childState.sessionId,
 			});
 
+			const beforeSwitch = (await lastResponse(main))?.responseId;
+			expect(beforeSwitch).toBeDefined();
+			await main.setModel("google", "gemini-helium");
+			await request(main, "Continue on Helium");
+			expect(requests.at(-1)?.body).toMatchObject({
+				model: "gemini-helium",
+				previous_interaction_id: beforeSwitch,
+				input: [
+					{
+						type: "system_input",
+						content: [{ type: "text", text: expect.stringContaining("gemini-helium") }],
+						removed_tools: [{ type: "function", name: "read" }],
+					},
+					{ type: "user_input", content: [{ type: "text", text: "Continue on Helium" }] },
+				],
+			});
+
 			await child.setModel("google", "gemini-pro-latest");
 			await request(child, "GenerateContent-only model");
 			expect(requests.at(-1)?.url).toBe("/v1beta/models/gemini-pro-latest:streamGenerateContent?alt=sse");
@@ -275,8 +295,8 @@ describe("Google API selection", () => {
 			await request(canary, "Isolated canary");
 			expect(requests.at(-1)?.url).toBe(interactions);
 			await request(main, "Device still on fallback");
-			expect(requests.at(-1)?.url).toBe(generate);
-			expect(requests).toHaveLength(12);
+			expect(requests.at(-1)?.url).toBe("/v1beta/models/gemini-helium:streamGenerateContent?alt=sse");
+			expect(requests).toHaveLength(13);
 			for (const { headers } of requests) {
 				expect(headers).toMatchObject({ "x-goog-api-key": "fixture-key", "x-gateway": "fixture-gateway" });
 			}

@@ -1,4 +1,5 @@
 import {
+	type Api,
 	type ClientIdentity,
 	createInitialSystemMessage,
 	getCurrentSystemMessage,
@@ -11,6 +12,7 @@ import {
 	type ThinkingBudgets,
 	type Transport,
 	toToolDeclaration,
+	type UserMessage,
 } from "@earendil-works/pi-ai";
 import { runAgentLoop, runAgentLoopContinue } from "./agent-loop.ts";
 import { getDefaultStreamFn } from "./stream-fn.ts";
@@ -184,6 +186,17 @@ class PendingMessageQueue {
 		return drained;
 	}
 
+	/** Async preparation may have outlived a withdrawal or a normal queue poll. */
+	submit(batch: UserMessage[], send: () => boolean): boolean {
+		if (!batch.every((message, i) => this.messages[i] === message) || !send()) return false;
+		this.messages.splice(0, batch.length);
+		return true;
+	}
+
+	prepend(batch: UserMessage[]): void {
+		this.messages = [...batch, ...this.messages];
+	}
+
 	clear(): void {
 		this.messages = [];
 	}
@@ -224,7 +237,16 @@ export class Agent {
 	private readonly steeringQueue: PendingMessageQueue;
 	private readonly followUpQueue: PendingMessageQueue;
 	private steeringWakeup?: AbortController;
+	private readonly submissions = new Map<UserMessage[], { queued: UserMessage[]; prepared: UserMessage[] }>();
 
+	/** Normalize a copy for delivery, or leave the original batch queued for the next ordinary turn. */
+	prepareSteering?: (
+		messages: readonly UserMessage[],
+		model: Model<Api>,
+		signal?: AbortSignal,
+	) => Promise<UserMessage[] | undefined>;
+	/** Original queue identities as a live submission leaves or returns to the editable queue. */
+	onSteeringChange?: (event: { kind: "sent" | "restored"; messages: UserMessage[] }) => void;
 	public convertToLlm: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
 	public transformContext?: AgentLoopConfig["transformContext"];
 	public streamFunction: StreamFn;
@@ -365,7 +387,12 @@ export class Agent {
 		return this.steeringWakeup.signal;
 	}
 
-	/** Queue a message to be injected after the current assistant turn finishes. */
+	/** Sent but not yet committed steering is no longer editable. */
+	get submittedSteering(): readonly UserMessage[] {
+		return [...this.submissions.values()].flatMap(({ queued }) => queued);
+	}
+
+	/** Queue a correction for the active response if supported, otherwise for the next turn. */
 	steer(message: AgentMessage): void {
 		this.beforeMutation?.();
 		this.steeringQueue.enqueue(message);
@@ -413,16 +440,18 @@ export class Agent {
 
 	/** Returns true when either queue still contains pending messages. */
 	hasQueuedMessages(): boolean {
-		return this.steeringQueue.hasItems() || this.followUpQueue.hasItems();
+		return this.submissions.size > 0 || this.steeringQueue.hasItems() || this.followUpQueue.hasItems();
 	}
 
 	/** Preview the messages selected for the next turn without consuming them. */
 	peekQueuedMessages(): AgentMessage[] {
+		const submitted = this.submissions.values().next().value;
+		if (submitted) return submitted.queued.slice();
 		const steering = this.steeringQueue.peek();
 		return steering.length > 0 ? steering : this.followUpQueue.peek();
 	}
 
-	/** Full accepted payloads in both queues, independent of delivery modes. */
+	/** Full editable payloads in both queues, independent of delivery modes. */
 	getQueuedMessages(): { steering: AgentMessage[]; followUp: AgentMessage[] } {
 		return { steering: this.steeringQueue.snapshot(), followUp: this.followUpQueue.snapshot() };
 	}
@@ -571,6 +600,7 @@ export class Agent {
 		return {
 			model: this._state.model,
 			reasoning: this._state.thinkingLevel === "off" ? undefined : this._state.thinkingLevel,
+			getSteering: this.createSteering,
 			getPersistentOptions: (model, context, transcript) => {
 				const prepared = this.preparePersistentRequest?.(model, context, transcript);
 				const persistent = (prepared?.persistent ?? this._state.persistent) && supportsPersistentMode(model);
@@ -616,6 +646,47 @@ export class Agent {
 			getFollowUpMessages: async () => this.followUpQueue.drain(),
 		};
 	}
+
+	private createSteering: NonNullable<AgentLoopConfig["getSteering"]> = (model, project) => {
+		const agent = this;
+		const selection = this.state.model;
+		const signal = this.signal;
+		return {
+			steering: {
+				get signal() {
+					return agent.steeringSignal;
+				},
+				offer: async (send) => {
+					const queued = this.steeringQueue.peek();
+					if (!queued.length || !queued.every((m) => m.role === "user")) return;
+					let prepared: UserMessage[] | undefined;
+					let input: UserMessage[] | undefined;
+					try {
+						prepared = this.prepareSteering ? await this.prepareSteering(queued, model, signal) : queued;
+						if (prepared?.length !== queued.length) return;
+						input = await project(prepared);
+					} catch {
+						// Preparation is speculative. Ordinary delivery still owns the original inputs.
+						return;
+					}
+					if (!input || this.signal !== signal || signal?.aborted || this.state.model !== selection) return;
+					const restore = () => {
+						if (!this.submissions.delete(input)) return;
+						this.steeringQueue.prepend(queued);
+						this.onSteeringChange?.({ kind: "restored", messages: queued });
+					};
+					if (!this.steeringQueue.submit(queued, () => send(input, restore))) return;
+					this.submissions.set(input, { queued, prepared });
+					this.onSteeringChange?.({ kind: "sent", messages: queued });
+				},
+			},
+			commit: (input) => {
+				const { prepared } = this.submissions.get(input)!;
+				this.submissions.delete(input);
+				return prepared;
+			},
+		};
+	};
 
 	private async runWithLifecycle(executor: (signal: AbortSignal) => Promise<void>): Promise<void> {
 		if (this.activeRun) {
@@ -689,7 +760,7 @@ export class Agent {
 			case "message_end":
 				this._state.streamingMessage = undefined;
 				this._state.messages.push(event.message);
-				if (event.message.role === "assistant" && this.activeRun)
+				if (event.message.role === "assistant" && this.activeRun && this.submissions.size === 0)
 					this.activeRun.hasPendingPersistentRequest = false;
 				break;
 

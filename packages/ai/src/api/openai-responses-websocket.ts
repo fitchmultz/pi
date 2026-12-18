@@ -1,18 +1,40 @@
 import OpenAI from "openai";
 import { APIConnectionError, APIConnectionTimeoutError, APIError, APIUserAbortError } from "openai/error";
 import type {
+	ResponseCreatedEvent,
 	ResponseCreateParamsStreaming,
 	ResponseInput,
 	ResponseStreamEvent,
+	ResponsesServerEvent,
 } from "openai/resources/responses/responses.js";
 import { ResponsesWSBase } from "openai/resources/responses/ws-base";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
-import type { AssistantMessage, Model, ProviderEnv } from "../types.ts";
+import type {
+	AssistantMessage,
+	AssistantMessageEventStream,
+	Model,
+	ProviderEnv,
+	TranscriptContext,
+	UserMessage,
+} from "../types.ts";
 import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { normalizeContext } from "../utils/transcript.ts";
+import { CLOUDFLARE_AI_GATEWAY_OPENAI_URL_PATTERN } from "./cloudflare.ts";
 import type { OpenAIResponsesOptions } from "./openai-responses.ts";
-import { convertResponsesMessages, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS } from "./openai-responses-shared.ts";
+import {
+	computeReasoningPrefixHashes,
+	convertResponsesMessages,
+	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+	type OpenAIResponsesStreamOptions,
+	processResponsesStream,
+} from "./openai-responses-shared.ts";
+import {
+	isSteeringEvent,
+	matchPendingSteering,
+	type PendingSteering,
+	ResponsesSteering,
+} from "./openai-responses-steering.ts";
 
 export const DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS = 15_000;
 export const SESSION_WEBSOCKET_IDLE_TTL_MS = 5 * 60 * 1000;
@@ -88,6 +110,7 @@ export interface ResponsesWebSocketContinuationState {
 	requestKey: string;
 	baselineItems: string[];
 	responseId: string;
+	pending?: PendingSteering;
 }
 
 export interface PooledResponsesWebSocketConnection {
@@ -349,6 +372,7 @@ export class NativeResponsesWS extends ResponsesWSBase<NativeWebSocketAdapter> {
 	private readonly _headers: Record<string, string>;
 	private readonly _env?: ProviderEnv;
 	onIdleFailure?: () => void;
+	lastFailedSteerId?: string;
 
 	constructor(client: OpenAI, options: { targetUrl?: string; headers: Record<string, string>; env?: ProviderEnv }) {
 		super(client);
@@ -362,6 +386,10 @@ export class NativeResponsesWS extends ResponsesWSBase<NativeWebSocketAdapter> {
 		});
 		this.on("close", () => {
 			this.onIdleFailure?.();
+		});
+		// A rejection can arrive between the pending notification and the client's tool results.
+		this.on("response.steer.failed", (event) => {
+			this.lastFailedSteerId = event.steer?.id;
 		});
 		this._connectInitial();
 	}
@@ -670,10 +698,13 @@ export function buildWebSocketContinuationBody<TBody extends Record<string, unkn
 		return { body: fullBody, isDelta: false };
 	}
 
-	const requestKey = JSON.stringify(rest);
+	// A pending steer explicitly takes the new request's settings, on the same model and prefix.
+	const settingsMatch = continuation.pending
+		? continuation.pending.model === rest.model
+		: JSON.stringify(rest) === continuation.requestKey;
 	const serializedInput = input.map((item) => JSON.stringify(item));
 	if (
-		requestKey !== continuation.requestKey ||
+		!settingsMatch ||
 		serializedInput.length < continuation.baselineItems.length ||
 		!continuation.baselineItems.every((item, index) => item === serializedInput[index])
 	) {
@@ -704,6 +735,7 @@ export function recordWebSocketContinuationState(
 	fullBody: Record<string, unknown>,
 	responseId: string,
 	responseItems: ResponseInput,
+	pending?: PendingSteering,
 ): void {
 	if (!entry) return;
 	const { input, previous_response_id: _prev, max_output_tokens: _maxOutputTokens, ...rest } = fullBody;
@@ -714,18 +746,20 @@ export function recordWebSocketContinuationState(
 		requestKey: JSON.stringify(rest),
 		baselineItems: [...input, ...serverOutput].map((item) => JSON.stringify(item)),
 		responseId,
+		pending,
 	};
 }
 
 /**
  * Send one `response.create` event over a `NativeResponsesWS` (SDK `ResponsesWSBase`) and yield
- * parsed server events until terminal completion, server error, abort, or idle timeout.
+ * parsed server events. The response owner stops reading at the last terminal event:
+ * a steered response may be followed by more control events and another response.
  */
 export async function* streamResponsesWebSocketTurn(
 	ws: NativeResponsesWS,
 	requestPayload: Record<string, unknown>,
 	options?: { signal?: AbortSignal; idleTimeoutMs?: number },
-): AsyncGenerator<Record<string, unknown>> {
+): AsyncGenerator<ResponsesServerEvent & Record<string, unknown>> {
 	const signal = options?.signal;
 	const idleTimeoutMs = options?.idleTimeoutMs;
 	if (signal?.aborted) {
@@ -733,7 +767,6 @@ export async function* streamResponsesWebSocketTurn(
 	}
 
 	const iterator = ws.stream();
-	let sawCompletion = false;
 	let abortReject: ((error: Error) => void) | undefined;
 	const onAbort = () => {
 		abortReject?.(new Error("Request was aborted"));
@@ -789,20 +822,8 @@ export async function* streamResponsesWebSocketTurn(
 
 			const item = step.value;
 			if (item.type === "message") {
-				const event = item.message as unknown as Record<string, unknown>;
-				const eventType = typeof event.type === "string" ? event.type : "";
-				if (
-					eventType === "response.completed" ||
-					eventType === "response.done" ||
-					eventType === "response.incomplete"
-				) {
-					sawCompletion = true;
-				}
-				yield event;
-				if (sawCompletion || eventType === "error" || eventType === "response.failed") {
-					if (eventType === "error" || eventType === "response.failed") sawCompletion = true;
-					break;
-				}
+				// Codex shares the JSON transport and has a few additional frame types.
+				yield item.message as ResponsesServerEvent & Record<string, unknown>;
 				continue;
 			}
 			if (item.type === "raw") {
@@ -820,22 +841,18 @@ export async function* streamResponsesWebSocketTurn(
 					typeof serverEvent === "object" &&
 					(serverEvent as { type?: unknown }).type === "error"
 				) {
-					sawCompletion = true;
-					yield serverEvent as Record<string, unknown>;
-					break;
+					yield serverEvent as ResponsesServerEvent & Record<string, unknown>;
+					return;
 				}
 				throw err.cause instanceof Error ? err.cause : err;
 			}
 			if (item.type === "close") {
-				if (sawCompletion) break;
 				const raw = ws.socket.lastCloseEvent;
 				throw createWebSocketCloseError(raw?.code ?? item.code, raw?.reason ?? item.reason, raw?.wasClean);
 			}
 		}
 
-		if (!sawCompletion) {
-			throw new Error("WebSocket stream closed before response.completed");
-		}
+		throw new Error("WebSocket stream closed before response.completed");
 	} finally {
 		signal?.removeEventListener("abort", onAbort);
 		await iterator.return?.();
@@ -843,7 +860,7 @@ export async function* streamResponsesWebSocketTurn(
 }
 
 // ============================================================================
-// Direct OpenAI Responses WebSocket transport (`provider: "openai"`)
+// OpenAI Responses WebSocket transport (direct and Cloudflare AI Gateway)
 // ============================================================================
 
 const openaiWebSocketPool = new ResponsesWebSocketPool();
@@ -923,108 +940,251 @@ function wrapOpenAITransportError(error: unknown, signal?: AbortSignal): Error {
 	return new APIConnectionError({ message: cause.message, cause });
 }
 
-export async function* streamOpenAIResponsesWebSocket(
+type OpenAIResponsesWebSocketRoute = Pick<ConnectionOptions, "url" | "headers" | "identity"> & {
+	client: OpenAI;
+	supportsSteering: boolean;
+};
+
+/** Resolve the upgrade once, keeping requests that need HTTP off the socket pool. */
+export async function prepareOpenAIResponsesWebSocket(
 	client: OpenAI,
-	params: ResponseCreateParamsStreaming,
 	model: Model<"openai-responses">,
-	output: AssistantMessage,
-	options: OpenAIResponsesOptions,
-	grammarToolInputProperties: ReadonlyMap<string, string>,
-	onStart: () => void,
-): AsyncGenerator<ResponseStreamEvent> {
-	if (options.signal?.aborted) throw new APIUserAbortError();
+	options?: OpenAIResponsesOptions,
+): Promise<OpenAIResponsesWebSocketRoute | undefined> {
+	const gateway = CLOUDFLARE_AI_GATEWAY_OPENAI_URL_PATTERN.test(model.baseUrl);
+	if (model.provider !== "openai" && !(model.provider === "cloudflare-ai-gateway" && gateway)) return undefined;
+	if (gateway && options?.cacheWarm) return undefined;
+	if (options?.signal?.aborted) throw new APIUserAbortError();
 
 	// Resolve auth, org/project env vars, default headers, and explicit null suppressions via the SDK.
 	const { req, url } = await client.buildRequest({
 		method: "get",
 		path: "/responses",
-		...(options.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+		...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
 	});
+	if (gateway) {
+		// WebSockets only use the default BYOK key; a named alias must stay on HTTP.
+		// https://developers.cloudflare.com/ai-gateway/usage/websockets-api/realtime-api/#openai-responses-api
+		const alias = req.headers.get("cf-aig-byok-alias");
+		if (alias !== null && alias !== "default") return undefined;
+		req.headers.delete("cf-aig-byok-alias");
+	}
 	const wsUrl = toWebSocketUrl(url);
 	const wsHeaders: Record<string, string> = {};
-	for (const [name, value] of new Headers(req.headers).entries()) {
-		if (!WEBSOCKET_STRIPPED_HEADERS.has(name.toLowerCase())) {
+	for (const [name, value] of req.headers) {
+		if (!WEBSOCKET_STRIPPED_HEADERS.has(name)) {
 			wsHeaders[name] = value;
 		}
 	}
 	const identity = JSON.stringify([wsUrl, Object.entries(wsHeaders).sort(([a], [b]) => a.localeCompare(b))]);
+	// Sign in with ChatGPT supports connection-local continuation, but does not document steering.
+	const supportsSteering =
+		gateway || (url === "https://api.openai.com/v1/responses" && /^Bearer sk-/i.test(wsHeaders.authorization));
+	return { client, url: wsUrl, headers: wsHeaders, identity, supportsSteering };
+}
+
+export async function processOpenAIResponsesWebSocket(
+	route: OpenAIResponsesWebSocketRoute,
+	params: ResponseCreateParamsStreaming,
+	model: Model<"openai-responses">,
+	output: AssistantMessage,
+	options: OpenAIResponsesOptions,
+	run: {
+		context: TranscriptContext;
+		stream: AssistantMessageEventStream;
+		streamOptions: OpenAIResponsesStreamOptions;
+		onStart(): void;
+		onSteered(messages: UserMessage[], responseId: string): AssistantMessage;
+	},
+): Promise<void> {
+	if (options.signal?.aborted) throw new APIUserAbortError();
 	const sessionId = options.cacheRetention === "none" ? undefined : options.sessionId;
 	const connectTimeoutMs = options.websocketConnectTimeoutMs ?? DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS;
-	const idleTimeoutMs = options.timeoutMs ?? client.timeout;
+	const idleTimeoutMs = options.timeoutMs ?? route.client.timeout;
 
-	let lease: ResponsesWebSocketLease;
-	try {
-		lease = await openaiWebSocketPool.acquire({
-			client,
-			url: wsUrl,
-			headers: wsHeaders,
-			sessionId,
-			identity,
-			signal: options.signal,
-			connectTimeoutMs,
-			maxRetries: options.maxRetries,
-			env: options.env,
-		});
-	} catch (error) {
-		throw wrapOpenAITransportError(error, options.signal);
-	}
+	const acquire = () =>
+		openaiWebSocketPool
+			.acquire({
+				...route,
+				sessionId,
+				signal: options.signal,
+				connectTimeoutMs,
+				maxRetries: options.maxRetries,
+				env: options.env,
+			})
+			.catch((error) => {
+				throw wrapOpenAITransportError(error, options.signal);
+			});
 
-	const { stream: _stream, ...fullBody } = params as unknown as Record<string, unknown>;
-	const incremental = options.transport !== "websocket" && options.disableContinuation !== true;
-	const { body: requestBody } = buildWebSocketContinuationBody(lease.entry, fullBody, incremental);
-	if (options.disableContinuation !== true && lease.entry) {
-		lease.entry.continuation = undefined;
-	}
-
+	const {
+		stream: _stream,
+		background: _background,
+		...fullBody
+	} = params as ResponseCreateParamsStreaming & {
+		multi_agent?: unknown;
+		generate?: boolean;
+	};
+	// A caller-supplied parent has history outside Pi's input and cannot seed an exact-prefix delta.
+	const incremental =
+		options.transport !== "websocket" && !options.disableContinuation && !params.previous_response_id;
+	let lease = await acquire();
 	let keepConnection = false;
 	let started = false;
-	let completedResponseId: string | undefined;
-
+	let steering: ResponsesSteering | undefined;
+	let frames: ReturnType<typeof streamResponsesWebSocketTurn> | undefined;
 	try {
-		for await (const event of streamResponsesWebSocketTurn(lease.ws, requestBody, {
-			signal: options.signal,
-			idleTimeoutMs,
-		})) {
-			if (event.type === "error") {
-				throw extractServerError(event);
-			}
-			if (event.type === "response.completed" || event.type === "response.incomplete") {
-				const resp = event.response as { id?: unknown } | undefined;
-				if (typeof resp?.id === "string" && resp.id.length > 0) {
-					completedResponseId = resp.id;
-				}
-			}
-			if (!started) {
-				started = true;
-				onStart();
-			}
-			yield event as unknown as ResponseStreamEvent;
+		const previous = lease.entry?.continuation;
+		if (previous?.pending && previous.pending.id === lease.ws.lastFailedSteerId) previous.pending = undefined;
+		const continuation = buildWebSocketContinuationBody(lease.entry, fullBody, incremental);
+		let requestBody = continuation.body;
+		let effectiveInput = params.input;
+		const queued = previous?.pending;
+		const delta = requestBody.input as ResponseInput;
+		const beforeTools =
+			queued && previous && continuation.isDelta
+				? matchPendingSteering(queued, previous.responseId, delta, run.context)
+				: undefined;
+		if (beforeTools && queued && Array.isArray(effectiveInput)) {
+			const input = delta.slice();
+			input.splice(beforeTools.offset, queued.input.length);
+			requestBody = { ...requestBody, input };
+			effectiveInput = [...effectiveInput.slice(0, effectiveInput.length - delta.length), ...queued.input, ...input];
+		} else if (queued) {
+			// A changed prefix, withdrawn user message or missing result cannot consume this reservation.
+			lease.release();
+			lease = await acquire();
+			requestBody = fullBody;
+		}
+		if (options.disableContinuation !== true && lease.entry) {
+			lease.entry.continuation = undefined;
 		}
 
-		keepConnection = true;
-		const responseId = output.responseId || completedResponseId;
-		if (!options.signal?.aborted && incremental && lease.entry && responseId) {
+		steering =
+			route.supportsSteering &&
+			options.steering &&
+			!options.disableContinuation &&
+			!options.cacheWarm &&
+			/^gpt-6(?:[.-]|$)/.test(params.model ?? "") &&
+			!params.conversation &&
+			!fullBody.multi_agent &&
+			fullBody.generate !== false &&
+			!params.context_management?.some((entry) => entry.type === "compaction")
+				? new ResponsesSteering(options.steering, model, lease.ws, options.signal)
+				: undefined;
+		const source = streamResponsesWebSocketTurn(lease.ws, requestBody, { signal: options.signal, idleTimeoutMs });
+		frames = source;
+		let pendingTools: PendingSteering | undefined;
+		const control = async (event: Parameters<ResponsesSteering["observe"]>[0]) => {
+			await options.onProviderStreamEvent?.(event, model);
+			if (!started && beforeTools && event.type === "response.steer.failed" && event.steer.id === queued?.id) {
+				throw new APIConnectionError({ message: "OpenAI rejected pending steering before continuation" });
+			}
+			pendingTools = steering?.observe(event);
+		};
+		const next = async () => {
+			const step = await source.next();
+			if (step.done) throw new Error("WebSocket stream closed before response.completed");
+			if (step.value.type === "error") throw extractServerError(step.value);
+			return step.value;
+		};
+		// A fresh assembler per response keeps output indices, signatures, usage and clock items local.
+		const responseEvents = async function* (first?: ResponseCreatedEvent): AsyncGenerator<ResponseStreamEvent> {
+			let event: ResponsesServerEvent = first ?? (await next());
+			while (true) {
+				if (isSteeringEvent(event)) {
+					await control(event);
+				} else {
+					if (!started) {
+						started = true;
+						run.onStart();
+					}
+					if (event.type === "response.created") steering?.start(event.response.id);
+					if (
+						event.type === "response.completed" ||
+						event.type === "response.incomplete" ||
+						event.type === "response.failed"
+					)
+						steering?.stopListening();
+					yield event as ResponseStreamEvent;
+				}
+				event = await next();
+			}
+		};
+		let first: ResponseCreatedEvent | undefined;
+		while (true) {
+			await processResponsesStream(responseEvents(first), output, run.stream, model, {
+				...run.streamOptions,
+				steering: !!steering,
+				getReasoningPrefixHashes: () => computeReasoningPrefixHashes(effectiveInput),
+			});
+			if (!first && beforeTools) {
+				output.openaiResponsesReplay ??= { contentLength: output.content.length, timingItems: [] };
+				output.openaiResponsesReplay.steeringBeforeTools = beforeTools;
+			}
+			first = undefined;
+			while (steering?.outstanding) {
+				let event: ResponsesServerEvent;
+				try {
+					event = await next();
+				} catch (error) {
+					// A finished response is usable even when the socket dies waiting for the
+					// successor. Abandon that lane and let ordinary delivery carry the saved input.
+					if (
+						options.signal?.aborted ||
+						error instanceof OpenAIResponsesWebSocketServerError ||
+						error instanceof ResponsesWebSocketProtocolError
+					)
+						throw error;
+					return;
+				}
+				if (isSteeringEvent(event)) {
+					await control(event);
+					continue;
+				}
+				if (event.type === "response.created") {
+					first = event;
+					break;
+				}
+				await options.onProviderStreamEvent?.(event, model);
+			}
+			if (!first && (!incremental || !lease.entry || !output.responseId)) break;
 			const responseItems = convertResponsesMessages(
 				model,
 				normalizeContext({ messages: [output] }),
 				OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 				{
-					grammarToolInputProperties,
-					toolSupport: "none",
+					grammarToolInputProperties: run.streamOptions.grammarToolInputProperties,
 					hostedClock: output.providerThinkingLevel === "persistent" ? "output" : false,
 				},
 			);
-			recordWebSocketContinuationState(lease.entry, fullBody, responseId, responseItems);
+			if (!first || !steering) {
+				if (output.responseId && lease.entry) {
+					recordWebSocketContinuationState(
+						lease.entry,
+						{ ...fullBody, input: effectiveInput },
+						output.responseId,
+						responseItems,
+						pendingTools,
+					);
+				}
+				break;
+			}
+			const submission = steering.commit(first.response.previous_response_id);
+			output.openaiResponsesReplay ??= { contentLength: output.content.length, timingItems: [] };
+			output.openaiResponsesReplay.automaticSuccessor = first.response.id;
+			output = run.onSteered(submission.messages, first.response.id);
+			if (Array.isArray(effectiveInput)) effectiveInput = [...effectiveInput, ...responseItems, ...submission.input];
 		}
+		keepConnection = true;
 	} catch (error) {
-		if (lease.entry) lease.entry.continuation = undefined;
-		keepConnection = false;
 		const failure = wrapOpenAITransportError(error, options.signal);
 		if (!started && failure instanceof APIConnectionError) {
-			openaiWebSocketPool.deferOpen(sessionId, wsUrl, identity, connectTimeoutMs);
+			openaiWebSocketPool.deferOpen(sessionId, route.url, route.identity, connectTimeoutMs);
 		}
 		throw failure;
 	} finally {
+		steering?.restore();
+		await frames?.return(undefined);
 		if (!keepConnection && lease.entry) lease.entry.continuation = undefined;
 		lease.release({ keep: keepConnection && !options.signal?.aborted });
 	}

@@ -205,6 +205,7 @@ describe("openai-responses provider defaults", () => {
 			}),
 			{
 				apiKey: "sk-test-key",
+				transport: "sse",
 				onPayload: (payload) => {
 					capturedPayload = payload as CapturedResponsesPayload;
 				},

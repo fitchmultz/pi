@@ -1,15 +1,21 @@
 import { hasApi } from "../models.ts";
 import type { Api, AssistantMessage, Message, Model } from "../types.ts";
+import { isGemini4TextModelId } from "../utils/gemini.ts";
 import { shortHash } from "../utils/hash.ts";
+
+export interface GoogleInteractionsHandoff {
+	id: string;
+	model: string;
+}
 
 export interface GoogleInteractionsThreadAnchor {
 	prefixCount: number;
 	prefixHash: string;
+	/** First switch in the chain. Earlier history keeps its original model's replay rules. */
+	handoff?: GoogleInteractionsHandoff;
 }
 
-export interface PersistedThreadCandidate extends GoogleInteractionsThreadAnchor {
-	id: string;
-}
+export type PersistedThreadCandidate = GoogleInteractionsThreadAnchor & GoogleInteractionsHandoff;
 
 export interface GoogleInteractionsResolvedAnchor {
 	messageIndex: number;
@@ -22,46 +28,56 @@ export function hasValidReplayMetadata(model: Model<"google-interactions">, mess
 		replay &&
 			message.api === model.api &&
 			message.provider === model.provider &&
-			message.model === model.id &&
+			(message.model === model.id ||
+				(model.provider !== "google-ai-ultra" &&
+					isStoredTurn(message) &&
+					isGemini4TextModelId(message.model) &&
+					isGemini4TextModelId(model.id))) &&
 			replay.contentHash === shortHash(JSON.stringify(message.content)),
 	);
 }
 
-export function isEligibleThreadAnchor(model: Model<"google-interactions">, message: AssistantMessage): boolean {
-	if (model.provider === "google-ai-ultra") return false;
+function isStoredTurn(message: AssistantMessage): boolean {
 	if (message.stopReason === "error" || message.stopReason === "aborted") return false;
-	if (message.api !== model.api || message.provider !== model.provider || message.model !== model.id) return false;
 	if (!message.responseId || !message.googleInteractionsReplay?.thread) return false;
 	return message.rawStopReason === "completed" || message.rawStopReason === "requires_action";
 }
 
 /**
- * Find the latest live Google Interactions thread anchor in `messages`, using the same
- * eligibility and provenance checks enforced during step projection.
+ * Find a candidate for delta budgeting. Dispatch must still verify the original model's
+ * complete prefix, including credentials, endpoint and native steps, before using its ID.
  */
 export function resolveGoogleInteractionsThreadAnchor(
 	model: Model<Api>,
 	messages: readonly Message[],
+	memory?: PersistedThreadCandidate,
 ): GoogleInteractionsResolvedAnchor | undefined {
 	if (!hasApi(model, "google-interactions") || model.provider === "google-ai-ultra") return undefined;
+	let skippedEmptyTurn = false;
 	for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
 		const message = messages[messageIndex]!;
 		if (message.role !== "assistant") continue;
-		// Match transformMessages(): errored and aborted attempts are skipped, while any later
-		// non-errored assistant message supersedes earlier Google Interactions anchors.
+		// Match transformMessages(): errored and aborted attempts are skipped.
 		if (message.stopReason === "error" || message.stopReason === "aborted") continue;
-		if (!isEligibleThreadAnchor(model, message) || !hasValidReplayMetadata(model, message)) {
-			return undefined;
+		if (message.googleInteractionsReplay && !hasValidReplayMetadata(model, message)) return undefined;
+		if (!skippedEmptyTurn && isStoredTurn(message)) {
+			return {
+				messageIndex,
+				anchor: { ...message.googleInteractionsReplay!.thread!, id: message.responseId!, model: message.model },
+			};
 		}
-		const thread = message.googleInteractionsReplay!.thread!;
-		return {
-			messageIndex,
-			anchor: {
-				id: message.responseId!,
-				prefixCount: thread.prefixCount,
-				prefixHash: thread.prefixHash,
-			},
-		};
+		// Equal text is not proof this branch used the cached interaction. Look past an empty
+		// incomplete turn only for that exact cached response, never a different model's ID.
+		if (!memory || message.model !== model.id || message.api !== model.api || message.provider !== model.provider)
+			return undefined;
+		if (message.responseId === memory.id) return { messageIndex, anchor: memory };
+		if (
+			message.rawStopReason !== "incomplete" ||
+			message.content.length ||
+			message.googleInteractionsReplay?.steps.length
+		)
+			return undefined;
+		skippedEmptyTurn = true;
 	}
 	return undefined;
 }

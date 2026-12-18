@@ -29,10 +29,9 @@ import {
 	supportsGoogleInteractionsMidConvoToolChanges,
 } from "./google-catalog.ts";
 import {
+	type GoogleInteractionsHandoff,
 	type GoogleInteractionsThreadAnchor,
 	hasValidReplayMetadata,
-	isEligibleThreadAnchor,
-	type PersistedThreadCandidate,
 } from "./google-interactions-thread.ts";
 import {
 	isValidThoughtSignature,
@@ -51,13 +50,6 @@ type ProjectedFunctionResult = Interactions.FunctionResultStep & {
 
 const TOOL_SEARCH_NAME = "tool_search";
 const SYNTHETIC_TOOL_SEARCH_ID_PREFIX = "pi_tool_search_";
-
-export {
-	type GoogleInteractionsResolvedAnchor,
-	type GoogleInteractionsThreadAnchor,
-	type PersistedThreadCandidate,
-	resolveGoogleInteractionsThreadAnchor,
-} from "./google-interactions-thread.ts";
 
 export interface GoogleInteractionsReplay {
 	/** Verify Pi has not edited the portable content before reusing signed steps. */
@@ -147,11 +139,12 @@ export function projectTranscript(
 	model: Model<"google-interactions">,
 	context: TranscriptContext,
 	strictOptions: PlanStrictToolsOptions,
+	handoff?: GoogleInteractionsHandoff,
 ) {
 	const midConvoSystem = supportsGoogleInteractionsMidConvoSystemMessages(model);
 	const midConvoTools = supportsGoogleInteractionsMidConvoToolChanges(model);
 	const project = (inlineTools: boolean) =>
-		projectSteps(model, context, strictOptions, { midConvoSystem, inlineTools });
+		projectSteps(model, context, strictOptions, { midConvoSystem, inlineTools }, handoff);
 	const projected = project(midConvoTools);
 	return projected.needsFoldedTools ? project(false) : projected;
 }
@@ -161,6 +154,7 @@ function projectSteps(
 	context: TranscriptContext,
 	strictOptions: PlanStrictToolsOptions,
 	{ midConvoSystem, inlineTools }: { midConvoSystem: boolean; inlineTools: boolean },
+	handoff?: GoogleInteractionsHandoff,
 ) {
 	const plan = model.provider === "google-ai-ultra";
 	// Compaction leaves a leading tool update after the initial system message. Keep it inline.
@@ -228,7 +222,7 @@ function projectSteps(
 					return declareFunction(tool);
 				});
 			} else if (additions.length > 0) {
-				if (!lastAssistant && additions.every((tool) => declaredTools.has(tool.name))) {
+				if (!hasAssistant && additions.every((tool) => declaredTools.has(tool.name))) {
 					// Consecutive user inputs have no legal system_input between them. No model has
 					// seen these definitions yet, so replace them in the opening update only.
 					const first = steps[0];
@@ -308,10 +302,15 @@ function projectSteps(
 		}
 	};
 
+	// Reconstruct the original prefix before verifying it. A full replay may already have
+	// discarded another model's signatures; switching back must not resurrect them.
+	const replayModel = handoff ? { ...model, id: handoff.model } : model;
+	let afterHandoff = false;
 	const conversation = withoutInitialSystemMessage(transcript.messages).map((message) => {
 		if (message.role !== "assistant" || !message.googleInteractionsReplay) return message;
 		// Compare before transformMessages normalizes portable blocks for the destination API.
-		if (hasValidReplayMetadata(model, message)) {
+		if ((afterHandoff || message.model === replayModel.id) && hasValidReplayMetadata(replayModel, message)) {
+			if (handoff && message.responseId === handoff.id) afterHandoff = true;
 			return message;
 		}
 		const { googleInteractionsReplay: _replay, ...portable } = message;
@@ -327,11 +326,11 @@ function projectSteps(
 			}),
 		};
 	});
-	const messages = transformMessages(conversation, model, (id) =>
-		/^[a-zA-Z0-9_-]{1,64}$/.test(id) ? id : `call_${shortHash(id)}`,
+	const messages = transformMessages(conversation, replayModel, (id, _, source) =>
+		source.googleInteractionsReplay || /^[a-zA-Z0-9_-]{1,64}$/.test(id) ? id : `call_${shortHash(id)}`,
 	);
 	const needsSkipSignature = needsGoogleThoughtSignatureSkip(model);
-	let lastAssistant: AssistantMessage | undefined;
+	let hasAssistant = false;
 	for (const message of messages) {
 		switch (message.role) {
 			case "system": {
@@ -378,14 +377,14 @@ function projectSteps(
 			case "assistant": {
 				flushUpdates(false);
 				lastToolResult = searchResult = undefined;
-				lastAssistant = message;
+				hasAssistant = true;
 				const replay = message.googleInteractionsReplay;
 				// The quota route must group text and mark unsigned calls even when replaying its own output.
 				if (!plan && replay) {
 					steps.push(...replay.steps);
 					break;
 				}
-				const canReplaySignature = canReplayGoogleThoughtSignature(message, model);
+				const canReplaySignature = canReplayGoogleThoughtSignature(message, replayModel);
 				let firstCall = true;
 				let signedThought = false;
 				for (const block of message.content) {
@@ -450,13 +449,6 @@ function projectSteps(
 		}
 	}
 	flushUpdates(false);
-	const thread =
-		lastAssistant && isEligibleThreadAnchor(model, lastAssistant)
-			? lastAssistant.googleInteractionsReplay!.thread
-			: undefined;
-	const threadAnchor: PersistedThreadCandidate | undefined = thread
-		? { id: lastAssistant!.responseId!, prefixCount: thread.prefixCount, prefixHash: thread.prefixHash }
-		: undefined;
 	return {
 		steps,
 		instruction: initial ? sanitizeSurrogates(getSystemMessageText(initial)) : "",
@@ -469,7 +461,6 @@ function projectSteps(
 			return declared !== tool && (declared === undefined || !declarationsEqual(declared, tool));
 		}),
 		needsFoldedTools,
-		threadAnchor,
 	};
 }
 
