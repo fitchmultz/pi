@@ -47,6 +47,38 @@ export function documentOmission(
 // https://developers.openai.com/api/docs/guides/file-inputs
 // https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses#file-input
 const OPENAI_DOCUMENT_BYTES = 50_000_000;
+// The backend reports the limit in bytes: https://github.com/googleapis/python-genai/issues/308
+const GEMINI_DOCUMENT_BYTES = 50 * 1024 * 1024;
+
+/** Inclusive raw bytes per file, independent of encoded request and runtime string limits. */
+export function documentByteLimit(model: Model<Api>, mimeType: string): number {
+	switch (model.api) {
+		case "google-vertex":
+			return model.id.endsWith("gemini-3.1-pro-preview-customtools") ? GEMINI_DOCUMENT_BYTES : 256_000_000;
+		case "google-generative-ai":
+		case "google-interactions":
+			return GEMINI_DOCUMENT_BYTES;
+		case "openai-responses":
+		case "openai-completions":
+		case "azure-openai-responses":
+			// OpenAI requires each file to be strictly under 50 MB; Meta's limit is inclusive.
+			// https://dev.meta.ai/docs/file-handling
+			return model.provider === "meta" ? 50_000_000 : OPENAI_DOCUMENT_BYTES - 1;
+		case "mistral-conversations":
+			return 50_000_000;
+		case "bedrock-converse-stream": {
+			// https://docs.aws.amazon.com/bedrock/latest/userguide/inference-api-restrictions.html
+			const format = bedrockDocumentFormat(mimeType);
+			// An unresolved Office ZIP could still be an exempt DOCX.
+			if (!format) return Infinity;
+			if (model.id.includes("amazon.nova") && (format === "pdf" || format === "docx")) return Infinity;
+			if (format === "pdf" && Number(/claude-(?:[a-z]+-)?(\d+)/.exec(model.id)?.[1]) >= 4) return Infinity;
+			return 4.5 * 1024 * 1024;
+		}
+		default:
+			return Infinity;
+	}
+}
 
 /** Aggregate native file limits, separate from the encoded request budget. */
 export function documentRequestLimits(model: Model<Api>): { maxBytes?: number; maxCount?: number } {
@@ -98,7 +130,6 @@ export function documentUnsupportedReason(model: Model<Api>, doc: DocumentAttach
 		}
 	}
 
-	const bytes = documentByteLength(doc) ?? 0;
 	const pdfOnly = format === "pdf" ? undefined : "model only supports PDF documents";
 	// These proxies advertise PDF in models.dev, not their upstream API's Office support.
 	if (
@@ -107,6 +138,8 @@ export function documentUnsupportedReason(model: Model<Api>, doc: DocumentAttach
 	) {
 		return pdfOnly;
 	}
+	const limit = documentByteLimit(model, doc.mimeType);
+	const tooLarge = limit !== Infinity && (documentByteLength(doc) ?? 0) > limit;
 	switch (model.api) {
 		case "google-vertex": {
 			// https://docs.cloud.google.com/gemini/platform/models/capabilities/document-understanding
@@ -114,10 +147,10 @@ export function documentUnsupportedReason(model: Model<Api>, doc: DocumentAttach
 			if (!office && slice) return "this Vertex model does not support document page ranges";
 			if (!office && pdfOnly) return pdfOnly;
 			if (format === "rtf") return "Gemini does not support RTF documents";
-			if (model.id.endsWith("gemini-3.1-pro-preview-customtools") && bytes > 50 * 1024 * 1024) {
-				return "this Vertex model accepts PDFs up to 50 MiB";
-			}
-			return bytes > 256_000_000 ? "Vertex accepts up to 256 MB per inline document" : undefined;
+			if (!tooLarge) return undefined;
+			return limit === GEMINI_DOCUMENT_BYTES
+				? "this Vertex model accepts PDFs up to 50 MiB"
+				: "Vertex accepts up to 256 MB per inline document";
 		}
 		case "google-generative-ai":
 		case "google-interactions":
@@ -130,16 +163,14 @@ export function documentUnsupportedReason(model: Model<Api>, doc: DocumentAttach
 			) {
 				return "document page ranges require Gemini 3 or later";
 			}
-			// The backend reports the limit in bytes: https://github.com/googleapis/python-genai/issues/308
-			return bytes > 50 * 1024 * 1024 ? "Gemini accepts up to 50 MB per document" : undefined;
+			return tooLarge ? "Gemini accepts up to 50 MB per document" : undefined;
 		case "openai-codex-responses":
 			return "Codex does not support documents";
 		case "openai-responses":
 		case "openai-completions":
 		case "azure-openai-responses":
-			// https://dev.meta.ai/docs/file-handling
-			if (model.provider === "meta") return bytes > 50_000_000 ? "Meta accepts up to 50 MB per document" : pdfOnly;
-			if (bytes >= OPENAI_DOCUMENT_BYTES) return "OpenAI requires each document to be under 50 MB";
+			if (model.provider === "meta") return tooLarge ? "Meta accepts up to 50 MB per document" : pdfOnly;
+			if (tooLarge) return "OpenAI requires each document to be under 50 MB";
 			if (model.api !== "openai-responses") return pdfOnly;
 			return format === "dotx" || format === "odp" || format === "ods"
 				? `OpenAI Responses does not support ${format.toUpperCase()} documents`
@@ -152,15 +183,10 @@ export function documentUnsupportedReason(model: Model<Api>, doc: DocumentAttach
 			if (format === "dotx" || format === "odp" || format === "xls" || format === "ods" || format === "rtf") {
 				return `Mistral does not support ${format.toUpperCase()} documents`;
 			}
-			return bytes > 50_000_000 ? "Mistral accepts up to 50 MB per document" : undefined;
-		case "bedrock-converse-stream": {
-			// https://docs.aws.amazon.com/bedrock/latest/userguide/inference-api-restrictions.html
-			const nova = model.id.includes("amazon.nova");
-			if (!nova && pdfOnly) return pdfOnly;
-			if (nova && (format === "pdf" || format === "docx")) return undefined;
-			if (format === "pdf" && Number(/claude-(?:[a-z]+-)?(\d+)/.exec(model.id)?.[1]) >= 4) return undefined;
-			return bytes > 4.5 * 1024 * 1024 ? "Bedrock accepts up to 4.5 MB per document in this format" : undefined;
-		}
+			return tooLarge ? "Mistral accepts up to 50 MB per document" : undefined;
+		case "bedrock-converse-stream":
+			if (!model.id.includes("amazon.nova") && pdfOnly) return pdfOnly;
+			return tooLarge ? "Bedrock accepts up to 4.5 MB per document in this format" : undefined;
 		default:
 			return undefined;
 	}

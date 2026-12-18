@@ -4,6 +4,7 @@ import {
 	bedrockDocumentFormat,
 	DOCUMENT_MIME_TYPES,
 	documentByteLength,
+	documentByteLimit,
 	documentFilename,
 	documentOmission,
 	documentRequestLimits,
@@ -146,9 +147,36 @@ describe("native file limits", () => {
 		}
 		expect(documentByteLength(local("pdf", 2 ** 33))).toBe(2 ** 33);
 		expect(documentRequestLimits(openai)).toEqual({ maxBytes: 50_000_000 });
-		expect(documentUnsupportedReason(openai, local("pdf", 49_999_999))).toBeUndefined();
-		expect(documentUnsupportedReason(openai, local("pdf", 50_000_000))).toContain("50 MB");
-		expect(documentUnsupportedReason({ ...openai, provider: "meta" }, local("pdf", 50_000_000))).toBeUndefined();
+	});
+
+	it("exposes the last allowed raw byte for streaming and rejects the next byte in projection", () => {
+		for (const [model, limit, reason] of [
+			[openai, 49_999_999, "under 50 MB"],
+			[{ ...openai, api: "openai-completions" }, 49_999_999, "under 50 MB"],
+			[{ ...openai, api: "azure-openai-responses" }, 49_999_999, "under 50 MB"],
+			[{ ...openai, provider: "meta" }, 50_000_000, "50 MB"],
+			[{ ...openai, api: "mistral-conversations" }, 50_000_000, "50 MB"],
+			[{ ...gemini, inputLimits: { maxRequestBytes: 32_000_000 } }, 50 * 1024 * 1024, "50 MB"],
+			[{ ...gemini, api: "google-generative-ai" }, 50 * 1024 * 1024, "50 MB"],
+			[vertex, 256_000_000, "256 MB"],
+			[{ ...vertex, id: "gemini-3.1-pro-preview-customtools" }, 50 * 1024 * 1024, "50 MiB"],
+			[{ ...bedrock, id: "anthropic.claude-3-5-sonnet" }, 4.5 * 1024 * 1024, "4.5 MB"],
+		] as const) {
+			expect(documentByteLimit(model, DOCUMENT_MIME_TYPES.pdf)).toBe(limit);
+			expect(documentUnsupportedReason(model, local("pdf", limit))).toBeUndefined();
+			expect(documentUnsupportedReason(model, local("pdf", limit + 1))).toContain(reason);
+		}
+	});
+
+	it("does not infer a per-file limit from the request budget or an unresolved Office container", () => {
+		expect(documentByteLimit({ ...openai, api: "anthropic-messages" }, DOCUMENT_MIME_TYPES.pdf)).toBe(Infinity);
+		expect(documentByteLimit(gemini, "application/zip")).toBe(50 * 1024 * 1024);
+		expect(documentByteLimit(bedrock, "application/zip")).toBe(Infinity);
+		expect(documentByteLimit(bedrock, DOCUMENT_MIME_TYPES.docx)).toBe(Infinity);
+		expect(documentByteLimit(bedrock, DOCUMENT_MIME_TYPES.xlsx)).toBe(4.5 * 1024 * 1024);
+		expect(documentByteLimit({ ...bedrock, id: "us.anthropic.claude-opus-4-8" }, DOCUMENT_MIME_TYPES.pdf)).toBe(
+			Infinity,
+		);
 	});
 
 	it("applies the full Gemini file limit even to a single selected page", () => {

@@ -114,6 +114,91 @@ describe("native document input", () => {
 		expect(detectSupportedMediaMimeType(readFileSync(path), "ordinary.zip")).toBeNull();
 	});
 
+	it.each([
+		["google-interactions", "gemini-4-neon", "report.pdf", pdf, 50 * 1024 * 1024],
+		["bedrock-converse-stream", "amazon.nova-pro-v1:0", "table.XLSX", Buffer.from("PK\x03\x04"), 4.5 * 1024 * 1024],
+	] as const)(
+		"stops a %s document stream at the first byte over its native limit",
+		async (api, id, path, header, limit) => {
+			const ctx = { cwd, model: { api, id, input: ["text", "document"] } } as unknown as ExtensionToolContext;
+			let reachedLimit = false;
+			const operations: ReadOperations = {
+				access: async () => {},
+				readFile: async () => {
+					throw new Error("unexpected second read");
+				},
+				async *createReadStream() {
+					const chunk = Buffer.alloc(65536);
+					header.copy(chunk);
+					for (let sent = 0; sent < limit; sent += chunk.length) yield chunk;
+					reachedLimit = true;
+					yield Buffer.alloc(1);
+					throw new Error("stream advanced after exceeding the document limit");
+				},
+			};
+			const remote = createReadToolDefinition(cwd, { operations });
+			await expect(remote.execute("read", { path }, undefined, undefined, ctx)).rejects.toThrow(
+				`limit of ${limit} bytes`,
+			);
+			expect(reachedLimit).toBe(true);
+		},
+	);
+
+	it("charges encoded bytes for inline documents but lets Google Files upload the same bytes", async () => {
+		const bytes = Buffer.alloc(65_539);
+		pdf.copy(bytes);
+		const path = "remote.pdf";
+		// Exactly 65,538 raw bytes fit in 87,384 base64 characters.
+		const model = { input: ["text", "document"], inputLimits: { maxRequestBytes: 87_384 } };
+		const inline = { cwd, model: { ...model, api: "openai-responses" } } as unknown as ExtensionToolContext;
+		const google = {
+			cwd,
+			model: { ...model, api: "google-interactions", provider: "google", id: "gemini-4-neon" },
+		} as unknown as ExtensionToolContext;
+		const ops: ReadOperations = { access: async () => {}, readFile: async () => bytes };
+		const stream: ReadOperations = {
+			...ops,
+			async *createReadStream() {
+				yield bytes.subarray(0, -1);
+				yield bytes.subarray(-1);
+			},
+		};
+		for (const operations of [ops, stream, { ...ops, detectImageMimeType: async () => "application/pdf" }]) {
+			const remote = createReadToolDefinition(cwd, { operations });
+			await expect(remote.execute("read", { path }, undefined, undefined, inline)).rejects.toThrow(
+				"limit of 65538 bytes",
+			);
+			const uploaded = await remote.execute("read", { path }, undefined, undefined, google);
+			const block = uploaded.content[1];
+			expect(block.type === "document" && block.data === bytes.toString("base64")).toBe(true);
+		}
+		const exact = createReadToolDefinition(cwd, {
+			operations: { ...ops, readFile: async () => bytes.subarray(0, -1) },
+		});
+		const block = (await exact.execute("read", { path }, undefined, undefined, inline)).content[1];
+		expect(block.type === "document" && block.data === bytes.subarray(0, -1).toString("base64")).toBe(true);
+	});
+
+	it("does not wait for a full sniff buffer after a smaller inline budget is exceeded", async () => {
+		const ctx = {
+			cwd,
+			model: { api: "openai-responses", input: ["document"], inputLimits: { maxRequestBytes: 4096 } },
+		} as unknown as ExtensionToolContext;
+		const operations: ReadOperations = {
+			access: async () => {},
+			readFile: async () => pdf,
+			async *createReadStream() {
+				yield pdf;
+				yield Buffer.alloc(3073 - pdf.length);
+				throw new Error("stream advanced past inline budget");
+			},
+		};
+		const remote = createReadToolDefinition(cwd, { operations });
+		await expect(remote.execute("read", { path: "remote.pdf" }, undefined, undefined, ctx)).rejects.toThrow(
+			"limit of 3072 bytes",
+		);
+	});
+
 	it("distinguishes legacy Office containers from unrelated compound files and ordinary text", () => {
 		const compound = Buffer.from("d0cf11e0a1b11ae1", "hex");
 		expect(detectSupportedMediaMimeType(compound, "report.doc")).toBe("application/msword");

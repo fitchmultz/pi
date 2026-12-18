@@ -1,5 +1,6 @@
 import { constants, isUtf8 } from "node:buffer";
 import type { Stats } from "node:fs";
+import { extname } from "node:path";
 import type {
 	DocumentAttachment,
 	ImageContent,
@@ -8,7 +9,13 @@ import type {
 	ModelImageResizeOptions,
 	VideoContent,
 } from "@earendil-works/pi-ai";
-import { documentFilename, documentUnsupportedReason } from "@earendil-works/pi-ai/utils/document";
+import {
+	DOCUMENT_MIME_TYPES,
+	documentByteLimit,
+	documentFilename,
+	documentUnsupportedReason,
+} from "@earendil-works/pi-ai/utils/document";
+import { googleFilesBaseUrl } from "@earendil-works/pi-ai/utils/google-video";
 import { DocumentAttachmentSchema, VideoContentSchema } from "@earendil-works/pi-ai/utils/validation";
 import { type FileHandle, open as fsOpen } from "fs/promises";
 import { type Static, Type } from "typebox";
@@ -554,6 +561,18 @@ function checkAbort(signal: AbortSignal | undefined): void {
 	if (signal?.aborted) throw new Error("Operation aborted");
 }
 
+/** A remote document needs a base64 string, but Google Files can keep it out of the inline request. */
+function remoteDocumentByteLimit(path: string, mimeType: string, model: ExtensionContext["model"]): number {
+	const stringLimit = Math.floor(constants.MAX_STRING_LENGTH / 4) * 3;
+	if (!model?.input.includes("document")) return stringLimit;
+	if (mimeType === "application/zip") {
+		// The sniffer only tags known Office extensions. Verify the package itself at EOF.
+		mimeType = DOCUMENT_MIME_TYPES[extname(path).slice(1).toLowerCase() as keyof typeof DOCUMENT_MIME_TYPES];
+	}
+	const request = googleFilesBaseUrl(model) ? Infinity : (model.inputLimits?.maxRequestBytes ?? Infinity);
+	return Math.min(stringLimit, documentByteLimit(model, mimeType), Math.floor(request / 4) * 3);
+}
+
 /** Custom operations retain their access, MIME, and stream/readFile contracts, including reopening for a tail. */
 async function readCustom(
 	ops: ReadOperations,
@@ -564,7 +583,9 @@ async function readCustom(
 	model: ExtensionContext["model"],
 	signal?: AbortSignal,
 ): Promise<ReadResult> {
-	const mimeType = await ops.detectImageMimeType?.(path);
+	const detected = await ops.detectImageMimeType?.(path);
+	// The image hook may report a document. Sniff its bytes and check Office packages like any other read.
+	const mimeType = detected?.startsWith("application/") ? undefined : detected;
 	checkAbort(signal);
 	if (mimeType) {
 		checkMediaSelection(mimeType, json);
@@ -587,7 +608,8 @@ async function readCustom(
 		const checkSize = (size: number) => {
 			if (mediaType?.startsWith("audio/")) checkAudioInputSize(path, size, byteLimit);
 			else if (size > byteLimit) {
-				if (mediaType?.startsWith("application/")) throw new Error("Document exceeds the inline size limit.");
+				if (mediaType?.startsWith("application/"))
+					throw new Error(`Document exceeds the size limit of ${byteLimit} bytes.`);
 				throw new Error("Video exceeds the inline size limit. Read a local file or a shorter clip.");
 			}
 		};
@@ -596,7 +618,7 @@ async function readCustom(
 				mediaType = mimeType || detectNonImageMediaMimeType(bytes, path);
 				if (mediaType?.startsWith("video/")) byteLimit = inlineVideoByteLimit(model);
 				else if (mediaType?.startsWith("audio/")) byteLimit = audioInputByteLimit(mediaType, model);
-				else if (mediaType) byteLimit = Math.floor(constants.MAX_STRING_LENGTH / 4) * 3;
+				else if (mediaType) byteLimit = remoteDocumentByteLimit(path, mediaType, model);
 			}
 			if (!mediaType) return scanner.scan(bytes, reusable);
 			total += bytes.length;
@@ -606,6 +628,10 @@ async function readCustom(
 		if (ops.createReadStream) {
 			// Coalesce tiny provider chunks and carry any unfinished UTF-8 sequence into the next scan.
 			const buf = Buffer.allocUnsafe(MEDIA_HEADER_BYTES);
+			// A small request may fill before this buffer. Eight bytes cover all document signatures;
+			// keep the full header for audio/video containers whose track metadata can arrive later.
+			const firstOverBudget = Math.floor((model?.inputLimits?.maxRequestBytes ?? Infinity) / 4) * 3 + 1;
+			const probeAt = Math.max(8, firstOverBudget);
 			let used = 0;
 			for await (const chunk of ops.createReadStream(path, { signal })) {
 				checkAbort(signal);
@@ -619,6 +645,13 @@ async function readCustom(
 						scan(buf.subarray(0, end), true);
 						buf.copyWithin(0, end);
 						used -= end;
+					}
+				}
+				if (mediaType === undefined && !mimeType && used >= probeAt && used - chunk.length < probeAt) {
+					const early = detectNonImageMediaMimeType(buf.subarray(0, used), path);
+					if (early?.startsWith("application/")) {
+						mediaType = early;
+						byteLimit = remoteDocumentByteLimit(path, early, model);
 					}
 				}
 				// Charge partial buffers before requesting another chunk from a possibly live stream.
