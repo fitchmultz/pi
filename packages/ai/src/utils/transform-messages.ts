@@ -22,7 +22,7 @@ import {
 	documentRequestLimits,
 	documentUnsupportedReason,
 } from "./document.ts";
-import { getGeminiVersion } from "./gemini.ts";
+import { isGemini4TextModelId } from "./gemini.ts";
 import { getRecordedVideoCall, parseVideoReadMedia, projectAudio } from "./media.ts";
 import { contentText } from "./text.ts";
 
@@ -319,17 +319,9 @@ function redactForeignVideoRead(content: ToolResultMessage["content"]): ToolResu
 	return media;
 }
 
-function isGemini4TextModelId(modelId: string): boolean {
-	const id = modelId.toLowerCase();
-	if (id.startsWith("deep-research-") || /(?:^|-)image(?:$|-)/.test(id)) {
-		return false;
-	}
-	return getGeminiVersion(id)?.major === 4;
-}
-
 /**
- * Whether thought signatures and thinking blocks from `source` can be replayed to `target`.
- * Interactions can resume the same Gemini model's Google API history. The legacy Google APIs
+ * Whether portable signatures and thinking blocks from `source` can be replayed to `target`.
+ * Interactions handles verified cross-model native steps separately. The legacy Google APIs
  * also share signatures across Gemini 4 text models, including Helium, on the same provider and API.
  * https://aistudio.google.com/docs/choosing-a-model
  */
