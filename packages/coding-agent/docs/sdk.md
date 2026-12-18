@@ -70,7 +70,7 @@ const { session } = await createAgentSession({
 });
 ```
 
-File-backed sessions load image and audio data when you request complete entries or model context. For metadata scans, `getEntry(id, { images: "defer" })`, `getEntries({ images: "defer" })`, `getBranch(fromId, { images: "defer" })` (or `getBranch({ images: "defer" })`; pass `undefined` for `fromId` to stay compatible with `getBranch(fromId?: string)`), and `getTree({ images: "defer" })` can leave disk-backed image and audio `data` fields empty. Use the default methods for history, exports, or other consumers that need complete messages.
+File-backed sessions load attachment data from blobs when you request complete entries or model context. For metadata scans, `getEntry(id, { images: "defer" })`, `getEntries({ images: "defer" })`, `getBranch(fromId, { images: "defer" })` (or `getBranch({ images: "defer" })`; pass `undefined` for `fromId` to stay compatible with `getBranch(fromId?: string)`), and `getTree({ images: "defer" })` can leave blob-backed `data` fields empty. Use the default methods for history, exports, or other consumers that need complete messages.
 
 See the checked [sessions example](../examples/sdk/11-sessions.ts) for creating, opening, continuing, listing, and forking sessions. [Session File Format](session-format.md) defines the persisted JSONL contract, and [Message Types](message-types.md) defines transcript values. For exact methods and signatures, use the exported TypeScript declarations or [`session-manager.ts`](../src/core/session-manager.ts).
 
@@ -110,7 +110,7 @@ See [Background commands](background-command.md) for tool parameters, storage, c
 
 `prompt()` handles extension commands and expands file-based prompt templates before ordinary user messages enter the agent. For an accepted agent run, it resolves after the run finishes, including automatic retries.
 
-Pass images, [audio](usage.md#ask-about-audio) and [video](usage.md#ask-about-video) in order as [`MediaContent[]`](message-types.md#videocontent): `session.prompt(text, { attachments })`, `session.steer(text, attachments)` or `session.followUp(text, attachments)`. `attachments` takes precedence over the image-only `images` option.
+Pass images, [documents](usage.md#ask-about-documents), [audio](usage.md#ask-about-audio) and [video](usage.md#ask-about-video) in order as [`MediaContent[]`](message-types.md#documentattachment): `session.prompt(text, { attachments })`, `session.steer(text, attachments)` or `session.followUp(text, attachments)`. `attachments` takes precedence over the image-only `images` option.
 
 A prompt sent while the session is already streaming must specify whether it should steer the current run or follow it. Calling `prompt()` without that choice rejects rather than guessing. This also applies to prompts sent while the session is idle: if another prompt starts a run while this one runs its `input` handlers or auth checks, for example two `prompt()` calls in the same tick, it is queued into that run or rejected the same way.
 
@@ -118,7 +118,7 @@ A steering message enters after the current assistant turn and its tool calls. A
 
 `session.clearQueue("user")` withdraws user prompts from both queues for editing, like [Alt+Up](usage.md#change-direction). Queued custom messages, including background completions, keep their order. `session.clearQueue()` clears both queues entirely, like RPC [`clear_queue`](rpc-commands.md#clear_queue). Both forms return only prompt text as `{ steering, followUp }`.
 
-To edit prompts with attachments, call `session.getQueuedUserPrompts()` immediately before clearing. It returns `{ steering, followUp }` without removing anything. Each prompt has `text` and, when present, `attachments` for audio, video or mixed media, or `images` for images alone. Pass `prompt.attachments ?? prompt.images` with the edited text to `steer()` or `followUp()`.
+To edit prompts with attachments, call `session.getQueuedUserPrompts()` immediately before clearing. It returns `{ steering, followUp }` without removing anything. Each prompt has `text` and, when present, `attachments` for documents, audio, video or mixed media, or `images` for images alone. Pass `prompt.attachments ?? prompt.images` with the edited text to `steer()` or `followUp()`.
 
 `abort()` stops the active operation and waits for the session to become idle. `waitForIdle()` waits without aborting it.
 

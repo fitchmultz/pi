@@ -9,6 +9,7 @@ import type { AgentTool, AgentToolCallOutcome, AgentToolResult } from "@earendil
 import type {
 	AnyModel,
 	ClassifierContext,
+	DocumentAttachment,
 	ImageContent,
 	ImagesContext,
 	ImagesOptions,
@@ -619,16 +620,18 @@ const DEFAULT_MAX_OUTPUT_TOKENS = 6000;
 /** Characters per token when estimating. */
 const CHARS_PER_TOKEN = 4;
 
-/** Pi displays the sandbox's raw return value like text(), except for audio and video attachments. */
-function appendReturnValue(
-	output: CodemodeOutputItem[],
-	value: unknown,
-	videos: ReadonlyMap<string, VideoContent>,
-): void {
+type HandledAttachment = VideoContent | DocumentAttachment;
+
+/** Pi displays the sandbox's raw return value like text(), except for audio and host-issued handles. */
+function appendReturnValue(output: CodemodeOutputItem[], value: unknown): void {
 	const block = value as ScriptValue;
-	if (block?.type === "video" && typeof block.handle === "string" && videos.has(block.handle)) {
+	if ((block?.type === "video" || block?.type === "document") && typeof block.handle === "string") {
 		if (typeof block.note === "string" && block.note !== "") output.push({ type: "text", text: block.note });
-		output.push({ type: "video", handle: block.handle });
+		output.push({ type: block.type, handle: block.handle });
+		return;
+	}
+	if (block?.type === "document" && (typeof block.data === "string" || (block.source as ScriptValue)?.kind)) {
+		output.push({ type: "text", text: "[Document unavailable]" });
 		return;
 	}
 	if (block?.type !== "audio" || !Object.hasOwn(block, "data")) {
@@ -668,15 +671,21 @@ function appendReturnValue(
  */
 function formatOutput(
 	output: readonly CodemodeOutputItem[],
-	videos: ReadonlyMap<string, VideoContent>,
+	attachments: ReadonlyMap<string, HandledAttachment>,
 ): InputContent[] {
 	const total = output.filter((item) => item.type === "text" && !item.console).length;
 	const items: InputContent[] = [];
 	const consoleLines: string[] = [];
 	let index = 0;
 	for (const item of output) {
-		if (item.type === "video") {
-			items.push(videos.get(item.handle) ?? { type: "text", text: "[Video unavailable]" });
+		if (item.type === "video" || item.type === "document") {
+			const attachment = attachments.get(item.handle);
+			if (attachment?.type === item.type) items.push(attachment);
+			else
+				items.push({
+					type: "text",
+					text: item.type === "video" ? "[Video unavailable]" : "[Document unavailable]",
+				});
 		} else if (item.type !== "text") {
 			items.push(item);
 		} else if (item.console) {
@@ -872,28 +881,36 @@ async function truncateOutput(
 function toScriptValue(
 	tool: AgentTool<any>,
 	outcome: AgentToolCallOutcome,
-	videos: Map<string, VideoContent>,
+	attachments: Map<string, HandledAttachment>,
 ): unknown {
 	const { result } = outcome;
 	if (tool.outputSchema && result.structuredContent !== undefined) {
 		const value = result.structuredContent;
-		if (!result.content.some((item) => item.type === "video")) return value;
+		if (!result.content.some((item) => item.type === "video" || item.type === "document")) return value;
 		// Only a matching native attachment authorizes a source. Never open a path from script JSON.
 		const project = (item: unknown) => {
 			const block = item as ScriptValue;
-			if (block?.type !== "video") return item;
-			const video = result.content.find(
-				(candidate): candidate is VideoContent =>
-					candidate.type === "video" &&
+			if (block?.type !== "video" && block?.type !== "document") return item;
+			const { type } = block;
+			const attachment = result.content.find(
+				(candidate): candidate is HandledAttachment =>
+					candidate.type === type &&
+					(candidate.type !== "document" || candidate.filename === block.filename) &&
 					candidate.mimeType === block.mimeType &&
 					candidate.data === block.data &&
 					isDeepStrictEqual(candidate.source, block.source) &&
 					isDeepStrictEqual(candidate.options, block.options),
 			);
-			if (!video) return item;
+			if (!attachment) return item;
 			const handle = randomUUID();
-			videos.set(handle, video);
-			return { type: "video", handle, mimeType: video.mimeType, note: block.note };
+			attachments.set(handle, attachment);
+			return {
+				type: attachment.type,
+				handle,
+				mimeType: attachment.mimeType,
+				...(attachment.type === "document" ? { filename: attachment.filename } : {}),
+				note: block.note,
+			};
 		};
 		const block = value as ScriptValue;
 		return Array.isArray(block?.content) ? { ...block, content: block.content.map(project) } : project(value);
@@ -1067,7 +1084,7 @@ function startScript(
 ): ScriptRun {
 	const startedAt = performance.now();
 	const calls: CodemodeNestedCall[] = [];
-	const videos = new Map<string, VideoContent>();
+	const attachments = new Map<string, HandledAttachment>();
 	let finalStatuses: Map<string, string> | undefined;
 	// Usage of the script's `models.*` calls. Nested tool calls report theirs through the session.
 	let modelUsage: Usage | undefined;
@@ -1112,7 +1129,7 @@ function startScript(
 					: {}),
 			};
 			publish();
-			const value = toScriptValue(tool, outcome, videos);
+			const value = toScriptValue(tool, outcome, attachments);
 			if (!outcome.isError && typeof value === "string") {
 				if (!sourceOptions.background && tool.name === "background_command" && !callSignal.aborted) {
 					const block = outcome.result.content[0];
@@ -1254,8 +1271,8 @@ function startScript(
 			if (call.status === "running") calls[index] = { ...call, status: "cancelled" };
 		}
 		const scriptOutput = [...result.output];
-		if (result.ok && result.value !== undefined) appendReturnValue(scriptOutput, result.value, videos);
-		const items = formatOutput(scriptOutput, videos);
+		if (result.ok && result.value !== undefined) appendReturnValue(scriptOutput, result.value);
+		const items = formatOutput(scriptOutput, attachments);
 		const details = snapshot();
 		if (!result.ok) {
 			const error = formatError(result, calls);

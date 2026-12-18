@@ -8,6 +8,7 @@ import type {
 	ToolCall,
 	TranscriptContext,
 } from "../types.ts";
+import { documentPageRange } from "../utils/document.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { hasVideoMetadata } from "../utils/google-video.ts";
 import { shortHash } from "../utils/hash.ts";
@@ -77,6 +78,16 @@ function toContentBlocks(
 		if (block.type === "text") {
 			const text = sanitizeSurrogates(block.text);
 			if (text) projected.push({ type: "text", text });
+		} else if (block.type === "document") {
+			const range = documentPageRange(block.options);
+			projected.push({
+				type: "document",
+				mime_type: block.mimeType,
+				...(block.source ? { uri: block.source.uri } : { data: block.data }),
+				...(range && {
+					processing: { type: "static", page_options: { start_page: range.startPage, end_page: range.endPage } },
+				}),
+			});
 		} else if (block.type === "video") {
 			const { resolution, processing, startSec, endSec, fps, layers } = block.options;
 			projected.push({

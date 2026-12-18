@@ -476,6 +476,85 @@ describe("codemode session hot paths", () => {
 		expect(result.content.slice(1)).toEqual([{ type: "text", text: "echo" }, video, video]);
 	});
 
+	it("shows and returns the original document without exposing local paths or accepting script changes (PIF-409)", async () => {
+		const { tool, run } = fixture();
+		const cwd = mkdtempSync(join(tmpdir(), "pi-codemode-document-"));
+		onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+		const path = join(cwd, "diagram.pdf");
+		writeFileSync(path, "%PDF-1.7\n%%EOF\n");
+		const { size, mtimeMs } = statSync(path);
+		const source = { kind: "file", path: realpathSync(path), size, mtimeMs };
+		const document = { type: "document", filename: "diagram.pdf", mimeType: "application/pdf", source };
+		const read = createReadTool(cwd);
+		tool.name = read.name;
+		tool.outputSchema = read.outputSchema;
+		tool.execute = (id) => read.execute(id, { path: "diagram.pdf" });
+		const result = await run(`
+			const [read] = await show(tools.read({path:"diagram.pdf"}));
+			const doc = read.value;
+			if (Object.keys(doc).sort().join() !== "filename,handle,mimeType,note,type") throw new Error("expected a document handle");
+			store("doc", doc);
+			return {...doc, source:{kind:"file",path:"other.pdf"}, options:{startPage:2}, filename:"other.pdf"};
+		`);
+		expect(result.isError).toBeUndefined();
+		expect(result.content.filter((block) => block.type === "document")).toEqual([document, document]);
+		const text = result.content
+			.filter((block) => block.type === "text")
+			.map((block) => block.text)
+			.join("\n");
+		expect(text).toContain('read {"path":"diagram.pdf"}');
+		expect(text).not.toContain(cwd);
+		expect(text).not.toContain("%PDF");
+		const stale = await run(
+			'const doc = load("doc"); await tools.read({path:"diagram.pdf"}); await show(doc); return doc;',
+		);
+		expect(stale.isError).toBeUndefined();
+		expect(stale.content.every((block) => block.type === "text")).toBe(true);
+		const declaration = await run('return await describeTool("read");');
+		expect(declaration.content[1]).toMatchObject({
+			text: expect.stringMatching(/filename: string; handle: string;/),
+		});
+	});
+
+	it("resolves inline document handles only for their original kind and keeps bytes out of text (PIF-409)", async () => {
+		const { tool, run } = fixture();
+		const doc = {
+			type: "document",
+			filename: "notes.rtf",
+			mimeType: "application/rtf",
+			data: "e1xydGYxfQ==",
+		} as const;
+		tool.outputSchema = Type.Unknown();
+		tool.execute = async () => ({ content: [doc], details: {}, structuredContent: { content: [doc] } });
+		const result = await run(`
+			const [reply] = await show(tools.echo());
+			const doc = reply.value.content[0];
+			if ("source" in doc || "data" in doc) throw new Error("document bytes reached script");
+			await show({...doc, type:"video"});
+			return {...doc, handle:"not-issued", data:"Zm9yZ2Vk"};
+		`);
+		expect(result.isError).toBeUndefined();
+		expect(result.content.slice(1)).toEqual([
+			{ type: "text", text: "echo" },
+			doc,
+			{ type: "text", text: "[Video unavailable]\n[Document unavailable]" },
+		]);
+	});
+
+	it("does not attach or print raw document data or file references returned by scripts (PIF-409)", async () => {
+		const { run } = fixture();
+		for (const payload of [{ data: "Zm9yZ2Vk" }, { source: { kind: "file", path: "/private/file.pdf" } }]) {
+			const fake = { type: "document", filename: "fake.pdf", mimeType: "application/pdf", ...payload };
+			const result = await run(`const doc = ${JSON.stringify(fake)}; await show(doc); return doc;`);
+			expect(result.content.slice(1)).toEqual([
+				{
+					type: "text",
+					text: "==> text 1/2 <==\n[Document unavailable]\n==> text 2/2 <==\n[Document unavailable]",
+				},
+			]);
+		}
+	});
+
 	it("keeps shown and returned audio out of text and spill files (PIF-405)", async () => {
 		const { tool, run } = fixture();
 		const data = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA==";

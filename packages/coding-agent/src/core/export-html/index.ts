@@ -23,6 +23,7 @@ import { getSessionHeaderCwd, readJournalEntries, type SessionEntry, SessionMana
 import { setCodeRenderer } from "../theme/code.ts";
 import { syntaxRenderer } from "../theme/highlight.ts";
 import { getResolvedThemeColors, getThemeExportColors } from "../theme/theme.ts";
+import { documentLabel } from "../tools/render-utils.ts";
 import type { ToolHtmlRenderer } from "./tool-renderer.ts";
 
 // RPC and headless hosts may never have loaded the interactive theme.
@@ -422,8 +423,18 @@ async function writeHtmlExportFile(
 	sourcePath: string,
 ): Promise<void> {
 	const target = parseExportTarget(outputPath);
+	// Strip document payloads and source locations before rendering tools or packing the viewer data.
 	const optimized = await optimizeEntriesImagesLossless(sessionData.entries);
-	const refSessionData: SessionData = { ...sessionData, entries: optimized.toRefEntries() };
+	let hasDocuments = false;
+	const entries = optimized.toHtmlEntries(({ filename, options }) => {
+		hasDocuments = true;
+		return documentLabel(filename, options);
+	});
+	const refSessionData: SessionData = { ...sessionData, entries };
+	if (options.toolRenderer) {
+		const renderedTools = preRenderCustomTools(sessionData.entries, options.toolRenderer, hasDocuments);
+		if (Object.keys(renderedTools).length) refSessionData.renderedTools = renderedTools;
+	}
 
 	let chunks: Iterable<string>;
 	if (options.maxSizeBytes !== undefined) {
@@ -455,6 +466,7 @@ const TEMPLATE_RENDERED_TOOLS = new Set(["bash", "read", "write", "edit", "ls"])
 function preRenderCustomTools(
 	entries: SessionEntry[],
 	toolRenderer: ToolHtmlRenderer,
+	hasDocuments: boolean,
 ): Record<string, RenderedToolHtml> {
 	const renderedTools: Record<string, RenderedToolHtml> = {};
 
@@ -497,7 +509,8 @@ function preRenderCustomTools(
 				const rendered = toolRenderer.renderResult(
 					msg.toolCallId,
 					toolName,
-					msg.content,
+					// The template owns document labels, including for tools with custom renderers.
+					hasDocuments ? msg.content.filter((part) => part.type !== "document") : msg.content,
 					msg.details,
 					msg.isError || false,
 					msg.durationMs,
@@ -535,25 +548,12 @@ export async function exportSessionToHtml(
 		throw new Error("Nothing to export yet - start a conversation first");
 	}
 
-	const entries = sm.getEntries();
-
-	// Pre-render custom tools if a tool renderer is provided
-	let renderedTools: Record<string, RenderedToolHtml> | undefined;
-	if (opts.toolRenderer) {
-		renderedTools = preRenderCustomTools(entries, opts.toolRenderer);
-		// Only include if we actually rendered something
-		if (Object.keys(renderedTools).length === 0) {
-			renderedTools = undefined;
-		}
-	}
-
 	const sessionData: SessionData = {
 		header: sm.getHeader(),
-		entries,
+		entries: sm.getEntries(),
 		leafId: sm.getLeafId(),
 		systemPrompt: state?.systemPrompt,
 		tools: state?.tools?.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })),
-		renderedTools,
 	};
 
 	const baseDir = opts.cwd ?? sm.getCwd();

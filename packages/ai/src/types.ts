@@ -42,7 +42,7 @@ import type {
 import type { AssistantMessageDiagnostic } from "./utils/diagnostics.ts";
 import type { AssistantMessageEventStream } from "./utils/event-stream.ts";
 import type { ClientIdentity } from "./utils/identity.ts";
-import type { VideoOptions, VideoSource } from "./utils/validation.ts";
+import type { DocumentOptions, DocumentSource, VideoOptions, VideoSource } from "./utils/validation.ts";
 
 export type {
 	AnthropicAllowedFallbackModel,
@@ -74,7 +74,7 @@ export type {
 	ThinkingLevelMap,
 } from "./providers/model-schema.ts";
 export type { AssistantMessageEventStream } from "./utils/event-stream.ts";
-export type { VideoOptions, VideoSource } from "./utils/validation.ts";
+export type { DocumentOptions, DocumentSource, VideoOptions, VideoSource } from "./utils/validation.ts";
 
 export type KnownApi =
 	| "openai-completions"
@@ -534,20 +534,30 @@ export interface AudioContent {
 }
 
 /** Base64 bytes or a reference. Local files are resolved for the selected model at request time. */
+type MediaPayload<TSource> = { data: string; source?: never } | { data?: never; source: TSource };
+
 export type VideoContent = {
 	type: "video";
 	mimeType: string;
 	/** Only explicit choices are persisted. Defaults depend on the destination model. */
 	options?: VideoOptions;
-} & ({ data: string; source?: never } | { data?: never; source: VideoSource });
+} & MediaPayload<VideoSource>;
+
+export type DocumentAttachment = {
+	type: "document";
+	filename: string;
+	mimeType: string;
+	/** Optional one-based, inclusive page bounds. Omit to request the whole document. */
+	options?: DocumentOptions;
+} & MediaPayload<DocumentSource>;
 
 export type OpenAIClientVideoMetadata = ResponseInputItem.ClientVideoMetadataCallOutput.Output;
 export type OpenAIClientVideoMedia = ResponseVideoMediaInput;
 
-export type MediaContent = ImageContent | AudioContent | VideoContent;
+export type MediaContent = ImageContent | AudioContent | VideoContent | DocumentAttachment;
 export type InputContent = TextContent | MediaContent;
 
-/** Strict JSON omits the optional `never` key that makes video data and source mutually exclusive. */
+/** Strict JSON omits the optional `never` key that makes data and source mutually exclusive. */
 export type JsonInputContent<T extends InputContent = InputContent> = {
 	[K in keyof T as T[K] extends undefined ? never : K]: T[K];
 };

@@ -18,6 +18,24 @@ To include files or images:
 - Press `Tab` to complete a path.
 - Paste an image or drag it into a compatible terminal.
 
+## Ask about documents
+
+Choose a model with `yes` in the `docs` column of `pi --list-models`. Attach a file on the command line:
+
+```sh
+pi --model google/gemini-helium @report.pdf "Compare the charts on pages 2 and 3."
+```
+
+In the editor, `@` inserts a path. Ask Pi to read it. With just a path, `read` sends the whole document using the provider's defaults. Pi doesn't extract text locally or switch models. Text, CSV, JSON and source files still open as text.
+
+On supported Gemini models, `read` with `{"path":"report.pdf","offset":2,"limit":2}` selects pages 2–3. `offset` is the first page or slide (starting at 1); `limit` is the count. This doesn't select spreadsheet rows or reduce the uploaded file size. Pi reports unsupported ranges instead of silently sending the whole document.
+
+- [Google AI Studio](https://aistudio.google.com/docs/document-processing) accepts PDF, DOC/DOCX, DOTX, ODT, PPT/PPTX, ODP, XLS/XLSX and ODS. Page selection requires Gemini 3 or later. The 50 MB limit applies to the full file, with up to 1,000 PDF pages or 2,000 Office or OpenDocument pages or slides. On [Vertex AI](https://docs.cloud.google.com/gemini/platform/models/capabilities/document-understanding), Office files and page ranges require Helium, Neon, Carbon or Hydrogen.
+- [OpenAI Responses](https://developers.openai.com/api/docs/guides/file-inputs) reads PDF text and page images, extracts only text from DOC/DOCX, ODT, RTF and PPT/PPTX, and processes up to the first 1,000 rows per XLS/XLSX sheet. Each file must be under 50 MB, with 50 MB total per request. In tests through Cloudflare, GPT-6.3 Astra sometimes missed vector drawings on PDF pages with text but no bitmap images. Attach a screenshot to verify visual details.
+- [Claude](https://platform.claude.com/docs/en/build-with-claude/pdf-support) and OpenAI Chat Completions accept only PDFs as documents. Gateway and context limits can be lower.
+
+Pi saves a reference to each local document. If the file is missing, changed or unsupported by the selected model, Pi sends a notice instead. For Google AI Studio, including through Cloudflare, Pi uploads documents that don't fit inline to the Files API and reuses the uploads in the same runtime.
+
 ## Ask about audio
 
 Run `pi --list-models` and look for `yes` in the `audio` column. Pass a recording with `@file` on the command line:
@@ -79,7 +97,7 @@ A message sent with `Enter` waits until the current response and its tool calls 
 
 `Alt+Up` returns queued prompts to the editor without interrupting the task or removing queued background completions. `Escape` stops the active response, clears both queues and returns the prompts to the editor.
 
-When a prompt returns to the editor, each attachment appears above the text as a marker such as `[image #1]`, `[audio #1]` or `[video #1]`. Leave the marker in place to send the attachment, even without a caption. Press `Backspace` just after a marker to remove that attachment.
+When a prompt returns to the editor, each attachment appears above the text as a marker such as `[image #1]`, `[audio #1]`, `[video #1]` or `[document #1]`. Leave the marker in place to send the attachment, even without a caption. Press `Backspace` just after a marker to remove that attachment.
 
 Windows Terminal reserves some Alt shortcuts. See [Terminal Setup](terminal-setup.md) for the Windows alternatives.
 

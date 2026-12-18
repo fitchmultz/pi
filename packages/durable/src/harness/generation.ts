@@ -14,7 +14,7 @@ import type {
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
-import { isVideoContent } from "@earendil-works/pi-ai/utils/validation";
+import { isDocumentAttachment, isVideoContent } from "@earendil-works/pi-ai/utils/validation";
 import { AssistantEntry, ResetEntry, SystemEntry, UserEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
 import type { TaskCreationOptions } from "../session/transaction.ts";
@@ -1012,10 +1012,11 @@ function yieldContinuation(outcome: TaskOutcome<unknown>): UserInput | undefined
 	return content ? (input as UserInput) : undefined;
 }
 
-/** A text item with its text, or media with inline data or a video source. */
+/** A text item with its text, or media with inline data or an attachment source. */
 function isUserContent(item: unknown): boolean {
 	if (!isRecord(item)) return false;
 	if (item.type === "text") return typeof item.text === "string";
+	if (item.type === "document") return isDocumentAttachment(item);
 	if (item.type === "video") return isVideoContent(item);
 	return (
 		(item.type === "image" || item.type === "audio") &&

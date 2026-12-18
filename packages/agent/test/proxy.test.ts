@@ -1,4 +1,4 @@
-import type { AssistantMessage, AssistantMessageEvent, Model } from "@earendil-works/pi-ai";
+import type { AssistantMessage, AssistantMessageEvent, DocumentAttachment, Model } from "@earendil-works/pi-ai";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ProxyAssistantMessageEvent, streamProxy } from "../src/proxy.ts";
@@ -30,6 +30,57 @@ afterEach(() => {
 });
 
 describe("streamProxy", () => {
+	it("keeps inline attachments in order but never sends local or URI document references to the proxy", async () => {
+		const inline: DocumentAttachment = {
+			type: "document",
+			filename: "map.pdf",
+			mimeType: "application/pdf",
+			data: "JVBERi0=",
+		};
+		const local = {
+			type: "document",
+			filename: "local.pdf",
+			mimeType: "application/pdf",
+			source: { kind: "file", path: "/private/local.pdf", size: 10, mtimeMs: 1 },
+		} satisfies DocumentAttachment;
+		const uri = {
+			...local,
+			source: { kind: "uri", uri: "https://example.org/map.pdf" },
+		} satisfies DocumentAttachment;
+		const audio = { type: "audio", mimeType: "audio/wav", data: "UklGRg==" } as const;
+		const image = { type: "image", mimeType: "image/png", data: "aW1hZ2U=" } as const;
+		const video = { type: "video", mimeType: "video/mp4", data: "AAAAIGZ0eXA=" } as const;
+		const context = normalizeContext({
+			messages: [
+				{ role: "user", content: [image, local, inline, audio], timestamp: 1 },
+				{
+					role: "toolResult",
+					toolCallId: "read-1",
+					toolName: "read",
+					content: [{ ...inline, filename: "/private/map.pdf" }, uri, video],
+					isError: false,
+					timestamp: 2,
+				},
+			],
+		});
+		let body = "";
+		vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+			body = String(init.body);
+			return new Response(`data: ${JSON.stringify({ type: "done", reason: "stop", usage })}\n\n`);
+		});
+		await streamProxy({ ...model, input: ["text", "image", "audio", "video", "document"] }, context, {
+			authToken: "test-token",
+			proxyUrl: "https://proxy.example.com",
+		}).result();
+		expect(body).not.toContain("/private/");
+		expect(body).not.toContain(uri.source.uri);
+		expect(JSON.parse(body).context.messages).toMatchObject([
+			{ content: [image, { type: "text", text: expect.stringContaining("(document omitted:") }, inline, audio] },
+			{ content: [inline, { type: "text", text: expect.stringContaining("(tool document omitted:") }, video] },
+		]);
+		expect(context.messages[0]?.content).toContain(local);
+	});
+
 	it("preserves tool-call metadata received only on toolcall_end", async () => {
 		const proxyEvents: ProxyAssistantMessageEvent[] = [
 			{ type: "start" },

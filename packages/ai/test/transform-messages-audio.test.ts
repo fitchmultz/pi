@@ -1,8 +1,9 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { streamSimple } from "../src/compat.ts";
+import { getModel, streamSimple } from "../src/compat.ts";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "../src/providers/faux.ts";
 import type {
 	AudioContent,
+	DocumentAttachment,
 	ImageContent,
 	InputContent,
 	JsonInputContent,
@@ -14,7 +15,13 @@ import type {
 } from "../src/types.ts";
 import { estimateMessageTokens } from "../src/utils/estimate.ts";
 import { contentText } from "../src/utils/text.ts";
-import { projectGatewayMessages, transformMessages } from "../src/utils/transform-messages.ts";
+import {
+	downgradeUnsupportedMedia,
+	projectGatewayMessages,
+	projectTextAndImages,
+	transformMessages,
+	withoutDocuments,
+} from "../src/utils/transform-messages.ts";
 import { isVideoContent } from "../src/utils/validation.ts";
 
 const audio: AudioContent = { type: "audio", mimeType: "audio/wav", data: "UklGRg==" };
@@ -36,6 +43,107 @@ const transcript: Message[] = [
 function model(input: ModelInputModality[]) {
 	return fauxProvider({ models: [{ id: "custom", input }] }).getModel();
 }
+
+describe("document replay", () => {
+	const pdf = { type: "document", filename: "map.pdf", mimeType: "application/pdf" } as const;
+	const inline: DocumentAttachment = { ...pdf, data: "JVBERg==" };
+	const file: DocumentAttachment = {
+		...pdf,
+		source: { kind: "file", path: "/private/map.pdf", size: 4, mtimeMs: 123 },
+	};
+	const mixed = [text("Read"), file, inline, audio, image, video, text("Again"), file];
+	const messages: Message[] = [
+		{ role: "user", content: mixed, timestamp: 0 },
+		transcript[1],
+		{ role: "toolResult", toolCallId: "call", toolName: "read", content: mixed, isError: false, timestamp: 1 },
+	];
+
+	it("omits unsupported runs by role without changing replay when switching back", () => {
+		const omitted = transformMessages(messages, model(["text", "audio", "image", "video"]));
+		for (const index of [0, 2]) {
+			const note = text(`(${index === 0 ? "" : "tool "}document omitted: model does not support documents)`);
+			expect(omitted[index].content).toEqual([text("Read"), note, audio, image, video, text("Again"), note]);
+		}
+		const all = model(["text", "audio", "image", "video", "document"]);
+		expect(downgradeUnsupportedMedia(messages, all)).toBe(messages);
+		expect(transformMessages(messages, all)[2].content).toBe(mixed);
+		expect(withoutDocuments([image, file], "user")).toEqual([
+			image,
+			text("(document omitted: model does not support documents)"),
+		]);
+		expect(projectTextAndImages(mixed, "user").map((block) => block.type)).toEqual([
+			"text",
+			"text",
+			"text",
+			"image",
+			"text",
+			"text",
+			"text",
+		]);
+	});
+
+	it("forwards only portable inline documents through the gateway", () => {
+		const target = { ...model(["text", "document"]), api: "pi-messages" as const };
+		const content = [file, { ...inline, filename: "C:\\private\\map.pdf" }, { ...inline, options: { startPage: 2 } }];
+		const projected = projectGatewayMessages([{ role: "user", content, timestamp: 0 }], target);
+		expect(projected[0].content).toEqual([
+			{ type: "text", text: expect.stringContaining("document omitted:") },
+			inline,
+			{ type: "text", text: expect.stringContaining("document omitted:") },
+		]);
+	});
+
+	it("keeps the newest five eligible Bedrock documents in original order across user and tool messages", () => {
+		const target = getModel("amazon-bedrock", "amazon.nova-pro-v1:0");
+		const files = Array.from({ length: 5 }, (_, i) => ({ ...inline, filename: `${i}.pdf` }));
+		const projected = transformMessages(
+			[
+				{ role: "user", content: files, timestamp: 0 },
+				transcript[1],
+				{
+					role: "toolResult",
+					toolCallId: "call",
+					toolName: "read",
+					content: [inline],
+					isError: false,
+					timestamp: 1,
+				},
+			],
+			target,
+		);
+		expect(projected[0].content).toEqual([
+			{ type: "text", text: expect.stringContaining("document omitted:") },
+			...files.slice(1),
+		]);
+		expect(projected[2].content).toEqual([inline]);
+	});
+
+	it("budgets OpenAI file bytes newest first without charging rejected slices or displacing smaller files", () => {
+		const target = getModel("openai", "gpt-6.3-astra");
+		const large = { ...file, source: { ...file.source, size: 30_000_000 } };
+		const latest = { ...large, filename: "latest.pdf" };
+		const content = [inline, large, text("Compare"), latest, { ...large, options: { endPage: 3 } }];
+		const projected = downgradeUnsupportedMedia([{ role: "user", content, timestamp: 0 }], target);
+		const omitted = { type: "text", text: expect.stringContaining("document omitted:") };
+		expect(projected[0].content).toEqual([inline, omitted, text("Compare"), latest, omitted]);
+	});
+
+	it("estimates files and inline bytes as media without reading base64 as text", () => {
+		const tokens = estimateMessageTokens({ role: "user", content: [file], timestamp: 0 });
+		expect(tokens).toBeGreaterThan(0);
+		expect(
+			estimateMessageTokens({
+				role: "toolResult",
+				toolCallId: "call",
+				toolName: "read",
+				isError: false,
+				timestamp: 1,
+				content: [{ ...inline, data: "YWFh".repeat(10_000) }],
+			}),
+		).toBe(tokens);
+		expect(contentText(mixed)).toBe("Read\nAgain");
+	});
+});
 
 describe("video replay", () => {
 	const mixed = [text("Watch"), video, video, audio, image, text("Again"), video];

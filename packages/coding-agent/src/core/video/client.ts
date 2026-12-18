@@ -10,8 +10,8 @@ import {
 	type TranscriptContext,
 	type VideoContent,
 } from "@earendil-works/pi-ai";
+import type { MediaFile } from "../../utils/media-file.ts";
 import { writeOutputFile } from "../../utils/output-files.ts";
-import type { VideoFile } from "../../utils/video-file.ts";
 import type { TypeBoxAgentTool } from "../tools/tool-definition-wrapper.ts";
 import {
 	assertSameClientVideo,
@@ -21,11 +21,11 @@ import {
 	probeClientVideo,
 	readParameters,
 } from "./decode.ts";
-import { prepareVideos } from "./prepare.ts";
+import { prepareFileMedia } from "./prepare.ts";
 import { ClientVideoReads } from "./reads.ts";
 
 type Attachment =
-	| { kind: "file"; videoId: string; file: VideoFile }
+	| { kind: "file"; videoId: string; file: MediaFile }
 	| { kind: "inline"; videoId: string; data: string }
 	| { kind: "omit"; reason: string };
 
@@ -78,7 +78,8 @@ export class ClientVideoRuntime {
 	private readonly reads = new ClientVideoReads();
 
 	prepare(_model: Model<Api>, context: TranscriptContext, signal?: AbortSignal): Promise<TranscriptContext> {
-		return prepareVideos(context, async (video) => {
+		return prepareFileMedia(context, async (video) => {
+			if (video.type !== "video") return video;
 			signal?.throwIfAborted();
 			const { options, mimeType } = video;
 			const clip = attachment(video);

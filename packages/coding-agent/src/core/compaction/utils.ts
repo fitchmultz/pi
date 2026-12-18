@@ -4,6 +4,7 @@
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { contentText, type InputContent, type Message, type NestedToolCalls } from "@earendil-works/pi-ai";
+import { documentFilename } from "@earendil-works/pi-ai/utils/document";
 import { sliceHead } from "../tools/truncate.ts";
 
 // ============================================================================
@@ -123,6 +124,7 @@ function summaryInputText(content: string | InputContent[]): string {
 		if (part.type === "text") text += part.text;
 		else if (part.type === "audio") text += `[Audio: ${part.mimeType}]`;
 		else if (part.type === "video") text += `[Video: ${part.mimeType}]`;
+		else if (part.type === "document") text += `[Document: ${documentFilename(part.filename)}]`;
 	}
 	return text;
 }

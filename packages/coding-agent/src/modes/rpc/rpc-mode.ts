@@ -46,7 +46,7 @@ function rpcAttachments({ attachments, images }: PromptAttachments) {
 	const media: unknown = attachments ?? images;
 	if (media === undefined) return undefined;
 	if (!Array.isArray(media) || !media.every(isMediaContent)) {
-		throw new Error("Invalid attachments: expected an array of image, audio or video blocks.");
+		throw new Error("Invalid attachments: expected an array of image, audio, video or document blocks.");
 	}
 	return media;
 }

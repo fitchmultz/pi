@@ -4,6 +4,7 @@
 
 ### Added
 
+- `Agent.prompt()` and tool results accept documents alongside other attachments.
 - `Agent.prompt()` and tool results accept video. `resolveNativeTool` lets hosts handle provider-native calls separately from declared tools.
 - `Agent.prompt()` accepts audio alongside images in attachment order, and tools can return audio blocks.
 - `Agent.clearQueuedUserMessages()` removes user messages from both queues without discarding queued custom messages.

@@ -163,9 +163,11 @@ describe("onYield tasks", () => {
 		await opened.harness.close(context);
 	});
 
-	it("continue with inline media and video references intact", async () => {
+	it("continue with inline media and attachment references intact", async () => {
+		const pdf = { type: "document", filename: "brief.pdf", mimeType: "application/pdf" } as const;
 		const content: InputContent[] = [
 			{ type: "audio", data: "AQID", mimeType: "audio/wav" },
+			{ ...pdf, data: "JVBERg==" },
 			{ type: "video", data: "dmlk", mimeType: "video/mp4" },
 			{
 				type: "video",
@@ -175,11 +177,18 @@ describe("onYield tasks", () => {
 			},
 			{ type: "video", mimeType: "video/webm", source: { kind: "uri", uri: "https://example.org/clip.webm" } },
 			{ type: "video", mimeType: "video/mp4", source: { kind: "client", videoId: "clip" } },
+			{
+				...pdf,
+				source: { kind: "file", path: "/tmp/brief.pdf", size: 789, mtimeMs: 123 },
+				options: { startPage: 2, endPage: 3 },
+			},
+			{ ...pdf, source: { kind: "uri", uri: "https://example.org/brief.pdf" } },
 		];
 		const { setup } = setupWith("onYield", { result: { continue: content } });
 		setup.faux.setResponses([fauxAssistantMessage([fauxText("first")]), fauxAssistantMessage([fauxText("second")])]);
 		const opened = await open(setup);
-		await (await opened.root.submit({ type: "input", content: "go" }, context)).wait(context);
+		const submission = await opened.root.submit({ type: "input", content: "go" }, context);
+		expect((await submission.wait(context)).status).toBe("done");
 		const entries = await allEntries(opened.root);
 		expect(entries.findLast((entry) => entry.model?.[0]?.role === "user")?.model?.[0]?.content).toEqual(content);
 		await opened.harness.close(context);
@@ -193,6 +202,7 @@ describe("onYield tasks", () => {
 			[{ type: "image", data: "x" }],
 			[{ type: "audio", data: "x" }],
 			[{ type: "video", mimeType: "video/mp4", source: { kind: "file", path: "/tmp/clip.mp4" } }],
+			[{ type: "document", filename: "brief.pdf", mimeType: "application/pdf" }],
 		]) {
 			const { setup } = setupWith("onYield", { result: { continue: input } as YieldDecision });
 			setup.faux.setResponses([fauxAssistantMessage([fauxText("first")])]);

@@ -123,7 +123,7 @@ import {
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { DefaultPackageManager } from "../../core/package-manager.ts";
 import { compareProviders } from "../../core/preferred-providers.ts";
-import { isMediaContent, promptAttachments } from "../../core/prompt-attachments.ts";
+import { isMediaContent, isQueuedPrompt, promptAttachments } from "../../core/prompt-attachments.ts";
 import { findMatchingProviders } from "../../core/provider-matching.ts";
 import { RADIUS_PROVIDER_ID } from "../../core/radius.ts";
 import { planRadiusMcpServer } from "../../core/radius-mcp.ts";
@@ -376,23 +376,7 @@ type CompactionQueuedMessage = QueuedPrompt & {
 	mode: "steer" | "followUp";
 };
 
-function isQueuedPrompt(value: unknown): value is QueuedPrompt {
-	return (
-		!!value &&
-		typeof value === "object" &&
-		"text" in value &&
-		typeof value.text === "string" &&
-		(!("images" in value) ||
-			value.images === undefined ||
-			(Array.isArray(value.images) &&
-				value.images.every((part) => isMediaContent(part) && part.type === "image"))) &&
-		(!("attachments" in value) ||
-			value.attachments === undefined ||
-			(Array.isArray(value.attachments) && value.attachments.every(isMediaContent)))
-	);
-}
-
-const MEDIA_MARKER = /\[(?:image|audio|video) #\d+\]/g;
+const MEDIA_MARKER = /\[(?:image|audio|video|document) #\d+\]/g;
 
 /** Only markers belonging to this draft carry media. Use their edited order, not the order of registration. */
 function readDraft(

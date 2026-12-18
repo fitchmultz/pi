@@ -116,6 +116,18 @@ const VIDEO_PROTOCOLS = new Map<Api, string>([
 	["bedrock-converse-stream", "converse"],
 ]);
 
+const DOCUMENT_PROTOCOLS = new Map<Api, string>([
+	...VIDEO_PROTOCOLS,
+	["anthropic-messages", "messages"],
+	["mistral-conversations", "chat-completions"],
+	["openai-responses", "responses"],
+]);
+
+// Some Responses hosts only accept uploaded file IDs. OpenAI's own routes are finalized separately.
+// https://dev.meta.ai/docs/file-handling
+// https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/overview
+const INLINE_PDF_RESPONSES = new Set(["meta", "github-copilot", "opencode", "opencode-go"]);
+
 /** Map one models.dev provider's tool-capable chat models onto pi models. */
 export function modelsDevModels<TApi extends Api>(
 	ctx: ProviderContext,
@@ -157,6 +169,10 @@ export function modelsDevModels<TApi extends Api>(
 		if (source.videoInput) {
 			const protocol = VIDEO_PROTOCOLS.get(model.api);
 			if (protocol && source.apis.some((api) => api.protocol === protocol)) model.input.push("video");
+		}
+		if (source.pdfInput && (model.api !== "openai-responses" || INLINE_PDF_RESPONSES.has(model.provider))) {
+			const protocol = DOCUMENT_PROTOCOLS.get(model.api);
+			if (protocol && source.apis.some((api) => api.protocol === protocol)) model.input.push("document");
 		}
 		if (options.recordReasoning !== false) ctx.recordModelsDevSource(model, source);
 		models.push(model);

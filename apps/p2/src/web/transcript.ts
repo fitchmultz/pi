@@ -137,6 +137,7 @@ function text(content: Message["content"]): string {
 		if (part.type === "text") lines.push(part.text);
 		else if (part.type === "audio") lines.push(`[Audio: ${part.mimeType}]`);
 		else if (part.type === "video") lines.push(`[Video: ${part.mimeType}]`);
+		else if (part.type === "document") lines.push(`[Document: ${part.mimeType}]`);
 	}
 	return lines.join("\n");
 }

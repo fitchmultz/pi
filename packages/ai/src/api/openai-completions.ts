@@ -84,6 +84,7 @@ import {
 	type OpenAIReasoningDetail,
 	parseOpenAIReasoningDetail,
 } from "./openai-completions-reasoning.ts";
+import { openAIFile } from "./openai-file.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import { sendsTemperature } from "./openai-temperature.ts";
 import {
@@ -153,6 +154,8 @@ function convertContentPart(
 			};
 		case "image":
 			return { type: "image_url", image_url: { url: `data:${block.mimeType};base64,${block.data}` } };
+		case "document":
+			return openAIFile(block, role);
 		case "video": {
 			const video = inlineVideo(block, role, model);
 			if (video.type === "text") return video;

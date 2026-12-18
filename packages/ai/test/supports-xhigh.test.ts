@@ -152,13 +152,14 @@ describe("getSupportedThinkingLevels", () => {
 	] as const)("includes official metadata for OpenAI and Codex %s", (modelId, cost, codexContextWindow) => {
 		for (const provider of ["openai", "openai-codex"] as const) {
 			const model = getModel(provider, modelId);
+			const input = ["text", "image"];
+			if (modelId === "gpt-6.3-astra") {
+				input.push("audio");
+				if (provider === "openai") input.push("video");
+			}
+			if (provider === "openai") input.push("document");
 			expect(model).toMatchObject({
-				input:
-					modelId !== "gpt-6.3-astra"
-						? ["text", "image"]
-						: provider === "openai"
-							? ["text", "image", "audio", "video"]
-							: ["text", "image", "audio"],
+				input,
 				cost:
 					provider === "openai-codex"
 						? cost

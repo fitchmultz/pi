@@ -93,6 +93,30 @@ describe("CustomMessageComponent attachments", () => {
 		resetCapabilitiesCache();
 	});
 
+	test("shows an inline document below a custom renderer without exposing the payload", () => {
+		initTheme("dark");
+		const message: CustomMessage = {
+			role: "custom",
+			customType: "background",
+			content: [
+				{
+					type: "document",
+					mimeType: "application/pdf",
+					filename: "brief.pdf",
+					data: "JVBERi0=",
+					options: { startPage: 4 },
+				},
+			],
+			display: true,
+			timestamp: Date.now(),
+		};
+		const component = new CustomMessageComponent(message, () => new Text("finished", 0, 0));
+		component.setShowImages(false);
+		const lines = component.render(64).map(stripAnsi).join("\n");
+		expect(lines).toContain("[Document: brief.pdf, from page 4]");
+		expect(lines).not.toContain("JVBERi0=");
+	});
+
 	test("shows audio and video once under default and custom renderers without an image protocol", () => {
 		initTheme("dark");
 		setCapabilities({ images: null, trueColor: true, hyperlinks: false });

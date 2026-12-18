@@ -7,6 +7,7 @@ import type {
 	DeferredCancelOptions,
 	DeferredFetchOptions,
 	DeferredHandle,
+	MediaContent,
 	Model,
 	ProviderRequestOptions,
 	SimpleStreamOptions,
@@ -130,19 +131,21 @@ function streamInteractions(
 		};
 
 		let state = buildCanonicalState(activeContext);
-		let cachedCanonicalSteps: { relaxed: boolean; steps: Interactions.Step[] } | undefined;
-		const getCanonicalSteps = (): Interactions.Step[] => {
-			const canonicalContext = options?.canonicalContext;
-			if (!canonicalContext || canonicalContext === activeContext) {
-				return state.steps;
-			}
-			if (cachedCanonicalSteps?.relaxed !== stateRelaxed) {
-				cachedCanonicalSteps = {
-					relaxed: stateRelaxed,
-					steps: prepareTranscript(model, canonicalContext, options, stateRelaxed).steps,
-				};
-			}
-			return cachedCanonicalSteps.steps.length === state.steps.length ? cachedCanonicalSteps.steps : state.steps;
+		let prefix: CanonicalPrefix | undefined;
+		const getPrefix = async () => {
+			if (prefix?.wire === state.steps) return prefix;
+			const canonical = options?.canonicalContext ?? activeContext;
+			const projected =
+				canonical === activeContext
+					? state.steps
+					: prepareTranscript(model, canonical, options, stateRelaxed).steps;
+			const steps = projected.length === state.steps.length ? projected : state.steps;
+			prefix = {
+				wire: state.steps,
+				steps,
+				compact: await compactMedia(steps, steps === state.steps ? activeContext : canonical),
+			};
+			return prefix;
 		};
 		const ensureFullContext = async (relaxed = false): Promise<void> => {
 			let rebuilt = false;
@@ -172,16 +175,22 @@ function streamInteractions(
 		let previousId: string | undefined;
 		if (canTrack && owner !== undefined) {
 			if (entry?.kind === "anchor") {
-				delta = await getDelta(entry, state.original, state.steps, getCanonicalSteps(), owner);
+				delta = await getDelta(entry, state.original, await getPrefix(), owner, "memory");
 				if (delta) previousId = entry.id;
 			}
+			const saved = state.strict.threadAnchor;
 			if (
 				!previousId &&
-				state.strict.threadAnchor &&
-				!(entry?.kind === "rejected" && entry.id === state.strict.threadAnchor.id)
+				saved &&
+				!(entry?.kind === "rejected" && entry.id === saved.id) &&
+				!(
+					entry?.kind === "anchor" &&
+					entry.prefixCount === saved.prefixCount &&
+					entry.prefixHash === saved.prefixHash
+				)
 			) {
-				delta = await getDelta(state.strict.threadAnchor, state.original, state.steps, getCanonicalSteps(), owner);
-				if (delta) previousId = state.strict.threadAnchor.id;
+				delta = await getDelta(saved, state.original, await getPrefix(), owner, "persisted");
+				if (delta) previousId = saved.id;
 			}
 		}
 
@@ -389,10 +398,11 @@ function streamInteractions(
 				sessionId !== undefined &&
 				owner !== undefined;
 			if (canPersistAnchor && finalId && (finalStatus === "completed" || finalStatus === "requires_action")) {
-				const prefix = getCanonicalSteps().concat(nativeSteps);
-				const prefixHash = await hashPrefix(wire.chained ? state.original : finalPayload, prefix, owner);
-				setThreadEntry(key, { kind: "anchor", sessionId, id: finalId, prefixCount: prefix.length, prefixHash });
-				thread = { prefixCount: prefix.length, prefixHash };
+				const { compact, steps } = await getPrefix();
+				const history = (compact ?? steps).concat(nativeSteps);
+				const prefixHash = await hashPrefix(wire.chained ? state.original : finalPayload, history, owner);
+				setThreadEntry(key, { kind: "anchor", sessionId, id: finalId, prefixCount: history.length, prefixHash });
+				thread = { prefixCount: history.length, prefixHash };
 			}
 			output.googleInteractionsReplay = replayMetadata(output, nativeSteps, thread);
 		};
@@ -895,12 +905,17 @@ function createInteractionClient(model: InteractionModel, options?: ProviderRequ
 
 const strictToolSessions = createStrictToolLimitSessionTracker();
 
+function inputBlocks(step: Interactions.Step): (Interactions.Content | Interactions.Function)[] | undefined {
+	const blocks = step.type === "user_input" ? step.content : step.type === "function_result" ? step.result : undefined;
+	return Array.isArray(blocks) ? blocks : undefined;
+}
+
 function usesDynamicVideo(step: Interactions.Step): boolean {
 	if (step.type === "processing_call") return true;
-	const blocks = step.type === "user_input" ? step.content : step.type === "function_result" ? step.result : undefined;
 	return (
-		Array.isArray(blocks) &&
-		blocks.some((block) => block.type === "video" && (block.processing === "agentic" || block.processing === "auto"))
+		inputBlocks(step)?.some(
+			(block) => block.type === "video" && (block.processing === "agentic" || block.processing === "auto"),
+		) ?? false
 	);
 }
 
@@ -1101,12 +1116,12 @@ function setThreadEntry(key: string, entry: ThreadEntry): void {
 async function getDelta(
 	entry: GoogleInteractionsThreadAnchor,
 	payload: Request,
-	wireSteps: Interactions.Step[],
-	canonicalSteps: Interactions.Step[],
+	canonical: CanonicalPrefix,
 	owner: string,
+	source: "memory" | "persisted",
 ): Promise<Interactions.Step[] | undefined> {
-	if (wireSteps.length <= entry.prefixCount || canonicalSteps.length !== wireSteps.length) return undefined;
-	const delta = wireSteps.slice(entry.prefixCount);
+	if (canonical.wire.length <= entry.prefixCount) return undefined;
+	const delta = canonical.wire.slice(entry.prefixCount);
 	let index = 0;
 	if (delta[index]?.type === "system_input") {
 		if (delta[++index]?.type !== "user_input") return undefined;
@@ -1122,12 +1137,66 @@ async function getDelta(
 		}
 	}
 	for (; index < delta.length; index++) if (delta[index]?.type !== "user_input") return undefined;
-	return (await hashPrefix(payload, canonicalSteps.slice(0, entry.prefixCount), owner)) === entry.prefixHash
-		? delta
-		: undefined;
+	const matches = async (steps: unknown[]) =>
+		(await hashPrefix(payload, steps.slice(0, entry.prefixCount), owner)) === entry.prefixHash;
+	if (await matches(canonical.compact ?? canonical.steps)) return delta;
+	// Previously saved media-bearing anchors hashed the original base64. Upgrade on the next response.
+	return source === "persisted" && canonical.compact && (await matches(canonical.steps)) ? delta : undefined;
 }
 
-function hashPrefix(payload: Request, steps: Interactions.Step[], owner: string): Promise<string> {
+interface CanonicalPrefix {
+	wire: Interactions.Step[];
+	steps: Interactions.Step[];
+	compact?: unknown[];
+}
+
+// Projection creates fresh wire objects each turn. Only the source block owns its cached digest.
+const mediaDigests = new WeakMap<MediaContent, { data: string; sha256: string }>();
+
+function inlineMediaSources(context: TranscriptContext): Map<string, MediaContent> {
+	const sources = new Map<string, MediaContent>();
+	for (const message of context.messages) {
+		if ((message.role !== "user" && message.role !== "toolResult") || !Array.isArray(message.content)) continue;
+		for (const block of message.content) {
+			if (block.type !== "text" && block.data !== undefined) sources.set(block.data, block);
+		}
+	}
+	return sources;
+}
+
+/** Keep the projected type, MIME and processing options, replacing only inline bytes for hashing. */
+async function compactMedia(steps: Interactions.Step[], context: TranscriptContext): Promise<unknown[] | undefined> {
+	let sources: Map<string, MediaContent> | undefined;
+	let compact: unknown[] | undefined;
+	for (let i = 0; i < steps.length; i++) {
+		const step = steps[i];
+		const blocks = inputBlocks(step);
+		if (!blocks) continue;
+		let updated: unknown[] | undefined;
+		for (let j = 0; j < blocks.length; j++) {
+			const block = blocks[j];
+			if (block.type === "text" || block.type === "function" || block.data === undefined) continue;
+			const { data } = block;
+			sources ??= inlineMediaSources(context);
+			const source = sources.get(data);
+			let digest = source && mediaDigests.get(source);
+			if (digest?.data !== data) {
+				digest = { data, sha256: await hashJson(data) };
+				if (source) mediaDigests.set(source, digest);
+			}
+			updated ??= blocks.slice();
+			// A digest object cannot alias a literal string in a legacy prefix.
+			updated[j] = { ...block, data: { sha256: digest.sha256 } };
+		}
+		if (updated) {
+			compact ??= steps.slice();
+			compact[i] = step.type === "user_input" ? { ...step, content: updated } : { ...step, result: updated };
+		}
+	}
+	return compact;
+}
+
+function hashPrefix(payload: Request, steps: unknown[], owner: string): Promise<string> {
 	return hashJson([owner, payload.model, payload.system_instruction, payload.tools, steps]);
 }
 

@@ -838,6 +838,41 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			expect(result.ok && result.value).toEqual(video);
 		});
 
+		it("shows document handles in attachment order without claiming document metadata (PIF-409)", async () => {
+			const file = { type: "document", handle: "pdf", filename: "diagram.pdf", mimeType: "application/pdf" };
+			const image = { type: "image", data: PNG, mimeType: "image/png" };
+			const sandbox = createSandbox([
+				{ name: "read", execute: () => ({ ...file, note: "Read diagram" }) },
+				{ name: "export", execute: () => ({ content: [image, file] }) },
+			]);
+			const result = await sandbox.execute(`
+				const [read] = await show(tools.read(), tools.export(), { type: "document", title: "Index" });
+				return read.value.filename;
+			`);
+			expect(result.ok && result.value).toBe("diagram.pdf");
+			expect(result.output).toEqual([
+				{ type: "text", text: "read\nRead diagram" },
+				{ type: "document", handle: "pdf" },
+				{ type: "text", text: "export" },
+				image,
+				{ type: "document", handle: "pdf" },
+				{ type: "text", text: '{"type":"document","title":"Index"}' },
+			]);
+		});
+
+		it("reports raw document payloads without exposing bytes or paths as script output (PIF-409)", async () => {
+			const result = await createSandbox().execute(`
+				await show(
+					{type:"document", filename:"fake.pdf", mimeType:"application/pdf", data:"Zm9yZ2Vk"},
+					{type:"document", filename:"fake.pdf", mimeType:"application/pdf", source:{kind:"file", path:"/private/file.pdf"}},
+				);
+			`);
+			expect(result.output).toEqual([
+				{ type: "text", text: "[Document unavailable]" },
+				{ type: "text", text: "[Document unavailable]" },
+			]);
+		});
+
 		it("shows a structured image field without changing the settled value or hiding metadata", async () => {
 			const data =
 				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
@@ -1257,7 +1292,12 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 				});
 				const chars = result.output.reduce(
 					(sum, item) =>
-						sum + (item.type === "text" ? item.text.length : item.type === "video" ? 0 : item.data.length),
+						sum +
+						(item.type === "text"
+							? item.text.length
+							: item.type === "image" || item.type === "audio"
+								? item.data.length
+								: 0),
 					0,
 				);
 				expect(chars).toBeLessThanOrEqual(MAX_OUTPUT_CHARS);

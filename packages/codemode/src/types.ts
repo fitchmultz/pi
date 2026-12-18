@@ -45,13 +45,14 @@ export interface CodemodeTool {
 /**
  * One item of the script's output, in the order the script produced it: `text()` and `console.*`
  * produce text items, with `console: true` for `console.*`. Images and audio have base64 `data`.
- * A video handle is opaque: the host must resolve it against videos issued for this execution.
+ * Video and document handles are opaque: the host resolves them against attachments issued for this execution.
  */
 export type CodemodeOutputItem =
 	| { type: "text"; text: string; console?: true }
 	| { type: "image"; data: string; mimeType: string }
 	| { type: "audio"; data: string; mimeType: string }
-	| { type: "video"; handle: string };
+	| { type: "video"; handle: string }
+	| { type: "document"; handle: string };
 
 export type CodemodeCallStatus = "ok" | "error" | "cancelled";
 

@@ -202,7 +202,7 @@ for (const call of toolCalls) {
       })
     : 'Unknown tool';
 
-  // Add tool result to context (supports text, images, audio and video)
+  // Add tool result to context (supports text, images, documents, audio and video)
   context.messages.push({
     role: 'toolResult',
     toolCallId: call.id,
@@ -620,7 +620,9 @@ const patchTool: Tool = {
 
 ### Handling Tool Calls
 
-Tool results and user messages accept text, images, [audio](../coding-agent/docs/usage.md#ask-about-audio) and [video](../coding-agent/docs/usage.md#ask-about-video). For models with `model.input.includes('audio')`, pass an `AudioContent` block such as `{ type: 'audio', mimeType: 'audio/wav', data: base64Audio }`. Check `model.input.includes('video')` before sending a [`VideoContent`](../coding-agent/docs/message-types.md#videocontent) block.
+Tool results and user messages accept text, images, [documents](../coding-agent/docs/usage.md#ask-about-documents), [audio](../coding-agent/docs/usage.md#ask-about-audio) and [video](../coding-agent/docs/usage.md#ask-about-video). For models with `model.input.includes('audio')`, pass an `AudioContent` block such as `{ type: 'audio', mimeType: 'audio/wav', data: base64Audio }`. Check `model.input.includes('video')` before sending a [`VideoContent`](../coding-agent/docs/message-types.md#videocontent) block.
+
+If `model.input.includes('document')`, send a [`DocumentAttachment`](../coding-agent/docs/message-types.md#documentattachment) block such as `{ type: 'document', filename: 'report.pdf', mimeType: 'application/pdf', data: base64Pdf }`. Supported formats vary by API.
 
 A tool can combine text and an image:
 

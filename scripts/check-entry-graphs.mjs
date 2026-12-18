@@ -79,11 +79,11 @@ const BUDGETS = {
 			maxFiles: 3,
 			forbid: ["providers/", "api/", "index.ts"],
 			overrides: {
-				// Routing, replay and video share utils/gemini.ts. Estimates reach replay and native video provenance.
+				// Replay and estimates share Gemini routing, native video provenance and document limits.
 				"./utils/google-video": { maxFiles: 4, forbid: ["providers/", "api/", "index.ts"] },
 				"./utils/model-operations": { maxFiles: 4, forbid: ["providers/", "api/", "index.ts"] },
-				"./utils/transform-messages": { maxFiles: 4, forbid: ["providers/", "api/", "index.ts"] },
-				"./utils/estimate": { maxFiles: 5, forbid: ["providers/", "api/", "index.ts"] },
+				"./utils/transform-messages": { maxFiles: 5, forbid: ["providers/", "api/", "index.ts"] },
+				"./utils/estimate": { maxFiles: 6, forbid: ["providers/", "api/", "index.ts"] },
 				// Tool argument validation runs on pi-schema: its validator, coercion and format checks (the checks TypeBox's
 				// validator ran by default). TypeBox, an external package, was not counted before.
 				"./utils/validation": { maxFiles: 43, forbid: ["providers/", "api/", "packages/ai/src/index.ts"] },
@@ -154,9 +154,9 @@ const BUDGETS = {
 		// The fit-images extension hooks the Harness's tool task, so it reaches most of the root's graph (what a Harness
 		// user loads anyway); the processors stay behind `./images` and `./images/pi-images`. The tool task resolves a
 		// pending namespace's tools (harness/namespaces.ts) by pi-codemode's name matching (`/names`, one file).
-		// The fork's abort, sleep, message transforms, Gemini family and video provenance add six files to upstream's 102.
+		// Abort, sleep, message transforms, Gemini routing, video provenance and document limits add seven files to upstream's 102.
 		"./images/fit": {
-			maxFiles: 108,
+			maxFiles: 109,
 			forbid: [
 				"packages/durable/src/images/index.ts",
 				"packages/durable/src/images/node.ts",

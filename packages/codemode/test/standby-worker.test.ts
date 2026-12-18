@@ -17,7 +17,10 @@ import {
 	isWorkerToHostMessage,
 	type StandbyStartMessage,
 	type StandbyWorkerData,
+	type VmStartData,
+	type WorkerToHostMessage,
 } from "../src/runtime/protocol.ts";
+import { prepareVm, startVm } from "../src/runtime/vm.ts";
 
 const wasm = await loadQuickJSWasm();
 
@@ -45,7 +48,7 @@ describe("standby workers", () => {
 		const onStarted = vi.fn();
 		const run = sandbox.start("return Date.now()", { startedAt: 42, seed: 1, onStarted, onCall: vi.fn() });
 		expect(await run.result).toMatchObject({ ok: true, value: 42 });
-		expect(onStarted).toHaveBeenCalledWith(expect.stringContaining("prelude d892d9c9,"));
+		expect(onStarted).toHaveBeenCalledWith(expect.stringContaining("prelude faf5532b,"));
 		expect(takeStandbyWorker).not.toHaveBeenCalled();
 		expect(standby.dead).toBe(false);
 	});
@@ -83,6 +86,39 @@ describe("standby workers", () => {
 			}),
 		);
 		expect(values[0]).not.toBe(values[1]);
+	});
+
+	it.each(["standby", "cold"])("seeds %s VMs independently at identical clock readings", async (kind) => {
+		const now = 1_700_000_000_000;
+		vi.useFakeTimers({ now, toFake: ["Date", "hrtime"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		const data: VmStartData = {
+			code: "return [Date.now(), performance.timeOrigin, performance.now(), Math.random()]",
+			tools: [],
+			globals: [],
+			pendingNamespaces: [],
+			store: {},
+			memoryLimitBytes: undefined,
+		};
+		const sample = async () => {
+			const options = { wasm, shouldInterrupt: () => false };
+			const messages: WorkerToHostMessage[] = [];
+			const post = (message: WorkerToHostMessage) => messages.push(message);
+			const session =
+				kind === "standby"
+					? (await prepareVm(options)).start(data, post)
+					: await startVm({ ...options, data, post });
+			session.dispose();
+			const [message] = messages;
+			if (message?.type !== "done" || !message.ok || !message.value) throw new Error("VM did not return a sample");
+			const [wall, origin, elapsed, random]: number[] = JSON.parse(message.value);
+			expect([wall, origin, elapsed]).toEqual([now, now, 0]);
+			return random;
+		};
+		const first = await sample();
+		expect(await sample()).not.toBe(first);
 	});
 
 	it("freezes built-ins while allowing instance overrides", async () => {

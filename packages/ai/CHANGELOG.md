@@ -4,6 +4,7 @@
 
 ### Added
 
+- `DocumentAttachment` carries files, URIs or inline data in prompts and tool results. Models advertise native document input through `input`.
 - Added [Gemini Helium](../coding-agent/docs/providers.md#google-gemini) to `google` and `google-vertex` with five thinking levels and native audio and video input.
 - `VideoContent` carries inline clips or source references in user messages and tool results for models with native video input.
 - User messages and tool results can carry `AudioContent` to GPT-6.3 Astra via Responses and supported Gemini models via Interactions or GenerateContent.

@@ -491,7 +491,14 @@ describe("RPC prompt response semantics", () => {
 		const { lineHandler, runtimeHost, cleanup } = await startRpcMode({ withAuth: true, responseDelayMs: 0 });
 		const audio = { type: "audio", data: "YXVk", mimeType: "audio/wav" };
 		const video = { type: "video", data: "AAAAFGZ0eXBpc29tAAAAAGlzb20=", mimeType: "video/mp4", options: { fps: 2 } };
-		const attachments = [video, audio];
+		const pdf = {
+			type: "document",
+			filename: "report.pdf",
+			mimeType: "application/pdf",
+			options: { startPage: 2, endPage: 4 },
+			data: Buffer.from("%PDF-1.7\n%%EOF\n").toString("base64"),
+		};
+		const attachments = [video, pdf, audio];
 		try {
 			for (const type of ["prompt", "steer", "follow_up"]) {
 				lineHandler(JSON.stringify({ id: type, type, message: type, attachments }));
@@ -502,10 +509,18 @@ describe("RPC prompt response semantics", () => {
 				);
 				await runtimeHost.session.waitForIdle();
 			}
-			expect(runtimeHost.session.messages.find((m) => m.role === "user")?.content).toEqual([
-				{ type: "text", text: "prompt" },
-				...attachments,
-			]);
+			lineHandler(JSON.stringify({ id: "history", type: "get_messages" }));
+			await vi.waitFor(() => {
+				const history = parseOutputLines(rpcIo.outputLines).find((line) => line.id === "history");
+				expect(history?.data).toEqual({
+					messages: expect.arrayContaining([
+						expect.objectContaining({
+							role: "user",
+							content: [{ type: "text", text: "prompt" }, ...attachments],
+						}),
+					]),
+				});
+			});
 			expect(runtimeHost.session.getQueuedUserPrompts()).toEqual({
 				steering: [{ text: "steer", attachments }],
 				followUp: [{ text: "follow_up", attachments }],

@@ -1,7 +1,43 @@
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
-import type { JsonValue, Tool, ToolCall } from "../src/types.ts";
-import { validateToolArguments } from "../src/utils/validation.ts";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import type { DocumentAttachment, JsonInputContent, JsonValue, MediaContent, Tool, ToolCall } from "../src/types.ts";
+import { isDocumentAttachment, isVideoContent, validateToolArguments } from "../src/utils/validation.ts";
+
+describe("document attachment validation", () => {
+	const document = { type: "document", filename: "station.pdf", mimeType: "application/pdf" } as const;
+	const file = { kind: "file", path: "/reports/station.pdf", size: 42, mtimeMs: 123.5 } as const;
+	const uri = { kind: "uri", uri: "https://example.org/station.pdf" } as const;
+
+	it("accepts inline, deferred and referenced documents without changing video sources", () => {
+		expectTypeOf<DocumentAttachment>().toExtend<MediaContent>();
+		expectTypeOf<JsonInputContent<DocumentAttachment> & { note: string }>().toExtend<JsonValue>();
+		expect(isDocumentAttachment({ ...document, data: "JVBERg==" })).toBe(true);
+		expect(isDocumentAttachment({ ...document, data: "" })).toBe(true);
+		for (const source of [file, uri]) {
+			expect(isDocumentAttachment({ ...document, source, options: { startPage: 1, endPage: 2 } })).toBe(true);
+			expect(isVideoContent({ type: "video", mimeType: "video/mp4", source })).toBe(true);
+		}
+	});
+
+	it("requires a filename and exactly one document payload", () => {
+		const both = { ...document, source: file, data: "JVBERg==" };
+		expectTypeOf(both).not.toExtend<DocumentAttachment>();
+		expect(isDocumentAttachment(both)).toBe(false);
+		expect(isDocumentAttachment(document)).toBe(false);
+		expect(isDocumentAttachment({ type: "document", mimeType: "application/pdf", data: "JVBERg==" })).toBe(false);
+		expect(isDocumentAttachment({ ...document, source: { kind: "file", path: file.path } })).toBe(false);
+		expect(isDocumentAttachment({ ...document, source: { kind: "client", videoId: "clip" } })).toBe(false);
+	});
+
+	it("accepts one-based page bounds without coercion", () => {
+		for (const options of [{ startPage: 1 }, { endPage: 2 }]) {
+			expect(isDocumentAttachment({ ...document, source: file, options })).toBe(true);
+		}
+		for (const options of [{ startPage: 0 }, { endPage: 1.5 }, { startPage: "1" }, { fps: 2 }]) {
+			expect(isDocumentAttachment({ ...document, source: file, options })).toBe(false);
+		}
+	});
+});
 
 function createToolCallWithPlainSchema(
 	schema: Tool["parameters"],

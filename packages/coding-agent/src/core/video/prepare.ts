@@ -1,13 +1,26 @@
 import { hash } from "node:crypto";
-import type { InputContent, Message, TextContent, TranscriptContext, VideoContent } from "@earendil-works/pi-ai";
+import type {
+	DocumentAttachment,
+	InputContent,
+	Message,
+	TextContent,
+	TranscriptContext,
+	VideoContent,
+} from "@earendil-works/pi-ai";
+import { documentOmission } from "@earendil-works/pi-ai/utils/document";
 import { videoOmission } from "@earendil-works/pi-ai/utils/transform-messages";
 
-type Projection = VideoContent | TextContent | string;
+export type FileMedia = DocumentAttachment | VideoContent;
+type Projection = FileMedia | TextContent | string;
 
-/** Project newest clips first so older files cannot exhaust the inline budget. Preserve transcript order. */
-export async function prepareVideos(
+export function fileOmission(part: FileMedia, role: "user" | "toolResult", reason: string): TextContent {
+	return part.type === "video" ? videoOmission(role, reason) : documentOmission(role, reason);
+}
+
+/** Consider newest files first without changing the order of user or tool-result content. */
+export async function prepareFileMedia(
 	context: TranscriptContext,
-	project: (video: VideoContent, role: "user" | "toolResult") => Projection | Promise<Projection>,
+	project: (part: FileMedia, role: "user" | "toolResult") => Projection | Promise<Projection>,
 ): Promise<TranscriptContext> {
 	let messages: Message[] | undefined;
 	for (let i = context.messages.length - 1; i >= 0; i--) {
@@ -16,11 +29,11 @@ export async function prepareVideos(
 		let content: InputContent[] | undefined;
 		for (let j = message.content.length - 1; j >= 0; j--) {
 			const part = message.content[j];
-			if (part.type !== "video") continue;
+			if (part.type !== "video" && part.type !== "document") continue;
 			const replacement = await project(part, message.role);
 			if (replacement === part) continue;
 			content ??= message.content.slice();
-			content[j] = typeof replacement === "string" ? videoOmission(message.role, replacement) : replacement;
+			content[j] = typeof replacement === "string" ? fileOmission(part, message.role, replacement) : replacement;
 		}
 		if (!content) continue;
 		messages ??= context.messages.slice();
@@ -29,11 +42,13 @@ export async function prepareVideos(
 	return messages ? { ...context, messages } : context;
 }
 
-/** Interactions hashes the original clip identity, independent of the uploaded URI or inline fit. */
-export function canonicalVideoContext(context: TranscriptContext): Promise<TranscriptContext> {
-	return prepareVideos(context, (video) => {
-		if (video.source?.kind !== "file") return video;
-		const identity = hash("sha256", JSON.stringify([video.source, video.mimeType, video.options]));
-		return { type: "text", text: `[Video ${identity}]` };
+/** Interactions hashes the saved identity, independent of the request-only bytes or upload URI. */
+export function canonicalFileContext(context: TranscriptContext): Promise<TranscriptContext> {
+	return prepareFileMedia(context, (part) => {
+		if (part.source?.kind !== "file") return part;
+		const identity = [part.source, part.mimeType, part.options];
+		if (part.type === "document") identity.push(part.filename);
+		const digest = hash("sha256", JSON.stringify(identity));
+		return { type: "text", text: `[${part.type === "video" ? "Video" : "Document"} ${digest}]` };
 	});
 }

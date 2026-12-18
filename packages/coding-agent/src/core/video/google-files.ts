@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { type Api, type Model, ModelsError, type StreamOptions, type VideoContent } from "@earendil-works/pi-ai";
+import { type Api, type Model, ModelsError, type StreamOptions } from "@earendil-works/pi-ai";
 import { isRecord } from "@earendil-works/pi-ai/api/json-request";
 import {
 	googleFilesBaseUrl,
@@ -12,10 +10,11 @@ import {
 import { providerHeadersToRecord, removedProviderHeaderNames } from "@earendil-works/pi-ai/utils/headers";
 import { videoWireMimeType } from "@earendil-works/pi-ai/utils/video";
 import { raceWithAbortSignal } from "../../utils/abort.ts";
-import { matchesVideoFile, type VideoFile } from "../../utils/video-file.ts";
+import { type MediaFile, matchesMediaFile, openMediaFile } from "../../utils/media-file.ts";
 import { base64EncodedByteLength } from "../session-archive.ts";
+import type { FileMedia } from "./prepare.ts";
 
-type UploadSource = VideoFile | string;
+type UploadSource = MediaFile | string;
 
 interface Route {
 	base: string;
@@ -45,7 +44,7 @@ class FilesError extends ModelsError {
 }
 
 /** Runtime-owned Google Files references. Neither signed upload URLs nor credentials enter the transcript. */
-export class GoogleVideoFiles {
+export class GoogleFiles {
 	private readonly cache = new Map<string, Resource>();
 	private readonly pending = new Map<string, Upload>();
 	private readonly cleanup = new Set<Resource>();
@@ -53,16 +52,16 @@ export class GoogleVideoFiles {
 
 	/** Return a request-only URI, an omission reason, or undefined to leave inline handling to the caller. */
 	async prepare(
-		video: VideoContent,
+		part: FileMedia,
 		model: Model<Api>,
 		options?: StreamOptions,
 		inlineBytes?: number,
-	): Promise<VideoContent | string | undefined> {
+	): Promise<FileMedia | string | undefined> {
 		const base = googleFilesBaseUrl(model);
-		if (!base || (video.source && video.source.kind !== "file")) return undefined;
-		const source = video.data ?? video.source;
+		if (!base || (part.source && part.source.kind !== "file")) return undefined;
+		const source = part.data ?? part.source;
 		const bytes = inlineBytes ?? (typeof source === "string" ? source.length : base64EncodedByteLength(source.size));
-		const { processing } = googleVideoOptions(model, video.options);
+		const processing = part.type === "video" ? googleVideoOptions(model, part.options).processing : undefined;
 		if (processing !== "auto" && processing !== "agentic" && bytes <= googleVideoRequestLimit(model))
 			return undefined;
 
@@ -87,18 +86,14 @@ export class GoogleVideoFiles {
 				return "Gemini Files API requires authentication";
 			}
 			const route = { base, headers, fetch: options?.fetch ?? globalThis.fetch };
-			const mime = videoWireMimeType(video.mimeType, model.api);
+			const mime = part.type === "video" ? videoWireMimeType(part.mimeType, model.api) : part.mimeType;
 			const key = createHash("sha256")
-				.update(JSON.stringify([base, [...headers], mime, video.source]))
-				.update(video.data ?? "")
+				.update(JSON.stringify([base, [...headers], mime, part.source]))
+				.update(part.data ?? "")
 				.digest("hex");
 			const uri = await this.getUri(key, source, mime, route, signal);
-			return {
-				type: "video",
-				mimeType: video.mimeType,
-				source: { kind: "uri", uri },
-				...(video.options && { options: video.options }),
-			};
+			const { data: _data, source: _source, ...metadata } = part;
+			return { ...metadata, source: { kind: "uri", uri } };
 		} catch (error) {
 			signal?.throwIfAborted();
 			this.lifetime.signal.throwIfAborted();
@@ -150,7 +145,7 @@ export class GoogleVideoFiles {
 	): Promise<string> {
 		const size = typeof source === "string" ? Buffer.byteLength(source, "base64") : source.size;
 		const url = await startUpload(route, size, mime, signal);
-		const initial = await sendVideo(route.fetch, url, source, size, signal);
+		const initial = await sendFile(route.fetch, url, source, size, signal);
 		const name = initial.name;
 		if (typeof name !== "string" || !/^files\/[a-z0-9-]+$/.test(name))
 			throw new FilesError("Gemini Files API returned an invalid file name");
@@ -171,9 +166,10 @@ export class GoogleVideoFiles {
 				metadata = await fileMetadata(response, "status poll");
 			}
 			signal.throwIfAborted();
-			if (metadata.state === "FAILED") throw new FilesError("Gemini Files API failed to process the video");
+			const kind = mime.startsWith("video/") ? "video" : "document";
+			if (metadata.state === "FAILED") throw new FilesError(`Gemini Files API failed to process the ${kind}`);
 			if (metadata.state !== "ACTIVE" || metadata.uri !== `${GOOGLE}/v1beta/${name}`) {
-				throw new FilesError("Gemini Files API did not return an active video");
+				throw new FilesError(`Gemini Files API did not return an active ${kind}`);
 			}
 			const expiration = metadata.expirationTime ?? initial.expirationTime;
 			if (typeof expiration === "string") resource.expires = Date.parse(expiration);
@@ -249,7 +245,7 @@ async function startUpload(route: Route, size: number, mime: string, signal: Abo
 	return url;
 }
 
-async function sendVideo(
+async function sendFile(
 	fetch: typeof globalThis.fetch,
 	url: URL,
 	source: UploadSource,
@@ -274,10 +270,10 @@ async function sendVideo(
 	};
 	if (typeof source === "string") return send(Buffer.from(source, "base64"));
 	// The first caller can cancel while another waits, so the shared upload owns its own handle.
-	const handle = await open(source.path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+	const handle = await openMediaFile(source);
 	try {
-		if (!matchesVideoFile(source, await handle.stat())) {
-			throw new FilesError("Video changed before Gemini Files API upload");
+		if (!matchesMediaFile(source, await handle.stat())) {
+			throw new FilesError("File changed before Gemini Files API upload");
 		}
 		// Node and DOM declare different pipeThrough signatures for the same Web Streams implementation.
 		return await send(handle.readableWebStream() as unknown as ReadableStream<Uint8Array>);

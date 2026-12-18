@@ -61,7 +61,7 @@ describe("catalog sources snapshot", () => {
 		const catalogs = buildCatalog(PROVIDERS, sources, true);
 		const expected = {
 			name: "Gemini Helium",
-			input: ["text", "image", "audio", "video"],
+			input: ["text", "image", "audio", "video", "document"],
 			contextWindow: 1048576,
 			maxTokens: 65536,
 			reasoning: true,
@@ -143,6 +143,40 @@ describe("catalog sources snapshot", () => {
 		}
 	});
 
+	it("advertises documents on native file routes without leaking support through model clones", () => {
+		const { sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
+		const catalogs = buildCatalog(PROVIDERS, sources, true);
+		for (const [provider, id, supported] of [
+			["google", "gemini-2.5-flash", true],
+			["google", "gemini-4-neon", true],
+			["google", "deep-research-preview-04-2026", false],
+			["google", "gemma-4-31b-it", false],
+			["google-vertex", "gemini-3.8-flash", true],
+			["openai", "gpt-5", true],
+			["openai-codex", "gpt-6.3-astra", false],
+			["azure", "gpt-6.3-astra", true],
+			["cloudflare-ai-gateway", "gpt-6.3-astra", true],
+			["cloudflare-ai-gateway", "o3-mini", false],
+			["cloudflare-ai-gateway", "claude-opus-5-5", true],
+			["anthropic", "claude-sonnet-5-5", true],
+			["amazon-bedrock", "us.anthropic.claude-opus-5-5", true],
+			["amazon-bedrock", "amazon.nova-2-lite-v1:0", true],
+			["amazon-bedrock", "openai.gpt-6-astra", false],
+			["meta", "muse-spark-1.3", true],
+			["mistral", "codestral-latest", true],
+			["mistral", "zai-glm-5-3", false],
+			["opencode", "gemini-4-neon", true],
+			["opencode-go", "claude-haiku-5-5", true],
+			["github-copilot", "claude-opus-5.5", true],
+			["github-copilot", "gpt-6.2-astra", true],
+			["github-copilot", "gemini-4-neon", false],
+			["zai", "glm-5.4", false],
+		] as const) {
+			const model = catalogs[provider].chat.find((entry) => entry.id === id);
+			expect(model?.input.includes("document"), `${provider}/${id}`).toBe(supported);
+		}
+	});
+
 	it("maps both models.dev audio input forms on Responses, including models not in the snapshot", () => {
 		const { sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
 		const models = sources.modelsDev.openai.models!;
@@ -166,8 +200,14 @@ describe("catalog sources snapshot", () => {
 			"image",
 			"audio",
 			"video",
+			"document",
 		]);
-		expect(azure.chat.find((model) => model.id === "gpt-6.3-astra")?.input).toEqual(["text", "image", "audio"]);
+		expect(azure.chat.find((model) => model.id === "gpt-6.3-astra")?.input).toEqual([
+			"text",
+			"image",
+			"audio",
+			"document",
+		]);
 	});
 
 	it("tracks accessed models.dev keys and trims unreferenced providers", () => {

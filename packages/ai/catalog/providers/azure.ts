@@ -1,6 +1,7 @@
 import type { Model, ModelCost } from "../../src/types.ts";
 import { type ChatModel, defineProvider, mergeCompat } from "../define.ts";
 import { enableOpenAiGrammarTools, enableOpenAiNoneEffort } from "../families/openai.ts";
+import { enableOpenAiMedia } from "./openai.ts";
 
 // Azure Foundry deploys these with larger context windows than OpenAI's own short-tier defaults.
 // See models-sold-directly-by-azure docs.
@@ -50,7 +51,10 @@ export default defineProvider({
 	finalize: (model) => {
 		enableOpenAiGrammarTools(model);
 		// Azure deploys OpenAI's models, which accept the same efforts as on OpenAI.
-		if (model.api === "azure-openai-responses") enableOpenAiNoneEffort(model);
+		if (model.api === "azure-openai-responses") {
+			enableOpenAiMedia(model);
+			enableOpenAiNoneEffort(model);
+		}
 		if (model.api === "openai-completions") {
 			// Azure 400s on DeepSeek's `thinking` field and on every prompt cache parameter, and honours
 			// mid-convo system messages (#9645).

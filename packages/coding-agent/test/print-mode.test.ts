@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage, ImageContent, ToolResultMessage } from "@earendil-works/pi-ai";
@@ -7,6 +7,7 @@ import { parseArgs } from "../src/cli/args.ts";
 import { processFileArguments } from "../src/cli/file-processor.ts";
 import { buildInitialMessage } from "../src/cli/initial-message.ts";
 import * as outputGuard from "../src/core/output-guard.ts";
+import type { WorkingSessionHost } from "../src/core/working-session.ts";
 import type { AgentSessionEvent, SessionShutdownEvent } from "../src/index.ts";
 import { runPrintMode } from "../src/modes/print-mode.ts";
 
@@ -110,16 +111,19 @@ afterEach(() => {
 });
 
 describe("runPrintMode", () => {
-	it("attaches @file audio and images in argument order to only the first prompt", async () => {
+	it("attaches @file media in order to only the first prompt, without PDF bytes or paths in text (PIF-409)", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-print-media-"));
 		try {
 			const recording = join(dir, "recording.bin");
+			const report = join(dir, "report.pdf");
 			const picture = join(dir, "picture.png");
 			const wav = "UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAAA/wAB";
 			const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
 			writeFileSync(recording, wav, "base64");
+			writeFileSync(report, "%PDF-1.7\n% private document bytes\n%%EOF\n");
+			const { size, mtimeMs } = statSync(report);
 			writeFileSync(picture, png, "base64");
-			const parsed = parseArgs([`@${recording}`, `@${picture}`, "compare", "next"]);
+			const parsed = parseArgs([`@${recording}`, `@${report}`, `@${picture}`, "compare", "next"]);
 			const files = await processFileArguments(parsed.fileArgs, { autoResizeImages: false });
 			const initial = buildInitialMessage({
 				parsed,
@@ -134,10 +138,16 @@ describe("runPrintMode", () => {
 			});
 			expect(runtimeHost.session.prompt.mock.calls).toEqual([
 				[
-					`<file name="${recording}"></file>\n<file name="${picture}"></file>\n\ncompare`,
+					`<file name="${recording}"></file>\n<file name="report.pdf"></file>\n<file name="${picture}"></file>\n\ncompare`,
 					{
 						attachments: [
 							{ type: "audio", mimeType: "audio/wav", data: wav },
+							{
+								type: "document",
+								filename: "report.pdf",
+								mimeType: "application/pdf",
+								source: { kind: "file", path: realpathSync(report), size, mtimeMs },
+							},
 							{ type: "image", mimeType: "image/png", data: png },
 						],
 					},
@@ -147,6 +157,22 @@ describe("runPrintMode", () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+
+	it("rejects a malformed document in a restored print buffer before delivery (PIF-409)", async () => {
+		const host = createRuntimeHost(createAssistantMessage({ text: "done" }));
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		host.session.bindWorkingSessionHost.mockImplementation((mode: WorkingSessionHost) => {
+			const missingSource = { type: "document", filename: "brief.pdf", mimeType: "application/pdf" };
+			mode.restore([{ text: "summarize", attachments: [missingSource] }]);
+		});
+		const code = await runPrintMode(host as unknown as Parameters<typeof runPrintMode>[0], {
+			mode: "text",
+			initialMessage: "continue",
+		});
+		expect(code).toBe(1);
+		expect(error).toHaveBeenCalledWith("Invalid native print working-session buffers");
+		expect(host.session.prompt).not.toHaveBeenCalled();
 	});
 
 	it("emits session_shutdown in text mode", async () => {

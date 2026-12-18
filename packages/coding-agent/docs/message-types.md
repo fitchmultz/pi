@@ -69,12 +69,37 @@ interface VideoOptions {
   layers?: ("frames" | "audio" | "transcript")[];
   processing?: "auto" | "static" | "agentic";
 }
-
-type MediaContent = ImageContent | AudioContent | VideoContent;
-type InputContent = TextContent | MediaContent;
 ```
 
 Use base64 `data` for inline clips. Pi records local videos as file references and resolves them for the selected model at request time. URI and client references are provider-specific. See [video input and options](usage.md#ask-about-video).
+
+### DocumentAttachment
+
+```typescript
+type DocumentAttachment = {
+  type: "document";
+  filename: string;
+  mimeType: string;
+  options?: DocumentOptions;
+} & (
+  | { data: string; source?: never }
+  | { source: DocumentSource; data?: never }
+);
+
+type DocumentSource =
+  | { kind: "file"; path: string; size: number; mtimeMs: number }
+  | { kind: "uri"; uri: string };
+
+interface DocumentOptions {
+  startPage?: number;
+  endPage?: number;
+}
+
+type MediaContent = ImageContent | AudioContent | VideoContent | DocumentAttachment;
+type InputContent = TextContent | MediaContent;
+```
+
+Use a filename such as `report.pdf` and base64 `data` for inline documents. Local files use a `source` reference instead. Only Gemini accepts remote document URIs. Omit `options` for the whole document. On [supported Gemini inputs](usage.md#ask-about-documents), page numbers start at 1 and include both endpoints.
 
 ### ThinkingContent
 

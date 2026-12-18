@@ -86,10 +86,14 @@ const GPT_6_3_ASTRA: Model<"openai-responses"> = {
 	maxTokens: 128000,
 };
 
-// Only on direct Responses and the Cloudflare /openai passthrough, not on Azure or Codex.
-// https://developers.openai.com/api/docs/guides/tools-video-understanding
-export function enableOpenAiVideo(model: ChatModel): void {
-	if (model.id === GPT_6_3_ASTRA.id) model.input = [...model.input, "video"];
+// Apply after cloning the Codex catalog: it doesn't support these Responses inputs.
+export function enableOpenAiMedia(model: ChatModel): void {
+	// https://developers.openai.com/api/docs/guides/tools-video-understanding
+	if (model.api === "openai-responses" && model.id === GPT_6_3_ASTRA.id) model.input = [...model.input, "video"];
+	// Vision models on OpenAI and Azure accept PDFs even when models.dev omits application/pdf.
+	// https://developers.openai.com/api/docs/guides/file-inputs
+	// https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses#file-input
+	if (model.input.includes("image")) model.input = [...model.input, "document"];
 }
 
 export default defineProvider({
@@ -112,7 +116,7 @@ export default defineProvider({
 	finalize: (model) => {
 		if (model.api !== "openai-responses") return;
 		const responsesModel = model as Model<"openai-responses">;
-		enableOpenAiVideo(model);
+		enableOpenAiMedia(model);
 		enableOpenAiNoneEffort(model);
 		if (model.id === "gpt-5.5") mergeThinking(model, { minimal: null });
 		mergeCompat(responsesModel, { supportsStrictMode: true });

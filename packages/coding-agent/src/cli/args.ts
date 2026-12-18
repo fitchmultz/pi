@@ -424,7 +424,7 @@ ${chalk.bold("Options:")}
   --no-context-files, -nc        Disable AGENTS.md and CLAUDE.md discovery and loading
   --export <file> [output]       Export session file (.html default, .json, .jsonl; optional .gz/.zst) and exit
   --max-size <size>              With --export, shrink largest images if lossless export exceeds <size> (e.g. 10MB)
-  --list-models [search]         List models and image/audio/video input support (optional fuzzy search)
+  --list-models [search]         List models and supported input types (optional fuzzy search)
   --verbose                      Force verbose startup (overrides quietStartup setting)
   --tui-mode <mode>              TUI mode: fullscreen (default) or regular
   --approve, -a                  Trust project-local files for this run
@@ -458,6 +458,9 @@ ${chalk.bold("Examples:")}
 
   # Attach video to a model with video input
   ${APP_NAME} @demo.mp4 "Where does the screen freeze?"
+
+  # Compare documents with a model that supports both formats
+  ${APP_NAME} @report.pdf @proposal.docx "Which numbers changed?"
 
   # Non-interactive mode (process and exit)
   ${APP_NAME} -p "List all .ts files in src/"

@@ -109,7 +109,7 @@ To route a built-in provider through a proxy, set only its `baseUrl`. Its models
 
 ### Describe model input and caching
 
-List the inputs the model and its API support. For example, use `"input": ["text", "audio"]` for text and [audio](usage.md#ask-about-audio). Add `"video"` only for a [native video route](usage.md#ask-about-video).
+List the inputs the model and its API support. For example, use `"input": ["text", "audio"]` for text and [audio](usage.md#ask-about-audio). Add `"video"` for [video](usage.md#ask-about-video) or `"document"` for [document input](usage.md#ask-about-documents) only where supported. Document formats depend on the API.
 
 Use `inputLimits.images.resize` to control how Pi encodes new image attachments, `read` results, and tool-result images before storing them in conversation history:
 

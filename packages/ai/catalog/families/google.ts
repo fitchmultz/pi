@@ -17,7 +17,7 @@ export function addGeminiHelium(
 		...route,
 		id: GEMINI_HELIUM_ID,
 		name: "Gemini Helium",
-		input: ["text", "image", "audio", "video"],
+		input: ["text", "image", "audio", "video", "document"],
 		reasoning: true,
 		thinkingLevelMap: getEffortThinkingLevelMap([
 			{ type: "effort", values: ["minimal", "low", "medium", "high", "xhigh"] },

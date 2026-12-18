@@ -3,6 +3,7 @@ import { Container, Markdown, type MarkdownTheme } from "@earendil-works/pi-tui"
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import { theme } from "../../../core/theme/theme.ts";
 import { getMarkdownTheme } from "../../../core/theme/widgets.ts";
+import { documentLabel } from "../../../core/tools/render-utils.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
 import { type MessageImageDisplayOptions, MessageImagesContainer } from "./message-images.ts";
 import { ThemedText } from "./themed-text.ts";
@@ -17,15 +18,21 @@ export function attachmentLabels(content: readonly InputContent[], context: "mes
 	let images = 0;
 	let audio = 0;
 	let videos = 0;
+	let documents = 0;
+	const labels: string[] = [];
 	for (const part of content) {
 		if (part.type === "image") images++;
 		else if (part.type === "audio") audio++;
 		else if (part.type === "video") videos++;
+		else if (part.type === "document") {
+			if (context === "queue") documents++;
+			else labels.push(documentLabel(part.filename, part.options));
+		}
 	}
-	const labels: string[] = [];
 	if (context === "queue" && images) labels.push(images === 1 ? "[image]" : `[${images} images]`);
 	if (audio) labels.push(audio === 1 ? "[audio]" : `[${audio} audio clips]`);
 	if (videos) labels.push(videos === 1 ? "[video]" : `[${videos} videos]`);
+	if (documents) labels.push(documents === 1 ? "[document]" : `[${documents} documents]`);
 	return labels.join(" ");
 }
 

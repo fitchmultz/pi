@@ -40,7 +40,7 @@
  * or I/O in the VM, nothing can ever resume it.
  * `globalsJson` lists `{ name, spread }`; `a.b` names are grouped into a frozen `a` object.
  * `bridge(kind, a, b, c, d)` with kind "call" or "global" (id, name, argsJson),
- * "output" ("text", "console", "image", "audio", "video" or "imageField", data, length, mimeType?), or "done" (ok, valueJsonOrErrorJson, writesJson).
+ * "output" ("text", "console", "image", "audio", "video", "document" or "imageField", data, length, mimeType?), or "done" (ok, valueJsonOrErrorJson, writesJson).
  * Output returns true on success, false or null on overflow, or a media validation error message.
  *
  * Before anything else the prelude freezes the built-ins and makes the built-in globals read-only.
@@ -599,16 +599,17 @@ const PRELUDE_BODY = `
 	}
 
 	function isMediaBlock(value) {
-		// Metadata without a payload or handle is ordinary JSON. Never print malformed audio bytes as text.
+		// Metadata without a payload or handle is ordinary JSON. Never print attachment bytes as text.
 		const type = value?.type;
 		return type === "image" ||
 			(type === "audio" && Object.hasOwn(value, "data")) ||
-			(type === "video" && typeof value.handle === "string" && typeof value.mimeType === "string");
+			(type === "video" && typeof value.handle === "string" && typeof value.mimeType === "string") ||
+			(type === "document" && (typeof value.handle === "string" || typeof value.data === "string" || value.source?.kind));
 	}
 
 	// The text lines and media blocks show() prints for a result, in the forms tools resolve to:
 	// - a string: as it is;
-	// - an image, audio block or video handle: its note, then the attachment;
+	// - a media block or handle: its note, then the attachment;
 	// - an MCP result ({ content: blocks, structuredContent?, isError? }): the blocks, as a direct call shows
 	//   them, after "FAILED:" for an error result and one line of JSON with any other fields. structuredContent
 	//   repeats the blocks and is left out;
@@ -682,14 +683,18 @@ const PRELUDE_BODY = `
 			for (const block of media) {
 				// A malformed attachment must not end the script and lose the results after it.
 				try {
-					if (block.type === "audio") {
+					const type = block.type;
+					if (type === "audio") {
 						const { data, mimeType } = block;
 						if (typeof data !== "string" || typeof mimeType !== "string" || !mimeType.toLowerCase().startsWith("audio/")) {
 							throw new TypeErrorCtor("invalid audio block: expected base64 data and an audio MIME type");
 						}
 						output("audio", data, mimeType);
-					} else if (block.type === "video") output("video", block.handle);
-					else if (block.type === "imageField") output("imageField", block.data, block.mimeType);
+					} else if (type === "video" || type === "document") {
+						const handle = block.handle;
+						if (typeof handle === "string") output(type, handle);
+						else output("text", "[Document unavailable]");
+					} else if (type === "imageField") output(type, block.data, block.mimeType);
 					else image(block);
 				} catch (error) {
 					output("text", failure(error));

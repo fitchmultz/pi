@@ -284,7 +284,7 @@ When a connected server offers [resources](https://modelcontextprotocol.io/speci
 
 - `list_mcp_resources` lists resources as JSON: `{ server?, resources: [{ server, uri, name, ... }], nextCursor? }`. With `server`, it lists one page; `cursor` continues with the next page. Without `server`, it lists every resource from every server.
 - `list_mcp_resource_templates` lists URI templates for resources the servers do not list directly.
-- `read_mcp_resource` reads a resource by `server` and `uri`. Text, images, [audio](usage.md#ask-about-audio) and [video](usage.md#ask-about-video) reach the model inline. Pi also saves non-image binary resources to temporary files and returns their paths. Scripts receive `{ server, uri, contents }`.
+- `read_mcp_resource` reads a resource by `server` and `uri`. Text, images, [audio](usage.md#ask-about-audio) and [video](usage.md#ask-about-video) reach the model inline. Pi also saves non-image binary resources to temporary files and returns their paths. Use `read` on a saved [document](usage.md#ask-about-documents) to attach it. Scripts receive `{ server, uri, contents }`.
 
 These tools reach every enabled, non-hidden server with resources. Their exposure is the widest exposure among those servers: `direct`, then `codemode` or `deferred`. Resource links in tool results identify `read_mcp_resource` and the server.
 
