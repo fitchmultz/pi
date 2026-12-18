@@ -96,12 +96,16 @@ describe("codemode renderer", () => {
 		);
 	});
 
-	it("still flags a failed script when the output budget cut out its error", () => {
+	it.each([
+		"Warning: truncated output (original token count: 50)\nTotal output lines: 6\n\n…50 tokens truncated…",
+		"Warning: truncated output (original token count: 157)\nTotal output lines: 8\n\nScript error:\nPrinted by script\n…132 tokens truncated…mous> (codemode.js:2:69)",
+		"Script error:\nError: real failure\nScript error:\nQuoted by the exception",
+	])("does not attribute a missing or ambiguous error to a printed label (%#)", (output) => {
 		const text = render(
 			{
 				content: [
 					{ type: "text", text: "Script failed\nWall time 0.1 seconds\nOutput:\n" },
-					{ type: "text", text: "Warning: truncated output (original token count: 50)" },
+					{ type: "text", text: output },
 				],
 				details: { calls: [] },
 			},
