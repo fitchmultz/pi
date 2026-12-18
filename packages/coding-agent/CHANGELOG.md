@@ -143,6 +143,7 @@
 - Fixed text print mode losing the final reply or error after a context-only message or failed overflow recovery.
 - Background Codemode completions now commit and steer an ongoing wake-up turn without waiting for its answer. One-shot print and JSON runs explain that exit cancels unfinished scripts.
 - Fixed mismatched call IDs after a Codemode timeout and missing terminal diagnostics in long nested errors. Store commit failures now report the largest current keys and attempted write size.
+- Failed `codemode` cards now show the script error before nested calls, so compact view no longer shows a successful call in place of the failure (PIF-400).
 - `ls` stops checking entries on cancellation and releases abort listeners when a directory cannot be listed (PIF-383).
 - `tool_search` shows how to call tools through `codemode` when their direct declarations are hidden (PIF-384).
 - `read` gives direct calls and scripts the same shell-quoted path for recovering oversized lines after `change_dir` (PIF-385).

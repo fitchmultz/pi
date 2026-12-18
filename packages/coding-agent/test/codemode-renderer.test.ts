@@ -60,6 +60,57 @@ describe("codemode renderer", () => {
 		expect(text).toBe('✓ read {"path":"a"} 5ms\n\nhello');
 	});
 
+	it("shows the script failure ahead of successful calls and partial output in compact view", () => {
+		const component = new ToolExecutionComponent(
+			"codemode",
+			"call",
+			{ code: "text(await tools.read({path:'a'})); throw new Error('missing sample')" },
+			{ compactView: true },
+			codemodeRenderers,
+			{ requestRender() {} } as TUI,
+			"/",
+		);
+		const rows = () => component.render(40).map((line) => stripTerminalSequences(line).trim());
+		const details: CodemodeToolDetails = {
+			calls: [{ id: "call/1", name: "read", args: '{"path":"a"}', status: "ok", durationMs: 5 }],
+		};
+		component.markExecutionStarted();
+		component.updateResult({ content: [], details, isError: false }, true);
+		expect(rows()).toEqual(["codemode", '✓ read {"path":"a"} 5ms']);
+		component.updateResult({
+			content: [
+				{ type: "text", text: "Script failed\nWall time 0.1 seconds\nOutput:\n" },
+				{
+					type: "text",
+					text: "partial output\nScript error:\nError: missing sample\n    at <anonymous> (codemode.js:1:41)",
+				},
+			],
+			details,
+			isError: true,
+			durationMs: 100,
+		});
+		expect(rows()).toEqual(["codemode", "✗ Error: missing sample"]);
+		component.setExpanded(true);
+		expect(rows()).toEqual(
+			expect.arrayContaining(['✓ read {"path":"a"} 5ms', "partial output", "Error: missing sample", "Took 0.1s"]),
+		);
+	});
+
+	it("still flags a failed script when the output budget cut out its error", () => {
+		const text = render(
+			{
+				content: [
+					{ type: "text", text: "Script failed\nWall time 0.1 seconds\nOutput:\n" },
+					{ type: "text", text: "Warning: truncated output (original token count: 50)" },
+				],
+				details: { calls: [] },
+			},
+			true,
+			false,
+		);
+		expect(text).toMatch(/^✗ Script failed\n/);
+	});
+
 	it("shows the cost of model calls and their total", () => {
 		const call = { name: "models.classify", args: "scorer/judge", status: "ok" as const, durationMs: 5 };
 		const text = render({
