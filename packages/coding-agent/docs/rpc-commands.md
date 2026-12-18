@@ -106,7 +106,7 @@ Response:
 
 ### clear_queue
 
-Remove queued steering and follow-up messages and return their text.
+Clear both the steering and follow-up queues, including queued custom messages. The response contains only the prompt text. Unlike [Alt+Up](usage.md#change-direction) in the editor, this also removes queued background completions.
 
 ```json
 {"type": "clear_queue"}

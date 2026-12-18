@@ -528,8 +528,10 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			// A boundary draft may just have committed a notice without a message_end event.
 			if (monitor?.receipts.pending.size) schedule();
 		});
-		pi.on("agent_settled", (_event, ctx) => {
+		pi.on("agent_settled", (event, ctx) => {
 			if (!monitor) return;
+			// An abort after turn_end (including during retry backoff) can skip agent_before_settle.
+			if (event.aborted) suppressWake();
 			monitor.receipts.update(ctx.sessionManager);
 			for (const id of monitor.receipts.pending) {
 				if (!monitor.receipts.seen.has(id)) monitor.receipts.pending.delete(id);

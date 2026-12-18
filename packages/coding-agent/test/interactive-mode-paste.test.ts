@@ -1,3 +1,4 @@
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import {
 	type Component,
 	Container,
@@ -17,6 +18,7 @@ import { getEditorTheme } from "../src/core/theme/widgets.ts";
 import { WorkingSessionGate } from "../src/core/working-session.ts";
 import { CustomEditor } from "../src/modes/interactive/components/custom-editor.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
+import { createHarness } from "./suite/harness.ts";
 
 // Pastes over 10 lines collapse into a marker whose content only the receiving editor can expand.
 const COLLAPSED_PASTE_LINE_COUNT = 12;
@@ -148,21 +150,59 @@ describe("InteractiveMode keeps collapsed paste content when it moves a draft", 
 		});
 	});
 
-	test("when queued messages are restored above it", () => {
-		const editor = new Editor(ui, getEditorTheme());
-		const host = {
-			editor,
-			clearAllQueues: () => ({ steering: [], followUp: ["queued follow-up"] }),
-			updatePendingMessagesDisplay() {},
-		};
-		const restoreQueuedMessagesToEditor = Reflect.get(InteractiveMode.prototype, "restoreQueuedMessagesToEditor") as (
-			this: typeof host,
-		) => number;
-
-		const draft = pastedText("draft");
-		paste(editor, draft);
-		restoreQueuedMessagesToEditor.call(host);
-
-		expect(submit(editor)).toBe(`queued follow-up\n\n${draft}`);
+	test.each(["edit", "clear"])("queued prompts and background completions during %s", async (action) => {
+		const h = await createHarness();
+		const { session } = h;
+		const streaming = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		h.setResponses([
+			async () => {
+				streaming.resolve();
+				await release.promise;
+				return fauxAssistantMessage("waiting");
+			},
+			fauxAssistantMessage("received completion"),
+			fauxAssistantMessage("received follow-up"),
+		]);
+		const prompt = session.prompt("launch");
+		try {
+			await streaming.promise;
+			await session.sendCustomMessage(
+				{ customType: "agent-completion", content: "result", display: true },
+				{ deliverAs: "steer", triggerTurn: true },
+			);
+			await session.steer("queued steer");
+			await session.followUp("queued follow-up");
+			await session.sendCustomMessage(
+				{ customType: "finished", content: "notice", display: true, followUpKey: "job" },
+				{ deliverAs: "followUp" },
+			);
+			if (action === "edit") {
+				const editor = new Editor(ui, getEditorTheme());
+				const host = Object.assign(Object.create(InteractiveMode.prototype), {
+					runtimeHost: { session },
+					editor,
+					compactionQueuedMessages: [],
+					updatePendingMessagesDisplay() {},
+					showStatus() {},
+				}) as { handleDequeue(): void };
+				const draft = pastedText("draft");
+				paste(editor, draft);
+				host.handleDequeue();
+				expect(submit(editor)).toBe(`queued steer\n\nqueued follow-up\n\n${draft}`);
+				expect(session.agent.getQueuedMessages().followUp).toMatchObject([{ followUpKey: "job" }]);
+			} else {
+				expect(session.clearQueue()).toEqual({ steering: ["queued steer"], followUp: ["queued follow-up"] });
+			}
+			release.resolve();
+			await prompt;
+			expect(session.messages.flatMap((message) => (message.role === "custom" ? [message.customType] : []))).toEqual(
+				action === "edit" ? ["agent-completion", "finished"] : [],
+			);
+		} finally {
+			release.resolve();
+			await prompt;
+			h.cleanup();
+		}
 	});
 });

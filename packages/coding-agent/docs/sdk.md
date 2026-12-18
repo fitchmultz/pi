@@ -114,6 +114,8 @@ A prompt sent while the session is already streaming must specify whether it sho
 
 A steering message enters after the current assistant turn and its tool calls. A follow-up enters after the current run finishes its pending work. `steer()` and `followUp()` expose those behaviors directly and return `"queued"` if the input was queued (including after an extension transformed it), or `"handled"` if an extension consumed it.
 
+`session.clearQueue("user")` withdraws user prompts from both queues for editing, like [Alt+Up](usage.md#change-direction). Queued custom messages, including background completions, keep their order. `session.clearQueue()` clears both queues entirely, like RPC [`clear_queue`](rpc-commands.md#clear_queue). Both forms return only prompt text as `{ steering, followUp }`.
+
 `abort()` stops the active operation and waits for the session to become idle. `waitForIdle()` waits without aborting it.
 
 ### Quoted replies

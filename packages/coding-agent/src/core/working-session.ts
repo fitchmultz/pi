@@ -60,6 +60,8 @@ export interface WorkingSession {
 	version: 1;
 	createdAt: string;
 	boundary: WorkingSessionBoundary;
+	/** Only for the continuation accompanying a managed restart; not part of subsequent captures. */
+	restartMessageSource?: "user" | "shell";
 	cwd: string;
 	sessionFile?: string;
 	sessionDir: string;
@@ -365,6 +367,12 @@ function validateWorkingSession(value: unknown, wire = false): WorkingSession {
 	if (!record(value)) fail("(root)");
 	if (value.version !== 1) fail("version");
 	if (!["turn", "settled"].includes(String(value.boundary))) fail("boundary");
+	if (
+		value.restartMessageSource !== undefined &&
+		value.restartMessageSource !== "user" &&
+		value.restartMessageSource !== "shell"
+	)
+		fail("restartMessageSource");
 	if (typeof value.cwd !== "string" || !isAbsolute(value.cwd)) fail("cwd");
 	if (typeof value.sessionDir !== "string" || (value.sessionDir !== "" && !isAbsolute(value.sessionDir)))
 		fail("sessionDir");

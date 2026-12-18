@@ -188,6 +188,10 @@ class PendingMessageQueue {
 		this.messages = [];
 	}
 
+	clearUserMessages(): void {
+		this.messages = this.messages.filter((message) => message.role !== "user");
+	}
+
 	snapshot(): AgentMessage[] {
 		return this.messages.slice();
 	}
@@ -396,6 +400,13 @@ export class Agent {
 	clearAllQueues(): void {
 		this.clearSteeringQueue();
 		this.clearFollowUpQueue();
+	}
+
+	/** Withdraw editable prompts without disturbing queued extension messages or their order. */
+	clearQueuedUserMessages(): void {
+		this.beforeMutation?.();
+		this.steeringQueue.clearUserMessages();
+		this.followUpQueue.clearUserMessages();
 	}
 
 	/** Returns true when either queue still contains pending messages. */

@@ -627,6 +627,45 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		await h.session.prompt("Continue");
 		expect(notices(h)).toHaveLength(1);
 	});
+	it.each(["agent_end", "auto_retry_start"] as const)(
+		"records completions without waking after an abort at %s, including on resume",
+		async (boundary) => {
+			const h = await harness(undefined, [], {
+				allowAssistantErrors: boundary === "auto_retry_start",
+				settings: { compaction: { enabled: false }, retry: { enabled: true, maxRetries: 1 } },
+			});
+			const first = seedRunningJob(h);
+			const second = seedRunningJob(h);
+			const third = seedRunningJob(h);
+			h.setResponses([
+				boundary === "agent_end"
+					? fauxAssistantMessage("Finished foreground turn")
+					: fauxAssistantMessage("", { stopReason: "error", errorMessage: "HTTP 503 service unavailable" }),
+				fauxAssistantMessage("Unexpected wake"),
+			]);
+			const unsubscribe = h.session.subscribe((event) => {
+				if (event.type === boundary) void h.session.abort();
+			});
+			await h.session.prompt("Start");
+			unsubscribe();
+			expect(h.eventsOfType("agent_settled")).toMatchObject([{ aborted: true }]);
+			first.finish();
+			await until(() => notices(h).length === 1 && h.session.isIdle);
+			expect(h.faux.state.callCount).toBe(1);
+
+			await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+			const resumed = await harness(SessionManager.open(h.sessionManager.getSessionFile()!));
+			resumed.setResponses([fauxAssistantMessage("Continued"), fauxAssistantMessage("Woke after new prompt")]);
+			second.finish();
+			await until(() => notices(resumed).length === 2 && resumed.session.isIdle);
+			expect(resumed.faux.state.callCount).toBe(0);
+
+			await resumed.session.prompt("Continue");
+			third.finish();
+			await until(() => notices(resumed).length === 3 && resumed.session.isIdle);
+			expect(resumed.session.getLastAssistantText()).toBe("Woke after new prompt");
+		},
+	);
 	it.each(["in place", "after reload"])(
 		"clears abort wake suppression when an extension custom-message run resumes (%s)",
 		async (delivery) => {
