@@ -261,7 +261,7 @@
     },
     "app.message.dequeue": {
       "$ref": "#/$defs/KeybindingValue",
-      "description": "Restore queued messages"
+      "description": "Restore queued prompts"
     },
     "app.clipboard.pasteImage": {
       "$ref": "#/$defs/KeybindingValue",
