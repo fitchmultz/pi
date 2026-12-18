@@ -1003,6 +1003,29 @@ describe("Google Interactions request projection", () => {
 });
 
 describe("Google Interactions stored history", () => {
+	it("opts out of cache writes for each hop of one turn without breaking or changing later turns", async () => {
+		const { fetch, bodies } = stub(
+			answer("first"),
+			sse(completed("partial", "requires_continuation", { continuation_token: "more" })),
+			answer("second"),
+			answer("third"),
+		);
+		const first = await send(fetch, [initial]).result();
+		const second = await send(fetch, [initial, first, next], { cacheRetention: "none" }).result();
+		const third = await send(fetch, [initial, first, next, second, prompt("again")], {
+			cacheRetention: "long",
+		}).result();
+
+		expect(third.responseId).toBe("third");
+		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "first", "partial", "second"]);
+		expect(bodies.map((body) => body.cache_control)).toEqual([
+			undefined,
+			{ mode: "off" },
+			{ mode: "off" },
+			undefined,
+		]);
+	});
+
 	it("preserves audio in a tool delta and the full replay after the stored turn expires", async () => {
 		const { fetch, bodies } = stub(
 			toolAnswer("recording"),

@@ -20,6 +20,7 @@ import {
 	MediaProcessing,
 	type Part,
 	PartMediaResolutionLevel,
+	RequestCacheControlMode,
 	type ThinkingConfig,
 	VideoMetadataContentLayer,
 } from "@google/genai";
@@ -574,6 +575,7 @@ function buildHopUsage(
 		input: Math.max(0, promptTokens - cacheRead),
 		output: (usageMetadata.candidatesTokenCount || 0) + thoughts,
 		cacheRead,
+		// GenerateContent reports cache reads, not how much of the remaining input was written.
 		cacheWrite: 0,
 		reasoning: thoughts,
 		totalTokens: usageMetadata.totalTokenCount || 0,
@@ -590,6 +592,14 @@ function buildHopUsage(
 		applyGoogleServiceTierPricing(model, usage, usageMetadata.serviceTier);
 	}
 	return { usage, promptTokens };
+}
+
+/** Gemini 4 can opt out of writes per request without disabling reads or stored history. */
+export function shouldDisableGoogleCacheWrites(
+	model: Model<GoogleChatApi>,
+	retention: StreamOptions["cacheRetention"],
+): boolean {
+	return retention === "none" && getGeminiVersion(model.id)?.major === 4 && sendsToGeminiApi(model);
 }
 
 function buildParams(
@@ -626,6 +636,9 @@ function buildParams(
 		automaticContinuation: false,
 		// Opt out of Gemini Developer API request logging; @google/genai rejects `store` on Vertex.
 		...(sendsToGeminiApi(model) && { store: false }),
+		...(shouldDisableGoogleCacheWrites(model, options.cacheRetention) && {
+			cacheControl: { mode: RequestCacheControlMode.OFF },
+		}),
 		// gemini-4-neon intermittently omits its end-of-turn stop token and emits a raw "\nuser\n"
 		// turn header followed by a fabricated user turn and tool calls.
 		...(needsGoogleNeonStopSequence(model) && { stopSequences: ["\nuser\n"] }),

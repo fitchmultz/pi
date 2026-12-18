@@ -40,6 +40,7 @@ import {
 	isGoogleStrictToolRejectionError,
 	needsGoogleNeonStopSequence,
 	resolveGoogleThinkingLevel,
+	shouldDisableGoogleCacheWrites,
 	supportsGoogleStrictToolSampling,
 	supportsGoogleTemperature,
 } from "./google-shared.ts";
@@ -123,6 +124,7 @@ function streamInteractions(
 					...(needsGoogleNeonStopSequence(model) ? { stop_sequences: ["\nuser\n"] } : {}),
 				},
 				service_tier: options?.serviceTier ?? "standard",
+				...(shouldDisableGoogleCacheWrites(model, options?.cacheRetention) && { cache_control: { mode: "off" } }),
 				store: options?.store,
 				background: options?.background ?? false,
 				stream: !options?.background,
@@ -990,6 +992,7 @@ function buildUsage(
 		input: Math.max(0, prompt - cacheRead),
 		output: completion,
 		cacheRead,
+		// Interactions reports cache reads, not how much of the remaining input was written.
 		cacheWrite: 0,
 		reasoning,
 		totalTokens: rePrefilled
