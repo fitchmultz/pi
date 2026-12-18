@@ -101,11 +101,13 @@ for (const dependency of Object.keys(pkg.dependencies || {})) {
   }
 }
 record("start");
-setTimeout(() => {
+function finish() {
   if (process.env.FAIL_PACKAGE === name) { record("failed"); process.exit(17); }
   fs.writeFileSync(path.join(cwd, "finished"), "");
   record("finish");
-}, process.env.FAIL_PACKAGE ? (process.env.FAIL_PACKAGE === name ? 10 : 200) : 40);
+}
+if (process.env.FAIL_PACKAGE) setTimeout(finish, process.env.FAIL_PACKAGE === name ? 10 : 200);
+else finish();
 `);
 	const events = join(root, "events.jsonl");
 	return { root, events, packages, env: { ...process.env,
@@ -117,21 +119,30 @@ setTimeout(() => {
 test("builds every runtime package after its dependencies with bounded overlap, native PWD and AI model-data mode", async (t) => {
 	for (const offline of [false, true]) {
 		const fixture = await createBuildFixture(t);
-		const result = spawnSync(process.execPath, [join(fixture.root, "scripts/build.mjs"), ...(offline ? ["--offline"] : [])], {
+		// Observe the scheduler's own children. Their nested compiler scripts can start far apart on a busy runner.
+		const observer = join(fixture.root, "observe.cjs");
+		await writeFile(observer, `
+const { subscribe } = require("node:diagnostics_channel");
+let active = 0;
+let peak = 0;
+subscribe("child_process", ({ process: child }) => {
+  child.once("spawn", () => { peak = Math.max(peak, ++active); });
+  child.once("close", () => { active--; });
+});
+process.once("exit", () => require("node:fs").writeFileSync(1, JSON.stringify({ active, peak })));
+`);
+		const result = spawnSync(process.execPath, ["--require", observer, join(fixture.root, "scripts/build.mjs"), ...(offline ? ["--offline"] : [])], {
 			cwd: fixture.root, env: fixture.env, encoding: "utf8",
 		});
 		assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 		const events = (await readFile(fixture.events, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
 		const starts = events.filter((event) => event.phase === "start");
 		assert.deepEqual(starts.map((event) => event.name).sort(), fixture.packages.map((pkg) => basename(pkg.directory)).sort());
-		let active = 0;
-		let peak = 0;
 		for (const event of events) {
 			assert.equal(event.pwd, event.cwd);
 			assert.deepEqual(event.args, [event.name === "ai" && offline ? "build:offline" : "build"]);
-			active += event.phase === "start" ? 1 : -1;
-			peak = Math.max(peak, active);
 		}
+		const { active, peak } = JSON.parse(result.stdout);
 		assert.equal(active, 0, "all owned builds must finish");
 		assert.equal(peak, 2, "overlap independent builds without exceeding two active children");
 	}
