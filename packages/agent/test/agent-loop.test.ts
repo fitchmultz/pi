@@ -474,7 +474,7 @@ describe("agentLoop with AgentMessage", () => {
 			{
 				model: faux.getModel(),
 				convertToLlm: identityConverter,
-				formatMissingToolError: (name) => {
+				missingToolError: ({ name }) => {
 					if (name === "throws") throw new Error("formatter failed");
 					if (name === "empty") return "";
 					if (name === "known") return `Load ${name} first`;
@@ -2529,19 +2529,37 @@ describe("runToolCall", () => {
 	});
 
 	it("checks cancellation before formatting missing tool errors", async () => {
-		const formatMissingToolError = vi.fn(() => "Load it first");
+		const missingToolError = vi.fn(() => "Load it first");
 		const outcome = await runToolCall(call("x", "missing", {}), {
 			tools: [],
 			assistantMessage,
 			context: { messages: [] },
 			signal: AbortSignal.abort(),
-			formatMissingToolError,
+			missingToolError,
 		});
 		expect(outcome).toMatchObject({
 			result: { content: [{ type: "text", text: "Operation aborted" }] },
 			isError: true,
 		});
-		expect(formatMissingToolError).not.toHaveBeenCalled();
+		expect(missingToolError).not.toHaveBeenCalled();
+	});
+
+	it("answers a call of a tool it does not have with missingToolError's text, else not found", async () => {
+		const options = {
+			tools: [echo],
+			assistantMessage,
+			context: { messages: [] },
+			missingToolError: ({ name }: { name: string }) =>
+				name === "hidden" ? "Call hidden from a script" : undefined,
+		};
+		expect(await runToolCall(call("a", "hidden", {}), options)).toMatchObject({
+			result: { content: [{ type: "text", text: "Call hidden from a script" }] },
+			isError: true,
+		});
+		expect(await runToolCall(call("b", "missing", {}), options)).toMatchObject({
+			result: { content: [{ type: "text", text: "Tool missing not found" }] },
+			isError: true,
+		});
 	});
 
 	it("lets afterToolCall replace structured content and drops it when only content is replaced", async () => {

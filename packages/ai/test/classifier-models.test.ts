@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { InMemoryCredentialStore } from "../src/auth/credential-store.ts";
+import { getClassifierApiProvider, getImagesApiProvider } from "../src/compat.ts";
 import { createModels, createProvider, getModelType } from "../src/models.ts";
 import {
 	builtinModels,
@@ -7,7 +8,15 @@ import {
 	getBuiltinClassifierModel,
 	getBuiltinClassifierModels,
 } from "../src/providers/all.ts";
-import type { Api, ClassifierApi, ClassifierContext, ClassifierModel, ClassifierResult, Model } from "../src/types.ts";
+import type {
+	Api,
+	AssistantImages,
+	ClassifierApi,
+	ClassifierContext,
+	ClassifierModel,
+	ClassifierResult,
+	Model,
+} from "../src/types.ts";
 import { AssistantMessageEventStream } from "../src/utils/event-stream.ts";
 
 function classifierModel(provider: string, id: string): ClassifierModel<ClassifierApi> {
@@ -51,6 +60,85 @@ const context: ClassifierContext = {
 };
 
 describe("Models with classifier models", () => {
+	it("lists the classifier and image APIs a created provider implements", () => {
+		const result = async (model: ClassifierModel<ClassifierApi>): Promise<ClassifierResult> => ({
+			api: model.api,
+			provider: model.provider,
+			model: model.id,
+			answers: {},
+			stopReason: "stop",
+			timestamp: 0,
+		});
+		const provider = createProvider({
+			id: "lister",
+			auth: {},
+			models: [],
+			classifiers: { "test-classifier": { classify: result }, "unset-classifier": undefined },
+		});
+		expect(provider.classifierApis).toEqual(["test-classifier"]);
+		expect(provider.imageApis).toBeUndefined();
+
+		const painter = createProvider({
+			id: "painter",
+			auth: {},
+			models: [],
+			images: {
+				"test-images": { generateImages: async () => ({}) as AssistantImages },
+				"unset-images": undefined,
+			},
+		});
+		expect(painter.imageApis).toEqual(["test-images"]);
+		expect(painter.classifierApis).toBeUndefined();
+		expect(painter.chatApis).toBeUndefined();
+	});
+
+	it("lists the chat APIs of a created provider: map keys, or a single implementation's creation-time models", async () => {
+		const streams = {
+			stream: () => new AssistantMessageEventStream(),
+			streamSimple: () => new AssistantMessageEventStream(),
+		};
+		const load = vi.fn(() => [chatModel("mapped", "a")]);
+		const mapped = createProvider({ id: "mapped", auth: {}, models: load, api: { "test-chat": streams } });
+		expect(mapped.chatApis).toEqual(["test-chat"]);
+		expect(load).not.toHaveBeenCalled();
+
+		const single = createProvider({
+			id: "single",
+			auth: {},
+			models: [chatModel("single", "a"), chatModel("single", "b"), classifierModel("single", "c")],
+			api: streams,
+			fetchModels: async () => [{ ...chatModel("single", "d"), api: "other-chat" }],
+		});
+		expect(single.chatApis).toEqual(["test-chat"]);
+		// A catalog refresh adds models but not apis: the list says what the code was built for.
+		await single.refreshModels?.({
+			allowNetwork: true,
+			signal: new AbortController().signal,
+			publish: async (publication) => {
+				publication.update?.();
+				return true;
+			},
+		});
+		expect(single.getModels().map((model) => model.id)).toContain("d");
+		expect(single.chatApis).toEqual(["test-chat"]);
+	});
+
+	it("registers every built-in classifier and image API in the compat registries", () => {
+		for (const api of [
+			"typesafe-system-one",
+			"cloudflare-workers-ai-system-one",
+			"llama-cpp-classify",
+			"openai-decisions",
+			"google-decisions",
+			"pi-decision",
+		]) {
+			expect(getClassifierApiProvider(api)?.api, api).toBe(api);
+		}
+		for (const api of ["openrouter-chat-images", "openrouter-images", "pi-image", "google-images"]) {
+			expect(getImagesApiProvider(api)?.api, api).toBe(api);
+		}
+	});
+
 	it("keeps chat and classifier entries with the same provider and id separate", async () => {
 		const chat = chatModel("test", "shared");
 		const classifier = classifierModel("test", "shared");
@@ -225,14 +313,15 @@ describe("Models with classifier models", () => {
 		expect(result.answers.approved).toEqual({ type: "bool", probability: 0.8 });
 	});
 
-	it("routes Google Gemini Decision 1 through the Gemini Decisions API with images", async () => {
+	it.each(["provider", "compat"])("routes Gemini Decision 1 with images via %s", async (route) => {
 		const models = builtinModels();
 		const decision = models.getModelOfType("classifier", "google", "gemini-decision-1");
 		if (!decision) throw new Error("missing Google Decisions model");
 		expect(decision).toMatchObject({ api: "google-decisions", input: ["text", "image"], contextWindow: 262144 });
 
 		const urls: string[] = [];
-		const result = await models.classify(
+		const classifier = route === "provider" ? models : getClassifierApiProvider(decision.api)!;
+		const result = await classifier.classify(
 			decision,
 			{ ...context, images: [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }] },
 			{

@@ -2,7 +2,9 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isViewportTUI, type TUI, TuiMainScreen } from "@earendil-works/pi-tui";
 import { stripBom } from "../../utils/text.ts";
+import { restoreMainScreen } from "./tui-renderer.ts";
 
 export interface ExternalEditorOptions {
 	command: string;
@@ -10,6 +12,37 @@ export interface ExternalEditorOptions {
 }
 
 export type ExternalEditorResult = { status: "complete"; content: string } | { status: "failed"; message: string };
+
+/** Leave a temporary transcript on the main screen only while the external editor owns the terminal. */
+export async function withExternalEditor(tui: TUI, edit: () => Promise<void>): Promise<void> {
+	let temporaryTranscript = false;
+	try {
+		if (tui.mode === "fullscreen") {
+			// Stop input and viewport trimming before loading older turns and their offscreen images.
+			tui.stop({ preserveScreen: true });
+			if (isViewportTUI(tui)) await tui.flushDeferredImages();
+			// Without a viewport height the fullscreen layout gives the transcript just one row.
+			const transcript = new TuiMainScreen(tui.terminal, tui.getShowHardwareCursor());
+			for (const child of tui.children) transcript.addChild(child);
+			temporaryTranscript = true;
+			if (!restoreMainScreen(tui, transcript)) tui.terminal.clearScreen();
+			transcript.renderNow();
+			transcript.stop();
+		} else {
+			tui.stop();
+		}
+		await edit();
+	} finally {
+		if (temporaryTranscript) {
+			// Clear before re-entering fullscreen: an eventual restart must not print the transcript,
+			// and a normal exit will print its own, up-to-date copy.
+			tui.terminal.clearScreen();
+			tui.terminal.write("\x1b[3J");
+		}
+		tui.start();
+		tui.requestRender(true);
+	}
+}
 
 export async function editInExternalEditor(options: ExternalEditorOptions): Promise<ExternalEditorResult> {
 	let directory: string | undefined;

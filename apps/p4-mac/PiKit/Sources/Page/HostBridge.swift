@@ -14,15 +14,11 @@ final class HostBridge {
 	static let handler = "piHost"
 
 	/// The app's messages to the page: give it the page (`outbox.page`) once it exists.
+	///
+	/// Its origin, which the window's model sets, is the Pi's page: messages from any other origin are dropped, and none
+	/// go to a document on another.
 	let outbox = BridgeOutbox()
 	private let receiver = Receiver()
-	/// The Pi's page: messages from any other origin are dropped, and none go to a document on another.
-	///
-	/// None before the app connected. Each setting is a sign-in anew for the outbox: its messages waiting to go out
-	/// go nowhere.
-	var origin: URL? {
-		didSet { outbox.origin = origin.flatMap(Origin.init) }
-	}
 	/// The page's messages, from the main frame on the Pi's origin only.
 	var onMessage: ((PageMessage) -> Void)?
 
@@ -60,7 +56,7 @@ final class HostBridge {
 		case .ignore:
 			break
 		case .report(let why):
-			Logger.bridge.error("bridge: a malformed message from the page: \(why, privacy: .public)")
+			Logger.window.error("bridge: a malformed message from the page: \(why, privacy: .public)")
 		}
 	}
 
@@ -71,16 +67,5 @@ final class HostBridge {
 		func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
 			receive?(message)
 		}
-	}
-}
-
-extension WebPage: BridgeOutbox.Page {
-	/// Runs the bridge's script (`HostBridge.script`) for `message`, in a document on `origin` only.
-	///
-	/// - Throws: The script failed: its document went away under it, its process ended, or the page broke what it
-	///   uses.
-	func runScript(_ message: HostMessage, origin: Origin) async throws {
-		_ = try await callJavaScript(
-			HostBridge.script, arguments: ["origin": origin.serialized, "json": message.json], contentWorld: .page)
 	}
 }

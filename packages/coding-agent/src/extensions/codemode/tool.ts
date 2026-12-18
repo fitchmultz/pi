@@ -52,6 +52,7 @@ import type { CodemodeMode } from "../../core/settings-manager.ts";
 import type { NormalizedBuildSystemPromptOptions } from "../../core/system-prompt.ts";
 import { allowsModelCaller, allowsToolCaller } from "../../core/tool-callers.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "../../core/tools/tool-definition-wrapper.ts";
+import { codemodeDirectCallError } from "../tool-search/tool.ts";
 import { loadCodemodeExecutor } from "./execute.lazy.ts";
 import { codemodeRenderers } from "./renderer.ts";
 
@@ -369,6 +370,7 @@ export function createCodemodeToolDefinition(
 		exposure: "model-only",
 		callers: ["model"],
 		prepareLoadout: (loadout) => prepareCodemodeLoadout(loadout, options),
+		directCallError: codemodeDirectCallError,
 		// A script waits for the tools it calls through pending namespaces itself, so nothing has to be registered
 		// before it starts.
 		reachesTools: () => [],

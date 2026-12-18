@@ -2,11 +2,13 @@
 // from connected to connecting draws none of the tools again (the tools stay while it reconnects), and one tool's
 // description changing draws that tool's row alone. Read only (seen from a place below), an Editor sees the status,
 // the tools and the address as a value, nothing to press; a Viewer sees the status and the tools, no field (both moved
-// from `web.test.ts`, ERNDL-1768). The part in a browser on the real server: `web.test.ts`.
+// from `web.test.ts`, ERNDL-1768). An alias typed in is saved with `setAlias` alone. A server kept from this Pi's
+// mcp.json shows its address read only with the file's line, its alias and sign-in as any server's; seen read only, no
+// sign-in. The part in a browser on the real server: `web.test.ts`.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { constant, BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
+import { constant, BACKGROUND_CONTEXT as context, type KeptFrom, type PluginName } from "@earendil-works/p4/v1";
 import type { AttemptId } from "@earendil-works/p4/v1/auth";
 import { ids } from "@earendil-works/p4/v1/testing";
 import {
@@ -34,7 +36,7 @@ const NO_ROUTE = { value: undefined, inner: [], go: () => {}, replace: () => {} 
 function Part() {
 	const hold = useThing(McpServerKind, pi, server, []);
 	return hold.kind === "ready" ? (
-		<McpServerSettings held={hold.held} readOnly route={NO_ROUTE} thing={server} workspace={pi} />
+		<McpServerSettings held={hold.held} kept={null} readOnly route={NO_ROUTE} thing={server} workspace={pi} />
 	) : null;
 }
 
@@ -64,11 +66,13 @@ describe("an MCP server's tools on the page", () => {
 						status: () => status.watch(self),
 						tools: () => listed.watch(self),
 						source: () => constant(null),
+						alias: () => constant(""),
 						inputSchemas: () => constant({}),
 						outputSchemas: () => constant({}),
 						instructions: () => constant(""),
 						signedIn: () => constant(false),
 						setTransport: (args, ctx) => answer("setTransport", args, ctx),
+						setAlias: (args, ctx) => answer("setAlias", args, ctx),
 						reconnect: (ctx) => answer("reconnect", undefined, ctx),
 						call: (args, ctx) => answer("call", args, ctx),
 						startSignIn: (args, ctx) => answer("startSignIn", args, ctx),
@@ -96,11 +100,18 @@ describe("an MCP server's tools on the page", () => {
 	});
 });
 
-/** The part for Anna with Edit, or as its host shows it read only (`readOnly`). */
-function EditPart({ readOnly = false }: { readonly readOnly?: boolean }) {
+/** The part for Anna with Edit, or as its host shows it read only (`readOnly`); `kept` from a file, or not. */
+function EditPart({ readOnly = false, kept = null }: { readonly readOnly?: boolean; readonly kept?: KeptFrom | null }) {
 	const hold = useThing(McpServerKind, pi, server, []);
 	return hold.kind === "ready" ? (
-		<McpServerSettings held={hold.held} readOnly={readOnly} route={NO_ROUTE} thing={server} workspace={pi} />
+		<McpServerSettings
+			held={hold.held}
+			readOnly={readOnly}
+			kept={kept}
+			route={NO_ROUTE}
+			thing={server}
+			workspace={pi}
+		/>
 	) : null;
 }
 
@@ -108,7 +119,7 @@ function EditPart({ readOnly = false }: { readonly readOnly?: boolean }) {
 function Status() {
 	const hold = useThing(McpServerKind, pi, server, []);
 	return hold.kind === "ready" ? (
-		<McpServerStatus held={hold.held} readOnly={false} route={NO_ROUTE} thing={server} workspace={pi} />
+		<McpServerStatus held={hold.held} readOnly={false} kept={null} route={NO_ROUTE} thing={server} workspace={pi} />
 	) : null;
 }
 
@@ -148,11 +159,13 @@ async function editable(
 					status: () => status.watch(self),
 					tools: () => constant(listed),
 					source: () => constant(null),
+					alias: () => constant(""),
 					inputSchemas: () => constant({}),
 					outputSchemas: () => constant({}),
 					instructions: () => constant(""),
 					signedIn: () => constant(false),
 					setTransport: (args, ctx) => answer("setTransport", args, ctx),
+					setAlias: (args, ctx) => answer("setAlias", args, ctx),
 					reconnect: (ctx) => answer("reconnect", undefined, ctx),
 					call: (args, ctx) => answer("call", args, ctx),
 					startSignIn: (args, ctx) => answer("startSignIn", args, ctx),
@@ -196,7 +209,25 @@ describe("an MCP server's Settings with Edit", () => {
 		assert.deepEqual(page.errors, []);
 	});
 
-	it("the sign-in sheet goes, with its history entry, when the server stops being reached over HTTP", async () => {
+	it("saves an alias typed in with setAlias alone, the address left as it is", async () => {
+		page = await editable(standInValue<McpTransport | null>(AT_A), standInValue<McpStatus>({ kind: "connected" }));
+		page.render(<EditPart />);
+		const alias = (await shown("input[data-mcp-alias]")) as HTMLInputElement;
+		assert.equal(alias.value, "", "its name's until set");
+		assert.equal(((await shown("[data-mcp-save]")) as HTMLButtonElement).disabled, true, "nothing to save");
+		await page.user.type(alias, "github");
+		await page.user.click(await shown("[data-mcp-save]"));
+		await waitFor(() =>
+			assert.deepEqual(
+				page!.log.calls.flatMap(({ method, args }) =>
+					method === "setAlias" || method === "setTransport" ? [[method, args]] : [],
+				),
+				[["setAlias", { alias: "github" }]],
+			),
+		);
+	});
+
+	it("shows the sign-in in place, no sheet, and takes it away when the server stops being reached over HTTP", async () => {
 		const transport = standInValue<McpTransport | null>(AT_A);
 		page = await editable(
 			transport,
@@ -206,17 +237,11 @@ describe("an MCP server's Settings with Edit", () => {
 			}),
 		);
 		page.render(<EditPart />);
-		await page.user.click(await shown('[data-mcp-sign-in="ask"]'));
-		await shown("[data-fake-done]");
+		await shown('[data-mcp-sign-in="ask"] [data-fake-done]');
 		const before = page.log.moves.length;
 		transport.set({ kind: "stdio", command: "server", args: [] });
 		await waitFor(() => assert.ok(document.querySelector("[data-fake-done]") === null));
-		await waitFor(() =>
-			assert.deepEqual(
-				page!.log.moves.slice(before).map(({ kind }) => kind),
-				["traverse"],
-			),
-		);
+		assert.deepEqual(page.log.moves.slice(before), [], "no history entry to take back");
 		assert.deepEqual(page.errors, []);
 	});
 });
@@ -259,6 +284,45 @@ describe("an MCP server's Settings, read only", () => {
 		await shown("[data-mcp-tools-open]");
 		assert.ok(document.querySelector("[data-mcp-url]") === null, "no address field");
 		assert.ok(document.querySelector("[data-mcp-reconnect]") === null, "no Reconnect");
+		assert.deepEqual(page.errors, []);
+	});
+});
+
+describe("an MCP server kept from this Pi's mcp.json", () => {
+	let page: PageStandIns | undefined;
+	afterEach(() => page?.close(context));
+
+	/** Kept by the mcp plugin from this Pi's file. */
+	const KEPT: KeptFrom = { keeper: "pi.mcp" as PluginName, layer: "pi", file: "mcp.json" };
+
+	/** The case's page: an HTTP server asking for a sign-in. */
+	const asking = () =>
+		editable(
+			standInValue<McpTransport | null>(AT_A),
+			standInValue<McpStatus>({
+				kind: "signIn",
+				problem: { message: messages.message("signInAction"), details: "" },
+			}),
+		);
+
+	it("shows its address read only with the file's line; its alias and sign-in work as for any server", async () => {
+		page = await asking();
+		page.render(<EditPart kept={KEPT} />);
+		const kept = await shown('[data-mcp-kept="pi"]');
+		assert.match(kept.textContent ?? "", /a\.example/);
+		assert.doesNotMatch(kept.textContent ?? "", /edit the file/, "the face's kept line says it, once");
+		assert.ok(document.querySelector("input[data-mcp-url]") === null, "no address field");
+		await shown("input[data-mcp-alias]");
+		await shown('[data-mcp-sign-in="ask"] [data-fake-done]');
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("seen from a place below (read only), it offers no sign-in", async () => {
+		page = await asking();
+		page.render(<EditPart kept={KEPT} readOnly />);
+		await shown('[data-mcp-transport="http"] [data-mcp-url]');
+		for (const absent of ["[data-fake-done]", "input", "[data-mcp-save]"])
+			assert.ok(document.querySelector(absent) === null, `no ${absent}`);
 		assert.deepEqual(page.errors, []);
 	});
 });

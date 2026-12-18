@@ -1,14 +1,12 @@
-// A relayed WebSocket channel on a socket of its own (relay protocol v5): first the loopback WebSocket (to p4, or to a
-// forward's program: `LoopbackTarget`) with the browser's subprotocols (a refused upgrade refuses the channel: 1008 for
-// 401 and 403, which the browser sees as 403, else 1011), then the channel's socket to the relay
-// (`/v1/servers/<id>/channels/<connection>`, `pi-server.channel.v1`, the channel's ticket or, without one, the owner's
-// bearer). A gateway that predates tickets can refuse the ticketed upgrade during rollout: try once with the bearer.
-// Once both are open, messages pass unchanged (text stays text) and each socket passes on the other's close
-// code. Until the channel's socket opens the relay still waits for it, so an earlier end is refused on the host socket,
-// and the browser's upgrade fails at once. Each direction holds back its source while its destination has more than
-// 256 KiB unsent (resumed under 64 KiB, as sends complete), so a slow reader slows only its own channel and nothing
-// buffers here without bound.
+// A relayed WebSocket channel on a socket of its own (relay protocol v5), joined to a loopback WebSocket.
+// A gateway that predates tickets can refuse the ticketed upgrade during rollout: try once with the bearer. Until the
+// channel's socket opens the relay still waits for it, so an earlier end is refused on the host socket, and the
+// browser's upgrade fails at once.
+//
+// Each direction holds back its source while its destination has more than 256 KiB unsent (resumed under 64 KiB), so
+// a slow reader slows only its own channel and nothing buffers here without bound.
 
+import type { Socket } from "node:net";
 import type { Context } from "@earendil-works/p4/v1";
 import { WebSocket } from "@earendil-works/p4/v1/server";
 import type { Channel, ChannelSink, LoopbackTarget } from "./remote-channel.ts";
@@ -26,6 +24,8 @@ export type SocketOpen = {
 	readonly ticket: string | undefined;
 	/** A fresh bearer only when there is no ticket or the gateway refused the ticketed upgrade. */
 	bearer(context: Context): Promise<string>;
+	/** A connection to the relay for the channel's socket, dialed ahead where the link has one (`relay-dial.ts`). */
+	connection(): Socket;
 };
 
 /** The largest message a channel passes: the relay's own limit. */
@@ -86,7 +86,7 @@ export function socketChannel(open: SocketOpen, sink: ChannelSink, context: Cont
 					? { authorization: `Bearer ${await open.bearer(context)}` }
 					: { "x-radius-channel-ticket": ticket };
 			if (over) return;
-			channel = connectRelay(open.url, headers);
+			channel = connectRelay(open.url, headers, open.connection);
 		} catch {
 			// The bearer failed or the relay's ticket isn't a valid header. Never log the credential or retry it.
 			end(1011, "", 1011);
@@ -126,10 +126,11 @@ export function socketChannel(open: SocketOpen, sink: ChannelSink, context: Cont
 	};
 }
 
-/** The channel's socket at `url`, authenticated by `headers`. */
-function connectRelay(url: URL, headers: Record<string, string>): WebSocket {
+/** The channel's socket at `url`, authenticated by `headers`, over a connection from `connection`. */
+function connectRelay(url: URL, headers: Record<string, string>, connection: () => Socket): WebSocket {
 	return new WebSocket(url, CHANNEL_SUBPROTOCOL, {
 		headers,
+		createConnection: connection,
 		maxPayload: MESSAGE_MAX_BYTES,
 		perMessageDeflate: false,
 		followRedirects: false,
@@ -161,11 +162,18 @@ function pipe(from: WebSocket, to: WebSocket, first: readonly [Buffer, boolean][
 	from.on("message", send);
 }
 
-/** Closes `socket` with `code` as one it may send, and `reason`; a socket still connecting is dropped. */
+/**
+ * Closes `socket` with `code` as one it may send, and `reason`; a socket still connecting is dropped. A paused socket
+ * (the loopback before pairing, a direction held back) is resumed first: else it never reads the answer to its close
+ * and `ws` holds it until its close timer (30 s).
+ */
 function closeWith(socket: WebSocket | undefined, code: number, reason: Buffer | string): void {
 	if (socket === undefined || socket.readyState === WebSocket.CLOSED) return;
 	if (socket.readyState === WebSocket.CONNECTING) socket.terminate();
-	else socket.close(sendable(code), reason);
+	else {
+		socket.resume();
+		socket.close(sendable(code), reason);
+	}
 }
 
 /**

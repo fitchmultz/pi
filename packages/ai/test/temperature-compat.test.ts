@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { buildCatalog } from "../catalog/build.ts";
 import { applyOpenAiFamilyRules } from "../catalog/families/openai.ts";
+import openai from "../catalog/providers/openai.ts";
 import { buildOpenRouterCatalog, type OpenRouterModelListItem } from "../catalog/sources/openrouter.ts";
+import { readCatalogSourcesSnapshot } from "../catalog/sources/snapshot.ts";
 import { getModel, streamSimple } from "../src/compat.ts";
 import type { Api, Context, Model, SimpleStreamOptions } from "../src/types.ts";
 
@@ -84,9 +87,17 @@ describe("Temperature compatibility across APIs", () => {
 	});
 
 	it("marks the first GPT-5 models and o-series models as never supporting temperature", () => {
-		expect(getModel("openai", "gpt-5").compat?.supportsTemperature).toBe(false);
-		expect(getModel("openai", "gpt-5-mini").compat?.supportsTemperature).toBe(false);
-		expect(getModel("openai", "o3").compat?.supportsTemperature).toBe(false);
+		// The live catalog no longer lists these models. Exercise their original provider data and family rules.
+		const pinned = buildCatalog([openai], readCatalogSourcesSnapshot().sources, true).openai.chat;
+		for (const id of ["gpt-5", "gpt-5-mini", "o3"]) {
+			expect(
+				pinned.find((model) => model.id === id),
+				id,
+			).toMatchObject({
+				api: "openai-responses",
+				compat: { supportsTemperature: false },
+			});
+		}
 		expect(getModel("openai", "gpt-5.2").compat?.supportsTemperature).toBe("effort-none");
 	});
 

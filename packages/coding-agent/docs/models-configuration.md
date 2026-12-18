@@ -15,43 +15,34 @@ Each key under `providers` is a provider ID. A built-in provider ID changes that
 | `name` | string |  | Display name. |
 | `baseUrl` | string |  | API base URL. Also applies to the provider's built-in models. |
 | `apiKey` | string |  | Literal key, "$NAME" environment interpolation, or "!command" output. |
-| `api` | string |  | API for the provider's models, such as "openai-completions", "openai-responses", "anthropic-messages", or "google-interactions". |
+| `api` | string |  | API for the provider's chat models, such as "openai-completions", "openai-responses", "anthropic-messages", or "google-interactions". |
 | `oauth` | `"radius"` |  | OAuth login flow. Requires baseUrl. |
 | `headers` | object |  | Request headers. Values resolve like apiKey. |
-| `inputLimits` | object |  |  |
-| `inputLimits.maxRequestBytes` | integer |  | Maximum serialized provider request size in bytes. |
-| `inputLimits.images` | object |  |  |
-| `inputLimits.images.resize` | object |  | Cache-safe resize profile applied before a new image enters conversation history. |
-| `inputLimits.images.resize.maxWidth` | integer |  |  |
-| `inputLimits.images.resize.maxHeight` | integer |  |  |
-| `inputLimits.images.resize.maxBytes` | integer |  | Maximum base64-encoded payload size in bytes. |
-| `inputLimits.images.resize.jpegQuality` | integer |  |  |
-| `inputLimits.images.maxPerMessage` | integer |  | Maximum images accepted in one provider message. |
-| `inputLimits.images.maxPerRequest` | integer |  | Maximum images accepted across one provider request. |
-| `inputLimits.images.maxBase64Bytes` | integer |  | Hard maximum base64-encoded payload size per image accepted by the provider API. |
-| `inputLimits.images.maxDimension` | integer |  | Hard maximum width or height in pixels per image accepted by the provider API. |
-| `inputLimits.images.manyImagesThreshold` | integer |  | Image count above which the provider applies manyImagesMaxDimension to each image. |
-| `inputLimits.images.manyImagesMaxDimension` | integer |  | Hard maximum width or height in pixels per image when a request exceeds manyImagesThreshold. |
-| `inputLimits.images.supportsWebp` | boolean |  | Whether the provider accepts inline image/webp payloads. Defaults to true when omitted. |
+| `inputLimits` | [object](#input-limits) |  |  |
 | `compat` | [object](#compatibility) |  | Provider and model compatibility overrides. |
 | `authHeader` | boolean | `false` | Whether to send the resolved API key as Authorization: Bearer. |
 | `preferLocalLoopback` | boolean | `false` | Whether plain http:// baseUrls resolving to this machine's own interfaces should connect via loopback (127.0.0.1 / [::1]) when reachable. |
 | `models` | [`object[]`](#models) |  |  |
 | `modelOverrides` | [object](#model-overrides) |  |  |
+| `imageModelOverrides` | [object](#image-model-overrides) |  |  |
+| `classifierModelOverrides` | [object](#classifier-model-overrides) |  |  |
 | `classifierOverrides` | [object](#classifier-overrides) |  |  |
 
 ## Models
 
-Each `models` entry adds a model to the provider. An entry whose `id` matches an existing model replaces it.
+Each `models` entry adds a model to the provider. `type` says what the model is for: `"chat"` (the default) for conversations, `"image"` for image generation, `"classifier"` for decision models. An entry whose `type` and `id` match an existing model replaces it; a chat model and a decision model may share an `id`.
+
+The provider `api` applies to chat models. Image and decision models set `api` themselves, unless they replace the provider's model of the same type and `id`, whose `api` they keep. A built-in API of another model type is rejected.
+
+### Chat models
 
 | Field | Type | Default | Description |
 |---|---|---|---|
+| `type` | `"chat"` | `"chat"` | A chat model. |
 | `id` | string |  | Required. Model ID sent to the API. |
 | `name` | string |  | Display name, also matched by --model patterns. |
 | `api` | string |  | Overrides the provider api. |
 | `baseUrl` | string |  | Overrides the provider baseUrl. |
-| `reasoning` | boolean | `false` | Whether the model supports thinking. |
-| `thinkingLevelMap` | object |  | Provider value sent for each thinking level. A string is sent to the provider; null hides the level. Levels left out use the provider's default value for off through high; xhigh and max are opt-in and only offered when mapped to a string. |
 | `input` | `("text" \| "image" \| "audio" \| "video" \| "document")[]` | `["text"]` |  |
 | `inputLimits` | [object](#input-limits) |  |  |
 | `cost` | object |  |  |
@@ -66,21 +57,76 @@ Each `models` entry adds a model to the provider. An entry whose `id` matches an
 | `cost.tiers[].output` | number |  | Required. Output cost in USD per million tokens. |
 | `cost.tiers[].cacheRead` | number |  | Required. Cache-read cost in USD per million tokens. |
 | `cost.tiers[].cacheWrite` | number |  | Required. Cache-write cost in USD per million tokens. |
+| `headers` | object |  | Request headers. Values resolve like apiKey. |
+| `reasoning` | boolean | `false` | Whether the model supports thinking. |
+| `thinkingLevelMap` | object |  | Provider value sent for each thinking level. A string is sent to the provider; null hides the level. Levels left out use the provider's default value for off through high; xhigh and max are opt-in and only offered when mapped to a string. |
 | `promptCache` | object |  | Best-effort prompt cache lifetime in seconds for the short and long retention tiers. Pi warms only tiers with a known lifetime. |
 | `contextWindow` | number | `128000` | Context window in tokens. |
 | `maxTokens` | number | `16384` | Maximum output tokens. |
 | `samplingParams` | object |  | Fields merged into every request body. Applies only to OpenAI-compatible APIs. |
 | `samplingParamsByThinkingLevel` | object |  | samplingParams per thinking level, merged over samplingParams. |
-| `headers` | object |  | Request headers. Values resolve like apiKey. |
 | `compat` | [object](#compatibility) |  | Provider and model compatibility overrides. |
 
-## Model overrides
-
-Each `modelOverrides` key is the ID of a built-in or extension model. Unknown IDs are ignored. Object fields, such as `cost`, merge with the model's value field by field; other fields replace it.
+### Image models
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `hidden` | boolean |  | When true, removes the model from the provider. |
+| `type` | `"image"` |  | Required. An image generation model. |
+| `id` | string |  | Required. Model ID sent to the API. |
+| `name` | string |  | Display name, also matched by --model patterns. |
+| `api` | string |  | API for this model. Required unless the entry replaces the provider's model of the same type and ID, whose api it then keeps; the provider api applies to chat models only. |
+| `baseUrl` | string |  | Overrides the provider baseUrl. |
+| `input` | `("text" \| "image" \| "audio" \| "video" \| "document")[]` | `["text"]` |  |
+| `inputLimits` | [object](#input-limits) |  |  |
+| `cost` | object |  |  |
+| `cost.input` | number |  | Required. Input cost in USD per million tokens. |
+| `cost.output` | number |  | Required. Output cost in USD per million tokens. |
+| `cost.cacheRead` | number |  | Required. Cache-read cost in USD per million tokens. |
+| `cost.cacheWrite` | number |  | Required. Cache-write cost in USD per million tokens. |
+| `cost.imageOutput` | number |  | Image output cost in USD per million tokens, for models that generate images. Image output tokens use this rate and the rest of output (text and reasoning) uses `output`. Unset means image tokens cost `output`. |
+| `cost.tiers` | `object[]` |  | Request-wide pricing tiers. The highest matching input threshold applies to the full request. |
+| `cost.tiers[].inputTokensAbove` | number |  | Required. Use this tier when total request input exceeds this token count. |
+| `cost.tiers[].input` | number |  | Required. Input cost in USD per million tokens. |
+| `cost.tiers[].output` | number |  | Required. Output cost in USD per million tokens. |
+| `cost.tiers[].cacheRead` | number |  | Required. Cache-read cost in USD per million tokens. |
+| `cost.tiers[].cacheWrite` | number |  | Required. Cache-write cost in USD per million tokens. |
+| `headers` | object |  | Request headers. Values resolve like apiKey. |
+| `output` | `("text" \| "image")[]` | `["image"]` | Output modalities. Must include "image"; "text" means the model can also return text. |
+
+### Classifier models
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `type` | `"classifier"` |  | Required. A decision model. |
+| `id` | string |  | Required. Model ID sent to the API. |
+| `name` | string |  | Display name, also matched by --model patterns. |
+| `api` | string |  | API for this model. Required unless the entry replaces the provider's model of the same type and ID, whose api it then keeps; the provider api applies to chat models only. |
+| `baseUrl` | string |  | Overrides the provider baseUrl. |
+| `input` | `("text" \| "image" \| "audio" \| "video" \| "document")[]` | `["text"]` |  |
+| `inputLimits` | [object](#input-limits) |  |  |
+| `cost` | object |  |  |
+| `cost.input` | number |  | Required. Input cost in USD per million tokens. |
+| `cost.output` | number |  | Required. Output cost in USD per million tokens. |
+| `cost.cacheRead` | number |  | Required. Cache-read cost in USD per million tokens. |
+| `cost.cacheWrite` | number |  | Required. Cache-write cost in USD per million tokens. |
+| `cost.imageOutput` | number |  | Image output cost in USD per million tokens, for models that generate images. Image output tokens use this rate and the rest of output (text and reasoning) uses `output`. Unset means image tokens cost `output`. |
+| `cost.tiers` | `object[]` |  | Request-wide pricing tiers. The highest matching input threshold applies to the full request. |
+| `cost.tiers[].inputTokensAbove` | number |  | Required. Use this tier when total request input exceeds this token count. |
+| `cost.tiers[].input` | number |  | Required. Input cost in USD per million tokens. |
+| `cost.tiers[].output` | number |  | Required. Output cost in USD per million tokens. |
+| `cost.tiers[].cacheRead` | number |  | Required. Cache-read cost in USD per million tokens. |
+| `cost.tiers[].cacheWrite` | number |  | Required. Cache-write cost in USD per million tokens. |
+| `headers` | object |  | Request headers. Values resolve like apiKey. |
+| `contextWindow` | number |  | Required. Context window in tokens. |
+| `compat` | [object](#typesafe-system-one) |  | Compatibility settings for System One classifier APIs. |
+
+## Model overrides
+
+Each `modelOverrides` key is the ID of a built-in or extension chat model. Unknown IDs are ignored. Object fields, such as `cost`, merge with the model's value field by field; other fields replace it. `imageModelOverrides` and `classifierModelOverrides` do the same for image and decision models, so a chat model and an image model with the same ID can each be changed.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `hidden` | boolean |  | When true, removes the chat model from the provider. |
 | `name` | string |  | Display name, also matched by --model patterns. |
 | `reasoning` | boolean |  | Whether the model supports thinking. |
 | `thinkingLevelMap` | object |  | Provider value sent for each thinking level. A string is sent to the provider; null hides the level. Levels left out use the provider's default value for off through high; xhigh and max are opt-in and only offered when mapped to a string. |
@@ -106,9 +152,58 @@ Each `modelOverrides` key is the ID of a built-in or extension model. Unknown ID
 | `headers` | object |  | Request headers. Values resolve like apiKey. |
 | `compat` | [object](#compatibility) |  | Provider and model compatibility overrides. |
 
-## Classifier overrides
+### Image model overrides
 
-`models` and `modelOverrides` change chat models only. Each `classifierOverrides` key is the ID of one of the provider's [classifier models](models.md#use-classifier-models), such as `gemini-decision-1` on `google`, and unknown IDs are ignored. Its `headers` are sent with that classifier model's requests only, in addition to the provider's `headers`, and replace a provider header of the same name. A chat model with the same ID does not receive them.
+Each `imageModelOverrides` key is the ID of an image model.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `name` | string |  | Display name, also matched by --model patterns. |
+| `input` | `("text" \| "image" \| "audio" \| "video" \| "document")[]` |  |  |
+| `inputLimits` | [object](#input-limits) |  |  |
+| `cost` | object |  |  |
+| `cost.input` | number |  | Input cost in USD per million tokens. |
+| `cost.output` | number |  | Output cost in USD per million tokens. |
+| `cost.cacheRead` | number |  | Cache-read cost in USD per million tokens. |
+| `cost.cacheWrite` | number |  | Cache-write cost in USD per million tokens. |
+| `cost.imageOutput` | number |  | Image output cost in USD per million tokens, for models that generate images. Image output tokens use this rate and the rest of output (text and reasoning) uses `output`. Unset means image tokens cost `output`. |
+| `cost.tiers` | `object[]` |  | Request-wide pricing tiers. The highest matching input threshold applies to the full request. |
+| `cost.tiers[].inputTokensAbove` | number |  | Required. Use this tier when total request input exceeds this token count. |
+| `cost.tiers[].input` | number |  | Required. Input cost in USD per million tokens. |
+| `cost.tiers[].output` | number |  | Required. Output cost in USD per million tokens. |
+| `cost.tiers[].cacheRead` | number |  | Required. Cache-read cost in USD per million tokens. |
+| `cost.tiers[].cacheWrite` | number |  | Required. Cache-write cost in USD per million tokens. |
+| `headers` | object |  | Request headers. Values resolve like apiKey. |
+| `output` | `("text" \| "image")[]` |  | Output modalities. Must include "image"; "text" means the model can also return text. |
+
+### Classifier model overrides
+
+Each `classifierModelOverrides` key is the ID of a decision model.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `name` | string |  | Display name, also matched by --model patterns. |
+| `input` | `("text" \| "image" \| "audio" \| "video" \| "document")[]` |  |  |
+| `inputLimits` | [object](#input-limits) |  |  |
+| `cost` | object |  |  |
+| `cost.input` | number |  | Input cost in USD per million tokens. |
+| `cost.output` | number |  | Output cost in USD per million tokens. |
+| `cost.cacheRead` | number |  | Cache-read cost in USD per million tokens. |
+| `cost.cacheWrite` | number |  | Cache-write cost in USD per million tokens. |
+| `cost.imageOutput` | number |  | Image output cost in USD per million tokens, for models that generate images. Image output tokens use this rate and the rest of output (text and reasoning) uses `output`. Unset means image tokens cost `output`. |
+| `cost.tiers` | `object[]` |  | Request-wide pricing tiers. The highest matching input threshold applies to the full request. |
+| `cost.tiers[].inputTokensAbove` | number |  | Required. Use this tier when total request input exceeds this token count. |
+| `cost.tiers[].input` | number |  | Required. Input cost in USD per million tokens. |
+| `cost.tiers[].output` | number |  | Required. Output cost in USD per million tokens. |
+| `cost.tiers[].cacheRead` | number |  | Required. Cache-read cost in USD per million tokens. |
+| `cost.tiers[].cacheWrite` | number |  | Required. Cache-write cost in USD per million tokens. |
+| `headers` | object |  | Request headers. Values resolve like apiKey. |
+| `contextWindow` | number |  | Context window in tokens. |
+| `compat` | [object](#typesafe-system-one) |  | Compatibility settings for System One classifier APIs. |
+
+### Classifier overrides
+
+Fitch Pi also accepts `classifierOverrides` for headers only. Prefer `classifierModelOverrides` for new configurations. Both maps apply only to the named decision model, never to a chat model with the same ID. If both set the same header, `classifierModelOverrides` wins.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
@@ -257,7 +352,9 @@ Also applies to `google-interactions` and `google-vertex`.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `supportsStrictMode` | boolean |  | Whether the model enforces strict tools through Gemini's VALIDATED function-calling mode. Default: true for model IDs containing gemini-3 or a later version, such as gemini-3-pro or vendor-gemini-4-argon, false otherwise. Set true for Gemini 3+ models served under IDs without the version. |
+| `supportsStrictMode` | boolean |  | Whether the model enforces strict tools through Gemini's VALIDATED function-calling mode. The built-in catalog sets it for Gemini 3 and later. When omitted: true for Gemini Helium and model IDs containing gemini-3 or a later version, such as gemini-3-pro or vendor-gemini-4-argon, false otherwise. Set true for other Gemini 3+ models served under IDs without the version. |
+| `thinkingConfig` | `"level" \| "budget"` |  | How the model takes its thinking setting. "level" sends thinkingConfig.thinkingLevel (Gemini 3 and later, Gemma 4), "budget" sends thinkingConfig.thinkingBudget in tokens (Gemini 2.5). The built-in catalog sets it. When omitted: "level" for Gemini Helium, Gemini 3 Pro or Flash, Gemini 4 or later, gemini-flash-latest, gemini-flash-lite-latest and Gemma 4, "budget" otherwise. Set "level" for other Gemini 3+ models served under IDs without the version. |
+| `requiresToolCallId` | boolean |  | Whether function calls and responses must carry the tool call ID. The built-in catalog sets it for Gemini 3 and later. When omitted: true for Gemini Helium and model IDs containing gemini-3 or a later version and for claude-* and gpt-oss-* models, false otherwise. Set true for other Gemini 3+ models served under IDs without the version. |
 | `supportsTemperature` | boolean |  | Whether the model accepts the temperature request field. When false, temperature is omitted. Default: false for Gemini Helium and Gemini 3.6 or later, true otherwise. |
 | `supportsMidConvoSystemMessages` | boolean |  | Whether mid-conversation system updates stay inline instead of changing the top-level system instruction. Uses system_input on google-interactions and inline contents updates on Google Generative AI and Vertex. Default: true for Gemini Helium and Gemini 4+ except google-ai-ultra, false otherwise. |
 | `supportsMidConvoToolChanges` | boolean |  | Whether google-interactions sends mid-conversation tool additions, removals, and redefinitions using system_input added_tools and removed_tools. Default: true for Gemini Helium and Gemini 4+ on google-interactions except google-ai-ultra, false otherwise. |
@@ -268,5 +365,5 @@ Also applies to `cloudflare-workers-ai-system-one`.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `imageInput` | `"assets" \| "images" \| "state-image-urls"` |  | How the service takes classifier images. "assets" sends TypeSafe's assets map (PNG and JPEG) and references the images from the state, as TypeSafe and Jev on Workers AI expect. "images" sends Clef's images list of data URLs (PNG, JPEG, and WebP, at most four), as Clef on Workers AI expects. "state-image-urls" places image_url parts before the state, as OpenRouter expects; OpenRouter drops assets without an error. Auto-detected from the provider, baseUrl, and model ID. Classifier models read it from the provider-level compat; models and modelOverrides entries apply to chat models only. |
+| `imageInput` | `"assets" \| "images" \| "state-image-urls"` |  | How the service takes classifier images. "assets" sends TypeSafe's assets map (PNG and JPEG) and references the images from the state, as TypeSafe and Jev on Workers AI expect. "images" sends Clef's images list of data URLs (PNG, JPEG, and WebP; the model's inputLimits.images.maxPerRequest caps the count), as Clef on Workers AI expects. "state-image-urls" places image_url parts before the state, as OpenRouter expects; OpenRouter drops assets without an error. Auto-detected from the provider, baseUrl, and model ID. Classifier models read it from the provider-level compat, their models entry, and their classifierModelOverrides entry. |
 | `sendImageOptInHeader` | boolean |  | Whether requests with images send the TypeSafe-Danger-Zone-Images: true header, which TypeSafe's own API requires for its experimental image input. Defaults to true for the typesafe-system-one API unless the model is detected as OpenRouter. |

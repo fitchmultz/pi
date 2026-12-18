@@ -1,5 +1,5 @@
-// The mutation check (testing.md rule 12; `test/mutate.ts`) for the layout plugin's rules. Run by hand (through
-// `heavy.sh test`, with `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`), not by `npm test`:
+// The mutation check (testing.md rule 12; `test/mutate.ts`) for the layout plugin's rules. Run by hand (with
+// `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`), not by `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/layout/test/mutations.ts [--rule=<rule>...]
 
 import { type Mutation, mutate } from "../../../test/mutate.ts";
@@ -8,6 +8,46 @@ const L = "plugins/layout";
 
 /** The mutations, one per rule the design names. */
 const MUTATIONS: readonly Mutation[] = [
+	{
+		rule: "Select all stands back while the focus is in a text field: Ctrl+A selects the field's text",
+		file: `${L}/pane-commands.tsx`,
+		find: "selectable && !inField",
+		replace: "selectable",
+		tests: [`${L}/test/pane-commands.test.tsx`],
+		fails: "Ctrl+A in p3's field is the field's: defaultPrevented false",
+	},
+	{
+		rule: "a focus to a zoom neighbour stays pending until its body shows",
+		file: `${L}/pane-commands.tsx`,
+		find: "if (document.activeElement === body) pending.current = undefined;",
+		replace: "pending.current = undefined;",
+		tests: [`${L}/test/pane-commands.test.tsx`],
+		fails: "the DOM's focus on p3's body, once out of the zoom",
+	},
+	{
+		rule: "a press on a pane's body itself starts at the view it hosts",
+		file: "src/api/v1/web/scope-walk.ts",
+		find: "return own !== undefined ? innermostDefault(own) : (scopeAround(focused) ?? scopes.page);",
+		replace: "return scopeAround(focused) ?? scopes.page;",
+		tests: [`${L}/test/pane-scopes.test.tsx`],
+		fails: "a focus on the pane's body itself starts at its hosted view",
+	},
+	{
+		rule: "the host's focused pane is where a press with nothing focused goes",
+		file: `${L}/pane-splits.tsx`,
+		find: "useDefaultCommandScope(focused !== undefined && active.includes(focused) ? scopeOf(focused) : undefined);",
+		replace: "useDefaultCommandScope(undefined);",
+		tests: [`${L}/test/pane-scopes.test.tsx`],
+		fails: "the host's focused pane's handler runs",
+	},
+	{
+		rule: "a pane's header is its pane's command scope",
+		file: `${L}/pane-splits.tsx`,
+		find: "<CommandScopeProvider scope={scopeOf(active.pane)}>{active.header}</CommandScopeProvider>",
+		replace: "<>{active.header}</>",
+		tests: [`${L}/test/pane-scopes.test.tsx`],
+		fails: "the header's scope is its pane's",
+	},
 	{
 		rule: "ERNDL-1254 polish: the pane grid is chips on a phone, splits on a desktop, by the viewport",
 		file: `${L}/pane-layout.tsx`,
@@ -75,8 +115,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1770: only the primary button presses: a middle or right press moves no focus",
 		file: `${L}/pane-splits.tsx`,
-		find: "a right one (a menu) moves no focus.\n\t\t\tif (event.button !== 0) return;",
-		replace: "a right one (a menu) moves no focus.",
+		find: "// focus.\n\t\t\tif (event.button !== 0) return;",
+		replace: "// focus.",
 		tests: [`${L}/test/pane-focus.test.tsx`],
 		fails: "only the primary button presses",
 	},
@@ -107,8 +147,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1790: a group the host gives no pane of gives its room to the shown ones",
 		file: `${L}/pane-splits.tsx`,
-		find: "style={{ flexGrow: split.sizes[index]! / room }}",
-		replace: "style={{ flexGrow: split.sizes[index] }}",
+		find: "? { flexGrow: split.sizes[index]! / room }",
+		replace: "? { flexGrow: split.sizes[index]! }",
 		tests: ["plugins/coding/test/session-area.test.ts"],
 		fails: "Chat fills the area",
 	},

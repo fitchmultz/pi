@@ -166,13 +166,49 @@ jobs:
         if: matrix.name == 'p4'
         working-directory: apps/p4
         run: >-
-          ../../test.sh -- node --conditions=source --disable-warning=ExperimentalWarning --test --test-concurrency=1
+          ../../test.sh -- npm test -- --serial
           test/api-surface.test.ts test/mutation-paths.test.ts test/assert-operands.test.ts
           plugins/translations-de/test/catalogs.test.ts test/entry-points.test.ts
+          test/testing-register.test.ts test/plugin-api-boundary.test.ts test/plugin-kit.test.ts
+          test/plugin-scaffold.test.ts test/plugin-check.test.ts test/plugin-commands.test.ts
+          plugins/control/test/new-plugin.test.ts
+
+      # The root check already covers p4's lint and types. Compare the scaffold
+      # to the checked-in example without writing over it.
+      - name: p4 recipes and example plugin
+        if: matrix.name == 'p4'
+        working-directory: apps/p4
+        run: |
+          ../../test.sh -- npm run test:recipes
+          ../../test.sh -- npm run test:examples
+          ../../test.sh -- npm run examples:write -- --out "$RUNNER_TEMP/hello"
+          diff -r "$RUNNER_TEMP/hello" examples/hello
 
       - name: p4 page tests
         if: matrix.name == 'p4'
         run: ./test.sh -- npm --prefix apps/p4 run test:page
+
+      # The test hook uses experimental Node APIs. Check p4's minimum and
+      # release versions in the same scoped lane as the current Node 26.
+      - name: Setup p4 minimum Node
+        if: matrix.name == 'p4'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.3.1"
+
+      - name: p4 test hook on minimum Node
+        if: matrix.name == 'p4'
+        run: ./test.sh -- npm --prefix apps/p4 test -- test/testing-register.test.ts
+
+      - name: Setup p4 release Node
+        if: matrix.name == 'p4'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.13.1"
+
+      - name: p4 test hook on release Node
+        if: matrix.name == 'p4'
+        run: ./test.sh -- npm --prefix apps/p4 test -- test/testing-register.test.ts
 
       - name: Build the pi-env daemon
         if: matrix.name == 'other'

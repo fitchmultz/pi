@@ -1,6 +1,6 @@
 import { CHILD_LAYOUT, type ChildLayoutNode } from "../image-visibility.ts";
 import { LAYOUT_NODE, type ScrollLayoutNode } from "../layout-node.ts";
-import { type Component, Container } from "../tui.ts";
+import { type ChildLines, type ChildLinesAnchor, type Component, Container, getRenderedChildLines } from "../tui.ts";
 
 export type ScrollViewScrollbar = "hidden" | "auto" | "always";
 
@@ -44,6 +44,19 @@ export class ScrollView extends Container {
 	private contentHeight = 0;
 	private currentViewportHeight = 0;
 	private currentContentWidth = 0;
+	/**
+	 * The child's lines at the last layout, to map the top row onto rewrapped content: the child replaces its own when
+	 * it renders at a new width, before this view's layout. Usually the same object the child holds. Kept only while it
+	 * can be used: the child is a container whose lines match the laid-out rows, and the view is not following the end
+	 * (which needs no anchor), so a following view holds no reference to old output.
+	 */
+	private contentLines: ChildLines | undefined;
+	/**
+	 * The anchor the last width change scrolled to. Used again on the next width change until a scroll or a content
+	 * change, so resizing back and forth returns to the same row: anchoring afresh at each width would move to the
+	 * start of the row holding the anchor, one row further up each time.
+	 */
+	private resizeAnchor: ChildLinesAnchor | undefined;
 	private followingEnd: boolean;
 	private followSuppressedAtEnd = false;
 	private requestRenderCallback: (() => void) | undefined;
@@ -124,6 +137,9 @@ export class ScrollView extends Container {
 		if (delta === 0 && totalContentHeight === undefined) return;
 		this.contentHeight =
 			totalContentHeight !== undefined ? Math.max(0, Math.floor(totalContentHeight)) : this.contentHeight + delta;
+		// A resize can arrive before the next frame. The shifted scrollTop belongs to the new rows.
+		this.contentLines = this.followingEnd ? undefined : this.getContentLines();
+		this.resizeAnchor = undefined;
 		if (this.followingEnd) {
 			this.currentScrollTop = Math.max(0, this.contentHeight - this.currentViewportHeight);
 		} else if (delta > 0) {
@@ -175,6 +191,7 @@ export class ScrollView extends Container {
 			return;
 		}
 		const moved = next !== this.currentScrollTop;
+		if (moved) this.resizeAnchor = undefined;
 		this.currentScrollTop = next;
 		this.followingEnd = nextFollowingEnd;
 		this.followSuppressedAtEnd = nextFollowSuppressedAtEnd;
@@ -195,6 +212,7 @@ export class ScrollView extends Container {
 		const next = Math.max(0, Math.min(maxScrollTop, start + requested));
 		const moved = next - start;
 		const wasFollowingEnd = this.followingEnd;
+		if (moved !== 0) this.resizeAnchor = undefined;
 		this.currentScrollTop = next;
 		this.followingEnd = this.followEnd && next === maxScrollTop;
 		this.followSuppressedAtEnd = false;
@@ -212,6 +230,7 @@ export class ScrollView extends Container {
 		this.followingEnd = this.followEnd && this.contentHeight <= this.currentViewportHeight;
 		this.followSuppressedAtEnd = false;
 		if (changed) {
+			this.resizeAnchor = undefined;
 			this.markScrollbarActivity();
 			this.requestRenderCallback?.();
 		}
@@ -224,9 +243,17 @@ export class ScrollView extends Container {
 		this.followingEnd = this.followEnd;
 		this.followSuppressedAtEnd = false;
 		if (changed) {
+			this.resizeAnchor = undefined;
 			this.markScrollbarActivity();
 			this.requestRenderCallback?.();
 		}
+	}
+
+	private getContentLines(): ChildLines | undefined {
+		// Read from the child rather than passed in, so wrappers of updateLayout() cannot drop it. A wrapper
+		// around render() that adds or removes rows makes the child lines unusable; restyling rows keeps them.
+		const rendered = getRenderedChildLines(this.child);
+		return rendered?.height === this.contentHeight ? rendered : undefined;
 	}
 
 	updateLayout(contentHeight: number, viewportHeight: number, requestRender: () => void, contentWidth?: number): void {
@@ -236,12 +263,40 @@ export class ScrollView extends Container {
 			this.currentContentWidth = Math.max(0, Math.floor(contentWidth));
 		}
 		this.requestRenderCallback = requestRender;
+		const previousContent = this.contentLines;
+		const content = this.getContentLines();
 		const maxScrollTop = Math.max(0, this.contentHeight - this.currentViewportHeight);
-		if (this.followingEnd) this.currentScrollTop = maxScrollTop;
-		else this.currentScrollTop = Math.max(0, Math.min(this.currentScrollTop, maxScrollTop));
+		let anchor: ChildLinesAnchor | undefined;
+		if (this.followingEnd) {
+			this.currentScrollTop = maxScrollTop;
+		} else {
+			let scrollTop = this.currentScrollTop;
+			// A new width rewraps the content, so the old row index points at other content (#13255): keep the text
+			// that was at the top in view instead.
+			if (content && previousContent && content.width !== previousContent.width) {
+				anchor = this.resizeAnchor ?? previousContent.anchorAt(scrollTop);
+				const row = anchor && content.rowOf(anchor);
+				if (row === undefined) anchor = undefined;
+				else scrollTop = row;
+			}
+			this.currentScrollTop = Math.max(0, Math.min(scrollTop, maxScrollTop));
+			// A resize that brings the end into view does not start following it: the reader is still at the anchor,
+			// and narrowing back returns there.
+			if (anchor && this.currentScrollTop === maxScrollTop) this.followSuppressedAtEnd = true;
+		}
 		if (this.currentScrollTop < maxScrollTop) this.followSuppressedAtEnd = false;
 		if (this.followEnd && this.currentScrollTop === maxScrollTop && !this.followSuppressedAtEnd) {
 			this.followingEnd = true;
+		}
+		// Old output is dropped once it cannot be used: when following the end, and when the content changed without a
+		// width change (the kept anchor's place may have moved).
+		if (this.followingEnd) {
+			this.contentLines = undefined;
+			this.resizeAnchor = undefined;
+		} else {
+			this.contentLines = content;
+			if (anchor) this.resizeAnchor = anchor;
+			else if (content !== previousContent) this.resizeAnchor = undefined;
 		}
 		if (this.contentHeight <= this.currentViewportHeight) this.hideTransientScrollbar();
 	}

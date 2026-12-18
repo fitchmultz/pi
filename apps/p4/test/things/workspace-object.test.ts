@@ -1042,6 +1042,40 @@ describe("a workspace's children", () => {
 		});
 	});
 
+	// Page audit round 2 (base-things M5): the move dialog read the page's catalog to tell a leaf; the row says it now.
+	it("says which children hold no workspaces, by the server's catalog, live as a workspace kind goes and comes back", async () => {
+		await w.close(context);
+		w = await world(context, [{ name: EXTRA_PLUGIN, facet: extraFacetOf(true) }]);
+		store = await w.host.get(ThingsStore, {}, context);
+		pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
+		const team = await level(pi, "Team");
+		const ann = await member("Ann", team);
+		await level(team, "Area");
+		await level(team, "Leaf", TestLeaf.name);
+		await level(team, "Extra", Extra.name);
+		const leaves = (held: ExpandedHold) =>
+			held
+				.children()
+				.map(({ name, leaf }) => `${name}:${leaf}`)
+				.sort()
+				.join();
+		await expanded(ann.principal, team, async (held, ctx) => {
+			assert.equal(leaves(held), "Area:false,Extra:false,Leaf:true", "the leaf kind's child holds none");
+			await w.reload(EXTRA_PLUGIN, context, extraFacetOf(false));
+			await until(
+				held.ref.children,
+				() => leaves(held) === "Area:false,Extra:true,Leaf:true",
+				within("Extra's kind gone: it holds none", ctx),
+			);
+			await w.reload(EXTRA_PLUGIN, context, extraFacetOf(true));
+			await until(
+				held.ref.children,
+				() => leaves(held) === "Area:false,Extra:false,Leaf:true",
+				within("Extra's kind back", ctx),
+			);
+		});
+	});
+
 	it("follows a child's facts and marks no list but a watched one: unwatched, nothing is attached", async () => {
 		const team = await level(pi, "Team");
 		const ann = await member("Ann", team);
@@ -1145,7 +1179,10 @@ describe("a workspace's children", () => {
 			engine.attachList({ list: "share", workspace: team, asker, thing: "" }, observer),
 			engine.attachList({ list: "picker", workspace: team, asker, purpose: "people" }, observer),
 		]);
-		const { detach: archived } = (await engine.attachArchived({ workspace: team, caller: viewer }, observer))!;
+		const { detach: archived } = (await engine.attachArchived(
+			{ kind: "below", workspace: team, caller: viewer },
+			observer,
+		))!;
 		const { detach: selection } = (await engine.attachView(
 			{ selection: "test.none", viewer: { kind: "person", person: ann.id }, workspace: team },
 			observer,
@@ -1153,6 +1190,48 @@ describe("a workspace's children", () => {
 		const detaches = [children, onPath, line, archived, selection, ...lists.map((list) => list!.detach)];
 		for (const detach of detaches) detach();
 		assert.deepEqual([engine.views.held().views, engine.held().paths, engine.held().views], [0, 0, 0]);
+	});
+
+	it("says each present child's own access: Private, and how many it gives a role itself, live for every viewer", async () => {
+		const team = await level(pi, "Team");
+		const ann = await member("Ann", team);
+		const kid = await level(team, "Kid");
+		const other = await level(team, "Other");
+		const secret = await level(team, "Secret");
+		await store.setPrivate({ workspace: secret, private: true }, context);
+		// Counted at Kid: Kim and Crew. Not: Ann (the viewer), Lou's None, the owner, Bob's row above it.
+		const kim = await person("Kim", kid);
+		const crew = await store.makeGroup({ name: "Crew", managedBy: { kind: "people" } }, context);
+		await role(kid, { kind: "group", group: crew }, "viewer");
+		await role(kid, ann.party, "admin");
+		await person("Lou", kid, "none");
+		await role(kid, { kind: "person", person: (await owner()).person }, "editor");
+		await person("Bob", team);
+		// Ann present at Secret by her own row there: Private, nobody else in it.
+		await role(secret, ann.party, "editor");
+		const accessOf = (held: ExpandedHold) =>
+			held
+				.children()
+				.map(({ name, presence }) =>
+					presence.kind === "present" ? `${name}:${presence.access.private}:${presence.access.count}` : name,
+				)
+				.sort()
+				.join();
+		await expanded(ann.principal, team, async (held, ctx) => {
+			const shows = (expected: string, why: string) =>
+				until(held.ref.children, () => accessOf(held) === expected, within(why, ctx));
+			assert.equal(accessOf(held), "Kid:false:2,Other:false:0,Secret:true:0");
+			// A row at Other names someone else: Ann's row there is told all the same.
+			const zed = await person("Zed", other);
+			await shows("Kid:false:2,Other:false:1,Secret:true:0", "a row given at Other");
+			await role(kid, kim.party, "none");
+			await shows("Kid:false:1,Other:false:1,Secret:true:0", "Kim's row at Kid turned None");
+			// Zed made an owner: owners reach every place, so his row counts no more.
+			await store.setOwner({ person: zed.person, owner: true }, context);
+			await shows("Kid:false:1,Other:false:0,Secret:true:0", "Zed an owner");
+			await store.setPrivate({ workspace: kid, private: true }, context);
+			await shows("Kid:true:1,Other:false:0,Secret:true:0", "Kid made Private");
+		});
 	});
 });
 

@@ -1,9 +1,25 @@
-import type { Terminal, WheelScrollLines } from "@earendil-works/pi-tui";
+import type { Terminal, TuiMainScreenRenderState, WheelScrollLines } from "@earendil-works/pi-tui";
 import { ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
 import { theme } from "../../core/theme/theme.ts";
 import { copyToClipboard } from "../../utils/clipboard.ts";
 import { openBrowser } from "../../utils/open-browser.ts";
 import { keyDisplayText } from "./components/keybinding-hints.ts";
+
+// The stable TUI reference spans renderer switches and is shared by the main and extension editors.
+const savedMainScreens = new WeakMap<TUI, TuiMainScreenRenderState>();
+
+export function saveMainScreen(tui: TUI, renderer: TuiMainScreen): void {
+	savedMainScreens.set(tui, renderer.captureRenderState());
+}
+
+/** Only the first renderer returning to the main screen can reuse its previous frame. */
+export function restoreMainScreen(tui: TUI, renderer: TuiMainScreen): boolean {
+	const saved = savedMainScreens.get(tui);
+	if (!saved) return false;
+	savedMainScreens.delete(tui);
+	renderer.restoreRenderState(saved);
+	return true;
+}
 
 export interface InteractiveTuiOptions {
 	readonly tuiMode: "regular" | "fullscreen";

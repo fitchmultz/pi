@@ -6,6 +6,8 @@
 
 - Embedded `video/*` resources now reach the model as video instead of text placeholders.
 - `toLlmContent()` and `toMcpModelContent()` now pass through audio blocks and embedded audio resources instead of replacing them with text.
+- `startMcpSignIn()` and `completeMcpSignIn()` take a `fetch` option: discovery, client registration, the code exchange and a refresh before the browser step go through it, for applications whose requests must leave from another machine
+- `createMcpAuthProvider()` takes a `fetch` option for the refresh before an access token expires, which used `globalThis.fetch` even when the transport had another fetch
 
 ### Changed
 

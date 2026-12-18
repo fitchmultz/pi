@@ -215,6 +215,30 @@ for (const engine of ["native", "wasm"]) {
 			assert.equal(result.status, 0, result.stdout + result.stderr);
 		});
 
+		await t.test("--changed checks quoted and untracked paths without formatting them or linting unchanged files", async (t) => {
+			const options = await project(t, engine);
+			const git = (...args) => execFileSync("git", args, options);
+			const check = () => spawnSync(process.execPath, [script, "--changed"], options);
+			const src = join(options.cwd, "packages/ai/src");
+			await mkdir(src, { recursive: true });
+			const changed = join(src, 'changed "π"\nfile.ts');
+			const clean = "export const value = 1;\n";
+			const dirty = "export const value=1\n";
+			await writeFile(changed, clean);
+			await writeFile(join(src, "unchanged.ts"), dirty);
+			git("add", "packages");
+			git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "base");
+			git("update-ref", "refs/remotes/origin/main", "HEAD");
+			await writeFile(changed, dirty);
+			assert.equal(check().status, 1);
+			assert.equal(await readFile(changed, "utf8"), dirty);
+			await writeFile(changed, clean);
+			const result = check();
+			assert.equal(result.status, 0, result.stdout + result.stderr);
+			await writeFile(join(src, "untracked.ts"), dirty);
+			assert.equal(check().status, 1);
+		});
+
 		for (const fixture of cases) {
 			await t.test(fixture.name, async (t) => {
 				const options = await project(t, engine);

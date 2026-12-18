@@ -125,9 +125,9 @@ export interface AgentOptions {
 	onResponse?: SimpleStreamOptions["onResponse"];
 	onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
 	resolveNativeTool?: AgentLoopConfig["resolveNativeTool"];
-	formatMissingToolError?: AgentLoopConfig["formatMissingToolError"];
 	beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
 	afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+	missingToolError?: AgentLoopConfig["missingToolError"];
 	finishTurn?: FinishTurn;
 	prepareRequest?: PrepareRequest;
 	prepareNextTurn?: (
@@ -146,7 +146,8 @@ export interface AgentOptions {
 	toolExecution?: ToolExecutionMode;
 	/**
 	 * How requests identify the app to providers, merged field by field over `DEFAULT_AGENT_IDENTITY`
-	 * (`{ attribution: PI_ATTRIBUTION }`). Pass `{ attribution: null }` to send no attribution headers.
+	 * (`{ attribution: PI_ATTRIBUTION, client: "pi-agent-core" }`). Pass `{ attribution: null }` to send no attribution
+	 * headers.
 	 */
 	identity?: ClientIdentity;
 }
@@ -257,7 +258,6 @@ export class Agent {
 	public onResponse?: SimpleStreamOptions["onResponse"];
 	public onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
 	public resolveNativeTool?: AgentLoopConfig["resolveNativeTool"];
-	public formatMissingToolError?: AgentLoopConfig["formatMissingToolError"];
 	public beforeToolCall?: (
 		context: BeforeToolCallContext,
 		signal?: AbortSignal,
@@ -266,6 +266,8 @@ export class Agent {
 		context: AfterToolCallContext,
 		signal?: AbortSignal,
 	) => Promise<AfterToolCallResult | undefined>;
+	/** The error text of a call naming a tool the agent does not have (`AgentLoopConfig.missingToolError`). */
+	public missingToolError?: AgentLoopConfig["missingToolError"];
 	public finishTurn?: FinishTurn;
 	public prepareRequest?: PrepareRequest;
 	public preparePersistentRequest?: AgentLoopConfig["getPersistentOptions"];
@@ -302,9 +304,9 @@ export class Agent {
 		this.onResponse = runtimeOptions.onResponse;
 		this.onProviderStreamEvent = runtimeOptions.onProviderStreamEvent;
 		this.resolveNativeTool = runtimeOptions.resolveNativeTool;
-		this.formatMissingToolError = runtimeOptions.formatMissingToolError;
 		this.beforeToolCall = runtimeOptions.beforeToolCall;
 		this.afterToolCall = runtimeOptions.afterToolCall;
+		this.missingToolError = runtimeOptions.missingToolError;
 		this.finishTurn = runtimeOptions.finishTurn;
 		this.prepareRequest = runtimeOptions.prepareRequest;
 		this.prepareNextTurn = runtimeOptions.prepareNextTurn;
@@ -627,9 +629,9 @@ export class Agent {
 			identity: this.identity,
 			toolExecution: this.toolExecution,
 			resolveNativeTool: this.resolveNativeTool,
-			formatMissingToolError: this.formatMissingToolError,
 			beforeToolCall: this.beforeToolCall,
 			afterToolCall: this.afterToolCall,
+			missingToolError: this.missingToolError,
 			finishTurn: this.finishTurn,
 			prepareRequest: this.prepareRequest,
 			prepareNextTurn:

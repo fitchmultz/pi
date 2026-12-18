@@ -2516,7 +2516,7 @@ async execute(toolCallId, params) {
 | Field | Purpose |
 |---|---|
 | `defaultActive` | Set `false` to register the tool inactive; `--tools`, the `defaultTools` setting, or `pi.setActiveTools()` activates it |
-| `exposure`, `namespace`, `annotations`, `reachesTools`, `prepareLoadout` | Control how the model and other tools reach the tool; see [Tool Exposure](#tool-exposure) |
+| `exposure`, `namespace`, `annotations`, `reachesTools`, `prepareLoadout`, `directCallError` | Control how the model and other tools reach the tool; see [Tool Exposure](#tool-exposure) |
 | `getLocalEditTargets` | Declare the [local files](#local-edit-targets) this call may edit or preview |
 | `renderShell`, `renderCall`, `renderResult` | Custom rendering; see [Custom Rendering](#custom-rendering) |
 | `constrainedSampling` | Optional provider-side constrained sampling request for the tool's arguments |
@@ -3033,6 +3033,8 @@ pi.on("tool_call", async (event, ctx) => {
 ```
 
 A tool that orchestrates other tools can adjust what the model sees while it is active with `prepareLoadout(loadout)`. It runs whenever the active tools change and receives the declared tools, the callable tools, and every registered tool with its exposure, namespace, and prompt guidelines. It returns replacement `descriptions` for declared tools (including its own) and `hiddenDeclarations`: active tools whose declarations requests leave out while they stay active and callable. The default system prompt leaves hidden tools out of its tool list and rules, and names no tool in the skills hint when the file reader is hidden, so the orchestrating tool should present their guidelines itself. Other tools can use the same hook and `ctx.executeTool()` as `codemode`.
+
+When the model calls a tool missing from the current turn, a declared tool can use `directCallError(name, loadout)` to explain how to reach it. Pi uses the first answer in declaration order. Return `undefined` for unknown names and for tools already in `loadout.declared`: a tool activated by `tool_search` earlier in a sequential batch is available on the next turn. The hook sees the current loadout and does not run for nested calls or hidden targets.
 
 A tool that reaches other tools declares which ones a call may reach with `reachesTools(input)`: `"all"`, or the words of the input that may name them, where a word refers to every tool or namespace whose name it contains. `tool_search` returns `"all"`. Extensions that register tools late use it from their `tool_call` handler to finish registering the tools a call needs before it runs, as the MCP extension does for servers that are still connecting. A tool that waits for [pending namespaces](#piregisterpendingnamespacenamespace-ready--pigetpendingnamespaces) itself returns `[]`, as `codemode` does: its scripts' calls wait for the tools they need. The MCP extension also activates `codemode` or `tool_search` for MCP tools only when the tool of that name declares `reachesTools`.
 

@@ -20,6 +20,8 @@ export interface RadiusProviderOptions {
 	id?: string;
 	name?: string;
 	gateway?: string;
+	/** The app signing in, as Radius names its products (`RadiusOAuthOptions.product`). */
+	product?: string;
 }
 
 type RadiusModel = Model<"pi-messages"> | ClassifierModel<"pi-decision"> | ImageModel<"pi-image">;
@@ -53,7 +55,7 @@ export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"p
 		name,
 		auth: {
 			apiKey: envApiKeyAuth("Radius API key", ["RADIUS_API_KEY"]),
-			oauth: lazyOAuth({ name, load: () => loadRadiusOAuth({ name, gateway }) }),
+			oauth: lazyOAuth({ name, load: () => loadRadiusOAuth({ name, gateway, product: options.product }) }),
 		},
 		getModels: () =>
 			(dynamicModels ?? baselineModels).filter((model): model is Model<"pi-messages"> => isModelType(model, "chat")),
@@ -96,9 +98,12 @@ export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"p
 				},
 			});
 		},
+		chatApis: ["pi-messages"],
 		stream: (model, context, streamOptions) => streams.stream(model, context, streamOptions),
 		streamSimple: (model, context, streamOptions) => streams.streamSimple(model, context, streamOptions),
+		classifierApis: ["pi-decision"],
 		classify: (model, context, classifyOptions) => classifiers.classify(model, context, classifyOptions),
+		imageApis: ["pi-image"],
 		generateImages: (model, context, imageOptions) => images.generateImages(model, context, imageOptions),
 	};
 }

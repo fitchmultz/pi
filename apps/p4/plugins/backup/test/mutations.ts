@@ -1,5 +1,5 @@
-// The mutation check (testing.md rule 12; `test/mutate.ts`) for the backup plugin's rules. Run by hand (through
-// `heavy.sh test`), not by `npm test`:
+// The mutation check (testing.md rule 12; `test/mutate.ts`) for the backup plugin's rules. Run by hand, not by
+// `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/backup/test/mutations.ts [--rule=<rule>...]
 
 import { type Mutation, mutate } from "../../../test/mutate.ts";
@@ -8,6 +8,22 @@ const B = "plugins/backup";
 
 /** The mutations, one per rule the design names. */
 const MUTATIONS: readonly Mutation[] = [
+	{
+		rule: "the restore card drops an overtaken read's refusal (page audit M3 review)",
+		file: `${B}/restore-card.tsx`,
+		find: "\t\t\t\tif (asking.signal.aborted) return undefined;\n",
+		replace: "",
+		tests: [`${B}/test/restore-card.stand-ins.test.tsx`],
+		fails: "its refusal, dropped: no failure line",
+	},
+	{
+		rule: "the restore card's read is overtaken at its effect's cleanup (page audit M3 review)",
+		file: `${B}/restore-card.tsx`,
+		find: "\t\treturn () => asking.abort();\n",
+		replace: "",
+		tests: [`${B}/test/restore-card.stand-ins.test.tsx`],
+		fails: "the earlier read's answer, dropped",
+	},
 	{
 		rule: "ERNDL-1537: backup's device id is named pi.backup.device, never another plugin's brand",
 		file: `${B}/own.ts`,

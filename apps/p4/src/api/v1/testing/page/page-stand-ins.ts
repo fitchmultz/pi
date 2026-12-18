@@ -13,7 +13,6 @@
 // start that fails) runs them all, the last first, so nothing of a page (a lingering hold's timer, a traversal, a media
 // listener, a host) outlives it.
 
-import { inspect } from "node:util";
 import {
 	createHost,
 	followActiveLanguage,
@@ -21,13 +20,18 @@ import {
 	memoryLinkPair,
 	translationsFacet,
 } from "@earendil-works/chord";
+import { HostProvider } from "@earendil-works/chord/react";
 import { MarkdownEnginesProvider } from "@earendil-works/elanor-markdown/react";
 import {
 	type AnyKind,
+	type ArchivedRow,
 	type Context,
 	defineFacet,
 	type Host,
 	type JsonValue,
+	type KeptFrom,
+	type LinkRow,
+	type Makes,
 	type P4Principal,
 	type PersonId,
 	type PluginFacet,
@@ -35,45 +39,57 @@ import {
 	Server,
 	Session,
 	type SessionId,
+	type ShareRow,
+	type ThingId,
 	type ThingOrWorkspaceId,
 	type ViewId,
 	type WorkspaceId,
 	type WorkspaceKind,
 } from "@earendil-works/p4/v1";
-import { type ComponentEntry, Components, HostProvider, PageHolds, useRegistry } from "@earendil-works/p4/v1/web";
+import { Components, useRegistry } from "@earendil-works/p4/v1/web";
+import { type ComponentEntry, PageHolds } from "@earendil-works/p4/v1/web/kit";
 import { type BoundFunctions, getQueriesForElement, type queries } from "@testing-library/dom";
 import { type UserEvent, userEvent } from "@testing-library/user-event";
 import type { JSDOM } from "jsdom";
-import { createElement, Fragment, type ReactNode } from "react";
+import { createElement, Fragment, type ReactNode, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { callerKey, SERVER, workerPrincipal } from "../../../../app.ts";
+import type { FilePolicyRow } from "../../../../things/file-policy.ts";
 import { thingsPageFacet } from "../../../../things/page-registries.ts";
 import { Pi } from "../../../../things/workspace.ts";
 import { type PageEngines, pageEngines } from "../../../../web/engines.ts";
 import { pageFacet } from "../../../../web/page-facet.ts";
 import { WEB_MODULES } from "../../../../web/web-modules.ts";
 import { CodeTokenizerContext } from "../../web/code-colors.ts";
+import { PageCommandScope } from "../../web/command-scope.ts";
 import { heldStoreOf } from "../../web/held-store.ts";
 import type { HistoryWindow } from "../../web/page-history.ts";
+import { RemountAtApplies } from "../../web/remount.ts";
 import { startHistoryOf } from "../../web/route.ts";
 import { DESKTOP, type Viewport } from "../browser.ts";
 import { builtFacet, builtInPlugin } from "../plugin-facet.ts";
 import { ids } from "../test-ids.ts";
-import { begin, currentCase } from "../waits.ts";
 import { WARNING_LINE } from "../warning-line.ts";
 import { type StandInAnswers, type StandInCall, StandInCalls } from "./calls.ts";
 import { recordedLink, type StandInFrames } from "./frames.ts";
+import { containerKinds } from "./kinds.ts";
 import { StandInMedia } from "./media.ts";
 import {
+	type StandInAgent,
 	type StandInFacts,
+	type StandInGroup,
 	StandInModel,
+	type StandInPerson,
+	type StandInPiPerson,
 	type StandInPlace,
 	type StandInPreference,
 	type StandInSelection,
 	type StandInThing,
 	type Standing,
 } from "./model.ts";
-import { type StandInPerson, serveStandIns } from "./objects.ts";
+import { serveStandIns } from "./objects.ts";
+import { errorsReporter, PageErrors } from "./page-errors.ts";
+import { servePeople } from "./people-objects.ts";
 import { standInsPlugin } from "./plugin.ts";
 import { type Move, RecordedWindow } from "./recorded-window.ts";
 import { listen, type Renders } from "./renders.ts";
@@ -82,7 +98,10 @@ import { type ElementSize, openWindow } from "./window.ts";
 
 /** What a page stand-in starts with (each left out as its doc says). */
 export type PageStandInsOptions = {
-	/** Who the page is signed in as: by default Anna, no owner. */
+	/**
+	 * Who the page is signed in as: by default Anna, no owner. Where `people` has their row, the row is who they are (and
+	 * must name them as this does).
+	 */
 	readonly as?: { readonly person: PersonId; readonly name: string; readonly owner?: boolean };
 	/** Pi and the places below it, with the person's ticks, facts, marks and things (by default Pi alone). */
 	readonly tree?: StandInPlace;
@@ -92,6 +111,15 @@ export type PageStandInsOptions = {
 	readonly preferences?: readonly StandInPreference[];
 	/** The install's default app (by default none). */
 	readonly defaultApp?: ViewId | null;
+	/**
+	 * The Pi's people as the owners' All people lists them (`Person` shows each, and only these: the page's own person
+	 * among them to hold theirs; by default none).
+	 */
+	readonly people?: readonly StandInPiPerson[];
+	/** The Pi's groups, each with its members (All groups, `Group`, a person's groups, the pickers; by default none). */
+	readonly groups?: readonly StandInGroup[];
+	/** The sessions' agents the agents picker offers (`AgentsPicker`, paged by 50, searched; by default none). */
+	readonly agents?: readonly StandInAgent[];
 	/**
 	 * The test's own stand-ins served beside the things layer's: a kind's objects (`standIn`), the rows of their lists
 	 * (`standInRows`), any other contract's object (a `StandIn` of the test's own: `{ serve: (host, calls) => … }`); one
@@ -108,11 +136,18 @@ export type PageStandInsOptions = {
 	 * as the server registers it.
 	 */
 	readonly workspaceKinds?: readonly WorkspaceKind[];
+	/**
+	 * What the config files fix on seeded kinds, as `FilePolicy` names it (its seed, lock and defaults per kind; by
+	 * default nothing: no file sets a value or a lock).
+	 */
+	readonly filePolicy?: readonly FilePolicyRow[];
+	/** The Pi's public origin for links to share (`PublicOrigin`; by default none: links use the page's origin). */
+	readonly publicOrigin?: string;
 	/** How the page's calls are answered (see `StandInAnswers`; by default none is: every call is refused). */
 	readonly answers?: StandInAnswers;
 	/** Stand-ins of other plugins' component tokens (`componentOf(SessionFrame, Fake)`). */
 	readonly components?: readonly ComponentEntry[];
-	/** The plugin's own page facets, by their plugin's name (its folder's: `{ name: "notes", facet: notesWeb }`). */
+	/** The plugin's own page facets, by their plugin's name (its folder's: `{ name: "markdown-documents", facet: documentsWeb }`). */
 	readonly facets?: readonly PluginFacet<P4Principal>[];
 	/** The built-in plugins whose real page facets load, by folder (`["layout"]`), built as a Pi builds them. */
 	readonly builtIns?: readonly string[];
@@ -137,6 +172,12 @@ export type PageStandInsOptions = {
 	 * never used, reported as its component unmounts).
 	 */
 	readonly allowWarnings?: string;
+	/**
+	 * Why this test crashes a view on purpose (React reports an error: uncaught, or caught by an error boundary): with
+	 * it, its waits go on past such an error, which stays in `errors` for the test to read; without it a Testing Library
+	 * wait of a case using the page fails at once, naming the error.
+	 */
+	readonly expectErrors?: string;
 };
 
 /** The setters that change what the page's server shows, live (`StandInModel`'s), and the device's. */
@@ -148,10 +189,27 @@ export type StandInBehavior = {
 	 * not let in: out of the things list, bare in the management listing).
 	 */
 	setTicks(row: ThingOrWorkspaceId, ticks: Standing | readonly string[]): void;
+	/** What the person may make at a place (`make` granted while it offers anything), sorted as the server sorts it. */
+	setMakes(workspace: WorkspaceId, makes: Makes): void;
 	rename(row: ThingOrWorkspaceId, name: string): void;
+	/** Who keeps a thing from which config file (`null`: nobody), as a keeper's layer change does. */
+	setKept(thing: ThingId, kept: KeptFrom | null): void;
 	addChild(parent: WorkspaceId, place: StandInPlace): void;
 	removeChild(workspace: WorkspaceId): void;
 	setThings(workspace: WorkspaceId, things: readonly StandInThing[]): void;
+	/** The parties with a role at a place, or on a thing, as its Share lists them. */
+	setPeople(row: ThingOrWorkspaceId, people: readonly ShareRow[]): void;
+	/** A place's open invite links. */
+	setInvites(workspace: WorkspaceId, invites: readonly LinkRow[]): void;
+	/**
+	 * The Pi's people (All people, `Person`, the people picker; the signed-in person's own row: who `Me` says they are,
+	 * a rename or an owner made or unmade).
+	 */
+	setPiPeople(people: readonly StandInPiPerson[]): void;
+	/** The Pi's groups (All groups, `Group`, a person's groups, the pickers' groups). */
+	setGroups(groups: readonly StandInGroup[]): void;
+	/** The archived places below a place, as its archive lists them. */
+	setArchived(workspace: WorkspaceId, archived: readonly ArchivedRow[]): void;
 	/** A Selection's rows under a workspace, in its order (a row left out: aged out). */
 	setRows(selection: { readonly name: string }, workspace: WorkspaceId, rows: readonly ThingOrWorkspaceId[]): void;
 	setPreference(preference: Preference, value: JsonValue): void;
@@ -180,7 +238,7 @@ export type PageStandIns = {
 	render(node: ReactNode): void;
 	/** Testing Library's queries over the page's document. */
 	readonly screen: BoundFunctions<typeof queries>;
-	/** A person's input on the page (Testing Library's `user-event`). */
+	/** A person's input on the page (Testing Library's `user-event`), each action after React's pending effects. */
 	readonly user: UserEvent;
 	readonly behavior: StandInBehavior;
 	/**
@@ -197,7 +255,9 @@ export type PageStandIns = {
 	readonly history: { readonly index: number; readonly url: string; urls(): readonly string[] };
 	/**
 	 * The hosts' errors, React's, every `console.error`, the language's reports and (unless `allowWarnings`) every
-	 * warning, in order.
+	 * warning, in order. Once React reported one (uncaught, or caught by an error boundary: a view that crashed), a
+	 * Testing Library wait (`waitFor`, `findBy…`, user-event's calls) of a case using the page fails at once, naming it,
+	 * unless `expectErrors` says why the page crashes on purpose.
 	 */
 	readonly errors: readonly unknown[];
 	/** Every line `reportWarning` wrote, in order. */
@@ -232,31 +292,38 @@ export async function pageStandIns(options: PageStandInsOptions, context: Contex
 	// Each resource acquired adds its closer at once, so a start that fails closes what it got, the last first.
 	const closers: Closer[] = [];
 	try {
-		const errors: unknown[] = [];
+		const reported = new PageErrors(options.expectErrors !== undefined);
+		const { list: errors } = reported;
+		const report = (error: unknown) => reported.report(error);
 		const warnings: string[] = [];
 		// A case that times out prints its page's errors with the waits it began (`../waits.ts`): its teardown's own
-		// check of them is not reported once the case failed (a first render that threw leaves nothing else to read). Noted
-		// for each case that uses the page: the one it starts in, and each case that renders on it (a page opened in a
-		// `beforeEach` belongs to no case until then).
-		const reportErrors = errorsReporter(errors);
+		// check of them is not reported once the case failed (a first render that threw leaves nothing else to read); and
+		// its Testing Library waits fail once React reported one (`page-errors.ts`, `waits.ts`). Noted for each case
+		// that uses the page: the one it starts in, and each case that renders on it (a page opened in a `beforeEach`
+		// belongs to no case until then).
+		const reportErrors = errorsReporter(reported);
 		reportErrors();
 		const renders: Renders = new Map();
-		closers.push(recording(errors, warnings, options.allowWarnings, renders));
+		closers.push(recording(report, warnings, options.allowWarnings, renders));
 		MEDIA.set({ viewport: options.viewport ?? DESKTOP, colorScheme: options.colorScheme ?? "light" });
 		closers.push(() => MEDIA.end());
 		const { dom, recorded } = pageWindow(options.address ?? "/", options.sizes ?? [], closers);
 		for (const [key, value] of Object.entries(options.storage ?? {})) dom.window.localStorage.setItem(key, value);
-		const model = new StandInModel(
-			options.tree ?? { workspace: ids.workspace("pi"), kind: Pi.name, name: "Root" },
-			options.selections ?? [],
-			options.preferences ?? [],
-			options.defaultApp ?? null,
-		);
+		const model = new StandInModel({
+			as: personOf(options),
+			tree: options.tree ?? { workspace: ids.workspace("pi"), kind: Pi.name, name: "Root" },
+			selections: options.selections ?? [],
+			preferences: options.preferences ?? [],
+			defaultApp: options.defaultApp ?? null,
+			people: options.people ?? [],
+			groups: options.groups ?? [],
+			agents: options.agents ?? [],
+		});
 		const calls = new StandInCalls(options.answers ?? NO_ANSWERS);
 		const { server, host, frames } = await hosts(
 			options,
 			{ model, person: personOf(options), calls },
-			errors,
+			report,
 			closers,
 			context,
 		);
@@ -264,11 +331,11 @@ export async function pageStandIns(options: PageStandInsOptions, context: Contex
 			host,
 			[options.language ?? "en"],
 			() => {},
-			(report) => void errors.push(report),
+			report,
 			context,
 		);
 		closers.push(() => language.stop());
-		const root = pageRoot(dom, errors);
+		const root = pageRoot(dom, (error) => reported.report(error, true));
 		// Unmounted first: its holds given back, then drained (`HeldStore.drain`), so no linger outlives the page.
 		closers.push(() => {
 			root.unmount();
@@ -284,7 +351,14 @@ export async function pageStandIns(options: PageStandInsOptions, context: Contex
 				root.render(page(host, engines, node));
 			},
 			screen: getQueriesForElement(dom.window.document.body),
-			user: userEvent.setup({ document: dom.window.document }),
+			// Each action first lets a check phase pass (user-event awaits `advanceTimers` beside its `setTimeout(0)`):
+			// React's scheduler, which yields after 5 ms of work, runs a commit's effects in a later `setImmediate`, and a
+			// timer may fire before it; an action then reaches a just-drawn element before its effects added its
+			// listeners (a Base UI tooltip's `mouseenter`), so a hover would be lost.
+			user: userEvent.setup({
+				document: dom.window.document,
+				advanceTimers: () => new Promise<void>((resolve) => setImmediate(resolve)),
+			}),
 			behavior: behaviorOf(model, language, failingHolds(host)),
 			log: { moves: recorded.moves, calls: calls.log },
 			frames,
@@ -362,7 +436,7 @@ function pageWindow(
 /**
  * The stand-in server (the things layer's objects and the test's own, `served`), the stand-in worker host of each session
  * a stand-in names, and the page's host linked to the server as the person, with the base's page facets, the built-ins'
- * real page facets, the test's facets and its component stand-ins, their errors in `errors` and their closes in
+ * real page facets, the test's facets and its component stand-ins, their errors to `report` and their closes in
  * `closers`; throws naming the plugins that failed to load. Acquired workers first, then the server, then the page, so
  * the close (the last first) ends the page's holds, then the server and its route, and the workers last: no route
  * resolves a closed worker again for a hold still there.
@@ -370,11 +444,11 @@ function pageWindow(
 async function hosts(
 	options: PageStandInsOptions,
 	{ model, person, calls }: Served,
-	errors: unknown[],
+	report: (error: unknown) => void,
 	closers: Closer[],
 	context: Context,
 ): Promise<{ readonly server: Host<P4Principal>; readonly host: Host<P4Principal>; readonly frames: StandInFrames }> {
-	const onError = (error: HostError) => void errors.push(error);
+	const onError = (error: HostError) => report(error);
 	const standIns = options.serve ?? [];
 	const workers = await sessionWorkers(standIns, calls, onError, closers, context);
 	const server = createHost<P4Principal>({ address: Server(), principal: SERVER, principalKey: callerKey, onError });
@@ -385,7 +459,10 @@ async function hosts(
 		serveStandIns(serving, model, person, calls, {
 			kinds: options.kinds ?? [],
 			workspaceKinds: options.workspaceKinds ?? [],
+			filePolicy: options.filePolicy ?? [],
+			publicOrigin: options.publicOrigin ?? null,
 		});
+		servePeople(serving, model, calls, containerKinds(options.workspaceKinds ?? []));
 		for (const standIn of standIns) if (standIn.session === undefined) standIn.serve(serving, calls);
 	});
 	// A session's worker reached as the server's route reaches it (`server.ts`, `host.route(Session, …)`): the worker's
@@ -460,14 +537,17 @@ async function sessionWorkers(
 	return workers;
 }
 
-/** The page's React root in `dom`'s body, its errors (uncaught, caught by a boundary, recovered) pushed to `errors`. */
-function pageRoot(dom: JSDOM, errors: unknown[]): Root {
+/**
+ * The page's React root in `dom`'s body, its errors given to `report`: uncaught and caught by a boundary as crashes,
+ * recovered as errors alone (React rendered anew).
+ */
+function pageRoot(dom: JSDOM, report: (error: unknown, crash?: boolean) => void): Root {
 	const container = dom.window.document.createElement("div");
 	dom.window.document.body.append(container);
 	return createRoot(container, {
-		onUncaughtError: (error) => void errors.push(error),
-		onCaughtError: (error) => void errors.push(error),
-		onRecoverableError: (error) => void errors.push(error),
+		onUncaughtError: (error) => report(error, true),
+		onCaughtError: (error) => report(error, true),
+		onRecoverableError: (error) => report(error),
 	});
 }
 
@@ -491,17 +571,28 @@ const CONNECTED = { now: () => "connected" as const, follow: () => {} };
 const NO_ANSWERS: StandInAnswers = () => undefined;
 
 /**
- * `node` as the page's content: under `host`, its `engines` (Markdown's, the code colors') and the page's holds (the
- * chrome's frame's).
+ * `node` as the page's content: under React's StrictMode, `host`, its `engines` (Markdown's, the code colors'), the
+ * page-level command scope (the page's entry's) and the page's holds (the chrome's frame's), mounted anew at each plugin
+ * apply's end as the page's entry mounts its root (`RemountAtApplies`). StrictMode renders every component twice and
+ * replays each mount (its effects run, clean up and run again), so a write during render, a side effect run twice and
+ * an effect that doesn't clean up show in the case; the renders counted stay one per commit (`renders.ts`).
  */
 function page(host: Host<P4Principal>, engines: PageEngines, node: ReactNode): ReactNode {
 	return createElement(
-		HostProvider<P4Principal>,
-		{ host },
+		StrictMode,
+		null,
 		createElement(
-			MarkdownEnginesProvider,
-			{ engines: engines.markdown },
-			createElement(CodeTokenizerContext, { value: engines.code }, createElement(Holds), node),
+			HostProvider<P4Principal>,
+			{ host },
+			createElement(
+				MarkdownEnginesProvider,
+				{ engines: engines.markdown },
+				createElement(
+					CodeTokenizerContext,
+					{ value: engines.code },
+					createElement(RemountAtApplies, null, createElement(PageCommandScope, null, createElement(Holds), node)),
+				),
+			),
 		),
 	);
 }
@@ -527,10 +618,17 @@ function behaviorOf(
 		setFacts: (row, facts) => model.setFacts(row, facts),
 		setMark: (row, mark, value) => model.setMark(row, mark, value),
 		setTicks: (row, ticks) => model.setTicks(row, ticks),
+		setMakes: (workspace, makes) => model.setMakes(workspace, makes),
 		rename: (row, name) => model.rename(row, name),
+		setKept: (thing, kept) => model.setKept(thing, kept),
 		addChild: (parent, place) => model.addChild(parent, place),
 		removeChild: (workspace) => model.removeChild(workspace),
 		setThings: (workspace, things) => model.setThings(workspace, things),
+		setPeople: (row, people) => model.setPeople(row, people),
+		setInvites: (workspace, invites) => model.setInvites(workspace, invites),
+		setPiPeople: (people) => model.setPiPeople(people),
+		setGroups: (groups) => model.setGroups(groups),
+		setArchived: (workspace, archived) => model.setArchived(workspace, archived),
 		setRows: (selection, workspace, rows) => model.setRows(selection.name, workspace, rows),
 		setPreference: (preference, value) => model.setPreference(preference, value),
 		setViewport: (viewport, colorScheme) =>
@@ -571,13 +669,13 @@ class HoldFailure extends Error {
 const HOLD_FAILURE = "StandInHoldFailure";
 
 /**
- * Records into `errors` every `console.error`, into `warnings` every line `reportWarning` writes (each an error too
+ * Reports every `console.error`, records into `warnings` every line `reportWarning` writes (each an error too
  * unless `allowed` says why not; all still printed), and into `renders` React's renders (`renders.ts`); answers how to
  * stop, which throws naming the warnings not allowed (one written as the page closes too: a component unmounting
  * reports a member it read and never used a microtask after the unmount, after a test's last look at `errors`).
  */
 function recording(
-	errors: unknown[],
+	report: (error: unknown) => void,
 	warnings: string[],
 	allowed: string | undefined,
 	renders: Renders,
@@ -586,14 +684,14 @@ function recording(
 	console.error = (...args: unknown[]) => {
 		// A hold the test failed (`failHolds`) is reported as the held store reports any refused hold: asked for.
 		if (args.some((arg) => typeof arg === "string" && arg.includes(HOLD_FAILURE))) return;
-		errors.push(args.length === 1 ? args[0] : args);
+		report(args.length === 1 ? args[0] : args);
 		original.error(...args);
 	};
 	console.warn = (...args: unknown[]) => {
 		const [line] = args;
 		if (typeof line === "string" && WARNING_LINE.test(line)) {
 			warnings.push(line);
-			if (allowed === undefined) errors.push(line);
+			if (allowed === undefined) report(line);
 		}
 		original.warn(...args);
 	};
@@ -619,50 +717,6 @@ async function closeAll(closers: Closer[], context: Context): Promise<void> {
 		}
 	}
 	if (failed.length > 0) throw new AggregateError(failed, "pageStandIns: the page's close failed");
-}
-
-/**
- * Notes `errors` for the case running when it is called (once per case): a case that times out prints them, read then
- * (`errorsSoFar`). Made here, not in `pageStandIns`, so the case's waits keep the errors alone, never the page (a
- * closure keeps its scope).
- */
-function errorsReporter(errors: readonly unknown[]): () => void {
-	const noted = new WeakSet<object>();
-	return () => {
-		const now = currentCase();
-		if (now === undefined || noted.has(now)) return;
-		noted.add(now);
-		begin(errorsSoFar(errors));
-	};
-}
-
-/** What a case that timed out prints of the page's `errors`: how many, each its first line. */
-function errorsSoFar(errors: readonly unknown[]): () => string {
-	return () => {
-		if (errors.length === 0) return "pageStandIns: the page reported no error";
-		const lines = errors.map((error) => `    ${firstLine(error)}`);
-		return `pageStandIns: the page reported ${errors.length === 1 ? "an error" : `${errors.length} errors`}:\n${lines.join("\n")}`;
-	};
-}
-
-/**
- * One reported error's first line, at most 200 characters: an error's name and message, a text as it is, anything else
- * (a `console.error`'s arguments, a DOM node among them) inspected one level deep, never serialized whole (a React
- * node's fiber is circular and large).
- */
-function firstLine(error: unknown): string {
-	const text =
-		error instanceof Error
-			? `${error.name}: ${error.message}`
-			: typeof error === "string"
-				? error
-				: inspect(error, {
-						depth: 0,
-						breakLength: Number.POSITIVE_INFINITY,
-						customInspect: false,
-						maxStringLength: 200,
-					});
-	return (text.split("\n")[0] ?? "").slice(0, 200);
 }
 
 /** Throws naming the plugins `report` says failed to load. */

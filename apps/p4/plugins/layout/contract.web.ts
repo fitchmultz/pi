@@ -2,10 +2,12 @@
 // the pane layout every view places (`PaneLayout`: its panes, and a tree of splits and tab groups the host keeps as
 // JSON), the edits the layout hands its host (`PaneEdit`: what the person changed, by ids, which the host applies to
 // its whole tree with `applyPaneEdit`), what a host does with that tree itself (plain data and pure functions: make
-// one, open, activate, split or close panes, keep only known ones, read one back from storage), how a component
-// outside a layout starts a drag a layout may accept (`startPaneDrag`). A host keeps its tree where it wants it to last
-// (a stored page slot of its own, read back with `parsePaneTree`). Dragging and resizing are the component's; which
-// panes close, and what the history does then, is the host's (`onClose`).
+// one, open, activate, split or close panes, put one pane in another's place, open a pane as a group's pending tab and
+// keep it, keep only known ones, read one back from storage), how a component outside a layout starts a drag a layout
+// may accept (`startPaneDrag`), and what a host shows at a group's band's end (`groupEnd`: a "+" adding a view there).
+// A host keeps its tree where it wants it to last (a stored page slot of its own, read back with `parsePaneTree`).
+// Dragging and resizing are the component's; which panes close, and what the history does then, is the host's
+// (`onClose`).
 
 import type { ComponentType, ReactNode } from "react";
 import type { PaneDrop } from "./pane-drag.ts";
@@ -21,8 +23,13 @@ export {
 	closePanes,
 	groupOf,
 	groupsOf,
+	keepPane,
 	keepPanes,
+	markPending,
+	neighbourOf,
 	openPane,
+	openPending,
+	type PaneDirection,
 	type PaneEdge,
 	type PaneEdit,
 	type PaneGroup,
@@ -33,14 +40,21 @@ export {
 	panesOf,
 	paneTree,
 	parsePaneTree,
+	replacePane,
 	splitPane,
+	zoomedGroup,
+	zoomPane,
 } from "./tree.ts";
 
 /**
  * A pane: its id (as the tree names it), its tab's title and icon (`icon`, before the title on its tab and on the
  * drag's ghost; none: the title alone), whether the person may close it, a header row of its own under its tab (a
  * view's controls; on a phone, under the chips), whether it is new to the person (`unseen`: a dot on its tab or chip
- * until the host clears it), and its content (drawn while its group shows it).
+ * and "New" in its name for those who listen, until the host clears it), its content (drawn while its group shows it),
+ * and whether that content stays mounted, hidden, while another pane shows (`keepMounted`). Whether it is pending is
+ * the tree's (`PaneGroup.pending`, `openPending`): its tab's title in italics until the person keeps it with a
+ * double-click on it (on a phone a double tap on its chip), which the layout hands the host as an edit (`onChange`,
+ * `keep`).
  */
 export type Pane = {
 	readonly pane: PaneId;
@@ -50,6 +64,13 @@ export type Pane = {
 	readonly unseen?: boolean;
 	readonly header?: ReactNode;
 	readonly content: ReactNode;
+	/**
+	 * `true`: its content is mounted, hidden, while another pane of its group (on a phone, another pane) shows, for as
+	 * long as it is open, so state that lives only in the page survives (an HTML page's frame keeps its document); it
+	 * costs what the content costs while hidden. Its header still mounts only while it shows. Left out, a pane not shown
+	 * is not mounted.
+	 */
+	readonly keepMounted?: boolean;
 };
 
 /**
@@ -78,8 +99,8 @@ export type PaneDropAt = { readonly paneGroup: PaneGroupId; readonly edge: PaneE
  * layout unmounts, editing nothing), the focused pane (the one the host's route names) and its change (`onFocus`: the
  * person chose another pane, by its tab or by a press in it, `PaneFocus`), the panes the person closes (`onClose`: by
  * ×, middle click or the close menu; the host closes them with `closePanes` and replaces its address when the focus
- * moved), and, where the host accepts them, drops from outside the layout (`onExternalDrop`, a payload
- * `startPaneDrag` began).
+ * moved), where the host accepts them, drops from outside the layout (`onExternalDrop`, a payload
+ * `startPaneDrag` began), and what the host shows at a group's end (`groupEnd`).
  */
 export type PaneLayoutProps = {
 	readonly panes: readonly Pane[];
@@ -89,6 +110,11 @@ export type PaneLayoutProps = {
 	readonly onFocus: (pane: PaneId, how: PaneFocus) => void;
 	readonly onClose: (panes: readonly PaneId[]) => void;
 	readonly onExternalDrop?: (at: PaneDropAt, drop: PaneDrop) => void;
+	/**
+	 * What the host shows after group `paneGroup`'s tabs, before the band's "+n" and ⋯ (a "+" adding a view to that
+	 * group); on a phone the shown pane's group's, after the chips. Left out, or `null` for a group: nothing.
+	 */
+	readonly groupEnd?: (paneGroup: PaneGroupId) => ReactNode;
 };
 
 /**

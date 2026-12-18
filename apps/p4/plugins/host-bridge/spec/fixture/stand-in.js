@@ -1239,7 +1239,8 @@
 		dropState = newPassState();
 		convertState = newPassState();
 		coerceState = newPassState();
-		descendRefs = true;
+		// Re-run without conjuncts only when a drop conflicts with constraints elsewhere in the schema.
+		descendConjuncts = true;
 		constructor(compiler2, schema) {
 			this.c = compiler2;
 			this.schema = schema;
@@ -1252,12 +1253,12 @@
 				const result = this.coerceTypes(this.convert(this.schema, base, withoutNulls), this.schema, base);
 				if (withoutNulls === value || this.passes(this.schema, base, result) === true) return result;
 				resetPassState(this.dropState);
-				this.descendRefs = false;
+				this.descendConjuncts = false;
 				let baseWithoutNulls;
 				try {
 					baseWithoutNulls = this.dropOptionalNulls(value, this.schema, base);
 				} finally {
-					this.descendRefs = true;
+					this.descendConjuncts = true;
 				}
 				if (withoutNulls === baseWithoutNulls) return result;
 				const reconciled = this.repairDroppedNulls(this.schema, base, baseWithoutNulls, withoutNulls, result);
@@ -1351,8 +1352,12 @@
 		dropOptionalNulls(value, schema, base) {
 			if (!isSchemaObject(schema)) return value;
 			const b = this.baseOf(schema, base);
-			if (this.descendRefs && this.c.draft === "7" && typeof schema.$ref === "string") {
+			if (this.descendConjuncts && this.c.draft === "7" && typeof schema.$ref === "string") {
 				return this.dropRefNulls(value, schema.$ref, b);
+			}
+			if (Array.isArray(schema.allOf)) {
+				if (!this.descendConjuncts) return value;
+				for (const member of schema.allOf) value = this.dropOptionalNulls(value, member, b);
 			}
 			if (Array.isArray(value)) {
 				if (schema.items !== void 0 || Array.isArray(schema.prefixItems)) {
@@ -1361,6 +1366,12 @@
 						return itemSchema === void 0 ? item : this.dropOptionalNulls(item, itemSchema, b);
 					});
 				}
+			} else if (isSchemaObject(schema.items) && isObject(value) && wrapsSingleton(schema)) {
+				const item = schema.items;
+				return this.reenter(this.dropState, item, value, false, () => {
+					const candidate = this.dropOptionalNulls(value, item, b);
+					return this.repairDroppedNulls(item, b, value, candidate);
+				});
 			} else if (isObject(value)) {
 				value = this.dropPropertyNulls(value, schema, b);
 			}
@@ -1380,15 +1391,15 @@
 					value = this.dropBranchNulls(schema, value, schema.oneOf, b);
 				}
 			}
-			if (this.descendRefs && typeof schema.$ref === "string") {
+			if (this.descendConjuncts && typeof schema.$ref === "string") {
 				value = this.dropRefNulls(value, schema.$ref, b);
 			}
 			return value;
 		}
 		/**
 		 * Keeps `dropped` when `schema` accepts its converted value; otherwise searches `Explainer` error paths (across all
-		 * union branches, retracting any key whose restored form fails its own schema) over `$ref`-only dropped nulls in
-		 * `orig`, then falls back to `orig` (exact pre-`$ref`-descent pass-1 output) and prunes any `$ref` nulls that fail.
+		 * union branches, retracting any key whose restored form fails its own schema) over nulls dropped by `$ref` or
+		 * `allOf` descent, then falls back to `orig` (pass 1 without those conjuncts) and prunes nulls that fail.
 		 */
 		repairDroppedNulls(schema, base, orig, dropped, preconverted) {
 			if (orig === dropped || !isSchemaObject(schema)) return dropped;
@@ -1511,9 +1522,9 @@
 				if (
 					value[key] === null &&
 					!required.has(key) &&
-					(this.descendRefs || !isRef) &&
+					(this.descendConjuncts || !isRef) &&
 					this.passes(property, base, null) === false &&
-					(!this.descendRefs || !this.isUnresolvedTarget(property, base))
+					(!this.descendConjuncts || !this.isUnresolvedTarget(property, base))
 				) {
 					out ??= { ...value };
 					delete out[key];
@@ -1546,7 +1557,7 @@
 				if (candidate === value) continue;
 				const converted = this.coerceTypes(this.convert(schema, base, candidate), schema, base);
 				if (this.passes(schema, base, converted) === true) return candidate;
-				if (this.descendRefs) {
+				if (this.descendConjuncts) {
 					const repaired = this.repairDroppedNulls(schema, base, value, candidate, converted);
 					if (repaired !== value && repaired !== candidate) {
 						const repairedConverted = this.coerceTypes(this.convert(schema, base, repaired), schema, base);
@@ -1782,6 +1793,22 @@
 		if (Array.isArray(schema.items)) return schema.items[index];
 		if (Array.isArray(schema.prefixItems) && index < schema.prefixItems.length) return schema.prefixItems[index];
 		return schema.items;
+	}
+	function wrapsSingleton(schema) {
+		return (
+			(schema.type === "array" ||
+				(schema.type === void 0 &&
+					schema.properties === void 0 &&
+					schema.patternProperties === void 0 &&
+					!isSchemaObject(schema.additionalProperties))) &&
+			!Array.isArray(schema.prefixItems) &&
+			!Array.isArray(schema.anyOf) &&
+			!Array.isArray(schema.oneOf) &&
+			!Array.isArray(schema.allOf) &&
+			!Array.isArray(schema.enum) &&
+			!Object.hasOwn(schema, "const") &&
+			typeof schema.$ref !== "string"
+		);
 	}
 	function mapItems(items, map3) {
 		let out;
@@ -2675,8 +2702,7 @@
 	var validators = /* @__PURE__ */ new WeakMap();
 
 	// plugins/host-bridge/spec/fixture/shim-v1.ts
-	var BACKGROUND_CONTEXT = void 0;
-	function reportError(what, error, _context) {
+	function reportError(what, error) {
 		console.error(`${what}: ${typeof error === "string" ? error : String(error)}`);
 	}
 
@@ -3207,7 +3233,7 @@
 	function navigate(path) {
 		history.pushState(null, "", path);
 	}
-	function redirect(path) {
+	function replaceAddress(path) {
 		history.replaceState(null, "", path);
 	}
 
@@ -3245,9 +3271,11 @@
 		}
 		/**
 		 * Shows the route `key` (the host's `navigate`, its shape already checked) without a reload, in a new history entry
-		 * (`push`) or in place of the current one (`replace`), spelled as the page's address spells it (`/me?` is `/me`, an
-		 * `é` is `%C3%A9`); where the page is already, it reports its route again instead; whether `key` is a route of the
-		 * page's own, also as spelled so (else nothing happens).
+		 * (`push`) or in place of the current one (`replace`, exactly: the key is the page's whole address, its modal route
+		 * too), spelled as the page's address spells it (`/w/a?` is `/w/a`, an `é` is `%C3%A9`); where the page is already, it
+		 * reports its route again instead; whether `key` is a route of the page's own, also as spelled so (else nothing
+		 * happens). The move's entry change always reports its route, also one that leaves the key as it was (a modal route's
+		 * field written last), so the host's move is always settled.
 		 */
 		go(key, entry) {
 			if (!isRouteKey(key)) return false;
@@ -3258,8 +3286,9 @@
 				this.again();
 				return true;
 			}
+			this.#last = void 0;
 			if (entry === "push") navigate(address);
-			else redirect(address);
+			else replaceAddress(address);
 			return true;
 		}
 		/** Stops following the route. */
@@ -3394,7 +3423,7 @@
 					return;
 				case "navigate":
 					if (this.#route === void 0 || this.#route.go(message.key, message.entry)) return;
-					reportError("host-bridge: the host named no route of the page's", message.key, BACKGROUND_CONTEXT);
+					reportError("host-bridge: the host named no route of the page's", message.key);
 					return;
 				case "download":
 					if (this.#speaks("fileDrag")) this.#fileDrag.ask(message.ask, message.file);
@@ -3432,8 +3461,7 @@
 	};
 	function readHost(value) {
 		const reading = readHostMessage(value);
-		if (reading.kind === "report")
-			reportError("host-bridge: a malformed message from the host", reading.why, BACKGROUND_CONTEXT);
+		if (reading.kind === "report") reportError("host-bridge: a malformed message from the host", reading.why);
 		return reading.kind === "take" ? reading.message : void 0;
 	}
 	function checkedBase(base, origin) {

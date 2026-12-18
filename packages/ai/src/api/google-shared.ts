@@ -49,7 +49,13 @@ import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { documentOmission, documentPageRange } from "../utils/document.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
-import { GEMINI_4_HELIUM_ID, GEMINI_HELIUM_ID, isGeminiHeliumModelId } from "../utils/gemini.ts";
+import {
+	GEMINI_4_HELIUM_ID,
+	GEMINI_HELIUM_ID,
+	isGemini3OrLaterById,
+	isGeminiHeliumModelId,
+	usesThinkingLevelById,
+} from "../utils/gemini.ts";
 import {
 	googleVideoOptions,
 	googleVideoUnsupportedReason,
@@ -740,22 +746,12 @@ export function resolveGoogleThinkingLevel<T extends GoogleChatApi>(
 
 /**
  * Whether this model uses Gemini's discrete `thinkingLevel` control instead of
- * the token-based `thinkingBudget` control. Supported levels come from the
- * model's `thinkingLevelMap`; this only selects the Google wire format.
+ * the token-based `thinkingBudget` control: `compat.thinkingConfig`, else the model ID.
+ * Supported levels come from the model's `thinkingLevelMap`; this only selects the Google wire format.
  */
 export function usesGoogleThinkingLevel<T extends GoogleApiType>(model: Model<T>): boolean {
-	const id = model.id.toLowerCase();
-	return (
-		// Match Gemini 3 Pro/Flash IDs with or without a minor version, such as
-		// gemini-3-flash-preview, gemini-3.1-pro-preview, and gemini-3.8-flash.
-		/gemini-3(?:\.\d+)?-(?:pro|flash)/.test(id) ||
-		// Match Gemini 4 and later, such as gemini-4-argon (#10890).
-		isGemini4OrLaterModelId(id) ||
-		id === "gemini-flash-latest" ||
-		id === "gemini-flash-lite-latest" ||
-		// Match both hosted Gemma 4 naming forms: gemma-4-* and gemma4-*.
-		/gemma-?4/.test(id)
-	);
+	const format = model.compat?.thinkingConfig;
+	return format !== undefined ? format === "level" : usesThinkingLevelById(model.id);
 }
 
 export function toGoogleThinkingLevel(level: ResolvedGoogleThinkingLevel): GoogleApiThinkingLevel {
@@ -909,11 +905,12 @@ function markUnsignedFunctionCalls(parts: Part[]): void {
 }
 
 /**
- * Models via Google APIs that require explicit tool call IDs in function calls/responses.
+ * Whether function calls and responses must carry the tool call ID: `compat.requiresToolCallId`, else the model ID.
  */
-export function requiresToolCallId(modelId: string): boolean {
+export function requiresToolCallId<T extends GoogleApiType>(model: Model<T>): boolean {
 	return (
-		modelId.startsWith("claude-") || modelId.startsWith("gpt-oss-") || (getGeminiVersion(modelId)?.major ?? 0) >= 3
+		model.compat?.requiresToolCallId ??
+		(model.id.startsWith("claude-") || model.id.startsWith("gpt-oss-") || isGemini3OrLaterById(model.id))
 	);
 }
 
@@ -1039,7 +1036,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 	const conversation = withoutInitialSystemMessage(resolved.messages);
 	const contents: Content[] = [];
 	const normalizeToolCallId = (id: string): string => {
-		if (!requiresToolCallId(model.id)) return id;
+		if (!requiresToolCallId(model)) return id;
 		return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
 	};
 
@@ -1135,7 +1132,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 						functionCall: {
 							name: block.name,
 							args: block.arguments ?? {},
-							...(requiresToolCallId(model.id) ? { id: block.id } : {}),
+							...(requiresToolCallId(model) ? { id: block.id } : {}),
 						},
 						...(thoughtSignature && { thoughtSignature }),
 					};
@@ -1172,7 +1169,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 				media.some((block) => block.type === "video"),
 			);
 
-			const includeId = requiresToolCallId(model.id);
+			const includeId = requiresToolCallId(model);
 			const functionResponsePart: Part = {
 				functionResponse: {
 					name: msg.toolName,
@@ -1359,11 +1356,11 @@ export function convertTools(
 }
 
 /**
- * Gemini 3+ enforces required function parameters in validated tool-calling modes.
- * `compat.supportsStrictMode` overrides the model ID detection, e.g. for Gemini models served under IDs without the version.
+ * Gemini 3+ enforces required function parameters in validated tool-calling modes:
+ * `compat.supportsStrictMode`, else the model ID.
  */
 export function supportsGoogleStrictToolSampling<T extends GoogleChatApi>(model: Model<T>): boolean {
-	return model.compat?.supportsStrictMode ?? (getGeminiVersion(model.id)?.major ?? 0) >= 3;
+	return model.compat?.supportsStrictMode ?? isGemini3OrLaterById(model.id);
 }
 
 /** Map tool choice string to Gemini FunctionCallingConfigMode. */

@@ -308,6 +308,42 @@ describe("generated configuration schemas", () => {
 		}
 	});
 
+	it("reports models errors against the schema of the entry's type, next to other errors", async () => {
+		const directory = createTemporaryDirectory();
+		const path = join(directory, "models.json");
+		writeFileSync(
+			path,
+			JSON.stringify({
+				providers: {
+					local: {
+						models: [
+							{ type: "classifier", id: "jev", api: "typesafe-system-one" },
+							{ type: "video", id: "clip" },
+							{ type: null, id: "nothing" },
+						],
+						classifierModelOverrides: { "jev-latest": { contextWindow: 0 } },
+						classifierOverrides: { "jev-latest": { headers: { "X-Route": 1 } } },
+					},
+				},
+			}),
+		);
+
+		const error = (await ModelConfig.load(path)).getError() ?? "";
+		expect(error).toContain("providers.local.models.0.contextWindow");
+		expect(error).toContain('providers.local.models.1.type: must be "chat", "image" or "classifier"');
+		expect(error).toContain('providers.local.models.2.type: must be "chat", "image" or "classifier"');
+		expect(error).toContain("providers.local.classifierModelOverrides.jev-latest.contextWindow");
+		expect(error).toContain("providers.local.classifierOverrides.jev-latest.headers.X-Route");
+		// Errors of the other types' schemas would only confuse.
+		expect(error).not.toContain("anyOf");
+		expect(error).not.toContain("constant");
+	});
+
+	it("publishes no TypeBox-internal keywords in the models schema", () => {
+		// "~optional" and other "~" keys are TypeBox markers; JSON Schema validators reject unknown keywords.
+		expect(renderConfigSchemas().get("schemas/models.schema.json")).not.toMatch(/"~[a-z]+"/);
+	});
+
 	it("validates keybinding syntax", () => {
 		const schema = JSON.parse(renderConfigSchemas().get("schemas/keybindings.schema.json") ?? "");
 		const validator = Compile(schema);

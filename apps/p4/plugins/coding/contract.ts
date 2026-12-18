@@ -1,6 +1,5 @@
-// The coding plugin's contract (`@earendil-works/p4/v1/coding`, target §8, §20): its workspace kind, a project, with a
-// start folder. Data only: no app is named here (the coding app is a global app, `web.tsx`), the hooks are
-// `server.ts`'s and the looks `web.tsx`'s.
+// The coding plugin's contract (`@earendil-works/p4/v1/coding`, target §8, §20): its workspace kind, a project.
+// Data only: no app is named here (the coding app is a global app).
 
 import { bool, editor, obj, opt, type Static, str, TypedPath } from "@earendil-works/p4/v1";
 import type { MachineId } from "@earendil-works/p4/v1/environments";
@@ -27,7 +26,7 @@ export type ProjectInput = Static<typeof ProjectInput>;
  * A project: its start folder (a full path as typed, placed on its machine as a session's location is), the machine it
  * is on (this device's when left out) and the model its sessions start with (the nearest defaults' when left out),
  * which its `making` turns into its fixed Defaults, and whether it is Private (people from above never see it: one
- * commit); sessions and notes are made there as their kinds' `make` says (an Editor's, by default).
+ * commit); sessions and documents are made there as their kinds' `make` says (an Editor's, by default).
  */
 export const Project = codingPlugin.workspace("project", {
 	leaf: false,

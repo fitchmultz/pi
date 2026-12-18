@@ -12,12 +12,13 @@
 	],
 	"scripts": {
 		"clean": "npm run clean --workspaces --if-present",
-		"build": "node scripts/build.mjs",
+		"build": "node scripts/git-hooks.mjs && node scripts/build.mjs",
 		"build:offline": "node scripts/build.mjs --offline",
 		"build:native:darwin": "npm --prefix packages/tui run build:native:darwin",
 		"build:native:linux": "npm --prefix packages/tui run build:native:linux",
 		"build:native:win32": "npm --prefix packages/tui run build:native:win32",
-		"check": "node scripts/biome-check.mjs && npm run check:pinned-deps && npm run check:runtime-deps && npm run check:ts-imports && npm run check:entry-graphs && npm run check:install-lock:coding-agent && tsc --noEmit && tsc --noEmit -p packages/coding-agent/examples/tsconfig.json && npm run check:browser-smoke",
+		"check": "node scripts/check.mjs",
+		"check:all": "node scripts/check.mjs --all",
 		"check:fix": "node scripts/biome-check.mjs --write",
 		"check:browser-smoke": "node scripts/check-browser-smoke.mjs",
 		"check:pinned-deps": "node scripts/check-pinned-deps.mjs",
@@ -51,13 +52,15 @@
 		"publish:dry": "npm run prepublishOnly && node scripts/publish.mjs --dry-run",
 		"release:local": "node scripts/local-release.mjs",
 		"release:p4:local": "node --disable-warning=ExperimentalWarning apps/p4/scripts/release-local.ts",
+		"pieces:p4:local": "node --disable-warning=ExperimentalWarning apps/p4/scripts/install-pieces.ts",
+		"pieces:p4:trial": "node --conditions=source --disable-warning=ExperimentalWarning apps/p4/scripts/install-trial.ts",
 		"pack:packages": "node scripts/pack-packages.mjs",
 		"install-lock:coding-agent": "node scripts/generate-coding-agent-install-lock.mjs",
 		"release:patch": "node scripts/release.mjs patch",
 		"release:minor": "node scripts/release.mjs minor",
 		"release:major": "node scripts/release.mjs major",
 		"release:fix-links": "node scripts/release-notes.mjs fix-github-releases",
-		"prepare": "husky"
+		"prepare": "node scripts/git-hooks.mjs"
 	},
 	"dependencies": {
 		"proper-lockfile": "4.1.2",
@@ -69,11 +72,10 @@
 		"@types/node": "22.20.5",
 		"esbuild": "0.28.2",
 		"hast-util-from-html": "2.1.0",
-		"husky": "9.1.7",
 		"pnpm": "12.21.0",
 		"remark-cli": "12.0.1",
 		"remark-validate-links": "13.1.0",
-		"typescript": "7.0.2",
+		"typescript": "7.1.1-rc",
 		"unist-util-visit": "5.2.0",
 		"vitest": "5.1.1"
 	},
@@ -83,8 +85,18 @@
 	"version": "0.0.3",
 	"overrides": {
 		"glob": "14.0.7",
-		"minimatch": "11.0.10",
+		"minimatch": "11.0.13",
 		"protobufjs": "7.6.6",
-		"ws": "8.23.1"
+		"ws": "8.23.2"
+	},
+	"allowScripts": {
+		"canvas": false,
+		"cpu-features": false,
+		"esbuild": false,
+		"pnpm": false,
+		"protobufjs": false,
+		"ssh2": false,
+		"workerd": false,
+		"fsevents": false
 	}
 }

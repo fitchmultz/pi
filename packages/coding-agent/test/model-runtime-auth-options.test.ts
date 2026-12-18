@@ -7,6 +7,7 @@ import {
 	InMemoryCredentialStore,
 	InMemoryModelsStore,
 } from "@earendil-works/pi-ai";
+import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import { describe, expect, it } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
@@ -98,10 +99,12 @@ describe("ModelRuntime auth options", () => {
 		});
 		const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
 		const provider = runtime.getProvider("google-ai-ultra")!;
-		expect(provider.getModels()).toHaveLength(4);
+		expect(provider.getModels().map((model) => model.id)).toEqual(
+			getBuiltinModels("google-ai-ultra").map((model) => model.id),
+		);
 		expect(provider.auth.oauth?.isSubscription).toBe(true);
 		expect(provider.auth.apiKey).toBeUndefined();
-		const model = runtime.getModel(provider.id, "gemini-4-hydrogen")!;
+		const model = runtime.getModel(provider.id, "gemini-helium")!;
 		const requests: { url: string; headers: Headers }[] = [];
 		const result = await runtime.completeSimple(
 			model,
@@ -489,7 +492,7 @@ describe("ModelRuntime auth options", () => {
 				capturedHeaders = options?.headers;
 				throw new Error("captured");
 			},
-			models: [{ ...testModel("header-model"), headers: { "x-model": "model" } }],
+			models: [{ ...testModel("header-model"), headers: { "x-model": "model", "X-Remove": "model" } }],
 		});
 		const model = runtime.getModel("header-provider", "header-model");
 		expect(model).toBeDefined();
@@ -498,7 +501,7 @@ describe("ModelRuntime auth options", () => {
 			model!,
 			{ messages: [] },
 			{
-				headers: { "x-explicit": "explicit" },
+				headers: { "x-explicit": "explicit", "x-remove": null },
 				transformHeaders: async (headers) => {
 					transforms++;
 					expect(headers).toEqual({
@@ -506,6 +509,7 @@ describe("ModelRuntime auth options", () => {
 						"x-provider": "provider",
 						"x-model": "model",
 						"x-explicit": "explicit",
+						"x-remove": null,
 					});
 					return { ...headers, "x-transformed": "yes" };
 				},
@@ -518,6 +522,7 @@ describe("ModelRuntime auth options", () => {
 			"x-provider": "provider",
 			"x-model": "model",
 			"x-explicit": "explicit",
+			"x-remove": null,
 			"x-transformed": "yes",
 		});
 	});

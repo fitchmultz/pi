@@ -1,37 +1,24 @@
 // The base probe's page: the page's one slot filled with what the base's page pieces' browser tests drive, chosen by
 // the address's `?probe=`: `component` (a component token rendered as written, one with no implementation rendering
 // nothing), `sheets` (two components opening sheets with one id, in `SheetFrame`; a sheet's address replaced in place
-// while it is open; two replaces or pushes in a row; the owners unmounted; a sheet's close and a navigation in one task,
-// to the address shown and to another; a menu's open state; a late open from the continuation of the owners' unmount,
-// right after its commit, its outcome in `data-late`), `host` (`useLinks().open` and `replace` under a provider),
-// `held` (two components holding one `Counter` through `useHeld`, unmounted and mounted again), `hosts` (one reader
-// moved from one Chord host to another: each render's host and value kept in `window.heldReads`), `refused` (two
-// readers of one hold the host refuses, its params outside the schema; hidden and one shown again), `viewport` (a
+// while it is open; two replaces or pushes in a row; the owners unmounted; a sheet's close and a navigation in one
+// task, to the address shown and to another; a menu's open state; a late open from the continuation of the owners'
+// unmount, right after its commit, its outcome in `data-late`), `host` (`useLinks().open` and `replace` under a
+// provider), `held` (two components holding one `Counter` through `useHeld`, unmounted and mounted again), `refused`
+// (two readers of one hold the host refuses, its params outside the schema; hidden and one shown again), `viewport` (a
 // reader of `useNarrowViewport`, rendering again on a click, and unmounted), `links` (links the base's listener follows
 // or leaves to the browser: to an address of the page's own, under the link base, prevented by a handler, with a
 // target, a download, a fragment of this page, elsewhere, to a plugin's or the base's route, one its own handler
-// removes, an editable one, one targeting `_SELF`, and an Elanor menu's link item that closes on a click), `unused` (a
-// reader of a member it never uses, unmounted on a click). Test code:
+// removes, an editable one, one targeting `_SELF`, one opening a modal route over the page shown, and an Elanor menu's
+// link item that closes on a click), `unused` (a reader of a member it never uses, unmounted on a click). Test code:
 // plain elements where Elanor's would add nothing to what is tested.
 
 import { Menu } from "@earendil-works/elanor-react";
-import {
-	BACKGROUND_CONTEXT,
-	constant,
-	createHost,
-	defineFacet,
-	type Host,
-	type P4Principal,
-	Server,
-	str,
-	type WorkspaceId,
-} from "@earendil-works/p4/v1";
+import { defineFacet, type WorkspaceId } from "@earendil-works/p4/v1";
 import {
 	Components,
 	componentOf,
-	HostProvider,
 	navigate,
-	PageRoot,
 	plugin,
 	redirect,
 	SheetFrame,
@@ -40,12 +27,12 @@ import {
 	useLinks,
 	useNarrowViewport,
 	usePopup,
-	useRoute,
 	useSheet,
 	type ViewHost,
 	ViewHostProvider,
 } from "@earendil-works/p4/v1/web";
-import { startTransition, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { PageRoot, useModalRouteHref, useRoute } from "@earendil-works/p4/v1/web/kit";
+import { startTransition, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Counter } from "./contract.ts";
 
@@ -57,6 +44,9 @@ const Placed = baseProbeWeb.component<{ readonly label: string }>("placed");
 
 /** A token no plugin implements. */
 const Unplaced = baseProbeWeb.component<{ readonly label: string }>("unplaced");
+
+/** A modal route's id no plugin registers: a link to it moves the address alone. */
+const ProbeModalRoute = baseProbeWeb.modalRoute("probe");
 
 export default defineFacet((_host, self) => {
 	self.contribute(PageRoot, BaseProbe);
@@ -74,7 +64,6 @@ function BaseProbe() {
 			{probe === "host" && <HostProbe />}
 			{probe === "held" && <HeldProbe />}
 			{probe === "unused" && <UnusedProbe />}
-			{probe === "hosts" && <HostsProbe />}
 			{probe === "refused" && <RefusedProbe />}
 			{probe === "viewport" && <ViewportProbe />}
 			{probe === "links" && <LinksProbe />}
@@ -336,55 +325,8 @@ function HeldCounter({ name }: { readonly name: string }) {
 	return <p data-held={name}>{made === undefined ? "" : String(made)}</p>;
 }
 
-/** A local object per host, its value the host's name. */
-const Who = baseProbeWeb.local("who", { version: 1, params: {}, members: { who: str() } });
-
-/** Two Chord hosts of the page's own, each serving `Who` as its name; one reader under the first, then the second. */
-function HostsProbe() {
-	const [hosts, setHosts] = useState<readonly Host<P4Principal>[] | undefined>(undefined);
-	const [at, setAt] = useState(0);
-	useEffect(() => {
-		const made = ["A", "B"].map((name) => {
-			const host = createHost<P4Principal>({ address: Server(), principal: { kind: "server" }, onError: () => {} });
-			void host.load(
-				[{ name: "who", facet: defineFacet((served) => served.serve(Who, () => ({ who: constant(name) }))) }],
-				BACKGROUND_CONTEXT,
-			);
-			return host;
-		});
-		setHosts(made);
-		return () => {
-			for (const host of made) void host.close(BACKGROUND_CONTEXT);
-		};
-	}, []);
-	if (hosts === undefined) return null;
-	return (
-		<>
-			<button type="button" data-switch-host onClick={() => setAt(1)}>
-				B
-			</button>
-			<HostProvider host={hosts[at]!}>
-				<WhoReader host={at === 0 ? "A" : "B"} />
-			</HostProvider>
-		</>
-	);
-}
-
 /** What a counter's reader reads. */
 const MADE = ["made"] as const;
-
-/** `Who` through `useHeld` under the nearest host, each render's (host, value) kept. */
-function WhoReader({ host }: { readonly host: string }) {
-	const hold = useHeld(Who, {}, WHO);
-	const who = hold.kind === "ready" ? hold.held.data.who : "";
-	const kept = globalThis as { heldReads?: [string, string][] };
-	kept.heldReads ??= [];
-	kept.heldReads.push([host, who]);
-	return <span data-who={who} />;
-}
-
-/** What `Who`'s reader reads. */
-const WHO = ["who"] as const;
 
 /** Two readers of one refused hold, then none, then one. */
 function RefusedProbe() {
@@ -411,62 +353,68 @@ function RefusedReader() {
 
 /**
  * Links, each marked `data-link` by what it is, one per line, the menu first; the base's listener follows `plain`,
- * `based`, `removed`, `self` and `menu` alone.
+ * `based`, `removed`, `self`, `modal-route` (over the page shown) and `menu` alone.
  */
 function LinksProbe() {
 	const href = useLinkHref();
+	const modalRouteHref = useModalRouteHref();
 	const [removed, setRemoved] = useState(false);
 	return (
 		<ul>
 			<li>
-				<LinkMenu href={href("/me?menu=1")} />
+				<LinkMenu href={href("/?menu=1")} />
 			</li>
 			<li>
-				<a data-link="plain" href="/me?plain=1">
+				<a data-link="plain" href="/?plain=1">
 					plain
 				</a>
 			</li>
 			<li>
-				<a data-link="based" href={href("/me?based=1")}>
+				<a data-link="based" href={href("/?based=1")}>
 					under the link base
 				</a>
 			</li>
 			<li>
-				<a data-link="prevented" href="/me?prevented=1" onClick={(event) => event.preventDefault()}>
+				<a data-link="prevented" href="/?prevented=1" onClick={(event) => event.preventDefault()}>
 					prevented
 				</a>
 			</li>
 			<li>
 				{removed ? null : (
 					// Gone from the document, synchronously, before the click reaches the document's listeners.
-					<a data-link="removed" href="/me?removed=1" onClick={() => flushSync(() => setRemoved(true))}>
+					<a data-link="removed" href="/?removed=1" onClick={() => flushSync(() => setRemoved(true))}>
 						removed by its own handler
 					</a>
 				)}
 			</li>
 			<li>
-				<a contentEditable data-link="editable" href="/me?editable=1" suppressContentEditableWarning>
+				<a contentEditable data-link="editable" href="/?editable=1" suppressContentEditableWarning>
 					editable
 				</a>
 			</li>
 			<li>
-				<a data-link="self" href="/me?self=1" target="_SELF">
+				<a data-link="self" href="/?self=1" target="_SELF">
 					its own target
 				</a>
 			</li>
 			<li>
-				<a data-link="blank" href="/me?blank=1" rel="noopener" target="_blank">
+				<a data-link="blank" href="/?blank=1" rel="noopener" target="_blank">
 					blank
 				</a>
 			</li>
 			<li>
-				<a data-link="top" href="/me?top=1" target="_top">
+				<a data-link="top" href="/?top=1" target="_top">
 					top
 				</a>
 			</li>
 			<li>
-				<a data-link="download" download href="/me?download=1">
+				<a data-link="download" download href="/?download=1">
 					download
+				</a>
+			</li>
+			<li>
+				<a data-link="modal-route" href={modalRouteHref(ProbeModalRoute)}>
+					a modal route over the page shown
 				</a>
 			</li>
 			<li>
@@ -475,17 +423,17 @@ function LinksProbe() {
 				</a>
 			</li>
 			<li>
-				<a data-link="other" href="https://other.example/me">
+				<a data-link="other" href="https://other.example/x">
 					elsewhere
 				</a>
 			</li>
 			<li>
-				<a data-link="plugin" href="/x/pi.notes/export">
+				<a data-link="plugin" href="/x/pi.markdown-documents/save">
 					a plugin's route
 				</a>
 			</li>
 			<li>
-				<a data-link="base-route" href="/_p4/probe">
+				<a data-link="base-route" href="/_pi-roam/probe">
 					the base's route
 				</a>
 			</li>

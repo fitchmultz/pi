@@ -82,7 +82,11 @@ import {
 	refreshPersistentPrompt,
 	renewPersistentBudget,
 } from "../extensions/persistent/index.ts";
-import { codemodeToolCall, type ToolSearchToolDetails, toolSearchRetry } from "../extensions/tool-search/tool.ts";
+import {
+	codemodeDirectCallError,
+	type ToolSearchToolDetails,
+	toolSearchRetry,
+} from "../extensions/tool-search/tool.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { processImage } from "../utils/image-process.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
@@ -1356,45 +1360,61 @@ export class AgentSession {
 	 * happens here instead of in wrappers.
 	 */
 	private _installAgentToolHooks(): void {
-		this.agent.formatMissingToolError = (name) => this._formatMissingToolError(name);
+		this.agent.missingToolError = (call) => this._directCallError(call.name);
 		this.agent.beforeToolCall = (context, signal) => this._beforeToolCall(context, signal);
 		this.agent.afterToolCall = (context, signal) => this._afterToolCall(context, signal);
 	}
 
-	private _formatMissingToolError(toolName: string): string | undefined {
-		const def = this._toolDefinitions.get(toolName)?.definition;
-		if (!def) return undefined;
-		const exposure = this._getToolExposure(toolName);
-		if (exposure === "hidden" || this._loadoutHiddenDeclarations.has(toolName)) return undefined;
+	/** Explain a missing model call without activating tools or changing the executing batch. */
+	private _directCallError(name: string): string | undefined {
+		const exposure = this._getToolExposure(name);
+		if (exposure === "hidden" || this._loadoutHiddenDeclarations.has(name)) return undefined;
 
-		// Read the published loadout without flushing pending registrations during a tool batch.
-		const declared = (name: string) =>
-			!this._hiddenDeclarationsRaw.has(name) && this.agent.state.tools.some((tool) => tool.name === name);
-		if (declared(toolName)) {
-			return `Tool ${toolName} is already loaded and will be available on your next turn. Call it directly on your next turn instead of searching again.`;
-		}
+		// Use the published loadout without flushing pending registrations, with the original tool descriptions.
+		const tools = this.agent.state.tools.flatMap((tool) => this._toolRegistry.get(tool.name) ?? []);
+		const target = this._toolDefinitions.get(name)?.definition;
 		const search = this._toolDefinitions.get("tool_search")?.definition;
-		if (
+		const canSearch =
+			target &&
 			search?.reachesTools &&
-			declared("tool_search") &&
+			!this._hiddenDeclarationsRaw.has("tool_search") &&
+			tools.some((tool) => tool.name === "tool_search") &&
 			(exposure === "deferred" || exposure === "codemode") &&
-			allowsModelCaller(def.callers, exposure) &&
-			isMcpInputSchemaDeclarable(def.parameters)
-		) {
+			allowsModelCaller(target.callers, exposure) &&
+			isMcpInputSchemaDeclarable(target.parameters);
+		let loadout: ToolLoadout | undefined;
+		for (const tool of tools) {
+			if (this._hiddenDeclarationsRaw.has(tool.name)) continue;
+			const entry = this._toolDefinitions.get(tool.name);
+			if (!entry) continue;
+			const hook =
+				entry.definition.directCallError ??
+				(tool.name === "codemode" && entry.definition.reachesTools ? codemodeDirectCallError : undefined);
+			// Prefer a search that can load the tool over the built-in script hint, in either declaration order.
+			if (!hook || (canSearch && hook === codemodeDirectCallError)) continue;
+			loadout ??= this._toolLoadout(tools);
+			try {
+				const error = hook(name, loadout);
+				if (error !== undefined) return error;
+			} catch (error) {
+				this._extensionRunner.emitError({
+					extensionPath: entry.sourceInfo.path,
+					event: "direct_call_error",
+					error: error instanceof Error ? error.message : String(error),
+					stack: error instanceof Error ? error.stack : undefined,
+				});
+			}
+		}
+		if (tools.some((tool) => tool.name === name)) {
+			return `Tool ${name} is already loaded and will be available on your next turn. Call it directly on your next turn instead of searching again.`;
+		}
+		if (canSearch) {
 			// A replacement gateway can declare a different input schema.
 			const { properties } = search.parameters as { properties?: Record<string, unknown> };
 			const hint = Object.hasOwn(properties ?? {}, "query")
-				? `Call ${toolSearchRetry(toolName)} to load it or get its codemode declaration.`
+				? `Call ${toolSearchRetry(name)} to load it or get its codemode declaration.`
 				: "Use `tool_search` to load it before calling it directly.";
-			return `Tool ${toolName} is deferred and not loaded yet. ${hint}`;
-		}
-		if (
-			this._toolDefinitions.get("codemode")?.definition.reachesTools &&
-			declared("codemode") &&
-			allowsToolCaller(def.callers, exposure, false)
-		) {
-			const call = codemodeToolCall(toolName, this._toolRegistry.values());
-			return `Tool ${toolName} is not directly declared. Call it through codemode with \`${call}\` (or inspect it with \`return await api(${JSON.stringify(toolName)})\`).`;
+			return `Tool ${name} is deferred and not loaded yet. ${hint}`;
 		}
 		return undefined;
 	}
@@ -3243,6 +3263,18 @@ export class AgentSession {
 		);
 	}
 
+	/** The session's tools as `prepareLoadout` and `directCallError` see them, with `declared` the active tools. */
+	private _toolLoadout(declared: AgentTool[]): ToolLoadout {
+		return {
+			declared,
+			callable: this._getCallableTools(new Set(declared.map((tool) => tool.name))),
+			registered: [...this._toolRegistry.values()],
+			getExposure: (name) => this._getToolExposure(name),
+			getNamespace: (name) => this._toolDefinitions.get(name)?.definition.namespace,
+			getPromptGuidelines: (name) => this._toolPromptGuidelines.get(name) ?? [],
+		};
+	}
+
 	/**
 	 * Apply the active selection to the agent and its prompt, returning the selected names. The active tools are
 	 * the registered, non-hidden ones the model may call. Active tools with a
@@ -3267,14 +3299,7 @@ export class AgentSession {
 		const loadoutHidden = new Set<string>();
 		let declared = tools;
 		if (hooks.length > 0) {
-			const loadout: ToolLoadout = {
-				declared: tools,
-				callable: this._getCallableTools(new Set(tools.map((tool) => tool.name))),
-				registered: [...this._toolRegistry.values()],
-				getExposure: (name) => this._getToolExposure(name),
-				getNamespace: (name) => this._toolDefinitions.get(name)?.definition.namespace,
-				getPromptGuidelines: (name) => this._toolPromptGuidelines.get(name) ?? [],
-			};
+			const loadout = this._toolLoadout(tools);
 			const descriptions = new Map<string, string>();
 			for (const { definition, sourceInfo } of hooks) {
 				try {

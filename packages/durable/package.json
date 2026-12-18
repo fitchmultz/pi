@@ -155,7 +155,7 @@
 	"scripts": {
 		"clean": "node ../../scripts/package-files.mjs clean dist",
 		"build": "node ../../scripts/compile.mjs",
-		"test": "vitest --run --root ../.. --project @earendil-works/pi-durable --project durable-evicting --project durable-store --project durable-workers",
+		"test": "vitest --run --root ../.. --project @earendil-works/pi-durable --project durable-evicting --project durable-store --project durable-isolated --project durable-workers",
 		"test:store": "vitest --run --config vitest.store.config.ts",
 		"test:workers": "vitest --run --config test-workers/vitest.config.ts",
 		"bench:storage": "vitest bench --config vitest.benchmark.config.ts",
@@ -199,7 +199,7 @@
 		"diff": "9.0.0"
 	},
 	"devDependencies": {
-		"@cloudflare/vitest-plugin": "1.8.5",
+		"@cloudflare/vitest-plugin": "1.11.3",
 		"fake-indexeddb": "6.2.8",
 		"vitest": "5.1.1"
 	}

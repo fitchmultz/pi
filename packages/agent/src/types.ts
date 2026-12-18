@@ -345,9 +345,6 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 */
 	resolveNativeTool?: (call: AgentToolCall, context: AgentContext) => AgentState["tools"][number] | undefined;
 
-	/** Customize the error for a missing tool. Empty text, undefined, or a thrown error keeps the default. */
-	formatMissingToolError?: (toolName: string) => string | undefined;
-
 	/**
 	 * Called before a tool is executed, after arguments have been validated.
 	 *
@@ -371,6 +368,12 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 * The hook receives the agent abort signal and is responsible for honoring it.
 	 */
 	afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+
+	/**
+	 * Customize the error for a missing tool, for example to explain how to call it through another tool.
+	 * Empty text, undefined, or a thrown error keeps `Tool <name> not found`. Neither execution hook runs.
+	 */
+	missingToolError?: (toolCall: AgentToolCall) => string | undefined;
 }
 
 /**

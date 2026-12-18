@@ -1,14 +1,14 @@
 // The steps view in the coding app's session area (`plugins/transcript/steps-view.tsx`, opened by a run's line,
-// `rows/activity-row.tsx`; Max's Ticker spec, "Opening the steps"), at a phone's width (a view of the strip) and a
+// `rows/activity-row.tsx`; Max's Ticker spec, "Opening the steps"), at a phone's width (a sheet over the transcript) and a
 // desktop's (a pane beside the conversation), on a call `test/plugins/transcript-answer` writes as Durable would: a long
-// output keeps its lines whole, a long one scrolling sideways in its block (never wrapped, nothing scrolling down), cut
-// to its first 12 until Show more opens it. A call after streaming answer text shows before it is committed; saved
-// steps links work across detail levels. The line's press, its steps, a step's sections and a run going on, on page
-// stand-ins: `steps-view.test.tsx` (ERNDL-1768). Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// output wraps at both widths, scrolling nothing sideways, cut to its first 12 lines until Show more
+// opens it. A call after streaming answer text shows before it is committed; saved steps links work across detail
+// levels. The line's press, its steps, a step's sections and a run going on, on page
+// stand-ins: `steps-view.stand-ins.test.tsx` (ERNDL-1768). Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, type JsonObject } from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, type JsonObject, type WorkspaceId } from "@earendil-works/p4/v1";
 import {
 	BROWSER_SKIP,
 	DESKTOP,
@@ -19,7 +19,7 @@ import {
 } from "@earendil-works/p4/v1/testing";
 import { address, areaWorld, noErrors } from "../../../test/coding-area.ts";
 import type { CodingWorld } from "../../../test/coding-world.ts";
-import { at } from "../../../test/page-tools.ts";
+import { at, meOver } from "../../../test/page-tools.ts";
 import { TranscriptAnswer } from "../../../test/plugins/transcript-answer/contract.ts";
 
 /** The steps view's part: its pane is `side:<part>`, its address piece `~side/<part>/…`. */
@@ -95,13 +95,12 @@ function front(page: OpenedPage): Promise<string> {
 async function pickDetail(page: OpenedPage, level: 1 | 2 | 3 | 4): Promise<void> {
 	const preference = "pi.transcript.detail";
 	const choice = `[data-preference-choice="${preference}"]`;
-	await page.open("/me");
-	await page.browser.wait('document.querySelector("[data-this-browser]") !== null');
+	await page.open(meOver("/", "preferences"));
 	await page.browser.click(choice);
 	await page.browser.wait(
 		`document.querySelector(${JSON.stringify(choice)})?.getAttribute("aria-expanded") === "true"`,
 	);
-	await page.browser.click(`[data-preference-popup="${preference}"][data-open] [data-preference-option="${level}"]`);
+	await page.browser.click(`[data-preference-options][data-open] [data-preference-option="${level}"]`);
 	const label = ["Answers only", "Standard", "With thinking", "Every step"][level - 1];
 	await page.browser.wait(
 		`document.querySelector(${JSON.stringify(choice)})?.textContent.trim() === ${JSON.stringify(label)}`,
@@ -114,8 +113,15 @@ function addressOf(page: OpenedPage): Promise<string> {
 }
 
 for (const { name, viewport, phone } of LOOKS) {
+	/** A desktop press gives this link. A phone opens a sheet without changing the address but can read the same link. */
+	async function stepsLink(page: OpenedPage, path: readonly WorkspaceId[], ...spot: string[]): Promise<string> {
+		const link = address(path, ["~side", STEPS, ROOT_CONVERSATION, ...spot]);
+		await at(page, phone ? address(path) : link);
+		return link;
+	}
+
 	describe(`the steps view at ${name} px`, { skip: BROWSER_SKIP }, () => {
-		it("a long output keeps its lines whole, scrolling sideways in its block, its first ones until Show more", async () => {
+		it("a long output wraps, scrolling nothing sideways, its first 12 lines until Show more", async () => {
 			const { w } = await areaWorld(viewport);
 			try {
 				const { page } = w;
@@ -133,18 +139,18 @@ for (const { name, viewport, phone } of LOOKS) {
 				await page.browser.wait(
 					`document.querySelector("[data-transcript-steps]").getAnimations({ subtree: true }).length === 0`,
 				);
-				// Its long line whole: the code's scroller goes sideways, nothing scrolls down, nothing else sideways.
+				// Nothing scrolls sideways, on a phone neither: the wide line takes several rows.
 				const sideways = `[...document.querySelectorAll('${output} *')].filter((e) => e.scrollWidth > e.clientWidth + 1 && !["visible", "hidden", "clip"].includes(getComputedStyle(e).overflowX))`;
-				assert.equal(
+				const code = `document.querySelector('${output} code')`;
+				assert.equal(await page.browser.evaluate(`${sideways}.length`), 0, "nothing scrolls sideways");
+				assert.ok(
 					await page.browser.evaluate(
-						`${sideways}.every((e) => e.closest("[data-code-snippet]") !== null) && ${sideways}.length > 0`,
+						`${code}.getBoundingClientRect().height > 12 * parseFloat(getComputedStyle(${code}).lineHeight)`,
 					),
-					true,
-					"the long line scrolls sideways inside its block",
+					"the long line wraps",
 				);
 				const down = `[...document.querySelectorAll('${output} *')].some((e) => e.scrollHeight > e.clientHeight + 1 && !["visible", "hidden", "clip"].includes(getComputedStyle(e).overflowY))`;
 				assert.equal(await page.browser.evaluate(down), false, "nothing scrolls down in the output");
-				const code = `document.querySelector('${output} code')`;
 				const drawn = `${code}.textContent.split("\\n").length`;
 				assert.equal(await page.browser.evaluate(drawn), 12, "its first lines only");
 				const box = `document.querySelector('${output} [data-step-code]')`;
@@ -172,6 +178,7 @@ for (const { name, viewport, phone } of LOOKS) {
 				const previousRun = await shownRun(page);
 				await page.browser.back();
 				await at(page, address(deployFix));
+				if (phone) await page.browser.wait('document.querySelector("[data-transcript-steps]") === null');
 				await running(w, true);
 				await page.server.host.root(async (ctx) => {
 					const writer = await ctx.get(TranscriptAnswer, { session: w.deployFix });
@@ -191,10 +198,9 @@ for (const { name, viewport, phone } of LOOKS) {
 					`document.querySelector(${JSON.stringify(line)}).dataset.value`,
 				);
 				await page.browser.click(line);
-				await at(page, address(deployFix, ["~side", STEPS, ROOT_CONVERSATION, run]));
+				const callLink = await stepsLink(page, deployFix, run);
 				await page.browser.wait(`document.querySelector("[data-transcript-steps]")?.checkVisibility()`);
 				assert.deepEqual(await shownSteps(page), [{ tool: "bash", id: run }], "only the after-text call is shown");
-				const callLink = await addressOf(page);
 				const stepLink = address(deployFix, ["~side", STEPS, ROOT_CONVERSATION, previousRun, run]);
 				await page.open(stepLink);
 				await page.browser.wait(`document.querySelector('[data-step="${run}"][data-open]') !== null`);
@@ -251,7 +257,7 @@ for (const { name, viewport, phone } of LOOKS) {
 				await page.browser.click(line);
 				await page.browser.wait(`${SHOWN_STEPS}.length === 1`);
 				const firstRun = await shownSteps(page);
-				const callLink = await addressOf(page);
+				const callLink = await stepsLink(page, deployFix, firstRun[0]!.id);
 				assert.equal(firstRun[0]?.tool, "bash");
 
 				await pickDetail(page, 1);
@@ -271,7 +277,7 @@ for (const { name, viewport, phone } of LOOKS) {
 				await page.browser.click(line);
 				await page.browser.wait(`${SHOWN_STEPS}.length === 5`);
 				assert.equal(await shownRun(page), lead?.id);
-				const noteLink = await addressOf(page);
+				const noteLink = await stepsLink(page, deployFix, lead!.id);
 
 				await page.open(address(deployFix));
 				await page.browser.wait(`document.querySelector('[data-transcript-answer="final"]') && ${note} === null`);
@@ -288,8 +294,7 @@ for (const { name, viewport, phone } of LOOKS) {
 				await page.browser.enter();
 				const opened = `[data-transcript-steps] [data-step="${selected!.id}"][data-open]`;
 				await page.browser.wait(`document.querySelector(${JSON.stringify(opened)}) !== null`);
-				const stepLink = await addressOf(page);
-				assert.equal(stepLink, address(deployFix, ["~side", STEPS, ROOT_CONVERSATION, lead!.id, selected!.id]));
+				const stepLink = await stepsLink(page, deployFix, lead!.id, selected!.id);
 
 				for (const level of [2, 3, 4] as const) {
 					await pickDetail(page, level);
@@ -335,7 +340,7 @@ for (const { name, viewport, phone } of LOOKS) {
 				await page.open(address(deployFix));
 				await page.browser.click(`button[data-transcript-step-row][data-value="${selected!.id}"]`);
 				await page.browser.wait(`document.querySelector(${JSON.stringify(opened)}) !== null`);
-				const singleStepLink = await addressOf(page);
+				const singleStepLink = await stepsLink(page, deployFix, selected!.id, selected!.id);
 				await pickDetail(page, 1);
 				await page.open(singleStepLink);
 				await page.browser.wait(`${SHOWN_STEPS}.length === 5 && document.querySelector(${JSON.stringify(opened)})`);

@@ -7,7 +7,7 @@
 // deleting the place one is on goes up to its parent in place, Back returning to where one was before (also when that
 // was the parent: no second entry of it; phone); a place archived or removed by someone else while shown goes up the
 // same way, past every place archived with it, on the real store (desktop). The rest is page stand-ins'
-// (`back-stack.test.tsx`, ERNDL-1768). Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// (`back-stack.stand-ins.test.tsx`, ERNDL-1768). Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -76,7 +76,7 @@ async function closeDrawer(w: CodingWorld, viewport: Viewport): Promise<void> {
 /** Runs item `item` of the row `row`'s menu (its ⋯; a sheet on a phone). */
 async function menu(w: CodingWorld, viewport: Viewport, row: string, item: string): Promise<void> {
 	await rail(w, viewport);
-	await w.page.browser.click(`[data-coding-row='${row}'] ~ [data-coding-more]`);
+	await w.page.browser.click(`[data-coding-item='${row}'] [data-coding-more]`);
 	await w.page.browser.click(`[data-coding-action='${item}']`);
 }
 
@@ -186,7 +186,8 @@ describe("the coding app's back stack", { skip: BROWSER_SKIP }, () => {
 			await w.page.open(start);
 			const before = await index(w);
 			await rail(w, PHONE);
-			await browser.click("[data-coding-new]");
+			await browser.click("[data-coding-new-more]");
+			await browser.click("[data-coding-new-entry='any']");
 			// A kind with no make step and no input is made at once, and opens.
 			await browser.click(`[data-things-make='${TEST_APP}']`);
 			await browser.wait(`location.search === "?app=${TEST_APP}" && ${shows(`[data-app='${TEST_APP}']`)}`);

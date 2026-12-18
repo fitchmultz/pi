@@ -29,7 +29,6 @@ import type {
 	ProgramResumeCommand,
 	ScrollView,
 	SlashCommand,
-	TuiMainScreenRenderState,
 } from "@earendil-works/pi-tui";
 import * as TuiLayouts from "@earendil-works/pi-tui";
 import {
@@ -241,14 +240,19 @@ import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { attachmentLabels, UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
-import { editInExternalEditor } from "./external-editor.ts";
+import { editInExternalEditor, withExternalEditor } from "./external-editor.ts";
 import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
 import { getModelSearchPenalty, getModelSearchText } from "./model-search.ts";
 import { ProgramResumeReporter } from "./program-resume-reporter.ts";
 import { type BlockedStatus, dialogBlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
 import { shareSession } from "./session-share.ts";
 import { InteractiveThemeController } from "./theme/theme-controller.ts";
-import { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
+import {
+	createInteractiveTui,
+	createInteractiveTuiReference,
+	restoreMainScreen,
+	saveMainScreen,
+} from "./tui-renderer.ts";
 
 export { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
 
@@ -852,7 +856,6 @@ export class InteractiveMode {
 	private runtimeHost: AgentSessionRuntime;
 	private renderer: TuiMainScreen | TuiAltScreen;
 	private ui: TUI;
-	private mainScreenRenderState: TuiMainScreenRenderState | undefined;
 	private loadedResourcesContainer: Container;
 	private chatContainer: ChatContainer;
 	private documentContainer: Container;
@@ -1400,7 +1403,6 @@ export class InteractiveMode {
 
 	private async stopInteractiveTui(fullscreenExitOutput: FullscreenExitOutput): Promise<void> {
 		if (this.renderer.mode === "fullscreen" && fullscreenExitOutput === "transcript") {
-			this.ensureFullTranscriptMounted();
 			if (TuiLayouts.isViewportTUI(this.renderer)) await this.renderer.flushDeferredImages(this.chatContainer);
 			while (this.renderer.hasOverlayEntries) this.renderer.hideOverlay();
 			this.switchTuiMode("regular", false, false);
@@ -1413,9 +1415,8 @@ export class InteractiveMode {
 		const previousUi = this.renderer;
 		if (mode === previousUi.mode) return true;
 		if (previousUi.hasOverlayEntries) return false;
-		if (mode === "regular") {
-			this.ensureFullTranscriptMounted();
-			if (TuiLayouts.isViewportTUI(previousUi)) void previousUi.flushDeferredImages(this.chatContainer);
+		if (mode === "regular" && TuiLayouts.isViewportTUI(previousUi)) {
+			void previousUi.flushDeferredImages(this.chatContainer);
 		}
 
 		const components = [...previousUi.children];
@@ -1424,9 +1425,7 @@ export class InteractiveMode {
 		const showHardwareCursor = previousUi.getShowHardwareCursor();
 		const clearOnShrink = previousUi.getClearOnShrink();
 		const onDebug = previousUi.onDebug;
-		if (previousUi instanceof TuiMainScreen) {
-			this.mainScreenRenderState = previousUi.captureRenderState();
-		}
+		if (previousUi instanceof TuiMainScreen) saveMainScreen(this.ui, previousUi);
 
 		this.unsubscribeImageReady?.();
 		this.unsubscribeImageReady = undefined;
@@ -1452,9 +1451,7 @@ export class InteractiveMode {
 		nextUi.setClearOnShrink(clearOnShrink);
 		nextUi.onDebug = onDebug;
 		nextUi.setSuspendSignalHandler(() => this.handleCtrlZ());
-		if (nextUi instanceof TuiMainScreen && this.mainScreenRenderState) {
-			nextUi.restoreRenderState(this.mainScreenRenderState);
-		}
+		if (nextUi instanceof TuiMainScreen) restoreMainScreen(this.ui, nextUi);
 		this.renderer = nextUi;
 		nextUi.addInputListener(this.guardWorkingSessionInput);
 		this.mountInteractiveTui(nextUi, components);
@@ -6063,8 +6060,7 @@ export class InteractiveMode {
 	private async _handleOpenExternalEditor(): Promise<void> {
 		const editorCmd = this.settingsManager.getExternalEditorCommand();
 		const content = this.editor.getExpandedText?.() ?? this.editor.getText();
-		this.ui.stop();
-		try {
+		await withExternalEditor(this.ui, async () => {
 			const result = await editInExternalEditor({
 				command: editorCmd,
 				content,
@@ -6074,10 +6070,7 @@ export class InteractiveMode {
 			} else {
 				this.showStatus(result.message);
 			}
-		} finally {
-			this.ui.start();
-			this.ui.requestRender(true);
-		}
+		});
 	}
 
 	// =========================================================================

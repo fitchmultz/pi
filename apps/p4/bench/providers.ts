@@ -15,7 +15,7 @@
 //   after a full collection; and the size of what a worker keeps of the models in use (3 models' definitions, as
 //   `SessionModels.definition` answers them) against its provider's whole list, in JSON bytes.
 // Every number is recorded in the result format (`support/result.ts`). A quick run (`P4_BENCH_QUICK=1`) times 3 runs
-// and reads the heap at 20 and 100 sessions. Run from apps/p4 with Node 26, through heavy.sh bench:
+// and reads the heap at 20 and 100 sessions. Run from apps/p4 with Node 26, on an otherwise idle machine:
 //   node --conditions=source --disable-warning=ExperimentalWarning bench/providers.ts
 
 import { spawnSync } from "node:child_process";
@@ -34,8 +34,8 @@ import {
 	withCancel,
 } from "@earendil-works/p4/v1";
 import {
-	BUILT_IN_MODEL_PROVIDERS,
 	BUILT_IN_PROVIDERS,
+	builtInModelProviders,
 	type ProviderId,
 	SessionModels,
 } from "@earendil-works/p4/v1/providers";
@@ -46,7 +46,7 @@ import { benchResults } from "./support/result.ts";
 
 /** The kinds of the model providers made in Pi, in order: the 1-provider rows use the first. */
 const KINDS = ["anthropic", "openai", "google", "openrouter", "groq"].map(
-	(id) => BUILT_IN_MODEL_PROVIDERS.find(({ name }) => name === `pi.providers.${id}`)!,
+	(id) => builtInModelProviders().find(({ name }) => name === `pi.providers.${id}`)!,
 );
 
 /**

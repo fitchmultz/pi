@@ -1,6 +1,4 @@
-// The coding plugin on a session's worker: the project kind's tools for the agents (target §6, §8). `make` makes a
-// project right below a place where the agents may make one (as its kind's `make` says), as the agents, Private in its
-// make's commit when asked (`private`).
+// The coding plugin on a session's worker: the project kind's tools for the agents (target §6, §8).
 
 import { agentTool, bool, defineFacet, obj, opt, str, TypedPath, Workspace, WorkspaceId } from "@earendil-works/p4/v1";
 import type { MachineId } from "@earendil-works/p4/v1/environments";
@@ -31,8 +29,9 @@ function make(here: SessionObjects["here"]) {
 		description:
 			`Makes a project right below a place (${WORKSPACE_FROM}): ` +
 			"`folder` its start folder (a full path), `machine` the machine it is on (a row's `thing` from " +
-			`${agentTool(Workspace.name, "things")}({ kind: "pi__environments__machine" }); this device when left out), ` +
-			"`model` what its sessions start with (the nearest session defaults' when left out); `private: true` makes it " +
+			`${agentTool(Workspace.name, "things")}({ kind: "pi__environments__machine" }); This device when left out), ` +
+			"`model` what its sessions start with (the nearest session defaults' when left out; `null` for none); " +
+			"`private: true` makes it " +
 			`Private: people from above don't see it. Answers \`{ workspace }\`. ${MAKER_NOTE}`,
 		parameters: obj({
 			workspace: WorkspaceId,

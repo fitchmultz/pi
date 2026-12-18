@@ -94,8 +94,6 @@ export interface ModelsDevOptions<TApi extends Api> {
 	headers?: Record<string, string>;
 	/** Only models models.dev lists on this API protocol (e.g. "responses"). */
 	protocol?: string;
-	/** Rolling aliases inherit the target's capabilities, prices, and limits when listed. */
-	aliases?: Readonly<Record<string, string>>;
 	/** Skip models models.dev marks deprecated. */
 	skipDeprecated?: boolean;
 	/** Expose models.dev effort levels through the shared rules. Defaults to true. */
@@ -135,17 +133,14 @@ export function modelsDevModels<TApi extends Api>(
 	options: ModelsDevOptions<TApi>,
 ): ChatModel[] {
 	const models: ChatModel[] = [];
-	const sources = modelsDevModelsOfType(ctx.sources.modelsDev, sourceProvider, "chat");
-	for (const entry of sources) {
-		if (!entry.toolCall) continue;
-		if (options.protocol && !entry.apis.some((api) => api.protocol === options.protocol)) continue;
-		if (options.skipDeprecated && entry.status === "deprecated") continue;
-		if (options.include && !options.include(entry)) continue;
-		const target = options.aliases?.[entry.id];
-		const source = (target && sources.find((item) => item.id === target)) || entry;
+	for (const source of modelsDevModelsOfType(ctx.sources.modelsDev, sourceProvider, "chat")) {
+		if (!source.toolCall) continue;
+		if (options.protocol && !source.apis.some((api) => api.protocol === options.protocol)) continue;
+		if (options.skipDeprecated && source.status === "deprecated") continue;
+		if (options.include && !options.include(source)) continue;
 		const base: Model<TApi> = {
-			id: entry.id,
-			name: entry.name || entry.id,
+			id: source.id,
+			name: source.name || source.id,
 			api: options.api,
 			provider: ctx.providerId,
 			baseUrl: options.baseUrl,
@@ -184,7 +179,11 @@ export interface ModelsDevClassifierOptions<TApi extends ClassifierApi> {
 	api: TApi;
 	/** The models.dev API protocol pi's `api` speaks (e.g. "systemone"). Its base URL is used. */
 	protocol: string;
+	/** Replaces the base URL models.dev lists for `protocol`, for APIs that build the request URL from another base. */
+	baseUrl?: string;
 	compat?: ClassifierModel<TApi>["compat"];
+	/** Adjust or replace the mapped model. Return undefined to skip it. */
+	map?(model: ClassifierModel<TApi>, source: ModelsDevModel): ClassifierModel<TApi> | undefined;
 }
 
 /** Map one models.dev provider's decision models served on `protocol` onto pi classifier models. */
@@ -200,18 +199,20 @@ export function modelsDevClassifiers<TApi extends ClassifierApi>(
 		const contextWindow = source.source.limit?.input || source.contextWindow;
 		// Some models.dev entries list no limit; a classifier without one cannot be sized.
 		if (!served || !contextWindow) continue;
-		models.push({
+		const base: ClassifierModel<TApi> = {
 			type: "classifier",
 			id: source.id,
 			name: source.name || source.id,
 			api: options.api,
 			provider: ctx.providerId,
-			baseUrl: served.baseUrl,
+			baseUrl: options.baseUrl ?? served.baseUrl,
 			input: source.imageInput ? ["text", "image"] : ["text"],
 			cost: modelsDevCost(source.cost),
 			contextWindow,
 			...(options.compat && { compat: options.compat }),
-		});
+		};
+		const model = options.map ? options.map(base, source) : base;
+		if (model) models.push(model);
 	}
 	return models;
 }

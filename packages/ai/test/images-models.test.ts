@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AuthContext } from "../src/auth/types.ts";
-import { getModels as getCompatModels } from "../src/compat.ts";
-import { getImagesApiProvider } from "../src/images-api-registry.ts";
+import { generateImages as generateCompatImages, getModels as getCompatModels } from "../src/compat.ts";
 import {
 	type CreateProviderOptions,
 	createModels,
@@ -142,12 +141,30 @@ describe("model discriminants", () => {
 });
 
 describe("Models with image models", () => {
-	it.each(["openrouter-chat-images", "openrouter-images", "pi-image", "google-images"])(
-		"registers the %s image adapter for global dispatch",
-		(api) => {
-			expect(getImagesApiProvider(api)?.generateImages).toBeTypeOf("function");
+	it.each([
+		{
+			api: "pi-image",
+			path: "/image",
+			response: { output: [{ type: "image", mimeType: "image/png", data: "aGk=" }] },
 		},
-	);
+		{
+			api: "google-images",
+			path: "/models/paint:generateContent",
+			response: { candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: "aGk=" } }] } }] },
+		},
+	])("dispatches $api through the global registry", async ({ api, path, response }) => {
+		const model = { ...imageModel("custom", "paint"), api };
+		const urls: string[] = [];
+		const result = await generateCompatImages(model, context, {
+			apiKey: "test",
+			fetch: async (input) => {
+				urls.push(input instanceof Request ? input.url : String(input));
+				return Response.json(response);
+			},
+		});
+		expect(urls).toEqual([`${model.baseUrl}${path}`]);
+		expect(result.output).toEqual([{ type: "image", mimeType: "image/png", data: "aGk=" }]);
+	});
 
 	it("lists models without a type as chat models at createProvider boundaries", async () => {
 		const provider = createProvider({

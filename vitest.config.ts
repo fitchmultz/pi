@@ -3,8 +3,8 @@
 // to `projects`. A package's own `npm test` still runs its config alone (Durable's runs its projects here);
 // `scripts/test-suite.sh` picks projects for CI's parallel jobs.
 
+import { statSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
 import { defineConfig, mergeConfig } from "vitest/config";
@@ -17,13 +17,13 @@ import durable from "./packages/durable/vitest.config.ts";
  */
 class LongestFirst extends BaseSequencer {
 	override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
-		const { cache, config } = this.ctx;
+		const { cache } = this.ctx;
 		const ranked = files.map((spec) => {
-			const key = `${spec.project.name}:${relative(config.root, spec.moduleId)}`;
+			const duration = cache.getTestSpecificationResult(spec)?.duration;
 			return {
 				spec,
-				duration: cache.getFileTestResults(key)?.duration,
-				size: cache.getFileStats(key)?.size ?? 0,
+				duration,
+				size: duration === undefined ? (statSync(spec.moduleId, { throwIfNoEntry: false })?.size ?? 0) : 0,
 			};
 		});
 		ranked.sort((a, b) => {
@@ -48,8 +48,10 @@ export default defineConfig({
 			"packages/agent",
 			"packages/ai",
 			"packages/chord",
+			"packages/chord/vitest.isolated.config.ts",
 			"packages/codemode",
 			"packages/coding-agent",
+			"packages/coding-agent/vitest.isolated.config.ts",
 			"packages/env",
 			"packages/mcp",
 			"packages/schema",
@@ -67,14 +69,15 @@ export default defineConfig({
 						"test/codemode-imports.test.ts",
 						"test/env-*.test.ts",
 						"test/images-*.test.ts",
-						"test/sqlite-commit.test.ts",
+						"test/sqlite-commit*.test.ts",
 						"test/storage-runtime-boundary.test.ts",
 						"test/tool-args-typebox.test.ts",
-						"test/tools-images.test.ts",
+						"test/tools-images*.test.ts",
 					],
 				},
 			}),
 			"packages/durable/vitest.store.config.ts",
+			"packages/durable/vitest.isolated.config.ts",
 			"packages/durable/test-workers/vitest.config.ts",
 		],
 	},

@@ -32,7 +32,10 @@ web.close(); tui.close();             // at the server's close, before HTTP drai
   bundle another surface of the process built for the same request (entry, platform, prefix, conditions, tsconfig)
   and forks no child. The memo keeps it for the process's life, checking nothing: the harness's contract is that the
   memo's directories do not change meanwhile, and `changedInputs()` names the kept inputs that did, for the harness to
-  fail loudly at its exit. The surface resolves its conditions once, for the key and the build alike; its wait for
+  fail loudly at its exit. The same memo keeps worker bases for the workers component (`createWorkers({ memo })`,
+  `workerBase`, by entry and conditions). Only an absolute, normalized entry naming a file whose real path lies under
+  the memo's directories is kept, a page's or a worker's; any other (a relative one, one not normalized, a link out, a
+  directory) is built every time. The surface resolves its conditions once, for the key and the build alike; its wait for
   another surface's build ends at its own close. Packages resolve with `conditions` (the surface's option), by default
   the server process's (`processConditions(process.execArgv, NODE_OPTIONS)`: the `--conditions`/`-C` flags of both,
   `NODE_OPTIONS` split as Node splits it, quoted values included); a page's build adds `module`, which esbuild's
@@ -70,7 +73,12 @@ web.close(); tui.close();             // at the server's close, before HTTP drai
   to a restarted server) gets the first set when it lands; a rollout step publishes without waiting for clients and
   reports the plugins added, changed and removed against the set before.
 - **Files** (`served.ts`): `Cache-Control: private, max-age=31536000, immutable` (the baseline's `no-store` overridden
-  for these routes only).
+  for these routes only). A script, stylesheet, SVG, JSON or WebAssembly file of 1 KiB or more goes Brotli-compressed
+  (`Content-Encoding: br`, `Vary: Accept-Encoding`) to a request whose `Accept-Encoding` names `br`: compressed at
+  quality 5 on the thread pool at its first such request (a three-megabyte bundle in about 40 ms, to a fifth of its
+  size), kept beside the file as long as the file is served (a `WeakMap`), so a page reached through a relay or a
+  tunnel sends its bundles over the server's uplink at a fraction of their size. Other files, and clients that don't
+  accept Brotli, get the bytes as they are. An app serving the files itself passes the header to `file(path, accepts)`.
 - **A page's load:** the page, two scripts (the combined plugins file, deferred, then the base bundle, a module script:
   both run in document order once the page is parsed), the base's shared chunks if any (preloaded), and one stylesheet
   per plugin that has CSS (beside the base bundle's own); the bootstrap (written before the stylesheets) names each plugin's

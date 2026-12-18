@@ -5,16 +5,17 @@
 // "no such conversation" first), Durable's window as of its first hold (60 answers: the newest 50 and `before`), a key
 // that was no conversation once is looked up again at a later hold; a page closing while a first lookup waits on the
 // harness leaves nothing unhandled; closing a page with a session's hold still out (its frames gated, or a hold in use)
-// reports nothing: the page and the server close before the workers.
+// reports nothing: the page and the server close before the workers. The probe's writes (a streaming answer, its
+// commit, a follow-up queued while a run goes on) arrive live.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, type SessionId, sessionOf, until, withTicks } from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, sessionOf, until, withTicks } from "@earendil-works/p4/v1";
 import type { ConversationKey } from "@earendil-works/p4/v1/harness";
 import { AgentConversation } from "@earendil-works/p4/v1/sessions";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/p4/v1/testing";
 import { type PageStandIns, pageStandIns } from "@earendil-works/p4/v1/testing/page";
-import { type ConversationView, useAction, useHeld } from "@earendil-works/p4/v1/web";
+import { type ConversationView, type LiveState, useAction, useHeld } from "@earendil-works/p4/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { type ConversationStandIn, conversationStandIn } from "./conversation-stand-in.ts";
 
@@ -61,10 +62,15 @@ describe("a session's conversations on page stand-ins", () => {
 	let conversations: ConversationStandIn | undefined;
 
 	afterEach(async () => {
-		await page?.close(context);
-		await conversations?.close(context);
-		page = undefined;
+		// The harness closes also when the page's close throws (its errors), after the page.
+		const previous = conversations;
 		conversations = undefined;
+		try {
+			await page?.close(context);
+		} finally {
+			page = undefined;
+			await previous?.close(context);
+		}
 	});
 
 	it("serves Durable's view of the main conversation, an answer written arriving live", async () => {
@@ -88,6 +94,36 @@ describe("a session's conversations on page stand-ins", () => {
 				],
 			),
 		);
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("writes as the browser tests' probe does: an answer streaming in pi.live, then committed; a follow-up queued while a run goes on", async () => {
+		conversations = await conversationStandIn(session, context);
+		page = await pageStandIns({ serve: [conversations.standIn] }, context);
+		/** The live answer's text, the queued inputs' count and the committed answers. */
+		function Live() {
+			const held = useHeld(AgentConversation, { session, conversation: ROOT_CONVERSATION }, VIEW);
+			if (held.kind !== "ready") return <p data-feed="">{held.kind}</p>;
+			const view = held.held.data.view as ConversationView;
+			const live = view.docs["pi.live"] as LiveState | undefined;
+			const inbox = view.docs["pi.inbox"] as { items: unknown[] } | undefined;
+			const partial = live?.generation?.message?.content
+				.map((part) => (part.type === "text" ? part.text : ""))
+				.join("");
+			return <p data-feed="">{`${partial ?? "-"} ${inbox?.items.length ?? 0} ${answers(view) || "-"}`}</p>;
+		}
+		page.render(<Live />);
+		await waitFor(() => assert.equal(feed(), "- 0 -"));
+		await conversations.probe.stream({ text: "Half an answer", deltas: 1, commit: false }, context);
+		await waitFor(() => assert.equal(feed(), "Half an answer 0 -", "the partial answer in pi.live"));
+		await conversations.probe.stream({ text: "Whole", deltas: 1 }, context);
+		await waitFor(() => assert.equal(feed(), "- 0 Whole", "committed, the partial gone"));
+		await conversations.probe.busy({ on: true }, context);
+		await conversations.probe.queue(
+			{ text: "later", from: { kind: "person", person: ids.person("leo"), name: "Leo" } },
+			context,
+		);
+		await waitFor(() => assert.equal(feed(), "- 1 Whole", "queued while the run goes on"));
 		assert.deepEqual(page.errors, []);
 	});
 
@@ -221,10 +257,10 @@ describe("a session's conversations on page stand-ins", () => {
 	});
 });
 
-/** The first value of conversation `conversation`'s view of session `of` as the page holds it (`null`: no conversation). */
-function firstView(page: PageStandIns, conversation: ConversationKey, of: SessionId = session) {
+/** The first value of conversation `conversation`'s view as the page holds it (`null`: no conversation). */
+function firstView(page: PageStandIns, conversation: ConversationKey) {
 	return page.host.root(async (ctx) => {
-		const held = withTicks(await ctx.get(AgentConversation, { session: of, conversation }), "read")!;
+		const held = withTicks(await ctx.get(AgentConversation, { session, conversation }), "read")!;
 		// Durable's view (`unknown` on the contract).
 		return (await until(held.view, () => true, ctx)) as ConversationView | null;
 	}, context);

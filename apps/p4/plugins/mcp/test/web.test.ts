@@ -3,16 +3,18 @@
 // name follows the address's host, Make makes it (on a phone). Settings: an Editor sees the status line (Connected · 1
 // tool), the tools in their sheet, the Address with Save once changed, and Reconnect, visible; a server that can't be
 // reached says so with its details (on a desktop); a server asking for a sign-in offers Sign in, Auth's sign-in form in
-// a sheet, which connects it once the address the browser returned to is pasted, then Sign in again and Sign out (on a
+// place, its press the row (one press starts it), which connects it once the address the browser returned to is pasted, then Sign in again and Sign out (on a
 // phone). Read only, an Editor's and a Viewer's view are page stand-ins' (`server-settings.test.tsx`, ERNDL-1768).
+// A server kept from this Pi's mcp.json shows its address read only with the file's line, no Delete or Move (both).
 // Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
-import { makeThing, Things } from "@earendil-works/p4/v1/server";
-import { BROWSER_SKIP, type PageWorld, PHONE, pageWorld, SHOTS } from "@earendil-works/p4/v1/testing";
+import { makeThing, ServerRuntime, Things, thingIdFor } from "@earendil-works/p4/v1/server";
+import { BROWSER_SKIP, DESKTOP, type PageWorld, PHONE, pageWorld, SHOTS, within } from "@earendil-works/p4/v1/testing";
 import { LOOKS, THINGS_PROBE } from "../../../test/page-tools.ts";
 import { eventually } from "../../../test/until.ts";
 import { type McpServerId, McpServerKind, type McpTransport } from "../contract.ts";
@@ -132,12 +134,13 @@ describe("an MCP server's Settings", { skip: BROWSER_SKIP }, () => {
 			await w.probe("settings-thing", { t: server });
 			await w.shows(`[data-mcp-status="signIn"]`);
 			await w.shows(`[data-mcp-problem="signInNeeded"]`);
-			await w.page.browser.click(`[data-mcp-sign-in="ask"]`);
 			// The press opens the provider's page in a tab of its own: the test's own browser step follows it instead.
 			await w.page.browser.evaluate("window.open = () => null");
-			await w.shows("[data-providers-start]");
-			await w.page.browser.settled("[data-providers-start]");
-			await w.page.browser.click("[data-providers-start]");
+			const press = `[data-mcp-sign-in="ask"] [data-providers-start]`;
+			await w.shows(press);
+			await w.page.browser.settled(press);
+			await w.page.browser.click(press);
+			assert.ok(await w.gone("[role='dialog']"), "no sheet");
 			await w.shows("[data-providers-sign-in] [data-providers-open]");
 			await w.shows("[data-providers-doesnt-work]");
 			await w.page.browser.screenshot(join(SHOTS, "mcp-sign-in-phone.png"));
@@ -154,7 +157,7 @@ describe("an MCP server's Settings", { skip: BROWSER_SKIP }, () => {
 			await w.page.browser.type("[data-providers-prompt]", returned);
 			await w.page.browser.click("[data-providers-submit]");
 			await w.shows(`[data-mcp-status="connected"]`);
-			assert.ok(await w.gone("[data-providers-sign-in]"), "the sheet closed");
+			assert.ok(await w.gone(`[data-mcp-sign-in="ask"]`), "the sign-in went with the ask");
 			await w.shows(`[data-mcp-sign-in="again"]`);
 			await w.page.browser.screenshot(join(SHOTS, "mcp-signed-in-phone.png"));
 			await w.page.browser.click("[data-mcp-sign-out]");
@@ -166,4 +169,47 @@ describe("an MCP server's Settings", { skip: BROWSER_SKIP }, () => {
 			await oauth.close();
 		}
 	});
+});
+
+describe("a server kept from this Pi's mcp.json, in Settings", { skip: BROWSER_SKIP }, () => {
+	for (const viewport of [DESKTOP, PHONE]) {
+		const form = viewport === PHONE ? "phone" : "desktop";
+		it(`shows its address read only with the file's line, and no Delete or Move (${form})`, async () => {
+			const http = await httpMcp();
+			const w = await pageWorld({ plugins: [THINGS_PROBE], as: "owner", viewport });
+			try {
+				const server = w.page.server;
+				await writeFile(
+					join(server.dataDir, "mcp.json"),
+					JSON.stringify({ mcpServers: { web: { url: http.url } } }),
+				);
+				const { config } = (await server.host.registry(ServerRuntime, context)).value;
+				await config.check(within("the keeper's report", context));
+				await w.probe("settings-thing", { t: thingIdFor(w.pi, McpServerKind, "web"), w: w.pi });
+				await w.shows('[data-mcp-kept="pi"]');
+				assert.ok(await visible(w, '[data-mcp-kept="pi"]'), "the address and the file's line");
+				assert.match(
+					await w.page.browser.evaluate(`document.querySelector('[data-mcp-kept="pi"]').textContent`),
+					/a\.example|127\.0\.0\.1/,
+				);
+				assert.equal(
+					await w.page.browser.evaluate(`document.querySelector("input[data-mcp-url]") === null`),
+					true,
+					"no address field",
+				);
+				await w.shows("[data-things-kept-line]");
+				for (const absent of ["[data-things-delete]", "[data-things-move-open]"])
+					assert.equal(
+						await w.page.browser.evaluate(`document.querySelector(${JSON.stringify(absent)}) === null`),
+						true,
+						`no ${absent}`,
+					);
+				await w.page.browser.screenshot(join(SHOTS, `mcp-kept-${form}.png`));
+				assert.deepEqual(w.page.browser.errors, []);
+			} finally {
+				await w.close();
+				await http.close();
+			}
+		});
+	}
 });

@@ -34,7 +34,7 @@ describe("Gemini Helium model identity", () => {
 			expect(normalizeGoogleModel(gateway)).toBe(gateway);
 			expect(supportsGoogleInteractionsMidConvoToolChanges({ ...gateway, api: "google-interactions" })).toBe(true);
 			expect(usesGoogleThinkingLevel(gateway)).toBe(true);
-			expect(requiresToolCallId(id)).toBe(true);
+			expect(requiresToolCallId(gateway)).toBe(true);
 			expect(supportsGoogleStrictToolSampling(gateway)).toBe(true);
 			expect(supportsGoogleTemperature(gateway)).toBe(false);
 		},

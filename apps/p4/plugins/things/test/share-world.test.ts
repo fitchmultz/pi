@@ -1,6 +1,6 @@
 // Share against the World's answers (ERNDL-1503 step 3, review round 1: Astra's musts 2, 5, 6 and shoulds 1-2, Opus's
 // S3, S4), in a browser on the real store at both widths: a thing from above a reader is Admin on by a row of their
-// own shares from here (Invite, Add people, the parties' Role); the Why line names the rung a capped row was set to and
+// own shares from here (Create link, Add people, the parties' Role); the Why line names the rung a capped row was set to and
 // every kind of setter; Private names only those the World says stop coming in; Use inherited only over a row of the
 // party's own; Revoke's question follows the live link; a row from above says where it is set. Parties' names and
 // roles: `share-names.test.ts`; phone targets: `share-touch.test.ts`. Skipped without `P4_BROWSER_TESTS=1` and
@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { PersonId } from "@earendil-works/p4/v1";
 import { partyKey } from "@earendil-works/p4/v1";
-import { NotesKind } from "@earendil-works/p4/v1/notes";
+import { DocumentKind } from "@earendil-works/p4/v1/markdown-documents";
 import { BROWSER_SKIP, DESKTOP, ids, PHONE, pageWorld } from "@earendil-works/p4/v1/testing";
 import { press, THINGS_PROBE } from "../../../test/page-tools.ts";
 import { closeParty, holder, openParty, person, reads, rowOf, sheetOf, why } from "./share-page.ts";
@@ -23,7 +23,7 @@ for (const [form, viewport] of [
 		it("shares a thing from above its reader is Admin on by a row of theirs (Astra 2)", async () => {
 			const w = await pageWorld({ plugins: [THINGS_PROBE], as: "admin", viewport });
 			try {
-				const remote = await w.thing("Remote", { kind: NotesKind.name, workspace: w.pi });
+				const remote = await w.thing("Remote", { kind: DocumentKind.name, workspace: w.pi });
 				await w.role(w.party, "admin", { workspace: w.pi, thing: remote });
 				const kim = await w.person("Kim");
 				await w.probe("share-thing", { t: remote });
@@ -32,11 +32,15 @@ for (const [form, viewport] of [
 				await openParty(w, key);
 				await w.shows(`${sheetOf(key)} [data-things-party-role="${key}"]`);
 				await closeParty(w, key);
-				// The invite's targets offer it too.
+				// Its Create link makes a link to the thing itself, listed under its Share by link.
 				await press(w, "[data-things-invite-open]");
 				await w.page.browser.settled("[data-things-invite]");
-				await press(w, "[data-things-invite-target]");
-				await w.shows(`[data-things-pick-sheet="target"] [data-things-pick="${remote}"]`);
+				await press(w, "[data-things-invite-go]");
+				await w.shows("[data-things-invite-url]");
+				await w.page.browser.escape();
+				await w.page.browser.wait(`document.querySelector("[data-things-invite]") === null`);
+				// A thing's Share lists only the links to it: the new one is.
+				await w.shows("[data-things-links] [data-things-link]");
 				assert.deepEqual(w.page.browser.errors, []);
 			} finally {
 				await w.close();
@@ -46,7 +50,7 @@ for (const [form, viewport] of [
 		it("says why with the rung that was set where a thing from above caps it, and each kind of setter (Astra 6, Opus S3)", async () => {
 			const w = await pageWorld({ plugins: [THINGS_PROBE], as: "admin", viewport });
 			try {
-				const remote = await w.thing("Remote", { kind: NotesKind.name, workspace: w.pi });
+				const remote = await w.thing("Remote", { kind: DocumentKind.name, workspace: w.pi });
 				const kim = await w.person("Kim");
 				const chat = await w.workspace("Chat", w.team, ids.kind("pi.sessions.session"));
 				const lab = await w.workspace("Lab", w.pi);

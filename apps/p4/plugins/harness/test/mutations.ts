@@ -1,6 +1,6 @@
 // The mutation check (testing.md rule 12; `test/mutate.ts`) for the harness core's rules (ERNDL-1265's design, §1-§10),
 // code mode's (ERNDL-1252), a kind's hooks' (ERNDL-1360) and who sent an input (ERNDL-1485).
-// Run by hand (through `heavy.sh test`), not by `npm test`:
+// Run by hand, not by `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/harness/test/mutations.ts
 
 import { type Mutation, mutate } from "../../../test/mutate.ts";
@@ -15,16 +15,49 @@ const CODEMODE = [`${H}/test/codemode.test.ts`];
 const INSTALLED = [`${H}/test/installed-tool.test.ts`];
 const CONTRACT = [`${H}/test/contract.test.ts`];
 const SENDERS = [`${H}/test/senders.test.ts`];
+const REQUEST_TOOLS = [`${H}/test/request-tools.test.ts`];
 
 /** The mutations, one per rule of the design. */
 const MUTATIONS: readonly Mutation[] = [
 	{
-		rule: "subagents: every subagent keeps the subagent tool, whatever its allowlist",
+		rule: "agent asks: a reused tool-call id on another task does not reuse the request",
+		file: "src/api/v1/worker/request-raise.ts",
+		find: "invocation: String(api.taskId),",
+		replace: 'invocation: "1",',
+		tests: REQUEST_TOOLS,
+		fails: "distinct durable invocations must have different request ids",
+	},
+	{
+		rule: "agent asks: an installed tool receives its Durable invocation",
+		file: `${H}/installed-tool.ts`,
+		find: "given.execute(args, api, withRequestInvocation(api, context))",
+		replace: "given.execute(args, api, context)",
+		tests: REQUEST_TOOLS,
+		fails: "needs an active harness tool invocation",
+	},
+	{
+		rule: "agent asks: the origin is the calling conversation, not the main conversation",
+		file: "src/api/v1/worker/request-raise.ts",
+		find: "conversation: String(api.conversationId)",
+		replace: 'conversation: "1"',
+		tests: ["plugins/sessions/test/request-delivery.test.ts"],
+		fails: "the request stores the active subagent conversation",
+	},
+	{
+		rule: "subagents: every subagent keeps send, answer and list, whatever its allowlist",
 		file: `${H}/tool-allowlist.ts`,
-		find: "tool.name === SUBAGENT_TOOL ||",
+		find: "KEPT.has(tool.name) ||",
 		replace: "",
 		tests: SETTINGS,
-		fails: "the allowlist's tools, a namespace's whole, code mode with them and subagent",
+		fails: "the allowlist's tools, a namespace's whole, the subagent tools with code mode",
+	},
+	{
+		rule: "subagents: the subagent tools every subagent keeps bring code mode",
+		file: `${H}/tool-allowlist.ts`,
+		find: "installed.tools().some(({ tool }) => KEPT.has(tool.name))",
+		replace: "false",
+		tests: SETTINGS,
+		fails: "direct tools alone: the subagent tools bring code mode",
 	},
 	{
 		rule: "subagents: namespaces are granted whole: a member's own name grants nothing",
@@ -37,8 +70,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "subagents: code mode only when an allowlist names it or a namespace",
 		file: `${H}/tool-allowlist.ts`,
-		find: "names.has(CODEMODE_TOOL_NAME) || [...namespaces.values()]",
-		replace: "true || [...namespaces.values()]",
+		find: "names.has(CODEMODE_TOOL_NAME) ||",
+		replace: "true ||",
 		tests: SETTINGS,
 		fails: "direct tools alone: no code mode",
 	},
@@ -51,9 +84,17 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "no code mode section either",
 	},
 	{
+		rule: "hot swap: the base selection is kept only while its registry state lives",
+		file: `${H}/settings.ts`,
+		find: "new WeakMap<RegistrySnapshot, Selections>()",
+		replace: "new Map<RegistrySnapshot, Selections>()",
+		tests: SETTINGS,
+		fails: "keeps none the registry replaced since the last selection and follow",
+	},
+	{
 		rule: "subagents: a change of the installed tools reaches an allowlist at the next follow",
 		file: `${H}/settings.ts`,
-		find: "(from.installed === done.installed || !this.allowlists())",
+		find: "(from.installed === done.installed.deref() || !this.allowlists())",
 		replace: "true",
 		tests: SETTINGS,
 		fails: "a tool installed later in its namespace",
@@ -69,8 +110,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "who is main: the session's location is the main conversation's",
 		file: `${H}/settings.ts`,
-		find: "wanted[known.main] = mainOwn === undefined ? known.location : mainOwn;",
-		replace: "wanted[conversationKey(ROOT_CONVERSATION_ID)] = mainOwn === undefined ? known.location : mainOwn;",
+		find: "if (main !== null) located[settings.main] = main;",
+		replace: "if (main !== null) located[conversationKey(ROOT_CONVERSATION_ID)] = main;",
 		tests: SETTINGS,
 		fails: "the session's location goes to the main conversation the settings name",
 	},
@@ -451,8 +492,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "§3: the same sections in a new list are the same prompt",
 		file: `${H}/agent-parts.ts`,
-		find: "sameList(a.result.prompt, b.result.prompt)",
-		replace: "a.result.prompt === b.result.prompt",
+		find: "sameList(a.prompt, b.prompt)",
+		replace: "a.prompt === b.prompt",
 		tests: PARTS,
 	},
 	{
@@ -493,8 +534,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a send is refused at its write once the work ended during its lookup",
 		file: `${H}/runtime.ts`,
-		find: "\t\t\trefuseEnded();\n\t\t\treturn (await target.submit(",
-		replace: "\t\t\treturn (await target.submit(",
+		find: "\t\t\trefuseEnded();\n\t\t\tconst draft = inputDraft(author, expanded.text, placed, entry, chat);",
+		replace: "\t\t\tconst draft = inputDraft(author, expanded.text, placed, entry, chat);",
 		tests: RUNTIME,
 	},
 	{
@@ -954,29 +995,29 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "code mode: a kind tool not marked direct is deferred (not named in the codemode section)",
 		file: `${H}/installed-tool.ts`,
-		find: '{ ...given, deferred: true, callers: ["tools"] }',
-		replace: '{ ...given, callers: ["tools"] }',
+		find: '{ ...bound, deferred: true, callers: ["tools"] }',
+		replace: '{ ...bound, callers: ["tools"] }',
 		tests: CODEMODE,
 	},
 	{
 		rule: "code mode: a kind tool not marked direct is for scripts only",
 		file: `${H}/installed-tool.ts`,
-		find: '{ ...given, deferred: true, callers: ["tools"] }',
-		replace: "{ ...given, deferred: true }",
+		find: '{ ...bound, deferred: true, callers: ["tools"] }',
+		replace: "{ ...bound, deferred: true }",
 		tests: INSTALLED,
 	},
 	{
 		rule: "code mode: a direct tool is installed as it is (offered to the model)",
 		file: `${H}/installed-tool.ts`,
-		find: "return tool.direct === true ? given :",
-		replace: "return false ? given :",
+		find: "if (tool.direct !== true) return",
+		replace: "if (true) return",
 		tests: CODEMODE,
 	},
 	{
-		rule: "code mode: a direct tool loses a given deferred and callers (the harness owns both)",
+		rule: "code mode: a direct tool loses a given deferred (the harness owns it)",
 		file: `${H}/installed-tool.ts`,
-		find: "const { deferred: _deferred, callers: _callers, ...given } =",
-		replace: "const given =",
+		find: "const { deferred: _deferred, callers, ...given } =",
+		replace: "const callers = undefined; const given =",
 		tests: INSTALLED,
 	},
 	{
@@ -1003,9 +1044,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "code mode: installed first, before the always-installed extensions",
 		file: `${H}/runtime.ts`,
-		find: "const own = { before: [codemode, SENDERS], after: [REPLIES, createFitImagesExtension(runtime.images)] };",
-		replace:
-			"const own = { before: [SENDERS], after: [REPLIES, createFitImagesExtension(runtime.images), codemode] };",
+		find: "before: [codemode, SENDERS], after: [REPLIES, createFitImagesExtension(runtime.images)]",
+		replace: "before: [SENDERS], after: [REPLIES, createFitImagesExtension(runtime.images), codemode]",
 		tests: RUNTIME,
 	},
 	{
@@ -1106,8 +1146,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1485: a submit places the input as a pi.harness.input entry with its author",
 		file: `${H}/runtime.ts`,
-		find: "target.submit({ ...inputDraft(author, expanded.text, placed), requestId",
-		replace: 'target.submit({ type: "input", content: inputDraft(author, expanded.text, placed).content, requestId',
+		find: "target.submit({ ...draft, requestId",
+		replace: 'target.submit({ type: "input", content: draft.content, requestId',
 		tests: SENDERS,
 		fails: "placed as pi.harness.input with its author, the block first",
 	},
@@ -1155,10 +1195,18 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1485: readers drop the sender block by position",
 		file: `${H}/contract.ts`,
-		find: "return parts.slice(1, parts.length - expansions);",
-		replace: "return parts.slice(0, parts.length - expansions);",
+		find: "return parts.slice(inputChat(entry) === undefined ? 1 : 2, parts.length - expansions);",
+		replace: "return parts.slice(inputChat(entry) === undefined ? 0 : 1, parts.length - expansions);",
 		tests: CONTRACT,
 		fails: "the block dropped, the typed words kept",
+	},
+	{
+		rule: "chat mode: readers drop the chat digest by position, right after the sender block",
+		file: `${H}/contract.ts`,
+		find: "return parts.slice(inputChat(entry) === undefined ? 1 : 2, parts.length - expansions);",
+		replace: "return parts.slice(1, parts.length - expansions);",
+		tests: CONTRACT,
+		fails: "only the said text",
 	},
 	{
 		rule: "ERNDL-1485: the senders section is installed right after code mode's",
@@ -1366,22 +1414,6 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "",
 		tests: PARTS,
 		fails: "started once the pair is live again",
-	},
-	{
-		rule: "ERNDL-1417: a run keeps the location it started with",
-		file: `${H}/settings.ts`,
-		find: "if (run !== undefined && pinned?.run === run) return pinned.location;",
-		replace: "",
-		tests: RUNTIME,
-		fails: "the run under way keeps its folder after the move",
-	},
-	{
-		rule: "ERNDL-1417: a run's pin goes when the run ends",
-		file: `${H}/settings.ts`,
-		find: "this.#pinned.delete(conversation);\n\t\tthis.#published();",
-		replace: "this.#published();",
-		tests: RUNTIME,
-		fails: "unpinned",
 	},
 ];
 

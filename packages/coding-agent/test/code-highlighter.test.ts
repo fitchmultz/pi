@@ -1,3 +1,4 @@
+// vitest: isolated (loading every highlight grammar must change the output: no other file loaded them yet, module-level)
 import { Markdown, type TUI } from "@earendil-works/pi-tui";
 import hljs from "highlight.js/lib/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

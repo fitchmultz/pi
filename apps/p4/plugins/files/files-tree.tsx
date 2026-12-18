@@ -2,7 +2,8 @@
 // every expanded folder whose folders above are expanded too) a `FolderListing` of its own (`useListings`: the server
 // reads it once while shown and again after an upload landed in it), folders expanding in place (an expand holds that
 // folder's listing; a collapse lets go of it and of every folder below it), More a row of its own widening a folder's
-// list. The open file is the tree's current row. A file or a link a tap opens (`onOpen`: the pane opens it where it
+// list. The open file is the tree's current row. A double-click on a file or a link opens it kept (`onKeep`). A file
+// or a link a tap opens (`onOpen`: the pane opens it where it
 // leads); a folder a tap expands. Each entry's row drags as a mention of it (`FileMention`, labelled by its name, a
 // folder's ending in a slash; its full path as the drag's text): dropped on a conversation's view it goes into the
 // composer as its chip (`AttachDrop`). Each folder row has a menu with "Upload here…", and takes files dropped from the
@@ -12,13 +13,14 @@
 // renders its card alone (`UploadStates`), not the tree. A failed listing is a row saying why; a tap on it reads the
 // folder again (`refresh`).
 
-import { FileTree, IconButton, Menu, Text } from "@earendil-works/elanor-react";
+import { FileTree, IconButton, type IconButtonDensity, Text } from "@earendil-works/elanor-react";
 import { appendedPath, pathBelow, type WorkspaceId } from "@earendil-works/p4/v1";
 import type { MachineId } from "@earendil-works/p4/v1/environments";
 import { mentionPart } from "@earendil-works/p4/v1/mentions";
 import {
 	FolderIcon,
 	LinkIcon,
+	Menu,
 	MoreHorizIcon,
 	UploadFileIcon,
 	useAction,
@@ -26,7 +28,7 @@ import {
 	usePopup,
 } from "@earendil-works/p4/v1/web";
 import { dragMentions } from "@earendil-works/p4/v1/web/mentions";
-import { createContext, type DragEvent, use, useCallback, useMemo, useState } from "react";
+import { createContext, type DragEvent, type ReactNode, use, useCallback, useMemo, useState } from "react";
 import type { FileEntry } from "./contract.ts";
 import { FileMention } from "./file-mention.ts";
 import styles from "./files.module.css";
@@ -72,6 +74,7 @@ export function FilesTree({
 	current,
 	onExpanded,
 	onOpen,
+	onKeep,
 	onUpload,
 	onFiles,
 }: {
@@ -84,6 +87,7 @@ export function FilesTree({
 	readonly current: string | undefined;
 	readonly onExpanded: (expanded: readonly string[]) => void;
 	readonly onOpen: (entry: FileEntry) => void;
+	readonly onKeep: (entry: FileEntry) => void;
 	readonly onUpload: (folder: string) => void;
 	/** Uploads files dropped on a folder into it. */
 	readonly onFiles: (picked: readonly File[], folder: string) => void;
@@ -145,12 +149,13 @@ export function FilesTree({
 				onDragOver={dragging}
 				onDragStart={drag}
 				onDrop={dropped}
+				onKeep={onKeep}
 				onOpen={onOpen}
 				onUpload={onUpload}
 				over={over}
 			/>
 		),
-		[actions, dragging, drag, dropped, onOpen, onUpload, over],
+		[actions, dragging, drag, dropped, onOpen, onKeep, onUpload, over],
 	);
 	const rootView = shown[0]?.view;
 	return (
@@ -274,6 +279,7 @@ function Row({
 	over,
 	actions,
 	onOpen,
+	onKeep,
 	onUpload,
 	onDragStart,
 	onDragOver,
@@ -283,6 +289,7 @@ function Row({
 	readonly over: string | null;
 	readonly actions: UploadActions;
 	readonly onOpen: (entry: FileEntry) => void;
+	readonly onKeep: (entry: FileEntry) => void;
 	readonly onUpload: (folder: string) => void;
 	/** Puts the entry's mention on a drag starting from its row. */
 	readonly onDragStart: (entry: FileEntry) => (event: DragEvent) => void;
@@ -298,6 +305,7 @@ function Row({
 						data-files-entry={entry.name}
 						draggable
 						onClick={() => onOpen(entry)}
+						onDoubleClick={() => onKeep(entry)}
 						onDragStart={onDragStart(entry)}
 					>
 						<FileTree.ItemIcon>{entry.kind === "symlink" ? <LinkIcon /> : undefined}</FileTree.ItemIcon>
@@ -395,31 +403,42 @@ function UploadRow({ upload, actions }: { readonly upload: Upload; readonly acti
 	return state === undefined ? null : <UploadCard {...actions} state={state} upload={upload} />;
 }
 
-/** A folder's menu: "Upload here…" (the device's file picker, its files going into `folder`). */
+/**
+ * A folder's menu: "Upload here…" (the device's file picker, its files going into `folder`), then `children`, the
+ * pane's own items (its head's: hidden entries shown or not).
+ */
 export function FolderMenu({
+	density = "compact",
 	folder,
 	name,
 	onUpload,
+	children,
 }: {
+	readonly density?: IconButtonDensity;
 	readonly folder: string;
 	readonly name: string;
 	readonly onUpload: (folder: string) => void;
+	readonly children?: ReactNode;
 }) {
 	const { t } = useMessages(messages);
 	const popup = usePopup();
 	return (
-		<Menu.Root {...popup}>
+		<Menu.Root popup={popup}>
 			<Menu.Trigger
 				render={
 					<IconButton
 						aria-label={t("folderMenu", name)}
 						className={styles.folderMenu}
 						data-files-folder-menu={folder}
-						density="compact"
+						density={density}
 						hierarchy="tertiary"
-						// A press or a key on the menu is not one on its row: the row neither expands nor takes it.
+						// A press or a key on the menu is not one on its row: the row neither expands nor takes it. The tree
+						// takes only plain keys (Enter, Space, the arrows, a letter), so only those stop here: a chord goes on to
+						// the page's commands (target §21, "Commands and keys").
 						onClick={(event) => event.stopPropagation()}
-						onKeyDown={(event) => event.stopPropagation()}
+						onKeyDown={(event) => {
+							if (!event.altKey && !event.ctrlKey && !event.metaKey) event.stopPropagation();
+						}}
 					/>
 				}
 			>
@@ -428,10 +447,10 @@ export function FolderMenu({
 			<Menu.Portal>
 				<Menu.Positioner align="end" sideOffset={4}>
 					<Menu.Popup>
-						<Menu.Item data-files-upload-here={folder} onClick={() => onUpload(folder)}>
-							<UploadFileIcon />
+						<Menu.Item data-files-upload-here={folder} icon={<UploadFileIcon />} onClick={() => onUpload(folder)}>
 							{t("uploadHere")}
 						</Menu.Item>
+						{children}
 					</Menu.Popup>
 				</Menu.Positioner>
 			</Menu.Portal>
