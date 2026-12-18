@@ -247,6 +247,8 @@ Select [Gemini Helium](https://aistudio.google.com/docs/latest-model) with `pi -
 
 Helium defaults to Interactions. Use [`/google-api`](models-configuration.md#switch-the-google-api-during-an-outage) to check the current selection or switch to GenerateContent. Both APIs use the configured `google` provider. For [Cloudflare AI Gateway](https://developers.cloudflare.com/ai-gateway/usage/providers/google-ai-studio/), keep the same model ID and set `providers.google.baseUrl` in `models.json` to the gateway's `/google-ai-studio/v1beta` endpoint with gateway credentials in `headers`.
 
+Pi streams Interactions responses in the foreground. If the connection drops, Pi automatically continues from a [checkpoint](https://aistudio.google.com/docs/long-decode#streaming) when no newer output has arrived, or checks whether Google saved the missing part of the answer. If recovery fails, normal retry settings apply. Time spent checking for a saved answer counts toward the retry delay. Pi never retries a request you stop.
+
 ### Google Vertex AI
 
 Use a Google Cloud API key:

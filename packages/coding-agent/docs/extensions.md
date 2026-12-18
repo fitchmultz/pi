@@ -770,7 +770,7 @@ pi.on("ui_prompt_end", async (event, ctx) => {
 
 #### turn_start / turn_end
 
-Fired for each turn (one LLM response + tool calls).
+Fired for each turn. A [live steering](usage.md#change-direction) update can start another assistant response within the same turn. Use `message_end` to observe each response.
 
 ```typescript
 pi.on("turn_start", async (event, ctx) => {
@@ -940,7 +940,7 @@ pi.on("before_provider_request", (event, ctx) => {
 
 This is mainly useful for debugging provider serialization and cache behavior.
 
-The payload is the full request. Providers that continue from a previous response (OpenAI Codex over WebSocket, Anthropic message threads) may send only the part that is new since the previous request.
+OpenAI Responses WebSockets and Anthropic message threads can send only new input after this hook sees the full request. Google Interactions can already include `previous_interaction_id` and just the new input when this hook runs.
 
 #### after_provider_response
 
@@ -1792,7 +1792,7 @@ pi.sendUserMessage("/review src/index.ts", { expandPromptTemplates: true });
 
 **Options:**
 - `deliverAs` - Required when agent is streaming:
-  - `"steer"` - Queues the message for delivery after the current assistant turn finishes executing its tool calls
+  - `"steer"` - [Redirects the active response](usage.md#change-direction) when supported, or queues the message for after the current tool calls
   - `"followUp"` - Waits for agent to finish all tools
 - `expandPromptTemplates` - Dispatch extension commands and expand skill commands and prompt templates. Defaults to `false`.
 
