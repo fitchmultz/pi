@@ -4,7 +4,7 @@
 
 import { release } from "node:os";
 import { win32 as win32Path } from "node:path";
-import { getSystemMessageText } from "@earendil-works/pi-ai";
+import { getAddedBulletOffsets, getSystemMessageText, type SystemMessage } from "@earendil-works/pi-ai";
 import { getStablePackageDir } from "../config.ts";
 import { getShellConfig } from "../utils/shell.ts";
 import { formatSkillsForPrompt, type Skill } from "./skills.ts";
@@ -333,4 +333,35 @@ export function diffSystemPromptSections(
 		if (current[name] === undefined) patch[name] = null;
 	}
 	return Object.keys(patch).length > 0 ? patch : undefined;
+}
+
+/** Record how to present a generated list change once, without changing its replay state. */
+export function buildSystemPromptUpdate(
+	previous: Record<string, string | null>,
+	options: NormalizedBuildSystemPromptOptions,
+): SystemMessage | undefined {
+	const sections = diffSystemPromptSections(previous, buildSystemPromptSections(options));
+	if (!sections) return undefined;
+	const update: SystemMessage = { role: "system", content: "", sections, timestamp: Date.now() };
+	if (!sections.tools && !sections.rules) return update;
+	const declared = getDeclaredPromptTools(options);
+	const multiline = (text: string) => /[\r\n]/.test(text);
+	for (const name of ["tools", "rules"]) {
+		const before = previous[name];
+		const after = sections[name];
+		if (!before || !after || options.sections[name]) continue;
+		// Even a continuation that starts with "- " is part of its original guideline.
+		const ambiguous =
+			name === "tools"
+				? declared.some((tool) => multiline(tool) || multiline(options.toolSnippets[tool] ?? ""))
+				: options.promptGuidelines.some(multiline) ||
+					declared.some((tool) => options.toolGuidelines[tool]?.some(multiline));
+		if (ambiguous) continue;
+		const added = getAddedBulletOffsets(before, after);
+		if (added) {
+			update.sectionAdditions ??= {};
+			update.sectionAdditions[name] = added;
+		}
+	}
+	return update;
 }

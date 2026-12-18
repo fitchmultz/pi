@@ -30,7 +30,66 @@ export function createInitialSystemMessage(
 export function normalizeContext(context: Context): TranscriptContext {
 	const initialMessage = createInitialSystemMessage(context.systemPrompt, context.tools);
 	const messages = initialMessage ? [initialMessage, ...context.messages] : context.messages;
-	return { messages } as TranscriptContext;
+	return { messages: resolveSectionAdditions(messages) } as TranscriptContext;
+}
+
+/**
+ * Locate whole bullet insertions, or verify saved offsets by comparing the unchanged runs
+ * between them. A saved update never needs to rediscover or split the old list.
+ */
+export function getAddedBulletOffsets(before: string, after: string, saved?: number[]): number[] | undefined {
+	const added = saved ?? [];
+	let old = 0;
+	let start = 0;
+	let count = 0;
+	while (start < after.length) {
+		if (saved) {
+			const next = saved[count];
+			if (next === undefined) break;
+			if (next < start || !before.startsWith(after.slice(start, next), old)) return undefined;
+			old += next - start;
+			start = next;
+		}
+		const end = after.indexOf("\n", start);
+		if (end === -1) break;
+		if (!saved && before.startsWith(after.slice(start, end + 1), old)) {
+			old += end + 1 - start;
+		} else {
+			if ((start > 0 && after[start - 1] !== "\n") || !after.startsWith("- ", start)) return undefined;
+			if (!saved) added.push(start);
+			count++;
+		}
+		start = end + 1;
+	}
+	return count > 0 && count === added.length && before.slice(old) === after.slice(start) ? added : undefined;
+}
+
+/**
+ * A context transform or provider summary can drop the base of a saved addition. Verify
+ * the recorded insertions against the actual request, never infer new ones from history.
+ */
+function resolveSectionAdditions(messages: Message[]): Message[] {
+	if (!messages.some((message) => message.role === "system" && message.sectionAdditions)) return messages;
+	const previous = new Map<string, string | null>();
+	let resolved: Message[] | undefined;
+	for (const [index, message] of messages.entries()) {
+		if (message.role !== "system") continue;
+		if (message.sectionAdditions) {
+			const additions = Object.entries(message.sectionAdditions);
+			const valid = additions.filter(([name, added]) => {
+				const base = previous.get(name);
+				const value = message.sections?.[name];
+				return base && value && getAddedBulletOffsets(base, value, added);
+			});
+			if (valid.length !== additions.length) {
+				const { sectionAdditions: _stale, ...full } = message;
+				resolved ??= messages.slice();
+				resolved[index] = valid.length ? { ...full, sectionAdditions: Object.fromEntries(valid) } : full;
+			}
+		}
+		for (const [name, value] of Object.entries(message.sections ?? {})) previous.set(name, value);
+	}
+	return resolved ?? messages;
 }
 
 /**

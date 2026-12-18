@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { IsProperties, IsSchemaObject } from "typebox/schema";
 import { describe, expect, test } from "vitest";
-import type { Message, Tool, TranscriptContext } from "../src/types.ts";
+import type { Message, SystemMessage, Tool, TranscriptContext } from "../src/types.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../src/utils/text.ts";
 import {
 	collapseSystemMessages,
@@ -97,6 +97,47 @@ describe("system message replay", () => {
 				'Updated system prompt section "c":\n\n<c>1</c>',
 			].join("\n\n"),
 		);
+	});
+
+	test("keeps saved additions only when the request still contains their exact base", () => {
+		const head: SystemMessage = { role: "system", content: "", sections: { rules: "- first\n- last" }, timestamp: 1 };
+		const update: SystemMessage = {
+			role: "system",
+			content: "Also",
+			sections: { rules: "- first\n- middle\n- last", note: null },
+			sectionAdditions: { rules: ["- first\n".length] },
+			timestamp: 2,
+		};
+		const { sectionAdditions: _added, ...legacy } = update;
+		const full =
+			'Also\n\nUpdated system prompt section "rules":\n\n- first\n- middle\n- last\n\nRemoved system prompt section "note".';
+		expect(renderSystemMessageUpdate(legacy)).toBe(full);
+		const inline = (...messages: Message[]) => {
+			const last = normalizeContext({ messages }).messages.at(-1);
+			if (last?.role !== "system") throw new Error("missing update");
+			return renderSystemMessageUpdate(last);
+		};
+		expect(inline(head, legacy)).toBe(full);
+		expect(inline(head, update)).toBe(
+			'Also\n\nAdded to system prompt section "rules":\n\n- middle\n\nRemoved system prompt section "note".',
+		);
+		expect(inline({ ...head, sections: {} }, update)).toBe(full);
+		expect(inline(head, { ...head, sections: { rules: "- replaced" } }, update)).toBe(full);
+		expect(inline(head, { ...update, sections: { rules: "- changed\n- middle\n- last" } })).toContain("- changed");
+		expect(update.sectionAdditions).toEqual({ rules: ["- first\n".length] });
+		const first = "- first\n".length;
+		const second = "- first\n- middle\n".length;
+		for (const offsets of [
+			[first, first, second],
+			[second, first],
+		]) {
+			const changed = {
+				...update,
+				sections: { rules: "- first\n- middle\n- extra\n- last" },
+				sectionAdditions: { rules: offsets },
+			};
+			expect(inline(head, changed)).toContain(`Updated system prompt section "rules":\n\n${changed.sections.rules}`);
+		}
 	});
 
 	test("normalizes the legacy prompt and tool fields into a leading system message", () => {

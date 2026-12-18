@@ -30,11 +30,15 @@ export function renderSystemMessageUpdate(message: SystemMessage): string {
 	const text = contentText(message.content);
 	if (text.length > 0) parts.push(text);
 	for (const [name, value] of Object.entries(message.sections ?? {})) {
-		parts.push(
-			value === null
-				? `Removed system prompt section "${name}".`
-				: `Updated system prompt section "${name}":\n\n${value}`,
-		);
+		const added = message.sectionAdditions;
+		if (value === null) {
+			parts.push(`Removed system prompt section "${name}".`);
+		} else if (added && Object.hasOwn(added, name) && added[name].length) {
+			const bullets = added[name].map((start) => value.slice(start, value.indexOf("\n", start)));
+			parts.push(`Added to system prompt section "${name}":\n\n${bullets.join("\n")}`);
+		} else {
+			parts.push(`Updated system prompt section "${name}":\n\n${value}`);
+		}
 	}
 	return parts.join("\n\n");
 }

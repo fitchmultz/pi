@@ -58,6 +58,12 @@ describe("export HTML system messages", () => {
 		const helpers = loadSystemHelpers(entries);
 		expect(helpers.getSystemMessageText(initial)).toBe(getSystemMessageText(initial));
 		expect(helpers.renderSystemMessageUpdate(update)).toBe(renderSystemMessageUpdate(update));
+		const added = {
+			...update,
+			sections: { rules: "<rules>\n- first\n- second\n- last\n</rules>" },
+			sectionAdditions: { rules: ["<rules>\n".length, "<rules>\n- first\n".length] },
+		};
+		expect(helpers.renderSystemMessageUpdate(added)).toBe(renderSystemMessageUpdate(added));
 	});
 
 	it("renders the first system entry on a branch as the prompt and later ones as updates", () => {
