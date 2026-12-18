@@ -154,6 +154,7 @@
 - `grep` respects ignore files with positive globs and recommends `rg -U` for multiline patterns (PIF-386).
 - `read` rejects zero, negative, and fractional offsets and limits instead of suggesting invalid continuation offsets (PIF-387).
 - `background_command` explains on `action` that `status` without an ID lists jobs (PIF-388).
+- `background_command` documents that `codemode` returns JSON text to parse with `JSON.parse()` (PIF-400).
 - Separated compaction retention cut-point sizing (`estimateContentTokens()` for visible conversation against `keepRecentTokens`) from full replay-signature context accounting (`estimateTokens()` with a 4x replay ceiling in `findCutPoint()` / `findProjectedCutPoint()`), so ordinary encrypted reasoning signatures no longer starve retained conversation history while pathological reasoning-heavy tails still trigger compaction and context-budget checks.
 - `grep` keeps the first match in view on long lines. `read` no longer prompts for an empty page after a final newline.
 - `grep`, `find`, and `ls` no longer suggest increasing the result count when the byte limit already cuts the output short.

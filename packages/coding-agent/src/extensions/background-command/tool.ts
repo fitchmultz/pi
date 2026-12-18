@@ -58,7 +58,7 @@ export function createBackgroundCommandTool(
 		name: "background_command",
 		label: "Background command",
 		description:
-			"Start a detached shell command, inspect status/output, or cancel it. Jobs and raw logs survive Pi exit/restart. Automatic completion reports status and logFile, with no output on success and up to 2KB/20 lines otherwise. Delivered after the foreground tool batch or when this session is idle or resumed. Explicit status includes up to 16KB/100 lines; read logFile for full output.",
+			"Start a detached shell command, inspect status/output, or cancel it. Jobs and raw logs survive Pi exit/restart. Automatic completion reports status and logFile, with no output on success and up to 2KB/20 lines otherwise. Delivered after the foreground tool batch or when this session is idle or resumed. Explicit status includes up to 16KB/100 lines; read logFile for full output. Codemode returns JSON text. Use `JSON.parse(await tools.background_command(args))` to access fields.",
 		promptSnippet: "Run long commands without blocking; receive completion automatically, including after restart",
 		promptGuidelines: [
 			"Use background_command for long builds, tests and watches instead of &.",
