@@ -48,6 +48,7 @@ import {
 } from "./openai-responses-shared.ts";
 import {
 	OpenAIResponsesWebSocketServerError,
+	prepareOpenAIResponsesWebSocket,
 	streamOpenAIResponsesWebSocket,
 	toOpenAIResponsesApiError,
 	WebSocketOpenDeferred,
@@ -194,17 +195,17 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			};
 
 			const transport = options?.transport ?? "auto";
-			const paramsRecord = params as unknown as Record<string, unknown>;
-			const shouldTryWebSocket =
-				model.provider === "openai" &&
+			const websocket =
 				transport !== "sse" &&
 				!isCallerCustomFetch(options?.fetch) &&
-				paramsRecord.background !== true &&
-				options?.providerSummary === undefined;
+				!params.background &&
+				options?.providerSummary === undefined
+					? await prepareOpenAIResponsesWebSocket(client, model, options)
+					: undefined;
 
 			let websocketCompleted = false;
 			let started = false;
-			if (shouldTryWebSocket) {
+			if (websocket) {
 				let recovered = false;
 				const wsOptions: OpenAIResponsesOptions = {
 					...options,
@@ -216,7 +217,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 						async () => {
 							while (true) {
 								const websocketStream = streamOpenAIResponsesWebSocket(
-									client,
+									websocket,
 									params,
 									model,
 									output,
@@ -240,8 +241,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 										if (
 											!recovered &&
 											(error.code === "websocket_connection_limit_reached" ||
-												(error.code === "previous_response_not_found" &&
-													!paramsRecord.previous_response_id))
+												(error.code === "previous_response_not_found" && !params.previous_response_id))
 										) {
 											recovered = true;
 											continue;
