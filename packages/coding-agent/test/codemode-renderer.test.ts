@@ -1,8 +1,11 @@
+import { rmSync } from "node:fs";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { type Component, stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ToolRenderContext } from "../src/core/extensions/types.ts";
+import { NESTED_CALL_LIMITS } from "../src/core/nested-tool-calls.ts";
 import { initTheme, theme } from "../src/core/theme/theme.ts";
+import { executeCodemode } from "../src/extensions/codemode/execute.ts";
 import { codemodeBackgroundMessageRenderer, codemodeRenderers } from "../src/extensions/codemode/renderer.ts";
 import type { CodemodeToolDetails } from "../src/extensions/codemode/tool.ts";
 import { keyHint, keyText } from "../src/modes/interactive/components/keybinding-hints.ts";
@@ -85,7 +88,7 @@ describe("codemode renderer", () => {
 					text: "partial output\nScript error:\nError: missing sample\n    at <anonymous> (codemode.js:1:41)",
 				},
 			],
-			details,
+			details: { ...details, errorPreview: "Error: missing sample" },
 			isError: true,
 			durationMs: 100,
 		});
@@ -96,12 +99,39 @@ describe("codemode renderer", () => {
 		);
 	});
 
+	it("keeps the real failure when only quoted error labels survive truncation", async () => {
+		const code = `// @options: {"max_output_tokens": 75}
+text("Script error:\\nPrinted by script\\n" + "x".repeat(500));
+throw new Error("real failure\\n" + "y".repeat(500) + "\\nScript error:\\nQuoted by the exception");`;
+		const result = await executeCodemode("call", { code }, undefined, undefined, undefined);
+		onTestFinished(() => {
+			for (const path of [result.details.fullOutputPath, result.details.omittedOutputPath]) {
+				if (path) rmSync(path, { force: true });
+			}
+		});
+		expect(result.isError).toBe(true);
+		const expanded = render(result, result.isError);
+		expect(expanded).toContain("Printed by script");
+		expect(expanded).toContain("Quoted by the exception");
+		expect(expanded).not.toContain("real failure");
+		expect(result.details.errorPreview).toBe("Error: real failure");
+		expect(render(result, result.isError, false)).toMatch(/^✗ Error: real failure\n/);
+	});
+
+	it("bounds the failure line when a script cannot start", async () => {
+		const signal = AbortSignal.abort(new Error(`stopped ${"x".repeat(1000)}`));
+		const result = await executeCodemode("call", { code: "return 1" }, signal, undefined, undefined);
+		expect(result.details.errorPreview?.length).toBeLessThanOrEqual(NESTED_CALL_LIMITS.maxErrorChars);
+		expect(render(result, result.isError, false)).toMatch(/^✗ Script aborted: stopped\b/);
+	});
+
 	it.each([
+		"Script error:\nError: old session without a preview",
 		"Warning: truncated output (original token count: 50)\nTotal output lines: 6\n\n…50 tokens truncated…",
 		"Warning: truncated output (original token count: 157)\nTotal output lines: 8\n\nScript error:\nPrinted by script\n…132 tokens truncated…mous> (codemode.js:2:69)",
 		"Warning: truncated output (original token count: 285)\nTotal output lines: 9\n\nxxx…210 tokens truncated…yyy\nScript error:\nQuoted by the exception",
 		"Script error:\nError: real failure\nScript error:\nQuoted by the exception",
-	])("does not attribute a missing or ambiguous error to a printed label (%#)", (output) => {
+	])("does not infer a legacy script's failure from printed labels (%#)", (output) => {
 		const text = render(
 			{
 				content: [

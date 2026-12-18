@@ -149,14 +149,14 @@ export const codemodeRenderers: Pick<
 			: getTextOutput({ ...result, content: hasHeader ? rest : result.content }, context.showImages).trim();
 		// Compact view keeps just the first result row. The script may have caught a nested error.
 		if (context.isError && !options.isPartial && !options.expanded && hasHeader) {
-			// Truncation can remove the actual error and leave a quoted label in either the head or tail.
-			const parts = output.startsWith("Warning: truncated output") ? [] : output.split(/^Script error:/m, 3);
-			const error = parts.length === 2 ? parts[1].trimStart() : "";
-			const reason = error.split("\n", 1)[0] || "Script failed";
+			const reason = getTextOutput(
+				{ content: [{ type: "text", text: result.details?.errorPreview }] },
+				false,
+			).trim();
 			component.addChild(new Spacer(1));
 			component.addChild(
 				new VisualLinePreview({
-					text: theme.fg("error", `✗ ${replaceTabs(reason)}`),
+					text: theme.fg("error", `✗ ${replaceTabs(reason) || "Script failed"}`),
 					maxVisualLines: 1,
 					keep: "start",
 				}),
