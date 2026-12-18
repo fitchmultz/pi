@@ -95,7 +95,7 @@ You can send more input while Pi is working:
 
 Press `Enter` to steer Pi. On GPT-6 Responses WebSockets with an OpenAI API key or [Cloudflare AI Gateway](https://developers.cloudflare.com/ai-gateway/usage/websockets-api/realtime-api/#openai-responses-api), Pi can send your update while the model is answering. The model finishes its current output item before continuing with your update. Steering does not undo earlier work or cancel tools.
 
-Live steering accepts text, supported images and inline documents. Other input, Codex and Sign in with ChatGPT use the queue: your message guides the next response after the current tool calls finish. You can also steer during automatic compaction. `Alt+Enter` waits until Pi finishes the current task.
+Live steering accepts text, supported images and inline documents. Pi queues other input and all steering on Codex and Sign in with ChatGPT. It also queues updates when an [extension may need to rewrite them](extensions.md#live-steering). Queued messages guide the next response after the current tool calls finish. You can also steer during automatic compaction. `Alt+Enter` waits until Pi finishes the current task.
 
 `Alt+Up` returns queued prompts to the editor without interrupting the task or removing queued background completions. A prompt marked `Steering (sent)` is no longer editable. It returns to the queue if the provider rejects it. `Escape` stops the active response, clears both queues and returns queued prompts to the editor.
 

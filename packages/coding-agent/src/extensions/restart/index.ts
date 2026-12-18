@@ -93,9 +93,12 @@ export function getRestartSocketFallback(
 }
 
 /** Builtin factory; SDK, non-interactive modes and standalone binaries never initialize control. */
-export default function restartExtension(pi: ExtensionAPI): void {
+function restartExtension(pi: ExtensionAPI): void {
 	install?.(pi);
 }
+
+restartExtension.supportsLiveSteering = true;
+export default restartExtension;
 
 function send(message: RestartWorkerMessage): Promise<void> {
 	return new Promise((resolve, reject) => {

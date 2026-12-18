@@ -100,12 +100,13 @@ async function busyTerminal(options: HarnessOptions = {}) {
 }
 
 describe("editing queued media prompts", () => {
-	test.each(["commit", "abort"])("only unsent prompts are editable during live steering (%s)", async (outcome) => {
+	test.each(["commit", "abort", "commit racing abort"])("restores only uncommitted steering (%s)", async (outcome) => {
 		const h = await createHarness({ models: [{ id: "vision", input: ["text", "image"] }] });
 		const { session } = h;
 		const started = Promise.withResolvers<SimpleStreamOptions>();
 		const stream = createAssistantMessageEventStream();
 		const parent = fauxAssistantMessage("before", { responseId: "parent" });
+		const normalStream = session.agent.streamFunction;
 		session.agent.streamFunction = (_model, _context, options) => {
 			stream.push({ type: "start", partial: parent });
 			started.resolve(options!);
@@ -136,21 +137,18 @@ describe("editing queued media prompts", () => {
 		expect(session.clearQueue()).toEqual({ steering: [], followUp: [] });
 		await session.followUp("same", [otherImage]);
 
-		if (outcome === "abort") {
+		const successor = fauxAssistantMessage("after", { responseId: "successor" });
+		if (outcome !== "abort") stream.push({ type: "steered", message: parent, input, partial: successor });
+		if (outcome !== "commit") {
 			ui.key("\x1b");
 			expect(signal?.aborted).toBe(true);
-			restore();
+			if (outcome === "abort") restore();
 			stream.push({ type: "error", reason: "aborted", error: fauxAssistantMessage("", { stopReason: "aborted" }) });
 			await session.waitForIdle();
-			expect(session.getQueuedUserPrompts()).toEqual({
-				steering: [{ text: "same", images: [original] }],
-				followUp: [],
-			});
-			expect(session.getSteeringMessages()).toEqual(["same"]);
+			expect(session.getQueuedUserPrompts()).toEqual({ steering: [], followUp: [] });
+			expect(session.getSteeringMessages()).toEqual([]);
 			expect(h.eventsOfType("agent_settled")).toMatchObject([{ aborted: true }]);
 		} else {
-			const successor = fauxAssistantMessage("after", { responseId: "successor" });
-			stream.push({ type: "steered", message: parent, input, partial: successor });
 			await vi.waitFor(() => expect(session.messages.filter((message) => message.role === "user")).toHaveLength(2));
 			expect(session.getFollowUpMessages()).toEqual(["same"]);
 			expect(session.pendingMessageCount).toBe(1);
@@ -159,19 +157,32 @@ describe("editing queued media prompts", () => {
 			await session.waitForIdle();
 			expect(h.eventsOfType("agent_settled")).toMatchObject([{ aborted: false }]);
 		}
-		expect(ui.draft()).toBe("[image #1]\nsame");
+		if (outcome === "abort") expect(ui.draft()).toMatch(/^\[image #\d+\] \[image #\d+\]\nsame\n\nsame$/);
+		else expect(ui.draft()).toBe("[image #1]\nsame");
 		await vi.waitFor(() => expect(ui.screen()).not.toContain("Steering (sent)"));
 		const hold = await session.acquireWorkingSession();
 		try {
 			const users = session.sessionManager
 				.buildSessionContext()
 				.messages.filter((message) => message.role === "user");
-			expect(users).toHaveLength(outcome === "commit" ? 2 : 1);
-			if (outcome === "commit") expect(users[1].content).toEqual(input[0].content);
-			expect(hold.state.steeringText).toEqual(outcome === "commit" ? [] : ["same"]);
+			expect(users).toHaveLength(outcome === "abort" ? 1 : 2);
+			if (outcome !== "abort") expect(users[1].content).toEqual(input[0].content);
+			expect(hold.state.steeringText).toEqual([]);
 			expect(hold.state.followUp).toEqual([]);
 		} finally {
 			await hold.release();
+		}
+		if (outcome === "abort") {
+			session.agent.streamFunction = normalStream;
+			h.setResponses([fauxAssistantMessage("received")]);
+			ui.key(" revised");
+			ui.key("\r");
+			await vi.waitFor(() =>
+				expect(session.messages.at(-2)).toMatchObject({
+					role: "user",
+					content: [{ type: "text", text: "same\n\nsame revised" }, image, otherImage],
+				}),
+			);
 		}
 	});
 

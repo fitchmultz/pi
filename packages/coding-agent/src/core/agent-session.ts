@@ -633,6 +633,8 @@ export class AgentSession {
 	/** Identical captions (including image-only prompts) can be in both queues while another is in flight. */
 	private _steeringMessages = new Map<UserMessage, string>();
 	private _followUpMessages = new Map<UserMessage, string>();
+	/** A prompt drained before auto-compaction still needs normalization even after clearQueue(). */
+	private readonly _queuedImages = new WeakSet<UserMessage>();
 	/** Prompts queued while manual compaction is running; flushed once compaction finishes. */
 	private _compactionPrompts: Array<{ text: string; options: PromptOptions; behavior: "steer" | "followUp" }> = [];
 	/** Covers an active or reserved compaction-prompt flush; keeps isIdle false and aborts on session.abort()/dispose(). */
@@ -803,6 +805,7 @@ export class AgentSession {
 		this._installAgentBoundaryHooks();
 		this._installHiddenDeclarationsProjection();
 		this._installAgentForcedPromptProjection();
+		this.agent.canSteer = () => this._extensionRunner.supportsLiveSteering();
 		this.agent.prepareSteering = (messages, model, signal) => this._prepareSteering(messages, model, signal);
 		this.agent.onSteeringChange = ({ kind, messages }) => {
 			if (kind === "restored") {
@@ -1079,6 +1082,9 @@ export class AgentSession {
 		// Snapshot copies have new identities. Bind the display labels to those same queued messages.
 		this._steeringMessages = promptLabels(memory.steering, memory.steeringText);
 		this._followUpMessages = promptLabels(memory.followUp, memory.followUpText);
+		for (const queue of [this._steeringMessages, this._followUpMessages]) {
+			for (const message of queue.keys()) this._trackQueuedImages(message);
+		}
 		this.agent.steeringMode = memory.steeringMode;
 		this.agent.followUpMode = memory.followUpMode;
 		this._pendingNextTurnMessages = memory.nextTurn;
@@ -2386,10 +2392,10 @@ export class AgentSession {
 			this._overflowRecoveryAttempted = false;
 			if (this._steeringMessages.delete(event.message) || this._followUpMessages.delete(event.message)) {
 				this._emitQueueUpdate();
-				// Live submissions and initial prompts have already been normalized (#11738).
-				if (typeof event.message.content !== "string") {
-					event.message.content = await this._normalizePromptImages(event.message.content);
-				}
+			}
+			// Live submissions and initial prompts have already been normalized (#11738).
+			if (this._queuedImages.delete(event.message) && typeof event.message.content !== "string") {
+				event.message.content = await this._normalizePromptImages(event.message.content);
 			}
 		}
 
@@ -3874,6 +3880,12 @@ export class AgentSession {
 		return requestedContinue ? "auto" : "queued";
 	}
 
+	private _trackQueuedImages(message: UserMessage): void {
+		if (typeof message.content !== "string" && message.content.some((part) => part.type === "image")) {
+			this._queuedImages.add(message);
+		}
+	}
+
 	private async _prepareSteering(
 		messages: readonly UserMessage[],
 		model: Model<Api>,
@@ -4241,6 +4253,7 @@ export class AgentSession {
 			timestamp: Date.now(),
 		};
 		queue.set(message, text);
+		this._trackQueuedImages(message);
 		this.agent[behavior](message);
 		this._emitQueueUpdate();
 	}
@@ -4605,10 +4618,24 @@ export class AgentSession {
 
 	/**
 	 * Abort current operation and wait for agent to become idle.
+	 * An editor can reclaim submissions the provider returned during cancellation.
 	 */
-	async abort(): Promise<void> {
+	async abort(reclaimSteering?: (prompts: QueuedPrompt[]) => void): Promise<void> {
+		const submitted = reclaimSteering && this.agent.submittedSteering;
 		this._abortForeground();
-		await this._cancelBackgroundRuns("Session aborted");
+		const background = this._cancelBackgroundRuns("Session aborted");
+		if (reclaimSteering && submitted?.length) {
+			// Let the stream settle first: a successor already in flight can still commit its input.
+			// Only withdraw the original identities, never anything queued after the interrupt.
+			await this.agent.waitForIdle();
+			const restored = submitted.filter((message) => this.agent.removeSteering(message));
+			if (restored.length) {
+				for (const message of restored) this._steeringMessages.delete(message);
+				reclaimSteering(userPrompts(restored));
+				this._emitQueueUpdate();
+			}
+		}
+		await background;
 		await this.waitForIdle();
 	}
 

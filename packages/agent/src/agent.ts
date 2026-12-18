@@ -239,6 +239,8 @@ export class Agent {
 	private steeringWakeup?: AbortController;
 	private readonly submissions = new Map<UserMessage[], { queued: UserMessage[]; prepared: UserMessage[] }>();
 
+	/** Whether the current hooks allow new input to inherit this request's context and payload unchanged. */
+	canSteer?: () => boolean;
 	/** Normalize a copy for delivery, or leave the original batch queued for the next ordinary turn. */
 	prepareSteering?: (
 		messages: readonly UserMessage[],
@@ -405,6 +407,12 @@ export class Agent {
 	followUp(message: AgentMessage): void {
 		this.beforeMutation?.();
 		this.followUpQueue.enqueue(message);
+	}
+
+	/** Withdraw one editable correction by identity without touching later input. */
+	removeSteering(message: UserMessage): boolean {
+		this.beforeMutation?.();
+		return this.steeringQueue.remove(message);
 	}
 
 	/** Withdraw one still-queued follow-up by identity, preserving the order of its siblings. */
@@ -647,10 +655,11 @@ export class Agent {
 		};
 	}
 
-	private createSteering: NonNullable<AgentLoopConfig["getSteering"]> = (model, project) => {
+	private createSteering: NonNullable<AgentLoopConfig["getSteering"]> = (model) => {
 		const agent = this;
 		const selection = this.state.model;
 		const signal = this.signal;
+		const eligible = () => this.canSteer?.() ?? (!this.transformContext && !this.onPayload);
 		return {
 			steering: {
 				get signal() {
@@ -658,22 +667,23 @@ export class Agent {
 				},
 				offer: async (send) => {
 					const queued = this.steeringQueue.peek();
-					if (!queued.length || !queued.every((m) => m.role === "user")) return;
+					if (!queued.length || !queued.every((m) => m.role === "user") || !eligible()) return;
 					let prepared: UserMessage[] | undefined;
-					let input: UserMessage[] | undefined;
+					let input: UserMessage[];
 					try {
 						prepared = this.prepareSteering ? await this.prepareSteering(queued, model, signal) : queued;
 						if (prepared?.length !== queued.length) return;
-						input = await project(prepared);
+						// Media conversion may edit its input. Never give it the journal or rollback copy.
+						const converted = await this.convertToLlm(structuredClone(prepared));
+						if (converted.length !== queued.length || !converted.every((m) => m.role === "user")) return;
+						input = converted;
 					} catch {
 						// Preparation is speculative. Ordinary delivery still owns the original inputs.
 						return;
 					}
-					if (!input || this.signal !== signal || signal?.aborted || this.state.model !== selection) return;
+					if (this.signal !== signal || signal?.aborted || this.state.model !== selection || !eligible()) return;
 					const restore = () => {
-						if (!this.submissions.delete(input)) return;
-						this.steeringQueue.prepend(queued);
-						this.onSteeringChange?.({ kind: "restored", messages: queued });
+						if (this.submissions.delete(input)) this.restoreSteering(queued);
 					};
 					if (!this.steeringQueue.submit(queued, () => send(input, restore))) return;
 					this.submissions.set(input, { queued, prepared });
@@ -687,6 +697,11 @@ export class Agent {
 			},
 		};
 	};
+
+	private restoreSteering(messages: UserMessage[]): void {
+		this.steeringQueue.prepend(messages);
+		this.onSteeringChange?.({ kind: "restored", messages });
+	}
 
 	private async runWithLifecycle(executor: (signal: AbortSignal) => Promise<void>): Promise<void> {
 		if (this.activeRun) {
@@ -707,7 +722,14 @@ export class Agent {
 		try {
 			await executor(abortController.signal);
 		} catch (error) {
-			await this.handleRunFailure(error, abortController.signal.aborted);
+			// Failure of an awaited listener stops the loop, not the producer or an async
+			// steering offer. Cancel both without reclassifying a failure as a caller abort.
+			const aborted = abortController.signal.aborted;
+			const queued = [...this.submittedSteering];
+			this.submissions.clear();
+			abortController.abort(error);
+			if (queued.length) this.restoreSteering(queued);
+			await this.handleRunFailure(error, aborted);
 		} finally {
 			this.finishRun();
 		}

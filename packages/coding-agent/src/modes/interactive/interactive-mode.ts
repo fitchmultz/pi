@@ -6223,13 +6223,13 @@ export class InteractiveMode {
 		if (options?.abort) this.options?.managedRestart?.interrupt();
 		const { steering, followUp } = this.clearAllQueues(options?.scope);
 		const allQueued = [...steering, ...followUp];
-		if (allQueued.length === 0) {
-			this.updatePendingMessagesDisplay();
-			if (options?.abort) {
-				void this.session.abort();
-			}
-			return 0;
-		}
+		if (allQueued.length) this.prependPromptsToEditor(allQueued);
+		this.updatePendingMessagesDisplay();
+		if (options?.abort) void this.session.abort((returned) => this.prependPromptsToEditor(returned));
+		return allQueued.length;
+	}
+
+	private prependPromptsToEditor(allQueued: QueuedPrompt[]): void {
 		const currentText = this.editor.getExpandedText?.() ?? this.editor.getText();
 		const current = readDraft(currentText, this.draftAttachments, this.editor.atomicMarkers);
 		const prompts = [...allQueued, current];
@@ -6258,11 +6258,6 @@ export class InteractiveMode {
 		} else {
 			this.editor.setText(combinedText);
 		}
-		this.updatePendingMessagesDisplay();
-		if (options?.abort) {
-			void this.session.abort();
-		}
-		return allQueued.length;
 	}
 
 	private queueCompactionMessage(prompt: QueuedPrompt, mode: "steer" | "followUp"): void {
@@ -7232,7 +7227,7 @@ export class InteractiveMode {
 					// The user committed to navigating: stop the active response first.
 					if (this.session.isStreaming) {
 						this.restoreQueuedMessagesToEditor();
-						await this.session.abort();
+						await this.session.abort((returned) => this.prependPromptsToEditor(returned));
 					}
 
 					// Recheck after the dialogs and streaming abort, before replacing another operation's UI.

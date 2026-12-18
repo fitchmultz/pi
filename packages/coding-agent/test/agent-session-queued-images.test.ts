@@ -61,6 +61,32 @@ describe("AgentSession queued message images", () => {
 		harness = undefined;
 	});
 
+	it("still resizes a drained image when the editable queue is cleared during automatic compaction", async () => {
+		harness = await createHarness({
+			contextWindow: 10_000,
+			settings: { compaction: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 } },
+			responses: ["earlier", { text: "parent", usage: { input: 9_500 } }, "summary", "finished"],
+		});
+		const { session, faux } = harness;
+		const image: ImageContent = { type: "image", data: createPng(600, 4000), mimeType: "image/png" };
+		await session.prompt("seed");
+		session.agent.subscribe(async (event) => {
+			if (event.type === "turn_end" && faux.callCount === 2) await session.steer("diagram", [image]);
+		});
+		let drained = false;
+		session.subscribe((event) => {
+			if (event.type === "compaction_start" && event.reason === "threshold") {
+				drained = session.getQueuedUserPrompts().steering.length === 0;
+				session.clearQueue("user");
+			}
+		});
+		await session.prompt("trigger compaction");
+		expect(drained).toBe(true);
+		const content = persistedUserContent(harness, "diagram");
+		expect((content[0] as TextContent).text).toContain("original 600x4000, displayed at 300x2000");
+		expect(faux.contexts.at(-1)?.messages.at(-1)).toMatchObject({ role: "user", content });
+	});
+
 	// Regression test for #11738: queued messages skipped the image resize idle prompts get.
 	it("resizes images in steering, follow-up, and streaming prompt messages", async () => {
 		harness = await createHarness({ responses: [{ text: "first", delayMs: 300 }, "second", "third", "fourth"] });

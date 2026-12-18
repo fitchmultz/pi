@@ -194,11 +194,8 @@ export type PrepareRequest = (
 export interface PrepareNextTurnContext extends AgentTurnContext {}
 
 export interface AgentLoopConfig extends SimpleStreamOptions {
-	/** Bind the live queue to this request's projection. A committed batch enters history in its original local form. */
-	getSteering?: (
-		model: Model<Api>,
-		project: (messages: UserMessage[]) => Promise<UserMessage[] | undefined>,
-	) => {
+	/** Bind the live queue to this request. A committed batch enters history in its original local form. */
+	getSteering?: (model: Model<Api>) => {
 		steering: NonNullable<SimpleStreamOptions["steering"]>;
 		commit(input: UserMessage[]): UserMessage[];
 	};

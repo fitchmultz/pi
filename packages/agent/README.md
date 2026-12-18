@@ -423,6 +423,8 @@ Use `clearSteeringQueue()`, `clearFollowUpQueue()`, or `clearAllQueues()` to dro
 
 On eligible [GPT-6 WebSockets](../ai/README.md#openai-responses-websockets), `agent.steer()` can send user input during generation. `agent.submittedSteering` holds sent messages that are no longer editable. When the provider starts a continuation, the agent emits `message_end` for the prior response, the user message events, then `message_start` for the new response within the same turn.
 
+If your `Agent` uses `transformContext` or `onPayload`, steering stays queued unless `agent.canSteer` returns `true`. Allow live steering only when the update can use the current context and settings without running those hooks again.
+
 If live steering is unavailable or the provider needs local tool results, the agent delivers the queued messages after the current turn's tools finish. `"one-at-a-time"` sends one message per batch; `"all"` sends the whole queue.
 
 Follow-up messages are checked only when there are no more tool calls and no steering messages. If any are queued, they are injected and another turn runs.

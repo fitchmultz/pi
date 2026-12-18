@@ -52,14 +52,19 @@ describe("Agent steering on the Responses transport", () => {
 		const followUp = user("later");
 		agent.prepareSteering = async (batch) =>
 			batch.map((m) => (m === first ? { ...m, content: [{ ...image, data: "normalized" }] } : m));
-		agent.transformContext = async (messages) => structuredClone(messages);
+		agent.canSteer = () => true;
+		agent.transformContext = vi.fn(async (messages: AgentMessage[]) => structuredClone(messages));
+		agent.onPayload = vi.fn();
 		const convert = agent.convertToLlm;
-		agent.convertToLlm = async (messages) =>
-			(await convert(messages)).map((m) =>
+		const batchSizes: number[] = [];
+		agent.convertToLlm = async (messages) => {
+			batchSizes.push(messages.length);
+			return (await convert(messages)).map((m) =>
 				m.role === "user" && typeof m.content !== "string" && m.content.some((p) => p.type === "image")
 					? { ...m, content: "blocked" }
 					: m,
 			);
+		};
 		const events: AgentEvent[] = [];
 		const turns: string[] = [];
 		const changes: string[] = [];
@@ -114,6 +119,9 @@ describe("Agent steering on the Responses transport", () => {
 			"response.create",
 		]);
 		expect(turns).toEqual(["last", "follow"]);
+		expect(agent.transformContext).toHaveBeenCalledTimes(2);
+		expect(agent.onPayload).toHaveBeenCalledTimes(2);
+		expect(batchSizes).toEqual([1, 1, 1, 7]);
 		expect(changes).toEqual(["sent", "sent"]);
 		expect(pending).toEqual([true, true, false, false]);
 		expect(agent.state.messages).toMatchObject([
@@ -147,6 +155,39 @@ describe("Agent steering on the Responses transport", () => {
 		expect(agent.submittedSteering).toEqual([]);
 		expect(agent.hasQueuedMessages()).toBe(false);
 	});
+
+	it.each(["transformContext", "onPayload"] as const)(
+		"keeps steering on the ordinary path when %s needs to rewrite input",
+		async (hook) => {
+			const original = user("private");
+			const rewritten = { role: "user", content: [{ type: "input_text", text: "redacted" }] };
+			let calls = 0;
+			if (hook === "transformContext") {
+				agent.transformContext = async (messages) => {
+					calls++;
+					return messages.map((m) => (m === original ? user("redacted") : m));
+				};
+			} else {
+				agent.onPayload = (payload) => (++calls === 1 ? payload : { ...(payload as object), input: [rewritten] });
+			}
+			const run = agent.prompt("start");
+			await vi.waitFor(() => expect(agent.state.streamingMessage?.role).toBe("assistant"));
+			agent.steer(original);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(sockets.sent).toHaveLength(1);
+			expect(calls).toBe(1);
+			sockets.onSend((socket) => emitSimpleReply(socket, "next", "msg_next", "answer"));
+			sockets.sockets[0].emitMessage({
+				type: "response.completed",
+				response: { id: "parent", status: "completed", output: [] },
+			});
+			await run;
+			expect(calls).toBe(2);
+			expect(sockets.sent.map(({ payload }) => payload.type)).toEqual(["response.create", "response.create"]);
+			expect(sockets.sent[1].payload.input).toContainEqual(rewritten);
+			expect(agent.state.messages.at(-2)).toBe(original);
+		},
+	);
 
 	it("answers pending tools once and continues with the saved output, not a duplicate steer", async () => {
 		const execute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "saved" }], details: undefined }));
@@ -204,17 +245,97 @@ describe("Agent steering on the Responses transport", () => {
 		]);
 	});
 
+	it("restores every unjournaled correction in order if a parent message_end listener fails", async () => {
+		const first = user("first");
+		const second = user("same");
+		const later = user("same");
+		const restored: UserMessage[] = [];
+		const sentSecond = Promise.withResolvers<void>();
+		agent.onSteeringChange = ({ kind, messages }) => {
+			if (kind === "restored") restored.push(...messages);
+			else if (messages[0] === second) sentSecond.resolve();
+		};
+		agent.subscribe(async (event) => {
+			if (
+				event.type !== "message_end" ||
+				event.message.role !== "assistant" ||
+				event.message.responseId !== "parent"
+			)
+				return;
+			// The provider is already reading the successor while the listener handles the parent.
+			agent.steer(second);
+			await sentSecond.promise;
+			agent.steer(later);
+			throw new Error("listener failed");
+		});
+		sockets.onSend((socket) => {
+			socket.emitMessage({ type: "response.steer.accepted", steer });
+			socket.emitMessage({
+				type: "response.completed",
+				response: { id: "parent", status: "completed", output: [] },
+			});
+			socket.emitMessage({ type: "response.created", response: { id: "successor" } });
+		});
+		const run = agent.prompt("start");
+		await vi.waitFor(() => expect(agent.state.streamingMessage?.role).toBe("assistant"));
+		agent.steer(first);
+		await run;
+		expect(agent.state.messages.at(-1)).toMatchObject({ stopReason: "error", errorMessage: "listener failed" });
+		expect(agent.submittedSteering).toEqual([]);
+		expect(restored).toEqual([first, second]);
+		expect(agent.getQueuedMessages().steering).toEqual([first, second, later]);
+		expect(agent.removeSteering(second)).toBe(true);
+		expect(agent.removeSteering(second)).toBe(false);
+		expect(agent.getQueuedMessages().steering[1]).toBe(later);
+		agent.steeringMode = "all";
+		sockets.onSend((socket) => emitSimpleReply(socket, "retry", "msg_retry", "recovered"));
+		await agent.continue("queued");
+		expect(agent.state.messages.filter((m) => m.role === "user").slice(1)).toEqual([first, later]);
+		expect(agent.hasQueuedMessages()).toBe(false);
+		agent.reset();
+		expect(agent.hasQueuedMessages()).toBe(false);
+	});
+
+	it("does not send a correction whose preparation finishes during failure settlement", async () => {
+		const input = user("queued");
+		const ready = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		agent.prepareSteering = async (batch) => {
+			ready.resolve();
+			await release.promise;
+			return [...batch];
+		};
+		agent.subscribe(async (event) => {
+			if (event.type !== "message_start" || event.message.role !== "assistant") return;
+			if (event.message.stopReason === "error") {
+				release.resolve();
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				return;
+			}
+			agent.steer(input);
+			await ready.promise;
+			throw new Error("listener failed");
+		});
+		await agent.prompt("start");
+		expect(agent.state.errorMessage).toBe("listener failed");
+		expect(sockets.sent.map(({ payload }) => payload.type)).toEqual(["response.create"]);
+		expect(agent.submittedSteering).toEqual([]);
+		expect(agent.getQueuedMessages().steering).toEqual([input]);
+	});
+
 	it("restores an aborted submission, including original attachments, ahead of later input", async () => {
 		agent.steeringMode = "all";
 		const first = user([{ type: "image", mimeType: "image/png", data: "raw" }]);
 		const second = user("same");
 		const later = user("same");
 		agent.prepareSteering = async (batch) => batch.map((message) => (message === first ? user("prepared") : message));
-		agent.transformContext = async (messages) => {
-			for (const message of messages) {
+		const convert = agent.convertToLlm;
+		agent.convertToLlm = async (messages) => {
+			const converted = await convert(messages);
+			for (const message of converted) {
 				if (message.role === "user" && message.content === "same") message.content = "projected";
 			}
-			return messages;
+			return converted;
 		};
 		agent.streamFunction = (requestModel, context, options) => {
 			agent.steer(first);
@@ -237,54 +358,65 @@ describe("Agent steering on the Responses transport", () => {
 	});
 });
 
-it.each(["withdrawn", "model changed", "preparation error", "prefix changed", "filtered", "non-user"] as const)(
-	"leaves %s steering to ordinary delivery",
-	async (reason) => {
-		const stream = createAssistantMessageEventStream();
-		const ready = Promise.withResolvers<SimpleStreamOptions>();
-		const agent = new Agent({
-			initialState: { model },
-			streamFn: (_model, _context, options) => {
-				ready.resolve(options!);
-				return stream;
-			},
-			finishTurn: () => ({ action: "end" }),
-			transformContext: async (messages) => {
-				if (messages.length > 1 && reason === "prefix changed" && messages[0].role === "user")
-					messages[0].content = "changed";
-				if (reason === "filtered") return messages.slice(0, 1);
-				return messages;
-			},
-		});
-		const run = agent.prompt("start");
-		const { steering } = await ready.promise;
-		const original = user("same");
-		const replacement = user("same");
-		const barrier = Promise.withResolvers<void>();
-		agent.prepareSteering = async (batch) => {
-			await barrier.promise;
-			if (reason === "preparation error") throw new Error("could not normalize");
-			return [...batch];
-		};
-		const custom: AgentMessage = { role: "system", content: "update", timestamp: 2 };
-		if (reason === "non-user") agent.steer(custom);
-		agent.steer(original);
-		const send = vi.fn(() => true);
-		const offer = steering?.offer(send);
-		if (reason === "withdrawn") {
-			agent.clearSteeringQueue();
-			agent.steer(replacement);
+it.each([
+	"withdrawn",
+	"model changed",
+	"hook registered",
+	"preparation error",
+	"filtered",
+	"wrong role",
+	"non-user",
+] as const)("leaves %s steering to ordinary delivery", async (reason) => {
+	const stream = createAssistantMessageEventStream();
+	const ready = Promise.withResolvers<SimpleStreamOptions>();
+	const agent = new Agent({
+		initialState: { model },
+		streamFn: (_model, _context, options) => {
+			ready.resolve(options!);
+			return stream;
+		},
+		finishTurn: () => ({ action: "end" }),
+	});
+	const original = user("same");
+	const replacement = user("same");
+	const custom: AgentMessage = { role: "system", content: "update", timestamp: 2 };
+	const convert = agent.convertToLlm;
+	agent.convertToLlm = async (messages) => {
+		const converted = await convert(messages);
+		if (converted.some((m) => m.role === "user" && m.content === "same")) {
+			if (reason === "filtered") return [];
+			if (reason === "wrong role") return [custom];
 		}
-		if (reason === "model changed") agent.state.model = getModel("openai", "gpt-6.2-sol");
-		barrier.resolve();
-		await offer;
-		stream.push({ type: "done", reason: "stop", message: fauxAssistantMessage("done") });
-		await run;
-		expect(steering).toBeDefined();
-		expect(send).not.toHaveBeenCalled();
-		expect(agent.state.messages[0]).toMatchObject({ content: [{ type: "text", text: "start" }] });
-		expect(agent.submittedSteering).toEqual([]);
-		expect(agent.getQueuedMessages().steering.at(-1)).toBe(reason === "withdrawn" ? replacement : original);
-		if (reason === "non-user") expect(agent.peekQueuedMessages()).toEqual([custom]);
-	},
-);
+		return converted;
+	};
+	let eligible = true;
+	if (reason === "hook registered") agent.canSteer = () => eligible;
+	const run = agent.prompt("start");
+	const { steering } = await ready.promise;
+	const barrier = Promise.withResolvers<void>();
+	agent.prepareSteering = async (batch) => {
+		await barrier.promise;
+		if (reason === "preparation error") throw new Error("could not normalize");
+		return [...batch];
+	};
+	if (reason === "non-user") agent.steer(custom);
+	agent.steer(original);
+	const send = vi.fn(() => true);
+	const offer = steering?.offer(send);
+	if (reason === "withdrawn") {
+		agent.clearSteeringQueue();
+		agent.steer(replacement);
+	}
+	if (reason === "model changed") agent.state.model = getModel("openai", "gpt-6.2-sol");
+	if (reason === "hook registered") eligible = false;
+	barrier.resolve();
+	await offer;
+	stream.push({ type: "done", reason: "stop", message: fauxAssistantMessage("done") });
+	await run;
+	expect(steering).toBeDefined();
+	expect(send).not.toHaveBeenCalled();
+	expect(agent.state.messages[0]).toMatchObject({ content: [{ type: "text", text: "start" }] });
+	expect(agent.submittedSteering).toEqual([]);
+	expect(agent.getQueuedMessages().steering.at(-1)).toBe(reason === "withdrawn" ? replacement : original);
+	if (reason === "non-user") expect(agent.peekQueuedMessages()).toEqual([custom]);
+});

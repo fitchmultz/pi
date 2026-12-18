@@ -105,7 +105,7 @@ export interface BackgroundCommandExtensionOptions {
 }
 
 export function createBackgroundCommandExtension(options: BackgroundCommandExtensionOptions = {}): ExtensionFactory {
-	return (pi) => {
+	const factory: ExtensionFactory = (pi) => {
 		let monitor: Monitor | undefined;
 		// After an abort, only the jobs started since that abort can wake the session.
 		let wakeAllowed: Set<string> | undefined;
@@ -584,6 +584,8 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 		});
 		pi.on("session_shutdown", stop);
 	};
+	factory.supportsLiveSteering = true;
+	return factory;
 }
 
 export default createBackgroundCommandExtension();

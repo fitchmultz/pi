@@ -17,10 +17,8 @@ import {
 	supportsPersistentMode,
 	type ToolResultMessage,
 	type ToolStateChanges,
-	type TranscriptContext,
 	validateToolArguments,
 } from "@earendil-works/pi-ai";
-import { equal } from "@earendil-works/pi-schema";
 import { getDefaultStreamFn } from "./stream-fn.ts";
 import type {
 	AgentContext,
@@ -407,16 +405,6 @@ interface ResultReceipt {
 	text: string;
 }
 
-async function projectMessages(
-	messages: AgentMessage[],
-	config: AgentLoopConfig,
-	signal: AbortSignal | undefined,
-	copies?: Map<AgentMessage, AgentMessage>,
-): Promise<TranscriptContext> {
-	if (config.transformContext) messages = await config.transformContext(messages, signal, copies);
-	return normalizeContext({ messages: await config.convertToLlm(messages) });
-}
-
 /** Stream one request. Automatic steering successors have no client-side turn boundary. */
 async function streamAssistantResponse(
 	context: AgentContext,
@@ -430,7 +418,9 @@ async function streamAssistantResponse(
 	const copies = receipts.length
 		? new Map<AgentMessage, AgentMessage>(receipts.map(({ source }) => [source, source]))
 		: undefined;
-	const llmContext = await projectMessages(context.messages, config, signal, copies);
+	let messages = context.messages;
+	if (config.transformContext) messages = await config.transformContext(messages, signal, copies);
+	const llmContext = normalizeContext({ messages: await config.convertToLlm(messages) });
 
 	// Resolve API key (important for expiring tokens)
 	const resolvedApiKey =
@@ -445,23 +435,7 @@ async function streamAssistantResponse(
 		...options
 	} = config;
 	const live = getPersistentOptions?.(config.model, context, llmContext);
-	// Both arrays can grow during streaming. Reapply the normal transforms to the request's
-	// original inputs, never to an unfinished assistant. A steer cannot edit the prior prefix.
-	const sourceLength = context.messages.length;
-	const prefixLength = llmContext.messages.length;
-	const queue = getSteering?.(config.model, async (batch) => {
-		const source = context.messages.slice(0, sourceLength);
-		source.push(...batch);
-		// Transforms can edit messages in place. Neither the comparison baseline nor the
-		// queued originals may change during this speculative projection.
-		const { messages } = await projectMessages(structuredClone(source), config, signal);
-		if (messages.length !== prefixLength + batch.length) return undefined;
-		for (let i = 0; i < prefixLength; i++) {
-			if (!equal(messages[i], llmContext.messages[i])) return undefined;
-		}
-		const input = messages.slice(prefixLength);
-		return input.every((message) => message.role === "user") ? input : undefined;
-	});
+	const queue = getSteering?.(config.model);
 	const persistent = (live?.persistent ?? requested) && supportsPersistentMode(config.model);
 	const renewPersistentDeadline = live?.renewPersistentDeadline ?? renewal;
 	const prepare = persistent && (live?.preparePersistent ?? options.preparePersistent);
