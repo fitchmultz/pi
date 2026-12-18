@@ -34,6 +34,8 @@ Run `/thinking` to select the thinking level for the current model. Press `Ctrl+
 
 A session records model and thinking-level changes. Resuming the session restores them without changing defaults for new sessions.
 
+On the `google` provider's Interactions API, you can [switch Gemini 4 chat models](https://aistudio.google.com/docs/choosing-a-model) mid-task. For example, plan with `google/gemini-4-neon`, then select `/model google/gemini-helium` to implement the plan. Pi can send just the new input when the stored history, provider, endpoint and credentials still match. Otherwise it sends the full conversation to the model you selected. Reusing history reduces uploads but Google can still bill the earlier context.
+
 ### Ultrafast cost estimates
 
 OpenAI Responses (API keys and Sign in with ChatGPT) and legacy Codex Responses price exact
@@ -146,7 +148,9 @@ For Anthropic Messages, `compat.supportsLongCacheRetention: false` makes a reque
 
 Canonical Cloudflare AI Gateway Opus 5.5 and Fable 5.2 default to five-minute `short` and one-hour `long` lifetimes when the catalog omits `promptCache`. Explicit empty or partial catalog metadata is preserved: an omitted tier remains unknown and is not warmed. Catalog entries with a non-canonical `baseUrl` do not receive these defaults.
 
-Google Gemini implicit caching (`google-generative-ai`, `google-vertex`, and `google-interactions`) is excluded from periodic replay cache warming (`isCacheWarmingReplayable()` returns `false`); Gemini 4 implicit caches persist in durable SSD storage without keep-alive requests.
+Pi does not periodically replay prompts to warm Gemini's implicit cache. On Gemini 4, ordinary coding turns keep caching enabled. One-off compaction summaries opt out of writes on the Gemini Developer API (Interactions and GenerateContent) and can still read cached input.
+
+Google [announced a Gemini 4 cache write surcharge for January 12, 2027](https://aistudio.google.com/docs/caching#gemini-4-caching-pricing-changes). Google reports reads but no separate write count, so Pi's cost estimate excludes any write surcharge.
 
 A provider-level `baseUrl` override in `models.json` or an extension is applied after catalog normalization and retains the model's metadata, including these lifetimes. To replace the lifetimes, redefine the model under `models` with its complete metadata, including `input`, `reasoning`, `thinkingLevelMap`, `cost`, limits and `compat`; `promptCache: {}` leaves both tiers unknown and disables warming for that model. An empty `promptCache` in `modelOverrides` does not remove inherited tiers.
 

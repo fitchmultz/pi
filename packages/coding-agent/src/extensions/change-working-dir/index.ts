@@ -221,6 +221,7 @@ function changeWorkingDirExtension(pi: ExtensionAPI): void {
 }
 
 Object.defineProperty(changeWorkingDirExtension, changeWorkingDirFactoryKey, { value: true });
+changeWorkingDirExtension.supportsLiveSteering = true;
 
 export function isChangeWorkingDirFactory(
 	factory: ExtensionFactory & { [changeWorkingDirFactoryKey]?: true },

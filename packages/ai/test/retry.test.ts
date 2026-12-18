@@ -419,6 +419,14 @@ describe("provider retry classification", () => {
 });
 
 describe("retryDelayMs", () => {
+	it("counts failed recovery time against this attempt's capped delay", () => {
+		const policy = { baseDelayMs: 2000, maxAgentDelayMs: 5000 };
+		expect(retryDelayMs(policy, 1, 875.5)).toBe(1124.5);
+		expect(retryDelayMs(policy, 1, 2500)).toBe(0);
+		expect(retryDelayMs(policy, 2)).toBe(4000);
+		expect(retryDelayMs(policy, 3, 800)).toBe(4200);
+	});
+
 	it("keeps fractional and zero delays even when the exponent overflows", () => {
 		expect(retryDelayMs({ baseDelayMs: 0.5 }, 1)).toBe(0.5);
 		expect(retryDelayMs({ baseDelayMs: 0 }, 2048)).toBe(0);
@@ -480,6 +488,17 @@ describe("retryAssistantCall", () => {
 			expect(onRetryFinished).toHaveBeenCalledWith(false, 3, errorMessage);
 		},
 	);
+
+	it("schedules only the remaining delay for the failed response that tried recovery", async () => {
+		const failed = fauxAssistantMessage("", { stopReason: "error", errorMessage: "terminated" });
+		const produce = vi
+			.fn(async () => fauxAssistantMessage("ok"))
+			.mockResolvedValueOnce({ ...failed, recoveryDurationMs: 8 })
+			.mockResolvedValueOnce(failed);
+		const onRetryScheduled = vi.fn();
+		await retryAssistantCall(produce, { ...enabled, baseDelayMs: 5 }, undefined, { onRetryScheduled });
+		expect(onRetryScheduled.mock.calls.map((call) => call[2])).toEqual([0, 10]);
+	});
 
 	it("reports capped retry delays", async () => {
 		// Regression for #8826.

@@ -93,9 +93,11 @@ You can send more input while Pi is working:
 | Return queued prompts to the editor | Press `Alt+Up` |
 | Stop the current task | Press `Escape` |
 
-A message sent with `Enter` waits until the current response and its tool calls finish, then guides the next response. You can also steer while Pi automatically compacts the conversation. A follow-up sent with `Alt+Enter` waits until Pi finishes the current task.
+Press `Enter` to steer Pi. On GPT-6 Responses WebSockets with an OpenAI API key or [Cloudflare AI Gateway](https://developers.cloudflare.com/ai-gateway/usage/websockets-api/realtime-api/#openai-responses-api), Pi can send your update while the model is answering. The model finishes its current output item before continuing with your update. Steering does not undo earlier work or cancel tools.
 
-`Alt+Up` returns queued prompts to the editor without interrupting the task or removing queued background completions. `Escape` stops the active response, clears both queues and returns the prompts to the editor.
+Live steering accepts text, supported images and inline documents. Pi queues other input and all steering on Codex and Sign in with ChatGPT. It also queues updates when an [extension may need to rewrite them](extensions.md#live-steering). Queued messages guide the next response after the current tool calls finish. You can also steer during automatic compaction. `Alt+Enter` waits until Pi finishes the current task.
+
+`Alt+Up` returns queued prompts to the editor without interrupting the task or removing queued background completions. A prompt marked `Steering (sent)` is no longer editable. It returns to the queue if the provider rejects it. `Escape` stops the active response, clears both queues and returns queued prompts to the editor.
 
 When a prompt returns to the editor, each attachment appears above the text as a marker such as `[image #1]`, `[audio #1]`, `[video #1]` or `[document #1]`. Leave the marker in place to send the attachment, even without a caption. Press `Backspace` just after a marker to remove that attachment.
 

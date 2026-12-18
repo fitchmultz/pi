@@ -13,6 +13,7 @@ import type {
 	ToolResultMessage,
 	TranscriptContext,
 	Usage,
+	UserMessage,
 } from "@earendil-works/pi-ai";
 import type { Static } from "@earendil-works/pi-schema";
 
@@ -193,6 +194,14 @@ export type PrepareRequest = (
 export interface PrepareNextTurnContext extends AgentTurnContext {}
 
 export interface AgentLoopConfig extends SimpleStreamOptions {
+	/** Bind the live queue to this request. A committed batch enters history in its original local form. */
+	getSteering?: (
+		model: Model<Api>,
+		signal: AbortSignal,
+	) => {
+		steering: NonNullable<SimpleStreamOptions["steering"]>;
+		commit(input: UserMessage[]): UserMessage[];
+	};
 	/** Finalize live mode and its declarations together after asynchronous preparation. */
 	getPersistentOptions?: (
 		model: Model<Api>,
@@ -554,7 +563,7 @@ export type AgentEvent =
 	// Agent lifecycle
 	| { type: "agent_start" }
 	| { type: "agent_end"; messages: AgentMessage[] }
-	// Turn lifecycle - a turn is one assistant response + any tool calls/results
+	// Turn lifecycle - one provider request (including any automatic steering successors) + its tool calls/results
 	| { type: "turn_start" }
 	| { type: "turn_end"; message: AgentMessage; toolResults: ToolResultMessage[] }
 	// Message lifecycle - emitted for system, user, assistant, and toolResult messages

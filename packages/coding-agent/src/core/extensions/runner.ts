@@ -358,6 +358,13 @@ const EARLY_BASE_TOOL_WRAPPER_EVENTS: ReadonlySet<ExtensionEvent["type"]> = new 
 	"tool_call",
 ]);
 
+const STEERING_PROJECTION_EVENTS: readonly ExtensionEvent["type"][] = [
+	"message_end",
+	"context",
+	"context_with_system",
+	"before_provider_request",
+];
+
 function snapshotEventHandlers(extensions: Extension[], event: ExtensionEvent["type"]) {
 	const ordered = EARLY_BASE_TOOL_WRAPPER_EVENTS.has(event)
 		? [
@@ -1036,6 +1043,17 @@ export class ExtensionRunner {
 
 	hasHandlers(eventType: string): boolean {
 		return (this.handlerCounts.get(eventType) ?? 0) > 0;
+	}
+
+	/** Check current subscriptions: an extension may add or remove a hook during a response. */
+	supportsLiveSteering(): boolean {
+		for (const extension of this.extensions) {
+			if (extension.supportsLiveSteering) continue;
+			for (const event of STEERING_PROJECTION_EVENTS) {
+				if (extension.handlers.get(event)?.length) return false;
+			}
+		}
+		return true;
 	}
 
 	getMessageRenderer(customType: string): MessageRenderer | undefined {

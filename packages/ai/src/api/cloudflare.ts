@@ -76,7 +76,7 @@ const OPENAI_MID_CONVO_MODEL_IDS = new Set([
 ]);
 
 const CLOUDFLARE_AI_GATEWAY_URL_PATTERN = /^https:\/\/gateway\.ai\.cloudflare\.com\/v1\/[^/]+\/[^/]+\//;
-const CLOUDFLARE_AI_GATEWAY_OPENAI_URL_PATTERN =
+export const CLOUDFLARE_AI_GATEWAY_OPENAI_URL_PATTERN =
 	/^https:\/\/gateway\.ai\.cloudflare\.com\/v1\/[^/]+\/[^/]+\/openai\/?$/;
 const CLOUDFLARE_AI_GATEWAY_ANTHROPIC_URL_PATTERN =
 	/^https:\/\/gateway\.ai\.cloudflare\.com\/v1\/[^/]+\/[^/]+\/anthropic\/?$/;

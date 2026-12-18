@@ -107,6 +107,7 @@ it.each([
 ] as const)("prices confirmed %s %s usage including cached input through AI Gateway", async (id, tier, multiplier) => {
 	const target = {
 		...getBuiltinModel("google", id),
+		provider: "google-cf",
 		api: "google-interactions" as const,
 		baseUrl: "https://gateway.ai.cloudflare.com/v1/account/gateway/google-ai-studio/v1beta",
 	};
@@ -118,8 +119,16 @@ it.each([
 			usage: { ...completed.interaction.usage, total_cached_tokens: 3 },
 		},
 	};
-	const result = await streamSimple(target, context, { apiKey, fetch: async () => success(tier, event) }).result();
+	const result = await streamSimple(target, context, {
+		apiKey,
+		cacheRetention: "none",
+		fetch: async (input, init) => {
+			expect(await new Request(input, init).json()).toMatchObject({ cache_control: { mode: "off" } });
+			return success(tier, event);
+		},
+	}).result();
 	expect(result.stopReason, result.errorMessage).toBe("stop");
+	expect(result.usage).toMatchObject({ input: 4, cacheRead: 3, cacheWrite: 0 });
 	expect(result.usage.cost.input * 1e6).toBeCloseTo(1.5 * 4 * multiplier);
 	expect(result.usage.cost.output * 1e6).toBeCloseTo(7.5 * 2 * multiplier);
 	expect(result.usage.cost.cacheRead * 1e6).toBeCloseTo(0.075 * 3 * multiplier);

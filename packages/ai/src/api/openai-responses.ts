@@ -48,7 +48,8 @@ import {
 } from "./openai-responses-shared.ts";
 import {
 	OpenAIResponsesWebSocketServerError,
-	streamOpenAIResponsesWebSocket,
+	prepareOpenAIResponsesWebSocket,
+	processOpenAIResponsesWebSocket,
 	toOpenAIResponsesApiError,
 	WebSocketOpenDeferred,
 } from "./openai-responses-websocket.ts";
@@ -115,7 +116,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 
 	// Start async processing
 	(async () => {
-		const output: AssistantMessage = {
+		const createOutput = (): AssistantMessage => ({
 			role: "assistant",
 			content: [],
 			api: model.api as Api,
@@ -131,7 +132,8 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			},
 			stopReason: "pending",
 			timestamp: Date.now(),
-		};
+		});
+		let output = createOutput();
 
 		try {
 			const apiKey = getClientApiKey(model.provider, options?.apiKey, options?.headers);
@@ -179,6 +181,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				configurationUpdateEffort,
 				persistentRoute,
 			);
+			let unsignedToolOutputs = interleavedToolOutputs;
 			const params = await finalizePayload(original, options?.onPayload);
 			const streamOptions: OpenAIResponsesStreamOptions = {
 				onProviderStreamEvent: options?.onProviderStreamEvent,
@@ -194,17 +197,17 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			};
 
 			const transport = options?.transport ?? "auto";
-			const paramsRecord = params as unknown as Record<string, unknown>;
-			const shouldTryWebSocket =
-				model.provider === "openai" &&
+			const websocket =
 				transport !== "sse" &&
 				!isCallerCustomFetch(options?.fetch) &&
-				paramsRecord.background !== true &&
-				options?.providerSummary === undefined;
+				!params.background &&
+				options?.providerSummary === undefined
+					? await prepareOpenAIResponsesWebSocket(client, model, options)
+					: undefined;
 
 			let websocketCompleted = false;
 			let started = false;
-			if (shouldTryWebSocket) {
+			if (websocket) {
 				let recovered = false;
 				const wsOptions: OpenAIResponsesOptions = {
 					...options,
@@ -215,22 +218,24 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					websocketCompleted = await retryProviderRequest(
 						async () => {
 							while (true) {
-								const websocketStream = streamOpenAIResponsesWebSocket(
-									client,
-									params,
-									model,
-									output,
-									wsOptions,
-									grammarToolInputProperties,
-									() => {
-										started = true;
-										stream.push({ type: "start", partial: output });
-									},
-								);
 								try {
-									await processResponsesStream(websocketStream, output, stream, model, {
-										...streamOptions,
-										transport: "websocket",
+									await processOpenAIResponsesWebSocket(websocket, params, model, output, wsOptions, {
+										context: normalizedContext,
+										stream,
+										streamOptions,
+										onStart() {
+											started = true;
+											stream.push({ type: "start", partial: output });
+										},
+										onSteered(input, responseId) {
+											const message = output;
+											recordSignedToolOutputs(message, unsignedToolOutputs);
+											if (message.openaiResponsesReplay?.interleavedToolOutputs)
+												unsignedToolOutputs = undefined;
+											output = { ...createOutput(), ...metadata, responseId };
+											stream.push({ type: "steered", message, input, partial: output });
+											return output;
+										},
 									});
 									return true;
 								} catch (error) {
@@ -240,8 +245,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 										if (
 											!recovered &&
 											(error.code === "websocket_connection_limit_reached" ||
-												(error.code === "previous_response_not_found" &&
-													!paramsRecord.previous_response_id))
+												(error.code === "previous_response_not_found" && !params.previous_response_id))
 										) {
 											recovered = true;
 											continue;
@@ -305,7 +309,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				throw new Error(output.errorMessage || "An unknown error occurred");
 			}
 
-			recordSignedToolOutputs(output, interleavedToolOutputs);
+			recordSignedToolOutputs(output, unsignedToolOutputs);
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {

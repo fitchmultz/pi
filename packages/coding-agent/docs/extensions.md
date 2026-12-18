@@ -770,7 +770,7 @@ pi.on("ui_prompt_end", async (event, ctx) => {
 
 #### turn_start / turn_end
 
-Fired for each turn (one LLM response + tool calls).
+Fired for each turn. A [live steering](usage.md#change-direction) update can start another assistant response within the same turn. Use `message_end` to observe each response.
 
 ```typescript
 pi.on("turn_start", async (event, ctx) => {
@@ -843,6 +843,26 @@ pi.on("message_end", async (event, ctx) => {
     },
   };
 });
+```
+
+#### Live steering
+
+Fitch Pi [queues steering](usage.md#change-direction) while any extension listens to `message_end`, `context`, `context_with_system` or `before_provider_request` without declaring `supportsLiveSteering: true` on its factory. Only active subscriptions count.
+
+Opt in only if your extension can let the model receive the update without rewriting it or preparing a fresh request. Live steering inherits the current context and settings. `input` hooks and media checks still apply. `message_end` fires once per message in commit order, too late to change what the model received. Context and request hooks run normally on the next full request, not again for the update.
+
+Set the property on the function Pi loads. Official Pi ignores it.
+
+```typescript
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+function showLastModel(pi: ExtensionAPI) {
+  pi.on("message_end", ({ message }, ctx) => {
+    if (message.role === "assistant") ctx.ui.setStatus("last-model", message.model);
+  });
+}
+
+export default Object.assign(showLastModel, { supportsLiveSteering: true as const });
 ```
 
 #### tool_execution_start / tool_execution_update / tool_execution_end
@@ -940,7 +960,7 @@ pi.on("before_provider_request", (event, ctx) => {
 
 This is mainly useful for debugging provider serialization and cache behavior.
 
-The payload is the full request. Providers that continue from a previous response (OpenAI Codex over WebSocket, Anthropic message threads) may send only the part that is new since the previous request.
+OpenAI Responses WebSockets and Anthropic message threads can send only new input after this hook sees the full request. Google Interactions can already include `previous_interaction_id` and just the new input when this hook runs.
 
 #### after_provider_response
 
@@ -1792,7 +1812,7 @@ pi.sendUserMessage("/review src/index.ts", { expandPromptTemplates: true });
 
 **Options:**
 - `deliverAs` - Required when agent is streaming:
-  - `"steer"` - Queues the message for delivery after the current assistant turn finishes executing its tool calls
+  - `"steer"` - [Redirects the active response](usage.md#change-direction) when supported, or queues the message for after the current tool calls
   - `"followUp"` - Waits for agent to finish all tools
 - `expandPromptTemplates` - Dispatch extension commands and expand skill commands and prompt templates. Defaults to `false`.
 

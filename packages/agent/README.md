@@ -190,7 +190,7 @@ Use `await agent.continue("queued")` to start from queued input even when the tr
 |-------|-------------|
 | `agent_start` | Agent begins processing |
 | `agent_end` | Final event for the run. Awaited subscribers for this event still count toward settlement |
-| `turn_start` | New turn begins (one LLM call + tool executions) |
+| `turn_start` | New turn begins (one request, any automatic steering continuations, and tool executions) |
 | `turn_end` | Turn completes with assistant message and tool results |
 | `message_start` | Any message begins (user, assistant, toolResult) |
 | `message_update` | **Assistant only.** Includes `assistantMessageEvent` with delta |
@@ -391,13 +391,13 @@ unsubscribe();
 
 ## Steering and Follow-up
 
-Steering messages let you interrupt the agent while tools are running. Follow-up messages let you queue work after the agent would otherwise stop.
+Steering changes the current task. Follow-ups queue work for when the agent would otherwise stop. Neither cancels running tools.
 
 ```typescript
 agent.steeringMode = "one-at-a-time";
 agent.followUpMode = "one-at-a-time";
 
-// While agent is running tools
+// While the agent is responding or running tools
 agent.steer({
   role: "user",
   content: "Stop! Do this instead.",
@@ -421,10 +421,11 @@ agent.clearAllQueues();
 
 Use `clearSteeringQueue()`, `clearFollowUpQueue()`, or `clearAllQueues()` to drop queued messages. To remove only messages with `role: "user"` from both queues and preserve the order of the others, use `clearQueuedUserMessages()`.
 
-When steering messages are detected after a turn completes:
-1. All tool calls from the current assistant message have already finished
-2. Steering messages are injected
-3. The LLM responds on the next turn
+On eligible [GPT-6 WebSockets](../ai/README.md#openai-responses-websockets), `agent.steer()` can send user input during generation. `agent.submittedSteering` holds sent messages that are no longer editable. When the provider starts a continuation, the agent emits `message_end` for the prior response, the user message events, then `message_start` for the new response within the same turn.
+
+If your `Agent` uses `transformContext` or `onPayload`, steering stays queued unless `agent.canSteer` returns `true`. Allow live steering only when the update can use the current context and settings without running those hooks again.
+
+If live steering is unavailable or the provider needs local tool results, the agent delivers the queued messages after the current turn's tools finish. `"one-at-a-time"` sends one message per batch; `"all"` sends the whole queue.
 
 Follow-up messages are checked only when there are no more tool calls and no steering messages. If any are queued, they are injected and another turn runs.
 

@@ -20,6 +20,7 @@ import {
 	MediaProcessing,
 	type Part,
 	PartMediaResolutionLevel,
+	RequestCacheControlMode,
 	type ThinkingConfig,
 	VideoMetadataContentLayer,
 } from "@google/genai";
@@ -574,6 +575,7 @@ function buildHopUsage(
 		input: Math.max(0, promptTokens - cacheRead),
 		output: (usageMetadata.candidatesTokenCount || 0) + thoughts,
 		cacheRead,
+		// GenerateContent reports cache reads, not how much of the remaining input was written.
 		cacheWrite: 0,
 		reasoning: thoughts,
 		totalTokens: usageMetadata.totalTokenCount || 0,
@@ -587,11 +589,17 @@ function buildHopUsage(
 	};
 	calculateCost(model, usage);
 	if (api === "google-generative-ai") {
-		// @google/genai 3.7.0 retains this wire field on GenerateContentResponseUsageMetadata but omits it from its type.
-		const serviceTier = "serviceTier" in usageMetadata ? usageMetadata.serviceTier : undefined;
-		applyGoogleServiceTierPricing(model, usage, serviceTier);
+		applyGoogleServiceTierPricing(model, usage, usageMetadata.serviceTier);
 	}
 	return { usage, promptTokens };
+}
+
+/** Gemini 4 can opt out of writes per request without disabling reads or stored history. */
+export function shouldDisableGoogleCacheWrites(
+	model: Model<GoogleChatApi>,
+	retention: StreamOptions["cacheRetention"],
+): boolean {
+	return retention === "none" && getGeminiVersion(model.id)?.major === 4 && sendsToGeminiApi(model);
 }
 
 function buildParams(
@@ -628,6 +636,9 @@ function buildParams(
 		automaticContinuation: false,
 		// Opt out of Gemini Developer API request logging; @google/genai rejects `store` on Vertex.
 		...(sendsToGeminiApi(model) && { store: false }),
+		...(shouldDisableGoogleCacheWrites(model, options.cacheRetention) && {
+			cacheControl: { mode: RequestCacheControlMode.OFF },
+		}),
 		// gemini-4-neon intermittently omits its end-of-turn stop token and emits a raw "\nuser\n"
 		// turn header followed by a fabricated user turn and tool calls.
 		...(needsGoogleNeonStopSequence(model) && { stopSequences: ["\nuser\n"] }),
@@ -1011,8 +1022,7 @@ function generateFilePart(modelId: string, file: GoogleFile): FunctionResponsePa
 	if ((part.videoMetadata || processing === "static") && isGeminiHeliumModelId(modelId)) {
 		part.mediaProcessing = MediaProcessing.STATIC;
 	} else if (processing === "auto") {
-		// GenerateContent accepts AUTO, but @google/genai 3.7.0 omits it from the enum.
-		part.mediaProcessing = "AUTO" as MediaProcessing;
+		part.mediaProcessing = MediaProcessing.AUTO;
 	} else if (processing === "agentic") {
 		part.mediaProcessing = MediaProcessing.AGENTIC;
 	}

@@ -233,10 +233,7 @@ async function runLoop(
 
 		// Process prepared and queued messages before the next assistant response.
 		for (const message of declareToolChanges(currentContext, [...preparedMessages, ...pendingMessages])) {
-			await emit({ type: "message_start", message });
-			await emit({ type: "message_end", message });
-			currentContext.messages.push(message);
-			newMessages.push(message);
+			await appendInput(message, currentContext, newMessages, emit);
 		}
 		pendingMessages = [];
 
@@ -265,6 +262,7 @@ async function runLoop(
 		// Stream assistant response
 		const { message, submittedToolResults } = await streamAssistantResponse(
 			currentContext,
+			newMessages,
 			config,
 			signal,
 			emit,
@@ -272,7 +270,6 @@ async function runLoop(
 			receipts,
 		);
 		if (config.renewPersistentDeadline) config = { ...config, renewPersistentDeadline: false };
-		newMessages.push(message);
 
 		if (message.stopReason === "error" || message.stopReason === "aborted") {
 			lastCompletedTurn = {
@@ -338,6 +335,18 @@ async function runLoop(
 	await emit({ type: "agent_end", messages: newMessages });
 }
 
+async function appendInput(
+	message: AgentMessage,
+	context: AgentContext,
+	newMessages: AgentMessage[],
+	emit: AgentEventSink,
+): Promise<void> {
+	await emit({ type: "message_start", message });
+	await emit({ type: "message_end", message });
+	context.messages.push(message);
+	newMessages.push(message);
+}
+
 /**
  * Declare tool loadout changes to the model.
  *
@@ -396,37 +405,29 @@ interface ResultReceipt {
 	text: string;
 }
 
-/**
- * Stream an assistant response from the LLM.
- * This is where AgentMessage[] gets transformed to Message[] for the LLM.
- */
+/** Stream one request. Automatic steering successors have no client-side turn boundary. */
 async function streamAssistantResponse(
 	context: AgentContext,
+	newMessages: AgentMessage[],
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
 	receipts: ResultReceipt[],
 ): Promise<{ message: AssistantMessage; submittedToolResults: ToolResultMessage[] }> {
-	// Apply context transform if configured (AgentMessage[] → AgentMessage[])
-	let messages = context.messages;
 	const copies = receipts.length
 		? new Map<AgentMessage, AgentMessage>(receipts.map(({ source }) => [source, source]))
 		: undefined;
-	if (config.transformContext) {
-		messages = await config.transformContext(messages, signal, copies);
-	}
-
-	// Convert to LLM-compatible messages (AgentMessage[] → Message[])
-	const llmMessages = await config.convertToLlm(messages);
-
-	const llmContext = normalizeContext({ messages: llmMessages });
+	let messages = context.messages;
+	if (config.transformContext) messages = await config.transformContext(messages, signal, copies);
+	const llmContext = normalizeContext({ messages: await config.convertToLlm(messages) });
 
 	// Resolve API key (important for expiring tokens)
 	const resolvedApiKey =
 		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
 
 	const {
+		getSteering,
 		getPersistentOptions,
 		persistent: requested,
 		renewPersistentDeadline: renewal,
@@ -437,15 +438,14 @@ async function streamAssistantResponse(
 	const persistent = (live?.persistent ?? requested) && supportsPersistentMode(config.model);
 	const renewPersistentDeadline = live?.renewPersistentDeadline ?? renewal;
 	const prepare = persistent && (live?.preparePersistent ?? options.preparePersistent);
-	let requestAbort = prepare ? new AbortController() : undefined;
+	const requestAbort = prepare || getSteering || options.steering ? new AbortController() : undefined;
+	const requestSignal =
+		requestAbort && signal ? AbortSignal.any([signal, requestAbort.signal]) : (requestAbort?.signal ?? signal);
+	const queue = getSteering?.(config.model, requestSignal!);
+	let prepared = !prepare;
 	const requirePrepared = () => {
-		if (!requestAbort) return;
-		// Cancel only the producer: aborting the run would mask the contract error as a user abort.
-		const error = new Error(
-			"Custom Persistent streams must call options.preparePersistent before sending the request.",
-		);
-		requestAbort.abort(error);
-		throw error;
+		if (!prepared)
+			throw new Error("Custom Persistent streams must call options.preparePersistent before sending the request.");
 	};
 	// The transform can filter, replace, or later mutate its own copy. Record
 	// inclusion by identity and value now, before streaming any events.
@@ -458,97 +458,97 @@ async function streamAssistantResponse(
 			copy.content.length === 1 &&
 			copy.content[0].type === "text" &&
 			copy.content[0].text === text &&
-			llmMessages.lastIndexOf(copy) >= 0
+			llmContext.messages.lastIndexOf(copy) >= 0
 			? [source]
 			: [];
 	});
-	const response = await streamFunction(config.model, llmContext, {
-		...options,
-		...(persistent ? { persistent: true, reasoning: undefined, renewPersistentDeadline } : {}),
-		preparePersistent: prepare
-			? (signIn, transcript) => {
-					const renew = prepare(signIn, transcript);
-					requestAbort = undefined;
-					return renew;
-				}
-			: undefined,
-		apiKey: resolvedApiKey,
-		identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
-		signal:
-			requestAbort && signal ? AbortSignal.any([signal, requestAbort.signal]) : (requestAbort?.signal ?? signal),
-	});
-	// Record the requested level, whichever stream function answered.
-	let submittedToolResults: ToolResultMessage[] = [];
-	const result = async () => {
-		const message = await response.result();
-		// A message_end replacement cannot turn a provider failure into proof of receipt.
-		if (message.stopReason === "stop" || message.stopReason === "toolUse") submittedToolResults = submitted;
+	let started = false;
+	const start = async (partial: AssistantMessage) => {
+		requirePrepared();
+		context.messages.push(partial);
+		started = true;
+		await emit({ type: "message_start", message: { ...partial } });
+	};
+	const finish = async (message: AssistantMessage) => {
 		if (message.stopReason !== "error" && message.stopReason !== "aborted") requirePrepared();
-		return Object.assign(message, {
+		Object.assign(message, {
 			thinkingLevel: config.reasoning ?? "off",
 			...(persistent ? { persistent: true } : {}),
 		});
+		if (started) {
+			context.messages[context.messages.length - 1] = message;
+		} else {
+			context.messages.push(message);
+			await emit({ type: "message_start", message: { ...message } });
+		}
+		await emit({ type: "message_end", message });
+		newMessages.push(message);
 	};
 
-	let partialMessage: AssistantMessage | null = null;
-	let addedPartial = false;
+	try {
+		const response = await streamFunction(config.model, llmContext, {
+			...options,
+			...(queue ? { steering: queue.steering } : {}),
+			...(persistent ? { persistent: true, reasoning: undefined, renewPersistentDeadline } : {}),
+			preparePersistent: prepare
+				? (signIn, transcript) => {
+						const renew = prepare(signIn, transcript);
+						prepared = true;
+						return renew;
+					}
+				: undefined,
+			apiKey: resolvedApiKey,
+			identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
+			signal: requestSignal,
+		});
+		for await (const event of response) {
+			if (event.type === "done" || event.type === "error") break;
+			switch (event.type) {
+				case "start":
+					await start(event.partial);
+					break;
 
-	for await (const event of response) {
-		switch (event.type) {
-			case "start":
-				requirePrepared();
-				partialMessage = event.partial;
-				context.messages.push(partialMessage);
-				addedPartial = true;
-				await emit({ type: "message_start", message: { ...partialMessage } });
-				break;
+				case "steered": {
+					await finish(event.message);
+					for (const message of queue?.commit(event.input) ?? event.input) {
+						await appendInput(message, context, newMessages, emit);
+					}
+					await start(event.partial);
+					break;
+				}
 
-			case "text_start":
-			case "text_delta":
-			case "text_end":
-			case "thinking_start":
-			case "thinking_delta":
-			case "thinking_end":
-			case "toolcall_start":
-			case "toolcall_delta":
-			case "toolcall_end":
-				if (partialMessage) {
-					partialMessage = event.partial;
-					context.messages[context.messages.length - 1] = partialMessage;
-					await emit({
-						type: "message_update",
-						assistantMessageEvent: event,
-						message: { ...partialMessage },
-					});
-				}
-				break;
-
-			case "done":
-			case "error": {
-				const finalMessage = await result();
-				if (addedPartial) {
-					context.messages[context.messages.length - 1] = finalMessage;
-				} else {
-					context.messages.push(finalMessage);
-				}
-				if (!addedPartial) {
-					await emit({ type: "message_start", message: { ...finalMessage } });
-				}
-				await emit({ type: "message_end", message: finalMessage });
-				return { message: finalMessage, submittedToolResults };
+				case "text_start":
+				case "text_delta":
+				case "text_end":
+				case "thinking_start":
+				case "thinking_delta":
+				case "thinking_end":
+				case "toolcall_start":
+				case "toolcall_delta":
+				case "toolcall_end":
+					if (started) {
+						context.messages[context.messages.length - 1] = event.partial;
+						await emit({
+							type: "message_update",
+							assistantMessageEvent: event,
+							message: { ...event.partial },
+						});
+					}
+					break;
 			}
 		}
-	}
 
-	const finalMessage = await result();
-	if (addedPartial) {
-		context.messages[context.messages.length - 1] = finalMessage;
-	} else {
-		context.messages.push(finalMessage);
-		await emit({ type: "message_start", message: { ...finalMessage } });
+		const message = await response.result();
+		// A message_end replacement cannot turn a provider failure into proof of receipt.
+		const submittedToolResults = message.stopReason === "stop" || message.stopReason === "toolUse" ? submitted : [];
+		await finish(message);
+		return { message, submittedToolResults };
+	} catch (error) {
+		// A rejected listener stops the consumer, not the producer or a pending steering offer.
+		// Cancel this request only: the run still reports the failure to its listeners.
+		requestAbort?.abort(error);
+		throw error;
 	}
-	await emit({ type: "message_end", message: finalMessage });
-	return { message: finalMessage, submittedToolResults };
 }
 
 /**

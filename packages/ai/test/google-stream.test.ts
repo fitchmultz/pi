@@ -40,7 +40,7 @@ function respond(chunks: unknown[]) {
 // Record event values at delivery time: partial messages remain mutable during streaming.
 function eventValue(event: AssistantMessageEvent) {
 	if (event.type === "done" || event.type === "error") return [event.type, event.reason];
-	if (event.type === "start") return [event.type];
+	if (event.type === "start" || event.type === "steered") return [event.type];
 	if ("delta" in event) return [event.type, event.contentIndex, event.delta];
 	if ("content" in event) return [event.type, event.contentIndex, event.content];
 	return [event.type, event.contentIndex];
@@ -965,6 +965,32 @@ describe("Google SDK streaming protocol", () => {
 		expect(gemini3Enabled?.contents?.[2]).toEqual(payload2?.contents?.[2]);
 	});
 
+	it.each([
+		["google-generative-ai", "google", "gemini-helium", "none", { mode: "OFF" }],
+		["google-generative-ai", "google", "gemini-4-hydrogen", "none", { mode: "OFF" }],
+		["google-generative-ai", "google", "gemini-4-carbon", undefined, undefined],
+		["google-generative-ai", "google", "gemini-4-carbon", "short", undefined],
+		["google-generative-ai", "google", "gemini-4-carbon", "long", undefined],
+		["google-generative-ai", "google", "gemini-3.8-flash", "none", undefined],
+		["google-generative-ai", "custom", "gemini-4-neon", "none", undefined],
+		["google-vertex", "google-vertex", "gemini-4-neon", "none", undefined],
+	] as const)(
+		"maps cache writes on %s %s/%s with retention %s",
+		async (api, provider, id, cacheRetention, expected) => {
+			const fetch = respond([{ candidates: [{ content: { parts: [{ text: "OK" }] }, finishReason: "STOP" }] }]);
+			const options = { apiKey: "test-key", cacheRetention };
+			const stream =
+				api === "google-generative-ai"
+					? streamGoogle({ ...model(api), id, provider }, context, options)
+					: streamVertex({ ...model(api), id, provider }, context, options);
+			const result = await stream.result();
+			expect(result.stopReason, result.errorMessage).toBe("stop");
+			const [input, init] = fetch.mock.calls[0];
+			const body = (await new Request(input, init).json()) as { cacheControl?: unknown };
+			expect(body.cacheControl).toEqual(expected);
+		},
+	);
+
 	it("treats Cloudflare AI Gateway /google-ai-studio custom providers as Gemini API and supports cf-aig-authorization without apiKey", async () => {
 		const fetch = respond([
 			{
@@ -1019,6 +1045,7 @@ describe("Google SDK streaming protocol", () => {
 		let capturedPayload: GenerateContentParameters | undefined;
 		const stream = streamGoogleSimple(cfGoogleModel, unsignedHistory, {
 			reasoning: "medium",
+			cacheRetention: "none",
 			onPayload: (payload) => {
 				capturedPayload = payload as GenerateContentParameters;
 				return {
@@ -1035,6 +1062,7 @@ describe("Google SDK streaming protocol", () => {
 		expect(result.stopReason).toBe("stop");
 		expect(fetch).toHaveBeenCalledOnce();
 		const [reqInput, reqInit] = fetch.mock.calls[0]!;
+		expect(await new Request(reqInput, reqInit).json()).toMatchObject({ cacheControl: { mode: "OFF" } });
 		const sentHeaders = new Headers(reqInit?.headers ?? (reqInput instanceof Request ? reqInput.headers : undefined));
 		expect(sentHeaders.get("cf-aig-authorization")).toBe("Bearer cf-gateway-token");
 		expect(sentHeaders.get("x-goog-api-key")).toBe("cf-gateway-token");

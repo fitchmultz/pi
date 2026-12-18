@@ -1283,6 +1283,7 @@ async function initializeExtension(
 	runtime: ExtensionRuntime,
 ): Promise<Extension> {
 	const extension = createExtension(extensionPath, resolvedPath);
+	if (factory.supportsLiveSteering === true) extension.supportsLiveSteering = true;
 	const load = createExtensionAPI(extension, runtime, cwd, eventBus);
 	try {
 		await factory(load.api);

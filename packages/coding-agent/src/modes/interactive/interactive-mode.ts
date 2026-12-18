@@ -6194,9 +6194,15 @@ export class InteractiveMode {
 	private updatePendingMessagesDisplay(): void {
 		this.pendingMessagesContainer.clear();
 		for (const component of this.pendingBashComponents) this.pendingMessagesContainer.addChild(component);
+		const submitted = this.session.getSubmittedSteeringPrompts();
 		const { steering: steeringMessages, followUp: followUpMessages } = this.getAllQueuedMessages();
-		if (steeringMessages.length > 0 || followUpMessages.length > 0) {
+		const editable = steeringMessages.length > 0 || followUpMessages.length > 0;
+		if (submitted.length > 0 || editable) {
 			this.pendingMessagesContainer.addChild(new Spacer(1));
+			for (const message of submitted) {
+				const text = theme.fg("dim", `Steering (sent): ${queuedMessagePreview(message)}`);
+				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
+			}
 			for (const message of steeringMessages) {
 				const text = theme.fg("dim", `Steering: ${queuedMessagePreview(message)}`);
 				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
@@ -6205,6 +6211,8 @@ export class InteractiveMode {
 				const text = theme.fg("dim", `Follow-up: ${queuedMessagePreview(message)}`);
 				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
 			}
+		}
+		if (editable) {
 			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
 			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit queued prompts`);
 			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
@@ -6215,13 +6223,13 @@ export class InteractiveMode {
 		if (options?.abort) this.options?.managedRestart?.interrupt();
 		const { steering, followUp } = this.clearAllQueues(options?.scope);
 		const allQueued = [...steering, ...followUp];
-		if (allQueued.length === 0) {
-			this.updatePendingMessagesDisplay();
-			if (options?.abort) {
-				void this.session.abort();
-			}
-			return 0;
-		}
+		if (allQueued.length) this.prependPromptsToEditor(allQueued);
+		this.updatePendingMessagesDisplay();
+		if (options?.abort) void this.session.abort((returned) => this.prependPromptsToEditor(returned));
+		return allQueued.length;
+	}
+
+	private prependPromptsToEditor(allQueued: QueuedPrompt[]): void {
 		const currentText = this.editor.getExpandedText?.() ?? this.editor.getText();
 		const current = readDraft(currentText, this.draftAttachments, this.editor.atomicMarkers);
 		const prompts = [...allQueued, current];
@@ -6250,11 +6258,6 @@ export class InteractiveMode {
 		} else {
 			this.editor.setText(combinedText);
 		}
-		this.updatePendingMessagesDisplay();
-		if (options?.abort) {
-			void this.session.abort();
-		}
-		return allQueued.length;
 	}
 
 	private queueCompactionMessage(prompt: QueuedPrompt, mode: "steer" | "followUp"): void {
@@ -7224,7 +7227,7 @@ export class InteractiveMode {
 					// The user committed to navigating: stop the active response first.
 					if (this.session.isStreaming) {
 						this.restoreQueuedMessagesToEditor();
-						await this.session.abort();
+						await this.session.abort((returned) => this.prependPromptsToEditor(returned));
 					}
 
 					// Recheck after the dialogs and streaming abort, before replacing another operation's UI.

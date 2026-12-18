@@ -2244,7 +2244,15 @@ export type {
 } from "../provider-composer.ts";
 
 /** Extension factory function type. Supports both sync and async initialization. */
-export type ExtensionFactory = (pi: ExtensionAPI) => void | Promise<void>;
+export interface ExtensionFactory {
+	(pi: ExtensionAPI): void | Promise<void>;
+	/**
+	 * Set to true when live user input can inherit the running request without another
+	 * context, context_with_system or before_provider_request pass. message_end still
+	 * runs at commit, too late to rewrite that input before sending. Use input for that.
+	 */
+	supportsLiveSteering?: boolean;
+}
 
 export type InlineExtension =
 	| ExtensionFactory
@@ -2511,6 +2519,8 @@ export interface Extension {
 	path: string;
 	resolvedPath: string;
 	hidden?: boolean;
+	/** See {@link ExtensionFactory.supportsLiveSteering}. */
+	supportsLiveSteering?: true;
 	/** See {@link InlineExtension}. */
 	replaceable?: boolean;
 	sourceInfo: SourceInfo;

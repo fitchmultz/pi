@@ -29,10 +29,9 @@ import {
 	supportsGoogleInteractionsMidConvoToolChanges,
 } from "./google-catalog.ts";
 import {
+	type GoogleInteractionsHandoff,
 	type GoogleInteractionsThreadAnchor,
 	hasValidReplayMetadata,
-	isEligibleThreadAnchor,
-	type PersistedThreadCandidate,
 } from "./google-interactions-thread.ts";
 import {
 	isValidThoughtSignature,
@@ -51,13 +50,6 @@ type ProjectedFunctionResult = Interactions.FunctionResultStep & {
 
 const TOOL_SEARCH_NAME = "tool_search";
 const SYNTHETIC_TOOL_SEARCH_ID_PREFIX = "pi_tool_search_";
-
-export {
-	type GoogleInteractionsResolvedAnchor,
-	type GoogleInteractionsThreadAnchor,
-	type PersistedThreadCandidate,
-	resolveGoogleInteractionsThreadAnchor,
-} from "./google-interactions-thread.ts";
 
 export interface GoogleInteractionsReplay {
 	/** Verify Pi has not edited the portable content before reusing signed steps. */
@@ -147,11 +139,12 @@ export function projectTranscript(
 	model: Model<"google-interactions">,
 	context: TranscriptContext,
 	strictOptions: PlanStrictToolsOptions,
+	handoff?: GoogleInteractionsHandoff,
 ) {
 	const midConvoSystem = supportsGoogleInteractionsMidConvoSystemMessages(model);
 	const midConvoTools = supportsGoogleInteractionsMidConvoToolChanges(model);
 	const project = (inlineTools: boolean) =>
-		projectSteps(model, context, strictOptions, { midConvoSystem, inlineTools });
+		projectSteps(model, context, strictOptions, { midConvoSystem, inlineTools }, handoff);
 	const projected = project(midConvoTools);
 	return projected.needsFoldedTools ? project(false) : projected;
 }
@@ -161,6 +154,7 @@ function projectSteps(
 	context: TranscriptContext,
 	strictOptions: PlanStrictToolsOptions,
 	{ midConvoSystem, inlineTools }: { midConvoSystem: boolean; inlineTools: boolean },
+	handoff?: GoogleInteractionsHandoff,
 ) {
 	const plan = model.provider === "google-ai-ultra";
 	// Compaction leaves a leading tool update after the initial system message. Keep it inline.
@@ -228,7 +222,7 @@ function projectSteps(
 					return declareFunction(tool);
 				});
 			} else if (additions.length > 0) {
-				if (!lastAssistant && additions.every((tool) => declaredTools.has(tool.name))) {
+				if (!hasAssistant && additions.every((tool) => declaredTools.has(tool.name))) {
 					// Consecutive user inputs have no legal system_input between them. No model has
 					// seen these definitions yet, so replace them in the opening update only.
 					const first = steps[0];
@@ -308,10 +302,15 @@ function projectSteps(
 		}
 	};
 
+	// Reconstruct the original prefix before verifying it. A full replay may already have
+	// discarded another model's signatures; switching back must not resurrect them.
+	const replayModel = handoff ? { ...model, id: handoff.model } : model;
+	let afterHandoff = false;
 	const conversation = withoutInitialSystemMessage(transcript.messages).map((message) => {
 		if (message.role !== "assistant" || !message.googleInteractionsReplay) return message;
 		// Compare before transformMessages normalizes portable blocks for the destination API.
-		if (hasValidReplayMetadata(model, message)) {
+		if ((afterHandoff || message.model === replayModel.id) && hasValidReplayMetadata(replayModel, message)) {
+			if (handoff && message.responseId === handoff.id) afterHandoff = true;
 			return message;
 		}
 		const { googleInteractionsReplay: _replay, ...portable } = message;
@@ -327,11 +326,11 @@ function projectSteps(
 			}),
 		};
 	});
-	const messages = transformMessages(conversation, model, (id) =>
-		/^[a-zA-Z0-9_-]{1,64}$/.test(id) ? id : `call_${shortHash(id)}`,
+	const messages = transformMessages(conversation, replayModel, (id, _, source) =>
+		source.googleInteractionsReplay || /^[a-zA-Z0-9_-]{1,64}$/.test(id) ? id : `call_${shortHash(id)}`,
 	);
 	const needsSkipSignature = needsGoogleThoughtSignatureSkip(model);
-	let lastAssistant: AssistantMessage | undefined;
+	let hasAssistant = false;
 	for (const message of messages) {
 		switch (message.role) {
 			case "system": {
@@ -378,14 +377,14 @@ function projectSteps(
 			case "assistant": {
 				flushUpdates(false);
 				lastToolResult = searchResult = undefined;
-				lastAssistant = message;
+				hasAssistant = true;
 				const replay = message.googleInteractionsReplay;
 				// The quota route must group text and mark unsigned calls even when replaying its own output.
 				if (!plan && replay) {
 					steps.push(...replay.steps);
 					break;
 				}
-				const canReplaySignature = canReplayGoogleThoughtSignature(message, model);
+				const canReplaySignature = canReplayGoogleThoughtSignature(message, replayModel);
 				let firstCall = true;
 				let signedThought = false;
 				for (const block of message.content) {
@@ -450,13 +449,6 @@ function projectSteps(
 		}
 	}
 	flushUpdates(false);
-	const thread =
-		lastAssistant && isEligibleThreadAnchor(model, lastAssistant)
-			? lastAssistant.googleInteractionsReplay!.thread
-			: undefined;
-	const threadAnchor: PersistedThreadCandidate | undefined = thread
-		? { id: lastAssistant!.responseId!, prefixCount: thread.prefixCount, prefixHash: thread.prefixHash }
-		: undefined;
 	return {
 		steps,
 		instruction: initial ? sanitizeSurrogates(getSystemMessageText(initial)) : "",
@@ -469,8 +461,35 @@ function projectSteps(
 			return declared !== tool && (declared === undefined || !declarationsEqual(declared, tool));
 		}),
 		needsFoldedTools,
-		threadAnchor,
 	};
+}
+
+export function valuesEqual(left: unknown, right: unknown): boolean {
+	if (Object.is(left, right)) return true;
+	if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
+		return false;
+	}
+	if (Array.isArray(left) || Array.isArray(right)) {
+		if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+		for (let i = 0; i < left.length; i++) {
+			if (!valuesEqual(left[i], right[i])) return false;
+		}
+		return true;
+	}
+	const leftRecord = left as Record<string, unknown>;
+	const rightRecord = right as Record<string, unknown>;
+	let definedLeftCount = 0;
+	for (const key of Object.keys(leftRecord)) {
+		const value = leftRecord[key];
+		if (value === undefined) continue;
+		definedLeftCount++;
+		if (!Object.hasOwn(rightRecord, key) || !valuesEqual(value, rightRecord[key])) return false;
+	}
+	let definedRightCount = 0;
+	for (const key of Object.keys(rightRecord)) {
+		if (rightRecord[key] !== undefined) definedRightCount++;
+	}
+	return definedLeftCount === definedRightCount;
 }
 
 export function isModelStep(step: Interactions.Step): step is ModelStep {
@@ -490,6 +509,44 @@ interface OpenStep {
 	step: ModelStep;
 	blocks: OpenBlock[];
 	arguments?: ToolCallArgumentsStream;
+}
+
+function appendContent(parts: Interactions.Content[], part: Interactions.Content): void {
+	const last = parts.at(-1);
+	if (last?.type === "text" && part.type === "text" && valuesEqual({ ...last, text: part.text }, part)) {
+		last.text += part.text;
+	} else {
+		parts.push({ ...part });
+	}
+}
+
+// Google can split the same text differently in SSE and GET. Compare runs without changing signed replay.
+function textRuns(parts: Interactions.Content[] | undefined): Interactions.Content[] | undefined {
+	if (!parts || parts.length < 2) return parts;
+	const runs: Interactions.Content[] = [];
+	for (const part of parts) appendContent(runs, part);
+	return runs;
+}
+
+/** Return only a verified trailing text suffix; undefined means a different step. */
+function missingText(
+	streamed: Interactions.Content[] | undefined,
+	stored: Interactions.Content[] | undefined,
+): string | undefined {
+	const prefix = textRuns(streamed);
+	const complete = textRuns(stored);
+	if (valuesEqual(prefix, complete)) return "";
+	const last = complete?.at(-1);
+	if (last?.type !== "text") return undefined;
+	const partial = prefix?.at(-1);
+	if (!partial) return complete?.length === 1 ? last.text : undefined;
+	if (partial.type !== "text" || !last.text.startsWith(partial.text)) return undefined;
+	if (
+		!valuesEqual({ ...partial, text: last.text }, last) ||
+		!valuesEqual(prefix?.slice(0, -1), complete?.slice(0, -1))
+	)
+		return undefined;
+	return last.text.slice(partial.text.length);
 }
 
 /** Accumulate one hop's indexed SSE steps and expose their portable blocks as they arrive. */
@@ -545,9 +602,7 @@ export class InteractionSteps {
 			case "text": {
 				if (step.type !== "model_output") break;
 				step.content ??= [];
-				const last = step.content.at(-1);
-				if (last?.type === "text") last.text += delta.text;
-				else step.content.push({ type: "text", text: delta.text });
+				appendContent(step.content, delta);
 				this.appendText(block?.type === "text" ? block : this.startText(entry), delta.text);
 				break;
 			}
@@ -556,9 +611,7 @@ export class InteractionSteps {
 				const content = delta.content;
 				if (content.type !== "text" && content.type !== "image") break;
 				step.summary ??= [];
-				const last = step.summary.at(-1);
-				if (last?.type === "text" && content.type === "text") last.text += content.text;
-				else step.summary.push({ ...content });
+				appendContent(step.summary, content);
 				if (content.type === "text") this.appendThinking(block, content.text);
 				break;
 			}
@@ -638,6 +691,88 @@ export class InteractionSteps {
 			streamed.push(entry.step);
 		}
 		return finalSteps?.length ? finalSteps : streamed;
+	}
+
+	/** A new foreground hop must not commit an unfinished call from the disconnected hop. */
+	hasOpenToolCall(): boolean {
+		for (const entry of this.steps.values()) {
+			if (entry.step.type === "function_call" && entry.blocks.length > 0) return true;
+		}
+		return false;
+	}
+
+	/** A final GET can echo all submitted steps. Confirm this turn's prefix before emitting its missing tail. */
+	finishStored(
+		steps: Interactions.Step[],
+		input: Interactions.InteractionCreateParams.CreateModelInteractionParams["input"],
+	): ModelStep[] {
+		// Even include_input=false can echo the request, including historical function calls.
+		const current =
+			Array.isArray(input) && valuesEqual(steps.slice(0, input.length), input) ? steps.slice(input.length) : steps;
+		if (!current.every(isModelStep)) {
+			throw new Error("The stored Google interaction does not match the submitted input");
+		}
+		const streamed = [...this.steps].sort(([a], [b]) => a - b);
+		for (const [i, [index, entry]] of streamed.entries()) {
+			const stored = current[i];
+			const { step } = entry;
+			const block = entry.blocks.at(-1);
+			if (
+				step.type === "model_output" &&
+				stored?.type === "model_output" &&
+				valuesEqual({ ...step, content: stored.content }, stored)
+			) {
+				const suffix = missingText(step.content, stored.content);
+				if (suffix !== undefined && (!suffix || block?.type === "text" || !step.content?.length)) {
+					if (suffix) this.appendText(block?.type === "text" ? block : this.startText(entry), suffix);
+					this.stop(index);
+					continue;
+				}
+			}
+			if (step.type === "thought" && stored?.type === "thought") {
+				const signature = step.signature ?? (block?.type === "thinking" ? stored.signature : undefined);
+				const suffix = missingText(step.summary, stored.summary);
+				if (
+					suffix !== undefined &&
+					(!suffix || block?.type === "thinking") &&
+					valuesEqual({ ...step, signature, summary: stored.summary }, stored)
+				) {
+					if (block?.type === "thinking") {
+						this.appendThinking(block, suffix);
+						block.block.thinkingSignature = signature;
+					}
+					this.stop(index);
+					continue;
+				}
+			}
+			if (
+				block?.type === "toolCall" &&
+				step.type === "function_call" &&
+				stored?.type === "function_call" &&
+				valuesEqual({ ...step, arguments: stored.arguments }, stored)
+			) {
+				const parsed = entry.arguments?.finish();
+				if (parsed && !parsed.argumentsError) {
+					step.arguments = parsed.arguments;
+				} else if (entry.arguments || !Object.keys(step.arguments ?? {}).length) {
+					// Append only the missing bytes of the same argument stream, before publishing toolcall_end.
+					const prefix = entry.arguments?.text ?? "";
+					const encoded = JSON.stringify(stored.arguments);
+					if (!encoded.startsWith(prefix)) throw new Error("Stored Google tool arguments do not match the stream");
+					this.delta(index, { type: "arguments_delta", arguments: encoded.slice(prefix.length) });
+					step.arguments = stored.arguments;
+				}
+			}
+			if (!valuesEqual(step, stored)) {
+				throw new Error("The stored Google interaction does not match the streamed output");
+			}
+			this.stop(index);
+		}
+		for (let i = streamed.length; i < current.length; i++) {
+			this.start(i, current[i]);
+			this.stop(i);
+		}
+		return current;
 	}
 
 	private startText(entry: OpenStep): Extract<OpenBlock, { type: "text" }> {
