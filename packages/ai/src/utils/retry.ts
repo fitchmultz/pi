@@ -255,12 +255,18 @@ export interface RetryPolicy {
 	maxAgentDelayMs?: number;
 }
 
+export const DEFAULT_AGENT_RETRY_BASE_DELAY_MS = 2000;
 export const DEFAULT_MAX_AGENT_RETRY_DELAY_MS = 60_000;
 
-export function retryDelayMs(policy: Pick<RetryPolicy, "baseDelayMs" | "maxAgentDelayMs">, attempt: number): number {
+export function retryDelayMs(
+	policy: Pick<RetryPolicy, "baseDelayMs" | "maxAgentDelayMs">,
+	attempt: number,
+	recoveryDurationMs = 0,
+): number {
 	const delay = policy.baseDelayMs === 0 ? 0 : policy.baseDelayMs * 2 ** Math.max(0, attempt - 1);
 	const safeDelay = Number.isFinite(delay) ? delay : Number.MAX_SAFE_INTEGER;
-	return Math.min(safeDelay, policy.maxAgentDelayMs ?? DEFAULT_MAX_AGENT_RETRY_DELAY_MS);
+	const capped = Math.min(safeDelay, policy.maxAgentDelayMs ?? DEFAULT_MAX_AGENT_RETRY_DELAY_MS);
+	return Math.max(0, capped - recoveryDurationMs);
 }
 
 /** Optional callbacks emitted by {@link retryAssistantCall} around each retry. */
@@ -329,7 +335,7 @@ export async function retryAssistantCall(
 
 		attempt++;
 		lastRetry = { attempt, errorMessage: response.errorMessage || "Unknown error" };
-		const delayMs = retryDelayMs(policy!, attempt);
+		const delayMs = retryDelayMs(policy!, attempt, response.recoveryDurationMs);
 		await callbacks?.onRetryScheduled?.(attempt, maxAttempts, delayMs, lastRetry.errorMessage);
 
 		// Normalize aborts during retry backoff to the same AssistantMessage shape as

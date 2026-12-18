@@ -16,12 +16,14 @@ import type {
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { isContextOverflow } from "../utils/overflow.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
+import { DEFAULT_AGENT_RETRY_BASE_DELAY_MS } from "../utils/retry.ts";
 import { SseDecoder } from "../utils/sse.ts";
 import { createGoogleClient, createGoogleFetch, resolveGoogleApiKey, retryGoogleRequest } from "./google-client.ts";
 import { classifyGoogleInteractionsError } from "./google-interactions-errors.ts";
@@ -33,6 +35,7 @@ import {
 	isSyntheticToolSearchCall,
 	projectTranscript,
 	replayMetadata,
+	valuesEqual,
 } from "./google-interactions-steps.ts";
 import {
 	appendGoogleStrictToolFallbackDiagnostic,
@@ -66,6 +69,8 @@ const MAX_FOREGROUND_HOPS = MAX_LONG_DECODE_TOKENS / 65_536;
 export interface GoogleInteractionsOptions extends StreamOptions {
 	store?: boolean;
 	background?: boolean;
+	/** With background: true, stream the stored job here instead of returning a deferred handle. */
+	stream?: boolean;
 	toolChoice?: "auto" | "none" | "any";
 	thinkingLevel?: "minimal" | "low" | "medium" | "high" | "xhigh";
 	thinkingSummaries?: "auto" | "none";
@@ -101,7 +106,7 @@ function streamInteractions(
 			const steps = strict.steps;
 			// Google Interactions rejects generation_config.stream_function_call_arguments on v1 endpoints.
 			const streamToolArgs =
-				!options?.background &&
+				(!options?.background || options.stream) &&
 				strict.hasTools &&
 				strict.choice !== "none" &&
 				// Argument streaming turns Gemini's server-side video navigation into an unnamed client tool call.
@@ -125,7 +130,8 @@ function streamInteractions(
 				service_tier: options?.serviceTier ?? "standard",
 				store: options?.store,
 				background: options?.background ?? false,
-				stream: !options?.background,
+				// Leave stream unset for foreground hooks: adding background alone must still return a handle.
+				stream: options?.stream ?? (options?.background ? false : undefined),
 			};
 			return { strict, steps, original };
 		};
@@ -237,22 +243,26 @@ function streamInteractions(
 				payload.generation_config = { ...payload.generation_config, max_output_tokens: 1 };
 				if (payload.service_tier === "priority") payload.service_tier = "standard";
 			}
+			payload.store ??= options?.store ?? true;
+			payload.background ??= false;
 			if (payload.background && payload.store === false) {
 				throw new Error(
 					"Google Interactions background execution requires store: true; remove store: false or disable background execution.",
 				);
 			}
+			if (options?.disableContinuation && payload.stream && !(options.background && options.stream)) {
+				payload.background = false;
+			}
+			payload.stream = !payload.background || payload.stream === true;
 			// Google rejects argument streaming with any non-function tool. Check the final tool list
 			// after onPayload so hooks cannot accidentally send an incompatible request.
 			if (
 				payload.generation_config?.stream_function_call_arguments !== undefined &&
-				(payload.background || options?.cacheWarm || payload.tools?.some((tool) => tool.type !== "function"))
+				(!payload.stream || options?.cacheWarm || payload.tools?.some((tool) => tool.type !== "function"))
 			) {
 				const { stream_function_call_arguments: _, ...restConfig } = payload.generation_config;
 				payload.generation_config = restConfig;
 			}
-			payload.store ??= true;
-
 			if (useDelta) {
 				const preservesChaining =
 					payload.store &&
@@ -306,17 +316,24 @@ function streamInteractions(
 			wire = await buildWireRequest(false);
 		}
 
+		let reading = false;
 		async function open<T>(send: (params: Request) => Promise<T>): Promise<T> {
 			for (;;) {
+				reading = false;
 				try {
 					return await send(wire.payload);
 				} catch (error) {
+					options?.signal?.throwIfAborted();
+					// HTTP fallback applies only to the initial POST, never a GET or a hook after acceptance.
+					if (reading && !(error instanceof RejectedPreviousInteraction)) throw error;
 					if (previousId && isRejectedPreviousId(error)) {
 						if (key !== undefined && sessionId !== undefined) {
 							setThreadEntry(key, { kind: "rejected", sessionId, id: previousId });
 						}
 						previousId = undefined;
 						delta = undefined;
+						output.rawStopReason = undefined;
+						output.responseId = undefined;
 						await ensureFullContext(false);
 						wire = await buildWireRequest(false);
 						continue;
@@ -333,7 +350,7 @@ function streamInteractions(
 			}
 		}
 
-		if (wire.payload.background) {
+		if (!wire.payload.stream) {
 			const interaction = await open((params) =>
 				request.send((client, opts) => client.interactions.create({ ...params, stream: false }, opts)),
 			);
@@ -359,13 +376,36 @@ function streamInteractions(
 
 		// SDK continuation opens later hops from inside its SSE iterator, outside
 		// Pi's shared rate-limit retry policy. Open each hop through request.send.
-		const sendHop = (params: Request) =>
-			request.send((client, opts) =>
-				client.interactions.create({ ...params, stream: true, automatic_continuation: false }, opts),
+		let started = false;
+		const readHop = async (params: Request, baseUsage?: Usage, onModelStepStart?: () => void) => {
+			const source = await request.send((client, opts) =>
+				client.interactions.create(
+					{
+						...params,
+						stream: true,
+						automatic_continuation: params.background ? undefined : false,
+					},
+					opts,
+				),
 			);
-		let source = await open(sendHop);
-		// HTTP auth failures must be the first event for command credential refresh.
-		events.push({ type: "start", partial: output });
+			reading = true;
+			// HTTP auth failures must be the first event for command credential refresh.
+			if (!started) {
+				started = true;
+				events.push({ type: "start", partial: output });
+			}
+			return readInteraction(source, model, events, output, options, {
+				responseTier: request.serviceTier(),
+				hopBaseUsage: baseUsage,
+				onModelStepStart,
+				stored:
+					// Reading the same background job neither chains to a previous turn nor starts a new hop.
+					params.store && (params.background || !options?.disableContinuation)
+						? { kind: params.background ? "background" : "foreground", request, input: params.input }
+						: undefined,
+			});
+		};
+		let hopResult = await open(readHop);
 		const finalPayload = wire.payload;
 		const payloadMaxOutput = finalPayload.generation_config?.max_output_tokens;
 		const hookChangedMaxOutput = payloadMaxOutput !== initialPayloadMaxOutput;
@@ -379,7 +419,6 @@ function streamInteractions(
 		let hopBaseUsage: Usage | undefined;
 		let initialInputTokens: number | undefined;
 		let extendedDefaultCap = false;
-		let incompleteFallback: IncompleteFallback | undefined;
 
 		const finishTurn = async (
 			finalStatus: string | undefined,
@@ -407,43 +446,10 @@ function streamInteractions(
 			output.googleInteractionsReplay = replayMetadata(output, nativeSteps, thread);
 		};
 
-		for (let hop = 1; ; hop++) {
-			let hopStartedModelStep = false;
-			let hopResult: Awaited<ReturnType<typeof readInteraction>>;
-			try {
-				hopResult = await readInteraction(
-					source,
-					model,
-					events,
-					output,
-					options,
-					request.serviceTier(),
-					hopBaseUsage,
-					() => {
-						hopStartedModelStep = true;
-					},
-				);
-			} catch (error) {
-				if (
-					incompleteFallback &&
-					canFallbackIncompleteRecovery(
-						error,
-						options?.signal,
-						output,
-						incompleteFallback.contentLength,
-						hopStartedModelStep,
-					)
-				) {
-					restoreIncompleteFallback(output, incompleteFallback);
-					await finishTurn(incompleteFallback.status, incompleteFallback.reason, incompleteFallback.id);
-					return;
-				}
-				throw error;
-			}
-			incompleteFallback = undefined;
+		for (let hop = 1; ; ) {
 			const { status, reason, id, token, usage, steps: hopSteps } = hopResult;
 			nativeSteps.push(...hopSteps);
-			if (hop === 1) {
+			if (initialInputTokens === undefined) {
 				const reportedInput = usage?.initial_input_tokens ?? usage?.total_input_tokens;
 				if (reportedInput !== undefined && Number.isFinite(reportedInput) && reportedInput >= 0) {
 					initialInputTokens = reportedInput;
@@ -453,10 +459,11 @@ function streamInteractions(
 				!token ||
 				seenTokens.has(token) ||
 				(finalPayload.store && !id) ||
-				hop >= MAX_FOREGROUND_HOPS ||
+				(hopResult.kind === "terminal" && hop >= MAX_FOREGROUND_HOPS) ||
 				options?.disableContinuation ||
 				options?.cacheWarm
 			) {
+				if (hopResult.kind === "checkpoint") throw hopResult.error;
 				await finishTurn(status, reason, id);
 				return;
 			}
@@ -477,9 +484,12 @@ function streamInteractions(
 					isIncompleteRecovery = true;
 				}
 			}
-			if (status !== "requires_continuation" && !isIncompleteRecovery) {
-				await finishTurn(status, reason, id);
-				return;
+			if (hopResult.kind === "terminal") {
+				if (status !== "requires_continuation" && !isIncompleteRecovery) {
+					await finishTurn(status, reason, id);
+					return;
+				}
+				hop++;
 			}
 			seenTokens.add(token);
 			if (usage) hopBaseUsage = output.usage;
@@ -497,29 +507,25 @@ function streamInteractions(
 				finalPayload.store && id
 					? { ...nextSettings, continuation_token: token, previous_interaction_id: id }
 					: { ...nextSettings, input, continuation_token: token };
-			if (isIncompleteRecovery) {
-				incompleteFallback = {
-					status,
-					reason,
-					id,
-					responseModel: output.responseModel,
-					usage: output.usage,
-					contentLength: output.content.length,
-				};
-				try {
-					source = await sendHop(nextParams);
-				} catch (error) {
-					if (
-						canFallbackIncompleteRecovery(error, options?.signal, output, incompleteFallback.contentLength, false)
-					) {
-						restoreIncompleteFallback(output, incompleteFallback);
-						await finishTurn(incompleteFallback.status, incompleteFallback.reason, incompleteFallback.id);
-						return;
-					}
+			const { responseModel, usage: previousUsage } = output;
+			const contentLength = output.content.length;
+			let hopStartedModelStep = false;
+			try {
+				hopResult = await readHop(nextParams, hopBaseUsage, () => {
+					hopStartedModelStep = true;
+				});
+			} catch (error) {
+				if (
+					!isIncompleteRecovery ||
+					!canFallbackIncompleteRecovery(error, options?.signal, output, contentLength, hopStartedModelStep)
+				)
 					throw error;
-				}
-			} else {
-				source = await sendHop(nextParams);
+				output.rawStopReason = status;
+				output.responseModel = responseModel;
+				output.usage = previousUsage;
+				delete output.recoveryDurationMs;
+				await finishTurn(status, reason, id);
+				return;
 			}
 		}
 	});
@@ -679,44 +685,144 @@ async function* readPlanSse(body: ReadableStream<Uint8Array>): AsyncGenerator<Ss
 	}
 }
 
+class RejectedPreviousInteraction extends Error {}
+
 async function readInteraction(
 	source: AsyncIterable<SseEvent>,
 	model: InteractionModel,
 	events: AssistantMessageEventStream,
 	output: AssistantMessage,
 	options: GoogleInteractionsOptions | undefined,
-	responseTier?: string,
-	hopBaseUsage?: Usage,
-	onModelStepStart?: () => void,
+	{
+		responseTier,
+		hopBaseUsage,
+		onModelStepStart,
+		stored,
+	}: {
+		responseTier?: string;
+		hopBaseUsage?: Usage;
+		onModelStepStart?: () => void;
+		stored?: {
+			kind: "foreground" | "background";
+			request: ReturnType<typeof createInteractionClient>;
+			input: Request["input"];
+		};
+	} = {},
 ) {
 	const steps = new InteractionSteps(events, output);
 	const plan = model.provider === "google-ai-ultra";
-	let completed = false;
+	const background = stored?.kind === "background" ? stored.request : undefined;
+	const seen = background && new Set<string>();
+	const boundaries = background && new Map<number, "step.start" | "step.stop">();
+	let lost: { error: unknown } | undefined;
+	// The creation event has no cursor. Until the first delta, replay from the start of this job.
+	let cursor: Interactions.InteractionGetParamsStreaming | undefined = background && { stream: true };
+	let resumedFrom: Interactions.InteractionGetParamsStreaming | undefined;
+	let terminal = false;
+	let sawStep = false;
 	let interaction: Lifecycle | undefined;
 	let usage: Interactions.Usage | undefined;
 	let status: string | undefined;
 	let token: string | undefined;
 	let id: string | undefined;
 	let tier: string | undefined;
+	let iterator = source[Symbol.asyncIterator]();
 	try {
-		for await (const event of source) {
+		for (;;) {
+			let event: SseEvent;
+			try {
+				const next = await iterator.next();
+				if (next.done) throw new Error("Google Interactions stream ended before a terminal response event");
+				event = next.value;
+			} catch (error) {
+				options?.signal?.throwIfAborted();
+				if (error instanceof Error && error.name === "AbortError") throw error;
+				if (background) {
+					if (!id || !cursor || cursor === resumedFrom) throw error;
+					const position = cursor;
+					resumedFrom = position;
+					const job = id;
+					try {
+						const remaining = await background.send((client, opts) =>
+							client.interactions.get(job, position, opts),
+						);
+						iterator = remaining[Symbol.asyncIterator]();
+					} catch {
+						options?.signal?.throwIfAborted();
+						throw error;
+					}
+					continue;
+				}
+				if (
+					!plan &&
+					token &&
+					(status === "in_progress" || status === "requires_continuation") &&
+					!steps.hasOpenToolCall()
+				) {
+					return {
+						kind: "checkpoint" as const,
+						error,
+						status,
+						reason: "length" as const,
+						id,
+						token,
+						usage,
+						steps: steps.finish(),
+					};
+				}
+				if (!stored || !id) throw error;
+				lost = { error };
+				break;
+			}
 			const previousUsage = usage;
 			const previousTier = tier;
+			// A foreground checkpoint regenerates every subsequent step, even a partial tool call.
+			if (
+				event.event_type === "step.start" ||
+				event.event_type === "step.delta" ||
+				event.event_type === "step.stop"
+			) {
+				sawStep = true;
+				token = undefined;
+				if (event.event_type === "step.delta" && !event.event_id) cursor = undefined;
+			}
+			if (seen && event.event_id) {
+				if (seen.has(event.event_id)) continue;
+				seen.add(event.event_id);
+				cursor = { stream: true, last_event_id: event.event_id };
+			}
+			// GET can replay unnumbered boundaries after the latest numbered delta.
+			if (boundaries && (event.event_type === "step.start" || event.event_type === "step.stop")) {
+				const previous = boundaries.get(event.index);
+				if (previous === "step.stop" || previous === event.event_type) continue;
+				boundaries.set(event.index, event.event_type);
+			}
+			if (
+				event.event_type === "interaction.status_update" ||
+				event.event_type === "interaction.created" ||
+				event.event_type === "interaction.completed"
+			) {
+				const interactionId =
+					event.event_type === "interaction.status_update" ? event.interaction_id : event.interaction.id;
+				if (background && id && interactionId !== id)
+					throw new Error("Google Interactions returned a different background job");
+				if (resumedFrom && event.event_type === "interaction.created") continue;
+				id = interactionId;
+			}
+			terminal = event.event_type === "interaction.completed" || (event.event_type === "error" && !resumedFrom);
 			await options?.onProviderStreamEvent?.(event, model);
 			switch (event.event_type) {
 				case "interaction.created":
 				case "interaction.completed":
 					interaction = event.interaction;
-					id = interaction.id;
 					output.responseId = id;
 					output.responseModel = interaction.model ?? output.responseModel;
 					status = interaction.status;
-					token = interaction.continuation_token ?? token;
+					token = interaction.continuation_token;
 					tier = interaction.service_tier ?? tier;
 					usage = interaction.usage ?? usage;
 					break;
 				case "interaction.status_update":
-					id = event.interaction_id;
 					status = event.status;
 					token = event.continuation_token ?? token;
 					usage = event.usage ?? usage;
@@ -734,25 +840,75 @@ async function readInteraction(
 					usage = event.usage ?? usage;
 					break;
 				case "error":
+					options?.signal?.throwIfAborted();
 					output.rawStopReason = event.error?.code;
+					if (
+						!resumedFrom &&
+						!sawStep &&
+						event.error?.code === "not_found" &&
+						/failed to get completed interaction|previous[_ ]interaction[_ ]id/i.test(event.error.message ?? "")
+					)
+						throw new RejectedPreviousInteraction(event.error.message);
 					throw new Error(event.error?.message ?? "Google Interactions stream returned an error");
 			}
 			if (usage && (usage !== previousUsage || tier !== previousTier)) {
 				output.usage = buildUsage(model, usage, plan ? undefined : (tier ?? responseTier), hopBaseUsage);
 			}
 			options?.signal?.throwIfAborted();
-			if (event.event_type === "interaction.completed") {
-				completed = true;
-				break;
-			}
+			if (event.event_type === "interaction.completed") break;
 		}
-	} catch (error) {
+	} finally {
+		if (background && id && !terminal) background.abandon(id);
 		// The SDK prefetches one frame. Closing its iterator can reject with a disconnect
 		// from that extra read, even though the terminal event was already fully processed.
-		if (!completed) throw error;
+		void iterator.return?.().catch(() => {});
 	}
 	options?.signal?.throwIfAborted();
-	if (!completed) throw new Error("Google Interactions stream ended before a terminal response event");
+	// Foreground streams have no event cursor, but the answer can already be stored when the
+	// terminal event is lost. Background SSE can also omit calls even at requires_action.
+	let restored: GoogleInteractionsReplay["steps"] | undefined;
+	if (stored && id && (lost || (background && status === "requires_action"))) {
+		const lookupStarted = performance.now();
+		let lookupDurationMs: number | undefined;
+		try {
+			const result = await stored.request.result(id, stored.kind);
+			lookupDurationMs = performance.now() - lookupStarted;
+			options?.signal?.throwIfAborted();
+			if (
+				result.id !== id ||
+				isBackgroundPending(result.status) ||
+				result.status === "cancelled" ||
+				(background && result.status !== status)
+			) {
+				throw new Error("Google Interactions returned a different or unfinished result");
+			}
+			if (stopReason(result.status) !== "error") {
+				restored = steps.finishStored(result.steps ?? [], stored.input);
+				if (lost && result.status === "completed" && !restored.length) throw lost.error;
+				if (
+					lost &&
+					result.status === "requires_action" &&
+					!restored.some((step) => step.type === "function_call")
+				) {
+					throw lost.error;
+				}
+			}
+			interaction = result;
+		} catch (error) {
+			options?.signal?.throwIfAborted();
+			if (!lost) throw error;
+			output.recoveryDurationMs = lookupDurationMs ?? performance.now() - lookupStarted;
+			throw lost.error;
+		}
+		status = interaction.status;
+		token = interaction.continuation_token;
+		output.responseId = id;
+		output.responseModel = interaction.model ?? output.responseModel;
+		if (interaction.usage) {
+			usage = interaction.usage;
+			output.usage = buildUsage(model, usage, interaction.service_tier ?? tier ?? responseTier, hopBaseUsage);
+		}
+	}
 	const reason = stopReason(status);
 	output.rawStopReason = status;
 	if (reason === "error") {
@@ -766,7 +922,11 @@ async function readInteraction(
 	if (plan && status === "requires_continuation") {
 		throw new Error(`Google Interactions stream ended with status: ${status}`);
 	}
-	return { status, reason, id, token, usage, steps: steps.finish(interaction?.steps) };
+	const finished = restored ?? steps.finish(interaction?.steps);
+	if (reason === "toolUse" && !finished.some((step) => step.type === "function_call")) {
+		throw new Error("Google Interactions requires action but returned no function call");
+	}
+	return { kind: "terminal" as const, status, reason, id, token, usage, steps: finished };
 }
 
 export function fetchDeferred(
@@ -876,19 +1036,43 @@ function createInteractionClient(model: InteractionModel, options?: ProviderRequ
 		return response;
 	});
 	// SDK retries are off: Pi's shared retry policy handles captured headers and provider limits.
-	const sdkOptions: GoogleGenAIRequestOptions = { signal: options?.signal, retries: { strategy: "none" } };
+	const send = <T>(
+		request: (sdk: typeof client, opts: GoogleGenAIRequestOptions) => Promise<T>,
+		signal = options?.signal,
+		maxRetries = options?.maxRetries,
+	) =>
+		retryGoogleRequest(
+			() => request(client, { signal, retries: { strategy: "none" } }),
+			model,
+			{
+				signal,
+				maxRetries,
+				maxRetryDelayMs: options?.maxRetryDelayMs,
+			},
+			() => failedHeaders,
+		);
 	return {
-		send: <T>(request: (sdk: typeof client, opts: GoogleGenAIRequestOptions) => Promise<T>) =>
-			retryGoogleRequest(
-				() => request(client, sdkOptions),
-				model,
-				{
-					signal: options?.signal,
-					maxRetries: options?.maxRetries,
-					maxRetryDelayMs: options?.maxRetryDelayMs,
-				},
-				() => failedHeaders,
-			),
+		send,
+		result: (id: string, kind: "foreground" | "background") => {
+			// Google can return 500 while the just-finished interaction is becoming readable.
+			const get = (signal?: AbortSignal) =>
+				send(
+					(sdk, opts) => sdk.interactions.get(id, { include_input: false }, opts),
+					signal,
+					options?.maxRetries ?? 1,
+				);
+			if (kind === "background") return get();
+			// Fit the speculative foreground lookup, including retries and body, into one default retry interval.
+			const deadline = AbortSignal.timeout(
+				Math.floor(Math.min(options?.timeoutMs ?? Infinity, DEFAULT_AGENT_RETRY_BASE_DELAY_MS)),
+			);
+			const signal = options?.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+			return raceWithAbortSignal(get(signal), signal);
+		},
+		abandon: (id: string) => {
+			// The stream's own signal is usually already aborted; cancellation must not mask its error.
+			void client.interactions.cancel(id, {}, { retries: { strategy: "none" } }).catch(() => {});
+		},
 		serviceTier: () => tier,
 		threadOwner: async () => {
 			const headers = new Headers(providerHeadersToRecord(model.headers, options?.headers));
@@ -1016,15 +1200,6 @@ function buildUsage(
 	};
 }
 
-interface IncompleteFallback {
-	status: string | undefined;
-	reason: "toolUse" | "stop" | "length" | "error";
-	id: string | undefined;
-	responseModel: string | undefined;
-	usage: Usage;
-	contentLength: number;
-}
-
 function hasVisibleReply(content: readonly AssistantMessage["content"][number][]): boolean {
 	return content.some((block) => (block.type === "text" && block.text.length > 0) || block.type === "toolCall");
 }
@@ -1069,13 +1244,6 @@ function canFallbackIncompleteRecovery(
 	if (signal?.aborted || hopStartedModelStep || output.content.length > contentLength) return false;
 	const errorMessage = formatProviderError(normalizeProviderError(error));
 	return !isContextOverflow({ ...output, stopReason: "error", errorMessage });
-}
-
-function restoreIncompleteFallback(output: AssistantMessage, fallback: IncompleteFallback): void {
-	output.rawStopReason = fallback.status;
-	output.responseId = fallback.id;
-	output.responseModel = fallback.responseModel;
-	output.usage = fallback.usage;
 }
 
 type ThreadEntry =
@@ -1209,38 +1377,11 @@ const REJECTED_PREVIOUS_INTERACTION_400_PATTERN =
 	/previous_interaction_id\s+must\s+point\s+to|cannot\s+continue\s+from\s+an?\s+[\w-]+\s+(?:or\s+[\w-]+\s+)?interaction|previous[_\s]+interaction[_\s]+id\b[^.\n"]*?\bnot\s+found/i;
 
 function isRejectedPreviousId(error: unknown): boolean {
+	if (error instanceof RejectedPreviousInteraction) return true;
 	const norm = normalizeProviderError(error);
 	if (norm.status === 404) return true;
 	if (norm.status !== 400) return false;
 	return REJECTED_PREVIOUS_INTERACTION_400_PATTERN.test(`${norm.message}\n${norm.body ?? ""}`);
-}
-
-function valuesEqual(left: unknown, right: unknown): boolean {
-	if (Object.is(left, right)) return true;
-	if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
-		return false;
-	}
-	if (Array.isArray(left) || Array.isArray(right)) {
-		if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
-		for (let i = 0; i < left.length; i++) {
-			if (!valuesEqual(left[i], right[i])) return false;
-		}
-		return true;
-	}
-	const leftRecord = left as Record<string, unknown>;
-	const rightRecord = right as Record<string, unknown>;
-	let definedLeftCount = 0;
-	for (const key of Object.keys(leftRecord)) {
-		const value = leftRecord[key];
-		if (value === undefined) continue;
-		definedLeftCount++;
-		if (!Object.hasOwn(rightRecord, key) || !valuesEqual(value, rightRecord[key])) return false;
-	}
-	let definedRightCount = 0;
-	for (const key of Object.keys(rightRecord)) {
-		if (rightRecord[key] !== undefined) definedRightCount++;
-	}
-	return definedLeftCount === definedRightCount;
 }
 
 const ADMITTED_FUNCTION_RESULT_MEDIA_TYPES = new Set(["audio", "document", "image", "video"]);

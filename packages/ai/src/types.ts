@@ -809,6 +809,8 @@ export interface AssistantMessage {
 	stopReason: StopReason;
 	deferred?: DeferredHandle;
 	errorMessage?: string;
+	/** Milliseconds already spent trying to recover this error, credited against its retry delay. */
+	recoveryDurationMs?: number;
 	rawStopReason?: string;
 	/** The block a provider wrote in answer to a `providerSummary` request. Such a response has no other content. */
 	providerSummary?: ProviderSummary;

@@ -6368,7 +6368,7 @@ export class AgentSession {
 		if (!settings.enabled || this._retryAttempt >= settings.maxRetries) return false;
 
 		this._retryAttempt++;
-		const delayMs = retryDelayMs(settings, this._retryAttempt);
+		const delayMs = retryDelayMs(settings, this._retryAttempt, message.recoveryDurationMs);
 		const controller = new AbortController();
 		this._retryAbortController = controller;
 		try {
