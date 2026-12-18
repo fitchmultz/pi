@@ -5879,7 +5879,7 @@ export class InteractiveMode {
 	}
 
 	private handleDequeue(): void {
-		const restored = this.restoreQueuedMessagesToEditor();
+		const restored = this.restoreQueuedMessagesToEditor({ scope: "user" });
 		if (restored === 0) {
 			this.showStatus("No queued messages to restore");
 		} else {
@@ -6120,12 +6120,9 @@ export class InteractiveMode {
 		};
 	}
 
-	/**
-	 * Clear all queued messages and return their contents.
-	 * Clears both session queue and compaction queue.
-	 */
-	private clearAllQueues(): { steering: string[]; followUp: string[] } {
-		const { steering, followUp } = this.session.clearQueue();
+	/** Collect prompts from both the session and the compaction queue. */
+	private clearAllQueues(scope?: "all" | "user"): { steering: string[]; followUp: string[] } {
+		const { steering, followUp } = this.session.clearQueue(scope);
 		const compactionSteering = this.compactionQueuedMessages
 			.filter((msg) => msg.mode === "steer")
 			.map((msg) => msg.text);
@@ -6159,9 +6156,13 @@ export class InteractiveMode {
 		}
 	}
 
-	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; currentText?: string }): number {
+	private restoreQueuedMessagesToEditor(options?: {
+		abort?: boolean;
+		currentText?: string;
+		scope?: "all" | "user";
+	}): number {
 		if (options?.abort) this.options?.managedRestart?.interrupt();
-		const { steering, followUp } = this.clearAllQueues();
+		const { steering, followUp } = this.clearAllQueues(options?.scope);
 		const allQueued = [...steering, ...followUp];
 		if (allQueued.length === 0) {
 			this.updatePendingMessagesDisplay();
