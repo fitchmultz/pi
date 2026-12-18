@@ -19,11 +19,24 @@ import { frames, leaveTheEnd, loadAll, rest } from "../../../test/transcript-pag
 
 const ANSWER = "test/plugins/transcript-answer";
 
-/** Global Settings' scroller in the main area, its Plugins row; a session's transcript scroller and its ⚙. */
+/** Global Settings' scroller in the main area, its Plugins row; a session's transcript scroller. */
 const SETTINGS = "[data-coding-hosted-settings]";
 const PLUGINS_ROW = "[data-chrome-plugins-row]";
 const TRANSCRIPT = "[data-transcript-scroller]";
-const SESSION_GEAR = '[data-coding-settings-gear="off"]';
+
+/** The page opener (`test/plugins/page-opener`): it opens p3's screen, leaving the session. */
+const OPENER = "test/plugins/page-opener";
+
+/**
+ * Leaves session `w.deployFix` for p3's screen, through the page's host: the way out is no matter here, Back is (a
+ * session's header has no ⚙ to leave by).
+ */
+async function leaveSession(w: CodingWorld): Promise<void> {
+	await w.page.browser.wait(`document.documentElement.dataset.pageOpener !== undefined`);
+	await w.page.browser.evaluate(
+		`window.dispatchEvent(new CustomEvent("page-opener.open", { detail: ${JSON.stringify(w.p3)} }))`,
+	);
+}
 
 /** One frame's look at the scroller: what `look` read of it (null: not drawn), whether it is the node first drawn. */
 type Sample<T> = readonly [look: T | null, same: boolean];
@@ -166,8 +179,8 @@ describe("Back keeps a screen's scroll position in the coding app", { skip: BROW
 			});
 
 	for (const viewport of [PHONE, DESKTOP] as const satisfies readonly Viewport[])
-		it(`a session's transcript scrolled up, its ⚙, Back (${viewport.phone ? "phone" : "desktop"})`, async () => {
-			const w = await codingWorld(viewport, "light", "owner", [ANSWER]);
+		it(`a session's transcript scrolled up, another screen, Back (${viewport.phone ? "phone" : "desktop"})`, async () => {
+			const w = await codingWorld(viewport, "light", "owner", [ANSWER, OPENER]);
 			try {
 				const { browser } = w.page;
 				await w.page.open(pathTo([w.pi, w.p3, w.deployFix], "?app=pi.coding.app"));
@@ -177,7 +190,7 @@ describe("Back keeps a screen's scroll position in the coding app", { skip: BROW
 				await leaveTheEnd(browser);
 				assert.equal(await scrollTo(browser, TRANSCRIPT, 600), 600);
 				const left = await browser.evaluate<TopRow>(TOP_ROW);
-				await browser.click(SESSION_GEAR);
+				await leaveSession(w);
 				await browser.wait(`!(${drawn(TRANSCRIPT)})`);
 				heldRow(await back(browser, TRANSCRIPT, TOP_ROW_OF, "history.back"), left);
 				assert.deepEqual(browser.errors, []);
@@ -191,7 +204,7 @@ describe("Back keeps a screen's scroll position in the coding app", { skip: BROW
 	// measure.
 	for (const viewport of [{ ...PHONE, height: 400 }, DESKTOP] as const satisfies readonly Viewport[])
 		it(`the row at the transcript's top stays there after Back, the rows above laid out anew (${viewport.phone ? "phone" : "desktop"})`, async () => {
-			const w = await codingWorld(viewport, "light", "owner", [ANSWER]);
+			const w = await codingWorld(viewport, "light", "owner", [ANSWER, OPENER]);
 			try {
 				const { browser } = w.page;
 				await w.page.open(pathTo([w.pi, w.p3, w.deployFix], "?app=pi.coding.app"));
@@ -206,7 +219,7 @@ describe("Back keeps a screen's scroll position in the coding app", { skip: BROW
 				await frames(browser, 5);
 				await rest(browser);
 				const left = await browser.evaluate<TopRow>(TOP_ROW);
-				await browser.click(SESSION_GEAR);
+				await leaveSession(w);
 				await browser.wait(`!(${drawn(TRANSCRIPT)})`);
 				heldRow(await back(browser, TRANSCRIPT, TOP_ROW_OF, "history.back"), left);
 				// And once the rows above settled.
@@ -223,13 +236,13 @@ describe("Back keeps a screen's scroll position in the coding app", { skip: BROW
 			}
 		});
 
-	// Back after a reload on the session's Settings page (or once the conversation's hold let go, 30 s after the
+	// Back after a reload on another screen (or once the conversation's hold let go, 30 s after the
 	// transcript went): the transcript loads its last page only, so the row the reader saw is not among its rows. The
 	// chrome asks for it (`data-scroll-wanted`), the list loads earlier pages until it is in and answers where it lies
 	// (`data-scroll-wanted-at`), and the row is put back at its offset.
 	for (const viewport of [{ ...PHONE, height: 400 }, DESKTOP] as const satisfies readonly Viewport[])
 		it(`the row at the transcript's top is loaded and put back after a reload and Back (${viewport.phone ? "phone" : "desktop"})`, async () => {
-			const w = await codingWorld(viewport, "light", "owner", [ANSWER]);
+			const w = await codingWorld(viewport, "light", "owner", [ANSWER, OPENER]);
 			try {
 				const { browser } = w.page;
 				await w.page.open(pathTo([w.pi, w.p3, w.deployFix], "?app=pi.coding.app"));
@@ -244,10 +257,10 @@ describe("Back keeps a screen's scroll position in the coding app", { skip: BROW
 				await frames(browser, 5);
 				await rest(browser);
 				const left = await browser.evaluate<TopRow>(TOP_ROW);
-				await browser.click(SESSION_GEAR);
+				await leaveSession(w);
 				await browser.wait(`!(${drawn(TRANSCRIPT)})`);
 				await browser.reload();
-				await browser.wait(drawn(SETTINGS));
+				await browser.wait(drawn("[data-coding-start-composer]"));
 				await browser.evaluate("void history.back()");
 				await browser.wait(drawn(TRANSCRIPT));
 				await browser.wait(
@@ -268,7 +281,7 @@ describe("Back keeps a screen's scroll position in the coding app", { skip: BROW
 
 	for (const viewport of [PHONE, DESKTOP] as const satisfies readonly Viewport[])
 		it(`a transcript left at its end is at its new end after Back (${viewport.phone ? "phone" : "desktop"})`, async () => {
-			const w = await codingWorld(viewport, "light", "owner", [ANSWER]);
+			const w = await codingWorld(viewport, "light", "owner", [ANSWER, OPENER]);
 			try {
 				const { browser } = w.page;
 				await w.page.open(pathTo([w.pi, w.p3, w.deployFix], "?app=pi.coding.app"));
@@ -276,7 +289,7 @@ describe("Back keeps a screen's scroll position in the coding app", { skip: BROW
 				await converse(w, 10);
 				await browser.wait(`document.querySelectorAll("[data-transcript-answer]").length > 2`);
 				await rest(browser);
-				await browser.click(SESSION_GEAR);
+				await leaveSession(w);
 				await browser.wait(`!(${drawn(TRANSCRIPT)})`);
 				await converse(w, 3, 10);
 				await browser.evaluate("void history.back()");

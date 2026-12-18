@@ -1,11 +1,6 @@
-// `Files { workspace, machine }` on the server: admitted by the machine rule for a person, live (one derive over what
-// the workspace gives the caller, `givesTo`), and each call reaching the machine anew, then placing its path
-// (`places.ts`); its `home` read once while followed (a failure its value, read again at `refresh`); a search asks the
-// machine's daemon search, kept per object (`file-index.ts`; the object lingers a minute so typing pauses and a closed
-// list keep it), else lists the folder within bounds (`search.ts`); a completion reads one folder (`complete.ts`); a
-// download's or a page's address is signed in for its file only, as an upload's is, into any folder or the workspace's
-// uploads folder (`attach`, `attachments.ts`). A folder's entries and a shown path are objects of their own
-// (`folder-listing.ts`), admitted by the same rule.
+// `Files { workspace, machine }` on the server: admitted by the machine rule for a person, live.
+// Each call reaches the machine anew. The machine's daemon search is kept per object, which lingers a minute so typing
+// pauses and a closed list keep it. A download's, a page's or an upload's address is signed in for its file only.
 
 import {
 	type Admission,
@@ -25,8 +20,13 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { type MachineId, MachineV1 } from "@earendil-works/p4/v1/environments";
-import { callerOfPrincipal, givesTo, Things } from "@earendil-works/p4/v1/server";
-import { MachineConnections, type MachineHost, machineDenial } from "@earendil-works/p4/v1/server/environments";
+import { callerOfPrincipal, givesTo, placedFolder, Things } from "@earendil-works/p4/v1/server";
+import {
+	MachineConnections,
+	type MachineHost,
+	machineDenial,
+	scratchRootOf,
+} from "@earendil-works/p4/v1/server/environments";
 import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
 import { attachTarget } from "./attachments.ts";
 import { completeIn } from "./complete.ts";
@@ -79,10 +79,12 @@ export function serveFiles(host: FacetHost<P4Principal>): void {
 					const at = await reach(ctx);
 					return entryOf(must(await at.env.fileInfo(await realPathOn(at, path, ctx), ctx)));
 				},
-				search: async ({ folder, query }, ctx) => {
+				search: async ({ folder, query, only }, ctx) => {
 					const at = await reach(ctx);
 					const where = await realPathOn(at, folder, ctx);
-					return (await index.value.search(at, where, query, ctx)) ?? searchFiles(at, where, query, ctx);
+					return (
+						(await index.value.search(at, where, query, ctx, only)) ?? searchFiles(at, where, query, ctx, only)
+					);
 				},
 				complete: async ({ folder, prefix }, ctx) => {
 					const at = await reach(ctx);
@@ -137,16 +139,27 @@ export function serveFiles(host: FacetHost<P4Principal>): void {
 	serveFolderListing(host, admitUser);
 }
 
-/** The machine's home folder, as its host gives it, placed; or why not. */
+/** The machine's home folder, as its host gives it, placed, with its scratch root; or why not. */
 async function homeOf(reach: (ctx: Context) => Promise<MachineHost>, context: Context): Promise<HomeRead> {
 	try {
+		const at = await reach(context);
 		// The machine's home as its host gives it, placed at its connect (`MachineHost.home`: This device's is the server
 		// option `home`, where a session with no folder starts), so it is the keeper's home too.
-		return { kind: "found", home: (await reach(context)).home };
+		return { kind: "found", home: at.home, scratch: await scratchRootOn(at, context) };
 	} catch (error) {
 		context.abortSignal?.throwIfAborted();
 		return failureOf(error);
 	}
+}
+
+/**
+ * The folder `at`'s scratch folders go in (`scratchRootOf`), placed as the keeper places each one it makes; as the host
+ * gives it while none was made (nothing there to place).
+ */
+async function scratchRootOn(at: MachineHost, context: Context): Promise<string> {
+	const root = scratchRootOf(at);
+	const placed = await placedFolder(at.env, root, context);
+	return placed.ok ? placed.value : root;
 }
 
 /** An entry as a machine lists it. */

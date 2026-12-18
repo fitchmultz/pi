@@ -716,8 +716,8 @@ export class ModelRuntime implements Models {
 				return { kind: "provider-unavailable", detail: `provider ${quoted} is not registered` };
 			// Composition order: base catalog, models.json models, extension models, OAuth modifyModels,
 			// then models.json modelOverrides. A layer only explains the absence of a model it received.
-			const listsModel = (models: readonly { id: string }[] | undefined) =>
-				models?.some((m) => m.id === modelId) ?? false;
+			const listsModel = (models: readonly Pick<AnyModel, "id" | "type">[] | undefined) =>
+				models?.some((m) => (m.type ?? "chat") === "chat" && m.id === modelId) ?? false;
 			const native = this.nativeExtensionProviders.get(providerId);
 			const jsonModels = this.config.getProvider(providerId)?.models;
 			if (

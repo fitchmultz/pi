@@ -1,26 +1,26 @@
-// The mentions plugin's contract for web facets (`@earendil-works/p4/v1/web/mentions`, target §18, §19): how the page
-// finds, shows and opens a mention type. A type's page side (`mentionType`) gives its group's heading and icon, a
-// `Source` (a component the composer's `@` and cmd+K render while a query is typed, which reports what it found per
-// query, never returns it), the chip a sent or composed mention of it shows, where a click on that chip goes, how a
-// path an answer wrote is read as a mention of it (`PathReader`), and the place a chip of it adds to where the
-// composer's sources look (`scope`: a workspace, a folder). `MentionTypes` holds them by type name, each with its
-// group: people and agents, things here (every kind opted in with `thingMention`, one group), or a group of its own. A
-// mention as the composer holds it (`MentionChip`, in drafts). Types, schemas and registrations only; mentions on a
-// drag (`mention-drag.ts`) and a source's search (`mention-search.ts`) come from their own files.
+// The mentions plugin's web contract (`@earendil-works/p4/v1/web/mentions`): how the page finds, shows, opens mentions.
+// A `Source` is a component rendered while a query is typed: it reports what it found per query, never returns it; the
+// list of their reports as the composer's `@` and the command menu's Go to show it (`useReportedList`).
 
 import {
+	arr,
+	bool,
 	type Ctx,
 	collect,
 	type FacetSelf,
 	type JsonValue,
 	lit,
 	type MessageData,
+	map,
+	nul,
+	num,
 	obj,
 	type P4Principal,
+	recursive,
 	type Static,
 	str,
 	type TableItem,
-	unknown,
+	union,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import type { SentMention } from "@earendil-works/p4/v1/harness";
@@ -38,6 +38,19 @@ export {
 } from "./mention-drag.ts";
 export { useMentionSearch } from "./mention-search.ts";
 export { byRank } from "./rank.ts";
+export {
+	groupOrder,
+	groupRank,
+	type ListGroup,
+	type ListItem,
+	type ListLimits,
+	type ListReport,
+	type ListSource,
+	type ReportedList,
+	type ShownGroup,
+	type ShownList,
+	useReportedList,
+} from "./reported-list.ts";
 export { type ThingMentionPage, thingMention } from "./things-web.ts";
 
 /** A type's page side: how `@` and cmd+K find it, how a mention of it looks, where a click on one goes. */
@@ -47,13 +60,21 @@ export type MentionTypePage<R extends JsonValue> = {
 	readonly icon: ComponentType;
 	/** What matches a query, rendered while one is typed; none: never suggested (a type only code inserts). */
 	readonly source?: ComponentType<SourceProps<R>>;
-	/** How a mention of it shows; none: the generic chip (its icon and label, its title as the tooltip). */
+	/**
+	 * How a mention of it shows; none: the generic chip (its icon and label, its title as the tooltip). A sent chip that
+	 * opens is named by what this chip reads aloud, then what it is (`describe`): it reads its visible words first.
+	 */
 	readonly chip?: ComponentType<ChipProps<R>>;
 	/**
 	 * Where a click on a sent mention of `subject` (labelled `label`) goes; `where` is the chip's. None, or `undefined`
 	 * for a subject: the chip opens nothing.
 	 */
 	readonly open?: (subject: R, label: string, where: MentionWhere) => OpenAt | undefined;
+	/**
+	 * A quick look at a sent mention, which a press on its chip shows instead of going where `open` says (a picture's
+	 * file full screen); none: the chip opens as `open` says.
+	 */
+	readonly look?: MentionLook<R>;
 	/** What a screen reader says a chip of `subject` is ("person"); none: the title. */
 	readonly describe?: (subject: R) => MessageData;
 	/**
@@ -73,12 +94,35 @@ export type MentionTypePage<R extends JsonValue> = {
 	 */
 	readonly scope?: (subject: R, label: string, where: MentionWhere) => MentionScope | undefined;
 	/**
-	 * How the paths the agent writes in answers (a code span, a link's target, a `file://` address) are read as
-	 * mentions of it: rendered once per shown conversation, it reports a `read` (again whenever what it reads with
-	 * changes; `undefined` while it can't read). None: the type takes no path. The first type in plugin order with one
-	 * reads every path.
+	 * How the paths the agent writes in answers (a code span) and a call acts on are read as mentions of it: rendered
+	 * once per shown conversation, it reports a `PathReading` (again whenever what it reads with changes; `undefined`
+	 * while it can't place paths). None: the type takes no path. The first type in plugin order with one reads every
+	 * path.
 	 */
 	readonly pathReader?: ComponentType<PathReaderProps<R>>;
+};
+
+/**
+ * A type's quick look (`MentionTypePage.look`): whether a mention of `subject` labelled `label` has one (a file's when
+ * it is a picture), and the component drawing it, mounted beside the transcript's rows while it shows.
+ */
+export type MentionLook<R extends JsonValue> = {
+	readonly shows: (subject: R, label: string) => boolean;
+	readonly component: ComponentType<LookProps<R>>;
+};
+
+/**
+ * What a quick look is drawn with: the mention, where its chip is, the chip it grows from (`origin`), where the chip
+ * opens it otherwise (`open`, `undefined` where it opens nothing here: the look's Open in tab), and `ended`, called once
+ * it closed (`closed`) or could not show (`failed`: the chip then opens as `open` says, where the reason shows).
+ */
+export type LookProps<R extends JsonValue> = {
+	readonly subject: R;
+	readonly label: string;
+	readonly where: MentionWhere;
+	readonly origin: Element | null;
+	readonly open: (() => void) | undefined;
+	readonly ended: (how: "closed" | "failed") => void;
 };
 
 /**
@@ -90,19 +134,51 @@ export type DragFile = {
 	readonly url: (ctx: Ctx<P4Principal>) => Promise<string>;
 };
 
-/** What a type's `PathReader` is rendered with: where the conversation shows, and where it reports its `read`. */
+/** What a type's `PathReader` is rendered with: where the conversation shows, and where it reports its reading. */
 export type PathReaderProps<R extends JsonValue> = {
 	readonly where: MentionWhere;
-	/** Takes the reader's `read`, or `undefined` while it can't read; keeps its identity per reader. */
-	readonly report: (read: PathRead<R> | undefined) => void;
+	/** Takes the reader's reading, or `undefined` while it can't place paths; keeps its identity per reader. */
+	readonly report: (reading: PathReading<R> | undefined) => void;
 };
 
 /**
- * What path `path` names (as an answer wrote it, without a `file://` scheme or a line after it, `:12`, `#L12`: full,
- * from the home folder `~/…`, or relative to where the conversation works): a subject, or `undefined` when it names
- * nothing the reader may open (the words stay as written); it rejects when it can't be asked now (asked again later).
+ * How a type reads the paths an answer wrote (as written, without a `file://` scheme or a line after it, `:12`, `#L12`:
+ * full, from the home folder `~/…`, or relative to where the conversation works). `place`: where a path would be, from
+ * its form alone, asking nothing (a chip draws from it; `undefined`: it can't be one of this type's). `check`: what it
+ * names now, asked when its chip is pressed: the path itself, else what a search below where it was placed finds
+ * ending in it (a bare `install.md` for `docs/install.md`).
  */
-export type PathRead<R extends JsonValue> = (path: string) => Promise<R | undefined>;
+export type PathReading<R extends JsonValue> = {
+	readonly place: (path: string) => PathSubject<R> | undefined;
+	readonly check: PathRead<R>;
+};
+
+/**
+ * What path `path` names now (`PathCheck`); it rejects when it can't be asked now (asked again at the next press).
+ */
+export type PathRead<R extends JsonValue> = (path: string) => Promise<PathCheck<R>>;
+
+/**
+ * What a press found a path names: one subject (`found`: the path itself, as the reader found it, or the one entry a
+ * search found ending in it), several entries ending in it to choose from (`several`, each `shown` as its path below
+ * where the search looked), or none (`none`: `searched`, where the search looked, `undefined` where nothing was
+ * searched); `partial`: the search was cut short (a very large folder), so it may have missed some.
+ */
+export type PathCheck<R extends JsonValue> =
+	| ({ readonly kind: "found" } & PathSubject<R>)
+	| {
+			readonly kind: "several";
+			readonly found: readonly (PathSubject<R> & { readonly shown: string })[];
+			readonly partial: boolean;
+	  }
+	| { readonly kind: "none"; readonly searched: string | undefined; readonly partial: boolean };
+
+/**
+ * What a path names, as its reader found it: the mention's subject, and how its chip is labelled from the words that
+ * wrote it (the words themselves, or as the type labels such a mention: a folder's with a slash at its end, which says
+ * where a click on it goes).
+ */
+export type PathSubject<R extends JsonValue> = { readonly subject: R; readonly label: (written: string) => string };
 
 /**
  * What a source is rendered with: the query, where the composer is, the place it looks in (`scope`: the list renders a
@@ -124,7 +200,9 @@ export type SourceProps<R extends JsonValue> = {
 /**
  * What a source found for `query`: its items (20 at most), whether more may still come (`done: false`), whether they
  * are one step of a path (`step`: a folder's entries, as a shell lists them; its group shows more of them), and, when
- * the search failed, what the list says instead of "Nothing found" (`error`).
+ * the search failed, what the list says instead of "Nothing found" (`error`). No items and `done: false` says nothing
+ * found yet (a search on its way): the list keeps what the source found before, shown and never picked, until its next
+ * report with items or `done`.
  */
 export type Found<R extends JsonValue> = {
 	readonly query: string;
@@ -189,6 +267,14 @@ export type ChipTooltipProps = {
 export type MentionOutcome = SentMention["outcome"];
 
 /**
+ * A mention's subject as a chip holds it: a JSON value, whichever type's (its type's own schema checks it when it is
+ * sent), so a draft holding chips is data its slot can store.
+ */
+const ChipSubject = recursive<JsonValue>(mentionsPlugin.id("json"), (self) =>
+	union([str(), num(), bool(), nul(), arr(self), map(self)]),
+);
+
+/**
  * A mention as the composer holds it (an Elanor chip: `id` is the editor's, one per chip), every type alike: people,
  * things, files. Stored in drafts.
  */
@@ -197,7 +283,7 @@ export const MentionChip = obj({
 	id: str(),
 	label: str({ min: 1, max: LABEL_MAX }),
 	type: MentionTypeName,
-	subject: unknown(),
+	subject: ChipSubject,
 });
 
 /** A mention as the composer holds it (see `MentionChip`). */

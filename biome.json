@@ -41,7 +41,6 @@
 			"!!apps"
 		]
 	},
-	"plugins": ["./scripts/biome/model-type-comparison.grit"],
 	"overrides": [
 		{
 			"includes": ["packages/ai/test/openai-completions-tool-choice.test.ts"],

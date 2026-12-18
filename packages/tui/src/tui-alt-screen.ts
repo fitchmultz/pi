@@ -2445,11 +2445,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	/**
-	 * Activate every deferred image/component across all scroll views and await any in-flight
+	 * Mount the full document, activate every deferred image/component across all scroll views and await any in-flight
 	 * async loads and PNG or Sixel encodings. Call before `stop()` when printing the full
 	 * document on exit with deferred image loads or an async image encoder registered.
 	 */
 	async flushDeferredImages(extraRoot?: Component): Promise<void> {
+		this.onEnsureFullContent?.();
 		const loads: Promise<void>[] = [];
 		const visited = new Set<Component>();
 		const visitComponent = (component: Component): void => {

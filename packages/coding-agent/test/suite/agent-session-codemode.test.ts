@@ -378,6 +378,32 @@ return errors;
 		);
 	});
 
+	it("says a tool only scripts reach is callable from a codemode script when the model calls it directly", async () => {
+		const harness = await setup([
+			(pi) => {
+				pi.registerTool({ ...createToolDefinitionFromAgentTool(echoTool), name: "note_add", exposure: "codemode" });
+			},
+		]);
+		const direct = async (name: string) => {
+			harness.setResponses([
+				fauxAssistantMessage([fauxToolCall(name, { text: "a" })], { stopReason: "toolUse" }),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("go");
+			return getToolResult(harness, name).content;
+		};
+		expect(await direct("note_add")).toEqual([
+			{
+				type: "text",
+				text: 'Tool note_add is not directly declared. Call it through codemode with `return await tools.note_add({ ... })` (or inspect it with `return await api("note_add")`).',
+			},
+		]);
+		expect(await direct("nope")).toEqual([{ type: "text", text: "Tool nope not found" }]);
+		// Without codemode active, nothing says to call it from a script.
+		harness.session.setActiveToolsByName(["echo"]);
+		expect(await direct("note_add")).toEqual([{ type: "text", text: "Tool note_add not found" }]);
+	});
+
 	function registerLab(pi: ExtensionAPI) {
 		const lab = { name: "lab", description: "Lab tools" };
 		const namespaces = [
@@ -1279,7 +1305,7 @@ describe("codemode options and store", () => {
 		);
 		expect(result.isError).toBe(false);
 		expect(checkSavedImages(resultText(result))).toBe(
-			"==> text 1/2 <==\nhello\n==> text 2/2 <==\nRead image file [image/png]\n<saved>\n<image>",
+			"==> text 1/2 <==\nhello\n==> text 2/2 <==\nRead image file pixel.png [image/png]\n<saved>\n<image>",
 		);
 		expect(result.content.at(-1)).toEqual({ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" });
 	});
@@ -1310,7 +1336,7 @@ describe("codemode options and store", () => {
 			'read {"path":"alpha.md"}\n# Alpha\nfirst\n',
 			expect.stringMatching(/^read \{"path":"beta\.md"\}\nFAILED: ENOENT: no such file or directory[^\n]*beta\.md/),
 			'grep {"pattern":"Alpha","path":"alpha.md"}\nalpha.md:1: # Alpha\n',
-			'read {"path":"pixel.png"}\nRead image file [image/png]\n<saved>\n<image>\n',
+			'read {"path":"pixel.png"}\nRead image file pixel.png [image/png]\n<saved>\n<image>\n',
 			"fulfilled rejected fulfilled fulfilled",
 		]);
 		expect((result.details as unknown as CodemodeToolDetails).calls.map((call) => call.status)).toEqual([

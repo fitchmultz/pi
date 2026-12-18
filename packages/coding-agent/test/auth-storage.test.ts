@@ -1,3 +1,4 @@
+// vitest: isolated (AuthStorage shares read state with the first auth.json path a process opens, module-level)
 import fs, {
 	chmodSync,
 	existsSync,

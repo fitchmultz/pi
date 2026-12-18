@@ -1,16 +1,8 @@
-// The `file` mention type on the session's worker (ERNDL-710, target §6 "Mentions"): a mentioned file or folder read as
-// a tool would read it. On the machine the conversation's tools run on, through the environment they get now
-// (`ExpandAt.tools`: the conversation's location on a machine held with Work now, its reference live), so a mention
-// reads exactly what a tool could. On another machine, through the environment the agents get there (`ExpandAt.envAt`
-// at the path's folder: a machine they hold with Work now), its block saying (`note`) that it lives on another machine
-// than where the conversation's tools run and how to move there to use them (the machine's id in the block is one the
-// agents work on, so it tells them nothing they may not know). Else unavailable, with no path and no content, saying why
-// and what would make it readable: a machine the agents may not work on (a person can give them Work there), or no
-// machine at all to read with. What the model reads, its path resolved on that machine first (a link to a folder is the
-// folder, to a file the file): a folder's entries (folders first, by name, `FOLDER_NAMES` of them); an image (PNG,
-// JPEG, GIF, WebP by its bytes, whatever its name; at most `IMAGE_MAX`) as one image block, which the harness fits to
-// the model; a text file's start, within the mention's budget of bytes and lines, saying where it stopped; of a binary
-// file only its size (the opened file's); a path the machine doesn't find fails with a fixed reason.
+// The `file` mention type on the session's worker (target §6): a mentioned file or folder read as a tool would read it.
+// On the machine the conversation's tools run on it reads through the environment they get now, so a mention reads
+// exactly what a tool could. On another machine it reads through the agents' environment there, its block saying so
+// (the machine's id is one the agents work on, so it tells them nothing they may not know). Else it is unavailable,
+// with its machine and path (the mention's ids) and no content, saying why and what would make it readable.
 
 import { agentTool, type Context, type FacetSelf, parentPath } from "@earendil-works/p4/v1";
 import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
@@ -20,6 +12,7 @@ import {
 	type Budget,
 	type ExpandAt,
 	type Expanded,
+	type MentionAttribute,
 	type MentionTypeWorker,
 	mentionExpander,
 } from "@earendil-works/p4/v1/worker/mentions";
@@ -36,24 +29,23 @@ export function fileMentionWorker(self: FacetSelf): void {
 /** What a mention read on another machine says (the model reads it): where it is, and how to use the tools there. */
 export const ELSEWHERE =
 	"it lives on another machine than where this conversation's tools run; to use your tools on it, move your " +
-	`location there with ${agentTool(SessionWorkspace.name, "edit")}`;
+	`location there with ${agentTool(SessionWorkspace.name, "configure")}`;
 
 /**
  * The `file` mention type's worker side: readable on the conversation's tools' machine, read through their
  * environment, or on another machine the agents work on, read through theirs there (see the file's head).
  */
 export const FILE_EXPANDER: MentionTypeWorker<FileSubject> = {
+	ids: ({ machine, path }) => [
+		["machine", machine],
+		["path", path],
+	],
 	available: async (subject, at, ctx) =>
 		(await readerOf(subject, at, ctx)).kind === "unavailable" ? UNAVAILABLE : READABLE,
 	expand: async (subject, at, budget, ctx) => {
 		const reader = await readerOf(subject, at, ctx);
 		if (reader.kind === "unavailable") return reader;
-		const ids = [
-			["machine", subject.machine],
-			["path", subject.path],
-		] as const;
-		const attributes = reader.kind === "tools" ? ids : [...ids, ["note", ELSEWHERE] as const];
-		return expandPath(reader.env, subject.path, attributes, budget, ctx);
+		return expandPath(reader.env, subject.path, reader.kind === "tools" ? NO_NOTE : READ_ELSEWHERE, budget, ctx);
 	},
 };
 
@@ -110,8 +102,11 @@ function failedOf(code: string): Expanded {
 const NOT_FOUND = "not found on the machine";
 const UNREADABLE = "the machine could not read it";
 
-/** A `<mention>` block's attributes: the machine and the path, the ids the tools take; `note` read elsewhere. */
-type Attributes = readonly (readonly [string, string])[];
+/** A `<mention>` block's attributes after its ids (the machine and the path): `note` when read elsewhere. */
+type Attributes = readonly MentionAttribute[];
+
+const NO_NOTE: Attributes = [];
+const READ_ELSEWHERE: Attributes = [["note", ELSEWHERE]];
 
 /** How many of a folder's entries the model reads. */
 export const FOLDER_NAMES = 200;

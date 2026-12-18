@@ -1,7 +1,6 @@
-// A restore of a scroller's position (`entry-scroll.ts`, the main area's at Back, Forward, a reload): the scroller put
-// at the position at once where its content reaches it, else again as the content comes, until the content has not
-// grown for a while (`QUIET_MS`, our stand-in for the browser's load event), the person acts on the scroller, or
-// something else scrolls it. The browser's scroll anchoring is off on the scroller meanwhile (`data-restoring`).
+// A restore of a scroller's position (`entry-scroll.ts`: at Back, Forward, a reload). It retries as the content comes
+// until the content has not grown for `QUIET_MS` (our stand-in for the browser's load event), the person acts on the
+// scroller, or something else scrolls it. The browser's scroll anchoring is off meanwhile (`data-restoring`).
 
 import type { Position } from "./entry-positions.ts";
 
@@ -124,12 +123,32 @@ export function restore(element: HTMLElement, aim: () => Aim, ended: () => void)
 	};
 	const scrolled = () => void yielded();
 	const sizes = new ResizeObserver(check);
-	// A new child of the main area is watched for its size (how far down it reaches counts); a change deeper in
-	// it (an element placed past the end, a text grown in one placed absolutely) is tried at once.
+	// Watch the scroller's direct child boxes. A command scope (`display: contents`) has no box to resize: the
+	// view inside it can shrink and clamp the position before the next scroll event, so watch its children instead,
+	// including those added later. A box that left its parent is watched no more (the observer would keep it, and a
+	// view drawn anew in its place, while the restore waits). Changes deeper in the view still retry the restore
+	// without watching every row.
+	const parents = new WeakSet<Node>([element]);
+	const watch = (node: Element) => {
+		if (getComputedStyle(node).display !== "contents") {
+			sizes.observe(node);
+			return;
+		}
+		parents.add(node);
+		for (const child of node.children) watch(child);
+	};
+	const unwatch = (node: Element) => {
+		sizes.unobserve(node);
+		if (!parents.delete(node)) return;
+		for (const child of node.children) unwatch(child);
+	};
 	const changes = new MutationObserver((records) => {
-		for (const record of records)
-			if (record.target === element)
-				for (const node of record.addedNodes) if (node instanceof Element) sizes.observe(node);
+		for (const record of records) {
+			if (!parents.has(record.target)) continue;
+			for (const node of record.removedNodes)
+				if (node instanceof Element && node.parentNode !== record.target) unwatch(node);
+			for (const node of record.addedNodes) if (node instanceof Element) watch(node);
+		}
 		check();
 	});
 	const stop = () => {
@@ -152,7 +171,7 @@ export function restore(element: HTMLElement, aim: () => Aim, ended: () => void)
 		if (quiet === undefined) settle();
 	});
 	sizes.observe(element);
-	for (const child of element.children) sizes.observe(child);
+	for (const child of element.children) watch(child);
 	changes.observe(element, { childList: true, subtree: true, attributes: true, characterData: true });
 	element.addEventListener("scroll", scrolled, { passive: true });
 	// A load does not bubble: heard in the capture phase, from any image or frame in the view.
@@ -165,7 +184,13 @@ export function restore(element: HTMLElement, aim: () => Aim, ended: () => void)
 function ends(node: Element, last: number, origin: number): number {
 	let end = 0;
 	for (const child of node.children) {
-		const bottom = child.getBoundingClientRect().bottom - origin;
+		const rect = child.getBoundingClientRect();
+		// A boxless scope's children still fill the surrounding box, not the scope's empty rectangle.
+		if (rect.height === 0 && getComputedStyle(child).display === "contents") {
+			end = Math.max(end, ends(child, last, origin));
+			continue;
+		}
+		const bottom = rect.bottom - origin;
 		end = Math.max(end, bottom > last - 1 ? ends(child, bottom - below(child), origin) : bottom);
 	}
 	return end;

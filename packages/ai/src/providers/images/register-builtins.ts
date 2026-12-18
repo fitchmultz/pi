@@ -109,7 +109,7 @@ export function registerBuiltInImagesApiProviders(): void {
 		api: "openrouter-images",
 		generateImages: generateImagesOpenRouter,
 	});
-	registerImagesApiProvider({ api: "pi-image", ...piImageApi() });
+	registerImagesApiProvider({ api: "pi-image", generateImages: piImageApi().generateImages });
 	registerImagesApiProvider({
 		api: "google-images",
 		generateImages: generateImagesGoogle,

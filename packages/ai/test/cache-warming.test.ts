@@ -29,7 +29,7 @@ describe("Google implicit cache policy", () => {
 
 	it("preserves uncached tail accounting constant and non-Google cache-warming eligibility", () => {
 		expect(GOOGLE_IMPLICIT_CACHE_UNCACHED_TAIL_TOKENS).toBe(2_050);
-		for (const model of [getBuiltinModel("anthropic", "claude-opus-4-6"), getBuiltinModel("openai", "gpt-5")]) {
+		for (const model of [getBuiltinModel("anthropic", "claude-opus-4-6"), getBuiltinModel("openai", "gpt-6-luna")]) {
 			expect(usesGoogleImplicitCache(model.api)).toBe(false);
 		}
 	});

@@ -167,6 +167,20 @@ describe("a stack of sheets in one history entry", () => {
 		);
 	});
 
+	it("reactivating the screen under a sheet renews the base entry after the stack closes", async () => {
+		const { window, sheets } = sheetsOn(["/w/previous", "/w/a"]);
+		opened(sheets, "p:drawer");
+		historyOf(window).push("/w/a", () => ({ visit: "new" }), true);
+		await turn();
+		assert.deepEqual(
+			[window.index, window.history.state, sheets.stack, window.calls],
+			[1, { visit: "new" }, [], ["pushState", "traverseTo e1", "replaceState"]],
+			"the base entry gets the new visit after the traversal",
+		);
+		window.traverse(-1);
+		assert.equal(window.url, "/w/previous");
+	});
+
 	it("Forward or a reload onto a stack's entry with no stack open goes back to the entry under it", async () => {
 		const { window, sheets } = sheetsOn(["/w/a"]);
 		opened(sheets, "p:places");
@@ -262,7 +276,7 @@ describe("a stack of sheets in one history entry", () => {
 		const { window, sheets } = sheetsOn(["/w/a"]);
 		opened(sheets, "p:places");
 		window.updateNavigationState();
-		historyOf(window).replace("/w/a?canonical", (state) => ({ ...(state as object) }));
+		historyOf(window).replace((_here, state) => ({ url: "/w/a?canonical", state: { ...(state as object) } }));
 		assert.deepEqual([sheets.stack, window.url, window.onStack()], [["p:places"], "/w/a?canonical", true]);
 		sheets.close("p");
 		window.updateNavigationState();
@@ -277,7 +291,7 @@ describe("a stack of sheets in one history entry", () => {
 		opened(sheets, "p:lower");
 		opened(sheets, "q:upper");
 		sheets.close("q");
-		historyOf(window).replace("/w/a?canonical", (state) => ({ ...(state as object) }));
+		historyOf(window).replace((_here, state) => ({ url: "/w/a?canonical", state: { ...(state as object) } }));
 		go(window, "/w/b");
 		await drained();
 		assert.deepEqual(
@@ -543,7 +557,7 @@ describe("a stack of sheets in one history entry", () => {
 		const failed = new Error("an entry's state could not be made");
 		assert.throws(
 			() =>
-				historyOf(window).replace("/bad", () => {
+				historyOf(window).replace(() => {
 					throw failed;
 				}),
 			(error) => error === failed,

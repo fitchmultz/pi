@@ -1,21 +1,9 @@
-// What a session's agent gets from what it holds and the kinds' tools (target §6; decisions 135, 142): one Durable
-// registry, one `Models` and the execution environments, kept in step with the holding (`HeldThings`: the held things
-// and the session's objects), the shaping kinds' parts on this worker (`ThingHarnessParts`), the interface-wide parts
-// (`InterfaceHarnessParts`), the acting kinds' tools (`KindTools`) and the always-installed extensions
-// (`HarnessPlugins`). At open the harness's own extensions and the always-installed ones are installed (code mode, the
-// `HarnessPlugins` ones, image fitting); each kind's part is called with every held thing of its kind (also none) and
-// the session's objects, each plugin's interface-wide part with the things the holding lists at its slot
-// (`<interface>@<plugin>`: those implementing its interface, whatever their kind, at the binding selected for the
-// part; also none); a kind with tools gets them built once per declaration and objects, renamed under its agent form
-// (`agentTool`). Each slot's extension is installed under its kind's name or its slot (`installs.ts`: one owner per
-// name and per tool name, departures before arrivals, never reordered but image fitting kept last): its part's tools
-// first, then the kind's, behind code mode unless direct (`installed-tool.ts`), each name checked (`tool-names.ts`);
-// its part's hooks only while one of its things is held, its tools' hooks always; its namespace named after the kind's
-// (or interface's) agent form with the declaration's (or the part's; an interface's owner plugin's) description. A part
-// is another plugin's code: every call into it is guarded per kind. An effect runs once per kind, part function and
-// objects, after the extension that holds the part's new tasks back is installed; once it ran, those tasks are
-// installed. Providers of the installed kinds compose into a new `Models` when they change. A tool waiting for its
-// thing to be given (`SessionObjects.given`) is answered from the installed gives (`given-waits.ts`).
+// What a session's agent gets from what it holds and the kinds' tools (target §6): one Durable registry, one `Models`
+// and the execution environments, kept in step with the holding.
+// A part is another plugin's code: every call into it is guarded per kind. A kind's tools are built once per
+// declaration and objects. A part's hooks run only while one of its things is held, its tools' hooks always. An effect
+// runs once per kind, part function and objects, after the extension holding the part's new tasks back is installed;
+// once it ran, those tasks are installed.
 import {
 	agentKind,
 	agentTool,
@@ -95,14 +83,15 @@ export type AgentPartsOptions = {
 	readonly readyMs: number;
 };
 
-/**
- * What one slot gives now, and what it was given from: its held things, its part and the objects (its identity), and
- * the kind's tools' declaration its extension was last built with.
- */
+/** What one slot gives now, and what it was given from. */
 type Given = {
+	/** Its held things. */
 	readonly things: readonly HeldThing[];
+	/** Its part; with `objects`, the give's identity. */
 	readonly part: KindPart | undefined;
+	/** The session's objects it was given with; with `part`, the give's identity. */
 	readonly objects: SessionObjects;
+	/** The kind's tools' declaration its extension was last built with. */
 	entry: KindToolsEntry | undefined;
 	/** The part's tools, their names checked once for the give (those failing left out). */
 	partTools: readonly HarnessTool[];
@@ -131,7 +120,11 @@ type Built = {
 	readonly tools: readonly HarnessTool[];
 	readonly hooks: Extension["hooks"];
 	readonly tasks: HarnessPart["tasks"];
-	readonly result: HarnessPart;
+	/**
+	 * Its part's prompt sections. Only these of the part's result: a build kept across a reload of the part's plugin
+	 * (nothing it is built from changed) would keep the whole result, that plugin's old code, for good.
+	 */
+	readonly prompt: HarnessPart["prompt"];
 	/** Whether a tool of it is behind code mode (its namespace groups them): found once, when the tools are built. */
 	readonly codeMode: boolean;
 };
@@ -156,14 +149,15 @@ type Effect = {
 /** What the parts were last given: the holding and the tables. */
 type Inputs = { readonly holding: Holding; readonly tables: Tables };
 
-/**
- * What one slot is to be given: its part (if any), the held things it is called with, its kind's tools (a kind's slot),
- * and the declared name its namespace and its part's code-mode tools are named after (the kind's or the interface's).
- */
+/** What one slot is to be given. */
 type Wanted = {
+	/** Its part, if any. */
 	readonly part: KindPart | undefined;
+	/** The held things its part is called with. */
 	readonly things: readonly HeldThing[];
+	/** Its kind's tools (a kind's slot). */
 	readonly entry: KindToolsEntry | undefined;
+	/** The declared name (the kind's or interface's) its namespace and its part's code-mode tools are named after. */
 	readonly name: string;
 	/** A kind's slot, or an interface's, with its owner plugin's slot (whose part's description names the namespace). */
 	readonly slot: { readonly kind: "kind" } | { readonly kind: "interface"; readonly owner: string | undefined };
@@ -323,8 +317,8 @@ export class AgentParts {
 	}
 
 	/**
-	 * `extension` as the harness installs it: its tools as a part's (`installedTool`), a tool whose name is no identifier
-	 * a script calls as it is left out (kept with it, for `plugins` to report); one object per contribution.
+	 * `extension` as the harness installs it: its tools as a part's (`installedTool`), a tool whose name is no
+	 * identifier a script calls as it is left out (kept with it, for `plugins` to report); one object per contribution.
 	 */
 	#installedPlugin(extension: Extension): InstalledPlugin {
 		let installed = this.#installedPlugins.get(extension);
@@ -557,7 +551,12 @@ export class AgentParts {
 		}
 		const { result } = given;
 		const refused = new Map<string, unknown>();
-		given.partTools = this.#named(result.tools ?? NO_TOOLS, { kind: "under", name }, refused);
+		const naming = {
+			kind: "under" as const,
+			name,
+			...(result.ownNamespace === undefined ? {} : { own: result.ownNamespace }),
+		};
+		given.partTools = this.#named(result.tools ?? NO_TOOLS, naming, refused);
 		this.#reports.refused(kind, "tools", refused);
 		const effect = this.#running.get(kind);
 		const fresh = effect?.part !== part || effect.objects !== objects;
@@ -570,11 +569,11 @@ export class AgentParts {
 
 	/**
 	 * Builds `given`'s extension (and its `full` one while an effect holds tasks back), keeping the object it has when
-	 * nothing it is built from changed: its namespace, its part's tools then its kind's, its hooks (the part's only while
-	 * a thing of the kind is held: target §12; the kind's tools' always), its tasks and sections. A kept give (`fresh`
-	 * false) is built again only when its kind's tools' declaration changed, and an interface slot's namespace looked at
-	 * again (its owner's part or the owners may have changed); nothing else of it changes. A slot whose part threw and
-	 * that has no tools of its kind keeps nothing. Whether its extension changed.
+	 * nothing it is built from changed: its namespace, its part's tools then its kind's, its hooks (the part's only
+	 * while a thing of the kind is held: target §12; the kind's tools' always), its tasks and sections. A kept give
+	 * (`fresh` false) is built again only when its kind's tools' declaration changed, and an interface slot's namespace
+	 * looked at again (its owner's part or the owners may have changed); nothing else of it changes. A slot whose part
+	 * threw and that has no tools of its kind keeps nothing. Whether its extension changed.
 	 */
 	#extend(kind: string, given: Given, wanted: Wanted, next: ReadonlyMap<string, Given>, fresh: boolean): boolean {
 		const before = given.extension;
@@ -619,18 +618,32 @@ export class AgentParts {
 	}
 
 	/**
-	 * What `given`'s extension is built from: `namespace`, its part's checked tools then its kind's (`entry`'s, built once
-	 * per declaration and objects), its hooks.
+	 * What `given`'s extension is built from: `namespace`, its part's checked tools then its kind's (`entry`'s, built
+	 * once per declaration and objects, unless the part withholds them), its hooks; no namespace once the part withholds
+	 * the kind's tools and gives none in it.
 	 */
 	#built(kind: string, given: Given, entry: KindToolsEntry | undefined, namespace: Extension["namespace"]): Built {
 		const { result, things, partTools } = given;
-		const kindTools = entry === undefined ? NO_TOOLS : this.#kindToolsOf(kind, entry, given.objects);
+		const kindTools =
+			entry === undefined || result.kindTools === "withheld"
+				? NO_TOOLS
+				: this.#kindToolsOf(kind, entry, given.objects);
 		const tools = kindTools.length === 0 ? partTools : [...partTools, ...kindTools];
 		const partHooks = things.length > 0 ? result.hooks : undefined;
 		const hooks = entry?.hooks === undefined ? partHooks : [...(partHooks ?? []), ...entry.hooks];
 		// A tool in a namespace of its own (an MCP server's) needs none of its slot's.
 		const codeMode = tools.some((tool) => tool.direct !== true && tool.namespace === undefined);
-		return { namespace, namespaces: result.namespaces, tools, hooks, tasks: given.tasks, result, codeMode };
+		return {
+			// Every switch off (the kind's own tools withheld, none of the part's left): no line for nothing to call. A
+			// kind with nothing held keeps its line, its own tools there to make one.
+			namespace: result.kindTools === "withheld" && !codeMode ? undefined : namespace,
+			namespaces: result.namespaces,
+			tools,
+			hooks,
+			tasks: given.tasks,
+			prompt: result.prompt,
+			codeMode,
+		};
 	}
 
 	/**
@@ -651,8 +664,8 @@ export class AgentParts {
 	}
 
 	/**
-	 * `entry`'s tools for `objects`: each verb checked and installed under `kind`'s agent form, the refused ones left out
-	 * (each kept with why); a `tools` that throws gives the kind no tools of its own (its error kept).
+	 * `entry`'s tools for `objects`: each verb checked and installed under `kind`'s agent form, the refused ones left
+	 * out (each kept with why); a `tools` that throws gives the kind no tools of its own (its error kept).
 	 */
 	#builtTools(kind: string, entry: KindToolsEntry, objects: SessionObjects): BuiltTools {
 		try {
@@ -673,7 +686,9 @@ export class AgentParts {
 		}
 	}
 
-	/** `tools` less those whose names fail `naming` (`tool-names.ts`), each one's refusal put in `refused` by its name. */
+	/**
+	 * `tools` less those whose names fail `naming` (`tool-names.ts`), each one's refusal put in `refused` by its name.
+	 */
 	#named<T extends { readonly name: string; readonly direct?: true }>(
 		tools: readonly T[],
 		naming: ToolNaming,
@@ -772,8 +787,8 @@ export class AgentParts {
 	}
 
 	/**
-	 * `given`'s readiness for `settings`: its part's `ready` called the first time it is waited for with them, in a child
-	 * of the harness's context that ends with the give (or with the next settings it is asked for: the earlier
+	 * `given`'s readiness for `settings`: its part's `ready` called the first time it is waited for with them, in a
+	 * child of the harness's context that ends with the give (or with the next settings it is asked for: the earlier
 	 * readiness ends, its waiters go round again); a failure is reported and counts as ready (also a synchronous
 	 * throw).
 	 */
@@ -917,7 +932,7 @@ function namespaceOf(
  * tools as the harness installs them (`installedTool`: behind code mode unless `direct`).
  */
 function extensionOf(kind: string, built: Built, tasks: HarnessPart["tasks"]): Extension {
-	const sections = built.result.prompt;
+	const sections = built.prompt;
 	return {
 		name: kind,
 		...(built.namespace === undefined ? {} : { namespace: built.namespace }),
@@ -940,7 +955,7 @@ function sameBuilt(a: Built, b: Built): boolean {
 		sameList(a.tools, b.tools) &&
 		sameList(a.hooks, b.hooks) &&
 		sameList(a.tasks, b.tasks) &&
-		sameList(a.result.prompt, b.result.prompt)
+		sameList(a.prompt, b.prompt)
 	);
 }
 

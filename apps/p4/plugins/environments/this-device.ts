@@ -1,16 +1,18 @@
-// This device's connector on the server (`MachineHosts`, target §7): its host is the server's own file system from `/`,
-// Pi's data and state directories hidden, placed at each connect as the paths compared with them are (the log can
-// carry what failed; the config, the owner's plugins, is not), its home the server option `home`
-// (`ServerRuntime.home`), in the mode the facet's setup decided (`local-mode.ts`). On Node it needs no connection; with
-// the daemon's `listFiles` the daemon starts at the first listing; wholly through the daemon, a connect starts it and
-// waits for its `hello`, so a daemon that can't start makes This device unavailable (`machineStatus`). Its kept
-// terminals go through the daemon's connection in both modes that have one (`keptTerminals`); on Node without a daemon
-// it has none. The keeper closes what a connect opened.
+// This device's connector on the server (`MachineHosts`, target §7): the server's own file system from `/`.
+// Pi's data and state directories are hidden (the log can carry what failed; the config, the owner's plugins, is not),
+// placed at each connect as the paths compared with them are. Where its commands go through the daemon (Windows, wholly
+// through it under the flag), a connect waits for its `hello`, so a daemon that can't start makes This device
+// unavailable. Its HTTP requests are the server's own, the
+// plain fetch, in every mode. The keeper closes what a connect opened.
 
+import { realpath } from "node:fs/promises";
+import { homedir } from "node:os";
 import type { Context } from "@earendil-works/p4/v1";
 import {
 	Connection,
+	DaemonCommandsExecutionEnv,
 	type ExecutionEnv,
+	envPathsOn,
 	LocalExecutionEnv,
 	NodeExecutionEnv,
 	openProcess,
@@ -19,7 +21,7 @@ import {
 	type ServerRuntime,
 } from "@earendil-works/p4/v1/server";
 import type { MachineConnection, MachineConnector, MachineHost } from "./contract.server.ts";
-import { ThisDevice } from "./contract.ts";
+import { plainFetch, ThisDevice } from "./contract.ts";
 import { keptTerminals } from "./kept-terminals.ts";
 import { type LocalMode, thisDeviceEnvs } from "./local-mode.ts";
 
@@ -46,8 +48,12 @@ async function connectThisDevice(
 	{ dataDir, stateDir, home }: DevicePaths,
 	context: Context,
 ): Promise<MachineConnection> {
+	// ServerRuntime gives the resolved home, not whether the server substituted one. Resolve the Windows profile
+	// too, so a link to it keeps its LOCALAPPDATA while a different home gets its own uploads and scratch.
+	const profile = process.platform === "win32" ? await realpath(homedir()) : home;
 	const envs = thisDeviceEnvs(mode, {
 		Connection,
+		DaemonCommandsExecutionEnv,
 		NodeExecutionEnv,
 		LocalExecutionEnv,
 		RemoteExecutionEnv,
@@ -74,9 +80,22 @@ async function connectThisDevice(
 		home,
 		hidden,
 		platform: PLATFORM,
+		uploads: deviceUploads(process.platform, process.env, home, profile),
+		// The server runs on This device: its requests already leave from it.
+		fetch: plainFetch,
 		...(connection === undefined ? {} : { terminals: keptTerminals(connection) }),
 	};
 	return { host, close: () => envs.close() };
+}
+
+/** This device's uploads folder, with the scratch root beside it. */
+export function deviceUploads(
+	platform: NodeJS.Platform,
+	env: NodeJS.ProcessEnv,
+	home: string,
+	profile: string,
+): string {
+	return envPathsOn(platform, home === profile ? env : {}, home).uploads;
 }
 
 /**

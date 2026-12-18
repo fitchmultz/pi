@@ -16,6 +16,7 @@
 ### Changed
 
 - Reuse Node worker threads after clean disposal. Each script still runs in a fresh QuickJS VM.
+- `CODEMODE_DESCRIPTION` says the sandbox has no Node or browser APIs (`process`, `require`, `fs`, `fetch`, timers), so models stop writing `process.cwd()` and the like into scripts
 
 ### Fixed
 

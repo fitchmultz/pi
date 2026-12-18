@@ -1,18 +1,9 @@
-// The page's sheets in the history (target §21 "Back, reload, links"): the open sheets, a modal stack, are one history
-// entry with the same address as the page under them and a marker in the history's state, so the browser's and the
-// phone's Back close the whole stack. `useSheet` is the only code that pushes, leaves or reads that entry, through the
-// page's history owner (`page-history.ts`): each hook's ids are its own (two components may both use "new-session" and
-// only the one asked opens); the first sheet pushes the stack's entry and shows once that push was made; a sheet opened
-// above it, or an inner sheet's `close()`, changes only what is open; the last sheet's close hides it and goes back to
-// the entry below; a navigation with sheets open replaces the stack's entry with its page, the sheets closing as that
-// write lands; and a stack's entry with no stack open is passed in the person's direction: reached by Forward or a
-// forward jump (also one that loads a new document), on to the entry after it when the page can see one (the last
-// entry, or one followed by another site's page: below it); by Back, a reload or a restored tab, back to the entry
-// below it, so a reload never shows a stale dialog. A traversal is taken from the Navigation API's entry change, or from
-// `popstate` alone where the browser withholds that change (WebKit, in a cross-origin frame), once either way. Its
-// callbacks (an opener's `ended`, its subscribers) follow the
-// owner's rule: called once the operation that produced them ended (`page-history.ts`). Browser only; the coordinator
-// takes the window it works on, so its tests give it a recorded one.
+// The page's sheets in the history (`useSheet`, target §21 "Back, reload, links"): the open sheets, a modal stack, are
+// one history entry with the page's address, so the browser's and the phone's Back close the whole stack. A stack's
+// entry with no stack open is passed in the person's direction, so a reload never shows a stale dialog. A traversal is
+// taken from the Navigation API's entry change, or from `popstate` alone where the browser withholds it (WebKit in a
+// cross-origin frame), once either way. Callbacks run once the operation that produced them ended
+// (`page-history.ts`). The coordinator takes the window it works on, so tests give it a recorded one. Browser only.
 
 import { useCallback, useEffect, useId, useInsertionEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import {
@@ -41,10 +32,12 @@ export type Sheet = {
 };
 
 /**
- * One component's sheets on the page's coordinator; they close when the component unmounts. `open` and `close` are one
- * function each for the component's life; the object is new only when this component's open sheets change (another
- * component's don't change it), so a memo keyed on it reads `isOpen` again exactly then. `isOpen` asks the coordinator
- * at the call: an `ended` callback or an async handler reads the sheets as they are then, not as at the render.
+ * One component's sheets on the page's coordinator; they close when the component unmounts (still mounted but
+ * disconnected, as by StrictMode's replayed mount, at the end of that turn unless it connects again). `open` and
+ * `close` are one function each for the component's life; the object is new only when this component's open sheets
+ * change (another component's don't change it), so a memo keyed on it reads `isOpen` again exactly then. `isOpen`
+ * asks the coordinator at the call: an `ended` callback or an async handler reads the sheets as they are then, not as
+ * at the render.
  */
 export function useSheet(): Sheet {
 	const owner = useId();
@@ -58,8 +51,8 @@ export function useSheet(): Sheet {
 	});
 	// Whether the component is mounted: an `open` an async continuation calls after it went opens nothing no one would
 	// draw. True from the first render (a child may open its parent's sheet in its own mount effect, which runs first);
-	// cleared as its DOM leaves (an insertion effect's cleanup: before any layout cleanup or continuation of the unmount's
-	// commit can run), never by StrictMode's replayed mount, which leaves insertion effects alone.
+	// cleared as its DOM leaves (an insertion effect's cleanup: before any layout cleanup or continuation of the
+	// unmount's commit can run), never by StrictMode's replayed mount, which leaves insertion effects alone.
 	const live = useRef(true);
 	useInsertionEffect(() => {
 		live.current = true;
@@ -67,8 +60,16 @@ export function useSheet(): Sheet {
 			live.current = false;
 		};
 	}, []);
-	// A component gone while its sheets are open or opening takes them with it.
-	useEffect(() => () => sheets.release(owner), [sheets, owner]);
+	// A component gone while its sheets are open or opening takes them with it: at once when its DOM left (`live`
+	// cleared, so the components leaving in one commit release in the order they go), else (still mounted: StrictMode's
+	// replayed mount, a hidden `Activity`) at the end of the turn unless it connects again first.
+	useEffect(() => {
+		sheets.keep(owner);
+		return () => {
+			if (live.current) sheets.leave(owner);
+			else sheets.release(owner);
+		};
+	}, [sheets, owner]);
 	const open = useCallback(
 		(id: string, options?: { readonly ended?: () => void }) => {
 			if (live.current) sheets.open(`${owner}:${id}`, options?.ended);
@@ -119,6 +120,8 @@ export class SheetCoordinator {
 	 * `popstate`) is taken once, and one told by `popstate` alone (WebKit's cross-origin frame) comes from there.
 	 */
 	#seen: { readonly key: string; readonly index: number };
+	/** The owners disconnected this turn while still mounted, in leaving order: released at its end unless kept. */
+	readonly #leaving = new Set<string>();
 
 	constructor(window: HistoryWindow) {
 		this.#window = window;
@@ -130,7 +133,8 @@ export class SheetCoordinator {
 			this.#history.operation(() => this.#landed(event)),
 		);
 		// `popstate` follows every traversal, after its entry change (taken already: a second landing would pass a
-		// stack's entry from where the first left it); it alone tells one where the frame's browser withholds that change.
+		// stack's entry from where the first left it); it alone tells one where the frame's browser withholds that
+		// change.
 		window.addEventListener("popstate", () =>
 			this.#history.operation(() => {
 				if (this.#isSeen()) return;
@@ -219,6 +223,28 @@ export class SheetCoordinator {
 			const at = this.#stack.findLastIndex(({ key }) => key.startsWith(`${owner}:`));
 			if (at !== -1) this.#close(at);
 		});
+	}
+
+	/**
+	 * `owner`'s component disconnected while still mounted: its sheets are released (`release`) at the end of the turn,
+	 * unless `keep` comes first; nothing another component does in the turn releases them sooner.
+	 */
+	leave(owner: string): void {
+		if (this.#leaving.size === 0) queueMicrotask(() => this.#history.operation(() => this.#settle()));
+		this.#leaving.add(owner);
+	}
+
+	/** `owner`'s component is connected (again): a release its leaving queued this turn is taken back. */
+	keep(owner: string): void {
+		this.#leaving.delete(owner);
+	}
+
+	/** Releases the owners that left this turn and did not come back, in the order they left. */
+	#settle(): void {
+		for (const owner of this.#leaving) {
+			this.#leaving.delete(owner);
+			this.release(owner);
+		}
 	}
 
 	/** Closes all of `owner`'s sheets, from its lowest open one up, and one still opening: its component went. */

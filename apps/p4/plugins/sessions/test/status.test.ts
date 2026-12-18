@@ -2,13 +2,13 @@
 // combination of attention and read state (a run under way is working, whatever it answered before), for a Selection's
 // row and a level's child (its presence); a row without the read mark stored is never unread, nor one whose summary has
 // no answer yet; a failed row's reason (`reasonOf`) is its summary's text. `SessionMark` drawing them:
-// `session-mark.test.tsx` (page stand-ins), its look in a browser `session-mark.test.ts`.
+// `session-mark.stand-ins.test.tsx` (page stand-ins), its look in a browser `session-mark.test.ts`.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ChildPresence, SelectionRow } from "@earendil-works/p4/v1";
 import { ids } from "@earendil-works/p4/v1/testing";
-import { ReadAt } from "../contract.ts";
+import { ReadAt, ROOT_MAIN } from "../contract.ts";
 import { markOf, reasonOf, type SessionStatus } from "../status.ts";
 
 const ATTENTIONS = ["none", "working", "needs-you", "failed"] as const;
@@ -23,7 +23,7 @@ function selectionRow(attention: SelectionRow["attention"], answered: number, re
 		parent: ids.workspace("p"),
 		touchedAt: answeredAt,
 		attention,
-		summary: { run: "idle", busy: 0, answeredAt },
+		summary: { run: "idle", busy: 0, answeredAt, main: ROOT_MAIN },
 		marks: read === undefined ? {} : { [ReadAt.name]: read },
 		g: "",
 		m1: false,
@@ -39,7 +39,7 @@ function selectionRow(attention: SelectionRow["attention"], answered: number, re
 /** The same session as a level's child: its presence, present. */
 function childPresence(row: SelectionRow): Extract<ChildPresence, { kind: "present" }> {
 	const { touchedAt, attention, summary, marks } = row;
-	return { kind: "present", touchedAt, attention, summary, marks };
+	return { kind: "present", touchedAt, attention, summary, access: { private: false, count: 0 }, marks };
 }
 
 describe("a session row's status", () => {

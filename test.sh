@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# The full suite needs rg (ripgrep) and fd on PATH. The isolated home has no tools and coding-agent tests run offline.
 set -euo pipefail
 
 if [[ "${1-}" == --help || "${1-}" == -h ]]; then
@@ -21,6 +22,12 @@ if [[ $# -gt 0 ]]; then
 		shift
 	fi
 	command=("$@")
+fi
+
+# A command supplied instead of the full suite (e.g. CI's Chord tests) has its own prerequisites.
+if [[ $# -eq 0 ]] && ! (type -P rg && type -P fd) >/dev/null; then
+	echo "./test.sh needs rg (ripgrep) and fd on PATH. Install both or add their directory to PATH." >&2
+	exit 1
 fi
 
 # Isolate user resources, credentials, temporary files, and tool configuration.
@@ -121,6 +128,17 @@ value="${NODE_EXTRA_CA_CERTS-}"
 
 # The pi-env tests build their daemon with cargo, whose toolchains live under the real home.
 test_env+=("RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}")
+# Their daemon build reuses a build of the same sources from the real home's cache (packages/env/scripts/build-daemon.mjs).
+test_env+=("PI_ENV_DAEMON_CACHE=${PI_ENV_DAEMON_CACHE:-$HOME/.cache/pi-env-daemon}")
+
+# Node's compile cache for this run, removed with it: the hundreds of processes the suites start (test workers, the
+# servers and workers tests fork) load the same thousands of source files, compiled again by each without it. A cache
+# kept across runs would also keep every run's temporary worker bundles. NODE_DISABLE_COMPILE_CACHE=1 turns it off.
+if [[ "${NODE_DISABLE_COMPILE_CACHE-}" == 1 ]]; then
+	test_env+=("NODE_DISABLE_COMPILE_CACHE=1")
+else
+	test_env+=("NODE_COMPILE_CACHE=$test_root/cache/node-compile")
+fi
 
 # Explicit test inputs only; never inherit provider keys or runtime/session state.
 for name in CI GITHUB_ACTIONS PI_TEST_CLI; do

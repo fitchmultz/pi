@@ -236,6 +236,12 @@ export interface Provider<TApi extends Api = Api> {
 		credential: Credential | undefined,
 	): readonly ProviderModel<TApi>[];
 
+	/**
+	 * Chat APIs `stream` and `streamSimple` implement, also before the provider lists a model on them.
+	 * Callers also treat an api as implemented when the provider lists a chat model on it, so unset changes nothing.
+	 */
+	readonly chatApis?: readonly Api[];
+
 	/** Stream a normalized transcript. `Models` normalizes the caller's `Context` before dispatching here. */
 	stream<T extends TApi>(
 		model: Model<T>,
@@ -255,12 +261,24 @@ export interface Provider<TApi extends Api = Api> {
 	): AssistantMessageEventStream;
 	cancelDeferred?(model: Model<TApi>, handle: DeferredHandle, options?: DeferredCancelOptions): Promise<void>;
 
+	/**
+	 * Image APIs `generateImages` implements, also before the provider lists a model on them. Callers
+	 * also treat an api as implemented when the provider lists an image model on it, so unset changes nothing.
+	 */
+	readonly imageApis?: readonly ImageApi[];
+
 	/** Present when the provider supports dedicated image models. Never rejects. */
 	generateImages?(
 		model: ImageModel<ImageApi>,
 		context: ImagesContext,
 		options?: ImagesOptions,
 	): Promise<AssistantImages>;
+
+	/**
+	 * Classifier APIs `classify` implements, also before the provider lists a model on them. Callers
+	 * also treat an api as implemented when the provider lists a classifier model on it, so unset changes nothing.
+	 */
+	readonly classifierApis?: readonly ClassifierApi[];
 
 	/** Present when the provider supports structured classifier models. Never rejects. */
 	classify?(
@@ -420,7 +438,11 @@ export interface CreateModelsOptions {
 	identity?: ClientIdentity;
 }
 
-function mergeHeaders(
+/**
+ * `override`'s headers over `base`'s, names compared case-insensitively: an override replaces every base header of its
+ * name in any case. `undefined` when both are.
+ */
+export function mergeHeaders(
 	base: ProviderHeaders | undefined,
 	override: ProviderHeaders | undefined,
 ): ProviderHeaders | undefined {
@@ -1211,9 +1233,9 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 	const images = input.images as Partial<Record<string, ProviderImages>> | undefined;
 	const classifiers = input.classifiers as Partial<Record<string, ProviderClassifier>> | undefined;
 	const streams = single ? [single] : Object.values(byApi ?? {}).filter((entry) => entry !== undefined);
-	const imageImplementations = Object.values(images ?? {}).filter((entry) => entry !== undefined);
-	const classifierImplementations = Object.values(classifiers ?? {}).filter((entry) => entry !== undefined);
-	if (streams.length === 0 && imageImplementations.length === 0 && classifierImplementations.length === 0) {
+	const imageApis = Object.keys(images ?? {}).filter((api) => images?.[api] !== undefined);
+	const classifierApis = Object.keys(classifiers ?? {}).filter((api) => classifiers?.[api] !== undefined);
+	if (streams.length === 0 && imageApis.length === 0 && classifierApis.length === 0) {
 		throw new Error(`Provider ${input.id}: at least one of "api", "images", or "classifiers" is required.`);
 	}
 
@@ -1227,6 +1249,9 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 	const fetchModels = input.fetchModels;
 	const chatModelsOf = (models: readonly ProviderModel<TApi>[]): readonly Model<TApi>[] =>
 		models.filter((model): model is Model<TApi> => isModelType(model, "chat"));
+	// A single implementation carries no API name. Discover its APIs from the baseline, never a refreshed
+	// overlay, and only when requested so constructing a provider doesn't load its catalog.
+	let chatApis = single ? undefined : Object.keys(byApi ?? {}).filter((api) => byApi?.[api] !== undefined);
 	// Merged once per publish, not per read: getModels() is on hot paths such as Models.getModel() (#12311).
 	let allModels: readonly ProviderModel<TApi>[] | undefined = resolvedBaseline;
 	let chatModels: readonly Model<TApi>[] | undefined = resolvedBaseline ? chatModelsOf(resolvedBaseline) : undefined;
@@ -1333,6 +1358,12 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 		filterModels: input.filterModels,
 		filterAllModels: input.filterAllModels,
 		...(input.memberIsolatedWebSockets ? { memberIsolatedWebSockets: true } : {}),
+		get chatApis() {
+			chatApis ??= [...new Set(chatModelsOf(getBaselineModels()).map((model) => model.api))];
+			return chatApis.length > 0 ? chatApis : undefined;
+		},
+		...(imageApis.length > 0 && { imageApis }),
+		...(classifierApis.length > 0 && { classifierApis }),
 		stream: (model, context, options) =>
 			dispatch(model, (streams) => streams.stream(model, context, options), options?.signal),
 		streamSimple: (model, context, options) =>
@@ -1369,7 +1400,7 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 			await implementation.cancelDeferred(model, handle, options);
 		};
 	}
-	if (images && imageImplementations.length > 0) {
+	if (images && imageApis.length > 0) {
 		provider.generateImages = async (model, context, options) => {
 			const implementation = images[model.api];
 			if (!implementation) {
@@ -1384,7 +1415,7 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 			return implementation.generateImages(model, context, options);
 		};
 	}
-	if (classifiers && classifierImplementations.length > 0) {
+	if (classifiers && classifierApis.length > 0) {
 		provider.classify = async (model, context, options) => {
 			const implementation = classifiers[model.api];
 			if (!implementation) {

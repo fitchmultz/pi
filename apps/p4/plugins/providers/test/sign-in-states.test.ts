@@ -42,10 +42,10 @@ async function paste(w: PageWorld, code: string): Promise<void> {
 	await w.shows("[data-providers-doesnt-work]");
 	await b.settled("[data-providers-doesnt-work]");
 	await b.click("[data-providers-doesnt-work]");
-	await w.shows("[data-providers-doesnt-work-sheet] [data-providers-prompt]");
-	await b.settled("[data-providers-doesnt-work-sheet] [data-providers-prompt]");
-	await b.type("[data-providers-doesnt-work-sheet] [data-providers-prompt]", code);
-	await b.click("[data-providers-doesnt-work-sheet] [data-providers-submit]");
+	await w.shows("[data-providers-doesnt-work-ways] [data-providers-prompt]");
+	await b.settled("[data-providers-doesnt-work-ways] [data-providers-prompt]");
+	await b.type("[data-providers-doesnt-work-ways] [data-providers-prompt]", code);
+	await b.click("[data-providers-doesnt-work-ways] [data-providers-submit]");
 }
 
 describe("a sign-in's states", { skip: BROWSER_SKIP }, () => {
@@ -65,7 +65,13 @@ describe("a sign-in's states", { skip: BROWSER_SKIP }, () => {
 				await b.click("[data-providers-retry]");
 				await w.shows("[data-providers-open]");
 				await paste(w, "good");
-				await w.shows("[data-providers-done]");
+				await b.settled("[data-things-make-go]:enabled");
+				assert.equal(await b.text("[data-added]"), "");
+				await b.click("[data-things-make-go]");
+				// The probe finishes with an empty credential: Auth accepts it but Providers must refuse it.
+				await w.shows("[data-things-make-step] [data-error-line]");
+				assert.equal(await b.text("[data-added]"), "");
+				await w.shows("[data-providers-start]");
 				await pick("device");
 				await w.shows("[data-providers-device-code]");
 				assert.equal(await b.text("[data-providers-device-code]"), "7F3A-K9QD");

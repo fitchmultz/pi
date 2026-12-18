@@ -12,6 +12,8 @@ The transcript shows your prompts, Pi's responses, tool calls, results, and erro
 
 Type a request and press `Enter` to send it. Use `Shift+Enter` to add a line, or press `Ctrl+G` to work on a longer prompt in your configured external editor.
 
+In fullscreen mode, `Ctrl+G` puts the full conversation in terminal scrollback so you can refer to it while editing. It stays there when you return to Pi. A restart or `resume-hint` exit does not print another copy.
+
 To include files or images:
 
 - Type `@` to search for a file and insert its path into your prompt. The `@` only opens the search: selected files and folders are inserted as plain paths, and the search continues inside a selected folder.

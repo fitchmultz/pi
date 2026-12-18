@@ -1,7 +1,6 @@
-// A test's typed ids (`/v1/testing`): the one place a test makes an id, key-free brand or time from a literal
-// (`ids.workspace("w1")`), so a test's ids are as typed as the code's. Types only: each returns its argument, but a
-// folder, which goes through the placed spelling's mint (`mintedFolder`: joined, its schema checked; no machine asked,
-// so a test folder is placed only where the test made it real, `realpath` first).
+// A test's typed ids (`/v1/testing`): the one place a test makes an id, key-free brand or time from a literal.
+// Types only, but a folder goes through the placed spelling's mint: no machine asked, so a test folder is placed only
+// where the test made it real, `realpath` first.
 
 import type { Brand, Contract } from "@earendil-works/chord";
 import type {
@@ -59,6 +58,8 @@ export const ids = {
 	folder,
 	/** A view's or an app's id, its text kept in the type (as `plugin(...).view` keeps it). */
 	view: <const S extends string>(id: S) => id as Brand<S, "view">,
+	/** A modal route's id, its text kept in the type (as `plugin(...).modalRoute` keeps it). */
+	modalRoute: <const S extends string>(id: S) => id as Brand<S, "modal-route">,
 	/** A conversation's key (Durable's conversation id as decimal text; `"1"` its root, `ROOT_CONVERSATION`). */
 	conversation: (key: string) => key as ConversationKey,
 	/** A transcript entry's id (Durable's `EntryId`). */

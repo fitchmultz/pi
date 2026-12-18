@@ -13,11 +13,13 @@ export const catalog = {
 	namespace: "pi.backup",
 	locale: "de",
 	messages: {
-		plugin: "Sicherung",
 		kindTitle: "Sicherung",
 		tickManage: "Verwalten",
 		enabled: "Dieses Pi sichern",
+		enabledSoon: "Kommt bald: Sicherungen lassen sich noch nicht einschalten.",
 		where: "Speicherort der Sicherungen",
+		saveRecoveryKey:
+			"Bewahre deinen Wiederherstellungsschlüssel sicher auf; du brauchst ihn, um deine Anmeldungen wiederherzustellen.",
 		newPlace:
 			"Ein anderer Ordner oder Rechner ist eine neue Sicherung: Jede Sitzung wird vollständig dorthin hochgeladen.",
 		chooseTarget: "Auswählen",
@@ -40,11 +42,14 @@ export const catalog = {
 		aSession: "Eine Sitzung",
 		noSession: "Diese Sitzung existiert nicht mehr.",
 		targetSuperseded: "Eine neuere Wahl, wohin Sicherungen gehen, wurde gespeichert.",
+		policyWaitsForTarget: "Wartet auf ein gültiges Ziel.",
+		policyNameOrganization: "Nenne die Organisation: Ein Radius-Ziel in einer Datei muss sagen, wessen Konto es ist.",
+		policyMachineByKey: 'Nenne den Rechner des Ordners per Schlüssel: { "thing": "<Art>:<Schlüssel>" }.',
+		policyTargetFailed: "Das Ziel ließ sich nicht öffnen.",
 		folder: "Ein Ordner",
 		radius: "Dein Radius-Konto",
 		useRadius: "In deinem Radius-Konto sichern",
-		restoreTitle: "Ein Pi wiederherstellen",
-		restoreWhy: "Hol eines deiner Pis aus seiner Sicherung zurück.",
+		restoreWhy: "Ein Pi aus seiner Sicherung wiederherstellen",
 		restoreFolder: "Ein Ordner",
 		restoreOnMachine:
 			"Ein Sicherungsordner liegt auf einem der Rechner dieses Pi. Liegt er auf einem Rechner, den du übersprungen hast, füge diesen zuerst hinzu.",
@@ -55,17 +60,24 @@ export const catalog = {
 		restoreAddMachine: "Rechner hinzufügen",
 		restoreWhose: "Wessen Sicherung?",
 		restoreNone: "Dort liegt keine Sicherung eines Pi.",
-		restoreBackup: (name: string, at: number | null, days: number, sessions: number) =>
-			`${name} · ${
+		restoreDetails: (at: number | null, days: number, sessions: number) =>
+			`${
 				at === null
-					? "letzte Sicherung unbekannt"
+					? "Letzte Sicherung unbekannt"
 					: days <= 0
-						? `zuletzt gesichert heute ${formatTime(at, CLOCK)}`
+						? `Zuletzt gesichert heute ${formatTime(at, CLOCK)}`
 						: days === 1
-							? `zuletzt gesichert gestern ${formatTime(at, CLOCK)}`
-							: `zuletzt gesichert ${formatTime(at, WHEN)}`
+							? `Zuletzt gesichert gestern ${formatTime(at, CLOCK)}`
+							: `Zuletzt gesichert ${formatTime(at, WHEN)}`
 			} · ${sessions === 1 ? "1 Sitzung" : `${sessions} Sitzungen`}`,
 		restoreUnnamed: "Ein Pi",
+		restoreKey: "Wiederherstellungsschlüssel",
+		restoreKeyNote:
+			"Optional: Mit dem Wiederherstellungsschlüssel des alten Pi bleiben seine Anmeldungen. Ohne ihn meldest du dich bei jeder erneut an.",
+		restoreKeyShow: "Anzeigen",
+		restoreKeyHide: "Ausblenden",
+		restoreKeyWrong:
+			"Dieser Schlüssel öffnet die Anmeldungen dieser Sicherung nicht. Nichts wurde geändert: Dieses Pi ist noch neu.",
 		restoreBack: "Zurück",
 		restoreDone: "Dein Pi wird wiederhergestellt… Diese Seite lädt neu, sobald es bereit ist.",
 		radiusSignedOut: "Dieses Pi ist derzeit nicht bei Radius angemeldet.",
@@ -107,6 +119,6 @@ export const catalog = {
 			"Änderungen, die während der Wiederherstellung anderswo gemacht werden, bleiben nicht erhalten.",
 		restoreCancel: "Abbrechen",
 		notSupervised:
-			"Nach der Wiederherstellung würde nichts dieses Pi neu starten: Es läuft im Vordergrund (p4 server). Starte es mit p4 start und stelle dann wieder her.",
+			"Nach der Wiederherstellung würde nichts dieses Pi neu starten: Es läuft im Vordergrund (pi-roam server). Starte es mit pi-roam start und stelle dann wieder her.",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

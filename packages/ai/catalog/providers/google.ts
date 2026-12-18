@@ -1,7 +1,7 @@
 import { GOOGLE_MAX_REQUEST_BYTES, GOOGLE_STREAMING_MAX_OUTPUT_OVERRIDES } from "../../src/api/google-catalog.ts";
 import { GEMINI_DECISION_1_MODEL } from "../../src/api/google-decisions-catalog.ts";
 import type { ImageModel } from "../../src/types.ts";
-import { GEMINI_4_HELIUM_ID, GEMINI_HELIUM_ID } from "../../src/utils/gemini.ts";
+import { GEMINI_4_HELIUM_ID } from "../../src/utils/gemini.ts";
 import { defineProvider, modelsDevModels, withInputLimits } from "../define.ts";
 import { addGeminiHelium, googleThinkingLevels } from "../families/google.ts";
 import { modelsDevImageModels } from "../sources/models-dev.ts";
@@ -11,19 +11,13 @@ const GOOGLE_ROUTE = {
 	baseUrl: "https://generativelanguage.googleapis.com/v1beta",
 } as const;
 
-// Rolling aliases take their metadata from the model they currently point to.
-export const GOOGLE_ALIAS_TARGETS: Record<string, string> = {
-	[GEMINI_4_HELIUM_ID]: GEMINI_HELIUM_ID,
-	"gemini-flash-latest": "gemini-3.5-flash",
-	"gemini-flash-lite-latest": "gemini-3.1-flash-lite",
-};
-
 export default defineProvider({
 	id: "google",
 	models: (ctx) => {
 		const models = modelsDevModels(ctx, "google", {
 			...GOOGLE_ROUTE,
-			aliases: GOOGLE_ALIAS_TARGETS,
+			// The numbered Helium ID is a fixed alias. addGeminiHelium copies the canonical model below.
+			include: (source) => source.id !== GEMINI_4_HELIUM_ID,
 			recordReasoning: false,
 			map: (model, source) => {
 				const thinkingLevelMap = googleThinkingLevels(model.id, source.reasoningOptions);
@@ -38,7 +32,9 @@ export default defineProvider({
 	},
 	images: (ctx): ImageModel<"google-images">[] =>
 		modelsDevImageModels(ctx.sources.modelsDev, "google")
-			.filter((source) => source.status !== "deprecated")
+			// models.dev dropped the deprecation flag; Google still schedules shutdown for March 15, 2027.
+			// https://aistudio.google.com/docs/pricing#gemini-2.5-flash-image
+			.filter((source) => source.status !== "deprecated" && source.id !== "gemini-2.5-flash-image")
 			.filter((source) => source.apis.some((api) => api.protocol === "generate-content"))
 			.map((source) => ({
 				type: "image",

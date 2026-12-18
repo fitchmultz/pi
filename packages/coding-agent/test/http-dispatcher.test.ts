@@ -1,3 +1,4 @@
+// vitest: isolated (restoring Undici's global dispatcher leaves Pi's module-level active dispatcher set)
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";

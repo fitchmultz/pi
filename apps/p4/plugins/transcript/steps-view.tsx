@@ -1,27 +1,18 @@
-// The steps view (`StepsPane`, a side entry of the session area; Max's Ticker spec, "Opening the steps"): one run of
-// the agent's work, its thoughts and calls in order on a timeline (the Timeline stand-in). A call's title is its card's
-// words (in the present tense while it runs), at its end, never cut, how it failed (its card's word: "exit 1", else
-// Failed or Interrupted) and how long it ran; its description what its card says about it, else the first line of a
-// failure's output or of its card's input; a thought's title "Thought" ("Thinking…" while it is written), its
-// description its first line. Pressed, a step opens: a thought in full; a call its input (its card's, else its
-// arguments as JSON) and its output (its card's `Detail` in its place, else its card's output, nothing when that is
-// none, else what it gave back without Durable's diagnostics, a failure without output by its error's words; an image
-// result as its images), each as code (`CallParts`, `call-parts.tsx`), and under them Durable's warnings and a read cut
-// short, each a quiet line. It holds the conversation's feed (`useConversationHold`: the transcript's reference, its
-// model the transcript's; while it loads, without Read or when it failed, it says so) and finds the run in the
-// committed rows, built as at detail 2 (at 1 as at 1: a turn's one run), with the streaming answer's steps. The selected
-// step takes precedence over the saved run anchor; a note's step (detail 1) opens to its text. A run the loaded
-// entries don't hold (an address opened again after a reload) is further back: Load earlier loads the page before
-// (loading, a failure with Retry, as the transcript's edge); once the conversation's start is loaded, it isn't there. It opens at the
-// step the pressed line showed, opened, else at its end, and stays at its end as steps come; while it shows a run, the
-// run's line keeps its pressed look (`useShowRun`). Its pictures open its own picture viewer.
+// The steps view (`StepsPane`, Max's Ticker spec, "Opening the steps"): one run's thoughts and calls on a timeline.
+// It holds the transcript's feed and model and finds the run by its selected step, then its saved anchor,
+// among committed and streaming steps. A run the loaded entries don't hold (an address opened again after a reload) is further
+// back: Load earlier loads the page before. Its calls' files are read as the transcript reads its answers' paths (a
+// path reader of its own), so a step's file and a picture's open the file as a chip does.
 
-import { Button, ImageViewer, type ImageViewerItem, Text } from "@earendil-works/elanor-react";
+import { Button, ImageViewer, Text } from "@earendil-works/elanor-react";
 import type { SessionId } from "@earendil-works/p4/v1";
+import type { AgentConversation } from "@earendil-works/p4/v1/sessions";
 import {
 	type AssistantMessage,
 	type EntryRecord,
 	ErrorLine,
+	type Held,
+	useAction,
 	useMessages,
 	useRegistry,
 } from "@earendil-works/p4/v1/web";
@@ -36,6 +27,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { KnownMentionsContext } from "./answer-chips.tsx";
 import { CallParts, DescriptionWords, OUTPUT_PART, StepEnd } from "./call-parts.tsx";
 import { stepInput, stepOutput, timelineStatus } from "./call-step.ts";
 import { CallIcon, CallWords, NoteIcon, NoteWords, ThoughtIcon, ThoughtWords, useFailureWord } from "./call-words.tsx";
@@ -48,10 +40,16 @@ import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels, Earlier } from "./conversation-model.ts";
 import { DetailLevel } from "./detail.ts";
 import { WaitingLines } from "./in-place.ts";
+import { KnownMentions } from "./known-mentions.ts";
+import { ChipsProvider } from "./mention-chip.tsx";
 import { messages } from "./messages.ts";
+import { PathMentions, PathMentionsContext } from "./path-mentions.ts";
+import { ConversationPathReader } from "./path-reader.tsx";
 import { PictureUrls } from "./picture-urls.ts";
-import { PictureViewer } from "./picture-viewer.tsx";
+import { type PictureItem, PictureViewer } from "./picture-viewer.tsx";
+import { plainText } from "./quote-text.ts";
 import { Reveals } from "./reveals.ts";
+import { LoadEarlier } from "./rows/edge-row.tsx";
 import { activityTarget, type CallRef, goingIndex, type Step, stepId } from "./rows.ts";
 import { ShownTracker } from "./shown.ts";
 import * as Timeline from "./stand-ins/timeline.tsx";
@@ -80,7 +78,7 @@ export function StepsView(props: SidePartProps<StepsSpot | undefined> & { readon
 	if (spot === undefined) return <Empty />;
 	// One per run: another run pressed starts its opened steps and its scroll over.
 	return (
-		<HeldRun key={`${spot.conversation}/${spot.run}`} session={props.session} spot={spot} models={props.models} />
+		<RunSteps key={`${spot.conversation}/${spot.run}`} session={props.session} spot={spot} models={props.models} />
 	);
 }
 
@@ -114,8 +112,8 @@ function Failed({ error, onRetry }: { readonly error: string; readonly onRetry?:
 	);
 }
 
-/** The run of `spot` once its conversation's feed is held (as the transcript holds it). */
-function HeldRun(props: {
+/** The run of `spot` once its conversation's feed is held (as the transcript holds it); the pane's and the sheet's. */
+export function RunSteps(props: {
 	readonly session: SessionId;
 	readonly spot: StepsSpot;
 	readonly models: ConversationModels;
@@ -131,24 +129,39 @@ function HeldRun(props: {
 		case "failed":
 			return <Failed error={hold.error} />;
 		case "ready":
-			return <Run session={session} spot={spot} model={hold.model} />;
+			return <Run feed={hold.feed} session={session} spot={spot} model={hold.model} />;
 	}
 }
 
 /** The run's steps on the timeline, inside the shared parts its steps read (the model, its live slices, its images). */
-function Run(props: { readonly session: SessionId; readonly spot: StepsSpot; readonly model: ConversationModel }) {
-	const { session, spot, model } = props;
+function Run(props: {
+	readonly session: SessionId;
+	readonly spot: StepsSpot;
+	readonly model: ConversationModel;
+	readonly feed: Held<typeof AgentConversation>;
+}) {
+	const { session, spot, model, feed } = props;
 	// Nothing here reports what shows: a tracker that observes nothing, never listened to.
 	const [shown] = useState(() => new ShownTracker(() => {}));
 	// The steps show whole: nothing is written in here, and no line waits for an answer.
 	const [reveals] = useState(() => new Reveals(new Set()));
 	const [waiting] = useState(() => new WaitingLines());
-	const [pictures] = useState(() => ImageViewer.createHandle<ImageViewerItem>());
+	const [pictures] = useState(() => ImageViewer.createHandle<PictureItem>());
 	const pictureUrls = useMemo(() => new PictureUrls(model.feed), [model.feed]);
 	useEffect(() => () => pictureUrls.close(), [pictureUrls]);
+	// Where its chips open from; no labels: the steps draw no answer that could name a mention by one.
+	const mentions = useMemo(
+		() => new KnownMentions({ workspace: session, session, conversation: spot.conversation }),
+		[session, spot.conversation],
+	);
+	// One per run (`RunSteps` is keyed by it); a reader of another place asks every path again (`setReader`).
+	const [paths] = useState(() => new PathMentions());
 	const shared = useMemo<TranscriptShared>(
 		() => ({
 			model,
+			deferEarlier: false,
+			loadGapsManually: false,
+			feed,
 			session,
 			conversation: spot.conversation,
 			shown,
@@ -160,17 +173,25 @@ function Run(props: { readonly session: SessionId; readonly spot: StepsSpot; rea
 			pictures,
 			pictureUrls,
 		}),
-		[model, session, spot.conversation, shown, reveals, waiting, pictures, pictureUrls],
+		[model, feed, session, spot.conversation, shown, reveals, waiting, pictures, pictureUrls],
 	);
 	const state = useSyncExternalStore(model.subscribe, () => model.state());
 	const { t } = useMessages(messages);
+	const { overlap } = useAction(feed);
 	if (state === "waiting") return <Said text={t("loading")} />;
 	if (state === "missing") return <Said text={t("missing")} />;
-	if (state === "failed") return <Failed error={t("conversationFailed")} onRetry={model.retry} />;
+	if (state === "failed") return <Failed error={t("conversationFailed")} onRetry={() => model.retry(overlap)} />;
 	return (
 		<TranscriptContext value={shared}>
-			<PictureViewer handle={pictures} urls={pictureUrls} />
-			<Steps spot={spot} />
+			<KnownMentionsContext value={mentions}>
+				<PathMentionsContext value={paths}>
+					<ChipsProvider>
+						<ConversationPathReader paths={paths} where={mentions.where} />
+						<PictureViewer handle={pictures} urls={pictureUrls} />
+						<Steps spot={spot} />
+					</ChipsProvider>
+				</PathMentionsContext>
+			</KnownMentionsContext>
 		</TranscriptContext>
 	);
 }
@@ -227,12 +248,19 @@ export function Steps({ spot }: { readonly spot: StepsSpot }) {
 			? steps.find((step) => step.kind === "call")?.call.toolCall
 			: shownStep;
 	useShowRun(session, spot.conversation, highlight);
-	const [open, setOpen] = useState<string[]>(() => (selected === undefined ? [] : [selected]));
-	// A later press on another step opens that one too.
+	const going = busy && (live !== undefined || row === current);
+	// As p2's activity panel: until the reader opens or closes a step, the pressed step is open, else the newest call
+	// still running (it closes as it ends and the next one opens); their first open or close takes over.
+	const running = going ? runningCall(steps, streaming) : undefined;
+	const followed = selected ?? running;
+	// Never changed in place: a new array per change (Timeline takes a mutable one).
+	const [chosen, setChosen] = useState<string[]>();
+	const open = useMemo(() => chosen ?? (followed === undefined ? [] : [followed]), [chosen, followed]);
+	// A later press on the line at another step opens that one too.
 	const [pressed, setPressed] = useState(selected);
 	if (pressed !== selected) {
 		setPressed(selected);
-		if (selected !== undefined && !open.includes(selected)) setOpen([...open, selected]);
+		if (selected !== undefined && !open.includes(selected)) setChosen([...open, selected]);
 	}
 	const root = useRef<HTMLDivElement>(null);
 	useStepScroll(root, selected, steps.length + streaming.length);
@@ -240,7 +268,7 @@ export function Steps({ spot }: { readonly spot: StepsSpot }) {
 		return earlier === "start" ? <Said text={t("runGone")} /> : <FurtherBack earlier={earlier} />;
 	return (
 		<div ref={root} className={styles.steps} data-transcript-steps={spot.run}>
-			<Timeline.Root value={open} onValueChange={(value) => setOpen(value.map(String))}>
+			<Timeline.Root value={open} onValueChange={(value) => setChosen(value.map(String))}>
 				{steps.map((step) =>
 					step.kind === "call" ? (
 						<CallStep key={stepId(step)} call={step.call} />
@@ -269,26 +297,41 @@ export function Steps({ spot }: { readonly spot: StepsSpot }) {
 /** No committed steps. */
 const NO_STEPS: readonly Step[] = [];
 
+/**
+ * The newest call of a going run not over yet, by its step's id: a streaming one (its arguments still coming), else a
+ * committed one with no result.
+ */
+function runningCall(steps: readonly Step[], streaming: readonly StreamingStep[]): string | undefined {
+	const call = streaming.findLast((step) => step.kind === "call");
+	if (call !== undefined) return streamingId(call);
+	const committed = steps.findLast((step) => step.kind === "call" && step.call.result === undefined);
+	return committed === undefined ? undefined : stepId(committed);
+}
+
 /** A run further back than the loaded entries: Load earlier, its load going on, or its failure with Retry. */
 function FurtherBack({ earlier }: { readonly earlier: Exclude<Earlier, "start"> }) {
 	const { t } = useMessages(messages);
-	const { model } = useTranscript();
+	const { model, feed } = useTranscript();
+	const { overlap } = useAction(feed);
+	const failed = earlier === "failed";
 	return (
 		<div className={styles.empty} data-transcript-steps="" data-transcript-further={earlier}>
-			<Text className={styles.muted} role={earlier === "failed" ? "alert" : undefined}>
-				{earlier === "failed" ? t("earlierFailed") : t("runFurther")}
+			<Text className={styles.muted} role={failed ? "alert" : undefined}>
+				{failed ? t("earlierFailed") : t("runFurther")}
 			</Text>
 			{earlier === "loading" ? (
 				<Text className={styles.muted}>{t("loadingEarlier")}</Text>
-			) : (
+			) : failed ? (
 				<Button
 					data-transcript-load-earlier=""
 					density="compact"
 					hierarchy="secondary"
-					onClick={earlier === "failed" ? model.retryEarlier : () => model.loadEarlier()}
+					onClick={() => model.retryEarlier(overlap)}
 				>
-					{earlier === "failed" ? t("retry") : t("loadEarlier")}
+					{t("retry")}
 				</Button>
+			) : (
+				<LoadEarlier onClick={() => model.loadEarlier(overlap)} />
 			)}
 		</div>
 	);
@@ -414,8 +457,8 @@ function CallItem(props: {
 			<Timeline.Panel>
 				<CallParts
 					place="run"
-					card={card}
 					tool={tool}
+					file={card?.file?.(tool)}
 					input={input}
 					output={output}
 					part={Detail === undefined ? OUTPUT_PART : { kind: "own", node: <Detail call={tool} /> }}
@@ -453,7 +496,7 @@ const ThoughtStep = memo(function ThoughtStep(props: {
 	readonly streaming: boolean;
 }) {
 	const { id, text, streaming } = props;
-	const first = firstLine(text);
+	const first = firstWords(text);
 	return (
 		<Timeline.Item value={id} data-step={id} data-transcript-step="thought" status={streaming ? "running" : "done"}>
 			<Timeline.Trigger icon={<ThoughtIcon />}>
@@ -472,7 +515,7 @@ const ThoughtStep = memo(function ThoughtStep(props: {
 /** A note's step (detail 1: a text calls follow): "Note", its first line, opening to the whole of it. */
 const NoteStep = memo(function NoteStep(props: { readonly id: string; readonly text: string }) {
 	const { id, text } = props;
-	const first = firstLine(text);
+	const first = firstWords(text);
 	return (
 		<Timeline.Item value={id} data-step={id} data-transcript-step="note" status="done">
 			<Timeline.Trigger icon={<NoteIcon />}>
@@ -499,10 +542,14 @@ const StreamingThoughtStep = memo(function StreamingThoughtStep({
 	return <ThoughtStep id={streamingId(step)} text={text} streaming={step.streaming} />;
 });
 
-/** A text's first non-empty line, trimmed, without Markdown's emphasis and code markers. */
+/** A text's first non-empty line, trimmed and verbatim (code: `pi__things` keeps its underscores). */
 function firstLine(text: string): string {
-	const line = text.split("\n").find((each) => each.trim() !== "") ?? "";
-	return line.replace(/[*_`#>]+/g, "").trim();
+	return (text.split("\n").find((each) => each.trim() !== "") ?? "").trim();
+}
+
+/** Markdown's first non-empty line as plain words (`plainText`: markers out, code spans and `snake_case` kept). */
+function firstWords(markdown: string): string {
+	return plainText(firstLine(markdown));
 }
 
 /** A thought's text: its answer's thinking. */

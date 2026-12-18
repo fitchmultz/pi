@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	type CreateProviderOptions,
 	createModels,
 	createProvider,
 	type ImageModel,
@@ -45,11 +46,11 @@ function model(id: string): Model<"openai-completions"> {
 	};
 }
 
-function builtinProvider(): Provider {
+function builtinProvider(models: CreateProviderOptions["models"] = [model("static")]): Provider {
 	return createProvider({
 		id: "test-provider",
 		auth: { apiKey: { name: "Test", resolve: async () => ({ auth: {} }) } },
-		models: [model("static")],
+		models,
 		api: {
 			stream: () => {
 				throw new Error("not used");
@@ -89,6 +90,28 @@ async function refreshProvider(
 afterEach(() => vi.restoreAllMocks());
 
 describe("remote catalog provider", () => {
+	it.each(["remote", "personalized"])("keeps built-in API discovery lazy through %s cache restore", async (kind) => {
+		const load = vi.fn(() => [model("static")]);
+		const base = builtinProvider(load);
+		const provider =
+			kind === "remote" ? withRemoteCatalog(base) : withPersonalizedCatalog(base, async (catalog) => catalog);
+		const modelsStore = new InMemoryModelsStore();
+		await modelsStore.write(base.id, {
+			models: [{ ...model("static"), api: "openai-responses" }],
+			checkedAt: Date.now(),
+		});
+		const models = createModels({ modelsStore });
+		models.setProvider(provider);
+		expect((await models.refresh({ allowNetwork: false })).errors.size).toBe(0);
+		expect(load).not.toHaveBeenCalled();
+
+		const cached = models.getModel(base.id, "static");
+		expect(cached?.api).toBe("openai-responses");
+		expect(models.getModel(base.id, "static")).toBe(cached);
+		expect(provider.chatApis).toEqual(["openai-completions"]);
+		expect(load).toHaveBeenCalledOnce();
+	});
+
 	it("keeps built-in audio, video and document inputs on matching fetched and restored routes", async () => {
 		const providers = [...builtinProviders(), googleAiUltraProvider({ clientId: "test", clientSecret: "test" })];
 		const fetch = vi.spyOn(globalThis, "fetch");

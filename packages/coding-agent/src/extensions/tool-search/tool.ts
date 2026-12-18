@@ -31,6 +31,7 @@ import type {
 	ExtensionToolContext,
 	ToolDefinition,
 	ToolInfo,
+	ToolLoadout,
 	ToolNamespace,
 } from "../../core/extensions/types.ts";
 import { resolveRequestModel } from "../../core/google-api.ts";
@@ -48,9 +49,12 @@ export function toolSearchRetry(name: string): string {
 	return `${TOOL_SEARCH_TOOL_NAME}({ query: ${JSON.stringify(query)} })`;
 }
 
-/** Codemode keeps the raw name even when another tool owns the normalized identifier. */
-export function codemodeToolCall(name: string, tools: Iterable<{ name: string }>): string {
-	return `return await ${codemodeMember(codemodeToolNames(tools).get(name) ?? name)}({ ... })`;
+/** Suggest the same script key as discovery, including when another tool owns the normalized identifier. */
+export function codemodeDirectCallError(name: string, loadout: ToolLoadout): string | undefined {
+	if (loadout.declared.some((tool) => tool.name === name)) return undefined;
+	const key = codemodeToolNames(loadout.callable).get(name);
+	if (!key) return undefined;
+	return `Tool ${name} is not directly declared. Call it through codemode with \`return await ${codemodeMember(key)}({ ... })\` (or inspect it with \`return await api(${JSON.stringify(name)})\`).`;
 }
 
 /** A tool as the ranker sees it: its name and the texts built by {@link createToolSearchDocument}. */

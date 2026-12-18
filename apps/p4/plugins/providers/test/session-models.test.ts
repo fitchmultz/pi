@@ -33,7 +33,7 @@ import { thingServer } from "@earendil-works/p4/v1/server";
 import { ids, refused, testModelProvider, within } from "@earendil-works/p4/v1/testing";
 import { FauxModelProvider, fauxServer } from "../../../test/faux-model-provider.ts";
 import { collected } from "../../../test/until.ts";
-import { BUILT_IN_MODEL_PROVIDERS, ModelInfo, ModelProviderV2, SessionModels } from "../contract.ts";
+import { builtInModelProviders, DEFAULT_PROMPT_CACHE, ModelInfo, ModelProviderV2, SessionModels } from "../contract.ts";
 import { ModelRows, modelRows } from "../model-rows.ts";
 import { SessionModelSet } from "../own.server.ts";
 import { ModelProviderModels, NOT_OFFERED } from "../own.ts";
@@ -41,8 +41,8 @@ import { drivenProvider } from "./driven-provider.ts";
 import { own } from "./own-ids.ts";
 import { type ProvidersServer, providersServer } from "./server-world.ts";
 
-const Anthropic = BUILT_IN_MODEL_PROVIDERS.find(({ name }) => name === "pi.providers.anthropic")!;
-const OpenAI = BUILT_IN_MODEL_PROVIDERS.find(({ name }) => name === "pi.providers.openai")!;
+const Anthropic = builtInModelProviders().find(({ name }) => name === "pi.providers.anthropic")!;
+const OpenAI = builtInModelProviders().find(({ name }) => name === "pi.providers.openai")!;
 
 let s: ProvidersServer;
 
@@ -370,6 +370,14 @@ const changingProvider = defineFacet((host) => {
 			authorize: async () => ({ auth: { apiKey: "test" } }),
 			signInAgain: async () => {
 				throw invalid("args", "nothing to sign in to");
+			},
+			modelsRefreshedAt: constant({ kind: "none" as const }),
+			refreshModels: async () => {
+				throw invalid("args", "nothing to refresh");
+			},
+			promptCache: constant(DEFAULT_PROMPT_CACHE),
+			setPromptCache: async () => {
+				throw invalid("args", "its prompt cache settings are fixed");
 			},
 		}),
 	});

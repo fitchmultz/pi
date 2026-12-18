@@ -32,3 +32,24 @@ export function isGemini4TextModelId(modelId: string): boolean {
 export function isGemini4OrLaterModelId(modelId: string): boolean {
 	return (getGeminiVersion(modelId)?.major ?? 0) >= 4;
 }
+
+/** Whether the model ID names a model that takes `thinkingLevel`: Gemini 3 Pro or Flash, Gemini 4+, Gemma 4. */
+export function usesThinkingLevelById(modelId: string): boolean {
+	const id = modelId.toLowerCase();
+	return (
+		// Match Gemini 3 Pro/Flash IDs with or without a minor version, such as
+		// gemini-3-flash-preview, gemini-3.1-pro-preview, and gemini-3.8-flash.
+		/gemini-3(?:\.\d+)?-(?:pro|flash)/.test(id) ||
+		// Match Gemini 4 and later, such as gemini-4-argon (#10890).
+		isGemini4OrLaterModelId(id) ||
+		id === "gemini-flash-latest" ||
+		id === "gemini-flash-lite-latest" ||
+		// Match both hosted Gemma 4 naming forms: gemma-4-* and gemma4-*.
+		/gemma-?4/.test(id)
+	);
+}
+
+/** Whether the model ID names Gemini 3 or later, including Helium and prefixed IDs. */
+export function isGemini3OrLaterById(modelId: string): boolean {
+	return (getGeminiVersion(modelId)?.major ?? 0) >= 3;
+}

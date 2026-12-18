@@ -1047,12 +1047,8 @@ export class DefaultResourceLoader implements ResourceLoader {
 		);
 		// The final pass reports `-e` sources as extensions of their own, so only settings packages are packages here.
 		const settingsMetadata = new Map(resolvedPaths.extensions.map((resource) => [resource.path, resource.metadata]));
-		const extensionsResult = await loadExtensionsCached(
-			extensionPaths,
-			this.cwd,
-			this.eventBus,
-			undefined,
-			this.rememberImports(extensionPaths, settingsMetadata),
+		const extensionsResult = await loadExtensionsCached(extensionPaths, this.cwd, this.eventBus, undefined, (paths) =>
+			this.rememberImports(paths, settingsMetadata),
 		);
 		mergeExtensionWarnings(extensionsResult, [...installWarnings, ...packageWarnings]);
 		if (!options.includeInlineFactories) {
@@ -1084,12 +1080,8 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private async loadExtensionPaths(paths: string[], runtime?: ExtensionRuntime): Promise<LoadExtensionsResult> {
 		const isBuiltinPath = (path: string) => path.startsWith(BUILTIN_PATH_PREFIX);
 		const diskPaths = paths.filter((path) => !isBuiltinPath(path));
-		const result = await loadExtensionsCached(
-			diskPaths,
-			this.cwd,
-			this.eventBus,
-			runtime,
-			this.rememberImports(diskPaths, this.resourceMetadataByPath),
+		const result = await loadExtensionsCached(diskPaths, this.cwd, this.eventBus, runtime, (paths) =>
+			this.rememberImports(paths, this.resourceMetadataByPath),
 		);
 		for (const path of paths.filter(isBuiltinPath)) {
 			const builtin = this.builtinExtensions.get(path.slice(BUILTIN_PATH_PREFIX.length));

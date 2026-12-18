@@ -1,6 +1,6 @@
 // The coding tools' page side (`switches.tsx`) in a browser on the real store, one run each on a phone (every page
 // person and colour scheme: `web-matrix.test.ts`); its rules, the read-only part and the desktop's makes are
-// `web.test.tsx`'s (ERNDL-1768). The Settings part: a switch flipped by an Editor of Pi switches the tool at once in
+// `web.stand-ins.test.tsx`'s (ERNDL-1768). The Settings part: a switch flipped by an Editor of Pi switches the tool at once in
 // the store, and only its tool (another person's flip of another switch meanwhile stays). The make form (Override here
 // at Team, of Pi's with bash off): it starts from Pi's switches, bash off, the rest on; write switched off too, Make:
 // the thing made has both off, also when the place went quiet while the sheet was open (the form keeps what it read);
@@ -10,6 +10,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
+import { AgentToolsV1 } from "@earendil-works/p4/v1/harness";
 import { BROWSER_SKIP, DESKTOP, ids, PHONE, pageWorld } from "@earendil-works/p4/v1/testing";
 import {
 	gatedFrames,
@@ -28,7 +29,7 @@ describe("the coding tools' page side", { skip: BROWSER_SKIP }, () => {
 		const look = viewport.phone ? "phone" : "desktop";
 
 		// One run each, the phone's, of the switch and the concurrent flip on the real store: their rules and the
-		// read-only part are `web.test.tsx`'s (ERNDL-1768).
+		// read-only part are `web.stand-ins.test.tsx`'s (ERNDL-1768).
 		if (viewport.phone)
 			it(`an Editor of Pi switches bash off at once (${look})`, async () => {
 				const w = await pageWorld({ plugins: [THINGS_PROBE], viewport });
@@ -90,6 +91,7 @@ describe("the coding tools' page side", { skip: BROWSER_SKIP }, () => {
 					await store.set({ codingTools: await seeded(w), disabled: ["bash"] }, context);
 					// The sheet's list, no Override here start: the offer carries Pi's, the one in effect above.
 					await w.probe("add");
+					await w.page.browser.click(`[data-things-interface="${AgentToolsV1.name}"]`);
 					await w.page.browser.click(`[data-things-make="${CodingToolsKind.name}"]`);
 					await switchesShown(w, true, ["bash"]);
 					await w.page.browser.click('[data-tools-switch="write"]');
@@ -152,7 +154,9 @@ describe("the coding tools' page side", { skip: BROWSER_SKIP }, () => {
 					// Team goes quiet: Pi's coding tools are hidden there, so the person reads them no more.
 					await w.store((s, ctx) => s.setDefaults({ workspace: w.team, showsThings: false }, ctx));
 					// The page's hold of Pi's coding tools is denied now.
-					await w.page.browser.wait(`document.querySelector('[data-tools-override-source="denied"]') !== null`);
+					await w.page.browser.wait(
+						`document.querySelector('[data-tools-override-source="unavailable"]') !== null`,
+					);
 					assert.equal(
 						await w.page.browser.evaluate(`document.querySelector("[data-tools-switches]") !== null`),
 						true,

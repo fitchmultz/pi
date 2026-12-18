@@ -1,12 +1,23 @@
 import type { Component, Terminal, TUI, WheelScrollLines } from "@earendil-works/pi-tui";
-import { Container, getKeybindings, isViewportTUI, ScrollView, setKeybindings, Text } from "@earendil-works/pi-tui";
+import {
+	Container,
+	Editor,
+	getKeybindings,
+	isViewportTUI,
+	ScrollView,
+	setKeybindings,
+	Text,
+} from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
+import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { FooterDataProvider } from "../src/core/footer-data-provider.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import type { FullscreenExitOutput, TuiMode } from "../src/core/settings-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
+import { getEditorTheme } from "../src/core/theme/widgets.ts";
 import { WorkingSessionGate } from "../src/core/working-session.ts";
+import { createChatViewport } from "../src/modes/interactive/chat-viewport.ts";
 import {
 	BranchSummaryStatusIndicator,
 	CompactionStatusIndicator,
@@ -15,11 +26,13 @@ import {
 	type StatusIndicatorKind,
 	WorkingStatusIndicator,
 } from "../src/modes/interactive/components/status-indicator.ts";
+import * as externalEditor from "../src/modes/interactive/external-editor.ts";
 import {
 	createInteractiveTui,
 	createInteractiveTuiReference,
 	InteractiveMode,
 } from "../src/modes/interactive/interactive-mode.ts";
+import { createHarness } from "./suite/harness.ts";
 
 const clipboardMocks = vi.hoisted(() => ({
 	copyToClipboard: vi.fn<(text: string) => Promise<void>>(),
@@ -107,6 +120,35 @@ describe("createInteractiveTui", () => {
 		} finally {
 			ui.stop();
 			setKeybindings(previousKeybindings);
+		}
+	});
+
+	it("keeps the top message when a resize arrives before the frame for newly mounted history", async () => {
+		initTheme("dark");
+		const terminal = new RecordingTerminal(40, 10);
+		const renderer = createInteractiveTui({
+			tuiMode: "fullscreen",
+			showHardwareCursor: false,
+			logDirectory: "/tmp",
+			terminal,
+		});
+		const document = new Container();
+		const words = "one two three four five six seven eight nine ten";
+		for (let i = 0; i < 20; i++) document.addChild(new Text(`message ${i} ${words}`, 0, 0));
+		const transcript = new ScrollView(document, { follow: "end", primary: true });
+		renderer.setLayoutRoot(transcript);
+		renderer.start();
+		try {
+			await terminal.waitForRender(renderer);
+			transcript.scrollTo(6);
+			await terminal.waitForRender(renderer);
+			expect(terminal.getViewport()[0]).toContain("message 3");
+			renderer.prependScrollViewContent(transcript, () => document.children.unshift(new Text(words, 0, 0)));
+			terminal.resize(20, 10);
+			await terminal.waitForRender(renderer);
+			expect(terminal.getViewport()[0]).toContain("message 3");
+		} finally {
+			renderer.stop({ preserveScreen: true });
 		}
 	});
 
@@ -263,6 +305,169 @@ describe("createInteractiveTui", () => {
 			indicator.dispose();
 			vi.useRealTimers();
 			context.renderer.stop();
+		}
+	});
+});
+
+describe("InteractiveMode external editor", () => {
+	it.each([
+		["main", "transcript"],
+		["main", "resume-hint"],
+		["extension", "transcript"],
+		["extension", "resume-hint"],
+	] as const)("preserves shell scrollback across %s editor launches and %s exit", async (source, output) => {
+		const tuiMode = source === "extension" ? "regular" : "fullscreen";
+		const harness = await createHarness({
+			settings: { tuiMode, quietStartup: true, externalEditor: "pi-missing-editor" },
+		});
+		const terminal = new RecordingTerminal(60, 15);
+		const shellMark = "shell output before starting Pi";
+		terminal.write(`${shellMark}\r\n${"previous command\r\n".repeat(terminal.rows)}shell prompt\r\n`);
+		const mode = new InteractiveMode(
+			{
+				session: harness.session,
+				services: { agentDir: harness.tempDir },
+				setBeforeSessionInvalidate() {},
+				setRebindSession() {},
+			} as unknown as AgentSessionRuntime,
+			{ terminal, tuiMode },
+		);
+		const view = mode as unknown as {
+			renderer: InteractiveMode["renderer"];
+			chatContainer: Container;
+			defaultEditor: Editor;
+			switchTuiMode(mode: TuiMode): boolean;
+			showExtensionEditor(title: string, prefill: string): Promise<string | undefined>;
+		};
+		const rows = () => terminal.getScrollBuffer().filter((line) => line.includes("history row"));
+		try {
+			await mode.init();
+			const lines = Array.from({ length: 30 }, (_, i) => `history row ${i}`);
+			lines[1] += " with some words that rewrap after narrowing";
+			view.chatContainer.addChild(new Text(lines.join("\n"), 0, 0));
+			view.defaultEditor.setText("my draft");
+			view.renderer.requestRender();
+			await terminal.waitForRender(view.renderer);
+			expect(view.switchTuiMode("fullscreen")).toBe(true);
+			const dialog = source === "extension" ? view.showExtensionEditor("Question", "my draft") : undefined;
+			await terminal.waitForRender(view.renderer);
+			terminal.writes.length = 0;
+			const duringEdit: number[] = [];
+			const edit = externalEditor.editInExternalEditor;
+			const launch = vi.spyOn(externalEditor, "editInExternalEditor").mockImplementation(async (options) => {
+				await terminal.flush();
+				duringEdit.push(rows().length);
+				if (duringEdit.length === 1) return edit(options);
+				return { status: "complete", content: "edited draft" };
+			});
+			for (const expected of ["Failed to launch external editor", "edited draft"]) {
+				terminal.sendInput("\x07"); // Ctrl+G
+				await vi.waitFor(async () => {
+					await terminal.flush();
+					expect(terminal.getViewport().join("\n")).toContain(expected);
+				});
+			}
+			expect(duringEdit).toEqual([30, 30]);
+			expect(launch.mock.calls.map(([options]) => options.content)).toEqual(["my draft", "my draft"]);
+			if (dialog) {
+				terminal.sendInput("\r");
+				expect(await dialog).toBe("edited draft");
+			}
+			expect(view.defaultEditor.getText()).toBe(dialog ? "my draft" : "edited draft");
+			view.chatContainer.addChild(new Text("after editing", 0, 0));
+			terminal.resize(dialog ? 59 : 36, 15);
+			await terminal.waitForRender(view.renderer);
+			const exitStart = terminal.writes.length;
+			await mode.stop(output);
+			await terminal.flush();
+			expect(terminal.getScrollBuffer()).toContain(shellMark);
+			expect(rows()).toHaveLength(30);
+			expect(terminal.getScrollBuffer().some((line) => line.includes("after editing"))).toBe(
+				output === "transcript",
+			);
+			expect(terminal.writes.join("")).not.toContain("\x1b[3J");
+			if (output === "resume-hint") expect(terminal.writes.slice(exitStart).join("")).not.toContain("history row");
+		} finally {
+			await mode.stop("resume-hint");
+			harness.cleanup();
+		}
+	});
+
+	it("reuses the printed transcript, including deferred turns, and appends rewritten offscreen output", async () => {
+		initTheme("dark");
+		const terminal = new RecordingTerminal(60, 10);
+		const messages = Array.from({ length: 30 }, (_, i) => `message ${i}`);
+		const document = new Container();
+		document.addChild(new Text(messages.slice(20).join("\n"), 0, 0));
+		// Older turns are mounted on demand. Like deferred images, they may still be loading at dump time.
+		const history = Object.assign(new Text("", 0, 0), {
+			async activateInViewport() {
+				await Promise.resolve();
+				history.setText(messages.slice(0, 20).join("\n"));
+			},
+		});
+		const renderer = createInteractiveTui({
+			tuiMode: "fullscreen",
+			showHardwareCursor: false,
+			logDirectory: "/tmp",
+			terminal,
+			onEnsureFullContent: () => {
+				if (!document.children.includes(history)) document.children.unshift(history);
+			},
+		});
+		const ui = createInteractiveTuiReference(() => renderer);
+		const editor = new Editor(ui, getEditorTheme());
+		const parts = {
+			document,
+			pendingMessages: new Container(),
+			status: new Container(),
+			editor,
+			footer: new Text("footer", 0, 0),
+		};
+		for (const part of Object.values(parts)) ui.addChild(part);
+		renderer.setLayoutRoot(createChatViewport(parts).root);
+		ui.setFocus(editor);
+		const context = {
+			session: { workingSessionGate: new WorkingSessionGate() },
+			_handleOpenExternalEditor: Reflect.get(InteractiveMode.prototype, "_handleOpenExternalEditor"),
+			ui,
+			editor,
+			settingsManager: { getExternalEditorCommand: () => "editor" },
+		};
+		const { handleOpenExternalEditor } = InteractiveMode.prototype as unknown as {
+			handleOpenExternalEditor(this: typeof context): Promise<void>;
+		};
+		const launch = vi.spyOn(externalEditor, "editInExternalEditor");
+		ui.start();
+		try {
+			await terminal.waitForRender(renderer);
+			for (const prompt of ["first edit", "second edit"]) {
+				launch.mockImplementationOnce(async () => {
+					await terminal.flush();
+					expect(context.session.workingSessionGate.busy).toBe(true);
+					const rows = terminal.getScrollBuffer().filter((line) => line.startsWith("message "));
+					expect(rows.map((line) => line.trimEnd())).toEqual(messages);
+					return { status: "complete", content: prompt };
+				});
+				await handleOpenExternalEditor.call(context);
+				await terminal.waitForRender(renderer);
+				expect(terminal.getViewport().join("\n")).toContain(prompt);
+				expect(terminal.getScrollBuffer()).toHaveLength(terminal.rows);
+			}
+			messages[10] = "corrected offscreen row";
+			launch.mockImplementationOnce(async () => {
+				await terminal.flush();
+				const rows = terminal.getScrollBuffer().map((line) => line.trimEnd());
+				expect(rows.filter((line) => line === "message 0")).toHaveLength(1);
+				expect(rows).toContain("corrected offscreen row");
+				expect(terminal.writes.join("")).not.toContain("\x1b[3J");
+				return { status: "complete", content: "third edit" };
+			});
+			await handleOpenExternalEditor.call(context);
+			await terminal.waitForRender(renderer);
+			expect(terminal.getViewport().join("\n")).toContain("third edit");
+		} finally {
+			ui.stop({ preserveScreen: true });
 		}
 	});
 });

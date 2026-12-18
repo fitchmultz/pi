@@ -3,6 +3,7 @@ import { buildCatalog } from "../catalog/build.ts";
 import zai from "../catalog/providers/zai.ts";
 import zaiCodingCn from "../catalog/providers/zai-coding-cn.ts";
 import type { ModelsDevV2Model } from "../catalog/sources/models-dev.ts";
+import { readCatalogSourcesSnapshot } from "../catalog/sources/snapshot.ts";
 import { isZaiMidConvoSystemModel } from "../src/api/zai-catalog.ts";
 import { getBuiltinModel } from "../src/providers/all.ts";
 
@@ -28,8 +29,17 @@ it("exposes GLM-5.3-Flash on the China Coding Plan catalog", () => {
 });
 
 it("exposes GLM-5.3+ on Z.AI via OpenAI Responses with verified compat defaults", () => {
+	// The pinned catalog still serves Highspeed and GLM-5.2, which the live coding plan no longer lists.
+	const pinned = buildCatalog([zai], readCatalogSourcesSnapshot().sources, true).zai.chat;
+	for (const id of ["glm-5.2", "glm-5.2-highspeed"]) {
+		expect(pinned.find((model) => model.id === id)).toMatchObject({
+			api: "openai-completions",
+			thinkingLevelMap: { off: "none" },
+		});
+	}
 	for (const id of ["glm-5.3", "glm-5.3-flash", "glm-5.3-highspeed", "glm-5.4"] as const) {
-		expect(getBuiltinModel("zai", id), `zai/${id}`).toMatchObject({
+		const model = id === "glm-5.3-highspeed" ? pinned.find((entry) => entry.id === id) : getBuiltinModel("zai", id);
+		expect(model, `zai/${id}`).toMatchObject({
 			id,
 			provider: "zai",
 			api: "openai-responses",

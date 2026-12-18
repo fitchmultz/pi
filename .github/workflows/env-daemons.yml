@@ -1,8 +1,8 @@
 name: pi-env daemons
 
-# Builds the pi-env daemon for every remote system @earendil-works/pi-env supports, on native runners, as artifacts
-# named pi-env-<platform>-<arch>. Build Binaries calls this before publishing npm packages; the Environments workflow
-# calls it to test the release builds on every change.
+# The Environments workflow tests the fork's Linux, Android and Apple Silicon daemon artifacts
+# (pi-env-<platform>-<arch>). Upstream's Mac app workflows request `stamp` to name the build:
+# `<version>-build.<commit time in UTC to the minute>` (daemon/build.rs).
 on:
   workflow_call:
     inputs:
@@ -10,6 +10,11 @@ on:
         description: Source ref to build
         required: false
         type: string
+      stamp:
+        description: Give the daemons the build's version, `<version>-build.<commit time>` (PI_ENV_BUILD)
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -74,7 +79,15 @@ jobs:
           echo "CC_$(echo '${{ matrix.target }}' | tr '-' '_')=musl-gcc" >> "$GITHUB_ENV"
 
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        env:
+          STAMP: ${{ inputs.stamp }}
+        run: |
+          if [ "$STAMP" = true ]; then
+            # The commit's time, as the Mac app and dl's manifest name the build (apps/p4-mac/scripts/build-version.sh).
+            PI_ENV_BUILD="$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M)"
+            export PI_ENV_BUILD
+          fi
+          cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Collect
         run: |

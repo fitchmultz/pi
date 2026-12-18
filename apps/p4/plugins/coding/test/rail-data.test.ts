@@ -4,13 +4,13 @@
 // to the top; the phone's drawer closed keeps the rail mounted, hidden and out of the focus's way, and reopened sends
 // nothing and shows an expanded level at once; a report re-sorts no other expanded level, things shown or not; a folded
 // level's children are no longer sent. The expansions and the holds per row and level are page stand-ins'
-// (`rail-data.test.tsx`, ERNDL-1768).
+// (`rail-data.stand-ins.test.tsx`, ERNDL-1768).
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, epochNow, epochPlus, type WorkspaceId } from "@earendil-works/p4/v1";
 import { setRowFacts, Things } from "@earendil-works/p4/v1/server";
-import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import { ROOT_MAIN, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { BROWSER_SKIP, DESKTOP, ids, PHONE, Place } from "@earendil-works/p4/v1/testing";
 import { codingWorld } from "../../../test/coding-world.ts";
 import { homeFolder } from "../../../test/home-folder.ts";
@@ -118,9 +118,7 @@ describe("the rail's cost", { skip: BROWSER_SKIP }, () => {
 			await beforeLoad(browser, COUNT_ROW_RENDERS);
 			await recordFrames(w.page);
 			await w.page.open(w.at([w.pi, w.p3]));
-			// Past the newest few, the level's sessions behind "N older": shown, every row draws.
-			await browser.wait(`document.querySelector("[data-coding-level='${w.p3}'] [data-coding-older]") !== null`);
-			await browser.click(`[data-coding-level='${w.p3}'] [data-coding-older]`);
+			// Every session of the level draws.
 			await browser.wait(`document.querySelectorAll("[data-coding-sidebar] [data-coding-row]").length === 23`);
 			const held = (await sentHolds(w.page)).map(({ contract }) => contract);
 			assert.equal(
@@ -138,7 +136,7 @@ describe("the rail's cost", { skip: BROWSER_SKIP }, () => {
 						row: moved,
 						touchedAt: epochPlus(epochNow(), 60_000),
 						attention: "working",
-						summary: { run: "busy", busy: 1, answeredAt: 0 },
+						summary: { run: "busy", busy: 1, answeredAt: 0, main: ROOT_MAIN },
 					},
 					ctx,
 				);
@@ -281,12 +279,12 @@ describe("a report's cost in the rail", { skip: BROWSER_SKIP }, () => {
 					const facts = {
 						touchedAt: ids.epochMs(123),
 						attention: "failed",
-						summary: { run: "failed", busy: 0, answeredAt: 0 },
+						summary: { run: "failed", busy: 0, answeredAt: 0, main: ROOT_MAIN },
 					} as const;
 					await setRowFacts(await ctx.get(Things, {}), SessionWorkspace, { row: w.deployFix, ...facts }, ctx);
 				}, context);
 				await browser.wait(
-					`document.querySelector("[data-coding-row='${w.deployFix}'] [data-session-mark='failed']") !== null`,
+					`document.querySelector("[data-coding-item='${w.deployFix}'] [data-session-mark='failed']") !== null`,
 				);
 				await frames(browser);
 				assert.equal(await browser.evaluate("window.alphaSorts"), 0);

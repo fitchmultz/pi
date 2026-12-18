@@ -122,11 +122,11 @@ with only the installer's dependencies. The full build dependencies are installe
 once, in the isolated release build.
 
 The updater and installer also cache dependencies in `~/.cache/pi-fork`; pass the installer
-`--cache-dir` to use another directory. The `npm-cache/`, `npm-logs/`, and (on Termux)
+`--cache-dir` to use another directory. The `npm-cache/`, `npm-logs/`, and (on Termux x64)
 `termux-compiler/` directories must be private. Existing directories with broader
 permissions are rejected without changing them. `npm-cache/` is a shared npm cache, so a
 retry reuses packages that match the lockfile's integrity hashes instead of downloading them
-again. On Termux, `termux-compiler/<key>/tsc` caches a rebuilt TypeScript compiler across
+again. On Termux x64, `termux-compiler/<key>/tsc` caches a rebuilt TypeScript compiler across
 updates and replaces older cached compiler entries after each rebuild. Each update or
 install attempt writes debug logs to its own `npm-logs/<attempt>` directory, so
 the log path npm prints after a failure stays readable. These logs are not rotated,

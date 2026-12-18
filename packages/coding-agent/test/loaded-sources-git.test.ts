@@ -5,10 +5,10 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { clearExtensionCache } from "../src/core/extensions/loader.ts";
 import {
 	describeLoadedSource,
 	findStaleSources,
-	forgetLoadedSources,
 	importRemembered,
 	primeLoadedSources,
 } from "../src/core/loaded-sources.ts";
@@ -27,7 +27,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.unstubAllEnvs();
-	forgetLoadedSources();
+	clearExtensionCache();
 	rmSync(root, { recursive: true, force: true });
 });
 
@@ -191,12 +191,20 @@ it("starts Git HEAD queries during primeLoadedSources and reuses them in importR
 	expectGitCalls(1);
 });
 
-it("primes pre-trust packages together but rechecks the stamp when an earlier factory changes a later checkout", async () => {
+it.each(["startup", "project switch"])("primes pre-trust packages and rechecks changed HEADs on %s", async (start) => {
+	clearExtensionCache();
 	init();
 	const second = join(root, "second");
 	git(root, "clone", repo, second);
 	const agentDir = join(root, "agent");
 	mkdirSync(agentDir);
+	if (start === "project switch") {
+		const previous = join(root, "previous");
+		mkdirSync(join(previous, "extensions"), { recursive: true });
+		writeFileSync(join(previous, "extensions", "index.ts"), "export default function () {}");
+		const loaded = await new DefaultResourceLoader({ cwd: repo, agentDir: previous }).loadProjectTrustExtensions();
+		expect(loaded.extensions).toHaveLength(1);
+	}
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [repo, second] }));
 	for (const [i, dir] of [repo, second].entries()) {
 		writeFileSync(join(dir, "package.json"), JSON.stringify({ name: `test-${i}`, pi: { extensions: ["index.ts"] } }));

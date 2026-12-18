@@ -162,6 +162,20 @@ export type PersonalizeCatalog = (
 	context: RefreshModelsContext,
 ) => Promise<readonly AnyModel[]>;
 
+// Spreading a provider reads its chatApis getter, loading every single-API catalog at startup.
+function withCatalog(
+	provider: Provider,
+	catalog: Pick<Provider, "getModels" | "getAllModels" | "refreshModels" | "refreshModelsAuth">,
+): Provider {
+	return Object.defineProperties(
+		{},
+		{
+			...Object.getOwnPropertyDescriptors(provider),
+			...Object.getOwnPropertyDescriptors(catalog),
+		},
+	) as Provider;
+}
+
 /** Add a persisted pi.dev catalog overlay to a static built-in provider. */
 export function withRemoteCatalog(
 	provider: Provider,
@@ -237,8 +251,7 @@ export function withRemoteCatalog(
 		};
 	}
 
-	return {
-		...provider,
+	return withCatalog(provider, {
 		getModels,
 		getAllModels,
 		// pi.dev serves the catalog, so a stale provider login must not block or fail its refresh.
@@ -310,7 +323,7 @@ export function withRemoteCatalog(
 				},
 			});
 		},
-	};
+	});
 }
 
 /**
@@ -376,8 +389,7 @@ export function withPersonalizedCatalog(
 		return entry.chatIndex.get(id);
 	};
 
-	return {
-		...provider,
+	return withCatalog(provider, {
 		getModels,
 		getAllModels,
 		refreshModels: async (context) => {
@@ -412,5 +424,5 @@ export function withPersonalizedCatalog(
 				},
 			});
 		},
-	};
+	});
 }

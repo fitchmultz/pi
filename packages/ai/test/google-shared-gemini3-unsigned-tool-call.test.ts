@@ -10,7 +10,7 @@ const GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta";
 /** A gateway route to the Gemini API, the shape of the base URL the real calls used. */
 const GATEWAY_URL = "https://gateway.ai.cloudflare.com/v1/account/gateway/google-ai-studio/v1beta";
 
-function makeGemini3Model<TApi extends "google-generative-ai" | "google-vertex">(
+function makeGoogleModel<TApi extends "google-generative-ai" | "google-vertex">(
 	api: TApi,
 	provider: Model<TApi>["provider"],
 	id = "gemini-3-pro-preview",
@@ -18,7 +18,7 @@ function makeGemini3Model<TApi extends "google-generative-ai" | "google-vertex">
 ): Model<TApi> {
 	return {
 		id,
-		name: "Gemini 3 Pro Preview",
+		name: id,
 		api,
 		provider,
 		baseUrl,
@@ -95,9 +95,9 @@ function functionCallSignatures(contents: ReturnType<typeof convertMessages>): (
 
 describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () => {
 	it.each([
-		makeGemini3Model("google-generative-ai", "google"),
-		makeGemini3Model("google-generative-ai", "google", "gemini-3.6-flash"),
-		makeGemini3Model("google-vertex", "google-vertex"),
+		makeGoogleModel("google-generative-ai", "google"),
+		makeGoogleModel("google-generative-ai", "google", "gemini-3.6-flash"),
+		makeGoogleModel("google-vertex", "google-vertex"),
 	])("preserves tool call IDs for $id via $api history", (model) => {
 		const context = makeContext(model);
 		const contents = convertMessages(model, normalizeContext(context));
@@ -117,12 +117,12 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 	// models need or accept the value. A provider under another ID reaches the same API by its host,
 	// also with an empty base URL: the client then sends to the SDK default, which is that host.
 	it.each([
-		makeGemini3Model("google-generative-ai", "google", "gemini-3-flash-preview", GEMINI_API_URL),
-		makeGemini3Model("google-generative-ai", "google", "gemini-4-carbon", GATEWAY_URL),
-		makeGemini3Model("google-generative-ai", "google", "gemini-pro-latest", GATEWAY_URL),
-		makeGemini3Model("google-generative-ai", "google", "gemma-4-31b-it", GATEWAY_URL),
-		makeGemini3Model("google-generative-ai", "my-gemini", "gemini-4-carbon", GEMINI_API_URL),
-		makeGemini3Model("google-generative-ai", "my-gemini", "gemini-4-carbon", ""),
+		makeGoogleModel("google-generative-ai", "google", "gemini-3-flash-preview", GEMINI_API_URL),
+		makeGoogleModel("google-generative-ai", "google", "gemini-4-carbon", GATEWAY_URL),
+		makeGoogleModel("google-generative-ai", "google", "gemini-pro-latest", GATEWAY_URL),
+		makeGoogleModel("google-generative-ai", "google", "gemma-4-31b-it", GATEWAY_URL),
+		makeGoogleModel("google-generative-ai", "my-gemini", "gemini-4-carbon", GEMINI_API_URL),
+		makeGoogleModel("google-generative-ai", "my-gemini", "gemini-4-carbon", ""),
 	])("puts the skip value on the first call of another model's message for $provider/$id at $baseUrl", (model) => {
 		const contents = convertMessages(model, normalizeContext(makeContext(OTHER_MODEL)));
 
@@ -131,7 +131,7 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 
 	// The value stays on the message after its turn ends, so the request prefix does not change.
 	it("keeps the skip value on another model's message in a previous turn", () => {
-		const model = makeGemini3Model("google-generative-ai", "google");
+		const model = makeGoogleModel("google-generative-ai", "google");
 		const currentTurn = makeContext(OTHER_MODEL);
 		const previousTurn: Context = {
 			messages: [...currentTurn.messages, { role: "user", content: "Thanks", timestamp: Date.now() }],
@@ -147,28 +147,28 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 	// No real call proved the value on these routes, so they send what upstream sends: no value.
 	// A base URL that only names the Gemini API host in its path, or that is no URL, is another route.
 	it.each([
-		makeGemini3Model("google-vertex", "google-vertex"),
-		makeGemini3Model(
+		makeGoogleModel("google-vertex", "google-vertex"),
+		makeGoogleModel(
 			"google-generative-ai",
 			"opencode",
 			"gemini-4-carbon",
 			"https://opencode.ai/inference/google/v1beta",
 		),
-		makeGemini3Model(
+		makeGoogleModel(
 			"google-generative-ai",
 			"opencode-go",
 			"gemini-4-argon",
 			"https://opencode.ai/inference/go/google/v1beta",
 		),
-		makeGemini3Model(
+		makeGoogleModel(
 			"google-generative-ai",
 			"my-proxy",
 			"gemini-4-carbon",
 			"https://proxy.example.com/generativelanguage.googleapis.com/v1beta",
 		),
-		makeGemini3Model("google-generative-ai", "my-gemini", "gemini-4-carbon", "not a URL"),
-		makeGemini3Model("google-generative-ai", "google", "gemini-2.5-flash", GEMINI_API_URL),
-		makeGemini3Model("google-generative-ai", "google", "deep-research-preview-04-2026", GEMINI_API_URL),
+		makeGoogleModel("google-generative-ai", "my-gemini", "gemini-4-carbon", "not a URL"),
+		makeGoogleModel("google-generative-ai", "google", "gemini-2.5-flash", GEMINI_API_URL),
+		makeGoogleModel("google-generative-ai", "google", "deep-research-preview-04-2026", GEMINI_API_URL),
 	])("does not add the skip value for $provider/$id at $baseUrl", (model) => {
 		const contents = convertMessages(model, normalizeContext(makeContext(OTHER_MODEL)));
 
@@ -179,7 +179,7 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 	it.each(["AAAAAAAAAAAAAAAAAAAAAA==", "AY89a18tFAnVDb0ig_7rIyoV"])(
 		"keeps the same-model signature %s without adding a skip value",
 		(signature) => {
-			const model = makeGemini3Model("google-generative-ai", "google");
+			const model = makeGoogleModel("google-generative-ai", "google");
 			const contents = convertMessages(model, normalizeContext(makeContext(model, signature)));
 
 			expect(functionCallSignatures(contents)).toEqual([signature, undefined]);
@@ -187,7 +187,7 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 	);
 
 	it("does not add tool call IDs for non-Gemini-3 models", () => {
-		const model = makeGemini3Model("google-generative-ai", "google", "gemini-2.5-flash");
+		const model = makeGoogleModel("google-generative-ai", "google", "gemini-2.5-flash");
 		const contents = convertMessages(model, normalizeContext(makeContext({ ...model, id: "other-model" })));
 		const modelTurn = contents.find((c) => c.role === "model");
 		const functionCallParts = modelTurn?.parts?.filter((part) => part.functionCall !== undefined) ?? [];
@@ -210,7 +210,16 @@ describe("requiresToolCallId", () => {
 		[false, "vendor-gemini-2.5-flash"],
 		[true, "claude-sonnet-4-5"],
 		[true, "gpt-oss-120b"],
-	] as const)("returns %s for %s", (expected, modelId) => {
-		expect(requiresToolCallId(modelId)).toBe(expected);
+		[true, "gemini-helium"],
+	] as const)("falls back to the model ID without compat: %s for %s", (expected, modelId) => {
+		expect(requiresToolCallId(makeGoogleModel("google-generative-ai", "google", modelId))).toBe(expected);
+	});
+
+	it("follows compat.requiresToolCallId over the model ID", () => {
+		const custom = makeGoogleModel("google-generative-ai", "google", "custom");
+		const argon = makeGoogleModel("google-vertex", "google-vertex", "gemini-4-argon");
+
+		expect(requiresToolCallId({ ...custom, compat: { requiresToolCallId: true } })).toBe(true);
+		expect(requiresToolCallId({ ...argon, compat: { requiresToolCallId: false } })).toBe(false);
 	});
 });

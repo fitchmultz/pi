@@ -16,7 +16,7 @@ import {
 import type { KeybindingsManager } from "../../../core/keybindings.ts";
 import { theme } from "../../../core/theme/theme.ts";
 import { getEditorTheme } from "../../../core/theme/widgets.ts";
-import { editInExternalEditor } from "../external-editor.ts";
+import { editInExternalEditor, withExternalEditor } from "../external-editor.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { keyHint } from "./keybinding-hints.ts";
 
@@ -128,8 +128,7 @@ export class ExtensionEditorComponent extends Container implements Focusable {
 
 	private async handleOpenExternalEditor(): Promise<void> {
 		const content = this.editor.getText();
-		this.tui.stop();
-		try {
+		await withExternalEditor(this.tui, this.externalEditorCommand, async () => {
 			const result = await editInExternalEditor({
 				command: this.externalEditorCommand,
 				content,
@@ -138,9 +137,6 @@ export class ExtensionEditorComponent extends Container implements Focusable {
 			if (result.status === "complete") {
 				this.editor.setText(result.content);
 			}
-		} finally {
-			this.tui.start();
-			this.tui.requestRender(true);
-		}
+		});
 	}
 }

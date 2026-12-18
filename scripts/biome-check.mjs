@@ -1,7 +1,9 @@
 // Runs `biome check --error-on-warnings` for the biome.json in the current directory.
 // Native Biome has no Android (Termux) binary. There, fall back to Biome's
 // Node WASM bindings, which check one file at a time.
-// Usage: node scripts/biome-check.mjs [--write | --write-staged [patch-file]]
+// With --changed, only the files changed against origin/main (their merge base, uncommitted and untracked files
+// included) under the current directory: a run over every file costs ~20 CPU-seconds, a changed file milliseconds.
+// Usage: node scripts/biome-check.mjs [--write] [--changed] | --write-staged [patch-file]
 import { execFileSync, spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -29,8 +31,7 @@ function stagedFiles() {
 
 const [mode, patch] = process.argv.slice(2);
 const staged = mode === "--write-staged" ? stagedFiles() : undefined;
-if (staged?.length === 0) process.exit(0);
-const write = staged !== undefined || mode === "--write";
+const write = staged !== undefined || process.argv.includes("--write");
 
 // Capture the fixes before the hook runs the checks, not the working tree at the end.
 function saveFixes() {
@@ -42,12 +43,36 @@ function saveFixes() {
 	]);
 }
 
+// Past this many changed files one run over everything is as cheap, and the command line stays short.
+const MAX_CHANGED = 500;
+const changed = staged ?? (process.argv.includes("--changed") ? changedFiles() : undefined);
+if (changed?.length === 0) process.exit(0);
+
+/**
+ * The files changed against origin/main under the current directory, relative to it; undefined (check everything)
+ * without an origin/main or past MAX_CHANGED files, where one run over everything is as cheap and the command line
+ * stays short.
+ */
+function changedFiles() {
+	const git = (...args) => {
+		const result = spawnSync("git", args, { encoding: "utf8" });
+		return result.status === 0 ? result.stdout : undefined;
+	};
+	const base = git("merge-base", "origin/main", "HEAD")?.trim();
+	if (base === undefined) return undefined;
+	const tracked = git("diff", "-z", "--name-only", "--relative", "--diff-filter=d", base);
+	const untracked = git("ls-files", "-z", "--others", "--exclude-standard");
+	if (tracked === undefined || untracked === undefined) return undefined;
+	const files = new Set((tracked + untracked).split("\0").filter(Boolean));
+	return files.size > MAX_CHANGED ? undefined : [...files];
+}
+
 // Same platform table as @biomejs/biome/bin/biome.
 const hasNativeBinary = ["win32", "darwin", "linux"].includes(process.platform) && ["x64", "arm64"].includes(process.arch);
 
 if (hasNativeBinary) {
 	const biomeBin = createRequire(import.meta.url).resolve("@biomejs/biome/bin/biome");
-	const paths = staged ? ["--no-errors-on-unmatched", ...staged.map((path) => `./${path}`)] : ["."];
+	const paths = changed ? ["--no-errors-on-unmatched", "--files-ignore-unknown=true", ...changed.map((path) => `./${path}`)] : ["."];
 	const args = ["check", "--error-on-warnings", ...(write ? ["--write"] : []), ...paths];
 	const result = spawnSync(process.execPath, [biomeBin, ...args], { stdio: ["inherit", "pipe", "inherit"] });
 	if (result.error) throw result.error;
@@ -68,7 +93,7 @@ const patterns = configuration.files?.includes ?? ["**"];
 const projectFiles = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
 	encoding: "utf8",
 }).split("\0").filter(Boolean);
-const files = (staged ?? projectFiles).filter((path) => {
+const files = (changed ?? projectFiles).filter((path) => {
 	let included = false;
 	for (const pattern of patterns) {
 		if (pattern.startsWith("!")) {
@@ -116,23 +141,20 @@ function withFile(path, content, run) {
 	}
 }
 
-/**
- * Whether Biome handles `path` at all. The CLI skips files it does not know (a Dockerfile, a shell script); the WASM
- * workspace instead throws "The file does not exist in the workspace" when asked for their diagnostics.
- */
-function supported(path) {
-	const { featuresSupported } = workspace.fileFeatures({ projectKey, path, features: ["lint", "format"] });
-	return featuresSupported.lint === "supported" || featuresSupported.format === "supported";
-}
-
 let failures = 0;
 let checked = 0;
 try {
 	for (const file of files) {
 		const path = resolve(file);
-		if (!supported(path)) continue;
+		// Features are independent: HTML, for example, can be linted with its formatter disabled.
+		const { featuresSupported } = workspace.fileFeatures({ projectKey, path, features: ["lint", "assist", "format"] });
+		const format = featuresSupported.format === "supported";
+		const categories = ["syntax"];
+		if (featuresSupported.lint === "supported") categories.push("lint");
+		if (featuresSupported.assist === "supported") categories.push("action");
+		if (!format && categories.length === 1) continue;
 		const original = readFileSync(path, "utf8");
-		const fixed = write
+		const fixed = write && categories.length > 1
 			? withFile(
 					path,
 					original,
@@ -142,7 +164,7 @@ try {
 							path,
 							fixFileMode: "safeFixes",
 							shouldFormat: false,
-							ruleCategories: ["syntax", "lint", "action"],
+							ruleCategories: categories,
 						}).code,
 				)
 			: original;
@@ -150,9 +172,10 @@ try {
 			const { diagnostics } = workspace.pullDiagnostics({
 				projectKey,
 				path,
-				categories: ["syntax", "lint", "action"],
+				categories,
 				pullCodeActions: false,
 			});
+			if (!format) return { diagnostics, formatted: fixed };
 			// Like the CLI with formatWithErrors: false, skip formatting files with syntax errors.
 			const syntax = workspace.pullDiagnostics({ projectKey, path, categories: ["syntax"], pullCodeActions: false });
 			const formatted = syntax.errors === 0 ? workspace.formatFile({ projectKey, path }).code : fixed;

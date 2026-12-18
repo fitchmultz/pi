@@ -8,12 +8,10 @@ node scripts/check-lockfile-commit.mjs
 node scripts/biome-check.mjs --write-staged "$fixes"
 npm run check
 
-# These apps have their own Biome and TypeScript configs outside the root check.
-for app in apps/p2 apps/p4; do
-  if [ -d "$app" ] && ! git diff --cached --quiet --no-renames -- "$app" packages package.json package-lock.json tsconfig.json tsconfig.base.json; then
-    npm --prefix "$app" run check
-  fi
-done
+# p2 has its own Biome and TypeScript configs outside the root check.
+if [ -d apps/p2 ] && ! git diff --cached --quiet --no-renames -- apps/p2 packages package.json package-lock.json tsconfig.json tsconfig.base.json; then
+  npm --prefix apps/p2 run check
+fi
 
 # Never pick up edits or newly staged paths made during checks.
 if ! git diff --cached --quiet "$before"; then

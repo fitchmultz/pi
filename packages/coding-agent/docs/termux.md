@@ -52,20 +52,23 @@ The fork's immutable installer and updater support Termux arm64/x64.
 Install the build and validation tools:
 
 ```bash
-pkg install nodejs git bash tar gzip tmux golang
+pkg install nodejs git bash tar gzip tmux
 ```
 
 Use Node.js 22.23.5+ (22.x), 24.22.3+ (24.x), or >=26.13.1 with its adjacent npm.
 Update Node.js before running the fork updater; it does not update Node itself.
-Go >=1.26 is needed only if Android
-blocks the TypeScript compiler's fanotify probe and no matching cached compiler
-exists yet. The installer first tries the
-lockfile-pinned Linux compiler; on that specific failure it checks
+On arm64, npm installs the lockfile-pinned Android TypeScript compiler. No Go
+toolchain is needed.
+
+On x64, TypeScript does not ship an Android binary. Install Go >=1.27 and a C
+compiler (`pkg install golang clang`) if Android blocks the pinned Linux
+compiler's fanotify probe and no matching cached compiler exists. On that
+specific failure the installer checks
 `<cache-dir>/termux-compiler/<key>/tsc` (default
 `~/.cache/pi-fork/termux-compiler/<key>/tsc`), where `<key>` covers the pinned
 source commit, Go version, target OS/CPU, and build steps. On a cache hit it
 copies the cached binary into place and still runs the version check. On a miss
-it rebuilds the package's pinned source commit with fanotify disabled, saves the
+it builds the package's pinned source commit for Android without patches, saves the
 verified binary atomically to the cache, and removes older cached compiler
 entries. You can remove `termux-compiler/` when no update or installation is
 running. It never changes the root lockfile or runs dependency lifecycle scripts.

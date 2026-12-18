@@ -1,11 +1,11 @@
-// Where a session runs (`session-location.tsx`) in a browser on the real server: the line under the session's title in
-// the coding app reads its folder in the folder picker's words (`~/…` below This device's home, This device's folder
-// alone). With Configure (the owner, on a desktop: 1300 px, the popover drawn whole) it is the folder picker: a press
-// opens its choices, a pick moves the session's default and its main conversation (the agent thing's rows), records the
-// person's recent folder, and the line shows the new place at once. Without Configure (a Viewer, no Use of the machine:
-// its full path; on a phone: 400 px) a press opens it whole, read only (the machine and the folder as rows, the full path
-// under them), a sheet whose Back closes it with the address kept. The phone's pick, the desktop's read-only popover, a
-// move made elsewhere and a folder outside the home are page stand-ins' (`session-location.test.tsx`, ERNDL-1768).
+// Where a session runs (`session-location.tsx`) in a browser on the real server: the computer icon in the coding app's
+// composer footer (its tooltip is the page stand-ins'), never a line in the title bar. With Configure (the owner, on a
+// desktop: 1300 px, the menu drawn whole) it is the folder picker: a press opens its location page in the command
+// menu, a pick moves the session's default and its main conversation (the agent thing's rows) and records the person's
+// recent folder. Without Configure (a Participant, who sends but doesn't configure; on a phone: 400 px) a press opens
+// it whole, read only (the machine and the folder as rows, the full path under them), a sheet whose Back closes it with
+// the address kept. The phone's pick, the desktop's read-only popover, a move made elsewhere and a folder outside the home are page
+// stand-ins' (`session-location.test.tsx`, ERNDL-1768).
 // Screenshots go to `SHOTS`. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
@@ -29,15 +29,16 @@ import {
 	type Viewport,
 	within,
 } from "@earendil-works/p4/v1/testing";
+import { commandRow, menuClosed } from "../../../test/page-tools.ts";
 import { eventually } from "../../../test/until.ts";
 import { SessionWorkspace } from "../contract.ts";
 import { AgentStore } from "../store.ts";
 
-/** The read-only line under the session's title (a reader without Configure). */
-const LINE = "[data-sessions-where]";
+/** The read-only icon in the composer's footer (a reader without Configure). */
+const READ_ONLY = "[data-composer-footer] [data-sessions-where]";
 
-/** The picker's line under the session's title (Configure). */
-const PICKER = "[data-title-bar] [data-sessions-location]";
+/** The picker's icon in the composer's footer (Configure). */
+const PICKER = "[data-composer-footer] [data-sessions-location]";
 
 /** A phone's and a desktop's widths. */
 const NARROW: Viewport = { ...PHONE, width: 400 };
@@ -59,7 +60,12 @@ function madeAt(server: OpenedPage["server"], folder: string) {
 		const { workspace } = await makeWorkspace(
 			things,
 			SessionWorkspace,
-			{ workspace: pi, name: "Fix deploy", input: { location }, by: { kind: "person", person: by } },
+			{
+				workspace: pi,
+				name: "Fix deploy",
+				input: { location: { kind: "folder", location } },
+				by: { kind: "person", person: by },
+			},
 			ctx,
 		);
 		return { pi, session: workspace, machine };
@@ -75,13 +81,6 @@ function sessionAddress(pi: WorkspaceId, session: WorkspaceId): string {
 async function textOf(page: OpenedPage, selector: string): Promise<string> {
 	await page.browser.wait(`document.querySelector(${JSON.stringify(selector)}) !== null`);
 	return page.browser.evaluate<string>(`document.querySelector(${JSON.stringify(selector)}).textContent`);
-}
-
-/** Waits until the first element `selector` finds reads `text`. */
-function reads(page: OpenedPage, selector: string, text: string) {
-	return page.browser.wait(
-		`document.querySelector(${JSON.stringify(selector)})?.textContent === ${JSON.stringify(text)}`,
-	);
 }
 
 /** The session's agent thing's rows on the server: its own location and its main conversation's. */
@@ -120,33 +119,38 @@ describe("where a session runs", { skip: BROWSER_SKIP }, () => {
 			await mkdir(folder, { recursive: true });
 			const { pi, session, machine } = await madeAt(page.server, folder);
 			await page.open(sessionAddress(pi, session));
-			await reads(page, PICKER, "~/code/webshop");
-			await browser.screenshot(join(SHOTS, "where-desktop-1-line.png"));
-			await browser.click(PICKER);
-			await browser.wait(`document.querySelector("[data-sessions-location-home]:not([disabled])") !== null`);
-			// The popover drawn whole (its opening transition done) before the shot.
-			await browser.wait(
-				`getComputedStyle(document.querySelector("[data-sessions-location-popup]")).opacity === "1"`,
+			await browser.wait(`document.querySelector(${JSON.stringify(PICKER)}) !== null`);
+			assert.ok(
+				await browser.evaluate(`document.querySelector("[data-title-bar] [data-sessions-location]") === null`),
+				"not in the title bar",
 			);
+			await browser.screenshot(join(SHOTS, "where-desktop-1-icon.png"));
+			await browser.click(PICKER);
+			const home = commandRow("Home");
+			await browser.wait(
+				`document.querySelector(${JSON.stringify(home)})?.textContent.startsWith("Home/") === true`,
+			);
+			// The menu drawn whole (its opening transition done) before the shot.
+			await browser.settled(home);
 			await browser.screenshot(join(SHOTS, "where-desktop-2-picker.png"));
-			await browser.click("[data-sessions-location-home]");
-			await reads(page, PICKER, "~");
-			const home = page.server.home;
+			await browser.click(home);
+			await menuClosed(browser);
 			await eventually(
 				() => stored(page.server, session),
-				(now) => now.location === home && now.main === home,
+				(now) => now.location === page.server.home && now.main === page.server.home,
 			);
 			const by = (await owner(page.server, context)).person;
 			const agents = await page.server.host.get(AgentStore, {}, context);
 			assert.ok(
-				(await agents.recent.ofMachine.page({ person: by, machine }, 10, context)).items.includes(ids.folder(home)),
+				(await agents.recent.ofMachine.page({ person: by, machine }, 10, context)).items.includes(
+					ids.folder(page.server.home),
+				),
 				"the person's move is their recent folder",
 			);
 			await browser.screenshot(join(SHOTS, "where-desktop-3-moved.png"));
 		});
 	});
 
-	// A Viewer has no Use of the machine: its home stays unknown to them, so the folder reads as its full path.
 	it("opens it whole, read only, without Configure (phone)", async () => {
 		let made: Awaited<ReturnType<typeof madeAt>> | undefined;
 		let folder = "";
@@ -154,15 +158,15 @@ describe("where a session runs", { skip: BROWSER_SKIP }, () => {
 			folder = join(server.home, "code", "webshop");
 			await mkdir(folder, { recursive: true });
 			made = await madeAt(server, folder);
-			return person(server, { name: "Kim", in: [made.session], role: "viewer" }, ctx);
+			return person(server, { name: "Kim", in: [made.session], role: "participant" }, ctx);
 		};
 		await opened(NARROW, viewer, async (page) => {
 			const { browser } = page;
 			await page.open(sessionAddress(made!.pi, made!.session));
-			await reads(page, LINE, folder);
+			await browser.wait(`document.querySelector(${JSON.stringify(READ_ONLY)}) !== null`);
 			assert.ok(await browser.evaluate(`document.querySelector(${JSON.stringify(PICKER)}) === null`), "no picker");
 			const address = await browser.evaluate<string>("location.pathname + location.search");
-			await browser.click(LINE);
+			await browser.click(READ_ONLY);
 			const whole = "[data-sessions-where-popup]";
 			assert.equal(await textOf(page, `${whole} [data-sessions-where-folder]`), folder, "the full path");
 			assert.match(await textOf(page, whole), /MachineThis device.*Folder/);

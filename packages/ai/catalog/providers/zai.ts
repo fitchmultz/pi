@@ -9,9 +9,6 @@ import { defineProvider, modelsDevModels, type ProviderContext } from "../define
 import { getEffortThinkingLevelMap } from "../reasoning.ts";
 import { modelsDevCost, modelsDevModelsOfType } from "../sources/models-dev.ts";
 
-// Tool-call streaming (`tool_stream`) is rejected by the GLM-4.5 generation.
-const TOOL_STREAM_UNSUPPORTED_MODEL_IDS = new Set(["glm-4.5", "glm-4.5-air", "glm-4.5-flash", "glm-4.5v"]);
-
 /** The Z.AI coding plans. International GLM-5.3+ uses OpenAI Responses; older models and China stay on Completions. */
 export function zaiCodingPlanModels(ctx: ProviderContext, source: string, baseUrl: string, responsesBaseUrl?: string) {
 	// Coding-plan entries carry plan prices; show the pay-as-you-go API rates.
@@ -48,7 +45,7 @@ export function zaiCodingPlanModels(ctx: ProviderContext, source: string, baseUr
 				compat: {
 					thinkingFormat: "zai",
 					...(thinkingLevelMap ? { supportsReasoningEffort: true } : {}),
-					...(!TOOL_STREAM_UNSUPPORTED_MODEL_IDS.has(model.id) ? { zaiToolStream: true } : {}),
+					zaiToolStream: true,
 					// GLM-5.3+ honors mid-conversation <|system|> updates; GLM-5.2 rejects them as user injection.
 					...(isZaiMidConvoSystemModel(model.id) ? { supportsMidConvoSystemMessages: true } : {}),
 				},

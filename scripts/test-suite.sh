@@ -8,7 +8,7 @@ case "$suite" in
 	coding-agent)
 		# macOS runs process-heavy tests in their own bounded step on the same runner.
 		filters=(restart background-command bash-abort-process-group 11613-bash-timeout-after-shell-exit)
-		vitest+=(--project @earendil-works/pi-coding-agent)
+		vitest+=(--project @earendil-works/pi-coding-agent --project pi-coding-agent-isolated)
 		if [[ "${2:-}" == processes ]]; then
 			exec "${vitest[@]}" --no-file-parallelism --reporter=verbose --reporter=github-actions "${filters[@]}"
 		fi
@@ -35,12 +35,14 @@ case "$suite" in
 		exec "${vitest[@]}"
 		;;
 	durable) exec "${vitest[@]}" --project @earendil-works/pi-durable --project 'durable-*' ;;
-	chord) exec "${vitest[@]}" --project @earendil-works/chord ;;
+	chord) exec "${vitest[@]}" --project @earendil-works/chord --project chord-isolated ;;
 	other)
 		npm run test --workspace packages/tui
 		# Include new Vitest projects automatically, excluding only the lanes above.
-		exec "${vitest[@]}" --project '!@earendil-works/pi-coding-agent' --project '!@earendil-works/pi-evals' \
-			--project '!@earendil-works/pi-durable' --project '!durable-*' --project '!@earendil-works/chord'
+		exec "${vitest[@]}" --project '!@earendil-works/pi-coding-agent' --project '!pi-coding-agent-isolated' \
+			--project '!@earendil-works/pi-evals' \
+			--project '!@earendil-works/pi-durable' --project '!durable-*' \
+			--project '!@earendil-works/chord' --project '!chord-isolated'
 		;;
 	*) echo "unknown suite: $suite" >&2; exit 2 ;;
 esac

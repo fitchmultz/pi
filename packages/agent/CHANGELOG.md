@@ -11,10 +11,12 @@
 - `Agent.clearQueuedUserMessages()` removes user messages from both queues without discarding queued custom messages.
 - `finishTurn` can check which single-text tool results reached the stream unchanged. `removeFollowUp()` withdraws one queued message by identity without clearing other work.
 - Added per-agent persistent reasoning and one-shot deadline renewal. Fixed thinking resumes at its saved level when persistent mode ends.
+- `AgentLoopConfig.missingToolError` (also on `Agent` and `runToolCall()`'s options): the error text of a call naming a tool the loop does not have, instead of `Tool <name> not found`, so an app can say where such a tool is
 
 ### Changed
 
 - Reuse normalized tool definitions during native agent-loop comparisons.
+- `DEFAULT_AGENT_IDENTITY` sets `client: "pi-agent-core"`, so agent requests end their `User-Agent` in `pi-agent-core`. It overrides a `client` set on the `Models` identity; pass `identity.client` to `Agent` to set your own
 
 ### Fixed
 
