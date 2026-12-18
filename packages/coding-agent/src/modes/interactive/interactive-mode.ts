@@ -5704,56 +5704,42 @@ export class InteractiveMode {
 		// `signal-exit` checks the listener list during the same SIGTERM/SIGHUP
 		// dispatch and re-sends the signal if only its own listeners remain.
 
-		if (options?.fromSignal) {
-			// Signal-triggered shutdown (SIGTERM/SIGHUP, SIGBREAK on Windows). Emit extension cleanup
-			// (session_shutdown) BEFORE touching the terminal. Extension teardown
-			// such as removing sockets does not write to the tty, so it must not be
-			// skipped if a later terminal-restore write fails on a dead or stalled
-			// terminal. If the terminal is gone, dispose() still runs to the end:
-			// the stream error handler only bounds the remaining shutdown with
-			// handleTerminalLost's timeout, and the restore writes fail harmlessly.
-			await this.runtimeHost.dispose({ disposition: () => this.options?.managedRestart?.disposition() });
-			if (!this.terminalLost) {
-				this.themeController.disableAutoSync();
+		if (!options?.fromSignal) {
+			// On interactive quit stop the TUI before session_shutdown so extension cleanup
+			// cannot repaint the final frame. Close admission before draining input.
+			this.session.workingSessionGate.closeTurnAdmission();
+			this.session.extensionRunner.cancelPendingUI();
+			this.themeController.disableAutoSync();
+			// Drain Kitty key releases on quit, but preserve new input and the resume command on restart.
+			if (!restarting) {
 				await this.ui.terminal.drainInput(1000);
-				await this.stop();
-				await flushStdout();
+				if (!this.terminalLost) this.programResume?.clear();
 			}
-			killTrackedDetachedChildren();
-			process.exit(this.terminalLost ? 129 : 0);
+			// A fullscreen replacement reopens the transcript, so keep it out of shell scrollback.
+			if (!this.terminalLost) await this.stop(restarting ? "resume-hint" : undefined);
 		}
 
-		// Interactive quit (Ctrl+D, Ctrl+C, /quit, extension shutdown()). Stop the
-		// TUI before emitting shutdown events so extension UI cleanup cannot repaint
-		// the final frame while the process is exiting.
-		// Stop admitting turns and dialogs before draining input, as dispose() does on signals.
-		this.session.workingSessionGate.closeTurnAdmission();
-		this.session.extensionRunner.cancelPendingUI();
-		this.themeController.disableAutoSync();
-		// Drain Kitty key releases so they don't leak into the parent shell over slow SSH.
-		// Skip this on restart to preserve any newly typed draft.
-		if (!restarting) {
-			await this.ui.terminal.drainInput(1000);
-			// Only normal quit clears the terminal command; a signal or managed restart keeps it.
-			this.programResume?.clear();
-		}
-
-		// A fullscreen replacement reopens the transcript, so keep it out of shell scrollback.
-		await this.stop(restarting ? "resume-hint" : undefined);
-		let restartFailure: string | undefined;
+		let failure: string | undefined;
 		try {
 			await this.runtimeHost.dispose({ disposition: () => this.options?.managedRestart?.disposition() });
-			await this.options?.managedRestart?.completeShutdown();
+			if (!options?.fromSignal) await this.options?.managedRestart?.completeShutdown();
 		} catch (error) {
-			if (!restarting) throw error;
-			// The TUI and extensions are already shut down; the saved journal is intact, so point at resume.
-			restartFailure = error instanceof Error ? error.message : String(error);
-			if (!this.terminalLost) process.stderr.write(`${chalk.red(`Restart failed: ${restartFailure}`)}\n`);
+			// Report only the summary, never nested unlink errors containing private file paths.
+			failure = `${restarting ? "Restart" : "Shutdown"} failed: ${error instanceof Error ? error.message : String(error)}`;
+		}
+
+		// On a signal, settle session_shutdown before touching a potentially dead terminal (#5080).
+		// Even failed resource cleanup must not skip restoring a live terminal.
+		if (options?.fromSignal && !this.terminalLost) {
+			this.themeController.disableAutoSync();
+			await this.ui.terminal.drainInput(1000);
+			if (!this.terminalLost) await this.stop();
 		}
 
 		if (!this.terminalLost) {
-			const resumeCommand = formatResumeCommand(this.sessionManager);
-			if (resumeCommand && (!restarting || restartFailure)) {
+			if (failure) process.stderr.write(`${chalk.red(failure)}\n`);
+			const resumeCommand = options?.fromSignal ? undefined : formatResumeCommand(this.sessionManager);
+			if (resumeCommand && (!restarting || failure)) {
 				// Own line so the command can be selected with a triple-click (#12237).
 				process.stdout.write(`${chalk.dim("To resume this session:")}\n${resumeCommand}\n`);
 			}
@@ -5763,7 +5749,7 @@ export class InteractiveMode {
 		// dispose() only starts killing a running `!` command, which on Windows loses the race with
 		// exit. After the last await, so it also catches a shell spawned after the abort.
 		killTrackedDetachedChildren();
-		process.exit(this.terminalLost ? 129 : restartFailure ? 1 : 0);
+		process.exit(this.terminalLost ? 129 : failure ? 1 : 0);
 	}
 
 	/**
@@ -5792,7 +5778,9 @@ export class InteractiveMode {
 		this.isShuttingDown = true;
 		this.recordCrash("terminal_lost", error);
 		killTrackedDetachedChildren();
-		void this.runtimeHost.dispose({ disposition: () => this.options?.managedRestart?.disposition() }).finally(exit);
+		void this.runtimeHost
+			.dispose({ disposition: () => this.options?.managedRestart?.disposition() })
+			.then(exit, exit);
 	}
 
 	/**

@@ -66,7 +66,20 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		disposing ??= (async () => {
 			unsubscribe?.();
 			unsubscribeBackpressure?.();
-			await runtimeHost.dispose();
+			try {
+				await runtimeHost.dispose();
+				if (signalCount) return;
+			} catch (cause) {
+				const message = cause instanceof Error ? cause.message : String(cause);
+				writeDiagnosticsToStderr([{ type: "error", message: `Print shutdown failed: ${message}` }]);
+				exitCode = 1;
+				// A signal also waits for failed cleanup to drain. A repeated signal can still force exit.
+				await flushRawStdout();
+				return;
+			} finally {
+				for (const cleanup of signalCleanupHandlers) cleanup();
+			}
+			await flushRawStdout();
 		})();
 		return disposing;
 	};
@@ -210,18 +223,11 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 				}
 			}
 		}
-
-		return exitCode;
 	} catch (error: unknown) {
 		console.error(error instanceof Error ? error.message : String(error));
-		return 1;
+		exitCode = 1;
 	} finally {
-		// Keep the signal handlers until disposal is done: without one, a signal would kill the
-		// process mid-dispose (for example during a pending MCP token refresh).
 		await disposeRuntime();
-		for (const cleanup of signalCleanupHandlers) {
-			cleanup();
-		}
-		await flushRawStdout();
 	}
+	return exitCode;
 }

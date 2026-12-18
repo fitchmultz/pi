@@ -6,6 +6,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { APP_NAME, getAgentDir } from "../../../src/config.ts";
 import type { SessionManager } from "../../../src/core/session-manager.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
+import * as stdout from "../../../src/utils/flush-stdout.ts";
+import * as shell from "../../../src/utils/shell.ts";
 
 // Regression for https://github.com/earendil-works/pi/issues/5080
 //
@@ -18,6 +20,8 @@ import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode
 
 type ShutdownThis = {
 	isShuttingDown: boolean;
+	terminalLost?: boolean;
+	options?: { managedRestart: { beginShutdown: () => boolean; completeShutdown: () => Promise<void> } };
 	session: { workingSessionGate: { closeTurnAdmission(): void }; extensionRunner: { cancelPendingUI(): void } };
 	unregisterSignalHandlers: () => void;
 	runtimeHost: { dispose: () => Promise<void> };
@@ -28,7 +32,7 @@ type ShutdownThis = {
 };
 
 type InteractiveModePrototypeWithShutdown = {
-	shutdown(this: ShutdownThis, options?: { fromSignal?: boolean }): Promise<void>;
+	shutdown(this: ShutdownThis, options?: { fromSignal?: boolean; fromExtension?: boolean }): Promise<void>;
 };
 
 const interactiveModePrototype = InteractiveMode.prototype as unknown;
@@ -99,7 +103,10 @@ function createContext(order: string[], sessionManager = createSessionManager())
 	};
 }
 
-async function callShutdown(context: ShutdownThis, options?: { fromSignal?: boolean }): Promise<void> {
+async function callShutdown(
+	context: ShutdownThis,
+	options?: { fromSignal?: boolean; fromExtension?: boolean },
+): Promise<void> {
 	try {
 		await (interactiveModePrototype as InteractiveModePrototypeWithShutdown).shutdown.call(context, options);
 	} catch (error) {
@@ -139,6 +146,70 @@ describe("InteractiveMode.shutdown ordering (#5080)", () => {
 		await callShutdown(context);
 
 		expect(order).toEqual(["drainInput", "stop", "dispose"]);
+	});
+
+	test.each([
+		["signal", ["dispose", "drainInput", "stop"]],
+		["quit", ["drainInput", "stop", "dispose"]],
+		["restart", ["stop", "dispose"]],
+	] as const)("finishes %s teardown after a failed video unlink", async (trigger, stages) => {
+		const order: string[] = [];
+		const context = createContext(order, createSessionManager({ sessionFile: createTempFile() }));
+		const completeShutdown = vi.fn(async () => {});
+		if (trigger === "restart") {
+			context.options = { managedRestart: { beginShutdown: () => true, completeShutdown } };
+		}
+		const failure = new AggregateError(
+			[new Error("unlink /private/clip")],
+			"Failed to remove temporary video files.",
+		);
+		vi.mocked(context.runtimeHost.dispose).mockImplementation(async () => {
+			order.push("dispose");
+			throw failure;
+		});
+		setStdoutIsTTY(true);
+		const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const err = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		vi.spyOn(stdout, "flushStdout").mockImplementation(async () => {
+			order.push("flush");
+		});
+		vi.spyOn(shell, "killTrackedDetachedChildren").mockImplementation(() => {
+			order.push("kill");
+		});
+		const exit = vi.spyOn(process, "exit").mockImplementation(() => {
+			order.push("exit");
+			throw new ProcessExitError();
+		});
+
+		await callShutdown(context, { fromSignal: trigger === "signal", fromExtension: trigger === "restart" });
+
+		expect(order).toEqual([...stages, "flush", "kill", "exit"]);
+		expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+		expect(completeShutdown).not.toHaveBeenCalled();
+		const action = trigger === "restart" ? "Restart" : "Shutdown";
+		expect(err).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`${action} failed: ${failure.message}`));
+		expect(err.mock.calls.flat().join(" ")).not.toContain("/private/clip");
+		if (trigger === "signal") expect(out).not.toHaveBeenCalled();
+		else expect(out).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("To resume this session:"));
+	});
+
+	test("terminal loss during signal disposal suppresses all writes even when cleanup fails", async () => {
+		const order: string[] = [];
+		const context = createContext(order);
+		vi.mocked(context.runtimeHost.dispose).mockImplementation(async () => {
+			context.terminalLost = true;
+			throw new Error("cleanup failed");
+		});
+		const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const err = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		const exit = vi.spyOn(process, "exit").mockImplementation(() => {
+			throw new ProcessExitError();
+		});
+		await callShutdown(context, { fromSignal: true });
+		expect(exit).toHaveBeenCalledExactlyOnceWith(129);
+		expect(order).toEqual([]);
+		expect(out).not.toHaveBeenCalled();
+		expect(err).not.toHaveBeenCalled();
 	});
 
 	test("interactive quit prints a resume hint for persisted sessions", async () => {
@@ -294,6 +365,18 @@ describe("lost terminal", () => {
 			expect(ctx.ui.stop).not.toHaveBeenCalled();
 		},
 	);
+
+	test("a rejected cleanup after terminal loss still exits quietly with 129", async () => {
+		const { ctx, exit } = setup(async () => {
+			throw new Error("cleanup failed");
+		});
+		const err = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		process.stdout.emit("error", errnoError("write EIO", "EIO"));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(exit).toHaveBeenCalledExactlyOnceWith(129);
+		expect(ctx.ui.stop).not.toHaveBeenCalled();
+		expect(err).not.toHaveBeenCalled();
+	});
 
 	test("repeated errors run session cleanup once", async () => {
 		const { ctx } = setup();
