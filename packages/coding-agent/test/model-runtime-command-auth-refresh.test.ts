@@ -7,6 +7,7 @@ import {
 	createAssistantMessageEventStream,
 	type FetchFunction,
 	InMemoryModelsStore,
+	markTransportFetch,
 } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
@@ -121,6 +122,7 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
 		clearConfigValueCache();
 		for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 	});
@@ -269,7 +271,7 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 			modelsPath: null,
 			allowModelNetwork: false,
 		});
-		const openaiModel = runtime.getModels("cloudflare-ai-gateway").find((entry) => entry.api === "openai-responses")!;
+		const openaiModel = runtime.getModel("cloudflare-ai-gateway", "gpt-6.3-astra")!;
 		const anthropicModel = runtime
 			.getModels("cloudflare-ai-gateway")
 			.find((entry) => entry.api === "anthropic-messages")!;
@@ -299,11 +301,26 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 			messages: [{ role: "user" as const, content: "ping", timestamp: Date.now() }],
 		};
 
-		// Turn 1: caches cf-token-a and succeeds.
-		const first = await runtime.streamSimple(openaiModel, chatContext, { fetch: mockFetch }).result();
+		const upgrades: string[] = [];
+		vi.stubGlobal(
+			"WebSocket",
+			class extends EventTarget {
+				constructor(_url: string, { headers }: { headers: Record<string, string> }) {
+					super();
+					upgrades.push(headers["cf-aig-authorization"]);
+					queueMicrotask(() => this.dispatchEvent(new Event("error")));
+				}
+				close() {}
+			},
+		);
+		const defaultFetch = vi.spyOn(globalThis, "fetch").mockImplementation(mockFetch);
+
+		// Turn 1: the observed default transport still attempts a socket before HTTP fallback.
+		const first = await runtime.completeSimple(openaiModel, chatContext, { maxRetries: 0 });
 		expect(first.stopReason).toBe("stop");
 		expect(contentText(first.content)).toBe("ok:cf-token-a");
 		expect(seenTokens).toEqual(["cf-token-a"]);
+		expect(upgrades).toEqual(["Bearer cf-token-a"]);
 		const countAfterFirstTurn = fixture.readCount();
 
 		// Rotate underlying token file to cf-token-b; cf-token-a now returns 401 AiGatewayError: 2009 Unauthorized.
@@ -311,18 +328,24 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 		activeServerToken = "cf-token-b";
 		seenTokens.length = 0;
 
-		// Turn 2 (streamSimple): hits 401 with cached cf-token-a, invalidates cache, re-runs !command, retries with cf-token-b, and succeeds on the same turn.
-		const second = await runtime.streamSimple(openaiModel, chatContext, { fetch: mockFetch }).result();
+		// Turn 2: a Pi session transport sees the HTTP 401 and retries the upgrade with rotated auth.
+		upgrades.length = 0;
+		const fetch = markTransportFetch((input, init) => mockFetch(input, init));
+		const second = await runtime.streamSimple(openaiModel, chatContext, { fetch, maxRetries: 0 }).result();
 		expect(second.stopReason).toBe("stop");
 		expect(contentText(second.content)).toBe("ok:cf-token-b");
 		expect(seenTokens).toEqual(["cf-token-a", "cf-token-b"]);
+		expect(upgrades).toEqual(["Bearer cf-token-a", "Bearer cf-token-b"]);
+		expect(defaultFetch).toHaveBeenCalledTimes(1);
 		const countAfterRotation = fixture.readCount();
 		expect(countAfterRotation).toBe(countAfterFirstTurn + 1);
 
-		// Turn 3: uses cached cf-token-b without re-running the shell command.
+		// Turn 3: a caller-supplied fetch must bypass WebSockets, still using the cached key.
 		seenTokens.length = 0;
+		upgrades.length = 0;
 		const third = await runtime.streamSimple(openaiModel, chatContext, { fetch: mockFetch }).result();
 		expect(third.stopReason).toBe("stop");
+		expect(upgrades).toEqual([]);
 		expect(seenTokens).toEqual(["cf-token-b"]);
 		expect(fixture.readCount()).toBe(countAfterRotation);
 
@@ -347,6 +370,17 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 		expect(fifth.errorMessage).toContain("AiGatewayError: 2009 Unauthorized");
 		expect(seenTokens).toEqual(["cf-token-c"]);
 		expect(fixture.readCount()).toBe(countBeforeUnchanged401 + 1);
+
+		// Turn 6: the caller's own fetch also retries a 401 once the command returns a new key.
+		writeFileSync(fixture.keyFile, "cf-token-d");
+		seenTokens.length = 0;
+		const sixth = await runtime.streamSimple(openaiModel, chatContext, { fetch: mockFetch }).result();
+		expect(sixth.stopReason).toBe("stop");
+		expect(contentText(sixth.content)).toBe("ok:cf-token-d");
+		expect(seenTokens).toEqual(["cf-token-c", "cf-token-d"]);
+		expect(fixture.readCount()).toBe(countBeforeUnchanged401 + 2);
+		expect(upgrades).toEqual([]);
+		expect(defaultFetch).toHaveBeenCalledTimes(1);
 	});
 
 	it("refreshes cached !command credentials on 401 in classify and generateImages only when the key changes", async () => {

@@ -60,6 +60,7 @@ import {
 	type ModelType,
 	type ModelTypeMap,
 	type MutableModels,
+	markTransportFetch,
 	normalizeContext,
 	type Provider,
 	type ProviderHeaders,
@@ -278,14 +279,9 @@ function hasResolvedAuthChanged(previous: AuthResult, next: AuthResult): boolean
 
 const statusObserverStorage = new AsyncLocalStorage<(status: number) => void>();
 const observedFetchCache = new WeakMap<FetchFunction, FetchFunction>();
-const observedDefaultFetch: FetchFunction = async (input, init) => {
-	const response = await globalThis.fetch(input, init);
-	statusObserverStorage.getStore()?.(response.status);
-	return response;
-};
+const defaultFetch: FetchFunction = (input, init) => globalThis.fetch(input, init);
 
-function getObservedFetch(fetch: FetchFunction | undefined): FetchFunction {
-	if (!fetch) return observedDefaultFetch;
+function getObservedFetch(fetch: FetchFunction = defaultFetch): FetchFunction {
 	let wrapped = observedFetchCache.get(fetch);
 	if (!wrapped) {
 		wrapped = async (input, init) => {
@@ -293,6 +289,8 @@ function getObservedFetch(fetch: FetchFunction | undefined): FetchFunction {
 			statusObserverStorage.getStore()?.(response.status);
 			return response;
 		};
+		// Observing command-auth failures must not turn Pi's transport into a caller fetch.
+		if (fetch === defaultFetch || isSessionTransportFetch(fetch)) markTransportFetch(wrapped);
 		observedFetchCache.set(fetch, wrapped);
 	}
 	return wrapped;
