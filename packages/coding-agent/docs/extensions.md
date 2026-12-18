@@ -1173,7 +1173,7 @@ Returning `undefined` continues to the next handler, then local execution if non
 
 #### input
 
-For [audio](usage.md#ask-about-audio) or mixed input, use `event.attachments` in both `input` and `before_agent_start`. Return `attachments` in an `input` transform to replace the ordered media. On mixed input, `event.images` contains just the images. Returning only `images` replaces those images and preserves the audio.
+For [audio](usage.md#ask-about-audio), [video](usage.md#ask-about-video) or mixed input, use `event.attachments` in both `input` and `before_agent_start`. Return `attachments` in an `input` transform to replace the ordered media. On mixed input, `event.images` contains just the images. Returning only `images` replaces those images and preserves audio and video.
 
 Fired when user input is received, after extension commands are checked but before skill and template expansion. The event sees the raw input text, so `/skill:foo` and `/template` are not yet expanded.
 
@@ -1187,7 +1187,7 @@ Fired when user input is received, after extension commands are checked but befo
 ```typescript
 pi.on("input", async (event, ctx) => {
   // event.text - raw input (before skill/template expansion)
-  // event.attachments - ordered media when audio is present; event.images - images only
+  // event.attachments - ordered media when audio or video is present; event.images - images only
   // event.source - "interactive" (typed), "rpc" (API), or "extension" (via sendUserMessage)
   // event.streamingBehavior - "steer" | "followUp" | undefined
   //   undefined when idle, "steer" for mid-stream interrupts,

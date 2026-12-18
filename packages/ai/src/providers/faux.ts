@@ -175,6 +175,10 @@ function contentToText(content: string | InputContent[]): string {
 			if (block.type === "text") {
 				return block.text;
 			}
+			if (block.type === "video" && block.source) {
+				const { source } = block;
+				return `[video:${block.mimeType}:${source.kind}${source.kind === "file" ? `:${source.size}` : ""}]`;
+			}
 			return `[${block.type}:${block.mimeType}:${block.data.length}]`;
 		})
 		.join("\n");

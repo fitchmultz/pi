@@ -12,6 +12,7 @@ import { audioInputByteLimit, checkAudioInputSize } from "../utils/audio-input.t
 import { processImage } from "../utils/image-process.ts";
 import { detectSupportedMediaMimeTypeFromFile } from "../utils/mime.ts";
 import { stripBom } from "../utils/text.ts";
+import { videoFileSource } from "../utils/video-file.ts";
 
 export interface ProcessedFiles {
 	text: string;
@@ -52,6 +53,12 @@ export async function processFileArguments(fileArgs: string[], options?: Process
 		}
 
 		const mimeType = await detectSupportedMediaMimeTypeFromFile(absolutePath);
+
+		if (mimeType?.startsWith("video/")) {
+			media.push({ type: "video", mimeType, source: await videoFileSource(absolutePath, stats) });
+			text += `<file name="${absolutePath}"></file>\n`;
+			continue;
+		}
 
 		if (mimeType) {
 			if (mimeType.startsWith("audio/")) {

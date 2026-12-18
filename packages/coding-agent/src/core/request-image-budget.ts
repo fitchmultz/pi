@@ -24,6 +24,7 @@ import {
 	type ResizedImage,
 	resizeImage,
 } from "../utils/image-resize.ts";
+import { base64EncodedByteLength } from "./session-archive.ts";
 
 /**
  * Matches Google's 100 MiB inline request payload limit (`packages/ai/src/api/google-catalog.ts`),
@@ -38,7 +39,8 @@ const OMITTED_PER_IMAGE_LIMIT_TEXT = "[Image omitted: exceeds model per-image li
 const OMITTED_WEBP_UNSUPPORTED_TEXT = "[Image omitted: could not convert WebP image for this model.]";
 
 function requestSizeOmission(part: InputContent): string {
-	return `[${part.type === "audio" ? "Audio" : "Image"} omitted: exceeds model request size limit.]`;
+	const label = part.type === "video" ? "Video" : part.type === "audio" ? "Audio" : "Image";
+	return `[${label} omitted: exceeds model request size limit.]`;
 }
 
 export interface EffectiveImageRequestLimits {
@@ -68,7 +70,7 @@ export function resolveEffectiveImageRequestLimits(model: Model<Api>): Effective
 		? Math.floor(model.inputLimits.maxRequestBytes)
 		: undefined;
 	if (!model.input.includes("image")) {
-		return model.input.includes("audio") && maxRequestBytes !== undefined
+		return (model.input.includes("audio") || model.input.includes("video")) && maxRequestBytes !== undefined
 			? { maxRequestBytes, supportsWebp: true }
 			: undefined;
 	}
@@ -221,6 +223,20 @@ function jsonBytes(value: unknown): number {
 	return Buffer.byteLength(JSON.stringify(value), "utf8");
 }
 
+/** Size a transcript before allocating local video payloads. URI and client references stay references. */
+export function measureInlineRequestBytes(messages: readonly Message[]): number {
+	let bytes = 2 + Math.max(0, messages.length - 1);
+	for (const message of messages) bytes += measureWireMessageBytes(message);
+	return bytes;
+}
+
+/** Array delimiters are already counted in the empty envelope. */
+function inputBytes(content: InputContent[]): number {
+	let bytes = Math.max(0, content.length - 1);
+	for (const part of content) bytes += slotSerializedBytes(part);
+	return bytes;
+}
+
 /** Measure only the wire-serialized portion of a message (excludes local toolResult details/usage/nestedCalls). */
 function measureWireMessageBytes(message: Message): number {
 	switch (message.role) {
@@ -234,17 +250,22 @@ function measureWireMessageBytes(message: Message): number {
 				...(message.providerSummary ? { providerSummary: message.providerSummary } : {}),
 			});
 		case "user":
+			if (Array.isArray(message.content)) {
+				return jsonBytes({ role: message.role, content: [] }) + inputBytes(message.content);
+			}
 			return jsonBytes({ role: message.role, content: message.content });
 		case "assistant":
 			return jsonBytes({ role: message.role, content: message.content });
 		case "toolResult":
-			return jsonBytes({
-				role: message.role,
-				toolCallId: message.toolCallId,
-				toolName: message.toolName,
-				isError: message.isError,
-				content: message.content,
-			});
+			return (
+				jsonBytes({
+					role: message.role,
+					toolCallId: message.toolCallId,
+					toolName: message.toolName,
+					isError: message.isError,
+					content: [],
+				}) + inputBytes(message.content)
+			);
 	}
 }
 
@@ -264,20 +285,16 @@ function roughWireUpperBoundBytes(messages: readonly Message[]): number {
 			if (message.toolsAdded) nonMediaChars += JSON.stringify(message.toolsAdded).length;
 			if (message.toolsRemoved) nonMediaChars += message.toolsRemoved.length * 40;
 			if (message.providerSummary) nonMediaChars += JSON.stringify(message.providerSummary).length;
-		} else if (message.role === "user") {
+		} else if (message.role === "user" || message.role === "toolResult") {
+			if (message.role === "toolResult") nonMediaChars += message.toolCallId.length + message.toolName.length + 64;
 			if (typeof message.content === "string") {
 				nonMediaChars += message.content.length;
 			} else {
 				for (const part of message.content) {
-					if (part.type !== "text") mediaBytes += part.data.length + part.mimeType.length + 64;
-					else nonMediaChars += part.text.length + 32;
+					if (part.type === "text") nonMediaChars += part.text.length + 32;
+					else if (part.type === "video") mediaBytes += slotSerializedBytes(part);
+					else mediaBytes += part.data.length + part.mimeType.length + 64;
 				}
-			}
-		} else if (message.role === "toolResult") {
-			nonMediaChars += message.toolCallId.length + message.toolName.length + 64;
-			for (const part of message.content) {
-				if (part.type !== "text") mediaBytes += part.data.length + part.mimeType.length + 64;
-				else nonMediaChars += part.text.length + 32;
 			}
 		} else if (message.role === "assistant") {
 			for (const part of message.content) {
@@ -313,7 +330,16 @@ interface MediaSlot {
 }
 
 function slotSerializedBytes(part: InputContent, notePart?: TextContent): number {
-	return jsonBytes(part) + (notePart ? jsonBytes(notePart) + 1 : 0);
+	// Base64 is ASCII and needs no JSON escaping. Never stringify a whole video to measure it.
+	let bytes: number;
+	if (part.type === "video" && part.source?.kind === "file") {
+		bytes = jsonBytes({ ...part, source: undefined, data: "" }) + base64EncodedByteLength(part.source.size);
+	} else if (part.type !== "text" && part.data !== undefined) {
+		bytes = jsonBytes({ ...part, data: "" }) + part.data.length;
+	} else {
+		bytes = jsonBytes(part);
+	}
+	return bytes + (notePart ? jsonBytes(notePart) + 1 : 0);
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -430,9 +456,9 @@ function imageExceedsPerImageLimits(
  * on a projected transcript context without mutating saved session history.
  *
  * When the request already fits within all active limits, returns `context` unchanged so images
- * remain at full resolution with zero resizing overhead. Omit recordings that cannot fit even
- * without images, then shrink oldest images first via `resizeImage()` so the most recent images
- * stay full-size whenever possible.
+ * remain at full resolution with zero resizing overhead. When a limit would be exceeded, shrinks
+ * oldest images first via Pi's native `resizeImage()` so the most recent images stay full-size
+ * whenever possible, omitting oldest media only as a last resort.
  */
 export async function fitContextImagesToRequestLimit(
 	model: Model<Api>,
@@ -461,7 +487,7 @@ export async function fitContextImagesToRequestLimit(
 			const slot: MediaSlot = {
 				messageIndex,
 				partIndex,
-				sourceData: part.data,
+				sourceData: part.data ?? "",
 				sourceMimeType: part.mimeType,
 				currentPart: part,
 				currentBytes: 0,
@@ -504,10 +530,7 @@ export async function fitContextImagesToRequestLimit(
 	}
 
 	// Exact wire-byte accounting only when near/above a limit.
-	let totalBytes = 2; // JSON array framing
-	for (const message of context.messages) {
-		totalBytes += measureWireMessageBytes(message) + 1;
-	}
+	let totalBytes = measureInlineRequestBytes(context.messages);
 	for (const slot of slots) {
 		slot.currentBytes = slotSerializedBytes(slot.currentPart);
 	}
@@ -621,10 +644,11 @@ export async function fitContextImagesToRequestLimit(
 			const omittedBytes = slotSerializedBytes({ type: "text", text: requestSizeOmission(slot.currentPart) });
 			const extraBytes = Math.max(0, slot.currentBytes - omittedBytes);
 			nonMediaBytes -= extraBytes;
-			if (slot.currentPart.type === "audio") recordings.push({ slot, extraBytes });
+			if (slot.currentPart.type === "audio" || slot.currentPart.type === "video")
+				recordings.push({ slot, extraBytes });
 		}
 		if (nonMediaBytes <= maxRequestBytes) {
-			// Audio cannot shrink. Keep the newest recordings that fit even with every image omitted,
+			// Audio and video cannot shrink. Keep the newest recordings that fit even with every image omitted,
 			// so an impossible recording never drives unrelated images through the resize tiers.
 			let availableBytes = maxRequestBytes - nonMediaBytes;
 			for (let i = recordings.length - 1; i >= 0; i--) {
@@ -703,7 +727,7 @@ export async function fitContextImagesToRequestLimit(
 				}
 			}
 
-			// Phase 5: omit oldest media first. Audio is never resized or transcoded.
+			// Phase 5: omit oldest media first. Audio and video are never resized or transcoded.
 			for (const slot of slots) {
 				if (totalBytes <= maxRequestBytes) break;
 				if (slot.dropped) continue;

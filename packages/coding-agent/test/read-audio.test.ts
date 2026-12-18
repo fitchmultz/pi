@@ -160,17 +160,17 @@ describe("native audio reads", () => {
 		}
 	});
 
-	it("recognizes recorder M4A brands and late WebM tracks without attaching videos", async () => {
+	it("distinguishes recorder M4A and late WebM audio tracks from video", async () => {
 		const mp4 = "\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom";
 		const handler = "hdlr\0\0\0\0\0\0\0\0";
 		const webm = `\x1a\x45\xdf\xa3\x87\x42\x82\x84webm\x18\x53\x80\x67\xff${"x".repeat(6400)}\x16\x54\xae\x6b`;
 		const cases: [string, string, string | null][] = [
 			["memo.m4a", mp4, "audio/mp4"],
 			["memo.M4A", mp4.replace("mp42", "isom"), "audio/mp4"],
-			["clip.mp4", mp4, null],
-			["clip.m4a", `${mp4}${handler}soun${handler}vide`, null],
+			["clip.mp4", mp4, "video/mp4"],
+			["clip.m4a", `${mp4}${handler}soun${handler}vide`, "video/mp4"],
 			["memo.webm", `${webm}\x85\xae\x83\x83\x81\x02`, "audio/webm"],
-			["clip.webm", `${webm}\x8a\xae\x83\x83\x81\x02\xae\x83\x83\x81\x01`, null],
+			["clip.webm", `${webm}\x8a\xae\x83\x83\x81\x02\xae\x83\x83\x81\x01`, "video/webm"],
 		];
 		for (const [name, header, expected] of cases) {
 			const path = join(cwd, name);
@@ -179,7 +179,7 @@ describe("native audio reads", () => {
 			expect(await detectSupportedMediaMimeTypeFromFile(path)).toBe(expected);
 			for (const operations of [undefined, { access: async () => {}, readFile: async () => bytes }]) {
 				const { content } = await createReadTool(cwd, { operations }).execute("read", { path });
-				expect(content.some((block) => block.type === "audio")).toBe(expected !== null);
+				expect(content[1]?.type).toBe(expected?.split("/")[0]);
 			}
 		}
 	});
@@ -215,7 +215,7 @@ describe("native audio reads", () => {
 		}
 	});
 
-	it("recognizes audio headers, not filename extensions, generic containers or video tracks", async () => {
+	it("recognizes recording headers, not filename extensions or generic containers", async () => {
 		const path = join(cwd, "audio.mp3");
 		const ogg = `OggS\x00\x02${"\0".repeat(20)}\x01\x13`;
 		const webm = "\x1a\x45\xdf\xa3\x87\x42\x82\x84webm\x18\x53\x80\x67\xff\x16\x54\xae\x6b";
@@ -235,8 +235,8 @@ describe("native audio reads", () => {
 			["\x00\x00\x00\x18ftypisom\x00\x00\x00\x00mp41isom", null],
 			[`${ogg}\x80theora`, null],
 			[`${ogg}OpusHead${"\0".repeat(11)}${ogg}\x80theora`, null],
-			[`${webm}\x8a\xae\x83\x83\x81\x02\xae\x83\x83\x81\x01`, null],
-			["RIFF\x00\x00\x01\x00AVI ", null],
+			[`${webm}\x8a\xae\x83\x83\x81\x02\xae\x83\x83\x81\x01`, "video/webm"],
+			["RIFF\x00\x00\x01\x00AVI ", "video/x-msvideo"],
 			["\x00\x00\x00\x00\x00\x00\x00\x00", null],
 		];
 		for (const [header, expected] of cases) {

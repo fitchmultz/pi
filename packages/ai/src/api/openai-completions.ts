@@ -60,6 +60,7 @@ import {
 	resolveTranscriptTools,
 	type TranscriptContext,
 } from "../utils/transcript.ts";
+import { videoWireMimeType } from "../utils/video.ts";
 import {
 	appendGrammarToolInputJsonDelta,
 	closeGrammarToolInputJson,
@@ -71,6 +72,7 @@ import {
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
+import { inlineVideo } from "./inline-video.ts";
 import {
 	appendOpenAIReasoningDetail,
 	type CompletionsThinkingSignature,
@@ -129,7 +131,18 @@ function isToolCallBlock(block: { type: string }): block is ToolCall {
 	return block.type === "toolCall";
 }
 
-function convertContentPart(block: InputContent): ChatCompletionContentPart {
+type CompatibleContentPart = ChatCompletionContentPart | { type: "video_url"; video_url: { url: string } };
+
+function userMessage(content: CompatibleContentPart[]): ChatCompletionMessageParam {
+	// Qwen, Kimi and GLM extend the OpenAI SDK's user content union with video_url.
+	return { role: "user", content: content as ChatCompletionContentPart[] };
+}
+
+function convertContentPart(
+	block: InputContent,
+	role: "user" | "toolResult",
+	model: Model<"openai-completions">,
+): CompatibleContentPart {
 	switch (block.type) {
 		case "text":
 			return { type: "text", text: sanitizeSurrogates(block.text) };
@@ -140,6 +153,12 @@ function convertContentPart(block: InputContent): ChatCompletionContentPart {
 			};
 		case "image":
 			return { type: "image_url", image_url: { url: `data:${block.mimeType};base64,${block.data}` } };
+		case "video": {
+			const video = inlineVideo(block, role, model);
+			if (video.type === "text") return video;
+			const mime = videoWireMimeType(video.mimeType, model.api);
+			return { type: "video_url", video_url: { url: `data:${mime};base64,${video.data}` } };
+		}
 	}
 }
 
@@ -1220,12 +1239,9 @@ export function convertMessages(
 			} else {
 				const content = msg.content
 					.filter((item) => item.type !== "text" || item.text.length > 0)
-					.map(convertContentPart);
+					.map((item) => convertContentPart(item, "user", model));
 				if (content.length === 0) continue;
-				params.push({
-					role: "user",
-					content,
-				});
+				params.push(userMessage(content));
 			}
 		} else if (msg.role === "assistant") {
 			// Some providers don't accept null content, use empty string instead
@@ -1338,24 +1354,24 @@ export function convertMessages(
 			params.push(assistantMsg);
 		} else if (msg.role === "toolResult") {
 			// Chat Completions only accepts text in tool messages. Attach media after all results in the turn.
-			const media: ChatCompletionContentPart[] = [];
+			const media: CompatibleContentPart[] = [];
 			let j = i;
 
 			for (; j < transformedMessages.length && transformedMessages[j].role === "toolResult"; j++) {
 				const toolMsg = transformedMessages[j] as ToolResultMessage;
 
-				const start = media.length;
+				let attachment: InputContent["type"] | undefined;
 				const text: string[] = [];
 				for (const block of toolMsg.content) {
-					const part = convertContentPart(block);
+					const part = convertContentPart(block, toolMsg.role, model);
 					if (part.type === "text") text.push(part.text);
-					else media.push(part);
+					else {
+						attachment ??= block.type;
+						media.push(part);
+					}
 				}
 				const textResult = text.join("\n");
-				const attachment = media[start];
-				const placeholder = attachment
-					? `(see attached ${attachment.type === "input_audio" ? "audio" : "image"})`
-					: "(no tool output)";
+				const placeholder = attachment ? `(see attached ${attachment})` : "(no tool output)";
 				// Some providers require the 'name' field in tool results
 				const toolResultMsg: ChatCompletionToolMessageParam = {
 					role: "tool",
@@ -1378,18 +1394,17 @@ export function convertMessages(
 					});
 				}
 
-				params.push({
-					role: "user",
-					content: [
+				params.push(
+					userMessage([
 						{
 							type: "text",
-							text: media.some((part) => part.type === "input_audio")
+							text: media.some((part) => part.type !== "image_url")
 								? "Attached media from tool result:"
 								: "Attached image(s) from tool result:",
 						},
 						...media,
-					],
-				});
+					]),
+				);
 				lastRole = "user";
 			} else {
 				lastRole = "toolResult";

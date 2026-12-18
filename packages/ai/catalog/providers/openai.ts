@@ -86,6 +86,12 @@ const GPT_6_3_ASTRA: Model<"openai-responses"> = {
 	maxTokens: 128000,
 };
 
+// Only on direct Responses and the Cloudflare /openai passthrough, not on Azure or Codex.
+// https://developers.openai.com/api/docs/guides/tools-video-understanding
+export function enableOpenAiVideo(model: ChatModel): void {
+	if (model.id === GPT_6_3_ASTRA.id) model.input = [...model.input, "video"];
+}
+
 export default defineProvider({
 	id: "openai",
 	// No skipDeprecated: models.dev marks models deprecated once OpenAI announces their shutdown,
@@ -100,12 +106,13 @@ export default defineProvider({
 				include: (source) => !UNSUPPORTED_MODEL_IDS.has(source.id),
 				map: correctUpstream,
 			}),
-			[GPT_6_3_ASTRA],
+			[{ ...GPT_6_3_ASTRA }],
 		),
 	classifiers: () => OPENAI_DECISIONS_MODELS,
 	finalize: (model) => {
 		if (model.api !== "openai-responses") return;
 		const responsesModel = model as Model<"openai-responses">;
+		enableOpenAiVideo(model);
 		enableOpenAiNoneEffort(model);
 		if (model.id === "gpt-5.5") mergeThinking(model, { minimal: null });
 		mergeCompat(responsesModel, { supportsStrictMode: true });

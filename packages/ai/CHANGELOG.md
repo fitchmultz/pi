@@ -4,6 +4,7 @@
 
 ### Added
 
+- `VideoContent` carries inline clips or source references in user messages and tool results for models with native video input.
 - User messages and tool results can carry `AudioContent` to GPT-6.3 Astra via Responses and supported Gemini models via Interactions or GenerateContent.
 - Added DeepSeek V4.1 Flash 1214 on Cloudflare Workers AI and AI Gateway, with vision and off, low, high, and max reasoning.
 - `NestedToolCallRecord` now exposes optional `exitCode` and `cancelled` fields without changing the existing status values.

@@ -1,0 +1,239 @@
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	cleanupSessionResources,
+	type FetchFunction,
+	type Message,
+	normalizeContext,
+	type UserMessage,
+	type VideoContent,
+	type VideoOptions,
+} from "@earendil-works/pi-ai";
+import { getModel } from "@earendil-works/pi-ai/compat";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AuthStorage } from "../src/core/auth-storage.ts";
+import { ModelRuntime } from "../src/core/model-runtime.ts";
+import { clearConfigValueCacheEntry } from "../src/core/resolve-config-value.ts";
+
+const neon = getModel("google", "gemini-4-neon");
+const bytes = Buffer.from("local video test bytes");
+
+function fileVideo(path: string, options: VideoOptions = { processing: "static" }): VideoContent {
+	writeFileSync(path, bytes);
+	const { size, mtimeMs } = statSync(path);
+	return { type: "video", mimeType: "video/mp4", source: { kind: "file", path, size, mtimeMs }, options };
+}
+
+function user(video: VideoContent): UserMessage {
+	return { role: "user", content: [{ type: "text", text: "Describe" }, video], timestamp: 1 };
+}
+
+function interaction(id: string): Response {
+	const events = [
+		{ event_type: "step.start", index: 0, step: { type: "model_output" } },
+		{ event_type: "step.delta", index: 0, delta: { type: "text", text: "ok" } },
+		{ event_type: "step.stop", index: 0 },
+		{ event_type: "interaction.completed", interaction: { id, status: "completed" } },
+	];
+	return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+		headers: { "content-type": "text/event-stream" },
+	});
+}
+
+describe("ModelRuntime video request projection", () => {
+	let dir: string;
+	let runtime: ModelRuntime;
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "pi-video-"));
+	});
+
+	async function setup(key = "test-key") {
+		runtime = await ModelRuntime.create({
+			credentials: AuthStorage.inMemory({ google: { type: "api_key", key } }),
+			modelsPath: null,
+			refreshOnCreate: false,
+		});
+		const requests: { input: unknown[]; previous_interaction_id?: string }[] = [];
+		const fetch: FetchFunction = async (input, init) => {
+			const request = new Request(input, init);
+			requests.push((await request.json()) as (typeof requests)[number]);
+			return interaction(`turn-${requests.length}`);
+		};
+		return { requests, options: { fetch, maxRetries: 0 } };
+	}
+
+	afterEach(async () => {
+		await runtime.dispose();
+		rmSync(dir, { recursive: true, force: true });
+		cleanupSessionResources();
+	});
+
+	it("projects local bytes only for a capable request and keeps the saved reference usable on a switch", async () => {
+		const { requests, options } = await setup();
+		const video = fileVideo(join(dir, "private.mp4"));
+		const context = { messages: [user(video)] };
+		const unsupported = { ...neon, input: ["text" as const], inputLimits: undefined };
+		expect((await runtime.completeSimple(unsupported, context, options)).errorMessage).toBeUndefined();
+		expect(JSON.stringify(requests[0])).toContain("video omitted: model does not support video");
+		expect((await runtime.complete(neon, context, options)).errorMessage).toBeUndefined();
+		expect(requests[1].input).toMatchObject([
+			{ content: [{ text: "Describe" }, { type: "video", data: bytes.toString("base64") }] },
+		]);
+		expect(JSON.stringify(requests)).not.toContain(dir);
+		expect(context.messages[0].content).toContainEqual(video);
+		expect(video).not.toHaveProperty("data");
+	});
+
+	it("omits changed and missing files without exposing paths or raw errors", async () => {
+		const { requests, options } = await setup();
+		const path = join(dir, "changed.mp4");
+		const changed = fileVideo(path);
+		writeFileSync(path, "replacement");
+		const missing = fileVideo(join(dir, "deleted.mp4"));
+		rmSync(join(dir, "deleted.mp4"));
+		const message: UserMessage = { role: "user", content: [changed, missing], timestamp: 1 };
+		expect((await runtime.completeSimple(neon, { messages: [message] }, options)).errorMessage).toBeUndefined();
+		const wire = JSON.stringify(requests[0]);
+		expect(wire).toMatch(/video omitted:[^"]*changed/i);
+		expect(wire).toMatch(/video omitted:[^"]*missing/i);
+		expect(wire).not.toContain(dir);
+		expect(wire).not.toContain("ENOENT");
+	});
+
+	it("checks options before I/O and preserves tool-result order when only the newest clip fits inline", async () => {
+		await setup();
+		const path = join(dir, "removed.mp4");
+		const invalid = fileVideo(path, { fps: 99 });
+		rmSync(path);
+		const old = fileVideo(join(dir, "old.mp4"));
+		const current = fileVideo(join(dir, "current.mp4"));
+		const model = {
+			...neon,
+			baseUrl: "https://proxy.example.com",
+			inputLimits: { maxRequestBytes: bytes.toString("base64").length },
+		};
+		const context = normalizeContext({
+			messages: [
+				{
+					role: "toolResult",
+					toolName: "read",
+					toolCallId: "read1",
+					content: [invalid, old, current],
+					isError: false,
+					timestamp: 1,
+				},
+			],
+		});
+		const result = await runtime.video.prepare(model, context, {});
+		expect(result.messages.at(-1)?.content).toMatchObject([
+			{ type: "text", text: expect.stringMatching(/tool video omitted: .*fps/) },
+			{ type: "text", text: expect.stringMatching(/tool video omitted: .*size limit/) },
+			{ type: "video", data: bytes.toString("base64") },
+		]);
+	});
+
+	it("honors the resolved Sign in with ChatGPT route even with a raw API-key catalog model", async () => {
+		await setup();
+		const video = fileVideo(join(dir, "private.mp4"), { fps: 3 });
+		const context = normalizeContext({ messages: [user(video)] });
+		const astra = getModel("openai", "gpt-6.3-astra");
+		const prepared = await runtime.video.prepare(astra, context, { apiKey: "sign-in-token" });
+		expect(prepared.messages.at(-1)?.content).toMatchObject([
+			{ text: "Describe" },
+			{ type: "text", text: expect.stringContaining("Sign in with ChatGPT does not support video") },
+		]);
+		expect(JSON.stringify(prepared)).not.toContain(dir);
+	});
+
+	it("continues from the canonical file identity but fully replays a replacement clip", async () => {
+		const { requests, options } = await setup();
+		const opts = { ...options, sessionId: "video-thread" };
+		const first = user(fileVideo(join(dir, "first.mp4")));
+		const reply = await runtime.completeSimple(neon, { messages: [first] }, opts);
+		expect(reply.responseId).toBe("turn-1");
+		const next: UserMessage = { role: "user", content: "and then?", timestamp: 2 };
+		const continued = await runtime.completeSimple(neon, { messages: [first, reply, next] }, opts);
+		expect(continued.responseId).toBe("turn-2");
+		expect(requests[1]).toMatchObject({ previous_interaction_id: "turn-1", input: [{ type: "user_input" }] });
+		const edited = user(fileVideo(join(dir, "second.mp4")));
+		const replay = await runtime.completeSimple(neon, { messages: [edited, reply, next] }, opts);
+		expect(replay.errorMessage).toBeUndefined();
+		expect(requests[2]).not.toHaveProperty("previous_interaction_id");
+		expect(requests[2].input[0]).toMatchObject({
+			content: [{ text: "Describe" }, { data: bytes.toString("base64") }],
+		});
+		expect(JSON.stringify(requests)).not.toContain(dir);
+	});
+
+	it.each(["upload", "poll", "inference"])(
+		"refreshes command credentials on %s rejection and skips uploads on resume",
+		async (failure) => {
+			const keyFile = join(dir, "key");
+			writeFileSync(keyFile, "stale");
+			const command = `!head -n 1 "${keyFile.replaceAll("\\", "/")}"`;
+			const { requests, options } = await setup(command);
+			await runtime.getAuth(neon);
+			writeFileSync(keyFile, "rotated");
+			const started: string[] = [];
+			const deleted: string[] = [];
+			const sent: string[] = [];
+			const base = "https://generativelanguage.googleapis.com";
+			const fetch: FetchFunction = async (input, init) => {
+				const request = new Request(input, init);
+				const key = request.headers.get("x-goog-api-key")!;
+				const operation = request.headers.get("x-goog-upload-command");
+				if (request.method === "DELETE") {
+					deleted.push(request.url);
+					return Response.json({});
+				}
+				if (operation === "start") {
+					started.push(key);
+					if (failure === "upload" && key === "stale") return new Response(null, { status: 401 });
+					return new Response(null, { headers: { "x-goog-upload-url": `${base}/upload/${key}` } });
+				}
+				if (operation === "upload, finalize") {
+					const name = `files/${request.url.split("/").at(-1)}`;
+					sent.push(await request.text());
+					const state = failure === "poll" && name === "files/stale" ? "PROCESSING" : "ACTIVE";
+					return Response.json({ file: { name, state, uri: `${base}/v1beta/${name}` } });
+				}
+				if (request.method === "GET") return new Response(null, { status: 403 });
+				if (failure === "inference" && key === "stale") return new Response(null, { status: 403 });
+				return options.fetch(request);
+			};
+			const opts = { fetch, maxRetries: 0, sessionId: "resumed-video" };
+			const first = user(fileVideo(join(dir, "attachment.mp4"), { processing: "auto" }));
+			const messages: Message[] = [first];
+			if (failure === "poll") {
+				// Editing an anchored prefix defers the upload until Interactions requests a full replay.
+				const previous = await runtime.completeSimple(
+					neon,
+					{ messages: [{ role: "user", content: "before edit", timestamp: 1 }] },
+					{ ...opts, fetch: async () => interaction("previous") },
+				);
+				expect(previous.googleInteractionsReplay?.thread).toBeDefined();
+				messages.push(previous, { role: "user", content: "after edit", timestamp: 2 });
+			}
+			const reply = await runtime.completeSimple(neon, { messages }, opts);
+			clearConfigValueCacheEntry(command);
+			expect(reply.errorMessage).toBeUndefined();
+			expect(started).toEqual(["stale", "rotated"]);
+			expect(requests[0].input[0]).toMatchObject({
+				content: [{ text: "Describe" }, { type: "video", uri: `${base}/v1beta/files/rotated` }],
+			});
+			expect(JSON.stringify(requests)).not.toContain(dir);
+			await runtime.dispose();
+			expect(deleted).toContain(`${base}/v1beta/files/rotated`);
+			expect(deleted).toHaveLength(failure === "upload" ? 1 : 2);
+			cleanupSessionResources();
+			await setup("rotated");
+			const next: UserMessage = { role: "user", content: "continue", timestamp: 2 };
+			const resumed = await runtime.completeSimple(neon, { messages: [...messages, reply, next] }, opts);
+			expect(resumed.errorMessage).toBeUndefined();
+			expect(requests[1].previous_interaction_id).toBe("turn-1");
+			expect(sent).toEqual(deleted.map(() => bytes.toString()));
+		},
+	);
+});

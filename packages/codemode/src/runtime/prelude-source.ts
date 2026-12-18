@@ -40,7 +40,7 @@
  * or I/O in the VM, nothing can ever resume it.
  * `globalsJson` lists `{ name, spread }`; `a.b` names are grouped into a frozen `a` object.
  * `bridge(kind, a, b, c, d)` with kind "call" or "global" (id, name, argsJson),
- * "output" ("text", "console", "image", "audio" or "imageField", data, length, mimeType?), or "done" (ok, valueJsonOrErrorJson, writesJson).
+ * "output" ("text", "console", "image", "audio", "video" or "imageField", data, length, mimeType?), or "done" (ok, valueJsonOrErrorJson, writesJson).
  * Output returns true on success, false or null on overflow, or a media validation error message.
  *
  * Before anything else the prelude freezes the built-ins and makes the built-in globals read-only.
@@ -598,18 +598,17 @@ const PRELUDE_BODY = `
 		throw EXIT;
 	}
 
-	function isBlock(value, type) {
-		return typeof value === "object" && value !== null && value.type === type;
-	}
-
 	function isMediaBlock(value) {
-		// Audio metadata without a payload is ordinary JSON. Never print malformed payloads as text.
-		return isBlock(value, "image") || (isBlock(value, "audio") && Object.hasOwn(value, "data"));
+		// Metadata without a payload or handle is ordinary JSON. Never print malformed audio bytes as text.
+		const type = value?.type;
+		return type === "image" ||
+			(type === "audio" && Object.hasOwn(value, "data")) ||
+			(type === "video" && typeof value.handle === "string" && typeof value.mimeType === "string");
 	}
 
 	// The text lines and media blocks show() prints for a result, in the forms tools resolve to:
 	// - a string: as it is;
-	// - an image or audio block, as a read of a media file resolves to: its note, then the attachment;
+	// - an image, audio block or video handle: its note, then the attachment;
 	// - an MCP result ({ content: blocks, structuredContent?, isError? }): the blocks, as a direct call shows
 	//   them, after "FAILED:" for an error result and one line of JSON with any other fields. structuredContent
 	//   repeats the blocks and is left out;
@@ -629,7 +628,7 @@ const PRELUDE_BODY = `
 			if (isError === true) lines.push("FAILED:");
 			if (Object.keys(fields).length > 0) lines.push(format(fields));
 			for (const block of content) {
-				if (isBlock(block, "text") && typeof block.text === "string") lines.push(block.text);
+				if (block?.type === "text" && typeof block.text === "string") lines.push(block.text);
 				else if (isMediaBlock(block)) media.push(block);
 				else lines.push(format(block));
 			}
@@ -638,7 +637,7 @@ const PRELUDE_BODY = `
 			const texts = [];
 			for (const key of Object.keys(value)) {
 				let field = value[key];
-				if (prepareImageFields && toolCall && key === "image" && isBlock(field, "image") &&
+				if (prepareImageFields && toolCall && key === "image" && field?.type === "image" &&
 					typeof field.data === "string" && field.data !== "" && typeof field.mimeType === "string" &&
 					field.mimeType.startsWith("image/") && field.image_url === undefined) {
 					const { data, ...metadata } = field;
@@ -689,7 +688,8 @@ const PRELUDE_BODY = `
 							throw new TypeErrorCtor("invalid audio block: expected base64 data and an audio MIME type");
 						}
 						output("audio", data, mimeType);
-					} else if (block.type === "imageField") output("imageField", block.data, block.mimeType);
+					} else if (block.type === "video") output("video", block.handle);
+					else if (block.type === "imageField") output("imageField", block.data, block.mimeType);
 					else image(block);
 				} catch (error) {
 					output("text", failure(error));

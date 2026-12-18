@@ -56,26 +56,28 @@ describe("toMcpModelContent", () => {
 		]);
 	});
 
-	it("keeps audio inline whether or not its resource file can be saved", async () => {
-		const audio = { type: "audio", data: "YXVk", mimeType: "audio/wav" };
-		const content: ContentBlock[] = [
-			{ type: "resource", resource: { uri: "file:///clip.wav", mimeType: audio.mimeType, blob: audio.data } },
-		];
-		expect(await toMcpModelContent("docs", { content })).toEqual([audio]);
+	it.each([
+		{ type: "audio", mimeType: "audio/wav", extension: ".wav", bytes: "aud" },
+		{ type: "video", mimeType: "video/mp4", extension: ".mp4", bytes: "vid" },
+	])("keeps $type inline with or without a saved copy", async ({ type, mimeType, extension, bytes }) => {
+		const media = { type, data: Buffer.from(bytes).toString("base64"), mimeType };
+		const uri = `file:///clip${extension}`;
+		const content: ContentBlock[] = [{ type: "resource", resource: { uri, mimeType, blob: media.data } }];
+		expect(await toMcpModelContent("docs", { content })).toEqual([media]);
 		const saveOutput = async (data: string | Uint8Array, extension: string) => {
-			expect(data).toEqual(Buffer.from("aud"));
+			expect(data).toEqual(Buffer.from(bytes));
 			return `/tmp/saved${extension}`;
 		};
 		expect(await toMcpModelContent("docs", { content }, { saveOutput })).toEqual([
-			{ type: "text", text: "[Binary resource file:///clip.wav (audio/wav, 3B) saved to /tmp/saved.wav]" },
-			audio,
+			{ type: "text", text: `[Binary resource ${uri} (${mimeType}, 3B) saved to /tmp/saved${extension}]` },
+			media,
 		]);
 		const failing = async () => {
 			throw new Error("disk full");
 		};
 		expect(await toMcpModelContent("docs", { content }, { saveOutput: failing })).toEqual([
-			{ type: "text", text: "[Binary resource file:///clip.wav (audio/wav, 3B) could not be saved: disk full]" },
-			audio,
+			{ type: "text", text: `[Binary resource ${uri} (${mimeType}, 3B) could not be saved: disk full]` },
+			media,
 		]);
 	});
 

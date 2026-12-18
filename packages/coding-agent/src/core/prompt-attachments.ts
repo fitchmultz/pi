@@ -1,10 +1,23 @@
-import type { ImageContent, MediaContent } from "@earendil-works/pi-ai";
+import { type ImageContent, isVideoContent, type MediaContent } from "@earendil-works/pi-ai";
 
 export interface PromptAttachments {
 	/** Ordered media. When supplied, replaces `images` rather than adding to it. */
 	attachments?: MediaContent[];
 	/** Image-only input, or the image subset of a mixed input event. */
 	images?: ImageContent[];
+}
+
+/** Validate an attachment from an RPC command or a saved draft. */
+export function isMediaContent(value: unknown): value is MediaContent {
+	if (!value || typeof value !== "object" || !("type" in value)) return false;
+	if (value.type === "video") return isVideoContent(value);
+	return (
+		(value.type === "image" || value.type === "audio") &&
+		"mimeType" in value &&
+		typeof value.mimeType === "string" &&
+		"data" in value &&
+		typeof value.data === "string"
+	);
 }
 
 /** Keep image-only queues and RPC messages in their original shape. */
@@ -14,7 +27,7 @@ export function promptAttachments(attachments?: MediaContent[]): PromptAttachmen
 		: { attachments };
 }
 
-/** Existing input handlers should see only images in `images`, never audio. */
+/** Existing input handlers should see only images in `images`. */
 export function eventAttachments(attachments?: MediaContent[]): PromptAttachments {
 	const fields = promptAttachments(attachments);
 	if (!fields.attachments) return fields;
@@ -22,9 +35,9 @@ export function eventAttachments(attachments?: MediaContent[]): PromptAttachment
 	return images.length ? { attachments, images } : fields;
 }
 
-/** An image-only transform replaces image slots without dropping or moving audio. */
+/** An image-only transform replaces image slots without dropping or moving other media. */
 export function replacePromptImages(attachments: MediaContent[] | undefined, images: ImageContent[]): MediaContent[] {
-	if (!attachments?.some((part) => part.type === "audio")) return images;
+	if (!attachments || attachments.every((part) => part.type === "image")) return images;
 	const result: MediaContent[] = [];
 	let index = 0;
 	for (const part of attachments) {

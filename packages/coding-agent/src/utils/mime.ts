@@ -28,12 +28,22 @@ export function detectSupportedImageMimeType(buffer: Uint8Array): string | null 
 export function detectSupportedMediaMimeType(buffer: Uint8Array, filePath?: string): string | null {
 	return (
 		detectSupportedImageMimeType(buffer.subarray(0, IMAGE_TYPE_SNIFF_BYTES)) ??
-		detectSupportedAudioMimeType(buffer, filePath)
+		detectRecordingMimeType(buffer, filePath)
 	);
 }
 
-export function detectSupportedAudioMimeType(buffer: Uint8Array, filePath?: string): string | null {
+/** Audio and video share containers. Classify them together, even when image detection is delegated. */
+export function detectRecordingMimeType(bytes: Uint8Array, filePath?: string): string | null {
+	const buffer = bytes.subarray(0, MEDIA_HEADER_BYTES);
 	if (startsWithAscii(buffer, 0, "RIFF") && startsWithAscii(buffer, 8, "WAVE")) return "audio/wav";
+	if (startsWithAscii(buffer, 0, "RIFF") && startsWithAscii(buffer, 8, "AVI ")) return "video/x-msvideo";
+	if (startsWithAscii(buffer, 0, "FLV\x01") && buffer[4] & 1) return "video/x-flv";
+	if (startsWith(buffer, [0, 0, 1, 0xba]) || startsWith(buffer, [0, 0, 1, 0xb3])) return "video/mpeg";
+	if (startsWith(buffer, [0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11])) {
+		// ASF also carries audio-only WMA. Look for the video stream type GUID.
+		const header = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.length);
+		return header.includes("c0ef19bc4d5bcf11a8fd00805f5c442b", "hex") ? "video/x-ms-wmv" : null;
+	}
 	if (
 		startsWithAscii(buffer, 0, "FORM") &&
 		(startsWithAscii(buffer, 8, "AIFF") || startsWithAscii(buffer, 8, "AIFC"))
@@ -42,27 +52,42 @@ export function detectSupportedAudioMimeType(buffer: Uint8Array, filePath?: stri
 	}
 	// FLAC's first metadata block is always STREAMINFO (34 bytes).
 	if (startsWithAscii(buffer, 0, "fLaC") && (readUint32BE(buffer, 4) & 0x7fffffff) === 34) return "audio/flac";
+	// QuickTime predates ftyp. These box names alone are also common in plain text.
+	if (buffer[0] === 0 && filePath?.toLowerCase().endsWith(".mov") && hasMovieBox(buffer, 0)) {
+		return "video/quicktime";
+	}
 	if (startsWithAscii(buffer, 4, "ftyp") && readUint32BE(buffer, 0) >= 16) {
-		// Android recorders use the same brands for audio and video. Require the audio extension
-		// for those brands, and let an explicit video track override the filename.
-		const recorder =
-			(startsWithAscii(buffer, 8, "isom") || startsWithAscii(buffer, 8, "mp42")) &&
-			filePath?.toLowerCase().endsWith(".m4a");
-		if (!recorder && !startsWithAscii(buffer, 8, "M4A ")) return null;
+		// ISO BMFF also carries still images. Only recognize known media brands.
+		// https://mp4ra.org/registered-types/brands
 		const header = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.length);
-		return header.includes("hdlr\0\0\0\0\0\0\0\0vide") ? null : "audio/mp4";
+		const brand = header.toString("latin1", 8, 12);
+		if (brand === "qt  ") return "video/quicktime";
+		if (brand.startsWith("3gp")) return "video/3gpp";
+		if (/^M4V[ HP]$/.test(brand)) return "video/mp4";
+		if (!/^(?:M4A |isom|iso[2-9]|mp4[12]|avc1|dash)$/.test(brand)) return null;
+		if (header.includes("hdlr\0\0\0\0\0\0\0\0vide")) return "video/mp4";
+		// Android audio recorders also use isom/mp42. A non-faststart MP4 can put its tracks
+		// after the media, so accept the next box as evidence even without a video handler.
+		if (brand === "M4A " || ((brand === "isom" || brand === "mp42") && filePath?.toLowerCase().endsWith(".m4a"))) {
+			return "audio/mp4";
+		}
+		return hasMovieBox(header, readUint32BE(header, 0)) || /\.(?:mp4|m4v)$/i.test(filePath ?? "")
+			? "video/mp4"
+			: null;
 	}
 	if (startsWithAscii(buffer, 0, "OggS\0")) return isAudioOgg(buffer) ? "audio/ogg" : null;
 	if (startsWith(buffer, [0x1a, 0x45, 0xdf, 0xa3])) {
 		// WebM and Matroska share EBML magic. Check DocType and TrackType (2 audio, 1 video)
 		// before the first Cluster, not the encoded samples. https://www.matroska.org/technical/elements.html
 		const header = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.length);
-		if (!header.includes("4282847765626d", "hex")) return null;
+		const webm = header.includes("4282847765626d", "hex");
+		if (!webm && !header.includes("4282886d6174726f736b61", "hex")) return null;
 		const tracks = header.indexOf("1654ae6b", "hex");
 		if (tracks < 0) return null;
 		const cluster = header.indexOf("1f43b675", tracks, "hex");
 		const metadata = header.subarray(tracks, cluster < 0 ? header.length : cluster);
-		return metadata.includes("838102", "hex") && !metadata.includes("838101", "hex") ? "audio/webm" : null;
+		if (metadata.includes("838101", "hex")) return webm ? "video/webm" : "video/x-matroska";
+		return webm && metadata.includes("838102", "hex") ? "audio/webm" : null;
 	}
 	// ID3v2 tags can precede either MP3 or ADTS frames. Skip the syncsafe tag size when available.
 	let offset = 0;
@@ -83,6 +108,11 @@ export function detectSupportedAudioMimeType(buffer: Uint8Array, filePath?: stri
 		if ((flags & 0xe6) === 0xe2 && (flags & 0x18) !== 8 && rates < 0xf0 && (rates & 12) !== 12) return "audio/mpeg";
 	}
 	return offset > 0 && offset + 4 > buffer.length ? "audio/mpeg" : null;
+}
+
+function hasMovieBox(buffer: Uint8Array, offset: number): boolean {
+	const box = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.length).toString("latin1", offset + 4, offset + 8);
+	return /^(?:free|wide|moov|mdat|moof)$/.test(box);
 }
 
 function isAudioOgg(buffer: Uint8Array): boolean {

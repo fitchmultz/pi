@@ -370,11 +370,16 @@
         return '';
       }
 
-      function renderAudio(content) {
+      function renderClips(content) {
         if (!Array.isArray(content)) return '';
-        return content.filter(c => c.type === 'audio').map(audio =>
-          `<audio controls preload="none" src="data:${escapeHtml(audio.mimeType)};base64,${escapeHtml(audio.data)}"></audio>`
-        ).join('');
+        return content.filter(c => c.type === 'audio' || c.type === 'video').map(clip => {
+          // A shared export cannot resolve a local file, private provider URI, or client ID.
+          if (clip.type === 'video' && !clip.data) return '<div>[Video not embedded]</div>';
+          const src = `data:${escapeHtml(clip.mimeType)};base64,${escapeHtml(clip.data)}`;
+          return clip.type === 'video'
+            ? `<video controls preload="none" src="${src}"></video>`
+            : `<audio controls preload="none" src="${src}"></audio>`;
+        }).join('');
       }
 
       function renderMessageImages(content) {
@@ -1253,7 +1258,7 @@
           }
         }
 
-        html += renderAudio(result?.content);
+        html += renderClips(result?.content);
         html += renderNestedCallsHtml(result?.nestedCalls);
         html += '</div>';
         return html;
@@ -1384,7 +1389,7 @@
             const skillBlock = parseSkillBlock(text);
 
             if (skillBlock) {
-              const media = renderMessageImages(content) + renderAudio(content);
+              const media = renderMessageImages(content) + renderClips(content);
               const hasUserContent = skillBlock.userMessage || media;
               let html = `<div class="skill-user-entry" id="${entryDomId}">${copyBtnHtml}${tsHtml}`;
 
@@ -1412,7 +1417,7 @@
             // No skill block - normal user message
             let html = `<div class="user-message" id="${entryDomId}">${copyBtnHtml}${tsHtml}`;
 
-            html += renderMessageImages(content) + renderAudio(content);
+            html += renderMessageImages(content) + renderClips(content);
 
             if (text.trim()) {
               html += `<div class="markdown-content">${safeMarkedParse(text)}</div>`;
@@ -1510,7 +1515,7 @@
           return `<div class="hook-message${hidden ? ' hook-message-hidden' : ''}" id="${entryDomId}">${tsHtml}
             <div class="hook-type">[${escapeHtml(entry.customType)}]${hidden ? ' · Hidden in terminal' : ''}</div>
             <div class="markdown-content">${safeMarkedParse(extractContent(entry.content))}</div>
-            ${renderMessageImages(entry.content)}${renderAudio(entry.content)}
+            ${renderMessageImages(entry.content)}${renderClips(entry.content)}
             ${renderNestedCallsHtml(entry.details?.nestedCalls)}
           </div>`;
         }

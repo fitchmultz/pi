@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { type PiMessagesOptions, stream, streamSimple } from "../src/api/pi-messages.ts";
-import type { Api, AssistantMessageEvent, Context, Model, StopReason } from "../src/types.ts";
+import type { Api, AssistantMessageEvent, Context, Model, StopReason, VideoContent } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 type RecordedRequest = {
@@ -95,6 +95,29 @@ const usage = {
 };
 
 describe("pi-messages", () => {
+	it("forwards only supported inline videos and never forwards local file references", async () => {
+		const { baseUrl, requests } = await startServer({ events: [{ type: "done", reason: "stop", usage }] });
+		const model = createModel(baseUrl);
+		const video: VideoContent = { type: "video", mimeType: "video/mp4", data: "ZnR5cA==" };
+		const file: VideoContent = {
+			type: "video",
+			mimeType: "video/mp4",
+			source: { kind: "file", path: "/clips/scene.mp4", size: 42, mtimeMs: 123 },
+		};
+		const transcript = normalizeContext({
+			messages: [{ role: "user", timestamp: 0, content: [video, file] }],
+		});
+		await stream(model, transcript, { apiKey: "test-key" }).result();
+		await stream({ ...model, input: ["text", "video"] }, transcript, { apiKey: "test-key" }).result();
+		expect(requests[0].body).toHaveProperty("context.messages.0.content", [
+			{ type: "text", text: "(video omitted: model does not support video)" },
+		]);
+		expect(requests[1].body).toHaveProperty("context.messages.0.content", [
+			video,
+			{ type: "text", text: "(video omitted: gateway requires inline video)" },
+		]);
+	});
+
 	it("forwards audio only when the gateway model accepts it", async () => {
 		const { baseUrl, requests } = await startServer({ events: [{ type: "done", reason: "stop", usage }] });
 		const model = createModel(baseUrl);

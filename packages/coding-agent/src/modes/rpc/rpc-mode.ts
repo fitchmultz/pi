@@ -26,6 +26,7 @@ import {
 	waitForRawStdoutBackpressure,
 	writeRawStdout,
 } from "../../core/output-guard.ts";
+import { isMediaContent, type PromptAttachments } from "../../core/prompt-attachments.ts";
 import { type Theme, theme } from "../../core/theme/theme.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { writeDiagnosticsToStderr } from "../diagnostics-stderr.ts";
@@ -39,6 +40,16 @@ import type {
 	RpcSessionState,
 	RpcSlashCommand,
 } from "./rpc-types.ts";
+
+/** Check the effective media field before a wire command can enter the session. */
+function rpcAttachments({ attachments, images }: PromptAttachments) {
+	const media: unknown = attachments ?? images;
+	if (media === undefined) return undefined;
+	if (!Array.isArray(media) || !media.every(isMediaContent)) {
+		throw new Error("Invalid attachments: expected an array of image, audio or video blocks.");
+	}
+	return media;
+}
 
 // Re-export types for consumers
 export type {
@@ -403,6 +414,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			// =================================================================
 
 			case "prompt": {
+				const attachments = rpcAttachments(command);
 				// Start prompt handling immediately, but emit the authoritative response only after
 				// prompt preflight succeeds. Queued and immediately handled prompts also count as success.
 				let preflightSucceeded = false;
@@ -410,7 +422,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				activeCommands++;
 				void session
 					.prompt(command.message, {
-						attachments: command.attachments ?? command.images,
+						attachments,
 						streamingBehavior: command.streamingBehavior,
 						source: "rpc",
 						preflightResult: (disposition) => {
@@ -431,14 +443,14 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			}
 
 			case "steer": {
-				const disposition = await session.steer(command.message, command.attachments ?? command.images, {
+				const disposition = await session.steer(command.message, rpcAttachments(command), {
 					source: "rpc",
 				});
 				return success(id, "steer", { disposition });
 			}
 
 			case "follow_up": {
-				const disposition = await session.followUp(command.message, command.attachments ?? command.images, {
+				const disposition = await session.followUp(command.message, rpcAttachments(command), {
 					source: "rpc",
 				});
 				return success(id, "follow_up", { disposition });

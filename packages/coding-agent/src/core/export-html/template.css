@@ -870,12 +870,13 @@
       color: var(--error);
     }
 
-    /* Images */
+    /* Media */
     .message-images {
       margin-bottom: 12px;
     }
 
-    .message-image {
+    .message-image,
+    video {
       max-width: 100%;
       max-height: 400px;
       border-radius: 4px;

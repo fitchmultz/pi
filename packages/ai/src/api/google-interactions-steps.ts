@@ -9,6 +9,7 @@ import type {
 	TranscriptContext,
 } from "../types.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
+import { hasVideoMetadata } from "../utils/google-video.ts";
 import { shortHash } from "../utils/hash.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
@@ -35,6 +36,7 @@ import {
 import {
 	isValidThoughtSignature,
 	needsGoogleThoughtSignatureSkip,
+	projectGoogleInput,
 	projectGoogleToolParameters,
 	SKIP_THOUGHT_SIGNATURE_VALIDATOR,
 } from "./google-shared.ts";
@@ -64,12 +66,36 @@ export interface GoogleInteractionsReplay {
 	thread?: GoogleInteractionsThreadAnchor;
 }
 
-function toContentBlocks(blocks: readonly InputContent[]): Interactions.Content[] {
+function toContentBlocks(
+	model: Model<"google-interactions">,
+	blocks: readonly InputContent[],
+	role: "user" | "toolResult",
+): Interactions.Content[] {
 	const projected: Interactions.Content[] = [];
-	for (const block of blocks) {
+	for (const item of blocks) {
+		const block = projectGoogleInput(model, item, role);
 		if (block.type === "text") {
 			const text = sanitizeSurrogates(block.text);
 			if (text) projected.push({ type: "text", text });
+		} else if (block.type === "video") {
+			const { resolution, processing, startSec, endSec, fps, layers } = block.options;
+			projected.push({
+				type: "video",
+				mime_type: block.mimeType,
+				...(block.source ? { uri: block.source.uri } : { data: block.data }),
+				...(resolution && { resolution }),
+				...(hasVideoMetadata(block.options)
+					? {
+							processing: {
+								type: "static",
+								...(startSec !== undefined && { start_offset: `${startSec}s` }),
+								...(endSec !== undefined && { end_offset: `${endSec}s` }),
+								...(fps !== undefined && { fps }),
+								...(layers && { content_layers: layers }),
+							},
+						}
+					: processing && { processing }),
+			});
 		} else {
 			projected.push({ type: block.type, mime_type: block.mimeType, data: block.data });
 		}
@@ -77,9 +103,12 @@ function toContentBlocks(blocks: readonly InputContent[]): Interactions.Content[
 	return projected;
 }
 
-function projectToolResult(content: readonly InputContent[], plan: boolean): ProjectedFunctionResult["result"] {
-	const blocks = toContentBlocks(content);
-	if (!plan) return blocks.length > 0 ? blocks : "";
+function projectToolResult(
+	model: Model<"google-interactions">,
+	content: readonly InputContent[],
+): ProjectedFunctionResult["result"] {
+	const blocks = toContentBlocks(model, content, "toolResult");
+	if (model.provider !== "google-ai-ultra") return blocks.length > 0 ? blocks : "";
 	const texts: string[] = [];
 	const media: Interactions.Content[] = [];
 	for (const block of blocks) {
@@ -308,9 +337,11 @@ function projectSteps(
 			}
 			case "user": {
 				const content = toContentBlocks(
+					model,
 					typeof message.content === "string"
 						? [{ type: "text" as const, text: message.content }]
 						: message.content,
+					"user",
 				);
 				if (content.length > 0) {
 					const previous = steps.at(-1);
@@ -327,7 +358,7 @@ function projectSteps(
 					type: "function_result",
 					call_id: message.toolCallId,
 					name: message.toolName,
-					result: projectToolResult(message.content, plan),
+					result: projectToolResult(model, message.content),
 					...(message.isError ? { is_error: true } : {}),
 				};
 				steps.push(lastToolResult);

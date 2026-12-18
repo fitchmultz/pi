@@ -1,5 +1,6 @@
 import type { AnthropicMessagesCompat, AnyModel, Api, Model } from "../types.ts";
 import { isModelType } from "../utils/model-operations.ts";
+import { CLOUDFLARE_AI_GATEWAY_MAX_REQUEST_BYTES } from "../utils/request-limits.ts";
 import { ANTHROPIC_IMAGE_INPUT_LIMITS, anthropicMaxImagesPerRequest } from "./anthropic-catalog.ts";
 import {
 	OPENAI_EXPLICIT_PROMPT_CACHE_TTL,
@@ -33,12 +34,7 @@ export const CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL =
 export const CLOUDFLARE_AI_GATEWAY_ANTHROPIC_BASE_URL =
 	"https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic";
 
-/**
- * Request payload ceiling for Cloudflare AI Gateway vision routes.
- * Cloudflare Workers isolates have a 128 MiB memory ceiling; live testing against the gateway
- * showed 27–37 MiB requests succeeding while 46–60 MiB streaming requests evicted isolates mid-stream.
- */
-export const CLOUDFLARE_AI_GATEWAY_MAX_REQUEST_BYTES = 32 * 1024 * 1024;
+export { CLOUDFLARE_AI_GATEWAY_MAX_REQUEST_BYTES };
 
 /**
  * Direct OpenAI models that accept prefix-preserving Responses features (`OPENAI_TOOL_SEARCH_MODEL_IDS`,

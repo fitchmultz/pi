@@ -101,6 +101,7 @@ export interface ModelsDevModel {
 	reasoningOptions?: ModelsDevReasoningOption[];
 	imageInput: boolean;
 	audioInput: boolean;
+	videoInput: boolean;
 	textInput: boolean;
 	textOutput: boolean;
 	contextWindow?: number;
@@ -208,6 +209,7 @@ export function normalizeModelsDevModel(model: ModelsDevV2Model): ModelsDevModel
 		reasoningOptions: reasoning?.supported ? reasoningOptions(reasoning) : undefined,
 		imageInput: input.some((modality) => modality === "image" || modality.startsWith("image/")),
 		audioInput: input.some((modality) => modality === "audio" || modality.startsWith("audio/")),
+		videoInput: input.some((modality) => modality === "video" || modality.startsWith("video/")),
 		textInput: input.includes("text"),
 		textOutput: (model.modalities?.output ?? []).includes("text"),
 		contextWindow: model.limit?.context,

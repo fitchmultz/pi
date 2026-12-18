@@ -46,7 +46,7 @@ export * from "./utils/diagnostics.ts";
 export * from "./utils/event-stream.ts";
 export * from "./utils/identity.ts";
 export * from "./utils/json-parse.ts";
-export { OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "./utils/media.ts";
+export { getRecordedVideoCall, OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "./utils/media.ts";
 export * from "./utils/overflow.ts";
 export * from "./utils/retry.ts";
 export * from "./utils/streaming-json.ts";

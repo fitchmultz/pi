@@ -9,6 +9,8 @@ import type {
 	TextContent,
 	ToolCall,
 	ToolResultMessage,
+	VideoContent,
+	VideoSource,
 } from "../types.ts";
 import { getRecordedVideoCall, parseVideoReadMedia, projectAudio } from "./media.ts";
 import { contentText } from "./text.ts";
@@ -44,7 +46,7 @@ export function splitErrorToolResultImages(msg: ToolResultMessage): SplitErrorTo
 	if (images.length === 0) return undefined;
 	return {
 		content: replaceMediaWithPlaceholder(
-			withoutAudio(msg.content, msg.role),
+			projectTextAndImages(msg.content, msg.role),
 			(block) => block.type === "text",
 			ERROR_TOOL_IMAGE_PLACEHOLDER,
 		),
@@ -53,13 +55,13 @@ export function splitErrorToolResultImages(msg: ToolResultMessage): SplitErrorTo
 	};
 }
 
-function replaceMediaWithPlaceholder<T extends InputContent>(
-	content: InputContent[],
-	keep: (block: InputContent) => block is T,
+function replaceMediaWithPlaceholder<T extends InputContent, K extends T>(
+	content: T[],
+	keep: (block: T) => block is K,
 	placeholder: string,
-): (TextContent | T)[] {
+): (TextContent | K)[] {
 	if (content.every(keep)) return content;
-	const result: (TextContent | T)[] = [];
+	const result: (TextContent | K)[] = [];
 	let previousWasPlaceholder = false;
 
 	for (const block of content) {
@@ -79,8 +81,11 @@ function replaceMediaWithPlaceholder<T extends InputContent>(
 	return result;
 }
 
-/** Project content for adapters whose wire format only carries text and images. */
-export function withoutAudio(content: InputContent[], role: "user" | "toolResult"): (TextContent | ImageContent)[] {
+/** Omit unsupported audio without dropping videos from multimodal requests. */
+export function withoutAudio(
+	content: InputContent[],
+	role: "user" | "toolResult",
+): (TextContent | ImageContent | VideoContent)[] {
 	return replaceMediaWithPlaceholder(
 		content,
 		(block) => block.type !== "audio",
@@ -88,9 +93,34 @@ export function withoutAudio(content: InputContent[], role: "user" | "toolResult
 	);
 }
 
-/** Project audio for Pi gateways that handle image inputs on the server. */
-export function downgradeUnsupportedAudio(messages: Message[], model: Model<Api>): Message[] {
-	return projectInput(messages, model, "audio");
+/** Explain why the current request cannot include a video without changing the stored attachment. */
+export function videoOmission(role: "user" | "toolResult", reason = "model does not support video"): TextContent {
+	return { type: "text", text: `(${role === "user" ? "" : "tool "}video omitted: ${reason})` };
+}
+
+/** Omit unsupported videos without changing the order of other input blocks. */
+export function withoutVideo<T extends InputContent>(
+	content: T[],
+	role: "user" | "toolResult",
+): (TextContent | Exclude<T, VideoContent>)[] {
+	return replaceMediaWithPlaceholder(
+		content,
+		(block): block is Exclude<T, VideoContent> => block.type !== "video",
+		videoOmission(role).text,
+	);
+}
+
+/** Project content for adapters whose wire format only carries text and images. */
+export function projectTextAndImages(
+	content: InputContent[],
+	role: "user" | "toolResult",
+): (TextContent | ImageContent)[] {
+	return withoutVideo(withoutAudio(content, role), role);
+}
+
+/** Pi gateways handle image support on the server but cannot resolve local video references. */
+export function projectGatewayMessages(messages: Message[], model: Model<Api>): Message[] {
+	return projectInput(messages, model, "gateway");
 }
 
 /** Project only the attachments the model accepts, keeping message and block order. */
@@ -102,8 +132,9 @@ function matchesModel(message: AssistantMessage, model: Model<Api>): boolean {
 	return message.provider === model.provider && message.api === model.api && message.model === model.id;
 }
 
-function projectInput(messages: Message[], model: Model<Api>, media: "audio" | "all"): Message[] {
+function projectInput(messages: Message[], model: Model<Api>, media: "gateway" | "all"): Message[] {
 	const omitAudio = !model.input.includes("audio");
+	const omitVideo = !model.input.includes("video");
 	const omitImages = media === "all" && !model.input.includes("image");
 	let foreignVideoReadCallIds: Set<string> | undefined;
 	let result: Message[] | undefined;
@@ -135,6 +166,15 @@ function projectInput(messages: Message[], model: Model<Api>, media: "audio" | "
 		}
 		if (omitAudio) content = withoutAudio(content, msg.role);
 		else content = projectAudio(content, model.api);
+		if (omitVideo) content = withoutVideo(content, msg.role);
+		else if (media === "gateway") {
+			content = replaceMediaWithPlaceholder(
+				content,
+				(block): block is Exclude<InputContent, { source: VideoSource }> =>
+					block.type !== "video" || block.data !== undefined,
+				videoOmission(msg.role, "gateway requires inline video").text,
+			);
+		}
 		if (omitImages) content = withoutImages(content, msg.role);
 		if (content === msg.content) continue;
 		result ??= messages.slice();

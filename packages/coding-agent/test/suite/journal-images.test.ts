@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { isJsonValue } from "@earendil-works/chord/json";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, type VideoContent } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { exportFromFile, exportSessionToHtml } from "../../src/core/export-html/index.ts";
 import { resolveBlobDir } from "../../src/core/journal-images.ts";
@@ -33,7 +33,12 @@ import {
 	SessionManager,
 } from "../../src/core/session-manager.ts";
 import { initTheme } from "../../src/core/theme/theme.ts";
-import { openWorkingSession, readWorkingSession, writeWorkingSession } from "../../src/core/working-session.ts";
+import {
+	copyWorkingSession,
+	openWorkingSession,
+	readWorkingSession,
+	writeWorkingSession,
+} from "../../src/core/working-session.ts";
 import { readJournalImageBlob } from "../../src/index.ts";
 import { createHarness } from "./harness.ts";
 
@@ -183,6 +188,84 @@ it("defers and replays inline and external audio in mixed messages, forks, expor
 	rmSync(join(dir, "blobs", audioRef));
 	expect(SessionManager.open(path).getBranch().at(-1)).toMatchObject({
 		message: { content: [{ type: "text", text: `[Audio unavailable: missing blob ${audioRef}]` }] },
+	});
+});
+
+it("leaves noncanonical video data untouched instead of silently changing its bytes", () => {
+	const manager = SessionManager.create(dir, dir);
+	const video = { type: "video" as const, mimeType: "video/mp4", data: "bad!" };
+	const content = [video, { ...video, data: "YWJj\n" }];
+	const id = manager.appendMessage({ role: "user", timestamp: 1, content });
+	expect(SessionManager.open(manager.getSessionFile()!).getEntry(id)).toMatchObject({ message: { content } });
+});
+
+it("stores tiny videos as blobs and restores references and explicit options across forks and restart", async () => {
+	const writer = SessionManager.create(dir, dir);
+	const bytes = Buffer.from("tiny video");
+	const data = bytes.toString("base64");
+	const ref = `${createHash("sha256").update(bytes).digest("hex")}.bin`;
+	const mimeType = "video/mp4";
+	const options = { startSec: 1, endSec: 3, fps: 2 };
+	const inline: VideoContent = { type: "video", mimeType, data, options };
+	const file: VideoContent = {
+		type: "video",
+		mimeType,
+		source: { kind: "file", path: join(dir, "clip.mp4"), size: 123, mtimeMs: 42.5 },
+	};
+	const uri: VideoContent = { type: "video", mimeType, source: { kind: "uri", uri: "gs://bucket/clip.mp4" } };
+	const id = writer.appendMessage({ role: "user", timestamp: 1, content: [file, inline, uri] });
+	const toolId = writer.appendMessage({
+		role: "toolResult",
+		toolCallId: "call",
+		toolName: "read",
+		isError: false,
+		timestamp: 2,
+		content: [{ ...inline, options: { resolution: "low" } }],
+	});
+	const path = writer.getSessionFile()!;
+	const raw = readFileSync(path, "utf8");
+	expect(raw).not.toContain(data);
+	expect(JSON.parse(raw.split("\n")[1]!).message.content).toEqual([
+		file,
+		{ type: "video", mimeType, options, blobRef: ref },
+		uri,
+	]);
+	expect(readdirSync(join(dir, "blobs"))).toEqual([ref]);
+	expect(readFileSync(join(dir, "blobs", ref))).toEqual(bytes);
+	const manager = SessionManager.open(path, dir);
+	expect(manager.getEntry(id, { images: "defer" })).toMatchObject({
+		message: { content: [file, { ...inline, data: "" }, uri] },
+	});
+	expect(manager.getEntry(id)).toMatchObject({ message: { content: [file, inline, uri] } });
+	expect(manager.getEntry(toolId)).toMatchObject({
+		message: { content: [{ ...inline, options: { resolution: "low" } }] },
+	});
+	const expected = manager.getBranch();
+	const fork = SessionManager.forkFrom(path, dir, join(dir, "copy"));
+	expect(fork.getBranch()).toEqual(expected);
+	expect(readFileSync(fork.getSessionFile()!, "utf8")).not.toContain(data);
+	const h = await createHarness({ sessionManager: manager });
+	try {
+		const hold = await h.session.acquireWorkingSession();
+		try {
+			const artifact = join(dir, "restart.json");
+			writeWorkingSession(artifact, hold.state);
+			expect(readFileSync(artifact, "utf8")).not.toContain(data);
+			expect(openWorkingSession(readWorkingSession(artifact)).getBranch()).toEqual(expected);
+			const pending = { role: "user", timestamp: 3, content: [file, inline] };
+			expect(copyWorkingSession({ ...hold.state, steering: [pending] }).steering).toEqual([pending]);
+			expect(() =>
+				copyWorkingSession({ ...hold.state, steering: [{ ...pending, content: [{ ...file, data }] }] }),
+			).toThrow("steering[0].content[0]");
+		} finally {
+			await hold.release();
+		}
+	} finally {
+		h.cleanup();
+	}
+	rmSync(join(dir, "blobs", ref));
+	expect(SessionManager.open(path).getEntry(id)).toMatchObject({
+		message: { content: [file, { type: "text", text: `[Video unavailable: missing blob ${ref}]` }, uri] },
 	});
 });
 

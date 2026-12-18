@@ -664,6 +664,7 @@ export async function createAgentSessionWithDiagnostics(
 			messages: existingSession.messages,
 		},
 		convertToLlm: convertToLlmWithBlockImages,
+		resolveNativeTool: (call, context) => modelRuntime.video.client.toolForCall(call, context.messages),
 		streamFn: async (model, context, options) => {
 			const requestModel = await resolveRequestModel(model, agentDir, options?.signal);
 			const requestOptions = buildRequestOptions(requestModel, options);

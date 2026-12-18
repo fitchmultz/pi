@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
+import { fauxAssistantMessage, type VideoContent } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
-import type { CustomMessageEntry } from "../src/core/session-manager.ts";
+import type { CustomMessageEntry, SessionEntry } from "../src/core/session-manager.ts";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9foAAAAASUVORK5CYII=";
 
@@ -54,7 +55,7 @@ const nonNativeElements: Array<[string, unknown[]]> = [
 
 // The exported page evaluates template.js in the browser with vendor libraries and the base64
 // session payload. Run this checkout's template against the same inputs to observe real output.
-function loadRenderEntry(entry: CustomMessageEntry): (entry: CustomMessageEntry) => string {
+function loadRenderEntry(entry: SessionEntry): (entry: SessionEntry) => string {
 	const templateDir = new URL("../src/core/export-html/", import.meta.url);
 	const read = (name: string) => readFileSync(new URL(name, templateDir), "utf-8");
 	const sessionData = Buffer.from(
@@ -88,6 +89,42 @@ function renderCustomMessage(entry: CustomMessageEntry): string {
 }
 
 describe("HTML export of a background completion", () => {
+	it("embeds inline video in a video player, never as audio or readable base64", () => {
+		const video: VideoContent = { type: "video", mimeType: "video/mp4", data: "dmlkZW8=" };
+		const entry = { ...foreign, content: [video] };
+		const html = loadRenderEntry(entry)(entry);
+		expect(html).toContain("<video controls");
+		expect(html).toContain(`data:video/mp4;base64,${video.data}`);
+		expect(html).not.toContain("<audio");
+		expect(html.replace(/<[^>]*>/g, "")).not.toContain(video.data);
+	});
+
+	it("labels user and tool video references without opening local, client or remote sources", () => {
+		const content: VideoContent[] = [
+			{
+				type: "video",
+				mimeType: "video/mp4",
+				source: { kind: "file", path: "/private/clip.mp4", size: 99, mtimeMs: 1 },
+			},
+			{ type: "video", mimeType: "video/mp4", source: { kind: "client", videoId: "unshared-client-id" } },
+			{ type: "video", mimeType: "video/mp4", source: { kind: "uri", uri: "https://private.example/clip" } },
+		];
+		const base = { type: "message" as const, id: "msg", parentId: null, timestamp: foreign.timestamp };
+		const render = loadRenderEntry({
+			...base,
+			message: { role: "toolResult", toolCallId: "read-1", toolName: "read", timestamp: 0, isError: false, content },
+		});
+		const user = render({ ...base, message: { role: "user", content, timestamp: 0 } });
+		const tool = render({
+			...base,
+			message: fauxAssistantMessage({ type: "toolCall", id: "read-1", name: "read", arguments: { path: "clip" } }),
+		});
+		for (const html of [user, tool]) {
+			expect(html.match(/Video not embedded/g)).toHaveLength(3);
+			expect(html).not.toMatch(/<audio|<video|\/private\/|unshared-client-id|private\.example|base64,undefined/);
+		}
+	});
+
 	it("renders audio in a player without putting the recording in readable text", () => {
 		const audio = { type: "audio" as const, mimeType: "audio/wav", data: "QUJDRA==" };
 		const entry = { ...foreign, content: [audio] };

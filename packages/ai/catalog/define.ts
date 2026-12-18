@@ -109,6 +109,13 @@ export interface ModelsDevOptions<TApi extends Api> {
 	map?(model: Model<TApi>, source: ModelsDevModel): ChatModel | undefined;
 }
 
+// Only these native protocols use the source modality unchanged. Other adapters need provider-specific rules.
+const VIDEO_PROTOCOLS = new Map<Api, string>([
+	["google-generative-ai", "generate-content"],
+	["google-vertex", "generate-content"],
+	["bedrock-converse-stream", "converse"],
+]);
+
 /** Map one models.dev provider's tool-capable chat models onto pi models. */
 export function modelsDevModels<TApi extends Api>(
 	ctx: ProviderContext,
@@ -146,6 +153,10 @@ export function modelsDevModels<TApi extends Api>(
 			(model.api === "google-generative-ai" || model.api === "google-vertex" || model.api === "openai-responses")
 		) {
 			model.input.push("audio");
+		}
+		if (source.videoInput) {
+			const protocol = VIDEO_PROTOCOLS.get(model.api);
+			if (protocol && source.apis.some((api) => api.protocol === protocol)) model.input.push("video");
 		}
 		if (options.recordReasoning !== false) ctx.recordModelsDevSource(model, source);
 		models.push(model);

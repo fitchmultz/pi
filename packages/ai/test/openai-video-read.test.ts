@@ -9,7 +9,7 @@ import {
 } from "../src/api/openai-responses-shared.ts";
 import { transformMessages } from "../src/api/transform-messages.ts";
 import { OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "../src/index.ts";
-import type { AssistantMessage, Model, Tool, ToolResultMessage } from "../src/types.ts";
+import type { AssistantMessage, Model, Tool, ToolResultMessage, VideoContent } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 import { downgradeUnsupportedMedia } from "../src/utils/transform-messages.ts";
 
@@ -71,6 +71,14 @@ const video = {
 	audio: { start_seconds: 0, audio_url: "data:audio/wav;base64,YXVkaW8=" },
 };
 const omittedVideo = "[Video slice omitted: native video_read media is only replayed to the model that read it]";
+const videoModel: Model<"openai-responses"> = { ...model, input: ["text", "image", "video"] };
+const attachment = {
+	type: "video",
+	mimeType: "video/mp4",
+	source: { kind: "client", videoId: "probe" },
+} satisfies VideoContent;
+const reference = { type: "input_video_reference", execution: "client", video_id: "probe" };
+const declaration = { type: "video_read", execution: "client" };
 
 function mixedVideoResults() {
 	return [
@@ -115,6 +123,97 @@ function replay(assistant: AssistantMessage, results: ToolResultMessage[], targe
 }
 
 describe("OpenAI Responses native video tools", () => {
+	it("introduces each selector once and keeps video_read out of additional_tools and function outputs", async () => {
+		const assistant = await streamCalls([functionCall]).result();
+		const lookup = result("lookup", "call_3|fc_3", "Second clip");
+		lookup.content.push({ ...attachment, source: { kind: "client", videoId: "second" } }, attachment);
+		const prompt = prepareResponsesPrompt(
+			videoModel,
+			normalizeContext({
+				tools: [{ name: "lookup", description: "get clip", parameters: Type.Object({}) }],
+				messages: [
+					{ role: "user", content: [attachment, { type: "text", text: "Compare" }], timestamp: 1 },
+					assistant,
+					lookup,
+				],
+			}),
+			OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+			{ toolSupport: "changes" },
+		);
+		expect(prompt.requestTools).toEqual([declaration]);
+		expect(prompt.input).toMatchObject([
+			{ type: "additional_tools", tools: [{ type: "function", name: "lookup" }] },
+			{ role: "user", content: [reference, { type: "input_text", text: "Compare" }] },
+			functionCall,
+			{ type: "function_call_output", output: expect.stringContaining("Second clip") },
+			{ role: "user", content: [{ ...reference, video_id: "second" }] },
+		]);
+	});
+
+	it("does not send unprepared video bytes, paths or foreign URIs as images", () => {
+		const clips: VideoContent[] = [
+			{ type: "video", mimeType: "video/mp4", data: "PRIVATE_BYTES" },
+			{ ...attachment, source: { kind: "file", path: "/PRIVATE_PATH", size: 1, mtimeMs: 0 } },
+			{ ...attachment, source: { kind: "uri", uri: "https://example.org/PRIVATE_URI" } },
+		];
+		const prompt = prepareResponsesPrompt(
+			videoModel,
+			normalizeContext({ messages: [{ role: "user", content: clips, timestamp: 1 }] }),
+			OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+		);
+		expect(prompt.requestTools).toEqual([]);
+		expect(prompt.input).toEqual([
+			{
+				role: "user",
+				content: clips.map(() => ({ type: "input_text", text: expect.stringContaining("video omitted") })),
+			},
+		]);
+	});
+
+	it("counts UTF-8 bytes for client selectors and omits invalid ones in tool results", async () => {
+		const assistant = await streamCalls([functionCall]).result();
+		const lookup = result("lookup", "call_3|fc_3", "Clips:");
+		const videoId = "é".repeat(32);
+		for (const id of ["", `${videoId}a`, videoId]) {
+			lookup.content.push({ ...attachment, source: { kind: "client", videoId: id } });
+		}
+		expect(replay(assistant, [lookup], videoModel)).toMatchObject([
+			functionCall,
+			{ type: "function_call_output", output: expect.stringContaining("tool video omitted") },
+			{ role: "user", content: [{ ...reference, video_id: videoId }] },
+		]);
+	});
+
+	it("drops orphaned or failed metadata pairs but keeps valid reads and unrelated functions", async () => {
+		const assistant = await streamCalls([metadataCall, readCall, functionCall]).result();
+		const results = mixedVideoResults();
+		results[0] = result("video_metadata_call", "call_1|vmc_1", "Unavailable", true);
+		const prepare = async (target: Model<"openai-responses">, clips: VideoContent[]) => {
+			const prompt = prepareResponsesPrompt(
+				target,
+				normalizeContext({ messages: [{ role: "user", content: clips, timestamp: 1 }, assistant, ...results] }),
+				OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+			);
+			return prompt.finalizePayload({ input: prompt.input, tools: prompt.requestTools }, undefined);
+		};
+		const ordinary = { type: "function_call_output", call_id: "call_3", output: "ordinary result" };
+		expect(await prepare(videoModel, [])).toEqual({ input: [functionCall, ordinary], tools: [] });
+		expect(await prepare(model, [attachment])).toMatchObject({
+			input: [{ role: "user", content: [{ type: "input_text" }] }, functionCall, ordinary],
+			tools: [],
+		});
+		expect(await prepare(videoModel, [attachment])).toMatchObject({
+			input: [
+				{ role: "user", content: [reference] },
+				readCall,
+				functionCall,
+				{ type: "video_read_call_output", output: video },
+				ordinary,
+			],
+			tools: [declaration],
+		});
+	});
+
 	it("emits client calls from SSE and replays complete wire items and structured outputs in a mixed turn", async () => {
 		const finalReadCall = { ...readCall, provider_extra: { preserved: true } };
 		const stream = streamCalls(

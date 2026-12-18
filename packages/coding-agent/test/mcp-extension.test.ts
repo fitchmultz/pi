@@ -403,6 +403,7 @@ describe("MCP tools", () => {
 						resource: { uri: "file:///r/report.pdf", mimeType: "application/pdf", blob: "JVBERg==" },
 					},
 					{ type: "resource", resource: { uri: "docs://logo", mimeType: "image/png", blob: "AAAA" } },
+					{ type: "resource", resource: { uri: "docs://clips/a.mp4", mimeType: "video/mp4", blob: "dmlk" } },
 				],
 			},
 			{ saveOutput, readableResources: true },
@@ -414,8 +415,13 @@ describe("MCP tools", () => {
 			},
 			{ type: "text", text: "[Binary resource file:///r/report.pdf (application/pdf, 4B) saved to /tmp/saved.pdf]" },
 			{ type: "image", data: "AAAA", mimeType: "image/png" },
+			{ type: "text", text: "[Binary resource docs://clips/a.mp4 (video/mp4, 3B) saved to /tmp/saved.mp4]" },
+			{ type: "video", data: "dmlk", mimeType: "video/mp4" },
 		]);
-		expect(saved).toEqual([[Buffer.from("%PDF"), ".pdf"]]);
+		expect(saved).toEqual([
+			[Buffer.from("%PDF"), ".pdf"],
+			[Buffer.from("vid"), ".mp4"],
+		]);
 	});
 
 	it("cuts the middle of model-facing text over 20KB and keeps the full result for scripts", async () => {

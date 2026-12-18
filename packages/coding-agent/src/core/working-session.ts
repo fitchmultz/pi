@@ -7,7 +7,7 @@ import { isDeepStrictEqual, types } from "node:util";
 import { crc32 } from "node:zlib";
 import { copyJson, isJsonValue } from "@earendil-works/chord/json";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Message } from "@earendil-works/pi-ai";
+import { isVideoContent, type Message } from "@earendil-works/pi-ai";
 import { ENV_AGENT_DIR } from "../config.ts";
 import { raceWithAbortSignal } from "../utils/abort.ts";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
@@ -200,6 +200,9 @@ const contentBlocks: Record<Exclude<Message["content"], string>[number]["type"],
 	text: (part, path) => fields(part, path, "string", "text"),
 	image: (part, path) => fields(part, path, "string", "data", "mimeType"),
 	audio: (part, path) => fields(part, path, "string", "data", "mimeType"),
+	video: (part, path) => {
+		if (!isVideoContent(part)) fail(path);
+	},
 	thinking: (part, path) => fields(part, path, "string", "thinking"),
 	toolCall: (part, path) => {
 		fields(part, path, "string", "id", "name");

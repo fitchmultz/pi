@@ -110,7 +110,8 @@
                       "enum": [
                         "text",
                         "image",
-                        "audio"
+                        "audio",
+                        "video"
                       ]
                     },
                     "default": [
@@ -239,7 +240,8 @@
                         "enum": [
                           "text",
                           "image",
-                          "audio"
+                          "audio",
+                          "video"
                         ]
                       }
                     },

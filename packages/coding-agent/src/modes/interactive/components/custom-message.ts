@@ -18,7 +18,7 @@ import { ensureImageEncoders } from "../../../utils/image-convert.ts";
 import { CompactPreview, handledMouseTarget } from "./compact-preview.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
-import { audioAttachmentLabel } from "./user-message.ts";
+import { attachmentLabels } from "./user-message.ts";
 
 /**
  * Component that renders a custom message entry from extensions.
@@ -207,9 +207,9 @@ export class CustomMessageComponent extends Container {
 	/** Attachments follow either renderer. Only image previews depend on terminal capabilities. */
 	private addAttachments(): void {
 		if (typeof this.message.content === "string") return;
-		const audioCount = this.message.content.filter((part) => part.type === "audio").length;
-		if (audioCount) {
-			const label = new Text(theme.fg("dim", audioAttachmentLabel(audioCount)), this.outputPad, 0);
+		const mediaLabel = attachmentLabels(this.message.content);
+		if (mediaLabel) {
+			const label = new Text(theme.fg("dim", mediaLabel), this.outputPad, 0);
 			this.attachmentChildren.push(label);
 			this.addChild(label);
 		}

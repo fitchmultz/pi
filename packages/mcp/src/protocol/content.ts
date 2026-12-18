@@ -74,7 +74,8 @@ export interface CallToolResult {
 export type LlmContent =
 	| Pick<TextContent, "type" | "text">
 	| Pick<ImageContent, "type" | "data" | "mimeType">
-	| Pick<AudioContent, "type" | "data" | "mimeType">;
+	| Pick<AudioContent, "type" | "data" | "mimeType">
+	| { type: "video"; data: string; mimeType: string };
 
 export function blockToLlmContent(block: ContentBlock): LlmContent {
 	switch (block.type) {
@@ -94,6 +95,9 @@ export function blockToLlmContent(block: ContentBlock): LlmContent {
 			if (resource.mimeType?.toLowerCase().startsWith("audio/")) {
 				return { type: "audio", data: resource.blob, mimeType: resource.mimeType };
 			}
+			if (resource.mimeType?.toLowerCase().startsWith("video/")) {
+				return { type: "video", data: resource.blob, mimeType: resource.mimeType };
+			}
 			return {
 				type: "text",
 				text: `[binary resource ${resource.uri} (${resource.mimeType ?? "unknown type"}) omitted]`,
@@ -105,7 +109,7 @@ export function blockToLlmContent(block: ContentBlock): LlmContent {
 }
 
 /**
- * Convert a tool result to text, images and audio, unwrapping embedded resources of those types.
+ * Convert a tool result to text, images, audio and video, unwrapping embedded resources of those types.
  * Resource links and other binary resources become short text placeholders. A result without
  * content blocks but with `structuredContent` becomes its JSON, since servers should, but do not
  * always, mirror structured results as text.

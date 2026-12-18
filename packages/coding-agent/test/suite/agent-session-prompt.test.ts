@@ -211,6 +211,50 @@ describe("AgentSession prompt characterization", () => {
 		]);
 	});
 
+	it("keeps video through image-only edits and a model switch before the request (PIF-406)", async () => {
+		const video = {
+			type: "video" as const,
+			mimeType: "video/mp4",
+			data: "AAAAFGZ0eXBpc29tAAAAAGlzb20=",
+			options: { startSec: 3, endSec: 5, fps: 2 },
+		};
+		let selected: Model<string> | undefined;
+		const harness = await createHarness({
+			models: [
+				{ id: "text", input: ["text"] },
+				{ id: "video", input: ["text", "video"] },
+			],
+			extensionFactories: [
+				(pi) => {
+					pi.on("input", (event) => ({ action: "transform", text: event.text, images: [] }));
+					pi.on("before_agent_start", async (event) => {
+						if (event.messageType === "user" && event.attachments?.[0]?.type === "video" && selected) {
+							await pi.setModel(selected);
+						}
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		selected = harness.getModel("video");
+		let sent: unknown;
+		harness.setResponses([
+			(context) => {
+				sent = context.messages.find((message) => message.role === "user")?.content;
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const text = { type: "text" as const, text: "inspect clip" };
+		await harness.session.sendUserMessage([
+			text,
+			video,
+			{ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" },
+		]);
+		expect(harness.session.model?.id).toBe("video");
+		expect(sent).toEqual([text, video]);
+		expect(harness.session.messages.find((message) => message.role === "user")?.content).toEqual(sent);
+	});
+
 	// Regression test for https://github.com/earendil-works/pi/issues/9631
 	it("uses the model selected by before_agent_start for image normalization", async () => {
 		let strictModel: Model<string> | undefined;

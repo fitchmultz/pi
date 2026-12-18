@@ -38,6 +38,9 @@ export function zaiCodingPlanModels(ctx: ProviderContext, source: string, baseUr
 					compat: { ...ZAI_RESPONSES_COMPAT },
 				};
 			}
+			// video_url is a Chat Completions feature, not the Responses video_read tool.
+			// https://docs.bigmodel.cn/cn/guide/models/glm-5.4
+			if (source.videoInput) model.input.push("video");
 			return {
 				...model,
 				...(thinkingLevelMap ? { thinkingLevelMap } : {}),

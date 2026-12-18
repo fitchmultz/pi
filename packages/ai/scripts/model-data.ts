@@ -47,7 +47,12 @@ function isModalityList(value: unknown, direction: "input" | "output"): value is
 	return (
 		Array.isArray(value) &&
 		value.length > 0 &&
-		value.every((entry) => entry === "text" || entry === "image" || (direction === "input" && entry === "audio"))
+		value.every(
+			(entry) =>
+				entry === "text" ||
+				entry === "image" ||
+				(direction === "input" && (entry === "audio" || entry === "video")),
+		)
 	);
 }
 

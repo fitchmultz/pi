@@ -1,4 +1,4 @@
-import { fauxAssistantMessage, type ImageContent, type MediaContent } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, type ImageContent, type MediaContent, type VideoContent } from "@earendil-works/pi-ai";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
@@ -44,6 +44,7 @@ async function openTerminal(session: Harness["session"], agentDir: string, initi
 		key: (data: string) => terminal.sendInput(data),
 		screen: () => terminal.getViewport().join("\n"),
 		draft: () => view.editor.getExpandedText(),
+		setDraft: (text: string) => view.editor.setText(text),
 		customEditor: () => view.editor !== view.defaultEditor,
 		stop: () => mode.stop("resume-hint"),
 	};
@@ -90,6 +91,24 @@ async function busyTerminal(options: HarnessOptions = {}) {
 }
 
 describe("editing queued media prompts", () => {
+	test("video queue previews, marker editing and resubmission never turn a video into an image or audio", async () => {
+		const { session, screen, key, draft, release, delivered } = await busyTerminal({
+			models: [{ id: "vision", input: ["text", "video"] }],
+		});
+		const video: VideoContent = { type: "video", mimeType: "video/mp4", data: "dmlkZW8=" };
+		await session.steer("", [video]);
+		await vi.waitFor(() => expect(screen()).toContain("Steering: [video]"));
+		key("\x1b[1;3A");
+		expect(draft()).toBe("[video #1]");
+		key("\x7f");
+		expect(draft()).toBe("");
+		key("\x1f");
+		key("\x1b\r");
+		await vi.waitFor(() => expect(session.getFollowUpMessages()).toEqual([""]));
+		release();
+		expect(await delivered).toEqual([{ type: "text", text: "" }, video]);
+	});
+
 	test("startup delivers and displays an audio-only prompt with no image protocol", async () => {
 		vi.stubEnv("PI_OFFLINE", "1");
 		const h = await createHarness({ models: [{ id: "audio", input: ["text", "audio"] }] });
@@ -269,11 +288,17 @@ describe("editing queued media prompts", () => {
 
 	test("a saved draft keeps mixed media in queue order and leaves literal markers alone", async () => {
 		const { session, agentDir, key, release, delivered } = await busyTerminal({
-			models: [{ id: "multimodal", input: ["text", "image", "audio"] }],
+			models: [{ id: "multimodal", input: ["text", "image", "audio", "video"] }],
 		});
+		const video: VideoContent = {
+			type: "video",
+			mimeType: "video/mp4",
+			source: { kind: "file", path: "/clips/example.mp4", size: 30, mtimeMs: 123 },
+			options: { startSec: 1, endSec: 2, fps: 4 },
+		};
 		await session.followUp("later", [otherImage]);
-		await session.steer("first", [image, audio]);
-		key("literal [image #1] [audio #3]");
+		await session.steer("first", [image, audio, video]);
+		key("literal [image #1] [audio #3] [video #5]");
 		key("\x1b");
 		release();
 		await session.waitForIdle();
@@ -286,10 +311,17 @@ describe("editing queued media prompts", () => {
 		});
 		const ui = await openTerminal(restored, agentDir);
 		try {
-			expect(ui.draft()).toContain("[image #2] [audio #4] [image #5]");
+			expect(ui.draft()).toContain("[image #2] [audio #4] [video #6] [image #7]");
+			const snapshot = await restored.acquireWorkingSession();
+			await snapshot.release();
+			expect(snapshot.state.mode?.data).toMatchObject({
+				draftAttachments: expect.arrayContaining([["[video #6]", video]]),
+			});
+			// Delete the video marker before submission: the draft should never open the file.
+			ui.setDraft(ui.draft().replace("[video #6]", ""));
 			ui.key("\r");
 			expect(await delivered).toEqual([
-				{ type: "text", text: "first\n\nlater\n\nliteral [image #1] [audio #3]" },
+				{ type: "text", text: "first\n\nlater\n\nliteral [image #1] [audio #3] [video #5]" },
 				image,
 				audio,
 				otherImage,

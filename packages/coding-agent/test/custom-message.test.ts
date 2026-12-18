@@ -93,14 +93,14 @@ describe("CustomMessageComponent attachments", () => {
 		resetCapabilitiesCache();
 	});
 
-	test("shows audio once under default and custom renderers without an image protocol", () => {
+	test("shows audio and video once under default and custom renderers without an image protocol", () => {
 		initTheme("dark");
 		setCapabilities({ images: null, trueColor: true, hyperlinks: false });
 		const audio = { type: "audio" as const, data: "YWJjZA==", mimeType: "audio/wav" };
 		const message: CustomMessage = {
 			role: "custom",
 			customType: "background",
-			content: [audio],
+			content: [audio, { type: "video", mimeType: "video/mp4", data: "dmlkZW8=" }],
 			display: true,
 			timestamp: Date.now(),
 		};
@@ -108,10 +108,12 @@ describe("CustomMessageComponent attachments", () => {
 			const component = new CustomMessageComponent(message, renderer);
 			component.setShowImages(false);
 			component.setCompactView(true);
-			expect(component.render(40).map(stripAnsi).join("\n")).toContain("[audio]");
+			expect(component.render(40).map(stripAnsi).join("\n")).toContain("[audio] [video]");
 			component.setExpanded(true);
 			const lines = component.render(40).map(stripAnsi).join("\n");
 			expect(lines.match(/\[audio\]/g)).toHaveLength(1);
+			expect(lines.match(/\[video\]/g)).toHaveLength(1);
+			expect(lines).not.toContain("dmlkZW8=");
 			expect(lines).not.toContain(audio.data);
 		}
 	});

@@ -49,7 +49,9 @@ function formatItems(output: readonly CodemodeOutputItem[]): Item[] {
 	const consoleLines: string[] = [];
 	let index = 0;
 	for (const item of output) {
-		if (item.type !== "text") items.push(item);
+		// Only hosts that issued handles can resolve them to native video content.
+		if (item.type === "video") items.push({ type: "text", text: "[Video unavailable]" });
+		else if (item.type !== "text") items.push(item);
 		else if (item.console) consoleLines.push(item.text);
 		else {
 			index++;

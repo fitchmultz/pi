@@ -2,6 +2,7 @@ import type OpenAI from "openai";
 import type {
 	Tool as OpenAITool,
 	Response,
+	ResponseClientVideoReference,
 	ResponseConfigurationUpdateItemParam,
 	ResponseCreateParamsStreaming,
 	ResponseCustomToolCallOutput,
@@ -66,6 +67,7 @@ import {
 	resolveTranscriptTools,
 	type TranscriptToolSupport,
 } from "../utils/transcript.ts";
+import { transformMessages, videoOmission } from "../utils/transform-messages.ts";
 import {
 	appendGrammarToolInputJsonDelta,
 	closeGrammarToolInputJson,
@@ -76,7 +78,6 @@ import {
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
 import { withoutInheritedOpenAILongContextTier } from "./openai-catalog.ts";
-import { transformMessages } from "./transform-messages.ts";
 
 export { OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "../utils/media.ts";
 
@@ -262,21 +263,43 @@ type MediaToolOutput = Omit<ResponseInputItem.FunctionCallOutput | ResponseCusto
 	output: string | InputPart[];
 };
 
-function convertInputPart(block: InputContent): InputPart {
+function convertInputPart(
+	block: InputContent,
+	videoIds: Set<string>,
+	role: "user" | "toolResult",
+): InputPart | ResponseClientVideoReference {
 	if (block.type === "text") return { type: "input_text", text: sanitizeSurrogates(block.text) };
 	if (block.type === "audio")
 		return { type: "input_audio", audio_url: responsesAudioPrefix(block.mimeType) + block.data };
+	if (block.type === "video") {
+		if (block.source?.kind !== "client") {
+			return { type: "input_text", text: videoOmission(role, "requires a client video reference").text };
+		}
+		const { videoId } = block.source;
+		// ResponseClientVideoReference limits selectors to 1–64 UTF-8 bytes, not JS code units.
+		if (!videoId || new TextEncoder().encode(videoId).byteLength > 64) {
+			return { type: "input_text", text: videoOmission(role, "video ID must be 1–64 UTF-8 bytes").text };
+		}
+		// Responses rejects a second introduction of the same selector, even in a later message.
+		if (videoIds.has(videoId)) return { type: "input_text", text: `Previously attached video ${videoId}` };
+		videoIds.add(videoId);
+		return { type: "input_video_reference", execution: "client", video_id: videoId };
+	}
 	return { type: "input_image", detail: "auto", image_url: `data:${block.mimeType};base64,${block.data}` };
 }
 
-function convertToolResultOutput(content: readonly InputContent[]): string | InputPart[] {
+function convertToolResultOutput(
+	content: readonly InputContent[],
+	videoIds: Set<string>,
+): { output: string | InputPart[]; videos?: ResponseClientVideoReference[] } {
 	if (content.every((block) => block.type === "text")) {
 		const text = sanitizeSurrogates(contentText(content));
-		return text.trim() ? text : "(no tool output)";
+		return { output: text.trim() ? text : "(no tool output)" };
 	}
 
 	// Join adjacent text as on prior requests, but never move a caption across media.
 	const output: InputPart[] = [];
+	let videos: ResponseClientVideoReference[] | undefined;
 	const parts: string[] = [];
 	const flushText = () => {
 		if (parts.length === 0) return;
@@ -289,11 +312,22 @@ function convertToolResultOutput(content: readonly InputContent[]): string | Inp
 			parts.push(block.text);
 			continue;
 		}
-		flushText();
-		output.push(convertInputPart(block));
+		const part = convertInputPart(block, videoIds, "toolResult");
+		// Only a user message can introduce video. Keep a label in place among the other outputs.
+		if (part.type === "input_video_reference") {
+			videos ??= [];
+			videos.push(part);
+			parts.push(`Attached video ${part.video_id}`);
+		} else if (part.type === "input_text") {
+			parts.push(part.text);
+		} else {
+			flushText();
+			output.push(part);
+		}
 	}
+	if (output.length === 0) return { output: sanitizeSurrogates(parts.join("\n")), videos };
 	flushText();
-	return output;
+	return { output, videos };
 }
 
 export interface OpenAIResponsesStreamOptions {
@@ -452,11 +486,21 @@ export function prepareResponsesPrompt<TApi extends Api>(
 	allowedToolCallProviders: ReadonlySet<string>,
 	options?: ConvertResponsesMessagesOptions & { effortBaseline?: "initial" },
 ) {
-	const { input, requestTools, requestEffortBaseline, interleavedToolOutputs, removedReasoning } =
-		renderResponsesTranscript(model, context, allowedToolCallProviders, options);
+	const {
+		input,
+		requestTools,
+		requestEffortBaseline,
+		interleavedToolOutputs,
+		removedReasoning,
+		hasVideos,
+		hasVideoCalls,
+	} = renderResponsesTranscript(model, context, allowedToolCallProviders, options);
+	const tools: OpenAITool[] = convertResponsesTools(requestTools, options?.toolOptions);
+	if (hasVideos) tools.push({ type: "video_read", execution: "client" });
 	return {
 		input,
-		requestTools: convertResponsesTools(requestTools, options?.toolOptions),
+		requestTools: tools,
+		hasVideos,
 		requestEffortBaseline,
 		interleavedToolOutputs,
 		// A hook can both invalidate a previously good prefix and restore a previously rejected one.
@@ -467,11 +511,46 @@ export function prepareResponsesPrompt<TApi extends Api>(
 		): Promise<T> {
 			const replacement = await onPayload?.(original, model);
 			const payload = replacement === undefined ? original : (replacement as T);
-			if (!removedReasoning || !Array.isArray(payload.input)) return payload;
-			const filtered = filterRejectedReasoning(payload.input, removedReasoning);
+			if ((!removedReasoning && !hasVideoCalls) || !Array.isArray(payload.input)) return payload;
+			const replay = hasVideoCalls ? filterUnusableVideoCalls(payload.input) : payload.input;
+			const filtered = filterRejectedReasoning(replay, removedReasoning);
 			return filtered === payload.input ? payload : { ...payload, input: filtered };
 		},
 	};
+}
+
+// Check the full request after hooks can add references, before WebSocket continuation strips the prefix.
+// Compaction or a missing file may leave a call without its source. Client metadata cannot be a diagnostic.
+function filterUnusableVideoCalls(input: ResponseInput): ResponseInput {
+	const sources = new Set<string>();
+	const omitted = new Set<string>();
+	for (const item of input) {
+		if ("role" in item && item.role === "user" && typeof item.content !== "string") {
+			for (const part of item.content) {
+				if (part.type === "input_video_reference" && part.execution === "client") sources.add(part.video_id);
+			}
+		} else if (item.type === "video_metadata_call" || item.type === "video_read_call") {
+			if (item.execution === "client" && !sources.has(item.video_id ?? "")) omitted.add(item.call_id);
+		} else if (
+			item.type === "video_metadata_call_output" &&
+			item.execution === "client" &&
+			typeof item.output === "string"
+		) {
+			omitted.add(item.call_id);
+		}
+	}
+	if (!omitted.size) return input;
+	return input.filter((item) => {
+		switch (item.type) {
+			case "video_metadata_call":
+			case "video_metadata_call_output":
+			case "video_read_call":
+			case "video_read_call_output":
+				return !omitted.has(item.call_id);
+			default:
+				return true;
+		}
+	});
 }
 
 function isReasoningInputItem(item: unknown): item is { type: "reasoning"; id?: unknown } {
@@ -731,6 +810,8 @@ function renderResponsesTranscript<TApi extends Api>(
 	let systemIndex = 0;
 	// Result messages don't record their source model; follow the rendered call, not just the tool name.
 	const pendingVideoCalls = new Map<string, VideoCallName>();
+	const videoIds = new Set<string>();
+	let hasVideoCalls = false;
 	for (const msg of transformedMessages) {
 		const isLeadingSystemMessage = sourceIndex++ === 0 && msg.role === "system";
 		if (msg.role === "system") {
@@ -760,7 +841,7 @@ function renderResponsesTranscript<TApi extends Api>(
 					content: [{ type: "input_text", text: sanitizeSurrogates(msg.content) }],
 				});
 			} else {
-				const content = msg.content.map(convertInputPart);
+				const content = msg.content.map((block) => convertInputPart(block, videoIds, "user"));
 				if (content.length === 0) continue;
 				messages.push({
 					role: "user",
@@ -829,6 +910,7 @@ function renderResponsesTranscript<TApi extends Api>(
 					const toolCall = block as ToolCall;
 					const videoCall = isSameModel ? getRecordedVideoCall(toolCall) : undefined;
 					if (videoCall) {
+						hasVideoCalls = true;
 						output.push(videoCall);
 						pendingVideoCalls.set(toolCall.id, videoCall.type);
 						continue;
@@ -899,7 +981,7 @@ function renderResponsesTranscript<TApi extends Api>(
 						...msg.content.filter((block) => block.type !== "text"),
 					]
 				: msg.content;
-			const output = convertToolResultOutput(content);
+			const { output, videos } = convertToolResultOutput(content, videoIds);
 
 			if (options?.grammarToolInputProperties?.has(msg.toolName)) {
 				messages.push({
@@ -914,6 +996,7 @@ function renderResponsesTranscript<TApi extends Api>(
 					output,
 				});
 			}
+			if (videos) messages.push({ role: "user", content: videos });
 		}
 		if (!isLeadingSystemMessage) msgIndex++;
 	}
@@ -924,9 +1007,11 @@ function renderResponsesTranscript<TApi extends Api>(
 		messages.push({ type: "compaction_trigger" } satisfies ResponseInputItem);
 	}
 
-	// The SDK request types omit native video variants and audio tool results; both transports serialize them as-is.
+	// The SDK narrows audio tool results and legacy native video items; both transports serialize them as-is.
 	return {
 		input: messages as ResponseInput,
+		hasVideos: videoIds.size > 0,
+		hasVideoCalls,
 		removedReasoning,
 		requestTools: transcriptTools.requestTools,
 		requestEffortBaseline,

@@ -32,6 +32,30 @@ Pi sends audio inline. It doesn't record from a microphone, transcribe the file 
 
 Check provider formats and limits for [OpenAI Responses](https://developers.openai.com/api/docs/guides/audio-understanding) (GPT-6.3 Astra) or [Gemini](https://aistudio.google.com/docs/audio) (for example, Gemini 4 via Interactions or GenerateContent, including Vertex AI).
 
+## Ask about video
+
+Run `pi --list-models` and choose a model with `yes` in the `video` column. Attach a clip on the command line:
+
+```sh
+pi --model openai/gpt-6.3-astra @demo.mp4 "When does the menu first disappear?"
+```
+
+In the editor, `@` inserts a path. Ask Pi to read the video. Both `@file` and `read` recognize MP4/M4V, MOV, WebM, MKV, MPEG, AVI, WMV, 3GP and FLV. Provider formats and limits vary. Pi saves a reference, not a copy of the local video. Keep the file in place for later turns.
+
+Pi uses only the selected model. If the model doesn't accept video or the file has changed or disappeared, Pi sends a text notice instead. The saved reference stays intact.
+
+- [GPT-6.3 Astra](https://developers.openai.com/api/docs/guides/tools-video-understanding) needs OpenAI Responses with an API key, directly or through Cloudflare. ChatGPT sign-in and Codex don't support video. Pi uses local `ffprobe` and `ffmpeg` to answer Astra's native `video_read` requests. Specify `fps` or a processing mode (`"auto"` or `"agentic"`), not both.
+- [Gemini](https://aistudio.google.com/docs/video-understanding) defaults to high resolution on Gemini 3 and later. Eligible models such as Gemini 4 use automatic processing on Google AI Studio, including through Cloudflare. Pi uses [Google Files](https://ai.google.dev/gemini-api/docs/video-understanding) for automatic or agentic processing and large requests. Small static clips go inline. Vertex AI and Ultra use static processing.
+- Selected [Amazon Nova](https://docs.aws.amazon.com/nova/latest/userguide/modalities-video-examples.html), [MiniMax](https://platform.minimax.io/docs/api-reference/text-anthropic-api), Kimi and GLM models take inline video without processing options.
+
+To inspect the interval from 00:10 to 00:15 at four frames per second on Gemini, use these `read` arguments:
+
+```json
+{"path":"demo.mp4","video":{"start":"00:10","end":"00:15","fps":4}}
+```
+
+`start` and `end` accept seconds, `MM:SS` or `HH:MM:SS`. On supported Gemini models, a time range, `fps` or `layers` (a list of `frames`, `audio` or `transcript`) selects `processing: "static"`. Omit those fields for `"auto"` or `"agentic"`. `resolution` can be `"low"` or `"high"`. [SDK and RPC video blocks](message-types.md#videocontent) use `options.startSec` and `options.endSec` in seconds.
+
 ## Follow Pi's work
 
 Pi shows each tool call and result while it works. Press `Ctrl+O` to expand or collapse tool output. Press `Ctrl+T` to show or hide thinking blocks.
@@ -55,7 +79,7 @@ A message sent with `Enter` waits until the current response and its tool calls 
 
 `Alt+Up` returns queued prompts to the editor without interrupting the task or removing queued background completions. `Escape` stops the active response, clears both queues and returns the prompts to the editor.
 
-When a prompt returns to the editor, each attachment appears above the text as a marker such as `[image #1]` or `[audio #1]`. Leave the marker in place to send the attachment, even without a caption. Press `Backspace` just after a marker to remove that attachment.
+When a prompt returns to the editor, each attachment appears above the text as a marker such as `[image #1]`, `[audio #1]` or `[video #1]`. Leave the marker in place to send the attachment, even without a caption. Press `Backspace` just after a marker to remove that attachment.
 
 Windows Terminal reserves some Alt shortcuts. See [Terminal Setup](terminal-setup.md) for the Windows alternatives.
 

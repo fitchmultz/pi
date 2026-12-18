@@ -1,16 +1,25 @@
 import { isUtf8 } from "node:buffer";
 import type { Stats } from "node:fs";
-import type { ImageContent, InputContent, ModelImageResizeOptions } from "@earendil-works/pi-ai";
+import type {
+	ImageContent,
+	InputContent,
+	JsonInputContent,
+	ModelImageResizeOptions,
+	VideoContent,
+} from "@earendil-works/pi-ai";
+import { VideoContentSchema } from "@earendil-works/pi-ai/utils/validation";
 import { type FileHandle, open as fsOpen } from "fs/promises";
 import { type Static, Type } from "typebox";
 import { audioInputByteLimit, checkAudioInputSize } from "../../utils/audio-input.ts";
 import { processImage } from "../../utils/image-process.ts";
-import { detectSupportedAudioMimeType, detectSupportedMediaMimeType, MEDIA_HEADER_BYTES } from "../../utils/mime.ts";
+import { detectRecordingMimeType, detectSupportedMediaMimeType, MEDIA_HEADER_BYTES } from "../../utils/mime.ts";
 import { markNormalizedImage } from "../../utils/tool-result-images.ts";
+import { videoFileSource } from "../../utils/video-file.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { localMissingPathLookup, withMissingPathHint } from "./missing-path.ts";
 import { findExisting, findFile, localEntry, readCandidates } from "./path-utils.ts";
 import { extractReadJson, type ReadJsonOptions, readJsonSchema } from "./read-json.ts";
+import { inlineVideoByteLimit, readVideoOptions, readVideoSchema } from "./read-video.ts";
 import { readRenderers } from "./renderers/read.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import {
@@ -32,6 +41,7 @@ const readSchema = Type.Object({
 		}),
 	),
 	json: Type.Optional(readJsonSchema),
+	video: Type.Optional(readVideoSchema),
 });
 
 export const readToolSystemPromptContribution = {
@@ -46,7 +56,7 @@ export type ReadToolInput = Static<typeof readSchema>;
 
 /**
  * Result for programmatic callers such as codemode scripts: the text for text files, and a media
- * block for images and audio. `note` is the text that goes with the attachment,
+ * block for images, audio and video. `note` is the text that goes with the attachment,
  * such as resize hints. Property descriptions are left out so the type stays on one line in tool
  * descriptions.
  *
@@ -61,6 +71,11 @@ const readOutputSchema = Type.Union([
 	Type.String(),
 	Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String(), note: Type.String() }),
 	Type.Object({ type: Type.Literal("audio"), data: Type.String(), mimeType: Type.String(), note: Type.String() }),
+	Type.Unsafe<JsonInputContent<VideoContent> & { note: string }>({
+		...VideoContentSchema,
+		properties: { ...VideoContentSchema.properties, note: Type.String() },
+		required: [...VideoContentSchema.required, "note"],
+	}),
 ]);
 
 export type ReadToolOutput = Static<typeof readOutputSchema>;
@@ -74,6 +89,7 @@ export interface ReadToolDetails {
 	imageUnsupportedByModel?: string;
 	/** Like imageUnsupportedByModel, a display-only warning for the model selected at read time. */
 	audioUnsupportedByModel?: string;
+	videoUnsupportedByModel?: string;
 }
 
 /**
@@ -505,12 +521,17 @@ class LineScanner {
 	}
 }
 
-type ReadResult = { kind: "media"; mimeType: string; buffer: Buffer } | { kind: "text"; selection: SelectedLines };
+type ReadResult =
+	| { kind: "media"; mimeType: string; buffer: Buffer }
+	| { kind: "video"; video: VideoContent }
+	| { kind: "text"; selection: SelectedLines };
 
 function checkMediaSelection(mimeType: string | null, json: ReadJsonOptions | undefined): void {
 	if (!mimeType || json === undefined) return;
 	if (mimeType.startsWith("audio/"))
 		throw new Error("JSON selection is not supported for audio. Omit json to read this audio.");
+	if (mimeType.startsWith("video/"))
+		throw new Error("JSON selection is not supported for video. Omit json to read this video.");
 	throw new Error("JSON selection is not supported for images. Omit json to read this image.");
 }
 
@@ -529,32 +550,44 @@ async function readCustom(
 	signal?: AbortSignal,
 ): Promise<ReadResult> {
 	const mimeType = await ops.detectImageMimeType?.(path);
+	checkAbort(signal);
 	if (mimeType) {
 		checkMediaSelection(mimeType, json);
-		if (!mimeType.startsWith("audio/")) return { kind: "media", mimeType, buffer: await ops.readFile(path) };
+		if (!mimeType.startsWith("audio/") && !mimeType.startsWith("video/")) {
+			return { kind: "media", mimeType, buffer: await ops.readFile(path) };
+		}
 	}
 	if (json !== undefined) {
 		const bytes = await ops.readFile(path);
-		checkMediaSelection(detectSupportedAudioMimeType(bytes, path), json);
+		checkMediaSelection(detectRecordingMimeType(bytes, path), json);
 		const formatted = extractReadJson(bytes.toString("utf8"), json);
 		return { kind: "text", selection: selectJson(formatted, start, limit) };
 	}
 	const select = async (from: number, count?: number): Promise<ReadResult> => {
 		const scanner = new LineScanner(from, count);
-		let audioType: string | null | undefined;
-		let audioLimit = 0;
-		let audioBytes = 0;
-		const audio: Buffer[] = [];
-		const scan = (bytes: Buffer, reusable: boolean) => {
-			if (audioType === undefined) {
-				audioType = mimeType || detectSupportedAudioMimeType(bytes, path);
-				if (audioType) audioLimit = audioInputByteLimit(audioType, model);
+		let recordingType: string | null | undefined;
+		const parts: Buffer[] = [];
+		let total = 0;
+		let byteLimit = Infinity;
+		const checkSize = (size: number) => {
+			if (recordingType?.startsWith("audio/")) checkAudioInputSize(path, size, byteLimit);
+			else if (size > byteLimit) {
+				throw new Error("Video exceeds the inline size limit. Read a local file or a shorter clip.");
 			}
-			if (audioType) {
-				audioBytes += bytes.length;
-				checkAudioInputSize(path, audioBytes, audioLimit);
-				audio.push(reusable ? Buffer.from(bytes) : bytes);
-			} else scanner.scan(bytes, reusable);
+		};
+		const scan = (bytes: Buffer, reusable: boolean) => {
+			if (recordingType === undefined) {
+				recordingType = mimeType || detectRecordingMimeType(bytes, path);
+				if (recordingType) {
+					byteLimit = recordingType.startsWith("video/")
+						? inlineVideoByteLimit(model)
+						: audioInputByteLimit(recordingType, model);
+				}
+			}
+			if (!recordingType) return scanner.scan(bytes, reusable);
+			total += bytes.length;
+			checkSize(total);
+			parts.push(reusable ? Buffer.from(bytes) : bytes);
 		};
 		if (ops.createReadStream) {
 			// Coalesce tiny provider chunks and carry any unfinished UTF-8 sequence into the next scan.
@@ -568,26 +601,35 @@ async function readCustom(
 					used += length;
 					offset += length;
 					if (used === buf.length) {
-						const end = audioType ? used : completeBytes(buf);
+						const end = recordingType ? used : completeBytes(buf);
 						scan(buf.subarray(0, end), true);
 						buf.copyWithin(0, end);
 						used -= end;
 					}
 				}
 				// Charge partial buffers before requesting another chunk from a possibly live stream.
-				if (audioType) checkAudioInputSize(path, audioBytes + used, audioLimit);
+				checkSize(total + used);
 			}
 			scan(buf.subarray(0, used), false);
 		} else {
 			scan(await ops.readFile(path), false);
 		}
-		if (audioType)
-			return { kind: "media", mimeType: audioType, buffer: audio.length === 1 ? audio[0] : Buffer.concat(audio) };
+		checkAbort(signal);
+		if (recordingType) {
+			const buffer = parts.length === 1 ? parts[0] : Buffer.concat(parts, total);
+			if (recordingType.startsWith("video/")) {
+				return {
+					kind: "video",
+					video: { type: "video", mimeType: recordingType, data: buffer.toString("base64") },
+				};
+			}
+			return { kind: "media", mimeType: recordingType, buffer };
+		}
 		return { kind: "text", selection: scanner.finish() };
 	};
 	const result = await select(start, limit);
 	checkAbort(signal);
-	if (result.kind === "media") return result;
+	if (result.kind !== "text") return result;
 	const from = resolveStart(result.selection, start, limit);
 	return from === start ? result : select(from);
 }
@@ -722,6 +764,9 @@ async function readLocal(
 		let used = await fill(buffer);
 		mimeType = detectSupportedMediaMimeType(buffer.subarray(0, used), path);
 		checkMediaSelection(mimeType, json);
+		if (mimeType?.startsWith("video/")) {
+			return { kind: "video", video: { type: "video", mimeType, source: await videoFileSource(path, stats) } };
+		}
 		const audioLimit = mimeType?.startsWith("audio/") ? audioInputByteLimit(mimeType, model) : undefined;
 		if (audioLimit !== undefined) checkAudioInputSize(path, size === Infinity ? used : size, audioLimit);
 		if (size > CHUNK_BYTES && used > 0) {
@@ -736,7 +781,7 @@ async function readLocal(
 				}
 				return { kind: "text", selection };
 			}
-			// Attachments and JSON selection both require the whole document.
+			// Inline attachments and JSON selection both require the whole document.
 			const parts = [buffer.subarray(0, used)];
 			while (used < size) {
 				const part = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, size - used, (audioLimit ?? Infinity) - used + 1));
@@ -786,7 +831,7 @@ export function createReadToolDefinition(
 	return {
 		name: "read",
 		label: "read",
-		description: `Read text or attach an image (jpg, png, gif, webp, bmp) or audio (wav, mp3, m4a, ogg, webm, flac, aiff, aac). Text pages show up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024} KiB, with a [Showing ...] notice when capped. Use offset to continue. In codemode, omit limit to get the full text from offset to the end when it fits in ${STRUCTURED_MAX_BYTES / (1024 * 1024)} MiB. Setting limit (even ${DEFAULT_MAX_LINES}) returns a page. Use json.path/json.fields to select a JSON/JSONC subtree or object fields; the same rules apply to the formatted selection.`,
+		description: `Read text or attach an image, audio or video. Pass only path to watch the full clip with audio. Text pages show up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024} KiB, with a [Showing ...] notice when capped. Use offset to continue. In codemode, omit limit to get the full text from offset to the end when it fits in ${STRUCTURED_MAX_BYTES / (1024 * 1024)} MiB. Setting limit (even ${DEFAULT_MAX_LINES}) returns a page. Use json.path/json.fields to select a JSON/JSONC subtree or object fields; the same rules apply to the formatted selection.`,
 		promptSnippet: readToolSystemPromptContribution.snippet,
 		promptGuidelines: [...readToolSystemPromptContribution.guidelines],
 		parameters: readSchema,
@@ -794,7 +839,7 @@ export function createReadToolDefinition(
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
 		async execute(
 			_toolCallId,
-			{ path, offset = 1, limit, json }: ReadToolInput,
+			{ path, offset = 1, limit, json, video }: ReadToolInput,
 			signal?: AbortSignal,
 			_onUpdate?,
 			ctx?: ExtensionContext,
@@ -804,6 +849,8 @@ export function createReadToolDefinition(
 			if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
 				throw new Error("limit must be a positive integer");
 			}
+			if (json !== undefined && video !== undefined) throw new Error("Use either json or video, not both.");
+			const videoOptions = video && readVideoOptions(video);
 			// Set for a read whose programmatic result is more than its page: see readOutputSchema.
 			let uncutText: string | undefined;
 			return new Promise<{ content: InputContent[]; details: ReadToolDetails | undefined }>(
@@ -835,7 +882,16 @@ export function createReadToolDefinition(
 							if (aborted) return;
 							let content: InputContent[];
 							let details: ReadToolDetails | undefined;
-							if (result.kind === "media" && result.mimeType.startsWith("audio/")) {
+							if (video !== undefined && result.kind !== "video") {
+								throw new Error("The video option requires a supported video file.");
+							}
+							if (result.kind === "video") {
+								if (videoOptions) result.video.options = videoOptions;
+								content = [{ type: "text", text: `Read video file [${result.video.mimeType}]` }, result.video];
+								if (ctx?.model && !ctx.model.input.includes("video")) {
+									details = { videoUnsupportedByModel: ctx.model.id };
+								}
+							} else if (result.kind === "media" && result.mimeType.startsWith("audio/")) {
 								content = [
 									{ type: "text", text: `Read audio file [${result.mimeType}]` },
 									{ type: "audio", data: result.buffer.toString("base64"), mimeType: result.mimeType },

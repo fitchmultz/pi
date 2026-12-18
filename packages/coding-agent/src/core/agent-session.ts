@@ -4158,7 +4158,7 @@ export class AgentSession {
 	 * Delivered after the current assistant turn finishes executing its tool calls,
 	 * before the next LLM call.
 	 * Expands skill commands and prompt templates. Errors on extension commands.
-	 * @param attachments Optional ordered images and audio to include with the message
+	 * @param attachments Optional ordered media to include with the message
 	 * @param options Input source; defaults to interactive
 	 * @throws Error if text is an extension command
 	 */
@@ -4176,7 +4176,7 @@ export class AgentSession {
 	 * Queue a follow-up message to be processed after the agent finishes.
 	 * Delivered only when agent has no more tool calls or steering messages.
 	 * Expands skill commands and prompt templates. Errors on extension commands.
-	 * @param attachments Optional ordered images and audio to include with the message
+	 * @param attachments Optional ordered media to include with the message
 	 * @param options Input source; defaults to interactive
 	 * @throws Error if text is an extension command
 	 */

@@ -122,6 +122,7 @@ function summaryInputText(content: string | InputContent[]): string {
 	for (const part of content) {
 		if (part.type === "text") text += part.text;
 		else if (part.type === "audio") text += `[Audio: ${part.mimeType}]`;
+		else if (part.type === "video") text += `[Video: ${part.mimeType}]`;
 	}
 	return text;
 }

@@ -329,6 +329,13 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 */
 	toolExecution?: ToolExecutionMode;
 
+	/**
+	 * Resolve provider-native calls before looking up a declared function by name.
+	 * Return undefined for ordinary calls. Native tools use normal validation, hooks
+	 * and scheduling, but do not become declarations or nested-call targets.
+	 */
+	resolveNativeTool?: (call: AgentToolCall, context: AgentContext) => AgentState["tools"][number] | undefined;
+
 	/** Customize the error for a missing tool. Empty text, undefined, or a thrown error keeps the default. */
 	formatMissingToolError?: (toolName: string) => string | undefined;
 

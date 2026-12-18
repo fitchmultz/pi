@@ -123,7 +123,7 @@ import {
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { DefaultPackageManager } from "../../core/package-manager.ts";
 import { compareProviders } from "../../core/preferred-providers.ts";
-import { promptAttachments } from "../../core/prompt-attachments.ts";
+import { isMediaContent, promptAttachments } from "../../core/prompt-attachments.ts";
 import { findMatchingProviders } from "../../core/provider-matching.ts";
 import { RADIUS_PROVIDER_ID } from "../../core/radius.ts";
 import { planRadiusMcpServer } from "../../core/radius-mcp.ts";
@@ -239,7 +239,7 @@ import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
-import { audioAttachmentLabel, UserMessageComponent } from "./components/user-message.ts";
+import { attachmentLabels, UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
 import { editInExternalEditor } from "./external-editor.ts";
 import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
@@ -376,19 +376,6 @@ type CompactionQueuedMessage = QueuedPrompt & {
 	mode: "steer" | "followUp";
 };
 
-function isMedia(value: unknown): value is MediaContent {
-	return (
-		!!value &&
-		typeof value === "object" &&
-		"type" in value &&
-		(value.type === "image" || value.type === "audio") &&
-		"mimeType" in value &&
-		typeof value.mimeType === "string" &&
-		"data" in value &&
-		typeof value.data === "string"
-	);
-}
-
 function isQueuedPrompt(value: unknown): value is QueuedPrompt {
 	return (
 		!!value &&
@@ -397,14 +384,15 @@ function isQueuedPrompt(value: unknown): value is QueuedPrompt {
 		typeof value.text === "string" &&
 		(!("images" in value) ||
 			value.images === undefined ||
-			(Array.isArray(value.images) && value.images.every((part) => isMedia(part) && part.type === "image"))) &&
+			(Array.isArray(value.images) &&
+				value.images.every((part) => isMediaContent(part) && part.type === "image"))) &&
 		(!("attachments" in value) ||
 			value.attachments === undefined ||
-			(Array.isArray(value.attachments) && value.attachments.every(isMedia)))
+			(Array.isArray(value.attachments) && value.attachments.every(isMediaContent)))
 	);
 }
 
-const MEDIA_MARKER = /\[(?:image|audio) #\d+\]/g;
+const MEDIA_MARKER = /\[(?:image|audio|video) #\d+\]/g;
 
 /** Only markers belonging to this draft carry media. Use their edited order, not the order of registration. */
 function readDraft(
@@ -425,12 +413,8 @@ function readDraft(
 }
 
 function queuedMessagePreview({ text: message, images, attachments }: QueuedPrompt): string {
-	const media = attachments ?? images;
-	const audioCount = media?.filter((part) => part.type === "audio").length ?? 0;
-	const imageCount = (media?.length ?? 0) - audioCount;
-	const prefix =
-		(imageCount ? `[${imageCount === 1 ? "image" : `${imageCount} images`}] ` : "") +
-		(audioCount ? `${audioAttachmentLabel(audioCount)} ` : "");
+	const labels = attachmentLabels(attachments ?? images ?? [], "queue");
+	const prefix = labels ? `${labels} ` : "";
 	const block = parseReplyBlock(message);
 	if (!block) return prefix + message;
 	const reply = block.reply.trim().replace(/\s+/g, " ");
@@ -2866,7 +2850,7 @@ export class InteractiveMode {
 					typeof data.draft !== "string" ||
 					!Array.isArray(draftAttachments) ||
 					!draftAttachments.every(
-						(entry) => Array.isArray(entry) && typeof entry[0] === "string" && isMedia(entry[1]),
+						(entry) => Array.isArray(entry) && typeof entry[0] === "string" && isMediaContent(entry[1]),
 					) ||
 					!("compactView" in data) ||
 					![true, false, "hybrid"].includes(data.compactView as CompactView) ||

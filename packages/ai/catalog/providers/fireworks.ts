@@ -62,6 +62,8 @@ export default defineProvider({
 		}),
 	compat: { "openai-completions": { supportsStrictMode: true } },
 	finalize: (model, ctx) => {
+		// https://docs.fireworks.ai/guides/video-audio-inputs
+		if (model.id === "accounts/fireworks/models/glm-5p3-flash") model.input.push("video");
 		if (model.api === "anthropic-messages" && (model as Model<"anthropic-messages">).compat?.forceAdaptiveThinking) {
 			// Qwen Max currently advertises only a toggle. Prefer upstream effort
 			// metadata once available instead of replacing it with this fallback.

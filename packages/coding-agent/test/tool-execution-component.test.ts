@@ -943,6 +943,39 @@ describe("ToolExecutionComponent parity", () => {
 		expect(stripAnsi(component.render(width).join("\n"))).toContain("hidden content");
 	});
 
+	test("renders video labels without opening files and keeps the read warning visible while collapsed", () => {
+		const video = {
+			type: "video",
+			mimeType: "video/mp4",
+			source: { kind: "file", path: "/private/canonical.mp4", size: 10, mtimeMs: 123 },
+		};
+		for (const definition of [createReadToolDefinition(process.cwd()), createBaseToolDefinition()]) {
+			const component = new ToolExecutionComponent(
+				definition.name,
+				"video-result",
+				{ path: "clip.mp4" },
+				{ showImages: false },
+				definition,
+				createFakeTui(),
+				process.cwd(),
+			);
+			component.updateResult({
+				content: [video],
+				details: { videoUnsupportedByModel: "test-model" },
+				isError: false,
+			});
+			if (definition.name === "read") {
+				expect(stripAnsi(component.render(120).join("\n"))).toContain(
+					"[test-model does not support video; it saw a placeholder instead]",
+				);
+			}
+			component.setExpanded(true);
+			const expanded = stripAnsi(component.render(120).join("\n"));
+			expect(expanded).toContain("[Video: video/mp4]");
+			expect(expanded).not.toContain(video.source.path);
+		}
+	});
+
 	test("collapses ordinary read results until expanded", () => {
 		const component = new ToolExecutionComponent(
 			"read",

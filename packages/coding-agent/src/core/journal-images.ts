@@ -17,7 +17,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { crc32 } from "node:zlib";
-import type { MediaContent } from "@earendil-works/pi-ai";
+import type { MediaContent, VideoOptions } from "@earendil-works/pi-ai";
 import { getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { isPathWithin, pathsEqual, resolvePath } from "../utils/paths.ts";
 import type { FileEntry, SessionEntry } from "./session-manager.ts";
@@ -28,7 +28,13 @@ type Span = { offset: number; length: number; crc: number; encoding: "base64-tex
 type BlobSource = { kind: "blob"; store: BlobStore; blobRef: string; sha256: string };
 type MediaSource = ({ kind: "span"; journal: Journal } & Span) | BlobSource;
 type MediaRecord = { sources: (MediaSource | undefined)[]; hydrated?: WeakRef<SessionEntry> };
-type JournalMedia = { type: MediaContent["type"]; mimeType: string; data?: string; blobRef?: unknown };
+type JournalMedia = {
+	type: MediaContent["type"];
+	mimeType: string;
+	options?: VideoOptions;
+	data?: string;
+	blobRef?: unknown;
+};
 type OpenJournal = { fd: number; dev: bigint; ino: bigint; size: bigint };
 type MissingBlobPolicy = "reject" | "preserve";
 
@@ -202,7 +208,13 @@ function mediaBlocks(entry: FileEntry): JournalMedia[] {
 					: undefined;
 	// Journal records are not schema-validated. Leave unknown block shapes alone.
 	// On disk the media block has blobRef instead of data. The reference is validated before use.
-	return Array.isArray(content) ? content.filter((part) => part?.type === "image" || part?.type === "audio") : [];
+	return Array.isArray(content)
+		? content.filter((part) => part?.type === "image" || part?.type === "audio" || part?.type === "video")
+		: [];
+}
+
+function mediaMetadata({ type, mimeType, options }: JournalMedia) {
+	return type === "video" && options !== undefined ? { type, mimeType, options } : { type, mimeType };
 }
 
 function blobSource(block: JournalMedia, store: BlobStore): BlobSource | undefined {
@@ -351,7 +363,7 @@ export function prepareJournalEntry(entry: FileEntry, blobDir: string, missing?:
 			const source = sources?.[index];
 			if (source?.kind === "blob") {
 				if (!pathsEqual(source.store.dir, blobDir)) copyBlob(source, blobDir, missing);
-				parts.set(block, { type: block.type, mimeType: block.mimeType, blobRef: source.blobRef });
+				parts.set(block, { ...mediaMetadata(block), blobRef: source.blobRef });
 				continue;
 			}
 			let data = block.data;
@@ -359,13 +371,21 @@ export function prepareJournalEntry(entry: FileEntry, blobDir: string, missing?:
 				handle ??= openJournal(source.journal);
 				data = readSpan(source, handle);
 			}
-			if (data !== undefined && data.length > EXTERNAL_BLOB_THRESHOLD_BYTES && typeof block.mimeType === "string") {
+			// Even tiny videos use blobs. Preserve noncanonical data verbatim rather than normalizing it.
+			if (
+				data !== undefined &&
+				(block.type === "video" || data.length > EXTERNAL_BLOB_THRESHOLD_BYTES) &&
+				typeof block.mimeType === "string"
+			) {
 				const bytes = Buffer.from(data, "base64");
-				if (bytes.byteLength > EXTERNAL_BLOB_THRESHOLD_BYTES && bytes.toString("base64") === data) {
+				if (
+					(block.type === "video" || bytes.byteLength > EXTERNAL_BLOB_THRESHOLD_BYTES) &&
+					bytes.toString("base64") === data
+				) {
 					const sha256 = hash("sha256", bytes, "hex");
 					const blobRef = `${sha256}.${BLOB_EXTENSIONS.get(block.mimeType) ?? "bin"}`;
 					writeBlob(blobDir, blobRef, sha256, bytes);
-					parts.set(block, { type: block.type, mimeType: block.mimeType, blobRef });
+					parts.set(block, { ...mediaMetadata(block), blobRef });
 					continue;
 				}
 			}
@@ -621,10 +641,10 @@ function withDeferredMedia(
 	sources: (MediaSource | undefined)[],
 ): SessionEntry {
 	if (!sources.some(Boolean)) return entry;
-	const previews = new Map<object, MediaContent>();
+	const previews = new Map<object, JournalMedia>();
 	for (const [index, block] of blocks.entries()) {
 		const source = sources[index];
-		if (source?.kind === "blob") previews.set(block, { type: block.type, mimeType: block.mimeType, data: "" });
+		if (source?.kind === "blob") previews.set(block, { ...mediaMetadata(block), data: "" });
 		else if (source?.kind === "span") previews.set(block, { ...block, data: "" });
 	}
 	const preview = cloneEntryContent(entry, (part) => previews.get(part) ?? part);
@@ -806,7 +826,7 @@ function materializeEntry(entry: SessionEntry, handles: Map<string, OpenJournal>
 			const bytes = readBlob(source);
 			if (bytes) block.data = bytes.toString("base64");
 			else {
-				const label = block.type === "audio" ? "Audio" : "Image";
+				const label = block.type === "video" ? "Video" : block.type === "audio" ? "Audio" : "Image";
 				missing.set(block, `[${label} unavailable: missing blob ${source.blobRef}]`);
 			}
 		}

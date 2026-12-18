@@ -76,6 +76,38 @@ describe("catalog sources snapshot", () => {
 		}
 	});
 
+	it("advertises video only on routes with native support for that model", () => {
+		const { sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
+		const catalogs = buildCatalog(PROVIDERS, sources, true);
+		const videos = (provider: string) =>
+			catalogs[provider].chat.filter((model) => model.input.includes("video")).map((model) => model.id);
+		for (const provider of ["openai", "cloudflare-ai-gateway"]) {
+			expect(videos(provider), provider).toEqual(["gpt-6.3-astra"]);
+		}
+		for (const provider of ["openai-codex", "azure", "github-copilot", "zai", "kimi-coding"]) {
+			expect(videos(provider), provider).toEqual([]);
+		}
+		for (const provider of ["google", "google-vertex", "google-ai-ultra"]) {
+			expect(videos(provider), provider).toContain("gemini-4-neon");
+		}
+		expect(videos("google")).toContain("gemini-robotics-er-2-preview");
+		expect(videos("opencode")).toContain("gemini-4-neon");
+		expect(videos("google")).not.toContain("gemma-4-31b-it");
+		expect(videos("google")).not.toContain("deep-research-preview-04-2026");
+		expect(videos("amazon-bedrock")).toContain("us.amazon.nova-2-lite-v1:0");
+		expect(videos("amazon-bedrock")).not.toContain("google.gemma-4-31b");
+		expect(videos("moonshotai")).toContain("kimi-k3.1-pro");
+		expect(videos("moonshotai-cn")).toContain("kimi-k3");
+		expect(videos("moonshotai")).not.toContain("kimi-k2.7-code");
+		expect(videos("minimax")).toContain("MiniMax-M3.1-Flash");
+		expect(videos("minimax-cn")).toContain("MiniMax-M4");
+		expect(videos("fireworks")).toEqual(["accounts/fireworks/models/glm-5p3-flash"]);
+		expect(videos("zai-coding-cn").sort()).toEqual(["glm-5.3-flash", "glm-5.4"]);
+		for (const { image, classifier } of Object.values(catalogs)) {
+			expect([...image, ...classifier].filter((model) => model.input.includes("video"))).toEqual([]);
+		}
+	});
+
 	it("maps both models.dev audio input forms on Responses, including models not in the snapshot", () => {
 		const { sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
 		const models = sources.modelsDev.openai.models!;
@@ -93,8 +125,14 @@ describe("catalog sources snapshot", () => {
 		const { openai, azure } = buildCatalog(PROVIDERS, sources, true);
 		for (const { chat } of [openai, azure]) {
 			expect(chat.find((model) => model.id === id)?.input).toEqual(["text", "audio"]);
-			expect(chat.find((model) => model.id === "gpt-6.3-astra")?.input).toEqual(["text", "image", "audio"]);
 		}
+		expect(openai.chat.find((model) => model.id === "gpt-6.3-astra")?.input).toEqual([
+			"text",
+			"image",
+			"audio",
+			"video",
+		]);
+		expect(azure.chat.find((model) => model.id === "gpt-6.3-astra")?.input).toEqual(["text", "image", "audio"]);
 	});
 
 	it("tracks accessed models.dev keys and trims unreferenced providers", () => {

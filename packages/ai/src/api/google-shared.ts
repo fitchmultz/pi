@@ -6,22 +6,28 @@ import {
 	BlockedReason,
 	type Content,
 	createFunctionResponsePartFromBase64,
+	createFunctionResponsePartFromUri,
 	createPartFromBase64,
 	FinishReason,
 	FunctionCallingConfigMode,
+	type FunctionResponsePart,
 	type GenerateContentConfig,
 	type GenerateContentParameters,
 	type GenerateContentResponse,
 	type GenerateContentResponsePromptFeedback,
 	type GoogleGenAI,
 	ThinkingLevel as GoogleSdkThinkingLevel,
+	MediaProcessing,
 	type Part,
+	PartMediaResolutionLevel,
 	type ThinkingConfig,
+	VideoMetadataContentLayer,
 } from "@google/genai";
 import { calculateCost, clampThinkingLevel } from "../models.ts";
 import type {
 	AssistantMessage,
 	FetchFunction,
+	InputContent,
 	Model,
 	SimpleStreamOptions,
 	StopReason,
@@ -34,10 +40,18 @@ import type {
 	ToolCall,
 	TranscriptContext,
 	Usage,
+	VideoContent,
+	VideoOptions,
 } from "../types.ts";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
+import {
+	googleVideoOptions,
+	googleVideoUnsupportedReason,
+	hasVideoMetadata,
+	supportsGoogleAgenticVideo,
+} from "../utils/google-video.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { contentText, getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
@@ -46,6 +60,8 @@ import {
 	resolveTranscript,
 	withoutInitialSystemMessage,
 } from "../utils/transcript.ts";
+import { videoOmission } from "../utils/transform-messages.ts";
+import { videoWireMimeType } from "../utils/video.ts";
 import { requiresJsonSchemaStrictSampling, resolveStrictJsonSchema } from "./constrained-sampling.ts";
 import { getGeminiVersion, isGemini4OrLaterModelId } from "./google-catalog.ts";
 import {
@@ -916,12 +932,69 @@ export function supportsGoogleMidConvoSystemMessages<T extends GoogleApiType>(mo
 	return isGemini4OrLaterModelId(model.id);
 }
 
-function supportsMultimodalFunctionResponse(modelId: string): boolean {
-	const geminiMajorVersion = getGeminiVersion(modelId)?.major;
+function supportsMultimodalFunctionResponse(model: Model<GoogleApiType>, video: boolean): boolean {
+	const geminiMajorVersion = getGeminiVersion(model.id)?.major;
+	// https://docs.cloud.google.com/gemini/platform/models/tools/function-calling#multimodal
+	if (video && model.api === "google-vertex") {
+		return supportsGoogleAgenticVideo(model);
+	}
 	if (geminiMajorVersion !== undefined) {
 		return geminiMajorVersion >= 3;
 	}
 	return true;
+}
+
+type GoogleVideo = VideoContent & { source?: { kind: "uri"; uri: string }; options: VideoOptions };
+
+/** Only bytes and provider-readable URIs are meaningful on either Gemini wire API. */
+export function projectGoogleInput(
+	model: Model<GoogleChatApi>,
+	block: InputContent,
+	role: "user" | "toolResult",
+): Exclude<InputContent, VideoContent> | GoogleVideo {
+	if (block.type !== "video") return block;
+	const reason = googleVideoUnsupportedReason(model, block);
+	if (reason) return videoOmission(role, reason);
+	const mimeType = videoWireMimeType(block.mimeType, model.api);
+	const options = googleVideoOptions(model, block.options);
+	if (block.source?.kind === "uri") return { type: "video", source: block.source, mimeType, options };
+	if (block.data !== undefined) return { type: "video", data: block.data, mimeType, options };
+	return videoOmission(role, "local file has not been prepared for Gemini");
+}
+
+const VIDEO_LAYERS = {
+	frames: VideoMetadataContentLayer.FRAMES,
+	audio: VideoMetadataContentLayer.AUDIO,
+	transcript: VideoMetadataContentLayer.TRANSCRIPT,
+};
+
+function generateVideoPart(video: GoogleVideo): FunctionResponsePart {
+	const part = video.source
+		? createFunctionResponsePartFromUri(video.source.uri, video.mimeType)
+		: createFunctionResponsePartFromBase64(video.data, video.mimeType);
+	const { resolution, processing, startSec, endSec, fps, layers } = video.options;
+	if (resolution) {
+		part.mediaResolution = {
+			level:
+				resolution === "high"
+					? PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH
+					: PartMediaResolutionLevel.MEDIA_RESOLUTION_LOW,
+		};
+	}
+	if (hasVideoMetadata(video.options)) {
+		part.videoMetadata = {
+			...(startSec !== undefined && { startOffset: `${startSec}s` }),
+			...(endSec !== undefined && { endOffset: `${endSec}s` }),
+			...(fps !== undefined && { fps }),
+			...(layers && { contentLayers: layers.map((layer) => VIDEO_LAYERS[layer]) }),
+		};
+	} else if (processing === "auto") {
+		// GenerateContent accepts AUTO, but @google/genai 3.7.0 omits it from the enum.
+		part.mediaProcessing = "AUTO" as MediaProcessing;
+	} else if (processing === "agentic") {
+		part.mediaProcessing = MediaProcessing.AGENTIC;
+	}
+	return part;
 }
 
 /**
@@ -965,10 +1038,12 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 			const parts: Part[] =
 				typeof msg.content === "string"
 					? [{ text: sanitizeSurrogates(msg.content) }]
-					: msg.content.map((item) => {
+					: msg.content.map((block) => {
+							const item = projectGoogleInput(model, block, "user");
 							if (item.type === "text") {
 								return { text: sanitizeSurrogates(item.text) };
 							}
+							if (item.type === "video") return generateVideoPart(item);
 							return createPartFromBase64(item.data, item.mimeType);
 						});
 			if (parts.length === 0) continue;
@@ -1045,8 +1120,9 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 			lastContentWasSystemUpdate = false;
 		} else if (msg.role === "toolResult") {
 			lastContentWasSystemUpdate = false;
-			const textResult = contentText(msg.content);
-			const media = msg.content.filter((c) => c.type !== "text");
+			const projected = msg.content.map((block) => projectGoogleInput(model, block, "toolResult"));
+			const textResult = contentText(projected);
+			const media = projected.filter((c) => c.type !== "text");
 			const firstType = media[0]?.type;
 			const mediaLabel = media.some((block) => block.type !== firstType) ? "media" : firstType;
 			const responseValue = textResult.trim()
@@ -1054,8 +1130,15 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 				: mediaLabel
 					? `(see attached ${mediaLabel})`
 					: "";
-			const mediaParts = media.map((block) => createFunctionResponsePartFromBase64(block.data, block.mimeType));
-			const nestMedia = supportsMultimodalFunctionResponse(model.id);
+			const mediaParts = media.map((block) =>
+				block.type === "video"
+					? generateVideoPart(block)
+					: createFunctionResponsePartFromBase64(block.data, block.mimeType),
+			);
+			const nestMedia = supportsMultimodalFunctionResponse(
+				model,
+				media.some((block) => block.type === "video"),
+			);
 
 			const includeId = requiresToolCallId(model.id);
 			const functionResponsePart: Part = {
@@ -1079,7 +1162,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 				});
 			}
 
-			// Gemini < 3 requires a separate user turn for tool media.
+			// Older models require a separate user turn for tool media.
 			if (mediaParts.length && !nestMedia) {
 				contents.push({
 					role: "user",

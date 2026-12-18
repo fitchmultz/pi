@@ -21,8 +21,8 @@ import {
 	type SystemContentBlock,
 	type ToolChoice,
 	type ToolConfiguration,
-	type ToolResultContentBlock,
 	ToolResultStatus,
+	type VideoFormat,
 } from "@aws-sdk/client-bedrock-runtime";
 import { type DefaultProviderInit, defaultProvider } from "@aws-sdk/credential-provider-node";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
@@ -34,7 +34,7 @@ import type {
 	Api,
 	AssistantMessage,
 	CacheRetention,
-	ImageContent,
+	InputContent,
 	JsonValue,
 	Model,
 	ProviderEnv,
@@ -68,8 +68,15 @@ import {
 	type TranscriptContext,
 	withoutInitialSystemMessage,
 } from "../utils/transcript.ts";
-import { splitErrorToolResultImages, transformMessages, withoutAudio } from "../utils/transform-messages.ts";
+import {
+	splitErrorToolResultImages,
+	transformMessages,
+	videoOmission,
+	withoutAudio,
+} from "../utils/transform-messages.ts";
 import { isTransportFetch } from "../utils/transport-fetch.ts";
+import { videoWireMimeType } from "../utils/video.ts";
+import { inlineVideo } from "./inline-video.ts";
 import {
 	adjustMaxTokensForThinking,
 	buildBaseOptions,
@@ -1038,12 +1045,35 @@ function sanitizeBedrockDocument(value: JsonValue): DocumentType {
 	return value;
 }
 
-function convertToolResultContent(content: (TextContent | ImageContent)[]): ToolResultContentBlock[] {
-	const result: ToolResultContentBlock[] = [];
-	for (const c of content) {
+const videoFormats = new Map<string, VideoFormat>([
+	["video/mp4", "mp4"],
+	["video/mov", "mov"],
+	["video/webm", "webm"],
+	["video/mpeg", "mpeg"],
+	["video/mpg", "mpg"],
+	["video/x-matroska", "mkv"],
+	["video/wmv", "wmv"],
+	["video/3gpp", "three_gp"],
+	["video/x-flv", "flv"],
+]);
+
+// Converse accepts the same text, image and video members in user and tool-result content.
+function convertInputContent(
+	content: InputContent[],
+	role: "user" | "toolResult",
+	model: Model<"bedrock-converse-stream">,
+) {
+	const result: (ContentBlock.TextMember | ContentBlock.ImageMember | ContentBlock.VideoMember)[] = [];
+	for (const c of withoutAudio(content, role)) {
 		if (c.type === "image") {
 			result.push({ image: createImageBlock(c.mimeType, c.data) });
-		} else {
+		} else if (c.type === "video") {
+			const block = inlineVideo(c, role, model);
+			const format = videoFormats.get(videoWireMimeType(c.mimeType, model.api));
+			if (block.type === "text") result.push({ text: block.text });
+			else if (!format) result.push({ text: videoOmission(role, "unsupported Converse video format").text });
+			else result.push({ video: { format, source: { bytes: base64ToBytes(block.data) } } });
+		} else if (c.type === "text") {
 			const textBlock = createNonBlankTextBlock(c.text);
 			if (textBlock) result.push(textBlock);
 		}
@@ -1079,26 +1109,10 @@ function convertMessages(
 
 		switch (m.role) {
 			case "user": {
-				const content: ContentBlock[] = [];
-				if (typeof m.content === "string") {
-					content.push(createRequiredTextBlock(m.content));
-				} else {
-					for (const c of withoutAudio(m.content, m.role)) {
-						switch (c.type) {
-							case "text": {
-								const textBlock = createNonBlankTextBlock(c.text);
-								if (textBlock) content.push(textBlock);
-								break;
-							}
-							case "image":
-								content.push({ image: createImageBlock(c.mimeType, c.data) });
-								break;
-							default:
-								continue;
-						}
-					}
-					if (content.length === 0) content.push({ text: EMPTY_TEXT_PLACEHOLDER });
-				}
+				const content =
+					typeof m.content === "string"
+						? [createRequiredTextBlock(m.content)]
+						: convertInputContent(m.content, m.role, model);
 				appendMessage(ConversationRole.USER, content);
 				break;
 			}
@@ -1192,7 +1206,7 @@ function convertMessages(
 					toolResults.push({
 						toolResult: {
 							toolUseId: toolMsg.toolCallId,
-							content: convertToolResultContent(split?.content ?? withoutAudio(toolMsg.content, toolMsg.role)),
+							content: convertInputContent(split?.content ?? toolMsg.content, toolMsg.role, model),
 							status: toolMsg.isError ? ToolResultStatus.ERROR : ToolResultStatus.SUCCESS,
 						},
 					});

@@ -490,9 +490,11 @@ describe("RPC prompt response semantics", () => {
 	it("delivers ordered attachments on RPC prompts, steering and follow-ups", async () => {
 		const { lineHandler, runtimeHost, cleanup } = await startRpcMode({ withAuth: true, responseDelayMs: 0 });
 		const audio = { type: "audio", data: "YXVk", mimeType: "audio/wav" };
+		const video = { type: "video", data: "AAAAFGZ0eXBpc29tAAAAAGlzb20=", mimeType: "video/mp4", options: { fps: 2 } };
+		const attachments = [video, audio];
 		try {
 			for (const type of ["prompt", "steer", "follow_up"]) {
-				lineHandler(JSON.stringify({ id: type, type, message: type, attachments: [audio] }));
+				lineHandler(JSON.stringify({ id: type, type, message: type, attachments }));
 				await vi.waitFor(() =>
 					expect(parseOutputLines(rpcIo.outputLines)).toContainEqual(
 						expect.objectContaining({ id: type, success: true }),
@@ -502,12 +504,32 @@ describe("RPC prompt response semantics", () => {
 			}
 			expect(runtimeHost.session.messages.find((m) => m.role === "user")?.content).toEqual([
 				{ type: "text", text: "prompt" },
-				audio,
+				...attachments,
 			]);
 			expect(runtimeHost.session.getQueuedUserPrompts()).toEqual({
-				steering: [{ text: "steer", attachments: [audio] }],
-				followUp: [{ text: "follow_up", attachments: [audio] }],
+				steering: [{ text: "steer", attachments }],
+				followUp: [{ text: "follow_up", attachments }],
 			});
+		} finally {
+			await cleanup();
+		}
+	});
+
+	it("rejects ambiguous video before starting or queueing any RPC input (PIF-406)", async () => {
+		const { lineHandler, runtimeHost, cleanup } = await startRpcMode({ withAuth: true, responseDelayMs: 0 });
+		const video = { type: "video", mimeType: "video/mp4", data: "YWJj", source: { kind: "client", videoId: "v1" } };
+		try {
+			for (const type of ["prompt", "steer", "follow_up"]) {
+				lineHandler(JSON.stringify({ id: type, type, message: type, attachments: [video] }));
+				await vi.waitFor(() =>
+					expect(parseOutputLines(rpcIo.outputLines)).toContainEqual(
+						expect.objectContaining({ id: type, success: false, error: expect.stringMatching(/attachment/i) }),
+					),
+				);
+			}
+			expect(runtimeHost.session.messages.some((message) => message.role === "user")).toBe(false);
+			expect(runtimeHost.session.pendingMessageCount).toBe(0);
+			expect(rpcIo.outputLines.join("")).not.toContain(video.data);
 		} finally {
 			await cleanup();
 		}

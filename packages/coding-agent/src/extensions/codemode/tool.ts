@@ -121,6 +121,12 @@ export interface CodemodeToolOptions {
 }
 
 const TEXT_OUTPUT_SCHEMA: CodemodeJsonSchema = { type: "string" };
+const VIDEO_HANDLE_SCHEMA = Type.Object({
+	type: Type.Literal("video"),
+	handle: Type.String(),
+	mimeType: Type.String(),
+	note: Type.String(),
+});
 
 export const codemodeSchema = Type.Object({
 	code: Type.String({
@@ -196,11 +202,22 @@ export function toCodemodeDeclaration(
 	guidelines: readonly string[] = [],
 ): Omit<CodemodeTool, "execute"> {
 	const bullets = guidelines.flatMap((guideline) => (guideline.trim() ? [`- ${guideline.trim()}`] : []));
+	let outputSchema = (tool.outputSchema as CodemodeJsonSchema | undefined) ?? TEXT_OUTPUT_SCHEMA;
+	// The public read schema describes the host attachment. Scripts only receive a run-local handle.
+	if (tool.name === "read" && typeof outputSchema === "object" && Array.isArray(outputSchema.anyOf)) {
+		const variants: { properties?: { type?: { const?: string } } }[] = outputSchema.anyOf;
+		outputSchema = {
+			...outputSchema,
+			anyOf: variants.map((variant) =>
+				variant.properties?.type?.const === "video" ? VIDEO_HANDLE_SCHEMA : variant,
+			),
+		};
+	}
 	return {
 		name: tool.name,
 		description: bullets.length > 0 ? `${tool.description.trim()}\n\n${bullets.join("\n")}` : tool.description,
 		inputSchema: tool.parameters as CodemodeJsonSchema,
-		outputSchema: (tool.outputSchema as CodemodeJsonSchema | undefined) ?? TEXT_OUTPUT_SCHEMA,
+		outputSchema,
 	};
 }
 
