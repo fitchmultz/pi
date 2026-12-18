@@ -183,6 +183,7 @@ const MODEL = `${MAIN} [data-providers-model-trigger]`;
 const LEVEL = `${MAIN} [data-providers-thinking]`;
 const MODELS = "[data-providers-models]";
 const SEARCH = `${MODELS} [data-providers-search]`;
+const HIGH = '[data-providers-levels] [data-providers-level="high"]';
 
 /** The page's text at `selector` (none: `""`). */
 const text = (selector: string) => document.querySelector(selector)?.textContent ?? "";
@@ -229,6 +230,13 @@ describe("the model picker on the picker page", () => {
 		page.render(<Frame />);
 		await drawn(MODEL, "the picker page");
 		return page;
+	};
+
+	// Base UI mounts the levels hidden on focus, before the trigger says the list is open.
+	const openLevels = async (trigger: string) => {
+		await page.user.click(at(trigger));
+		await waitFor(() => assert.equal(at(trigger).getAttribute("aria-expanded"), "true", "the levels open"));
+		await drawn(HIGH, "the levels");
 	};
 
 	it("shows each state: read-only as text, no models, a choice not offered", async () => {
@@ -297,18 +305,15 @@ describe("the model picker on the picker page", () => {
 		await drawn(LEVEL, "the level");
 		assert.equal(text(LEVEL), "medium");
 		// A level keeps the model.
-		await p.user.click(at(LEVEL));
-		await drawn('[data-providers-levels] [data-providers-level="high"]', "the levels");
-		await p.user.click(at('[data-providers-levels] [data-providers-level="high"]'));
+		await openLevels(LEVEL);
+		await p.user.click(at(HIGH));
 		await waitFor(() => assert.equal(choice(), "a/sonnet/high"));
 		await waitFor(() => assert.equal(at(LEVEL).getAttribute("aria-expanded"), "false", "the levels closed"));
 		assert.equal(text(LEVEL), "high");
 		// The level and the model there are, picked again, change nothing.
 		const changes = text("[data-changes]");
-		await p.user.click(at(LEVEL));
-		// The levels' popup stays in the document, hidden (Base UI's select): its trigger says it opened.
-		await waitFor(() => assert.equal(at(LEVEL).getAttribute("aria-expanded"), "true", "the levels open again"));
-		await p.user.click(at('[data-providers-levels] [data-providers-level="high"]'));
+		await openLevels(LEVEL);
+		await p.user.click(at(HIGH));
 		await waitFor(() => assert.equal(at(LEVEL).getAttribute("aria-expanded"), "false"));
 		await p.user.click(at(MODEL));
 		await drawn(`${MODELS} [data-providers-model="sonnet"]`);
@@ -357,8 +362,7 @@ describe("the model picker on the picker page", () => {
 		await drawn(`${MODELS} [data-providers-model="sonnet"]`);
 		await p.user.click(at(`${MODELS} [data-providers-model="sonnet"]`));
 		await drawn(level);
-		await p.user.click(at(level));
-		await drawn('[data-providers-levels] [data-providers-level="high"]');
+		await openLevels(level);
 		await p.user.keyboard("{Escape}");
 		await waitFor(() => assert.equal(at(level).getAttribute("aria-expanded"), "false", "the levels closed"));
 		assert.ok(document.querySelector(model) !== null, "Escape in the levels left the form");
