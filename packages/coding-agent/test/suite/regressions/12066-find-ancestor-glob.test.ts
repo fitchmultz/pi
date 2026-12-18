@@ -91,4 +91,33 @@ describe("issue #12066 find path globs do not match above the search path", () =
 
 		expect(await runFind(link, "src/**/*.ts")).toEqual(["src/a.ts"]);
 	});
+
+	it("PIF-401: honors archive ignore rules through a link inside a repository", async () => {
+		const archive = join(tempRoot, "archive");
+		mkdirSync(join(archive, "build"), { recursive: true });
+		writeFileSync(join(archive, ".gitignore"), "/build/\n");
+		writeFileSync(join(archive, "main.ts"), "");
+		writeFileSync(join(archive, "build/copy.ts"), "");
+		mkdirSync(join(tempRoot, "repo/.git"), { recursive: true });
+		const link = join(tempRoot, "repo/link");
+		symlinkSync(archive, link, "junction");
+
+		for (const pattern of ["*.ts", "**/*.ts", `${link.replaceAll("\\", "/")}/**/*.ts`]) {
+			expect(await runFind(link, pattern)).toEqual(["main.ts"]);
+		}
+	});
+
+	it("PIF-401: stops parent ignore rules at a nested repository through a link to its subdirectory", async () => {
+		const repo = join(tempRoot, "repo");
+		const src = join(repo, "nested/src");
+		mkdirSync(join(repo, ".git"), { recursive: true });
+		writeFileSync(join(repo, ".gitignore"), "*.ts\n");
+		mkdirSync(join(repo, "nested/.git"), { recursive: true });
+		mkdirSync(src);
+		writeFileSync(join(src, "keep.ts"), "");
+		const link = join(tempRoot, "link");
+		symlinkSync(src, link, "junction");
+
+		expect(await runFind(link, "*.ts")).toEqual(["keep.ts"]);
+	});
 });

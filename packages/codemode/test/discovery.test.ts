@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { renderDeclarations } from "../src/declarations.ts";
 import {
 	codemodeSection,
 	type DiscoveryCatalog,
@@ -73,6 +74,29 @@ describe("discover", () => {
 		],
 	};
 	const api = (...args: unknown[]) => discover(catalog, "api", args) as string;
+
+	it.each([true, false])(
+		"keeps the exact tool key across scoped and global lookups (dash first: %s, PIF-401)",
+		(dashFirst) => {
+			const names = ["docs__read-page", "docs__read_page"];
+			const tools = (dashFirst ? names : names.toReversed()).map((name) => ({
+				name,
+				description: name,
+				namespace: "docs",
+				execute: () => name,
+			}));
+			const both = { tools, namespaces: [{ name: "docs" }] };
+			expect(discover(both, "describeNamespace", ["docs"])).toMatchObject({ tools: tools.map((t) => t.name) });
+			expect(discover(both, "describeTool", [names[1]])).toContain("docs__read_page(args:");
+			expect(discover(both, "api", ["docs"])).toContain('tools["docs__read-page"](args:');
+			for (const name of names) {
+				expect(discover(both, "searchTools", [name, { limit: 1 }])).toMatchObject([{ name }]);
+				expect(discover(both, "api", [name])).toContain(`// docs\n// ${name}\n`);
+			}
+			expect(renderDeclarations({ tools })).toContain('["docs__read-page"](args:');
+			expect(codemodeSection(both, 1000)).toContain('["docs__read-page"](args:');
+		},
+	);
 
 	it("shows a small namespace whole, under its header, in any spelling", () => {
 		const text = api("GitHub");

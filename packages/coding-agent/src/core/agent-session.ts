@@ -163,6 +163,7 @@ import {
 } from "./resource-loader.ts";
 import { describeRuntime, RUNTIME_RECORD_ENTRY, type RuntimeRecordData } from "./runtime-record.ts";
 import {
+	contextFilesForDirectory,
 	discoveryTarget,
 	InstructionTargets,
 	isCompactInstructionBinding,
@@ -405,6 +406,7 @@ export interface ExtensionBindings {
 
 export type QueuedInputDisposition = "handled" | "queued";
 export type PromptDisposition = QueuedInputDisposition | "started";
+export type QueuedPrompt = { text: string; images?: ImageContent[] };
 
 /** Options for AgentSession.prompt() */
 export interface PromptOptions {
@@ -4225,7 +4227,6 @@ export class AgentSession {
 		this.workingSessionGate.admitTurn(runner);
 		const queue = behavior === "steer" ? this._steeringMessages : this._followUpMessages;
 		queue.push(text);
-		this._emitQueueUpdate();
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
 		if (images) {
 			content.push(...images);
@@ -4233,6 +4234,7 @@ export class AgentSession {
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		if (images?.length) this._queuedMessagesWithImages.add(message);
 		this.agent[behavior](message);
+		this._emitQueueUpdate();
 	}
 
 	/**
@@ -4571,6 +4573,27 @@ export class AgentSession {
 	/** Context waiting for a future user prompt is not persisted until that prompt arrives. */
 	get hasPendingNextTurnMessages(): boolean {
 		return this._pendingNextTurnMessages.length > 0;
+	}
+
+	/** Editable user input, including undelivered images and prompts held during manual compaction. */
+	getQueuedUserPrompts(): { steering: QueuedPrompt[]; followUp: QueuedPrompt[] } {
+		const queues = this.agent.getQueuedMessages();
+		const prompts = (messages: AgentMessage[]): QueuedPrompt[] => {
+			const result: QueuedPrompt[] = [];
+			for (const message of messages) {
+				if (message.role !== "user") continue;
+				const { content } = message;
+				const images = typeof content === "string" ? undefined : content.filter((part) => part.type === "image");
+				result.push({ text: contentText(content, ""), images });
+			}
+			return result;
+		};
+		const steering = prompts(queues.steering);
+		const followUp = prompts(queues.followUp);
+		for (const { behavior, text, options } of this._compactionPrompts) {
+			(behavior === "steer" ? steering : followUp).push({ text, images: options.images });
+		}
+		return { steering, followUp };
 	}
 
 	/** Get pending steering messages (read-only) */
@@ -5915,6 +5938,12 @@ export class AgentSession {
 				getExecutionCwd: () => this.executionCwd,
 				getSystemPromptOptions: () => this._currentBaseSystemPromptOptions(),
 				getEffectiveSystemPromptOptions: () => this.getEffectiveSystemPromptOptions(),
+				getContextFilesForDirectory: (directory, prompt) =>
+					contextFilesForDirectory(
+						directory,
+						prompt ?? this._runSystemPromptOptions ?? this._baseSystemPromptOptions,
+						this.messages,
+					),
 				executeTool: (callerId, name, args, options) => this._executeNestedToolCall(callerId, name, args, options),
 				getCallableTools: () => this._getCallableTools(),
 				runInBackground: (callerId, customType, work) => this._startBackgroundToolRun(callerId, customType, work),

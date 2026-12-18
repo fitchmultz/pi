@@ -8,6 +8,7 @@
 
 ### Added
 
+- `Editor.atomicMarkers` lets hosts mark text such as `[image #1]` for editing as a single unit. Undo restores removed markers, and `onSubmit` receives the configured markers alongside the text.
 - Added `TuiAltScreen.getCompletedSelectionText(view)` for source text captured on release and `Editor.insertTextAt()` for undoable draft edits that preserve pastes and optionally place the cursor.
 - Added `TerminalCapabilities.inlineUrls` to show Markdown destinations alongside linked labels and leave fullscreen link activation to the terminal.
 - Added viewport-gated lazy image encoding for `TuiAltScreen`. Offscreen `Image` components inside `ScrollView` defer async PNG/Sixel encoding and `.kimg` disk persistence until a post-layout activation walk reaches them. Visible images encode first, preload-buffer images second, and images beyond both ranges do nothing until scrolled into view. New `CHILD_LAYOUT` symbol protocol on `Container`, `Box`, and `MouseRegion` enables efficient subtree skipping during the walk.

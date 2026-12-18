@@ -41,18 +41,16 @@ function isPasteMarker(segment: string): boolean {
 
 /**
  * A segmenter that wraps Intl.Segmenter and merges graphemes that fall
- * within paste markers into single atomic segments.  This makes cursor
- * movement, deletion, word-wrap, etc. treat paste markers as single units.
- *
- * Only markers whose numeric ID exists in `validIds` are merged.
+ * within live paste markers and host-provided markers into single atomic
+ * segments for cursor movement, deletion and word wrap.
  */
 function segmentWithMarkers(
 	text: string,
 	baseSegmenter: Intl.Segmenter,
 	validIds: Set<number>,
+	atomicMarkers: readonly string[],
 ): Intl.Segments | Intl.SegmentData[] {
-	// Fast path: no paste markers in the text or no valid IDs.
-	if (validIds.size === 0 || !text.includes("[paste #")) {
+	if (atomicMarkers.length === 0 && (validIds.size === 0 || !text.includes("[paste #"))) {
 		return baseSegmenter.segment(text);
 	}
 
@@ -63,6 +61,15 @@ function segmentWithMarkers(
 		if (!validIds.has(id)) continue;
 		markers.push({ start: m.index, end: m.index + m[0].length });
 	}
+	for (const marker of atomicMarkers) {
+		if (!marker) continue;
+		let start = text.indexOf(marker);
+		while (start !== -1) {
+			markers.push({ start, end: start + marker.length });
+			start = text.indexOf(marker, start + marker.length);
+		}
+	}
+	if (atomicMarkers.length) markers.sort((a, b) => a.start - b.start);
 	if (markers.length === 0) {
 		return baseSegmenter.segment(text);
 	}
@@ -220,6 +227,7 @@ interface EditorState {
 	lines: string[];
 	cursorLine: number;
 	cursorCol: number;
+	atomicMarkers: readonly string[];
 }
 
 /** Undo snapshot: editor text state plus the paste registry. */
@@ -337,6 +345,7 @@ export class Editor implements Component, Focusable {
 		lines: [""],
 		cursorLine: 0,
 		cursorCol: 0,
+		atomicMarkers: [],
 	};
 
 	/** Focusable interface - set by TUI when focus changes */
@@ -422,7 +431,7 @@ export class Editor implements Component, Focusable {
 	// Undo support
 	private undoStack = new UndoStack<EditorSnapshot>();
 
-	public onSubmit?: (text: string) => void;
+	public onSubmit?: (text: string, atomicMarkers?: readonly string[]) => void;
 	public onChange?: (text: string) => void;
 	public disableSubmit: boolean = false;
 
@@ -441,9 +450,25 @@ export class Editor implements Component, Focusable {
 		return new Set(this.pastes.keys());
 	}
 
-	/** Segment text with paste-marker awareness, only merging markers with valid IDs. */
+	get atomicMarkers(): readonly string[] {
+		return this.state.atomicMarkers;
+	}
+
+	set atomicMarkers(markers: readonly string[]) {
+		this.state.atomicMarkers = markers;
+		this.visualLayout = undefined;
+	}
+
+	private readonly isAtomicSegment = (segment: string) =>
+		isPasteMarker(segment) || this.atomicMarkers.includes(segment);
+
 	private segment(text: string, mode: "word" | "grapheme"): Intl.Segments | Intl.SegmentData[] {
-		return segmentWithMarkers(text, mode === "word" ? wordSegmenter : graphemeSegmenter, this.validPasteIds());
+		return segmentWithMarkers(
+			text,
+			mode === "word" ? wordSegmenter : graphemeSegmenter,
+			this.validPasteIds(),
+			this.atomicMarkers,
+		);
 	}
 
 	private endpointGrapheme(text: string, end: "start" | "end"): Intl.SegmentData | undefined {
@@ -543,6 +568,7 @@ export class Editor implements Component, Focusable {
 				this.setTextInternal("");
 			}
 		} else {
+			this.atomicMarkers = [];
 			this.setTextInternal(this.history[this.historyIndex] || "", direction === -1 ? "start" : "end");
 		}
 	}
@@ -1400,11 +1426,17 @@ export class Editor implements Component, Focusable {
 	}
 
 	private submitValue(): void {
+		const result = this.expandPasteMarkers(this.state.lines.join("\n")).trim();
+		const markers = this.atomicMarkers;
+		this.resetForSubmit();
+		if (markers.length) this.onSubmit?.(result, markers);
+		else this.onSubmit?.(result);
+	}
+
+	resetForSubmit(): void {
 		this.cancelAutocomplete();
 		this.removedTrigger = undefined;
-		const result = this.expandPasteMarkers(this.state.lines.join("\n")).trim();
-
-		this.state = { lines: [""], cursorLine: 0, cursorCol: 0 };
+		this.state = { lines: [""], cursorLine: 0, cursorCol: 0, atomicMarkers: [] };
 		// The layout holds several times the text; a hidden editor would keep it until it renders again.
 		this.visualLayout = undefined;
 		this.pastes.clear();
@@ -1415,7 +1447,6 @@ export class Editor implements Component, Focusable {
 		this.lastAction = null;
 
 		if (this.onChange) this.onChange("");
-		if (this.onSubmit) this.onSubmit(result);
 	}
 
 	private handleBackspace(): void {
@@ -2004,7 +2035,7 @@ export class Editor implements Component, Focusable {
 		this.setCursorCol(
 			findWordBackward(currentLine, this.state.cursorCol, {
 				segment: (text) => this.segment(text, "word"),
-				isAtomicSegment: isPasteMarker,
+				isAtomicSegment: this.isAtomicSegment,
 			}),
 		);
 	}
@@ -2141,6 +2172,7 @@ export class Editor implements Component, Focusable {
 		this.cancelAutocomplete();
 		this.removedTrigger = undefined;
 		Object.assign(this.state, snapshot.state);
+		this.visualLayout = undefined;
 		this.pastes = snapshot.pastes;
 		this.pasteCounter = snapshot.pasteCounter;
 		this.lastAction = null;
@@ -2200,7 +2232,7 @@ export class Editor implements Component, Focusable {
 		this.setCursorCol(
 			findWordForward(currentLine, this.state.cursorCol, {
 				segment: (text) => this.segment(text, "word"),
-				isAtomicSegment: isPasteMarker,
+				isAtomicSegment: this.isAtomicSegment,
 			}),
 		);
 	}

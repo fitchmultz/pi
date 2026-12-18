@@ -11,6 +11,41 @@ import * as toolsManager from "../src/utils/tools-manager.ts";
 const expectedContent = [{ type: "text", text: "file.txt:\n 1- before\n 2: needle\n 3- after" }];
 const expectedFlat = "file.txt-1- before\nfile.txt:2: needle\nfile.txt-3- after";
 
+describe("PIF-401: grep respects .gitignore outside repositories", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "pi-grep-archive-"));
+	const grep = createGrepTool(cwd);
+	afterAll(() => rmSync(cwd, { recursive: true, force: true }));
+
+	mkdirSync(join(cwd, "src"));
+	mkdirSync(join(cwd, "build"));
+	writeFileSync(join(cwd, ".gitignore"), "/build/\n");
+	writeFileSync(join(cwd, "src/main.ts"), "needle current\n");
+	writeFileSync(join(cwd, "build/main.ts"), "needle stale\n");
+
+	it.each([undefined, "{src,build}/**/*.ts"])("skips ignored copies with glob %s", async (glob) => {
+		const result = await grep.execute("grep", { pattern: "needle", glob });
+		expect(result.structuredContent).toBe("src/main.ts:1: needle current");
+	});
+
+	it("still searches an explicitly named ignored file", async () => {
+		const result = await grep.execute("grep", { path: "build/main.ts", pattern: "needle" });
+		expect(result.structuredContent).toBe("main.ts:1: needle stale");
+	});
+
+	it("stops parent ignore rules at nested repositories when searching from a repo subdirectory", async () => {
+		mkdirSync(join(cwd, "repo/.git"), { recursive: true });
+		mkdirSync(join(cwd, "repo/packages/nested/.git"), { recursive: true });
+		writeFileSync(join(cwd, "repo/.gitignore"), "local.ts\n");
+		writeFileSync(join(cwd, "repo/packages/local.ts"), "repo ignored\n");
+		writeFileSync(join(cwd, "repo/packages/nested/local.ts"), "repo tracked\n");
+		symlinkSync(join(cwd, "repo/packages"), join(cwd, "alias"), "junction");
+		for (const path of ["repo/packages", "alias"]) {
+			const result = await grep.execute("grep", { path, pattern: "repo" });
+			expect(result.structuredContent).toBe("nested/local.ts:1: repo tracked");
+		}
+	});
+});
+
 describe("PIF-386: non-UTF-8 paths in grep listings", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "pi-grep-encoding-"));
 	const grep = createGrepTool(cwd);

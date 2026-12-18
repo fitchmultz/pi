@@ -1,6 +1,45 @@
 import { describe, expect, it } from "vitest";
 import { CodemodeSandbox, parseCodemodeSource } from "../src/index.ts";
 
+describe("runtime diagnostics", () => {
+	it("maps the first line back to the same UTF-8 byte column as later lines", async () => {
+		const sandbox = new CodemodeSandbox();
+		try {
+			const code = '"é😀"; const t=[]; text(t[0].x)';
+			const column = new TextEncoder().encode(code.slice(0, code.indexOf("t[0]"))).length + 1;
+			for (const [index, source] of [code, `\n${code}`].entries()) {
+				expect(await sandbox.execute(source)).toMatchObject({
+					ok: false,
+					error: {
+						kind: "script",
+						name: "TypeError",
+						stack: expect.stringContaining(`(codemode.js:${index + 1}:${column})`),
+					},
+				});
+			}
+		} finally {
+			await sandbox.close();
+		}
+	});
+
+	it("only adjusts runtime frames, not message text or deterministic runs", async () => {
+		const sandbox = new CodemodeSandbox();
+		try {
+			const message = "codemode.js:1:90\n    at anonymous (codemode.js:1:65)";
+			const code = `const msg=${JSON.stringify(message)};throw new Error(msg)`;
+			const stack = `Error: ${message}\n    at <anonymous> (codemode.js:1:`;
+			expect(await sandbox.execute(code)).toMatchObject({
+				ok: false,
+				error: { message, stack: `${stack}${code.lastIndexOf("msg") + 1})` },
+			});
+			const run = sandbox.start(code, { startedAt: 0, seed: 1, onCall: () => {} });
+			expect(await run.result).toMatchObject({ ok: false, error: { message, stack: `${stack}97)` } });
+		} finally {
+			await sandbox.close();
+		}
+	});
+});
+
 async function syntaxError(code: string): Promise<string> {
 	const sandbox = new CodemodeSandbox();
 	try {

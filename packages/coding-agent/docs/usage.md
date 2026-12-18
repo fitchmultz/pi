@@ -39,7 +39,9 @@ You can send more input while Pi is working:
 
 A message sent with `Enter` waits until the current response and its tool calls finish, then guides the next response. You can also steer while Pi automatically compacts the conversation. A follow-up sent with `Alt+Enter` waits until Pi finishes the current task.
 
-`Alt+Up` returns queued prompts to the editor without interrupting the task or removing queued background completions. `Escape` stops the active response, clears both queues and returns the prompt text to the editor.
+`Alt+Up` returns queued prompts to the editor without interrupting the task or removing queued background completions. `Escape` stops the active response, clears both queues and returns the prompts to the editor.
+
+Each attached image appears as a marker such as `[image #1]` above the text. Leave the marker in place to send the image, even without a caption. Press `Backspace` just after a marker to remove that image.
 
 Windows Terminal reserves some Alt shortcuts. See [Terminal Setup](terminal-setup.md) for the Windows alternatives.
 

@@ -960,17 +960,19 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions) {
 		// Returned as diagnostics instead of printed: this factory runs again on /new, /resume and /fork,
 		// while the interactive TUI draws on the terminal (#11264).
 		diagnostics.push(...modelScopeDiagnostics);
+		// A later /resume, /fork or /clone takes its selection from the destination branch.
+		// Only --api-key still needs the launch model to identify its provider.
+		const restoreBranch =
+			hasExistingSession && (sessionStartEvent?.reason === "resume" || sessionStartEvent?.reason === "fork");
+		const sessionArgs =
+			(saved && isInitialRuntime) || (restoreBranch && !parsed.apiKey)
+				? { ...parsed, model: undefined, provider: undefined, thinking: undefined }
+				: parsed;
 		const {
 			options: sessionOptions,
 			cliThinkingFromModel,
 			diagnostics: sessionOptionDiagnostics,
-		} = buildSessionOptions(
-			saved && isInitialRuntime ? { ...parsed, model: undefined, provider: undefined, thinking: undefined } : parsed,
-			scopedModels,
-			hasExistingSession,
-			modelRuntime,
-			settingsManager,
-		);
+		} = buildSessionOptions(sessionArgs, scopedModels, hasExistingSession, modelRuntime, settingsManager);
 		diagnostics.push(...sessionOptionDiagnostics);
 
 		if (parsed.apiKey) {
@@ -992,8 +994,8 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions) {
 				sessionManager,
 				sessionStartEvent,
 				runtimeTrigger: isInitialRuntime && saved && managedRestart && handoff ? "restart" : undefined,
-				model: sessionOptions.model,
-				thinkingLevel: sessionOptions.thinkingLevel,
+				model: restoreBranch ? undefined : sessionOptions.model,
+				thinkingLevel: restoreBranch ? undefined : sessionOptions.thinkingLevel,
 				scopedModels: sessionOptions.scopedModels,
 				tools: sessionOptions.tools,
 				excludeTools: sessionOptions.excludeTools,
@@ -1015,7 +1017,7 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions) {
 		}
 		created.session.setWorkingSessionReady(false);
 		const cliThinkingOverride = parsed.thinking !== undefined || cliThinkingFromModel;
-		if (!launchedFromRestore && created.session.model && cliThinkingOverride) {
+		if (!launchedFromRestore && !restoreBranch && created.session.model && cliThinkingOverride) {
 			created.session.setThinkingLevel(created.session.thinkingLevel);
 		}
 		// "Could not restore model x/y. Using a/b." is set again on /resume and /fork. As a diagnostic, every

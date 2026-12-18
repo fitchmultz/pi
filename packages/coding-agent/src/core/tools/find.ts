@@ -13,6 +13,7 @@ import {
 	findExisting,
 	hasGitPathSegment,
 	isAbsence,
+	isInsideGitRepo,
 	localEntry,
 	lookupFailure,
 	pathExists,
@@ -267,21 +268,13 @@ export function createFindToolDefinition(
 						const args: string[] = ["--color=never", "--hidden", "-0"];
 						if (excludeGit) args.push("--exclude", ".git");
 
-						// fd normally ignores .gitignore outside git repos, so keep --no-require-git
-						// there. Inside repos, use fd's default git-aware behavior so parent
-						// .gitignore rules stop at nested repo boundaries:
-						// https://github.com/earendil-works/pi/issues/5960
-						let insideGitRepo = false;
-						for (let current = searchPath; ; ) {
-							if (await pathExists(path.join(current, ".git"))) {
-								insideGitRepo = true;
-								break;
-							}
-							const parent = path.dirname(current);
-							if (parent === current) break;
-							current = parent;
-						}
-						if (!insideGitRepo) args.push("--no-require-git");
+						// Use fd's physical cwd for ignore rules and relative globs. Absolute globs
+						// still match against the search path operand as written.
+						const realSearchPath = await realpath(searchPath).catch(async (error: Error) => {
+							throw await searchError(searchPath, error.message);
+						});
+						if (signal?.aborted) return;
+						if (!(await isInsideGitRepo(realSearchPath))) args.push("--no-require-git");
 
 						// fd --glob matches against the basename unless --full-path is set; in --full-path
 						// mode it matches against the absolute candidate path.
@@ -325,11 +318,6 @@ export function createFindToolDefinition(
 							args.push("--glob", "--max-results", String(effectiveLimit + 1));
 							if (isPathPattern) args.push("--full-path");
 							if (isRelativePathPattern) {
-								// With no path operand fd matches against getcwd(), including through symlinks.
-								const realSearchPath = await realpath(searchPath).catch(async (error: Error) => {
-									throw await searchError(searchPath, error.message);
-								});
-								if (signal?.aborted) return;
 								const prune = buildPrefixExclusions(effectivePattern, { ignoreCase });
 								if (prune) {
 									for (const exclusion of prune.exclusions) args.push("--exclude", exclusion);

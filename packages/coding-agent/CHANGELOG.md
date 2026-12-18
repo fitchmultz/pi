@@ -20,7 +20,7 @@
 - Added `executeTool()`’s optional `onStart` callback to expose the nested call ID at dispatch.
 - Re-exported `withFileMutationQueues` from `@earendil-works/pi-coding-agent` and `@earendil-works/pi-coding-agent/sdk` so multi-file edit extensions can reserve target path sets atomically alongside built-in `edit` without deadlocking, and made empty path lists execute immediately.
 - [Nested tool records](docs/message-types.md#toolresultmessage) now preserve Bash exit codes and distinguish cancelled calls from other errors even when the error preview is truncated.
-- Trusted sessions now pick up [directory instructions](docs/configuration.md#directory-instructions-during-a-session) on local file and directory calls, including calls inside Codemode. Edits pause for new instructions before writing. Extensions can report local paths with `getLocalEditTargets`.
+- Trusted sessions now pick up [directory instructions](docs/configuration.md#directory-instructions-during-a-session) on local file and directory calls, including calls inside Codemode. Edits pause for new instructions before writing. Extensions can report local paths with `getLocalEditTargets`. Optional `ctx.getContextFilesForDirectory(directory)` lets extensions check which applicable instructions are already visible on the active branch without scanning disk.
 - Set `terminal.hyperlinks` to `"inline"` to keep Markdown URLs visible and clickable across wrapped rows. In fullscreen mode the terminal opens links on the device you're using.
 - Added `getEffectiveSystemPromptOptions()` on sessions and extension contexts to inspect a snapshot of the current run’s prompt inputs, including extension changes and tool updates.
 - Added `pi.resetFlag(name)` so extensions can consume a one-shot launch option without replaying it on reload, session replacement or restart.
@@ -136,8 +136,11 @@
 
 ### Fixed
 
+- `/resume`, `/clone` and `/fork` now use the destination branch’s model and thinking level instead of reapplying CLI launch flags.
+- `grep` and `find` honor `.gitignore` outside Git repositories and stop applying parent rules inside nested repositories.
+- `tool_search` and Codemode now agree on callable names when a newly loaded tool has the same name as another tool’s alias.
 - Steering typed during automatic compaction now reaches the resumed turn instead of sometimes arriving one turn late.
-- `Alt+Up` restores queued prompts for editing without dropping background completions. SDK hosts can do the same with `session.clearQueue("user")`.
+- `Alt+Up` and `Escape` restore queued prompts with editable image markers, including image-only prompts. `Alt+Up` keeps background completions queued. SDK hosts can read text and images with `session.getQueuedUserPrompts()` before calling `session.clearQueue("user")`.
 - Cancelling a run as it ends or waits to retry no longer lets a detached job wake the model later. Pi still records the completion, even after resume.
 - `pi restart --message` now delivers a visible shell handoff, not a user instruction. `/restart <text>` still sends your message. A handoff from an older worker that did not record the source is labelled `Source unknown`. Startup failures are reported separately.
 - Truncated `bash` and `powershell` results now show the beginning and end of the saved log on nonzero exit, so later output doesn’t hide the first diagnostic.

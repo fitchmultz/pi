@@ -64,7 +64,9 @@ Calls a script makes share one nested-call queue with other scripts. A tool that
 
 ## Call tools
 
-Every callable tool is a method of `tools`, named by its identifier: characters that are not valid in a JavaScript identifier become `_`, so the MCP tool `mcp__dev-radius__search` is `tools.mcp__dev_radius__search`. A name that differs from exactly one tool's only in case and punctuation calls that tool (`tools.Bash` is `tools.bash`), since models trained on other harnesses write such names. Each method takes one object with the tool's arguments. A tool with an explicit [`callers`](extensions.md#tool-exposure) list must include `"tools"` to be callable. Tools with `model-only` or `hidden` exposure are always excluded. Without a caller list, scripts can call active `direct` tools and registered `codemode` or `deferred` tools.
+Every callable tool is a method of `tools`. Characters that are not valid in a JavaScript identifier become `_`, so the MCP tool `mcp__dev-radius__search` is `tools.mcp__dev_radius__search`. Exact names take precedence: if both `report-lookup` and `report_lookup` exist, use `tools["report-lookup"]` for the first and `tools.report_lookup` for the second. A name that differs from exactly one tool's only in case and punctuation calls that tool (`tools.Bash` is `tools.bash`), since models trained on other harnesses write such names.
+
+Each method takes one object with the tool's arguments. A tool with an explicit [`callers`](extensions.md#tool-exposure) list must include `"tools"` to be callable. Tools with `model-only` or `hidden` exposure are always excluded. Without a caller list, scripts can call active `direct` tools and registered `codemode` or `deferred` tools.
 
 `await searchTools(query, { limit, namespace })` returns ranked `{ name, description }` matches for tools the script can call. It does not load tools into the model's next request. Unless a callable tool is named `tool_search`, `await tools.tool_search({ query, limit?, namespace? })` is an alias for that lookup. See [Tool search](cli.md#tool-search) for what the standalone `tool_search` tool does.
 

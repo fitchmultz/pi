@@ -369,6 +369,70 @@ describe("tool_search", () => {
 		}
 	});
 
+	it.each(["report-lookup", "report_lookup"])(
+		"keeps exact calls and declarations aligned after loading a second tool (%s first, PIF-401)",
+		async (first) => {
+			const second = first === "report-lookup" ? "report_lookup" : "report-lookup";
+			const h = await createHarness({
+				initialActiveToolNames: ["tool_search", "codemode", "load_reports"],
+				extensionFactories: [
+					createToolSearchExtension(),
+					createCodemodeExtension(),
+					(pi) => {
+						registerCallerTool(pi, first, ["tools"], "deferred");
+						pi.registerTool({
+							name: "load_reports",
+							label: "Load reports",
+							description: "Load another report tool.",
+							parameters: Type.Object({}),
+							execute: async () => {
+								registerCallerTool(pi, second, ["tools"], "deferred");
+								return { content: [], details: {} };
+							},
+						});
+					},
+				],
+			});
+			harnesses.push(h);
+			const code = `
+				const hits = await searchTools("report_lookup", { limit: 1 });
+				return {
+					calls: [await tools.report_lookup({}), await tools["report-lookup"]({}), await tools[hits[0].name]({})],
+					all: ALL_TOOLS.filter(t => t.name.startsWith("report")),
+					lookup: await describeTool("report_lookup"),
+					api: await api("report-lookup", "report_lookup")
+				};`;
+			h.setResponses([
+				fauxAssistantMessage(fauxToolCall("codemode", { code: "return await tools.report_lookup({})" }), {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage(fauxToolCall("load_reports", {}), { stopReason: "toolUse" }),
+				fauxAssistantMessage(fauxToolCall("tool_search", { query: second, limit: 1 }), { stopReason: "toolUse" }),
+				fauxAssistantMessage(fauxToolCall("codemode", { code }), { stopReason: "toolUse" }),
+				fauxAssistantMessage("done"),
+			]);
+			await h.session.prompt("Load and use both reports");
+			const results = h.session.messages.filter((m) => m.role === "toolResult" && m.toolName === "codemode");
+			expect(getMessageText(results[0])).toContain(first);
+			const result = JSON.parse(getMessageText(results[1]).split("Output:\n")[1]);
+			expect(result.calls).toEqual(["report_lookup", "report-lookup", "report_lookup"]);
+			expect(result.lookup).toContain("Call report_lookup.");
+			expect(result.all).toEqual(
+				expect.arrayContaining([
+					{ name: "report-lookup", description: expect.stringContaining('["report-lookup"](args:') },
+					{ name: "report_lookup", description: expect.stringContaining("report_lookup(args:") },
+				]),
+			);
+			expect(result.api).toContain('// Call report-lookup.\ntools["report-lookup"](args:');
+			expect(result.api).toContain("// Call report_lookup.\ntools.report_lookup(args:");
+			const search = getToolResult(h, "tool_search");
+			expect(search.details).toMatchObject({ inline: [second] });
+			const target = second === "report_lookup" ? "tools.report_lookup" : 'tools["report-lookup"]';
+			expect(getMessageText(search)).toContain(`return await ${target}({ ... })`);
+			expect(getMessageText(search)).toContain(`${target.replace(/^tools\.?/, "")}(args:`);
+		},
+	);
+
 	it("suggests a working exact search for a stop-word tool name", async () => {
 		const h = await createHarness({
 			initialActiveToolNames: ["tool_search"],

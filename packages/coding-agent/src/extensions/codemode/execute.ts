@@ -34,6 +34,7 @@ import {
 	type StandbyCodemodeWorker,
 	toCodemodeIdentifier,
 } from "@earendil-works/pi-codemode";
+import { codemodeToolNames } from "@earendil-works/pi-codemode/declarations";
 import {
 	DISCOVERY_GLOBALS,
 	type DiscoveryCatalog,
@@ -950,18 +951,20 @@ interface ScriptRun {
 }
 
 interface CachedToolSample extends Pick<AgentTool, "name" | "description" | "parameters" | "outputSchema"> {
+	jsName: string;
 	guidelines?: readonly string[];
 	sample: string;
 }
 
 const toolSamples = new WeakMap<AgentTool, CachedToolSample>();
 
-function toolSample(tool: AgentTool, guidelines?: readonly string[]): string {
+function toolSample(tool: AgentTool, jsName: string, guidelines?: readonly string[]): string {
 	const cached = toolSamples.get(tool);
 	const { name, description, parameters, outputSchema } = tool;
 	if (
 		cached &&
 		cached.name === name &&
+		cached.jsName === jsName &&
 		cached.description === description &&
 		cached.parameters === parameters &&
 		cached.outputSchema === outputSchema &&
@@ -970,8 +973,16 @@ function toolSample(tool: AgentTool, guidelines?: readonly string[]): string {
 	) {
 		return cached.sample;
 	}
-	const sample = renderToolSample(toCodemodeDeclaration(tool, guidelines));
-	toolSamples.set(tool, { name, description, parameters, outputSchema, guidelines: guidelines?.slice(), sample });
+	const sample = renderToolSample(toCodemodeDeclaration(tool, guidelines), { jsName });
+	toolSamples.set(tool, {
+		name,
+		jsName,
+		description,
+		parameters,
+		outputSchema,
+		guidelines: guidelines?.slice(),
+		sample,
+	});
 	return sample;
 }
 
@@ -1094,15 +1105,15 @@ function startScript(
 			const guidelines = sessionTools
 				? new Map(sessionTools.all.map((tool) => [tool.name, tool.promptGuidelines ?? []] as const))
 				: options.getToolGuidelines?.();
-			const samples = new Map(callable.map((tool) => [tool.name, toolSample(tool, guidelines?.get(tool.name))]));
+			const keys = codemodeToolNames(callable);
 			const sandboxTools: CodemodeTool[] = callable.map((tool) => ({
 				name: tool.name,
-				description: samples.get(tool.name),
+				description: toolSample(tool, keys.get(tool.name)!, guidelines?.get(tool.name)),
 				execute: (args, { signal: callSignal, setDisplay }) =>
 					rows.run(rows.start(tool.name, args), tool, args, callSignal, setDisplay),
 			}));
 			const pending = createPendingCalls(ctx, options, rows);
-			const { searchTool, globals } = createDiscovery(callable, samples, pending, options, sessionTools?.all);
+			const { searchTool, globals } = createDiscovery(callable, keys, pending, options, sessionTools?.all);
 			if (searchTool) sandboxTools.unshift(searchTool);
 			let nonCallable: CodemodeNonCallableTool[] | undefined;
 			if (sessionTools) {
@@ -1381,7 +1392,7 @@ async function waitForPending(entries: readonly PendingNamespace[], signal: Abor
  */
 function createDiscovery(
 	tools: readonly AgentTool<any>[],
-	samples: ReadonlyMap<string, string>,
+	initialKeys: ReadonlyMap<string, string>,
 	pending: ScriptPending,
 	options: CodemodeToolOptions,
 	initialSessionTools?: readonly { name: string; namespace?: ToolNamespace; promptGuidelines?: readonly string[] }[],
@@ -1393,7 +1404,7 @@ function createDiscovery(
 		const guidelines = new Map<string, readonly string[]>();
 		for (const tool of entries) {
 			if (tool.namespace) namespaces.set(tool.name, tool.namespace);
-			if (tool.promptGuidelines) guidelines.set(tool.name, tool.promptGuidelines);
+			guidelines.set(tool.name, tool.promptGuidelines ?? []);
 		}
 		return {
 			namespaceOf: (name: string) => namespaces.get(name),
@@ -1430,7 +1441,7 @@ function createDiscovery(
 		};
 		return metadataSnapshot;
 	};
-	const known = new Set(tools.map((tool) => tool.name));
+	const known = new Map(tools.map((tool) => [tool.name, tool]));
 	const allCallable = (): readonly AgentTool<any>[] => [
 		...tools,
 		...pending.arrived().filter((tool) => !known.has(tool.name)),
@@ -1484,13 +1495,13 @@ function createDiscovery(
 			if (scope && !scope.some((target) => target.name === toolNamespace?.name)) return [];
 			return [createToolSearchDocument(tool, toolNamespace, Boolean(namespace))];
 		});
-		const byName =
-			searchableTools.length > tools.length ? new Map(searchableTools.map((t) => [t.name, t])) : undefined;
-		const hits = ranker.rank(query, documents, limit).map(({ name }) => ({
-			name: toCodemodeIdentifier(name),
-			description:
-				samples.get(name) ?? (byName?.get(name) ? toolSample(byName.get(name)!, guidelines?.get(name)) : ""),
-		}));
+		const added = searchableTools.length > tools.length;
+		const keys = added ? codemodeToolNames(searchableTools) : initialKeys;
+		const byName = added ? new Map(searchableTools.map((tool) => [tool.name, tool])) : known;
+		const hits = ranker.rank(query, documents, limit).map(({ name }) => {
+			const jsName = keys.get(name)!;
+			return { name: jsName, description: toolSample(byName.get(name)!, jsName, guidelines?.get(name)) };
+		});
 		if (!namespace && setDisplay) {
 			const skipped = pending.stillPending().map((ns) => ns.name);
 			if (skipped.length > 0) {

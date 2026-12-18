@@ -36,6 +36,7 @@
  * after each drain, so the host can check a replay step by step.
  */
 import { Intrinsics, JSException, type JSValueHandle, MAX_STACK_SIZE, QuickJS } from "quickjs-wasi";
+import type { CodemodeError } from "../types.ts";
 import type { CodemodeWasmModule } from "../wasm.ts";
 import {
 	LOCKDOWN_SOURCE,
@@ -185,6 +186,18 @@ function adjustColumn(text: string): string {
 		const column = Number(digits);
 		return column > SCRIPT_PREFIX.length ? `codemode.js:1:${column - SCRIPT_PREFIX.length}` : location;
 	});
+}
+
+/** The prelude prefixes QuickJS frames with the script's own (possibly multiline) error text. */
+function adjustRuntimeFrames(json: string): string {
+	if (!json.includes("codemode.js:1:")) return json;
+	const error: Omit<CodemodeError, "kind"> = JSON.parse(json);
+	const { name, message, stack } = error;
+	if (!stack || name === undefined) return json;
+	const head = message ? `${name}: ${message}` : name;
+	if (!stack.startsWith(head)) return json;
+	const frames = stack.slice(head.length).replace(/^ {4}at .* \(codemode\.js:1:\d+\)$/gm, adjustColumn);
+	return JSON.stringify({ ...error, stack: head + frames });
 }
 
 function formatSourceExcerpt(line: string, index: number): string {
@@ -524,7 +537,8 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 							...during,
 						});
 					} else {
-						post({ type: "done", ok: false, error: b.toString(), ...during });
+						const error = b.toString();
+						post({ type: "done", ok: false, error: clock ? error : adjustRuntimeFrames(error), ...during });
 					}
 					break;
 				}

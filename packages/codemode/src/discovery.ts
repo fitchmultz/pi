@@ -9,8 +9,8 @@
  * large to show whole is shown as an index of its tool names.
  */
 
-import { describeToolOutput, renderToolSample, resolveSchemaRef } from "./declarations.ts";
-import { toCodemodeIdentifier } from "./names.ts";
+import { describeToolOutput, renderToolEntry, renderToolSample, resolveSchemaRef } from "./declarations.ts";
+import { codemodeMember, codemodeToolNames, toCodemodeIdentifier } from "./names.ts";
 import { rankDocuments, type SearchDocument, toolSearchText } from "./ranking.ts";
 import type { CodemodeTool } from "./types.ts";
 
@@ -96,21 +96,21 @@ type SectionEntry = { name: string; text: string; cost: number };
  * The `codemode` prompt section: the names of the catalog's tools without a namespace, then the catalog's namespaces
  * by name, one line each with its description. Declarations follow (tools without a namespace first, then each
  * namespace's under its line) as far as `budget` (estimated tokens) allows, and always for the tools in `inline`; a
- * tool shown with its declaration is not named. Hosts pick the tools and namespaces; `undefined` when there are none.
+ * tool shown with its declaration is not named. For a partial listing, pass the keys of the full callable set.
+ * Hosts pick the tools and namespaces; `undefined` when there are none.
  */
 export function codemodeSection(
 	catalog: DiscoveryCatalog,
 	budget: number,
 	inline: ReadonlySet<string> = new Set(),
+	keys = codemodeToolNames(catalog.tools),
 ): string | undefined {
 	if (catalog.tools.length === 0 && catalog.namespaces.length === 0) return undefined;
 	const namespaces = [...catalog.namespaces].sort((a, b) => a.name.localeCompare(b.name));
 	const ungrouped: SectionEntry[] = [];
 	const groups = new Map(namespaces.map((namespace) => [namespace.name, [] as SectionEntry[]]));
 	for (const tool of catalog.tools) {
-		const id = toCodemodeIdentifier(tool.name);
-		const heading = id === tool.name ? `### \`${id}\`` : `### \`${id}\` (\`${tool.name}\`)`;
-		const text = `${heading}\n${renderToolSample(tool).trim()}`;
+		const text = renderToolEntry(tool, keys.get(tool.name)!);
 		const group = (tool.namespace === undefined ? undefined : groups.get(tool.namespace)) ?? ungrouped;
 		group.push({ name: tool.name, text, cost: Math.ceil(text.length / CHARS_PER_TOKEN) });
 	}
@@ -122,7 +122,9 @@ export function codemodeSection(
 	const lines = declarations(ungrouped);
 	const unlisted = ungrouped.filter(({ name }) => !shown.has(name));
 	if (unlisted.length > 0) {
-		lines.push(`Tools scripts can call: ${unlisted.map(({ name }) => toCodemodeIdentifier(name)).join(", ")}`);
+		lines.push(
+			`Tools scripts can call: ${unlisted.map(({ name }) => codemodeMember(keys.get(name)!, "")).join(", ")}`,
+		);
 	}
 	if (namespaces.length > 0)
 		lines.push(
@@ -197,12 +199,13 @@ export function namedNamespaces(
  */
 export function offeredToolsLine(tools: readonly Pick<CodemodeTool, "name" | "outputSchema">[]): string | undefined {
 	const callsByShape = new Map<string, string[]>();
+	const keys = codemodeToolNames(tools);
 	for (const tool of tools) {
 		const shape = describeToolOutput(tool.name, tool.outputSchema);
 		if (shape === undefined) continue;
 		const calls = callsByShape.get(shape) ?? [];
 		if (calls.length === 0) callsByShape.set(shape, calls);
-		calls.push(`\`tools.${toCodemodeIdentifier(tool.name)}()\``);
+		calls.push(`\`${codemodeMember(keys.get(tool.name)!)}()\``);
 	}
 	if (callsByShape.size === 0) return undefined;
 	const entries = [...callsByShape].map(([shape, calls]) => `${calls.join(", ")} to ${shape}`);
@@ -252,21 +255,20 @@ function searchTools(
 	if (namespace !== undefined && namespace !== null && typeof namespace !== "string") {
 		throw new Error("searchTools() namespace must be a string");
 	}
-	return searchCatalog(catalog, query, limit, namespace ? scopedNamespaces(beforeWait, namespace) : undefined).map(
-		(tool) => ({
-			name: toCodemodeIdentifier(tool.name),
-			description: renderToolSample(tool),
-		}),
-	);
+	const hits = searchCatalog(catalog, query, limit, namespace ? scopedNamespaces(beforeWait, namespace) : undefined);
+	const { keys } = catalogIndex(catalog);
+	return hits.map((tool) => {
+		const name = keys.get(tool.name)!;
+		return { name, description: renderToolSample(tool, { jsName: name }) };
+	});
 }
 
 /** `describeTool(name)`: the tool's declaration, or undefined. */
 function describeTool(catalog: DiscoveryCatalog, name: unknown): string | undefined {
 	if (typeof name !== "string") throw new Error("describeTool() expects a tool name");
-	const tool = catalog.tools.find(
-		(candidate) => candidate.name === name || toCodemodeIdentifier(candidate.name) === name,
-	);
-	return tool === undefined ? undefined : renderToolSample(tool);
+	const { keys } = catalogIndex(catalog);
+	const tool = catalog.tools.find((candidate) => candidate.name === name || keys.get(candidate.name) === name);
+	return tool === undefined ? undefined : renderToolSample(tool, { jsName: keys.get(tool.name) });
 }
 
 /** `describeNamespace(name)`: the namespace with its instructions and the identifiers of its tools, or undefined. */
@@ -275,11 +277,12 @@ function describeNamespace(catalog: DiscoveryCatalog, name: unknown, beforeWait:
 	const [target] = scopedNamespaces(beforeWait, name);
 	const namespace = catalog.namespaces.find((candidate) => candidate.name === target?.name);
 	if (namespace === undefined) return undefined;
+	const index = catalogIndex(catalog);
 	return {
 		name: namespace.name,
 		...(namespace.description ? { description: namespace.description } : {}),
 		...(namespace.instructions ? { instructions: namespace.instructions } : {}),
-		tools: toolsOf(catalogIndex(catalog), namespace).map((tool) => toCodemodeIdentifier(tool.name)),
+		tools: toolsOf(index, namespace).map((tool) => index.keys.get(tool.name)!),
 	};
 }
 
@@ -315,7 +318,8 @@ export function searchCatalog(
 // identity, and reuse cached SearchDocument instances only when freshly computed text and namespace match
 // so unchanged tools still hit rankDocuments()'s WeakMap index while deep edits invalidate immediately.
 type CatalogIndex = {
-	tools: readonly { tool: DiscoveryTool; namespace: string | undefined }[];
+	tools: readonly { tool: DiscoveryTool; name: string; namespace: string | undefined }[];
+	keys: ReadonlyMap<string, string>;
 	groups: ReadonlyMap<string | undefined, readonly DiscoveryTool[]>;
 	scoped: WeakMap<DiscoveryTool, SearchDocument>;
 	global: WeakMap<DiscoveryTool, SearchDocument>;
@@ -327,7 +331,8 @@ function catalogIndex(catalog: DiscoveryCatalog): CatalogIndex {
 	let index = catalogIndexes.get(catalog);
 	if (!index || !matchesGroups(index, catalog)) {
 		index = {
-			tools: catalog.tools.map((tool) => ({ tool, namespace: tool.namespace })),
+			tools: catalog.tools.map((tool) => ({ tool, name: tool.name, namespace: tool.namespace })),
+			keys: codemodeToolNames(catalog.tools),
 			groups: Map.groupBy(catalog.tools, (tool) => tool.namespace),
 			scoped: index?.scoped ?? new WeakMap(),
 			global: index?.global ?? new WeakMap(),
@@ -342,7 +347,7 @@ function matchesGroups(index: CatalogIndex, catalog: DiscoveryCatalog): boolean 
 	for (let i = 0; i < catalog.tools.length; i++) {
 		const tool = catalog.tools[i]!;
 		const saved = index.tools[i]!;
-		if (tool !== saved.tool || tool.namespace !== saved.namespace) return false;
+		if (tool !== saved.tool || tool.name !== saved.name || tool.namespace !== saved.namespace) return false;
 	}
 	return true;
 }
@@ -423,7 +428,8 @@ const MAX_NAME_MATCHES = 5;
 function findTools(catalog: DiscoveryCatalog, name: string): DiscoveryTool[] {
 	const wanted = looseName(name);
 	const named = catalog.tools.filter((tool) => looseName(tool.name) === wanted);
-	if (named.length > 0) return named;
+	// Show every spelling, but put the tool an exact call reaches first.
+	if (named.length > 0) return named.sort((a, b) => Number(b.name === name) - Number(a.name === name));
 	const prefixed = catalog.tools.filter(
 		(tool) => tool.namespace !== undefined && wanted === `${looseName(tool.namespace)}__${looseName(tool.name)}`,
 	);
@@ -486,7 +492,7 @@ export const HIT_DESCRIPTION_CHARS = 600;
 class Answer {
 	private readonly catalog: DiscoveryCatalog;
 	private readonly beforeWait: DiscoveryCatalog;
-	private index?: CatalogIndex;
+	private readonly index: CatalogIndex;
 	private readonly blocks: string[] = [];
 	private readonly headers = new Set<string>();
 	private readonly full = new Set<DiscoveryTool>();
@@ -495,15 +501,15 @@ class Answer {
 	constructor(catalog: DiscoveryCatalog, beforeWait: DiscoveryCatalog = catalog) {
 		this.catalog = catalog;
 		this.beforeWait = beforeWait;
+		this.index = catalogIndex(catalog);
 	}
 
 	line(text: string): void {
 		this.blocks.push(text);
 	}
 
-	// One synchronous answer can visit every namespace. Validate the catalog only on the first group lookup.
+	// One synchronous answer can visit every namespace. Reuse the index for all of them.
 	private toolsOf(namespace: DiscoveryNamespace): readonly DiscoveryTool[] {
-		this.index ??= catalogIndex(this.catalog);
 		return toolsOf(this.index, namespace);
 	}
 
@@ -525,19 +531,19 @@ class Answer {
 		if (this.fitting(namespace, "full") || this.fitting(namespace, "summary")) return;
 		const tools = this.toolsOf(namespace);
 		const header = this.header(namespace.name);
-		const prefix = `${namespace.name}__`;
-		const names = tools.map((tool) => (tool.name.startsWith(prefix) ? tool.name.slice(prefix.length) : tool.name));
+		const prefix = toCodemodeIdentifier(`${namespace.name}__`);
+		const keys = tools.map((tool) => this.index.keys.get(tool.name)!);
+		const shared = keys.every((key) => key.startsWith(prefix) && IDENTIFIER.test(key));
+		const names = keys.map((key) => (shared ? key.slice(prefix.length) : key));
 		// Spelled out, since models read `api("x", ...)` as a namespace followed by a tool, or by arguments.
-		const called = tools.every((tool) => tool.name.startsWith(prefix))
-			? `, called as tools.${toCodemodeIdentifier(prefix)}<name>(args)`
-			: "";
+		const called = shared ? `, called as tools.${prefix}<name>(args)` : "";
 		const examples = names.slice(0, 2).map((name) => JSON.stringify(name));
 		this.blocks.push(
 			[
 				header,
 				`// ${tools.length} tools${called}. Signatures, several names at once: api(${examples.join(", ")}); ` +
 					`search: api({ query: "what you want to do", namespace: "${namespace.name}" }).`,
-				names.join(", "),
+				names.map((name) => (shared ? name : codemodeMember(name, ""))).join(", "),
 			]
 				.filter(Boolean)
 				.join("\n"),
@@ -550,7 +556,7 @@ class Answer {
 		const shown = this.headers.has(namespace.name);
 		const group = this.toolsOf(namespace);
 		const tools = detail === "full" && this.full.size ? group.filter((tool) => !this.full.has(tool)) : group;
-		const signatures = tools.map((tool) => signature(tool, detail, types));
+		const signatures = tools.map((tool) => signature(tool, this.index.keys.get(tool.name)!, detail, types));
 		const text = [this.header(namespace.name), ...signatures].filter(Boolean).join("\n");
 		if (text.length > NAMESPACE_BUDGET) {
 			if (!shown) this.headers.delete(namespace.name);
@@ -570,7 +576,7 @@ class Answer {
 			this.full.add(tool);
 			const header = this.header(tool.namespace);
 			if (header) lines.push(header);
-			lines.push(signature(tool, "full", this.types));
+			lines.push(signature(tool, this.index.keys.get(tool.name)!, "full", this.types));
 		}
 		if (lines.length) this.blocks.push(lines.join("\n"));
 	}
@@ -602,7 +608,8 @@ class Answer {
 		for (const [index, tool] of found.entries()) {
 			const header = index < FULL_SEARCH_HITS ? this.header(tool.namespace) : "";
 			if (header !== "") lines.push(header);
-			lines.push(index < FULL_SEARCH_HITS ? signature(tool, "hit", this.types) : brief(tool));
+			const key = this.index.keys.get(tool.name)!;
+			lines.push(index < FULL_SEARCH_HITS ? signature(tool, key, "hit", this.types) : brief(tool, key));
 		}
 		if (found.length > FULL_SEARCH_HITS) lines.push(`// full signatures: api("<name>")`);
 		this.blocks.push(lines.join("\n"));
@@ -645,7 +652,7 @@ class Answer {
  * the description's first sentence, marked `…` when there is more, and outputs two levels deep; a hit shows a short
  * description whole.
  */
-function signature(tool: DiscoveryTool, detail: Detail, types: TypeWriter): string {
+function signature(tool: DiscoveryTool, key: string, detail: Detail, types: TypeWriter): string {
 	const description = tool.description?.trim() ?? "";
 	const first = firstSentence(description);
 	const whole = detail === "full" || (detail === "hit" && description.length <= HIT_DESCRIPTION_CHARS);
@@ -655,18 +662,18 @@ function signature(tool: DiscoveryTool, detail: Detail, types: TypeWriter): stri
 	const output = tool.outputSchema === undefined ? "unknown" : types.render(tool.outputSchema, typeDetail, "output");
 	return [
 		...lines.filter((line) => line.trim() !== "").map((line) => `// ${comment(line)}`),
-		`tools.${toCodemodeIdentifier(tool.name)}(args: ${input}): Promise<${output}>;`,
+		`${codemodeMember(key)}(args: ${input}): Promise<${output}>;`,
 	].join("\n");
 }
 
 /** A search hit past the first few: `name(a, b?) — summary`. */
-function brief(tool: DiscoveryTool): string {
+function brief(tool: DiscoveryTool, key: string): string {
 	const schema = isObject(tool.inputSchema) ? tool.inputSchema : {};
 	const required = new Set(Array.isArray(schema.required) ? schema.required : []);
 	const params = Object.keys(isObject(schema.properties) ? schema.properties : {}).map((name) =>
 		required.has(name) ? name : `${name}?`,
 	);
-	return `${toCodemodeIdentifier(tool.name)}(${params.join(", ")}) — ${firstSentence(tool.description?.trim() ?? "")}`;
+	return `${codemodeMember(key, "")}(${params.join(", ")}) — ${firstSentence(tool.description?.trim() ?? "")}`;
 }
 
 /** The first sentence: up to the first period followed by whitespace, or the first line. "e.g." does not end it. */

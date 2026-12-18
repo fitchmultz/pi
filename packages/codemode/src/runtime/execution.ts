@@ -21,7 +21,7 @@
  * terminated, an in-thread VM is interrupted and disposed, and a remote VM is told to stop at its
  * next exchange.
  */
-import { pendingNamespaceOf, toCodemodeIdentifier } from "../names.ts";
+import { codemodeToolNames, pendingNamespaceOf, toCodemodeIdentifier } from "../names.ts";
 import type {
 	CodemodeCall,
 	CodemodeCallStatus,
@@ -245,11 +245,13 @@ class Execution {
 		}
 		if (this.finished) return;
 
+		// Deterministic runs supply their own unique script keys for replay.
+		const keys = options.control ? undefined : codemodeToolNames(options.tools);
 		const data: VmStartData = {
 			code: options.code,
 			tools: options.tools.map((tool) => ({
 				name: tool.name,
-				jsName: tool.jsName ?? toCodemodeIdentifier(tool.name),
+				jsName: tool.jsName ?? keys?.get(tool.name) ?? toCodemodeIdentifier(tool.name),
 				description: tool.description ?? "",
 			})),
 			...(options.nonCallable?.length

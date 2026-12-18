@@ -437,6 +437,8 @@ export interface ExtensionContext {
 	getSystemPrompt(): string;
 	/** Snapshot of the prompt inputs for the current run, including before_agent_start changes. */
 	getEffectiveSystemPromptOptions?: () => BuildSystemPromptOptions;
+	/** Already-visible prompt and scoped instruction files applicable to an absolute directory. */
+	getContextFilesForDirectory?(directory: string): readonly { path: string; content: string }[];
 }
 
 /** Options for {@link ExtensionToolContext.executeTool}. */
@@ -2455,6 +2457,10 @@ export interface ExtensionContextActions {
 	getExecutionCwd?: () => string;
 	getSystemPromptOptions?: () => BuildSystemPromptOptions;
 	getEffectiveSystemPromptOptions?: () => BuildSystemPromptOptions;
+	getContextFilesForDirectory?: (
+		directory: string,
+		prompt?: NormalizedBuildSystemPromptOptions,
+	) => ReturnType<NonNullable<ExtensionContext["getContextFilesForDirectory"]>>;
 	/** Backs `ExtensionToolContext.executeTool()`. Without it, nested calls fail. */
 	executeTool?: (
 		callerId: string,

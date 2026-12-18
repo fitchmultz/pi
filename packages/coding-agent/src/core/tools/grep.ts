@@ -1,5 +1,5 @@
 import { isUtf8 } from "node:buffer";
-import { stat as fsStat, lstat } from "node:fs/promises";
+import { stat as fsStat, lstat, realpath } from "node:fs/promises";
 import type { Readable } from "node:stream";
 import { Minimatch } from "minimatch";
 import path from "path";
@@ -8,7 +8,15 @@ import { spawnSearchTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { buildPrefixExclusions } from "./glob-prune.ts";
 import { localMissingPathLookup, withMissingPathHint } from "./missing-path.ts";
-import { findExisting, isAbsence, localEntry, lookupFailure, readCandidates, targetsGitPath } from "./path-utils.ts";
+import {
+	findExisting,
+	isAbsence,
+	isInsideGitRepo,
+	localEntry,
+	lookupFailure,
+	readCandidates,
+	targetsGitPath,
+} from "./path-utils.ts";
 import { grepRenderers } from "./renderers/grep.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import {
@@ -84,7 +92,14 @@ async function hasDirectoryPrefix(root: string, segments: readonly string[]): Pr
 }
 
 /** Narrow the search without overriding ignore files. Return any path filter rg cannot apply by file type. */
-async function addGlobFilter(args: string[], root: string, glob: string | undefined): Promise<Minimatch | undefined> {
+async function addDirectoryFilters(
+	args: string[],
+	root: string,
+	glob: string | undefined,
+): Promise<Minimatch | undefined> {
+	// rg walks the physical cwd's ancestors, even when the search root is a symlink.
+	const directory = await realpath(root);
+	if (!(await isInsideGitRepo(directory))) args.push("--no-require-git");
 	const pattern = glob?.replace(/^(!?)(?:\.\/)+/, "$1");
 	if (!pattern || !targetsGitPath(pattern)) args.push("--glob", "!.git");
 	if (!pattern || /^(?:\*\*\/)*\*{1,2}$/.test(pattern)) return undefined;
@@ -316,7 +331,7 @@ async function searchRipgrep(
 	// Directory searches run inside the target and start at "." even for symlinked roots (#11807).
 	// An explicit file is always searched, regardless of the glob.
 	const filters: string[] = [];
-	const pathFilter = isDirectory ? await addGlobFilter(filters, searchPath, glob) : undefined;
+	const pathFilter = isDirectory ? await addDirectoryFilters(filters, searchPath, glob) : undefined;
 	const batches = pathFilter
 		? matchingBatches(searchPath, filters, pathFilter, signal)
 		: [[isDirectory ? "." : searchPath]];

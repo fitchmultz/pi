@@ -27,7 +27,12 @@
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { CodemodeJsonSchema, CodemodeTool } from "@earendil-works/pi-codemode";
-import { describeToolOutput, toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
+import {
+	codemodeMember,
+	codemodeToolNames,
+	describeToolOutput,
+	toCodemodeIdentifier,
+} from "@earendil-works/pi-codemode/declarations";
 import { CODEMODE_DESCRIPTION, codemodeSection, type DiscoveryNamespace } from "@earendil-works/pi-codemode/discovery";
 import { CODEMODE_SOURCE_GRAMMAR } from "@earendil-works/pi-codemode/source";
 import { type Static, Type } from "typebox";
@@ -237,6 +242,12 @@ export function createCodemodeSection(
 		},
 		budget,
 		new Set(listed.filter(hidden).map((tool) => tool.name)),
+		codemodeToolNames(
+			tools.filter(
+				(tool) =>
+					tool.name !== CODEMODE_TOOL_NAME && allowsToolCaller(tool.callers, tool.exposure, active.has(tool.name)),
+			),
+		),
 	);
 }
 
@@ -264,15 +275,14 @@ export function isCodemodeListedTool(tool: ToolInfo, active: ReadonlySet<string>
 
 /**
  * A declared tool's description followed by how scripts call it and what the call resolves to, or undefined for a tool
- * that resolves to its text, which the codemode tool's description says is the default. The arguments are the tool's
- * declared parameters, so they are not repeated.
+ * that resolves to text unless its alias belongs to another tool. The arguments are the tool's declared parameters.
  */
-function describeScriptCall(tool: AgentTool): string | undefined {
+function describeScriptCall(tool: AgentTool, jsName: string): string | undefined {
 	const output = describeToolOutput(tool.name, toCodemodeDeclaration(tool).outputSchema);
-	if (output === undefined) return undefined;
 	const identifier = toCodemodeIdentifier(tool.name);
-	const target = identifier === tool.name ? "" : ` \`tools.${identifier}\``;
-	return `${tool.description.trim()}\n\nCodemode${target} returns ${output}.`;
+	if (output === undefined && jsName === identifier) return undefined;
+	const target = identifier === tool.name ? "" : ` \`${codemodeMember(jsName)}\``;
+	return `${tool.description.trim()}\n\nCodemode${target} returns ${output ?? "text"}.`;
 }
 
 /**
@@ -284,7 +294,7 @@ function describeScriptCall(tool: AgentTool): string | undefined {
 function prepareCodemodeLoadout(loadout: ToolLoadout, options: CodemodeToolOptions): ToolLoadoutChanges {
 	scheduleStandby();
 	const mode = options.getMode?.() ?? SETTINGS_DEFAULTS.codemode.mode;
-	const callable = new Set(getCodemodeCallableTools(loadout.callable).map((tool) => tool.name));
+	const callable = codemodeToolNames(getCodemodeCallableTools(loadout.callable));
 	const declared = loadout.declared.filter((tool) => callable.has(tool.name));
 	if (mode === "only") {
 		const listed = options.getListedTools?.();
@@ -297,7 +307,7 @@ function prepareCodemodeLoadout(loadout: ToolLoadout, options: CodemodeToolOptio
 	return {
 		descriptions: Object.fromEntries(
 			declared.flatMap((tool) => {
-				const description = describeScriptCall(tool);
+				const description = describeScriptCall(tool, callable.get(tool.name)!);
 				return description === undefined ? [] : [[tool.name, description]];
 			}),
 		),

@@ -487,6 +487,7 @@ export class ExtensionRunner {
 	private getSystemPromptOptionsFn: () => BuildSystemPromptOptions = () =>
 		normalizeBuildSystemPromptOptions({ cwd: this.cwd });
 	private getEffectiveSystemPromptOptionsFn: ExtensionContextActions["getEffectiveSystemPromptOptions"];
+	private getContextFilesForDirectoryFn: ExtensionContextActions["getContextFilesForDirectory"];
 	private executeToolFn: ExtensionContextActions["executeTool"];
 	private runInBackgroundFn: ExtensionContextActions["runInBackground"];
 	private getCallableToolsFn: () => readonly AgentTool[] = () => [];
@@ -602,6 +603,7 @@ export class ExtensionRunner {
 		this.getSystemPromptOptionsFn =
 			contextActions.getSystemPromptOptions ?? (() => normalizeBuildSystemPromptOptions({ cwd: this.cwd }));
 		this.getEffectiveSystemPromptOptionsFn = contextActions.getEffectiveSystemPromptOptions;
+		this.getContextFilesForDirectoryFn = contextActions.getContextFilesForDirectory;
 		this.executeToolFn = contextActions.executeTool;
 		this.runInBackgroundFn = contextActions.runInBackground;
 		this.getCallableToolsFn = contextActions.getCallableTools ?? (() => []);
@@ -1459,6 +1461,18 @@ export class ExtensionRunner {
 					normalizeBuildSystemPromptOptions(runner.getSystemPromptOptionsFn())
 				);
 			},
+			getContextFilesForDirectory: this.contextFileReader(),
+		};
+	}
+
+	private contextFileReader(
+		prompt?: NormalizedBuildSystemPromptOptions,
+	): ExtensionContext["getContextFilesForDirectory"] {
+		const read = this.getContextFilesForDirectoryFn;
+		if (!read) return undefined;
+		return (directory) => {
+			this.assertActive();
+			return read(directory, prompt);
 		};
 	}
 
@@ -2074,6 +2088,7 @@ export class ExtensionRunner {
 			syncLiveModelIfSwitched();
 			return normalizeBuildSystemPromptOptions(currentOptions);
 		};
+		ctx.getContextFilesForDirectory = this.contextFileReader(currentOptions);
 		const messages: NonNullable<BeforeAgentStartEventResult["message"]>[] = [];
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_agent_start")) {

@@ -116,6 +116,8 @@ A steering message enters after the current assistant turn and its tool calls. A
 
 `session.clearQueue("user")` withdraws user prompts from both queues for editing, like [Alt+Up](usage.md#change-direction). Queued custom messages, including background completions, keep their order. `session.clearQueue()` clears both queues entirely, like RPC [`clear_queue`](rpc-commands.md#clear_queue). Both forms return only prompt text as `{ steering, followUp }`.
 
+To edit prompts with attachments, call `session.getQueuedUserPrompts()` immediately before clearing. It returns `{ steering, followUp }` as ordered arrays of `{ text, images? }`, including image-only prompts. It does not remove anything. Pass the retained images along with the edited text to `steer()` or `followUp()`.
+
 `abort()` stops the active operation and waits for the session to become idle. `waitForIdle()` waits without aborting it.
 
 ### Quoted replies
